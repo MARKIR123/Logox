@@ -19,6 +19,7 @@ import {FIT_VIEW, borderTitle, buttonAt, cardLayout, elideMiddle, fitTitle, inCa
 import {TerminalScreen} from './terminal-screen.js';
 import {toolFixture, rowText} from './tool-fixture.js';
 import {waitFor} from './wait-for.js';
+import {HALF_BLOCK_GRID} from '../src/tui/terminal/image-raster.js';
 
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
 
@@ -91,20 +92,21 @@ test('lightbox geometry: a centred card, the close control in the title border, 
   assert.ok(inCard(fit, fit.left, fit.top) && !inCard(fit, fit.left - 1, fit.top), 'everything outside the card is the backdrop');
   assert.ok(fit.pathY === fit.toolbarY + 1 && fit.cardRows === fit.imageRows + 5);
 
-  const actual = stepView(FIT_VIEW, {kind: 'in'}, image, fit.placement);
+  const actual = stepView(FIT_VIEW, {kind: 'in'}, image, fit.placement, HALF_BLOCK_GRID);
   assert.equal(actual.zoom, 1, '+ from fit goes to 100%');
   const zoomed = cardLayout({screenCols: 100, screenRows: 40, image, view: actual, titleWidth: 50, pathLabelWidth: 30});
   assert.ok(zoomed.placement!.pannable === false || zoomed.placement!.scale === 1);
-  const eight = stepView(stepView(stepView(actual, {kind: 'in'}, image, zoomed.placement), {kind: 'in'}, image, zoomed.placement), {kind: 'in'}, image, zoomed.placement);
+  const zoomIn = (view: Parameters<typeof stepView>[0]) => stepView(view, {kind: 'in'}, image, zoomed.placement, HALF_BLOCK_GRID);
+  const eight = zoomIn(zoomIn(zoomIn(actual)));
   assert.equal(eight.zoom, 8, 'levels 1, 2, 4, 8 and no further');
-  assert.equal(stepView(eight, {kind: 'in'}, image, zoomed.placement).zoom, 8);
-  assert.equal(stepView(eight, {kind: 'out'}, image, zoomed.placement).zoom, 4);
-  assert.deepEqual(stepView(actual, {kind: 'out'}, image, zoomed.placement), FIT_VIEW, '- from 100% returns to fit');
+  assert.equal(stepView(eight, {kind: 'in'}, image, zoomed.placement, HALF_BLOCK_GRID).zoom, 8);
+  assert.equal(stepView(eight, {kind: 'out'}, image, zoomed.placement, HALF_BLOCK_GRID).zoom, 4);
+  assert.deepEqual(stepView(actual, {kind: 'out'}, image, zoomed.placement, HALF_BLOCK_GRID), FIT_VIEW, '- from 100% returns to fit');
   const big = cardLayout({screenCols: 100, screenRows: 40, image: {width: 4000, height: 3000}, view: {zoom: 2, cx: 0.5, cy: 0.5}, titleWidth: 10, pathLabelWidth: 10});
   assert.ok(big.placement!.pannable && big.buttons.slice(4).every(button => !button.disabled));
-  const panned = stepView({zoom: 2, cx: 0.5, cy: 0.5}, {kind: 'pan', dx: 10, dy: 0}, {width: 4000, height: 3000}, big.placement);
+  const panned = stepView({zoom: 2, cx: 0.5, cy: 0.5}, {kind: 'pan', dx: 10, dy: 0}, {width: 4000, height: 3000}, big.placement, HALF_BLOCK_GRID);
   assert.ok(panned.cx > 0.5 && panned.cy === 0.5, 'panning right moves the window right');
-  assert.equal(stepView(FIT_VIEW, {kind: 'pan', dx: 10, dy: 0}, image, fit.placement), FIT_VIEW, 'a picture that fits cannot be panned');
+  assert.equal(stepView(FIT_VIEW, {kind: 'pan', dx: 10, dy: 0}, image, fit.placement, HALF_BLOCK_GRID), FIT_VIEW, 'a picture that fits cannot be panned');
   const narrower = cardLayout({screenCols: 70, screenRows: 30, image, view: FIT_VIEW, titleWidth: 50, pathLabelWidth: 30});
   assert.ok(narrower.imageCols < fit.imageCols, 're-fits when the terminal shrinks');
   const tiny = cardLayout({screenCols: 30, screenRows: 8, image, view: FIT_VIEW, titleWidth: 50, pathLabelWidth: 30});
@@ -192,4 +194,16 @@ test('App: clicking an expanded image thumbnail opens the lightbox; Esc, the bac
       await key('q'); assert.equal(surfaces.getSnapshot(), null);
     } finally {instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy();}
   });
+});
+
+test('a drag moves the picture exactly as far as the pointer, in the cell pixels of the active backend', () => {
+  const image = {width: 4000, height: 3000};
+  for (const grid of [HALF_BLOCK_GRID, {x: 10, y: 20}]) {
+    const layout = (view: Parameters<typeof cardLayout>[0]['view']) => cardLayout({screenCols: 120, screenRows: 40, image, view, titleWidth: 10, pathLabelWidth: 10, grid});
+    const start = layout({zoom: 2, cx: 0.5, cy: 0.5});
+    const moved = layout(stepView({zoom: 2, cx: 0.5, cy: 0.5}, {kind: 'pan', dx: -3, dy: -2}, image, start.placement, grid));
+    const shift = (axis: 'x' | 'y') => (start.placement!.crop[axis] - moved.placement!.crop[axis]) * start.placement!.scale;
+    assert.ok(Math.abs(shift('x') - 3 * grid.x) < 1e-6, `3 cells right moves the picture 3 cells (${shift('x')} px at ${grid.x} px per cell)`);
+    assert.ok(Math.abs(shift('y') - 2 * grid.y) < 1e-6, `2 cells down moves the picture 2 cells (${shift('y')} px at ${grid.y} px per cell)`);
+  }
 });

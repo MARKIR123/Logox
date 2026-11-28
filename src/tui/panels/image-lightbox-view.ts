@@ -108,7 +108,7 @@ export type ViewCommand =
   | {readonly kind: 'pan'; readonly dx: number; readonly dy: number};
 
 /** One transition: `+` goes to 100% from fit and then doubles, `-` halves back to fit, panning needs the placement to know a cell in file pixels. */
-export function stepView(view: LightboxView, command: ViewCommand, size: {readonly width: number; readonly height: number}, placement: Placement | undefined, grid: CellGrid = HALF_BLOCK_GRID): LightboxView {
+export function stepView(view: LightboxView, command: ViewCommand, size: {readonly width: number; readonly height: number}, placement: Placement | undefined, grid: CellGrid): LightboxView {
   if (command.kind === 'fit') return FIT_VIEW;
   if (command.kind === 'actual') return {...view, zoom: 1};
   if (command.kind === 'in') return {...view, zoom: view.zoom === 0 ? 1 : (Math.min(8, view.zoom * 2) as Zoom)};

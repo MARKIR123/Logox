@@ -56,7 +56,7 @@ export function ImageLightbox({path, width, height, onClose}: {path: string; wid
 
   const apply = (command: ViewCommand) => {
     const {view: current, layout: card, image: picture} = latest.current;
-    if (picture) setView(stepView(current, command, picture, card.placement));
+    if (picture) setView(stepView(current, command, picture, card.placement, imageGraphics.grid()));
   };
   const pan = (dx: number, dy: number) => {
     const {layout: card} = latest.current;
@@ -98,7 +98,7 @@ export function ImageLightbox({path, width, height, onClose}: {path: string; wid
     }
     if (event.action === 'drag') {
       const start = drag.current;
-      if (start && picture) setView(stepView(start.view, {kind: 'pan', dx: start.x - event.x, dy: start.y - event.y}, picture, start.layout.placement));
+      if (start && picture) setView(stepView(start.view, {kind: 'pan', dx: start.x - event.x, dy: start.y - event.y}, picture, start.layout.placement, imageGraphics.grid()));
       return;
     }
     if (event.action === 'release') {if (drag.current) {drag.current = null; setDragging(false);} return;}
