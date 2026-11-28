@@ -11,7 +11,7 @@ import {ToolRegistry} from '../tools/registry.js';
 import type {ToolRegistration, ResolvedTool} from '../tools/catalog.js';
 
 import type {ContextManager} from '../context/manager.js';
-import {inputKind, inputMessage} from '../runtime/provenance.js';
+import {inputKind, inputMessage, storedImages} from '../runtime/provenance.js';
 import {Steps} from '../runtime/steps.js';
 import type {TaskModels} from '../actors/task-models.js';
 import {ActorRecovery} from '../actors/recovery.js';
@@ -137,9 +137,9 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
     let lastDrain = 0;
     try {
       // Round-closing pairs stay in the working history; each request decides whether to send them.
-      const messages: ModelMessage[] = normalizeMessages(context.history.map(entry => entry.role === 'user' ? inputMessage(entry.text, entry)
+      const messages: ModelMessage[] = normalizeMessages(context.history.map(entry => entry.role === 'user' ? inputMessage(entry.text, entry, storedImages(entry))
         : storedMessage(entry)));
-      messages.push(inputMessage(prompt, context));
+      messages.push(inputMessage(prompt, context, context.promptImages));
       // Request repair may convert unpaired tool records into user messages; approval authorization uses only original user records.
       const humanTexts = context.authorization ?? [...context.history.filter(entry => entry.role === 'user' && inputKind(entry) === 'human').map(entry => entry.text),
         ...(inputKind(context) === 'human' ? [prompt] : [])];

@@ -11,7 +11,8 @@ import {uiSettings} from '../../config/ui-settings.js';
 import {approvalModel, optionIndex} from '../interactions/approval-view.js';
 import {reduceResponse} from '../interactions/response-draft.js';
 import {completionQuery} from '../commands/completion.js';
-import {osc52Clipboard} from '../terminal/clipboard.js';
+import {pastedImageDir} from '../../kernel/scratchpad.js';
+import {osc52Clipboard, pasteClipboard} from '../terminal/clipboard.js';
 import type {SceneRow} from '../timeline/scene.js';
 import {stageFoldOpen} from '../timeline/stage.js';
 import {imagePathAt} from '../timeline/image-thumb.js';
@@ -56,6 +57,12 @@ export function useKeyboard(ctx: ShellContext): void {
     if (planSidebar.keyboardOwner && planSidebar.handleKey(input, key)) return;
     if (key.ctrl && input === 't') {steerInput(); return;}
     if (editableComposer && key.ctrl && input === 'a') {edit(current => ({text: current.text, cursor: graphemes(current.text).length, anchor: 0})); return;}
+    // Ctrl+V / Alt+V reads the clipboard itself: a screenshot becomes an `[Image #N]` tag that sends the image with the message, copied files
+    // insert their paths. (Windows Terminal keeps Ctrl+V for its own paste, so Alt+V is the sure key there.)
+    if (editableComposer && input === 'v' && (key.ctrl || key.meta) && !key.shift) {
+      pasteClipboard(pastedImageDir(process.cwd(), sessionId), text => edit(current => insert(current, text)), (text, tone) => flash(text, 2500, tone));
+      return;
+    }
     if (editableComposer && key.ctrl && input === 'x') {
       const text = selectedText(activeDraft);
       if (text) {stdout?.write(osc52Clipboard(text)); edit(removeDraftSelection);}
@@ -342,7 +349,11 @@ export function useKeyboard(ctx: ShellContext): void {
       else if (draft.text.trim()) sendSceneInput();
       return;
     }
-    if (key.backspace) { edit(current => erase(current, true)); return; }
+    // Backspace right after an `[Image #N]` tag removes the whole tag.
+    if (key.backspace) { edit(current => {
+      const tag = draftSelection(current) ? null : /\[Image #\d+\]$/.exec(graphemes(current.text).slice(0, current.cursor).join(''));
+      return tag ? removeDraftSelection({...current, anchor: current.cursor - tag[0].length}) : erase(current, true);
+    }); return; }
     if (key.delete) { edit(current => erase(current, false)); return; }
     if (key.leftArrow || key.rightArrow) {
       const direction = key.leftArrow ? -1 : 1;

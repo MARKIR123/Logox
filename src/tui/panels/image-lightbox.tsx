@@ -31,15 +31,24 @@ export function ImageLightbox({path, width, height, onClose}: {path: string; wid
   const state = imageState(path);
   const image = state.status === 'ready' ? state.image : undefined;
   const [view, setView] = useState<LightboxView>(FIT_VIEW);
+  const [dragging, setDragging] = useState(false);
   const [opening, setOpening] = useState<'idle' | 'opening' | 'failed'>('idle');
   const bytes = useMemo(() => {try {return statSync(path).size;} catch {return undefined;}}, [path, image]);
   const name = safeText(basename(path));
-  const details = (zoomed: boolean) => [image ? image.format.toUpperCase() : '', image ? `${image.width}×${image.height}` : '',
-    bytes !== undefined ? formatByteSize(bytes) : '', zoomed && view.zoom ? `${view.zoom * 100}%` : ''].filter(Boolean);
+  // `at` (the drag position) is only added to the drawn title, never to the width the card is planned for, so dragging never resizes the card.
+  const details = (zoomed: boolean, at = '') => [image ? image.format.toUpperCase() : '', image ? `${image.width}×${image.height}` : '',
+    bytes !== undefined ? formatByteSize(bytes) : '', zoomed && view.zoom ? `${view.zoom * 100}%` : '', at].filter(Boolean);
   const pathLabel = 'Open original: ';
   const wanted = stringWidth(fitTitle('Image', details(true), name, 1000));
   const layout = cardLayout({screenCols: width, screenRows: height, ...(image ? {image: {width: image.width, height: image.height}} : {}), view, titleWidth: wanted,
     pathLabelWidth: stringWidth(pathLabel + elideMiddle(path, 1000)), grid: imageGraphics.grid()});
+  // While dragging (Sixel holds the pixels until the pointer rests) the title tells where the view is: the share of the free room left of and above it.
+  function position(): string {
+    const crop = layout.placement?.crop;
+    if (!crop || !image) return '';
+    const share = (offset: number, size: number, total: number) => total > size ? Math.round(offset / (total - size) * 100) + '%' : '—';
+    return `at ${share(crop.x, crop.width, image.width)} · ${share(crop.y, crop.height, image.height)}`;
+  }
   const latest = useRef({view, layout, image});
   latest.current = {view, layout, image};
   const drag = useRef<{x: number; y: number; view: LightboxView; layout: CardLayout} | null>(null);
@@ -92,7 +101,7 @@ export function ImageLightbox({path, width, height, onClose}: {path: string; wid
       if (start && picture) setView(stepView(start.view, {kind: 'pan', dx: start.x - event.x, dy: start.y - event.y}, picture, start.layout.placement));
       return;
     }
-    if (event.action === 'release') {drag.current = null; return;}
+    if (event.action === 'release') {if (drag.current) {drag.current = null; setDragging(false);} return;}
     if (event.action !== 'press' || event.button !== 0) return;
     if (!inCard(card, event.x, event.y)) {onClose(); return;} // the backdrop
     if (overClose(card, event.x, event.y)) {onClose(); return;}
@@ -100,12 +109,12 @@ export function ImageLightbox({path, width, height, onClose}: {path: string; wid
     if (button) {if (!button.disabled) run(button.id); return;}
     if (overPath(card, event.x, event.y)) {openOriginal(); return;}
     if (overImage(card, event.x, event.y)) {
-      if (state.status === 'failed') retry(); else drag.current = {x: event.x, y: event.y, view: current, layout: card};
+      if (state.status === 'failed') retry(); else {drag.current = {x: event.x, y: event.y, view: current, layout: card}; setDragging(true);}
     }
   });
 
   const surface = palette.surface, edge = palette.line, quiet = faintColor();
-  const title = fitTitle('Image', details(true), name, layout.titleColumns);
+  const title = fitTitle('Image', details(true, dragging ? position() : ''), name, layout.titleColumns);
   const head = borderTitle(title, layout.cardCols);
   // With Sixel the real pixels go over the picture's cells after Ink writes them (at 100% one file pixel is one screen pixel); the half
   // blocks stay beneath as the fallback and keep the rows identical while the placement holds, so Ink never repaints over the pixels.
@@ -113,13 +122,14 @@ export function ImageLightbox({path, width, height, onClose}: {path: string; wid
   const placed = imageGraphics.active && image && placement ? {id: 'lightbox:' + path, x: layout.imageX, y: layout.imageY, cols: placement.cols, rows: placement.rows,
     spec: {image, crop: placement.crop, ...overlaySize(placement, cell), bg: palette.surface}} : null;
   const placedKey = placed ? [placed.x, placed.y, placed.cols, placed.rows, placed.spec.outWidth, placed.spec.outHeight, placed.spec.crop.x, placed.spec.crop.y, placed.spec.crop.width, placed.spec.crop.height].join('|') : '';
-  useEffect(() => {plane?.setOverlay(placed);}, [plane, placedKey, image]);
+  useEffect(() => {plane?.setOverlay(placed, dragging);}, [plane, placedKey, image, dragging]);
   useEffect(() => () => plane?.setOverlay(null), [plane]);
   const closeHover = pointer !== null && overClose(layout, pointer.x, pointer.y);
   const pixels = useMemo((): readonly ImageRow[] => {
-    if (!image || !layout.placement) return [];
-    // With Sixel the half blocks are only the instant interim while zooming and panning, so they are made from the small copy (cheap).
-    const {placement} = layout, source = imageGraphics.active ? image.mip : image.raster, sx = source.width / image.width, sy = source.height / image.height;
+    // With Sixel the picture's cells stay plain card colour whatever the view: Ink then never rewrites them, so the pixels on screen stay
+    // sharp while a newer view is encoded (a half-block stand-in would blur the picture and erase the pixels on every drag step).
+    if (!image || !layout.placement || imageGraphics.active) return [];
+    const {placement} = layout, source = image.raster, sx = source.width / image.width, sy = source.height / image.height;
     return renderCrop(source, {x: placement.crop.x * sx, y: placement.crop.y * sy, width: placement.crop.width * sx, height: placement.crop.height * sy},
       placement.cols, placement.rows, parseHex(surface));
   }, [image, imageGraphics.active, layout.placement?.crop.x, layout.placement?.crop.y, layout.placement?.crop.width, layout.placement?.crop.height, layout.placement?.cols, layout.placement?.rows, surface]);
@@ -155,7 +165,9 @@ export function ImageLightbox({path, width, height, onClose}: {path: string; wid
     rows.push(text('facts', facts, {color: state.status === 'failed' ? palette.warning : palette.muted}));
   } else {
     rows.push(line('pad', [], 0));
-    if (image && layout.placement) {
+    if (image && layout.placement && imageGraphics.active) {
+      for (let index = 0; index < layout.imageRows; index++) rows.push(line('p' + index, [], 0));
+    } else if (image && layout.placement) {
       const lead = Math.max(0, layout.imageX - layout.left - 2);
       pixels.forEach((runs, index) => rows.push(line('p' + index, [{text: ' '.repeat(1 + lead)}, ...runs.map(run => ({text: run.text, color: run.color, bg: run.bg}))], 1 + lead + layout.imageCols)));
     } else {

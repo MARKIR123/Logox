@@ -3,7 +3,7 @@ import type {ContextPolicy} from '../config/config.js';
 import type {ModelMessage, ModelRequest, ModelTurn, Provider, ToolCall, TurnUsage} from '../runtime/messages.js';
 import {createRuntimeContextMessage} from '../runtime/context-updates.js';
 import {normalizeMessages} from '../runtime/messages.js';
-import {inputMessage} from '../runtime/provenance.js';
+import {inputMessage, storedImages} from '../runtime/provenance.js';
 import {Journal, storedMessage, type HistoryEntry, type TaskCheckpoint} from '../store/journal.js';
 import {digest, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
 import {supersededReads} from './supersession.js';
@@ -72,7 +72,7 @@ function withoutThinking(value: ModelMessage): ModelMessage {
   return rest;
 }
 function message(entry: HistoryEntry): ModelMessage {
-  if (entry.role === 'user') return inputMessage(entry.text, entry);
+  if (entry.role === 'user') return inputMessage(entry.text, entry, storedImages(entry));
   return storedMessage(entry);
 }
 function splitRounds(entries: readonly HistoryEntry[], records: readonly RoundRecord[]): Round[] {

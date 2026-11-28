@@ -21,7 +21,9 @@ import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import {themeRevision} from '../../config/theme-palette.js';
 import {imageRevision} from '../terminal/image-source.js';
-import {imageFoldId} from './image-thumb.js';
+import {imageFoldId, pastedImageLines} from './image-thumb.js';
+import {pushToolBody} from './tool-card.js';
+import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
 import {extractNarration, stripNarration} from '../../runtime/narration.js';
@@ -169,6 +171,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   responses: Readonly<Record<string, QuestionDraft>> = {}, roles: ActorStyles = cast, controls: StageControls = {}): readonly SceneRow[] {
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
+  const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const {messages, candidates, staged, activities, grouped, thinking, pairs, attempts} = messageProjection(snapshot, sessionId, view);
   const pending = snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view));
   const requests = new Map<string, Interaction[]>();
@@ -269,7 +272,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const synopsis = message.role === 'assistant' ? parseSynopsis(text).synopsis : undefined;
         if (synopsis) pushSynopsis(chunk, synopsisId, synopsis, open(synopsisId), rail, frame);
       }
-      else chunk.pushProse(message.id, stripNarration(message.text), rail, 'body', frame, undefined, isSystem ? palette.system : undefined);
+      else {
+        chunk.pushProse(message.id, stripNarration(message.text), rail, 'body', frame, undefined, isSystem ? palette.system : undefined);
+        // Pasted or dropped images (`[Image #N]`) show as clickable thumbnails under the human message, like an image a tool read.
+        if (isUser && message.text.includes('[Image #')) pushToolBody(chunk, message.id + '-images', rail,
+          frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: chunk.contentWidth, surfaceColor: viewColor},
+          {head: inner => pastedImageLines(message.text, pastedImages, message.id, inner), lines: []}, false);
+      }
       rows = chunk.rows;
       if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
       layouts.set(key, rows);

@@ -119,6 +119,8 @@ class ImageGraphics {
     const {crop} = spec;
     return [this.assetId(spec.image), Math.round(crop.x * 10), Math.round(crop.y * 10), Math.round(crop.width * 10), Math.round(crop.height * 10), spec.outWidth, spec.outHeight, spec.bg].join('|');
   }
+  /** The Sixel stream for `spec` if it is already encoded (never starts an encode). */
+  cached(spec: EncodeSpec): string | undefined {return this.cache.get(this.keyOf(spec));}
   /** The Sixel stream for `spec` when it is ready; otherwise starts encoding it and returns undefined. */
   encoded(spec: EncodeSpec, lane?: string): string | undefined {
     const key = this.keyOf(spec), known = this.cache.get(key);

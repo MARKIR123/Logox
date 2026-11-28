@@ -34,7 +34,9 @@ export function ComposerLines({editable, height, width, textWidth, view: inputVi
         <Box width={textWidth} overflow="hidden"><Text wrap="truncate" color={palette.composerFg}>
           {promptWidth > 0 && <Text color={editingCustom ? palette.user : fadedColor(composerPrompt, level)} bold={!editingCustom}>{index === 0 ? promptGlyph : ' '.repeat(promptWidth)}</Text>}
           {(() => {
-            if (!inputSelection || inputSelection.end <= line.start || inputSelection.start >= line.end) return line.text;
+            // `[Image #N]` attachment tags read as chips; a click on one opens its preview (`mouse-router.ts`).
+            if (!inputSelection || inputSelection.end <= line.start || inputSelection.start >= line.end) return line.text.split(/(\[Image #\d+\])/).map((part, at) =>
+              at % 2 ? <Text key={at} color={palette.link} backgroundColor={palette.actorPillBg}>{part}</Text> : part);
             const parts = graphemes(line.text), low = Math.max(0, inputSelection.start - line.start), high = Math.min(parts.length, inputSelection.end - line.start);
             return <>{parts.slice(0, low).join('')}<Text color={palette.selectionFg} backgroundColor={palette.selectionBg}>{parts.slice(low, high).join('')}</Text>{parts.slice(high).join('')}</>;
           })()}

@@ -98,6 +98,22 @@ export function resample(source: Raster, crop: Crop, outWidth: number, outHeight
   const outW = Math.max(1, Math.round(outWidth)), outH = Math.max(1, Math.round(outHeight));
   const out = new Uint8ClampedArray(outW * outH * 4), {width, height, data} = source;
   const stepX = crop.width / outW, stepY = crop.height / outH;
+  // Enlarging (100% and beyond): each output pixel takes the source pixel under its centre. Crisp pixels when zoomed in, and several
+  // times cheaper than area coverage, which matters while the lightbox re-encodes on every pan step.
+  // (At exactly 1:1 only when the crop starts on whole pixels: a crop starting mid-pixel still blends the two pixels it straddles.)
+  if ((stepX < 1 || stepX === 1 && Number.isInteger(crop.x)) && (stepY < 1 || stepY === 1 && Number.isInteger(crop.y))) {
+    const columns = new Int32Array(outW);
+    for (let ox = 0; ox < outW; ox++) columns[ox] = Math.min(width - 1, Math.max(0, Math.floor(crop.x + (ox + 0.5) * stepX))) * 4;
+    for (let oy = 0; oy < outH; oy++) {
+      const row = Math.min(height - 1, Math.max(0, Math.floor(crop.y + (oy + 0.5) * stepY))) * width * 4;
+      let index = oy * outW * 4;
+      for (let ox = 0; ox < outW; ox++, index += 4) {
+        const at = row + columns[ox]!;
+        out[index] = data[at]!; out[index + 1] = data[at + 1]!; out[index + 2] = data[at + 2]!; out[index + 3] = data[at + 3]!;
+      }
+    }
+    return {width: outW, height: outH, data: out};
+  }
   // Per output column: the first source column, how many it spans and the coverage weight of each (shared by every output row).
   const spans: {first: number; weights: number[]}[] = [];
   for (let ox = 0; ox < outW; ox++) {

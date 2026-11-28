@@ -15,7 +15,9 @@ import {JOBS_PILL_ID} from '../status/actor-pills.js';
 import {clickNoticeRegion} from './notice-actions.js';
 import {osc52Clipboard} from '../terminal/clipboard.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
-import {cursorAt} from './editor.js';
+import {cursorAt, imageTagAt} from './editor.js';
+import {pastedImageFile} from '../../context/images.js';
+import {pastedImageDir} from '../../kernel/scratchpad.js';
 import type {ShellContext} from './shell-context.js';
 
 /**
@@ -42,7 +44,7 @@ export function locateActor(ctx: ShellContext, ownerId: string): boolean {
 }
 
 export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) => void {
-  const {sessionId, close, focus, scroll, expanded, activePills, activity, activityHeight, anchors, atExpandButton, clearSelection, composerExpanded, contentSelection, copySelection,
+  const {sessionId, surfaces, activeDraft, close, focus, scroll, expanded, activePills, activity, activityHeight, anchors, atExpandButton, clearSelection, composerExpanded, contentSelection, copySelection,
       currentView, demoScene, edgePointer, edgeTimer, edit, editableComposer, exitDeadline, flash, footerHeight, footerLayout,
       footerStatusText, footerStatusY, gesture, hoveredFoldIdRef, hoveredPillRef, hoveredStopRef, hoveredWidgetRef, inputColumns,
       inputDrag, inputHeight, inputKey, inputLayout, inputView, inputY, lastClickRef, lastHoverRef, loginFolded, loginState, menuHeight,
@@ -204,6 +206,9 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         if (editableComposer) {
           if (focus === 'plan') setFocus('input');
           const cursor = cursorAt(inputLayout, inputView.start + event.y - inputY, Math.max(0, event.x - promptWidth));
+          // A click on an `[Image #N]` attachment opens its preview in the lightbox.
+          const tag = imageTagAt(activeDraft.text, cursor), image = tag === undefined ? undefined : pastedImageFile(pastedImageDir(process.cwd(), sessionId), tag);
+          if (image) {clearSelection(); try {surfaces?.openImage(image);} catch {/* another surface is open */} return;}
           inputDrag.current = {key: inputKey, anchor: cursor};
           edit(current => ({text: current.text, cursor, anchor: cursor}));
         } else { setEditingCustom(false); setFocus('input'); }

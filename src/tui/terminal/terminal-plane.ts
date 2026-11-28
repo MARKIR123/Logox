@@ -14,8 +14,15 @@ import {IMAGE_DEBUG, debugLog, imageGraphics, type EncodeSpec} from './image-gra
 /** A picture drawn as Sixel pixels over cells: `x`, `y` are screen cells, `id` names the picture, `spec` what to encode. */
 export interface Placed {readonly id: string; readonly x: number; readonly y: number; readonly cols: number; readonly rows: number; readonly spec: EncodeSpec}
 const sameSpot = (a: Placed, b: Placed): boolean => a.id === b.id && a.x === b.x && a.y === b.y && a.cols === b.cols && a.rows === b.rows && imageGraphics.keyOf(a.spec) === imageGraphics.keyOf(b.spec);
-/** A moved, scrolled or zoomed picture is drawn as pixels only once it has been still this long; the half blocks show meanwhile. */
+/** A scrolled timeline thumbnail is drawn as pixels only once it has been still this long; the half blocks show meanwhile. */
 const SETTLE_MS = 140;
+/** How many recent lightbox views are remembered as candidates for an interim frame while the view keeps changing. */
+const OVERLAY_TRAIL = 16;
+/**
+ * While the lightbox picture is dragged its pixels stay put (a full Sixel frame per pointer step is hundreds of kilobytes that the terminal
+ * repaints visibly): the view under the pointer is encoded in the background and drawn once the pointer has rested this long, or on release.
+ */
+export const DRAG_PAUSE_MS = 120;
 
 /** A segment of a side line; `clock` marks a fixed-width placeholder the plane fills with the time elapsed since that epoch time (ms) each second. */
 export interface SideSegment extends SceneSegment {readonly clock?: number}
@@ -109,8 +116,12 @@ export class TerminalPlane {
   private readonly stopImages: () => void;
   private repaintAfterInk = false;
   private repaintTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The lightbox views asked for since the one on screen, oldest first: while panning or zooming, the newest of them already encoded is drawn. */
+  private overlayTrail: Placed[] = [];
+  /** The picture is being dragged: draw only after `overlayPauseAt` (the pointer resting), see `DRAG_PAUSE_MS`. */
+  private overlayHeld = false;
+  private overlayPauseAt = 0;
   private overlayTimer: ReturnType<typeof setTimeout> | undefined;
-  private overlaySettleAt = 0;
   private thumbSettleAt = 0;
   private thumbTimer: ReturnType<typeof setTimeout> | undefined;
   private lastBg: string | undefined = undefined;
@@ -155,25 +166,39 @@ export class TerminalPlane {
   invalidate(): void {this.previous = undefined; this.previousLines = []; this.previousSide = []; this.shown = []; this.overlayShown = null;}
   /**
    * The lightbox's picture: `null` removes it (its cells are blanked). The picture is drawn after the next Ink write, or when its encoding
-   * lands; Ink keeps painting the half-block cells beneath, which are the fallback and never change while the placement holds.
+   * lands; its cells beneath stay plain card colour, so Ink never repaints over the pixels. `dragging` holds the pixels while the pointer
+   * moves (see `DRAG_PAUSE_MS`); the next call without it draws where the drag ended.
    */
-  setOverlay(placed: Placed | null): void {
-    const before = this.overlayWanted;
+  setOverlay(placed: Placed | null, dragging = false): void {
+    const before = this.overlayWanted, wasHeld = this.overlayHeld;
     this.overlayWanted = placed;
+    this.overlayHeld = Boolean(placed) && dragging;
     if (!placed) {
       // Closed: nothing pending may draw it again, and its rectangle is overwritten with real cells at once (before Ink's next write).
       imageGraphics.cancelLane('overlay');
-      if (this.overlayTimer) clearTimeout(this.overlayTimer);
-      this.overlayTimer = undefined; this.overlaySettleAt = 0;
+      this.overlayTrail = []; this.clearOverlayTimer();
       this.eraseOverlay();
       if (before) this.repaintTimeline();
       return;
     }
+    if (dragging) {
+      // Dragging: start encoding the view under the pointer now (latest wins), draw it only once the pointer rests or is released.
+      this.overlayTrail = [];
+      this.overlayPauseAt = performance.now() + DRAG_PAUSE_MS;
+      imageGraphics.encoded(placed.spec, 'overlay');
+      this.clearOverlayTimer();
+      this.overlayTimer = setTimeout(() => {this.overlayTimer = undefined; this.drawOverlay();}, DRAG_PAUSE_MS + 1);
+      this.overlayTimer.unref?.();
+      return;
+    }
+    if (wasHeld) {this.clearOverlayTimer(); this.overlayTrail = []; this.drawOverlay(); return;} // released: draw where it was let go
     if (before && sameSpot(before, placed)) return;
-    // Zoomed or panned: Ink repaints the half-block cells now (cheap); the pixels follow once the input has been still for a moment.
-    this.overlaySettleAt = before ? performance.now() + SETTLE_MS : 0;
+    // Zoomed or panned: the pixels on screen stay until a newer view is encoded (one encode in flight, the newest waiting), so the picture
+    // follows the pointer at the encoder's pace and never falls back to a blurred stand-in.
+    this.overlayTrail = [...this.overlayTrail.filter(item => !sameSpot(item, placed)), placed].slice(-OVERLAY_TRAIL);
     this.drawOverlay();
   }
+  private clearOverlayTimer(): void {if (this.overlayTimer) clearTimeout(this.overlayTimer); this.overlayTimer = undefined;}
   private eraseOverlay(): void {
     const shown = this.overlayShown;
     this.overlayShown = null;
@@ -204,17 +229,25 @@ export class TerminalPlane {
   private drawOverlay(): void {
     const wanted = this.overlayWanted;
     if (!wanted || !this.active || this.closed || (this.overlayShown && sameSpot(this.overlayShown, wanted))) return;
-    const wait = this.overlaySettleAt - performance.now();
-    if (wait > 0) {
-      if (!this.overlayTimer) {this.overlayTimer = setTimeout(() => {this.overlayTimer = undefined; this.drawOverlay();}, wait + 1); this.overlayTimer.unref?.();}
-      return;
+    if (this.overlayHeld && performance.now() < this.overlayPauseAt) return;
+    let target = wanted, data = imageGraphics.encoded(wanted.spec, 'overlay');
+    if (data === undefined) {
+      // Not ready yet: draw the newest view of this interaction that is (an intermediate step of the drag or zoom), never one older than shown.
+      for (let index = this.overlayTrail.length - 2; index >= 0 && data === undefined; index--) {
+        const candidate = this.overlayTrail[index]!, ready = imageGraphics.cached(candidate.spec);
+        if (ready !== undefined) {target = candidate; data = ready;}
+      }
+      if (data === undefined) return;
     }
-    const data = imageGraphics.encoded(wanted.spec, 'overlay');
-    if (data === undefined) return;
+    this.overlayTrail = this.overlayTrail.slice(this.overlayTrail.indexOf(target) + 1);
+    // A smaller or moved picture would leave pixels behind: blank the old rectangle (in the card's colour) in the same synchronized write.
+    const shown = this.overlayShown, fill = rgb(target.spec.bg, true);
+    const erase = shown && (shown.x !== target.x || shown.y !== target.y || shown.cols !== target.cols || shown.rows !== target.rows)
+      ? Array.from({length: shown.rows}, (_, i) => `\x1b[${shown.y + i + 1};${shown.x + 1}H${reset}${fill}${' '.repeat(shown.cols)}`).join('') + reset : '';
     const began = performance.now();
-    this.write('\x1b[?2026h\x1b7' + `\x1b[${wanted.y + 1};${wanted.x + 1}H` + data + reset + '\x1b8\x1b[?2026l');
-    if (IMAGE_DEBUG) debugLog(`overlay write ${data.length} bytes, ${(performance.now() - began).toFixed(1)} ms`);
-    this.overlayShown = wanted;
+    this.write('\x1b[?2026h\x1b7' + erase + `\x1b[${target.y + 1};${target.x + 1}H` + data + reset + '\x1b8\x1b[?2026l');
+    if (IMAGE_DEBUG) debugLog(`overlay write ${data.length} bytes, ${(performance.now() - began).toFixed(1)} ms${target === wanted ? '' : ' (interim)'}`);
+    this.overlayShown = target;
   }
   beginOutput(): void {this.outputHeld = true; this.cancel();}
   endOutput(): void {this.outputHeld = false; this.flush();}
@@ -288,7 +321,7 @@ export class TerminalPlane {
     return result;
   }
   private cancel(): void {this.cancelAnimation(); if (this.timer) clearTimeout(this.timer); this.timer = undefined; this.queued = false;}
-  dispose(): void {this.closed = true; this.cancel(); this.frame = undefined; this.stopImages(); this.stopFocus(); if (this.overlayTimer) clearTimeout(this.overlayTimer); if (this.thumbTimer) clearTimeout(this.thumbTimer); if (this.repaintTimer) clearTimeout(this.repaintTimer);}
+  dispose(): void {this.closed = true; this.cancel(); this.frame = undefined; this.stopImages(); this.stopFocus(); this.clearOverlayTimer(); if (this.thumbTimer) clearTimeout(this.thumbTimer); if (this.repaintTimer) clearTimeout(this.repaintTimer);}
   flush(): void {
     this.cancel();
     const frame = this.frame;

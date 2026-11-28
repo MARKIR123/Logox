@@ -10,6 +10,7 @@ import {imageState, memoFor, type DecodedImage} from '../terminal/image-source.j
 import {clipLine} from '../terminal/text.js';
 import type {SceneAction, SceneSegment} from './scene.js';
 import type {ToolLine} from './tool-card.js';
+import {pastedImageFile, pastedImageNumbers, pastedImageTag} from '../../context/images.js';
 
 /** The long edge of a thumbnail, in cells. */
 export const THUMB_COLUMNS = 36;
@@ -84,4 +85,14 @@ export function imageThumbnailLines(path: string, messageId: string, innerWidth:
     },
   };
   return [...picture, caption];
+}
+
+/** Preview rows for the `[Image #N]` attachments of a human message: each tag that resolves in `dir` gets its label and a clickable thumbnail. */
+export function pastedImageLines(text: string, dir: string, messageId: string, innerWidth: number): ToolLine[] {
+  return pastedImageNumbers(text).flatMap(number => {
+    const path = pastedImageFile(dir, number);
+    if (!path) return [];
+    const thumb = imageThumbnailLines(path, `${messageId}-pasted-${number}`, innerWidth);
+    return thumb.length ? [{segments: [{text: pastedImageTag(number), color: palette.link}]}, ...thumb] : [];
+  });
 }

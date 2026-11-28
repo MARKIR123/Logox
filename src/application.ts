@@ -32,7 +32,7 @@ import {UsageLedger} from './context/usage.js';
 import {ContextManager} from './context/manager.js';
 import {createAgent} from './kernel/agent.js';
 import {cacheLifetimeMs, roleCacheRetention} from './providers/cache.js';
-import {getScratchpadDir, ensureScratchpadDir} from './kernel/scratchpad.js';
+import {getScratchpadDir, ensureScratchpadDir, pastedImageDir} from './kernel/scratchpad.js';
 import {ProviderRegistry} from './providers/registry.js';
 import {LoginFlow} from './providers/login.js';
 import {askPreferredName} from './providers/login-wizard.js';
@@ -121,7 +121,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const initialSelection = registry.selection();
   const commands = new AbortController();
   const store = new RuntimeStore(), journal = new Journal(join(stateDir, 'sessions'));
-  const deliveries = new DeliveryQueue(session, journal);
+  const deliveries = new DeliveryQueue(session, journal, pastedImageDir(cwd, session));
   const resources = extensions.resources;
   const systems = new SystemHistory(session, store, journal, options.isPersistent);
   const statusbar = options.statusbar ?? new StatusbarPreferences(options.statusbarPath ?? join(options.resourceOptions?.home ?? homedir(), '.logox', 'statusbar.json'));

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {parseArgs} from 'node:util';
 import {renderTerminal} from './tui/terminal/terminal.js';
+import {win32InputModeWanted} from './tui/terminal/win32-input.js';
 import {createDemo} from './demo.js';
 import {createApplication} from './application.js';
 import {loadConfig} from './config/config.js';
@@ -110,6 +111,8 @@ async function main(): Promise<void> {
   const instance = renderTerminal(demo ? <App store={demo.store} sessionId={values.session ?? 'demo'} demoScene scenario={demo.scenario}
     onSubmit={demo.submit} onDraft={demo.noteDraft} onCancel={demo.cancel} onClose={demo.close} registerInterrupt={registerInterrupt}/> : <ApplicationStage application={application!} registerInterrupt={registerInterrupt}/>, {
     alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false,
+    // Shift+Enter needs a terminal that reports modifiers on Enter: the kitty protocol where the terminal answers its query, win32 input records on Windows (`useTerminalInput`).
+    ...(win32InputModeWanted() ? {} : {kittyKeyboard: {mode: 'auto' as const, flags: ['disambiguateEscapeCodes' as const]}}),
   });
   const stop = () => {void runtime.close().finally(() => instance.unmount());};
   const interrupt = () => {for (const handler of interrupts) handler();};

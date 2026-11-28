@@ -5,12 +5,15 @@ import type {useStdin, useStdout} from 'ink';
 import {FocusReportFilter, FOCUS_REPORTING_OFF, FOCUS_REPORTING_ON} from './focus.js';
 import {parseSgrMouse, type SgrMouseEvent} from './mouse.js';
 import {imageGraphics} from './image-graphics.js';
+import {WIN32_INPUT_MODE_OFF, WIN32_INPUT_MODE_ON, Win32InputTranslator, win32InputModeWanted} from './win32-input.js';
 
 export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], stdout: ReturnType<typeof useStdout>['stdout'],
   mouseHandlerRef: MutableRefObject<(event: SgrMouseEvent) => void>, foldTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>): void {
   useEffect(() => {
     if (!stdin) return;
-    stdout?.write('\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[2 q' + FOCUS_REPORTING_ON);
+    // On Windows the keys arrive as win32 input records (the only encoding that reports Shift+Enter there) and are translated back to VT.
+    const win32 = stdin === process.stdin && process.stdin.isTTY && !process.env['NODE_TEST_CONTEXT'] && win32InputModeWanted() ? new Win32InputTranslator() : undefined;
+    stdout?.write('\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[2 q' + FOCUS_REPORTING_ON + (win32 ? WIN32_INPUT_MODE_ON : ''));
     const originalRead = stdin.read.bind(stdin);
     let carry = '';
     const focusFilter = new FocusReportFilter();
@@ -20,7 +23,9 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
       for (;;) {
         const chunk = originalRead(size);
         if (chunk === null || chunk === undefined) return chunk;
-        const raw = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        const received = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+        const raw = win32 ? win32.push(received) : received;
+        if (raw === '') continue;
         const text = carry + raw;
         const events = parseSgrMouse(text);
         for (let i = 0; i < events.length; i++) {
@@ -35,7 +40,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
         // Replies to the image capability probe (Device Attributes, cell size) also never reach the key parser.
         let cleaned = raw;
         try {cleaned = focusFilter.push(imageGraphics.feed(raw));} catch {cleaned = raw;}
-        if (cleaned === raw) return chunk;
+        if (cleaned === received) return chunk;
         if (cleaned === '') continue;
         return (typeof chunk === 'string' ? cleaned : Buffer.from(cleaned)) as typeof chunk;
       }
@@ -45,7 +50,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
     return () => {
       if (foldTimerRef.current) clearTimeout(foldTimerRef.current);
       stdin.read = originalRead;
-      stdout?.write('\x1b[0 q\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l' + FOCUS_REPORTING_OFF);
+      stdout?.write((win32 ? WIN32_INPUT_MODE_OFF : '') + '\x1b[0 q\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l' + FOCUS_REPORTING_OFF);
     };
   }, [stdin, stdout]);
 }

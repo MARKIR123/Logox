@@ -20,6 +20,11 @@ export function getScratchpadDir(cwd: string, sessionId: string): string {
  * Returns one actor's private working directory inside the session scratchpad: <session tree>/<actorId>/.
  * Actors write here so concurrent scripts never collide on a file name.
  */
+/** Where the composer keeps images the human pasted or dropped, as `image-<N>.<ext>`; `[Image #N]` in a message names one (`src/context/images.ts`). */
+export function pastedImageDir(cwd: string, sessionId: string): string {
+  return join(getScratchpadDir(cwd, sessionId), 'pasted');
+}
+
 export function getActorScratchpadDir(cwd: string, sessionId: string, actorId: string): string {
   return join(getScratchpadDir(cwd, sessionId), actorId.replace(/[^\w.-]/g, '_') || 'actor');
 }

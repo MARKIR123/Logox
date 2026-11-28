@@ -178,17 +178,19 @@ async function withReadyImage<T>(run: (image: Extract<Awaited<ReturnType<typeof 
 const sixelWrites = (writes: readonly string[]) => writes.filter(text => text.includes('\x1bP0;1;0q'));
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
-test('zoom and pan: pixels are drawn once after the input settles, and an encode that a newer one replaced is never drawn', async () => {
+test('zoom and pan: the picture follows the input with interim frames, never steps back to an older view, and ends on the newest', async () => {
   await withReadyImage(async (image, writes, plane) => {
     const at = (i: number) => ({id: 'lb', x: 4, y: 2, cols: 16, rows: 4, spec: {image, crop: {x: i, y: 0, width: 64, height: 32}, outWidth: 128 - i, outHeight: 64, bg: '#202020'}});
+    const widths = () => sixelWrites(writes).map(text => decodeSixel(text.slice(text.indexOf('\x1bP'))).width);
     plane.setOverlay(at(0));
     await waitFor(async () => sixelWrites(writes).length, count => count === 1, {timeoutMs: 10000, label: 'the first picture'});
     for (let i = 1; i <= 12; i++) {plane.setOverlay(at(i)); await pause(10);}
-    assert.equal(sixelWrites(writes).length, 1, 'no pixels are written while the input keeps coming (the half blocks carry the interaction)');
-    await waitFor(async () => sixelWrites(writes).length, count => count === 2, {timeoutMs: 10000, label: 'the settled picture'});
+    await waitFor(async () => widths().at(-1), width => width === 128 - 12, {timeoutMs: 10000, label: 'the newest view'});
     await pause(300);
-    assert.equal(sixelWrites(writes).length, 2, 'exactly one write after the burst');
-    assert.equal(decodeSixel(sixelWrites(writes)[1]!.slice(sixelWrites(writes)[1]!.indexOf('\x1bP'))).width, 128 - 12, 'and it is the newest view, not an older one');
+    const drawn = widths();
+    assert.equal(drawn.at(-1), 128 - 12, 'the last picture is the newest view');
+    assert.ok(drawn.every((width, index) => index === 0 || width < drawn[index - 1]!), 'each picture is newer than the one before: ' + drawn.join(','));
+    assert.ok(drawn.length <= 13, 'at most one picture per view, and nothing after the newest');
   });
 });
 
@@ -254,5 +256,38 @@ test('closing the lightbox repaints the timeline underneath in the same moment, 
     assert.ok(last.length >= 1 && shown(last.slice(-1)), 'the write after Ink\'s close frame carries the timeline text again');
     const repainted = last.at(-1)!;
     assert.ok([...repainted.matchAll(/\x1b\[(\d+);1H/g)].length >= rows.length, 'every row of the timeline is written, not only the changed ones');
+  });
+});
+
+test('a picture that shrinks or moves blanks its old rectangle in the card colour within the same synchronized write', async () => {
+  await withReadyImage(async (image, writes, plane) => {
+    const spec = {image, crop: {x: 0, y: 0, width: 128, height: 64}, outWidth: 128, outHeight: 64, bg: '#202020'};
+    plane.setOverlay({id: 'lb', x: 4, y: 2, cols: 16, rows: 4, spec});
+    await waitFor(async () => sixelWrites(writes).length, count => count === 1, {timeoutMs: 10000, label: 'the picture'});
+    plane.setOverlay({id: 'lb', x: 6, y: 3, cols: 8, rows: 2, spec: {...spec, outWidth: 64, outHeight: 32}});
+    await waitFor(async () => sixelWrites(writes).length, count => count === 2, {timeoutMs: 10000, label: 'the smaller picture'});
+    const write = sixelWrites(writes)[1]!;
+    assert.ok(write.startsWith('\x1b[?2026h') && write.endsWith('\x1b[?2026l'), 'one synchronized write');
+    assert.equal([...write.matchAll(/\x1b\[\d+;5H/g)].length, 4, 'every row of the old rectangle is blanked');
+    assert.ok(write.includes('\x1b[48;2;32;32;32m' + ' '.repeat(16)), 'in the card colour');
+    assert.ok(write.indexOf(' '.repeat(16)) < write.indexOf('\x1bP'), 'before the new pixels');
+  });
+});
+
+test('dragging holds the pixels while the pointer moves, draws the view under it once it rests, and draws the final view on release', async () => {
+  await withReadyImage(async (image, writes, plane) => {
+    const at = (i: number) => ({id: 'lb', x: 4, y: 2, cols: 16, rows: 4, spec: {image, crop: {x: i, y: 0, width: 64, height: 32}, outWidth: 128 - i, outHeight: 64, bg: '#202020'}});
+    const widths = () => sixelWrites(writes).map(text => decodeSixel(text.slice(text.indexOf('\x1bP'))).width);
+    plane.setOverlay(at(0));
+    await waitFor(async () => sixelWrites(writes).length, count => count === 1, {timeoutMs: 10000, label: 'the first picture'});
+    for (let i = 1; i <= 8; i++) {plane.setOverlay(at(i), true); await pause(20);}
+    assert.deepEqual(widths(), [128], 'nothing is drawn while the pointer keeps moving');
+    await waitFor(async () => widths().length, count => count === 2, {timeoutMs: 10000, label: 'the rested view'});
+    assert.equal(widths()[1], 128 - 8, 'a resting pointer shows the view under it, with the button still held');
+    for (let i = 9; i <= 12; i++) {plane.setOverlay(at(i), true); await pause(5);}
+    plane.setOverlay(at(12));
+    await waitFor(async () => widths().at(-1), width => width === 128 - 12, {timeoutMs: 10000, label: 'the released view'});
+    await pause(300);
+    assert.deepEqual(widths(), [128, 120, 116], 'the release draws exactly the final view, nothing in between');
   });
 });

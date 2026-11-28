@@ -7,7 +7,8 @@ import type {AutomaSwarm} from '../runtime/contracts.js';
 import {randomUUID} from 'node:crypto';
 import {RuntimeStore} from '../runtime/store.js';
 import {immutable, type InteractionInput, type InteractionOutcome, type Step, type TaskProgressSnapshot, type TaskOriginData} from '../runtime/contracts.js';
-import {repairToolResults, type ModelMessage, type TurnUsage} from '../runtime/messages.js';
+import {repairToolResults, type ImageBlock, type ModelMessage, type TurnUsage} from '../runtime/messages.js';
+import {loadReferencedImages} from '../context/images.js';
 import {summarizeRound, type RoundRecord, type RoundSummary, type RoundStatus} from '../context/contracts.js';
 import {omitInternalToolPairs, type TaskDelivery} from '../context/round-memory.js';
 import {storedMessage, type HistoryEntry, type HistoryStore, type RoundPlacement, type TaskCheckpoint} from '../store/journal.js';
@@ -78,6 +79,8 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   readonly activityId: string;
   readonly ownerId: Id;
   readonly history: readonly HistoryEntry[];
+  /** Images the prompt of this run references (human input only); the kernel sends them with the prompt. */
+  readonly promptImages?: readonly ImageBlock[];
   readonly reviewMessages?: () => readonly ModelMessage[];
   readonly signal: AbortSignal;
   /** Why this run is being stopped, once it is (`user` for Esc / Ctrl+C, `director_cancel` for CancelActor). */
@@ -576,7 +579,9 @@ export class EnsembleRuntime<Id extends string> {
       joined = await this.joinedRound(ownerId, kind, origin);
       const opensRound = roundEffect([], this.sessionId, ownerId, kind) !== 'aside';
       const keepLast = opensRound && !isDirector(ownerId) && !!await this.sameRootRound(ownerId, origin);
-      await this.history.append({version: 1, ...identity, source, inputKind: origin.inputKind ?? 'unknown', role: 'user', text: prompt, message: {role: 'user', text: prompt}, ...(joined ? {roundId: joined} : {})});
+      // Human input keeps the images it references (`[image: <path>]`) on the ledger, so resume and later requests send them again.
+      const promptImages = origin.inputKind === 'human' ? await loadReferencedImages(prompt, this.deliveries.pastedImages) : undefined;
+      await this.history.append({version: 1, ...identity, source, inputKind: origin.inputKind ?? 'unknown', role: 'user', text: prompt, message: promptImages ? {role: 'user', text: prompt, images: promptImages} : {role: 'user', text: prompt}, ...(joined ? {roundId: joined} : {})});
       signal.throwIfAborted();
       const authorization = [...origin.authorization ?? [], ...entries.filter(entry => entry.role === 'user' && inputKind(entry) === 'human').map(entry => entry.text),
         ...(origin.inputKind === 'human' ? [prompt] : [])].slice(-8);
@@ -590,7 +595,7 @@ export class EnsembleRuntime<Id extends string> {
         return received.messages;
       };
       context = {
-        ...identity, ...origin, source, history: entries, signal,
+        ...identity, ...origin, source, history: entries, signal, ...(promptImages ? {promptImages} : {}),
         drainInbox: drain,
         humanInputs: () => authorization,
         hasPendingInbox: () => this.deliveries.pending(ownerId, activityId).some(item => !item.deferredUntilHuman),

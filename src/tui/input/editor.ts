@@ -146,3 +146,10 @@ export function moveToLineEdge(draft: Draft, end: boolean, columns: number): Dra
   return {text: draft.text, cursor: end ? cursorAt(layout, layout.cursorRow, Infinity) : row.start};
 }
 
+
+/** The number of the `[Image #N]` tag the grapheme at `index` belongs to, or undefined. */
+export function imageTagAt(text: string, index: number): number | undefined {
+  const offset = graphemes(text).slice(0, index).join('').length;
+  for (const match of text.matchAll(/\[Image #(\d+)\]/g)) if (offset >= match.index && offset < match.index + match[0].length) return Number(match[1]);
+  return undefined;
+}

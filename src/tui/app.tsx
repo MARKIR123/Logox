@@ -37,7 +37,8 @@ import {draftSelection, emptyDraft, inputViewport, insert, layoutInput, selected
 import type {SceneRow, SceneAction} from './timeline/scene.js';
 import {timelineRows, viewport, type Anchor, type Row} from './timeline/viewport.js';
 import {timelineView} from './timeline/timeline-overlay.js';
-import {osc52Clipboard} from './terminal/clipboard.js';
+import {osc52Clipboard, pasteClipboard, pastedImagePath, stagePastedImage} from './terminal/clipboard.js';
+import {pastedImageDir} from '../kernel/scratchpad.js';
 import {selectionRange, selectionInViewport, type ContentSelection} from './timeline/selection.js';
 import {getInteractionUI} from '../tools/ui-registry.js';
 import {subscribeTheme, themeRevision} from '../config/theme-palette.js';
@@ -504,7 +505,15 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const subscribeMouse = useMemo<MouseSubscriber>(() => handler => {mouseListeners.current.add(handler); return () => {mouseListeners.current.delete(handler);};}, []);
   useTerminalInput(stdin, stdout, mouseHandlerRef, foldTimerRef);
 
-  usePaste(text => {exitDeadline.current = 0; if (composerExpanded) return; setNotice(''); setComposerBlurred(false); if ((!loginState || loginFolded) && !surface) edit(current => insert(current, text));});
+  // A paste that is exactly one local image file (a file dropped on the terminal) becomes an `[Image #N]` tag that sends the image along; an empty
+  // paste (what some terminals send for Ctrl+V when the clipboard holds only an image) reads the clipboard itself.
+  usePaste(text => {exitDeadline.current = 0; if (composerExpanded) return; setNotice(''); setComposerBlurred(false); if ((!loginState || loginFolded) && !surface) {
+    const add = (value: string) => edit(current => insert(current, value)), dir = pastedImageDir(process.cwd(), sessionId);
+    const image = pastedImagePath(text);
+    if (image) void stagePastedImage(image, dir).then(add, () => add(text));
+    else if (text) add(text);
+    else pasteClipboard(dir, add, (message, tone) => flash(message, 2500, tone));
+  }});
   const shell: ShellContext = {
     store, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
     activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldIds, foldActivityId, cardCursor,

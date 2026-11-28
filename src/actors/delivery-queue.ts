@@ -5,6 +5,7 @@ import {immutable, type TaskOriginData} from '../runtime/contracts.js';
 import {DIRECTOR_RESULTS_READY} from '../prompts/runtime/director.js';
 import {steeredModelText} from '../prompts/runtime/interruption.js';
 import {inputMessage} from '../runtime/provenance.js';
+import {loadReferencedImages} from '../context/images.js';
 import type {ModelMessage} from '../runtime/messages.js';
 import type {HistoryStore, TaskCheckpoint} from '../store/journal.js';
 
@@ -15,7 +16,8 @@ export class DeliveryQueue {
   private records: readonly Delivery[] = [];
   private loaded = false;
   private tail: Promise<void> = Promise.resolve();
-  constructor(readonly sessionId: string, private readonly history: HistoryStore) {}
+  /** `pastedImages`: the session's pasted-image directory, where human `[Image #N]` references resolve (`src/kernel/scratchpad.ts:pastedImageDir`). */
+  constructor(readonly sessionId: string, private readonly history: HistoryStore, readonly pastedImages?: string) {}
   snapshot(): readonly Delivery[] {return this.records;}
   pending(ownerId: string, activityId?: string): readonly Delivery[] {
     return this.records.filter(item => item.status === 'pending' && !item.hold && item.ownerId === ownerId &&
@@ -104,9 +106,10 @@ export class DeliveryQueue {
         const text = human ? first.text : body;
         // The ledger stores exactly what the model saw (notice included) so resume reproduces it; the timeline strips the notice with `steeredText()`.
         const modelText = human ? steeredModelText(text) : text;
+        const images = human ? await loadReferencedImages(text, this.pastedImages) : undefined;
         await this.history.append({version: 1, sessionId: this.sessionId, ownerId, activityId, source, inputKind: kind,
-          role: 'user', text: modelText, message: {role: 'user', text: modelText}, deliveryIds: group.map(item => item.id)});
-        messages.push(inputMessage(modelText, {ownerId, source, inputKind: kind}));
+          role: 'user', text: modelText, message: images ? {role: 'user', text: modelText, images} : {role: 'user', text: modelText}, deliveryIds: group.map(item => item.id)});
+        messages.push(inputMessage(modelText, {ownerId, source, inputKind: kind}, images));
       }
       const ids = new Set(selected.map(item => item.id));
       const deliveredAt = Math.max(Date.now(), ...this.records.map(item => (item.deliveredAt ?? 0) + 1));
