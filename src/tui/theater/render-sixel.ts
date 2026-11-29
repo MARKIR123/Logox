@@ -1,0 +1,100 @@
+import {imageGraphics, type EncodeSpec} from '../terminal/image-graphics.js';
+import {parseHex} from '../terminal/image-raster.js';
+import type {DecodedImage} from '../terminal/image-source.js';
+import type {Placed, SideSegment} from '../terminal/terminal-plane.js';
+import type {Pose} from './director.js';
+import type {ActorView, StageFrame, StageGeometry} from './layout.js';
+import {renderStage, stagePalette, type SpritePixels} from './render-halfblock.js';
+
+type Sprite = ReturnType<SpritePixels>;
+type Facing = ActorView['facing'];
+type Views = Partial<Record<Facing, DecodedImage>>;
+interface Assets {
+  readonly background: string;
+  readonly bySprite: WeakMap<Sprite, Views>;
+  readonly byPixels: Map<string, Views>;
+}
+const sources = new WeakMap<SpritePixels, Assets>();
+
+// The director's frame is a clock tick. Looping and held frames must share the same DecodedImage
+// even when the art provider returns a fresh array: imageGraphics keys the encoding by image identity.
+function imageFor(pixels: SpritePixels, sprite: Sprite, facing: Facing, background: string): DecodedImage {
+  let assets = sources.get(pixels);
+  if (assets?.background !== background) {
+    assets = {background, bySprite: new WeakMap(), byPixels: new Map()};
+    sources.set(pixels, assets);
+  }
+  const {width, height} = sprite;
+  let views = assets.bySprite.get(sprite);
+  if (!views) {
+    const key = width + 'x' + height + ':' + sprite.pixels.join(',');
+    views = assets.byPixels.get(key) ?? {};
+    assets.byPixels.set(key, views);
+    assets.bySprite.set(sprite, views);
+  }
+  const known = views[facing];
+  if (known) return known;
+  const data = new Uint8Array(width * height * 4);
+  const colors = new Map<string, ReturnType<typeof parseHex>>();
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const color = sprite.pixels[y * width + (facing === 1 ? x : width - 1 - x)] ?? background;
+    let rgb = colors.get(color);
+    if (!rgb) {rgb = parseHex(color); colors.set(color, rgb);}
+    data.set([rgb.r, rgb.g, rgb.b, 255], (y * width + x) * 4);
+  }
+  const raster = {width, height, data};
+  return views[facing] = {width, height, format: 'png', raster, mip: raster};
+}
+
+function spriteSpec(image: DecodedImage, cols: number, rows: number, cell: StageGeometry['cell'], bg: string): EncodeSpec {
+  return {image, crop: {x: 0, y: 0, width: image.width, height: image.height}, outWidth: cols * cell.width, outHeight: rows * cell.height, bg};
+}
+
+export function renderSixel(frame: StageFrame, geometry: StageGeometry, origin: {readonly x: number; readonly y: number},
+  background: string, pixels: SpritePixels): {readonly lines: (readonly SideSegment[])[]; readonly sprites: Placed[]} {
+  const sprites: Placed[] = [];
+  for (const actor of frame.actors) {
+    const box = geometry.spriteCells(actor.art);
+    const x = Math.max(0, actor.x), top = geometry.rows - box.rows, y = Math.max(1, top);
+    const cols = Math.min(geometry.cols, actor.x + box.cols) - x, rows = geometry.rows - y;
+    if (cols <= 0 || rows <= 0) continue;
+    const image = imageFor(pixels, pixels(actor.art, actor.pose, actor.frame), actor.facing, background);
+    const spec = spriteSpec(image, cols, rows, geometry.cell, background);
+    const crop = {x: (x - actor.x) * image.width / box.cols, y: (y - top) * image.height / box.rows,
+      width: cols * image.width / box.cols, height: rows * image.height / box.rows};
+    sprites.push({id: `theater:${actor.id}:${actor.pose}:${actor.frame}`, x: origin.x + x, y: origin.y + y, cols, rows, spec: {...spec, crop}});
+  }
+  return {lines: renderStage(frame, geometry, stagePalette(background)), sprites};
+}
+
+const warming = new Map<string, EncodeSpec>();
+let unsubscribe: (() => void) | undefined;
+function warmNext(): void {
+  for (const [key, spec] of warming) {
+    if (imageGraphics.encoded(spec, 'theater') === undefined) return;
+    warming.delete(key);
+  }
+  unsubscribe?.();
+  unsubscribe = undefined;
+}
+
+/** Bind pixels to this size just as for renderSixel. The art catalogue supplies the pose lengths and the layout supplies
+ * the cell footprint. Feed both facings to the latest-wins lane one at a time so it cannot discard the middle frames. */
+export function prewarmSprites(arts: readonly string[], size: StageGeometry['size'], cell: StageGeometry['cell'], background: string,
+  pixels: SpritePixels, spriteCells: StageGeometry['spriteCells'],
+  poseLengths: (art: string, size: StageGeometry['size']) => Readonly<Partial<Record<Pose, number>>>): void {
+  for (const art of arts) {
+    const {cols, rows} = spriteCells(art);
+    if (cols <= 0 || rows <= 0) continue;
+    const poses = poseLengths(art, size);
+    for (const pose of Object.keys(poses) as Pose[]) for (let frame = 0; frame < poses[pose]!; frame++) {
+      const sprite = pixels(art, pose, frame);
+      for (const facing of [1, -1] as const) {
+        const spec = spriteSpec(imageFor(pixels, sprite, facing, background), cols, rows, cell, background);
+        if (imageGraphics.cached(spec) === undefined) warming.set(imageGraphics.keyOf(spec), spec);
+      }
+    }
+  }
+  unsubscribe ??= imageGraphics.subscribe(warmNext);
+  warmNext();
+}

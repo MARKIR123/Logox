@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import test, {after} from 'node:test';
+import type {ActorView, StageFrame, StageGeometry} from '../src/tui/theater/layout.js';
+import {renderHalfBlock, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
+import {prewarmSprites, renderSixel} from '../src/tui/theater/render-sixel.js';
+import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
+import {TerminalPlane, type PlaneBand, type SideSegment} from '../src/tui/terminal/terminal-plane.js';
+import {decodeSixel} from './sixel-decode.js';
+import {waitFor} from './wait-for.js';
+
+const colors = {stage: '#202020', floor: '#303030', light: '#454545', bubble: '#cccccc', text: '#aaaaaa'};
+after(() => imageGraphics.dispose());
+const geometry: StageGeometry = {cols: 20, rows: 4, size: 'mini', cell: {width: 4, height: 8}, spriteCells: () => ({cols: 2, rows: 1})};
+const actor: ActorView = {id: 'techne', art: 'techne', color: '#ff0000', pose: 'idle', frame: 0, x: 4, facing: 1};
+const pixels: SpritePixels = (_art, _pose, frame) => ({width: 2, height: 2, pixels: [frame % 2 ? '#0000ff' : '#ff0000', null, '#00ff00', '#ffffff']});
+const stage = (view = actor): StageFrame => ({actors: [view], props: [], hidden: 0});
+const sixel = (view = actor) => renderSixel(stage(view), geometry, {x: 0, y: 6}, colors.stage, pixels);
+const textOf = (row: readonly SideSegment[]) => row.map(segment => segment.text).join('');
+const cellAt = (row: readonly SideSegment[], x: number) => row.flatMap(segment => [...segment.text].map(text => ({...segment, text})))[x];
+
+test('half blocks draw a sprite, mirror its facing and clip it at the wing', () => {
+  const draw = (view: ActorView) => renderHalfBlock(stage(view), geometry, colors, pixels)[3]!;
+  assert.deepEqual(cellAt(draw(actor), 4), {text: '▀', color: '#ff0000', bg: '#00ff00'});
+  assert.deepEqual(cellAt(draw(actor), 5), {text: '▀', color: colors.stage, bg: '#ffffff'});
+  assert.deepEqual(cellAt(draw({...actor, facing: -1, x: -1}), 0), cellAt(draw(actor), 4));
+  assert.equal(textOf(draw({...actor, x: 19})).length, 20);
+});
+
+test('the bubble sits on row 0 and the spotlight narrows towards the top', () => {
+  const frame = {...stage({...actor, bubble: 'Well played.'}), spotlight: {x: 1, width: 10}};
+  const lines = renderHalfBlock(frame, geometry, colors, pixels);
+  assert.equal(lines.length, geometry.rows);
+  assert.match(textOf(lines[0]!), /Well played\./);
+  assert.equal(cellAt(lines[1]!, 1)?.bg, colors.stage);
+  assert.equal(cellAt(lines[1]!, 5)?.bg, colors.light);
+});
+
+test('full-height actors leave their cards, speech and status marks visible in both backends', () => {
+  const compact = {...geometry, cols: 34, rows: 4, spriteCells: () => ({cols: 4, rows: 3})};
+  const frame: StageFrame = {actors: [{...actor, x: 10, bubble: 'Your part.'}, {...actor, id: 'guest', x: 24, mark: '!'}],
+    props: [{kind: 'card', x: 12, y: 1, color: actor.color}], hidden: 0};
+  for (const lines of [renderHalfBlock(frame, compact, colors, pixels), renderSixel(frame, compact, {x: 0, y: 0}, colors.stage, pixels).lines]) {
+    const top = textOf(lines[0]!);
+    assert.ok(top.includes('Your part.') && top.includes('▤') && top.includes('!'), top);
+    assert.equal(top.length, compact.cols);
+  }
+});
+
+test('sixel lines leave sprite cells blank and placements use absolute cells and real pixels', () => {
+  const {lines, sprites} = sixel();
+  assert.equal(textOf(lines[3]!).slice(4, 6), '  ');
+  assert.equal(sprites.length, 1);
+  const {spec, ...spot} = sprites[0]!;
+  assert.deepEqual(spot, {id: 'theater:techne:idle:0', x: 4, y: 9, cols: 2, rows: 1});
+  assert.deepEqual([spec.outWidth, spec.outHeight], [8, 8]);
+  assert.equal(imageGraphics.keyOf(sixel({...actor, frame: 100}).sprites[0]!.spec), imageGraphics.keyOf(spec));
+  const clipped = sixel({...actor, facing: -1, x: -1}).sprites[0]!;
+  assert.deepEqual([clipped.x, clipped.cols, clipped.spec.crop.x, clipped.spec.crop.width], [0, 1, 1, 1]);
+});
+
+const base = {rows: [], width: 20, height: 6, start: 0, selection: null};
+async function withBand(run: (plane: TerminalPlane, writes: string[], show: (x: number) => void) => Promise<void>) {
+  const writes: string[] = [];
+  const plane = new TerminalPlane(chunk => writes.push(chunk));
+  const show = (x: number) => {
+    const band: PlaneBand = {y: 6, width: 20, height: 4, animate: () => ({...sixel({...actor, x}), busy: false})};
+    plane.present({...base, band});
+    plane.flush();
+  };
+  imageGraphics.configure({protocol: 'sixel', cell: geometry.cell});
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    show(4);
+    await waitFor(() => writes.join('').includes('\x1bP'), Boolean, {label: 'first sprite'});
+    writes.length = 0;
+    await run(plane, writes, show);
+  } finally {
+    plane.dispose();
+    imageGraphics.configure({protocol: 'halfblock'});
+  }
+}
+const plain = (write: string) => write.replace(/\x1b\[[\d;]*m/g, '');
+
+test('band sprites move without trails in a single synchronized write', async () => {
+  await withBand(async (_plane, writes, show) => {
+    show(5);
+    assert.equal(writes.length, 1);
+    const output = plain(writes[0]!);
+    assert.ok(output.startsWith('\x1b[?2026h') && output.endsWith('\x1b[?2026l'));
+    assert.match(output, /\x1b\[10;5H \x1b/);
+    assert.match(output, /\x1b\[10;6H\x1bP/);
+    assert.ok(!output.includes('\x1b[10;1H'), 'the rest of the row stays on screen');
+  });
+});
+
+test('band covered: hiding or dropping the band clears pixels and presenting redraws from cache', async () => {
+  await withBand(async (plane, writes, show) => {
+    for (const hide of [() => plane.hide(), () => {plane.present(base); plane.flush();}]) {
+      hide();
+      assert.match(plain(writes.join('')), /\x1b\[10;1H {20}|\x1b\[10;5H {2}/);
+      writes.length = 0;
+      show(4);
+      assert.match(plain(writes.join('')), /\x1b\[10;5H\x1bP/);
+      writes.length = 0;
+    }
+  });
+});
+
+test('a cold frame holds the old pixels until the synchronized replacement is ready', async () => {
+  await withBand(async (plane, writes) => {
+    const band: PlaneBand = {y: 6, width: 20, height: 4, animate: () => ({...sixel({...actor, frame: 1, x: 5}), busy: false})};
+    plane.present({...base, band});
+    plane.flush();
+    assert.ok(writes.every(chunk => !plain(chunk).includes('\x1b[10;5H')), 'the outgoing column stays until the replacement arrives');
+    await waitFor(() => writes.find(chunk => chunk.includes('\x1bP')), Boolean, {label: 'replacement sprite'});
+    assert.match(plain(writes.at(-1)!), /\x1b\[10;5H[^\x1b]\x1b\[10;6H\x1bP/);
+  });
+});
+
+test('the band restores its pixels after Ink erases from a screen row', async () => {
+  await withBand(async (plane, writes) => {
+    plane.beginOutput();
+    plane.afterInkWrite('\x1b[7;1H\x1b[J');
+    plane.endOutput();
+    assert.match(plain(writes.join('')), /\x1b\[10;5H\x1bP/);
+  });
+});
+
+test('band animation wakes without timeline activity and stops when the strip is still', async () => {
+  const writes: string[] = [];
+  const plane = new TerminalPlane(text => writes.push(text));
+  let ticks = 0;
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    plane.present({...base, band: {y: 6, height: 1, width: 2, animate: (_now, motion) => {
+      assert.equal(motion, true);
+      ticks++;
+      return {lines: [[{text: String(ticks)}]], sprites: [], busy: ticks < 2};
+    }}});
+    plane.flush();
+    await waitFor(() => ticks, count => count === 2, {label: 'band clock'});
+    assert.equal(writes.length, 2);
+  } finally {plane.dispose();}
+});
+
+test('prewarm encodes each frame once and rendering reuses both directions', async () => {
+  imageGraphics.clear();
+  let encodes = 0;
+  const stop = imageGraphics.subscribe(() => {encodes++;});
+  try {
+    const warm = () => prewarmSprites(['techne'], 'mini', geometry.cell, colors.stage, pixels, geometry.spriteCells, () => ({idle: 2}));
+    warm();
+    warm();
+    for (const frame of [0, 1]) for (const facing of [1, -1] as const) {
+      const {spec} = sixel({...actor, frame, facing}).sprites[0]!;
+      const data = await waitFor(() => imageGraphics.cached(spec), value => value !== undefined, {label: 'prewarmed frame'});
+      const decoded = decodeSixel(data!);
+      assert.deepEqual(decoded.pixels[facing === 1 ? 0 : 7], frame ? [0, 0, 255] : [255, 0, 0]);
+    }
+    warm();
+    assert.equal(encodes, 4, 'two frames in each direction, reused across repeated prewarm and render calls');
+  } finally {stop();}
+});

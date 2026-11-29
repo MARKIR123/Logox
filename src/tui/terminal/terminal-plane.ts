@@ -32,7 +32,14 @@ export interface PlaneSide {
   /** A short animation (the team stage's pulse): the lines for the plane's clock `now`, and whether it still runs; the plane asks again on its animation frame until `busy` is false. `motion` is the reduced-motion setting. */
   readonly animate?: (now: number, motion: boolean) => {readonly lines: readonly (readonly SideSegment[])[]; readonly busy: boolean};
 }
-export interface PlaneFrame {readonly rows: readonly Row[]; readonly start: number; readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean}
+/** A band below the history. Both its top and its sprite placements use zero-based screen coordinates. */
+export interface PlaneBand {
+  readonly y: number; readonly height: number; readonly width: number;
+  readonly animate: (now: number, motion: boolean) => {
+    readonly lines: readonly (readonly SideSegment[])[]; readonly sprites: readonly Placed[]; readonly busy: boolean;
+  };
+}
+export interface PlaneFrame {readonly rows: readonly Row[]; readonly start: number; readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly band?: PlaneBand | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean}
 export interface PlaneMetrics {readonly renderTime: number; readonly scrolled: number; readonly paintedRows: number}
 const reset = '\x1b[0m';
 function rgb(color: string | undefined, background = false): string {
@@ -40,10 +47,12 @@ function rgb(color: string | undefined, background = false): string {
   const value = Number.parseInt(color.slice(1), 16);
   return `\x1b[${background ? 48 : 38};2;${value >> 16};${(value >> 8) & 255};${value & 255}m`;
 }
-function styled(segment: SceneSegment, color?: string, bg?: string): string {
-  if (!segment.text) return '';
+function styleOf(segment: SceneSegment, color?: string, bg?: string): string {
   return reset + rgb(segment.color ?? color) + rgb(segment.bg ?? bg, true) +
-    (segment.bold ? '\x1b[1m' : '') + (segment.italic ? '\x1b[3m' : '') + (segment.underline ? '\x1b[4m' : '') + segment.text + reset;
+    (segment.bold ? '\x1b[1m' : '') + (segment.italic ? '\x1b[3m' : '') + (segment.underline ? '\x1b[4m' : '');
+}
+function styled(segment: SceneSegment, color?: string, bg?: string): string {
+  return segment.text ? styleOf(segment, color, bg) + segment.text + reset : '';
 }
 const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 const widths = new Map<string, number>();
@@ -87,7 +96,43 @@ export function encodeRow(raw: Row, index: number, selection: SelectionRange | n
   return result;
 }
 
-/** Owns only the history rectangle. Ink's surrounding UI never participates in a scroll frame. */
+interface BandCell {readonly text: string; readonly style: string}
+function bandCells(line: readonly SideSegment[], width: number, now: number): BandCell[] {
+  const cells: BandCell[] = [], bg = canvasBg();
+  for (const segment of line) {
+    const style = styleOf(segment, palette.fg, bg);
+    const text = segment.clock === undefined ? segment.text : formatClock(now - segment.clock).padEnd(segment.text.length);
+    const add = (glyph: string, columns: number) => {
+      if (cells.length + columns > width || !columns) return;
+      cells.push({text: glyph, style});
+      for (let i = 1; i < columns; i++) cells.push({text: '', style});
+    };
+    if (/^[\x20-\x7e▀─]*$/u.test(text)) {
+      for (const glyph of text) add(glyph, 1);
+    } else {
+      for (const part of graphemes.segment(text)) add(part.segment, glyphWidth(part.segment));
+    }
+  }
+  const blank = {text: ' ', style: reset + rgb(bg, true)};
+  while (cells.length < width) cells.push(blank);
+  return cells;
+}
+function intersects(a: Placed, b: Placed): boolean {
+  return a.x < b.x + b.cols && b.x < a.x + a.cols && a.y < b.y + b.rows && b.y < a.y + a.rows;
+}
+function covers(spot: Placed, x: number, y: number): boolean {
+  return x >= spot.x && x < spot.x + spot.cols && y >= spot.y && y < spot.y + spot.rows;
+}
+function samePixels(a: Placed, b: Placed): boolean {
+  return a.x === b.x && a.y === b.y && a.cols === b.cols && a.rows === b.rows && imageGraphics.keyOf(a.spec) === imageGraphics.keyOf(b.spec);
+}
+function spriteOwner(spot: Placed): string {
+  return spot.id.startsWith('theater:') ? spot.id.replace(/:[^:]+:\d+$/, '') : spot.id;
+}
+function clearBand(band: PlaneBand, clearBg: string): string {
+  return Array.from({length: band.height}, (_, i) => `\x1b[${band.y + i + 1};1H${reset}${clearBg}${' '.repeat(band.width)}`).join('');
+}
+/** Owns the history, its side column and the optional theater band. Ink reserves their rectangles. */
 export class TerminalPlane {
   private frame: PlaneFrame | undefined;
   private previous: PlaneFrame | undefined;
@@ -104,6 +149,9 @@ export class TerminalPlane {
   private closed = false;
   private outputHeld = false;
   private sideBusy = false;
+  private bandBusy = false;
+  private bandLines: BandCell[][] = [];
+  private bandShown: Placed[] = [];
   /** Hover fades of the controls floating over the timeline (`SceneRow.glow`): the eased level per id, and whether any still moves. */
   private glows = new Map<string, GlowState>();
   private glowBusy = false;
@@ -132,7 +180,12 @@ export class TerminalPlane {
 
   get rows(): readonly Row[] {return this.displayedRows;}
   get time(): number {return this.clock;}
-  get height(): number {return this.frame?.height ?? 0;}
+  /** Contiguous blank rows Ink reserved at the top, which its output transaction can skip clearing. */
+  get height(): number {
+    const frame = this.frame;
+    if (!frame) return 0;
+    return frame.height + (frame.band?.y === frame.height ? frame.band.height : 0);
+  }
   noteInput(): void {this.lastInputAt = performance.now();}
   present(frame: PlaneFrame): void {
     if (this.frame && (this.frame.width !== frame.width || this.frame.height !== frame.height || this.frame.side?.x !== frame.side?.x || this.frame.side?.width !== frame.side?.width)) this.erase();
@@ -157,13 +210,18 @@ export class TerminalPlane {
     if (text.includes('\x1b[?1049h')) {this.active = true; this.invalidate();}
     if (!this.active || this.closed) return;
     if (text.includes('\x1b[2J') || text.includes('\x1b[1;1H\x1b[J') || text.includes('\x1b[H\x1b[J')) this.invalidate();
+    const band = this.frame?.band;
+    if (band && [...text.matchAll(/\x1b\[(\d+);\d+H\x1b\[(?:0?J|[02]?K)/g)].some(match => {
+      const y = Number(match[1]) - 1;
+      return y < band.y + band.height && (y >= band.y || match[0].endsWith('J'));
+    })) {this.bandLines = []; this.bandShown = [];}
     // The lightbox just closed: Ink's write has cleared the cells it covered, so the timeline model is stale. Every row is written again.
     if (this.repaintAfterInk) {this.repaintAfterInk = false; this.invalidate();}
     this.flush();
     if (this.overlayWanted) this.drawOverlay();
   }
   /** A cleared or repainted screen no longer shows any picture: the next frame draws them again. */
-  invalidate(): void {this.previous = undefined; this.previousLines = []; this.previousSide = []; this.shown = []; this.overlayShown = null;}
+  invalidate(): void {this.previous = undefined; this.previousLines = []; this.previousSide = []; this.shown = []; this.overlayShown = null; this.bandLines = []; this.bandShown = [];}
   /**
    * The lightbox's picture: `null` removes it (its cells are blanked). The picture is drawn after the next Ink write, or when its encoding
    * lands; its cells beneath stay plain card colour, so Ink never repaints over the pixels. `dragging` holds the pixels while the pointer
@@ -252,10 +310,11 @@ export class TerminalPlane {
   beginOutput(): void {this.outputHeld = true; this.cancel();}
   endOutput(): void {this.outputHeld = false; this.flush();}
   private erase(): void {
-    if (this.active && !this.closed && !this.outputHeld && this.frame?.height) {
+    if (this.active && !this.closed && !this.outputHeld && this.frame) {
       const fillBg = canvasBg(), clearBg = fillBg ? rgb(fillBg, true) : '';
       const rows = Array.from({length: this.frame.height}, (_, i) => `\x1b[${i + 1};1H\x1b[2K`).join('');
-      this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + reset + '\x1b8\x1b[?2026l');
+      const band = this.previous?.band;
+      this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + reset + '\x1b8\x1b[?2026l');
     }
     this.invalidate();
   }
@@ -270,7 +329,7 @@ export class TerminalPlane {
     });
     if (!hasRunning) {
       // A side animation (the team pulse) asks for the animation frame rhythm until it is done.
-      if (this.sideBusy || this.glowBusy) {
+      if (this.sideBusy || this.bandBusy || this.glowBusy) {
         this.animationTimer = setTimeout(() => {this.animationTimer = undefined; this.flush();}, this.glowBusy ? 40 : this.frame?.motion === false ? 100 : 80);
         this.animationTimer.unref?.();
         return;
@@ -319,6 +378,45 @@ export class TerminalPlane {
     });
     this.glows = next; this.glowBusy = busy;
     return result;
+  }
+  private paintBand(band: PlaneBand, motion: boolean, chunks: string[]): void {
+    const live = band.animate(this.clock, motion);
+    this.bandBusy = live.busy;
+    // Only ready pixels cover cells. An encode completion wakes the plane even when the stage is still.
+    const shown = this.bandShown;
+    const ready = live.sprites.flatMap(spot => {
+      const data = imageGraphics.encoded(spot.spec, 'theater');
+      if (data !== undefined) return [{spot, data}];
+      const last = shown.find(old => spriteOwner(old) === spriteOwner(spot));
+      const interim = last && imageGraphics.cached(last.spec);
+      return last && interim !== undefined ? [{spot: last, data: interim}] : [];
+    });
+    const next = ready.map(item => item.spot);
+    const lines = Array.from({length: band.height}, (_, i) => bandCells(live.lines[i] ?? [], band.width, this.clock));
+    for (const [i, line] of lines.entries()) {
+      const before = this.bandLines[i], y = band.y + i;
+      let cursor = -1, style = '';
+      for (const [x, cell] of line.entries()) {
+        if (!cell.text) continue;
+        if (before && next.some(spot => covers(spot, x, y))) continue;
+        if (before?.[x]?.text === cell.text && before[x]?.style === cell.style && !shown.some(spot => covers(spot, x, y))) continue;
+        if (cursor !== x) chunks.push(`\x1b[${y + 1};${x + 1}H`);
+        if (style !== cell.style) {chunks.push(cell.style); style = cell.style;}
+        chunks.push(cell.text);
+        cursor = x + glyphWidth(cell.text);
+      }
+    }
+    // A crossing actor may expose part of another sprite or cover one that was painted earlier.
+    const drawn: Placed[] = [];
+    for (const [i, {spot, data}] of ready.entries()) {
+      const old = shown.findIndex(item => samePixels(item, spot));
+      const exposed = old >= 0 && shown.slice(old + 1).some(front => intersects(front, spot) && !next.slice(i + 1).some(item => samePixels(front, item)));
+      if (old >= 0 && !exposed && !drawn.some(item => intersects(item, spot))) continue;
+      chunks.push(`\x1b[${spot.y + 1};${spot.x + 1}H${reset}${data}`);
+      drawn.push(spot);
+    }
+    this.bandLines = lines;
+    this.bandShown = next;
   }
   private cancel(): void {this.cancelAnimation(); if (this.timer) clearTimeout(this.timer); this.timer = undefined; this.queued = false;}
   dispose(): void {this.closed = true; this.cancel(); this.frame = undefined; this.stopImages(); this.stopFocus(); this.clearOverlayTimer(); if (this.thumbTimer) clearTimeout(this.thumbTimer); if (this.repaintTimer) clearTimeout(this.repaintTimer);}
@@ -370,6 +468,11 @@ export class TerminalPlane {
     for (const spot of stale) for (let r = spot.y; r < spot.y + spot.rows; r++) forced.add(r);
     const repainted = new Set<number>();
     const chunks: string[] = [];
+    const oldBand = previous?.band, band = frame.band;
+    if (oldBand && (oldBand.y !== band?.y || oldBand.width !== band.width || oldBand.height !== band.height)) {
+      chunks.push(clearBand(oldBand, clearBg));
+      this.bandLines = []; this.bandShown = [];
+    }
     if (scrolled) chunks.push(reset + clearBg + `\x1b[1;${frame.height}r\x1b[${Math.abs(scrolled)}${scrolled > 0 ? 'S' : 'T'}\x1b[r` + reset);
     let paintedRows = 0;
     for (let i = 0; i < lines.length; i++) {
@@ -412,6 +515,8 @@ export class TerminalPlane {
       kept.push(want);
     }
     this.shown = kept;
+    this.bandBusy = false;
+    if (band) this.paintBand(band, frame.motion !== false, chunks);
     if (chunks.length) {
       // DEC save/restore preserves Ink's composer cursor (including pending wrap); margins are always reset.
       this.write('\x1b[?2026h\x1b7' + chunks.join('') + reset + '\x1b8\x1b[?2026l');
