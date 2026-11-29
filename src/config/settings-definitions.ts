@@ -1,7 +1,7 @@
 import {defaultGaugeCells, gaugeCellChoices, type StatusbarAppearance, type StatusbarPreferences} from './statusbar-preferences.js';
 import {sanitizeUserName} from './user-profile.js';
 import {
-  defaultUiSettings, diffLayoutChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, thinkingDisplayChoices, toolTintChoices,
+  defaultUiSettings, diffLayoutChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, thinkingDisplayChoices, toolTintChoices,
   type UiPreferences, type UiPreferencesData,
 } from './ui-settings.js';
 
@@ -103,6 +103,12 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     description: 'Cells of the context gauge; the status line may still shrink it on a narrow terminal.',
     read: env => env.statusbar.getSnapshot().gaugeCells,
     write: (env, value) => env.statusbar.save(env.statusbar.getSnapshot().modules, {...gauge(env), gaugeCells: Number(value)})},
+  {key: 'theater', label: 'Theater', group: 'appearance', kind: 'select', default: defaultUiSettings.theater, options: theaterChoices,
+    description: 'Show the ensemble stage during work, keep it visible when idle, or turn it off.',
+    ...uiBacked('theater')},
+  {key: 'theaterGraphics', label: 'Theater graphics', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterGraphics, options: theaterGraphicsChoices,
+    description: 'Choose automatic detection, Sixel graphics, or half-block characters for the theater.',
+    ...uiBacked('theaterGraphics')},
   {key: 'startPage', label: 'Start page', group: 'splash', kind: 'boolean', default: true,
     description: 'Welcome splash with the emblem on an empty session; off shows plain text.',
     ...uiBacked('startPage')},

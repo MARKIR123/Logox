@@ -24,13 +24,14 @@ export interface TimelinePaneProps {
   /** The width of the timeline itself (the screen's width less a docked sidebar). */
   width: number;
   timelineHeight: number;
+  stageHeight?: number;
   side?: PlaneSide | undefined;
 }
 
-export function TimelinePane({splash, welcome, welcomeLines, plane, view, selection, width, timelineHeight, side}: TimelinePaneProps) {
+export function TimelinePane({splash, welcome, welcomeLines, plane, view, selection, width, timelineHeight, stageHeight = 0, side}: TimelinePaneProps) {
   const drawn = !plane && !splash && !welcome;
   const count = drawn ? (side ? timelineHeight : view.rows.length) : 0;
-  return <Box height={timelineHeight} flexShrink={0} flexDirection="column" overflow="hidden">
+  return <><Box height={timelineHeight} flexShrink={0} flexDirection="column" overflow="hidden">
       {splash ? splash.slice(0, timelineHeight).map((line, index) => <Box key={index} height={1} flexShrink={0} overflow="hidden">
         <Text wrap="truncate">{line.length ? line.map((segment, i) => <Text key={i} {...(segment.color ? {color: segment.color} : {})}
           {...(segment.bg ? {backgroundColor: segment.bg} : {})} bold={Boolean(segment.bold)} italic={Boolean(segment.italic)}>{segment.text}</Text>) : ' '}</Text>
@@ -48,5 +49,5 @@ export function TimelinePane({splash, welcome, welcomeLines, plane, view, select
           {side ? <Box width={side.width} flexShrink={0} overflow="hidden"><SideLine line={side.lines[index]}/></Box> : null}
         </Box>;
       })}
-    </Box>;
+    </Box>{stageHeight > 0 && <Box height={stageHeight} flexShrink={0}/>}</>;
 }

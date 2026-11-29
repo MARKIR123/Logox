@@ -16,6 +16,7 @@ import {waitFor} from './wait-for.js';
 import {ApplicationStage} from '../src/tui/application.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
+import {settingsEntries} from '../src/tui/panels/settings-layout.js';
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
 afterEach(() => {applyUiSettings(defaultUiSettings);});
@@ -62,7 +63,11 @@ test('/settings and its legacy alias open the data-driven page, the old two-tab 
     for (const command of ['/settings', '/animations']) {
       await f.open(command);
       const surface = f.app.surfaces.getSnapshot(); assert.equal(surface?.kind, 'settings');
-      assert.ok(surface?.kind === 'settings' && surface.items.length === 20 && surface.pages.map(page => page.id).join() === 'theme,statusbar,permissions,models,shortcuts');
+      assert.ok(surface?.kind === 'settings' && surface.items.length === 22 && surface.pages.map(page => page.id).join() === 'theme,statusbar,permissions,models,shortcuts');
+      assert.deepEqual(surface.items.filter(item => item.key === 'theater' || item.key === 'theaterGraphics')
+        .map(({key, group, value, options}) => [key, group, value, options]), [
+        ['theater', 'appearance', 'auto', ['auto', 'always', 'off']], ['theaterGraphics', 'appearance', 'auto', ['auto', 'sixel', 'halfblock']],
+      ]);
       assert.match(f.text(), /Settings/); assert.match(f.text(), /Theme +logox-dark ›/); assert.doesNotMatch(f.text(), /Theme preset:|Cursor style:|UI animations/);
       await f.key('\x1b'); assert.equal(f.app.surfaces.getSnapshot(), null);
     }
@@ -74,9 +79,15 @@ test('Default mode and Your name save through the same stores as /permissions an
   const f = await fixture();
   try {
     await f.open();
-    await f.key(down(15)); assert.match(f.text(), /❯ Default mode/);
+    const surface = f.app.surfaces.getSnapshot();
+    assert.ok(surface?.kind === 'settings');
+    const entries = settingsEntries(surface.items, surface.pages, '');
+    const modeRow = entries.findIndex(entry => entry.label === 'Default mode');
+    const nameRow = entries.findIndex(entry => entry.label === 'Your name');
+    assert.ok(modeRow > nameRow && nameRow >= 0);
+    await f.key(down(modeRow)); assert.match(f.text(), /❯ Default mode/);
     await f.key('\x1b[C'); assert.match(f.text(), /‹ auto ›/); assert.equal(f.app.permissions.mode, 'default', 'a draft changes nothing until saved');
-    await f.key(down(0) + '\x1b[A'.repeat(6)); assert.match(f.text(), /❯ Your name/);
+    await f.key('\x1b[A'.repeat(modeRow - nameRow)); assert.match(f.text(), /❯ Your name/);
     await f.key('\r'); await f.key('Ada'); await f.key('\r'); assert.match(f.text(), /Settings · 2 unsaved/);
     await f.key('\x13');
     assert.equal(f.app.surfaces.getSnapshot(), null, 'saving closes the page');
@@ -85,7 +96,7 @@ test('Default mode and Your name save through the same stores as /permissions an
     assert.equal(JSON.parse(await readFile(join(f.root, '.logox', 'user-profile.json'), 'utf8')).name, 'Ada');
     const receipts = f.app.store.getSnapshot().messages.filter(message => message.systemPresentation === 'status' && message.text === 'Settings saved');
     assert.equal(receipts.length, 1);
-    await f.open(); await f.key(down(15)); assert.match(f.text(), /❯ Default mode +‹ auto ›/, 'reopening reads the saved mode');
+    await f.open(); await f.key(down(modeRow)); assert.match(f.text(), /❯ Default mode +‹ auto ›/, 'reopening reads the saved mode');
     assert.equal(f.calls, 0);
   } finally {await f.close();}
 });

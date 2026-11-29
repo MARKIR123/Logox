@@ -12,6 +12,8 @@ export const thinkingDisplayChoices = ['folded', 'preview', 'full'] as const;
 export const diffLayoutChoices = ['auto', 'unified', 'compact'] as const;
 export const notifyChoices = ['off', 'unfocused', 'always'] as const;
 export const enterKeyChoices = ['send', 'newline'] as const;
+export const theaterChoices = ['auto', 'always', 'off'] as const;
+export const theaterGraphicsChoices = ['auto', 'sixel', 'halfblock'] as const;
 
 export const uiPreferencesSchema = z.object({
   version: z.number().default(1),
@@ -26,6 +28,8 @@ export const uiPreferencesSchema = z.object({
   diffLayout: z.enum(diffLayoutChoices).default('auto'),
   notify: z.enum(notifyChoices).default('off'),
   enterKey: z.enum(enterKeyChoices).default('send'),
+  theater: z.enum(theaterChoices).default('auto'),
+  theaterGraphics: z.enum(theaterGraphicsChoices).default('auto'),
   /** The task sidebar's dragged width in columns; absent means the default (34% of the width). Re-clamped into the current range at use. */
   sidebarWidth: z.number().int().min(1).max(500).optional(),
   /** The sidebar's open tabs (strip order) and the shown one (`src/tui/panels/sidebar-tabs.ts`); unknown ids are dropped when read. */
@@ -34,9 +38,10 @@ export const uiPreferencesSchema = z.object({
 });
 export type UiPreferencesData = z.infer<typeof uiPreferencesSchema>;
 /** The render-relevant part; theme and cursor are applied by the application. */
-export type UiSettings = Pick<UiPreferencesData, 'toolTint' | 'themeBackgrounds' | 'startPage' | 'emblem' | 'tagline' | 'thinkingDisplay' | 'diffLayout' | 'notify' | 'enterKey'>;
+export type UiSettings = Pick<UiPreferencesData, 'toolTint' | 'themeBackgrounds' | 'startPage' | 'emblem' | 'tagline' | 'thinkingDisplay' | 'diffLayout' | 'notify' | 'enterKey' | 'theater' | 'theaterGraphics'>;
 export const defaultUiSettings: Readonly<UiSettings> = Object.freeze({
   toolTint: 'standard', themeBackgrounds: Object.freeze({}), startPage: true, emblem: 'auto', tagline: 'fixed', thinkingDisplay: 'folded', diffLayout: 'auto', notify: 'off', enterKey: 'send',
+  theater: 'auto', theaterGraphics: 'auto',
 });
 
 let live: Readonly<UiSettings> = defaultUiSettings;
@@ -102,7 +107,7 @@ export class UiPreferences {
     this.apply();
   }
   private apply(): void {
-    const {toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, notify, enterKey} = this.data;
-    applyUiSettings({toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, notify, enterKey});
+    const {toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, notify, enterKey, theater, theaterGraphics} = this.data;
+    applyUiSettings({toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, notify, enterKey, theater, theaterGraphics});
   }
 }

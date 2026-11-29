@@ -33,7 +33,7 @@ export function useKeyboard(ctx: ShellContext): void {
       notice, onCancel, pending, plane, questionPanel, request, response, roles, scene, selection, sendSceneInput, sessionId, setAnchor,
       setCardCursor, setCompletion, setDetailOffset, setDraft, setEditingCustom, setExpanded, setFocus, setFocusedStop, setNotice,
       setScene, setSelectedActivityId, setSelectedRequestId, snapshot, stage, stdout, steerInput, stopActor, store, suggestionIndex,
-      suggestions, surface, switchView, timelineHeight, planSidebar, anchors, composerBlurred, setComposerBlurred, keepTimeline} = ctx;
+      suggestions, surface, switchView, timelineHeight, theater, planSidebar, anchors, composerBlurred, setComposerBlurred, keepTimeline} = ctx;
     plane?.noteInput();
     if (closing || key.eventType === 'release') return;
     if (!key.escape) escArmedUntil.current = 0; // Any other key ends the second-Esc window.
@@ -52,6 +52,8 @@ export function useKeyboard(ctx: ShellContext): void {
     if (key.ctrl && input === 'd') { close(); return; }
     if (loginState && (!loginFolded || key.ctrl && input === 'k' || key.escape)) return;
     if (surface) return;
+    if (key.ctrl && input === 'y' && theater.canToggle) {theater.setFull(!theater.full); return;}
+    if (key.escape && theater.full && theater.rows) {theater.setFull(false); return;}
     // Ctrl+B: the plan sidebar (show and focus; again to hide). While it has the keyboard it takes arrows, Enter, Esc and paging first.
     if (key.ctrl && input === 'b') {planSidebar.shortcut(); return;}
     if (planSidebar.keyboardOwner && planSidebar.handleKey(input, key)) return;

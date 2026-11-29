@@ -185,7 +185,7 @@ function stagePoses(state: DirectorState, facts: StageFacts, queue: readonly Cue
   return onStage;
 }
 
-export function stepDirector(state: DirectorState, facts: StageFacts, now: number): DirectorState {
+export function stepDirector(state: DirectorState, facts: StageFacts, now: number, paused = false): DirectorState {
   let queue = [...state.queue];
   const seen = new Set(state.seen);
   const helpers = new Map(state.helpers);
@@ -242,14 +242,14 @@ export function stepDirector(state: DirectorState, facts: StageFacts, now: numbe
   if (act && !active(director) && [...act].every(actor => !active(facts.actors[actor]))) queue.push({kind: 'curtain'});
 
   let playing = state.playing;
-  if (playing) {
+  if (playing && !paused) {
     const current = playing.cue;
     const following = queue[0];
     const duration = current.kind === 'enter' && following?.kind === 'enter' ? ENTRANCE_INTERVAL : cueDuration(current);
     const elapsed = now - playing.since;
     if (!cueApplies(current, facts.actors)) playing = undefined;
     else if (duration > 0 && elapsed >= duration) playing = undefined;
-    else if (urgent.length) {
+    else if (urgent.length || following && (following.kind === 'wait' || following.kind === 'fail') && cueApplies(following, facts.actors)) {
       if (duration > 0) queue.unshift(current);
       playing = undefined;
     } else if (!duration && queue.length) playing = undefined;
@@ -270,7 +270,7 @@ export function stepDirector(state: DirectorState, facts: StageFacts, now: numbe
     excess -= 1;
     return false;
   });
-  if (!playing) {
+  if (!playing && !paused) {
     const next = queue.shift();
     if (next) {
       playing = {cue: next, since: now};
@@ -387,7 +387,7 @@ export function stageFrame(state: DirectorState, facts: StageFacts, geometry: St
       walks.set(actor.id, live);
       x = interpolate(left ? -sprite.cols : geometry.cols, target, progress(now - live.since, durations.enter, motion));
     }
-    const mark: ActorView['mark'] = live.pose === 'wave' ? '!' :
+    const mark: ActorView['mark'] = live.pose === 'wave' ? '!' : live.pose === 'faint' ? 'cross' :
       cue?.kind === 'accept' && subject === actor.id ? cue.verdict === 'done' ? 'check' : 'cross' : undefined;
     let facing: ActorView['facing'] = left || actor.id === DIRECTOR_ID ? 1 : -1;
     if (actor.id === DIRECTOR_ID && cue?.kind === 'accept' && Object.hasOwn(placed, cue.actor)) facing = placed[cue.actor]! < target ? -1 : 1;

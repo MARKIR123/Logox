@@ -29,7 +29,7 @@ import {cast, type ActorId} from '../actors/ensemble.js';
 import {ActivityCard} from './timeline/activity-card.js';
 import {InteractionCard} from './interactions/interaction-card.js';
 import {ownerColor, type ActorStyle, type ActorStyles} from './appearance/actor-style.js';
-import {uiSettingsRevision} from '../config/ui-settings.js';
+import {uiSettings, uiSettingsRevision} from '../config/ui-settings.js';
 import {palette} from './appearance/theme.js';
 import {canvasBg, mixHex, windowAccent} from './appearance/colors.js';
 import {clipLine, safeText} from './terminal/text.js';
@@ -77,6 +77,9 @@ import {directorCloses} from '../runtime/team-acts.js';
 import {fileChanges} from './panels/changes-model.js';
 import type {UsageEntry} from './panels/sidebar-pages.js';
 import type {PlanBoard} from '../store/plans.js';
+import {stageFacts} from './theater/facts.js';
+import {useTheater} from './theater/use-theater.js';
+import type {StageFacts} from './theater/director.js';
 
 export interface AppProps {
   store: RuntimeStore;
@@ -125,6 +128,7 @@ function usageEntries(getStatus: AppProps['getStatus'], roles: ActorStyles): Usa
 }
 const noLoginSubscription = () => () => {};
 const noLoginSnapshot = () => null;
+const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
 export function App({store, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -180,6 +184,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const [hoveredFoldId, setHoveredFoldId] = useState<string | null>(null);
   const hoveredFoldIdRef = useRef<string | null>(null);
   const [hoveredPill, setHoveredPill] = useState<string | null>(null);
+  const [hoveredStageActor, setHoveredStageActor] = useState<string | null>(null);
   const hoveredPillRef = useRef<string | null>(null);
   const [hoveredNotice, setHoveredNotice] = useState<string | null>(null);
   const hoveredNoticeRef = useRef<string | null>(null);
@@ -398,21 +403,34 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const footerStatusText = footerStatus && !noticeInline ? footerStatusParts.map(part => part.text).join('') : clipLine(statusLeft, footerStatusWidth);
   const queuedHere = pendingAll.length;
   const persistentList = usePersistentNotices({board: demoScene ? undefined : noticeBoard, snapshot, sessionId, roles});
-  const footerNote = footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
-    width, footerHeight, own, queuedHere, menuHeight, closing, persistent: demoScene ? [] : persistentList, hoveredNotice});
 
   const activityRef = useRef<DOMElement>(null);
   const activityContentHeight = useContentHeight(activityRef);
   const detailRef = useRef<DOMElement>(null);
   const detailContentHeight = useContentHeight(detailRef);
-  const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight} = screenHeights({loginState, loginFolded, surface, screenRows, inputHeight, pendingHeight,
-    hairlineHeight, footerHeight, menuHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest});
-  const splash = useSplash({welcome, width: timelineWidth, timelineHeight, roles, themeVersion});
+  const heights = {loginState, loginFolded, surface, screenRows, inputHeight, pendingHeight,
+    hairlineHeight, footerHeight, menuHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest};
+  const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight: readingHeight} = screenHeights(heights);
+  const theaterEnabled = Boolean(plane) && !demoScene;
+  const {theater: theaterSetting, theaterGraphics} = uiSettings();
+  const facts = useMemo(() => theaterEnabled && theaterSetting !== 'off'
+    ? stageFacts(deferredSnapshot, sessionId, teamStream.get({snapshot: deferredSnapshot, sessionId}), roles) : noStageFacts,
+  [deferredSnapshot, sessionId, teamStream, roles, theaterEnabled, theaterSetting]);
+  const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
+  const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), welcome: Boolean(welcome),
+    cols: timelineWidth, screenRows, timelineHeight: readingHeight, setting: theaterSetting, graphics: theaterGraphics});
+  const {timelineHeight} = screenHeights({...heights, stageHeight: theater.rows});
+  useEffect(() => {setHoveredStageActor(null);}, [theater.rows, timelineWidth, currentView, sessionId]);
+  const footerNote = footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
+    width, footerHeight, own, queuedHere, menuHeight, closing, persistent: demoScene ? [] : persistentList, hoveredNotice,
+    ...(theater.rows && hoveredStageActor ? {theaterHover: {id: hoveredStageActor, fact: facts.actors[hoveredStageActor]}} : {})});
+  const timelineWelcome = theater.full && theater.rows ? undefined : welcome;
+  const splash = useSplash({welcome: timelineWelcome, width: timelineWidth, timelineHeight, roles, themeVersion});
   // The sidebar's lines for this frame: a column of the plane beside the timeline when docked, the overlay's lines otherwise.
-  const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : timelineHeight);
+  const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight);
   const view = timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView);
   const selection = selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start);
-  const inputY = timelineHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
+  const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
   const pendingY = inputY - (hairlineHeight ? 1 : 0) - pendingHeight;
   const pendingAt = (point: {x: number; y: number}) => {
     const index = point.y - pendingY;
@@ -485,8 +503,8 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const region = focusRegion({focus, timelineChosen: composerBlurred, editingCustom, takeover: Boolean(surface) || Boolean(loginState)});
   const composerActive = region === 'composer';
   const {presentReading, copySelection, readingRows, scroll} = useReading({focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
-    welcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
-    planOverlay: planSidebar.overlay && planSidebar.panelVisible && !surface});
+    welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
+    band: theater.band, planOverlay});
 
   const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit, onDraft,
     onSendPending, onDiscardPending, setComposerMode, setNotice, flash, draftRevisions, historyFor, setDrafts, setAnchor, setDraft, setCompletion, completion,
@@ -523,7 +541,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     confirmSceneStyle, draft, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY,
     inputHeight, promptWidth, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, setPendingHover, atExpandButton,
     setExpandHovered, menuHeight, suggestions, suggestionIndex, query, setCompletion, moveSuggestion, complete, stopActor, cancelledInputs,
-    escArmedUntil, width, screenRows, timelineHeight, activityHeight, questionHeight, messageRows, view, selection, anchors, setAnchor, scroll,
+    escArmedUntil, width, screenRows, timelineHeight, theater, setHoveredStageActor, activityHeight, questionHeight, messageRows, view, selection, anchors, setAnchor, scroll,
     presentReading, readingRows, copySelection, clearSelection, stopEdgeScroll, contentSelection, gesture, edgeTimer, edgePointer, statusSelectionRef,
     lastClickRef, foldTimerRef, lastHoverRef, mouseListeners, hoveredFoldIdRef, setHoveredFoldId, hoveredStopRef, setHoveredStop, hoveredPillRef,
     setHoveredPill, hoveredWidgetRef, setHoveredWidget, notices: persistentList, noticeBoard, noticeRow: footerNote.notice, hoveredNoticeRef, setHoveredNotice,
@@ -547,7 +565,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const overlay = overlayPage(shell);
   if (overlay) return <Box flexDirection="column" width={width} height={screenRows} overflow="hidden" backgroundColor={bg}>{overlay}</Box>;
   return <Box flexDirection="column" width={width} height={screenRows} overflow="hidden" backgroundColor={bg}>
-    <TimelinePane splash={splash} welcome={welcome} welcomeLines={welcomeLines} plane={plane} view={view} selection={selection} width={timelineWidth} timelineHeight={timelineHeight} side={sidebarPanel?.side}/>
+    <TimelinePane splash={splash} welcome={timelineWelcome} welcomeLines={welcomeLines} plane={plane} view={view} selection={selection} width={timelineWidth} timelineHeight={timelineHeight} stageHeight={theater.rows} side={sidebarPanel?.side}/>
     {loginState?.phase === 'wizard' && authentication && <MouseHost subscribe={subscribeMouse} color={windowColor}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onCursor={setCursorPosition} onClose={close} notice={notice}/></MouseHost>}
     {surface?.kind === 'picker' && surfaces ? <MouseHost subscribe={subscribeMouse} color={windowColor}><Picker key={surface.id} title={surface.title} description={surface.description}
       items={surface.items} current={surface.current} status={surface.status} error={surface.error} width={width} height={pickerHeight} y={timelineHeight}
@@ -561,7 +579,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
       <Box ref={activityRef} flexDirection="column" flexShrink={0}><ActivityCard activity={activity} expanded={expanded} hovered={hoveredFoldId === activity.activityId}/></Box>
     </Box>}
     {questionPanel && response && questionHeight > 0 && <QuestionDock panel={questionPanel} response={response} height={questionHeight} detailStart={detailStart}
-      width={width} y={timelineHeight + activityHeight - detailStart} focused={focus === 'question'} windowColor={windowColor} subscribeMouse={subscribeMouse}
+      width={width} y={readingHeight + activityHeight - detailStart} focused={focus === 'question'} windowColor={windowColor} subscribeMouse={subscribeMouse}
       setFocus={setFocus} changeResponse={changeResponse}/>}
     {!questionPanel && !stage && (!demoScene || !inlineRequest) && request && response && questionHeight > 0 && <Box height={questionHeight} flexShrink={0} overflow="hidden" contentOffsetY={detailStart} flexDirection="column">
       <Box ref={detailRef} flexDirection="column" flexShrink={0}>
@@ -570,7 +588,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     </Box>}
     {menuHeight > 0 && <MouseHost subscribe={subscribeMouse} color={windowColor}>
       <CommandMenu items={suggestions} selected={suggestionIndex} width={width} query={draft.text} maxVisible={menuCount} showCounts={menuShowCounts}
-        y={timelineHeight + activityHeight + questionHeight}
+        y={readingHeight + activityHeight + questionHeight}
         onPick={selected => setCompletion({query, selected, dismissed: false})}
         onWheelStep={moveSuggestion}/>
     </MouseHost>}

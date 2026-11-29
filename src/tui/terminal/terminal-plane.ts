@@ -312,8 +312,9 @@ export class TerminalPlane {
   private erase(): void {
     if (this.active && !this.closed && !this.outputHeld && this.frame) {
       const fillBg = canvasBg(), clearBg = fillBg ? rgb(fillBg, true) : '';
-      const rows = Array.from({length: this.frame.height}, (_, i) => `\x1b[${i + 1};1H\x1b[2K`).join('');
-      const band = this.previous?.band;
+      const side = this.frame.side;
+      const rows = Array.from({length: side ? this.height : this.frame.height}, (_, i) => `\x1b[${i + 1};1H\x1b[2K`).join('');
+      const band = side ? undefined : this.previous?.band;
       this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + reset + '\x1b8\x1b[?2026l');
     }
     this.invalidate();
@@ -442,7 +443,7 @@ export class TerminalPlane {
     const live = side?.animate?.(this.clock, frame.motion !== false);
     this.sideBusy = Boolean(live?.busy);
     const sideSource = live?.lines ?? side?.lines ?? [];
-    const sideLines = side ? Array.from({length: frame.height}, (_, index) => encodeSide(sideSource[index], this.clock)) : [];
+    const sideLines = side ? Array.from({length: this.height}, (_, index) => encodeSide(sideSource[index], this.clock)) : [];
     const previous = this.previous;
     const same = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width);
     let shifted = [...this.previousLines], scrolled = 0;
@@ -475,9 +476,9 @@ export class TerminalPlane {
     }
     if (scrolled) chunks.push(reset + clearBg + `\x1b[1;${frame.height}r\x1b[${Math.abs(scrolled)}${scrolled > 0 ? 'S' : 'T'}\x1b[r` + reset);
     let paintedRows = 0;
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = 0; i < Math.max(lines.length, sideLines.length); i++) {
       // A newly exposed blank row has already been cleared by SU/SD.
-      const historyDirty = !(same && lines[i] === shifted[i]) || forced.has(i);
+      const historyDirty = i < lines.length && (!(same && lines[i] === shifted[i]) || forced.has(i));
       if (historyDirty) repainted.add(i);
       // The scroll moves the side column with the rows, so every side line is painted again after one; otherwise only a changed side line is.
       const sideDirty = side !== undefined && (scrolled !== 0 || !same || sideLines[i] !== this.previousSide[i]);

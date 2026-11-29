@@ -8,7 +8,7 @@ import {renderTerminal as render} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
 import {SettingsPage} from '../src/tui/panels/settings-page.js';
-import {settingsLayout, changedDrafts, type DraftValue} from '../src/tui/panels/settings-layout.js';
+import {settingsEntries, settingsLayout, changedDrafts, type DraftValue} from '../src/tui/panels/settings-layout.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import type {CommandTab, SettingsItem, SettingsPageLink, SettingsSubPage} from '../src/runtime/command-surface.js';
 import {settingsFixture} from './settings-fixture.js';
@@ -129,7 +129,9 @@ test('a text row edits in place: Enter starts, typing and Backspace change the d
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages);
   try {
-    for (let step = 0; step < 9; step++) await ui.key('\x1b[B');
+    const index = settingsEntries(f.items(), f.pages, '').findIndex(entry => entry.key === 'userName');
+    assert.ok(index > 0);
+    for (let step = 0; step < index; step++) await ui.key('\x1b[B');
     assert.match(ui.screen(), /❯ Your name/); assert.match(ui.screen(), /Enter edit · Ctrl\+S save/);
     await ui.key('\r'); assert.match(ui.screen(), /▌/);
     await ui.key('Adx'); await ui.key('\x7f'); await ui.key('a');
@@ -145,11 +147,12 @@ test('search filters rows by label, description and group; Esc clears, no match 
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages);
   try {
+    const total = f.items().length + f.pages.length;
     await ui.key('/'); assert.match(ui.screen(), /\/▌/);
-    await ui.key('diff layout'); assert.match(ui.screen(), /\/diff layout▌ +1\/25/, 'the header shows matches over all rows');
+    await ui.key('diff layout'); assert.match(ui.screen(), new RegExp(`/diff layout▌ +1/${total}`), 'the header shows matches over all rows');
     assert.match(ui.screen(), /Diff layout/); assert.doesNotMatch(ui.screen(), /Cursor/); assert.match(ui.screen(), /Conversation/);
     assert.match(ui.screen(), /Enter done · Esc clear/);
-    await ui.key('\r'); assert.match(ui.screen(), /\/diff layout +1\/25/, 'Enter keeps the filter and returns to the list');
+    await ui.key('\r'); assert.match(ui.screen(), new RegExp(`/diff layout +1/${total}`), 'Enter keeps the filter and returns to the list');
     await ui.key('\x1b[C'); assert.match(ui.screen(), /‹ unified ›/, 'the filtered row is editable');
     await ui.key('\x1b'); assert.match(ui.screen(), /Cursor/, 'Esc clears the filter first'); assert.equal(ui.calls.discards, 0);
     await ui.key('/'); await ui.key('splash'); assert.match(ui.screen(), /Start page/); assert.match(ui.screen(), /Tagline/); assert.doesNotMatch(ui.screen(), /Theme/);

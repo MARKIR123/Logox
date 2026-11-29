@@ -4,10 +4,10 @@ import type {Activity, Interaction} from '../../runtime/contracts.js';
 import type {CommandSurface} from '../../runtime/command-surface.js';
 import type {LoginState} from '../../providers/login.js';
 
-export function screenHeights({loginState, loginFolded, surface, screenRows, inputHeight, pendingHeight, hairlineHeight, footerHeight, menuHeight, demoScene, stage,
+export function screenHeights({loginState, loginFolded, surface, screenRows, inputHeight, pendingHeight, hairlineHeight, footerHeight, menuHeight, stageHeight = 0, demoScene, stage,
   activity, activityContentHeight, expanded, questionPanel, request, inlineRequest}: {
   loginState: LoginState | null; loginFolded: boolean; surface: CommandSurface | null; screenRows: number; inputHeight: number; pendingHeight: number;
-  hairlineHeight: number; footerHeight: number; menuHeight: number; demoScene: boolean; stage: boolean; activity: Activity | undefined; activityContentHeight: number;
+  hairlineHeight: number; footerHeight: number; menuHeight: number; stageHeight?: number; demoScene: boolean; stage: boolean; activity: Activity | undefined; activityContentHeight: number;
   expanded: boolean; questionPanel: Interaction | undefined; request: Interaction | undefined; inlineRequest: unknown;
 }) {
   const loginHeight = loginState
@@ -31,6 +31,6 @@ export function screenHeights({loginState, loginFolded, surface, screenRows, inp
     ? Math.min(questionAvailable, Math.min(22, Math.max(5, Math.floor(questionAvailable * 0.62))))
     : !loginState && !surface && !stage && (!demoScene || !inlineRequest) && request
       ? Math.max(0, Math.floor((screenRows - fixedHeight - activityHeight) * 0.6)) : 0;
-  const timelineHeight = Math.max(0, screenRows - fixedHeight - activityHeight - questionHeight);
+  const timelineHeight = Math.max(0, screenRows - fixedHeight - activityHeight - questionHeight - stageHeight);
   return {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight};
 }

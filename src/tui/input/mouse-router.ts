@@ -51,7 +51,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       messageRows, mouseListeners, noticeInline, onSubmit, pendingAt, presentReading, promptWidth, questionHeight, readingRows, roles,
       screenRows, sendPending, setAnchor, setComposerMode, setEditingCustom, setExpandHovered, setExpanded, setFocus, setHoveredFoldId,
       setHoveredPill, setHoveredStop, setHoveredWidget, setHoveredNotice, hoveredNoticeRef, noticeRow, setNotice, setPendingHover, stage, statusSelectionRef, stdout, stopEdgeScroll,
-      surface, switchView, takePendingBack, timelineHeight, width, planSidebar, setComposerBlurred} = ctx;
+      surface, switchView, takePendingBack, timelineHeight, theater, setHoveredStageActor, width, planSidebar, setComposerBlurred} = ctx;
+  const readingHeight = timelineHeight + theater.rows;
   const updateDrag = (x: number, y: number) => {
     const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
     const selected = contentSelection.current;
@@ -80,6 +81,9 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
   return (event: SgrMouseEvent) => {
     for (const listener of mouseListeners.current) listener(event);
     if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; return;}
+    const theaterHit = theater.hit(event.x, event.y);
+    if (event.action === 'move') setHoveredStageActor(theaterHit?.kind === 'actor' ? theaterHit.id : null);
+    if (theater.full && theater.rows && !theaterHit && event.action === 'press' && event.button === 0) theater.setFull(false);
     // The plan sidebar (docked, or the overlay of a narrow terminal) takes every event inside it; a timeline or composer gesture in progress keeps its drags.
     if (planSidebar.handleMouse(event, Boolean(gesture.current || inputDrag.current || statusSelectionRef.current?.active))) {
       if (event.action === 'move' && hoveredFoldIdRef.current !== null) {hoveredFoldIdRef.current = null; presentReading(); setHoveredFoldId(null);}
@@ -96,8 +100,11 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       if (event.action === 'release') inputDrag.current = null;
       return;
     }
-    if (event.action === 'wheel_up') { if (event.y < timelineHeight) scroll(-3); return; }
-    if (event.action === 'wheel_down') { if (event.y < timelineHeight) scroll(3); return; }
+    if (event.action === 'wheel_up' || event.action === 'wheel_down') {
+      if (theaterHit && theater.full) theater.setFull(false);
+      else if (theaterHit || event.y < timelineHeight) scroll(event.action === 'wheel_up' ? -3 : 3);
+      return;
+    }
     if (event.action === 'move') {
       const nextExpandHover = atExpandButton(event);
       setExpandHovered(previous => previous === nextExpandHover ? previous : nextExpandHover);
@@ -135,7 +142,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       }
       const target = (demoScene || stage) && event.y < timelineHeight
         ? hoveredCardAt(row, event.x)
-        : !demoScene && activity && !expanded && event.y >= timelineHeight && event.y < timelineHeight + activityHeight && event.x < width
+        : !demoScene && activity && !expanded && event.y >= readingHeight && event.y < readingHeight + activityHeight && event.x < width
           ? activity.activityId : null;
       if (hoveredFoldIdRef.current !== target) {
         hoveredFoldIdRef.current = target;
@@ -147,7 +154,13 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     if (event.button !== 0) return;
 
     if (event.action === 'press') {
-      const menuY = timelineHeight + activityHeight + questionHeight;
+      if (theaterHit) {
+        clearSelection();
+        if (theaterHit.kind === 'actor') switchView(theaterHit.id);
+        else theater.setFull(!theater.full);
+        return;
+      }
+      const menuY = readingHeight + activityHeight + questionHeight;
       // The shared menu handles its own item coordinates through MouseContext.
       // Keep presses on its title/footer away from the timeline/composer handlers.
       if (menuHeight && event.y >= menuY && event.y < menuY + menuHeight) return;
@@ -229,7 +242,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         return;
       }
       clearSelection();
-      if (!demoScene && activity && event.y >= timelineHeight && event.y < timelineHeight + activityHeight) {
+      if (!demoScene && activity && event.y >= readingHeight && event.y < readingHeight + activityHeight) {
         const now = Date.now();
         if (now - lastClickRef.current.time < 350 && Object.hasOwn(roles, activity.ownerId) && !isDirector(activity.ownerId)) {
           switchView(activity.ownerId as ActorId);

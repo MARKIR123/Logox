@@ -41,6 +41,20 @@ export interface StageFrame {
 const SLOT_GAP = 2;
 const DIRECTOR_COLUMN = 0.45;
 
+export const THEATER_STRIP_ROWS = 8;
+export const THEATER_IDLE_MS = 8000;
+
+export function theaterRows({setting, screenRows, cols, rosterCols, active, idleSince, now, full, timelineHeight = screenRows}: {
+  setting: 'auto' | 'always' | 'off'; screenRows: number; cols: number; rosterCols: number;
+  active: boolean; idleSince?: number; now: number; full: boolean; timelineHeight?: number;
+}): number {
+  if (setting === 'off' || cols < 1 || timelineHeight < 2) return 0;
+  if (full) return timelineHeight;
+  if (screenRows < 30 || cols < rosterCols || timelineHeight < THEATER_STRIP_ROWS) return 0;
+  if (setting === 'auto' && !active && (idleSince === undefined || now - idleSince >= THEATER_IDLE_MS)) return 0;
+  return THEATER_STRIP_ROWS;
+}
+
 export function slots(roster: readonly StageActor[], geometry: StageGeometry): {readonly placed: Readonly<Record<string, number>>; readonly hidden: number} {
   const fitting = roster.map(actor => ({id: actor.id, ...geometry.spriteCells(actor.art)}))
     .filter(sprite => sprite.cols > 0 && sprite.cols <= geometry.cols && sprite.rows > 0 && sprite.rows < geometry.rows);

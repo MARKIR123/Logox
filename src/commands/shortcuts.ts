@@ -12,6 +12,7 @@ export const shortcutGroups: readonly {readonly title: string; readonly items: r
     ['Esc', 'Stop the Director loop (after closing menus and selections)'], ['Ctrl+T', 'Send the latest queued message now, or steer with a draft'],
     ['Ctrl+N', 'Select the next card or activity'], ['Ctrl+O', 'Expand or fold the selected card'], ['Ctrl+Enter', 'Open the selected actor window'],
     ['Ctrl+G', 'Next actor window'], ['Esc (actor window)', 'Back to the main window'], ['Ctrl+E', 'Back to the bottom and follow output'],
+    ['Ctrl+Y', 'Toggle the full theater'],
   ]},
   {title: 'Questions and approvals', items: [
     ['Up / Down, Enter', 'Choose and confirm'], ['y / n', 'Approve once / deny with a note'], ['Ctrl+P', 'Next pending request'],

@@ -5,7 +5,7 @@ import {useInsertionEffect, useState, type MutableRefObject} from 'react';
 import type {Message} from '../../runtime/contracts.js';
 import type {CommandSurface} from '../../runtime/command-surface.js';
 import type {StatusbarSnapshot} from '../../config/statusbar-preferences.js';
-import type {PlaneSide, TerminalPlane} from '../terminal/terminal-plane.js';
+import type {PlaneBand, PlaneSide, TerminalPlane} from '../terminal/terminal-plane.js';
 import {decorateRow} from './row-presentation.js';
 import {selectionRange, selectionInViewport, type ContentSelection} from './selection.js';
 import {extractSelection, normalizeSelection, viewport, type Anchor, type Row} from './viewport.js';
@@ -31,6 +31,7 @@ export interface ReadingInput {
   setAnchor(next: Anchor | null): void;
   /** The plan sidebar docked beside the timeline, painted by the plane in the same frame. */
   side?: PlaneSide | undefined;
+  band?: PlaneBand | undefined;
   /** The narrow-terminal plan overlay covers the screen like the other takeover pages. */
   planOverlay?: boolean;
   /** The timeline is the focused region (see `input/focus-regions.ts`). */
@@ -38,7 +39,7 @@ export interface ReadingInput {
 }
 
 export function useReading({plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface, welcome, width, layout, contentSelection,
-  hoveredFoldIdRef, view, baselines, selection, setAnchor, side, planOverlay = false, focused = false}: ReadingInput) {
+  hoveredFoldIdRef, view, baselines, selection, setAnchor, side, band, planOverlay = false, focused = false}: ReadingInput) {
   const [, refreshReading] = useState(0);
   const covered = () => composerExpanded || planOverlay || surface?.kind === 'page' || surface?.kind === 'settings' || surface?.kind === 'ensemble' || surface?.kind === 'notices' || surface?.kind === 'theme' || surface?.kind === 'result' || surface?.kind === 'image' || welcome;
   const presentReading = () => {
@@ -52,6 +53,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       motion: layout?.motion ?? true,
       hoveredFoldId: hoveredFoldIdRef.current,
       side,
+      band,
       focus: focused,
     });
     else refreshReading(value => value + 1);
@@ -68,6 +70,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       motion: layout?.motion ?? true,
       hoveredFoldId: hoveredFoldIdRef.current,
       side,
+      band,
       focus: focused,
     });
   });
