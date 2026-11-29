@@ -1,6 +1,8 @@
+import {defaultPalette} from '../../config/theme-palette.js';
 import type {ActivityStatus} from '../../runtime/contracts.js';
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
 import type {TeamEvent} from '../../runtime/team-events.js';
+import {BUBBLES, slots, type ActorView, type StageFrame, type StageGeometry, type StageProp} from './layout.js';
 
 export type Pose = 'idle' | 'walk' | 'work-read' | 'work-write' | 'work-run' | 'work-browse' | 'think' | 'wave' |
   'faint' | 'doze' | 'hold-report' | 'bow' | 'cane-raise' | 'nod' | 'shake' | 'curtain';
@@ -277,4 +279,133 @@ export function stepDirector(state: DirectorState, facts: StageFacts, now: numbe
   }
   const onStage = stagePoses(state, facts, queue, playing, now);
   return {queue, onStage, seen, helpers, observed: facts.actors, ...(act && {act}), ...(playing && {playing})};
+}
+
+const FRAME_MS = 80;
+
+function bubbleFor(playing: NonNullable<DirectorState['playing']>): string | undefined {
+  const {cue, since} = playing;
+  const key = cue.kind === 'accept' ? `accept-${cue.verdict}` : cue.kind;
+  if (key === 'think' || key === 'assign' || key === 'enter' || key === 'accept-done' || key === 'accept-redo' || key === 'curtain') {
+    const lines = BUBBLES[key];
+    return lines[Math.floor(Math.max(0, since) / FRAME_MS) % lines.length];
+  }
+}
+
+function progress(elapsed: number, duration: number, motion: boolean): number {
+  return motion ? Math.min(1, Math.max(0, elapsed / duration)) : 1;
+}
+
+function interpolate(from: number, to: number, fraction: number): number {
+  return Math.round(from + (to - from) * fraction);
+}
+
+interface PropAnchor {readonly x: number; readonly y: number; readonly color: string}
+
+function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeometry, anchors: ReadonlyMap<string, PropAnchor>,
+  walks: ReadonlyMap<string, OnStage>, actors: readonly ActorView[], now: number, motion: boolean): StageProp[] {
+  const props: StageProp[] = [];
+  const {playing} = state;
+  const cue = playing?.cue;
+  const director = anchors.get(DIRECTOR_ID);
+  const column = (x: number) => Math.min(geometry.cols - 1, Math.max(0, x));
+  if (cue?.kind === 'assign' && director) {
+    const colors = new Map(facts.roster.map(actor => [actor.id, actor.color]));
+    const first = Math.max(0, Math.min(director.x - cue.actors.length + 1, geometry.cols - cue.actors.length * 2 + 1));
+    cue.actors.forEach((actor, index) => {
+      const color = colors.get(actor);
+      if (color !== undefined) props.push({kind: 'card', x: column(first + 2 * index), y: director.y, color});
+    });
+  }
+  if (director) {
+    for (const [actor, walk] of walks) {
+      const target = anchors.get(actor);
+      if (!target || now - walk.since >= durations.enter) continue;
+      const fraction = progress(now - walk.since, durations.enter, motion);
+      props.push({kind: 'card', x: column(interpolate(director.x, target.x, fraction)),
+        y: interpolate(director.y, target.y, fraction), color: target.color});
+    }
+  }
+  if (playing?.cue.kind === 'letter') {
+    const from = anchors.get(playing.cue.from), to = anchors.get(playing.cue.to);
+    if (from && to) {
+      const fraction = progress(now - playing.since, durations.letter, motion);
+      props.push({kind: 'letter', x: column(interpolate(from.x, to.x, fraction)),
+        y: Math.max(1, interpolate(from.y, to.y, fraction) - Math.round(2 * Math.sin(Math.PI * fraction))), color: from.color});
+    }
+  }
+
+  if (!state.helpers?.size && cue?.kind !== 'helpers') return props;
+  const helpers: StageProp[] = [];
+  const helperColor = facts.roster.find(actor => actor.art === 'automa')?.color ?? defaultPalette.automa;
+  const occupied = new Set<number>();
+  for (const actor of actors) {
+    const end = Math.min(geometry.cols, actor.x + geometry.spriteCells(actor.art).cols);
+    for (let x = Math.max(0, actor.x); x < end; x += 1) occupied.add(x);
+  }
+  let totalHelpers = 0;
+  for (const [actor, anchor] of anchors) {
+    const count = state.helpers?.get(actor)?.size ?? (cue?.kind === 'helpers' && cue.actor === actor ? cue.count : 0);
+    totalHelpers += count;
+    let remaining = count;
+    for (let distance = 0; distance < geometry.cols && remaining > 0 && helpers.length < HELPER_CAP; distance += 1) {
+      for (const x of [anchor.x + distance, anchor.x - distance]) {
+        if (x < 0 || x >= geometry.cols || occupied.has(x)) continue;
+        helpers.push({kind: 'helper', x, y: geometry.rows - 1, color: helperColor});
+        occupied.add(x);
+        remaining -= 1;
+        if (!remaining || helpers.length === HELPER_CAP) break;
+      }
+    }
+  }
+  const last = helpers.at(-1);
+  if (last && totalHelpers > helpers.length) helpers[helpers.length - 1] = {...last, overflow: totalHelpers - helpers.length};
+  return [...props, ...helpers];
+}
+
+export function stageFrame(state: DirectorState, facts: StageFacts, geometry: StageGeometry, now: number, motion: boolean): StageFrame {
+  const {placed, hidden} = slots(facts.roster, geometry);
+  const {playing} = state;
+  const cue = playing?.cue;
+  const subject = cue && ('actor' in cue ? cue.actor : cue.kind === 'letter' ? cue.from : DIRECTOR_ID);
+  const directorX = placed[DIRECTOR_ID];
+  const bubble = playing && bubbleFor(playing);
+  const actors: ActorView[] = [];
+  const walkingActors: ActorView[] = [];
+  const anchors = new Map<string, PropAnchor>();
+  const walks = new Map<string, OnStage>();
+  for (const actor of facts.roster) {
+    if (!Object.hasOwn(placed, actor.id)) continue;
+    const target = placed[actor.id]!;
+    const sprite = geometry.spriteCells(actor.art);
+    anchors.set(actor.id, {x: target + Math.floor(sprite.cols / 2), y: Math.max(1, geometry.rows - sprite.rows - 1), color: actor.color});
+    const live = state.onStage[actor.id];
+    if (!live || !Object.hasOwn(state.onStage, actor.id)) continue;
+    const left = target < (directorX ?? geometry.cols * 0.45);
+    let x = target;
+    if (live.pose === 'walk') {
+      walks.set(actor.id, live);
+      x = interpolate(left ? -sprite.cols : geometry.cols, target, progress(now - live.since, durations.enter, motion));
+    }
+    const mark: ActorView['mark'] = live.pose === 'wave' ? '!' :
+      cue?.kind === 'accept' && subject === actor.id ? cue.verdict === 'done' ? 'check' : 'cross' : undefined;
+    let facing: ActorView['facing'] = left || actor.id === DIRECTOR_ID ? 1 : -1;
+    if (actor.id === DIRECTOR_ID && cue?.kind === 'accept' && Object.hasOwn(placed, cue.actor)) facing = placed[cue.actor]! < target ? -1 : 1;
+    const layer = live.pose === 'walk' ? walkingActors : actors;
+    layer.push({id: actor.id, art: actor.art, color: actor.color, pose: live.pose, x, facing,
+      frame: motion ? Math.floor(Math.max(0, now - live.since) / FRAME_MS) : 0,
+      ...(mark && {mark}), ...(actor.id === DIRECTOR_ID && bubble && {bubble})});
+  }
+  // A cast member crossing a slot is painted above the actor already standing there.
+  actors.push(...walkingActors);
+
+  const subjectActor = facts.roster.find(actor => actor.id === subject);
+  const label = subjectActor && facts.actors[subjectActor.id]?.label;
+  const caption = geometry.size === 'full' && subjectActor ? [subjectActor.name, label].filter(Boolean).join(' · ') : undefined;
+  const focused = actors.find(actor => actor.id === subject);
+  const props = stageProps(state, facts, geometry, anchors, walks, actors, now, motion);
+  if (!focused) return {actors, props, hidden, ...(caption && {caption})};
+  const x = Math.max(0, Math.min(geometry.cols - 1, focused.x - 1));
+  const end = Math.min(geometry.cols, focused.x + geometry.spriteCells(focused.art).cols + 1);
+  return {actors, props, hidden, spotlight: {x, width: Math.max(1, end - x)}, ...(caption && {caption})};
 }
