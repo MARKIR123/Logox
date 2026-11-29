@@ -35,6 +35,9 @@ await cp(new URL('../src/config/statusbar-palettes.json', import.meta.url), new 
 // Keep the retained root entrypoints and only prune known compiler artifact extensions.
 const uiSource = new URL('../src/tui/', import.meta.url);
 const uiOutput = new URL('../dist/src/tui/', import.meta.url);
+const theaterArt = new URL('theater/art/', uiOutput);
+await rm(theaterArt, {recursive: true, force: true});
+await cp(new URL('theater/art/', uiSource), theaterArt, {recursive: true});
 async function pruneUiArtifacts(directory, parts = '') {
   if (!existsSync(directory)) return;
   for (const entry of await readdir(directory, {withFileTypes: true})) {
