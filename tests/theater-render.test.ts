@@ -4,6 +4,7 @@ import {contrastRatio, TEXT_CONTRAST} from '../src/config/theme-legibility.js';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
 import {loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
 import {critterShadows} from '../src/tui/theater/critter-ground.js';
+import {composePlate} from '../src/tui/theater/critter-plate.js';
 import {composeCritter} from '../src/tui/theater/critter.js';
 import {symbolBitmap, symbolFrames} from '../src/tui/theater/critter-symbols.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
@@ -153,7 +154,7 @@ test('pixel symbols leave room for the nameplate and speech, and fall back in cr
   assert.equal(cellAt(full[7]!, actor.x - 3)?.color, symbol.palette.r);
 });
 
-test('pixel name plates fit in one row inside the viewport and leave room above it for symbols in both renderers', () => {
+test('name plates fit inside the viewport and leave room for symbols in both renderers', () => {
   const red = '#ff0000';
   const sprite = {width: 3, height: 3, pixels: [red, null, null, null, red, null, null, null, red]};
   const text = 'Techne · Editing a long path';
@@ -167,17 +168,23 @@ test('pixel name plates fit in one row inside the viewport and leave room above 
     const top = spriteTop(perched, actor.art);
     const graphics = pixelScale ? critterSixels(frame, perched, {}, colors.stage) : undefined;
     const cells = renderPerch(frame, perched, 0, () => colors.stage, undefined, graphics?.placeIcon);
+    if (graphics) {
+      const plate = graphics.sprites.find(item => item.id === 'critter-icon:plate:techne')!;
+      const icon = graphics.sprites.find(item => item.id === 'critter-icon:techne')!;
+      assert.ok(plate && icon);
+      assert.equal(plate.x + plate.cols, bounds.cols, 'plate fits right edge');
+      assert.ok(icon.y * bounds.cell.height + (icon.spec.topPadding ?? 0) + icon.spec.outHeight <=
+        plate.y * bounds.cell.height + (plate.spec.topPadding ?? 0), 'symbol leaves room above the plate');
+      assert.equal(cells.length, 0, 'nameplate is a Sixel image');
+      continue;
+    }
     const plate = cells.filter(cell => cell.y === top - 1);
     const corners = [plate[0]!, plate.at(-1)!];
     assert.deepEqual(corners.map(cell => [cell.x, cell.text, cell.bg]), [[0, '▄', colors.stage], [bounds.cols - 1, '▄', colors.stage]]);
     assert.match(plate.slice(1, -1).map(cell => cell.text).join(''), /^Techne · Editing/);
     assert.equal(plate[1]!.bg, corners[0]!.color);
     assert.ok(contrastRatio(plate[1]!.bg!, plate[1]!.color!) >= TEXT_CONTRAST);
-    if (graphics) {
-      const icon = graphics.sprites.find(item => item.id === 'critter-icon:techne')!;
-      assert.equal(icon.y + icon.rows, top - 1);
-      assert.ok(icon.x + icon.cols <= bounds.cols);
-    } else assert.ok(cells.some(cell => cell.y < top - 1 && cell.color === symbol.palette.r));
+    assert.ok(cells.some(cell => cell.y < top - 1 && cell.color === symbol.palette.r));
   }
 });
 
@@ -191,11 +198,14 @@ test('animated symbols leave the name plate and a neighbor untouched in both ren
     const view = {...actor, x: 32, y: 20, sprite, plateColor: actor.color};
     const neighbor = {...view, id: 'kalon', x: 31, y: 15};
     const frame = {...stage(view), actors: [view, neighbor], nameplate: {actor: view.id, text: 'Techne · Waiting for input'}};
-    const baseline = renderPerch(frame, bounds, 0, () => colors.stage);
+    const catalogue = {};
+    const baselineGraphics = pixelScale ? critterSixels(frame, bounds, catalogue, colors.stage) : undefined;
+    const baseline = renderPerch(frame, bounds, 0, () => colors.stage, undefined, baselineGraphics?.placeIcon);
+    const plate = baselineGraphics?.sprites.find(spot => spot.id === 'critter-icon:plate:techne');
     let painted = 0;
     for (let tick = 0; tick < 10; tick++) {
       const animated = {...frame, actors: [{...view, symbol: icon, symbolFrames: symbolFrames('heart', tick, true)}, neighbor]};
-      const graphics = pixelScale ? critterSixels(animated, bounds, {}, colors.stage) : undefined;
+      const graphics = pixelScale ? critterSixels(animated, bounds, catalogue, colors.stage) : undefined;
       const cells = renderPerch(animated, bounds, 0, () => colors.stage, undefined, graphics?.placeIcon);
       for (const cell of baseline) assert.deepEqual(cells.find(item => item.x === cell.x && item.y === cell.y), cell);
       if (!graphics) {if (cells.length > baseline.length) painted++; continue;}
@@ -204,12 +214,30 @@ test('animated symbols leave the name plate and a neighbor untouched in both ren
       painted++;
       const {width, height} = bounds.cell;
       const y = heart.y * height + (heart.spec.topPadding ?? 0), x = heart.x * width + (heart.spec.leftPadding ?? 0);
-      assert.ok(y + heart.spec.outHeight <= (view.y - 1) * height, 'leave a complete cell for the plate');
+      assert.ok(plate && y + heart.spec.outHeight <= plate.y * height + (plate.spec.topPadding ?? 0), 'leave the raster plate clear');
+      assert.equal(graphics.sprites.find(item => item.id === plate.id)?.spec.image, plate.spec.image, 'cache the name and status across animation ticks');
       assert.ok(x >= (neighbor.x + box.cols) * width || x + heart.spec.outWidth <= neighbor.x * width ||
         y >= (neighbor.y + box.rows) * height || y + heart.spec.outHeight <= neighbor.y * height);
     }
     assert.ok(painted >= 7, 'the animation is visible through most of its path');
   }
+});
+
+test('plate composes the authored cap, emblem and two fonts, and shrinks long statuses within the offered width', () => {
+  const color = '#7da1de';
+  const idle = composePlate('logox', 'Logox', 'idle', color, 230)!;
+  const work = composePlate('logox', 'Logox', 'Reviewing src/tui/theater.ts', color, 230)!;
+  assert.equal(idle.height, 11);
+  assert.equal(idle.pixels.length, idle.width * idle.height);
+  assert.deepEqual(idle.pixels.slice(0, 3), [null, null, null]);
+  assert.equal(idle.pixels[3 * idle.width + 2], '#e5bb78', 'Logox emblem stencil starts at (2, 3)');
+  assert.ok(work.width > idle.width);
+  assert.equal(composePlate('logox', 'Logox', 'idle', color, 230), idle);
+  const narrow = composePlate('logox', 'Logox', 'Reviewing src/tui/theater.ts', color, idle.width)!;
+  assert.ok(narrow.width <= idle.width && narrow.height === idle.height);
+  assert.notDeepEqual(narrow.pixels, idle.pixels);
+  assert.notDeepEqual(composePlate('logox', 'Logox', 'idle', '#e5c07b', 230)?.pixels, idle.pixels);
+  assert.equal(composePlate('logox', 'Logox', 'idle', color, 10), undefined);
 });
 
 test('three drifting z particles fit at once with a clear perch', () => {

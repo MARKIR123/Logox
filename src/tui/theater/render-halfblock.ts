@@ -4,6 +4,7 @@ import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {PerchCell, SideSegment} from '../terminal/terminal-plane.js';
+import {composePlate, plateHeight} from './critter-plate.js';
 import {stillSymbol, symbolBitmap} from './critter-symbols.js';
 import type {Pose} from './director.js';
 import {actorTop, stageEdge, type StageFrame, type StageGeometry, type StageShadow} from './layout.js';
@@ -187,11 +188,41 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
     } else if (bestWidth) label(text, bestX, y, color, bestWidth);
   };
   const hovered = bounds.find(({actor}) => actor.id === frame.nameplate?.actor);
+  let plate: PixelIcon | undefined;
   if (hovered && frame.nameplate) {
     const {text} = frame.nameplate;
     const y = Math.max(0, hovered.top - 1);
     const width = stringWidth(text) + (hovered.actor.plateColor ? 2 : 0);
-    freeLabel(text, hovered.actor.x + Math.floor((hovered.cols - width) / 2), y, hovered.actor.color, cols, hovered.actor.plateColor);
+    if (placeIcon && geometry.pixelScale !== undefined) {
+      const {actor} = hovered;
+      const [name, status = ''] = text.split(' · ', 2);
+      const height = plateHeight() * zoom;
+      const center = (actor.x + hovered.cols / 2) * cellW;
+      for (const top of [hovered.top * cellH - height, hovered.top * cellH - height - cellH]) {
+        if (top < 0) continue;
+        const free = (x: number) => freePixels({x: x * cellW, y: top, width: cellW, height});
+        let bestDistance = Infinity;
+        for (let left = 0; left < cols;) {
+          if (!free(left)) {left++; continue;}
+          let right = left + 1;
+          while (right < cols && free(right)) right++;
+          const bitmap = composePlate(actor.id, frame.nameplate.name ?? name!, frame.nameplate.status ?? status,
+            actor.plateColor ?? actor.color, Math.floor((right - left) * cellW / zoom));
+          if (bitmap) {
+            const width = bitmap.width * zoom;
+            const x = Math.min(right * cellW - width, Math.max(left * cellW, Math.round(center - width / 2)));
+            const distance = Math.abs(x + width / 2 - center);
+            if (!plate || width > plate.width || width === plate.width && distance < bestDistance) {
+              plate = {id: 'plate:' + actor.id, x, y: top, width, height, bitmap};
+              bestDistance = distance;
+            }
+          }
+          left = right;
+        }
+        if (plate) {icons.push(plate); break;}
+      }
+    }
+    if (!plate) freeLabel(text, hovered.actor.x + Math.floor((hovered.cols - width) / 2), y, hovered.actor.color, cols, hovered.actor.plateColor);
   }
   if (frame.caption && frame.caption !== frame.nameplate?.text) freeLabel(frame.caption, 0, 0, colors.text, speaker ? Math.floor(cols / 2) : cols);
   if (speaker?.bubble) freeLabel(speaker.bubble, speaker.x, transparent ? Math.max(0, actorTop(geometry, speaker) - 1) : 0, colors.bubble);
@@ -213,7 +244,8 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
         if (maxX < 0) continue;
         const right = (anchor + 1) * cellW;
         const dx = Math.round(effect.x * cellW + (effect.lane ?? 0) * width / 2);
-        const clearance = animated && !effect.beside && frame.nameplate?.actor === actor.id ? cellH : 0;
+        const clearance = !effect.beside && frame.nameplate?.actor === actor.id
+          ? plate ? top * cellH - plate.y : animated ? cellH : 0 : 0;
         const y = top * cellH - height - clearance + Math.round(effect.y * cellH);
         const left = Math.min(maxX, Math.max(0, right - Math.ceil(width / cellW) * cellW));
         const candidates = effect.beside ? [right + dx, actor.x * cellW - width - dx]

@@ -18,7 +18,7 @@ export function critterShadows(actors: readonly ActorView[], destinations: Reado
   const shadows: StageShadow[] = [];
   for (const actor of actors) {
     const art = actor.sprite;
-    if (!art) continue;
+    if (!art || art.smoke) continue;
     const box = destinations.get(actor.id) ?? {...geometry.spriteCells(actor.art), x: actor.x, y: actorTop(geometry, actor)};
     const floor = box.y + box.rows;
     const dragged = actor.id === drag?.id;

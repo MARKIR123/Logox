@@ -1,4 +1,5 @@
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
+import {mixHex} from '../appearance/colors.js';
 import {defaultPart, partSlots, type CritterArt, type CritterSymbol, type PartSlot} from './critter-art.js';
 import type {ActorFact, Cue, Pose} from './director.js';
 
@@ -13,13 +14,16 @@ interface Frame {
   readonly bodyDx?: number;
   readonly lift?: number;
   readonly symbol?: CritterSymbol;
+  readonly propOnly?: true;
+  readonly hide?: readonly PartSlot[];
+  readonly opacity?: number;
 }
-interface Recipe {readonly loop: boolean; readonly frames: readonly Frame[]}
+interface Recipe {readonly loop: boolean; readonly frames: readonly Frame[]; readonly hold?: true}
 
 const recipeDefaults: Partial<Record<PartSlot, string>> = {prop: 'work'};
 
 /** Non-looping gestures return to idle after the last frame. A one-frame loop holds a pose. */
-const recipes = {
+export const critterRecipes = {
   idle: {loop: true, frames: [{ticks: 7}, {ticks: 6, dy: -1}]},
   lookAround: {loop: false, frames: [{ticks: 5, parts: {eyes: 'lookL'}}, {ticks: 6, parts: {eyes: 'lookR'}}]},
   stretch: {loop: false, frames: [{ticks: 4, parts: {eyes: 'half'}},
@@ -76,25 +80,98 @@ const recipes = {
   walking: {loop: true, frames: [{ticks: 1, parts: {legs: 'walkA'}}, {ticks: 1, parts: {legs: 'walkB'}}]},
   plan: {loop: true, frames: [{ticks: 5, parts: {armL: 'front', armR: 'front', prop: 'blueprint'}, symbol: 'note'}]},
   compact: {loop: true, frames: [{ticks: 6, parts: {armR: 'up', prop: 'cloud'}, symbol: 'spark'}, {ticks: 5, parts: {armR: 'front', prop: 'cloud'}}]},
+  script: {loop: true, frames: [
+    {ticks: 7, parts: {eyes: 'reading', armL: 'front', armR: 'front', prop: 'script1'}},
+    {ticks: 4, dy: -1, parts: {eyes: 'reading', armL: 'front', armR: 'up', prop: 'script2'}, symbol: 'note'},
+    {ticks: 4, dy: 1, parts: {eyes: 'closed', armL: 'front', armR: 'front', prop: 'script3'}},
+    {ticks: 8, parts: {eyes: 'reading', armL: 'front', armR: 'front', prop: 'script3'}},
+  ]},
+  conduct: {loop: true, frames: [
+    {ticks: 4, parts: {armR: 'conduct1', prop: 'conduct1'}}, {ticks: 3, dy: 1, parts: {armR: 'conduct2', prop: 'conduct2'}},
+    {ticks: 5, bodyDx: 1, parts: {armR: 'conduct3', prop: 'conduct3', eyes: 'happy'}, symbol: 'note'},
+  ]},
+  toast: {loop: false, frames: [
+    {ticks: 5, parts: {armR: 'front', prop: 'cup1'}}, {ticks: 9, parts: {armR: 'up', prop: 'cup2', eyes: 'happy'}, symbol: 'spark'},
+    {ticks: 4, parts: {armR: 'front', prop: 'cup1', mouth: 'smile'}},
+  ]},
+  bench: {loop: true, frames: [
+    {ticks: 6, parts: {armR: 'up', prop: 'bench1', eyes: 'squint'}},
+    {ticks: 2, dy: 1, parts: {armR: 'write1', prop: 'bench2', eyes: 'closed'}},
+    {ticks: 4, dy: -1, parts: {armR: 'write2', prop: 'bench3', eyes: 'wide'}, symbol: 'spark'},
+  ]},
+  gear: {loop: true, frames: [
+    {ticks: 7, parts: {hat: 'goggles-up', eyes: 'goggles-up', armR: 'front', prop: 'gear1'}},
+    {ticks: 8, dy: -1, parts: {hat: 'goggles-up', eyes: 'goggles-up', armR: 'up', prop: 'gear2'}, symbol: 'question'},
+  ]},
+  toolbox: {loop: true, frames: [
+    {ticks: 5, parts: {armL: 'front', armR: 'front', prop: 'toolbox1'}},
+    {ticks: 6, dy: 1, parts: {armL: 'write1', armR: 'front', prop: 'toolbox2'}},
+    {ticks: 6, parts: {armR: 'up', eyes: 'happy', prop: 'toolbox3'}, symbol: 'spark'},
+  ]},
+  easel: {loop: false, hold: true, frames: [
+    {ticks: 5, parts: {armL: 'rest', prop: 'easel1'}},
+    {ticks: 6, parts: {armL: 'up', eyes: 'lookR', prop: 'easel2'}},
+    {ticks: 5, parts: {armL: 'write1', eyes: 'lookR', prop: 'easel3'}},
+    {ticks: 5, parts: {armL: 'write2', eyes: 'lookR', prop: 'easel4'}},
+    {ticks: 13, parts: {armL: 'up', eyes: 'happy', prop: 'easel5'}, symbol: 'spark'},
+  ]},
+  rose: {loop: false, frames: [
+    {ticks: 7, parts: {hat: 'rose', armR: 'rose1', prop: 'rose1', eyes: 'happy'}, symbol: 'note'},
+    {ticks: 8, parts: {hat: 'rose', armR: 'rose2', prop: 'rose2', eyes: 'happy'}},
+  ]},
+  frame: {loop: false, frames: [
+    {ticks: 6, hide: ['prop'], parts: {armL: 'frame', armR: 'frame', eyes: 'lookL'}},
+    {ticks: 8, bodyDx: 1, hide: ['prop'], parts: {armL: 'frame2', armR: 'frame2', eyes: 'squint'}, symbol: 'spark'},
+  ]},
+  ground: {loop: true, frames: [
+    {ticks: 6, dy: 1, parts: {legs: 'crouch', eyes: 'lookR', prop: 'ground1'}},
+    {ticks: 8, dy: 1, parts: {legs: 'crouch', eyes: 'squint', armR: 'front', prop: 'ground2'}},
+  ]},
+  notebook: {loop: true, frames: [
+    {ticks: 5, parts: {armR: 'front', prop: 'notebook1'}}, {ticks: 4, parts: {armL: 'write1', prop: 'notebook2'}},
+    {ticks: 8, parts: {armL: 'write2', prop: 'notebook3', eyes: 'squint'}},
+  ]},
+  monocle: {loop: false, frames: [
+    {ticks: 5, parts: {armL: 'monocle', eyes: 'wide'}},
+    {ticks: 8, bodyDx: -1, parts: {armL: 'monocle2', eyes: 'squint'}, symbol: 'question'},
+    {ticks: 4, parts: {armL: 'monocle', eyes: 'open'}},
+  ]},
+  automaSpawn: {loop: false, frames: [
+    {ticks: 3, propOnly: true, parts: {prop: 'spawn1'}},
+    {ticks: 4, parts: {body: 'spawn2', legs: 'crouch', eyes: 'half', prop: 'spawn2'}},
+    {ticks: 4, parts: {prop: 'spawn3', eyes: 'wide'}},
+  ]},
+  automaDone: {loop: false, frames: [
+    {ticks: 5, parts: {prop: 'done1', eyes: 'happy'}, symbol: 'check'},
+    {ticks: 4, lift: 1, parts: {prop: 'done2', eyes: 'happy'}, symbol: 'check'},
+    {ticks: 4, propOnly: true, parts: {prop: 'done3'}},
+  ]},
+  automaFail: {loop: false, frames: [
+    {ticks: 5, parts: {prop: 'fail1', eyes: 'wide', mouth: 'sad'}, symbol: 'cross'},
+    {ticks: 5, opacity: 0.72, parts: {body: 'fail2', prop: 'fail2', eyes: 'closed', legs: 'crouch'}, symbol: 'cross'},
+    {ticks: 4, opacity: 0.34, hide: ['mouth', 'legs', 'armL', 'armR'], parts: {body: 'fail3', eyes: 'fail3', prop: 'fail3'}},
+  ]},
 } satisfies Record<string, Recipe>;
 
-export type CritterPose = keyof typeof recipes;
+export type CritterPose = keyof typeof critterRecipes;
 export interface CritterGrid {
   readonly width: number;
   readonly height: number;
   readonly pixels: readonly (string | null)[];
   readonly symbol?: CritterSymbol;
   readonly lift?: number;
+  readonly smoke?: true;
 }
-export interface CritterOverlays {readonly motion?: boolean; readonly look?: Look; readonly blink?: Eye}
+export interface CritterOverlays {readonly motion?: boolean; readonly look?: Look; readonly blink?: Eye; readonly background?: string}
 export const CRITTER_TICK_MS = 100;
 export const PET_TICKS = 10;
+export const poseDuration = (pose: CritterPose): number => critterRecipes[pose].frames.reduce((sum, frame) => sum + frame.ticks, 0);
 
 function poseFrame(pose: CritterPose, tick: number, motion: boolean): Frame {
-  const {loop, frames}: Recipe = recipes[pose];
-  const length = frames.reduce((sum, frame) => sum + frame.ticks, 0);
+  const {loop, frames, hold}: Recipe = critterRecipes[pose];
+  const length = poseDuration(pose);
   let offset = Number.isFinite(tick) ? Math.max(0, Math.floor(tick)) : 0;
-  if (!loop && offset >= length) return poseFrame('idle', offset - length, motion);
+  if (!loop && offset >= length) return hold ? motion ? frames.at(-1)! : frames[0]! : poseFrame('idle', offset - length, motion);
   if (!motion) return frames[0]!;
   offset %= length;
   for (const frame of frames) {
@@ -107,11 +184,14 @@ function poseFrame(pose: CritterPose, tick: number, motion: boolean): Frame {
 export function composeCritter(art: CritterArt, pose: CritterPose, tick: number, overlays: CritterOverlays = {}): CritterGrid {
   const {width, height, palette, parts} = art;
   const frame = poseFrame(pose, tick, overlays.motion !== false);
+  const colors = frame.opacity !== undefined && overlays.background !== undefined
+    ? Object.fromEntries(Object.entries(palette).map(([glyph, color]) => [glyph, mixHex(color, overlays.background, frame.opacity)])) : palette;
   const lift = overlays.motion === false ? 0 : frame.lift ?? 0;
   const bodyDx = (pose === 'nudge' && overlays.look === 'lookL' ? -1 : 1) * (frame.bodyDx ?? 0);
   const pixels = new Array<string | null>(width * height).fill(null);
   const eyes = (overlays.motion !== false && overlays.blink) || (pose !== 'doze' && pose !== 'faint' && pose !== 'pet' && overlays.look);
   for (const slot of partSlots) {
+    if (frame.propOnly && slot !== 'prop' || frame.hide?.includes(slot)) continue;
     const variants = parts[slot];
     if (!variants) continue;
     const choice = pose === 'carried' && Object.hasOwn(variants, 'carried') ? 'carried'
@@ -126,10 +206,10 @@ export function composeCritter(art: CritterArt, pose: CritterPose, tick: number,
     const y0 = part.y + (moves ? frame.dy ?? 0 : 0) - lift;
     for (const [y, row] of part.rows.entries()) for (const [x, glyph] of [...row].entries()) {
       const dx = x0 + x, dy = y0 + y;
-      if (glyph !== '.' && dx >= 0 && dx < width && dy >= 0 && dy < height) pixels[dy * width + dx] = palette[glyph]!;
+      if (glyph !== '.' && dx >= 0 && dx < width && dy >= 0 && dy < height) pixels[dy * width + dx] = colors[glyph]!;
     }
   }
-  return {width, height, pixels, ...(frame.symbol && {symbol: frame.symbol}), ...(lift && {lift})};
+  return {width, height, pixels, ...(frame.symbol && {symbol: frame.symbol}), ...(lift && {lift}), ...(frame.propOnly && {smoke: true})};
 }
 
 const poseMap: Readonly<Record<Pose, CritterPose>> = {
@@ -142,6 +222,13 @@ export function critterPose(id: string, pose: Pose, cue: Cue | undefined, fact: 
   if (pose === 'faint' || pose === 'wave') return pose;
   if (fact?.command === 'compact' && fact.status === 'running') return 'compact';
   if ((id === DIRECTOR_ID && (cue?.kind === 'assign' || cue?.kind === 'handoff')) || (cue?.kind === 'letter' && cue.from === id)) return 'letter';
+  if (id === DIRECTOR_ID && (pose === 'work-read' || pose === 'work-browse' || cue?.kind === 'accept' && (pose === 'nod' || pose === 'shake'))) return 'script';
+  const label = fact?.label ?? '';
+  if (id === 'techne' && pose === 'work-run') return /\b(?:build|test|compile|check|lint|tsc|cargo|make)\b/i.test(label) || !label ? 'bench' : 'toolbox';
+  if (id === 'kalon' && pose.startsWith('work-') && /\b(?:design|ui|ux|docs?|documentation|readme|styles?|css|specs?|mockup)\b|\.(?:tsx|jsx|svg|md)\b/i.test(label)) return 'easel';
+  if (id === 'aletheia' && (pose === 'work-read' || pose === 'work-write' || pose === 'work-browse' || pose === 'think' && /review/i.test(label))) {
+    return pose === 'work-browse' || /\b(?:search(?:ing)?|grep|glob|find)\b/i.test(label) ? 'ground' : 'notebook';
+  }
   if (pose === 'think' && fact?.streaming) return 'readAlong';
   return poseMap[pose];
 }

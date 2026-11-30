@@ -40,6 +40,15 @@ export interface StageProp {
   readonly color: string;
   /** Additional helpers represented by the final visible helper's +N label. */
   readonly overflow?: number;
+  readonly worker?: {readonly ref: string; readonly exit?: WorkerExit};
+}
+
+export interface WorkerExit {
+  readonly ref: string;
+  readonly x: number;
+  readonly color: string;
+  readonly since: number;
+  readonly pose: 'automaDone' | 'automaFail';
 }
 
 export interface StageShadow {
@@ -54,7 +63,7 @@ export interface StageShadow {
 export interface StageFrame {
   readonly actors: readonly ActorView[];
   readonly spotlight?: {readonly actor: string; readonly x: number; readonly width: number};
-  readonly nameplate?: {readonly actor: string; readonly text: string};
+  readonly nameplate?: {readonly actor: string; readonly text: string; readonly name?: string; readonly status?: string};
   readonly props: readonly StageProp[];
   readonly helpers?: readonly ActorView[];
   readonly shadows?: readonly StageShadow[];

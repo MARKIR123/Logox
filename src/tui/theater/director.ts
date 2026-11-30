@@ -2,7 +2,7 @@ import {defaultPalette} from '../../config/theme-palette.js';
 import type {ActivityStatus} from '../../runtime/contracts.js';
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
 import type {TeamEvent} from '../../runtime/team-events.js';
-import {BUBBLES, slots, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry, type StageProp} from './layout.js';
+import {BUBBLES, slots, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry, type StageProp, type WorkerExit} from './layout.js';
 import type {StagePoint} from './critter-drag.js';
 
 export type Pose = 'idle' | 'walk' | 'work-read' | 'work-write' | 'work-run' | 'work-browse' | 'think' | 'wave' |
@@ -307,7 +307,7 @@ function interpolate(from: number, to: number, fraction: number): number {
 interface PropAnchor {readonly x: number; readonly y: number; readonly color: string}
 
 function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeometry, anchors: ReadonlyMap<string, PropAnchor>,
-  actors: readonly ActorView[], now: number, motion: boolean): StageProp[] {
+  actors: readonly ActorView[], now: number, motion: boolean, exits: readonly WorkerExit[]): StageProp[] {
   const props: StageProp[] = [];
   const {playing} = state;
   const cue = playing?.cue;
@@ -338,7 +338,7 @@ function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeom
     }
   }
 
-  if (!state.helpers?.size && cue?.kind !== 'helpers') return props;
+  if (!state.helpers?.size && cue?.kind !== 'helpers' && !exits.length) return props;
   const helpers: StageProp[] = [];
   const helperColor = facts.roster.find(actor => actor.art === 'automa')?.color ?? defaultPalette.automa;
   const helper = geometry.helperArt ? geometry.spriteCells(geometry.helperArt) : {cols: 1, rows: 1};
@@ -347,26 +347,35 @@ function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeom
     const end = Math.min(geometry.cols, actor.x + geometry.spriteCells(actor.art).cols);
     for (let x = Math.max(0, actor.x); x < end; x += 1) occupied.add(x);
   }
-  let totalHelpers = 0;
+  const put = (x: number, color: string, worker: NonNullable<StageProp['worker']>): boolean => {
+    if (helpers.length >= HELPER_CAP || x < 0 || x + helper.cols > geometry.cols || helper.rows >= stageEdge(geometry) ||
+        Array.from({length: helper.cols}, (_, column) => x + column).some(column => occupied.has(column))) return false;
+    helpers.push({kind: 'helper', x, y: stageEdge(geometry), color, worker});
+    for (let column = x; column < x + helper.cols; column++) occupied.add(column);
+    return true;
+  };
+  for (const exit of exits) put(exit.x, exit.color, {ref: exit.ref, exit});
+  const departing = new Set(exits.map(exit => exit.ref));
+  let totalHelpers = 0, visibleWorkers = 0;
   let firstDispatcher: PropAnchor | undefined;
   for (const [actor, anchor] of anchors) {
-    const count = state.helpers?.get(actor)?.size ?? (cue?.kind === 'helpers' && cue.actor === actor ? cue.count : 0);
-    if (count) firstDispatcher ??= anchor;
-    totalHelpers += count;
-    let remaining = count;
-    for (let distance = 0; distance < geometry.cols && remaining > 0 && helpers.length < HELPER_CAP; distance += 1) {
+    const refs = state.helpers?.get(actor);
+    const jobs = refs ? [...refs].filter(ref => !departing.has(ref)) : cue?.kind === 'helpers' && cue.actor === actor
+      ? Array.from({length: cue.count}, (_, index) => `cue:${actor}:${index}`) : [];
+    if (jobs.length) firstDispatcher ??= anchor;
+    totalHelpers += jobs.length;
+    let next = 0;
+    for (let distance = 0; distance < geometry.cols && next < jobs.length && helpers.length < HELPER_CAP; distance += 1) {
       for (const x of [anchor.x + distance, anchor.x - distance]) {
-        if (x < 0 || x + helper.cols > geometry.cols || helper.rows >= stageEdge(geometry) ||
-            Array.from({length: helper.cols}, (_, column) => x + column).some(column => occupied.has(column))) continue;
-        helpers.push({kind: 'helper', x, y: stageEdge(geometry), color: helperColor});
-        for (let column = x; column < x + helper.cols; column++) occupied.add(column);
-        remaining -= 1;
-        if (!remaining || helpers.length === HELPER_CAP) break;
+        if (!put(x, helperColor, {ref: jobs[next]!})) continue;
+        next++;
+        visibleWorkers++;
+        if (next === jobs.length || helpers.length === HELPER_CAP) break;
       }
     }
   }
   const last = helpers.at(-1);
-  if (last && totalHelpers > helpers.length) helpers[helpers.length - 1] = {...last, overflow: totalHelpers - helpers.length};
+  if (last && totalHelpers > visibleWorkers) helpers[helpers.length - 1] = {...last, overflow: totalHelpers - visibleWorkers};
   if (!last && firstDispatcher && geometry.helperArt) {
     helpers.push({kind: 'overflow', x: firstDispatcher.x, y: firstDispatcher.y, color: helperColor, overflow: totalHelpers});
   }
@@ -374,7 +383,7 @@ function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeom
 }
 
 export function stageFrame(state: DirectorState, facts: StageFacts, geometry: StageGeometry, now: number, motion: boolean, hovered?: string,
-  positions?: ReadonlyMap<string, StagePoint>): StageFrame {
+  positions?: ReadonlyMap<string, StagePoint>, exits: readonly WorkerExit[] = []): StageFrame {
   const {placed, hidden} = slots(facts.roster, geometry);
   const {playing} = state;
   const cue = playing?.cue;
@@ -404,11 +413,12 @@ export function stageFrame(state: DirectorState, facts: StageFacts, geometry: St
   const caption = geometry.size === 'full' && subjectActor ? actorCaption(subjectActor, facts) : undefined;
   const hoveredActor = facts.roster.find(actor => actor.id === hovered);
   const focused = actors.find(actor => actor.id === hovered) ?? actors.find(actor => actor.id === subject);
-  const props = stageProps(state, facts, geometry, anchors, actors, now, motion);
+  const props = stageProps(state, facts, geometry, anchors, actors, now, motion, exits);
   if (!focused) return {actors, props, hidden, ...(caption && {caption})};
   const x = Math.max(0, Math.min(geometry.cols - 1, focused.x - 1));
   const end = Math.min(geometry.cols, focused.x + geometry.spriteCells(focused.art).cols + 1);
-  const nameplate = hoveredActor?.id === focused.id ? {actor: focused.id, text: actorCaption(hoveredActor, facts)} : undefined;
+  const nameplate = hoveredActor?.id === focused.id ? {actor: focused.id, text: actorCaption(hoveredActor, facts), name: hoveredActor.name,
+    status: stageActorLabel(facts.actors[focused.id])} : undefined;
   return {actors, props, hidden, spotlight: {actor: focused.id, x, width: Math.max(1, end - x)}, ...(caption && {caption}), ...(nameplate && {nameplate})};
 }
 

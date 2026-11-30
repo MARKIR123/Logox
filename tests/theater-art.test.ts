@@ -262,8 +262,8 @@ test('director cues and streaming facts select critter poses and slash commands 
   assert.equal(critterPose('logox', 'think', undefined, {status: 'running', streaming: true}), 'readAlong');
   assert.equal(critterPose('logox', 'think', undefined, {status: 'running', command: 'compact'}), 'compact');
   assert.equal(critterPose('techne', 'work-write', undefined, undefined), 'write');
-  assert.equal(critterPose('techne', 'work-run', undefined, undefined), 'type');
-  assert.equal(critterPose('aletheia', 'work-read', undefined, undefined), 'read');
+  assert.equal(critterPose('techne', 'work-run', undefined, undefined), 'bench');
+  assert.equal(critterPose('aletheia', 'work-read', undefined, undefined), 'notebook');
   assert.equal(critterPose('aletheia', 'faint', undefined, {status: 'failed'}), 'faint');
   assert.equal(critterCommand(' /plan summary'), 'plan');
   assert.equal(critterCommand('/compact'), 'compact');

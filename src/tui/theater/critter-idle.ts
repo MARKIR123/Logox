@@ -1,5 +1,5 @@
 import type {CritterBox} from './critter-drag.js';
-import type {CritterPose} from './critter.js';
+import {poseDuration, type CritterPose} from './critter.js';
 
 export interface IdleMember extends CritterBox {readonly idle: boolean; readonly engaged?: boolean}
 export interface IdleBeat {
@@ -25,7 +25,10 @@ const temperaments: Readonly<Record<string, {readonly fidget: CritterPose; reado
   techne: {fidget: 'tinker', sleep: 'doze', drowsy: 820},
 };
 const generic = {fidget: 'lookAround', sleep: 'doze', drowsy: 550} as const;
-const choices = ['lookAround', 'stretch', 'yawn', 'hop', 'sit', 'walking', 'fidget', 'fidget', 'glance', 'nudge', 'sing'] as const;
+const signatures: Readonly<Record<string, readonly CritterPose[]>> = {
+  logox: ['script', 'conduct', 'toast'], techne: ['bench', 'gear', 'toolbox'], kalon: ['easel', 'rose', 'frame'], aletheia: ['ground', 'notebook', 'monocle'],
+};
+const choices = ['lookAround', 'stretch', 'yawn', 'hop', 'sit', 'walking', 'fidget', 'fidget', 'glance', 'nudge', 'sing', 'signature'] as const;
 const lengths = {lookAround: 11, stretch: 12, yawn: 13, hop: 10, sit: 30, walking: 13, fidget: 13, glance: 9, nudge: 11, sing: 20};
 const random = (seed: number): number => (Math.imul(seed, 1664525) + 1013904223) >>> 0;
 export const critterSeed = (text: string): number => [...text].reduce((seed, char) => Math.imul(seed ^ char.codePointAt(0)!, 16777619), 2166136261) >>> 0;
@@ -78,8 +81,10 @@ export function stepIdle(previous: IdleSchedule, cast: readonly IdleMember[], ti
     const near = social ? neighbor(member, cast, direction) : undefined;
     const peer = near && awake.get(near.id);
     const partner = peer && !peer.beat && near;
-    const pose = choice === 'fidget' ? temperament(id).fidget : social && !partner ? 'lookAround' : choice;
-    const until = tick + lengths[choice];
+    const variants = choice === 'signature' && Object.hasOwn(signatures, id) ? signatures[id] : undefined;
+    const signature = variants?.[random(value) % variants.length];
+    const pose = choice === 'fidget' || choice === 'signature' ? signature ?? temperament(id).fidget : social && !partner ? 'lookAround' : choice;
+    const until = tick + (choice === 'signature' ? poseDuration(pose) : lengths[choice]);
     const next = until + 26 + (random(value) % 53);
     const beat = {pose, since: tick, until, ...(partner && {peer: partner.id}), ...(choice === 'walking' && {direction})};
     awake.set(id, {...clock, random: value, next, beat});

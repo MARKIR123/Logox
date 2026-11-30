@@ -204,10 +204,11 @@ test('hover follows the pointer and uses the current activity label', () => {
   const live: StageFacts = {...facts, actors: {...facts.actors, kalon: {status: 'completed', label: 'Old task'}}};
   const state = initialDirector(live, since);
   const ready = stageFrame(state, live, geometry, since, true, 'techne');
-  assert.deepEqual(ready.nameplate, {actor: 'techne', text: 'Techne · Edit notes.ts'});
+  assert.deepEqual(ready.nameplate, {actor: 'techne', text: 'Techne · Edit notes.ts', name: 'Techne', status: 'Edit notes.ts'});
   assert.equal(ready.spotlight?.actor, 'techne');
   assert.equal(stageFrame(state, live, geometry, since, true).nameplate, undefined);
-  assert.deepEqual(stageFrame(state, live, geometry, since, true, 'kalon').nameplate, {actor: 'kalon', text: 'Kalon · idle'});
+  assert.deepEqual(stageFrame(state, live, geometry, since, true, 'kalon').nameplate,
+    {actor: 'kalon', text: 'Kalon · idle', name: 'Kalon', status: 'idle'});
 });
 
 test('assignment cards use recipient colors and letters move between the actors', () => {

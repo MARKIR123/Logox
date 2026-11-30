@@ -40,6 +40,10 @@ test('seeded idle beats are reproducible, social and staggered by temperament', 
   for (const [id, pose] of [['logox', 'twirl'], ['techne', 'tinker'], ['kalon', 'paintAir'], ['aletheia', 'inspect']] as const) {
     assert.ok(first.poses.get(id)?.has(pose), id + ' signature beat');
   }
+  for (const [id, specials] of Object.entries({logox: ['script', 'conduct', 'toast'], techne: ['bench', 'gear', 'toolbox'],
+    kalon: ['easel', 'rose', 'frame'], aletheia: ['ground', 'notebook', 'monocle']})) {
+    assert.ok(specials.some(pose => first.poses.get(id)?.has(pose)), id + ' occasional special');
+  }
   const seen = new Set(first.starts.map(([, beat]) => beat.pose));
   for (const pose of ['lookAround', 'stretch', 'yawn', 'hop', 'sit', 'walking', 'glance', 'nudge', 'sing'] as const) assert.ok(seen.has(pose), pose);
 });

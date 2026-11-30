@@ -9,6 +9,7 @@ import {loadCritter, loadCritterSymbols, type CritterArtSize} from './critter-ar
 import {animateDrop, carriedBox, dropCritter, DROP_MS, LAND_MS, moveCritter, placeCritters, pressCritter,
   type CritterArrangement, type CritterBox, type CritterDrop, type CritterPress, type StagePoint} from './critter-drag.js';
 import {critterShadows} from './critter-ground.js';
+import {helperDepartures, helperPose, stepHelpers, type HelperPlayback} from './critter-helpers.js';
 import {critterSeed, idleWalkOffset, stepIdle, type IdleSchedule} from './critter-idle.js';
 import {stepSymbol, symbolFrames, type SymbolClock} from './critter-symbols.js';
 import {composeCritter, critterCommand, critterPose, CRITTER_TICK_MS, lookAt, PET_TICKS, stepCritter, type CritterClock, type CritterPose} from './critter.js';
@@ -52,6 +53,7 @@ interface Playback {
   readonly critters: Map<string, CritterClock>;
   readonly symbols: Map<string, SymbolClock>;
   ambient: IdleSchedule;
+  helpers: HelperPlayback;
 }
 
 const artKey = (id: string, art: string): string => art === 'masked' ? `masked:${id}` : art;
@@ -98,6 +100,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     return cast;
   }, [artSignature, artSize]);
   const renderFacts = useMemo(() => ({...facts, roster: facts.roster.map(actor => ({...actor, art: artKey(actor.id, actor.art)}))}), [facts]);
+  const workerResults = useMemo(() => new Map(facts.events.filter(event => event.kind === 'result').map(event => [event.ref, event.status])), [facts.events]);
   const rows = full && !covered && cols > 0 && timelineHeight > 1 ? timelineHeight : 0;
   const baseGeometry = useMemo<StageGeometry>(() => {
     const raster = {size: mode, cell, ...(pixelScale !== undefined && {pixelScale}), ...(!full && {composerLedge: true as const})};
@@ -132,7 +135,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     let play = playback.current;
     if (play?.sessionId !== sessionId) {
       play = {sessionId, facts, state: initialDirector(facts, wall), clock: wall, began: wall, pausedAt: undefined, pausedMs: 0,
-        critters: new Map(), symbols: new Map(), ambient: new Map()};
+        critters: new Map(), symbols: new Map(), ambient: new Map(), helpers: new Map()};
       playback.current = play;
     }
     if (paused) play.pausedAt ??= wall;
@@ -167,6 +170,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       play.clock = clock;
     }
     const tick = Math.floor(wall / CRITTER_TICK_MS), idleTick = Math.max(0, Math.floor((clock - play.began) / CRITTER_TICK_MS));
+    const exits = helperDepartures(play.helpers, workerResults, idleTick);
     const press = pointer.current;
     const pressed = press && press !== 'discard' ? press.actor.id : undefined;
     const held = press && press !== 'discard' && press.dragging ? carriedBox(press, bounds) : undefined;
@@ -175,7 +179,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const elapsed = drop ? wall - drop.started : Infinity;
     if (elapsed >= DROP_MS + LAND_MS) layout.drop = undefined;
     const positions = new Map(destinations.map(box => [box.id, held?.id === box.id ? held : animateDrop(box, drop, wall, motion)]));
-    let frame = stageFrame(play.state, renderFacts, geometry, clock, motion, held?.id ?? hovered?.id, positions);
+    let frame = stageFrame(play.state, renderFacts, geometry, clock, motion, held?.id ?? hovered?.id, positions, exits);
     const symbols = loadCritterSymbols(artSize);
     const gestureTick = gesture?.sessionId === sessionId ? Math.floor((clock - gesture.since) / CRITTER_TICK_MS) : PET_TICKS;
     const reacting = !!gesture && gestureTick < PET_TICKS;
@@ -192,7 +196,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
         const offset = idleWalkOffset(box, destinations, cols, beat, idleTick);
         if (offset) {positions.set(box.id, {...box, x: box.x + offset}); walking = true;}
       }
-      if (walking) frame = stageFrame(play.state, renderFacts, geometry, clock, motion, hovered?.id, positions);
+      if (walking) frame = stageFrame(play.state, renderFacts, geometry, clock, motion, hovered?.id, positions, exits);
     }
     const cast = frame.actors.map(actor => {
       const reactingHere = reacting && gesture.actor === actor.id;
@@ -233,11 +237,15 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const carried = held && cast.find(actor => actor.id === held.id);
     const actors = cast.filter(actor => actor !== carried).sort((a, b) => actorTop(geometry, b) - actorTop(geometry, a));
     if (carried) actors.push(carried);
-    const helpers: ActorView[] = [];
+    const symbolBackground = full ? background : canvasBg() ?? imageGraphics.background ?? palette.bg;
+    play.helpers = stepHelpers(play.helpers, frame.props, idleTick);
+    const helpers: ActorView[] = [...play.helpers.values()].map(worker => {
+      const {pose, tick} = helperPose(worker, idleTick, motion);
+      const sprite = composeCritter(arts.get(AUTOMA_ART)!, pose, tick, {motion, background: symbolBackground});
+      return {id: 'helper:' + worker.ref, art: AUTOMA_ART, color: worker.color, x: worker.x, pose: 'work-run', frame: 0, facing: 1, sprite};
+    });
     const props = frame.props.flatMap(prop => {
       if (prop.kind !== 'helper') return [prop];
-      const sprite = composeCritter(arts.get(AUTOMA_ART)!, 'type', tick + helpers.length, {motion});
-      helpers.push({id: 'helper-' + helpers.length, art: AUTOMA_ART, color: prop.color, x: prop.x, pose: 'work-run', frame: 0, facing: 1, sprite});
       return prop.overflow ? [{...prop, kind: 'overflow' as const, y: spriteTop(geometry, AUTOMA_ART) - 1}] : [];
     });
     const captionActor = full && !frame.caption ? renderFacts.roster.find(actor => actor.id === (held?.id ?? hovered?.id))
@@ -246,13 +254,12 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const caption = captionActor && captionActor.name + ' · ' + stageActorLabel(facts.actors[captionActor.id]);
     const dropTarget = held && press && press !== 'discard' ? placeCritters(natural, dropCritter(press, natural, layout.arrangement, bounds).arrangement, bounds)
       .find(box => box.id === held.id) : undefined;
-    const symbolBackground = full ? background : canvasBg() ?? imageGraphics.background ?? palette.bg;
     const shadows = critterShadows([...helpers, ...actors], new Map(destinations.map(box => [box.id, box])), geometry,
       symbolBackground, held && {id: held.id, x: dropTarget?.x ?? held.x});
     const ready = {...frame, actors, helpers, props, shadows, symbolBackground, ...(caption && {caption})};
     painted.current = {frame: ready, geometry};
     const timed = play.state.playing && cueDuration(play.state.playing.cue) > 0;
-    const busy = Boolean(timed || reacting || elapsed < DROP_MS + LAND_MS || motion && (actors.length || helpers.length) || play.state.queue.length);
+    const busy = Boolean(timed || reacting || elapsed < DROP_MS + LAND_MS || exits.length || motion && (actors.length || helpers.length) || play.state.queue.length);
     return {ready, busy};
   }
   const band: PlaneBand | undefined = rows ? {y: 0, height: rows, width: cols, frameMs: CRITTER_TICK_MS, animate(wall, motion) {

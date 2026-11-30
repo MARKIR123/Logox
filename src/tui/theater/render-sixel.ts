@@ -23,7 +23,7 @@ const sources = new WeakMap<object, Map<string | undefined, Assets>>();
 
 // The director's frame is a clock tick. Looping and held frames must share the same DecodedImage
 // even when the art provider returns a fresh array: imageGraphics keys the encoding by image identity.
-function imageFor(source: object, sprite: Sprite, facing: Facing, background: string | undefined): DecodedImage {
+function imageFor(source: object, sprite: Sprite, facing: Facing, background: string | undefined, internPixels = true): DecodedImage {
   let backgrounds = sources.get(source);
   if (!backgrounds) sources.set(source, backgrounds = new Map());
   let assets = backgrounds.get(background);
@@ -34,9 +34,11 @@ function imageFor(source: object, sprite: Sprite, facing: Facing, background: st
   const {width, height} = sprite;
   let views = assets.bySprite.get(sprite);
   if (!views) {
-    const key = width + 'x' + height + ':' + sprite.pixels.join(',');
-    views = assets.byPixels.get(key) ?? {};
-    assets.byPixels.set(key, views);
+    if (internPixels) {
+      const key = width + 'x' + height + ':' + sprite.pixels.join(',');
+      views = assets.byPixels.get(key) ?? {};
+      assets.byPixels.set(key, views);
+    } else views = {};
     assets.bySprite.set(sprite, views);
   }
   const known = views[facing];
@@ -65,7 +67,8 @@ export function critterSixels(frame: StageFrame, geometry: StageGeometry, catalo
     const outWidth = bitmap.width * zoom, outHeight = bitmap.height * zoom;
     const cols = Math.ceil((outWidth + leftPadding) / geometry.cell.width), rows = Math.ceil((topPadding + outHeight) / geometry.cell.height);
     if (x < 0 || y < 0 || x + cols > geometry.cols || y + rows > stageEdge(geometry)) return;
-    const image = imageFor(catalogue, bitmap, facing, undefined);
+    // Plate bitmaps already have a bounded cache. A transient status should not live in the art catalogue forever.
+    const image = imageFor(catalogue, bitmap, facing, undefined, !id.startsWith('critter-icon:plate:'));
     sprites.push({id, x, y, cols, rows, spec: {image, crop: {x: 0, y: 0, width: image.width, height: image.height},
       outWidth, outHeight, bg: background, transparent: true, topPadding, ...(leftPadding && {leftPadding})}});
   };

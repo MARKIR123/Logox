@@ -13,6 +13,7 @@ import {critterFootprint, critterScale, footInset, slots, theaterVisible, type S
 import {TOGGLE_GUTTER} from '../src/tui/panels/sidebar-tabs.js';
 import {theaterUsesSixel} from '../src/tui/theater/render-sixel.js';
 import {loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
+import {composePlate} from '../src/tui/theater/critter-plate.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -113,10 +114,17 @@ test('the live Sixel perch uses measured cells for both drawing and the hover ta
     const edge = output.lines.findIndex(line => /^─+/.test(line));
     assert.ok(edge >= 3);
     const x = slots(roster, geometry).placed.logox! + geometry.spriteCells('logox').cols - 1;
+    const plate = composePlate('logox', 'Logox', 'idle', loadCritter('logox').palette.c!, Math.floor(geometry.cols * cell.width / raster.pixelScale))!;
+    const firstHover = output.sixels.length;
     await move(x, edge + 1 - box.rows);
-    await waitFor(screen, text => /▄Logox · idle▄/.test(text), {label: 'hover on the scaled sprite'});
+    await waitFor(() => output.sixels.slice(firstHover).some(data => {
+      const dimensions = /^\x1bP0;1;0q"1;1;(\d+);(\d+)#/.exec(data);
+      const width = Number(dimensions?.[1]), height = Number(dimensions?.[2]);
+      return width >= plate.width * raster.pixelScale && width < plate.width * raster.pixelScale + cell.width && height >= plate.height * raster.pixelScale;
+    }), Boolean, {label: 'Sixel name plate on the scaled sprite'});
+    await waitFor(screen, text => text.includes('click to open'), {label: 'hover on the scaled sprite'});
     await move(x, edge - box.rows);
-    await waitFor(screen, text => !/▄Logox · idle▄/.test(text), {label: 'no hover above the footprint'});
+    await waitFor(screen, text => !text.includes('click to open'), {label: 'no hover above the footprint'});
   } finally {
     if (app) await act(async () => {app!.unmount(); await app!.waitUntilExit();});
     input.end();
