@@ -47,7 +47,8 @@
       "squint": {"x": 4, "y": 9, "rows": ["kk....kk.", "..l.....l"]},
       "lookL": {"x": 4, "y": 8, "rows": [".kk....kk", "jkk...jkk", "lk....lk."]},
       "lookR": {"x": 4, "y": 8, "rows": [".kk....kk", "kkj...kkj", ".kl....kl"]},
-      "carried": {"x": 4, "y": 6, "rows": [".kk....kk", "kjk...kjk", "klk...klk", ".l.....l."]}
+      "carried": {"x": 4, "y": 6, "rows": [".kk....kk", "kjk...kjk", "klk...klk", ".l.....l."]},
+      "reading": {"x": 4, "y": 8, "rows": [".kk....kk", "klk...klk", "lj....lj."]}
     },
     "mouth": {
       "neutral": {"x": 8, "y": 11, "rows": ["m"]},
@@ -86,7 +87,10 @@
       "write1": {"x": 12, "y": 11, "rows": ["..c.", ".bac", "aba.", ".c.."]},
       "write2": {"x": 11, "y": 12, "rows": ["....c", "..bac", "abac.", "cc..."]},
       "carried": {"x": 14, "y": 10, "rows": ["cc.", ".ac", ".ac", ".b."]},
-      "stretch": {"x": 13, "y": 1, "rows": [".bba.", "..cba", ".accb", ".acc.", ".dcc.", ".cc..", ".cc..", "cdc..", "dd...", "d...."]}
+      "stretch": {"x": 13, "y": 1, "rows": [".bba.", "..cba", ".accb", ".acc.", ".dcc.", ".cc..", ".cc..", "cdc..", "dd...", "d...."]},
+      "conduct1": {"x": 12, "y": 10, "rows": ["..abb", ".ccba", "ccc..", "dd..."]},
+      "conduct2": {"x": 11, "y": 11, "rows": ["..ab..", "ccccba", ".dccd."]},
+      "conduct3": {"x": 11, "y": 7, "rows": ["...ab", "..ccb", ".ccc.", "ccc..", "dd..."]}
     },
     "prop": {
       "work": {"x": 14, "y": 9, "rows": [".qq.", "qghq", "h..h", "h...", "q...", "h...", "h...", "q..."]},
@@ -96,7 +100,15 @@
       "report": {"x": 10, "y": 10, "rows": [".tttt.", "uuuuut", "urruut", "uuxuvt", "uxuuut", "uuuuu."]},
       "blueprint": {"x": 5, "y": 11, "rows": [".yyyyyyy.", "ytttyttyy", "ytyyytyty", "ytttyttyy", "yyuyyyyyy", ".rrrrrrr."]},
       "cloud": {"x": 10, "y": 10, "rows": ["...uu..", ".uuuut.", "uuuuutu", "suuuutt", ".ttttt."]},
-      "work2": {"x": 10, "y": 8, "rows": [".....gg.", "....h..q", "....h...", "...q....", "..hh....", "..h.....", ".q......", "h......."]}
+      "work2": {"x": 10, "y": 8, "rows": [".....gg.", "....h..q", "....h...", "...q....", "..hh....", "..h.....", ".q......", "h......."]},
+      "script1": {"x": 4, "y": 12, "rows": [".ghhhhhg.", "guuuuuuug", "guusuusug", ".hqqhqqh."]},
+      "script2": {"x": 3, "y": 11, "rows": [".guu..uug.", "guuuuuuuug", "uussussuug", "usuuusuuug", ".hqqhqqqh."]},
+      "script3": {"x": 3, "y": 11, "rows": ["...suuug..", "guusuuuuug", "uusususuug", "usususssug", ".hqqhqqqh."]},
+      "conduct1": {"x": 14, "y": 5, "rows": [".gg.", "qghq", "h..h", "...q", "...h", "...q", "..h.", "..q."]},
+      "conduct2": {"x": 9, "y": 9, "rows": [".......gh", "...hqhqqg", "qhq......"]},
+      "conduct3": {"x": 12, "y": 3, "rows": ["...gg", "..h.q", "..qh.", ".qh..", ".h...", "q....", "h...."]},
+      "cup1": {"x": 12, "y": 11, "rows": ["ghhhg.", "guuqhg", "guug.g", ".qhgh.", "..qq.."]},
+      "cup2": {"x": 12, "y": 8, "rows": ["ghhhg.", "guuqhg", "guug.g", ".qhgh.", "..qq.."]}
     }
   }
 }

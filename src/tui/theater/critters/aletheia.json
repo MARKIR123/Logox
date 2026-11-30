@@ -82,7 +82,9 @@
       "write1": {"x": 2, "y": 11, "rows": [".c..", "cab.", ".aba", "..c."]},
       "write2": {"x": 2, "y": 12, "rows": ["c....", "cab..", ".caba", "...cc"]},
       "carried": {"x": 1, "y": 10, "rows": [".cc", "ca.", "ca.", ".b."]},
-      "stretch": {"x": 0, "y": 1, "rows": [".abb.", "abc..", "bcca.", ".cca.", ".ccd.", "..cc.", "..cc.", "..cdc", "...dd", "....d"]}
+      "stretch": {"x": 0, "y": 1, "rows": [".abb.", "abc..", "bcca.", ".cca.", ".ccd.", "..cc.", "..cc.", "..cdc", "...dd", "....d"]},
+      "monocle": {"x": 1, "y": 8, "rows": ["...ab", "..cba", ".ccc.", "ccc..", ".dd.."]},
+      "monocle2": {"x": 1, "y": 9, "rows": ["..aba", ".ccc.", "ccc..", ".dd.."]}
     },
     "armR": {
       "rest": {"x": 14, "y": 12, "rows": ["cca", "cab", ".cc"]},
@@ -103,7 +105,12 @@
       "report": {"x": 10, "y": 10, "rows": [".AAAA.", "BBBBBA", "ByyBBA", "BBEBCA", "BEBBBA", "BBBBB."]},
       "blueprint": {"x": 5, "y": 11, "rows": [".FFFFFFF.", "FAAAFAAFF", "FAFFFAFAF", "FAAAFAAFF", "FFBFFFFFF", ".yyyyyyy."]},
       "cloud": {"x": 10, "y": 10, "rows": ["...BB..", ".BBBBA.", "BBBBBAB", "zBBBBAA", ".AAAAA."]},
-      "work2": {"x": 9, "y": 7, "rows": ["..uuu..", ".uvvwu.", "uvkkkwu", "uwknkwu", "uwoooku", ".uwwuu.", "..uuux.", ".....xu", "......x"]}
+      "work2": {"x": 9, "y": 7, "rows": ["..uuu..", ".uvvwu.", "uvkkkwu", "uwknkwu", "uwoooku", ".uwwuu.", "..uuux.", ".....xu", "......x"]},
+      "ground1": {"x": 12, "y": 10, "rows": ["....x.", "....u.", "...ux.", "..uuu.", ".uvwwu", ".uwuwu", "..uuu."]},
+      "ground2": {"x": 11, "y": 11, "rows": [".....x", "....xu", "...uuu", "..uvuu", ".uvwwu", ".uwuwu", "..uuu."]},
+      "notebook1": {"x": 7, "y": 11, "rows": [".BBB.BBB.", "BBBBABBBB", "BBBBABBBB", ".ABBABBA.", "..AAAAA.."]},
+      "notebook2": {"x": 7, "y": 11, "rows": [".BBB.BBB.", "BzzBABzzB", "BBBBABBBB", ".ABBABBA.", "..AAAAA.."]},
+      "notebook3": {"x": 7, "y": 11, "rows": [".BBB.BBB.", "BzzBABzzB", "BzzBABzBB", ".ABBABBA.", "..AAAAA.."]}
     }
   }
 }

@@ -38,7 +38,8 @@
     },
     "hat": {
       "base": {"x": 2, "y": 1, "rows": ["..ggg...", ".gggggg.", "ggggghih", ".jjjjhm."]},
-      "carried": {"x": 2, "y": 0, "rows": ["..ggg...", ".gggggg.", "ggggghih", ".jjjjhm."]}
+      "carried": {"x": 2, "y": 0, "rows": ["..ggg...", ".gggggg.", "ggggghih", ".jjjjhm."]},
+      "rose": {"x": 2, "y": 1, "rows": ["..ggg...", ".gggggg.", "gggggjjj", ".jjjjjj."]}
     },
     "eyes": {
       "open": {"x": 3, "y": 6, "rows": ["kk.kk", "en.en"]},
@@ -77,7 +78,9 @@
       "write1": {"x": 9, "y": 7, "rows": ["c.", "ca", "a."]},
       "write2": {"x": 8, "y": 8, "rows": ["ac", "c."]},
       "carried": {"x": 8, "y": 7, "rows": [".c", "ac", "c."]},
-      "stretch": {"x": 8, "y": 0, "rows": [".ba.", ".cba", ".cc.", ".cc.", "cc..", "cc..", "d..."]}
+      "stretch": {"x": 8, "y": 0, "rows": [".ba.", ".cba", ".cc.", ".cc.", "cc..", "cc..", "d..."]},
+      "frame": {"x": 8, "y": 5, "rows": ["ab..", "cb..", "cc..", ".cd.", "..cc"]},
+      "frame2": {"x": 8, "y": 4, "rows": ["ab.", "cb.", "cc.", ".cd", ".cc"]}
     },
     "armR": {
       "rest": {"x": 0, "y": 7, "rows": [".c", "ac", ".c"]},
@@ -88,7 +91,11 @@
       "write1": {"x": 0, "y": 7, "rows": [".c", "ac", ".a"]},
       "write2": {"x": 1, "y": 8, "rows": ["ca", ".c"]},
       "carried": {"x": 1, "y": 7, "rows": ["c.", "ca", ".c"]},
-      "stretch": {"x": 0, "y": 0, "rows": [".ab.", "abc.", ".cc.", ".cc.", "..cc", "..cc", "...d"]}
+      "stretch": {"x": 0, "y": 0, "rows": [".ab.", "abc.", ".cc.", ".cc.", "..cc", "..cc", "...d"]},
+      "rose1": {"x": 3, "y": 8, "rows": ["..ab", "caca", "cc.."]},
+      "rose2": {"x": 2, "y": 7, "rows": ["..a.", ".cba", "cc.."]},
+      "frame": {"x": 1, "y": 5, "rows": ["..ba", "..bc", "..cc", ".dc.", "cc.."]},
+      "frame2": {"x": 1, "y": 4, "rows": [".ba", ".bc", ".cc", "dc.", "cc."]}
     },
     "prop": {
       "work": {"x": 0, "y": 4, "rows": [".s", "st", ".u", ".v", ".w", ".w", ".v"]},
@@ -98,7 +105,14 @@
       "report": {"x": 7, "y": 7, "rows": [".AAA", "AAAz", "ADAz", "AAAz"]},
       "blueprint": {"x": 3, "y": 7, "rows": ["EEEEE", "EzzzE", "EzEzE", "EEEEE"]},
       "cloud": {"x": 6, "y": 7, "rows": ["..A..", ".AAA.", "AAAAz", ".zzz."]},
-      "work2": {"x": 0, "y": 7, "rows": ["st...", ".u...", "..vw.", "...wv"]}
+      "work2": {"x": 0, "y": 7, "rows": ["st...", ".u...", "..vw.", "...wv"]},
+      "easel1": {"x": 8, "y": 9, "rows": [".vv.", "wvvw", ".ww."]},
+      "easel2": {"x": 8, "y": 6, "rows": [".w..", "uuee", "ueee", "ueee", ".ww.", "w..w"]},
+      "easel3": {"x": 8, "y": 6, "rows": [".w..", "ueee", "uhee", "ueie", ".ww.", "w..w"]},
+      "easel4": {"x": 8, "y": 6, "rows": [".w..", "ueeh", "umii", "umhe", ".ww.", "w..w"]},
+      "easel5": {"x": 7, "y": 7, "rows": [".ee..", "eihm.", "eimmb", "ehmmb", ".bbb."]},
+      "rose1": {"x": 6, "y": 5, "rows": [".hi.", "ihh.", ".hm.", "..m."]},
+      "rose2": {"x": 4, "y": 7, "rows": [".i.", "ihh", ".hm", "..m"]}
     }
   }
 }

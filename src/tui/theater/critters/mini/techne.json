@@ -34,7 +34,8 @@
     },
     "hat": {
       "base": {"x": 2, "y": 2, "rows": [".i...i.", "ilijili", ".jm.mj."]},
-      "carried": {"x": 2, "y": 1, "rows": [".i...i.", "ilijili", ".jm.mj."]}
+      "carried": {"x": 2, "y": 1, "rows": [".i...i.", "ilijili", ".jm.mj."]},
+      "goggles-up": {"x": 2, "y": 0, "rows": [".i...i.", "ilijili", ".jm.mj."]}
     },
     "eyes": {
       "open": {"x": 3, "y": 6, "rows": ["kk.kk", "no.no"]},
@@ -45,7 +46,8 @@
       "squint": {"x": 3, "y": 7, "rows": ["ko.ko"]},
       "lookL": {"x": 3, "y": 6, "rows": ["nk.nk", "ok.ok"]},
       "lookR": {"x": 3, "y": 6, "rows": ["kn.kn", "ko.ko"]},
-      "carried": {"x": 3, "y": 4, "rows": ["kk.kk", "kn.kn", "ko.ko"]}
+      "carried": {"x": 3, "y": 4, "rows": ["kk.kk", "kn.kn", "ko.ko"]},
+      "goggles-up": {"x": 3, "y": 6, "rows": ["kk.kk", ".o..o"]}
     },
     "mouth": {
       "neutral": {"x": 5, "y": 8, "rows": ["p"]},
@@ -94,7 +96,15 @@
       "report": {"x": 7, "y": 7, "rows": [".xxx", "xxxw", "xAxw", "xxxw"]},
       "blueprint": {"x": 3, "y": 7, "rows": ["BBBBB", "BwwwB", "BwBwB", "BBBBB"]},
       "cloud": {"x": 6, "y": 7, "rows": ["..x..", ".xxx.", "xxxxw", ".www."]},
-      "work2": {"x": 7, "y": 7, "rows": ["..jt", "jjm.", "..jt"]}
+      "work2": {"x": 7, "y": 7, "rows": ["..jt", "jjm.", "..jt"]},
+      "bench1": {"x": 1, "y": 7, "rows": ["......jj..", ".......t..", ".dfefd.t..", "fffddfffff", "i.......i."]},
+      "bench2": {"x": 1, "y": 7, "rows": ["..........", ".....jlj..", ".dfdjjjt..", "fffddfffff", "i.......i."]},
+      "bench3": {"x": 1, "y": 7, "rows": [".......a..", ".....jla.a", ".dfdjjjt..", "fffddfffff", "i.......i."]},
+      "gear1": {"x": 7, "y": 7, "rows": [".j.t.", "jj.tj", ".t.j.", "jtjj.", ".j.t."]},
+      "gear2": {"x": 7, "y": 6, "rows": ["..j..", ".jtj.", "tt.tt", ".jtj.", "..t.."]},
+      "toolbox1": {"x": 2, "y": 8, "rows": [".eedee.", "eedfdee", "eeddeee", ".eeeee."]},
+      "toolbox2": {"x": 2, "y": 7, "rows": [".dddee.", "deeee..", "eetjee.", "eeffeee", ".eeeee."]},
+      "toolbox3": {"x": 2, "y": 6, "rows": ["....jt.", "....mj.", ".dddee.", "eedftee", "eeffeee", ".eeeee."]}
     }
   }
 }

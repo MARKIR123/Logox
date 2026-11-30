@@ -39,7 +39,8 @@
     },
     "hat": {
       "base": {"x": 2, "y": 2, "rows": ["....caa....", "...ca......", ".iii...iii.", "ijljieijlji", "ijmjiiijmji", ".iii...iii."]},
-      "carried": {"x": 2, "y": 0, "rows": ["....caa....", "...ca......", ".iii...iii.", "ijljieijlji", "ijmjiiijmji", ".iii...iii."]}
+      "carried": {"x": 2, "y": 0, "rows": ["....caa....", "...ca......", ".iii...iii.", "ijljieijlji", "ijmjiiijmji", ".iii...iii."]},
+      "goggles-up": {"x": 2, "y": 0, "rows": [".iii...iii.", "ijljieijlji", "ijmjiiijmji", ".iii...iii.", "....caa...."]}
     },
     "eyes": {
       "open": {"x": 3, "y": 8, "rows": [".kk....kk", "knk...knk", "ko....ko."]},
@@ -50,7 +51,8 @@
       "squint": {"x": 3, "y": 9, "rows": ["kk....kk.", "..o.....o"]},
       "lookL": {"x": 3, "y": 8, "rows": [".kk....kk", "nkk...nkk", "ok....ok."]},
       "lookR": {"x": 3, "y": 8, "rows": [".kk....kk", "kkn...kkn", ".ko....ko"]},
-      "carried": {"x": 3, "y": 6, "rows": [".kk....kk", "knk...knk", "kok...kok", ".o.....o."]}
+      "carried": {"x": 3, "y": 6, "rows": [".kk....kk", "knk...knk", "kok...kok", ".o.....o."]},
+      "goggles-up": {"x": 3, "y": 8, "rows": [".kk....kk", "knk...knk", "oko...oko"]}
     },
     "mouth": {
       "neutral": {"x": 7, "y": 11, "rows": ["p"]},
@@ -99,7 +101,15 @@
       "report": {"x": 9, "y": 10, "rows": [".wwww.", "xxxxxw", "xuuxxw", "xxAxyw", "xAxxxw", "xxxxx."]},
       "blueprint": {"x": 4, "y": 11, "rows": [".BBBBBBB.", "BwwwBwwBB", "BwBBBwBwB", "BwwwBwwBB", "BBxBBBBBB", ".uuuuuuu."]},
       "cloud": {"x": 9, "y": 10, "rows": ["...xx..", ".xxxxw.", "xxxxxwx", "vxxxxww", ".wwwww."]},
-      "work2": {"x": 9, "y": 10, "rows": ["....jmj", "tjjjjj.", "....jtt"]}
+      "work2": {"x": 9, "y": 10, "rows": ["....jmj", "tjjjjj.", "....jtt"]},
+      "bench1": {"x": 2, "y": 8, "rows": [".........jjt.", "..........tl.", "..........t..", "..gfgf..t....", "fffffgffgffff", "eggeeeeggggee", "i..........i.", "i..........i."]},
+      "bench2": {"x": 2, "y": 8, "rows": [".............", ".............", ".......jlm...", "..gfgf.jjjt..", "fffffgffgffff", "eggeeeeggggee", "i..........i.", "i..........i."]},
+      "bench3": {"x": 2, "y": 8, "rows": [".........a...", "......a....a.", ".......jla...", "..gfga.jjjt..", "fffffgffgffff", "eggeeeeggggee", "i..........i.", "i..........i."]},
+      "gear1": {"x": 9, "y": 10, "rows": [".j..t.", "jjjtjj", ".t..j.", "jt..jj", ".jjtt.", "..t.j."]},
+      "gear2": {"x": 9, "y": 9, "rows": ["..j...", ".jtjj.", "tt..tt", ".j..j.", ".jjjt.", "..t..."]},
+      "toolbox1": {"x": 3, "y": 11, "rows": [".ggeeeegg.", "egefffgege", "eeeggeeeee", "eggggeeeee", ".eeeeeeee."]},
+      "toolbox2": {"x": 3, "y": 10, "rows": [".gggggeee.", "gggggeee..", "eegjtjee..", "eefgfgeeee", "eggggeeeee", ".eeeeeeee."]},
+      "toolbox3": {"x": 3, "y": 8, "rows": [".......tt.", ".......jt.", "......jm..", ".ggggmtee.", "eegggtjee.", "eefgfgeeee", "eggggeeeee", ".eeeeeeee."]}
     }
   }
 }

@@ -24,7 +24,12 @@
   "parts": {
     "body": {
       "base": {"x": 1, "y": 0, "rows": ["..cccc..", ".caabbb.", "cccccbbb", "cccccbbb", "cccbbbbb", "ccbbbbbb", ".bbbbbb."]},
-      "carried": {"x": 1, "y": 0, "rows": ["..cccc..", ".caabbb.", "cccccbbb", "cccccbbb", ".ccbbbb."]}
+      "carried": {"x": 1, "y": 0, "rows": ["..cccc..", ".caabbb.", "cccccbbb", "cccccbbb", ".ccbbbb."]},
+      "spawn1": {"x": 0, "y": 0, "rows": ["."]},
+      "spawn2": {"x": 1, "y": 2, "rows": ["..cccc..", ".caacbb.", "ccccccbb", "ccccbbbb", ".bbbbbb."]},
+      "done3": {"x": 0, "y": 0, "rows": ["."]},
+      "fail2": {"x": 1, "y": 1, "rows": ["..cccc..", ".caacbb.", "ccccccbb", "ccccbbbb", "cccbbbbb", "ccbbbbbb", ".bbbbbb."]},
+      "fail3": {"x": 2, "y": 3, "rows": ["..bb..", ".bbbb.", "bbbbbb", ".bbbb.", "..bb.."]}
     },
     "hat": {
       "base": {"x": 0, "y": 0, "rows": ["."]}
@@ -38,7 +43,8 @@
       "squint": {"x": 3, "y": 4, "rows": ["d..d"]},
       "lookL": {"x": 2, "y": 3, "rows": ["k..k"]},
       "lookR": {"x": 4, "y": 3, "rows": ["k..k"]},
-      "carried": {"x": 3, "y": 2, "rows": ["e..e", "k..k"]}
+      "carried": {"x": 3, "y": 2, "rows": ["e..e", "k..k"]},
+      "fail3": {"x": 3, "y": 4, "rows": ["d..d"]}
     },
     "mouth": {
       "neutral": {"x": 5, "y": 5, "rows": ["f"]},
@@ -83,7 +89,16 @@
       "letter": {"x": 5, "y": 4, "rows": ["jjjj", "jllp", "jjjj"]},
       "report": {"x": 6, "y": 4, "rows": [".lll", "jqjl", "jjjl"]},
       "blueprint": {"x": 3, "y": 4, "rows": ["iiiii", "ilili", "iiiii"]},
-      "cloud": {"x": 6, "y": 3, "rows": [".jj.", "jjlj", ".ll."]}
+      "cloud": {"x": 6, "y": 3, "rows": [".jj.", "jjlj", ".ll."]},
+      "spawn1": {"x": 0, "y": 2, "rows": ["....aa....", "..aannaa..", ".annnnaaa.", "aannnnnnaa", ".aaaaaaaa.", "..aa..aa.."]},
+      "spawn2": {"x": 0, "y": 1, "rows": [".e......a.", "...aa.....", "..n....en.", ".a......a.", "a........a", "..a....a..", "....a.a..."]},
+      "spawn3": {"x": 0, "y": 0, "rows": ["e........e", "...a......", ".........a", "a.........", ".........e", ".a........", "....a.a..."]},
+      "done1": {"x": 6, "y": 0, "rows": ["...e", "..q.", "q.q.", ".q.."]},
+      "done2": {"x": 6, "y": 1, "rows": ["...e", "..q.", "q.q.", ".q.."]},
+      "done3": {"x": 0, "y": 1, "rows": ["........q.", "..n.......", "...anaa...", "..annnnaa.", ".annnnnnaa", "..aaaaaa..", "....aa...."]},
+      "fail1": {"x": 6, "y": 0, "rows": ["p..p", ".pp.", ".pp.", "p..p"]},
+      "fail2": {"x": 6, "y": 1, "rows": ["g..g", ".gg.", ".gg.", "g..g"]},
+      "fail3": {"x": 7, "y": 2, "rows": ["..g", "g..", "..g"]}
     }
   }
 }

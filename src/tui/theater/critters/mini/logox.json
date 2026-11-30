@@ -43,7 +43,8 @@
       "squint": {"x": 3, "y": 7, "rows": ["kl.kl"]},
       "lookL": {"x": 3, "y": 6, "rows": ["jk.jk", "lk.lk"]},
       "lookR": {"x": 3, "y": 6, "rows": ["kj.kj", "kl.kl"]},
-      "carried": {"x": 3, "y": 4, "rows": ["kk.kk", "kj.kj", "kl.kl"]}
+      "carried": {"x": 3, "y": 4, "rows": ["kk.kk", "kj.kj", "kl.kl"]},
+      "reading": {"x": 3, "y": 6, "rows": ["kk.kk", "lj.lj"]}
     },
     "mouth": {
       "neutral": {"x": 5, "y": 8, "rows": ["m"]},
@@ -82,7 +83,10 @@
       "write1": {"x": 9, "y": 7, "rows": ["c.", "ca", "a."]},
       "write2": {"x": 8, "y": 8, "rows": ["ac", "c."]},
       "carried": {"x": 8, "y": 7, "rows": [".c", "ac", "c."]},
-      "stretch": {"x": 8, "y": 0, "rows": [".ba.", ".cba", ".cc.", ".cc.", "cc..", "cc..", "d..."]}
+      "stretch": {"x": 8, "y": 0, "rows": [".ba.", ".cba", ".cc.", ".cc.", "cc..", "cc..", "d..."]},
+      "conduct1": {"x": 8, "y": 7, "rows": [".ba", "ccc", "cd."]},
+      "conduct2": {"x": 7, "y": 8, "rows": [".abc", "ccca", "..d."]},
+      "conduct3": {"x": 7, "y": 5, "rows": ["..ab", ".ccb", "cc..", "cd.."]}
     },
     "prop": {
       "work": {"x": 8, "y": 5, "rows": [".gg", "h.q", "..h", "..q", "..h", "..q"]},
@@ -92,7 +96,15 @@
       "report": {"x": 7, "y": 7, "rows": [".uuu", "uuut", "uxut", "uuut"]},
       "blueprint": {"x": 3, "y": 7, "rows": ["yyyyy", "yttty", "ytyty", "yyyyy"]},
       "cloud": {"x": 6, "y": 7, "rows": ["..u..", ".uuu.", "uuuut", ".ttt."]},
-      "work2": {"x": 7, "y": 6, "rows": ["...gh", "..h.q", "..h..", ".q...", "h...."]}
+      "work2": {"x": 7, "y": 6, "rows": ["...gh", "..h.q", "..h..", ".q...", "h...."]},
+      "script1": {"x": 2, "y": 9, "rows": [".ghhg.", "guuuug", ".hhqh."]},
+      "script2": {"x": 2, "y": 8, "rows": ["gu..ug", "uutuuu", "utttuu", ".hhhh."]},
+      "script3": {"x": 2, "y": 8, "rows": ["..tuug", "guuuug", "ugtutu", ".hhhh."]},
+      "conduct1": {"x": 8, "y": 3, "rows": [".gg", "h.q", "..h", "..q", "..h", "..q"]},
+      "conduct2": {"x": 7, "y": 7, "rows": ["...gh", ".hhqq", "qh..."]},
+      "conduct3": {"x": 8, "y": 2, "rows": ["..gg", ".h.q", ".qh.", ".h..", "q..."]},
+      "cup1": {"x": 8, "y": 8, "rows": ["ggh.", "ughg", ".hq."]},
+      "cup2": {"x": 8, "y": 6, "rows": ["ggh.", "ughg", ".hq.", "..q."]}
     }
   }
 }

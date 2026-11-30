@@ -79,7 +79,9 @@
       "write1": {"x": 0, "y": 7, "rows": [".c", "ac", ".a"]},
       "write2": {"x": 1, "y": 8, "rows": ["ca", ".c"]},
       "carried": {"x": 1, "y": 7, "rows": ["c.", "ca", ".c"]},
-      "stretch": {"x": 0, "y": 0, "rows": [".ab.", "abc.", ".cc.", ".cc.", "..cc", "..cc", "...d"]}
+      "stretch": {"x": 0, "y": 0, "rows": [".ab.", "abc.", ".cc.", ".cc.", "..cc", "..cc", "...d"]},
+      "monocle": {"x": 1, "y": 6, "rows": [".ab", "cba", "cc.", ".d."]},
+      "monocle2": {"x": 1, "y": 7, "rows": [".ba", "caa", "cc.", ".d."]}
     },
     "armR": {
       "rest": {"x": 9, "y": 7, "rows": ["c.", "ca", "c."]},
@@ -100,7 +102,12 @@
       "report": {"x": 7, "y": 7, "rows": [".BBB", "BBBA", "BEBA", "BBBA"]},
       "blueprint": {"x": 3, "y": 7, "rows": ["FFFFF", "FAAAF", "FAFAF", "FFFFF"]},
       "cloud": {"x": 6, "y": 7, "rows": ["..B..", ".BBB.", "BBBBA", ".AAA."]},
-      "work2": {"x": 5, "y": 4, "rows": [".uuu.", "uvvwu", "uwkku", "uknku", ".uou.", "...x.", "....u"]}
+      "work2": {"x": 5, "y": 4, "rows": [".uuu.", "uvvwu", "uwkku", "uknku", ".uou.", "...x.", "....u"]},
+      "ground1": {"x": 8, "y": 7, "rows": ["..x.", "..u.", ".ux.", "uvuu", ".uu."]},
+      "ground2": {"x": 7, "y": 7, "rows": ["..x..", "..u..", ".u.u.", "uvwu.", ".uu.."]},
+      "notebook1": {"x": 4, "y": 8, "rows": [".BB.BB", "BBBBAB", ".ABAA.", ".AAA.."]},
+      "notebook2": {"x": 4, "y": 8, "rows": [".BB.BB", "BABBAA", ".ABAA.", ".AAA.."]},
+      "notebook3": {"x": 4, "y": 8, "rows": [".BB.BB", "BABBAA", ".EEAAE", ".AAA.."]}
     }
   }
 }

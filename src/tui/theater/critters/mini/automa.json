@@ -22,7 +22,12 @@
   "parts": {
     "body": {
       "base": {"x": 1, "y": 1, "rows": [".ccc.", "acccb", "ccccb", ".cbb."]},
-      "carried": {"x": 1, "y": 0, "rows": [".ccc.", "acccb", "ccccb", ".cbb."]}
+      "carried": {"x": 1, "y": 0, "rows": [".ccc.", "acccb", "ccccb", ".cbb."]},
+      "spawn1": {"x": 0, "y": 0, "rows": ["."]},
+      "spawn2": {"x": 1, "y": 2, "rows": [".ccc.", "acccb", ".cbb."]},
+      "done3": {"x": 0, "y": 0, "rows": ["."]},
+      "fail2": {"x": 1, "y": 2, "rows": [".ccc.", "acccb", "ccccb", ".bbb."]},
+      "fail3": {"x": 2, "y": 3, "rows": ["bb.", "bbb", ".bb"]}
     },
     "hat": {
       "base": {"x": 0, "y": 0, "rows": ["."]}
@@ -36,7 +41,8 @@
       "squint": {"x": 2, "y": 3, "rows": ["d.d"]},
       "lookL": {"x": 1, "y": 2, "rows": ["k.k"]},
       "lookR": {"x": 3, "y": 2, "rows": ["k.k"]},
-      "carried": {"x": 2, "y": 1, "rows": ["e.e", "k.k"]}
+      "carried": {"x": 2, "y": 1, "rows": ["e.e", "k.k"]},
+      "fail3": {"x": 2, "y": 4, "rows": ["d.d"]}
     },
     "mouth": {
       "neutral": {"x": 3, "y": 3, "rows": ["f"]},
@@ -81,7 +87,16 @@
       "letter": {"x": 3, "y": 3, "rows": ["jjjj", "jpjj", "jjjj"]},
       "report": {"x": 4, "y": 3, "rows": [".jj", "jql", "jjj"]},
       "blueprint": {"x": 2, "y": 3, "rows": ["iiii", "illi", "iiii"]},
-      "cloud": {"x": 4, "y": 2, "rows": [".j.", "jjl", ".l."]}
+      "cloud": {"x": 4, "y": 2, "rows": [".j.", "jjl", ".l."]},
+      "spawn1": {"x": 0, "y": 1, "rows": ["...a...", "..aal..", ".allla.", "aalllla", ".aaaaa."]},
+      "spawn2": {"x": 0, "y": 1, "rows": [".l...e.", "...a...", ".a...a.", "a.....a", "...a..."]},
+      "spawn3": {"x": 0, "y": 0, "rows": ["e.....a", "......e", "a......", ".......", ".a...a."]},
+      "done1": {"x": 4, "y": 0, "rows": ["..e", "qe.", ".q."]},
+      "done2": {"x": 4, "y": 1, "rows": ["..e", "qe.", ".q."]},
+      "done3": {"x": 0, "y": 1, "rows": ["......q", "..l....", "..ala..", ".allla.", "..aaa.."]},
+      "fail1": {"x": 4, "y": 0, "rows": ["p.p", ".p.", "p.p"]},
+      "fail2": {"x": 4, "y": 1, "rows": ["g.g", ".g.", "g.g"]},
+      "fail3": {"x": 5, "y": 2, "rows": [".g", "g."]}
     }
   }
 }
