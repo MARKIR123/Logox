@@ -7,8 +7,8 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import pngjs from 'pngjs';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
-import {critterSchema, loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
-import {composeCritter, critterCommand, critterPose, DOZE_TICKS, lookAt, PET_TICKS, stepCritter} from '../src/tui/theater/critter.js';
+import {critterSchema, critterSymbolSchema, loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
+import {composeCritter, critterCommand, critterPose, DOZE_TICKS, lookAt, PET_TICKS, stepCritter, type CritterPose} from '../src/tui/theater/critter.js';
 
 const ids = ['logox', 'techne', 'kalon', 'aletheia', 'automa', 'masked'];
 
@@ -83,7 +83,19 @@ test('critter stamps validate their palette, dimensions and default body', () =>
   }
   assert.throws(() => loadCritter('../logox'), /Invalid critter art id/);
   assert.equal(loadCritter('logox', '#123456').palette.c, '#123456');
-  assert.deepEqual(Object.keys(loadCritterSymbols()).sort(), ['check', 'cross', 'exclaim', 'heart', 'note', 'question', 'spark', 'sweat', 'z']);
+});
+
+test('symbol art validates rectangular palette rows and keeps a glyph fallback', () => {
+  const symbols = loadCritterSymbols();
+  assert.equal(loadCritterSymbols(), symbols);
+  assert.deepEqual(Object.keys(symbols).sort(), ['check', 'cross', 'exclaim', 'heart', 'note', 'question', 'spark', 'sweat', 'z']);
+  for (const icon of Object.values(symbols)) assert.ok('rows' in icon && critterSymbolSchema.safeParse(icon).success);
+  assert.deepEqual(critterSymbolSchema.parse('!'), {glyph: '!'});
+  const icon = {glyph: '!', palette: {a: '#ffee44'}, rows: ['a.', 'a.']};
+  assert.ok(!critterSymbolSchema.safeParse({...icon, rows: ['a.', 'a']}).success);
+  assert.ok(!critterSymbolSchema.safeParse({...icon, rows: ['b.']}).success);
+  assert.ok(!critterSymbolSchema.safeParse({...icon, palette: {a: 'orange'}}).success);
+  assert.ok(!critterSymbolSchema.safeParse({...icon, glyph: '!!'}).success);
 });
 
 test('critter poses compose independent parts and timed gestures with a stationary foot baseline', () => {
@@ -131,6 +143,53 @@ test('carrying accepts optional authored parts and otherwise uses tucked legs an
   assert.equal(composeCritter(authored, 'carried', 0).pixels.at(-base.width + 2), base.palette.k);
   assert.notDeepEqual(composeCritter(base, 'carried', 2), fallback);
   assert.deepEqual(composeCritter(base, 'carried', 2, {motion: false}), fallback);
+});
+
+test('normal poses hold their signature prop and task props replace it only for the task', () => {
+  const palette = {b: '#112233', w: '#cc5533', k: '#226688', o: '#336699', l: '#993355', r: '#669944', p: '#1155aa', c: '#887777'};
+  const stamp = (glyph: keyof typeof palette) => ({x: 6, y: 3, rows: [glyph]});
+  const art = critterSchema.parse({id: 'props', width: 8, height: 7, palette, parts: {
+    body: {base: {x: 2, y: 2, rows: ['bbb']}},
+    prop: {none: stamp('b'), work: stamp('w'), keyboard: stamp('k'), book: stamp('o'), letter: stamp('l'),
+      report: stamp('r'), blueprint: stamp('p'), cloud: stamp('c')},
+  }});
+  const holding: CritterPose[] = ['idle', 'think', 'readAlong', 'write', 'worry', 'happy', 'doze', 'wave', 'carried', 'pet', 'walking'];
+  for (const pose of holding) assert.ok(composeCritter(art, pose, 0).pixels.includes(palette.w), pose);
+  assert.ok(composeCritter(art, 'idle', 0, {blink: 'closed', look: 'lookL'}).pixels.includes(palette.w));
+  const taskProps = {type: 'k', read: 'o', letter: 'l', report: 'r', plan: 'p', compact: 'c'} as const;
+  for (const [pose, glyph] of Object.entries(taskProps)) {
+    const {pixels} = composeCritter(art, pose as keyof typeof taskProps, 0);
+    assert.ok(pixels.includes(palette[glyph]), pose);
+    assert.ok(!pixels.includes(palette.w), pose);
+  }
+  assert.ok(composeCritter(art, 'pet', PET_TICKS).pixels.includes(palette.w), 'returning to idle keeps the signature prop');
+  const sparse = {...art, parts: {...art.parts, prop: {work: stamp('w')}}};
+  assert.ok(composeCritter(sparse, 'read', 0).pixels.includes(palette.w), 'a missing book falls back to the signature prop');
+});
+
+test('the free arm waves above the head on alternating three- and two-tick beats', () => {
+  const palette = {b: '#332211', a: '#00aa00', z: '#990033', w: '#992200'};
+  const wave1 = {x: 0, y: 0, rows: ['a']}, wave2 = {x: 0, y: 1, rows: ['z']};
+  const art = critterSchema.parse({id: 'wave', width: 7, height: 6, palette, parts: {
+    body: {base: {x: 2, y: 2, rows: ['bbb']}},
+    armL: {wave1, wave2, up: wave1},
+    prop: {work: {x: 5, y: 3, rows: ['w']}},
+  }});
+  const first = composeCritter(art, 'wave', 0);
+  const second = composeCritter(art, 'wave', 3);
+  assert.equal(first.pixels[0], palette.a);
+  assert.equal(second.pixels[7], palette.z);
+  assert.equal(second.pixels[2 * 7 + 3], palette.b, 'the body sways by one pixel');
+  assert.equal(first.pixels[3 * 7 + 5], palette.w);
+  assert.equal(second.pixels[3 * 7 + 5], palette.w, 'the other hand keeps its prop in place');
+  assert.deepEqual(composeCritter(art, 'wave', 2), first);
+  assert.deepEqual(composeCritter(art, 'wave', 4), second);
+  assert.deepEqual(composeCritter(art, 'wave', 5), first);
+  assert.deepEqual(composeCritter(art, 'wave', 3, {motion: false}), first);
+  const missingSecond = {...art, parts: {...art.parts, armL: {wave1, up: wave1}}};
+  assert.equal(composeCritter(missingSecond, 'wave', 3).pixels[0], palette.a);
+  const missingWaves = {...art, parts: {...art.parts, armL: {up: wave1}}};
+  assert.equal(composeCritter(missingWaves, 'wave', 0).pixels[0], palette.a);
 });
 
 test('seeded blinks allow a single or double blink and start 2–6 seconds apart', () => {

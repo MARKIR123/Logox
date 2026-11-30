@@ -1,4 +1,5 @@
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
+import type {CritterSymbolArt} from './critter-art.js';
 import type {Pose, StageActor} from './director.js';
 import type {CritterGrid} from './critter.js';
 
@@ -23,7 +24,7 @@ export interface ActorView {
   readonly mark?: '!' | 'check' | 'cross';
   readonly bubble?: string;
   readonly sprite?: CritterGrid;
-  readonly symbol?: string;
+  readonly symbol?: CritterSymbolArt;
 }
 
 export interface StageProp {

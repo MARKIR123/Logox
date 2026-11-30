@@ -4,44 +4,50 @@ import type {ActorFact, Cue, Pose} from './director.js';
 
 type Eye = 'open' | 'half' | 'closed' | 'happy' | 'wide' | 'squint' | 'lookL' | 'lookR';
 type Look = Extract<Eye, 'lookL' | 'lookR'>;
-type Variants = Partial<Record<PartSlot, string>>;
+type Variants = Partial<Record<PartSlot, string | readonly string[]>>;
 interface Frame {
   readonly ticks: number;
   readonly parts?: Variants;
   readonly dx?: number;
   readonly dy?: number;
+  readonly bodyDx?: number;
   readonly symbol?: CritterSymbol;
 }
 interface Recipe {readonly loop: boolean; readonly frames: readonly Frame[]}
 
+const recipeDefaults: Partial<Record<PartSlot, string>> = {prop: 'work'};
+
 /** Non-looping gestures return to idle after the last frame. A one-frame loop holds a pose. */
 const recipes = {
   idle: {loop: true, frames: [{ticks: 7}, {ticks: 6, dy: -1}]},
-  think: {loop: true, frames: [{ticks: 9, parts: {eyes: 'squint', armR: 'front'}, symbol: 'question'}, {ticks: 5, parts: {armR: 'front'}}]},
-  readAlong: {loop: true, frames: [{ticks: 4, parts: {eyes: 'lookL', armR: 'front'}}, {ticks: 4, parts: {eyes: 'lookR', armR: 'front'}}]},
-  write: {loop: true, frames: [{ticks: 2, parts: {armR: 'write1', prop: 'work'}}, {ticks: 2, dy: -1, parts: {armR: 'write2', prop: 'work'}}]},
+  think: {loop: true, frames: [{ticks: 9, parts: {eyes: 'squint', armL: 'front'}, symbol: 'question'}, {ticks: 5, parts: {armL: 'front'}}]},
+  readAlong: {loop: true, frames: [{ticks: 4, parts: {eyes: 'lookL', armL: 'front'}}, {ticks: 4, parts: {eyes: 'lookR', armL: 'front'}}]},
+  write: {loop: true, frames: [{ticks: 2, parts: {armR: 'write1'}}, {ticks: 2, dy: -1, parts: {armR: 'write2'}}]},
   type: {loop: true, frames: [{ticks: 2, parts: {armL: 'front', armR: 'write1', prop: 'keyboard'}}, {ticks: 2, parts: {armL: 'write2', armR: 'front', prop: 'keyboard'}}]},
-  read: {loop: true, frames: [{ticks: 7, parts: {armR: 'front', eyes: 'lookL', prop: 'book'}}, {ticks: 7, parts: {armR: 'front', eyes: 'lookR', prop: 'book'}}]},
+  read: {loop: true, frames: [{ticks: 7, parts: {armL: 'front', armR: 'front', eyes: 'lookL', prop: 'book'}}, {ticks: 7, parts: {armL: 'front', armR: 'front', eyes: 'lookR', prop: 'book'}}]},
   letter: {loop: true, frames: [{ticks: 3, parts: {armR: 'up', prop: 'letter'}, symbol: 'note'}, {ticks: 3, parts: {armR: 'front', prop: 'letter'}, symbol: 'note'}]},
   report: {loop: true, frames: [{ticks: 5, parts: {armR: 'front', prop: 'report'}, symbol: 'note'}]},
-  salute: {loop: true, frames: [{ticks: 5, parts: {armR: 'up', eyes: 'happy'}}, {ticks: 5, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}}]},
+  salute: {loop: true, frames: [{ticks: 5, parts: {armL: 'up', eyes: 'happy'}}, {ticks: 5, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}}]},
   happy: {loop: true, frames: [{ticks: 4, dy: 1, parts: {eyes: 'happy', legs: 'crouch', mouth: 'smile'}, symbol: 'spark'},
     {ticks: 4, dy: -1, parts: {eyes: 'happy', mouth: 'smile'}, symbol: 'heart'}]},
   worry: {loop: true, frames: [{ticks: 5, parts: {eyes: 'wide', mouth: 'sad'}, symbol: 'sweat'}, {ticks: 5, parts: {eyes: 'squint', mouth: 'sad'}}]},
   faint: {loop: true, frames: [{ticks: 3, dx: -1, dy: 1, parts: {eyes: 'closed', mouth: 'sad', legs: 'tuck'}, symbol: 'spark'},
     {ticks: 5, dy: 1, parts: {eyes: 'closed', mouth: 'sad', legs: 'tuck'}, symbol: 'cross'}]},
-  wave: {loop: true, frames: [{ticks: 3, parts: {armR: 'wave1', eyes: 'wide'}, symbol: 'exclaim'}, {ticks: 3, parts: {armR: 'wave2', eyes: 'wide'}, symbol: 'exclaim'}]},
+  wave: {loop: true, frames: [
+    {ticks: 3, parts: {armL: ['wave1', 'wave2', 'up'], eyes: 'wide'}, symbol: 'exclaim'},
+    {ticks: 2, bodyDx: 1, parts: {armL: ['wave2', 'wave1', 'up'], eyes: 'wide'}, symbol: 'exclaim'},
+  ]},
   doze: {loop: true, frames: [{ticks: 9, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}, symbol: 'z'},
     {ticks: 7, parts: {eyes: 'closed'}}, {ticks: 7, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}, symbol: 'z'}]},
   pet: {loop: false, frames: [{ticks: 4, dy: 1, parts: {eyes: 'happy', legs: 'crouch', mouth: 'smile'}, symbol: 'heart'},
-    {ticks: 6, dy: -1, parts: {eyes: 'happy', armR: 'up', mouth: 'smile'}, symbol: 'heart'}]},
+    {ticks: 6, dy: -1, parts: {eyes: 'happy', armL: 'up', mouth: 'smile'}, symbol: 'heart'}]},
   carried: {loop: true, frames: [{ticks: 2, parts: {eyes: 'wide', legs: 'tuck'}},
     {ticks: 2, dx: 1, parts: {eyes: 'wide', legs: 'tuck'}}]},
   landing: {loop: false, frames: [{ticks: 1, dy: 1, parts: {legs: 'crouch'}}, {ticks: 1}]},
   balance: {loop: false, frames: [{ticks: 1, dx: -1, parts: {armL: 'up', armR: 'up'}}, {ticks: 1}]},
   surprised: {loop: true, frames: [{ticks: 1, parts: {eyes: 'wide', mouth: 'sad'}, symbol: 'exclaim'}]},
   walking: {loop: true, frames: [{ticks: 1, parts: {legs: 'walkA'}}, {ticks: 1, parts: {legs: 'walkB'}}]},
-  plan: {loop: true, frames: [{ticks: 5, parts: {armR: 'front', prop: 'blueprint'}, symbol: 'note'}]},
+  plan: {loop: true, frames: [{ticks: 5, parts: {armL: 'front', armR: 'front', prop: 'blueprint'}, symbol: 'note'}]},
   compact: {loop: true, frames: [{ticks: 6, parts: {armR: 'up', prop: 'cloud'}, symbol: 'spark'}, {ticks: 5, parts: {armR: 'front', prop: 'cloud'}}]},
 } satisfies Record<string, Recipe>;
 
@@ -78,12 +84,17 @@ export function composeCritter(art: CritterArt, pose: CritterPose, tick: number,
   const eyes = (overlays.motion !== false && overlays.blink) || (pose !== 'doze' && pose !== 'faint' && pose !== 'pet' && overlays.look);
   for (const slot of partSlots) {
     const variants = parts[slot];
-    const variant = pose === 'carried' && variants && Object.hasOwn(variants, 'carried') ? 'carried'
-      : (slot === 'eyes' && eyes) || frame.parts?.[slot] || defaultPart[slot];
-    const part = variants && (Object.hasOwn(variants, variant) ? variants[variant] : variants[defaultPart[slot]]);
+    if (!variants) continue;
+    const choice = pose === 'carried' && Object.hasOwn(variants, 'carried') ? 'carried'
+      : (slot === 'eyes' && eyes) || frame.parts?.[slot];
+    const variant = typeof choice === 'string' ? choice : choice?.find(name => Object.hasOwn(variants, name));
+    const fallback = recipeDefaults[slot];
+    const part = (variant && variants[variant]) || (fallback && variants[fallback]) || variants[defaultPart[slot]];
     if (!part) continue;
     const moves = slot !== 'legs' && overlays.motion !== false;
-    const x0 = part.x + (moves ? frame.dx ?? 0 : 0), y0 = part.y + (moves ? frame.dy ?? 0 : 0);
+    const followsBody = slot === 'body' || slot === 'hat' || slot === 'eyes' || slot === 'mouth';
+    const x0 = part.x + (moves ? (frame.dx ?? 0) + (followsBody ? frame.bodyDx ?? 0 : 0) : 0);
+    const y0 = part.y + (moves ? frame.dy ?? 0 : 0);
     for (const [y, row] of part.rows.entries()) for (const [x, glyph] of [...row].entries()) {
       const dx = x0 + x, dy = y0 + y;
       if (glyph !== '.' && dx >= 0 && dx < width && dy >= 0 && dy < height) pixels[dy * width + dx] = palette[glyph]!;

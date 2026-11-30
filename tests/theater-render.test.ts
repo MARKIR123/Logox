@@ -3,7 +3,7 @@ import test, {after} from 'node:test';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from '../src/tui/theater/layout.js';
-import {renderHalfBlock, renderPerch, stagePalette, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
+import {renderHalfBlock, renderPerch, renderStage, stagePalette, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
 import {prewarmSprites, renderSixel, sixelSprites} from '../src/tui/theater/render-sixel.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalPlane, type PlaneBand, type SideSegment} from '../src/tui/terminal/terminal-plane.js';
@@ -110,6 +110,42 @@ test('perch half-block rendering skips transparent cells and uses the background
     {x: 5, y: spriteY, text: '▄', color: '#0000ff', bg: colors.light},
     {x: 7, y: spriteY, text: '▀', color: '#ffffff', bg: '#00ff00'},
   ]);
+});
+
+const symbol = {glyph: '!', palette: {r: '#dd5522', g: '#55aa44'}, rows: ['r....', '.....', '..g.r', '..g..', '....r']};
+
+test('perch symbols stay above the actor and inside the stage, and leave transparent cells alone', () => {
+  const perch = {...geometry, size: 'perch' as const, rows: 11};
+  const view = {...actor, x: 19, symbol};
+  const top = spriteTop(perch, view.art);
+  const cells = renderPerch(stage(view), perch, 2, () => colors.light, pixels).filter(cell => cell.y < top + 2);
+  assert.deepEqual(cells, [
+    {x: 15, y: top - 1, text: '▄', color: symbol.palette.r, bg: colors.light},
+    {x: 17, y: top, text: '▄', color: symbol.palette.g, bg: colors.light},
+    {x: 19, y: top, text: '▄', color: symbol.palette.r, bg: colors.light},
+    {x: 17, y: top + 1, text: '▀', color: symbol.palette.g, bg: colors.light},
+    {x: 19, y: top + 1, text: '▄', color: symbol.palette.r, bg: colors.light},
+  ]);
+});
+
+test('pixel symbols leave room for the nameplate and speech, and fall back in cramped or text-only views', () => {
+  const perch = {...geometry, size: 'perch' as const, rows: 11, cols: 32};
+  const view = {...actor, x: 12, bubble: 'Your part.', symbol};
+  const frame = {...stage(view), nameplate: {actor: actor.id, text: 'Techne · idle'}};
+  const top = spriteTop(perch, view.art);
+  const cells = renderPerch(frame, perch, 0, () => undefined, pixels);
+  const labels = cells.filter(cell => cell.y === top - 1).map(cell => cell.text).join('');
+  assert.match(labels, /Techne · idle/);
+  assert.match(labels, /Your part\./);
+  assert.ok(cells.some(cell => cell.y === top - 2 && cell.color === symbol.palette.r));
+  assert.ok(!cells.some(cell => cell.y === top - 1 && cell.color === symbol.palette.r));
+
+  const short = renderHalfBlock(stage({...actor, symbol}), geometry, colors, pixels);
+  assert.match(textOf(short[1]!), /!/);
+  const textOnly = renderStage(stage({...actor, symbol}), {...geometry, rows: 12}, colors);
+  assert.match(textOf(textOnly[9]!), /!/);
+  const full = renderHalfBlock(stage({...actor, symbol}), {...geometry, rows: 12}, colors, pixels);
+  assert.equal(cellAt(full[7]!, actor.x - 3)?.color, symbol.palette.r);
 });
 
 test('native odd-height critters align to the hairline and full theater doubles each pixel exactly', () => {

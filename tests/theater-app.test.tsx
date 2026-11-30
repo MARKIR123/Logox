@@ -146,8 +146,11 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     await drag(techneX + 1, feet);
     await release(techneX + 1, feet);
     const heart = loadCritterSymbols().heart;
-    await waitFor(screen, text => inWindow('techne') && text.includes(heart), {label: 'the actor window and pet reaction'});
-    await waitFor(screen, text => !text.includes(heart), {label: 'the pet reaction returns to idle'});
+    assert.ok('palette' in heart);
+    const heartColors = Object.values(heart.palette);
+    const showsHeart = () => output.backgroundColors.some(row => row.some(color => color !== undefined && heartColors.includes(color)));
+    await waitFor(showsHeart, painted => inWindow('techne') && painted, {label: 'the actor window and pixel heart'});
+    await waitFor(showsHeart, painted => !painted, {label: 'the pet reaction returns to idle'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the Logox window'});
     await click(techneLeft - 1, spriteRows().at(-1)!);

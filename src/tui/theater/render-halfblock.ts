@@ -18,6 +18,12 @@ export function stagePalette(stage = palette.surface): StagePalette {
 }
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 
+function transparentHalves(upper: string | null | undefined, lower: string | null | undefined, background?: string): SideSegment | undefined {
+  if (upper && lower) return {text: '▀', color: upper, bg: lower};
+  const color = upper ?? lower;
+  if (color) return {text: upper ? '▀' : '▄', color, ...(background !== undefined && {bg: background})};
+}
+
 export function spriteBackground(frame: StageFrame, actor: string, colors: StagePalette): string {
   return frame.spotlight?.actor === actor ? colors.light : colors.stage;
 }
@@ -75,11 +81,8 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
         };
         const upper = sample(0), lower = sample(1);
         if (transparent) {
-          if (upper && lower) line[x] = {text: '▀', color: upper, bg: lower};
-          else if (upper || lower) {
-            const below = backgroundAt?.(x, y);
-            line[x] = {text: upper ? '▀' : '▄', color: (upper ?? lower)!, ...(below !== undefined && {bg: below})};
-          }
+          const cell = transparentHalves(upper, lower, backgroundAt?.(x, y));
+          if (cell) line[x] = cell;
           continue;
         }
         line[x] = upper || lower ? {text: '▀', color: upper ?? bg, bg: lower ?? bg} : {text: ' ', bg};
@@ -96,27 +99,21 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
     }
     label(text, prop.x, Math.max(0, y), prop.color);
   }
-  for (const {actor, cols: w, top} of bounds) {
-    if (actor.symbol && actor.x + w > 0 && actor.x < cols) {
-      label(actor.symbol, actor.x + w - 1, Math.max(0, top - 1), actor.color);
-    } else if (actor.mark && actor.id !== frame.nameplate?.actor && actor.x + w > 0 && actor.x < cols) {
-      const glyph = {check: '✓', cross: '×', '!': '!'}[actor.mark];
-      label(glyph, actor.x + Math.floor(w / 2), Math.max(0, top - 1), actor.color);
-    }
-  }
   const speaker = frame.actors.find(actor => actor.bubble);
+  const freeCell = (x: number, y: number) => {
+    const cell = rowAt(y)[x];
+    return cell?.text === ' ' && cell.color === undefined &&
+      !bounds.some(({actor, cols: w, rows: h, top}) => y >= Math.max(1, top) && y < top + h && x >= actor.x && x < actor.x + w);
+  };
   // Fit labels around cues and around any taller actor that shares the label's row.
   const freeLabel = (text: string, anchor: number, y: number, color: string, limit = cols) => {
     if (y < 0 || y >= rows) return;
-    const line = rowAt(y);
-    const free = (x: number) => line[x]?.text === ' ' && line[x]?.color === undefined &&
-      !bounds.some(({actor, cols: w, rows: h, top}) => y >= Math.max(1, top) && y < top + h && x >= actor.x && x < actor.x + w);
     const wanted = Math.min(stringWidth(text), limit);
     let bestWidth = 0, bestX = 0;
     for (let start = 0; start < cols;) {
-      if (!free(start)) {start++; continue;}
+      if (!freeCell(start, y)) {start++; continue;}
       let end = start + 1;
-      while (end < cols && free(end)) end++;
+      while (end < cols && freeCell(end, y)) end++;
       const width = Math.min(end - start, wanted);
       const x = Math.max(start, Math.min(anchor, end - width));
       if (width > bestWidth || (width === bestWidth && Math.abs(anchor - x) < Math.abs(anchor - bestX))) {
@@ -134,6 +131,37 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
   }
   if (frame.caption && frame.caption !== frame.nameplate?.text) freeLabel(frame.caption, 0, 0, colors.text, speaker ? Math.floor(cols / 2) : cols);
   if (speaker?.bubble) freeLabel(speaker.bubble, speaker.x, transparent ? Math.max(0, actorTop(geometry, speaker) - 1) : 0, colors.bubble);
+  for (const {actor, cols: w, top} of bounds) {
+    if (actor.x + w <= 0 || actor.x >= cols) continue;
+    const icon = actor.symbol;
+    const anchor = actor.x + w - 1;
+    if (icon && 'rows' in icon && (actor.sprite || pixels)) {
+      const glyphs = icon.rows.map(row => [...row]);
+      const width = glyphs[0]!.length, height = Math.ceil(glyphs.length / 2);
+      const left = Math.max(0, Math.min(anchor - width + 1, cols - width));
+      const pad = glyphs.length % 2;
+      const start = [top - height, top - height - 1].find(y => y >= 0 && width <= cols && glyphs.every((row, py) =>
+        row.every((glyph, px) => glyph === '.' || freeCell(left + px, y + Math.floor((py + pad) / 2)))));
+      if (start !== undefined) {
+        const colorAt = (px: number, py: number) => icon.palette[glyphs[py]?.[px] ?? '.'];
+        for (let row = 0; row < height; row++) {
+          const y = start + row, line = rowAt(y);
+          const py = 2 * row - pad;
+          for (let px = 0; px < width; px++) {
+            const x = left + px;
+            const cell = transparentHalves(colorAt(px, py), colorAt(px, py + 1), backgroundAt?.(x, y) ?? line[x]?.bg);
+            if (cell) line[x] = cell;
+          }
+        }
+        continue;
+      }
+    }
+    if (icon) freeLabel(icon.glyph, anchor, Math.max(0, top - 1), actor.color);
+    else if (actor.mark && actor.id !== frame.nameplate?.actor) {
+      const glyph = {check: '✓', cross: '×', '!': '!'}[actor.mark];
+      freeLabel(glyph, actor.x + Math.floor(w / 2), Math.max(0, top - 1), actor.color);
+    }
+  }
   if (frame.hidden) label('+' + frame.hidden, cols, edge, colors.text);
   return lines;
 }
