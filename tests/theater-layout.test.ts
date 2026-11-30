@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initialDirector, stageFrame, stepDirector, type Cue, type DirectorState, type StageFacts} from '../src/tui/theater/director.js';
 import {BUBBLES, hitActor, perchLayout, slots, spriteTop, stageEdge, type StageGeometry} from '../src/tui/theater/layout.js';
+import {animateDrop, carriedBox, dropCritter, moveCritter, placeCritters, pressCritter, type CritterBox} from '../src/tui/theater/critter-drag.js';
 
 const roster = [
   {id: 'logox', name: 'Logox', color: '#7DA1DE', art: 'logox'},
@@ -16,6 +17,68 @@ const facts: StageFacts = {
 };
 const since = 1000;
 const scene = (cue: Cue): DirectorState => ({...initialDirector(facts, since), playing: {cue, since}});
+
+const dragBounds = {cols: 60, edge: 30};
+const dragCast: CritterBox[] = ['a', 'b', 'c', 'd'].map((id, i) => ({id, x: 10 + 12 * i, y: 24, cols: 8, rows: 6}));
+const grabbed = (box: CritterBox) => pressCritter(box, {x: box.x + 3, y: box.y + 3});
+const boxFor = (cast: readonly CritterBox[], id: string) => cast.find(box => box.id === id)!;
+
+test('critter pickup distinguishes a click from a drag and clamps the grabbed offset to the timeline', () => {
+  const actor = boxFor(dragCast, 'b');
+  const press = grabbed(actor);
+  assert.equal(moveCritter(press, {x: press.origin.x + 1, y: press.origin.y - 1}).dragging, false);
+  const lift = moveCritter(press, {x: 40, y: 10});
+  assert.equal(lift.dragging, true);
+  assert.deepEqual(carriedBox(lift, dragBounds), {...actor, x: 37, y: 7});
+  assert.deepEqual(carriedBox(moveCritter(lift, {x: -20, y: -20}), dragBounds), {...actor, x: 0, y: 1});
+  assert.deepEqual(carriedBox(moveCritter(lift, {x: 100, y: 100}), dragBounds), {...actor, x: 52, y: 24});
+  assert.equal(moveCritter(lift, press.origin).dragging, true, 'returning to the press cell remains a drag');
+});
+
+test('drops on the perch reorder by x and open-air drops fall to the nearest available ground position', () => {
+  const press = grabbed(boxFor(dragCast, 'd'));
+  const across = moveCritter(press, {x: 7, y: dragBounds.edge});
+  const grounded = dropCritter(across, dragCast, undefined, dragBounds);
+  const reordered = placeCritters(dragCast, grounded.arrangement, dragBounds);
+  assert.deepEqual(reordered.map(box => box.id), ['d', 'a', 'b', 'c']);
+  assert.equal(reordered[0]!.x, 4);
+  assert.ok(reordered[0]!.x + reordered[0]!.cols < reordered[1]!.x);
+
+  const inAir = moveCritter(grabbed(reordered[0]!), {x: 90, y: 4});
+  const fallen = dropCritter(inAir, dragCast, grounded.arrangement, dragBounds);
+  const target = placeCritters(dragCast, fallen.arrangement, dragBounds).at(-1)!;
+  assert.deepEqual([target.id, target.x, target.y, fallen.surprised], ['d', 52, 24, undefined]);
+  const from = carriedBox(inAir, dragBounds);
+  const drop = {actor: 'd', started: 100, from: new Map([['d', from]])};
+  assert.equal(animateDrop(target, drop, 100, true).y, from.y);
+  assert.ok(animateDrop(target, drop, 250, true).y < (from.y + target.y) / 2);
+  assert.deepEqual(animateDrop(target, drop, 400, true), target);
+  assert.deepEqual(animateDrop(target, drop, 100, false), target);
+});
+
+test('critters stack three high, refuse a fourth, and can be lifted off individually', () => {
+  const stack = (actor: string, on: CritterBox, arrangement?: ReturnType<typeof dropCritter>['arrangement']) =>
+    dropCritter(moveCritter(grabbed(boxFor(placeCritters(dragCast, arrangement, dragBounds), actor)),
+      {x: on.x + 3, y: on.y}), dragCast, arrangement, dragBounds);
+  const pair = stack('c', boxFor(dragCast, 'b'));
+  assert.equal(pair.surprised, 'b');
+  const two = placeCritters(dragCast, pair.arrangement, dragBounds);
+  assert.equal(boxFor(two, 'c').y + 6, boxFor(two, 'b').y);
+  const pile = stack('d', boxFor(two, 'c'), pair.arrangement);
+  assert.equal(pile.surprised, 'c');
+  const three = placeCritters(dragCast, pile.arrangement, dragBounds);
+  assert.equal(boxFor(three, 'd').y + 6, boxFor(three, 'c').y);
+  const refused = stack('a', boxFor(three, 'd'), pile.arrangement);
+  assert.equal(refused.surprised, undefined);
+  assert.ok(refused.arrangement.every(group => group.members.length <= 3));
+  const removed = moveCritter(grabbed(boxFor(three, 'c')), {x: 3, y: 30});
+  const unstacked = dropCritter(removed, dragCast, pile.arrangement, dragBounds);
+  assert.deepEqual(unstacked.arrangement.find(group => group.members.includes('b'))?.members, ['b', 'd']);
+  assert.equal(boxFor(placeCritters(dragCast, unstacked.arrangement, dragBounds), 'c').y, 24);
+  const short = placeCritters(dragCast, pile.arrangement, {...dragBounds, edge: 13});
+  assert.equal(short.length, three.length);
+  assert.ok(short.every(box => box.y >= 1));
+});
 
 test('slots put Logox near 45 percent and alternate companions with a two-column gap', () => {
   const sixel = slots(roster, geometry);

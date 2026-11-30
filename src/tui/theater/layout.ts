@@ -18,6 +18,7 @@ export interface ActorView {
   readonly pose: Pose;
   readonly frame: number;
   readonly x: number;
+  readonly y?: number;
   readonly facing: 1 | -1;
   readonly mark?: '!' | 'check' | 'cross';
   readonly bubble?: string;
@@ -56,6 +57,10 @@ export function stageEdge(geometry: StageGeometry): number {
 
 export function spriteTop(geometry: StageGeometry, art: string): number {
   return stageEdge(geometry) - geometry.spriteCells(art).rows;
+}
+
+export function actorTop(geometry: StageGeometry, actor: ActorView): number {
+  return actor.y ?? spriteTop(geometry, actor.art);
 }
 
 export function theaterVisible(setting: 'auto' | 'always' | 'off', active: boolean, idleSince: number | undefined, now: number): boolean {
@@ -119,7 +124,8 @@ export function hitActor(frame: StageFrame, geometry: StageGeometry, x: number, 
   if (x < 0 || x >= geometry.cols || y < 1 || y >= stageEdge(geometry)) return undefined;
   return frame.actors.findLast(actor => {
     const sprite = geometry.spriteCells(actor.art);
-    return x >= actor.x && x < actor.x + sprite.cols && y >= spriteTop(geometry, actor.art);
+    const top = actorTop(geometry, actor);
+    return x >= actor.x && x < actor.x + sprite.cols && y >= top && y < top + sprite.rows;
   })?.id;
 }
 

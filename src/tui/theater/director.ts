@@ -3,6 +3,7 @@ import type {ActivityStatus} from '../../runtime/contracts.js';
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
 import type {TeamEvent} from '../../runtime/team-events.js';
 import {BUBBLES, slots, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry, type StageProp} from './layout.js';
+import type {StagePoint} from './critter-drag.js';
 
 export type Pose = 'idle' | 'walk' | 'work-read' | 'work-write' | 'work-run' | 'work-browse' | 'think' | 'wave' |
   'faint' | 'doze' | 'hold-report' | 'bow' | 'cane-raise' | 'nod' | 'shake' | 'curtain';
@@ -372,20 +373,22 @@ function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeom
   return [...props, ...helpers];
 }
 
-export function stageFrame(state: DirectorState, facts: StageFacts, geometry: StageGeometry, now: number, motion: boolean, hovered?: string): StageFrame {
+export function stageFrame(state: DirectorState, facts: StageFacts, geometry: StageGeometry, now: number, motion: boolean, hovered?: string,
+  positions?: ReadonlyMap<string, StagePoint>): StageFrame {
   const {placed, hidden} = slots(facts.roster, geometry);
   const {playing} = state;
   const cue = playing?.cue;
   const subject = cue && ('actor' in cue ? cue.actor : cue.kind === 'letter' ? cue.from : DIRECTOR_ID);
-  const directorX = placed[DIRECTOR_ID];
+  const directorX = positions?.get(DIRECTOR_ID)?.x ?? placed[DIRECTOR_ID];
   const bubble = playing && bubbleFor(playing);
   const actors: ActorView[] = [];
   const anchors = new Map<string, PropAnchor>();
   for (const actor of facts.roster) {
     if (!Object.hasOwn(placed, actor.id)) continue;
-    const target = placed[actor.id]!;
+    const position = positions?.get(actor.id);
+    const target = position?.x ?? placed[actor.id]!;
     const sprite = geometry.spriteCells(actor.art);
-    anchors.set(actor.id, {x: target + Math.floor(sprite.cols / 2), y: spriteTop(geometry, actor.art) - 1, color: actor.color});
+    anchors.set(actor.id, {x: target + Math.floor(sprite.cols / 2), y: (position?.y ?? spriteTop(geometry, actor.art)) - 1, color: actor.color});
     const live = state.onStage[actor.id];
     if (!live || !Object.hasOwn(state.onStage, actor.id)) continue;
     const left = target < (directorX ?? geometry.cols * 0.45);
@@ -393,7 +396,7 @@ export function stageFrame(state: DirectorState, facts: StageFacts, geometry: St
       cue?.kind === 'accept' && subject === actor.id ? cue.verdict === 'done' ? 'check' : 'cross' : undefined;
     let facing: ActorView['facing'] = left || actor.id === DIRECTOR_ID ? 1 : -1;
     if (actor.id === DIRECTOR_ID && cue?.kind === 'accept' && Object.hasOwn(placed, cue.actor)) facing = placed[cue.actor]! < target ? -1 : 1;
-    actors.push({id: actor.id, art: actor.art, color: actor.color, pose: live.pose, x: target, facing,
+    actors.push({id: actor.id, art: actor.art, color: actor.color, pose: live.pose, x: target, ...(position && {y: position.y}), facing,
       frame: motion ? Math.floor(Math.max(0, now - live.since) / FRAME_MS) : 0,
       ...(mark && {mark}), ...(actor.id === DIRECTOR_ID && bubble && {bubble})});
   }

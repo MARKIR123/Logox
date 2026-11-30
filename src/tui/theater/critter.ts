@@ -35,6 +35,12 @@ const recipes = {
     {ticks: 7, parts: {eyes: 'closed'}}, {ticks: 7, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}, symbol: 'z'}]},
   pet: {loop: false, frames: [{ticks: 4, dy: 1, parts: {eyes: 'happy', legs: 'crouch', mouth: 'smile'}, symbol: 'heart'},
     {ticks: 6, dy: -1, parts: {eyes: 'happy', armR: 'up', mouth: 'smile'}, symbol: 'heart'}]},
+  carried: {loop: true, frames: [{ticks: 2, parts: {eyes: 'wide', legs: 'tuck'}},
+    {ticks: 2, dx: 1, parts: {eyes: 'wide', legs: 'tuck'}}]},
+  landing: {loop: false, frames: [{ticks: 1, dy: 1, parts: {legs: 'crouch'}}, {ticks: 1}]},
+  balance: {loop: false, frames: [{ticks: 1, dx: -1, parts: {armL: 'up', armR: 'up'}}, {ticks: 1}]},
+  surprised: {loop: true, frames: [{ticks: 1, parts: {eyes: 'wide', mouth: 'sad'}, symbol: 'exclaim'}]},
+  walking: {loop: true, frames: [{ticks: 1, parts: {legs: 'walkA'}}, {ticks: 1, parts: {legs: 'walkB'}}]},
   plan: {loop: true, frames: [{ticks: 5, parts: {armR: 'front', prop: 'blueprint'}, symbol: 'note'}]},
   compact: {loop: true, frames: [{ticks: 6, parts: {armR: 'up', prop: 'cloud'}, symbol: 'spark'}, {ticks: 5, parts: {armR: 'front', prop: 'cloud'}}]},
 } satisfies Record<string, Recipe>;
@@ -71,8 +77,9 @@ export function composeCritter(art: CritterArt, pose: CritterPose, tick: number,
   const pixels = new Array<string | null>(width * height).fill(null);
   const eyes = (overlays.motion !== false && overlays.blink) || (pose !== 'doze' && pose !== 'faint' && pose !== 'pet' && overlays.look);
   for (const slot of partSlots) {
-    const variant = (slot === 'eyes' && eyes) || frame.parts?.[slot] || defaultPart[slot];
     const variants = parts[slot];
+    const variant = pose === 'carried' && variants && Object.hasOwn(variants, 'carried') ? 'carried'
+      : (slot === 'eyes' && eyes) || frame.parts?.[slot] || defaultPart[slot];
     const part = variants && (Object.hasOwn(variants, variant) ? variants[variant] : variants[defaultPart[slot]]);
     if (!part) continue;
     const moves = slot !== 'legs' && overlays.motion !== false;

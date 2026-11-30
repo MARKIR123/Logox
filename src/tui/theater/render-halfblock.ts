@@ -4,7 +4,7 @@ import {palette} from '../appearance/theme.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {PerchCell, SideSegment} from '../terminal/terminal-plane.js';
 import type {Pose} from './director.js';
-import {spriteTop, stageEdge, type StageFrame, type StageGeometry} from './layout.js';
+import {actorTop, stageEdge, type StageFrame, type StageGeometry} from './layout.js';
 
 /** The caller binds the desired art size. Frames are in row-major order, with null for transparency. */
 export type SpritePixels = (art: string, pose: Pose, frame: number) => {
@@ -29,16 +29,19 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
   const transparent = geometry.size === 'perch';
   const edge = stageEdge(geometry);
   const focus = frame.actors.find(actor => actor.id === light?.actor);
-  const head = focus ? spriteTop(geometry, focus.art) : edge;
-  const lines = Array.from({length: rows}, (_, y) => Array.from({length: cols}, (_, x): SideSegment => {
+  const head = focus ? actorTop(geometry, focus) : edge;
+  const makeRow = (y: number) => Array.from({length: cols}, (_, x): SideSegment => {
     if (transparent) return {text: ' '};
     const spread = Math.min(1, y / Math.max(1, head));
     const lit = light && y > 0 && Math.abs(x + 0.5 - light.x - light.width / 2) <= light.width / 2 * spread;
     return {text: ' ', bg: y === edge ? colors.floor : lit ? colors.light : colors.stage};
-  }));
+  });
+  // A lifted critter can touch any timeline row. Allocate overlay rows only where the stage paints.
+  const lines = transparent ? new Array<SideSegment[]>(rows) : Array.from({length: rows}, (_, y) => makeRow(y));
+  const rowAt = (y: number) => lines[y] ??= makeRow(y);
   const label = (value: string, x: number, y: number, color: string, limit = cols) => {
-    const line = lines[y];
-    if (!line || !cols) return;
+    if (y < 0 || y >= rows || !cols) return;
+    const line = rowAt(y);
     const text = clipLine(safeText(value).replace(/[\t\n]/g, ' '), limit);
     let column = Math.max(0, Math.min(x, cols - stringWidth(text)));
     for (const {segment} of graphemes.segment(text)) {
@@ -50,13 +53,13 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
       column += width;
     }
   };
-  const bounds = [...frame.actors, ...frame.helpers ?? []].map(actor => ({actor, ...geometry.spriteCells(actor.art), top: spriteTop(geometry, actor.art)}));
+  const bounds = [...frame.helpers ?? [], ...frame.actors].map(actor => ({actor, ...geometry.spriteCells(actor.art), top: actorTop(geometry, actor)}));
   for (const {actor, cols: w, rows: h, top} of bounds) {
     if (actor.x >= cols || actor.x + w <= 0 || h <= 0 || w <= 0) continue;
     const sprite = actor.sprite ?? pixels?.(actor.art, actor.pose, actor.frame);
     const bg = spriteBackground(frame, actor.id, colors);
-    for (let y = Math.max(1, top); y < edge; y++) {
-      const line = lines[y]!, sy = y - top;
+    for (let y = Math.max(1, top); y < Math.min(edge, top + h); y++) {
+      const line = rowAt(y), sy = y - top;
       for (let x = Math.max(0, actor.x); x < Math.min(cols, actor.x + w); x++) {
         if (!sprite) {if (!transparent) line[x] = {text: ' ', bg}; continue;}
         const col = actor.facing === 1 ? x - actor.x : w - 1 - (x - actor.x);
@@ -67,7 +70,7 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
             return py < 0 ? null : sprite.pixels[py * sprite.width + px];
           }
           // Align the last half block to the feet even when a large sprite is downsampled.
-          const py = half === 1 && y === edge - 1 ? sprite.height - 1 : Math.floor((2 * sy + half + 0.5) * sprite.height / (2 * h));
+          const py = half === 1 && sy === h - 1 ? sprite.height - 1 : Math.floor((2 * sy + half + 0.5) * sprite.height / (2 * h));
           return sprite.pixels[py * sprite.width + px];
         };
         const upper = sample(0), lower = sample(1);
@@ -88,8 +91,8 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
     const glyph = prop.kind === 'card' ? '▤' : prop.kind === 'letter' ? '✉' : '♟';
     const text = (prop.kind === 'overflow' ? '' : glyph) + (prop.overflow ? '+' + prop.overflow : '');
     let y = transparent ? Math.min(prop.y, edge - 1) : prop.y;
-    for (const {actor, cols: w, top} of bounds) {
-      if (y < edge && prop.x < actor.x + w && prop.x + stringWidth(text) > actor.x) y = Math.min(y, top - 1);
+    for (const {actor, cols: w, rows: h, top} of bounds) {
+      if (y >= top && y < top + h && prop.x < actor.x + w && prop.x + stringWidth(text) > actor.x) y = top - 1;
     }
     label(text, prop.x, Math.max(0, y), prop.color);
   }
@@ -104,10 +107,10 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
   const speaker = frame.actors.find(actor => actor.bubble);
   // Fit labels around cues and around any taller actor that shares the label's row.
   const freeLabel = (text: string, anchor: number, y: number, color: string, limit = cols) => {
-    const line = lines[y];
-    if (!line) return;
+    if (y < 0 || y >= rows) return;
+    const line = rowAt(y);
     const free = (x: number) => line[x]?.text === ' ' && line[x]?.color === undefined &&
-      !bounds.some(({actor, cols: w, top}) => y >= Math.max(1, top) && x >= actor.x && x < actor.x + w);
+      !bounds.some(({actor, cols: w, rows: h, top}) => y >= Math.max(1, top) && y < top + h && x >= actor.x && x < actor.x + w);
     const wanted = Math.min(stringWidth(text), limit);
     let bestWidth = 0, bestX = 0;
     for (let start = 0; start < cols;) {
@@ -130,7 +133,7 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
     freeLabel(text, hovered.actor.x + Math.floor((hovered.cols - stringWidth(text)) / 2), y, hovered.actor.color);
   }
   if (frame.caption && frame.caption !== frame.nameplate?.text) freeLabel(frame.caption, 0, 0, colors.text, speaker ? Math.floor(cols / 2) : cols);
-  if (speaker?.bubble) freeLabel(speaker.bubble, speaker.x, transparent ? Math.max(0, spriteTop(geometry, speaker.art) - 1) : 0, colors.bubble);
+  if (speaker?.bubble) freeLabel(speaker.bubble, speaker.x, transparent ? Math.max(0, actorTop(geometry, speaker) - 1) : 0, colors.bubble);
   if (frame.hidden) label('+' + frame.hidden, cols, edge, colors.text);
   return lines;
 }

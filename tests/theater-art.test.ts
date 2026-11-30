@@ -116,6 +116,23 @@ test('looking follows the screen-relative side of the pointer and yields to a bl
   assert.deepEqual(composeCritter(art, 'doze', 0, {look: lookR!}), composeCritter(art, 'doze', 0));
 });
 
+test('carrying accepts optional authored parts and otherwise uses tucked legs and wide eyes', () => {
+  const base = critterSchema.parse({id: 'fixture', width: 4, height: 4, palette: {k: '#772200'}, parts: {
+    body: {base: {x: 0, y: 1, rows: ['kk']}},
+    eyes: {open: {x: 0, y: 0, rows: ['k']}, wide: {x: 1, y: 0, rows: ['k']}},
+    legs: {stand: {x: 0, y: 3, rows: ['k']}, tuck: {x: 1, y: 3, rows: ['k']}},
+  }});
+  const fallback = composeCritter(base, 'carried', 0);
+  assert.equal(fallback.pixels[1], base.palette.k);
+  assert.equal(fallback.pixels.at(-base.width + 1), base.palette.k);
+  const authored = critterSchema.parse({...base, parts: {...base.parts, legs: {
+    ...base.parts.legs, carried: {x: 2, y: 3, rows: ['k']},
+  }}});
+  assert.equal(composeCritter(authored, 'carried', 0).pixels.at(-base.width + 2), base.palette.k);
+  assert.notDeepEqual(composeCritter(base, 'carried', 2), fallback);
+  assert.deepEqual(composeCritter(base, 'carried', 2, {motion: false}), fallback);
+});
+
 test('seeded blinks allow a single or double blink and start 2–6 seconds apart', () => {
   const schedules = Array.from({length: 16}, (_, seed) => stepCritter(undefined, 'idle', 0, seed));
   for (const double of [false, true]) {
