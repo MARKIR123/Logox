@@ -4,7 +4,7 @@ import {palette} from '../appearance/theme.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import type {Pose} from './director.js';
-import type {StageFrame, StageGeometry} from './layout.js';
+import {spriteTop, stageEdge, type StageFrame, type StageGeometry} from './layout.js';
 
 /** The caller binds the desired art size. Frames are in row-major order, with null for transparency. */
 export type SpritePixels = (art: string, pose: Pose, frame: number) => {
@@ -18,12 +18,20 @@ export function stagePalette(stage = palette.surface): StagePalette {
 }
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 
+export function spriteBackground(frame: StageFrame, actor: string, colors: StagePalette): string {
+  return frame.spotlight?.actor === actor ? colors.light : colors.stage;
+}
+
 /** Both backends share the cell stage. Without pixels, actor rectangles contain only their stable backing colour. */
 export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: StagePalette, pixels?: SpritePixels): SideSegment[][] {
   const {cols, rows} = geometry, light = frame.spotlight;
+  const edge = stageEdge(geometry);
+  const focus = frame.actors.find(actor => actor.id === light?.actor);
+  const head = focus ? spriteTop(geometry, focus.art) : edge;
   const lines = Array.from({length: rows}, (_, y) => Array.from({length: cols}, (_, x): SideSegment => {
-    const lit = light && y > 0 && Math.abs(x + 0.5 - light.x - light.width / 2) <= light.width / 2 * y / Math.max(1, rows - 1);
-    return {text: ' ', bg: y === rows - 1 ? colors.floor : lit ? colors.light : colors.stage};
+    const spread = Math.min(1, y / Math.max(1, head));
+    const lit = light && y > 0 && Math.abs(x + 0.5 - light.x - light.width / 2) <= light.width / 2 * spread;
+    return {text: ' ', bg: y === edge ? colors.floor : lit ? colors.light : colors.stage};
   }));
   const label = (value: string, x: number, y: number, color: string, limit = cols) => {
     const line = lines[y];
@@ -38,19 +46,24 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
       column += width;
     }
   };
-  const bounds = frame.actors.map(actor => ({actor, ...geometry.spriteCells(actor.art)}));
-  for (const {actor, cols: w, rows: h} of bounds) {
+  const bounds = frame.actors.map(actor => ({actor, ...geometry.spriteCells(actor.art), top: spriteTop(geometry, actor.art)}));
+  for (const {actor, cols: w, rows: h, top} of bounds) {
     if (actor.x >= cols || actor.x + w <= 0 || h <= 0 || w <= 0) continue;
     const sprite = pixels?.(actor.art, actor.pose, actor.frame);
-    for (let y = Math.max(1, rows - h); y < rows; y++) {
-      const line = lines[y]!, sy = y - (rows - h);
+    const bg = spriteBackground(frame, actor.id, colors);
+    for (let y = Math.max(1, top); y < edge; y++) {
+      const line = lines[y]!, sy = y - top;
       for (let x = Math.max(0, actor.x); x < Math.min(cols, actor.x + w); x++) {
-        if (!sprite) {line[x] = {text: ' ', bg: colors.stage}; continue;}
+        if (!sprite) {line[x] = {text: ' ', bg}; continue;}
         const col = actor.facing === 1 ? x - actor.x : w - 1 - (x - actor.x);
         const px = Math.floor((col + 0.5) * sprite.width / w);
-        const sample = (half: number) => sprite.pixels[Math.floor((2 * sy + half + 0.5) * sprite.height / (2 * h)) * sprite.width + px];
+        const sample = (half: number) => {
+          // Align the last half block to the feet even when a large sprite is downsampled.
+          const py = half === 1 && y === edge - 1 ? sprite.height - 1 : Math.floor((2 * sy + half + 0.5) * sprite.height / (2 * h));
+          return sprite.pixels[py * sprite.width + px];
+        };
         const upper = sample(0), lower = sample(1);
-        line[x] = upper || lower ? {text: '▀', color: upper ?? colors.stage, bg: lower ?? colors.stage} : {text: ' ', bg: colors.stage};
+        line[x] = upper || lower ? {text: '▀', color: upper ?? bg, bg: lower ?? bg} : {text: ' ', bg};
       }
     }
   }
@@ -59,27 +72,30 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
     const glyph = prop.kind === 'card' ? '▤' : prop.kind === 'letter' ? '✉' : '♟';
     const text = glyph + (prop.overflow ? '+' + prop.overflow : '');
     let y = prop.y;
-    for (const {actor, cols: w, rows: h} of bounds) {
-      if (prop.x < actor.x + w && prop.x + stringWidth(text) > actor.x) y = Math.min(y, rows - h - 1);
+    for (const {actor, cols: w, top} of bounds) {
+      if (y < edge && prop.x < actor.x + w && prop.x + stringWidth(text) > actor.x) y = Math.min(y, top - 1);
     }
     label(text, prop.x, Math.max(0, y), prop.color);
   }
-  for (const {actor, cols: w, rows: h} of bounds) {
-    if (actor.mark && actor.x + w > 0 && actor.x < cols) {
-      label(actor.mark === 'check' ? '✓' : actor.mark === 'cross' ? '×' : '!', actor.x + Math.floor(w / 2), Math.max(0, rows - h - 1), actor.color);
+  for (const {actor, cols: w, top} of bounds) {
+    if (actor.mark && (actor.mark === 'wave' || actor.id !== frame.nameplate?.actor) && actor.x + w > 0 && actor.x < cols) {
+      const glyph = {check: '✓', cross: '×', wave: '∿', '!': '!'}[actor.mark];
+      label(glyph, actor.x + Math.floor(w / 2), Math.max(0, top - 1), actor.color);
     }
   }
   const speaker = frame.actors.find(actor => actor.bubble);
-  // Full-height actors share the header with cards and status marks. Fit text into the nearest free run.
-  const header = (text: string, anchor: number, color: string, limit = cols) => {
-    const line = lines[0];
+  // Fit labels around cues and around any taller actor that shares the label's row.
+  const freeLabel = (text: string, anchor: number, y: number, color: string, limit = cols) => {
+    const line = lines[y];
     if (!line) return;
+    const free = (x: number) => line[x]?.text === ' ' && line[x]?.color === undefined &&
+      !bounds.some(({actor, cols: w, top}) => y >= Math.max(1, top) && x >= actor.x && x < actor.x + w);
     const wanted = Math.min(stringWidth(text), limit);
     let bestWidth = 0, bestX = 0;
     for (let start = 0; start < cols;) {
-      if (line[start]?.text !== ' ' || line[start]?.color !== undefined) {start++; continue;}
+      if (!free(start)) {start++; continue;}
       let end = start + 1;
-      while (end < cols && line[end]?.text === ' ' && line[end]?.color === undefined) end++;
+      while (end < cols && free(end)) end++;
       const width = Math.min(end - start, wanted);
       const x = Math.max(start, Math.min(anchor, end - width));
       if (width > bestWidth || (width === bestWidth && Math.abs(anchor - x) < Math.abs(anchor - bestX))) {
@@ -87,11 +103,17 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
       }
       start = end;
     }
-    if (bestWidth) label(text, bestX, 0, color, bestWidth);
+    if (bestWidth) label(text, bestX, y, color, bestWidth);
   };
-  if (frame.caption) header(frame.caption, 0, colors.text, speaker ? Math.floor(cols / 2) : cols);
-  if (speaker?.bubble) header(speaker.bubble, speaker.x, colors.bubble);
-  if (frame.hidden) label('+' + frame.hidden, cols, rows - 1, colors.text);
+  const hovered = bounds.find(({actor}) => actor.id === frame.nameplate?.actor);
+  if (hovered && frame.nameplate) {
+    const {text} = frame.nameplate;
+    const y = geometry.size === 'mini' ? 0 : Math.max(0, hovered.top - 1);
+    freeLabel(text, hovered.actor.x + Math.floor((hovered.cols - stringWidth(text)) / 2), y, hovered.actor.color);
+  }
+  if (frame.caption && frame.caption !== frame.nameplate?.text) freeLabel(frame.caption, 0, 0, colors.text, speaker ? Math.floor(cols / 2) : cols);
+  if (speaker?.bubble) freeLabel(speaker.bubble, speaker.x, 0, colors.bubble);
+  if (frame.hidden) label('+' + frame.hidden, cols, edge, colors.text);
   return lines.map(line => {
     const runs: SideSegment[] = [];
     for (const cell of line) {

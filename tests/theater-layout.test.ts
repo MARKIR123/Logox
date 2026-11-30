@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {initialDirector, stageFrame, stepDirector, type Cue, type DirectorState, type StageFacts} from '../src/tui/theater/director.js';
+import {initialDirector, stageFrame, stepDirector, WAVE_MS, type Cue, type DirectorState, type StageFacts} from '../src/tui/theater/director.js';
 import {BUBBLES, hitActor, slots, type StageGeometry} from '../src/tui/theater/layout.js';
 
 const roster = [
@@ -9,7 +9,7 @@ const roster = [
   {id: 'kalon', name: 'Kalon', color: '#B3A0D4', art: 'kalon'},
   {id: 'aletheia', name: 'Aletheia', color: '#7FAE99', art: 'aletheia'},
 ];
-const geometry: StageGeometry = {cols: 100, rows: 8, size: 'mini', cell: {width: 10, height: 20}, spriteCells: () => ({cols: 9, rows: 7})};
+const geometry: StageGeometry = {cols: 100, rows: 8, size: 'mini', cell: {width: 10, height: 20}, spriteCells: () => ({cols: 9, rows: 6})};
 const facts: StageFacts = {
   roster, events: [], actors: {logox: {status: 'running'}, techne: {status: 'running', tool: 'write', label: 'Edit notes.ts'},
     kalon: {status: 'waiting_input'}, aletheia: {status: 'failed'}},
@@ -20,7 +20,7 @@ const scene = (cue: Cue): DirectorState => ({...initialDirector(facts, since), p
 test('slots put Logox near 45 percent and alternate companions with a two-column gap', () => {
   const sixel = slots(roster, geometry);
   assert.deepEqual(sixel, {placed: {logox: 45, techne: 34, kalon: 56, aletheia: 23}, hidden: 0});
-  const halfBlock = slots(roster, {...geometry, spriteCells: () => ({cols: 12, rows: 7})});
+  const halfBlock = slots(roster, {...geometry, spriteCells: () => ({cols: 12, rows: 6})});
   assert.deepEqual(halfBlock, {placed: {logox: 45, techne: 31, kalon: 59, aletheia: 17}, hidden: 0});
 });
 
@@ -31,26 +31,28 @@ test('slots hide what does not fit and count it', () => {
   assert.deepEqual(slots(roster, {...geometry, rows: 7}), {placed: {}, hidden: 4});
 });
 
-test('an entering actor walks from the wing to its slot even after the next entrance starts', () => {
+test('card handoffs and completion leave the cast in the same slots', () => {
   const ready: StageFacts = {...facts, actors: {logox: {status: 'running'}}};
   const assigned: StageFacts = {...ready, actors: {...ready.actors, techne: {status: 'running'}, kalon: {status: 'running'}},
     events: [{id: 'batch', kind: 'assign', at: 0, from: 'logox', to: ['techne', 'kalon'], text: '', ref: 'batch'}]};
-  let stage = stepDirector(initialDirector(ready, 0), assigned, 0);
-  stage = stepDirector(stage, assigned, 600);
-  assert.equal(stageFrame(stage, assigned, geometry, 600, true).actors.find(actor => actor.id === 'techne')?.x, -9);
+  const opened = initialDirector(ready, 0);
+  const positions = stageFrame(opened, ready, geometry, 0, true).actors.map(({id, x}) => [id, x]);
+  let stage = stepDirector(stepDirector(opened, assigned, 0), assigned, 600);
+  const first = stageFrame(stage, assigned, geometry, 600, true);
+  const midway = stageFrame(stage, assigned, geometry, 850, true);
+  assert.notEqual(first.props[0]?.x, midway.props[0]?.x);
   stage = stepDirector(stage, assigned, 1100);
-  const overlap = stageFrame(stage, assigned, geometry, 1100, true).actors;
-  assert.equal(overlap.find(actor => actor.id === 'techne')?.x, 9);
-  assert.equal(overlap.find(actor => actor.id === 'kalon')?.x, 100);
-  const finish = stageFrame(stage, assigned, geometry, 1800, true).actors;
-  assert.equal(finish.find(actor => actor.id === 'techne')?.x, 34);
-  assert.notEqual(finish.find(actor => actor.id === 'kalon')?.x, 56);
+  const next = stageFrame(stage, assigned, geometry, 1100, true);
+  const settled = {...assigned, actors: {}};
+  stage = stepDirector(stage, settled, 1680);
+  const finish = stageFrame(stage, settled, geometry, 1680, true);
+  for (const frame of [first, midway, next, finish]) assert.deepEqual(frame.actors.map(({id, x}) => [id, x]), positions);
+  assert.equal(finish.actors.find(actor => actor.id === 'techne')?.pose, 'idle');
 });
 
 test('motion off uses the target positions and frame zero, with waiting and failure still visible', () => {
-  const stage = scene({kind: 'enter', actor: 'techne'});
-  const walking = {...stage, onStage: {...stage.onStage, techne: {pose: 'walk' as const, since}}};
-  const frame = stageFrame(walking, facts, geometry, since + 240, false);
+  const stage = scene({kind: 'handoff', actor: 'techne'});
+  const frame = stageFrame(stage, facts, geometry, since + 240, false);
   const techne = frame.actors.find(actor => actor.id === 'techne');
   const kalon = frame.actors.find(actor => actor.id === 'kalon');
   const aletheia = frame.actors.find(actor => actor.id === 'aletheia');
@@ -59,18 +61,17 @@ test('motion off uses the target positions and frame zero, with waiting and fail
   assert.equal(kalon?.pose, 'wave');
   assert.equal(kalon?.mark, '!');
   assert.equal(aletheia?.pose, 'faint');
-  assert.equal(stageFrame(walking, facts, geometry, since + 240, true).actors.find(actor => actor.id === 'techne')?.frame, 3);
+  assert.equal(stageFrame(stage, facts, geometry, since + 240, true).actors.find(actor => actor.id === 'techne')?.frame, 3);
 });
 
 test('hitActor uses the bottom-aligned sprite rectangle at its current position', () => {
-  const stage = scene({kind: 'enter', actor: 'techne'});
-  const walking = {...stage, onStage: {...stage.onStage, techne: {pose: 'walk' as const, since}}};
+  const stage = scene({kind: 'handoff', actor: 'techne'});
   const halfBlock: StageGeometry = {...geometry, size: 'full', rows: 14, spriteCells: art => ({cols: 12, rows: art === 'techne' ? 7 : 9})};
-  const frame = stageFrame(walking, facts, halfBlock, since + 600, true);
-  assert.equal(hitActor(frame, halfBlock, 10, 7), 'techne');
-  assert.equal(hitActor(frame, halfBlock, 21, 13), 'techne');
-  assert.equal(hitActor(frame, halfBlock, 10, 6), undefined);
-  assert.equal(hitActor(frame, halfBlock, 22, 13), 'aletheia');
+  const frame = stageFrame(stage, facts, halfBlock, since + 600, true);
+  assert.equal(hitActor(frame, halfBlock, 31, 6), 'techne');
+  assert.equal(hitActor(frame, halfBlock, 42, 12), 'techne');
+  assert.equal(hitActor(frame, halfBlock, 31, 5), undefined);
+  assert.equal(hitActor(frame, halfBlock, 22, 12), 'aletheia');
   assert.equal(hitActor(frame, halfBlock, 31, 13), undefined);
   assert.equal(hitActor(frame, halfBlock, 45, 0), undefined);
 });
@@ -96,6 +97,24 @@ test('the full frame captions the cue actor and shows the review verdict', () =>
   assert.equal(frame.actors.find(actor => actor.id === 'techne')?.mark, 'cross');
   assert.ok(frame.spotlight);
   assert.ok(frame.spotlight.x <= 34 && frame.spotlight.x + frame.spotlight.width >= 43);
+});
+
+test('hover follows the pointer and an idle wave expires at the same slot', () => {
+  const live: StageFacts = {...facts, actors: {...facts.actors, kalon: {status: 'completed', label: 'Old task'}}};
+  const state = initialDirector(live, since);
+  const ready = stageFrame(state, live, geometry, since, true, 'techne');
+  assert.deepEqual(ready.nameplate, {actor: 'techne', text: 'Techne · Edit notes.ts'});
+  assert.equal(ready.spotlight?.actor, 'techne');
+  assert.equal(stageFrame(state, live, geometry, since, true).nameplate, undefined);
+  const reaction = {actor: 'kalon', since};
+  const wave = stageFrame(state, live, geometry, since + WAVE_MS - 1, false, 'kalon', reaction);
+  const expired = stageFrame(state, live, geometry, since + WAVE_MS, false, undefined, reaction);
+  assert.deepEqual(wave.nameplate, {actor: 'kalon', text: 'Kalon · idle'});
+  assert.equal(wave.actors.find(actor => actor.id === 'kalon')?.pose, 'wave');
+  assert.equal(expired.actors.find(actor => actor.id === 'kalon')?.pose, 'idle');
+  assert.deepEqual(wave.actors.map(actor => actor.x), expired.actors.map(actor => actor.x));
+  assert.equal(stageFrame(state, live, geometry, since, true, undefined, {actor: 'techne', since})
+    .actors.find(actor => actor.id === 'techne')?.pose, 'work-write');
 });
 
 test('assignment cards use recipient colors and letters move between the actors', () => {

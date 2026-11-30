@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test, {after} from 'node:test';
-import type {ActorView, StageFrame, StageGeometry} from '../src/tui/theater/layout.js';
-import {renderHalfBlock, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
+import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
+import {spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from '../src/tui/theater/layout.js';
+import {renderHalfBlock, stagePalette, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
 import {prewarmSprites, renderSixel} from '../src/tui/theater/render-sixel.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalPlane, type PlaneBand, type SideSegment} from '../src/tui/terminal/terminal-plane.js';
@@ -19,7 +20,7 @@ const textOf = (row: readonly SideSegment[]) => row.map(segment => segment.text)
 const cellAt = (row: readonly SideSegment[], x: number) => row.flatMap(segment => [...segment.text].map(text => ({...segment, text})))[x];
 
 test('half blocks draw a sprite, mirror its facing and clip it at the wing', () => {
-  const draw = (view: ActorView) => renderHalfBlock(stage(view), geometry, colors, pixels)[3]!;
+  const draw = (view: ActorView) => renderHalfBlock(stage(view), geometry, colors, pixels)[2]!;
   assert.deepEqual(cellAt(draw(actor), 4), {text: '▀', color: '#ff0000', bg: '#00ff00'});
   assert.deepEqual(cellAt(draw(actor), 5), {text: '▀', color: colors.stage, bg: '#ffffff'});
   assert.deepEqual(cellAt(draw({...actor, facing: -1, x: -1}), 0), cellAt(draw(actor), 4));
@@ -27,7 +28,7 @@ test('half blocks draw a sprite, mirror its facing and clip it at the wing', () 
 });
 
 test('the bubble sits on row 0 and the spotlight narrows towards the top', () => {
-  const frame = {...stage({...actor, bubble: 'Well played.'}), spotlight: {x: 1, width: 10}};
+  const frame = {...stage({...actor, bubble: 'Well played.'}), spotlight: {actor: actor.id, x: 1, width: 10}};
   const lines = renderHalfBlock(frame, geometry, colors, pixels);
   assert.equal(lines.length, geometry.rows);
   assert.match(textOf(lines[0]!), /Well played\./);
@@ -36,7 +37,7 @@ test('the bubble sits on row 0 and the spotlight narrows towards the top', () =>
 });
 
 test('full-height actors leave their cards, speech and status marks visible in both backends', () => {
-  const compact = {...geometry, cols: 34, rows: 4, spriteCells: () => ({cols: 4, rows: 3})};
+  const compact = {...geometry, cols: 34, rows: 4, spriteCells: () => ({cols: 4, rows: 2})};
   const frame: StageFrame = {actors: [{...actor, x: 10, bubble: 'Your part.'}, {...actor, id: 'guest', x: 24, mark: '!'}],
     props: [{kind: 'card', x: 12, y: 1, color: actor.color}], hidden: 0};
   for (const lines of [renderHalfBlock(frame, compact, colors, pixels), renderSixel(frame, compact, {x: 0, y: 0}, colors.stage, pixels).lines]) {
@@ -48,14 +49,55 @@ test('full-height actors leave their cards, speech and status marks visible in b
 
 test('sixel lines leave sprite cells blank and placements use absolute cells and real pixels', () => {
   const {lines, sprites} = sixel();
-  assert.equal(textOf(lines[3]!).slice(4, 6), '  ');
+  assert.equal(textOf(lines[2]!).slice(4, 6), '  ');
   assert.equal(sprites.length, 1);
   const {spec, ...spot} = sprites[0]!;
-  assert.deepEqual(spot, {id: 'theater:techne:idle:0', x: 4, y: 9, cols: 2, rows: 1});
+  assert.deepEqual(spot, {id: 'theater:techne:idle:0', x: 4, y: 8, cols: 2, rows: 1});
   assert.deepEqual([spec.outWidth, spec.outHeight], [8, 8]);
   assert.equal(imageGraphics.keyOf(sixel({...actor, frame: 100}).sprites[0]!.spec), imageGraphics.keyOf(spec));
   const clipped = sixel({...actor, facing: -1, x: -1}).sprites[0]!;
   assert.deepEqual([clipped.x, clipped.cols, clipped.spec.crop.x, clipped.spec.crop.width], [0, 1, 1, 1]);
+});
+
+test('both sizes keep feet directly above an unbroken stage edge in both backends', () => {
+  const art = loadArt('techne');
+  const stageColors = stagePalette(colors.stage);
+  for (const [size, rows, height, width] of [['mini', 8, 6, 8], ['full', 28, 18, 18]] as const) {
+    const stageGeometry: StageGeometry = {cols: 80, rows, size, cell: {width: 10, height: 20},
+      spriteCells: () => ({cols: width, rows: height})};
+    const sprite = spriteFrame(art, size, 'idle', 0);
+    assert.equal(sprite.height, 137);
+    assert.ok(sprite.pixels.slice(-sprite.width).some(Boolean));
+    const artPixels = () => sprite;
+    const frame = {...stage(), spotlight: {actor: actor.id, x: actor.x - 1, width: width + 2}};
+    const edge = stageEdge(stageGeometry);
+    const {lines, sprites: [spot]} = renderSixel(frame, stageGeometry, {x: 0, y: 0}, colors.stage, artPixels);
+    assert.ok(spot);
+    assert.equal(spot.y + spot.rows - 1, edge - 1);
+    assert.equal(spot.spec.crop.y + spot.spec.crop.height - 1, 136);
+    assert.equal(spot.spec.bg, stageColors.light);
+    for (let y = spot.y; y < edge; y++) for (let x: number = spot.x; x < spot.x + spot.cols; x++) {
+      assert.equal(cellAt(lines[y]!, x)?.bg, spot.spec.bg);
+    }
+    const halfBlock = {...stageGeometry, cell: {width: 1, height: 2}, spriteCells: () => ({cols: 24, rows: height})};
+    const halfPixels = size === 'mini' ? () => spriteFrame(art, 'tiny', 'idle', 0) : artPixels;
+    const blocks = renderHalfBlock(frame, halfBlock, stageColors, halfPixels);
+    const last = blocks[edge - 1]!;
+    assert.ok(last.some(cell => cell.text.includes('▀') && cell.bg !== stageColors.light), 'feet reach the last half-cell');
+    for (const edgeLine of [lines[edge], blocks[edge]]) assert.deepEqual(edgeLine, [{text: ' '.repeat(stageGeometry.cols), bg: stageColors.floor}]);
+  }
+});
+
+test('the colored nameplate sits above the actor in strip and full mode', () => {
+  const frame = {...stage({...actor, x: 20}), nameplate: {actor: actor.id, text: 'Techne · idle'}};
+  for (const size of ['mini', 'full'] as const) {
+    const bounds = {...geometry, size, cols: 44, rows: size === 'mini' ? 8 : 20};
+    const expectedRow = size === 'mini' ? 0 : spriteTop(bounds, actor.art) - 1;
+    for (const lines of [renderHalfBlock(frame, bounds, colors, pixels), renderSixel(frame, bounds, {x: 0, y: 0}, colors.stage, pixels).lines]) {
+      assert.equal(lines[expectedRow]?.find(part => part.color === actor.color)?.text, 'Techne · idle');
+      assert.equal(textOf(lines[expectedRow]!).trim(), 'Techne · idle');
+    }
+  }
 });
 
 const base = {rows: [], width: 20, height: 6, start: 0, selection: null};
@@ -87,9 +129,9 @@ test('band sprites move without trails in a single synchronized write', async ()
     assert.equal(writes.length, 1);
     const output = plain(writes[0]!);
     assert.ok(output.startsWith('\x1b[?2026h') && output.endsWith('\x1b[?2026l'));
-    assert.match(output, /\x1b\[10;5H \x1b/);
-    assert.match(output, /\x1b\[10;6H\x1bP/);
-    assert.ok(!output.includes('\x1b[10;1H'), 'the rest of the row stays on screen');
+    assert.match(output, /\x1b\[9;5H \x1b/);
+    assert.match(output, /\x1b\[9;6H\x1bP/);
+    assert.ok(!output.includes('\x1b[9;1H'), 'the rest of the row stays on screen');
   });
 });
 
@@ -97,10 +139,10 @@ test('band covered: hiding or dropping the band clears pixels and presenting red
   await withBand(async (plane, writes, show) => {
     for (const hide of [() => plane.hide(), () => {plane.present(base); plane.flush();}]) {
       hide();
-      assert.match(plain(writes.join('')), /\x1b\[10;1H {20}|\x1b\[10;5H {2}/);
+      assert.match(plain(writes.join('')), /\x1b\[9;1H {20}|\x1b\[9;5H {2}/);
       writes.length = 0;
       show(4);
-      assert.match(plain(writes.join('')), /\x1b\[10;5H\x1bP/);
+      assert.match(plain(writes.join('')), /\x1b\[9;5H\x1bP/);
       writes.length = 0;
     }
   });
@@ -111,9 +153,9 @@ test('a cold frame holds the old pixels until the synchronized replacement is re
     const band: PlaneBand = {y: 6, width: 20, height: 4, animate: () => ({...sixel({...actor, frame: 1, x: 5}), busy: false})};
     plane.present({...base, band});
     plane.flush();
-    assert.ok(writes.every(chunk => !plain(chunk).includes('\x1b[10;5H')), 'the outgoing column stays until the replacement arrives');
+    assert.ok(writes.every(chunk => !plain(chunk).includes('\x1b[9;5H')), 'the outgoing column stays until the replacement arrives');
     await waitFor(() => writes.find(chunk => chunk.includes('\x1bP')), Boolean, {label: 'replacement sprite'});
-    assert.match(plain(writes.at(-1)!), /\x1b\[10;5H[^\x1b]\x1b\[10;6H\x1bP/);
+    assert.match(plain(writes.at(-1)!), /\x1b\[9;5H[^\x1b]\x1b\[9;6H\x1bP/);
   });
 });
 
@@ -122,7 +164,7 @@ test('the band restores its pixels after Ink erases from a screen row', async ()
     plane.beginOutput();
     plane.afterInkWrite('\x1b[7;1H\x1b[J');
     plane.endOutput();
-    assert.match(plain(writes.join('')), /\x1b\[10;5H\x1bP/);
+    assert.match(plain(writes.join('')), /\x1b\[9;5H\x1bP/);
   });
 });
 
@@ -151,13 +193,15 @@ test('prewarm encodes each frame once and rendering reuses both directions', asy
     const warm = () => prewarmSprites(['techne'], 'mini', geometry.cell, colors.stage, pixels, geometry.spriteCells, () => ({idle: 2}));
     warm();
     warm();
-    for (const frame of [0, 1]) for (const facing of [1, -1] as const) {
-      const {spec} = sixel({...actor, frame, facing}).sprites[0]!;
+    for (const lit of [false, true]) for (const frame of [0, 1]) for (const facing of [1, -1] as const) {
+      const view = stage({...actor, frame, facing});
+      const litView = {...view, spotlight: {actor: actor.id, x: actor.x - 1, width: 4}};
+      const {spec} = renderSixel(lit ? litView : view, geometry, {x: 0, y: 6}, colors.stage, pixels).sprites[0]!;
       const data = await waitFor(() => imageGraphics.cached(spec), value => value !== undefined, {label: 'prewarmed frame'});
       const decoded = decodeSixel(data!);
       assert.deepEqual(decoded.pixels[facing === 1 ? 0 : 7], frame ? [0, 0, 255] : [255, 0, 0]);
     }
     warm();
-    assert.equal(encodes, 4, 'two frames in each direction, reused across repeated prewarm and render calls');
+    assert.equal(encodes, 8, 'two frames in each direction and background, reused across prewarm and render');
   } finally {stop();}
 });

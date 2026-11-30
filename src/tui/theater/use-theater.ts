@@ -3,8 +3,8 @@ import type {UiSettings} from '../../config/ui-settings.js';
 import {palette} from '../appearance/theme.js';
 import {imageGraphics} from '../terminal/image-graphics.js';
 import type {PlaneBand} from '../terminal/terminal-plane.js';
-import {loadArt, spriteFrame, type Art, type ArtSize} from './art.js';
-import {cueDuration, initialDirector, stageFrame, stepDirector, type DirectorState, type Pose, type StageFacts} from './director.js';
+import {loadArt, spriteFrame, spriteHeight, type Art, type ArtSize} from './art.js';
+import {cueDuration, initialDirector, isIdleActor, stageFrame, stepDirector, type DirectorState, type Pose, type StageFacts, type StageReaction} from './director.js';
 import {hitActor, slots, theaterRows, THEATER_IDLE_MS, THEATER_STRIP_ROWS, type StageFrame, type StageGeometry} from './layout.js';
 import {renderHalfBlock, stagePalette, type SpritePixels} from './render-halfblock.js';
 import {prewarmSprites, renderSixel} from './render-sixel.js';
@@ -14,7 +14,7 @@ interface TheaterInput {
   readonly facts: StageFacts;
   readonly enabled: boolean;
   readonly covered: boolean;
-  readonly welcome: boolean;
+  readonly hovered: string | null;
   readonly cols: number;
   readonly screenRows: number;
   readonly timelineHeight: number;
@@ -40,9 +40,10 @@ function spriteProvider(arts: ReadonlyMap<string, Art>, size: ArtSize, pixels: S
   const footprints = new Map<string, ReturnType<StageGeometry['spriteCells']>>();
   const lengths = new Map<string, Readonly<Partial<Record<Pose, number>>>>();
   for (const [id, art] of arts) {
-    const {width, height, poses} = art.sizes[size];
+    const {width, poses} = art.sizes[size];
+    const height = spriteHeight(art, size);
     const mini = art.sizes.mini;
-    const targetScale = sixel && size === 'full' && mini.width === width && mini.height === height ? 2 : 1;
+    const targetScale = sixel && size === 'full' && mini.width === width && mini.height === art.sizes[size].height ? 2 : 1;
     const scale = Math.min(targetScale, maxRows * cell.height / height);
     footprints.set(id, {cols: Math.ceil(width * scale / cell.width), rows: Math.min(maxRows, Math.ceil(height * scale / cell.height))});
     lengths.set(id, Object.fromEntries(Object.entries(poses).map(([pose, spec]) => [pose, spec.frames.length])));
@@ -56,8 +57,9 @@ export function theaterUsesSixel(graphics: UiSettings['theaterGraphics']): boole
   return graphics === 'sixel' || imageGraphics.active && imageGraphics.cellMeasured;
 }
 
-export function useTheater({sessionId, facts, enabled, covered, welcome, cols, screenRows, timelineHeight, setting, graphics}: TheaterInput) {
+export function useTheater({sessionId, facts, enabled, covered, hovered, cols, screenRows, timelineHeight, setting, graphics}: TheaterInput) {
   const [fullSession, setFullSession] = useState<string>();
+  const [reaction, setReaction] = useState<StageReaction & {sessionId: string}>();
   const [, updateIdle] = useState(0);
   const playback = useRef<Playback | undefined>(undefined);
   const painted = useRef<{frame: StageFrame; geometry: StageGeometry} | undefined>(undefined);
@@ -88,11 +90,11 @@ export function useTheater({sessionId, facts, enabled, covered, welcome, cols, s
   // These providers identify the Sixel pixel cache and stay stable when the stage is covered or resized.
   const stripPixels = useMemo<SpritePixels>(() => (art, pose, frame) => spriteFrame(arts.get(art)!, stripSize, pose, frame), [arts, stripSize]);
   const fullPixels = useMemo<SpritePixels>(() => (art, pose, frame) => spriteFrame(arts.get(art)!, 'full', pose, frame), [arts]);
-  const stripSprites = useMemo(() => spriteProvider(arts, stripSize, stripPixels, cell, THEATER_STRIP_ROWS - 1, sixel), [arts, stripSize, stripPixels, cell, sixel]);
+  const stripSprites = useMemo(() => spriteProvider(arts, stripSize, stripPixels, cell, THEATER_STRIP_ROWS - 2, sixel), [arts, stripSize, stripPixels, cell, sixel]);
   const stripFits = slots(renderFacts.roster, {cols, rows: THEATER_STRIP_ROWS, size: 'mini', cell, spriteCells: stripSprites.spriteCells}).hidden === 0;
-  const rows = available && !covered && (full || !welcome) ? theaterRows({setting, screenRows, cols, rosterCols: stripFits ? cols : cols + 1,
+  const rows = available && !covered ? theaterRows({setting, screenRows, cols, rosterCols: stripFits ? cols : cols + 1,
     active, ...(idleSince === undefined ? {} : {idleSince}), now, full, timelineHeight}) : 0;
-  const fullSpriteRows = Math.max(1, Math.min(MAX_FULL_SPRITE_ROWS, rows - 1));
+  const fullSpriteRows = Math.max(1, Math.min(MAX_FULL_SPRITE_ROWS, rows - 2));
   const sprites = useMemo(() => full ? spriteProvider(arts, 'full', fullPixels, cell, fullSpriteRows, sixel) : stripSprites,
     [full, arts, fullPixels, cell, fullSpriteRows, sixel, stripSprites]);
   const geometry = useMemo<StageGeometry>(() => ({cols, rows, size: full ? 'full' : 'mini', cell, spriteCells: sprites.spriteCells}), [cols, rows, full, cell, sprites]);
@@ -133,27 +135,31 @@ export function useTheater({sessionId, facts, enabled, covered, welcome, cols, s
       play.state = stepDirector(play.state, facts, clock);
       play.clock = clock;
     }
-    const frame = stageFrame(play.state, renderFacts, geometry, clock, motion);
+    const frame = stageFrame(play.state, renderFacts, geometry, clock, motion, hovered ?? undefined, reaction?.sessionId === sessionId ? reaction : undefined);
     // The director emits 80 ms ticks. The art's own frame duration chooses the frame index shared with prewarming.
     const actors = frame.actors.map(actor => {
       const poses = arts.get(actor.art)!.sizes[sprites.size].poses;
-      const animation = poses[actor.pose] ?? poses.idle!;
+      const pose = actor.pose === 'doze' && !poses.doze ? 'idle' : actor.pose;
+      const animation = poses[pose] ?? poses.idle!;
       const index = Math.floor(actor.frame * TICK_MS / animation.frameMs);
       const length = animation.frames.length;
       const frame = animation.loop ? index % length : Math.min(index, length - 1);
-      return {...actor, frame};
+      return {...actor, pose, frame};
     });
     const ready = {...frame, actors};
     painted.current = {frame: ready, geometry};
     const timed = play.state.playing && cueDuration(play.state.playing.cue) > 0;
-    const animated = motion && actors.some(actor => actor.pose === 'walk' || (sprites.poseLengths(actor.art)[actor.pose] ?? sprites.poseLengths(actor.art).idle ?? 1) > 1);
-    const busy = Boolean(timed || animated || play.state.queue.length);
+    const animated = motion && actors.some(actor => (sprites.poseLengths(actor.art)[actor.pose] ?? sprites.poseLengths(actor.art).idle ?? 1) > 1);
+    const busy = Boolean(timed || animated || actors.some(actor => actor.mark === 'wave') || play.state.queue.length);
     if (sixel) return {...renderSixel(ready, geometry, {x: 0, y}, background, sprites.pixels), busy};
     return {lines: renderHalfBlock(ready, geometry, stagePalette(background), sprites.pixels), sprites: [], busy};
   }} : undefined;
 
   return {band, rows, full, canToggle: available && !covered && timelineHeight > 1,
     setFull(value: boolean) {if (!value || available && !covered) setFullSession(value ? sessionId : undefined);},
+    reactToClick(actor: string) {
+      if (isIdleActor(facts.actors[actor])) setReaction({sessionId, actor, since: Date.now() - (playback.current?.pausedMs ?? 0)});
+    },
     hit(x: number, row: number): {kind: 'actor'; id: string} | {kind: 'stage'} | undefined {
       if (!band || x < 0 || x >= cols || row < y || row >= y + rows) return undefined;
       const last = painted.current;

@@ -417,7 +417,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     ? stageFacts(deferredSnapshot, sessionId, teamStream.get({snapshot: deferredSnapshot, sessionId}), roles) : noStageFacts,
   [deferredSnapshot, sessionId, teamStream, roles, theaterEnabled, theaterSetting]);
   const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
-  const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), welcome: Boolean(welcome),
+  const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
     cols: timelineWidth, screenRows, timelineHeight: readingHeight, setting: theaterSetting, graphics: theaterGraphics});
   const {timelineHeight} = screenHeights({...heights, stageHeight: theater.rows});
   useEffect(() => {setHoveredStageActor(null);}, [theater.rows, timelineWidth, currentView, sessionId]);

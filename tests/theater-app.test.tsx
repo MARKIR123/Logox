@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import {act} from 'react';
-import {applyUiSettings, uiSettings} from '../src/config/ui-settings.js';
+import {applyUiSettings, uiPreferencesSchema, uiSettings} from '../src/config/ui-settings.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import {App} from '../src/tui/app.js';
@@ -69,14 +69,13 @@ test('automatic Sixel needs a measured cell and the environment can force half b
   }
 });
 
-test('the live app reserves eight rows, routes actor hits, toggles full theater and can turn the band off', async () => {
+test('the live app shows the default idle strip, handles mouse input and can turn the band off', async () => {
   const previous = uiSettings();
-  applyUiSettings({theater: 'auto', theaterGraphics: 'halfblock', startPage: false});
+  const {theater} = uiPreferencesSchema.parse({});
+  assert.equal(theater, 'always');
+  applyUiSettings({theater, theaterGraphics: 'halfblock', startPage: false});
   const store = new RuntimeStore(), sessionId = 'theater-app';
-  const techne = {sessionId, ownerId: 'techne', activityId: 'techne-run'};
-  for (let i = 0; i < 42; i++) store.message(sessionId, 'logox', 'user', `Line ${i.toString().padStart(2, '0')}`);
-  store.activities.create({...techne, kind: 'actor', inputKind: 'director', title: 'Build', status: 'running', stage: '', detail: ''});
-  store.message(sessionId, 'techne', 'assistant', 'Techne window');
+  store.system({id: 'welcome', sessionId, ownerId: 'logox', text: 'Welcome to Logox', time: Date.now(), presentation: 'welcome'});
   const input = new Input(), output = new TerminalScreen();
   output.columns = 100; output.rows = 36;
   const cancelled: string[] = [];
@@ -87,19 +86,38 @@ test('the live app reserves eight rows, routes actor hits, toggles full theater 
     await act(async () => {input.write(value); await app!.waitUntilRenderFlush();});
     await app!.waitUntilRenderFlush();
   };
+  const move = (x: number, y: number) => send(`\x1b[<35;${x + 1};${y + 1}M`);
+  const click = (x: number, y: number) => send(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`);
   try {
-    await act(async () => {app = renderTerminal(<App stage store={store} sessionId={sessionId} onSubmit={async () => {}} onCancel={id => cancelled.push(id)} onClose={async () => {}}/>,
+    await act(async () => {app = renderTerminal(<App stage store={store} sessionId={sessionId}
+      getStatus={ownerId => ({ownerId, name: ownerId, state: 'idle'})}
+      onSubmit={async () => {}} onCancel={id => cancelled.push(id)} onClose={async () => {}}/>,
       {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
     await app!.waitUntilRenderFlush();
-    await waitFor(spriteRows, rows => rows.length > 0, {label: 'the half-block band'});
+    await waitFor(screen, text => text.includes('Welcome to Logox') && spriteRows().length > 0, {label: 'the welcome page and idle band'});
+    const techneX = 58;
+    await move(techneX, spriteRows().at(-1)!);
+    await waitFor(screen, text => text.includes('Techne · idle') && text.includes('click to open'), {label: 'the nameplate and footer hover'});
+    await move(0, spriteRows().at(-1)!);
+    await waitFor(screen, text => !text.includes('Techne · idle') && !text.includes('click to open'), {label: 'the cleared hover'});
+    await act(async () => {
+      for (let i = 0; i < 42; i++) store.message(sessionId, 'logox', 'user', `Line ${i.toString().padStart(2, '0')}`);
+      store.message(sessionId, 'techne', 'assistant', 'Techne window');
+      await app!.waitUntilRenderFlush();
+    });
+    await waitFor(screen, text => text.includes('Line 41'), {label: 'the timeline'});
     const withStrip = output.lines.findIndex(line => line.includes('Line 41'));
-    assert.ok(withStrip >= 0);
-    const actorY = spriteRows().at(-1)!;
-    const actorX = output.lines[actorY]!.lastIndexOf('▀'); // Techne is the rightmost visible actor.
-    await send(`\x1b[<0;${actorX + 1};${actorY + 1}M\x1b[<0;${actorX + 1};${actorY + 1}m`);
-    await waitFor(screen, text => text.includes('Techne window'), {label: 'the actor window'});
+    await click(techneX, spriteRows().at(-1)!);
+    await waitFor(screen, text => text.includes('Techne window') && text.includes('∿'), {label: 'the actor window and wave'});
+    await waitFor(screen, text => !text.includes('∿'), {label: 'the wave returns to idle'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the Logox window'});
+    await click(0, spriteRows().at(-1)!);
+    await waitFor(screen, text => !text.includes('Line 41') && spriteRows().length > 0, {label: 'full theater opens on empty space'});
+    await click(80, spriteRows().at(-1)!);
+    await waitFor(screen, text => text.includes('Techne window'), {label: 'the full theater opens the actor window'});
+    await send('\x1b');
+    await waitFor(screen, text => text.includes('Line 41'), {label: 'back to the Logox window'});
     await send('\x19');
     await waitFor(screen, text => !text.includes('Line 41') && spriteRows().length > 0, {label: 'the full theater'});
     await send('\x1b');

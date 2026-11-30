@@ -2,7 +2,7 @@ import {defaultPalette} from '../../config/theme-palette.js';
 import type {ActivityStatus} from '../../runtime/contracts.js';
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
 import type {TeamEvent} from '../../runtime/team-events.js';
-import {BUBBLES, slots, type ActorView, type StageFrame, type StageGeometry, type StageProp} from './layout.js';
+import {BUBBLES, slots, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry, type StageProp} from './layout.js';
 
 export type Pose = 'idle' | 'walk' | 'work-read' | 'work-write' | 'work-run' | 'work-browse' | 'think' | 'wave' |
   'faint' | 'doze' | 'hold-report' | 'bow' | 'cane-raise' | 'nod' | 'shake' | 'curtain';
@@ -29,11 +29,11 @@ export interface StageFacts {
 }
 
 type Verdict = 'done' | 'redo';
-export type Cue = {kind: 'think'} | {kind: 'assign'; actors: string[]} | {kind: 'enter'; actor: string} |
+export type Cue = {kind: 'think'} | {kind: 'assign'; actors: string[]} | {kind: 'handoff'; actor: string} |
   {kind: 'work'; actor: string; tool: ToolClass} | {kind: 'letter'; from: string; to: string} |
   {kind: 'helpers'; actor: string; count: number} | {kind: 'report'; actor: string; verdict: Verdict} |
   {kind: 'accept'; actor: string; verdict: Verdict} | {kind: 'curtain'} | {kind: 'wait'; actor: string} |
-  {kind: 'fail'; actor: string} | {kind: 'exit'; actor: string};
+  {kind: 'fail'; actor: string};
 
 interface OnStage {pose: Pose; since: number}
 export interface DirectorState {
@@ -49,10 +49,9 @@ export interface DirectorState {
 }
 
 const durations: Record<Cue['kind'], number> = {
-  think: 0, assign: 600, enter: 1200, work: 0, letter: 1000, helpers: 600, report: 600,
-  accept: 800, curtain: 1500, wait: 0, fail: 0, exit: 0,
+  think: 0, assign: 600, handoff: 500, work: 0, letter: 1000, helpers: 600, report: 600,
+  accept: 800, curtain: 1500, wait: 0, fail: 0,
 };
-const ENTRANCE_INTERVAL = 500;
 const HELPER_CAP = 3;
 const QUEUE_LIMIT = 6;
 const QUEUE_TIME_LIMIT = 8000;
@@ -69,11 +68,25 @@ function workPose(tool: ToolClass = 'think'): Pose {
   return tool === 'think' ? 'think' : `work-${tool}`;
 }
 
-function restingPose(actor: string, fact: ActorFact | undefined, busy: boolean): Pose {
+function restingPose(fact: ActorFact | undefined): Pose {
   if (fact?.status === 'running') return workPose(fact.tool);
   if (fact?.status === 'waiting_input') return 'wave';
   if (fact?.status === 'queued' || fact?.status === 'paused') return 'doze';
-  return actor === DIRECTOR_ID || busy ? 'idle' : 'doze';
+  return 'idle';
+}
+
+export function isIdleActor(fact: ActorFact | undefined): boolean {
+  return !active(fact) && fact?.status !== 'failed';
+}
+
+const statusLabel: Record<ActorFact['status'], string> = {
+  idle: 'idle', completed: 'idle', cancelled: 'idle', queued: 'Queued', running: 'Working',
+  waiting_input: 'Awaiting input', paused: 'Paused', failed: 'Failed',
+};
+
+export function stageActorLabel(fact: ActorFact | undefined): string {
+  if (!fact || isIdleActor(fact)) return statusLabel.idle;
+  return fact.status === 'waiting_input' ? statusLabel.waiting_input : fact.label ?? statusLabel[fact.status];
 }
 
 function updateHelpers(helpers: Map<string, ReadonlySet<string>>, event: TeamEvent, actor: string): number {
@@ -89,12 +102,10 @@ function updateHelpers(helpers: Map<string, ReadonlySet<string>>, event: TeamEve
 }
 
 export function initialDirector(facts: StageFacts, now: number): DirectorState {
-  const busy = Object.values(facts.actors).some(active);
-  const onStage = Object.fromEntries(facts.roster.flatMap(({id}) => {
+  const onStage = Object.fromEntries(facts.roster.map(({id}) => {
     const fact = facts.actors[id];
-    if (id !== DIRECTOR_ID && !active(fact) && fact?.status !== 'failed') return [];
-    const pose = fact?.status === 'failed' ? 'faint' : restingPose(id, fact, busy);
-    return [[id, {pose, since: now}]];
+    const pose = fact?.status === 'failed' ? 'faint' : restingPose(fact);
+    return [id, {pose, since: now}];
   }));
   const targets = new Set<string>();
   const helpers = new Map<string, ReadonlySet<string>>();
@@ -121,6 +132,7 @@ function cueApplies(cue: Cue, actors: StageFacts['actors']): boolean {
     case 'work': return actors[cue.actor]?.status === 'running';
     case 'wait': return actors[cue.actor]?.status === 'waiting_input';
     case 'fail': return actors[cue.actor]?.status === 'failed';
+    case 'handoff': return actors[cue.actor]?.status !== 'cancelled';
     default: return true;
   }
 }
@@ -142,38 +154,27 @@ function withHelperCount(cue: Cue, helpers: ReadonlyMap<string, ReadonlySet<stri
 function stagePoses(state: DirectorState, facts: StageFacts, queue: readonly Cue[], playing: DirectorState['playing'], now: number): DirectorState['onStage'] {
   const cue = playing?.cue;
   const subject = cue && 'actor' in cue ? cue.actor : undefined;
-  const busy = !!cue || queue.length > 0 || Object.values(facts.actors).some(active);
   const curtainEnded = state.playing?.cue.kind === 'curtain' && now - state.playing.since >= durations.curtain;
-  const entering = new Set(queue.flatMap(cue => cue.kind === 'enter' ? [cue.actor] : []));
   const pendingWork = new Set(queue.flatMap(cue => cue.kind === 'work' ? [cue.actor] : []));
-  const onStage: Record<string, OnStage> = Object.fromEntries(facts.roster.flatMap(({id}) => {
+  const onStage: Record<string, OnStage> = Object.fromEntries(facts.roster.map(({id}) => {
     const fact = facts.actors[id], previous = state.onStage[id];
-    const offstage = entering.has(id) && fact?.status !== 'waiting_input';
-    if (!previous && id !== DIRECTOR_ID && id !== subject && (offstage || !active(fact))) return [];
-    let pose = restingPose(id, fact, busy);
-    if (fact?.status === 'running' && offstage) pose = 'idle';
-    else if (fact?.status === 'running' && pendingWork.has(id) && previous?.pose !== 'walk') {
+    let pose = restingPose(fact);
+    if (fact?.status === 'running' && pendingWork.has(id)) {
       const previousPose = previous?.pose;
       pose = previousPose === 'think' || previousPose?.startsWith('work-') ? previousPose : 'idle';
     }
     if (fact?.status === 'failed' && previous?.pose === 'faint' && !curtainEnded) pose = 'faint';
-    if (previous?.pose === 'walk' && now - previous.since < durations.enter &&
-        fact?.status !== 'cancelled' && fact?.status !== 'failed' && fact?.status !== 'waiting_input') pose = 'walk';
-    if (fact?.status === 'cancelled' && state.observed?.[id]?.status !== 'cancelled') pose = 'idle';
-    return [[id, previous?.pose === pose ? previous : {pose, since: now}]];
+    return [id, previous?.pose === pose ? previous : {pose, since: now}];
   }));
   const place = (actor: string, pose: Pose) => {
     if (onStage[actor]) onStage[actor] = {pose, since: playing?.since ?? now};
   };
   if (cue?.kind === 'fail') place(cue.actor, 'faint');
   if (cue?.kind === 'wait') place(cue.actor, 'wave');
-  if (cue?.kind === 'exit') place(cue.actor, 'idle');
-  if (cue?.kind === 'enter') {
-    const status = facts.actors[cue.actor]?.status;
-    if (status !== 'waiting_input' && status !== 'failed' && status !== 'cancelled') place(cue.actor, 'walk');
+  if (cue?.kind === 'handoff') {
     if (onStage[DIRECTOR_ID]?.pose !== 'wave' && onStage[DIRECTOR_ID]?.pose !== 'faint') place(DIRECTOR_ID, 'cane-raise');
   }
-  if (subject !== undefined && !['walk', 'faint', 'wave'].includes(onStage[subject]?.pose ?? 'idle')) {
+  if (subject !== undefined && !['faint', 'wave'].includes(onStage[subject]?.pose ?? 'idle')) {
     if (cue?.kind === 'work') place(subject, workPose(cue.tool));
     if (cue?.kind === 'report' || cue?.kind === 'accept') place(subject, 'hold-report');
   }
@@ -199,7 +200,7 @@ export function stepDirector(state: DirectorState, facts: StageFacts, now: numbe
       case 'assign': {
         const actors = [...new Set(event.to)];
         act = new Set([...(act ?? []), ...actors]);
-        queue.push({kind: 'assign', actors}, ...actors.map((actor): Cue => ({kind: 'enter', actor})));
+        queue.push({kind: 'assign', actors}, ...actors.map((actor): Cue => ({kind: 'handoff', actor})));
         break;
       }
       case 'message':
@@ -245,7 +246,7 @@ export function stepDirector(state: DirectorState, facts: StageFacts, now: numbe
   if (playing && !paused) {
     const current = playing.cue;
     const following = queue[0];
-    const duration = current.kind === 'enter' && following?.kind === 'enter' ? ENTRANCE_INTERVAL : cueDuration(current);
+    const duration = cueDuration(current);
     const elapsed = now - playing.since;
     if (!cueApplies(current, facts.actors)) playing = undefined;
     else if (duration > 0 && elapsed >= duration) playing = undefined;
@@ -286,7 +287,7 @@ const FRAME_MS = 80;
 function bubbleFor(playing: NonNullable<DirectorState['playing']>): string | undefined {
   const {cue, since} = playing;
   const key = cue.kind === 'accept' ? `accept-${cue.verdict}` : cue.kind;
-  if (key === 'think' || key === 'assign' || key === 'enter' || key === 'accept-done' || key === 'accept-redo' || key === 'curtain') {
+  if (key === 'think' || key === 'assign' || key === 'handoff' || key === 'accept-done' || key === 'accept-redo' || key === 'curtain') {
     const lines = BUBBLES[key];
     return lines[Math.floor(Math.max(0, since) / FRAME_MS) % lines.length];
   }
@@ -303,7 +304,7 @@ function interpolate(from: number, to: number, fraction: number): number {
 interface PropAnchor {readonly x: number; readonly y: number; readonly color: string}
 
 function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeometry, anchors: ReadonlyMap<string, PropAnchor>,
-  walks: ReadonlyMap<string, OnStage>, actors: readonly ActorView[], now: number, motion: boolean): StageProp[] {
+  actors: readonly ActorView[], now: number, motion: boolean): StageProp[] {
   const props: StageProp[] = [];
   const {playing} = state;
   const cue = playing?.cue;
@@ -317,11 +318,10 @@ function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeom
       if (color !== undefined) props.push({kind: 'card', x: column(first + 2 * index), y: director.y, color});
     });
   }
-  if (director) {
-    for (const [actor, walk] of walks) {
-      const target = anchors.get(actor);
-      if (!target || now - walk.since >= durations.enter) continue;
-      const fraction = progress(now - walk.since, durations.enter, motion);
+  if (playing && cue?.kind === 'handoff' && director) {
+    const target = anchors.get(cue.actor);
+    if (target) {
+      const fraction = progress(now - playing.since, durations.handoff, motion);
       props.push({kind: 'card', x: column(interpolate(director.x, target.x, fraction)),
         y: interpolate(director.y, target.y, fraction), color: target.color});
     }
@@ -351,7 +351,7 @@ function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeom
     for (let distance = 0; distance < geometry.cols && remaining > 0 && helpers.length < HELPER_CAP; distance += 1) {
       for (const x of [anchor.x + distance, anchor.x - distance]) {
         if (x < 0 || x >= geometry.cols || occupied.has(x)) continue;
-        helpers.push({kind: 'helper', x, y: geometry.rows - 1, color: helperColor});
+        helpers.push({kind: 'helper', x, y: stageEdge(geometry), color: helperColor});
         occupied.add(x);
         remaining -= 1;
         if (!remaining || helpers.length === HELPER_CAP) break;
@@ -363,7 +363,11 @@ function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeom
   return [...props, ...helpers];
 }
 
-export function stageFrame(state: DirectorState, facts: StageFacts, geometry: StageGeometry, now: number, motion: boolean): StageFrame {
+export const WAVE_MS = 800;
+export interface StageReaction {readonly actor: string; readonly since: number}
+
+export function stageFrame(state: DirectorState, facts: StageFacts, geometry: StageGeometry, now: number, motion: boolean,
+  hovered?: string, reaction?: StageReaction): StageFrame {
   const {placed, hidden} = slots(facts.roster, geometry);
   const {playing} = state;
   const cue = playing?.cue;
@@ -371,41 +375,36 @@ export function stageFrame(state: DirectorState, facts: StageFacts, geometry: St
   const directorX = placed[DIRECTOR_ID];
   const bubble = playing && bubbleFor(playing);
   const actors: ActorView[] = [];
-  const walkingActors: ActorView[] = [];
   const anchors = new Map<string, PropAnchor>();
-  const walks = new Map<string, OnStage>();
   for (const actor of facts.roster) {
     if (!Object.hasOwn(placed, actor.id)) continue;
     const target = placed[actor.id]!;
     const sprite = geometry.spriteCells(actor.art);
-    anchors.set(actor.id, {x: target + Math.floor(sprite.cols / 2), y: Math.max(1, geometry.rows - sprite.rows - 1), color: actor.color});
+    anchors.set(actor.id, {x: target + Math.floor(sprite.cols / 2), y: spriteTop(geometry, actor.art) - 1, color: actor.color});
     const live = state.onStage[actor.id];
     if (!live || !Object.hasOwn(state.onStage, actor.id)) continue;
     const left = target < (directorX ?? geometry.cols * 0.45);
-    let x = target;
-    if (live.pose === 'walk') {
-      walks.set(actor.id, live);
-      x = interpolate(left ? -sprite.cols : geometry.cols, target, progress(now - live.since, durations.enter, motion));
-    }
-    const mark: ActorView['mark'] = live.pose === 'wave' ? '!' : live.pose === 'faint' ? 'cross' :
+    const reacting = reaction?.actor === actor.id && now - reaction.since < WAVE_MS && isIdleActor(facts.actors[actor.id]);
+    const mark: ActorView['mark'] = reacting ? 'wave' : live.pose === 'wave' ? '!' : live.pose === 'faint' ? 'cross' :
       cue?.kind === 'accept' && subject === actor.id ? cue.verdict === 'done' ? 'check' : 'cross' : undefined;
     let facing: ActorView['facing'] = left || actor.id === DIRECTOR_ID ? 1 : -1;
     if (actor.id === DIRECTOR_ID && cue?.kind === 'accept' && Object.hasOwn(placed, cue.actor)) facing = placed[cue.actor]! < target ? -1 : 1;
-    const layer = live.pose === 'walk' ? walkingActors : actors;
-    layer.push({id: actor.id, art: actor.art, color: actor.color, pose: live.pose, x, facing,
-      frame: motion ? Math.floor(Math.max(0, now - live.since) / FRAME_MS) : 0,
+    actors.push({id: actor.id, art: actor.art, color: actor.color, pose: reacting ? 'wave' : live.pose, x: target, facing,
+      frame: motion ? Math.floor(Math.max(0, now - (reacting ? reaction.since : live.since)) / FRAME_MS) : 0,
       ...(mark && {mark}), ...(actor.id === DIRECTOR_ID && bubble && {bubble})});
   }
-  // A cast member crossing a slot is painted above the actor already standing there.
-  actors.push(...walkingActors);
-
   const subjectActor = facts.roster.find(actor => actor.id === subject);
-  const label = subjectActor && facts.actors[subjectActor.id]?.label;
-  const caption = geometry.size === 'full' && subjectActor ? [subjectActor.name, label].filter(Boolean).join(' · ') : undefined;
-  const focused = actors.find(actor => actor.id === subject);
-  const props = stageProps(state, facts, geometry, anchors, walks, actors, now, motion);
+  const caption = geometry.size === 'full' && subjectActor ? actorCaption(subjectActor, facts) : undefined;
+  const hoveredActor = facts.roster.find(actor => actor.id === hovered);
+  const focused = actors.find(actor => actor.id === hovered) ?? actors.find(actor => actor.id === subject);
+  const props = stageProps(state, facts, geometry, anchors, actors, now, motion);
   if (!focused) return {actors, props, hidden, ...(caption && {caption})};
   const x = Math.max(0, Math.min(geometry.cols - 1, focused.x - 1));
   const end = Math.min(geometry.cols, focused.x + geometry.spriteCells(focused.art).cols + 1);
-  return {actors, props, hidden, spotlight: {x, width: Math.max(1, end - x)}, ...(caption && {caption})};
+  const nameplate = hoveredActor?.id === focused.id ? {actor: focused.id, text: actorCaption(hoveredActor, facts)} : undefined;
+  return {actors, props, hidden, spotlight: {actor: focused.id, x, width: Math.max(1, end - x)}, ...(caption && {caption}), ...(nameplate && {nameplate})};
+}
+
+function actorCaption(actor: StageActor, facts: StageFacts): string {
+  return actor.name + ' · ' + stageActorLabel(facts.actors[actor.id]);
 }

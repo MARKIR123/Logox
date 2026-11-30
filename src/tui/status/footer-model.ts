@@ -15,7 +15,7 @@ import type {ShellJobView} from '../../app/shell-jobs.js';
 import type {PersistentNotice} from '../../runtime/notices.js';
 import {footerHints, jobsHoverDetail, notificationSegments, pillDetail, widgetDetail, type NoteSegment, type Notice, type NoticeTone} from './notification-line.js';
 import {noticeRow, type NoticeRow} from './notice-line.js';
-import type {ActorFact} from '../theater/director.js';
+import {stageActorLabel, type ActorFact} from '../theater/director.js';
 
 export function statusLeftText({notice, cachedStageStatus, width, layout, demoScene, own, currentView, roles, request, scenario, pending, activities, scene}: {
   notice: string; cachedStageStatus: StageStatus | undefined; width: number; layout: StatusbarSnapshot | null | undefined; demoScene: boolean; own: boolean;
@@ -56,8 +56,6 @@ export function footerKeyLabel({own, closing, width}: {own: boolean; closing: bo
 
 /** Row 2: its segments and, when the persistent notice is what it shows, that notice's row plan (the clickable regions). */
 export interface FooterNote {readonly segments: NoteSegment[]; readonly notice?: NoticeRow | undefined}
-const actorStageLabel: Record<ActorFact['status'], string> = {idle: 'Idle', queued: 'Queued', running: 'Working', waiting_input: 'Awaiting input',
-  paused: 'Paused', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled'};
 
 export function footerNoteSegments({hoveredPill, activePills, jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
   width, footerHeight, own, queuedHere, menuHeight, closing, persistent, hoveredNotice, theaterHover}: {
@@ -75,8 +73,7 @@ export function footerNoteSegments({hoveredPill, activePills, jobs, snapshot, ge
     const pill = activePills.find(item => item.ownerId === owner);
     if (!pill) {
       if (!theaterHover) return undefined;
-      const {fact} = theaterHover;
-      const stage = fact?.status === 'waiting_input' ? actorStageLabel.waiting_input : fact?.label ?? actorStageLabel[fact?.status ?? 'idle'];
+      const stage = stageActorLabel(theaterHover.fact);
       return pillDetail({symbol: roles[owner]?.symbol ?? '◈', name: roles[owner]?.name ?? owner, color: roles[owner]?.color, stage});
     }
     if (pill.ownerId === JOBS_PILL_ID) return jobsHoverDetail(jobs ?? [], Date.now());

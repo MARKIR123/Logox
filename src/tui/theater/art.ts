@@ -16,6 +16,18 @@ interface Sprite {readonly width: number; readonly height: number; readonly pixe
 
 const catalogue = new Map<string, Art>();
 const frames = new WeakMap<Art, Map<string[][], Sprite[]>>();
+const spriteHeights = new WeakMap<Art['sizes'][ArtSize], number>();
+
+/** The lowest opaque row of the idle art is the standing baseline for every pose. */
+export function spriteHeight(art: Art, size: ArtSize): number {
+  const sheet = art.sizes[size];
+  const known = spriteHeights.get(sheet);
+  if (known !== undefined) return known;
+  const bottom = Math.max(...sheet.poses.idle!.frames.map(frame => frame.findLastIndex(row => /[^.]/.test(row))));
+  const height = bottom >= 0 ? bottom + 1 : sheet.height;
+  spriteHeights.set(sheet, height);
+  return height;
+}
 
 export function loadArt(id: string, tint?: string): Art {
   if (!/^[a-z][a-z0-9-]*$/.test(id)) throw new Error('Invalid theater art id');
@@ -47,7 +59,8 @@ export function loadArt(id: string, tint?: string): Art {
 }
 
 export function spriteFrame(art: Art, size: ArtSize, pose: Pose, index: number): Sprite {
-  const {width, height, poses} = art.sizes[size];
+  const {width, poses} = art.sizes[size];
+  const height = spriteHeight(art, size);
   const animation = poses[pose] ?? poses.idle!;
   const tick = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : 0;
   const frameIndex = animation.loop ? tick % animation.frames.length : Math.min(tick, animation.frames.length - 1);
@@ -55,6 +68,6 @@ export function spriteFrame(art: Art, size: ArtSize, pose: Pose, index: number):
   if (!byPose) frames.set(art, byPose = new Map());
   let sprites = byPose.get(animation.frames);
   if (!sprites) byPose.set(animation.frames, sprites = []);
-  return sprites[frameIndex] ??= {width, height, pixels: animation.frames[frameIndex]!.flatMap(row =>
+  return sprites[frameIndex] ??= {width, height, pixels: animation.frames[frameIndex]!.slice(0, height).flatMap(row =>
     row.split('').map(character => character === '.' ? null : art.palette[character]!))};
 }

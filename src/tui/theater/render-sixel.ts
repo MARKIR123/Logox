@@ -3,26 +3,27 @@ import {parseHex} from '../terminal/image-raster.js';
 import type {DecodedImage} from '../terminal/image-source.js';
 import type {Placed, SideSegment} from '../terminal/terminal-plane.js';
 import type {Pose} from './director.js';
-import type {ActorView, StageFrame, StageGeometry} from './layout.js';
-import {renderStage, stagePalette, type SpritePixels} from './render-halfblock.js';
+import {spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
+import {renderStage, spriteBackground, stagePalette, type SpritePixels} from './render-halfblock.js';
 
 type Sprite = ReturnType<SpritePixels>;
 type Facing = ActorView['facing'];
 type Views = Partial<Record<Facing, DecodedImage>>;
 interface Assets {
-  readonly background: string;
   readonly bySprite: WeakMap<Sprite, Views>;
   readonly byPixels: Map<string, Views>;
 }
-const sources = new WeakMap<SpritePixels, Assets>();
+const sources = new WeakMap<SpritePixels, Map<string, Assets>>();
 
 // The director's frame is a clock tick. Looping and held frames must share the same DecodedImage
 // even when the art provider returns a fresh array: imageGraphics keys the encoding by image identity.
 function imageFor(pixels: SpritePixels, sprite: Sprite, facing: Facing, background: string): DecodedImage {
-  let assets = sources.get(pixels);
-  if (assets?.background !== background) {
-    assets = {background, bySprite: new WeakMap(), byPixels: new Map()};
-    sources.set(pixels, assets);
+  let backgrounds = sources.get(pixels);
+  if (!backgrounds) sources.set(pixels, backgrounds = new Map());
+  let assets = backgrounds.get(background);
+  if (!assets) {
+    assets = {bySprite: new WeakMap(), byPixels: new Map()};
+    backgrounds.set(background, assets);
   }
   const {width, height} = sprite;
   let views = assets.bySprite.get(sprite);
@@ -53,18 +54,20 @@ function spriteSpec(image: DecodedImage, cols: number, rows: number, cell: Stage
 export function renderSixel(frame: StageFrame, geometry: StageGeometry, origin: {readonly x: number; readonly y: number},
   background: string, pixels: SpritePixels): {readonly lines: (readonly SideSegment[])[]; readonly sprites: Placed[]} {
   const sprites: Placed[] = [];
+  const colors = stagePalette(background);
   for (const actor of frame.actors) {
     const box = geometry.spriteCells(actor.art);
-    const x = Math.max(0, actor.x), top = geometry.rows - box.rows, y = Math.max(1, top);
-    const cols = Math.min(geometry.cols, actor.x + box.cols) - x, rows = geometry.rows - y;
+    const x = Math.max(0, actor.x), top = spriteTop(geometry, actor.art), y = Math.max(1, top);
+    const cols = Math.min(geometry.cols, actor.x + box.cols) - x, rows = stageEdge(geometry) - y;
     if (cols <= 0 || rows <= 0) continue;
-    const image = imageFor(pixels, pixels(actor.art, actor.pose, actor.frame), actor.facing, background);
-    const spec = spriteSpec(image, cols, rows, geometry.cell, background);
+    const bg = spriteBackground(frame, actor.id, colors);
+    const image = imageFor(pixels, pixels(actor.art, actor.pose, actor.frame), actor.facing, bg);
+    const spec = spriteSpec(image, cols, rows, geometry.cell, bg);
     const crop = {x: (x - actor.x) * image.width / box.cols, y: (y - top) * image.height / box.rows,
       width: cols * image.width / box.cols, height: rows * image.height / box.rows};
     sprites.push({id: `theater:${actor.id}:${actor.pose}:${actor.frame}`, x: origin.x + x, y: origin.y + y, cols, rows, spec: {...spec, crop}});
   }
-  return {lines: renderStage(frame, geometry, stagePalette(background)), sprites};
+  return {lines: renderStage(frame, geometry, colors), sprites};
 }
 
 const warming = new Map<string, EncodeSpec>();
@@ -83,14 +86,15 @@ function warmNext(): void {
 export function prewarmSprites(arts: readonly string[], size: StageGeometry['size'], cell: StageGeometry['cell'], background: string,
   pixels: SpritePixels, spriteCells: StageGeometry['spriteCells'],
   poseLengths: (art: string, size: StageGeometry['size']) => Readonly<Partial<Record<Pose, number>>>): void {
-  for (const art of arts) {
+  const colors = stagePalette(background);
+  for (const bg of new Set([colors.stage, colors.light])) for (const art of arts) {
     const {cols, rows} = spriteCells(art);
     if (cols <= 0 || rows <= 0) continue;
     const poses = poseLengths(art, size);
     for (const pose of Object.keys(poses) as Pose[]) for (let frame = 0; frame < poses[pose]!; frame++) {
       const sprite = pixels(art, pose, frame);
       for (const facing of [1, -1] as const) {
-        const spec = spriteSpec(imageFor(pixels, sprite, facing, background), cols, rows, cell, background);
+        const spec = spriteSpec(imageFor(pixels, sprite, facing, bg), cols, rows, cell, bg);
         if (imageGraphics.cached(spec) === undefined) warming.set(imageGraphics.keyOf(spec), spec);
       }
     }

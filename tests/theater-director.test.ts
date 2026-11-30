@@ -10,31 +10,33 @@ const event = (fields: Partial<TeamEvent> & Pick<TeamEvent, 'kind' | 'id'>): Tea
 });
 const cues = ({playing, queue}: DirectorState): readonly Cue[] => playing ? [playing.cue, ...queue] : queue;
 
-test('batch assign enters actors one by one', () => {
+test('all actors start idle and batch assignment hands off cards at their slots', () => {
   const live = facts({logox: {status: 'running'}, techne: {status: 'running'}, kalon: {status: 'running'}}, [
     event({id: 'batch', kind: 'assign', to: ['techne', 'kalon']}),
   ]);
-  let state = stepDirector(initialDirector(facts(), 0), live, 0);
+  const idle = initialDirector(facts(), 0);
+  assert.deepEqual(Object.keys(idle.onStage), roster.map(actor => actor.id));
+  assert.ok(Object.values(idle.onStage).every(actor => actor.pose === 'idle'));
+  let state = stepDirector(idle, live, 0);
   assert.deepEqual(cues(state).slice(0, 3), [
-    {kind: 'assign', actors: ['techne', 'kalon']}, {kind: 'enter', actor: 'techne'}, {kind: 'enter', actor: 'kalon'},
+    {kind: 'assign', actors: ['techne', 'kalon']}, {kind: 'handoff', actor: 'techne'}, {kind: 'handoff', actor: 'kalon'},
   ]);
-  assert.equal(state.onStage.techne, undefined);
-  state = stepDirector(state, live, 1200);
-  assert.equal(state.onStage.techne?.pose, 'walk');
-  assert.equal(state.onStage.kalon, undefined);
-  assert.deepEqual(state.playing, {cue: {kind: 'enter', actor: 'techne'}, since: 1200});
-  assert.equal(stepDirector(state, live, 1699).playing?.cue.kind, 'enter');
-  state = stepDirector(state, live, 1700);
-  assert.deepEqual(state.playing, {cue: {kind: 'enter', actor: 'kalon'}, since: 1700});
-  assert.equal(state.onStage.techne?.pose, 'walk');
-  state = stepDirector(state, live, 2400);
+  assert.deepEqual(state.onStage.techne, idle.onStage.techne);
+  state = stepDirector(state, live, 600);
+  assert.equal(state.onStage.logox?.pose, 'cane-raise');
+  assert.deepEqual(state.playing, {cue: {kind: 'handoff', actor: 'techne'}, since: 600});
+  assert.equal(stepDirector(state, live, 1099).playing?.cue.kind, 'handoff');
+  state = stepDirector(state, live, 1100);
+  assert.deepEqual(state.playing, {cue: {kind: 'handoff', actor: 'kalon'}, since: 1100});
+  state = stepDirector(state, live, 1600);
+  state = stepDirector(state, live, 1680);
   assert.equal(state.onStage.techne?.pose, 'think');
-  assert.equal(state.onStage.kalon?.pose, 'walk');
+  assert.equal(stepDirector(state, live, 1760).onStage.kalon?.pose, 'think');
 });
 
 test('waiting jumps the queue', () => {
   const stage = initialDirector(facts(), 0);
-  const line: Cue[] = [{kind: 'enter', actor: 'techne'}, {kind: 'letter', from: 'techne', to: 'kalon'}, {kind: 'curtain'}];
+  const line: Cue[] = [{kind: 'handoff', actor: 'techne'}, {kind: 'letter', from: 'techne', to: 'kalon'}, {kind: 'curtain'}];
   const live = facts({aletheia: {status: 'waiting_input'}});
   const state = stepDirector({...stage, queue: line}, live, 100);
   assert.deepEqual(state.playing?.cue, {kind: 'wait', actor: 'aletheia'});
@@ -57,9 +59,9 @@ test('backlog drops work switches only', () => {
   const live = facts({techne: {status: 'running', tool: 'read'}});
   const stage = initialDirector(live, 0);
   const kept: Cue[] = [
-    {kind: 'enter', actor: 'techne'}, {kind: 'enter', actor: 'kalon'},
+    {kind: 'handoff', actor: 'techne'}, {kind: 'handoff', actor: 'kalon'},
     {kind: 'letter', from: 'techne', to: 'kalon'}, {kind: 'accept', actor: 'techne', verdict: 'done'},
-    {kind: 'curtain'}, {kind: 'curtain'}, {kind: 'curtain'},
+    {kind: 'curtain'}, {kind: 'curtain'}, {kind: 'curtain'}, {kind: 'curtain'},
   ];
   const queue: Cue[] = [...kept.slice(0, 2), {kind: 'work', actor: 'techne', tool: 'read'}, ...kept.slice(2)];
   assert.ok(queue.reduce((ms, cue) => ms + cueDuration(cue), 0) > 8000);
@@ -67,11 +69,12 @@ test('backlog drops work switches only', () => {
   assert.deepEqual(state.queue, kept);
 });
 
-test('restores without replaying entrances', () => {
+test('restores the whole roster without replaying past cue sequences', () => {
   const live = facts({techne: {status: 'running', tool: 'write'}, kalon: {status: 'waiting_input'}, aletheia: {status: 'failed'}}, [
     event({id: 'past', kind: 'assign', to: ['techne', 'kalon', 'aletheia']}),
   ]);
   const stage = initialDirector(live, 100);
+  assert.equal(stage.onStage.logox?.pose, 'idle');
   assert.equal(stage.onStage.techne?.pose, 'work-write');
   assert.equal(stage.onStage.kalon?.pose, 'wave');
   assert.equal(stage.onStage.aletheia?.pose, 'faint');
@@ -80,9 +83,9 @@ test('restores without replaying entrances', () => {
 
 test('truth correction', () => {
   const live = facts({techne: {status: 'running', tool: 'write'}});
-  const queue: Cue[] = [{kind: 'enter', actor: 'techne'}, {kind: 'work', actor: 'techne', tool: 'write'}];
+  const queue: Cue[] = [{kind: 'handoff', actor: 'techne'}, {kind: 'work', actor: 'techne', tool: 'write'}];
   const stage = stepDirector({...initialDirector(live, 0), queue}, live, 0);
-  assert.equal(stage.onStage.techne?.pose, 'walk');
+  assert.equal(stage.onStage.techne?.pose, 'work-write');
   const cancelled = facts({techne: {status: 'cancelled'}});
   const state = stepDirector(stage, cancelled, 1200);
   assert.deepEqual(cues(state), []);
@@ -113,7 +116,7 @@ test('curtain after the act', () => {
   for (const now of [700, 1900, 2500, 3300, 4800, 4900]) state = stepDirector(state, settled, now);
   assert.deepEqual(cues(state), []);
   assert.equal(state.onStage.logox?.pose, 'idle');
-  assert.equal(state.onStage.techne?.pose, 'doze');
+  assert.equal(state.onStage.techne?.pose, 'idle');
 });
 
 test('failure interrupts a timed cue and preserves it for playback', () => {

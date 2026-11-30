@@ -82,7 +82,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     for (const listener of mouseListeners.current) listener(event);
     if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; return;}
     const theaterHit = theater.hit(event.x, event.y);
-    if (event.action === 'move') setHoveredStageActor(theaterHit?.kind === 'actor' ? theaterHit.id : null);
+    if (event.action === 'move' || event.action === 'drag') setHoveredStageActor(theaterHit?.kind === 'actor' ? theaterHit.id : null);
     if (theater.full && theater.rows && !theaterHit && event.action === 'press' && event.button === 0) theater.setFull(false);
     // The plan sidebar (docked, or the overlay of a narrow terminal) takes every event inside it; a timeline or composer gesture in progress keeps its drags.
     if (planSidebar.handleMouse(event, Boolean(gesture.current || inputDrag.current || statusSelectionRef.current?.active))) {
@@ -156,7 +156,11 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     if (event.action === 'press') {
       if (theaterHit) {
         clearSelection();
-        if (theaterHit.kind === 'actor') switchView(theaterHit.id);
+        if (theaterHit.kind === 'actor') {
+          theater.reactToClick(theaterHit.id);
+          if (theater.full) theater.setFull(false);
+          switchView(theaterHit.id);
+        }
         else theater.setFull(!theater.full);
         return;
       }

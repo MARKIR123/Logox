@@ -41,7 +41,9 @@ export interface ReadingInput {
 export function useReading({plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface, welcome, width, layout, contentSelection,
   hoveredFoldIdRef, view, baselines, selection, setAnchor, side, band, planOverlay = false, focused = false}: ReadingInput) {
   const [, refreshReading] = useState(0);
-  const covered = () => composerExpanded || planOverlay || surface?.kind === 'page' || surface?.kind === 'settings' || surface?.kind === 'ensemble' || surface?.kind === 'notices' || surface?.kind === 'theme' || surface?.kind === 'result' || surface?.kind === 'image' || welcome;
+  const covered = () => composerExpanded || planOverlay || surface?.kind === 'page' || surface?.kind === 'settings' || surface?.kind === 'ensemble' || surface?.kind === 'notices' || surface?.kind === 'theme' || surface?.kind === 'result' || surface?.kind === 'image' || welcome && !band;
+  // Ink paints the welcome page. Keep the plane active only for the stage below it.
+  const welcomePlane = welcome ? {rows: [], height: 0, side: undefined} : {};
   const presentReading = () => {
     const current = timelineView(messageRows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView);
     if (plane && covered()) {plane.hide(); return;}
@@ -55,6 +57,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       side,
       band,
       focus: focused,
+      ...welcomePlane,
     });
     else refreshReading(value => value + 1);
   };
@@ -72,6 +75,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       side,
       band,
       focus: focused,
+      ...welcomePlane,
     });
   });
   const copySelection = () => {
