@@ -66,7 +66,7 @@ test('/settings and its legacy alias open the data-driven page, the old two-tab 
       assert.ok(surface?.kind === 'settings' && surface.items.length === 22 && surface.pages.map(page => page.id).join() === 'theme,statusbar,permissions,models,shortcuts');
       assert.deepEqual(surface.items.filter(item => item.key === 'theater' || item.key === 'theaterGraphics')
         .map(({key, group, value, options}) => [key, group, value, options]), [
-        ['theater', 'appearance', 'auto', ['auto', 'always', 'off']], ['theaterGraphics', 'appearance', 'auto', ['auto', 'sixel', 'halfblock']],
+        ['theater', 'appearance', 'always', ['auto', 'always', 'off']], ['theaterGraphics', 'appearance', 'auto', ['auto', 'sixel', 'halfblock']],
       ]);
       assert.match(f.text(), /Settings/); assert.match(f.text(), /Theme +logox-dark ›/); assert.doesNotMatch(f.text(), /Theme preset:|Cursor style:|UI animations/);
       await f.key('\x1b'); assert.equal(f.app.surfaces.getSnapshot(), null);
@@ -207,7 +207,9 @@ test('Start page: the welcome splash shows by default and plain text replaces it
   try {assert.match(on.text(), /A terminal coding ensemble/); assert.match(on.text(), /Session /);} finally {await on.close();}
   const off = await fixture(100, 30, {startPage: false});
   try {
-    assert.doesNotMatch(off.text(), /A terminal coding ensemble/); assert.doesNotMatch(off.text(), /[█▀▄]{4}/);
+    const welcome = off.lines().slice(0, 15).join('\n');
+    assert.doesNotMatch(welcome, /A terminal coding ensemble/);
+    assert.doesNotMatch(welcome, /[█▀▄]{4}/);
     assert.match(off.text(), /Session /, 'the welcome text is still there');
   } finally {await off.close();}
 });

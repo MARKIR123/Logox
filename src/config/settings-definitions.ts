@@ -104,7 +104,7 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     read: env => env.statusbar.getSnapshot().gaugeCells,
     write: (env, value) => env.statusbar.save(env.statusbar.getSnapshot().modules, {...gauge(env), gaugeCells: Number(value)})},
   {key: 'theater', label: 'Theater', group: 'appearance', kind: 'select', default: defaultUiSettings.theater, options: theaterChoices,
-    description: 'Show the ensemble stage during work, keep it visible when idle, or turn it off.',
+    description: 'Always shows the stage by default. Auto hides it after idle time. Off disables the theater.',
     ...uiBacked('theater')},
   {key: 'theaterGraphics', label: 'Theater graphics', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterGraphics, options: theaterGraphicsChoices,
     description: 'Choose automatic detection, Sixel graphics, or half-block characters for the theater.',
