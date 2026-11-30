@@ -79,7 +79,7 @@ export function mapPixels(rgb: Uint8Array, pixels: number, shared: SharedPalette
 export function quantize(rgb: Uint8Array, pixels: number, maxColors = 256): Quantized {return mapPixels(rgb, pixels, buildPalette(rgb, pixels, maxColors));}
 
 /** The Sixel data stream for a quantised image: DCS, raster attributes (1:1 pixels), the palette, six-row bands, ST. Unpainted pixels stay transparent (P2 = 1). */
-export function sixelData(image: Quantized, width: number, height: number): string {
+export function sixelData(image: Quantized, width: number, height: number, opaque?: Uint8Array): string {
   const {palette, indices} = image, colors = palette.length / 3;
   const parts: string[] = ['\x1bP0;1;0q"1;1;' + width + ';' + height];
   for (let index = 0; index < colors; index++) {
@@ -92,6 +92,7 @@ export function sixelData(image: Quantized, width: number, height: number): stri
     for (let dy = 0; dy < bandHeight; dy++) {
       const base = (top + dy) * width;
       for (let x = 0; x < width; x++) {
+        if (opaque && !opaque[base + x]) continue;
         const color = indices[base + x]!;
         let plane = planes[color];
         if (!plane) {plane = new Uint8Array(width); planes[color] = plane;}
@@ -99,6 +100,7 @@ export function sixelData(image: Quantized, width: number, height: number): stri
         plane[x] = plane[x]! | (1 << dy);
       }
     }
+    if (!used.length) parts.push('-');
     used.sort((a, b) => a - b);
     for (const [at, color] of used.entries()) {
       const plane = planes[color]!;
@@ -134,4 +136,17 @@ export function paletteOf(source: Raster, background: Rgb): SharedPalette {
 export function encodeSixel(source: Raster, crop: Crop, outWidth: number, outHeight: number, background: Rgb, shared?: SharedPalette): string {
   const small = resample(source, crop, outWidth, outHeight), rgb = flatten(small, background), count = small.width * small.height;
   return sixelData(shared ? mapPixels(rgb, count, shared) : quantize(rgb, count), small.width, small.height);
+}
+
+export function encodeTransparentSixel(source: Raster, crop: Crop, outWidth: number, outHeight: number): string {
+  const small = resample(source, crop, outWidth, outHeight);
+  const count = small.width * small.height;
+  const rgb = new Uint8Array(count * 3), opaque = new Uint8Array(count);
+  for (let i = 0; i < count; i++) {
+    const at = i * 4;
+    if (small.data[at + 3]! < 128) continue;
+    opaque[i] = 1;
+    rgb.set(small.data.subarray(at, at + 3), i * 3);
+  }
+  return sixelData(quantize(rgb, count), small.width, small.height, opaque);
 }

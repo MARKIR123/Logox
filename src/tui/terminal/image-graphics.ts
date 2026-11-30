@@ -11,8 +11,11 @@ import {touchImages} from './image-source.js';
 import {DEFAULT_CELL, IMAGE_PROBE, extractReplies, parseChoice, resolveCellSize, selectProtocol, type CellPixels, type ImageProtocol, type ProtocolChoice} from './image-protocol.js';
 import {handle, type WorkerReply, type WorkerRequest} from './sixel-worker.js';
 
-/** One encoded region: `crop` (file pixels) of `image`, `outWidth` by `outHeight` screen pixels, flattened onto `bg`. */
-export interface EncodeSpec {readonly image: DecodedImage; readonly crop: Crop; readonly outWidth: number; readonly outHeight: number; readonly bg: string}
+/** One encoded region in screen pixels. With transparency, unset Sixels leave the terminal cells underneath alone. */
+export interface EncodeSpec {
+  readonly image: DecodedImage; readonly crop: Crop; readonly outWidth: number; readonly outHeight: number;
+  readonly bg: string; readonly transparent?: boolean;
+}
 /** What a timeline row says about the picture it belongs to: the plane gathers the rows of one picture into a placement. */
 export interface ImageSlot {
   readonly id: string;
@@ -117,7 +120,8 @@ class ImageGraphics {
   }
   keyOf(spec: EncodeSpec): string {
     const {crop} = spec;
-    return [this.assetId(spec.image), Math.round(crop.x * 10), Math.round(crop.y * 10), Math.round(crop.width * 10), Math.round(crop.height * 10), spec.outWidth, spec.outHeight, spec.bg].join('|');
+    return [this.assetId(spec.image), Math.round(crop.x * 10), Math.round(crop.y * 10), Math.round(crop.width * 10), Math.round(crop.height * 10),
+      spec.outWidth, spec.outHeight, spec.transparent ? 'transparent' : spec.bg].join('|');
   }
   /** The Sixel stream for `spec` if it is already encoded (never starts an encode). */
   cached(spec: EncodeSpec): string | undefined {return this.cache.get(this.keyOf(spec));}
@@ -182,7 +186,7 @@ class ImageGraphics {
     const scale = raster.width / spec.image.width, sy = raster.height / spec.image.height;
     return {id, assetId, ...(withAsset ? {asset: {width: raster.width, height: raster.height, data: raster.data as Uint8Array}} : {}),
       crop: {x: spec.crop.x * scale, y: spec.crop.y * sy, width: spec.crop.width * scale, height: spec.crop.height * sy},
-      outWidth: spec.outWidth, outHeight: spec.outHeight, background: parseHex(spec.bg)};
+      outWidth: spec.outWidth, outHeight: spec.outHeight, background: parseHex(spec.bg), ...(spec.transparent && {transparent: true})};
   }
   private submit(key: string, spec: EncodeSpec): void {
     if (!this.workerBroken && !this.worker) {
