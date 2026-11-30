@@ -61,9 +61,22 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
         return (typeof chunk === 'string' ? cleaned : Buffer.from(cleaned)) as typeof chunk;
       }
     }) as typeof stdin.read;
-    // Ask once what the terminal can draw (Sixel, cell pixels); the answers are taken out of the stream above. Only a real terminal is asked.
-    if (stdout && process.stdout.isTTY && process.stdin.isTTY && !process.env['NODE_TEST_CONTEXT'] && stdin === process.stdin) void imageGraphics.probe(text => process.stdout.write(text), process.stdout.columns ?? 80, process.stdout.rows ?? 24);
+    // A resize can change the font cell. Wait until the grid settles before measuring again.
+    const realTerminal = stdout && process.stdout.isTTY && process.stdin.isTTY && !process.env['NODE_TEST_CONTEXT'] && stdin === process.stdin;
+    const probeWrite = (text: string) => process.stdout.write(text);
+    let measureTimer: ReturnType<typeof setTimeout> | undefined;
+    const measureAfterResize = () => {
+      if (measureTimer) clearTimeout(measureTimer);
+      measureTimer = setTimeout(() => imageGraphics.refreshCellSize(probeWrite, process.stdout.columns ?? 80, process.stdout.rows ?? 24), 100);
+      measureTimer.unref?.();
+    };
+    if (realTerminal) {
+      void imageGraphics.probe(probeWrite, process.stdout.columns ?? 80, process.stdout.rows ?? 24);
+      process.stdout.on('resize', measureAfterResize);
+    }
     return () => {
+      if (realTerminal) process.stdout.off('resize', measureAfterResize);
+      if (measureTimer) clearTimeout(measureTimer);
       if (foldTimerRef.current) clearTimeout(foldTimerRef.current);
       stdin.read = originalRead;
       stdout?.write((win32 ? WIN32_INPUT_MODE_OFF : '') + '\x1b[0 q\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l' + FOCUS_REPORTING_OFF);

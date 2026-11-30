@@ -138,8 +138,20 @@ function covers(spot: Placed, x: number, y: number): boolean {
 function samePixels(a: Placed, b: Placed): boolean {
   return a.x === b.x && a.y === b.y && a.cols === b.cols && a.rows === b.rows && imageGraphics.keyOf(a.spec) === imageGraphics.keyOf(b.spec);
 }
+function spriteNeedsPaint(spot: Placed, index: number, shown: readonly Placed[], next: readonly Placed[], drawn: readonly Placed[]): boolean {
+  const old = shown.findIndex(item => samePixels(item, spot));
+  return old < 0 || drawn.some(item => intersects(item, spot)) ||
+    shown.slice(old + 1).some(front => intersects(front, spot) && !next.slice(index + 1).some(item => samePixels(front, item)));
+}
 function spriteOwner(spot: Placed): string {
   return spot.id.startsWith('theater:') ? spot.id.replace(/:[^:]+:\d+$/, '') : spot.id;
+}
+function cachedPose(spot: Placed, shown: readonly Placed[]): Placed | undefined {
+  const last = shown.find(old => spriteOwner(old) === spriteOwner(spot));
+  if (!last || !spot.spec.transparent) return last;
+  // A cold pose can follow the pointer using its previous pixels, as long as the new cell box still fits them.
+  if (last.cols === spot.cols && last.rows === spot.rows && last.spec.outWidth === spot.spec.outWidth &&
+      last.spec.outHeight === spot.spec.outHeight && last.spec.topPadding === spot.spec.topPadding) return {...spot, spec: last.spec};
 }
 function clearBand(band: PlaneBand, clearBg: string): string {
   return Array.from({length: band.height}, (_, i) => `\x1b[${band.y + i + 1};1H${reset}${clearBg}${' '.repeat(band.width)}`).join('');
@@ -411,33 +423,34 @@ export class TerminalPlane {
     // Only ready pixels cover cells. An encode completion wakes the plane even when the stage is still.
     const shown = this.bandShown;
     const ready = live.sprites.flatMap(spot => {
-      const data = imageGraphics.encoded(spot.spec, 'theater');
+      const data = imageGraphics.encoded(spot.spec, 'theater-band:' + spriteOwner(spot));
       if (data !== undefined) return [{spot, data}];
-      const last = shown.find(old => spriteOwner(old) === spriteOwner(spot));
+      const last = cachedPose(spot, shown);
       const interim = last && imageGraphics.cached(last.spec);
       return last && interim !== undefined ? [{spot: last, data: interim}] : [];
     });
     const next = ready.map(item => item.spot);
+    const erasing = shown.filter(spot => !spot.spec.transparent || !next.some(item => samePixels(spot, item)));
+    const repainted = new Set<number>();
     const lines = Array.from({length: band.height}, (_, i) => bandCells(live.lines[i] ?? [], band.width, this.clock));
     for (const [i, line] of lines.entries()) {
       const before = this.bandLines[i], y = band.y + i;
       let cursor = -1, style = '';
       for (const [x, cell] of line.entries()) {
         if (!cell.text) continue;
-        if (before && next.some(spot => covers(spot, x, y))) continue;
-        if (before?.[x]?.text === cell.text && before[x]?.style === cell.style && !shown.some(spot => covers(spot, x, y))) continue;
+        if (before && next.some(spot => !spot.spec.transparent && covers(spot, x, y))) continue;
+        if (before?.[x]?.text === cell.text && before[x]?.style === cell.style && !erasing.some(spot => covers(spot, x, y))) continue;
         if (cursor !== x) chunks.push(`\x1b[${y + 1};${x + 1}H`);
         if (style !== cell.style) {chunks.push(cell.style); style = cell.style;}
         chunks.push(cell.text);
+        if (next.some(spot => spot.spec.transparent && y >= spot.y && y < spot.y + spot.rows)) repainted.add(y);
         cursor = x + glyphWidth(cell.text);
       }
     }
     // A crossing actor may expose part of another sprite or cover one that was painted earlier.
     const drawn: Placed[] = [];
     for (const [i, {spot, data}] of ready.entries()) {
-      const old = shown.findIndex(item => samePixels(item, spot));
-      const exposed = old >= 0 && shown.slice(old + 1).some(front => intersects(front, spot) && !next.slice(i + 1).some(item => samePixels(front, item)));
-      if (old >= 0 && !exposed && !drawn.some(item => intersects(item, spot))) continue;
+      if (!spriteRows(spot).some(y => repainted.has(y)) && !spriteNeedsPaint(spot, i, shown, next, drawn)) continue;
       chunks.push(`\x1b[${spot.y + 1};${spot.x + 1}H${reset}${data}`);
       drawn.push(spot);
     }
@@ -516,8 +529,7 @@ export class TerminalPlane {
       const owner = spriteOwner(spot);
       const data = imageGraphics.encoded(spot.spec, 'theater-perch:' + owner);
       if (data !== undefined) return [{spot, data}];
-      const before = this.perchSprites.find(old => spriteOwner(old) === owner && old.x === spot.x && old.y === spot.y &&
-        old.cols === spot.cols && old.rows === spot.rows);
+      const before = cachedPose(spot, this.perchSprites);
       const old = before && imageGraphics.cached(before.spec);
       return before && old !== undefined ? [{spot: before, data: old}] : [];
     });
@@ -591,9 +603,11 @@ export class TerminalPlane {
         chunks.push(`\x1b[${cell.y + 1};${cell.x + 1}H${cell.style}${cell.text}`);
       }
     }
-    for (const {spot, data} of perchReady) {
-      if (spriteRows(spot).some(y => repainted.has(y)) || !this.perchSprites.some(before => samePixels(spot, before))) {
+    const perchDrawn: Placed[] = [];
+    for (const [i, {spot, data}] of perchReady.entries()) {
+      if (spriteRows(spot).some(y => repainted.has(y)) || spriteNeedsPaint(spot, i, this.perchSprites, perchSprites, perchDrawn)) {
         chunks.push(`\x1b[${spot.y + 1};${spot.x + 1}H${reset}${data}`);
+        perchDrawn.push(spot);
       }
     }
     this.perchCells = perchCells;

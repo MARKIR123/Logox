@@ -15,6 +15,8 @@ import {handle, type WorkerReply, type WorkerRequest} from './sixel-worker.js';
 export interface EncodeSpec {
   readonly image: DecodedImage; readonly crop: Crop; readonly outWidth: number; readonly outHeight: number;
   readonly bg: string; readonly transparent?: boolean;
+  /** Transparent screen pixels before the image, used to align pixel art to a cell's bottom edge. */
+  readonly topPadding?: number;
 }
 /** What a timeline row says about the picture it belongs to: the plane gathers the rows of one picture into a placement. */
 export interface ImageSlot {
@@ -56,7 +58,7 @@ class ImageGraphics {
   private readonly laneNext = new Map<string, {key: string; spec: EncodeSpec}>();
   private readonly laneOf = new Map<string, string>();
   private readonly dropped = new Set<string>();
-  private probing: {done(): void; timer: ReturnType<typeof setTimeout>} | undefined;
+  private probing: {done(): void; timer: ReturnType<typeof setTimeout>; readonly sizeOnly: boolean} | undefined;
   private partial: {window?: CellPixels; cell?: CellPixels; columns: number; rows: number} = {columns: 80, rows: 24};
 
   get protocol(): ImageProtocol {return this.current;}
@@ -72,10 +74,13 @@ class ImageGraphics {
   /** Sets the protocol directly (tests, config). */
   configure(options: {readonly choice?: ProtocolChoice; readonly protocol?: ImageProtocol; readonly cell?: CellPixels}): void {
     if (options.choice) this.choice = options.choice;
-    const before = this.current + this.pixels.width + 'x' + this.pixels.height;
+    const before = this.current + this.pixels.width + 'x' + this.pixels.height + this.measured;
     if (options.protocol) this.current = options.protocol;
-    if (options.cell) {this.pixels = options.cell; this.measured = true;}
-    if (before !== this.current + this.pixels.width + 'x' + this.pixels.height) {this.cache.clear(); this.cacheBytes = 0; touchImages(); this.notify();}
+    if (options.cell) {
+      if (options.cell.width !== this.pixels.width || options.cell.height !== this.pixels.height) this.pixels = options.cell;
+      this.measured = true;
+    }
+    if (before !== this.current + this.pixels.width + 'x' + this.pixels.height + this.measured) {this.cache.clear(); this.cacheBytes = 0; touchImages(); this.notify();}
   }
 
   /**
@@ -85,12 +90,19 @@ class ImageGraphics {
   probe(write: (text: string) => void, columns: number, rows: number, timeoutMs = 700): Promise<void> {
     if (this.probed) return Promise.resolve();
     this.probed = true;
-    this.partial = {columns, rows};
     if (this.choice === 'halfblock') return Promise.resolve();
+    return this.requestProbe(write, columns, rows, timeoutMs, false);
+  }
+  /** A terminal resize can be a font zoom, which changes the pixel footprint of the same cell count. */
+  refreshCellSize(write: (text: string) => void, columns: number, rows: number): void {
+    if (this.active && !this.probing) void this.requestProbe(write, columns, rows, 700, true);
+  }
+  private requestProbe(write: (text: string) => void, columns: number, rows: number, timeoutMs: number, sizeOnly: boolean): Promise<void> {
+    this.partial = {columns, rows};
     return new Promise(resolve => {
       const timer = setTimeout(() => this.finishProbe(undefined), timeoutMs);
       timer.unref?.();
-      this.probing = {done: resolve, timer};
+      this.probing = {done: resolve, timer, sizeOnly};
       write(IMAGE_PROBE);
     });
   }
@@ -109,7 +121,7 @@ class ImageGraphics {
     if (!probing) return;
     this.probing = undefined; clearTimeout(probing.timer);
     const cell = resolveCellSize(this.partial.cell, this.partial.window, this.partial.columns, this.partial.rows);
-    this.configure({protocol: selectProtocol(this.choice, attributes), ...(cell ? {cell} : {})});
+    this.configure({protocol: probing.sizeOnly ? this.current : selectProtocol(this.choice, attributes), ...(cell ? {cell} : {})});
     probing.done();
   }
 
@@ -121,7 +133,7 @@ class ImageGraphics {
   keyOf(spec: EncodeSpec): string {
     const {crop} = spec;
     return [this.assetId(spec.image), Math.round(crop.x * 10), Math.round(crop.y * 10), Math.round(crop.width * 10), Math.round(crop.height * 10),
-      spec.outWidth, spec.outHeight, spec.transparent ? 'transparent' : spec.bg].join('|');
+      spec.outWidth, spec.outHeight, spec.transparent ? 'transparent' : spec.bg, spec.topPadding ?? 0].join('|');
   }
   /** The Sixel stream for `spec` if it is already encoded (never starts an encode). */
   cached(spec: EncodeSpec): string | undefined {return this.cache.get(this.keyOf(spec));}
@@ -186,7 +198,8 @@ class ImageGraphics {
     const scale = raster.width / spec.image.width, sy = raster.height / spec.image.height;
     return {id, assetId, ...(withAsset ? {asset: {width: raster.width, height: raster.height, data: raster.data as Uint8Array}} : {}),
       crop: {x: spec.crop.x * scale, y: spec.crop.y * sy, width: spec.crop.width * scale, height: spec.crop.height * sy},
-      outWidth: spec.outWidth, outHeight: spec.outHeight, background: parseHex(spec.bg), ...(spec.transparent && {transparent: true})};
+      outWidth: spec.outWidth, outHeight: spec.outHeight, background: parseHex(spec.bg),
+      ...(spec.transparent && {transparent: true}), ...(spec.topPadding && {topPadding: spec.topPadding})};
   }
   private submit(key: string, spec: EncodeSpec): void {
     if (!this.workerBroken && !this.worker) {

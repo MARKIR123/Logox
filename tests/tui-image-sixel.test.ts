@@ -49,6 +49,11 @@ test('probing: the replies set the protocol and the measured cell size, and neve
   assert.deepEqual(imageGraphics.grid(), {x: 10, y: 20});
   await imageGraphics.probe(text => written.push(text), 100, 30);
   assert.equal(written.length, 1, 'a second probe is a no-op');
+  imageGraphics.refreshCellSize(text => written.push(text), 80, 24);
+  assert.equal(written.length, 2, 'resize asks for the new pixel grid');
+  assert.equal(imageGraphics.feed('\x1b[6;24;12t\x1b[?62c'), '');
+  assert.deepEqual(imageGraphics.cell, {width: 12, height: 24});
+  assert.equal(imageGraphics.protocol, 'sixel', 'remeasurement keeps the detected protocol');
   imageGraphics.configure({protocol: 'halfblock'});
   assert.deepEqual(imageGraphics.grid(), HALF_BLOCK_GRID, 'half blocks fit to a 1 by 2 virtual pixel');
 });
@@ -87,6 +92,38 @@ test('pixel geometry: a cell is the measured pixel box, so 100% is one image pix
   const fit = fitScale(1280, 720, 100, 30, cell);
   assert.ok(Math.abs(fit - 0.625) < 1e-9, 'fit shrinks only as far as the cell box in pixels requires');
   assert.equal(placeAtScale(1280, 720, 200, 60, 4, 0.5, 0.5, cell).pannable, true);
+});
+
+test('changing transparent band pixels restores the occupied cells before drawing their replacement', async () => {
+  const writes: string[] = [];
+  const plane = new TerminalPlane(text => writes.push(text));
+  const makeSpec = (alpha: number) => {
+    const pixels = raster(2, 1, x => [255, 0, 0, x ? alpha : 255]);
+    return {image: {width: 2, height: 1, format: 'png' as const, raster: pixels, mip: pixels}, crop: {x: 0, y: 0, width: 2, height: 1},
+      bg: '#000000', transparent: true, outWidth: 10, outHeight: 10, topPadding: 6};
+  };
+  const red = makeSpec(255), withHole = makeSpec(0);
+  const show = (spec: typeof red) => {
+    plane.present({rows: [], start: 0, width: 10, height: 0, selection: null, band: {y: 0, width: 10, height: 3, animate: () => ({
+      lines: [[], [{text: 'abcdefghij'}], []], sprites: [{id: 'transparent-band', x: 2, y: 1, cols: 2, rows: 1, spec}], busy: false,
+    })}});
+    plane.flush();
+  };
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    show(red);
+    await waitFor(() => writes.some(chunk => chunk.includes('\x1bP')), Boolean, {label: 'first band sprite'});
+    assert.ok(await waitFor(() => imageGraphics.encoded(withHole), value => value !== undefined, {label: 'second band sprite'}));
+    writes.length = 0;
+    show(withHole);
+    assert.equal(writes.length, 1);
+    const text = writes[0]!.replace(/\x1b\[[\d;]*m/g, '');
+    assert.ok(text.startsWith('\x1b[?2026h') && text.endsWith('\x1b[?2026l'));
+    assert.match(text, /\x1b\[2;3Hcd\x1b\[2;3H\x1bP0;1;0q/);
+    writes.length = 0;
+    show(withHole);
+    assert.deepEqual(writes, []);
+  } finally {plane.dispose();}
 });
 
 const bands = (): Buffer => pngjs.PNG.sync.write({width: 128, height: 64, data: Buffer.from(raster(128, 64, (x, y) => y < 32 ? [220, 30, 30, 255] : [30, 30, 220, 255]).data)} as never);

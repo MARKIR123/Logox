@@ -13,6 +13,7 @@ export interface WorkerRequest {
   readonly outHeight: number;
   readonly background: Rgb;
   readonly transparent?: boolean;
+  readonly topPadding?: number;
 }
 export type WorkerReply = {readonly id: number; readonly data: string} | {readonly id: number; readonly missing: true} | {readonly id: number; readonly error: true};
 
@@ -36,7 +37,7 @@ export function handle(request: WorkerRequest): WorkerReply {
     if (request.asset) remember(request.assetId, {width: request.asset.width, height: request.asset.height, data: request.asset.data});
     const raster = assets.get(request.assetId);
     if (!raster) return {id: request.id, missing: true};
-    if (request.transparent) return {id: request.id, data: encodeTransparentSixel(raster, request.crop, request.outWidth, request.outHeight)};
+    if (request.transparent) return {id: request.id, data: encodeTransparentSixel(raster, request.crop, request.outWidth, request.outHeight, request.topPadding)};
     let shared = palettes.get(request.assetId);
     if (!shared) {shared = paletteOf(raster, request.background); palettes.set(request.assetId, shared); stats.palettes++;}
     return {id: request.id, data: encodeSixel(raster, request.crop, request.outWidth, request.outHeight, request.background, shared)};
