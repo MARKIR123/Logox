@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test, {after} from 'node:test';
 import {contrastRatio, TEXT_CONTRAST} from '../src/config/theme-legibility.js';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
-import {loadCritter} from '../src/tui/theater/critter-art.js';
+import {loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
 import {critterShadows} from '../src/tui/theater/critter-ground.js';
 import {composeCritter} from '../src/tui/theater/critter.js';
+import {symbolBitmap, symbolFrames} from '../src/tui/theater/critter-symbols.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {critterFootprint, footInset, PERCH_DEPTH, spriteFootprint, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from '../src/tui/theater/layout.js';
 import {renderHalfBlock, renderPerch, renderStage, stagePalette, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
@@ -180,6 +181,75 @@ test('pixel name plates fit in one row inside the viewport and leave room above 
   }
 });
 
+test('animated symbols leave the name plate and a neighbor untouched in both renderers', () => {
+  const sprite = {width: 6, height: 6, pixels: Array<string>(36).fill(colors.text)};
+  const icon = loadCritterSymbols('mini').heart;
+  for (const pixelScale of [undefined, 3]) {
+    const geometry = {size: 'perch' as const, cols: 45, rows: 27,
+      cell: pixelScale ? {width: 10, height: 20} : {width: 1, height: 2}, ...(pixelScale && {pixelScale})};
+    const box = spriteFootprint(sprite, geometry), bounds = {...geometry, spriteCells: () => box};
+    const view = {...actor, x: 32, y: 20, sprite, plateColor: actor.color};
+    const neighbor = {...view, id: 'kalon', x: 31, y: 15};
+    const frame = {...stage(view), actors: [view, neighbor], nameplate: {actor: view.id, text: 'Techne · Waiting for input'}};
+    const baseline = renderPerch(frame, bounds, 0, () => colors.stage);
+    let painted = 0;
+    for (let tick = 0; tick < 10; tick++) {
+      const animated = {...frame, actors: [{...view, symbol: icon, symbolFrames: symbolFrames('heart', tick, true)}, neighbor]};
+      const graphics = pixelScale ? critterSixels(animated, bounds, {}, colors.stage) : undefined;
+      const cells = renderPerch(animated, bounds, 0, () => colors.stage, undefined, graphics?.placeIcon);
+      for (const cell of baseline) assert.deepEqual(cells.find(item => item.x === cell.x && item.y === cell.y), cell);
+      if (!graphics) {if (cells.length > baseline.length) painted++; continue;}
+      const heart = graphics.sprites.find(spot => spot.id === 'critter-icon:techne');
+      if (!heart) continue;
+      painted++;
+      const {width, height} = bounds.cell;
+      const y = heart.y * height + (heart.spec.topPadding ?? 0), x = heart.x * width + (heart.spec.leftPadding ?? 0);
+      assert.ok(y + heart.spec.outHeight <= (view.y - 1) * height, 'leave a complete cell for the plate');
+      assert.ok(x >= (neighbor.x + box.cols) * width || x + heart.spec.outWidth <= neighbor.x * width ||
+        y >= (neighbor.y + box.rows) * height || y + heart.spec.outHeight <= neighbor.y * height);
+    }
+    assert.ok(painted >= 7, 'the animation is visible through most of its path');
+  }
+});
+
+test('three drifting z particles fit at once with a clear perch', () => {
+  const effects = symbolFrames('z', 35, true);
+  const sprite = {width: 12, height: 12, pixels: Array<string>(144).fill(colors.light)};
+  for (const pixelScale of [undefined, 3]) {
+    const icon = loadCritterSymbols(pixelScale ? 'full' : 'mini').z;
+    assert.ok('rows' in icon);
+    const geometry = {size: 'perch' as const, cols: 60, rows: 32,
+      cell: pixelScale ? {width: 10, height: 20} : {width: 1, height: 2}, ...(pixelScale && {pixelScale})};
+    const bounds = {...geometry, spriteCells: () => spriteFootprint(sprite, geometry)};
+    const frame = stage({...actor, x: 40, y: 25, sprite, symbol: icon, symbolFrames: effects});
+    const graphics = pixelScale ? critterSixels(frame, bounds, {}, colors.stage) : undefined;
+    const cells = renderPerch(frame, bounds, 0, () => colors.stage, undefined, graphics?.placeIcon);
+    if (graphics) assert.equal(graphics.sprites.filter(spot => spot.id.startsWith('critter-icon:')).length, 3);
+    else for (const {opacity} of effects) {
+      const colorsForIcon = symbolBitmap(icon, stagePalette().stage, opacity).pixels.filter(Boolean);
+      assert.ok(cells.some(cell => colorsForIcon.includes(cell.color ?? null) || colorsForIcon.includes(cell.bg ?? null)));
+    }
+  }
+});
+
+test('a moved Sixel symbol keeps its source raster and encodes only transparent sub-cell padding', async () => {
+  const bounds = {...geometry, size: 'perch' as const, rows: 12, cell: {width: 10, height: 20}, pixelScale: 3};
+  const bitmap = {width: 1, height: 1, pixels: ['#ff0000']};
+  const graphics = critterSixels(stage(), bounds, {}, colors.stage);
+  graphics.placeIcon('first', 14, 27, bitmap);
+  graphics.placeIcon('second', 24, 47, bitmap);
+  const [first, second] = graphics.sprites;
+  assert.ok(first && second);
+  assert.deepEqual([first.x, first.y, first.spec.leftPadding, first.spec.topPadding], [1, 1, 4, 7]);
+  assert.equal(imageGraphics.keyOf(first.spec), imageGraphics.keyOf(second.spec));
+  const data = await waitFor(() => imageGraphics.encoded(first.spec), Boolean, {label: 'sub-cell symbol'});
+  assert.equal(imageGraphics.cached(second.spec), data);
+  const decoded = decodeSixel(data!);
+  assert.deepEqual([decoded.width, decoded.height], [7, 10]);
+  assert.ok(decoded.pixels.slice(0, 7 * 7).every(pixel => pixel === null));
+  assert.deepEqual(decoded.pixels.slice(-7), [null, null, null, null, [255, 0, 0], [255, 0, 0], [255, 0, 0]]);
+});
+
 test('scaled critter pixels are sharp, bottom aligned and transparent', async () => {
   const sprite = {width: 2, height: 2, pixels: ['#ff0000', null, null, '#00ff00']};
   const bounds = {...geometry, size: 'perch' as const, cell: {width: 5, height: 8}, pixelScale: 3};
@@ -241,6 +311,15 @@ test('a pile has one ground shadow and a small head shadow, and a carried shadow
   assert.equal(dragged.y, edge - 1);
   assert.ok(dragged.x >= 17 && dragged.x < 17 + box.cols);
   assert.ok(dragged.sprite.width < shadows[0]!.sprite.width);
+});
+
+test('shadow center and softened rim darken the supplied grey ground by 22 and 11 percent', () => {
+  const sprite = {width: 16, height: 12, pixels: Array<string>(16 * 12).fill(colors.text)};
+  const size = {size: 'perch' as const, pixelScale: 3, cell: {width: 10, height: 20}};
+  const bounds = {...geometry, ...size, rows: 12, spriteCells: () => spriteFootprint(sprite, size)};
+  const [shadow] = critterShadows([{...actor, sprite}], new Map(), bounds, '#808080');
+  const tones = new Set(shadow?.sprite.pixels);
+  assert.deepEqual(tones, new Set([null, '#646464', '#727272']));
 });
 
 test('moving or hiding a perch over the composer restores its hairline before drawing sprites', async () => {

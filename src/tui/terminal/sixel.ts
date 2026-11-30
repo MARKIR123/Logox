@@ -79,10 +79,10 @@ export function mapPixels(rgb: Uint8Array, pixels: number, shared: SharedPalette
 export function quantize(rgb: Uint8Array, pixels: number, maxColors = 256): Quantized {return mapPixels(rgb, pixels, buildPalette(rgb, pixels, maxColors));}
 
 /** The Sixel data stream for a quantised image: DCS, raster attributes (1:1 pixels), the palette, six-row bands, ST. Unpainted pixels stay transparent (P2 = 1). */
-export function sixelData(image: Quantized, width: number, height: number, opaque?: Uint8Array, topPadding = 0): string {
+export function sixelData(image: Quantized, width: number, height: number, opaque?: Uint8Array, topPadding = 0, leftPadding = 0): string {
   const {palette, indices} = image, colors = palette.length / 3;
-  const rasterHeight = height + topPadding;
-  const parts: string[] = ['\x1bP0;1;0q"1;1;' + width + ';' + rasterHeight];
+  const rasterHeight = height + topPadding, rasterWidth = width + leftPadding;
+  const parts: string[] = ['\x1bP0;1;0q"1;1;' + rasterWidth + ';' + rasterHeight];
   for (let index = 0; index < colors; index++) {
     parts.push('#' + index + ';2;' + Math.round(palette[index * 3]! * 100 / 255) + ';' + Math.round(palette[index * 3 + 1]! * 100 / 255) + ';' + Math.round(palette[index * 3 + 2]! * 100 / 255));
   }
@@ -98,16 +98,17 @@ export function sixelData(image: Quantized, width: number, height: number, opaqu
         if (opaque && !opaque[base + x]) continue;
         const color = indices[base + x]!;
         let plane = planes[color];
-        if (!plane) {plane = new Uint8Array(width); planes[color] = plane;}
+          if (!plane) {plane = new Uint8Array(rasterWidth); planes[color] = plane;}
         if (!seen[color]) {seen[color] = 1; used.push(color);}
-        plane[x] = plane[x]! | (1 << dy);
+          const column = x + leftPadding;
+          plane[column] = plane[column]! | (1 << dy);
       }
     }
     if (!used.length) parts.push('-');
     used.sort((a, b) => a - b);
     for (const [at, color] of used.entries()) {
       const plane = planes[color]!;
-      let end = width;
+      let end = rasterWidth;
       while (end > 0 && plane[end - 1] === 0) end--;
       let text = '#' + color;
       for (let x = 0; x < end;) {
@@ -141,7 +142,7 @@ export function encodeSixel(source: Raster, crop: Crop, outWidth: number, outHei
   return sixelData(shared ? mapPixels(rgb, count, shared) : quantize(rgb, count), small.width, small.height);
 }
 
-export function encodeTransparentSixel(source: Raster, crop: Crop, outWidth: number, outHeight: number, topPadding?: number): string {
+export function encodeTransparentSixel(source: Raster, crop: Crop, outWidth: number, outHeight: number, topPadding?: number, leftPadding?: number): string {
   const small = resample(source, crop, outWidth, outHeight);
   const count = small.width * small.height;
   const rgb = new Uint8Array(count * 3), opaque = new Uint8Array(count);
@@ -151,5 +152,5 @@ export function encodeTransparentSixel(source: Raster, crop: Crop, outWidth: num
     opaque[i] = 1;
     rgb.set(small.data.subarray(at, at + 3), i * 3);
   }
-  return sixelData(quantize(rgb, count), small.width, small.height, opaque, topPadding);
+  return sixelData(quantize(rgb, count), small.width, small.height, opaque, topPadding, leftPadding);
 }

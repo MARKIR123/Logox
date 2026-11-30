@@ -3,6 +3,7 @@ import type {UiSettings} from '../../config/ui-settings.js';
 import type {CritterSymbolArt} from './critter-art.js';
 import type {Pose, StageActor} from './director.js';
 import type {CritterGrid} from './critter.js';
+import type {SymbolFrame} from './critter-symbols.js';
 
 export interface StageGeometry {
   readonly cols: number;
@@ -28,6 +29,7 @@ export interface ActorView {
   readonly bubble?: string;
   readonly sprite?: CritterGrid;
   readonly symbol?: CritterSymbolArt;
+  readonly symbolFrames?: readonly SymbolFrame[];
   readonly plateColor?: string;
 }
 
@@ -56,6 +58,7 @@ export interface StageFrame {
   readonly props: readonly StageProp[];
   readonly helpers?: readonly ActorView[];
   readonly shadows?: readonly StageShadow[];
+  readonly symbolBackground?: string;
   readonly hidden: number;
   readonly caption?: string;
 }

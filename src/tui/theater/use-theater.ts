@@ -10,6 +10,7 @@ import {animateDrop, carriedBox, dropCritter, DROP_MS, LAND_MS, moveCritter, pla
   type CritterArrangement, type CritterBox, type CritterDrop, type CritterPress, type StagePoint} from './critter-drag.js';
 import {critterShadows} from './critter-ground.js';
 import {critterSeed, idleWalkOffset, stepIdle, type IdleSchedule} from './critter-idle.js';
+import {stepSymbol, symbolFrames, type SymbolClock} from './critter-symbols.js';
 import {composeCritter, critterCommand, critterPose, CRITTER_TICK_MS, lookAt, PET_TICKS, stepCritter, type CritterClock, type CritterPose} from './critter.js';
 import {cueDuration, initialDirector, isIdleActor, stageActorLabel, stageFrame, stepDirector, type DirectorState, type StageFacts} from './director.js';
 import {actorTop, critterFootprint, critterScale, hitActor, perchLayout, slots, spriteTop, stageEdge, theaterVisible, THEATER_IDLE_MS, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
@@ -49,6 +50,7 @@ interface Playback {
   pausedAt: number | undefined;
   pausedMs: number;
   readonly critters: Map<string, CritterClock>;
+  readonly symbols: Map<string, SymbolClock>;
   ambient: IdleSchedule;
 }
 
@@ -130,7 +132,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     let play = playback.current;
     if (play?.sessionId !== sessionId) {
       play = {sessionId, facts, state: initialDirector(facts, wall), clock: wall, began: wall, pausedAt: undefined, pausedMs: 0,
-        critters: new Map(), ambient: new Map()};
+        critters: new Map(), symbols: new Map(), ambient: new Map()};
       playback.current = play;
     }
     if (paused) play.pausedAt ??= wall;
@@ -142,7 +144,10 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     if (play.facts !== facts) {
       for (const id of play.critters.keys()) {
         const before = play.facts.actors[id], next = facts.actors[id];
-        if (!next || before?.activityId !== next.activityId || before?.status !== next.status) play.critters.delete(id);
+        if (!next || before?.activityId !== next.activityId || before?.status !== next.status) {
+          play.critters.delete(id);
+          play.symbols.delete(id);
+        }
       }
       play.state = stepDirector(play.state, facts, clock, paused);
       play.facts = facts;
@@ -216,8 +221,14 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
         {motion, ...(look && {look}), ...(!held && pose === state.pose && state.eyes && {blink: state.eyes})});
       const review = actor.pose !== 'faint' && (actor.mark === 'check' || actor.mark === 'cross') ? actor.mark : undefined;
       const symbol = pose === state.pose && !reactingHere ? review ?? sprite.symbol : sprite.symbol;
+      const trigger = reactingHere ? gesture.since : review ? play.state.playing?.since : undefined;
+      const icon = motion ? stepSymbol(play.symbols.get(actor.id), symbol, idleTick, trigger) : undefined;
+      if (icon) play.symbols.set(actor.id, icon);
+      else play.symbols.delete(actor.id);
+      const drawnSymbol = icon?.kind ?? symbol;
       // The parts use screen-relative eye directions, independent of the director's chibi facing.
-      return {...actor, facing: 1 as const, sprite, plateColor: art.palette.c ?? actor.color, ...(symbol && {symbol: symbols[symbol]})};
+      return {...actor, facing: 1 as const, sprite, plateColor: art.palette.c ?? actor.color, ...(drawnSymbol && {symbol: symbols[drawnSymbol]}),
+        ...(icon && {symbolFrames: symbolFrames(icon.kind, idleTick - icon.since, true, icon.stopped === undefined ? Infinity : icon.stopped - icon.since)})};
     });
     const carried = held && cast.find(actor => actor.id === held.id);
     const actors = cast.filter(actor => actor !== carried).sort((a, b) => actorTop(geometry, b) - actorTop(geometry, a));
@@ -235,9 +246,10 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const caption = captionActor && captionActor.name + ' · ' + stageActorLabel(facts.actors[captionActor.id]);
     const dropTarget = held && press && press !== 'discard' ? placeCritters(natural, dropCritter(press, natural, layout.arrangement, bounds).arrangement, bounds)
       .find(box => box.id === held.id) : undefined;
+    const symbolBackground = full ? background : canvasBg() ?? imageGraphics.background ?? palette.bg;
     const shadows = critterShadows([...helpers, ...actors], new Map(destinations.map(box => [box.id, box])), geometry,
-      full ? background : canvasBg() ?? palette.bg, held && {id: held.id, x: dropTarget?.x ?? held.x});
-    const ready = {...frame, actors, helpers, props, shadows, ...(caption && {caption})};
+      symbolBackground, held && {id: held.id, x: dropTarget?.x ?? held.x});
+    const ready = {...frame, actors, helpers, props, shadows, symbolBackground, ...(caption && {caption})};
     painted.current = {frame: ready, geometry};
     const timed = play.state.playing && cueDuration(play.state.playing.cue) > 0;
     const busy = Boolean(timed || reacting || elapsed < DROP_MS + LAND_MS || motion && (actors.length || helpers.length) || play.state.queue.length);

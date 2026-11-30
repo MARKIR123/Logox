@@ -4,15 +4,20 @@ import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {PerchCell, SideSegment} from '../terminal/terminal-plane.js';
+import {stillSymbol, symbolBitmap} from './critter-symbols.js';
 import type {Pose} from './director.js';
-import {actorTop, spriteFootprint, stageEdge, type StageFrame, type StageGeometry, type StageShadow} from './layout.js';
+import {actorTop, stageEdge, type StageFrame, type StageGeometry, type StageShadow} from './layout.js';
 
 /** The caller binds the desired art size. Frames are in row-major order, with null for transparency. */
 export interface PixelGrid {
   readonly width: number; readonly height: number; readonly pixels: readonly (string | null)[];
 }
 export type SpritePixels = (art: string, pose: Pose, frame: number) => PixelGrid;
-export type PlaceIcon = (actor: string, x: number, y: number, icon: PixelGrid) => void;
+/** Pixel coordinates measured from the stage origin, before conversion to the Sixel cursor cell. */
+export type PlaceIcon = (id: string, x: number, y: number, icon: PixelGrid) => void;
+interface Rect {readonly x: number; readonly y: number; readonly width: number; readonly height: number}
+interface PixelIcon extends Rect {readonly id: string; readonly bitmap: PixelGrid}
+const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
 export interface StagePalette {
   readonly stage: string; readonly floor: string; readonly light: string; readonly bubble: string; readonly text: string;
 }
@@ -136,11 +141,24 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
     label(text, prop.x, Math.max(0, y), prop.color);
   }
   const speaker = frame.actors.find(actor => actor.bubble);
-  const reservedIcons = new Set<number>();
-  const freeCell = (x: number, y: number) => {
+  const icons: PixelIcon[] = [];
+  const zoom = geometry.pixelScale ?? 1;
+  const {width: cellW, height: cellH} = geometry.pixelScale === undefined ? {width: 1, height: 2} : geometry.cell;
+  const cellRect = (x: number, y: number): Rect => ({x: x * cellW, y: y * cellH, width: cellW, height: cellH});
+  const clearCell = (x: number, y: number) => {
     const cell = rowAt(y)[x];
-    return cell?.text === ' ' && cell.color === undefined && !reservedIcons.has(y * cols + x) &&
+    return cell?.text === ' ' && cell.color === undefined &&
       !bounds.some(({actor, cols: w, rows: h, top}) => y >= Math.max(1, top) && y < top + h && x >= actor.x && x < actor.x + w);
+  };
+  const freeCell = (x: number, y: number) => clearCell(x, y) && !icons.some(icon => overlaps(icon, cellRect(x, y)));
+  const freePixels = (rect: Rect) => {
+    if (rect.y < 0 || rect.y + rect.height > edge * cellH || icons.some(icon => overlaps(icon, rect))) return false;
+    for (let row = Math.floor(rect.y / cellH); row < Math.ceil((rect.y + rect.height) / cellH); row++) {
+      for (let col = Math.floor(rect.x / cellW); col < Math.ceil((rect.x + rect.width) / cellW); col++) {
+        if (!clearCell(col, row)) return false;
+      }
+    }
+    return true;
   };
   // Fit labels around cues and around any taller actor that shares the label's row.
   const freeLabel = (text: string, anchor: number, y: number, color: string, limit = cols, plate?: string) => {
@@ -177,48 +195,61 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
   }
   if (frame.caption && frame.caption !== frame.nameplate?.text) freeLabel(frame.caption, 0, 0, colors.text, speaker ? Math.floor(cols / 2) : cols);
   if (speaker?.bubble) freeLabel(speaker.bubble, speaker.x, transparent ? Math.max(0, actorTop(geometry, speaker) - 1) : 0, colors.bubble);
+  const symbolBackground = frame.symbolBackground ?? colors.stage;
   for (const {actor, cols: w, top} of bounds) {
     if (actor.x + w <= 0 || actor.x >= cols) continue;
     const icon = actor.symbol;
     const iconArt = icon && 'rows' in icon ? icon : undefined;
     const anchor = actor.x + w - 1;
-    if (iconArt && placeIcon && geometry.pixelScale !== undefined) {
-      const bitmap = {width: [...iconArt.rows[0]!].length, height: iconArt.rows.length,
-        pixels: iconArt.rows.flatMap(row => [...row].map(glyph => iconArt.palette[glyph] ?? null))};
-      const box = spriteFootprint(bitmap, geometry);
-      const left = Math.max(0, Math.min(anchor - box.cols + 1, cols - box.cols));
-      const cells = Array.from({length: box.cols * box.rows}, (_, i) => ({x: left + i % box.cols, dy: Math.floor(i / box.cols)}));
-      const start = [top - box.rows, top - box.rows - 1].find(y => y >= 0 && box.cols <= cols && cells.every(({x, dy}) => freeCell(x, y + dy)));
-      if (start !== undefined) {
-        placeIcon(actor.id, left, start, bitmap);
-        for (const {x, dy} of cells) reservedIcons.add((start + dy) * cols + x);
-        continue;
-      }
-    } else if (iconArt && (actor.sprite || pixels) && geometry.pixelScale === undefined) {
-      const glyphs = iconArt.rows.map(row => [...row]);
-      const width = glyphs[0]!.length, height = Math.ceil(glyphs.length / 2);
-      const left = Math.max(0, Math.min(anchor - width + 1, cols - width));
-      const pad = glyphs.length % 2;
-      const start = [top - height, top - height - 1].find(y => y >= 0 && width <= cols && glyphs.every((row, py) =>
-        row.every((glyph, px) => glyph === '.' || freeCell(left + px, y + Math.floor((py + pad) / 2)))));
-      if (start !== undefined) {
-        const colorAt = (px: number, py: number) => iconArt.palette[glyphs[py]?.[px] ?? '.'];
-        for (let row = 0; row < height; row++) {
-          const y = start + row, line = rowAt(y);
-          const py = 2 * row - pad;
-          for (let px = 0; px < width; px++) {
-            const x = left + px;
-            const cell = transparentHalves(colorAt(px, py), colorAt(px, py + 1), backgroundAt?.(x, y) ?? line[x]?.bg);
-            if (cell) line[x] = cell;
-          }
-        }
-        continue;
+    const effects = actor.symbolFrames ?? stillSymbol;
+    if (!effects.length) continue;
+    const animated = actor.symbolFrames !== undefined;
+    const before = icons.length;
+    if (iconArt && (placeIcon || geometry.pixelScale === undefined && (actor.sprite || pixels))) {
+      for (const effect of effects) {
+        const bitmap = symbolBitmap(iconArt, symbolBackground, effect.opacity);
+        const width = bitmap.width * zoom, height = bitmap.height * zoom;
+        const maxX = (cols - Math.ceil(width / cellW)) * cellW;
+        if (maxX < 0) continue;
+        const right = (anchor + 1) * cellW;
+        const dx = Math.round(effect.x * cellW + (effect.lane ?? 0) * width / 2);
+        const clearance = animated && !effect.beside && frame.nameplate?.actor === actor.id ? cellH : 0;
+        const y = top * cellH - height - clearance + Math.round(effect.y * cellH);
+        const left = Math.min(maxX, Math.max(0, right - Math.ceil(width / cellW) * cellW));
+        const candidates = effect.beside ? [right + dx, actor.x * cellW - width - dx]
+          : animated ? [left + dx, left + dx - width, left + dx + width] : [left];
+        const limit = animated ? cols * cellW - width : maxX;
+        const paths = candidates.map(x => Math.min(limit, Math.max(0, x)));
+        const id = effect.slot === 0 ? actor.id : actor.id + ':' + effect.slot;
+        const spot = [y, y - cellH].flatMap(row => paths.map(x => ({id, x, y: row, width, height, bitmap}))).find(freePixels);
+        if (spot) icons.push(spot);
       }
     }
-    if (icon) freeLabel(icon.glyph, anchor, Math.max(0, top - 1), actor.color);
+    if (icons.length !== before) continue;
+    if (icon) {
+      const opacity = effects.at(-1)!.opacity;
+      freeLabel(icon.glyph, anchor, Math.max(0, top - 1), opacity === 1 ? actor.color : mixHex(actor.color, symbolBackground, opacity));
+    }
     else if (actor.mark && actor.id !== frame.nameplate?.actor) {
       const glyph = {check: '✓', cross: '×', '!': '!'}[actor.mark];
       freeLabel(glyph, actor.x + Math.floor(w / 2), Math.max(0, top - 1), actor.color);
+    }
+  }
+  if (placeIcon) for (const {id, x, y, bitmap} of icons) placeIcon(id, x, y, bitmap);
+  else if (icons.length) {
+    const halves = new Map<number, [string | null, string | null]>();
+    for (const {x, y, bitmap} of icons) for (const [i, color] of bitmap.pixels.entries()) {
+      if (!color) continue;
+      const half = y + Math.floor(i / bitmap.width);
+      const index = Math.floor(half / 2) * cols + x + i % bitmap.width;
+      const pair = halves.get(index) ?? [null, null];
+      pair[half % 2] = color;
+      halves.set(index, pair);
+    }
+    for (const [index, [upper, lower]] of halves) {
+      const x = index % cols, y = Math.floor(index / cols), line = rowAt(y);
+      const cell = transparentHalves(upper, lower, backgroundAt?.(x, y) ?? line[x]?.bg);
+      if (cell) line[x] = cell;
     }
   }
   if (frame.hidden) label('+' + frame.hidden, cols, edge, colors.text);

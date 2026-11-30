@@ -22,10 +22,11 @@ const raster = (width: number, height: number, pixel: (x: number, y: number) => 
 };
 
 test('probe replies are parsed and removed from the stream; the protocol follows Device Attributes unless overridden', () => {
-  assert.equal(IMAGE_PROBE, '\x1b[16t\x1b[14t\x1b[c', 'cell size, window size, then the Device Attributes barrier');
-  const mixed = extractReplies('a\x1b[6;19;10tb\x1b[4;760;1000tc\x1b[?61;4;6;22cd');
+  assert.equal(IMAGE_PROBE, '\x1b[16t\x1b[14t\x1b]11;?\x1b\\\x1b[c', 'sizes and background before the Device Attributes barrier');
+  const mixed = extractReplies('a\x1b[6;19;10tb\x1b[4;760;1000tc\x1b]11;rgb:80/8282/9999\x07\x1b[?61;4;6;22cd');
   assert.equal(mixed.text, 'abcd');
-  assert.deepEqual(mixed.replies, [{kind: 'cell', width: 10, height: 19}, {kind: 'window', width: 1000, height: 760}, {kind: 'attributes', attributes: [61, 4, 6, 22]}]);
+  assert.deepEqual(mixed.replies, [{kind: 'cell', width: 10, height: 19}, {kind: 'window', width: 1000, height: 760},
+    {kind: 'background', color: '#808299'}, {kind: 'attributes', attributes: [61, 4, 6, 22]}]);
   assert.deepEqual(extractReplies('\x1b[A\x1b[<0;3;4M plain'), {text: '\x1b[A\x1b[<0;3;4M plain', replies: []}, 'keys and mouse reports are left alone');
   assert.ok(supportsSixel([62, 4, 22]) && !supportsSixel([62, 22]) && !supportsSixel(undefined), 'Sixel is attribute 4');
   assert.equal(selectProtocol('auto', [61, 4]), 'sixel'); assert.equal(selectProtocol('auto', [62]), 'halfblock'); assert.equal(selectProtocol('auto', undefined), 'halfblock');
@@ -42,6 +43,10 @@ test('probing: the replies set the protocol and the measured cell size, and neve
   const done = imageGraphics.probe(text => written.push(text), 100, 30, 2000);
   assert.deepEqual(written, [IMAGE_PROBE]);
   assert.equal(imageGraphics.feed('\x1b[6;20;10t'), '');
+  assert.equal(imageGraphics.feed('a\x1b]11;rgb:8080/'), 'a');
+  assert.equal(imageGraphics.feed('8181/8282\x1b'), '');
+  assert.equal(imageGraphics.feed('\\b'), 'b');
+  assert.equal(imageGraphics.background, '#808182');
   assert.equal(imageGraphics.protocol, 'halfblock', 'not decided before the barrier reply');
   assert.equal(imageGraphics.feed('x\x1b[?62;4;22cy'), 'xy');
   await done;

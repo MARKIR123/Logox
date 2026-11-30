@@ -2,6 +2,8 @@ import {parseHex, toHex} from '../terminal/image-raster.js';
 import type {CritterBox} from './critter-drag.js';
 import {actorTop, footInset, stageEdge, type ActorView, type StageGeometry, type StageShadow} from './layout.js';
 
+const SHADOW_DARKEN = 0.22;
+
 function shade(color: string, ratio: number): string {
   const {r, g, b} = parseHex(color);
   return toHex(Math.round(r * ratio), Math.round(g * ratio), Math.round(b * ratio));
@@ -43,13 +45,14 @@ export function critterShadows(actors: readonly ActorView[], destinations: Reado
     const rasterHeight = Math.min(geometry.pixelScale === undefined ? 1 : height, edge * cellH - top);
     if (top < 0 || rasterHeight <= 0) continue;
     const rasterWidth = leading + width;
-    const center = shade(shadowColor, 0.72), rim = shade(shadowColor, 0.86);
+    const center = shade(shadowColor, 1 - SHADOW_DARKEN), rim = shade(shadowColor, 1 - SHADOW_DARKEN / 2);
+    const edgeRadius = Math.max(0, 1 - 1 / Math.max(2, Math.min(width, rasterHeight)));
     const pixels = Array.from({length: rasterWidth * rasterHeight}, (_, i) => {
       const px = i % rasterWidth - leading, py = Math.floor(i / rasterWidth);
       if (px < 0) return null;
       const dx = (2 * px + 1) / width - 1, dy = (2 * py + 1) / rasterHeight - 1;
       const distance = dx ** 2 + dy ** 2;
-      return distance > 1 ? null : distance > 0.65 ? rim : center;
+      return distance > 1 ? null : distance > edgeRadius ? rim : center;
     });
     shadows.push({id: actor.id, x, y: Math.floor(top / cellH), topPadding: top % cellH,
       sprite: {width: rasterWidth, height: rasterHeight, pixels}, ...(lower && {onActor: lower.id})});

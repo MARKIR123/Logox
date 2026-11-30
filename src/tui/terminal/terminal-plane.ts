@@ -153,7 +153,8 @@ function cachedPose(spot: Placed, shown: readonly Placed[]): Placed | undefined 
   if (!last || !spot.spec.transparent) return last;
   // A cold pose can follow the pointer using its previous pixels, as long as the new cell box still fits them.
   if (last.cols === spot.cols && last.rows === spot.rows && last.spec.outWidth === spot.spec.outWidth &&
-      last.spec.outHeight === spot.spec.outHeight && last.spec.topPadding === spot.spec.topPadding) return {...spot, spec: last.spec};
+      last.spec.outHeight === spot.spec.outHeight && last.spec.topPadding === spot.spec.topPadding &&
+      last.spec.leftPadding === spot.spec.leftPadding) return {...spot, spec: last.spec};
 }
 function clearBand(band: PlaneBand, clearBg: string): string {
   return Array.from({length: band.height}, (_, i) => `\x1b[${band.y + i + 1};1H${reset}${clearBg}${' '.repeat(band.width)}`).join('');

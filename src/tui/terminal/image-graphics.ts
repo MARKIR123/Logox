@@ -8,15 +8,16 @@ import {Worker} from 'node:worker_threads';
 import {HALF_BLOCK_GRID, parseHex, type CellGrid, type Crop} from './image-raster.js';
 import type {DecodedImage} from './image-source.js';
 import {touchImages} from './image-source.js';
-import {DEFAULT_CELL, IMAGE_PROBE, extractReplies, parseChoice, resolveCellSize, selectProtocol, type CellPixels, type ImageProtocol, type ProtocolChoice} from './image-protocol.js';
+import {BACKGROUND_PROBE, DEFAULT_CELL, IMAGE_PROBE, extractReplies, parseChoice, resolveCellSize, selectProtocol, type CellPixels, type ImageProtocol, type ProtocolChoice} from './image-protocol.js';
 import {handle, type WorkerReply, type WorkerRequest} from './sixel-worker.js';
 
 /** One encoded region in screen pixels. With transparency, unset Sixels leave the terminal cells underneath alone. */
 export interface EncodeSpec {
   readonly image: DecodedImage; readonly crop: Crop; readonly outWidth: number; readonly outHeight: number;
   readonly bg: string; readonly transparent?: boolean;
-  /** Transparent screen pixels before the image, used to align pixel art to a cell's bottom edge. */
+  /** Transparent screen pixels before the image, for sub-cell positioning. */
   readonly topPadding?: number;
+  readonly leftPadding?: number;
 }
 /** What a timeline row says about the picture it belongs to: the plane gathers the rows of one picture into a placement. */
 export interface ImageSlot {
@@ -42,6 +43,8 @@ class ImageGraphics {
   private current: ImageProtocol = 'halfblock';
   private pixels: CellPixels = DEFAULT_CELL;
   private measured = false;
+  private terminalBackground: string | undefined;
+  private backgroundTail = '';
   private readonly cache = new Map<string, string>();
   private cacheBytes = 0;
   private readonly pending = new Set<string>();
@@ -66,6 +69,7 @@ class ImageGraphics {
   get active(): boolean {return this.current === 'sixel';}
   get cell(): CellPixels {return this.pixels;}
   get cellMeasured(): boolean {return this.measured;}
+  get background(): string | undefined {return this.terminalBackground;}
   /** Pixels per cell the fit math works in: the real cell for Sixel, a 1 x 2 virtual pixel for half blocks. */
   grid(): CellGrid {return this.current === 'sixel' ? {x: this.pixels.width, y: this.pixels.height} : HALF_BLOCK_GRID;}
   subscribe(listener: () => void): () => void {this.listeners.add(listener); return () => {this.listeners.delete(listener);};}
@@ -90,7 +94,7 @@ class ImageGraphics {
   probe(write: (text: string) => void, columns: number, rows: number, timeoutMs = 700): Promise<void> {
     if (this.probed) return Promise.resolve();
     this.probed = true;
-    if (this.choice === 'halfblock') return Promise.resolve();
+    if (this.choice === 'halfblock') {write(BACKGROUND_PROBE); return Promise.resolve();}
     return this.requestProbe(write, columns, rows, timeoutMs, false);
   }
   /** A terminal resize can be a font zoom, which changes the pixel footprint of the same cell count. */
@@ -108,10 +112,23 @@ class ImageGraphics {
   }
   /** Takes the probe replies out of a stdin chunk; returns the rest. */
   feed(chunk: string): string {
-    const {text, replies} = extractReplies(chunk);
+    const raw = this.backgroundTail + chunk;
+    this.backgroundTail = '';
+    const lastOsc = raw.lastIndexOf('\x1b]');
+    if (lastOsc >= 0) {
+      const tail = raw.slice(lastOsc);
+      const prefix = '\x1b]11;rgb:';
+      if ((tail.length > 2 && prefix.startsWith(tail)) || (tail.startsWith(prefix) && /^[\da-f/]{0,14}\x1b?$/i.test(tail.slice(prefix.length)))) {
+        this.backgroundTail = tail;
+      }
+    }
+    const {text, replies} = extractReplies(this.backgroundTail ? raw.slice(0, lastOsc) : raw);
     for (const reply of replies) {
       if (reply.kind === 'cell') this.partial.cell = {width: reply.width, height: reply.height};
       else if (reply.kind === 'window') this.partial.window = {width: reply.width, height: reply.height};
+      else if (reply.kind === 'background') {
+        if (this.terminalBackground !== reply.color) {this.terminalBackground = reply.color; this.notify();}
+      }
       else this.finishProbe(reply.attributes);
     }
     return text;
@@ -133,7 +150,7 @@ class ImageGraphics {
   keyOf(spec: EncodeSpec): string {
     const {crop} = spec;
     return [this.assetId(spec.image), Math.round(crop.x * 10), Math.round(crop.y * 10), Math.round(crop.width * 10), Math.round(crop.height * 10),
-      spec.outWidth, spec.outHeight, spec.transparent ? 'transparent' : spec.bg, spec.topPadding ?? 0].join('|');
+      spec.outWidth, spec.outHeight, spec.transparent ? 'transparent' : spec.bg, spec.topPadding ?? 0, spec.leftPadding ?? 0].join('|');
   }
   /** The Sixel stream for `spec` if it is already encoded (never starts an encode). */
   cached(spec: EncodeSpec): string | undefined {return this.cache.get(this.keyOf(spec));}
@@ -199,7 +216,7 @@ class ImageGraphics {
     return {id, assetId, ...(withAsset ? {asset: {width: raster.width, height: raster.height, data: raster.data as Uint8Array}} : {}),
       crop: {x: spec.crop.x * scale, y: spec.crop.y * sy, width: spec.crop.width * scale, height: spec.crop.height * sy},
       outWidth: spec.outWidth, outHeight: spec.outHeight, background: parseHex(spec.bg),
-      ...(spec.transparent && {transparent: true}), ...(spec.topPadding && {topPadding: spec.topPadding})};
+      ...(spec.transparent && {transparent: true}), ...(spec.topPadding && {topPadding: spec.topPadding}), ...(spec.leftPadding && {leftPadding: spec.leftPadding})};
   }
   private submit(key: string, spec: EncodeSpec): void {
     if (!this.workerBroken && !this.worker) {

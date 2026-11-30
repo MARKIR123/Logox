@@ -30,7 +30,9 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
         const chunk = originalRead(size);
         if (chunk === null || chunk === undefined) return chunk;
         const received = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-        const raw = win32 ? win32.push(received) : received;
+        let raw = win32 ? win32.push(received) : received;
+        // Strip terminal replies before looking for Escape, including replies split before their terminator.
+        try {raw = imageGraphics.feed(raw);} catch {/* keep the input if a probe failed */}
         if (raw === '') continue;
         const text = carry + raw;
         const tokens = [...text.matchAll(/\x1b(?:\[<\d+;\d+;\d+[Mm]|\[27(?:;1(?::1)?)?u|(?=\x1b|$))/g)]
@@ -51,11 +53,10 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
         const tail = /\[<[\d;]*$/.exec(text);
         carry = tail ? tail[0] : '';
         // Focus reports (`ESC [ I` / `ESC [ O`) update the terminal focus state and never reach the key parser.
-        // Replies to the image capability probe (Device Attributes, cell size) also never reach the key parser.
         let keys = raw;
         for (const {at, length} of consumedKeys.reverse()) keys = keys.slice(0, at) + keys.slice(at + length);
         let cleaned = keys;
-        try {cleaned = focusFilter.push(imageGraphics.feed(keys));} catch {cleaned = keys;}
+        try {cleaned = focusFilter.push(keys);} catch {cleaned = keys;}
         if (cleaned === received) return chunk;
         if (cleaned === '') continue;
         return (typeof chunk === 'string' ? cleaned : Buffer.from(cleaned)) as typeof chunk;

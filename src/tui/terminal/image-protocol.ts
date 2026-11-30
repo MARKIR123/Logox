@@ -9,23 +9,28 @@ export interface CellPixels {readonly width: number; readonly height: number}
 export const DEFAULT_CELL: CellPixels = Object.freeze({width: 8, height: 16});
 
 /**
- * Cell size (`CSI 16 t`), text area size (`CSI 14 t`), then Primary Device Attributes (`CSI c`, answered by every terminal, so it is
- * the barrier: once it replies, the other two have either replied or never will).
+ * Cell and text area sizes, default background color, then Primary Device Attributes (`CSI c`) as the capability-probe barrier.
  */
-export const IMAGE_PROBE = '\x1b[16t\x1b[14t\x1b[c';
+export const BACKGROUND_PROBE = '\x1b]11;?\x1b\\';
+export const IMAGE_PROBE = '\x1b[16t\x1b[14t' + BACKGROUND_PROBE + '\x1b[c';
 
 export type TerminalReply =
   | {readonly kind: 'attributes'; readonly attributes: readonly number[]}
   | {readonly kind: 'cell'; readonly width: number; readonly height: number}
-  | {readonly kind: 'window'; readonly width: number; readonly height: number};
+  | {readonly kind: 'window'; readonly width: number; readonly height: number}
+  | {readonly kind: 'background'; readonly color: string};
 
-const REPLY = /\x1b\[\?([\d;]*)c|\x1b\[([46]);(\d+);(\d+)t/g;
+const REPLY = /\x1b\[\?([\d;]*)c|\x1b\[([46]);(\d+);(\d+)t|\x1b\]11;rgb:([\da-f]{1,4}\/[\da-f]{1,4}\/[\da-f]{1,4})(?:\x07|\x1b\\)/gi;
 /** Removes every probe reply from `chunk` and returns them, so none reaches the key parser. */
 export function extractReplies(chunk: string): {readonly text: string; readonly replies: readonly TerminalReply[]} {
-  if (!chunk.includes('\x1b[')) return {text: chunk, replies: []};
+  if (!chunk.includes('\x1b')) return {text: chunk, replies: []};
   const replies: TerminalReply[] = [];
-  const text = chunk.replace(REPLY, (_all, attributes: string | undefined, kind: string | undefined, height: string | undefined, width: string | undefined) => {
+  const text = chunk.replace(REPLY, (_all, attributes: string | undefined, kind: string | undefined, height: string | undefined, width: string | undefined, rgb: string | undefined) => {
     if (attributes !== undefined) replies.push({kind: 'attributes', attributes: attributes.split(';').filter(Boolean).map(Number)});
+    else if (rgb !== undefined) {
+      const color = '#' + rgb.split('/').map(channel => Math.round(255 * Number.parseInt(channel, 16) / (16 ** channel.length - 1)).toString(16).padStart(2, '0')).join('');
+      replies.push({kind: 'background', color});
+    }
     else replies.push({kind: kind === '6' ? 'cell' : 'window', width: Number(width), height: Number(height)});
     return '';
   });

@@ -4,7 +4,7 @@ import {parseHex} from '../terminal/image-raster.js';
 import type {DecodedImage} from '../terminal/image-source.js';
 import type {Placed, SideSegment} from '../terminal/terminal-plane.js';
 import type {Pose} from './director.js';
-import {actorTop, footInset, spriteFootprint, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry, type StageShadow} from './layout.js';
+import {actorTop, footInset, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry, type StageShadow} from './layout.js';
 import {renderStage, spriteBackground, stagePalette, type PixelGrid, type PlaceIcon, type SpritePixels} from './render-halfblock.js';
 
 export function theaterUsesSixel(graphics: UiSettings['theaterGraphics']): boolean {
@@ -61,13 +61,13 @@ export function critterSixels(frame: StageFrame, geometry: StageGeometry, catalo
   const sprites: Placed[] = [];
   const scale = geometry.pixelScale;
   if (scale === undefined) return {sprites, placeIcon() {}};
-  const add = (id: string, x: number, y: number, bitmap: PixelGrid, zoom: number, topPadding: number, facing: Facing = 1) => {
+  const add = (id: string, x: number, y: number, bitmap: PixelGrid, zoom: number, topPadding: number, facing: Facing = 1, leftPadding = 0) => {
     const outWidth = bitmap.width * zoom, outHeight = bitmap.height * zoom;
-    const cols = Math.ceil(outWidth / geometry.cell.width), rows = Math.ceil((topPadding + outHeight) / geometry.cell.height);
+    const cols = Math.ceil((outWidth + leftPadding) / geometry.cell.width), rows = Math.ceil((topPadding + outHeight) / geometry.cell.height);
     if (x < 0 || y < 0 || x + cols > geometry.cols || y + rows > stageEdge(geometry)) return;
     const image = imageFor(catalogue, bitmap, facing, undefined);
     sprites.push({id, x, y, cols, rows, spec: {image, crop: {x: 0, y: 0, width: image.width, height: image.height},
-      outWidth, outHeight, bg: background, transparent: true, topPadding}});
+      outWidth, outHeight, bg: background, transparent: true, topPadding, ...(leftPadding && {leftPadding})}});
   };
   const shadow = (spot: StageShadow) => add('critter-shadow:' + spot.id, spot.x, spot.y, spot.sprite, 1, spot.topPadding);
   for (const spot of frame.shadows ?? []) if (!spot.onActor) shadow(spot);
@@ -76,9 +76,10 @@ export function critterSixels(frame: StageFrame, geometry: StageGeometry, catalo
     add('critter:' + actor.id, actor.x, actorTop(geometry, actor), actor.sprite, scale, pad, actor.facing);
     for (const spot of frame.shadows ?? []) if (spot.onActor === actor.id) shadow(spot);
   }
-  return {sprites, placeIcon(actor, x, y, bitmap) {
-    const pad = spriteFootprint(bitmap, geometry).rows * geometry.cell.height - bitmap.height * scale;
-    add('critter-icon:' + actor, x, y, bitmap, scale, pad);
+  return {sprites, placeIcon(id, x, y, bitmap) {
+    const cell = geometry.cell;
+    add('critter-icon:' + id, Math.floor(x / cell.width), Math.floor(y / cell.height), bitmap, scale,
+      y % cell.height, 1, x % cell.width);
   }};
 }
 
