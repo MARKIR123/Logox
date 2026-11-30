@@ -177,13 +177,13 @@ function elapsed(ms: number): string {
   return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + String(seconds % 60).padStart(2, '0') + 's';
 }
 /** `<symbol> Name · <task title> · <stage or wait state> · <elapsed> · ctx NN%` · `click to open`. */
-export function pillDetail(input: PillDetailInput): NoteSegment[] {
+export function pillDetail(input: PillDetailInput, openHint = 'click to open'): NoteSegment[] {
   const groups: NoteSegment[][] = [[value(input.symbol + ' ' + input.name, input.color ?? palette.accent)]];
   if (input.title) groups.push([value(input.title)]);
   groups.push([{text: input.stage, color: palette.strong}]);
   if (input.elapsedMs !== undefined) groups.push([dim(elapsed(input.elapsedMs))]);
   if (input.contextPercent !== undefined) groups.push([dim('ctx ' + input.contextPercent + '%')]);
-  groups.push([click('click to open')]);
+  groups.push([click(openHint)]);
   return join(groups);
 }
 

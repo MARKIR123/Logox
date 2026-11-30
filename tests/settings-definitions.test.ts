@@ -72,7 +72,7 @@ test('every setting persists through its own store and survives a reload', async
     const reloadedUi = new UiPreferences(f.root); await reloadedUi.load();
     assert.deepEqual({...reloadedUi.get()}, {...f.ui.get()});
     assert.equal(reloadedUi.get().cursor, 'Underline _');
-    for (const key of ['toolTint', 'startPage', 'emblem', 'tagline', 'thinkingDisplay', 'diffLayout', 'notify', 'enterKey', 'theaterSize'] as const) {
+    for (const key of ['toolTint', 'startPage', 'emblem', 'tagline', 'thinkingDisplay', 'diffLayout', 'notify', 'enterKey', 'theaterSize', 'theaterShadow'] as const) {
       assert.notEqual(reloadedUi.get()[key], defaultUiSettings[key], key + ' was saved');
     }
     const reloadedBar = new StatusbarPreferences(join(f.root, '.logox', 'statusbar.json')); await reloadedBar.load();

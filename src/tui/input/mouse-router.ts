@@ -85,12 +85,11 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       } else if (event.action === 'drag' || event.action === 'move') {
         if (theater.moveCritter(event)) presentReading();
       } else if (event.action === 'release' && event.button === 0) {
-        const clicked = theater.releaseCritter(event);
+        const opened = theater.releaseCritter(event);
         setHoveredStageActor(null);
-        if (clicked) {
-          theater.reactToClick(clicked);
+        if (opened) {
           if (theater.full) theater.setFull(false);
-          switchView(clicked);
+          switchView(opened);
         } else presentReading();
       }
       return;
@@ -99,8 +98,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; return;}
     const theaterHit = theater.hit(event.x, event.y);
     if (event.action === 'move' || event.action === 'drag') {
-      const next = theaterHit?.kind === 'actor' ? {id: theaterHit.id, look: theaterHit.look} : null;
-      setHoveredStageActor(previous => previous?.id === next?.id && previous?.look === next?.look ? previous : next);
+      const next = theaterHit?.kind === 'actor' ? {id: theaterHit.id} : null;
+      setHoveredStageActor(previous => previous?.id === next?.id ? previous : next);
     }
     if (theater.full && theater.rows && !theaterHit && event.action === 'press' && event.button === 0) theater.setFull(false);
     // The plan sidebar (docked, or the overlay of a narrow terminal) takes every event inside it; a timeline or composer gesture in progress keeps its drags.
@@ -178,6 +177,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         clearSelection();
         if (theaterHit.kind === 'actor') {
           theater.pressCritter(theaterHit.id, event);
+          presentReading();
         }
         else theater.setFull(!theater.full);
         return;

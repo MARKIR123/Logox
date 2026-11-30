@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
-import {act} from 'react';
+import {act, useLayoutEffect} from 'react';
 import {cast} from '../src/actors/ensemble.js';
 import {applyUiSettings, uiPreferencesSchema, uiSettings} from '../src/config/ui-settings.js';
 import {RuntimeStore} from '../src/runtime/store.js';
@@ -9,11 +9,14 @@ import {Steps} from '../src/runtime/steps.js';
 import {App} from '../src/tui/app.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {stageFacts} from '../src/tui/theater/facts.js';
+import type {StageFacts} from '../src/tui/theater/director.js';
 import {critterFootprint, critterScale, footInset, slots, theaterVisible, type StageGeometry} from '../src/tui/theater/layout.js';
 import {TOGGLE_GUTTER} from '../src/tui/panels/sidebar-tabs.js';
 import {theaterUsesSixel} from '../src/tui/theater/render-sixel.js';
 import {loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
+import {CritterClicks} from '../src/tui/theater/critter-click.js';
 import {composePlate} from '../src/tui/theater/critter-plate.js';
+import {useTheater} from '../src/tui/theater/use-theater.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -42,6 +45,94 @@ test('the perch visibility setting supports active, idle and disabled states', (
   assert.equal(theaterVisible('auto', false, 2001, 10_000), true);
   assert.equal(theaterVisible('auto', false, 2000, 10_000), false);
   assert.equal(theaterVisible('off', true, undefined, 10_000), false);
+});
+
+test('a press flinches for one frame and a single release pokes after 300 ms', () => {
+  const clicks = new CritterClicks('test');
+  clicks.start('kalon', 100);
+  assert.equal(clicks.flinching('kalon', 100), true);
+  assert.equal(clicks.release('kalon', 120), false);
+  clicks.advance(419);
+  assert.equal(clicks.flinching('kalon', 200), false);
+  assert.equal(clicks.poke('kalon'), undefined);
+  clicks.advance(420);
+  assert.match(clicks.poke('kalon')!.symbol, /^(heart|question|note)$/);
+  clicks.advance(1220);
+  assert.equal(clicks.poke('kalon'), undefined);
+  assert.equal(clicks.busy, false);
+});
+
+test('the second press holds the pending poke until release or drag', () => {
+  for (const dragging of [false, true]) {
+    const clicks = new CritterClicks('test');
+    clicks.start('techne', 0);
+    assert.equal(clicks.release('techne', 15), false);
+    clicks.start('techne', 310);
+    clicks.advance(345);
+    assert.equal(clicks.flinching('techne', 345), true);
+    assert.equal(clicks.poke('techne'), undefined);
+    if (dragging) clicks.cancel();
+    else assert.equal(clicks.release('techne', 350), true);
+    clicks.advance(650);
+    assert.equal(clicks.poke('techne'), undefined);
+    assert.equal(clicks.busy, false);
+  }
+});
+
+test('hover preserves idle timing and a poke briefly replaces the working pose', async t => {
+  const roster = (['logox', 'techne'] as const).map(id => ({...cast[id], id, art: id}));
+  const idle: StageFacts = {roster, actors: {}, events: []};
+  const work: StageFacts = {...idle, actors: {techne: {status: 'running', tool: 'run', label: 'Build'}}};
+  const input = new Input(), output = new TerminalScreen();
+  let wall = Date.now();
+  const time = t.mock.method(Date, 'now', () => wall);
+  const views = new Map<string, ReturnType<typeof useTheater>>();
+  function Playback({id, facts, hovered}: {id: string; facts: StageFacts; hovered: boolean}) {
+    const theater = useTheater({sessionId: 'same-seed', facts, hovered: hovered ? {id: 'techne'} : null,
+      enabled: true, covered: false, cols: 120, screenRows: 36, timelineHeight: 30, composerBorder: 30,
+      setting: 'always', graphics: 'halfblock', size: 'small', shadow: 'off', ruleColor: () => palette.muted});
+    useLayoutEffect(() => {views.set(id, theater);}, [id, theater]);
+    return null;
+  }
+  let app: ReturnType<typeof renderTerminal> | undefined;
+  const frame = (id: string) => views.get(id)!.perch!.animate(wall, true, () => palette.bg);
+  const sprite = (id: string) => frame(id).cells.filter(cell => cell.y >= 25);
+  try {
+    await act(async () => {app = renderTerminal(<>
+      <Playback id="idle" facts={idle} hovered={false}/><Playback id="hover" facts={idle} hovered/>
+      <Playback id="work" facts={work} hovered={false}/><Playback id="poke" facts={work} hovered={false}/>
+    </>, {stdout: output, stdin: input, stderr: output, interactive: true, patchConsole: false, exitOnCtrlC: false});});
+    const poses = new Set<string>();
+    for (let tick = 0; tick < 100; tick++, wall += 100) {
+      const expected = sprite('idle');
+      assert.ok(expected.length);
+      assert.deepEqual(sprite('hover'), expected, 'hover leaves the eyes, pose and timing alone');
+      poses.add(JSON.stringify(expected));
+    }
+    assert.ok(poses.size > 3, 'idle playback includes more than breathing and one blink');
+    assert.deepEqual(sprite('poke'), sprite('work'));
+    const theater = views.get('poke')!;
+    const x = frame('poke').cells.find(cell => {
+      const hit = theater.hit(cell.x, cell.y);
+      return cell.y === 30 && hit?.kind === 'actor' && hit.id === 'techne';
+    })!.x;
+    const point = {x, y: 30};
+    theater.pressCritter('techne', point);
+    assert.notDeepEqual(sprite('poke'), sprite('work'), 'press flinches immediately');
+    assert.equal(theater.releaseCritter(point), undefined);
+    wall += 100;
+    assert.deepEqual(sprite('poke'), sprite('work'), 'the flinch is over while the click is pending');
+    wall += 200;
+    sprite('poke');
+    wall += 200;
+    assert.notDeepEqual(sprite('poke'), sprite('work'), 'the poke interrupts ongoing work');
+    wall += 600;
+    assert.deepEqual(sprite('poke'), sprite('work'), 'the working pose resumes at its running phase');
+  } finally {
+    time.mock.restore();
+    if (app) await act(async () => {app!.unmount(); await app!.waitUntilExit();});
+    input.destroy(); output.destroy();
+  }
 });
 
 test('facts use the current live tool, actor tint and session', () => {
@@ -122,9 +213,9 @@ test('the live Sixel perch uses measured cells for both drawing and the hover ta
       const width = Number(dimensions?.[1]), height = Number(dimensions?.[2]);
       return width >= plate.width * raster.pixelScale && width < plate.width * raster.pixelScale + cell.width && height >= plate.height * raster.pixelScale;
     }), Boolean, {label: 'Sixel name plate on the scaled sprite'});
-    await waitFor(screen, text => text.includes('click to open'), {label: 'hover on the scaled sprite'});
+    await waitFor(screen, text => text.includes('double-click to open'), {label: 'hover on the scaled sprite'});
     await move(x, edge - box.rows);
-    await waitFor(screen, text => !text.includes('click to open'), {label: 'no hover above the footprint'});
+    await waitFor(screen, text => !text.includes('double-click to open'), {label: 'no hover above the footprint'});
   } finally {
     if (app) await act(async () => {app!.unmount(); await app!.waitUntilExit();});
     input.end();
@@ -164,7 +255,9 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
   const press = (x: number, y: number) => send(`\x1b[<0;${x + 1};${y + 1}M`);
   const drag = (x: number, y: number) => send(`\x1b[<32;${x + 1};${y + 1}M`);
   const release = (x: number, y: number) => send(`\x1b[<0;${x + 1};${y + 1}m`);
-  const click = (x: number, y: number) => send(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`);
+  const clickCodes = (x: number, y: number) => `\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`;
+  const click = (x: number, y: number) => send(clickCodes(x, y));
+  const doubleClick = (x: number, y: number) => send(clickCodes(x, y).repeat(2));
   try {
     await act(async () => {app = renderTerminal(<App stage store={store} sessionId={sessionId}
       getStatus={ownerId => ({ownerId, name: ownerId, state: 'idle'})}
@@ -176,9 +269,9 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     const techneLeft = slots(roster, perch).placed.techne!;
     const techneX = techneLeft + Math.floor(perch.spriteCells('techne').cols / 2);
     await move(techneX, spriteRows().at(-1)!);
-    await waitFor(screen, text => text.includes('Techne · idle') && text.includes('click to open'), {label: 'the nameplate and footer hover'});
+    await waitFor(screen, text => text.includes('Techne · idle') && text.includes('double-click to open'), {label: 'the nameplate and footer hover'});
     await move(0, spriteRows().at(-1)!);
-    await waitFor(screen, text => !text.includes('Techne · idle') && !text.includes('click to open'), {label: 'the cleared hover'});
+    await waitFor(screen, text => !text.includes('Techne · idle') && !text.includes('double-click to open'), {label: 'the cleared hover'});
     await act(async () => {
       for (let i = 0; i < 42; i++) store.message(sessionId, 'logox', 'user', `Line ${i.toString().padStart(2, '0')}`);
       store.message(sessionId, 'techne', 'assistant', 'Techne window');
@@ -210,12 +303,18 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     await press(techneX, feet);
     await drag(techneX + 1, feet);
     await release(techneX + 1, feet);
-    const heart = loadCritterSymbols('mini').heart;
-    assert.ok('palette' in heart);
-    const heartColors = Object.values(heart.palette);
-    const showsHeart = () => output.backgroundColors.some(row => row.some(color => color !== undefined && heartColors.includes(color)));
-    await waitFor(showsHeart, painted => inWindow('techne') && painted, {label: 'the actor window and pixel heart'});
-    await waitFor(showsHeart, painted => !painted, {label: 'the pet reaction returns to idle'});
+    const clicks = new CritterClicks(sessionId);
+    clicks.start('techne', 0);
+    clicks.release('techne', 0);
+    clicks.advance(300);
+    const reaction = loadCritterSymbols('mini')[clicks.poke('techne')!.symbol];
+    assert.ok('palette' in reaction);
+    const reactionColors = Object.values(reaction.palette);
+    const showsReaction = () => output.backgroundColors.some(row => row.some(color => color !== undefined && reactionColors.includes(color)));
+    await waitFor(showsReaction, painted => painted && inWindow('logox'), {label: 'the poke reaction leaves the window open'});
+    await waitFor(showsReaction, painted => !painted, {label: 'the poke reaction returns to idle'});
+    await doubleClick(techneX, feet);
+    await waitFor(screen, () => inWindow('techne'), {label: 'double-click opens the actor window'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the Logox window'});
     await click(techneLeft - 1, spriteRows().at(-1)! - 1);
@@ -231,7 +330,7 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     await waitFor(screen, text => text.includes('Logox · idle') && !text.includes('Line 41'), {label: 'first Esc cancels the drag without closing full theater'});
     await waitFor(async () => {await move(aletheiaX, fullFeet); return screen();},
       text => text.includes('Aletheia · idle'), {label: 'the full theater critter returned to its perch'});
-    await click(aletheiaX, fullFeet);
+    await doubleClick(aletheiaX, fullFeet);
     await waitFor(screen, () => inWindow('aletheia'), {label: 'the full theater opens the actor window'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'back to the Logox window'});

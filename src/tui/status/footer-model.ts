@@ -70,11 +70,12 @@ export function footerNoteSegments({hoveredPill, activePills, jobs, snapshot, ge
   const pillHoverDetail = (): NoteSegment[] | undefined => {
     const owner = theaterHover?.id ?? hoveredPill;
     if (!owner) return undefined;
+    const openHint = theaterHover ? 'double-click to open' : undefined;
     const pill = activePills.find(item => item.ownerId === owner);
     if (!pill) {
       if (!theaterHover) return undefined;
       const stage = stageActorLabel(theaterHover.fact);
-      return pillDetail({symbol: roles[owner]?.symbol ?? '◈', name: roles[owner]?.name ?? owner, color: roles[owner]?.color, stage});
+      return pillDetail({symbol: roles[owner]?.symbol ?? '◈', name: roles[owner]?.name ?? owner, color: roles[owner]?.color, stage}, openHint);
     }
     if (pill.ownerId === JOBS_PILL_ID) return jobsHoverDetail(jobs ?? [], Date.now());
     const activity = snapshot.activities.find(item => item.activityId === pill.id);
@@ -88,7 +89,7 @@ export function footerNoteSegments({hoveredPill, activePills, jobs, snapshot, ge
     const first = own.find(message => message.time !== undefined)?.time;
     const reading = getStatus?.(pill.ownerId), percent = reading ? usedPercent(reading) : undefined;
     return pillDetail({symbol: roles[pill.ownerId]?.symbol ?? '◈', name: roles[pill.ownerId]?.name ?? pill.ownerId, color: roles[pill.ownerId]?.color,
-      title: activity?.taskTitle ?? activity?.title, stage, ...(first !== undefined ? {elapsedMs: Date.now() - first} : {}), ...(percent !== undefined ? {contextPercent: percent} : {})});
+      title: activity?.taskTitle ?? activity?.title, stage, ...(first !== undefined ? {elapsedMs: Date.now() - first} : {}), ...(percent !== undefined ? {contextPercent: percent} : {})}, openHint);
   };
   const noteNotice: Notice | undefined = notice && !noticeInline ? {text: notice, tone: noticeTone} : undefined;
   const hoverDetail = hoveredPill || theaterHover ? pillHoverDetail() : hoveredWidget && footerStatus ? widgetDetail(hoveredWidget, footerStatus, windowColor, width) : undefined;

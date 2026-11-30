@@ -51,7 +51,8 @@ test('render tiers: full at 120 columns, the same plan at 80, arrows only on the
   const f = await settingsFixture();
   try {
     for (const [columns, rows] of [[120, 30], [80, 26], [60, 22]] as const) {
-      const ui = await mount(f.items(), f.pages, columns, rows);
+      const items = f.items();
+      const ui = await mount(items, f.pages, columns, rows);
       try {
         const lines = ui.lines().map(stripped);
         assert.ok(lines.every(line => width(line) <= columns), columns + ': no row is wider than the screen');
@@ -61,7 +62,6 @@ test('render tiers: full at 120 columns, the same plan at 80, arrows only on the
         assert.match(lines[rowOf(lines, 'Theme')]!, /^ {2}❯ Theme +logox-dark ›$/, columns + ': the Theme row is a page row that shows the saved theme before its arrow');
         assert.match(lines[rowOf(lines, 'Tool card tint')]!, /‹ standard ›$|standard$/, columns + ': values are right-aligned, with arrows on a select');
         assert.match(lines[rowOf(lines, 'Animations')]!, /\[✓\]$/, columns + ': booleans are checkboxes at the right edge');
-        assert.match(lines[rowOf(lines, 'Your name')]!, /\(none\)$/, 'text rows show their value plainly');
         assert.match(text, /Colour theme; the \/theme page previews/, 'the selected row has a description');
         assert.match(lines.at(-2)!, /^ {2}↑↓ choose · Enter open · Ctrl\+S save/, 'footer hints of a page row');
         if (columns >= 70) {
@@ -71,6 +71,13 @@ test('render tiers: full at 120 columns, the same plan at 80, arrows only on the
           assert.doesNotMatch(lines[1]!, /search/, 'the header drops the search control on a narrow screen');
           assert.match(lines[rowOf(lines, 'Cursor')]!, /Block █$/); assert.doesNotMatch(lines[rowOf(lines, 'Cursor')]!, /[‹›]/, 'unselected rows lose their arrows');
         }
+        if (!text.includes('Your name')) {
+          const name = settingsEntries(items, f.pages, '').findIndex(entry => entry.label === 'Your name');
+          assert.ok(name > 0);
+          await ui.key('\x1b[B'.repeat(name));
+        }
+        const visible = ui.lines().map(stripped);
+        assert.match(visible[rowOf(visible, 'Your name')]!, /\(none\)$/, 'text rows show their value plainly');
       } finally {await ui.close();}
     }
   } finally {await f.close();}

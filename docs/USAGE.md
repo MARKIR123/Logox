@@ -507,6 +507,7 @@ playwright = false
 | | Animations | 动效开关，与 `statusbar.json` 里的 `motion` 是同一份 |
 | | Tool card tint | `none` / `subtle` / `standard`：展开卡片的底色强度，把三档嵌套深度的混色比例按 0 / 0.5 / 1 缩放 |
 | | Context bar、Context bar width | 上下文仪表开关与宽度（8 到 24 格，步长 4），与状态栏编辑器共用 `statusbar.json` |
+| | Theater shadows | Sixel 小演员的影子强度，可选 `off`、`light`（默认）或 `medium`。半块字符模式省略影子 |
 | Splash | Start page | 空会话是否显示带徽标的欢迎页；关闭后只显示普通欢迎文字 |
 | | Emblem size | `auto`（按空间取最大）/ `small 26`（不画 52 像素大徽标）/ `large 52`（尽量用大徽标，放不下时回退） |
 | | Tagline | `fixed`（A terminal coding ensemble）或 `rotate daily`（按本地日期从一份静态英文列表轮换，含 λόγος 一行） |
@@ -522,6 +523,8 @@ playwright = false
 操作：↑↓（或 Tab）选择，←→ 改值，Space 翻转开关或前进一个选项，Enter 保存全部改动并关闭（通知行显示 `✓ Settings saved`；没有改动时 Enter 等同于关闭），`/` 搜索（按标签、说明和分组过滤，标题右侧显示 `匹配数/总数`，Enter 回到列表，Esc 清除过滤）。文本行按 Enter 进入编辑，再按 Enter 提交，Esc 放弃；页面行与文本行用 Ctrl+S 保存。标题 `Settings · N unsaved` 的 N 是与已保存值不同的行数（大于 0 时为警告色）。有未保存改动时按 Esc 会在页内询问 `Discard N unsaved changes?`，`y` 丢弃，`n` 或 Esc 继续编辑，两个选项都可以点击。
 
 保存失败（例如偏好文件损坏）时页面和草稿保留，错误写在页脚，同时以 `✗` 进入通知行；已经保存成功的行不会重复保存，修复原因后再按 Enter 即可重试。界面偏好用带锁的原子写入，不会覆盖损坏的文件。
+
+输入框右上方的小演员可以用鼠标互动。悬停显示角色名和当前状态，单击戳一下，双击打开该角色的对话窗口。按住拖动可以换位置，拖动时按 Esc 取消。
 
 ## 状态栏
 

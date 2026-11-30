@@ -1,20 +1,20 @@
-import {parseHex, toHex} from '../terminal/image-raster.js';
+import type {UiSettings} from '../../config/ui-settings.js';
+import {mixHex} from '../appearance/colors.js';
+import {palette} from '../appearance/theme.js';
 import type {CritterBox} from './critter-drag.js';
 import {actorTop, footInset, stageEdge, type ActorView, type StageGeometry, type StageShadow} from './layout.js';
 
-const SHADOW_DARKEN = 0.22;
+const bayer = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]] as const;
+const shadowCoverage = {light: 3, medium: 6} as const;
 
-function shade(color: string, ratio: number): string {
-  const {r, g, b} = parseHex(color);
-  return toHex(Math.round(r * ratio), Math.round(g * ratio), Math.round(b * ratio));
-}
-
-/** Shadows are in screen pixels (virtual half-block pixels when Sixel is off). */
+/** Leave holes in the ellipse so the actual terminal backdrop shows through. */
 export function critterShadows(actors: readonly ActorView[], destinations: ReadonlyMap<string, CritterBox>,
-  geometry: StageGeometry, background: string, drag?: {readonly id: string; readonly x: number}): StageShadow[] {
+  geometry: StageGeometry, strength: UiSettings['theaterShadow'], drag?: {readonly id: string; readonly x: number}): StageShadow[] {
+  if (strength === 'off' || geometry.pixelScale === undefined) return [];
   const edge = stageEdge(geometry);
-  const scale = geometry.pixelScale ?? (geometry.size === 'full' ? 2 : 1);
+  const scale = geometry.pixelScale;
   const {width: cellW, height: cellH} = geometry.cell;
+  const color = mixHex(palette.muted, palette.bg, 0.8);
   const shadows: StageShadow[] = [];
   for (const actor of actors) {
     const art = actor.sprite;
@@ -34,26 +34,25 @@ export function critterShadows(actors: readonly ActorView[], destinations: Reado
     const feet = edge * cellH - footInset(geometry);
     const bottom = Math.min(edge * cellH, feet + Math.ceil(scale / 2));
     const height = lower || narrow ? Math.max(1, Math.ceil(scale / 2)) : Math.min(cellH, 2 * scale);
-    let top = bottom - (geometry.pixelScale === undefined ? 1 : height);
-    let shadowColor = background;
+    let top = bottom - height;
     if (lower?.sprite) {
       const headPixel = lower.sprite.pixels.findIndex(Boolean);
       const headPadding = geometry.spriteCells(lower.art).rows * cellH - lower.sprite.height * scale - footInset(geometry);
       top = actorTop(geometry, lower) * cellH + headPadding + Math.max(0, Math.floor(headPixel / lower.sprite.width)) * scale;
-      shadowColor = lower.plateColor ?? lower.color;
     }
-    const rasterHeight = Math.min(geometry.pixelScale === undefined ? 1 : height, edge * cellH - top);
+    const rasterHeight = Math.min(height, edge * cellH - top);
     if (top < 0 || rasterHeight <= 0) continue;
     const rasterWidth = leading + width;
-    const center = shade(shadowColor, 1 - SHADOW_DARKEN), rim = shade(shadowColor, 1 - SHADOW_DARKEN / 2);
     const edgeRadius = Math.max(0, 1 - 1 / Math.max(2, Math.min(width, rasterHeight)));
     const pixels = Array.from({length: rasterWidth * rasterHeight}, (_, i) => {
       const px = i % rasterWidth - leading, py = Math.floor(i / rasterWidth);
       if (px < 0) return null;
       const dx = (2 * px + 1) / width - 1, dy = (2 * py + 1) / rasterHeight - 1;
       const distance = dx ** 2 + dy ** 2;
-      return distance > 1 ? null : distance > edgeRadius ? rim : center;
+      const coverage = shadowCoverage[strength] - (distance > edgeRadius ? 1 : 0);
+      return distance <= 1 && bayer[py % 4]![px % 4]! < coverage ? color : null;
     });
+    if (!pixels.some(Boolean)) continue;
     shadows.push({id: actor.id, x, y: Math.floor(top / cellH), topPadding: top % cellH,
       sprite: {width: rasterWidth, height: rasterHeight, pixels}, ...(lower && {onActor: lower.id})});
   }

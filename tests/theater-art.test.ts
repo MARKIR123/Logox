@@ -8,7 +8,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import pngjs from 'pngjs';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
 import {createCritterCatalogue, critterSchema, critterSymbolSchema, loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
-import {composeCritter, critterCommand, critterPose, lookAt, PET_TICKS, stepCritter, type CritterPose} from '../src/tui/theater/critter.js';
+import {composeCritter, critterCommand, critterPose, lookAt, poseDuration, stepCritter, type CritterPose} from '../src/tui/theater/critter.js';
 
 const ids = ['logox', 'techne', 'kalon', 'aletheia', 'automa', 'masked'];
 
@@ -136,9 +136,10 @@ test('critter poses compose independent parts and timed gestures with a stationa
   assert.notDeepEqual(composeCritter(art, 'plan', 0).pixels, composeCritter(art, 'compact', 0).pixels);
   assert.equal(composeCritter(art, 'faint', 0).symbol, 'spark');
   assert.equal(composeCritter(art, 'wave', 0).symbol, 'exclaim');
-  assert.equal(composeCritter(art, 'pet', PET_TICKS - 1).symbol, 'heart');
-  assert.deepEqual(composeCritter(art, 'pet', PET_TICKS), idle);
-  assert.deepEqual(composeCritter(art, 'pet', PET_TICKS, {motion: false}), idle);
+  assert.deepEqual(composeCritter(art, 'poke', 0), composeCritter(art, 'flinch', 0));
+  assert.equal(composeCritter(art, 'poke', 2).lift, 2);
+  assert.equal(composeCritter(art, 'poke', 2, {motion: false}).lift, undefined);
+  assert.deepEqual(composeCritter(art, 'poke', poseDuration('poke')), idle);
   const sparse = critterSchema.parse({...art, parts: {body: art.parts.body, eyes: {open: art.parts.eyes!.open}}});
   assert.deepEqual(composeCritter(sparse, 'wave', 0).pixels, composeCritter(sparse, 'idle', 0).pixels, 'missing variants fall back to the slot default');
 });
@@ -180,7 +181,7 @@ test('normal poses hold their signature prop and task props replace it only for 
     prop: {none: stamp('b'), work: stamp('w'), keyboard: stamp('k'), book: stamp('o'), letter: stamp('l'),
       report: stamp('r'), blueprint: stamp('p'), cloud: stamp('c')},
   }});
-  const holding: CritterPose[] = ['idle', 'think', 'readAlong', 'write', 'worry', 'happy', 'doze', 'wave', 'carried', 'pet', 'walking'];
+  const holding: CritterPose[] = ['idle', 'think', 'readAlong', 'write', 'worry', 'happy', 'doze', 'wave', 'carried', 'flinch', 'poke', 'walking'];
   for (const pose of holding) assert.ok(composeCritter(art, pose, 0).pixels.includes(palette.w), pose);
   assert.ok(composeCritter(art, 'idle', 0, {blink: 'closed', look: 'lookL'}).pixels.includes(palette.w));
   const taskProps = {type: 'k', read: 'o', letter: 'l', report: 'r', plan: 'p', compact: 'c'} as const;
@@ -189,7 +190,7 @@ test('normal poses hold their signature prop and task props replace it only for 
     assert.ok(pixels.includes(palette[glyph]), pose);
     assert.ok(!pixels.includes(palette.w), pose);
   }
-  assert.ok(composeCritter(art, 'pet', PET_TICKS).pixels.includes(palette.w), 'returning to idle keeps the signature prop');
+  assert.ok(composeCritter(art, 'poke', poseDuration('poke')).pixels.includes(palette.w), 'returning to idle keeps the signature prop');
   const sparse = {...art, parts: {...art.parts, prop: {work: stamp('w')}}};
   assert.ok(composeCritter(sparse, 'read', 0).pixels.includes(palette.w), 'a missing book falls back to the signature prop');
 });

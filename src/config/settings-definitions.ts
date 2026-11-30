@@ -1,7 +1,7 @@
 import {defaultGaugeCells, gaugeCellChoices, type StatusbarAppearance, type StatusbarPreferences} from './statusbar-preferences.js';
 import {sanitizeUserName} from './user-profile.js';
 import {
-  defaultUiSettings, diffLayoutChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
+  defaultUiSettings, diffLayoutChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, theaterShadowChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
   type UiPreferences, type UiPreferencesData,
 } from './ui-settings.js';
 
@@ -112,6 +112,9 @@ export const settingDefinitions: readonly SettingDefinition[] = [
   {key: 'theaterSize', label: 'Theater size', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterSize, options: theaterSizeChoices,
     description: 'Size of Sixel critters: small, medium or large. Halfblock uses the mini art.',
     ...uiBacked('theaterSize')},
+  {key: 'theaterShadow', label: 'Theater shadows', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterShadow, options: theaterShadowChoices,
+    description: 'Shadow strength for Sixel critters. Halfblock leaves the ground clear.',
+    ...uiBacked('theaterShadow')},
   {key: 'startPage', label: 'Start page', group: 'splash', kind: 'boolean', default: true,
     description: 'Welcome splash with the emblem on an empty session; off shows plain text.',
     ...uiBacked('startPage')},

@@ -6,22 +6,24 @@ import {palette} from '../appearance/theme.js';
 import {imageGraphics} from '../terminal/image-graphics.js';
 import type {PlaneBand, PlanePerch} from '../terminal/terminal-plane.js';
 import {loadCritter, loadCritterSymbols, type CritterArtSize} from './critter-art.js';
+import {CritterClicks, POKE_NUDGE_TICK} from './critter-click.js';
 import {animateDrop, carriedBox, dropCritter, DROP_MS, LAND_MS, moveCritter, placeCritters, pressCritter,
   type CritterArrangement, type CritterBox, type CritterDrop, type CritterPress, type StagePoint} from './critter-drag.js';
 import {critterShadows} from './critter-ground.js';
 import {helperDepartures, helperPose, stepHelpers, type HelperPlayback} from './critter-helpers.js';
 import {critterSeed, idleWalkOffset, stepIdle, type IdleSchedule} from './critter-idle.js';
 import {stepSymbol, symbolFrames, type SymbolClock} from './critter-symbols.js';
-import {composeCritter, critterCommand, critterPose, CRITTER_TICK_MS, lookAt, PET_TICKS, stepCritter, type CritterClock, type CritterPose} from './critter.js';
+import {composeCritter, critterCommand, critterPose, CRITTER_TICK_MS, lookAt, stepCritter, type CritterClock, type CritterPose} from './critter.js';
 import {cueDuration, initialDirector, isIdleActor, stageActorLabel, stageFrame, stepDirector, type DirectorState, type StageFacts} from './director.js';
 import {actorTop, critterFootprint, critterScale, hitActor, perchLayout, slots, spriteTop, stageEdge, theaterVisible, THEATER_IDLE_MS, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
 import {renderPerch, renderStage, stagePalette} from './render-halfblock.js';
 import {critterSixels, theaterUsesSixel} from './render-sixel.js';
 
-export interface StageHover {readonly id: string; readonly look: 'lookL' | 'lookR'}
-interface Gesture {readonly sessionId: string; readonly actor: string; readonly since: number; readonly pose: 'pet' | 'plan' | 'compact'}
+export interface StageHover {readonly id: string}
+interface Gesture {readonly sessionId: string; readonly actor: string; readonly since: number; readonly pose: 'plan' | 'compact'}
 interface StageArrangement {
   readonly sessionId: string;
+  readonly clicks: CritterClicks;
   arrangement?: CritterArrangement;
   drop: CritterDrop | undefined;
 }
@@ -39,6 +41,7 @@ interface TheaterInput {
   readonly setting: UiSettings['theater'];
   readonly graphics: UiSettings['theaterGraphics'];
   readonly size: UiSettings['theaterSize'];
+  readonly shadow: UiSettings['theaterShadow'];
   readonly ruleColor: () => string;
 }
 
@@ -59,8 +62,9 @@ interface Playback {
 const artKey = (id: string, art: string): string => art === 'masked' ? `masked:${id}` : art;
 const HALF_BLOCK_CELL = {width: 1, height: 2};
 const AUTOMA_ART = 'automa';
+const COMMAND_GESTURE_TICKS = 10;
 
-export function useTheater({sessionId, facts, enabled, covered, hovered, cols, screenRows, timelineHeight, composerBorder, setting, graphics, size, ruleColor}: TheaterInput) {
+export function useTheater({sessionId, facts, enabled, covered, hovered, cols, screenRows, timelineHeight, composerBorder, setting, graphics, size, shadow, ruleColor}: TheaterInput) {
   const [fullSession, setFullSession] = useState<string>();
   const [gesture, setGesture] = useState<Gesture>();
   const [, updateIdle] = useState(0);
@@ -68,8 +72,9 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
   const painted = useRef<{frame: StageFrame; geometry: StageGeometry} | undefined>(undefined);
   const pointer = useRef<CritterPress | 'discard' | undefined>(undefined);
   const arrangement = useRef<StageArrangement | undefined>(undefined);
-  if (arrangement.current?.sessionId !== sessionId) arrangement.current = {sessionId, drop: undefined};
+  if (arrangement.current?.sessionId !== sessionId) arrangement.current = {sessionId, clicks: new CritterClicks(sessionId), drop: undefined};
   const layout = arrangement.current;
+  const {clicks} = layout;
   const seenActivity = useRef<{sessionId: string; active: boolean; idleSince?: number} | undefined>(undefined);
   const now = Date.now();
   const active = Object.values(facts.actors).some(({status}) => status === 'running' || status === 'waiting_input' || status === 'queued' || status === 'paused');
@@ -124,7 +129,10 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
   }, [renderFacts, geometry]);
 
   useInsertionEffect(() => {
-    if (pointer.current) pointer.current = 'discard';
+    if (pointer.current) {
+      pointer.current = 'discard';
+      clicks.cancel();
+    }
     layout.drop = undefined;
   }, [visible, layout, geometry]);
 
@@ -172,8 +180,8 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const tick = Math.floor(wall / CRITTER_TICK_MS), idleTick = Math.max(0, Math.floor((clock - play.began) / CRITTER_TICK_MS));
     const exits = helperDepartures(play.helpers, workerResults, idleTick);
     const press = pointer.current;
-    const pressed = press && press !== 'discard' ? press.actor.id : undefined;
     const held = press && press !== 'discard' && press.dragging ? carriedBox(press, bounds) : undefined;
+    clicks.advance(wall);
     const destinations = placeCritters(natural, layout.arrangement, bounds);
     const drop = layout.drop;
     const elapsed = drop ? wall - drop.started : Infinity;
@@ -181,12 +189,12 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const positions = new Map(destinations.map(box => [box.id, held?.id === box.id ? held : animateDrop(box, drop, wall, motion)]));
     let frame = stageFrame(play.state, renderFacts, geometry, clock, motion, held?.id ?? hovered?.id, positions, exits);
     const symbols = loadCritterSymbols(artSize);
-    const gestureTick = gesture?.sessionId === sessionId ? Math.floor((clock - gesture.since) / CRITTER_TICK_MS) : PET_TICKS;
-    const reacting = !!gesture && gestureTick < PET_TICKS;
+    const gestureTick = gesture?.sessionId === sessionId ? Math.floor((clock - gesture.since) / CRITTER_TICK_MS) : COMMAND_GESTURE_TICKS;
+    const reacting = !!gesture && gestureTick < COMMAND_GESTURE_TICKS;
     const bases = new Map(frame.actors.map(actor => [actor.id,
       reacting && gesture.actor === actor.id ? gesture.pose : critterPose(actor.id, actor.pose, play.state.playing?.cue, facts.actors[actor.id])]));
     const idleCast = destinations.map(box => ({...box, idle: bases.get(box.id) === 'idle' && isIdleActor(facts.actors[box.id]),
-      engaged: box.id === hovered?.id || box.id === pressed}));
+      engaged: box.id === held?.id}));
     play.ambient = stepIdle(play.ambient, idleCast, idleTick, sessionId, motion);
     if (!press && !layout.drop && !frame.props.some(prop => prop.kind === 'helper')) {
       let walking = false;
@@ -198,6 +206,17 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       }
       if (walking) frame = stageFrame(play.state, renderFacts, geometry, clock, motion, hovered?.id, positions, exits);
     }
+    const pokingNeighbors = new Map<string, CritterBox>();
+    const nudged = new Set<string>();
+    if (motion && !held && !drop) for (const box of positions.values()) {
+      const poke = clicks.poke(box.id);
+      if (!poke?.nudge || wall - poke.since < POKE_NUDGE_TICK * CRITTER_TICK_MS) continue;
+      const nearby = [...positions.values()].filter(peer => peer.id !== box.id && peer.y + peer.rows === box.y + box.rows &&
+        !clicks.poke(peer.id) && isIdleActor(facts.actors[peer.id]) &&
+        Math.min(Math.abs(peer.x - box.x - box.cols), Math.abs(box.x - peer.x - peer.cols)) <= 3);
+      const peer = nearby.sort((a, b) => Math.abs(a.x - box.x) - Math.abs(b.x - box.x))[0];
+      if (peer) {pokingNeighbors.set(box.id, peer); nudged.add(peer.id);}
+    }
     const cast = frame.actors.map(actor => {
       const reactingHere = reacting && gesture.actor === actor.id;
       const ambient = play.ambient.get(actor.id)?.beat;
@@ -205,9 +224,12 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       const state = stepCritter(play.critters.get(actor.id), beat?.pose ?? bases.get(actor.id)!, tick, critterSeed(sessionId + actor.id));
       play.critters.set(actor.id, state);
       const target = positions.get(actor.id)!;
+      const poke = clicks.poke(actor.id);
+      const nudging = pokingNeighbors.get(actor.id);
       let pose: CritterPose = state.pose;
       let frameTick = reactingHere ? gestureTick : beat ? idleTick - beat.since : tick - state.since;
       if (held?.id === actor.id) {pose = 'carried'; frameTick = tick;}
+      else if (clicks.flinching(actor.id, wall)) {pose = 'flinch'; frameTick = 0;}
       else if (drop && elapsed < DROP_MS + LAND_MS) {
         const from = drop.from.get(actor.id);
         if (actor.id === drop.surprised) pose = 'surprised';
@@ -215,17 +237,22 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
           pose = elapsed < DROP_MS ? 'carried' : drop.surprised ? 'balance' : 'landing';
         } else if (motion && elapsed < DROP_MS && from && (from.x !== target.x || from.y !== target.y)) pose = 'walking';
         if (pose !== state.pose) frameTick = Math.floor((pose === 'balance' || pose === 'landing' ? elapsed - DROP_MS : elapsed) / CRITTER_TICK_MS);
-      }
+      } else if (poke) {
+        pose = nudging ? 'nudge' : 'poke';
+        frameTick = Math.floor((wall - poke.since) / CRITTER_TICK_MS) - (nudging ? POKE_NUDGE_TICK - 3 : 0);
+      } else if (nudged.has(actor.id)) {pose = 'surprised'; frameTick = 0;}
       const watching = held && held.id !== actor.id && pose !== 'faint';
       const peer = beat?.peer ? positions.get(beat.peer) : undefined;
-      const look = watching && !beat?.sleeping ? lookAt(held.x + held.cols / 2, actor.x, target.cols) : !held && hovered?.id === actor.id ? hovered.look
+      const look = watching && !beat?.sleeping && pose !== 'poke' && pose !== 'flinch' ? lookAt(held.x + held.cols / 2, actor.x, target.cols)
+        : nudging && pose === 'nudge' ? lookAt(nudging.x + nudging.cols / 2, actor.x, target.cols)
         : peer && (pose === 'glance' || pose === 'nudge') ? lookAt(peer.x + peer.cols / 2, actor.x, target.cols) : undefined;
       const art = arts.get(actor.art)!;
       const sprite = composeCritter(art, pose, frameTick,
         {motion, ...(look && {look}), ...(!held && pose === state.pose && state.eyes && {blink: state.eyes})});
       const review = actor.pose !== 'faint' && (actor.mark === 'check' || actor.mark === 'cross') ? actor.mark : undefined;
-      const symbol = pose === state.pose && !reactingHere ? review ?? sprite.symbol : sprite.symbol;
-      const trigger = reactingHere ? gesture.since : review ? play.state.playing?.since : undefined;
+      const showingPoke = poke && (pose === 'poke' || pose === 'nudge' && nudging);
+      const symbol = showingPoke ? poke.symbol : pose === state.pose && !reactingHere ? review ?? sprite.symbol : sprite.symbol;
+      const trigger = showingPoke ? poke.since : reactingHere ? gesture.since : review ? play.state.playing?.since : undefined;
       const icon = motion ? stepSymbol(play.symbols.get(actor.id), symbol, idleTick, trigger) : undefined;
       if (icon) play.symbols.set(actor.id, icon);
       else play.symbols.delete(actor.id);
@@ -255,11 +282,11 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const dropTarget = held && press && press !== 'discard' ? placeCritters(natural, dropCritter(press, natural, layout.arrangement, bounds).arrangement, bounds)
       .find(box => box.id === held.id) : undefined;
     const shadows = critterShadows([...helpers, ...actors], new Map(destinations.map(box => [box.id, box])), geometry,
-      symbolBackground, held && {id: held.id, x: dropTarget?.x ?? held.x});
+      shadow, held && {id: held.id, x: dropTarget?.x ?? held.x});
     const ready = {...frame, actors, helpers, props, shadows, symbolBackground, ...(caption && {caption})};
     painted.current = {frame: ready, geometry};
     const timed = play.state.playing && cueDuration(play.state.playing.cue) > 0;
-    const busy = Boolean(timed || reacting || elapsed < DROP_MS + LAND_MS || exits.length || motion && (actors.length || helpers.length) || play.state.queue.length);
+    const busy = Boolean(timed || reacting || clicks.busy || elapsed < DROP_MS + LAND_MS || exits.length || motion && (actors.length || helpers.length) || play.state.queue.length);
     return {ready, busy};
   }
   const band: PlaneBand | undefined = rows ? {y: 0, height: rows, width: cols, frameMs: CRITTER_TICK_MS, animate(wall, motion) {
@@ -286,7 +313,6 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
 
   return {band, perch, rows, top, full, canToggle: available && !covered && timelineHeight > 1,
     setFull(value: boolean) {if (!value || available && !covered) setFullSession(value ? sessionId : undefined);},
-    reactToClick(actor: string) {react(actor, 'pet');},
     reactToCommand(actor: string, text: string) {
       const pose = critterCommand(text);
       if (pose) react(actor, pose);
@@ -294,12 +320,18 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     pointerCaptured: () => pointer.current !== undefined,
     pressCritter(id: string, point: StagePoint) {
       const actor = painted.current?.frame.actors.find(actor => actor.id === id);
-      if (actor) pointer.current = pressCritter(boxOf(actor), point);
+      if (actor) {
+        pointer.current = pressCritter(boxOf(actor), point);
+        clicks.start(id, Date.now());
+      }
     },
     moveCritter(point: StagePoint) {
       if (!pointer.current || pointer.current === 'discard') return false;
       pointer.current = moveCritter(pointer.current, point);
-      if (pointer.current.dragging) layout.drop = undefined;
+      if (pointer.current.dragging) {
+        clicks.cancel();
+        layout.drop = undefined;
+      }
       return pointer.current.dragging;
     },
     releaseCritter(point: StagePoint): string | undefined {
@@ -307,13 +339,15 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       pointer.current = undefined;
       if (!press || press === 'discard') return undefined;
       const released = moveCritter(press, point);
-      if (!released.dragging) return press.actor.id;
+      if (!released.dragging) return clicks.release(press.actor.id, Date.now()) ? press.actor.id : undefined;
+      clicks.cancel();
       startDrop(released, false);
     },
     cancelDrag(): boolean {
       const press = pointer.current;
       if (!press || press === 'discard') return false;
       pointer.current = 'discard';
+      clicks.cancel();
       if (press.dragging) startDrop(press, true);
       return true;
     },
@@ -323,7 +357,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       if (last?.geometry === geometry) {
         const id = hitActor(last.frame, geometry, x, row);
         const actor = last.frame.actors.find(actor => actor.id === id);
-        if (actor) return {kind: 'actor', id: actor.id, look: lookAt(x, actor.x, geometry.spriteCells(actor.art).cols)!};
+        if (actor) return {kind: 'actor', id: actor.id};
         if (!full && row === timelineHeight) return undefined;
         if (perchArea && row >= top && last.frame.actors.length) {
           const cast = last.frame.actors.map(boxOf);

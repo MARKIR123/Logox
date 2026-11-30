@@ -48,9 +48,11 @@ export function composePlate(actor: string, name: string, status: string, color:
   const names = shorten([...clean(name)].map(large), maxText, large('.'));
   if (!names.length) return;
   const separator = large('·');
+  const separatorGap = 4;
+  const separatorSpace = separator[0]!.length + 2 * separatorGap;
   const nameWidth = widthOf(names);
-  const statuses = shorten([...clean(status).toLowerCase()].map(tiny), maxText - nameWidth - separator[0]!.length - 2, tiny('.'));
-  const statusX = inset + nameWidth + separator[0]!.length + 2;
+  const statuses = shorten([...clean(status).toLowerCase()].map(tiny), maxText - nameWidth - separatorSpace, tiny('.'));
+  const statusX = inset + nameWidth + separatorSpace;
   const width = inset + nameWidth + (statuses.length ? statusX - inset - nameWidth + widthOf(statuses) : 0) + tail;
   const height = frame.left.length;
   const colors: Readonly<Record<string, string>> = {...palette, A: mixHex(color, palette['a']!, 0.33), a: mixHex(color, palette['a']!, 0.16),
@@ -69,7 +71,7 @@ export function composePlate(actor: string, name: string, status: string, color:
   paint(Object.hasOwn(emblems, actor) ? emblems[actor]! : emblems['logox']!, 2, 3);
   line(names, inset, 2, 't');
   if (statuses.length) {
-    paint(separator, inset + nameWidth + 1, 2, 'h');
+    paint(separator, inset + nameWidth + separatorGap, 2, 'h');
     line(statuses, statusX, 2 + font.height - small.height, 's');
   }
   const bitmap = {width, height, pixels};

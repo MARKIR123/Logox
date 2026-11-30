@@ -21,6 +21,7 @@ interface Frame {
 interface Recipe {readonly loop: boolean; readonly frames: readonly Frame[]; readonly hold?: true}
 
 const recipeDefaults: Partial<Record<PartSlot, string>> = {prop: 'work'};
+const flinch = {ticks: 1, dy: 1, parts: {legs: 'crouch', eyes: 'wide'}} satisfies Frame;
 
 /** Non-looping gestures return to idle after the last frame. A one-frame loop holds a pose. */
 export const critterRecipes = {
@@ -70,8 +71,12 @@ export const critterRecipes = {
     {ticks: 9, dy: 1, parts: {body: ['curl', 'base'], eyes: 'closed', legs: ['sit', 'tuck']}, symbol: 'z'}]},
   sleepLean: {loop: true, frames: [{ticks: 13, dy: 1, bodyDx: 1, parts: {eyes: 'closed', armR: 'front', legs: ['sit', 'crouch']}, symbol: 'z'},
     {ticks: 8, dy: 1, bodyDx: 1, parts: {eyes: 'half', armR: 'front', legs: ['sit', 'crouch']}, symbol: 'z'}]},
-  pet: {loop: false, frames: [{ticks: 4, dy: 1, parts: {eyes: 'happy', legs: 'crouch', mouth: 'smile'}, symbol: 'heart'},
-    {ticks: 6, dy: -1, parts: {eyes: 'happy', armL: 'up', mouth: 'smile'}, symbol: 'heart'}]},
+  flinch: {loop: false, frames: [flinch]},
+  poke: {loop: false, frames: [flinch,
+    {ticks: 1, lift: 1, parts: {legs: ['hop', 'tuck'], eyes: 'wide'}},
+    {ticks: 2, lift: 2, parts: {legs: ['hop', 'tuck'], eyes: 'happy'}},
+    {ticks: 1, lift: 1, parts: {legs: ['hop', 'tuck'], eyes: 'happy'}},
+    {ticks: 3, parts: {eyes: 'happy', mouth: 'smile'}}]},
   carried: {loop: true, frames: [{ticks: 2, parts: {eyes: 'wide', legs: 'tuck'}},
     {ticks: 2, dx: 1, parts: {eyes: 'wide', legs: 'tuck'}}]},
   landing: {loop: false, frames: [{ticks: 1, dy: 1, parts: {legs: 'crouch'}}, {ticks: 1}]},
@@ -164,7 +169,6 @@ export interface CritterGrid {
 }
 export interface CritterOverlays {readonly motion?: boolean; readonly look?: Look; readonly blink?: Eye; readonly background?: string}
 export const CRITTER_TICK_MS = 100;
-export const PET_TICKS = 10;
 export const poseDuration = (pose: CritterPose): number => critterRecipes[pose].frames.reduce((sum, frame) => sum + frame.ticks, 0);
 
 function poseFrame(pose: CritterPose, tick: number, motion: boolean): Frame {
@@ -189,7 +193,7 @@ export function composeCritter(art: CritterArt, pose: CritterPose, tick: number,
   const lift = overlays.motion === false ? 0 : frame.lift ?? 0;
   const bodyDx = (pose === 'nudge' && overlays.look === 'lookL' ? -1 : 1) * (frame.bodyDx ?? 0);
   const pixels = new Array<string | null>(width * height).fill(null);
-  const eyes = (overlays.motion !== false && overlays.blink) || (pose !== 'doze' && pose !== 'faint' && pose !== 'pet' && overlays.look);
+  const eyes = (overlays.motion !== false && overlays.blink) || (pose !== 'doze' && pose !== 'faint' && overlays.look);
   for (const slot of partSlots) {
     if (frame.propOnly && slot !== 'prop' || frame.hide?.includes(slot)) continue;
     const variants = parts[slot];

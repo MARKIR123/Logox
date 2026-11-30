@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test, {after} from 'node:test';
 import {contrastRatio, TEXT_CONTRAST} from '../src/config/theme-legibility.js';
+import {mixHex} from '../src/tui/appearance/colors.js';
+import {palette} from '../src/tui/appearance/theme.js';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
 import {loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
 import {critterShadows} from '../src/tui/theater/critter-ground.js';
@@ -223,7 +225,7 @@ test('animated symbols leave the name plate and a neighbor untouched in both ren
   }
 });
 
-test('plate composes the authored cap, emblem and two fonts, and shrinks long statuses within the offered width', () => {
+test('plate composes the authored cap, emblem and two fonts with a gap around the separator', () => {
   const color = '#7da1de';
   const idle = composePlate('logox', 'Logox', 'idle', color, 230)!;
   const work = composePlate('logox', 'Logox', 'Reviewing src/tui/theater.ts', color, 230)!;
@@ -231,6 +233,12 @@ test('plate composes the authored cap, emblem and two fonts, and shrinks long st
   assert.equal(idle.pixels.length, idle.width * idle.height);
   assert.deepEqual(idle.pixels.slice(0, 3), [null, null, null]);
   assert.equal(idle.pixels[3 * idle.width + 2], '#e5bb78', 'Logox emblem stencil starts at (2, 3)');
+  const columns = (tone: string) => idle.pixels.flatMap((pixel, i) => pixel === tone ? [i % idle.width] : []);
+  const text = columns(mixHex(color, '#fcf2f7', 0.08));
+  const status = columns(mixHex(color, '#d1c5e4', 0.27));
+  assert.ok(text.length && status.length);
+  assert.equal(Math.min(...status) - Math.max(...text) - 1, 9, 'four blank pixels on each side of the centred dot');
+  assert.equal(idle.pixels[5 * idle.width + Math.max(...text) + 5], mixHex(color, '#8585ae', 0.63));
   assert.ok(work.width > idle.width);
   assert.equal(composePlate('logox', 'Logox', 'idle', color, 230), idle);
   const narrow = composePlate('logox', 'Logox', 'Reviewing src/tui/theater.ts', color, idle.width)!;
@@ -328,26 +336,35 @@ test('a pile has one ground shadow and a small head shadow, and a carried shadow
   const a = {...actor, sprite, x: 27, y: edge - box.rows};
   const b = {...a, id: 'kalon', y: a.y - box.rows};
   const destinations = new Map([a, b].map(view => [view.id, {id: view.id, x: view.x, y: view.y, ...box}]));
-  const shadows = critterShadows([a, b], destinations, bounds, colors.stage);
+  const shadows = critterShadows([a, b], destinations, bounds, 'light');
   assert.deepEqual(shadows.map(spot => [spot.id, spot.onActor]), [[a.id, undefined], [b.id, a.id]]);
   assert.equal(shadows[0]!.y, edge - 1);
   assert.ok(shadows[1]!.sprite.width < shadows[0]!.sprite.width);
-  const hop = critterShadows([{...a, sprite: {...sprite, lift: 2}}], destinations, bounds, colors.stage)[0]!;
+  const hop = critterShadows([{...a, sprite: {...sprite, lift: 2}}], destinations, bounds, 'light')[0]!;
   assert.ok(hop.sprite.width < shadows[0]!.sprite.width);
-  const dragged = critterShadows([a, {...b, x: 5, y: 2}], destinations, bounds, colors.stage, {id: b.id, x: 17}).find(spot => spot.id === b.id)!;
+  const dragged = critterShadows([a, {...b, x: 5, y: 2}], destinations, bounds, 'light', {id: b.id, x: 17}).find(spot => spot.id === b.id)!;
   assert.equal(dragged.onActor, undefined);
   assert.equal(dragged.y, edge - 1);
   assert.ok(dragged.x >= 17 && dragged.x < 17 + box.cols);
   assert.ok(dragged.sprite.width < shadows[0]!.sprite.width);
 });
 
-test('shadow center and softened rim darken the supplied grey ground by 22 and 11 percent', () => {
+test('shadow strength controls ordered coverage and leaves the backdrop visible through the holes', () => {
   const sprite = {width: 16, height: 12, pixels: Array<string>(16 * 12).fill(colors.text)};
   const size = {size: 'perch' as const, pixelScale: 3, cell: {width: 10, height: 20}};
   const bounds = {...geometry, ...size, rows: 12, spriteCells: () => spriteFootprint(sprite, size)};
-  const [shadow] = critterShadows([{...actor, sprite}], new Map(), bounds, '#808080');
-  const tones = new Set(shadow?.sprite.pixels);
-  assert.deepEqual(tones, new Set([null, '#646464', '#727272']));
+  const cast = [{...actor, sprite}];
+  const [light] = critterShadows(cast, new Map(), bounds, 'light');
+  const [medium] = critterShadows(cast, new Map(), bounds, 'medium');
+  const pixels = light!.sprite.pixels, stronger = medium!.sprite.pixels;
+  const width = light!.sprite.width, offset = 2 * width + (width - (sprite.width - 2) * size.pixelScale) + 20;
+  assert.deepEqual(pixels.slice(offset, offset + 8).map(Boolean), [false, false, true, false, false, false, true, false]);
+  assert.deepEqual(new Set(pixels), new Set([null, mixHex(palette.muted, palette.bg, 0.8)]));
+  assert.ok(pixels.filter(Boolean).length * 4 < pixels.length);
+  assert.ok(pixels.every((pixel, i) => pixel === null || stronger[i] === pixel));
+  assert.ok(stronger.filter(Boolean).length > pixels.filter(Boolean).length);
+  assert.deepEqual(critterShadows(cast, new Map(), bounds, 'off'), []);
+  assert.deepEqual(critterShadows(cast, new Map(), geometry, 'medium'), []);
 });
 
 test('moving or hiding a perch over the composer restores its hairline before drawing sprites', async () => {
