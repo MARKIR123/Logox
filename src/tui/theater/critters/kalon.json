@@ -67,13 +67,13 @@
       "walkA": {"x": 3, "y": 14, "rows": ["ccc........", "ccc.....ccc", "ddd.....ccc", "........ddd"]},
       "walkB": {"x": 4, "y": 14, "rows": ["........ccc", "ccc.....ccc", "ccc.....ddd", "ddd........"]},
       "tuck": {"x": 5, "y": 17, "rows": ["dd....dd"]},
-      "carried": {"x": 4, "y": 13, "rows": ["cc.....cc", ".cd...dc.", ".cd...d..", "..cd...d.", "..d...dd."]}
+      "carried": {"x": 5, "y": 12, "rows": ["cc....cc", "cc....cc", "cd....dc", "cd....dc", "dd....dd", "dd....dd"]}
     },
     "armL": {
       "rest": {"x": 14, "y": 11, "rows": ["cca", "cab", ".cc"]},
       "up": {"x": 14, "y": 8, "rows": ["..ba", ".cbc", ".cc.", "dc.."]},
-      "wave1": {"x": 13, "y": 8, "rows": ["...ab", "..cca", "..cc.", "dcc.."]},
-      "wave2": {"x": 14, "y": 7, "rows": [".ab.", ".cba", ".cc.", "cc..", "dc.."]},
+      "wave1": {"x": 13, "y": 2, "rows": ["..ba.", "..abb", "..aca", "..cc.", "..cc.", ".cc..", "cdc..", "dc...", "dd..."]},
+      "wave2": {"x": 13, "y": 3, "rows": ["...ab", "..aba", "..ccb", "..cc.", ".cc..", ".cc..", "dc...", "dd..."]},
       "front": {"x": 11, "y": 12, "rows": ["..ac", "abac", ".ac."]},
       "write1": {"x": 12, "y": 11, "rows": ["..c.", ".bac", "aba.", ".c.."]},
       "write2": {"x": 11, "y": 12, "rows": ["....c", "..bac", "abac.", "cc..."]},
@@ -82,8 +82,8 @@
     "armR": {
       "rest": {"x": 0, "y": 11, "rows": [".cc.", "bacc", ".ab.", "..c."]},
       "up": {"x": 0, "y": 8, "rows": ["ab..", "cbc.", ".cc.", "..cd"]},
-      "wave1": {"x": 0, "y": 8, "rows": ["ba...", "acc..", ".cc..", "..ccd"]},
-      "wave2": {"x": 0, "y": 7, "rows": [".ba.", "abc.", ".cc.", "..cc", "..cd"]},
+      "wave1": {"x": 0, "y": 2, "rows": [".ab..", "bba..", "aca..", ".cc..", ".cc..", "..cc.", "..cdc", "...cd", "...dd"]},
+      "wave2": {"x": 0, "y": 3, "rows": ["ba...", "aba..", "bcc..", ".cc..", "..cc.", "..cc.", "...cd", "...dd"]},
       "front": {"x": 3, "y": 12, "rows": ["ca..", "caba", ".ca."]},
       "write1": {"x": 2, "y": 11, "rows": [".c..", "cab.", ".aba", "..c."]},
       "write2": {"x": 2, "y": 12, "rows": ["c....", "cab..", ".caba", "...cc"]},

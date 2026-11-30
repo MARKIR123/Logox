@@ -24,7 +24,7 @@
   "parts": {
     "body": {
       "base": {"x": 1, "y": 0, "rows": ["..cccc..", ".caabbb.", "cccccbbb", "cccccbbb", "cccbbbbb", "ccbbbbbb", ".bbbbbb."]},
-      "carried": {"x": 1, "y": 0, "rows": ["..cccc..", ".caabbb.", "cccccbbb", "cccccbbb", "cccbbbbb", ".cbbbbb."]}
+      "carried": {"x": 1, "y": 0, "rows": ["..cccc..", ".caabbb.", "cccccbbb", "cccccbbb", ".ccbbbb."]}
     },
     "hat": {
       "base": {"x": 0, "y": 0, "rows": ["."]}
@@ -51,13 +51,13 @@
       "walkA": {"x": 2, "y": 6, "rows": ["...c", "b..."]},
       "walkB": {"x": 4, "y": 6, "rows": ["c...", "...b"]},
       "tuck": {"x": 4, "y": 7, "rows": ["bb"]},
-      "carried": {"x": 2, "y": 6, "rows": ["c....c", ".b..b."]}
+      "carried": {"x": 3, "y": 4, "rows": ["c..c", "c..c", "b..b", "b..b"]}
     },
     "armL": {
       "rest": {"x": 0, "y": 4, "rows": ["c"]},
       "up": {"x": 0, "y": 3, "rows": ["a.", "cc", ".b"]},
-      "wave1": {"x": 0, "y": 2, "rows": ["a.", "ca", ".c"]},
-      "wave2": {"x": 0, "y": 2, "rows": [".a", "ac", ".c"]},
+      "wave1": {"x": 0, "y": 0, "rows": ["ad.", "ac.", ".cc", "..b"]},
+      "wave2": {"x": 0, "y": 1, "rows": ["da.", "cda", ".cc", "..b"]},
       "front": {"x": 1, "y": 5, "rows": ["ca", ".c"]},
       "write1": {"x": 1, "y": 4, "rows": ["a..", ".ac"]},
       "write2": {"x": 1, "y": 5, "rows": ["ca.", ".ca"]},
@@ -66,8 +66,8 @@
     "armR": {
       "rest": {"x": 9, "y": 4, "rows": ["b"]},
       "up": {"x": 8, "y": 3, "rows": [".a", "cc", "b."]},
-      "wave1": {"x": 8, "y": 2, "rows": [".a", "ac", "c."]},
-      "wave2": {"x": 8, "y": 2, "rows": ["a.", "ca", "c."]},
+      "wave1": {"x": 7, "y": 0, "rows": [".da", ".ca", "cc.", "b.."]},
+      "wave2": {"x": 7, "y": 1, "rows": [".ad", "adc", "cc.", "b.."]},
       "front": {"x": 7, "y": 5, "rows": ["ac", "c."]},
       "write1": {"x": 6, "y": 4, "rows": ["..a", "ca."]},
       "write2": {"x": 6, "y": 5, "rows": [".ac", "ac."]},
