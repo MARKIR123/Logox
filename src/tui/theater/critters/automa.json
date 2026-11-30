@@ -1,74 +1,86 @@
 {
   "id": "automa",
-  "width": 8,
+  "width": 10,
   "height": 8,
   "palette": {
-    "c": "#8A93A6",
-    "l": "#b3b9c5",
-    "d": "#636a78",
-    "k": "#0c0e12",
-    "a": "#E4E8F2",
-    "b": "#626C7A",
-    "w": "#f4f1ea",
-    "g": "#96c8e6",
-    "p": "#425d92",
-    "e": "#d99d82"
+    "c": "#8a93a6",
+    "k": "#373553",
+    "a": "#adbcd1",
+    "b": "#69748f",
+    "d": "#575674",
+    "e": "#e0e7f2",
+    "f": "#929aaa",
+    "g": "#bc9eb7",
+    "h": "#75748e",
+    "i": "#728fbc",
+    "j": "#f2e6db",
+    "l": "#bfb5d2",
+    "m": "#68658b",
+    "n": "#d6d7ec",
+    "o": "#9388a9",
+    "p": "#cc83a6",
+    "q": "#78a995"
   },
   "parts": {
     "body": {
-      "base": { "x": 0, "y": 1, "rows": [".llllll.", "lccccccd", "lccccccd", "lccccccd", ".dddddd."] }
+      "base": {"x": 1, "y": 0, "rows": ["..cccc..", ".caabbb.", "cccccbbb", "cccccbbb", "cccbbbbb", "ccbbbbbb", ".bbbbbb."]},
+      "carried": {"x": 1, "y": 0, "rows": ["..cccc..", ".caabbb.", "cccccbbb", "cccccbbb", "cccbbbbb", ".cbbbbb."]}
     },
     "hat": {
-      "base": { "x": 7, "y": 5, "rows": ["."] }
+      "base": {"x": 0, "y": 0, "rows": ["."]}
     },
     "eyes": {
-      "open": { "x": 2, "y": 3, "rows": ["k..k"] },
-      "half": { "x": 2, "y": 3, "rows": ["k..k"] },
-      "closed": { "x": 2, "y": 4, "rows": ["k..k"] },
-      "happy": { "x": 2, "y": 3, "rows": ["k..k", "d..d"] },
-      "wide": { "x": 2, "y": 3, "rows": ["k..k", "k..k"] },
-      "squint": { "x": 2, "y": 3, "rows": ["k..d"] },
-      "lookL": { "x": 1, "y": 3, "rows": ["k..k"] },
-      "lookR": { "x": 3, "y": 3, "rows": ["k..k"] }
+      "open": {"x": 3, "y": 3, "rows": ["k..k"]},
+      "half": {"x": 3, "y": 3, "rows": ["d..d"]},
+      "closed": {"x": 3, "y": 4, "rows": ["k..k"]},
+      "happy": {"x": 3, "y": 2, "rows": ["k..k", "d..d"]},
+      "wide": {"x": 3, "y": 2, "rows": ["e..e", "k..k"]},
+      "squint": {"x": 3, "y": 4, "rows": ["d..d"]},
+      "lookL": {"x": 2, "y": 3, "rows": ["k..k"]},
+      "lookR": {"x": 4, "y": 3, "rows": ["k..k"]},
+      "carried": {"x": 3, "y": 2, "rows": ["e..e", "k..k"]}
     },
     "mouth": {
-      "neutral": { "x": 4, "y": 4, "rows": ["d"] },
-      "smile": { "x": 3, "y": 4, "rows": ["d.d", ".d."] },
-      "sad": { "x": 3, "y": 4, "rows": [".dd", "d.."] }
+      "neutral": {"x": 5, "y": 5, "rows": ["f"]},
+      "smile": {"x": 4, "y": 4, "rows": ["g.g", ".h."]},
+      "sad": {"x": 4, "y": 4, "rows": [".h.", "h.h"]}
     },
     "legs": {
-      "stand": { "x": 1, "y": 6, "rows": ["d.dd.d", "d.dd.d"] },
-      "crouch": { "x": 1, "y": 7, "rows": ["d.dd.d"] },
-      "walkA": { "x": 1, "y": 6, "rows": ["d.dd.d.", ".d.dd.d"] },
-      "walkB": { "x": 0, "y": 6, "rows": [".d.dd.d", "d.dd.d."] },
-      "tuck": { "x": 1, "y": 7, "rows": ["d.dd.d"] }
+      "stand": {"x": 3, "y": 7, "rows": ["b..b"]},
+      "crouch": {"x": 3, "y": 7, "rows": ["bb.bb"]},
+      "walkA": {"x": 2, "y": 6, "rows": ["...c", "b..."]},
+      "walkB": {"x": 4, "y": 6, "rows": ["c...", "...b"]},
+      "tuck": {"x": 4, "y": 7, "rows": ["bb"]},
+      "carried": {"x": 2, "y": 6, "rows": ["c....c", ".b..b."]}
     },
     "armL": {
-      "rest": { "x": 0, "y": 4, "rows": ["cc"] },
-      "up": { "x": 0, "y": 2, "rows": ["c.", "cc"] },
-      "wave1": { "x": 0, "y": 2, "rows": ["cc", "c."] },
-      "wave2": { "x": 0, "y": 1, "rows": ["c.", "cc"] },
-      "front": { "x": 1, "y": 5, "rows": ["cc"] },
-      "write1": { "x": 1, "y": 4, "rows": ["dc"] },
-      "write2": { "x": 1, "y": 5, "rows": ["cd"] }
+      "rest": {"x": 0, "y": 4, "rows": ["c"]},
+      "up": {"x": 0, "y": 3, "rows": ["a.", "cc", ".b"]},
+      "wave1": {"x": 0, "y": 2, "rows": ["a.", "ca", ".c"]},
+      "wave2": {"x": 0, "y": 2, "rows": [".a", "ac", ".c"]},
+      "front": {"x": 1, "y": 5, "rows": ["ca", ".c"]},
+      "write1": {"x": 1, "y": 4, "rows": ["a..", ".ac"]},
+      "write2": {"x": 1, "y": 5, "rows": ["ca.", ".ca"]},
+      "carried": {"x": 1, "y": 4, "rows": ["c.", ".b"]}
     },
     "armR": {
-      "rest": { "x": 6, "y": 4, "rows": ["cc"] },
-      "up": { "x": 6, "y": 2, "rows": [".c", "cc"] },
-      "wave1": { "x": 6, "y": 2, "rows": ["cc", ".c"] },
-      "wave2": { "x": 6, "y": 1, "rows": [".c", "cc"] },
-      "front": { "x": 5, "y": 5, "rows": ["cc"] },
-      "write1": { "x": 5, "y": 4, "rows": ["dc"] },
-      "write2": { "x": 5, "y": 5, "rows": ["cd"] }
+      "rest": {"x": 9, "y": 4, "rows": ["b"]},
+      "up": {"x": 8, "y": 3, "rows": [".a", "cc", "b."]},
+      "wave1": {"x": 8, "y": 2, "rows": [".a", "ac", "c."]},
+      "wave2": {"x": 8, "y": 2, "rows": ["a.", "ca", "c."]},
+      "front": {"x": 7, "y": 5, "rows": ["ac", "c."]},
+      "write1": {"x": 6, "y": 4, "rows": ["..a", "ca."]},
+      "write2": {"x": 6, "y": 5, "rows": [".ac", "ac."]},
+      "carried": {"x": 7, "y": 4, "rows": [".c", "b."]}
     },
     "prop": {
-      "work": { "x": 4, "y": 3, "rows": [".gg.", "g..g", ".gg."] },
-      "keyboard": { "x": 4, "y": 5, "rows": ["pppp", "pgpp"] },
-      "book": { "x": 4, "y": 3, "rows": ["wwww", "wbww", ".bb."] },
-      "letter": { "x": 4, "y": 3, "rows": ["wwww", "wppw", "wwww"] },
-      "report": { "x": 5, "y": 3, "rows": ["ww", "wp", "ww"] },
-      "blueprint": { "x": 4, "y": 3, "rows": ["pppp", "pggp", "pppp"] },
-      "cloud": { "x": 4, "y": 3, "rows": [".ww.", "wwww", ".gw."] }
+      "work": {"x": 6, "y": 4, "rows": [".ii", "ijl", "ill"]},
+      "keyboard": {"x": 2, "y": 5, "rows": [".mmmm.", "nllnln", ".mmmm."]},
+      "book": {"x": 2, "y": 5, "rows": ["jj.jj", "jlolj", ".ooo."]},
+      "letter": {"x": 5, "y": 4, "rows": ["jjjj", "jllp", "jjjj"]},
+      "report": {"x": 6, "y": 4, "rows": [".lll", "jqjl", "jjjl"]},
+      "blueprint": {"x": 3, "y": 4, "rows": ["iiiii", "ilili", "iiiii"]},
+      "cloud": {"x": 6, "y": 3, "rows": [".jj.", "jjlj", ".ll."]}
     }
   }
 }
