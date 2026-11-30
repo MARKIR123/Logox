@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {initialDirector, stageFrame, stepDirector, WAVE_MS, type Cue, type DirectorState, type StageFacts} from '../src/tui/theater/director.js';
-import {BUBBLES, hitActor, perchLayout, PERCH_SPRITE_ROWS, slots, spriteTop, stageEdge, type StageGeometry} from '../src/tui/theater/layout.js';
+import {initialDirector, stageFrame, stepDirector, type Cue, type DirectorState, type StageFacts} from '../src/tui/theater/director.js';
+import {BUBBLES, hitActor, perchLayout, slots, spriteTop, stageEdge, type StageGeometry} from '../src/tui/theater/layout.js';
 
 const roster = [
   {id: 'logox', name: 'Logox', color: '#7DA1DE', art: 'logox'},
@@ -32,7 +32,7 @@ test('slots hide what does not fit and count it', () => {
 });
 
 test('the perch is right aligned, follows the composer hairline, and fits inside the timeline', () => {
-  const perch: StageGeometry = {...geometry, size: 'perch', rows: PERCH_SPRITE_ROWS + 2, spriteCells: () => ({cols: 9, rows: PERCH_SPRITE_ROWS})};
+  const perch: StageGeometry = {...geometry, size: 'perch', rows: 9, spriteCells: () => ({cols: 9, rows: 7})};
   assert.deepEqual(slots(roster, perch).placed, {aletheia: 56, techne: 67, logox: 78, kalon: 89});
   const first = perchLayout(roster, perch, 36, 30, 30)!;
   const multiline = perchLayout(roster, perch, 36, 27, 27)!;
@@ -114,22 +114,14 @@ test('the full frame captions the cue actor and shows the review verdict', () =>
   assert.ok(frame.spotlight.x <= 34 && frame.spotlight.x + frame.spotlight.width >= 43);
 });
 
-test('hover follows the pointer and an idle wave expires at the same slot', () => {
+test('hover follows the pointer and uses the current activity label', () => {
   const live: StageFacts = {...facts, actors: {...facts.actors, kalon: {status: 'completed', label: 'Old task'}}};
   const state = initialDirector(live, since);
   const ready = stageFrame(state, live, geometry, since, true, 'techne');
   assert.deepEqual(ready.nameplate, {actor: 'techne', text: 'Techne · Edit notes.ts'});
   assert.equal(ready.spotlight?.actor, 'techne');
   assert.equal(stageFrame(state, live, geometry, since, true).nameplate, undefined);
-  const reaction = {actor: 'kalon', since};
-  const wave = stageFrame(state, live, geometry, since + WAVE_MS - 1, false, 'kalon', reaction);
-  const expired = stageFrame(state, live, geometry, since + WAVE_MS, false, undefined, reaction);
-  assert.deepEqual(wave.nameplate, {actor: 'kalon', text: 'Kalon · idle'});
-  assert.equal(wave.actors.find(actor => actor.id === 'kalon')?.pose, 'wave');
-  assert.equal(expired.actors.find(actor => actor.id === 'kalon')?.pose, 'idle');
-  assert.deepEqual(wave.actors.map(actor => actor.x), expired.actors.map(actor => actor.x));
-  assert.equal(stageFrame(state, live, geometry, since, true, undefined, {actor: 'techne', since})
-    .actors.find(actor => actor.id === 'techne')?.pose, 'work-write');
+  assert.deepEqual(stageFrame(state, live, geometry, since, true, 'kalon').nameplate, {actor: 'kalon', text: 'Kalon · idle'});
 });
 
 test('assignment cards use recipient colors and letters move between the actors', () => {
@@ -156,4 +148,21 @@ test('workers remain visible between cues with one global cap and an overflow co
   assert.equal(new Set(helperProps.map(prop => prop.x)).size, 3);
   assert.ok(helperProps.every(prop => hitActor(frame, geometry, prop.x, prop.y) === undefined));
   assert.equal(helperProps.at(-1)?.overflow, 2);
+});
+
+test('helper critters reserve their whole width and report overflow without displacing the roster', () => {
+  const helpers = new Map([['techne', new Set(['a', 'b', 'c', 'd', 'e'])]]);
+  const state = {...initialDirector(facts, since), helpers};
+  const platform = {...geometry, helperArt: 'automa', spriteCells: (art: string) => ({cols: art === 'automa' ? 5 : 9, rows: 4})};
+  const frame = stageFrame(state, facts, platform, since, false);
+  assert.equal(frame.props.length, 3);
+  assert.equal(frame.props.at(-1)?.overflow, 2);
+  assert.deepEqual(frame.actors.map(actor => actor.x), stageFrame(initialDirector(facts, since), facts, platform, since, false).actors.map(actor => actor.x));
+  const occupied = new Set(frame.actors.flatMap(actor => Array.from({length: 9}, (_, i) => actor.x + i)));
+  for (const {x} of frame.props) for (let i = 0; i < 5; i++) {
+    assert.equal(occupied.has(x + i), false);
+    occupied.add(x + i);
+  }
+  const crowded = stageFrame(state, facts, {...platform, spriteCells: art => ({cols: art === 'automa' ? platform.cols : 9, rows: 4})}, since, false);
+  assert.deepEqual(crowded.props.map(prop => [prop.kind, prop.overflow]), [['overflow', 5]]);
 });

@@ -20,6 +20,7 @@ function sourceFiles(directory: string): string[] {
   return readdirSync(directory, {withFileTypes: true}).flatMap(entry => {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) return sourceFiles(path);
+    // Portrait and critter palettes are JSON assets. Their TypeScript loaders and renderers still get scanned.
     return entry.isFile() && /\.tsx?$/.test(entry.name) ? [path] : [];
   }).sort();
 }

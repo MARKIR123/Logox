@@ -112,6 +112,23 @@ test('perch half-block rendering skips transparent cells and uses the background
   ]);
 });
 
+test('native odd-height critters align to the hairline and full theater doubles each pixel exactly', () => {
+  const sprite = {width: 1, height: 3, pixels: ['#ff0000', null, '#0000ff']};
+  const frame = stage({...actor, sprite});
+  const perch = {...geometry, size: 'perch' as const, rows: 6, spriteCells: () => ({cols: 1, rows: 2})};
+  assert.deepEqual(renderPerch(frame, perch, 10, () => undefined), [
+    {x: actor.x, y: 13, text: '▄', color: '#ff0000'},
+    {x: actor.x, y: 14, text: '▄', color: '#0000ff'},
+  ]);
+  const full = {...geometry, rows: 6, spriteCells: () => ({cols: 2, rows: 3})};
+  const lines = renderHalfBlock(frame, full, colors);
+  assert.deepEqual(cellAt(lines[2]!, actor.x), {text: '▀', color: '#ff0000', bg: '#ff0000'});
+  assert.deepEqual(cellAt(lines[2]!, actor.x + 1), cellAt(lines[2]!, actor.x));
+  assert.deepEqual(cellAt(lines[3]!, actor.x), {text: ' ', bg: colors.stage});
+  assert.deepEqual(cellAt(lines[4]!, actor.x), {text: '▀', color: '#0000ff', bg: '#0000ff'});
+  assert.deepEqual(cellAt(lines[5]!, actor.x), {text: ' ', bg: colors.floor});
+});
+
 const base = {rows: [], width: 20, height: 6, start: 0, selection: null};
 async function withBand(run: (plane: TerminalPlane, writes: string[], show: (x: number) => void) => Promise<void>) {
   const writes: string[] = [];

@@ -1,26 +1,28 @@
 import {useEffect, useInsertionEffect, useMemo, useRef, useState} from 'react';
 import type {UiSettings} from '../../config/ui-settings.js';
+import {DIRECTOR_ID} from '../../runtime/director-id.js';
 import {palette} from '../appearance/theme.js';
-import {imageGraphics} from '../terminal/image-graphics.js';
 import type {PlaneBand, PlanePerch} from '../terminal/terminal-plane.js';
-import {artSize, loadArt, spriteFrame, spriteHeight, type Art, type ArtSize} from './art.js';
-import {cueDuration, initialDirector, isIdleActor, stageFrame, stepDirector, type DirectorState, type Pose, type StageFacts, type StageReaction} from './director.js';
-import {hitActor, perchLayout, stageEdge, theaterVisible, PERCH_SPRITE_ROWS, THEATER_IDLE_MS, type StageFrame, type StageGeometry} from './layout.js';
-import {renderHalfBlock, renderPerch, stagePalette, type SpritePixels} from './render-halfblock.js';
-import {prewarmSprites, renderSixel, sixelSprites} from './render-sixel.js';
+import {loadCritter, loadCritterSymbols} from './critter-art.js';
+import {composeCritter, critterCommand, critterPose, CRITTER_TICK_MS, lookAt, PET_TICKS, stepCritter, type CritterClock} from './critter.js';
+import {cueDuration, initialDirector, isIdleActor, stageActorLabel, stageFrame, stepDirector, type DirectorState, type StageFacts} from './director.js';
+import {hitActor, perchLayout, spriteTop, stageEdge, theaterVisible, THEATER_IDLE_MS, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
+import {renderHalfBlock, renderPerch, stagePalette} from './render-halfblock.js';
+
+export interface StageHover {readonly id: string; readonly look: 'lookL' | 'lookR'}
+interface Gesture {readonly sessionId: string; readonly actor: string; readonly since: number; readonly pose: 'pet' | 'plan' | 'compact'}
 
 interface TheaterInput {
   readonly sessionId: string;
   readonly facts: StageFacts;
   readonly enabled: boolean;
   readonly covered: boolean;
-  readonly hovered: string | null;
+  readonly hovered: StageHover | null;
   readonly cols: number;
   readonly screenRows: number;
   readonly timelineHeight: number;
   readonly composerBorder: number | undefined;
   readonly setting: UiSettings['theater'];
-  readonly graphics: UiSettings['theaterGraphics'];
 }
 
 interface Playback {
@@ -30,41 +32,17 @@ interface Playback {
   clock: number;
   pausedAt: number | undefined;
   pausedMs: number;
+  readonly critters: Map<string, CritterClock>;
 }
 
 const artKey = (id: string, art: string): string => art === 'masked' ? `masked:${id}` : art;
 const HALF_BLOCK_CELL = {width: 1, height: 2};
-const MAX_FULL_SPRITE_ROWS = 18;
-const TICK_MS = 80;
+const AUTOMA_ART = 'automa';
+const critterSeed = (id: string) => [...id].reduce((seed, char) => Math.imul(seed, 31) + char.codePointAt(0)!, 0);
 
-function spriteProvider(arts: ReadonlyMap<string, Art>, sizeOf: (art: Art) => ArtSize, pixels: SpritePixels, cell: StageGeometry['cell'], maxRows: number, sixel: boolean) {
-  const footprints = new Map<string, ReturnType<StageGeometry['spriteCells']>>();
-  const lengths = new Map<string, Readonly<Partial<Record<Pose, number>>>>();
-  for (const [id, art] of arts) {
-    const size = sizeOf(art);
-    const {width, height: sheetHeight, poses} = artSize(art, size);
-    const height = spriteHeight(art, size);
-    const mini = art.sizes.mini;
-    const rows = size === 'perch' ? Math.max(1, Math.ceil(maxRows * sheetHeight / mini.height)) : maxRows;
-    const targetScale = sixel && size === 'full' && mini.width === width && mini.height === sheetHeight ? 2 : 1;
-    const scale = Math.min(targetScale, rows * cell.height / height);
-    footprints.set(id, {cols: Math.ceil(width * scale / cell.width), rows: Math.min(rows, Math.ceil(height * scale / cell.height))});
-    lengths.set(id, Object.fromEntries(Object.entries(poses).map(([pose, spec]) => [pose, spec.frames.length])));
-  }
-  return {sizeOf, pixels, spriteCells: (art: string) => footprints.get(art) ?? {cols: 0, rows: 0},
-    poseLengths: (art: string) => lengths.get(art) ?? {}};
-}
-
-export function theaterUsesSixel(graphics: UiSettings['theaterGraphics']): boolean {
-  if (process.env['LOGOX_THEATER_GRAPHICS'] === 'halfblock' || graphics === 'halfblock') return false;
-  return graphics === 'sixel' || imageGraphics.active && imageGraphics.cellMeasured;
-}
-
-const fullSize = (): ArtSize => 'full';
-
-export function useTheater({sessionId, facts, enabled, covered, hovered, cols, screenRows, timelineHeight, composerBorder, setting, graphics}: TheaterInput) {
+export function useTheater({sessionId, facts, enabled, covered, hovered, cols, screenRows, timelineHeight, composerBorder, setting}: TheaterInput) {
   const [fullSession, setFullSession] = useState<string>();
-  const [reaction, setReaction] = useState<StageReaction & {sessionId: string}>();
+  const [gesture, setGesture] = useState<Gesture>();
   const [, updateIdle] = useState(0);
   const playback = useRef<Playback | undefined>(undefined);
   const painted = useRef<{frame: StageFrame; geometry: StageGeometry; y: number} | undefined>(undefined);
@@ -85,27 +63,22 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     return () => clearTimeout(timer);
   }, [available, setting, idleSince]);
 
-  const sixel = theaterUsesSixel(graphics);
-  const cell = sixel ? imageGraphics.cell : HALF_BLOCK_CELL;
   const artSignature = available ? JSON.stringify(facts.roster.map(({id, art, color}) => [id, art, art === 'masked' ? color : null])) : '';
-  const arts = useMemo(() => new Map<string, Art>(available ? facts.roster.map(actor =>
-    [artKey(actor.id, actor.art), loadArt(actor.art, actor.art === 'masked' ? actor.color : undefined)]) : []), [artSignature]);
+  const arts = useMemo(() => {
+    const cast = new Map(available ? facts.roster.map(actor => [artKey(actor.id, actor.art),
+      actor.art === 'masked' ? loadCritter('logox', actor.color) : loadCritter(actor.art)] as const) : []);
+    if (available) cast.set(AUTOMA_ART, loadCritter(AUTOMA_ART));
+    return cast;
+  }, [artSignature]);
   const renderFacts = useMemo(() => ({...facts, roster: facts.roster.map(actor => ({...actor, art: artKey(actor.id, actor.art)}))}), [facts]);
-  const perchSize = useMemo(() => (art: Art): ArtSize => art.sizes.perch ? 'perch' : sixel ? 'mini' : 'tiny', [sixel]);
-  // These providers identify the Sixel pixel cache and stay stable when the stage is covered or resized.
-  const perchPixels = useMemo<SpritePixels>(() => (id, pose, frame) => {
-    const art = arts.get(id)!;
-    return spriteFrame(art, perchSize(art), pose, frame);
-  }, [arts, perchSize]);
-  const fullPixels = useMemo<SpritePixels>(() => (art, pose, frame) => spriteFrame(arts.get(art)!, 'full', pose, frame), [arts]);
-  const perchSprites = useMemo(() => spriteProvider(arts, perchSize, perchPixels, cell, PERCH_SPRITE_ROWS, sixel), [arts, perchSize, perchPixels, cell, sixel]);
   const rows = full && !covered && cols > 0 && timelineHeight > 1 ? timelineHeight : 0;
-  const fullSpriteRows = Math.max(1, Math.min(MAX_FULL_SPRITE_ROWS, rows - 2));
-  const sprites = useMemo(() => full ? spriteProvider(arts, fullSize, fullPixels, cell, fullSpriteRows, sixel) : perchSprites,
-    [full, arts, fullPixels, cell, fullSpriteRows, sixel, perchSprites]);
-  const stageRows = full ? rows : PERCH_SPRITE_ROWS + 2;
-  const geometry = useMemo<StageGeometry>(() => ({cols, rows: stageRows, size: full ? 'full' : 'perch', cell, spriteCells: sprites.spriteCells}),
-    [cols, stageRows, full, cell, sprites]);
+  const geometry = useMemo<StageGeometry>(() => {
+    const footprints = new Map([...arts].map(([id, art]) => [id, {cols: art.width * (full ? 2 : 1),
+      rows: full ? art.height : Math.ceil(art.height / 2)}]));
+    return {cols, rows: full ? rows : 2 + Math.max(0, ...[...footprints.values()].map(footprint => footprint.rows)),
+      size: full ? 'full' : 'perch', cell: HALF_BLOCK_CELL, helperArt: AUTOMA_ART,
+      spriteCells: art => footprints.get(art) ?? {cols: 0, rows: 0}};
+  }, [arts, cols, full, rows]);
   const perchArea = available && !full && !covered && theaterVisible(setting, active, idleSince, now)
     ? perchLayout(renderFacts.roster, geometry, screenRows, timelineHeight, composerBorder) : undefined;
   const top = rows ? 0 : perchArea?.y;
@@ -118,7 +91,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const paused = !visible;
     let play = playback.current;
     if (play?.sessionId !== sessionId) {
-      play = {sessionId, facts, state: initialDirector(facts, wall), clock: wall, pausedAt: undefined, pausedMs: 0};
+      play = {sessionId, facts, state: initialDirector(facts, wall), clock: wall, pausedAt: undefined, pausedMs: 0, critters: new Map()};
       playback.current = play;
     }
     if (paused) play.pausedAt ??= wall;
@@ -128,16 +101,19 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     }
     const clock = (play.pausedAt ?? wall) - play.pausedMs;
     if (play.facts !== facts) {
+      for (const id of play.critters.keys()) {
+        const before = play.facts.actors[id], next = facts.actors[id];
+        if (!next || before?.activityId !== next.activityId || before?.status !== next.status) play.critters.delete(id);
+      }
       play.state = stepDirector(play.state, facts, clock, paused);
       play.facts = facts;
       play.clock = clock;
     }
+    for (const {id} of facts.roster) if (!play.critters.has(id) && isIdleActor(facts.actors[id])) {
+      play.critters.set(id, stepCritter(undefined, 'idle', Math.floor(wall / CRITTER_TICK_MS), critterSeed(sessionId + id)));
+    }
     if (paused) painted.current = undefined;
   }, [available, facts, visible, sessionId]);
-
-  useEffect(() => {
-    if (visible && sixel) prewarmSprites([...arts.keys()], geometry.size, cell, background, sprites.pixels, sprites.spriteCells, sprites.poseLengths);
-  }, [visible, sixel, arts, geometry.size, cell, background, sprites]);
 
   function animateFrame(y: number, wall: number, motion: boolean) {
     const play = playback.current!;
@@ -146,47 +122,69 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       play.state = stepDirector(play.state, facts, clock);
       play.clock = clock;
     }
-    const frame = stageFrame(play.state, renderFacts, geometry, clock, motion, hovered ?? undefined, reaction?.sessionId === sessionId ? reaction : undefined);
-    // The director emits 80 ms ticks. The art's own frame duration chooses the frame index shared with prewarming.
+    const tick = Math.floor(wall / CRITTER_TICK_MS);
+    const frame = stageFrame(play.state, renderFacts, geometry, clock, motion, hovered?.id);
+    const symbols = loadCritterSymbols();
+    const gestureTick = gesture?.sessionId === sessionId ? Math.floor((clock - gesture.since) / CRITTER_TICK_MS) : PET_TICKS;
+    const reacting = !!gesture && gestureTick < PET_TICKS;
     const actors = frame.actors.map(actor => {
-      const art = arts.get(actor.art)!;
-      const poses = artSize(art, sprites.sizeOf(art)).poses;
-      const pose = actor.pose === 'doze' && !poses.doze ? 'idle' : actor.pose;
-      const animation = poses[pose] ?? poses.idle!;
-      const index = Math.floor(actor.frame * TICK_MS / animation.frameMs);
-      const length = animation.frames.length;
-      const frame = animation.loop ? index % length : Math.min(index, length - 1);
-      return {...actor, pose, frame};
+      const reactingHere = reacting && gesture.actor === actor.id;
+      const base = reactingHere ? gesture.pose : critterPose(actor.id, actor.pose, play.state.playing?.cue, facts.actors[actor.id]);
+      const state = stepCritter(play.critters.get(actor.id), base, tick, critterSeed(sessionId + actor.id));
+      play.critters.set(actor.id, state);
+      const sprite = composeCritter(arts.get(actor.art)!, state.pose, reactingHere ? gestureTick : tick - state.since,
+        {motion, ...(hovered?.id === actor.id && {look: hovered.look}), ...(state.eyes && {blink: state.eyes})});
+      const review = actor.pose !== 'faint' && (actor.mark === 'check' || actor.mark === 'cross') ? actor.mark : undefined;
+      const symbol = reactingHere ? sprite.symbol : review ?? sprite.symbol;
+      // The parts use screen-relative eye directions, independent of the director's chibi facing.
+      return {...actor, facing: 1 as const, sprite, ...(symbol && {symbol: symbols[symbol]})};
     });
-    const ready = {...frame, actors};
+    const helpers: ActorView[] = [];
+    const props = frame.props.flatMap(prop => {
+      if (prop.kind !== 'helper') return [prop];
+      const sprite = composeCritter(arts.get(AUTOMA_ART)!, 'type', tick + helpers.length, {motion});
+      helpers.push({id: 'helper-' + helpers.length, art: AUTOMA_ART, color: prop.color, x: prop.x, pose: 'work-run', frame: 0, facing: 1, sprite});
+      return prop.overflow ? [{...prop, kind: 'overflow' as const, y: spriteTop(geometry, AUTOMA_ART) - 1}] : [];
+    });
+    const captionActor = full && !frame.caption ? renderFacts.roster.find(actor => actor.id === hovered?.id)
+      ?? renderFacts.roster.find(actor => !isIdleActor(facts.actors[actor.id]))
+      ?? renderFacts.roster.find(actor => actor.id === DIRECTOR_ID) : undefined;
+    const caption = captionActor && captionActor.name + ' · ' + stageActorLabel(facts.actors[captionActor.id]);
+    const ready = {...frame, actors, helpers, props, ...(caption && {caption})};
     painted.current = {frame: ready, geometry, y};
     const timed = play.state.playing && cueDuration(play.state.playing.cue) > 0;
-    const animated = motion && actors.some(actor => (sprites.poseLengths(actor.art)[actor.pose] ?? sprites.poseLengths(actor.art).idle ?? 1) > 1);
-    const busy = Boolean(timed || animated || actors.some(actor => actor.mark === 'wave') || play.state.queue.length);
+    const waitingToDoze = actors.some(actor => play.critters.get(actor.id)?.pose === 'idle');
+    const busy = Boolean(timed || reacting || motion && (actors.length || helpers.length) || waitingToDoze || play.state.queue.length);
     return {ready, busy};
   }
-  const band: PlaneBand | undefined = rows ? {y: 0, height: rows, width: cols, animate(wall, motion) {
+  const band: PlaneBand | undefined = rows ? {y: 0, height: rows, width: cols, frameMs: CRITTER_TICK_MS, animate(wall, motion) {
     const {ready, busy} = animateFrame(0, wall, motion);
-    if (sixel) return {...renderSixel(ready, geometry, {x: 0, y: 0}, background, sprites.pixels), busy};
-    return {lines: renderHalfBlock(ready, geometry, stagePalette(background), sprites.pixels), sprites: [], busy};
+    return {lines: renderHalfBlock(ready, geometry, stagePalette(background)), sprites: [], busy};
   }} : undefined;
-  const perch: PlanePerch | undefined = perchArea ? {animate(wall, motion, backgroundAt) {
+  const perch: PlanePerch | undefined = perchArea ? {frameMs: CRITTER_TICK_MS, animate(wall, motion, backgroundAt) {
     const y = perchArea.y;
     const {ready, busy} = animateFrame(y, wall, motion);
-    return {cells: renderPerch(ready, geometry, y, backgroundAt, sixel ? undefined : sprites.pixels),
-      sprites: sixel ? sixelSprites(ready, geometry, {x: 0, y}, background, sprites.pixels) : [], busy};
+    return {cells: renderPerch(ready, geometry, y, backgroundAt), sprites: [], busy};
   }} : undefined;
+  const react = (actor: string, pose: Gesture['pose']) => {
+    if (available) setGesture({sessionId, actor, pose, since: (playback.current?.pausedAt ?? Date.now()) - (playback.current?.pausedMs ?? 0)});
+  };
 
   return {band, perch, rows, top, full, canToggle: available && !covered && timelineHeight > 1,
     setFull(value: boolean) {if (!value || available && !covered) setFullSession(value ? sessionId : undefined);},
-    reactToClick(actor: string) {
-      if (isIdleActor(facts.actors[actor])) setReaction({sessionId, actor, since: Date.now() - (playback.current?.pausedMs ?? 0)});
+    reactToClick(actor: string) {react(actor, 'pet');},
+    reactToCommand(actor: string, text: string) {
+      const pose = critterCommand(text);
+      if (pose) react(actor, pose);
     },
-    hit(x: number, row: number): {kind: 'actor'; id: string} | {kind: 'stage'} | undefined {
+    hit(x: number, row: number): ({kind: 'actor'} & StageHover) | {kind: 'stage'} | undefined {
       if (top === undefined || x < 0 || x >= cols || row < top || row >= top + (full ? rows : stageEdge(geometry))) return undefined;
       const last = painted.current;
-      const id = last?.geometry === geometry && last.y === top ? hitActor(last.frame, geometry, x, row - top) : undefined;
-      if (id) return {kind: 'actor', id};
+      if (last?.geometry === geometry && last.y === top) {
+        const id = hitActor(last.frame, geometry, x, row - top);
+        const actor = last.frame.actors.find(actor => actor.id === id);
+        if (actor) return {kind: 'actor', id: actor.id, look: lookAt(x, actor.x, geometry.spriteCells(actor.art).cols)!};
+      }
       if (full || perchArea && x >= perchArea.x && x < perchArea.right) return {kind: 'stage'};
       return undefined;
     }};

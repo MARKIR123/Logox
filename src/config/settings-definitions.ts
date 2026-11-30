@@ -107,7 +107,7 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     description: 'The troupe perches on the composer by default. Auto hides it after idle time. Off disables the theater.',
     ...uiBacked('theater')},
   {key: 'theaterGraphics', label: 'Theater graphics', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterGraphics, options: theaterGraphicsChoices,
-    description: 'Choose automatic detection, Sixel graphics, or half-block characters for the theater.',
+    description: 'Graphics preference for portrait art. Pixel critters use half-block characters.',
     ...uiBacked('theaterGraphics')},
   {key: 'startPage', label: 'Start page', group: 'splash', kind: 'boolean', default: true,
     description: 'Welcome splash with the emblem on an empty session; off shows plain text.',

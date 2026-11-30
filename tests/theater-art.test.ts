@@ -7,6 +7,8 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import pngjs from 'pngjs';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
+import {critterSchema, loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
+import {composeCritter, critterCommand, critterPose, DOZE_TICKS, lookAt, PET_TICKS, stepCritter} from '../src/tui/theater/critter.js';
 
 const ids = ['logox', 'techne', 'kalon', 'aletheia', 'automa', 'masked'];
 
@@ -68,4 +70,98 @@ test('mask tints are cached separately and replace the robe pixels', () => {
   assert.equal(loadArt('masked', '#123456'), first);
   assert.ok(spriteFrame(first, 'mini', 'idle', 0).pixels.includes('#123456'));
   assert.ok(spriteFrame(second, 'tiny', 'idle', 0).pixels.includes('#abcdef'));
+});
+
+test('critter stamps validate their palette, dimensions and default body', () => {
+  for (const id of ['logox', 'techne', 'kalon', 'aletheia', 'automa']) {
+    const art = loadCritter(id);
+    assert.equal(loadCritter(id), art);
+    assert.ok(critterSchema.safeParse(art).success);
+    assert.ok(!critterSchema.safeParse({...art, width: 1}).success);
+    assert.ok(!critterSchema.safeParse({...art, parts: {...art.parts, eyes: {open: {x: 0, y: 0, rows: ['%']}}}}).success);
+    assert.ok(!critterSchema.safeParse({...art, parts: {eyes: art.parts.eyes}}).success);
+  }
+  assert.throws(() => loadCritter('../logox'), /Invalid critter art id/);
+  assert.equal(loadCritter('logox', '#123456').palette.c, '#123456');
+  assert.deepEqual(Object.keys(loadCritterSymbols()).sort(), ['check', 'cross', 'exclaim', 'heart', 'note', 'question', 'spark', 'sweat', 'z']);
+});
+
+test('critter poses compose independent parts and timed gestures with a stationary foot baseline', () => {
+  const art = loadCritter('logox');
+  const idle = composeCritter(art, 'idle', 0);
+  const breath = composeCritter(art, 'idle', 7);
+  assert.notDeepEqual(breath.pixels, idle.pixels);
+  assert.deepEqual(breath.pixels.slice(-art.width), idle.pixels.slice(-art.width));
+  assert.deepEqual(composeCritter(art, 'idle', 7, {motion: false}), idle);
+  assert.notDeepEqual(composeCritter(art, 'write', 0).pixels, composeCritter(art, 'write', 2).pixels);
+  assert.notDeepEqual(composeCritter(art, 'plan', 0).pixels, composeCritter(art, 'compact', 0).pixels);
+  assert.equal(composeCritter(art, 'faint', 0).symbol, 'spark');
+  assert.equal(composeCritter(art, 'wave', 0).symbol, 'exclaim');
+  assert.equal(composeCritter(art, 'pet', PET_TICKS - 1).symbol, 'heart');
+  assert.deepEqual(composeCritter(art, 'pet', PET_TICKS), idle);
+  assert.deepEqual(composeCritter(art, 'pet', PET_TICKS, {motion: false}), idle);
+  const sparse = critterSchema.parse({...art, parts: {body: art.parts.body, eyes: {open: art.parts.eyes!.open}}});
+  assert.deepEqual(composeCritter(sparse, 'wave', 0).pixels, composeCritter(sparse, 'idle', 0).pixels, 'missing variants fall back to the slot default');
+});
+
+test('looking follows the screen-relative side of the pointer and yields to a blink or sleep', () => {
+  const art = loadCritter('techne');
+  const lookL = lookAt(10, 10, art.width);
+  const lookR = lookAt(25, 10, art.width);
+  assert.equal(lookL, 'lookL');
+  assert.equal(lookR, 'lookR');
+  assert.equal(lookAt(undefined, 10, art.width), undefined);
+  assert.notDeepEqual(composeCritter(art, 'idle', 0, {look: lookL!}).pixels, composeCritter(art, 'idle', 0, {look: lookR!}).pixels);
+  assert.deepEqual(composeCritter(art, 'idle', 0, {look: lookL!, blink: 'closed'}), composeCritter(art, 'idle', 0, {blink: 'closed'}));
+  assert.deepEqual(composeCritter(art, 'doze', 0, {look: lookR!}), composeCritter(art, 'doze', 0));
+});
+
+test('seeded blinks allow a single or double blink and start 2–6 seconds apart', () => {
+  const schedules = Array.from({length: 16}, (_, seed) => stepCritter(undefined, 'idle', 0, seed));
+  for (const double of [false, true]) {
+    const state = schedules.find(state => state.blink?.double === double)!;
+    assert.ok(state?.blink);
+    const start = state.blink.start;
+    assert.ok(start >= 20 && start <= 60);
+    const expected = double ? ['half', 'closed', 'half', undefined, 'half', 'closed', 'half'] : ['half', 'closed', 'half'];
+    const eyes = expected.map((_, offset) => stepCritter(state, 'idle', start + offset, 0).eyes);
+    assert.deepEqual(eyes, expected);
+    assert.equal(stepCritter(state, 'idle', start - 1, 0).eyes, undefined);
+    const end = start + expected.length;
+    const next = stepCritter(state, 'idle', end, 0);
+    assert.ok(next.blink!.start - end >= 20 && next.blink!.start - end <= 60);
+    assert.deepEqual(stepCritter(state, 'idle', end, 0), next);
+  }
+});
+
+test('dozing begins after 45 seconds of idle and activity resets its countdown', () => {
+  const idle = stepCritter(undefined, 'idle', 20, 1);
+  const sleepy = stepCritter(idle, 'idle', 20 + DOZE_TICKS - 1, 1);
+  assert.equal(sleepy.pose, 'idle');
+  const asleep = stepCritter(sleepy, 'idle', 20 + DOZE_TICKS, 1);
+  assert.equal(asleep.pose, 'doze');
+  assert.equal(composeCritter(loadCritter('kalon'), asleep.pose, 0).symbol, 'z');
+  const wake = stepCritter(asleep, 'read', 21 + DOZE_TICKS, 1);
+  assert.equal(wake.pose, 'read');
+  assert.equal(wake.idleSince, undefined);
+  const rested = stepCritter(wake, 'idle', 25 + DOZE_TICKS, 1);
+  assert.equal(rested.idleSince, 25 + DOZE_TICKS);
+  assert.equal(rested.pose, 'idle');
+});
+
+test('director cues and streaming facts select critter poses and slash commands select props', () => {
+  assert.equal(critterPose('logox', 'idle', {kind: 'assign', actors: ['kalon']}, undefined), 'letter');
+  assert.equal(critterPose('kalon', 'idle', {kind: 'letter', from: 'kalon', to: 'logox'}, undefined), 'letter');
+  assert.equal(critterPose('kalon', 'hold-report', undefined, undefined), 'report');
+  assert.equal(critterPose('logox', 'nod', undefined, undefined), 'happy');
+  assert.equal(critterPose('logox', 'shake', undefined, undefined), 'worry');
+  assert.equal(critterPose('logox', 'think', undefined, {status: 'running', streaming: true}), 'readAlong');
+  assert.equal(critterPose('logox', 'think', undefined, {status: 'running', command: 'compact'}), 'compact');
+  assert.equal(critterPose('techne', 'work-write', undefined, undefined), 'write');
+  assert.equal(critterPose('techne', 'work-run', undefined, undefined), 'type');
+  assert.equal(critterPose('aletheia', 'work-read', undefined, undefined), 'read');
+  assert.equal(critterPose('aletheia', 'faint', undefined, {status: 'failed'}), 'faint');
+  assert.equal(critterCommand(' /plan summary'), 'plan');
+  assert.equal(critterCommand('/compact'), 'compact');
+  assert.equal(critterCommand('/planning'), undefined);
 });

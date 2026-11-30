@@ -1,10 +1,16 @@
 import {imageGraphics, type EncodeSpec} from '../terminal/image-graphics.js';
+import type {UiSettings} from '../../config/ui-settings.js';
 import {parseHex} from '../terminal/image-raster.js';
 import type {DecodedImage} from '../terminal/image-source.js';
 import type {Placed, SideSegment} from '../terminal/terminal-plane.js';
 import type {Pose} from './director.js';
 import {spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
 import {renderStage, spriteBackground, stagePalette, type SpritePixels} from './render-halfblock.js';
+
+export function theaterUsesSixel(graphics: UiSettings['theaterGraphics']): boolean {
+  if (process.env['LOGOX_THEATER_GRAPHICS'] === 'halfblock' || graphics === 'halfblock') return false;
+  return graphics === 'sixel' || imageGraphics.active && imageGraphics.cellMeasured;
+}
 
 type Sprite = ReturnType<SpritePixels>;
 type Facing = ActorView['facing'];

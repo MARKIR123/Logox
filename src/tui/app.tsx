@@ -78,7 +78,7 @@ import {fileChanges} from './panels/changes-model.js';
 import type {UsageEntry} from './panels/sidebar-pages.js';
 import type {PlanBoard} from '../store/plans.js';
 import {stageFacts} from './theater/facts.js';
-import {useTheater} from './theater/use-theater.js';
+import {useTheater, type StageHover} from './theater/use-theater.js';
 import type {StageFacts} from './theater/director.js';
 
 export interface AppProps {
@@ -184,7 +184,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const [hoveredFoldId, setHoveredFoldId] = useState<string | null>(null);
   const hoveredFoldIdRef = useRef<string | null>(null);
   const [hoveredPill, setHoveredPill] = useState<string | null>(null);
-  const [hoveredStageActor, setHoveredStageActor] = useState<string | null>(null);
+  const [hoveredStageActor, setHoveredStageActor] = useState<StageHover | null>(null);
   const hoveredPillRef = useRef<string | null>(null);
   const [hoveredNotice, setHoveredNotice] = useState<string | null>(null);
   const hoveredNoticeRef = useRef<string | null>(null);
@@ -413,19 +413,19 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight: readingHeight} = screenHeights(heights);
   const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
   const theaterEnabled = Boolean(plane) && !demoScene;
-  const {theater: theaterSetting, theaterGraphics} = uiSettings();
+  const {theater: theaterSetting} = uiSettings();
   const facts = useMemo(() => theaterEnabled && theaterSetting !== 'off'
     ? stageFacts(deferredSnapshot, sessionId, teamStream.get({snapshot: deferredSnapshot, sessionId}), roles) : noStageFacts,
   [deferredSnapshot, sessionId, teamStream, roles, theaterEnabled, theaterSetting]);
   const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
   const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
     cols: timelineWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
-    setting: theaterSetting, graphics: theaterGraphics});
+    setting: theaterSetting});
   const timelineHeight = readingHeight - theater.rows;
   useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, timelineWidth, currentView, sessionId]);
   const footerNote = footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
     width, footerHeight, own, queuedHere, menuHeight, closing, persistent: demoScene ? [] : persistentList, hoveredNotice,
-    ...(theater.top !== undefined && hoveredStageActor ? {theaterHover: {id: hoveredStageActor, fact: facts.actors[hoveredStageActor]}} : {})});
+    ...(theater.top !== undefined && hoveredStageActor ? {theaterHover: {id: hoveredStageActor.id, fact: facts.actors[hoveredStageActor.id]}} : {})});
   const timelineWelcome = theater.full && theater.rows ? undefined : welcome;
   const splash = useSplash({welcome: timelineWelcome, width: timelineWidth, timelineHeight, roles, themeVersion});
   const welcomeUnderPerch = Boolean(timelineWelcome && theater.perch);
@@ -518,7 +518,11 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
     band: theater.band, perch: theater.perch, welcomeRows, planOverlay});
 
-  const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit, onDraft,
+  const submitWithTheater: AppProps['onSubmit'] = (text, source, delivery) => {
+    theater.reactToCommand(source ?? currentView, text);
+    return onSubmit(text, source, delivery);
+  };
+  const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit: submitWithTheater, onDraft,
     onSendPending, onDiscardPending, setComposerMode, setNotice, flash, draftRevisions, historyFor, setDrafts, setAnchor, setDraft, setCompletion, completion,
     editingCustom, setCustomDraft, setScene, focus, setFocus, request, response, changeResponse, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId});
 
@@ -545,7 +549,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     else pasteClipboard(dir, add, (message, tone) => flash(message, 2500, tone));
   }});
   const shell: ShellContext = {
-    store, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
+    store, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
     activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldIds, foldActivityId, cardCursor,
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,

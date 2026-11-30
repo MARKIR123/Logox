@@ -27,7 +27,7 @@ import type {MouseSubscriber} from '../terminal/mouse.js';
 import type {TeamSidebar} from '../panels/use-team-sidebar.js';
 import type {NoticeAction, NoticeBoard, PersistentNotice} from '../../runtime/notices.js';
 import type {NoticeRow} from '../status/notice-line.js';
-import type {useTheater} from '../theater/use-theater.js';
+import type {StageHover, useTheater} from '../theater/use-theater.js';
 
 export type Setter<T> = Dispatch<SetStateAction<T>>;
 type Ref<T> = MutableRefObject<T>;
@@ -148,7 +148,7 @@ export interface ShellContext {
   screenRows: number;
   timelineHeight: number;
   theater: ReturnType<typeof useTheater>;
-  setHoveredStageActor: Setter<string | null>;
+  setHoveredStageActor: Setter<StageHover | null>;
   activityHeight: number;
   questionHeight: number;
   messageRows: readonly Row[];

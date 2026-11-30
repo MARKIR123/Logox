@@ -35,6 +35,7 @@ export interface PlaneSide {
 /** A band below the history. Both its top and its sprite placements use zero-based screen coordinates. */
 export interface PlaneBand {
   readonly y: number; readonly height: number; readonly width: number;
+  readonly frameMs?: number;
   readonly animate: (now: number, motion: boolean) => {
     readonly lines: readonly (readonly SideSegment[])[]; readonly sprites: readonly Placed[]; readonly busy: boolean;
   };
@@ -42,6 +43,7 @@ export interface PlaneBand {
 /** Sparse theater paint over history cells, in absolute screen coordinates. */
 export interface PerchCell extends SideSegment {readonly x: number; readonly y: number}
 export interface PlanePerch {
+  readonly frameMs?: number;
   readonly animate: (now: number, motion: boolean, backgroundAt: (x: number, y: number) => string | undefined) => {
     readonly cells: readonly PerchCell[]; readonly sprites: readonly Placed[]; readonly busy: boolean;
   };
@@ -352,7 +354,9 @@ export class TerminalPlane {
     if (!hasRunning) {
       // A side animation (the team pulse) asks for the animation frame rhythm until it is done.
       if (this.sideBusy || this.bandBusy || this.glowBusy) {
-        this.animationTimer = setTimeout(() => {this.animationTimer = undefined; this.flush();}, this.glowBusy ? 40 : this.frame?.motion === false ? 100 : 80);
+        const stageTick = this.frame?.perch?.frameMs ?? this.frame?.band?.frameMs;
+        const wait = this.glowBusy ? 40 : this.frame?.motion === false ? 100 : this.sideBusy ? 80 : stageTick ?? 80;
+        this.animationTimer = setTimeout(() => {this.animationTimer = undefined; this.flush();}, wait);
         this.animationTimer.unref?.();
         return;
       }

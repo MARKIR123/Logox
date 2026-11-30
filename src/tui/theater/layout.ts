@@ -1,5 +1,6 @@
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
 import type {Pose, StageActor} from './director.js';
+import type {CritterGrid} from './critter.js';
 
 export interface StageGeometry {
   readonly cols: number;
@@ -7,6 +8,7 @@ export interface StageGeometry {
   readonly size: 'perch' | 'full';
   readonly cell: {readonly width: number; readonly height: number};
   readonly spriteCells: (art: string) => {readonly cols: number; readonly rows: number};
+  readonly helperArt?: string;
 }
 
 export interface ActorView {
@@ -17,12 +19,14 @@ export interface ActorView {
   readonly frame: number;
   readonly x: number;
   readonly facing: 1 | -1;
-  readonly mark?: '!' | 'check' | 'cross' | 'wave';
+  readonly mark?: '!' | 'check' | 'cross';
   readonly bubble?: string;
+  readonly sprite?: CritterGrid;
+  readonly symbol?: string;
 }
 
 export interface StageProp {
-  readonly kind: 'card' | 'letter' | 'helper';
+  readonly kind: 'card' | 'letter' | 'helper' | 'overflow';
   readonly x: number;
   readonly y: number;
   readonly color: string;
@@ -35,6 +39,7 @@ export interface StageFrame {
   readonly spotlight?: {readonly actor: string; readonly x: number; readonly width: number};
   readonly nameplate?: {readonly actor: string; readonly text: string};
   readonly props: readonly StageProp[];
+  readonly helpers?: readonly ActorView[];
   readonly hidden: number;
   readonly caption?: string;
 }
@@ -42,7 +47,6 @@ export interface StageFrame {
 const SLOT_GAP = 2;
 const DIRECTOR_COLUMN = 0.45;
 
-export const PERCH_SPRITE_ROWS = 7;
 const PERCH_MARGIN = 2;
 export const THEATER_IDLE_MS = 8000;
 

@@ -1,0 +1,141 @@
+import {DIRECTOR_ID} from '../../runtime/director-id.js';
+import {defaultPart, partSlots, type CritterArt, type CritterSymbol, type PartSlot} from './critter-art.js';
+import type {ActorFact, Cue, Pose} from './director.js';
+
+type Eye = 'open' | 'half' | 'closed' | 'happy' | 'wide' | 'squint' | 'lookL' | 'lookR';
+type Look = Extract<Eye, 'lookL' | 'lookR'>;
+type Variants = Partial<Record<PartSlot, string>>;
+interface Frame {
+  readonly ticks: number;
+  readonly parts?: Variants;
+  readonly dx?: number;
+  readonly dy?: number;
+  readonly symbol?: CritterSymbol;
+}
+interface Recipe {readonly loop: boolean; readonly frames: readonly Frame[]}
+
+/** Non-looping gestures return to idle after the last frame. A one-frame loop holds a pose. */
+const recipes = {
+  idle: {loop: true, frames: [{ticks: 7}, {ticks: 6, dy: -1}]},
+  think: {loop: true, frames: [{ticks: 9, parts: {eyes: 'squint', armR: 'front'}, symbol: 'question'}, {ticks: 5, parts: {armR: 'front'}}]},
+  readAlong: {loop: true, frames: [{ticks: 4, parts: {eyes: 'lookL', armR: 'front'}}, {ticks: 4, parts: {eyes: 'lookR', armR: 'front'}}]},
+  write: {loop: true, frames: [{ticks: 2, parts: {armR: 'write1', prop: 'work'}}, {ticks: 2, dy: -1, parts: {armR: 'write2', prop: 'work'}}]},
+  type: {loop: true, frames: [{ticks: 2, parts: {armL: 'front', armR: 'write1', prop: 'keyboard'}}, {ticks: 2, parts: {armL: 'write2', armR: 'front', prop: 'keyboard'}}]},
+  read: {loop: true, frames: [{ticks: 7, parts: {armR: 'front', eyes: 'lookL', prop: 'book'}}, {ticks: 7, parts: {armR: 'front', eyes: 'lookR', prop: 'book'}}]},
+  letter: {loop: true, frames: [{ticks: 3, parts: {armR: 'up', prop: 'letter'}, symbol: 'note'}, {ticks: 3, parts: {armR: 'front', prop: 'letter'}, symbol: 'note'}]},
+  report: {loop: true, frames: [{ticks: 5, parts: {armR: 'front', prop: 'report'}, symbol: 'note'}]},
+  salute: {loop: true, frames: [{ticks: 5, parts: {armR: 'up', eyes: 'happy'}}, {ticks: 5, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}}]},
+  happy: {loop: true, frames: [{ticks: 4, dy: 1, parts: {eyes: 'happy', legs: 'crouch', mouth: 'smile'}, symbol: 'spark'},
+    {ticks: 4, dy: -1, parts: {eyes: 'happy', mouth: 'smile'}, symbol: 'heart'}]},
+  worry: {loop: true, frames: [{ticks: 5, parts: {eyes: 'wide', mouth: 'sad'}, symbol: 'sweat'}, {ticks: 5, parts: {eyes: 'squint', mouth: 'sad'}}]},
+  faint: {loop: true, frames: [{ticks: 3, dx: -1, dy: 1, parts: {eyes: 'closed', mouth: 'sad', legs: 'tuck'}, symbol: 'spark'},
+    {ticks: 5, dy: 1, parts: {eyes: 'closed', mouth: 'sad', legs: 'tuck'}, symbol: 'cross'}]},
+  wave: {loop: true, frames: [{ticks: 3, parts: {armR: 'wave1', eyes: 'wide'}, symbol: 'exclaim'}, {ticks: 3, parts: {armR: 'wave2', eyes: 'wide'}, symbol: 'exclaim'}]},
+  doze: {loop: true, frames: [{ticks: 9, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}, symbol: 'z'},
+    {ticks: 7, parts: {eyes: 'closed'}}, {ticks: 7, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}, symbol: 'z'}]},
+  pet: {loop: false, frames: [{ticks: 4, dy: 1, parts: {eyes: 'happy', legs: 'crouch', mouth: 'smile'}, symbol: 'heart'},
+    {ticks: 6, dy: -1, parts: {eyes: 'happy', armR: 'up', mouth: 'smile'}, symbol: 'heart'}]},
+  plan: {loop: true, frames: [{ticks: 5, parts: {armR: 'front', prop: 'blueprint'}, symbol: 'note'}]},
+  compact: {loop: true, frames: [{ticks: 6, parts: {armR: 'up', prop: 'cloud'}, symbol: 'spark'}, {ticks: 5, parts: {armR: 'front', prop: 'cloud'}}]},
+} satisfies Record<string, Recipe>;
+
+export type CritterPose = keyof typeof recipes;
+export interface CritterGrid {
+  readonly width: number;
+  readonly height: number;
+  readonly pixels: readonly (string | null)[];
+  readonly symbol?: CritterSymbol;
+}
+export interface CritterOverlays {readonly motion?: boolean; readonly look?: Look; readonly blink?: Eye}
+export const CRITTER_TICK_MS = 100;
+export const DOZE_TICKS = 450;
+export const PET_TICKS = 10;
+
+function poseFrame(pose: CritterPose, tick: number, motion: boolean): Frame {
+  const {loop, frames}: Recipe = recipes[pose];
+  const length = frames.reduce((sum, frame) => sum + frame.ticks, 0);
+  let offset = Number.isFinite(tick) ? Math.max(0, Math.floor(tick)) : 0;
+  if (!loop && offset >= length) return poseFrame('idle', offset - length, motion);
+  if (!motion) return frames[0]!;
+  offset %= length;
+  for (const frame of frames) {
+    if (offset < frame.ticks) return frame;
+    offset -= frame.ticks;
+  }
+  return frames[0]!;
+}
+
+export function composeCritter(art: CritterArt, pose: CritterPose, tick: number, overlays: CritterOverlays = {}): CritterGrid {
+  const {width, height, palette, parts} = art;
+  const frame = poseFrame(pose, tick, overlays.motion !== false);
+  const pixels = new Array<string | null>(width * height).fill(null);
+  const eyes = (overlays.motion !== false && overlays.blink) || (pose !== 'doze' && pose !== 'faint' && pose !== 'pet' && overlays.look);
+  for (const slot of partSlots) {
+    const variant = (slot === 'eyes' && eyes) || frame.parts?.[slot] || defaultPart[slot];
+    const variants = parts[slot];
+    const part = variants && (Object.hasOwn(variants, variant) ? variants[variant] : variants[defaultPart[slot]]);
+    if (!part) continue;
+    const moves = slot !== 'legs' && overlays.motion !== false;
+    const x0 = part.x + (moves ? frame.dx ?? 0 : 0), y0 = part.y + (moves ? frame.dy ?? 0 : 0);
+    for (const [y, row] of part.rows.entries()) for (const [x, glyph] of [...row].entries()) {
+      const dx = x0 + x, dy = y0 + y;
+      if (glyph !== '.' && dx >= 0 && dx < width && dy >= 0 && dy < height) pixels[dy * width + dx] = palette[glyph]!;
+    }
+  }
+  return {width, height, pixels, ...(frame.symbol && {symbol: frame.symbol})};
+}
+
+const poseMap: Readonly<Record<Pose, CritterPose>> = {
+  idle: 'idle', walk: 'idle', 'work-read': 'read', 'work-write': 'write', 'work-run': 'type', 'work-browse': 'read',
+  think: 'think', wave: 'wave', faint: 'faint', doze: 'worry', 'hold-report': 'report', bow: 'salute',
+  'cane-raise': 'letter', nod: 'happy', shake: 'worry', curtain: 'salute',
+};
+
+export function critterPose(id: string, pose: Pose, cue: Cue | undefined, fact: ActorFact | undefined): CritterPose {
+  if (pose === 'faint' || pose === 'wave') return pose;
+  if (fact?.command === 'compact' && fact.status === 'running') return 'compact';
+  if ((id === DIRECTOR_ID && (cue?.kind === 'assign' || cue?.kind === 'handoff')) || (cue?.kind === 'letter' && cue.from === id)) return 'letter';
+  if (pose === 'think' && fact?.streaming) return 'readAlong';
+  return poseMap[pose];
+}
+
+export function critterCommand(text: string): 'plan' | 'compact' | undefined {
+  const command = text.trim().split(/\s+/, 1)[0];
+  if (command === '/plan') return 'plan';
+  if (command === '/compact') return 'compact';
+}
+
+export function lookAt(pointer: number | undefined, x: number, width: number): Look | undefined {
+  return pointer === undefined ? undefined : pointer < x + width / 2 ? 'lookL' : 'lookR';
+}
+
+interface Blink {readonly start: number; readonly double: boolean; readonly seed: number}
+const nextRandom = (seed: number): number => (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+function nextBlink(after: number, seed: number): Blink {
+  const delay = nextRandom(seed), choice = nextRandom(delay);
+  return {start: after + 20 + delay % 41, double: (choice >>> 28) < 4, seed: choice};
+}
+const singleEyes = ['half', 'closed', 'half'] as const;
+const doubleEyes = [...singleEyes, undefined, ...singleEyes] as const;
+
+export interface CritterClock {
+  readonly pose: CritterPose;
+  readonly since: number;
+  readonly idleSince?: number;
+  readonly blink?: Blink;
+  readonly eyes?: Eye;
+}
+export function stepCritter(previous: CritterClock | undefined, base: CritterPose, tick: number, seed: number): CritterClock {
+  const idleSince = base === 'idle' ? previous?.idleSince ?? tick : tick;
+  const pose = base === 'idle' && tick - idleSince >= DOZE_TICKS ? 'doze' : base;
+  const since = previous?.pose === pose ? previous.since : tick;
+  if (pose !== 'idle') return {pose, since, ...(base === 'idle' && {idleSince})};
+  let blink = previous?.blink ?? nextBlink(since, seed ^ since);
+  let sequence = blink.double ? doubleEyes : singleEyes;
+  while (tick >= blink.start + sequence.length) {
+    blink = nextBlink(blink.start + sequence.length, blink.seed);
+    sequence = blink.double ? doubleEyes : singleEyes;
+  }
+  const eyes = sequence[tick - blink.start];
+  return {pose, since, idleSince, blink, ...(eyes && {eyes})};
+}

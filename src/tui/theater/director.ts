@@ -20,6 +20,8 @@ export interface ActorFact {
   readonly tool?: ToolClass;
   readonly activityId?: string;
   readonly label?: string;
+  readonly streaming?: boolean;
+  readonly command?: 'compact';
 }
 
 export interface StageFacts {
@@ -338,21 +340,25 @@ function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeom
   if (!state.helpers?.size && cue?.kind !== 'helpers') return props;
   const helpers: StageProp[] = [];
   const helperColor = facts.roster.find(actor => actor.art === 'automa')?.color ?? defaultPalette.automa;
+  const helper = geometry.helperArt ? geometry.spriteCells(geometry.helperArt) : {cols: 1, rows: 1};
   const occupied = new Set<number>();
   for (const actor of actors) {
     const end = Math.min(geometry.cols, actor.x + geometry.spriteCells(actor.art).cols);
     for (let x = Math.max(0, actor.x); x < end; x += 1) occupied.add(x);
   }
   let totalHelpers = 0;
+  let firstDispatcher: PropAnchor | undefined;
   for (const [actor, anchor] of anchors) {
     const count = state.helpers?.get(actor)?.size ?? (cue?.kind === 'helpers' && cue.actor === actor ? cue.count : 0);
+    if (count) firstDispatcher ??= anchor;
     totalHelpers += count;
     let remaining = count;
     for (let distance = 0; distance < geometry.cols && remaining > 0 && helpers.length < HELPER_CAP; distance += 1) {
       for (const x of [anchor.x + distance, anchor.x - distance]) {
-        if (x < 0 || x >= geometry.cols || occupied.has(x)) continue;
+        if (x < 0 || x + helper.cols > geometry.cols || helper.rows >= stageEdge(geometry) ||
+            Array.from({length: helper.cols}, (_, column) => x + column).some(column => occupied.has(column))) continue;
         helpers.push({kind: 'helper', x, y: stageEdge(geometry), color: helperColor});
-        occupied.add(x);
+        for (let column = x; column < x + helper.cols; column++) occupied.add(column);
         remaining -= 1;
         if (!remaining || helpers.length === HELPER_CAP) break;
       }
@@ -360,14 +366,13 @@ function stageProps(state: DirectorState, facts: StageFacts, geometry: StageGeom
   }
   const last = helpers.at(-1);
   if (last && totalHelpers > helpers.length) helpers[helpers.length - 1] = {...last, overflow: totalHelpers - helpers.length};
+  if (!last && firstDispatcher && geometry.helperArt) {
+    helpers.push({kind: 'overflow', x: firstDispatcher.x, y: firstDispatcher.y, color: helperColor, overflow: totalHelpers});
+  }
   return [...props, ...helpers];
 }
 
-export const WAVE_MS = 800;
-export interface StageReaction {readonly actor: string; readonly since: number}
-
-export function stageFrame(state: DirectorState, facts: StageFacts, geometry: StageGeometry, now: number, motion: boolean,
-  hovered?: string, reaction?: StageReaction): StageFrame {
+export function stageFrame(state: DirectorState, facts: StageFacts, geometry: StageGeometry, now: number, motion: boolean, hovered?: string): StageFrame {
   const {placed, hidden} = slots(facts.roster, geometry);
   const {playing} = state;
   const cue = playing?.cue;
@@ -384,13 +389,12 @@ export function stageFrame(state: DirectorState, facts: StageFacts, geometry: St
     const live = state.onStage[actor.id];
     if (!live || !Object.hasOwn(state.onStage, actor.id)) continue;
     const left = target < (directorX ?? geometry.cols * 0.45);
-    const reacting = reaction?.actor === actor.id && now - reaction.since < WAVE_MS && isIdleActor(facts.actors[actor.id]);
-    const mark: ActorView['mark'] = reacting ? 'wave' : live.pose === 'wave' ? '!' : live.pose === 'faint' ? 'cross' :
+    const mark: ActorView['mark'] = live.pose === 'wave' ? '!' : live.pose === 'faint' ? 'cross' :
       cue?.kind === 'accept' && subject === actor.id ? cue.verdict === 'done' ? 'check' : 'cross' : undefined;
     let facing: ActorView['facing'] = left || actor.id === DIRECTOR_ID ? 1 : -1;
     if (actor.id === DIRECTOR_ID && cue?.kind === 'accept' && Object.hasOwn(placed, cue.actor)) facing = placed[cue.actor]! < target ? -1 : 1;
-    actors.push({id: actor.id, art: actor.art, color: actor.color, pose: reacting ? 'wave' : live.pose, x: target, facing,
-      frame: motion ? Math.floor(Math.max(0, now - (reacting ? reaction.since : live.since)) / FRAME_MS) : 0,
+    actors.push({id: actor.id, art: actor.art, color: actor.color, pose: live.pose, x: target, facing,
+      frame: motion ? Math.floor(Math.max(0, now - live.since) / FRAME_MS) : 0,
       ...(mark && {mark}), ...(actor.id === DIRECTOR_ID && bubble && {bubble})});
   }
   const subjectActor = facts.roster.find(actor => actor.id === subject);

@@ -48,9 +48,13 @@ export function stageFacts(snapshot: RuntimeSnapshot, sessionId: string, events:
     const activity = selected.get(id);
     if (!activity) return [id, {status: 'idle'}];
     const own = messages.get(activity.activityId) ?? [];
-    const label = liveStatusLine(liveStatus(own)) ?? (activity.stage || undefined);
+    const live = liveStatus(own);
+    const label = liveStatusLine(live) ?? (activity.stage || undefined);
+    const streaming = live?.activity === 'Replying' || own.some(message => message.kind === 'thinking' && message.step?.state === 'running' && message.step.drafting);
+    const compaction = activity.title === 'Compact' && activity.stage === 'Compacting context';
     return [id, {status: activity.status, activityId: activity.activityId,
-      ...(activity.status === 'running' && {tool: toolClass(own)}), ...(label && {label})}];
+      ...(activity.status === 'running' && {tool: toolClass(own), ...(streaming && {streaming}), ...(compaction && {command: 'compact' as const})}),
+      ...(label && {label})}];
   }));
   return {roster, actors, events};
 }

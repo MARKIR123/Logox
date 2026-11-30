@@ -9,7 +9,8 @@ import {App} from '../src/tui/app.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {stageFacts} from '../src/tui/theater/facts.js';
 import {theaterVisible} from '../src/tui/theater/layout.js';
-import {theaterUsesSixel} from '../src/tui/theater/use-theater.js';
+import {theaterUsesSixel} from '../src/tui/theater/render-sixel.js';
+import {loadCritterSymbols} from '../src/tui/theater/critter-art.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -70,7 +71,7 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
   const previous = uiSettings();
   const {theater} = uiPreferencesSchema.parse({});
   assert.equal(theater, 'always');
-  applyUiSettings({theater, theaterGraphics: 'halfblock', startPage: false});
+  applyUiSettings({theater, theaterGraphics: 'sixel', startPage: false});
   const store = new RuntimeStore(), sessionId = 'theater-app';
   store.system({id: 'welcome', sessionId, ownerId: 'logox', text: 'Welcome to Logox', time: Date.now(), presentation: 'welcome'});
   const input = new Input(), output = new TerminalScreen();
@@ -100,6 +101,7 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     await act(async () => {
       for (let i = 0; i < 42; i++) store.message(sessionId, 'logox', 'user', `Line ${i.toString().padStart(2, '0')}`);
       store.message(sessionId, 'techne', 'assistant', 'Techne window');
+      store.message(sessionId, 'aletheia', 'assistant', 'Aletheia window');
       await app!.waitUntilRenderFlush();
     });
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the timeline'});
@@ -111,14 +113,15 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     await send('\x7f'.repeat(20));
     await waitFor(spriteRows, rows => rows.at(-1) === feet, {label: 'the perch follows the composer back down'});
     await click(techneX, spriteRows().at(-1)!);
-    await waitFor(screen, text => text.includes('Techne window') && text.includes('∿'), {label: 'the actor window and wave'});
-    await waitFor(screen, text => !text.includes('∿'), {label: 'the wave returns to idle'});
+    const heart = loadCritterSymbols().heart;
+    await waitFor(screen, text => text.includes('Techne window') && text.includes(heart), {label: 'the actor window and pet reaction'});
+    await waitFor(screen, text => !text.includes(heart), {label: 'the pet reaction returns to idle'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the Logox window'});
-    await click(84, spriteRows().at(-1)!);
-    await waitFor(screen, text => !text.includes('Line 41') && spriteRows().length > 0, {label: 'full theater opens on empty space'});
-    await click(80, spriteRows().at(-1)!);
-    await waitFor(screen, text => text.includes('Techne window'), {label: 'the full theater opens the actor window'});
+    await click(78, spriteRows().at(-1)!);
+    await waitFor(screen, text => text.includes('Logox · idle') && !text.includes('Line 41'), {label: 'full theater opens on empty space'});
+    await click(20, spriteRows().at(-1)!);
+    await waitFor(screen, text => text.includes('Aletheia window'), {label: 'the full theater opens the actor window'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'back to the Logox window'});
     await send('\x19');

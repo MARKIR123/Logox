@@ -50,10 +50,10 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
       column += width;
     }
   };
-  const bounds = frame.actors.map(actor => ({actor, ...geometry.spriteCells(actor.art), top: spriteTop(geometry, actor.art)}));
+  const bounds = [...frame.actors, ...frame.helpers ?? []].map(actor => ({actor, ...geometry.spriteCells(actor.art), top: spriteTop(geometry, actor.art)}));
   for (const {actor, cols: w, rows: h, top} of bounds) {
     if (actor.x >= cols || actor.x + w <= 0 || h <= 0 || w <= 0) continue;
-    const sprite = pixels?.(actor.art, actor.pose, actor.frame);
+    const sprite = actor.sprite ?? pixels?.(actor.art, actor.pose, actor.frame);
     const bg = spriteBackground(frame, actor.id, colors);
     for (let y = Math.max(1, top); y < edge; y++) {
       const line = lines[y]!, sy = y - top;
@@ -62,6 +62,10 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
         const col = actor.facing === 1 ? x - actor.x : w - 1 - (x - actor.x);
         const px = Math.floor((col + 0.5) * sprite.width / w);
         const sample = (half: number) => {
+          if (actor.sprite && transparent) {
+            const py = 2 * sy + half - (2 * h - sprite.height);
+            return py < 0 ? null : sprite.pixels[py * sprite.width + px];
+          }
           // Align the last half block to the feet even when a large sprite is downsampled.
           const py = half === 1 && y === edge - 1 ? sprite.height - 1 : Math.floor((2 * sy + half + 0.5) * sprite.height / (2 * h));
           return sprite.pixels[py * sprite.width + px];
@@ -82,7 +86,7 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
   // Props over a full-height actor use the row above its head so a Sixel rectangle cannot cover them.
   for (const prop of frame.props) {
     const glyph = prop.kind === 'card' ? '▤' : prop.kind === 'letter' ? '✉' : '♟';
-    const text = glyph + (prop.overflow ? '+' + prop.overflow : '');
+    const text = (prop.kind === 'overflow' ? '' : glyph) + (prop.overflow ? '+' + prop.overflow : '');
     let y = transparent ? Math.min(prop.y, edge - 1) : prop.y;
     for (const {actor, cols: w, top} of bounds) {
       if (y < edge && prop.x < actor.x + w && prop.x + stringWidth(text) > actor.x) y = Math.min(y, top - 1);
@@ -90,8 +94,10 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
     label(text, prop.x, Math.max(0, y), prop.color);
   }
   for (const {actor, cols: w, top} of bounds) {
-    if (actor.mark && (actor.mark === 'wave' || actor.id !== frame.nameplate?.actor) && actor.x + w > 0 && actor.x < cols) {
-      const glyph = {check: '✓', cross: '×', wave: '∿', '!': '!'}[actor.mark];
+    if (actor.symbol && actor.x + w > 0 && actor.x < cols) {
+      label(actor.symbol, actor.x + w - 1, Math.max(0, top - 1), actor.color);
+    } else if (actor.mark && actor.id !== frame.nameplate?.actor && actor.x + w > 0 && actor.x < cols) {
+      const glyph = {check: '✓', cross: '×', '!': '!'}[actor.mark];
       label(glyph, actor.x + Math.floor(w / 2), Math.max(0, top - 1), actor.color);
     }
   }
@@ -149,6 +155,6 @@ export function renderPerch(frame: StageFrame, geometry: StageGeometry, y: numbe
     cell.text && (cell.text !== ' ' || cell.color !== undefined) ? [{...cell, x, y: y + row}] : []));
 }
 
-export function renderHalfBlock(frame: StageFrame, geometry: StageGeometry, colors: StagePalette, pixels: SpritePixels): (readonly SideSegment[])[] {
+export function renderHalfBlock(frame: StageFrame, geometry: StageGeometry, colors: StagePalette, pixels?: SpritePixels): (readonly SideSegment[])[] {
   return renderStage(frame, geometry, colors, pixels);
 }
