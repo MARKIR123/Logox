@@ -1,0 +1,94 @@
+{
+  "id": "techne",
+  "width": 12,
+  "height": 12,
+  "palette": {
+    "c": "#e5c07b",
+    "k": "#32314e",
+    "a": "#f8dea2",
+    "b": "#f5deb3",
+    "d": "#c49a70",
+    "e": "#7f5e6b",
+    "f": "#c69865",
+    "i": "#505271",
+    "j": "#8696ae",
+    "l": "#e4edec",
+    "m": "#a9c9dc",
+    "n": "#f2edf3",
+    "o": "#799c94",
+    "p": "#e8c59e",
+    "r": "#e5afbb",
+    "s": "#a597ab",
+    "t": "#7389a3",
+    "u": "#68658b",
+    "w": "#bfb5d2",
+    "x": "#f2e6db",
+    "z": "#cc83a6",
+    "A": "#78a995",
+    "B": "#728fbc"
+  },
+  "parts": {
+    "body": {
+      "base": {"x": 1, "y": 1, "rows": ["....aa...", "...ccc...", "..ccccc..", ".cccccdd.", "ccabbbccd", "ccbbbbbdd", ".ccbbbddd", ".cceffed.", "..eeeeed.", "...cdd..."]},
+      "carried": {"x": 1, "y": 0, "rows": ["....aa...", "...ccc...", "..ccccc..", ".cccccdd.", "ccabbbccd", "ccbbbbbdd", ".ccbbbddd", ".cceffed.", "..eeeeed."]}
+    },
+    "hat": {
+      "base": {"x": 2, "y": 2, "rows": [".i...i.", "ilijili", ".jm.mj."]},
+      "carried": {"x": 2, "y": 1, "rows": [".i...i.", "ilijili", ".jm.mj."]}
+    },
+    "eyes": {
+      "open": {"x": 3, "y": 6, "rows": ["kk.kk", "no.no"]},
+      "half": {"x": 3, "y": 6, "rows": ["kk.kk", ".o..o"]},
+      "closed": {"x": 3, "y": 7, "rows": ["kk.kk"]},
+      "happy": {"x": 3, "y": 6, "rows": ["kk.kk", "k..k."]},
+      "wide": {"x": 3, "y": 5, "rows": ["kk.kk", "kn.kn", "ko.ko"]},
+      "squint": {"x": 3, "y": 7, "rows": ["ko.ko"]},
+      "lookL": {"x": 3, "y": 6, "rows": ["nk.nk", "ok.ok"]},
+      "lookR": {"x": 3, "y": 6, "rows": ["kn.kn", "ko.ko"]},
+      "carried": {"x": 3, "y": 4, "rows": ["kk.kk", "kn.kn", "ko.ko"]}
+    },
+    "mouth": {
+      "neutral": {"x": 5, "y": 8, "rows": ["p"]},
+      "smile": {"x": 4, "y": 8, "rows": ["r.r", ".r."]},
+      "sad": {"x": 4, "y": 8, "rows": [".s.", "s.s"]},
+      "carried": {"x": 5, "y": 7, "rows": ["p"]}
+    },
+    "legs": {
+      "stand": {"x": 3, "y": 10, "rows": ["cc..cc", "dd..dd"]},
+      "crouch": {"x": 2, "y": 11, "rows": ["ddd..ddd"]},
+      "walkA": {"x": 2, "y": 9, "rows": ["cc.....", "dd...cc", ".....dd"]},
+      "walkB": {"x": 3, "y": 9, "rows": [".....cc", "cc...dd", "dd....."]},
+      "tuck": {"x": 4, "y": 11, "rows": ["d..d"]},
+      "carried": {"x": 3, "y": 8, "rows": ["c....c", "c....c", "d....d", "d....d"]}
+    },
+    "armL": {
+      "rest": {"x": 0, "y": 7, "rows": [".c", "ac", ".c"]},
+      "up": {"x": 0, "y": 4, "rows": ["a..", "cc.", ".c.", "..c"]},
+      "wave1": {"x": 0, "y": 0, "rows": ["a..", "ac.", ".c.", ".c.", ".cc", "..c", "..c", "..c"]},
+      "wave2": {"x": 0, "y": 0, "rows": [".a.", "ac.", ".c.", ".cc", "..c", "..c", "..c"]},
+      "front": {"x": 1, "y": 8, "rows": ["ac", ".c"]},
+      "write1": {"x": 0, "y": 7, "rows": [".c", "ac", ".a"]},
+      "write2": {"x": 1, "y": 8, "rows": ["ca", ".c"]},
+      "carried": {"x": 1, "y": 7, "rows": ["c.", "ca", ".c"]}
+    },
+    "armR": {
+      "rest": {"x": 9, "y": 7, "rows": ["c.", "ca", "c."]},
+      "up": {"x": 8, "y": 4, "rows": ["..a", ".cc", ".c.", "c.."]},
+      "wave1": {"x": 9, "y": 0, "rows": ["..a", ".ca", ".c.", ".c.", "cc.", "c..", "c..", "c.."]},
+      "wave2": {"x": 9, "y": 0, "rows": [".a.", ".ca", ".c.", "cc.", "c..", "c..", "c.."]},
+      "front": {"x": 8, "y": 8, "rows": ["ca", "c."]},
+      "write1": {"x": 9, "y": 7, "rows": ["c.", "ca", "a."]},
+      "write2": {"x": 8, "y": 8, "rows": ["ac", "c."]},
+      "carried": {"x": 8, "y": 7, "rows": [".c", "ac", "c."]}
+    },
+    "prop": {
+      "work": {"x": 8, "y": 5, "rows": ["t.t", "jlj", ".j.", ".t.", ".j."]},
+      "keyboard": {"x": 2, "y": 9, "rows": [".uuuuu.", "wuwuwuw", ".uuuuu."]},
+      "book": {"x": 2, "y": 8, "rows": [".xx.xx.", "xxwxwxx", ".xwxxx."]},
+      "letter": {"x": 6, "y": 7, "rows": ["xxxxx", "xwwwx", "xxzxx", "xxxxx"]},
+      "report": {"x": 7, "y": 7, "rows": [".xxx", "xxxw", "xAxw", "xxxw"]},
+      "blueprint": {"x": 3, "y": 7, "rows": ["BBBBB", "BwwwB", "BwBwB", "BBBBB"]},
+      "cloud": {"x": 6, "y": 7, "rows": ["..x..", ".xxx.", "xxxxw", ".www."]}
+    }
+  }
+}

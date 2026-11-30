@@ -1,0 +1,126 @@
+{
+  "note": {
+    "glyph": "♪",
+    "palette": {
+      "p": "#c3b2ed",
+      "h": "#e6d6fd"
+    },
+    "rows": [
+      "..hh.",
+      "..p.p",
+      "..p..",
+      ".pp..",
+      ".pp.."
+    ]
+  },
+  "sweat": {
+    "glyph": "♦",
+    "palette": {
+      "p": "#92cde5",
+      "h": "#d9f3fa"
+    },
+    "rows": [
+      ".p.",
+      ".p.",
+      "php",
+      "hpp",
+      ".p."
+    ]
+  },
+  "z": {
+    "glyph": "ᶻ",
+    "palette": {
+      "p": "#bfb5f1",
+      "h": "#ddd1fa"
+    },
+    "rows": [
+      "hhhp",
+      "..p.",
+      ".p..",
+      "p...",
+      "pppp"
+    ]
+  },
+  "heart": {
+    "glyph": "♥",
+    "palette": {
+      "p": "#efa3c7",
+      "h": "#fad0e3"
+    },
+    "rows": [
+      ".h.p.",
+      "hpppp",
+      ".ppp.",
+      "..p.."
+    ]
+  },
+  "spark": {
+    "glyph": "✦",
+    "palette": {
+      "p": "#f3ce7f",
+      "h": "#fff0c3"
+    },
+    "rows": [
+      "..p..",
+      "..h..",
+      "phhhp",
+      "..h..",
+      "..p.."
+    ]
+  },
+  "question": {
+    "glyph": "?",
+    "palette": {
+      "p": "#e8b5e9",
+      "h": "#f8def8"
+    },
+    "rows": [
+      ".hh.",
+      "p..p",
+      "..p.",
+      "....",
+      "..p."
+    ]
+  },
+  "exclaim": {
+    "glyph": "!",
+    "palette": {
+      "p": "#f4bc84",
+      "h": "#ffe3bb"
+    },
+    "rows": [
+      ".h.",
+      ".p.",
+      ".p.",
+      "...",
+      ".p."
+    ]
+  },
+  "check": {
+    "glyph": "✓",
+    "palette": {
+      "p": "#a1dec1",
+      "h": "#d7f6df"
+    },
+    "rows": [
+      "....h",
+      "...p.",
+      "p.p..",
+      ".p..."
+    ]
+  },
+  "cross": {
+    "glyph": "×",
+    "palette": {
+      "p": "#efa6af",
+      "h": "#f6c7c9"
+    },
+    "rows": [
+      "h...p",
+      ".p.p.",
+      "..p..",
+      ".p.p.",
+      "p...p"
+    ]
+  }
+}
