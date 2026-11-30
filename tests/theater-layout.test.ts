@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initialDirector, stageFrame, stepDirector, type Cue, type DirectorState, type StageFacts} from '../src/tui/theater/director.js';
-import {BUBBLES, hitActor, perchLayout, slots, spriteTop, stageEdge, type StageGeometry} from '../src/tui/theater/layout.js';
+import {BUBBLES, critterScale, hitActor, perchLayout, slots, spriteFootprint, spriteTop, stageEdge, type StageGeometry} from '../src/tui/theater/layout.js';
 import {animateDrop, carriedBox, dropCritter, moveCritter, placeCritters, pressCritter, type CritterBox} from '../src/tui/theater/critter-drag.js';
 
 const roster = [
@@ -92,6 +92,29 @@ test('slots hide what does not fit and count it', () => {
   assert.deepEqual(slots(roster, narrow), {placed: {logox: 13, techne: 2}, hidden: 2});
   assert.equal(stageFrame(initialDirector(facts, since), facts, narrow, since, true).hidden, 2);
   assert.deepEqual(slots(roster, {...geometry, rows: 7}), {placed: {}, hidden: 4});
+});
+
+test('Sixel sizes follow cell height and hit testing uses the rounded screen footprint', () => {
+  const aspect = {width: 18, height: 18};
+  const normal = {width: 10, height: 20};
+  const mode = {size: 'perch' as const, cell: normal, pixelScale: critterScale(normal.height, 'small', 'perch')};
+  assert.equal(mode.pixelScale, 3);
+  assert.equal(critterScale(24, 'small', 'perch'), 4);
+  assert.equal(critterScale(3, 'small', 'perch'), 1);
+  assert.equal(critterScale(20, 'medium', 'perch'), 5);
+  assert.equal(critterScale(20, 'large', 'perch'), 7);
+  assert.equal(critterScale(20, 'small', 'full'), 6);
+  const box = spriteFootprint(aspect, mode);
+  assert.deepEqual(box, {cols: 6, rows: 3});
+  assert.deepEqual(spriteFootprint(aspect, {...mode, cell: {width: 12, height: 24}, pixelScale: 4}), box);
+  const stage = {...mode, cols: 42, rows: 30, spriteCells: () => box};
+  const frame = stageFrame(initialDirector(facts, since), facts, stage, since, false);
+  const actor = frame.actors.find(({id}) => id === 'techne')!;
+  const top = spriteTop(stage, actor.art);
+  assert.equal(hitActor(frame, stage, actor.x + 5, top + 2), actor.id);
+  assert.equal(hitActor(frame, stage, actor.x + 6, top + 2), undefined);
+  assert.equal(hitActor(frame, stage, actor.x, top - 1), undefined);
+  assert.equal(hitActor(frame, stage, actor.x, stageEdge(stage)), undefined);
 });
 
 test('the perch is right aligned, follows the composer hairline, and fits inside the timeline', () => {

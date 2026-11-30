@@ -63,10 +63,11 @@ test('/settings and its legacy alias open the data-driven page, the old two-tab 
     for (const command of ['/settings', '/animations']) {
       await f.open(command);
       const surface = f.app.surfaces.getSnapshot(); assert.equal(surface?.kind, 'settings');
-      assert.ok(surface?.kind === 'settings' && surface.items.length === 22 && surface.pages.map(page => page.id).join() === 'theme,statusbar,permissions,models,shortcuts');
-      assert.deepEqual(surface.items.filter(item => item.key === 'theater' || item.key === 'theaterGraphics')
+      assert.ok(surface?.kind === 'settings' && surface.items.length === 23 && surface.pages.map(page => page.id).join() === 'theme,statusbar,permissions,models,shortcuts');
+      assert.deepEqual(surface.items.filter(item => item.key.startsWith('theater'))
         .map(({key, group, value, options}) => [key, group, value, options]), [
         ['theater', 'appearance', 'always', ['auto', 'always', 'off']], ['theaterGraphics', 'appearance', 'auto', ['auto', 'sixel', 'halfblock']],
+        ['theaterSize', 'appearance', 'small', ['small', 'medium', 'large']],
       ]);
       assert.match(f.text(), /Settings/); assert.match(f.text(), /Theme +logox-dark ›/); assert.doesNotMatch(f.text(), /Theme preset:|Cursor style:|UI animations/);
       await f.key('\x1b'); assert.equal(f.app.surfaces.getSnapshot(), null);

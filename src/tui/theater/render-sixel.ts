@@ -4,8 +4,8 @@ import {parseHex} from '../terminal/image-raster.js';
 import type {DecodedImage} from '../terminal/image-source.js';
 import type {Placed, SideSegment} from '../terminal/terminal-plane.js';
 import type {Pose} from './director.js';
-import {spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
-import {renderStage, spriteBackground, stagePalette, type SpritePixels} from './render-halfblock.js';
+import {actorTop, spriteFootprint, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
+import {renderStage, spriteBackground, stagePalette, type PixelGrid, type PlaceIcon, type SpritePixels} from './render-halfblock.js';
 
 export function theaterUsesSixel(graphics: UiSettings['theaterGraphics']): boolean {
   if (process.env['LOGOX_THEATER_GRAPHICS'] === 'halfblock' || graphics === 'halfblock') return false;
@@ -19,13 +19,13 @@ interface Assets {
   readonly bySprite: WeakMap<Sprite, Views>;
   readonly byPixels: Map<string, Views>;
 }
-const sources = new WeakMap<SpritePixels, Map<string | undefined, Assets>>();
+const sources = new WeakMap<object, Map<string | undefined, Assets>>();
 
 // The director's frame is a clock tick. Looping and held frames must share the same DecodedImage
 // even when the art provider returns a fresh array: imageGraphics keys the encoding by image identity.
-function imageFor(pixels: SpritePixels, sprite: Sprite, facing: Facing, background: string | undefined): DecodedImage {
-  let backgrounds = sources.get(pixels);
-  if (!backgrounds) sources.set(pixels, backgrounds = new Map());
+function imageFor(source: object, sprite: Sprite, facing: Facing, background: string | undefined): DecodedImage {
+  let backgrounds = sources.get(source);
+  if (!backgrounds) sources.set(source, backgrounds = new Map());
   let assets = backgrounds.get(background);
   if (!assets) {
     assets = {bySprite: new WeakMap(), byPixels: new Map()};
@@ -52,6 +52,27 @@ function imageFor(pixels: SpritePixels, sprite: Sprite, facing: Facing, backgrou
   }
   const raster = {width, height, data};
   return views[facing] = {width, height, format: 'png', raster, mip: raster};
+}
+
+/** Collects composed art and the icons accepted by the shared label layout. The art catalogue owns the raster cache. */
+export function critterSixels(frame: StageFrame, geometry: StageGeometry, catalogue: object, background: string): {
+  readonly sprites: Placed[]; readonly placeIcon: PlaceIcon;
+} {
+  const sprites: Placed[] = [];
+  const add = (id: string, x: number, y: number, bitmap: PixelGrid, facing: Facing = 1) => {
+    const scale = geometry.pixelScale;
+    if (scale === undefined) return;
+    const {cols, rows} = spriteFootprint(bitmap, geometry);
+    if (x < 0 || y < 0 || x + cols > geometry.cols || y + rows > stageEdge(geometry)) return;
+    const image = imageFor(catalogue, bitmap, facing, undefined);
+    const outWidth = bitmap.width * scale, outHeight = bitmap.height * scale;
+    sprites.push({id, x, y, cols, rows, spec: {image, crop: {x: 0, y: 0, width: image.width, height: image.height},
+      outWidth, outHeight, bg: background, transparent: true, topPadding: rows * geometry.cell.height - outHeight}});
+  };
+  for (const actor of [...frame.helpers ?? [], ...frame.actors]) if (actor.sprite) {
+    add('critter:' + actor.id, actor.x, actorTop(geometry, actor), actor.sprite, actor.facing);
+  }
+  return {sprites, placeIcon: (actor, x, y, bitmap) => add('critter-icon:' + actor, x, y, bitmap)};
 }
 
 function spriteSpec(image: DecodedImage, cols: number, rows: number, cell: StageGeometry['cell'], bg: string, transparent: boolean): EncodeSpec {

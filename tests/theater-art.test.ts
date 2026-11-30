@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import pngjs from 'pngjs';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
-import {critterSchema, critterSymbolSchema, loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
+import {createCritterCatalogue, critterSchema, critterSymbolSchema, loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
 import {composeCritter, critterCommand, critterPose, DOZE_TICKS, lookAt, PET_TICKS, stepCritter, type CritterPose} from '../src/tui/theater/critter.js';
 
 const ids = ['logox', 'techne', 'kalon', 'aletheia', 'automa', 'masked'];
@@ -96,6 +96,33 @@ test('symbol art validates rectangular palette rows and keeps a glyph fallback',
   assert.ok(!critterSymbolSchema.safeParse({...icon, rows: ['b.']}).success);
   assert.ok(!critterSymbolSchema.safeParse({...icon, palette: {a: 'orange'}}).success);
   assert.ok(!critterSymbolSchema.safeParse({...icon, glyph: '!!'}).success);
+});
+
+test('half-block art chooses mini per actor and falls back only for missing files', async () => {
+  const ids = ['logox', 'techne', 'kalon', 'aletheia', 'automa'];
+  for (const id of ids) {
+    const full = loadCritter(id), mini = loadCritter(id, undefined, 'mini');
+    assert.ok(mini.width < full.width && mini.height < full.height, id);
+  }
+  const miniSymbols = loadCritterSymbols('mini');
+  assert.notDeepEqual(miniSymbols, loadCritterSymbols());
+
+  const root = await mkdtemp(join(tmpdir(), 'logox-mini-'));
+  try {
+    await mkdir(join(root, 'mini'));
+    await writeFile(join(root, 'mini', 'logox.json'), JSON.stringify(loadCritter('logox', undefined, 'mini')));
+    for (const id of ['logox', 'techne']) await writeFile(join(root, id + '.json'), JSON.stringify(loadCritter(id)));
+    const symbols = await readFile(new URL('../src/tui/theater/critters/symbols.json', import.meta.url));
+    await writeFile(join(root, 'symbols.json'), symbols);
+    const fixture = createCritterCatalogue(pathToFileURL(root + '/'));
+    assert.deepEqual(fixture.loadCritter('logox', undefined, 'mini'), loadCritter('logox', undefined, 'mini'));
+    assert.equal(fixture.loadCritter('techne', undefined, 'mini'), fixture.loadCritter('techne'));
+    assert.equal(fixture.loadCritter('logox', '#123456', 'mini').palette.c, '#123456');
+    assert.equal(fixture.loadCritterSymbols('mini'), fixture.loadCritterSymbols());
+    await writeFile(join(root, 'mini', 'techne.json'), '{}');
+    const fresh = createCritterCatalogue(pathToFileURL(root + '/'));
+    assert.throws(() => fresh.loadCritter('techne', undefined, 'mini'));
+  } finally {await rm(root, {recursive: true, force: true});}
 });
 
 test('critter poses compose independent parts and timed gestures with a stationary foot baseline', () => {

@@ -413,16 +413,16 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight: readingHeight} = screenHeights(heights);
   const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
   const theaterEnabled = Boolean(plane) && !demoScene;
-  const {theater: theaterSetting} = uiSettings();
+  const {theater: theaterSetting, theaterGraphics, theaterSize} = uiSettings();
   const facts = useMemo(() => theaterEnabled && theaterSetting !== 'off'
     ? stageFacts(deferredSnapshot, sessionId, teamStream.get({snapshot: deferredSnapshot, sessionId}), roles) : noStageFacts,
   [deferredSnapshot, sessionId, teamStream, roles, theaterEnabled, theaterSetting]);
   const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
   const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
     cols: timelineWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
-    setting: theaterSetting});
+    setting: theaterSetting, graphics: theaterGraphics, size: theaterSize});
   const timelineHeight = readingHeight - theater.rows;
-  useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, timelineWidth, currentView, sessionId]);
+  useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, theaterGraphics, theaterSize, timelineWidth, currentView, sessionId]);
   const footerNote = footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
     width, footerHeight, own, queuedHere, menuHeight, closing, persistent: demoScene ? [] : persistentList, hoveredNotice,
     ...(theater.top !== undefined && hoveredStageActor ? {theaterHover: {id: hoveredStageActor.id, fact: facts.actors[hoveredStageActor.id]}} : {})});

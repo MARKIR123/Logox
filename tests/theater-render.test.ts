@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test, {after} from 'node:test';
+import {contrastRatio, TEXT_CONTRAST} from '../src/config/theme-legibility.js';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
+import {loadCritter} from '../src/tui/theater/critter-art.js';
+import {composeCritter} from '../src/tui/theater/critter.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
-import {spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from '../src/tui/theater/layout.js';
+import {spriteFootprint, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from '../src/tui/theater/layout.js';
 import {renderHalfBlock, renderPerch, renderStage, stagePalette, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
-import {prewarmSprites, renderSixel, sixelSprites} from '../src/tui/theater/render-sixel.js';
+import {critterSixels, prewarmSprites, renderSixel, sixelSprites} from '../src/tui/theater/render-sixel.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalPlane, type PlaneBand, type SideSegment} from '../src/tui/terminal/terminal-plane.js';
 import {decodeSixel} from './sixel-decode.js';
@@ -146,6 +149,73 @@ test('pixel symbols leave room for the nameplate and speech, and fall back in cr
   assert.match(textOf(textOnly[9]!), /!/);
   const full = renderHalfBlock(stage({...actor, symbol}), {...geometry, rows: 12}, colors, pixels);
   assert.equal(cellAt(full[7]!, actor.x - 3)?.color, symbol.palette.r);
+});
+
+test('pixel name plates fit in one row inside the viewport and leave room above it for symbols in both renderers', () => {
+  const red = '#ff0000';
+  const sprite = {width: 3, height: 3, pixels: [red, null, null, null, red, null, null, null, red]};
+  const text = 'Techne · Editing a long path';
+  for (const pixelScale of [undefined, 3]) {
+    const bounds = {...geometry, size: 'perch' as const, cell: {width: 10, height: 20}, rows: 11,
+      ...(pixelScale !== undefined && {pixelScale})};
+    const box = spriteFootprint(sprite, bounds);
+    const perched = {...bounds, spriteCells: () => box};
+    const view = {...actor, x: bounds.cols - box.cols, sprite, symbol, plateColor: red};
+    const frame = {...stage(view), nameplate: {actor: actor.id, text}};
+    const top = spriteTop(perched, actor.art);
+    const graphics = pixelScale ? critterSixels(frame, perched, {}, colors.stage) : undefined;
+    const cells = renderPerch(frame, perched, 0, () => colors.stage, undefined, graphics?.placeIcon);
+    const plate = cells.filter(cell => cell.y === top - 1);
+    const corners = [plate[0]!, plate.at(-1)!];
+    assert.deepEqual(corners.map(cell => [cell.x, cell.text, cell.bg]), [[0, '▄', colors.stage], [bounds.cols - 1, '▄', colors.stage]]);
+    assert.match(plate.slice(1, -1).map(cell => cell.text).join(''), /^Techne · Editing/);
+    assert.equal(plate[1]!.bg, corners[0]!.color);
+    assert.ok(contrastRatio(plate[1]!.bg!, plate[1]!.color!) >= TEXT_CONTRAST);
+    if (graphics) {
+      const icon = graphics.sprites.find(item => item.id === 'critter-icon:techne')!;
+      assert.equal(icon.y + icon.rows, top - 1);
+      assert.ok(icon.x + icon.cols <= bounds.cols);
+    } else assert.ok(cells.some(cell => cell.y < top - 1 && cell.color === symbol.palette.r));
+  }
+});
+
+test('scaled critter pixels are sharp, bottom aligned and transparent', async () => {
+  const sprite = {width: 2, height: 2, pixels: ['#ff0000', null, null, '#00ff00']};
+  const bounds = {...geometry, size: 'perch' as const, cell: {width: 5, height: 8}, pixelScale: 3};
+  const box = spriteFootprint(sprite, bounds);
+  const [spot] = critterSixels(stage({...actor, sprite}), {...bounds, spriteCells: () => box}, {}, colors.stage).sprites;
+  assert.ok(spot);
+  assert.deepEqual([spot.y, spot.cols, spot.rows, spot.spec.outWidth, spot.spec.outHeight, spot.spec.topPadding], [2, 2, 1, 6, 6, 2]);
+  const data = await waitFor(() => imageGraphics.encoded(spot.spec), value => value !== undefined, {label: 'scaled critter'});
+  assert.match(data!, /^\x1bP0;1;0q/);
+  const {width, height, pixels: decoded} = decodeSixel(data!);
+  assert.deepEqual([width, height], [6, 8]);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const expected = y < 2 ? null : y < 5 && x < 3 ? [255, 0, 0] : y >= 5 && x >= 3 ? [0, 255, 0] : null;
+    assert.deepEqual(decoded[y * width + x], expected);
+  }
+});
+
+test('unchanged composed pose ticks reuse their Sixel image and do not encode again', async () => {
+  const art = loadCritter('techne');
+  const bounds = {...geometry, rows: 20, size: 'perch' as const, cell: {width: 10, height: 20}, pixelScale: 3};
+  const stageGeometry = {...bounds, spriteCells: () => spriteFootprint(art, bounds)};
+  const catalogue = new Map([['techne', art]]);
+  const rasterAt = (frame: number) => critterSixels(stage({...actor, frame, sprite: composeCritter(art, 'idle', frame, {motion: false})}),
+    stageGeometry, catalogue, colors.stage).sprites[0]!;
+  let encodes = 0;
+  const stop = imageGraphics.subscribe(() => {encodes++;});
+  try {
+    const first = rasterAt(0);
+    assert.ok(await waitFor(() => imageGraphics.encoded(first.spec), value => value !== undefined, {label: 'first idle critter'}));
+    for (const tick of [1, 7, 14, 200]) {
+      const next = rasterAt(tick);
+      assert.equal(next.spec.image, first.spec.image);
+      assert.equal(imageGraphics.keyOf(next.spec), imageGraphics.keyOf(first.spec));
+      assert.ok(imageGraphics.encoded(next.spec));
+    }
+    assert.equal(encodes, 1);
+  } finally {stop();}
 });
 
 test('native odd-height critters align to the hairline and full theater doubles each pixel exactly', () => {

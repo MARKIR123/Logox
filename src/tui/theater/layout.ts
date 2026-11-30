@@ -1,4 +1,5 @@
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
+import type {UiSettings} from '../../config/ui-settings.js';
 import type {CritterSymbolArt} from './critter-art.js';
 import type {Pose, StageActor} from './director.js';
 import type {CritterGrid} from './critter.js';
@@ -8,6 +9,7 @@ export interface StageGeometry {
   readonly rows: number;
   readonly size: 'perch' | 'full';
   readonly cell: {readonly width: number; readonly height: number};
+  readonly pixelScale?: number;
   readonly spriteCells: (art: string) => {readonly cols: number; readonly rows: number};
   readonly helperArt?: string;
 }
@@ -25,6 +27,7 @@ export interface ActorView {
   readonly bubble?: string;
   readonly sprite?: CritterGrid;
   readonly symbol?: CritterSymbolArt;
+  readonly plateColor?: string;
 }
 
 export interface StageProp {
@@ -51,6 +54,18 @@ const DIRECTOR_COLUMN = 0.45;
 
 const PERCH_MARGIN = 2;
 export const THEATER_IDLE_MS = 8000;
+
+const sizeDivisors: Readonly<Record<UiSettings['theaterSize'], number>> = {small: 6, medium: 4, large: 3};
+
+export function critterScale(cellHeight: number, preference: UiSettings['theaterSize'], size: StageGeometry['size']): number {
+  return Math.max(1, Math.round(cellHeight / sizeDivisors[preference])) * (size === 'full' ? 2 : 1);
+}
+
+export function spriteFootprint({width, height}: {readonly width: number; readonly height: number},
+  {size, cell, pixelScale}: Pick<StageGeometry, 'size' | 'cell' | 'pixelScale'>): {readonly cols: number; readonly rows: number} {
+  if (pixelScale !== undefined) return {cols: Math.ceil(width * pixelScale / cell.width), rows: Math.ceil(height * pixelScale / cell.height)};
+  return size === 'full' ? {cols: 2 * width, rows: height} : {cols: width, rows: Math.ceil(height / 2)};
+}
 
 export function stageEdge(geometry: StageGeometry): number {
   return geometry.rows - 1;

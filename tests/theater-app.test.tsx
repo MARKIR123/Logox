@@ -9,13 +9,14 @@ import {Steps} from '../src/runtime/steps.js';
 import {App} from '../src/tui/app.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {stageFacts} from '../src/tui/theater/facts.js';
-import {slots, theaterVisible, type StageGeometry} from '../src/tui/theater/layout.js';
+import {critterScale, slots, spriteFootprint, theaterVisible, type StageGeometry} from '../src/tui/theater/layout.js';
 import {TOGGLE_GUTTER} from '../src/tui/panels/sidebar-tabs.js';
 import {theaterUsesSixel} from '../src/tui/theater/render-sixel.js';
 import {loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalScreen} from './terminal-screen.js';
+import {decodeSixel} from './sixel-decode.js';
 import {waitFor} from './wait-for.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
@@ -24,6 +25,13 @@ class Input extends PassThrough {
   setRawMode(): this {return this;}
   ref(): this {return this;}
   unref(): this {return this;}
+}
+class SixelScreen extends TerminalScreen {
+  readonly sixels: string[] = [];
+  override _write(chunk: Buffer, encoding: BufferEncoding, done: () => void): void {
+    const text = chunk.toString().replace(/\x1bP[^\x1b]*\x1b\\/g, data => {this.sixels.push(data); return '';});
+    super._write(Buffer.from(text), encoding, done);
+  }
 }
 
 test('the perch visibility setting supports active, idle and disabled states', () => {
@@ -69,11 +77,57 @@ test('automatic Sixel needs a measured cell and the environment can force half b
   }
 });
 
+test('the live Sixel perch uses measured cells for both drawing and the hover target', async () => {
+  const previous = uiSettings();
+  const cell = {width: 10, height: 20};
+  const protocol = imageGraphics.protocol;
+  const previousCell = imageGraphics.cell;
+  imageGraphics.configure({protocol: 'sixel', cell});
+  applyUiSettings({theater: 'always', theaterGraphics: 'auto', theaterSize: 'small', startPage: false});
+  const input = new Input(), output = new SixelScreen();
+  output.columns = 100; output.rows = 34;
+  const store = new RuntimeStore(), sessionId = 'sixel-theater';
+  store.message(sessionId, 'logox', 'user', 'Timeline stays visible');
+  const roster = Object.entries(cast).map(([id, actor]) => ({id, name: actor.name, color: actor.color, art: id}));
+  const raster = {size: 'perch' as const, cell, pixelScale: critterScale(cell.height, 'small', 'perch')};
+  const geometry = {...raster, cols: output.columns - 1 - TOGGLE_GUTTER, rows: output.rows,
+    spriteCells: (id: string) => spriteFootprint(loadCritter(id), raster)};
+  let app: ReturnType<typeof renderTerminal> | undefined;
+  const screen = () => output.lines.join('\n');
+  const move = async (x: number, y: number) => {
+    await act(async () => {input.write(`\x1b[<35;${x + 1};${y + 1}M`); await app!.waitUntilRenderFlush();});
+    return screen();
+  };
+  try {
+    await act(async () => {app = renderTerminal(<App stage store={store} sessionId={sessionId}
+      getStatus={ownerId => ({ownerId, name: ownerId, state: 'idle'})}
+      onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+    {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
+    await waitFor(() => output.sixels.some(data => /^\x1bP0;1;0q"1;1;54;60#/.test(data)), Boolean, {label: 'scaled Logox sprite'});
+    const first = decodeSixel(output.sixels.find(data => /^\x1bP0;1;0q"1;1;54;60#/.test(data))!);
+    assert.ok(first.pixels.slice(0, 54 * 6).every(pixel => pixel === null), 'upper padding leaves the timeline untouched');
+    assert.match(screen(), /Timeline stays visible/);
+    const edge = output.lines.findIndex(line => /^─+/.test(line));
+    assert.ok(edge >= 3);
+    const x = slots(roster, geometry).placed.logox! + geometry.spriteCells('logox').cols - 1;
+    await move(x, edge - 3);
+    await waitFor(screen, text => /▄Logox · idle▄/.test(text), {label: 'hover on the scaled sprite'});
+    await move(x, edge - 4);
+    await waitFor(screen, text => !/▄Logox · idle▄/.test(text), {label: 'no hover above the footprint'});
+  } finally {
+    if (app) await act(async () => {app!.unmount(); await app!.waitUntilExit();});
+    input.end();
+    applyUiSettings(previous);
+    imageGraphics.configure({protocol, cell: previousCell});
+    imageGraphics.dispose();
+  }
+});
+
 test('the live perch overlays the timeline, follows the composer, and handles mouse input', async () => {
   const previous = uiSettings();
   const {theater} = uiPreferencesSchema.parse({});
   assert.equal(theater, 'always');
-  applyUiSettings({theater, theaterGraphics: 'sixel', startPage: false});
+  applyUiSettings({theater, theaterGraphics: 'halfblock', startPage: false});
   const store = new RuntimeStore(), sessionId = 'theater-app';
   store.system({id: 'welcome', sessionId, ownerId: 'logox', text: 'Welcome to Logox', time: Date.now(), presentation: 'welcome'});
   const input = new Input(), output = new TerminalScreen();
@@ -81,7 +135,7 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
   const roster = Object.entries(cast).map(([id, actor]) => ({id, name: actor.name, color: actor.color, art: id}));
   const geometry = (size: StageGeometry['size'], rows: number): StageGeometry => ({
     size, rows, cols: output.columns - 1 - TOGGLE_GUTTER, cell: {width: 1, height: 2}, spriteCells(id) {
-      const {width, height} = loadCritter(id);
+      const {width, height} = loadCritter(id, undefined, 'mini');
       return {cols: size === 'full' ? width * 2 : width, rows: size === 'full' ? height : Math.ceil(height / 2)};
     },
   });
@@ -145,7 +199,7 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     await press(techneX, feet);
     await drag(techneX + 1, feet);
     await release(techneX + 1, feet);
-    const heart = loadCritterSymbols().heart;
+    const heart = loadCritterSymbols('mini').heart;
     assert.ok('palette' in heart);
     const heartColors = Object.values(heart.palette);
     const showsHeart = () => output.backgroundColors.some(row => row.some(color => color !== undefined && heartColors.includes(color)));

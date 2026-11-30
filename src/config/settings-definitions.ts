@@ -1,7 +1,7 @@
 import {defaultGaugeCells, gaugeCellChoices, type StatusbarAppearance, type StatusbarPreferences} from './statusbar-preferences.js';
 import {sanitizeUserName} from './user-profile.js';
 import {
-  defaultUiSettings, diffLayoutChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, thinkingDisplayChoices, toolTintChoices,
+  defaultUiSettings, diffLayoutChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
   type UiPreferences, type UiPreferencesData,
 } from './ui-settings.js';
 
@@ -107,8 +107,11 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     description: 'The troupe perches on the composer by default. Auto hides it after idle time. Off disables the theater.',
     ...uiBacked('theater')},
   {key: 'theaterGraphics', label: 'Theater graphics', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterGraphics, options: theaterGraphicsChoices,
-    description: 'Graphics preference for portrait art. Pixel critters use half-block characters.',
+    description: 'Auto uses Sixel when supported. Halfblock uses small Unicode sprites.',
     ...uiBacked('theaterGraphics')},
+  {key: 'theaterSize', label: 'Theater size', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterSize, options: theaterSizeChoices,
+    description: 'Size of Sixel critters: small, medium or large. Halfblock uses the mini art.',
+    ...uiBacked('theaterSize')},
   {key: 'startPage', label: 'Start page', group: 'splash', kind: 'boolean', default: true,
     description: 'Welcome splash with the emblem on an empty session; off shows plain text.',
     ...uiBacked('startPage')},

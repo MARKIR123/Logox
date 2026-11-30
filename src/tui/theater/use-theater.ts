@@ -2,14 +2,16 @@ import {useEffect, useInsertionEffect, useMemo, useRef, useState} from 'react';
 import type {UiSettings} from '../../config/ui-settings.js';
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
 import {palette} from '../appearance/theme.js';
+import {imageGraphics} from '../terminal/image-graphics.js';
 import type {PlaneBand, PlanePerch} from '../terminal/terminal-plane.js';
-import {loadCritter, loadCritterSymbols} from './critter-art.js';
+import {loadCritter, loadCritterSymbols, type CritterArtSize} from './critter-art.js';
 import {animateDrop, carriedBox, dropCritter, DROP_MS, LAND_MS, moveCritter, placeCritters, pressCritter,
   type CritterArrangement, type CritterBox, type CritterDrop, type CritterPress, type StagePoint} from './critter-drag.js';
 import {composeCritter, critterCommand, critterPose, CRITTER_TICK_MS, lookAt, PET_TICKS, stepCritter, type CritterClock, type CritterPose} from './critter.js';
 import {cueDuration, initialDirector, isIdleActor, stageActorLabel, stageFrame, stepDirector, type DirectorState, type StageFacts} from './director.js';
-import {actorTop, hitActor, perchLayout, slots, spriteTop, stageEdge, theaterVisible, THEATER_IDLE_MS, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
-import {renderHalfBlock, renderPerch, stagePalette} from './render-halfblock.js';
+import {actorTop, critterScale, hitActor, perchLayout, slots, spriteFootprint, spriteTop, stageEdge, theaterVisible, THEATER_IDLE_MS, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
+import {renderPerch, renderStage, stagePalette} from './render-halfblock.js';
+import {critterSixels, theaterUsesSixel} from './render-sixel.js';
 
 export interface StageHover {readonly id: string; readonly look: 'lookL' | 'lookR'}
 interface Gesture {readonly sessionId: string; readonly actor: string; readonly since: number; readonly pose: 'pet' | 'plan' | 'compact'}
@@ -30,6 +32,8 @@ interface TheaterInput {
   readonly timelineHeight: number;
   readonly composerBorder: number | undefined;
   readonly setting: UiSettings['theater'];
+  readonly graphics: UiSettings['theaterGraphics'];
+  readonly size: UiSettings['theaterSize'];
 }
 
 interface Playback {
@@ -47,7 +51,7 @@ const HALF_BLOCK_CELL = {width: 1, height: 2};
 const AUTOMA_ART = 'automa';
 const critterSeed = (id: string) => [...id].reduce((seed, char) => Math.imul(seed, 31) + char.codePointAt(0)!, 0);
 
-export function useTheater({sessionId, facts, enabled, covered, hovered, cols, screenRows, timelineHeight, composerBorder, setting}: TheaterInput) {
+export function useTheater({sessionId, facts, enabled, covered, hovered, cols, screenRows, timelineHeight, composerBorder, setting, graphics, size}: TheaterInput) {
   const [fullSession, setFullSession] = useState<string>();
   const [gesture, setGesture] = useState<Gesture>();
   const [, updateIdle] = useState(0);
@@ -74,22 +78,27 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     return () => clearTimeout(timer);
   }, [available, setting, idleSince]);
 
+  const sixel = theaterUsesSixel(graphics);
+  const artSize: CritterArtSize = sixel ? 'full' : 'mini';
+  const cell = sixel ? imageGraphics.cell : HALF_BLOCK_CELL;
+  const mode: StageGeometry['size'] = full ? 'full' : 'perch';
+  const pixelScale = sixel ? critterScale(cell.height, size, mode) : undefined;
   const artSignature = available ? JSON.stringify(facts.roster.map(({id, art, color}) => [id, art, art === 'masked' ? color : null])) : '';
   const arts = useMemo(() => {
     const cast = new Map(available ? facts.roster.map(actor => [artKey(actor.id, actor.art),
-      actor.art === 'masked' ? loadCritter('logox', actor.color) : loadCritter(actor.art)] as const) : []);
-    if (available) cast.set(AUTOMA_ART, loadCritter(AUTOMA_ART));
+      actor.art === 'masked' ? loadCritter('logox', actor.color, artSize) : loadCritter(actor.art, undefined, artSize)] as const) : []);
+    if (available) cast.set(AUTOMA_ART, loadCritter(AUTOMA_ART, undefined, artSize));
     return cast;
-  }, [artSignature]);
+  }, [artSignature, artSize]);
   const renderFacts = useMemo(() => ({...facts, roster: facts.roster.map(actor => ({...actor, art: artKey(actor.id, actor.art)}))}), [facts]);
   const rows = full && !covered && cols > 0 && timelineHeight > 1 ? timelineHeight : 0;
   const baseGeometry = useMemo<StageGeometry>(() => {
-    const footprints = new Map([...arts].map(([id, art]) => [id, {cols: art.width * (full ? 2 : 1),
-      rows: full ? art.height : Math.ceil(art.height / 2)}]));
+    const raster = {size: mode, cell, ...(pixelScale !== undefined && {pixelScale})};
+    const footprints = new Map([...arts].map(([id, art]) => [id, spriteFootprint(art, raster)]));
     return {cols, rows: full ? rows : 2 + Math.max(0, ...[...footprints.values()].map(footprint => footprint.rows)),
-      size: full ? 'full' : 'perch', cell: HALF_BLOCK_CELL, helperArt: AUTOMA_ART,
+      ...raster, helperArt: AUTOMA_ART,
       spriteCells: art => footprints.get(art) ?? {cols: 0, rows: 0}};
-  }, [arts, cols, full, rows]);
+  }, [arts, cols, full, rows, mode, cell, pixelScale]);
   const perchArea = available && !full && !covered && theaterVisible(setting, active, idleSince, now)
     ? perchLayout(renderFacts.roster, baseGeometry, screenRows, timelineHeight, composerBorder) : undefined;
   const top = rows ? 0 : perchArea?.y;
@@ -107,7 +116,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
   useInsertionEffect(() => {
     if (pointer.current) pointer.current = 'discard';
     layout.drop = undefined;
-  }, [visible, layout, full, bounds.cols, bounds.edge]);
+  }, [visible, layout, geometry]);
 
   useInsertionEffect(() => {
     if (!available) {playback.current = undefined; painted.current = undefined; return;}
@@ -155,7 +164,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     if (elapsed >= DROP_MS + LAND_MS) layout.drop = undefined;
     const positions = new Map(destinations.map(box => [box.id, held?.id === box.id ? held : animateDrop(box, drop, wall, motion)]));
     const frame = stageFrame(play.state, renderFacts, geometry, clock, motion, held?.id ?? hovered?.id, positions);
-    const symbols = loadCritterSymbols();
+    const symbols = loadCritterSymbols(artSize);
     const gestureTick = gesture?.sessionId === sessionId ? Math.floor((clock - gesture.since) / CRITTER_TICK_MS) : PET_TICKS;
     const reacting = !!gesture && gestureTick < PET_TICKS;
     const cast = frame.actors.map(actor => {
@@ -178,12 +187,13 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       const watching = held && held.id !== actor.id && pose !== 'faint';
       const look = watching ? lookAt(held.x + held.cols / 2, actor.x, target.cols) : !held && hovered?.id === actor.id ? hovered.look : undefined;
       if (watching && (pose === 'doze' || pose === 'pet')) pose = 'idle';
-      const sprite = composeCritter(arts.get(actor.art)!, pose, frameTick,
+      const art = arts.get(actor.art)!;
+      const sprite = composeCritter(art, pose, frameTick,
         {motion, ...(look && {look}), ...(!held && pose === state.pose && state.eyes && {blink: state.eyes})});
       const review = actor.pose !== 'faint' && (actor.mark === 'check' || actor.mark === 'cross') ? actor.mark : undefined;
       const symbol = pose === state.pose && !reactingHere ? review ?? sprite.symbol : sprite.symbol;
       // The parts use screen-relative eye directions, independent of the director's chibi facing.
-      return {...actor, facing: 1 as const, sprite, ...(symbol && {symbol: symbols[symbol]})};
+      return {...actor, facing: 1 as const, sprite, plateColor: art.palette.c ?? actor.color, ...(symbol && {symbol: symbols[symbol]})};
     });
     const carried = held && cast.find(actor => actor.id === held.id);
     const actors = carried ? [...cast.filter(actor => actor !== carried), carried] : cast;
@@ -207,11 +217,13 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
   }
   const band: PlaneBand | undefined = rows ? {y: 0, height: rows, width: cols, frameMs: CRITTER_TICK_MS, animate(wall, motion) {
     const {ready, busy} = animateFrame(wall, motion);
-    return {lines: renderHalfBlock(ready, geometry, stagePalette(background)), sprites: [], busy};
+    const graphics = sixel ? critterSixels(ready, geometry, arts, background) : undefined;
+    return {lines: renderStage(ready, geometry, stagePalette(background), undefined, graphics?.placeIcon), sprites: graphics?.sprites ?? [], busy};
   }} : undefined;
   const perch: PlanePerch | undefined = perchArea ? {frameMs: CRITTER_TICK_MS, animate(wall, motion, backgroundAt) {
     const {ready, busy} = animateFrame(wall, motion);
-    return {cells: renderPerch(ready, geometry, 0, backgroundAt), sprites: [], busy};
+    const graphics = sixel ? critterSixels(ready, geometry, arts, background) : undefined;
+    return {cells: renderPerch(ready, geometry, 0, backgroundAt, undefined, graphics?.placeIcon), sprites: graphics?.sprites ?? [], busy};
   }} : undefined;
   const react = (actor: string, pose: Gesture['pose']) => {
     if (available) setGesture({sessionId, actor, pose, since: (playback.current?.pausedAt ?? Date.now()) - (playback.current?.pausedMs ?? 0)});

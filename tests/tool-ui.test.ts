@@ -125,7 +125,8 @@ test('distribution asset build preserves user profiles and skills', async () => 
     const sprite = await readFile(new URL('../../src/tui/theater/art/masked.json', import.meta.url), 'utf8');
     await put(join(root, 'src', 'tui', 'theater', 'art', 'masked.json'), sprite);
     await put(join(root, 'dist', 'src', 'tui', 'theater', 'art', 'retired.json'), '{}');
-    const critters = ['logox.json', 'techne.json', 'kalon.json', 'aletheia.json', 'automa.json', 'symbols.json'];
+    const names = ['logox.json', 'techne.json', 'kalon.json', 'aletheia.json', 'automa.json', 'symbols.json'];
+    const critters = [...names, ...names.map(name => 'mini/' + name)];
     const critterFiles = await Promise.all(critters.map(async name => [name,
       await readFile(new URL('../../src/tui/theater/critters/' + name, import.meta.url), 'utf8')] as const));
     for (const [name, content] of critterFiles) await put(join(root, 'src', 'tui', 'theater', 'critters', name), content);

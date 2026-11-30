@@ -28,21 +28,7 @@ export const critterSchema = z.strictObject({
 });
 
 export type CritterArt = z.infer<typeof critterSchema>;
-const catalogue = new Map<string, CritterArt>();
-const assets = new URL('./critters/', import.meta.url);
-
-export function loadCritter(id: string, tint?: string): CritterArt {
-  if (!/^[a-z][a-z0-9-]*$/.test(id) || id === 'symbols') throw new Error('Invalid critter art id');
-  const normalized = tint === undefined ? undefined : color.parse(tint).toLowerCase();
-  const key = normalized ? id + ':' + normalized : id;
-  const cached = catalogue.get(key);
-  if (cached) return cached;
-  const base = normalized ? loadCritter(id) : critterSchema.parse(JSON.parse(readFileSync(new URL(id + '.json', assets), 'utf8')));
-  if (base.id !== id) throw new Error('Invalid critter art id: ' + id);
-  const art = normalized && Object.hasOwn(base.palette, 'c') ? {...base, palette: {...base.palette, c: normalized}} : base;
-  catalogue.set(key, art);
-  return art;
-}
+export type CritterArtSize = 'full' | 'mini';
 
 const symbols = z.enum(['note', 'sweat', 'z', 'heart', 'spark', 'question', 'exclaim', 'check', 'cross']);
 export type CritterSymbol = z.infer<typeof symbols>;
@@ -53,7 +39,42 @@ export const critterSymbolSchema = z.union([
     ({rows, palette}) => validRows(rows, palette, [...rows[0]!].length), 'Symbol must use rectangular palette rows'),
 ]);
 export type CritterSymbolArt = z.infer<typeof critterSymbolSchema>;
-let sharedSymbols: Readonly<Record<CritterSymbol, CritterSymbolArt>> | undefined;
-export function loadCritterSymbols(): Readonly<Record<CritterSymbol, CritterSymbolArt>> {
-  return sharedSymbols ??= z.record(symbols, critterSymbolSchema).parse(JSON.parse(readFileSync(new URL('symbols.json', assets), 'utf8')));
+const symbolSet = z.record(symbols, critterSymbolSchema);
+
+export function createCritterCatalogue(assets: URL) {
+  const actors = new Map<string, CritterArt>();
+  const icons = new Map<CritterArtSize, Readonly<Record<CritterSymbol, CritterSymbolArt>>>();
+  function read(name: string, size: CritterArtSize): string | undefined {
+    try {return readFileSync(new URL((size === 'mini' ? 'mini/' : '') + name + '.json', assets), 'utf8');}
+    catch (error) {
+      if (size !== 'mini' || !(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    }
+  }
+
+  function loadCritter(id: string, tint?: string, size: CritterArtSize = 'full'): CritterArt {
+    if (!/^[a-z][a-z0-9-]*$/.test(id) || id === 'symbols') throw new Error('Invalid critter art id');
+    const normalized = tint === undefined ? undefined : color.parse(tint).toLowerCase();
+    const key = `${size}:${id}:${normalized ?? ''}`;
+    const cached = actors.get(key);
+    if (cached) return cached;
+    const source = normalized ? undefined : read(id, size);
+    const base = normalized ? loadCritter(id, undefined, size)
+      : source === undefined ? loadCritter(id) : critterSchema.parse(JSON.parse(source));
+    if (base.id !== id) throw new Error('Invalid critter art id: ' + id);
+    const art = normalized && Object.hasOwn(base.palette, 'c') ? {...base, palette: {...base.palette, c: normalized}} : base;
+    actors.set(key, art);
+    return art;
+  }
+
+  function loadCritterSymbols(size: CritterArtSize = 'full'): Readonly<Record<CritterSymbol, CritterSymbolArt>> {
+    const cached = icons.get(size);
+    if (cached) return cached;
+    const source = read('symbols', size);
+    const art = source === undefined ? loadCritterSymbols() : symbolSet.parse(JSON.parse(source));
+    icons.set(size, art);
+    return art;
+  }
+  return {loadCritter, loadCritterSymbols};
 }
+
+export const {loadCritter, loadCritterSymbols} = createCritterCatalogue(new URL('./critters/', import.meta.url));
