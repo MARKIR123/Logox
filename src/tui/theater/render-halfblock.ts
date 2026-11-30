@@ -5,7 +5,7 @@ import {palette} from '../appearance/theme.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {PerchCell, SideSegment} from '../terminal/terminal-plane.js';
 import type {Pose} from './director.js';
-import {actorTop, spriteFootprint, stageEdge, type StageFrame, type StageGeometry} from './layout.js';
+import {actorTop, spriteFootprint, stageEdge, type StageFrame, type StageGeometry, type StageShadow} from './layout.js';
 
 /** The caller binds the desired art size. Frames are in row-major order, with null for transparency. */
 export interface PixelGrid {
@@ -75,6 +75,29 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
     return column;
   };
   const bounds = [...frame.helpers ?? [], ...frame.actors].map(actor => ({actor, ...geometry.spriteCells(actor.art), top: actorTop(geometry, actor)}));
+  const shadowHalves = frame.shadows?.length ? new Map<number, readonly [string | undefined, string | undefined]>() : undefined;
+  const paintPixels = (x: number, y: number, upper: string | null | undefined, lower: string | null | undefined, bg?: string) => {
+    if (!upper && !lower) return;
+    const key = y * cols + x;
+    const beneath = shadowHalves?.get(key);
+    const top = upper ?? beneath?.[0], bottom = lower ?? beneath?.[1];
+    shadowHalves?.set(key, [top, bottom]);
+    const line = rowAt(y);
+    if (transparent) {
+      const cell = transparentHalves(top, bottom, backgroundAt?.(x, y));
+      if (cell) line[x] = cell;
+    } else line[x] = {text: '▀', color: top ?? bg ?? colors.stage, bg: bottom ?? bg ?? colors.stage};
+  };
+  const shadow = ({x, y, topPadding, sprite}: StageShadow) => {
+    for (let sy = 0; sy < sprite.height; sy++) for (let sx = 0; sx < sprite.width; sx++) {
+      const color = sprite.pixels[sy * sprite.width + sx];
+      if (!color) continue;
+      const half = topPadding + sy;
+      const row = y + Math.floor(half / 2);
+      paintPixels(x + sx, row, half % 2 ? null : color, half % 2 ? color : null, rowAt(row)[x + sx]?.bg);
+    }
+  };
+  if (geometry.pixelScale === undefined) for (const spot of frame.shadows ?? []) if (!spot.onActor) shadow(spot);
   for (const {actor, cols: w, rows: h, top} of bounds) {
     if (geometry.pixelScale !== undefined) break;
     if (actor.x >= cols || actor.x + w <= 0 || h <= 0 || w <= 0) continue;
@@ -96,14 +119,11 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
           return sprite.pixels[py * sprite.width + px];
         };
         const upper = sample(0), lower = sample(1);
-        if (transparent) {
-          const cell = transparentHalves(upper, lower, backgroundAt?.(x, y));
-          if (cell) line[x] = cell;
-          continue;
-        }
-        line[x] = upper || lower ? {text: '▀', color: upper ?? bg, bg: lower ?? bg} : {text: ' ', bg};
+        if (upper || lower) paintPixels(x, y, upper, lower, bg);
+        else if (!transparent && !shadowHalves?.has(y * cols + x)) line[x] = {text: ' ', bg};
       }
     }
+    for (const spot of frame.shadows ?? []) if (spot.onActor === actor.id) shadow(spot);
   }
   // Props over a full-height actor use the row above its head so a Sixel rectangle cannot cover them.
   for (const prop of frame.props) {

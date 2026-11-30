@@ -1,7 +1,7 @@
 // The composer's chrome (the two rules and the prompt marker) fades to a muted tone when the composer loses the keyboard (a card, a prompt,
 // the sidebar, a page) or the terminal window loses focus, and wakes up to its full colour when it regains it. The typed text never fades.
 // Each piece owns its own fade state and ticks only itself while the fade runs, so a transition re-renders just these rows, not `App`.
-import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {useEffect, useInsertionEffect, useRef, useState, useSyncExternalStore, type RefObject} from 'react';
 import {Box, Text} from 'ink';
 import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
@@ -33,7 +33,9 @@ export function useComposerFade(active: boolean, motion: boolean): number {
 }
 
 /** One hairline above or below the composer. */
-export function ComposerRule({color, width, active, motion}: {color: string; width: number; active: boolean; motion: boolean}) {
+export function ComposerRule({color, width, active, motion, paintedColor}: {color: string; width: number; active: boolean; motion: boolean; paintedColor?: RefObject<string>}) {
   const level = useComposerFade(active, motion);
-  return <Box height={1} flexShrink={0}><Text color={fadedColor(color, level)} wrap="truncate">{'─'.repeat(width)}</Text></Box>;
+  const ruleColor = fadedColor(color, level);
+  useInsertionEffect(() => {if (paintedColor) paintedColor.current = ruleColor;}, [paintedColor, ruleColor]);
+  return <Box height={1} flexShrink={0}><Text color={ruleColor} wrap="truncate">{'─'.repeat(width)}</Text></Box>;
 }

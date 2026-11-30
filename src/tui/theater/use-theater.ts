@@ -1,15 +1,18 @@
 import {useEffect, useInsertionEffect, useMemo, useRef, useState} from 'react';
 import type {UiSettings} from '../../config/ui-settings.js';
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
+import {canvasBg} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {imageGraphics} from '../terminal/image-graphics.js';
 import type {PlaneBand, PlanePerch} from '../terminal/terminal-plane.js';
 import {loadCritter, loadCritterSymbols, type CritterArtSize} from './critter-art.js';
 import {animateDrop, carriedBox, dropCritter, DROP_MS, LAND_MS, moveCritter, placeCritters, pressCritter,
   type CritterArrangement, type CritterBox, type CritterDrop, type CritterPress, type StagePoint} from './critter-drag.js';
+import {critterShadows} from './critter-ground.js';
+import {critterSeed, idleWalkOffset, stepIdle, type IdleSchedule} from './critter-idle.js';
 import {composeCritter, critterCommand, critterPose, CRITTER_TICK_MS, lookAt, PET_TICKS, stepCritter, type CritterClock, type CritterPose} from './critter.js';
 import {cueDuration, initialDirector, isIdleActor, stageActorLabel, stageFrame, stepDirector, type DirectorState, type StageFacts} from './director.js';
-import {actorTop, critterScale, hitActor, perchLayout, slots, spriteFootprint, spriteTop, stageEdge, theaterVisible, THEATER_IDLE_MS, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
+import {actorTop, critterFootprint, critterScale, hitActor, perchLayout, slots, spriteTop, stageEdge, theaterVisible, THEATER_IDLE_MS, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
 import {renderPerch, renderStage, stagePalette} from './render-halfblock.js';
 import {critterSixels, theaterUsesSixel} from './render-sixel.js';
 
@@ -34,6 +37,7 @@ interface TheaterInput {
   readonly setting: UiSettings['theater'];
   readonly graphics: UiSettings['theaterGraphics'];
   readonly size: UiSettings['theaterSize'];
+  readonly ruleColor: () => string;
 }
 
 interface Playback {
@@ -41,17 +45,18 @@ interface Playback {
   facts: StageFacts;
   state: DirectorState;
   clock: number;
+  readonly began: number;
   pausedAt: number | undefined;
   pausedMs: number;
   readonly critters: Map<string, CritterClock>;
+  ambient: IdleSchedule;
 }
 
 const artKey = (id: string, art: string): string => art === 'masked' ? `masked:${id}` : art;
 const HALF_BLOCK_CELL = {width: 1, height: 2};
 const AUTOMA_ART = 'automa';
-const critterSeed = (id: string) => [...id].reduce((seed, char) => Math.imul(seed, 31) + char.codePointAt(0)!, 0);
 
-export function useTheater({sessionId, facts, enabled, covered, hovered, cols, screenRows, timelineHeight, composerBorder, setting, graphics, size}: TheaterInput) {
+export function useTheater({sessionId, facts, enabled, covered, hovered, cols, screenRows, timelineHeight, composerBorder, setting, graphics, size, ruleColor}: TheaterInput) {
   const [fullSession, setFullSession] = useState<string>();
   const [gesture, setGesture] = useState<Gesture>();
   const [, updateIdle] = useState(0);
@@ -93,8 +98,8 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
   const renderFacts = useMemo(() => ({...facts, roster: facts.roster.map(actor => ({...actor, art: artKey(actor.id, actor.art)}))}), [facts]);
   const rows = full && !covered && cols > 0 && timelineHeight > 1 ? timelineHeight : 0;
   const baseGeometry = useMemo<StageGeometry>(() => {
-    const raster = {size: mode, cell, ...(pixelScale !== undefined && {pixelScale})};
-    const footprints = new Map([...arts].map(([id, art]) => [id, spriteFootprint(art, raster)]));
+    const raster = {size: mode, cell, ...(pixelScale !== undefined && {pixelScale}), ...(!full && {composerLedge: true as const})};
+    const footprints = new Map([...arts].map(([id, art]) => [id, critterFootprint(art, raster)]));
     return {cols, rows: full ? rows : 2 + Math.max(0, ...[...footprints.values()].map(footprint => footprint.rows)),
       ...raster, helperArt: AUTOMA_ART,
       spriteCells: art => footprints.get(art) ?? {cols: 0, rows: 0}};
@@ -104,7 +109,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
   const top = rows ? 0 : perchArea?.y;
   const visible = top !== undefined;
   const background = palette.surface;
-  const geometry = useMemo<StageGeometry>(() => full ? baseGeometry : {...baseGeometry, rows: timelineHeight + 1},
+  const geometry = useMemo<StageGeometry>(() => full ? baseGeometry : {...baseGeometry, rows: timelineHeight + 2},
     [full, baseGeometry, timelineHeight]);
   const bounds = {cols, edge: stageEdge(geometry)};
   const natural = useMemo(() => {
@@ -124,7 +129,8 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const paused = !visible;
     let play = playback.current;
     if (play?.sessionId !== sessionId) {
-      play = {sessionId, facts, state: initialDirector(facts, wall), clock: wall, pausedAt: undefined, pausedMs: 0, critters: new Map()};
+      play = {sessionId, facts, state: initialDirector(facts, wall), clock: wall, began: wall, pausedAt: undefined, pausedMs: 0,
+        critters: new Map(), ambient: new Map()};
       playback.current = play;
     }
     if (paused) play.pausedAt ??= wall;
@@ -155,26 +161,43 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       play.state = stepDirector(play.state, facts, clock);
       play.clock = clock;
     }
-    const tick = Math.floor(wall / CRITTER_TICK_MS);
+    const tick = Math.floor(wall / CRITTER_TICK_MS), idleTick = Math.max(0, Math.floor((clock - play.began) / CRITTER_TICK_MS));
     const press = pointer.current;
+    const pressed = press && press !== 'discard' ? press.actor.id : undefined;
     const held = press && press !== 'discard' && press.dragging ? carriedBox(press, bounds) : undefined;
     const destinations = placeCritters(natural, layout.arrangement, bounds);
     const drop = layout.drop;
     const elapsed = drop ? wall - drop.started : Infinity;
     if (elapsed >= DROP_MS + LAND_MS) layout.drop = undefined;
     const positions = new Map(destinations.map(box => [box.id, held?.id === box.id ? held : animateDrop(box, drop, wall, motion)]));
-    const frame = stageFrame(play.state, renderFacts, geometry, clock, motion, held?.id ?? hovered?.id, positions);
+    let frame = stageFrame(play.state, renderFacts, geometry, clock, motion, held?.id ?? hovered?.id, positions);
     const symbols = loadCritterSymbols(artSize);
     const gestureTick = gesture?.sessionId === sessionId ? Math.floor((clock - gesture.since) / CRITTER_TICK_MS) : PET_TICKS;
     const reacting = !!gesture && gestureTick < PET_TICKS;
+    const bases = new Map(frame.actors.map(actor => [actor.id,
+      reacting && gesture.actor === actor.id ? gesture.pose : critterPose(actor.id, actor.pose, play.state.playing?.cue, facts.actors[actor.id])]));
+    const idleCast = destinations.map(box => ({...box, idle: bases.get(box.id) === 'idle' && isIdleActor(facts.actors[box.id]),
+      engaged: box.id === hovered?.id || box.id === pressed}));
+    play.ambient = stepIdle(play.ambient, idleCast, idleTick, sessionId, motion);
+    if (!press && !layout.drop && !frame.props.some(prop => prop.kind === 'helper')) {
+      let walking = false;
+      for (const box of destinations) {
+        const beat = play.ambient.get(box.id)?.beat;
+        if (beat?.pose !== 'walking' || box.y + box.rows !== bounds.edge) continue;
+        const offset = idleWalkOffset(box, destinations, cols, beat, idleTick);
+        if (offset) {positions.set(box.id, {...box, x: box.x + offset}); walking = true;}
+      }
+      if (walking) frame = stageFrame(play.state, renderFacts, geometry, clock, motion, hovered?.id, positions);
+    }
     const cast = frame.actors.map(actor => {
       const reactingHere = reacting && gesture.actor === actor.id;
-      const base = reactingHere ? gesture.pose : critterPose(actor.id, actor.pose, play.state.playing?.cue, facts.actors[actor.id]);
-      const state = stepCritter(play.critters.get(actor.id), base, tick, critterSeed(sessionId + actor.id));
+      const ambient = play.ambient.get(actor.id)?.beat;
+      const beat = ambient && idleTick >= ambient.since ? ambient : undefined;
+      const state = stepCritter(play.critters.get(actor.id), beat?.pose ?? bases.get(actor.id)!, tick, critterSeed(sessionId + actor.id));
       play.critters.set(actor.id, state);
       const target = positions.get(actor.id)!;
       let pose: CritterPose = state.pose;
-      let frameTick = reactingHere ? gestureTick : tick - state.since;
+      let frameTick = reactingHere ? gestureTick : beat ? idleTick - beat.since : tick - state.since;
       if (held?.id === actor.id) {pose = 'carried'; frameTick = tick;}
       else if (drop && elapsed < DROP_MS + LAND_MS) {
         const from = drop.from.get(actor.id);
@@ -185,8 +208,9 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
         if (pose !== state.pose) frameTick = Math.floor((pose === 'balance' || pose === 'landing' ? elapsed - DROP_MS : elapsed) / CRITTER_TICK_MS);
       }
       const watching = held && held.id !== actor.id && pose !== 'faint';
-      const look = watching ? lookAt(held.x + held.cols / 2, actor.x, target.cols) : !held && hovered?.id === actor.id ? hovered.look : undefined;
-      if (watching && (pose === 'doze' || pose === 'pet')) pose = 'idle';
+      const peer = beat?.peer ? positions.get(beat.peer) : undefined;
+      const look = watching && !beat?.sleeping ? lookAt(held.x + held.cols / 2, actor.x, target.cols) : !held && hovered?.id === actor.id ? hovered.look
+        : peer && (pose === 'glance' || pose === 'nudge') ? lookAt(peer.x + peer.cols / 2, actor.x, target.cols) : undefined;
       const art = arts.get(actor.art)!;
       const sprite = composeCritter(art, pose, frameTick,
         {motion, ...(look && {look}), ...(!held && pose === state.pose && state.eyes && {blink: state.eyes})});
@@ -196,7 +220,8 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       return {...actor, facing: 1 as const, sprite, plateColor: art.palette.c ?? actor.color, ...(symbol && {symbol: symbols[symbol]})};
     });
     const carried = held && cast.find(actor => actor.id === held.id);
-    const actors = carried ? [...cast.filter(actor => actor !== carried), carried] : cast;
+    const actors = cast.filter(actor => actor !== carried).sort((a, b) => actorTop(geometry, b) - actorTop(geometry, a));
+    if (carried) actors.push(carried);
     const helpers: ActorView[] = [];
     const props = frame.props.flatMap(prop => {
       if (prop.kind !== 'helper') return [prop];
@@ -208,11 +233,14 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       ?? renderFacts.roster.find(actor => !isIdleActor(facts.actors[actor.id]))
       ?? renderFacts.roster.find(actor => actor.id === DIRECTOR_ID) : undefined;
     const caption = captionActor && captionActor.name + ' · ' + stageActorLabel(facts.actors[captionActor.id]);
-    const ready = {...frame, actors, helpers, props, ...(caption && {caption})};
+    const dropTarget = held && press && press !== 'discard' ? placeCritters(natural, dropCritter(press, natural, layout.arrangement, bounds).arrangement, bounds)
+      .find(box => box.id === held.id) : undefined;
+    const shadows = critterShadows([...helpers, ...actors], new Map(destinations.map(box => [box.id, box])), geometry,
+      full ? background : canvasBg() ?? palette.bg, held && {id: held.id, x: dropTarget?.x ?? held.x});
+    const ready = {...frame, actors, helpers, props, shadows, ...(caption && {caption})};
     painted.current = {frame: ready, geometry};
     const timed = play.state.playing && cueDuration(play.state.playing.cue) > 0;
-    const waitingToDoze = actors.some(actor => play.critters.get(actor.id)?.pose === 'idle');
-    const busy = Boolean(timed || reacting || elapsed < DROP_MS + LAND_MS || motion && (actors.length || helpers.length) || waitingToDoze || play.state.queue.length);
+    const busy = Boolean(timed || reacting || elapsed < DROP_MS + LAND_MS || motion && (actors.length || helpers.length) || play.state.queue.length);
     return {ready, busy};
   }
   const band: PlaneBand | undefined = rows ? {y: 0, height: rows, width: cols, frameMs: CRITTER_TICK_MS, animate(wall, motion) {
@@ -220,7 +248,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const graphics = sixel ? critterSixels(ready, geometry, arts, background) : undefined;
     return {lines: renderStage(ready, geometry, stagePalette(background), undefined, graphics?.placeIcon), sprites: graphics?.sprites ?? [], busy};
   }} : undefined;
-  const perch: PlanePerch | undefined = perchArea ? {frameMs: CRITTER_TICK_MS, animate(wall, motion, backgroundAt) {
+  const perch: PlanePerch | undefined = perchArea ? {frameMs: CRITTER_TICK_MS, rule: {y: timelineHeight, color: ruleColor}, animate(wall, motion, backgroundAt) {
     const {ready, busy} = animateFrame(wall, motion);
     const graphics = sixel ? critterSixels(ready, geometry, arts, background) : undefined;
     return {cells: renderPerch(ready, geometry, 0, backgroundAt, undefined, graphics?.placeIcon), sprites: graphics?.sprites ?? [], busy};
@@ -277,6 +305,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
         const id = hitActor(last.frame, geometry, x, row);
         const actor = last.frame.actors.find(actor => actor.id === id);
         if (actor) return {kind: 'actor', id: actor.id, look: lookAt(x, actor.x, geometry.spriteCells(actor.art).cols)!};
+        if (!full && row === timelineHeight) return undefined;
         if (perchArea && row >= top && last.frame.actors.length) {
           const cast = last.frame.actors.map(boxOf);
           const left = Math.min(...cast.map(box => box.x));
@@ -284,7 +313,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
           return x >= left && x < right ? {kind: 'stage'} : undefined;
         }
       }
-      if (full || perchArea && row >= top && x >= perchArea.x && x < perchArea.right) return {kind: 'stage'};
+      if (full || perchArea && row < timelineHeight && row >= top && x >= perchArea.x && x < perchArea.right) return {kind: 'stage'};
       return undefined;
     }};
 }

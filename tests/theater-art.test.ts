@@ -8,7 +8,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import pngjs from 'pngjs';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
 import {createCritterCatalogue, critterSchema, critterSymbolSchema, loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
-import {composeCritter, critterCommand, critterPose, DOZE_TICKS, lookAt, PET_TICKS, stepCritter, type CritterPose} from '../src/tui/theater/critter.js';
+import {composeCritter, critterCommand, critterPose, lookAt, PET_TICKS, stepCritter, type CritterPose} from '../src/tui/theater/critter.js';
 
 const ids = ['logox', 'techne', 'kalon', 'aletheia', 'automa', 'masked'];
 
@@ -237,19 +237,20 @@ test('seeded blinks allow a single or double blink and start 2–6 seconds apart
   }
 });
 
-test('dozing begins after 45 seconds of idle and activity resets its countdown', () => {
-  const idle = stepCritter(undefined, 'idle', 20, 1);
-  const sleepy = stepCritter(idle, 'idle', 20 + DOZE_TICKS - 1, 1);
-  assert.equal(sleepy.pose, 'idle');
-  const asleep = stepCritter(sleepy, 'idle', 20 + DOZE_TICKS, 1);
-  assert.equal(asleep.pose, 'doze');
-  assert.equal(composeCritter(loadCritter('kalon'), asleep.pose, 0).symbol, 'z');
-  const wake = stepCritter(asleep, 'read', 21 + DOZE_TICKS, 1);
-  assert.equal(wake.pose, 'read');
-  assert.equal(wake.idleSince, undefined);
-  const rested = stepCritter(wake, 'idle', 25 + DOZE_TICKS, 1);
-  assert.equal(rested.idleSince, 25 + DOZE_TICKS);
-  assert.equal(rested.pose, 'idle');
+test('authored idle parts and signature props animate, with fallbacks for earlier art', () => {
+  for (const size of ['full', 'mini'] as const) {
+    const art = loadCritter('kalon', undefined, size);
+    assert.ok(art.parts.prop?.work2 && art.parts.legs?.hop && art.parts.mouth?.yawn && art.parts.armL?.stretch);
+    assert.equal(composeCritter(art, 'paintAir', 4).symbol, 'spark');
+    assert.notDeepEqual(composeCritter(art, 'paintAir', 0).pixels, composeCritter(art, 'paintAir', 4).pixels);
+    assert.equal(composeCritter(art, 'sleepCurl', 0).symbol, 'z');
+    assert.equal(composeCritter(art, 'hop', 4).lift, 2);
+    assert.equal(composeCritter(art, 'hop', 4, {motion: false}).lift, undefined);
+    const olderArt = {...art, parts: {...art.parts, prop: {work: art.parts.prop!.work!}}};
+    const work = olderArt.parts.prop.work;
+    const color = art.palette[[...work.rows.join('')].find(glyph => glyph !== '.')!];
+    assert.ok(composeCritter(olderArt, 'paintAir', 4).pixels.includes(color!));
+  }
 });
 
 test('director cues and streaming facts select critter poses and slash commands select props', () => {

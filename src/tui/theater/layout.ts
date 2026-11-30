@@ -10,6 +10,7 @@ export interface StageGeometry {
   readonly size: 'perch' | 'full';
   readonly cell: {readonly width: number; readonly height: number};
   readonly pixelScale?: number;
+  readonly composerLedge?: true;
   readonly spriteCells: (art: string) => {readonly cols: number; readonly rows: number};
   readonly helperArt?: string;
 }
@@ -39,12 +40,22 @@ export interface StageProp {
   readonly overflow?: number;
 }
 
+export interface StageShadow {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly topPadding: number;
+  readonly sprite: Pick<CritterGrid, 'width' | 'height' | 'pixels'>;
+  readonly onActor?: string;
+}
+
 export interface StageFrame {
   readonly actors: readonly ActorView[];
   readonly spotlight?: {readonly actor: string; readonly x: number; readonly width: number};
   readonly nameplate?: {readonly actor: string; readonly text: string};
   readonly props: readonly StageProp[];
   readonly helpers?: readonly ActorView[];
+  readonly shadows?: readonly StageShadow[];
   readonly hidden: number;
   readonly caption?: string;
 }
@@ -54,6 +65,8 @@ const DIRECTOR_COLUMN = 0.45;
 
 const PERCH_MARGIN = 2;
 export const THEATER_IDLE_MS = 8000;
+/** Art pixels of depth below the center of the composer's hairline. */
+export const PERCH_DEPTH = 1;
 
 const sizeDivisors: Readonly<Record<UiSettings['theaterSize'], number>> = {small: 6, medium: 4, large: 3};
 
@@ -65,6 +78,20 @@ export function spriteFootprint({width, height}: {readonly width: number; readon
   {size, cell, pixelScale}: Pick<StageGeometry, 'size' | 'cell' | 'pixelScale'>): {readonly cols: number; readonly rows: number} {
   if (pixelScale !== undefined) return {cols: Math.ceil(width * pixelScale / cell.width), rows: Math.ceil(height * pixelScale / cell.height)};
   return size === 'full' ? {cols: 2 * width, rows: height} : {cols: width, rows: Math.ceil(height / 2)};
+}
+
+/** The body ends inside the hairline cell, leaving room for its shadow and the input below. */
+export function footInset(geometry: Pick<StageGeometry, 'cell' | 'pixelScale' | 'composerLedge'>): number {
+  if (!geometry.composerLedge || geometry.pixelScale === undefined) return 0;
+  const height = geometry.cell.height;
+  return Math.max(0, height - Math.floor(height / 2) - geometry.pixelScale * PERCH_DEPTH);
+}
+
+export function critterFootprint(art: {readonly width: number; readonly height: number},
+  geometry: Pick<StageGeometry, 'size' | 'cell' | 'pixelScale' | 'composerLedge'>): {readonly cols: number; readonly rows: number} {
+  const box = spriteFootprint(art, geometry);
+  if (!geometry.composerLedge || geometry.pixelScale === undefined) return box;
+  return {...box, rows: Math.ceil((art.height * geometry.pixelScale + footInset(geometry)) / geometry.cell.height)};
 }
 
 export function stageEdge(geometry: StageGeometry): number {
@@ -86,10 +113,11 @@ export function theaterVisible(setting: 'auto' | 'always' | 'off', active: boole
 export function perchLayout(roster: readonly StageActor[], geometry: StageGeometry, screenRows: number,
   timelineHeight: number, composerBorder: number | undefined): {readonly x: number; readonly y: number; readonly right: number} | undefined {
   // Menus, pending input, and other docks can separate the timeline from the hairline.
-  if (screenRows < 30 || composerBorder !== timelineHeight || timelineHeight < stageEdge(geometry) || !roster.length) return undefined;
+  const rowsAboveBorder = stageEdge(geometry) - (geometry.composerLedge ? 1 : 0);
+  if (screenRows < 30 || composerBorder !== timelineHeight || timelineHeight < rowsAboveBorder || !roster.length) return undefined;
   const {placed, hidden} = slots(roster, geometry);
   if (hidden) return undefined;
-  return {x: Math.min(...Object.values(placed)), y: composerBorder - stageEdge(geometry), right: geometry.cols - PERCH_MARGIN};
+  return {x: Math.min(...Object.values(placed)), y: composerBorder - rowsAboveBorder, right: geometry.cols - PERCH_MARGIN};
 }
 
 export function slots(roster: readonly StageActor[], geometry: StageGeometry): {readonly placed: Readonly<Record<string, number>>; readonly hidden: number} {

@@ -44,6 +44,8 @@ export interface PlaneBand {
 export interface PerchCell extends SideSegment {readonly x: number; readonly y: number}
 export interface PlanePerch {
   readonly frameMs?: number;
+  /** Ink owns this hairline. Restore its current glyph and color when a perch pixel leaves it. */
+  readonly rule?: {readonly y: number; readonly color: () => string};
   readonly animate: (now: number, motion: boolean, backgroundAt: (x: number, y: number) => string | undefined) => {
     readonly cells: readonly PerchCell[]; readonly sprites: readonly Placed[]; readonly busy: boolean;
   };
@@ -155,6 +157,9 @@ function cachedPose(spot: Placed, shown: readonly Placed[]): Placed | undefined 
 }
 function clearBand(band: PlaneBand, clearBg: string): string {
   return Array.from({length: band.height}, (_, i) => `\x1b[${band.y + i + 1};1H${reset}${clearBg}${' '.repeat(band.width)}`).join('');
+}
+function paintPerchRule(rule: NonNullable<PlanePerch['rule']>, width: number, bg: string | undefined): string {
+  return `\x1b[${rule.y + 1};1H` + styled({text: '─'.repeat(width), color: rule.color()}, palette.fg, bg);
 }
 /** Owns the history, its side column and the optional theater band. Ink reserves their rectangles. */
 export class TerminalPlane {
@@ -350,7 +355,10 @@ export class TerminalPlane {
       const side = this.frame.side;
       const rows = Array.from({length: side ? this.height : this.frame.height}, (_, i) => `\x1b[${i + 1};1H\x1b[2K`).join('');
       const band = side ? undefined : this.previous?.band;
-      this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + reset + '\x1b8\x1b[?2026l');
+      const rule = this.previous?.perch?.rule;
+      const restore = rule && (this.perchSprites.some(spot => rule.y >= spot.y && rule.y < spot.y + spot.rows) ||
+        [...this.perchCells.values()].some(cell => cell.y === rule.y)) ? paintPerchRule(rule, this.previous!.width, fillBg) : '';
+      this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + restore + reset + '\x1b8\x1b[?2026l');
     }
     this.invalidate();
   }
@@ -536,7 +544,10 @@ export class TerminalPlane {
     const perchSprites = perchReady.map(({spot}) => spot);
     // Restoring the text first erases the opaque pixels from the old pose and any departed labels.
     // The terminal scroll operation may have carried old overlays with the text.
-    const damage = (y: number) => {forced.add(y); if (scrolled) forced.add(y - scrolled);};
+    const damage = (y: number) => {
+      forced.add(y);
+      if (scrolled && y < frame.height && y - scrolled >= 0 && y - scrolled < frame.height) forced.add(y - scrolled);
+    };
     for (const [key, before] of this.perchCells) if (scrolled || this.perchInkDirty || !sameCell(perchCells.get(key), before)) damage(before.y);
     for (const before of this.perchSprites) {
       if (scrolled || this.perchInkDirty || !perchSprites.some(spot => samePixels(spot, before))) spriteRows(before).forEach(damage);
@@ -598,6 +609,11 @@ export class TerminalPlane {
     this.shown = kept;
     this.bandBusy = perch?.busy ?? false;
     if (band) this.paintBand(band, frame.motion !== false, chunks);
+    const rule = frame.perch?.rule ?? previous?.perch?.rule;
+    if (rule && rule.y === frame.height && forced.has(rule.y)) {
+      chunks.push(paintPerchRule(rule, frame.width, fillBg));
+      repainted.add(rule.y);
+    }
     for (const [key, cell] of perchCells) {
       if (repainted.has(cell.y) || !sameCell(this.perchCells.get(key), cell)) {
         chunks.push(`\x1b[${cell.y + 1};${cell.x + 1}H${cell.style}${cell.text}`);

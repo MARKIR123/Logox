@@ -11,6 +11,7 @@ interface Frame {
   readonly dx?: number;
   readonly dy?: number;
   readonly bodyDx?: number;
+  readonly lift?: number;
   readonly symbol?: CritterSymbol;
 }
 interface Recipe {readonly loop: boolean; readonly frames: readonly Frame[]}
@@ -20,6 +21,28 @@ const recipeDefaults: Partial<Record<PartSlot, string>> = {prop: 'work'};
 /** Non-looping gestures return to idle after the last frame. A one-frame loop holds a pose. */
 const recipes = {
   idle: {loop: true, frames: [{ticks: 7}, {ticks: 6, dy: -1}]},
+  lookAround: {loop: false, frames: [{ticks: 5, parts: {eyes: 'lookL'}}, {ticks: 6, parts: {eyes: 'lookR'}}]},
+  stretch: {loop: false, frames: [{ticks: 4, parts: {eyes: 'half'}},
+    {ticks: 8, dy: -1, parts: {eyes: 'happy', armL: ['stretch', 'up'], armR: ['stretch', 'up']}}]},
+  yawn: {loop: false, frames: [{ticks: 9, parts: {eyes: 'closed', mouth: ['yawn', 'sad'], armL: 'front'}},
+    {ticks: 4, parts: {eyes: 'half'}}]},
+  hop: {loop: false, frames: [{ticks: 2, dy: 1, parts: {legs: 'crouch'}},
+    {ticks: 2, lift: 1, parts: {legs: ['hop', 'tuck'], eyes: 'wide'}}, {ticks: 2, lift: 2, parts: {legs: ['hop', 'tuck'], eyes: 'happy'}},
+    {ticks: 2, lift: 1, parts: {legs: ['hop', 'tuck']}}, {ticks: 2, dy: 1, parts: {legs: 'crouch'}}]},
+  sit: {loop: true, frames: [{ticks: 13, dy: 1, parts: {legs: ['sit', 'crouch']}}]},
+  twirl: {loop: false, frames: [{ticks: 4, parts: {armR: 'front'}},
+    {ticks: 5, parts: {armR: 'up', prop: 'work2', eyes: 'happy'}}, {ticks: 4, parts: {armR: 'front'}}]},
+  tinker: {loop: false, frames: [{ticks: 4, parts: {armR: 'write1', eyes: 'squint'}},
+    {ticks: 5, parts: {armR: 'write2', prop: 'work2', eyes: 'squint'}}, {ticks: 4, parts: {armR: 'write1'}}]},
+  paintAir: {loop: false, frames: [{ticks: 4, parts: {armR: 'front'}},
+    {ticks: 5, parts: {armR: 'up', prop: 'work2', eyes: 'happy'}, symbol: 'spark'}, {ticks: 4, parts: {armR: 'front'}}]},
+  inspect: {loop: false, frames: [{ticks: 4, parts: {armR: 'front', eyes: 'lookR'}},
+    {ticks: 8, parts: {armR: 'up', prop: 'work2', eyes: 'squint'}}]},
+  glance: {loop: true, frames: [{ticks: 6, parts: {eyes: 'open'}}]},
+  nudge: {loop: false, frames: [{ticks: 3, parts: {armL: 'front'}},
+    {ticks: 4, bodyDx: 1, parts: {armL: 'up', eyes: 'happy'}}, {ticks: 4, parts: {armL: 'front'}}]},
+  sing: {loop: true, frames: [{ticks: 4, parts: {eyes: 'happy', mouth: ['yawn', 'smile']}, symbol: 'note'},
+    {ticks: 4, dy: -1, parts: {eyes: 'closed', mouth: 'smile'}, symbol: 'note'}]},
   think: {loop: true, frames: [{ticks: 9, parts: {eyes: 'squint', armL: 'front'}, symbol: 'question'}, {ticks: 5, parts: {armL: 'front'}}]},
   readAlong: {loop: true, frames: [{ticks: 4, parts: {eyes: 'lookL', armL: 'front'}}, {ticks: 4, parts: {eyes: 'lookR', armL: 'front'}}]},
   write: {loop: true, frames: [{ticks: 2, parts: {armR: 'write1'}}, {ticks: 2, dy: -1, parts: {armR: 'write2'}}]},
@@ -38,7 +61,11 @@ const recipes = {
     {ticks: 2, bodyDx: 1, parts: {armL: ['wave2', 'wave1', 'up'], eyes: 'wide'}, symbol: 'exclaim'},
   ]},
   doze: {loop: true, frames: [{ticks: 9, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}, symbol: 'z'},
-    {ticks: 7, parts: {eyes: 'closed'}}, {ticks: 7, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}, symbol: 'z'}]},
+    {ticks: 7, parts: {eyes: 'half', legs: ['sit', 'crouch']}}]},
+  sleepCurl: {loop: true, frames: [{ticks: 14, dy: 1, parts: {body: ['curl', 'base'], eyes: 'closed', legs: ['sit', 'tuck']}, symbol: 'z'},
+    {ticks: 9, dy: 1, parts: {body: ['curl', 'base'], eyes: 'closed', legs: ['sit', 'tuck']}}]},
+  sleepLean: {loop: true, frames: [{ticks: 13, dy: 1, bodyDx: 1, parts: {eyes: 'closed', armR: 'front', legs: ['sit', 'crouch']}, symbol: 'z'},
+    {ticks: 8, dy: 1, bodyDx: 1, parts: {eyes: 'half', armR: 'front', legs: ['sit', 'crouch']}}]},
   pet: {loop: false, frames: [{ticks: 4, dy: 1, parts: {eyes: 'happy', legs: 'crouch', mouth: 'smile'}, symbol: 'heart'},
     {ticks: 6, dy: -1, parts: {eyes: 'happy', armL: 'up', mouth: 'smile'}, symbol: 'heart'}]},
   carried: {loop: true, frames: [{ticks: 2, parts: {eyes: 'wide', legs: 'tuck'}},
@@ -57,10 +84,10 @@ export interface CritterGrid {
   readonly height: number;
   readonly pixels: readonly (string | null)[];
   readonly symbol?: CritterSymbol;
+  readonly lift?: number;
 }
 export interface CritterOverlays {readonly motion?: boolean; readonly look?: Look; readonly blink?: Eye}
 export const CRITTER_TICK_MS = 100;
-export const DOZE_TICKS = 450;
 export const PET_TICKS = 10;
 
 function poseFrame(pose: CritterPose, tick: number, motion: boolean): Frame {
@@ -80,6 +107,8 @@ function poseFrame(pose: CritterPose, tick: number, motion: boolean): Frame {
 export function composeCritter(art: CritterArt, pose: CritterPose, tick: number, overlays: CritterOverlays = {}): CritterGrid {
   const {width, height, palette, parts} = art;
   const frame = poseFrame(pose, tick, overlays.motion !== false);
+  const lift = overlays.motion === false ? 0 : frame.lift ?? 0;
+  const bodyDx = (pose === 'nudge' && overlays.look === 'lookL' ? -1 : 1) * (frame.bodyDx ?? 0);
   const pixels = new Array<string | null>(width * height).fill(null);
   const eyes = (overlays.motion !== false && overlays.blink) || (pose !== 'doze' && pose !== 'faint' && pose !== 'pet' && overlays.look);
   for (const slot of partSlots) {
@@ -93,14 +122,14 @@ export function composeCritter(art: CritterArt, pose: CritterPose, tick: number,
     if (!part) continue;
     const moves = slot !== 'legs' && overlays.motion !== false;
     const followsBody = slot === 'body' || slot === 'hat' || slot === 'eyes' || slot === 'mouth';
-    const x0 = part.x + (moves ? (frame.dx ?? 0) + (followsBody ? frame.bodyDx ?? 0 : 0) : 0);
-    const y0 = part.y + (moves ? frame.dy ?? 0 : 0);
+    const x0 = part.x + (moves ? (frame.dx ?? 0) + (followsBody ? bodyDx : 0) : 0);
+    const y0 = part.y + (moves ? frame.dy ?? 0 : 0) - lift;
     for (const [y, row] of part.rows.entries()) for (const [x, glyph] of [...row].entries()) {
       const dx = x0 + x, dy = y0 + y;
       if (glyph !== '.' && dx >= 0 && dx < width && dy >= 0 && dy < height) pixels[dy * width + dx] = palette[glyph]!;
     }
   }
-  return {width, height, pixels, ...(frame.symbol && {symbol: frame.symbol})};
+  return {width, height, pixels, ...(frame.symbol && {symbol: frame.symbol}), ...(lift && {lift})};
 }
 
 const poseMap: Readonly<Record<Pose, CritterPose>> = {
@@ -139,15 +168,12 @@ const doubleEyes = [...singleEyes, undefined, ...singleEyes] as const;
 export interface CritterClock {
   readonly pose: CritterPose;
   readonly since: number;
-  readonly idleSince?: number;
   readonly blink?: Blink;
   readonly eyes?: Eye;
 }
-export function stepCritter(previous: CritterClock | undefined, base: CritterPose, tick: number, seed: number): CritterClock {
-  const idleSince = base === 'idle' ? previous?.idleSince ?? tick : tick;
-  const pose = base === 'idle' && tick - idleSince >= DOZE_TICKS ? 'doze' : base;
+export function stepCritter(previous: CritterClock | undefined, pose: CritterPose, tick: number, seed: number): CritterClock {
   const since = previous?.pose === pose ? previous.since : tick;
-  if (pose !== 'idle') return {pose, since, ...(base === 'idle' && {idleSince})};
+  if (pose !== 'idle') return {pose, since};
   let blink = previous?.blink ?? nextBlink(since, seed ^ since);
   let sequence = blink.double ? doubleEyes : singleEyes;
   while (tick >= blink.start + sequence.length) {
@@ -155,5 +181,5 @@ export function stepCritter(previous: CritterClock | undefined, base: CritterPos
     sequence = blink.double ? doubleEyes : singleEyes;
   }
   const eyes = sequence[tick - blink.start];
-  return {pose, since, idleSince, blink, ...(eyes && {eyes})};
+  return {pose, since, blink, ...(eyes && {eyes})};
 }

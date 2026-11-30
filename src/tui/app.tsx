@@ -351,6 +351,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const windowColor = windowAccent(currentView, ownerColor(currentView, roles));
   const promptGlyph = editingCustom ? 'Extra preference › ' : '❯ ';
   const composerRule = mixHex(windowColor, palette.bg, 0.45), composerPrompt = mixHex(windowColor, palette.bg, 0.9);
+  const composerRulePaint = useRef(composerRule);
   const promptWidth = stringWidth(promptGlyph);
   const showExpandButton = !closing && !composerExpanded && editableComposer && !editingCustom && !loginState && !surface && width >= 6;
   const expandButtonWidth = showExpandButton ? stringWidth(COMPOSER_EXPAND_LABEL) + COMPOSER_EXPAND_PADDING * 2 : 0;
@@ -420,7 +421,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
   const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
     cols: timelineWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
-    setting: theaterSetting, graphics: theaterGraphics, size: theaterSize});
+    setting: theaterSetting, graphics: theaterGraphics, size: theaterSize, ruleColor: () => composerRulePaint.current});
   const timelineHeight = readingHeight - theater.rows;
   useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, theaterGraphics, theaterSize, timelineWidth, currentView, sessionId]);
   const footerNote = footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
@@ -617,7 +618,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
         onWheelStep={moveSuggestion}/>
     </MouseHost>}
     {pendingHeight > 0 && <PendingRows shown={pendingShown} height={pendingHeight} width={width} currentView={currentView} roles={roles} hover={pendingHover} windowColor={windowColor}/>}
-    {hairlineHeight > 0 && <ComposerRule color={composerRule} width={width} active={composerActive} motion={layout?.motion ?? true}/>}
+    {hairlineHeight > 0 && <ComposerRule color={composerRule} width={width} active={composerActive} motion={layout?.motion ?? true} paintedColor={composerRulePaint}/>}
     <ComposerLines editable={editableComposer} height={inputHeight} width={width} textWidth={composerTextWidth} view={inputView} selection={inputSelection}
       promptWidth={promptWidth} promptGlyph={promptGlyph} promptColor={composerPrompt} active={composerActive} motion={layout?.motion ?? true} editingCustom={editingCustom} showExpandButton={showExpandButton}
       expandHovered={expandHovered} choiceSummary={choiceSummary}/>

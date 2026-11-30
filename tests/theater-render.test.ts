@@ -3,9 +3,10 @@ import test, {after} from 'node:test';
 import {contrastRatio, TEXT_CONTRAST} from '../src/config/theme-legibility.js';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
 import {loadCritter} from '../src/tui/theater/critter-art.js';
+import {critterShadows} from '../src/tui/theater/critter-ground.js';
 import {composeCritter} from '../src/tui/theater/critter.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
-import {spriteFootprint, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from '../src/tui/theater/layout.js';
+import {critterFootprint, footInset, PERCH_DEPTH, spriteFootprint, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from '../src/tui/theater/layout.js';
 import {renderHalfBlock, renderPerch, renderStage, stagePalette, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
 import {critterSixels, prewarmSprites, renderSixel, sixelSprites} from '../src/tui/theater/render-sixel.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
@@ -194,6 +195,84 @@ test('scaled critter pixels are sharp, bottom aligned and transparent', async ()
     const expected = y < 2 ? null : y < 5 && x < 3 ? [255, 0, 0] : y >= 5 && x >= 3 ? [0, 255, 0] : null;
     assert.deepEqual(decoded[y * width + x], expected);
   }
+});
+
+test('perched feet end below the hairline in Sixel and in the border row in half blocks', async () => {
+  const red = '#ff0000';
+  const sprite = {width: 2, height: 4, pixels: Array<string>(8).fill(red)};
+  const options = {size: 'perch' as const, composerLedge: true as const};
+  const view = {...actor, sprite};
+  const raster = {...options, cell: {width: 10, height: 20}, pixelScale: 3};
+  const bounds = {...geometry, ...raster, rows: 10, spriteCells: () => critterFootprint(sprite, raster)};
+  const [spot] = critterSixels(stage(view), bounds, {}, colors.stage).sprites;
+  assert.ok(spot);
+  const border = stageEdge(bounds) - 1;
+  assert.equal(spot.y + spot.rows - 1, border);
+  const sixel = await waitFor(() => imageGraphics.encoded(spot.spec), Boolean, {label: 'grounded body'});
+  const decoded = decodeSixel(sixel!);
+  assert.equal(spot.y * raster.cell.height + decoded.height, border * raster.cell.height + raster.cell.height / 2 + PERCH_DEPTH * raster.pixelScale);
+  assert.ok(decoded.pixels.at(-1));
+  const halves = {...bounds, ...options, cell: {width: 1, height: 2}};
+  const {pixelScale: _, ...halfGeometry} = halves;
+  const frame = {...halfGeometry, spriteCells: () => critterFootprint(sprite, halfGeometry)};
+  assert.equal(footInset(frame), 0);
+  const occupied = renderPerch(stage(view), frame, 0, () => colors.stage);
+  assert.equal(Math.max(...occupied.map(cell => cell.y)), border);
+  assert.deepEqual(occupied.find(cell => cell.y === border && cell.x === view.x), {text: '▀', color: red, bg: red, x: view.x, y: border});
+});
+
+test('a pile has one ground shadow and a small head shadow, and a carried shadow stays at the projected drop', () => {
+  const sprite = {width: 14, height: 12, pixels: Array<string>(14 * 12).fill(colors.text)};
+  const raster = {size: 'perch' as const, cell: {width: 10, height: 20}, pixelScale: 3, composerLedge: true as const};
+  const box = critterFootprint(sprite, raster);
+  const bounds = {...geometry, ...raster, cols: 60, rows: 22, spriteCells: () => box};
+  const edge = stageEdge(bounds);
+  const a = {...actor, sprite, x: 27, y: edge - box.rows};
+  const b = {...a, id: 'kalon', y: a.y - box.rows};
+  const destinations = new Map([a, b].map(view => [view.id, {id: view.id, x: view.x, y: view.y, ...box}]));
+  const shadows = critterShadows([a, b], destinations, bounds, colors.stage);
+  assert.deepEqual(shadows.map(spot => [spot.id, spot.onActor]), [[a.id, undefined], [b.id, a.id]]);
+  assert.equal(shadows[0]!.y, edge - 1);
+  assert.ok(shadows[1]!.sprite.width < shadows[0]!.sprite.width);
+  const hop = critterShadows([{...a, sprite: {...sprite, lift: 2}}], destinations, bounds, colors.stage)[0]!;
+  assert.ok(hop.sprite.width < shadows[0]!.sprite.width);
+  const dragged = critterShadows([a, {...b, x: 5, y: 2}], destinations, bounds, colors.stage, {id: b.id, x: 17}).find(spot => spot.id === b.id)!;
+  assert.equal(dragged.onActor, undefined);
+  assert.equal(dragged.y, edge - 1);
+  assert.ok(dragged.x >= 17 && dragged.x < 17 + box.cols);
+  assert.ok(dragged.sprite.width < shadows[0]!.sprite.width);
+});
+
+test('moving or hiding a perch over the composer restores its hairline before drawing sprites', async () => {
+  const writes: string[] = [];
+  const plane = new TerminalPlane(text => writes.push(text));
+  const sprite = {width: 2, height: 4, pixels: Array<string>(8).fill('#ff0000')};
+  const raster = {size: 'perch' as const, cell: {width: 10, height: 20}, pixelScale: 3, composerLedge: true as const};
+  const bounds = {...geometry, ...raster, rows: 8, spriteCells: () => critterFootprint(sprite, raster)};
+  const border = stageEdge(bounds) - 1, catalogue = {};
+  const rule = {y: border, color: () => colors.light};
+  const show = (x?: number) => {
+    const perch = x === undefined ? undefined : {rule, animate: () => ({cells: [], busy: false,
+      sprites: critterSixels(stage({...actor, x, sprite}), bounds, catalogue, colors.stage).sprites})};
+    plane.present({...base, height: border, perch});
+    plane.flush();
+  };
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    show(2);
+    await waitFor(() => writes.some(chunk => chunk.includes('\x1bP')), Boolean, {label: 'perch over the rule'});
+    writes.length = 0;
+    show(7);
+    assert.equal(writes.length, 1);
+    const moved = plain(writes[0]!);
+    const ruleText = `\x1b[${border + 1};1H${'─'.repeat(bounds.cols)}`;
+    assert.ok(moved.includes(ruleText) && moved.indexOf(ruleText) < moved.indexOf('\x1bP'));
+    assert.ok(!moved.includes(`\x1b[${border + 2};`), 'composer input is untouched');
+    writes.length = 0;
+    show();
+    assert.ok(plain(writes.join('')).includes(ruleText));
+    assert.doesNotMatch(writes.join(''), /\x1bP/);
+  } finally {plane.dispose();}
 });
 
 test('unchanged composed pose ticks reuse their Sixel image and do not encode again', async () => {

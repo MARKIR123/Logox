@@ -9,7 +9,7 @@ import {Steps} from '../src/runtime/steps.js';
 import {App} from '../src/tui/app.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {stageFacts} from '../src/tui/theater/facts.js';
-import {critterScale, slots, spriteFootprint, theaterVisible, type StageGeometry} from '../src/tui/theater/layout.js';
+import {critterFootprint, critterScale, footInset, slots, theaterVisible, type StageGeometry} from '../src/tui/theater/layout.js';
 import {TOGGLE_GUTTER} from '../src/tui/panels/sidebar-tabs.js';
 import {theaterUsesSixel} from '../src/tui/theater/render-sixel.js';
 import {loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
@@ -89,9 +89,9 @@ test('the live Sixel perch uses measured cells for both drawing and the hover ta
   const store = new RuntimeStore(), sessionId = 'sixel-theater';
   store.message(sessionId, 'logox', 'user', 'Timeline stays visible');
   const roster = Object.entries(cast).map(([id, actor]) => ({id, name: actor.name, color: actor.color, art: id}));
-  const raster = {size: 'perch' as const, cell, pixelScale: critterScale(cell.height, 'small', 'perch')};
+  const raster = {size: 'perch' as const, cell, pixelScale: critterScale(cell.height, 'small', 'perch'), composerLedge: true as const};
   const geometry = {...raster, cols: output.columns - 1 - TOGGLE_GUTTER, rows: output.rows,
-    spriteCells: (id: string) => spriteFootprint(loadCritter(id), raster)};
+    spriteCells: (id: string) => critterFootprint(loadCritter(id), raster)};
   let app: ReturnType<typeof renderTerminal> | undefined;
   const screen = () => output.lines.join('\n');
   const move = async (x: number, y: number) => {
@@ -103,16 +103,19 @@ test('the live Sixel perch uses measured cells for both drawing and the hover ta
       getStatus={ownerId => ({ownerId, name: ownerId, state: 'idle'})}
       onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
-    await waitFor(() => output.sixels.some(data => /^\x1bP0;1;0q"1;1;54;60#/.test(data)), Boolean, {label: 'scaled Logox sprite'});
-    const first = decodeSixel(output.sixels.find(data => /^\x1bP0;1;0q"1;1;54;60#/.test(data))!);
-    assert.ok(first.pixels.slice(0, 54 * 6).every(pixel => pixel === null), 'upper padding leaves the timeline untouched');
+    const box = geometry.spriteCells('logox');
+    const spriteHeight = box.rows * cell.height - footInset(geometry);
+    const first = await waitFor(() => output.sixels.find(data => data.startsWith(`\x1bP0;1;0q"1;1;54;${spriteHeight}#`)), Boolean, {label: 'scaled Logox sprite'});
+    const decoded = decodeSixel(first!);
+    assert.ok(decoded.pixels.slice(0, decoded.width * (spriteHeight - 54)).every(pixel => pixel === null), 'upper padding leaves the timeline untouched');
+    assert.ok(decoded.pixels.slice(-decoded.width).some(Boolean), 'the feet paint onto the composer hairline');
     assert.match(screen(), /Timeline stays visible/);
     const edge = output.lines.findIndex(line => /^─+/.test(line));
     assert.ok(edge >= 3);
     const x = slots(roster, geometry).placed.logox! + geometry.spriteCells('logox').cols - 1;
-    await move(x, edge - 3);
+    await move(x, edge + 1 - box.rows);
     await waitFor(screen, text => /▄Logox · idle▄/.test(text), {label: 'hover on the scaled sprite'});
-    await move(x, edge - 4);
+    await move(x, edge - box.rows);
     await waitFor(screen, text => !/▄Logox · idle▄/.test(text), {label: 'no hover above the footprint'});
   } finally {
     if (app) await act(async () => {app!.unmount(); await app!.waitUntilExit();});
@@ -177,7 +180,7 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the timeline'});
     const withPerch = output.lines.findIndex(line => line.includes('Line 41'));
     const feet = spriteRows().at(-1)!;
-    assert.match(output.lines[feet + 1]!, /^─+/);
+    assert.match(output.lines[feet]!, /^─+[▀▄]/);
     await send('test\x0a second line');
     await waitFor(spriteRows, rows => rows.at(-1) === feet - 1, {label: 'the perch rises with a second composer line'});
     await send('\x7f'.repeat(20));
@@ -207,9 +210,9 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     await waitFor(showsHeart, painted => !painted, {label: 'the pet reaction returns to idle'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the Logox window'});
-    await click(techneLeft - 1, spriteRows().at(-1)!);
+    await click(techneLeft - 1, spriteRows().at(-1)! - 1);
     await waitFor(screen, text => text.includes('Logox · idle') && !text.includes('Line 41'), {label: 'full theater opens on empty space'});
-    const full = geometry('full', feet + 1);
+    const full = geometry('full', feet);
     const aletheiaX = slots(roster, full).placed.aletheia! + Math.floor(full.spriteCells('aletheia').cols / 2);
     const fullFeet = spriteRows().at(-1)!;
     await press(aletheiaX, fullFeet);
