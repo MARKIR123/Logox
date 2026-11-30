@@ -41,7 +41,7 @@ function pixelGlyph(data, offset) {
 
 function size(width, height) {
   const poses = Object.fromEntries([...frames].map(([pose, list]) => [pose, {
-    loop: !heldPoses.has(pose), frameMs: 80, frames: list.map(image => Array.from({length: height}, (_, y) => {
+    loop: !heldPoses.has(pose), frameMs: pose === 'idle' ? 650 : 80, frames: list.map(image => Array.from({length: height}, (_, y) => {
       const sourceY = Math.floor((y + 0.5) * image.height / height);
       return Array.from({length: width}, (_, x) => {
         const sourceX = Math.floor((x + 0.5) * image.width / width);
