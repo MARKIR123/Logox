@@ -4,7 +4,7 @@ import type {Pose, StageActor} from './director.js';
 export interface StageGeometry {
   readonly cols: number;
   readonly rows: number;
-  readonly size: 'mini' | 'full';
+  readonly size: 'perch' | 'full';
   readonly cell: {readonly width: number; readonly height: number};
   readonly spriteCells: (art: string) => {readonly cols: number; readonly rows: number};
 }
@@ -42,7 +42,8 @@ export interface StageFrame {
 const SLOT_GAP = 2;
 const DIRECTOR_COLUMN = 0.45;
 
-export const THEATER_STRIP_ROWS = 8;
+export const PERCH_SPRITE_ROWS = 7;
+const PERCH_MARGIN = 2;
 export const THEATER_IDLE_MS = 8000;
 
 export function stageEdge(geometry: StageGeometry): number {
@@ -53,20 +54,38 @@ export function spriteTop(geometry: StageGeometry, art: string): number {
   return stageEdge(geometry) - geometry.spriteCells(art).rows;
 }
 
-export function theaterRows({setting, screenRows, cols, rosterCols, active, idleSince, now, full, timelineHeight = screenRows}: {
-  setting: 'auto' | 'always' | 'off'; screenRows: number; cols: number; rosterCols: number;
-  active: boolean; idleSince?: number; now: number; full: boolean; timelineHeight?: number;
-}): number {
-  if (setting === 'off' || cols < 1 || timelineHeight < 2) return 0;
-  if (full) return timelineHeight;
-  if (screenRows < 30 || cols < rosterCols || timelineHeight < THEATER_STRIP_ROWS) return 0;
-  if (setting === 'auto' && !active && (idleSince === undefined || now - idleSince >= THEATER_IDLE_MS)) return 0;
-  return THEATER_STRIP_ROWS;
+export function theaterVisible(setting: 'auto' | 'always' | 'off', active: boolean, idleSince: number | undefined, now: number): boolean {
+  return setting === 'always' || setting === 'auto' && (active || idleSince !== undefined && now - idleSince < THEATER_IDLE_MS);
+}
+
+export function perchLayout(roster: readonly StageActor[], geometry: StageGeometry, screenRows: number,
+  timelineHeight: number, composerBorder: number | undefined): {readonly x: number; readonly y: number; readonly right: number} | undefined {
+  // Menus, pending input, and other docks can separate the timeline from the hairline.
+  if (screenRows < 30 || composerBorder !== timelineHeight || timelineHeight < stageEdge(geometry) || !roster.length) return undefined;
+  const {placed, hidden} = slots(roster, geometry);
+  if (hidden) return undefined;
+  return {x: Math.min(...Object.values(placed)), y: composerBorder - stageEdge(geometry), right: geometry.cols - PERCH_MARGIN};
 }
 
 export function slots(roster: readonly StageActor[], geometry: StageGeometry): {readonly placed: Readonly<Record<string, number>>; readonly hidden: number} {
   const fitting = roster.map(actor => ({id: actor.id, ...geometry.spriteCells(actor.art)}))
     .filter(sprite => sprite.cols > 0 && sprite.cols <= geometry.cols && sprite.rows > 0 && sprite.rows < stageEdge(geometry));
+  if (geometry.size === 'perch') {
+    const ordered = fitting.reduce<typeof fitting>((cast, sprite, index) => {
+      if (index % 2) cast.unshift(sprite);
+      else cast.push(sprite);
+      return cast;
+    }, []);
+    const width = ordered.reduce((columns, sprite) => columns + sprite.cols, Math.max(0, ordered.length - 1) * SLOT_GAP);
+    let x = geometry.cols - PERCH_MARGIN - width;
+    if (x < 0) return {placed: {}, hidden: roster.length};
+    const entries = ordered.map(({id, cols}): [string, number] => {
+      const left = x;
+      x += cols + SLOT_GAP;
+      return [id, left];
+    });
+    return {placed: Object.fromEntries(entries), hidden: roster.length - entries.length};
+  }
   const anchor = fitting.find(sprite => sprite.id === DIRECTOR_ID) ?? fitting[0];
   if (!anchor) return {placed: {}, hidden: roster.length};
 

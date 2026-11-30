@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initialDirector, stageFrame, stepDirector, WAVE_MS, type Cue, type DirectorState, type StageFacts} from '../src/tui/theater/director.js';
-import {BUBBLES, hitActor, slots, type StageGeometry} from '../src/tui/theater/layout.js';
+import {BUBBLES, hitActor, perchLayout, PERCH_SPRITE_ROWS, slots, spriteTop, stageEdge, type StageGeometry} from '../src/tui/theater/layout.js';
 
 const roster = [
   {id: 'logox', name: 'Logox', color: '#7DA1DE', art: 'logox'},
@@ -9,7 +9,7 @@ const roster = [
   {id: 'kalon', name: 'Kalon', color: '#B3A0D4', art: 'kalon'},
   {id: 'aletheia', name: 'Aletheia', color: '#7FAE99', art: 'aletheia'},
 ];
-const geometry: StageGeometry = {cols: 100, rows: 8, size: 'mini', cell: {width: 10, height: 20}, spriteCells: () => ({cols: 9, rows: 6})};
+const geometry: StageGeometry = {cols: 100, rows: 8, size: 'full', cell: {width: 10, height: 20}, spriteCells: () => ({cols: 9, rows: 6})};
 const facts: StageFacts = {
   roster, events: [], actors: {logox: {status: 'running'}, techne: {status: 'running', tool: 'write', label: 'Edit notes.ts'},
     kalon: {status: 'waiting_input'}, aletheia: {status: 'failed'}},
@@ -29,6 +29,21 @@ test('slots hide what does not fit and count it', () => {
   assert.deepEqual(slots(roster, narrow), {placed: {logox: 13, techne: 2}, hidden: 2});
   assert.equal(stageFrame(initialDirector(facts, since), facts, narrow, since, true).hidden, 2);
   assert.deepEqual(slots(roster, {...geometry, rows: 7}), {placed: {}, hidden: 4});
+});
+
+test('the perch is right aligned, follows the composer hairline, and fits inside the timeline', () => {
+  const perch: StageGeometry = {...geometry, size: 'perch', rows: PERCH_SPRITE_ROWS + 2, spriteCells: () => ({cols: 9, rows: PERCH_SPRITE_ROWS})};
+  assert.deepEqual(slots(roster, perch).placed, {aletheia: 56, techne: 67, logox: 78, kalon: 89});
+  const first = perchLayout(roster, perch, 36, 30, 30)!;
+  const multiline = perchLayout(roster, perch, 36, 27, 27)!;
+  assert.deepEqual(first, {x: 56, y: 22, right: 98});
+  assert.deepEqual(multiline, {...first, y: first.y - 3});
+  assert.equal(multiline.y + stageEdge(perch), 27);
+  assert.equal(multiline.y + spriteTop(perch, 'logox') + perch.spriteCells('logox').rows, 27, 'feet touch the top of the hairline');
+  assert.equal(perchLayout(roster, {...perch, cols: 74}, 36, 27, 27)?.right, 72, 'docked sidebar changes the right edge');
+  assert.equal(perchLayout(roster, perch, 29, 23, 23), undefined);
+  assert.equal(perchLayout(roster, {...perch, cols: 43}, 36, 30, 30), undefined);
+  assert.equal(perchLayout(roster, perch, 36, 25, 30), undefined, 'an open menu separates the timeline and composer');
 });
 
 test('card handoffs and completion leave the cast in the same slots', () => {
@@ -91,8 +106,8 @@ test('bubbles are English and stable for one cue', () => {
 
 test('the full frame captions the cue actor and shows the review verdict', () => {
   const stage = scene({kind: 'accept', actor: 'techne', verdict: 'redo'});
-  assert.equal(stageFrame(stage, facts, geometry, since, false).caption, undefined);
-  const frame = stageFrame(stage, facts, {...geometry, size: 'full'}, since, false);
+  assert.equal(stageFrame(stage, facts, {...geometry, size: 'perch'}, since, false).caption, undefined);
+  const frame = stageFrame(stage, facts, geometry, since, false);
   assert.equal(frame.caption, 'Techne · Edit notes.ts');
   assert.equal(frame.actors.find(actor => actor.id === 'techne')?.mark, 'cross');
   assert.ok(frame.spotlight);

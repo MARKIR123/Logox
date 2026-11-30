@@ -34,7 +34,7 @@ import {palette} from './appearance/theme.js';
 import {canvasBg, mixHex, windowAccent} from './appearance/colors.js';
 import {clipLine, safeText} from './terminal/text.js';
 import {draftSelection, emptyDraft, inputViewport, insert, layoutInput, selectedText, type Draft} from './input/editor.js';
-import type {SceneRow, SceneAction} from './timeline/scene.js';
+import type {SceneRow, SceneAction, SceneSegment} from './timeline/scene.js';
 import {timelineRows, viewport, type Anchor, type Row} from './timeline/viewport.js';
 import {timelineView} from './timeline/timeline-overlay.js';
 import {osc52Clipboard, pasteClipboard, pastedImagePath, stagePastedImage} from './terminal/clipboard.js';
@@ -411,6 +411,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const heights = {loginState, loginFolded, surface, screenRows, inputHeight, pendingHeight,
     hairlineHeight, footerHeight, menuHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest};
   const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight: readingHeight} = screenHeights(heights);
+  const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
   const theaterEnabled = Boolean(plane) && !demoScene;
   const {theater: theaterSetting, theaterGraphics} = uiSettings();
   const facts = useMemo(() => theaterEnabled && theaterSetting !== 'off'
@@ -418,19 +419,30 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   [deferredSnapshot, sessionId, teamStream, roles, theaterEnabled, theaterSetting]);
   const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
   const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
-    cols: timelineWidth, screenRows, timelineHeight: readingHeight, setting: theaterSetting, graphics: theaterGraphics});
-  const {timelineHeight} = screenHeights({...heights, stageHeight: theater.rows});
-  useEffect(() => {setHoveredStageActor(null);}, [theater.rows, timelineWidth, currentView, sessionId]);
+    cols: timelineWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
+    setting: theaterSetting, graphics: theaterGraphics});
+  const timelineHeight = readingHeight - theater.rows;
+  useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, timelineWidth, currentView, sessionId]);
   const footerNote = footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
     width, footerHeight, own, queuedHere, menuHeight, closing, persistent: demoScene ? [] : persistentList, hoveredNotice,
-    ...(theater.rows && hoveredStageActor ? {theaterHover: {id: hoveredStageActor, fact: facts.actors[hoveredStageActor]}} : {})});
+    ...(theater.top !== undefined && hoveredStageActor ? {theaterHover: {id: hoveredStageActor, fact: facts.actors[hoveredStageActor]}} : {})});
   const timelineWelcome = theater.full && theater.rows ? undefined : welcome;
   const splash = useSplash({welcome: timelineWelcome, width: timelineWidth, timelineHeight, roles, themeVersion});
+  const welcomeUnderPerch = Boolean(timelineWelcome && theater.perch);
+  const welcomeRows = useMemo(() => {
+    if (!welcomeUnderPerch || !timelineWelcome) return undefined;
+    const lines: readonly (readonly SceneSegment[])[] = splash ?? welcomeLines.map((line, index) => [
+      {text: clipLine(line.text, timelineWidth) || ' ', color: timelineWelcome.systemTitle && index === 0 ? palette.accent : palette.muted},
+    ]);
+    return lines.slice(0, timelineHeight).map((segments, line): SceneRow => ({
+      line, messageId: timelineWelcome.id, text: segments.map(segment => segment.text).join(''), segments,
+      railColor: palette.muted, gutterCols: 0, noSelect: true, softWrap: false, tone: 'body',
+    }));
+  }, [welcomeUnderPerch, timelineWelcome, splash, welcomeLines, timelineWidth, timelineHeight, themeVersion]);
   // The sidebar's lines for this frame: a column of the plane beside the timeline when docked, the overlay's lines otherwise.
   const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight);
   const view = timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView);
   const selection = selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start);
-  const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
   const pendingY = inputY - (hairlineHeight ? 1 : 0) - pendingHeight;
   const pendingAt = (point: {x: number; y: number}) => {
     const index = point.y - pendingY;
@@ -504,7 +516,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const composerActive = region === 'composer';
   const {presentReading, copySelection, readingRows, scroll} = useReading({focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
-    band: theater.band, planOverlay});
+    band: theater.band, perch: theater.perch, welcomeRows, planOverlay});
 
   const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit, onDraft,
     onSendPending, onDiscardPending, setComposerMode, setNotice, flash, draftRevisions, historyFor, setDrafts, setAnchor, setDraft, setCompletion, completion,
@@ -565,7 +577,8 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const overlay = overlayPage(shell);
   if (overlay) return <Box flexDirection="column" width={width} height={screenRows} overflow="hidden" backgroundColor={bg}>{overlay}</Box>;
   return <Box flexDirection="column" width={width} height={screenRows} overflow="hidden" backgroundColor={bg}>
-    <TimelinePane splash={splash} welcome={timelineWelcome} welcomeLines={welcomeLines} plane={plane} view={view} selection={selection} width={timelineWidth} timelineHeight={timelineHeight} stageHeight={theater.rows} side={sidebarPanel?.side}/>
+    <TimelinePane splash={welcomeUnderPerch ? undefined : splash} welcome={welcomeUnderPerch ? undefined : timelineWelcome} welcomeLines={welcomeLines}
+      plane={plane} view={view} selection={selection} width={timelineWidth} timelineHeight={timelineHeight} stageHeight={theater.rows} side={sidebarPanel?.side}/>
     {loginState?.phase === 'wizard' && authentication && <MouseHost subscribe={subscribeMouse} color={windowColor}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onCursor={setCursorPosition} onClose={close} notice={notice}/></MouseHost>}
     {surface?.kind === 'picker' && surfaces ? <MouseHost subscribe={subscribeMouse} color={windowColor}><Picker key={surface.id} title={surface.title} description={surface.description}
       items={surface.items} current={surface.current} status={surface.status} error={surface.error} width={width} height={pickerHeight} y={timelineHeight}

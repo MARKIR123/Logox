@@ -2,7 +2,7 @@ import stringWidth from 'string-width';
 import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine, safeText} from '../terminal/text.js';
-import type {SideSegment} from '../terminal/terminal-plane.js';
+import type {PerchCell, SideSegment} from '../terminal/terminal-plane.js';
 import type {Pose} from './director.js';
 import {spriteTop, stageEdge, type StageFrame, type StageGeometry} from './layout.js';
 
@@ -23,12 +23,15 @@ export function spriteBackground(frame: StageFrame, actor: string, colors: Stage
 }
 
 /** Both backends share the cell stage. Without pixels, actor rectangles contain only their stable backing colour. */
-export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: StagePalette, pixels?: SpritePixels): SideSegment[][] {
+function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePalette, pixels?: SpritePixels,
+  backgroundAt?: (x: number, y: number) => string | undefined): SideSegment[][] {
   const {cols, rows} = geometry, light = frame.spotlight;
+  const transparent = geometry.size === 'perch';
   const edge = stageEdge(geometry);
   const focus = frame.actors.find(actor => actor.id === light?.actor);
   const head = focus ? spriteTop(geometry, focus.art) : edge;
   const lines = Array.from({length: rows}, (_, y) => Array.from({length: cols}, (_, x): SideSegment => {
+    if (transparent) return {text: ' '};
     const spread = Math.min(1, y / Math.max(1, head));
     const lit = light && y > 0 && Math.abs(x + 0.5 - light.x - light.width / 2) <= light.width / 2 * spread;
     return {text: ' ', bg: y === edge ? colors.floor : lit ? colors.light : colors.stage};
@@ -41,7 +44,8 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
     for (const {segment} of graphemes.segment(text)) {
       const width = stringWidth(segment);
       if (!width) continue;
-      line[column] = {...line[column], text: segment, color};
+      const bg = backgroundAt?.(column, y);
+      line[column] = {...line[column], text: segment, color, ...(bg !== undefined && {bg})};
       for (let offset = 1; offset < width; offset++) line[column + offset] = {text: ''};
       column += width;
     }
@@ -54,7 +58,7 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
     for (let y = Math.max(1, top); y < edge; y++) {
       const line = lines[y]!, sy = y - top;
       for (let x = Math.max(0, actor.x); x < Math.min(cols, actor.x + w); x++) {
-        if (!sprite) {line[x] = {text: ' ', bg}; continue;}
+        if (!sprite) {if (!transparent) line[x] = {text: ' ', bg}; continue;}
         const col = actor.facing === 1 ? x - actor.x : w - 1 - (x - actor.x);
         const px = Math.floor((col + 0.5) * sprite.width / w);
         const sample = (half: number) => {
@@ -63,6 +67,14 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
           return sprite.pixels[py * sprite.width + px];
         };
         const upper = sample(0), lower = sample(1);
+        if (transparent) {
+          if (upper && lower) line[x] = {text: '▀', color: upper, bg: lower};
+          else if (upper || lower) {
+            const below = backgroundAt?.(x, y);
+            line[x] = {text: upper ? '▀' : '▄', color: (upper ?? lower)!, ...(below !== undefined && {bg: below})};
+          }
+          continue;
+        }
         line[x] = upper || lower ? {text: '▀', color: upper ?? bg, bg: lower ?? bg} : {text: ' ', bg};
       }
     }
@@ -71,7 +83,7 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
   for (const prop of frame.props) {
     const glyph = prop.kind === 'card' ? '▤' : prop.kind === 'letter' ? '✉' : '♟';
     const text = glyph + (prop.overflow ? '+' + prop.overflow : '');
-    let y = prop.y;
+    let y = transparent ? Math.min(prop.y, edge - 1) : prop.y;
     for (const {actor, cols: w, top} of bounds) {
       if (y < edge && prop.x < actor.x + w && prop.x + stringWidth(text) > actor.x) y = Math.min(y, top - 1);
     }
@@ -108,13 +120,17 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
   const hovered = bounds.find(({actor}) => actor.id === frame.nameplate?.actor);
   if (hovered && frame.nameplate) {
     const {text} = frame.nameplate;
-    const y = geometry.size === 'mini' ? 0 : Math.max(0, hovered.top - 1);
+    const y = Math.max(0, hovered.top - 1);
     freeLabel(text, hovered.actor.x + Math.floor((hovered.cols - stringWidth(text)) / 2), y, hovered.actor.color);
   }
   if (frame.caption && frame.caption !== frame.nameplate?.text) freeLabel(frame.caption, 0, 0, colors.text, speaker ? Math.floor(cols / 2) : cols);
-  if (speaker?.bubble) freeLabel(speaker.bubble, speaker.x, 0, colors.bubble);
+  if (speaker?.bubble) freeLabel(speaker.bubble, speaker.x, transparent ? Math.max(0, spriteTop(geometry, speaker.art) - 1) : 0, colors.bubble);
   if (frame.hidden) label('+' + frame.hidden, cols, edge, colors.text);
-  return lines.map(line => {
+  return lines;
+}
+
+export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: StagePalette, pixels?: SpritePixels): SideSegment[][] {
+  return stageCells(frame, geometry, colors, pixels).map(line => {
     const runs: SideSegment[] = [];
     for (const cell of line) {
       if (!cell.text) continue;
@@ -124,6 +140,13 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
     }
     return runs;
   });
+}
+
+export function renderPerch(frame: StageFrame, geometry: StageGeometry, y: number,
+  backgroundAt: (x: number, row: number) => string | undefined, pixels?: SpritePixels): PerchCell[] {
+  const cells = stageCells(frame, geometry, stagePalette(), pixels, (x, row) => backgroundAt(x, y + row));
+  return cells.flatMap((line, row) => line.flatMap((cell, x) =>
+    cell.text && (cell.text !== ' ' || cell.color !== undefined) ? [{...cell, x, y: y + row}] : []));
 }
 
 export function renderHalfBlock(frame: StageFrame, geometry: StageGeometry, colors: StagePalette, pixels: SpritePixels): (readonly SideSegment[])[] {

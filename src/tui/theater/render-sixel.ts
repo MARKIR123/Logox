@@ -13,11 +13,11 @@ interface Assets {
   readonly bySprite: WeakMap<Sprite, Views>;
   readonly byPixels: Map<string, Views>;
 }
-const sources = new WeakMap<SpritePixels, Map<string, Assets>>();
+const sources = new WeakMap<SpritePixels, Map<string | undefined, Assets>>();
 
 // The director's frame is a clock tick. Looping and held frames must share the same DecodedImage
 // even when the art provider returns a fresh array: imageGraphics keys the encoding by image identity.
-function imageFor(pixels: SpritePixels, sprite: Sprite, facing: Facing, background: string): DecodedImage {
+function imageFor(pixels: SpritePixels, sprite: Sprite, facing: Facing, background: string | undefined): DecodedImage {
   let backgrounds = sources.get(pixels);
   if (!backgrounds) sources.set(pixels, backgrounds = new Map());
   let assets = backgrounds.get(background);
@@ -39,6 +39,7 @@ function imageFor(pixels: SpritePixels, sprite: Sprite, facing: Facing, backgrou
   const colors = new Map<string, ReturnType<typeof parseHex>>();
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const color = sprite.pixels[y * width + (facing === 1 ? x : width - 1 - x)] ?? background;
+    if (!color) continue;
     let rgb = colors.get(color);
     if (!rgb) {rgb = parseHex(color); colors.set(color, rgb);}
     data.set([rgb.r, rgb.g, rgb.b, 255], (y * width + x) * 4);
@@ -47,27 +48,34 @@ function imageFor(pixels: SpritePixels, sprite: Sprite, facing: Facing, backgrou
   return views[facing] = {width, height, format: 'png', raster, mip: raster};
 }
 
-function spriteSpec(image: DecodedImage, cols: number, rows: number, cell: StageGeometry['cell'], bg: string): EncodeSpec {
-  return {image, crop: {x: 0, y: 0, width: image.width, height: image.height}, outWidth: cols * cell.width, outHeight: rows * cell.height, bg};
+function spriteSpec(image: DecodedImage, cols: number, rows: number, cell: StageGeometry['cell'], bg: string, transparent: boolean): EncodeSpec {
+  return {image, crop: {x: 0, y: 0, width: image.width, height: image.height},
+    outWidth: cols * cell.width, outHeight: rows * cell.height, bg, ...(transparent && {transparent})};
 }
 
-export function renderSixel(frame: StageFrame, geometry: StageGeometry, origin: {readonly x: number; readonly y: number},
-  background: string, pixels: SpritePixels): {readonly lines: (readonly SideSegment[])[]; readonly sprites: Placed[]} {
+export function sixelSprites(frame: StageFrame, geometry: StageGeometry, origin: {readonly x: number; readonly y: number},
+  background: string, pixels: SpritePixels): Placed[] {
   const sprites: Placed[] = [];
   const colors = stagePalette(background);
+  const transparent = geometry.size === 'perch';
   for (const actor of frame.actors) {
     const box = geometry.spriteCells(actor.art);
     const x = Math.max(0, actor.x), top = spriteTop(geometry, actor.art), y = Math.max(1, top);
     const cols = Math.min(geometry.cols, actor.x + box.cols) - x, rows = stageEdge(geometry) - y;
     if (cols <= 0 || rows <= 0) continue;
     const bg = spriteBackground(frame, actor.id, colors);
-    const image = imageFor(pixels, pixels(actor.art, actor.pose, actor.frame), actor.facing, bg);
-    const spec = spriteSpec(image, cols, rows, geometry.cell, bg);
+    const image = imageFor(pixels, pixels(actor.art, actor.pose, actor.frame), actor.facing, transparent ? undefined : bg);
+    const spec = spriteSpec(image, cols, rows, geometry.cell, bg, transparent);
     const crop = {x: (x - actor.x) * image.width / box.cols, y: (y - top) * image.height / box.rows,
       width: cols * image.width / box.cols, height: rows * image.height / box.rows};
     sprites.push({id: `theater:${actor.id}:${actor.pose}:${actor.frame}`, x: origin.x + x, y: origin.y + y, cols, rows, spec: {...spec, crop}});
   }
-  return {lines: renderStage(frame, geometry, colors), sprites};
+  return sprites;
+}
+
+export function renderSixel(frame: StageFrame, geometry: StageGeometry, origin: {readonly x: number; readonly y: number},
+  background: string, pixels: SpritePixels): {readonly lines: (readonly SideSegment[])[]; readonly sprites: Placed[]} {
+  return {lines: renderStage(frame, geometry, stagePalette(background)), sprites: sixelSprites(frame, geometry, origin, background, pixels)};
 }
 
 const warming = new Map<string, EncodeSpec>();
@@ -87,14 +95,15 @@ export function prewarmSprites(arts: readonly string[], size: StageGeometry['siz
   pixels: SpritePixels, spriteCells: StageGeometry['spriteCells'],
   poseLengths: (art: string, size: StageGeometry['size']) => Readonly<Partial<Record<Pose, number>>>): void {
   const colors = stagePalette(background);
-  for (const bg of new Set([colors.stage, colors.light])) for (const art of arts) {
+  const transparent = size === 'perch';
+  for (const bg of new Set(transparent ? [background] : [colors.stage, colors.light])) for (const art of arts) {
     const {cols, rows} = spriteCells(art);
     if (cols <= 0 || rows <= 0) continue;
     const poses = poseLengths(art, size);
     for (const pose of Object.keys(poses) as Pose[]) for (let frame = 0; frame < poses[pose]!; frame++) {
       const sprite = pixels(art, pose, frame);
       for (const facing of [1, -1] as const) {
-        const spec = spriteSpec(imageFor(pixels, sprite, facing, bg), cols, rows, cell, bg);
+        const spec = spriteSpec(imageFor(pixels, sprite, facing, transparent ? undefined : bg), cols, rows, cell, bg, transparent);
         if (imageGraphics.cached(spec) === undefined) warming.set(imageGraphics.keyOf(spec), spec);
       }
     }

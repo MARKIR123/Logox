@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test, {after} from 'node:test';
 import {loadArt, spriteFrame} from '../src/tui/theater/art.js';
+import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry} from '../src/tui/theater/layout.js';
-import {renderHalfBlock, stagePalette, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
-import {prewarmSprites, renderSixel} from '../src/tui/theater/render-sixel.js';
+import {renderHalfBlock, renderPerch, stagePalette, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
+import {prewarmSprites, renderSixel, sixelSprites} from '../src/tui/theater/render-sixel.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalPlane, type PlaneBand, type SideSegment} from '../src/tui/terminal/terminal-plane.js';
 import {decodeSixel} from './sixel-decode.js';
@@ -11,7 +12,7 @@ import {waitFor} from './wait-for.js';
 
 const colors = {stage: '#202020', floor: '#303030', light: '#454545', bubble: '#cccccc', text: '#aaaaaa'};
 after(() => imageGraphics.dispose());
-const geometry: StageGeometry = {cols: 20, rows: 4, size: 'mini', cell: {width: 4, height: 8}, spriteCells: () => ({cols: 2, rows: 1})};
+const geometry: StageGeometry = {cols: 20, rows: 4, size: 'full', cell: {width: 4, height: 8}, spriteCells: () => ({cols: 2, rows: 1})};
 const actor: ActorView = {id: 'techne', art: 'techne', color: '#ff0000', pose: 'idle', frame: 0, x: 4, facing: 1};
 const pixels: SpritePixels = (_art, _pose, frame) => ({width: 2, height: 2, pixels: [frame % 2 ? '#0000ff' : '#ff0000', null, '#00ff00', '#ffffff']});
 const stage = (view = actor): StageFrame => ({actors: [view], props: [], hidden: 0});
@@ -59,11 +60,11 @@ test('sixel lines leave sprite cells blank and placements use absolute cells and
   assert.deepEqual([clipped.x, clipped.cols, clipped.spec.crop.x, clipped.spec.crop.width], [0, 1, 1, 1]);
 });
 
-test('both sizes keep feet directly above an unbroken stage edge in both backends', () => {
+test('full theater keeps feet directly above an unbroken stage edge in both backends', () => {
   const art = loadArt('techne');
   const stageColors = stagePalette(colors.stage);
   for (const [size, rows, height, width] of [['mini', 8, 6, 8], ['full', 28, 18, 18]] as const) {
-    const stageGeometry: StageGeometry = {cols: 80, rows, size, cell: {width: 10, height: 20},
+    const stageGeometry: StageGeometry = {cols: 80, rows, size: 'full', cell: {width: 10, height: 20},
       spriteCells: () => ({cols: width, rows: height})};
     const sprite = spriteFrame(art, size, 'idle', 0);
     assert.equal(sprite.height, 137);
@@ -88,16 +89,27 @@ test('both sizes keep feet directly above an unbroken stage edge in both backend
   }
 });
 
-test('the colored nameplate sits above the actor in strip and full mode', () => {
+test('the colored nameplate sits above the actor in perch and full mode', () => {
   const frame = {...stage({...actor, x: 20}), nameplate: {actor: actor.id, text: 'Techne · idle'}};
-  for (const size of ['mini', 'full'] as const) {
-    const bounds = {...geometry, size, cols: 44, rows: size === 'mini' ? 8 : 20};
-    const expectedRow = size === 'mini' ? 0 : spriteTop(bounds, actor.art) - 1;
-    for (const lines of [renderHalfBlock(frame, bounds, colors, pixels), renderSixel(frame, bounds, {x: 0, y: 0}, colors.stage, pixels).lines]) {
-      assert.equal(lines[expectedRow]?.find(part => part.color === actor.color)?.text, 'Techne · idle');
-      assert.equal(textOf(lines[expectedRow]!).trim(), 'Techne · idle');
-    }
+  const bounds = {...geometry, cols: 44, rows: 20};
+  const expectedRow = spriteTop(bounds, actor.art) - 1;
+  for (const lines of [renderHalfBlock(frame, bounds, colors, pixels), renderSixel(frame, bounds, {x: 0, y: 0}, colors.stage, pixels).lines]) {
+    assert.equal(lines[expectedRow]?.find(part => part.color === actor.color)?.text, 'Techne · idle');
   }
+  const above = renderPerch(frame, {...bounds, size: 'perch'}, 5, () => undefined).filter(cell => cell.y === expectedRow + 5);
+  assert.equal(above.map(cell => cell.text).join(''), 'Techne · idle');
+  assert.ok(above.every(cell => cell.color === actor.color));
+});
+
+test('perch half-block rendering skips transparent cells and uses the background below each remaining half', () => {
+  const perch = {...geometry, size: 'perch' as const, spriteCells: () => ({cols: 4, rows: 1})};
+  const sparse: SpritePixels = () => ({width: 4, height: 2, pixels: ['#ff0000', null, null, '#ffffff', null, '#0000ff', null, '#00ff00']});
+  const spriteY = 5 + spriteTop(perch, actor.art);
+  assert.deepEqual(renderPerch(stage(), perch, 5, x => x === 4 ? colors.stage : colors.light, sparse), [
+    {x: 4, y: spriteY, text: '▀', color: '#ff0000', bg: colors.stage},
+    {x: 5, y: spriteY, text: '▄', color: '#0000ff', bg: colors.light},
+    {x: 7, y: spriteY, text: '▀', color: '#ffffff', bg: '#00ff00'},
+  ]);
 });
 
 const base = {rows: [], width: 20, height: 6, start: 0, selection: null};
@@ -190,7 +202,7 @@ test('prewarm encodes each frame once and rendering reuses both directions', asy
   let encodes = 0;
   const stop = imageGraphics.subscribe(() => {encodes++;});
   try {
-    const warm = () => prewarmSprites(['techne'], 'mini', geometry.cell, colors.stage, pixels, geometry.spriteCells, () => ({idle: 2}));
+    const warm = () => prewarmSprites(['techne'], 'full', geometry.cell, colors.stage, pixels, geometry.spriteCells, () => ({idle: 2}));
     warm();
     warm();
     for (const lit of [false, true]) for (const frame of [0, 1]) for (const facing of [1, -1] as const) {
@@ -204,4 +216,63 @@ test('prewarm encodes each frame once and rendering reuses both directions', asy
     warm();
     assert.equal(encodes, 8, 'two frames in each direction and background, reused across prewarm and render');
   } finally {stop();}
+});
+
+test('perch Sixel leaves transparent pixels unset, even in a fully transparent Sixel band', async () => {
+  const perch = {...geometry, size: 'perch' as const, cell: {width: 4, height: 16}};
+  const alpha: SpritePixels = () => ({width: 2, height: 2, pixels: [null, null, '#00ff00', null]});
+  const [spot] = sixelSprites(stage(), perch, {x: 0, y: 0}, colors.stage, alpha);
+  assert.ok(spot?.spec.transparent);
+  const encoded = await waitFor(() => imageGraphics.encoded(spot.spec), value => value !== undefined, {label: 'transparent perch'});
+  assert.match(encoded!, /^\x1bP0;1;0q/);
+  const {width, pixels: decoded} = decodeSixel(encoded!);
+  assert.equal(decoded[0], null);
+  assert.deepEqual(decoded[width * 8], [0, 255, 0]);
+  assert.equal(decoded[width * 8 + 4], null);
+});
+
+test('a timeline update, scroll and Ink write repaint the transparent perch in the same synchronized output', async () => {
+  const writes: string[] = [];
+  const plane = new TerminalPlane(chunk => writes.push(chunk));
+  const perchGeometry = {...geometry, size: 'perch' as const};
+  const perch = {animate: () => ({
+    cells: [{x: 13, y: 4, text: 'P', color: colors.text}],
+    sprites: sixelSprites(stage(), perchGeometry, {x: 0, y: 2}, colors.stage, pixels), busy: false,
+  })};
+  const row = (text: string): SceneRow => ({text, messageId: text, line: 0, railColor: '', gutterCols: 0, noSelect: true, softWrap: false, tone: 'body'});
+  const rows = ['one', 'two', 'three', 'four', 'five', 'six'].map(row);
+  const updated = [...rows.slice(0, 4), row('Updated history'), rows[5]!];
+  const present = (rows: SceneRow[], start = 0) => {plane.present({...base, rows, start, perch}); plane.flush();};
+  const assertLayered = (expected: string) => {
+    assert.equal(writes.length, 1);
+    const chunk = plain(writes.pop()!);
+    assert.ok(chunk.startsWith('\x1b[?2026h') && chunk.endsWith('\x1b[?2026l'));
+    assert.ok(chunk.indexOf(expected) >= 0 && chunk.indexOf(expected) < chunk.indexOf('\x1bP0;1;0q'));
+    assert.match(chunk, /\x1b\[5;14HP/);
+    assert.match(chunk, /\x1b\[5;5H\x1bP0;1;0q/);
+  };
+  imageGraphics.configure({protocol: 'sixel', cell: geometry.cell});
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    present(rows);
+    await waitFor(() => writes.join('').includes('\x1bP'), Boolean, {label: 'encoded perch frame'});
+    writes.length = 0;
+    present(updated);
+    assertLayered('Updated history');
+    present([...updated.slice(1), row('seven')], 1);
+    assertLayered('\x1b[1S');
+    plane.beginOutput();
+    plane.afterInkWrite('\x1b[5;1HInk touched this row');
+    assert.equal(writes.length, 0);
+    plane.endOutput();
+    assertLayered('six');
+    const afterScroll = [...updated.slice(1), row('seven')];
+    plane.present({...base, rows: afterScroll, start: 1});
+    plane.flush();
+    assert.match(plain(writes.join('')), /\x1b\[5;1H\x1b\[2Ksix/);
+    assert.doesNotMatch(writes.join(''), /\x1bP/);
+  } finally {
+    plane.dispose();
+    imageGraphics.configure({protocol: 'halfblock'});
+  }
 });

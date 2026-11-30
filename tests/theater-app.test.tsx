@@ -8,7 +8,7 @@ import {Steps} from '../src/runtime/steps.js';
 import {App} from '../src/tui/app.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {stageFacts} from '../src/tui/theater/facts.js';
-import {theaterRows} from '../src/tui/theater/layout.js';
+import {theaterVisible} from '../src/tui/theater/layout.js';
 import {theaterUsesSixel} from '../src/tui/theater/use-theater.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
@@ -23,16 +23,13 @@ class Input extends PassThrough {
   unref(): this {return this;}
 }
 
-test('the strip folds for narrow, short, idle-auto and disabled configurations', () => {
-  const base = {setting: 'auto', screenRows: 34, cols: 90, rosterCols: 45, now: 10_000, active: true, full: false} as const;
-  assert.equal(theaterRows(base), 8);
-  assert.equal(theaterRows({...base, setting: 'off', full: true}), 0);
-  assert.equal(theaterRows({...base, screenRows: 29}), 0);
-  assert.equal(theaterRows({...base, cols: 44}), 0);
-  assert.equal(theaterRows({...base, active: false, idleSince: 2001}), 8);
-  assert.equal(theaterRows({...base, active: false, idleSince: 2000}), 0);
-  assert.equal(theaterRows({...base, setting: 'always', active: false}), 8);
-  assert.equal(theaterRows({...base, screenRows: 25, cols: 30, active: false, full: true}), 25);
+test('the perch visibility setting supports active, idle and disabled states', () => {
+  assert.equal(theaterVisible('always', false, undefined, 10_000), true);
+  assert.equal(theaterVisible('auto', true, undefined, 10_000), true);
+  assert.equal(theaterVisible('auto', false, undefined, 10_000), false);
+  assert.equal(theaterVisible('auto', false, 2001, 10_000), true);
+  assert.equal(theaterVisible('auto', false, 2000, 10_000), false);
+  assert.equal(theaterVisible('off', true, undefined, 10_000), false);
 });
 
 test('facts use the current live tool, actor tint and session', () => {
@@ -69,7 +66,7 @@ test('automatic Sixel needs a measured cell and the environment can force half b
   }
 });
 
-test('the live app shows the default idle strip, handles mouse input and can turn the band off', async () => {
+test('the live perch overlays the timeline, follows the composer, and handles mouse input', async () => {
   const previous = uiSettings();
   const {theater} = uiPreferencesSchema.parse({});
   assert.equal(theater, 'always');
@@ -81,7 +78,7 @@ test('the live app shows the default idle strip, handles mouse input and can tur
   const cancelled: string[] = [];
   let app: ReturnType<typeof renderTerminal> | undefined;
   const screen = () => output.lines.join('\n');
-  const spriteRows = () => output.lines.flatMap((line, row) => line.includes('▀') ? [row] : []);
+  const spriteRows = () => output.lines.flatMap((line, row) => /[▀▄]/.test(line) ? [row] : []);
   const send = async (value: string) => {
     await act(async () => {input.write(value); await app!.waitUntilRenderFlush();});
     await app!.waitUntilRenderFlush();
@@ -95,7 +92,7 @@ test('the live app shows the default idle strip, handles mouse input and can tur
       {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
     await app!.waitUntilRenderFlush();
     await waitFor(screen, text => text.includes('Welcome to Logox') && spriteRows().length > 0, {label: 'the welcome page and idle band'});
-    const techneX = 58;
+    const techneX = 91;
     await move(techneX, spriteRows().at(-1)!);
     await waitFor(screen, text => text.includes('Techne · idle') && text.includes('click to open'), {label: 'the nameplate and footer hover'});
     await move(0, spriteRows().at(-1)!);
@@ -106,13 +103,19 @@ test('the live app shows the default idle strip, handles mouse input and can tur
       await app!.waitUntilRenderFlush();
     });
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the timeline'});
-    const withStrip = output.lines.findIndex(line => line.includes('Line 41'));
+    const withPerch = output.lines.findIndex(line => line.includes('Line 41'));
+    const feet = spriteRows().at(-1)!;
+    assert.match(output.lines[feet + 1]!, /^─+/);
+    await send('test\x0a second line');
+    await waitFor(spriteRows, rows => rows.at(-1) === feet - 1, {label: 'the perch rises with a second composer line'});
+    await send('\x7f'.repeat(20));
+    await waitFor(spriteRows, rows => rows.at(-1) === feet, {label: 'the perch follows the composer back down'});
     await click(techneX, spriteRows().at(-1)!);
     await waitFor(screen, text => text.includes('Techne window') && text.includes('∿'), {label: 'the actor window and wave'});
     await waitFor(screen, text => !text.includes('∿'), {label: 'the wave returns to idle'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the Logox window'});
-    await click(0, spriteRows().at(-1)!);
+    await click(84, spriteRows().at(-1)!);
     await waitFor(screen, text => !text.includes('Line 41') && spriteRows().length > 0, {label: 'full theater opens on empty space'});
     await click(80, spriteRows().at(-1)!);
     await waitFor(screen, text => text.includes('Techne window'), {label: 'the full theater opens the actor window'});
@@ -125,7 +128,7 @@ test('the live app shows the default idle strip, handles mouse input and can tur
     assert.deepEqual(cancelled, []);
     await act(async () => {applyUiSettings({theater: 'off'}); await app!.waitUntilRenderFlush();});
     await waitFor(spriteRows, rows => rows.length === 0, {label: 'the band disappears when turned off'});
-    assert.equal(output.lines.findIndex(line => line.includes('Line 41')) - withStrip, 8);
+    assert.equal(output.lines.findIndex(line => line.includes('Line 41')), withPerch, 'the perch takes no timeline rows');
     assert.equal(output.backgroundColors.flat().includes(palette.surface), false);
   } finally {
     if (app) await act(async () => app!.unmount());

@@ -133,7 +133,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       if (lastHoverRef.current.x === event.x && lastHoverRef.current.y === event.y) return;
       lastHoverRef.current = {x: event.x, y: event.y};
       const rows = readingRows();
-      const row = event.y < timelineHeight ? (rows[event.y] as SceneRow | undefined) : undefined;
+      const row = event.y < timelineHeight && theaterHit?.kind !== 'actor' ? (rows[event.y] as SceneRow | undefined) : undefined;
       const control = row?.controls?.find(item => event.x >= item.startCol && event.x < item.endCol && !item.disabled);
       const nextStop = control?.action.foldId ?? '';
       if (hoveredStopRef.current !== nextStop) {

@@ -39,7 +39,14 @@ export interface PlaneBand {
     readonly lines: readonly (readonly SideSegment[])[]; readonly sprites: readonly Placed[]; readonly busy: boolean;
   };
 }
-export interface PlaneFrame {readonly rows: readonly Row[]; readonly start: number; readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly band?: PlaneBand | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean}
+/** Sparse theater paint over history cells, in absolute screen coordinates. */
+export interface PerchCell extends SideSegment {readonly x: number; readonly y: number}
+export interface PlanePerch {
+  readonly animate: (now: number, motion: boolean, backgroundAt: (x: number, y: number) => string | undefined) => {
+    readonly cells: readonly PerchCell[]; readonly sprites: readonly Placed[]; readonly busy: boolean;
+  };
+}
+export interface PlaneFrame {readonly rows: readonly Row[]; readonly start: number; readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly band?: PlaneBand | undefined; readonly perch?: PlanePerch | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean}
 export interface PlaneMetrics {readonly renderTime: number; readonly scrolled: number; readonly paintedRows: number}
 const reset = '\x1b[0m';
 function rgb(color: string | undefined, background = false): string {
@@ -97,6 +104,9 @@ export function encodeRow(raw: Row, index: number, selection: SelectionRange | n
 }
 
 interface BandCell {readonly text: string; readonly style: string}
+interface PaintedCell extends BandCell {readonly x: number; readonly y: number}
+const sameCell = (a: BandCell | undefined, b: BandCell): boolean => a?.text === b.text && a.style === b.style;
+const spriteRows = (spot: Placed): number[] => Array.from({length: spot.rows}, (_, index) => spot.y + index);
 function bandCells(line: readonly SideSegment[], width: number, now: number): BandCell[] {
   const cells: BandCell[] = [], bg = canvasBg();
   for (const segment of line) {
@@ -152,6 +162,9 @@ export class TerminalPlane {
   private bandBusy = false;
   private bandLines: BandCell[][] = [];
   private bandShown: Placed[] = [];
+  private perchCells = new Map<string, PaintedCell>();
+  private perchSprites: Placed[] = [];
+  private perchInkDirty = false;
   /** Hover fades of the controls floating over the timeline (`SceneRow.glow`): the eased level per id, and whether any still moves. */
   private glows = new Map<string, GlowState>();
   private glowBusy = false;
@@ -215,13 +228,21 @@ export class TerminalPlane {
       const y = Number(match[1]) - 1;
       return y < band.y + band.height && (y >= band.y || match[0].endsWith('J'));
     })) {this.bandLines = []; this.bandShown = [];}
+    // Ink can use relative cursor moves. When a write can change cells, restore the visible perch rows
+    // from the timeline model during this output transaction. A cursor-only write needs no repaint.
+    if (this.frame?.perch && (/\x1b\[[\d;]*[JK]/.test(text) || /[^\r\n]/.test(text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')))) {
+      this.perchInkDirty = true;
+    }
     // The lightbox just closed: Ink's write has cleared the cells it covered, so the timeline model is stale. Every row is written again.
     if (this.repaintAfterInk) {this.repaintAfterInk = false; this.invalidate();}
     this.flush();
     if (this.overlayWanted) this.drawOverlay();
   }
   /** A cleared or repainted screen no longer shows any picture: the next frame draws them again. */
-  invalidate(): void {this.previous = undefined; this.previousLines = []; this.previousSide = []; this.shown = []; this.overlayShown = null; this.bandLines = []; this.bandShown = [];}
+  invalidate(): void {
+    this.previous = undefined; this.previousLines = []; this.previousSide = []; this.shown = []; this.overlayShown = null;
+    this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchInkDirty = false;
+  }
   /**
    * The lightbox's picture: `null` removes it (its cells are blanked). The picture is drawn after the next Ink write, or when its encoding
    * lands; its cells beneath stay plain card colour, so Ink never repaints over the pixels. `dragging` holds the pixels while the pointer
@@ -467,6 +488,48 @@ export class TerminalPlane {
     const stale = scrolled !== 0 || !same ? this.shown : this.shown.filter(spot => !wanted.some(want => sameSpot(want, spot)));
     const forced = new Set<number>();
     for (const spot of stale) for (let r = spot.y; r < spot.y + spot.rows; r++) forced.add(r);
+    const perchBackgrounds = new Map<number, Array<{end: number; bg: string | undefined}>>();
+    const backgroundAt = (x: number, y: number): string | undefined => {
+      const row = this.displayedRows[y] as SceneRow | undefined;
+      if (!row) return fillBg;
+      let runs = perchBackgrounds.get(y);
+      if (!runs) {
+        let end = Math.max(0, row.gutterCols);
+        runs = [{end, bg: fillBg}];
+        for (const segment of presentedSegments(row, y, frame.selection, Boolean(row.hover?.foldId === hoveredFoldId && row.hover))) {
+          end += stringWidth(segment.text);
+          runs.push({end, bg: segment.bg ?? row.bg ?? fillBg});
+        }
+        perchBackgrounds.set(y, runs);
+      }
+      const run = runs.find(run => x < run.end);
+      return run ? run.bg : fillBg;
+    };
+    const perch = frame.perch?.animate(this.clock, frame.motion !== false, backgroundAt);
+    const perchCells = new Map((perch?.cells ?? []).map(({x, y, ...cell}) =>
+      [`${y}:${x}`, {x, y, text: cell.text, style: styleOf(cell, palette.fg, fillBg)}]));
+    const perchReady = (perch?.sprites ?? []).flatMap(spot => {
+      const owner = spriteOwner(spot);
+      const data = imageGraphics.encoded(spot.spec, 'theater-perch:' + owner);
+      if (data !== undefined) return [{spot, data}];
+      const before = this.perchSprites.find(old => spriteOwner(old) === owner && old.x === spot.x && old.y === spot.y &&
+        old.cols === spot.cols && old.rows === spot.rows);
+      const old = before && imageGraphics.cached(before.spec);
+      return before && old !== undefined ? [{spot: before, data: old}] : [];
+    });
+    const perchSprites = perchReady.map(({spot}) => spot);
+    // Restoring the text first erases the opaque pixels from the old pose and any departed labels.
+    // The terminal scroll operation may have carried old overlays with the text.
+    const damage = (y: number) => {forced.add(y); if (scrolled) forced.add(y - scrolled);};
+    for (const [key, before] of this.perchCells) if (scrolled || this.perchInkDirty || !sameCell(perchCells.get(key), before)) damage(before.y);
+    for (const before of this.perchSprites) {
+      if (scrolled || this.perchInkDirty || !perchSprites.some(spot => samePixels(spot, before))) spriteRows(before).forEach(damage);
+    }
+    if (this.perchInkDirty) {
+      for (const cell of perchCells.values()) forced.add(cell.y);
+      for (const spot of perchSprites) spriteRows(spot).forEach(y => forced.add(y));
+      this.perchInkDirty = false;
+    }
     const repainted = new Set<number>();
     const chunks: string[] = [];
     const oldBand = previous?.band, band = frame.band;
@@ -482,11 +545,11 @@ export class TerminalPlane {
       if (historyDirty) repainted.add(i);
       // The scroll moves the side column with the rows, so every side line is painted again after one; otherwise only a changed side line is.
       const sideDirty = side !== undefined && (scrolled !== 0 || !same || sideLines[i] !== this.previousSide[i]);
-      // Beside a side column a row is padded up to `side.x` (covering any 1-column gap) instead of erased to the end of the line, which would wipe the side line.
+      // Paint the canvas fill explicitly. Beside a sidebar, padding also protects its cells from EL.
       if (historyDirty) {
-        if (side) {
+        if (side || fillBg) {
           const used = stringWidth(lines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
-          const pad = Math.max(0, side.x - used);
+          const pad = Math.max(0, (side?.x ?? frame.width) - used);
           chunks.push(`\x1b[${i + 1};1H${reset}${lines[i]}${reset}${clearBg}${' '.repeat(pad)}${reset}`);
         } else {
           chunks.push(`\x1b[${i + 1};1H${reset}${clearBg}\x1b[2K${lines[i]}${reset}`);
@@ -514,10 +577,23 @@ export class TerminalPlane {
       if (data === undefined) continue; // the half blocks stay until the worker has it
       chunks.push(`\x1b[${want.y + 1};${want.x + 1}H${reset}${data}`);
       kept.push(want);
+      for (const y of spriteRows(want)) repainted.add(y);
     }
     this.shown = kept;
-    this.bandBusy = false;
+    this.bandBusy = perch?.busy ?? false;
     if (band) this.paintBand(band, frame.motion !== false, chunks);
+    for (const [key, cell] of perchCells) {
+      if (repainted.has(cell.y) || !sameCell(this.perchCells.get(key), cell)) {
+        chunks.push(`\x1b[${cell.y + 1};${cell.x + 1}H${cell.style}${cell.text}`);
+      }
+    }
+    for (const {spot, data} of perchReady) {
+      if (spriteRows(spot).some(y => repainted.has(y)) || !this.perchSprites.some(before => samePixels(spot, before))) {
+        chunks.push(`\x1b[${spot.y + 1};${spot.x + 1}H${reset}${data}`);
+      }
+    }
+    this.perchCells = perchCells;
+    this.perchSprites = perchSprites;
     if (chunks.length) {
       // DEC save/restore preserves Ink's composer cursor (including pending wrap); margins are always reset.
       this.write('\x1b[?2026h\x1b7' + chunks.join('') + reset + '\x1b8\x1b[?2026l');
