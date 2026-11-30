@@ -34,7 +34,8 @@
     "C": "#9388a9",
     "D": "#cc83a6",
     "E": "#78a995",
-    "F": "#728fbc"
+    "F": "#728fbc",
+    "P": "#5d493e"
   },
   "parts": {
     "body": {
@@ -46,15 +47,15 @@
       "carried": {"x": 2, "y": 0, "rows": [".....g........", "...hhhhhh.....", "..hghhhhhhh...", ".hghhhhihhhh..", "hhihhhhhhihhh.", ".hiijjjjjhh...", "....jjjjj....."]}
     },
     "eyes": {
-      "open": {"x": 3, "y": 7, "rows": [".lmm......", "l.kkm...kk", "mknkm..knk", "mko.m..ko.", ".mmm......", "....p....."]},
-      "half": {"x": 3, "y": 7, "rows": [".lmm......", "l...m.....", "mkkkm..kkk", "m.o.m...o.", ".mmm......", "....p....."]},
-      "closed": {"x": 3, "y": 7, "rows": [".lmm......", "l...m.....", "m...m.....", "mkkkm..kkk", ".mmm......", "....p....."]},
-      "happy": {"x": 3, "y": 7, "rows": [".lmm......", "l.k.m...k.", "mk.km..k.k", "m...m.....", ".mmm......", "....p....."]},
-      "wide": {"x": 3, "y": 7, "rows": [".lmm......", "l.kkm...kk", "mknkm..knk", "mkokm..kok", ".mmm....o.", "....p....."]},
-      "squint": {"x": 3, "y": 7, "rows": [".lmm......", "l...m.....", "mkk.m..kk.", "m..om....o", ".mmm......", "....p....."]},
-      "lookL": {"x": 3, "y": 7, "rows": [".lmm......", "l.kkm...kk", "mnkkm..nkk", "mok.m..ok.", ".mmm......", "....p....."]},
-      "lookR": {"x": 3, "y": 7, "rows": [".lmm......", "l.kkm...kk", "mkknm..kkn", "m.kom...ko", ".mmm......", "....p....."]},
-      "carried": {"x": 3, "y": 5, "rows": [".lmm......", "l.kkm...kk", "mknkm..knk", "mkokm..kok", ".mmm....o.", "....p....."]}
+      "open": {"x": 3, "y": 7, "rows": [".lmm......", "l...m.....", "m.Pnm...Pn", "m.P.m...P.", ".mmm......", "....p....."]},
+      "half": {"x": 3, "y": 7, "rows": [".lmm......", "l...m.....", "m.PPm...PP", "m...m.....", ".mmm......", "....p....."]},
+      "closed": {"x": 3, "y": 7, "rows": [".lmm......", "l...m.....", "mP.Pm..P.P", "m.P.m...P.", ".mmm......", "....p....."]},
+      "happy": {"x": 3, "y": 7, "rows": [".lmm......", "l.P.m...P.", "mP.Pm..P.P", "m...m.....", ".mmm......", "....p....."]},
+      "wide": {"x": 3, "y": 7, "rows": [".lmm......", "l.Pnm...Pn", "m.PPm...PP", "m...m.....", ".mmm......", "....p....."]},
+      "squint": {"x": 3, "y": 7, "rows": [".lmm......", "l...m.....", "mPP.m..PP.", "m..Pm....P", ".mmm......", "....p....."]},
+      "lookL": {"x": 3, "y": 7, "rows": [".lmm.....", "l...m....", "mPn.m..Pn", "mP..m..P.", ".mmm.....", "....p...."]},
+      "lookR": {"x": 3, "y": 7, "rows": [".lmm......", "l...m.....", "m.nPm...nP", "m..Pm....P", ".mmm......", "....p....."]},
+      "carried": {"x": 3, "y": 5, "rows": [".lmm......", "l.Pnm...Pn", "m.PPm...PP", "m...m.....", ".mmm......", "....p....."]}
     },
     "mouth": {
       "neutral": {"x": 8, "y": 11, "rows": ["q"]},

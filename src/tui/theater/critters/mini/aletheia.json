@@ -31,7 +31,8 @@
     "B": "#f2e6db",
     "D": "#cc83a6",
     "E": "#78a995",
-    "F": "#728fbc"
+    "F": "#728fbc",
+    "P": "#5d493e"
   },
   "parts": {
     "body": {
@@ -43,15 +44,15 @@
       "carried": {"x": 2, "y": 0, "rows": ["...g....", ".hhhhhh.", "hhghhihh", ".hhhhih.", "..jjjj.."]}
     },
     "eyes": {
-      "open": {"x": 2, "y": 5, "rows": [".lm...", "mkkmkk", "mnomno", ".mm...", "...p.."]},
-      "half": {"x": 2, "y": 5, "rows": [".lm...", "mkkmkk", "m.om.o", ".mm...", "...p.."]},
-      "closed": {"x": 2, "y": 5, "rows": [".lm...", "m..m..", "mkkmkk", ".mm...", "...p.."]},
-      "happy": {"x": 2, "y": 5, "rows": [".lm...", "mkkmkk", "mk.mk.", ".mm...", "...p.."]},
-      "wide": {"x": 2, "y": 5, "rows": [".lm...", "mknmkn", "mkomko", ".mm...", "...p.."]},
-      "squint": {"x": 2, "y": 5, "rows": [".lm...", "m..m..", "mkomko", ".mm...", "...p.."]},
-      "lookL": {"x": 2, "y": 5, "rows": [".lm...", "mnkmnk", "mokmok", ".mm...", "...p.."]},
-      "lookR": {"x": 2, "y": 5, "rows": [".lm...", "mknmkn", "mkomko", ".mm...", "...p.."]},
-      "carried": {"x": 2, "y": 4, "rows": [".lm...", "mknmkn", "mkomko", ".mm...", "...p.."]}
+      "open": {"x": 2, "y": 5, "rows": [".lm...", "m.Pm.P", "m..m..", ".mm...", "...p.."]},
+      "half": {"x": 2, "y": 5, "rows": [".lm...", "m..m..", "m.Pm.P", ".mm...", "...p.."]},
+      "closed": {"x": 2, "y": 5, "rows": [".lm...", "m..m..", "mPPmPP", ".mm...", "...p.."]},
+      "happy": {"x": 2, "y": 5, "rows": [".lm...", "m.Pm.P", "mP.mP.", ".mm...", "...p.."]},
+      "wide": {"x": 2, "y": 5, "rows": [".lm...", "m.Pm.P", "m.Pm.P", ".mm...", "...p.."]},
+      "squint": {"x": 2, "y": 5, "rows": [".lm...", "mP.mP.", "m.Pm.P", ".mm...", "...p.."]},
+      "lookL": {"x": 2, "y": 5, "rows": [".lm..", "mP.mP", "m..m.", ".mm..", "...p."]},
+      "lookR": {"x": 2, "y": 5, "rows": [".lm...", "m..m..", "m.Pm.P", ".mm...", "...p.."]},
+      "carried": {"x": 2, "y": 4, "rows": [".lm...", "m.Pm.P", "m.Pm.P", ".mm...", "...p.."]}
     },
     "mouth": {
       "neutral": {"x": 5, "y": 8, "rows": ["q"]},

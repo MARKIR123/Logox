@@ -39,16 +39,16 @@
       "carried": {"x": 3, "y": 0, "rows": ["...h...h..", "..hg...gh.", ".hgi...igh", "hi.......i"]}
     },
     "eyes": {
-      "open": {"x": 4, "y": 8, "rows": [".kk....kk", "kjk...kjk", "kl....kl."]},
-      "half": {"x": 4, "y": 9, "rows": ["kkk...kkk", ".l.....l."]},
-      "closed": {"x": 4, "y": 10, "rows": ["kkk...kkk"]},
-      "happy": {"x": 4, "y": 8, "rows": [".k.....k.", "k.k...k.k"]},
-      "wide": {"x": 4, "y": 8, "rows": [".kk....kk", "kjk...kjk", "klk...klk", ".l.....l."]},
-      "squint": {"x": 4, "y": 9, "rows": ["kk....kk.", "..l.....l"]},
-      "lookL": {"x": 4, "y": 8, "rows": [".kk....kk", "jkk...jkk", "lk....lk."]},
-      "lookR": {"x": 4, "y": 8, "rows": [".kk....kk", "kkj...kkj", ".kl....kl"]},
-      "carried": {"x": 4, "y": 6, "rows": [".kk....kk", "kjk...kjk", "klk...klk", ".l.....l."]},
-      "reading": {"x": 4, "y": 8, "rows": [".kk....kk", "klk...klk", "lj....lj."]}
+      "open": {"x": 5, "y": 9, "rows": ["fj....fj", "f.....f."]},
+      "half": {"x": 5, "y": 9, "rows": ["ff....ff"]},
+      "closed": {"x": 4, "y": 9, "rows": ["f.f...f.f", ".f.....f."]},
+      "happy": {"x": 4, "y": 8, "rows": [".f.....f.", "f.f...f.f"]},
+      "wide": {"x": 5, "y": 8, "rows": ["fj....fj", "ff....ff"]},
+      "squint": {"x": 4, "y": 9, "rows": ["ff....ff.", "..f.....f"]},
+      "lookL": {"x": 4, "y": 9, "rows": ["fj....fj", "f.....f."]},
+      "lookR": {"x": 5, "y": 9, "rows": ["jf....jf", ".f.....f"]},
+      "carried": {"x": 5, "y": 6, "rows": ["fj....fj", "ff....ff"]},
+      "reading": {"x": 5, "y": 9, "rows": ["f.....f.", "fj....fj"]}
     },
     "mouth": {
       "neutral": {"x": 8, "y": 11, "rows": ["m"]},

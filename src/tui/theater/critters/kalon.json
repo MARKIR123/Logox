@@ -46,15 +46,15 @@
       "rose": {"x": 3, "y": 2, "rows": ["...gggg.....", "..ggggggg...", ".gggggggggg.", "jjjgggggggj.", ".jjjjjjjjjjj", ".......jjjj."]}
     },
     "eyes": {
-      "open": {"x": 4, "y": 8, "rows": [".kk....kk", "kek...kek", "kn....kn."]},
-      "half": {"x": 4, "y": 9, "rows": ["kkk...kkk", ".n.....n."]},
-      "closed": {"x": 4, "y": 10, "rows": ["kkk...kkk"]},
-      "happy": {"x": 4, "y": 8, "rows": [".k.....k.", "k.k...k.k"]},
-      "wide": {"x": 4, "y": 8, "rows": [".kk....kk", "kek...kek", "knk...knk", ".n.....n."]},
-      "squint": {"x": 4, "y": 9, "rows": ["kk....kk.", "..n.....n"]},
-      "lookL": {"x": 4, "y": 8, "rows": [".kk....kk", "ekk...ekk", "nk....nk."]},
-      "lookR": {"x": 4, "y": 8, "rows": [".kk....kk", "kke...kke", ".kn....kn"]},
-      "carried": {"x": 4, "y": 6, "rows": [".kk....kk", "kek...kek", "knk...knk", ".n.....n."]}
+      "open": {"x": 5, "y": 9, "rows": ["ge....ge", "g.....g."]},
+      "half": {"x": 5, "y": 9, "rows": ["gg....gg"]},
+      "closed": {"x": 4, "y": 9, "rows": ["g.g...g.g", ".g.....g."]},
+      "happy": {"x": 4, "y": 8, "rows": [".g.....g.", "g.g...g.g"]},
+      "wide": {"x": 5, "y": 8, "rows": ["ge....ge", "gg....gg"]},
+      "squint": {"x": 4, "y": 9, "rows": ["gg....gg.", "..g.....g"]},
+      "lookL": {"x": 4, "y": 9, "rows": ["ge....ge", "g.....g."]},
+      "lookR": {"x": 5, "y": 9, "rows": ["eg....eg", ".g.....g"]},
+      "carried": {"x": 5, "y": 6, "rows": ["ge....ge", "gg....gg"]}
     },
     "mouth": {
       "neutral": {"x": 8, "y": 11, "rows": ["o"]},
