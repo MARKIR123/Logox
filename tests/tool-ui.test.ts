@@ -125,6 +125,11 @@ test('distribution asset build preserves user profiles and skills', async () => 
     const sprite = await readFile(new URL('../../src/tui/theater/art/masked.json', import.meta.url), 'utf8');
     await put(join(root, 'src', 'tui', 'theater', 'art', 'masked.json'), sprite);
     await put(join(root, 'dist', 'src', 'tui', 'theater', 'art', 'retired.json'), '{}');
+    const critters = ['logox.json', 'techne.json', 'kalon.json', 'aletheia.json', 'automa.json', 'symbols.json'];
+    const critterFiles = await Promise.all(critters.map(async name => [name,
+      await readFile(new URL('../../src/tui/theater/critters/' + name, import.meta.url), 'utf8')] as const));
+    for (const [name, content] of critterFiles) await put(join(root, 'src', 'tui', 'theater', 'critters', name), content);
+    await put(join(root, 'dist', 'src', 'tui', 'theater', 'critters', 'retired.json'), '{}');
     await put(join(root, 'dist', 'src', 'tools', 'AGENT.md'), 'retired category source');
     const noticeName = 'THIRD-PARTY-LICENSES.txt';
     const notice = await readFile(new URL('../../src/tui/' + noticeName, import.meta.url), 'utf8').catch(error => {
@@ -144,6 +149,10 @@ test('distribution asset build preserves user profiles and skills', async () => 
     assert.equal(await readFile(join(root, 'dist', 'src', 'config', 'statusbar-palettes.json'), 'utf8'), statusbarPalettes);
     assert.equal(await readFile(join(root, 'dist', 'src', 'tui', 'theater', 'art', 'masked.json'), 'utf8'), sprite);
     await assert.rejects(readFile(join(root, 'dist', 'src', 'tui', 'theater', 'art', 'retired.json')), {code: 'ENOENT'});
+    for (const [name, content] of critterFiles) {
+      assert.equal(await readFile(join(root, 'dist', 'src', 'tui', 'theater', 'critters', name), 'utf8'), content);
+    }
+    await assert.rejects(readFile(join(root, 'dist', 'src', 'tui', 'theater', 'critters', 'retired.json')), {code: 'ENOENT'});
     await assert.rejects(readFile(join(root, 'dist', 'src', 'tools', 'bin', 'browser-shot.cmd')), {code: 'ENOENT'});
     await assert.rejects(readFile(join(root, 'dist', 'src', 'tools', 'BrowserShot', 'cli.js')), {code: 'ENOENT'});
     assert.equal(await readFile(join(root, 'dist', 'src', 'actors', 'profiles', 'techne', 'compression.md'), 'utf8'), 'new bundled focus');
