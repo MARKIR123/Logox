@@ -1,0 +1,74 @@
+{
+  "id": "logox",
+  "width": 16,
+  "height": 12,
+  "palette": {
+    "c": "#7DA1DE",
+    "l": "#abc2ea",
+    "d": "#5a74a0",
+    "k": "#0c0e12",
+    "a": "#F4F1EA",
+    "b": "#C9C3B6",
+    "w": "#f4f1ea",
+    "g": "#96c8e6",
+    "p": "#425d92",
+    "e": "#d99d82"
+  },
+  "parts": {
+    "body": {
+      "base": { "x": 2, "y": 3, "rows": ["llllllllllll", "lccccccccccd", "lccccccccccd", "lccccccccccd", "lccccccccccd", "cddddddddddd"] }
+    },
+    "hat": {
+      "base": { "x": 6, "y": 0, "rows": [".aa.", "abba", ".aa."] }
+    },
+    "eyes": {
+      "open": { "x": 5, "y": 5, "rows": ["k....k", "k....k"] },
+      "half": { "x": 5, "y": 5, "rows": ["k....k"] },
+      "closed": { "x": 5, "y": 6, "rows": ["k....k"] },
+      "happy": { "x": 5, "y": 5, "rows": ["k....k", "d....d"] },
+      "wide": { "x": 5, "y": 5, "rows": ["k....k", "k....k"] },
+      "squint": { "x": 5, "y": 5, "rows": ["k....d"] },
+      "lookL": { "x": 4, "y": 5, "rows": ["k....k"] },
+      "lookR": { "x": 6, "y": 5, "rows": ["k....k"] }
+    },
+    "mouth": {
+      "neutral": { "x": 8, "y": 6, "rows": ["d"] },
+      "smile": { "x": 7, "y": 6, "rows": ["d.d", ".d."] },
+      "sad": { "x": 7, "y": 6, "rows": [".dd", "d.."] }
+    },
+    "legs": {
+      "stand": { "x": 3, "y": 9, "rows": ["dd.d..d.dd", "dd.d..d.dd", "dd.d..d.dd"] },
+      "crouch": { "x": 3, "y": 11, "rows": ["dd.d..d.dd"] },
+      "walkA": { "x": 3, "y": 9, "rows": ["dd.d..d.dd.", ".dd.d..d.dd", "dd.d..d.dd."] },
+      "walkB": { "x": 2, "y": 9, "rows": [".dd.d..d.dd", "dd.d..d.dd.", ".dd.d..d.dd"] },
+      "tuck": { "x": 3, "y": 11, "rows": ["dd.d..d.dd"] }
+    },
+    "armL": {
+      "rest": { "x": 0, "y": 6, "rows": ["cc"] },
+      "up": { "x": 0, "y": 4, "rows": ["c.", "cc"] },
+      "wave1": { "x": 0, "y": 4, "rows": ["cc", "c."] },
+      "wave2": { "x": 0, "y": 3, "rows": ["c.", "cc"] },
+      "front": { "x": 1, "y": 7, "rows": ["cc"] },
+      "write1": { "x": 1, "y": 6, "rows": ["dc"] },
+      "write2": { "x": 1, "y": 7, "rows": ["cd"] }
+    },
+    "armR": {
+      "rest": { "x": 14, "y": 6, "rows": ["cc"] },
+      "up": { "x": 14, "y": 4, "rows": [".c", "cc"] },
+      "wave1": { "x": 14, "y": 4, "rows": ["cc", ".c"] },
+      "wave2": { "x": 14, "y": 3, "rows": [".c", "cc"] },
+      "front": { "x": 13, "y": 7, "rows": ["cc"] },
+      "write1": { "x": 13, "y": 6, "rows": ["dc"] },
+      "write2": { "x": 13, "y": 7, "rows": ["cd"] }
+    },
+    "prop": {
+      "work": { "x": 13, "y": 5, "rows": ["ww", "wp", "ww"] },
+      "keyboard": { "x": 12, "y": 7, "rows": ["pppp", "pgpp"] },
+      "book": { "x": 12, "y": 5, "rows": ["wwww", "wbww", ".bb."] },
+      "letter": { "x": 12, "y": 5, "rows": ["wwww", "wppw", "wwww"] },
+      "report": { "x": 13, "y": 5, "rows": ["ww", "wp", "ww"] },
+      "blueprint": { "x": 12, "y": 5, "rows": ["pppp", "pggp", "pppp"] },
+      "cloud": { "x": 12, "y": 5, "rows": [".ww.", "wwww", ".gw."] }
+    }
+  }
+}
