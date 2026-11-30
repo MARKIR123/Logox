@@ -27,7 +27,11 @@
     "v": "#9388a9",
     "w": "#cc83a6",
     "x": "#78a995",
-    "y": "#728fbc"
+    "y": "#728fbc",
+    "I": "#ac692f",
+    "J": "#77513b",
+    "K": "#dfa74f",
+    "W": "#ffffff"
   },
   "parts": {
     "body": {
@@ -39,16 +43,16 @@
       "carried": {"x": 3, "y": 0, "rows": ["...h...h..", "..hg...gh.", ".hgi...igh", "hi.......i"]}
     },
     "eyes": {
-      "open": {"x": 5, "y": 9, "rows": ["fj....fj", "f.....f."]},
-      "half": {"x": 5, "y": 9, "rows": ["ff....ff"]},
-      "closed": {"x": 4, "y": 9, "rows": ["f.f...f.f", ".f.....f."]},
-      "happy": {"x": 4, "y": 8, "rows": [".f.....f.", "f.f...f.f"]},
-      "wide": {"x": 5, "y": 8, "rows": ["fj....fj", "ff....ff"]},
-      "squint": {"x": 4, "y": 9, "rows": ["ff....ff.", "..f.....f"]},
-      "lookL": {"x": 4, "y": 9, "rows": ["fj....fj", "f.....f."]},
-      "lookR": {"x": 5, "y": 9, "rows": ["jf....jf", ".f.....f"]},
-      "carried": {"x": 5, "y": 6, "rows": ["fj....fj", "ff....ff"]},
-      "reading": {"x": 5, "y": 9, "rows": ["f.....f.", "fj....fj"]}
+      "open": {"x":5,"y":8,"rows":["JJ....JJ","WI....WI","KK....KK"]},
+      "half": {"x":5,"y":9,"rows":["JJ....JJ","I.....I."]},
+      "closed": {"x":4,"y":9,"rows":["J.J...J.J",".I.....I."]},
+      "happy": {"x":4,"y":8,"rows":[".I.....I.","J.J...J.J"]},
+      "wide": {"x":5,"y":8,"rows":["WJ....WJ","II....II","KK....KK"]},
+      "squint": {"x":4,"y":9,"rows":["JJ....JJ",".I.....I"]},
+      "lookL": {"x":4,"y":8,"rows":["JJ....JJ","WI....WI","KK....KK"]},
+      "lookR": {"x":5,"y":8,"rows":["JJ....JJ","IW....IW","IK....IK"]},
+      "carried": {"x":5,"y":6,"rows":["WJ....WJ","II....II","KK....KK"]},
+      "reading": {"x":5,"y":8,"rows":["JJ....JJ","II....II","WK....WK"]}
     },
     "mouth": {
       "neutral": {"x": 8, "y": 11, "rows": ["m"]},
