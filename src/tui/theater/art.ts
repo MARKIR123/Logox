@@ -7,7 +7,7 @@ const poseSchema = z.strictObject({loop: z.boolean(), frameMs: z.number().int().
 const sizeSchema = z.strictObject({width: z.number().int().positive(), height: z.number().int().positive(), poses: z.record(z.string(), poseSchema)});
 const artSchema = z.strictObject({
   id: z.string(), palette: z.record(z.string().length(1).refine(character => character !== '.'), colorSchema),
-  sizes: z.strictObject({tiny: sizeSchema, mini: sizeSchema, full: sizeSchema}),
+  sizes: z.strictObject({tiny: sizeSchema, mini: sizeSchema, full: sizeSchema, perch: sizeSchema.optional()}),
 });
 
 export type Art = z.infer<typeof artSchema>;
@@ -16,11 +16,15 @@ interface Sprite {readonly width: number; readonly height: number; readonly pixe
 
 const catalogue = new Map<string, Art>();
 const frames = new WeakMap<Art, Map<string[][], Sprite[]>>();
-const spriteHeights = new WeakMap<Art['sizes'][ArtSize], number>();
+const spriteHeights = new WeakMap<NonNullable<Art['sizes'][ArtSize]>, number>();
+
+export function artSize(art: Art, size: ArtSize): NonNullable<Art['sizes'][ArtSize]> {
+  return art.sizes[size] ?? art.sizes.mini;
+}
 
 /** The lowest opaque row of the idle art is the standing baseline for every pose. */
 export function spriteHeight(art: Art, size: ArtSize): number {
-  const sheet = art.sizes[size];
+  const sheet = artSize(art, size);
   const known = spriteHeights.get(sheet);
   if (known !== undefined) return known;
   const bottom = Math.max(...sheet.poses.idle!.frames.map(frame => frame.findLastIndex(row => /[^.]/.test(row))));
@@ -46,6 +50,7 @@ export function loadArt(id: string, tint?: string): Art {
   const art = artSchema.parse(JSON.parse(readFileSync(new URL(`./art/${id}.json`, import.meta.url), 'utf8')));
   if (art.id !== id || id === 'masked' && !Object.hasOwn(art.palette, 'c')) throw new Error(`Invalid theater art: ${id}`);
   for (const size of Object.values(art.sizes)) {
+    if (!size) continue;
     if (!size.poses.idle) throw new Error(`Theater art has no idle pose: ${id}`);
     for (const {frames} of Object.values(size.poses)) for (const frame of frames) {
       if (frame.length !== size.height || frame.some(row => row.length !== size.width ||
@@ -59,7 +64,7 @@ export function loadArt(id: string, tint?: string): Art {
 }
 
 export function spriteFrame(art: Art, size: ArtSize, pose: Pose, index: number): Sprite {
-  const {width, poses} = art.sizes[size];
+  const {width, poses} = artSize(art, size);
   const height = spriteHeight(art, size);
   const animation = poses[pose] ?? poses.idle!;
   const tick = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : 0;
