@@ -41,7 +41,8 @@
     "mouth": {
       "neutral": {"x": 3, "y": 3, "rows": ["f"]},
       "smile": {"x": 2, "y": 3, "rows": ["g.g", ".g."]},
-      "sad": {"x": 2, "y": 3, "rows": [".h.", "h.h"]}
+      "sad": {"x": 2, "y": 3, "rows": [".h.", "h.h"]},
+      "yawn": {"x": 3, "y": 3, "rows": ["k", "g"]}
     },
     "legs": {
       "stand": {"x": 2, "y": 5, "rows": ["b.b"]},
@@ -49,7 +50,9 @@
       "walkA": {"x": 1, "y": 4, "rows": ["...c", "b..."]},
       "walkB": {"x": 2, "y": 4, "rows": ["c...", "...b"]},
       "tuck": {"x": 3, "y": 5, "rows": ["b"]},
-      "carried": {"x": 2, "y": 3, "rows": ["c.c", "c.c", "b.b"]}
+      "carried": {"x": 2, "y": 3, "rows": ["c.c", "c.c", "b.b"]},
+      "sit": {"x": 1, "y": 5, "rows": ["b...b"]},
+      "hop": {"x": 2, "y": 4, "rows": ["cc", "bb"]}
     },
     "armL": {
       "rest": {"x": 0, "y": 3, "rows": ["c"]},
