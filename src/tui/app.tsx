@@ -59,7 +59,7 @@ import {useReading} from './timeline/use-reading.js';
 import {overlayPage} from './panels/overlay-page.js';
 import {footerKeyLabel, footerNoteSegments, statusLeftText} from './status/footer-model.js';
 import {screenHeights} from './input/screen-heights.js';
-import {useTerminalInput} from './terminal/terminal-input.js';
+import {useTerminalInput, type TerminalPointerCapture} from './terminal/terminal-input.js';
 import {useNotices} from './status/use-notices.js';
 import {useActivePills, useShellJobs, type ShellJobsSource} from './status/use-active-pills.js';
 import {usePersistentNotices} from './status/use-persistent-notices.js';
@@ -535,9 +535,16 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const lastClickRef = useRef<{time: number; key: string}>({time: 0, key: ''});
   const foldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mouseHandlerRef = useRef<(event: SgrMouseEvent) => void>(() => {});
+  const pointerCapture = useRef<TerminalPointerCapture>(null!);
+  pointerCapture.current = {active: theater.pointerCaptured, cancel() {
+    if (!theater.cancelDrag()) return false;
+    setHoveredStageActor(null);
+    presentReading();
+    return true;
+  }};
   const mouseListeners = useRef(new Set<(event: SgrMouseEvent) => void>());
   const subscribeMouse = useMemo<MouseSubscriber>(() => handler => {mouseListeners.current.add(handler); return () => {mouseListeners.current.delete(handler);};}, []);
-  useTerminalInput(stdin, stdout, mouseHandlerRef, foldTimerRef);
+  useTerminalInput(stdin, stdout, mouseHandlerRef, foldTimerRef, pointerCapture);
 
   // A paste that is exactly one local image file (a file dropped on the terminal) becomes an `[Image #N]` tag that sends the image along; an empty
   // paste (what some terminals send for Ctrl+V when the clipboard holds only an image) reads the clipboard itself.

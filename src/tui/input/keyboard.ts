@@ -36,6 +36,11 @@ export function useKeyboard(ctx: ShellContext): void {
       suggestions, surface, switchView, timelineHeight, theater, planSidebar, anchors, composerBlurred, setComposerBlurred, keepTimeline} = ctx;
     plane?.noteInput();
     if (closing || key.eventType === 'release') return;
+    if (key.escape && theater.cancelDrag()) {
+      ctx.setHoveredStageActor(null);
+      ctx.presentReading();
+      return;
+    }
     if (!key.escape) escArmedUntil.current = 0; // Any other key ends the second-Esc window.
     // A blurred composer wakes on Esc, on a printable key, Backspace/Delete, or Enter with a draft (the key itself still does its normal work).
     if (composerBlurred && (key.escape || input.length > 0 && !key.ctrl && !key.meta && !key.return && !key.tab && !key.escape || key.backspace || key.delete || key.return && draft.text)) setComposerBlurred(false);

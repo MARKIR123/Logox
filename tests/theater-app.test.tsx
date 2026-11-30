@@ -2,15 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import {act} from 'react';
+import {cast} from '../src/actors/ensemble.js';
 import {applyUiSettings, uiPreferencesSchema, uiSettings} from '../src/config/ui-settings.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import {App} from '../src/tui/app.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {stageFacts} from '../src/tui/theater/facts.js';
-import {theaterVisible} from '../src/tui/theater/layout.js';
+import {slots, theaterVisible, type StageGeometry} from '../src/tui/theater/layout.js';
+import {TOGGLE_GUTTER} from '../src/tui/panels/sidebar-tabs.js';
 import {theaterUsesSixel} from '../src/tui/theater/render-sixel.js';
-import {loadCritterSymbols} from '../src/tui/theater/critter-art.js';
+import {loadCritter, loadCritterSymbols} from '../src/tui/theater/critter-art.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -75,25 +77,39 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
   const store = new RuntimeStore(), sessionId = 'theater-app';
   store.system({id: 'welcome', sessionId, ownerId: 'logox', text: 'Welcome to Logox', time: Date.now(), presentation: 'welcome'});
   const input = new Input(), output = new TerminalScreen();
-  output.columns = 100; output.rows = 36;
+  output.columns = 126; output.rows = 36;
+  const roster = Object.entries(cast).map(([id, actor]) => ({id, name: actor.name, color: actor.color, art: id}));
+  const geometry = (size: StageGeometry['size'], rows: number): StageGeometry => ({
+    size, rows, cols: output.columns - 1 - TOGGLE_GUTTER, cell: {width: 1, height: 2}, spriteCells(id) {
+      const {width, height} = loadCritter(id);
+      return {cols: size === 'full' ? width * 2 : width, rows: size === 'full' ? height : Math.ceil(height / 2)};
+    },
+  });
   const cancelled: string[] = [];
+  const submitted: string[] = [];
   let app: ReturnType<typeof renderTerminal> | undefined;
   const screen = () => output.lines.join('\n');
+  const inWindow = (id: string) => output.lines.at(-2)?.includes('\uf007 ' + id) ?? false;
   const spriteRows = () => output.lines.flatMap((line, row) => /[▀▄]/.test(line) ? [row] : []);
   const send = async (value: string) => {
     await act(async () => {input.write(value); await app!.waitUntilRenderFlush();});
     await app!.waitUntilRenderFlush();
   };
   const move = (x: number, y: number) => send(`\x1b[<35;${x + 1};${y + 1}M`);
+  const press = (x: number, y: number) => send(`\x1b[<0;${x + 1};${y + 1}M`);
+  const drag = (x: number, y: number) => send(`\x1b[<32;${x + 1};${y + 1}M`);
+  const release = (x: number, y: number) => send(`\x1b[<0;${x + 1};${y + 1}m`);
   const click = (x: number, y: number) => send(`\x1b[<0;${x + 1};${y + 1}M\x1b[<0;${x + 1};${y + 1}m`);
   try {
     await act(async () => {app = renderTerminal(<App stage store={store} sessionId={sessionId}
       getStatus={ownerId => ({ownerId, name: ownerId, state: 'idle'})}
-      onSubmit={async () => {}} onCancel={id => cancelled.push(id)} onClose={async () => {}}/>,
+      onSubmit={async text => {submitted.push(text);}} onCancel={id => cancelled.push(id)} onClose={async () => {}}/>,
       {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
     await app!.waitUntilRenderFlush();
     await waitFor(screen, text => text.includes('Welcome to Logox') && spriteRows().length > 0, {label: 'the welcome page and idle band'});
-    const techneX = 91;
+    const perch = geometry('perch', 30);
+    const techneLeft = slots(roster, perch).placed.techne!;
+    const techneX = techneLeft + Math.floor(perch.spriteCells('techne').cols / 2);
     await move(techneX, spriteRows().at(-1)!);
     await waitFor(screen, text => text.includes('Techne · idle') && text.includes('click to open'), {label: 'the nameplate and footer hover'});
     await move(0, spriteRows().at(-1)!);
@@ -112,22 +128,55 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     await waitFor(spriteRows, rows => rows.at(-1) === feet - 1, {label: 'the perch rises with a second composer line'});
     await send('\x7f'.repeat(20));
     await waitFor(spriteRows, rows => rows.at(-1) === feet, {label: 'the perch follows the composer back down'});
-    await click(techneX, spriteRows().at(-1)!);
+    await send('abc');
+    await send('\x1b[D');
+    await press(techneX, feet);
+    await drag(7, 5);
+    await waitFor(screen, text => text.split('\n').slice(0, 5).some(row => row.includes('Techne · idle')) &&
+      spriteRows().some(row => row < 8), {label: 'a carried critter and its label follow the pointer above the perch'});
+    await drag(1, feet + 2);
+    assert.equal(output.backgroundColors.flat().includes(palette.selectionBg), false, 'critter dragging never selects timeline text');
+    await send(`\x1b\x1b[<0;2;${feet + 3}m`);
+    await waitFor(async () => {await move(techneX, feet); return screen();},
+      text => text.includes('Techne · idle') && inWindow('logox'), {label: 'Esc restores the original position and keeps this window'});
+    await send('X');
+    await send('\r');
+    assert.deepEqual(submitted, ['abXc'], 'dragging through the composer leaves its caret alone');
+    await press(techneX, feet);
+    await drag(techneX + 1, feet);
+    await release(techneX + 1, feet);
     const heart = loadCritterSymbols().heart;
-    await waitFor(screen, text => text.includes('Techne window') && text.includes(heart), {label: 'the actor window and pet reaction'});
+    await waitFor(screen, text => inWindow('techne') && text.includes(heart), {label: 'the actor window and pet reaction'});
     await waitFor(screen, text => !text.includes(heart), {label: 'the pet reaction returns to idle'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the Logox window'});
-    await click(78, spriteRows().at(-1)!);
+    await click(techneLeft - 1, spriteRows().at(-1)!);
     await waitFor(screen, text => text.includes('Logox · idle') && !text.includes('Line 41'), {label: 'full theater opens on empty space'});
-    await click(20, spriteRows().at(-1)!);
-    await waitFor(screen, text => text.includes('Aletheia window'), {label: 'the full theater opens the actor window'});
+    const full = geometry('full', feet + 1);
+    const aletheiaX = slots(roster, full).placed.aletheia! + Math.floor(full.spriteCells('aletheia').cols / 2);
+    const fullFeet = spriteRows().at(-1)!;
+    await press(aletheiaX, fullFeet);
+    await drag(7, 5);
+    await waitFor(screen, text => text.split('\n').slice(0, 5).some(row => row.includes('Aletheia · idle')), {label: 'full theater carries its critters'});
+    await send('\x1b');
+    await release(7, 5);
+    await waitFor(screen, text => text.includes('Logox · idle') && !text.includes('Line 41'), {label: 'first Esc cancels the drag without closing full theater'});
+    await waitFor(async () => {await move(aletheiaX, fullFeet); return screen();},
+      text => text.includes('Aletheia · idle'), {label: 'the full theater critter returned to its perch'});
+    await click(aletheiaX, fullFeet);
+    await waitFor(screen, () => inWindow('aletheia'), {label: 'the full theater opens the actor window'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'back to the Logox window'});
     await send('\x19');
     await waitFor(screen, text => !text.includes('Line 41') && spriteRows().length > 0, {label: 'the full theater'});
     await send('\x1b');
     await waitFor(screen, text => text.includes('Line 41'), {label: 'the theater closes on Esc'});
+    await press(techneX, spriteRows().at(-1)!);
+    const leftDrop = Math.floor(perch.spriteCells('techne').cols / 2) + 3;
+    await drag(leftDrop, feet + 1);
+    await release(leftDrop, feet + 1);
+    await waitFor(async () => {await move(leftDrop, feet); return screen();},
+      text => text.includes('Techne · idle') && inWindow('logox'), {label: 'the dropped position stays on the perch without opening a window'});
     assert.deepEqual(cancelled, []);
     await act(async () => {applyUiSettings({theater: 'off'}); await app!.waitUntilRenderFlush();});
     await waitFor(spriteRows, rows => rows.length === 0, {label: 'the band disappears when turned off'});

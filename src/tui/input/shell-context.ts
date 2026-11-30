@@ -156,7 +156,7 @@ export interface ShellContext {
   selection: ReturnType<typeof selectionInViewport>;
   anchors: Ref<Record<string, Anchor | null>>;
   setAnchor(next: Anchor | null): void;
-  scroll(amount: number): void;
+  scroll(amount: number, height?: number): void;
   presentReading(): void;
   readingRows(): readonly Row[];
   copySelection(): string;

@@ -7,8 +7,14 @@ import {parseSgrMouse, type SgrMouseEvent} from './mouse.js';
 import {imageGraphics} from './image-graphics.js';
 import {WIN32_INPUT_MODE_OFF, WIN32_INPUT_MODE_ON, Win32InputTranslator, win32InputModeWanted} from './win32-input.js';
 
+export interface TerminalPointerCapture {
+  active(): boolean;
+  cancel(): boolean;
+}
+
 export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], stdout: ReturnType<typeof useStdout>['stdout'],
-  mouseHandlerRef: MutableRefObject<(event: SgrMouseEvent) => void>, foldTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>): void {
+  mouseHandlerRef: MutableRefObject<(event: SgrMouseEvent) => void>, foldTimerRef: MutableRefObject<ReturnType<typeof setTimeout> | null>,
+  pointerCapture: MutableRefObject<TerminalPointerCapture>): void {
   useEffect(() => {
     if (!stdin) return;
     // On Windows the keys arrive as win32 input records (the only encoding that reports Shift+Enter there) and are translated back to VT.
@@ -27,19 +33,29 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
         const raw = win32 ? win32.push(received) : received;
         if (raw === '') continue;
         const text = carry + raw;
-        const events = parseSgrMouse(text);
-        for (let i = 0; i < events.length; i++) {
-          const ev = events[i]!;
-          if (ev.action === 'drag' && i + 1 < events.length && events[i + 1]!.action === 'drag') continue;
-          if (ev.action === 'move' && i + 1 < events.length && events[i + 1]!.action === 'move') continue;
-          mouseHandlerRef.current(ev);
+        const tokens = [...text.matchAll(/\x1b(?:\[<\d+;\d+;\d+[Mm]|\[27(?:;1(?::1)?)?u|(?=\x1b|$))/g)]
+          .map(match => ({event: parseSgrMouse(match[0])[0], at: match.index - carry.length, length: match[0].length}));
+        const consumedKeys: typeof tokens = [];
+        for (const [i, token] of tokens.entries()) {
+          const {event} = token;
+          if (!event) {
+            // Ink delays a standalone Esc to distinguish it from a key sequence. A captured pointer
+            // needs the cancellation before the next mouse release, including in the same read.
+            if (pointerCapture.current.cancel()) consumedKeys.push(token);
+          } else {
+            if (!pointerCapture.current.active() && (event.action === 'drag' || event.action === 'move') &&
+                tokens[i + 1]?.event?.action === event.action) continue;
+            mouseHandlerRef.current(event);
+          }
         }
         const tail = /\[<[\d;]*$/.exec(text);
         carry = tail ? tail[0] : '';
         // Focus reports (`ESC [ I` / `ESC [ O`) update the terminal focus state and never reach the key parser.
         // Replies to the image capability probe (Device Attributes, cell size) also never reach the key parser.
-        let cleaned = raw;
-        try {cleaned = focusFilter.push(imageGraphics.feed(raw));} catch {cleaned = raw;}
+        let keys = raw;
+        for (const {at, length} of consumedKeys.reverse()) keys = keys.slice(0, at) + keys.slice(at + length);
+        let cleaned = keys;
+        try {cleaned = focusFilter.push(imageGraphics.feed(keys));} catch {cleaned = keys;}
         if (cleaned === received) return chunk;
         if (cleaned === '') continue;
         return (typeof chunk === 'string' ? cleaned : Buffer.from(cleaned)) as typeof chunk;

@@ -79,6 +79,22 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     } else if (y > 0 && y < timelineHeight - 1) stopEdgeScroll();
   };
   return (event: SgrMouseEvent) => {
+    if (theater.pointerCaptured()) {
+      if (event.action === 'wheel_up' || event.action === 'wheel_down') {
+        scroll(event.action === 'wheel_up' ? -3 : 3, readingHeight);
+      } else if (event.action === 'drag' || event.action === 'move') {
+        if (theater.moveCritter(event)) presentReading();
+      } else if (event.action === 'release' && event.button === 0) {
+        const clicked = theater.releaseCritter(event);
+        setHoveredStageActor(null);
+        if (clicked) {
+          theater.reactToClick(clicked);
+          if (theater.full) theater.setFull(false);
+          switchView(clicked);
+        } else presentReading();
+      }
+      return;
+    }
     for (const listener of mouseListeners.current) listener(event);
     if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; return;}
     const theaterHit = theater.hit(event.x, event.y);
@@ -158,11 +174,10 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
 
     if (event.action === 'press') {
       if (theaterHit) {
+        inputDrag.current = null;
         clearSelection();
         if (theaterHit.kind === 'actor') {
-          theater.reactToClick(theaterHit.id);
-          if (theater.full) theater.setFull(false);
-          switchView(theaterHit.id);
+          theater.pressCritter(theaterHit.id, event);
         }
         else theater.setFull(!theater.full);
         return;

@@ -98,13 +98,13 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     if (plane && plane.rows.length) return plane.rows;
     return view.rows;
   };
-  const scroll = (amount: number) => {
-    const maxStart = Math.max(0, messageRows.length - timelineHeight);
-    const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
+  const scroll = (amount: number, height = timelineHeight) => {
+    const maxStart = Math.max(0, messageRows.length - height);
+    const current = viewport(messageRows, height, anchors.current[currentView] ?? null);
     const start = Math.max(0, Math.min(maxStart, current.start + amount));
     if (start === current.start && !(amount > 0 && start === maxStart && anchors.current[currentView] !== null)) return;
     let readableIndex = start;
-    while (readableIndex < start + timelineHeight && messageRows[readableIndex]?.noSelect) readableIndex++;
+    while (readableIndex < start + height && messageRows[readableIndex]?.noSelect) readableIndex++;
     const readable = messageRows[readableIndex];
     setAnchor(start >= maxStart ? null : readable ? {messageId: readable.messageId, line: readable.line,
       screenOffset: readableIndex - start,
