@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import type {ToolResult} from '../../types.js';
 import {PLAN_UNAVAILABLE, planBadOp} from '../../../prompts/runtime/plan.js';
-import type {NewNode, PlanOp} from '../../../runtime/plan.js';
+import {renderOutline, type NewNode, type PlanOp} from '../../../runtime/plan.js';
 import type {PlanApply} from '../../../store/plans.js';
 import {dropEmpty, isDict, onlyFields, type Dict} from '../../filler.js';
 
@@ -125,6 +125,7 @@ export async function executePlan(args: PlanArgs, context: {caller: string; boar
   }
   const result = await board.apply(planned, context.caller);
   if (!result.ok) return {text: result.error, isError: true};
+  if (planned.some(op => op.op === 'create' || op.op === 'update')) return {text: renderOutline(result.plan), isError: false};
   return {text: [...result.lines, `Plan ${result.plan.id} is ${result.plan.status}: ${result.plan.progress.accepted}/${result.plan.progress.total} top-level nodes accepted.`].join('\n'), isError: false};
 }
 

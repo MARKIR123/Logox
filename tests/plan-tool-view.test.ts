@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {planBlocks} from '../src/tools/coordination/PlanTool/UI.js';
+import {isPlanRead, planBlocks} from '../src/tools/coordination/PlanTool/UI.js';
+import {executePlan} from '../src/tools/coordination/PlanTool/PlanTool.js';
+import {PlanBoard} from '../src/store/plans.js';
 import {toolFixture, rowText} from './tool-fixture.js';
 
 const CREATED = [
@@ -102,4 +104,73 @@ test('Read: an image row opens a detail with path, format, pixel size and file s
     const closed = rows({[id]: false});
     assert.ok(!closed.some(row => /Dimensions/.test(rowText(row))), 'folded: no detail rows');
   } finally {rmSync(dir, {recursive: true, force: true});}
+});
+
+test('Plan create and update return the full plan outline including status and acceptance lines', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'logox-plan-result-'));
+  try {
+    const board = new PlanBoard({cwd: dir, sessionId: 's', work: () => [], knownOwners: () => ['logox', 'techne', 'kalon']});
+    const created = await executePlan({
+      op: 'create', title: 'Ship it',
+      nodes: [
+        {title: 'Build core', owner: 'techne', acceptance: ['npm run build passes', 'zero warnings']},
+        {title: 'Verify UI', owner: 'kalon', after: ['1'], acceptance: ['screenshots clean']},
+      ],
+    }, {caller: 'logox', board});
+    assert.equal(created.isError, false);
+    assert.equal(created.text, board.describe());
+    assert.match(created.text, /1 Build core \[ready\] techne/);
+    assert.match(created.text, /- acceptance: npm run build passes/);
+    assert.match(created.text, /- acceptance: zero warnings/);
+    assert.match(created.text, /2 Verify UI \[pending\] kalon after 1/);
+    assert.match(created.text, /- acceptance: screenshots clean/);
+
+    const updated = await executePlan({
+      op: 'update', id: '2', acceptance: ['screenshots clean', 'no duplicate cards'], note: 'check timeline',
+    }, {caller: 'logox', board});
+    assert.equal(updated.isError, false);
+    assert.equal(updated.text, board.describe());
+    assert.match(updated.text, /- acceptance: no duplicate cards/);
+    assert.match(updated.text, /- note: check timeline/);
+    assert.match(updated.text, /1 Build core \[ready\] techne/);
+  } finally {rmSync(dir, {recursive: true, force: true});}
+});
+
+test('Plan no-argument read renders as one compact expandable row while create and update keep the full card', () => {
+  const outline = [
+    'Plan p1 "Ship it" [active] 0/2 accepted',
+    '  1 Build [ready] techne',
+    '    - acceptance: builds cleanly',
+    '  2 Review [pending] kalon after 1',
+    '    - acceptance: looks good',
+  ].join('\n');
+  assert.equal(isPlanRead({}), true);
+  assert.equal(isPlanRead({op: 'create', title: 'Ship it'}), false);
+  assert.equal(isPlanRead({op: 'update', id: '1', note: 'x'}), false);
+
+  // Collapsed no-argument read: one compact expandable row `▸ Plan · viewed`, no body rows.
+  const read = toolFixture('Plan', {}, outline);
+  const foldedRead = read.rows({[read.id]: false});
+  const readHeader = foldedRead.find(row => row.messageId === read.id)!;
+  assert.ok(readHeader.action && readHeader.action.kind === 'toggle_fold', 'compact read row is expandable on click');
+  assert.match(rowText(readHeader), /▸ Plan · viewed/);
+  assert.doesNotMatch(rowText(readHeader), /0 of 2 done/);
+  assert.equal(foldedRead.filter(row => row.messageId.startsWith(read.id + '-b-')).length, 0, 'no body lines when collapsed');
+
+  // Expanded on click: shows `▾ Plan · viewed`, progress, and the full plan body.
+  const openRead = read.rows({[read.id]: true});
+  assert.match(rowText(openRead.find(row => row.messageId === read.id)!), /▾ Plan · viewed · 0 of 2 done/);
+  const openBody = openRead.filter(row => row.messageId !== read.id).map(rowText).join('\n');
+  assert.match(openBody, /○ Build · Techne/);
+  assert.match(openBody, /Done when: builds cleanly/);
+
+  // Create and update keep the full Plan card (not `Plan · viewed`).
+  for (const args of [{op: 'create', title: 'Ship it'}, {op: 'update', id: '1', note: 'ok'}]) {
+    const mut = toolFixture('Plan', args, outline);
+    const mutHeader = rowText(mut.rows({[mut.id]: false}).find(row => row.messageId === mut.id)!);
+    assert.match(mutHeader, /▮ Plan · 0 of 2 done/);
+    assert.doesNotMatch(mutHeader, /viewed/);
+    const mutBody = mut.rows({[mut.id]: true}).filter(row => row.messageId !== mut.id).map(rowText).join('\n');
+    assert.match(mutBody, /Done when: builds cleanly/);
+  }
 });

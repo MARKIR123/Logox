@@ -2,7 +2,8 @@ import stringWidth from 'string-width';
 import type {ToolUI} from '../../ui-types.js';
 import {callArgs} from '../../ui-format.js';
 import {createToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
-import {cardTitle, renderToolCard, summaryPiece, wrapText, type ToolLine, type ToolView} from '../../../tui/timeline/tool-card.js';
+import {cardTitle, expanderId, pushToolBody, renderToolCard, resultText, summaryPiece, wrapText, type ToolLine, type ToolView} from '../../../tui/timeline/tool-card.js';
+import {normalizePlanInput} from './PlanTool.js';
 import type {SceneSegment} from '../../../tui/timeline/scene.js';
 import {palette} from '../../../tui/appearance/theme.js';
 import {faintColor} from '../../../tui/appearance/colors.js';
@@ -180,12 +181,39 @@ export function planView(result: string, args: Record<string, unknown> = {}): To
   return {...(progress ? {summary: [summaryPiece(progress, progress.startsWith('all') ? 'success' : 'muted')]} : {}), body: {lines}};
 }
 
+/** True when the call is a no-argument read of the current plan (no `op`, no `ops`, no other non-empty fields). */
+export function isPlanRead(args: Record<string, unknown>): boolean {
+  const normalized = normalizePlanInput(args);
+  if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return false;
+  const record = normalized as Record<string, unknown>;
+  return !record.op && !record.ops && Object.keys(record).length === 0;
+}
+
 export const UI: ToolUI = {
   ...createToolUI(['op', 'title']),
   render(context) {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
     const args = callArgs(call);
+    const step = context.message.step;
+    const failed = step?.state === 'failed' || step?.state === 'cancelled' || Boolean(step?.disposition);
+    if (isPlanRead(args) && !failed) {
+      const {builder, message, frame, open, accent} = context;
+      const done = step?.state === undefined || step.state === 'completed';
+      const view = done ? planView(resultText(message), args) : undefined;
+      const expanded = context.isOpen?.(expanderId(message.id)) ?? false;
+      const title = (open ? '▾ ' : '▸ ') + 'Plan · viewed';
+      builder.pushOrdinaryCard({
+        id: message.id, ownerId: message.ownerId, kind: 'Tool', title,
+        titleSegments: [{text: title, color: open ? palette.fg : palette.muted, italic: true, selectionKey: message.id + ':title', selectionOffset: 0}],
+        ...(open && view?.summary?.length ? {summarySegments: view.summary} : {}),
+        bodyLines: [], open, expandable: true, railColor: accent,
+        ...(step ? {step} : {}),
+        ...(frame ? {parentFrame: frame} : {}),
+        renderBody: inner => {if (view?.body) pushToolBody(builder, message.id, accent, inner, view.body, expanded);},
+      });
+      return;
+    }
     renderToolCard(context, {title: cardTitle(context, call), view: result => planView(result, args)});
   },
 };
