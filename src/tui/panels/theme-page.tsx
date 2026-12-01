@@ -91,7 +91,7 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
     if (key.downArrow || key.tab) {run({kind: 'move', delta: 1}); return;}
     if (key.pageUp || key.pageDown) {run({kind: 'page', delta: key.pageUp ? -1 : 1}); return;}
     if (key.home || key.end) {run({kind: 'edge', to: key.home ? 'first' : 'last'}); return;}
-    if (input === 'q' || input === 'Q' || input === 'b' || input === 'B') {run({kind: 'toggle_bg'}); return;}
+    if (input === 'b' || input === 'B') {run({kind: 'toggle_bg'}); return;}
     if (key.return || input === ' ') run({kind: 'choose', index: -1});
   });
 

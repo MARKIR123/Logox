@@ -105,7 +105,7 @@ test('the list shows shipped themes first, then user themes marked · user, the 
     assert.ok(text.indexOf(shipped.at(-1)!) < text.indexOf('my-night') && text.indexOf('my-night') < text.indexOf('my-plain'));
     assert.match(f.output.lines[f.rowOf('my-night')]!, /my-night · user/); assert.doesNotMatch(f.output.lines[f.rowOf('nord-polar')]!, /user/);
     assert.match(f.output.lines[f.rowOf('logox-dark')]!, /^ {2}❯ logox-dark +✓ /, 'the saved theme is checked and holds the cursor');
-    assert.match(text, /Theme · current/); assert.match(text, /↑↓ preview · q background: off · Enter use · Esc cancel/);
+    assert.match(text, /Theme · current/); assert.match(text, /↑↓ preview · b background: off · Enter use · Esc cancel/);
   } finally {await f.close();}
 });
 
@@ -231,27 +231,27 @@ test('per-theme background toggle: b key and footer button preview live, isolate
   try {
     // Starts on logox-dark (dark theme -> background off by default)
     assert.equal(canvasBg(), undefined);
-    assert.match(f.screen(), /q background: off/);
+    assert.match(f.screen(), /b background: off/);
 
-    // Press 'q' on logox-dark: flips live to on
-    await f.key('q');
-    assert.match(f.screen(), /q background: on/);
-    assert.equal(canvasBg(), f.palettes['logox-dark']!.bg, 'toggling q turns dark background on live');
+    // Press 'b' on logox-dark: flips live to on
+    await f.key('b');
+    assert.match(f.screen(), /b background: on/);
+    assert.equal(canvasBg(), f.palettes['logox-dark']!.bg, 'toggling b turns dark background on live');
 
     // Move to antigravity-light: still defaults to on independently
     await f.move(8, f.rowOf('antigravity-light'));
-    assert.match(f.screen(), /q background: on/);
+    assert.match(f.screen(), /b background: on/);
     assert.equal(canvasBg(), f.palettes['antigravity-light']!.bg);
 
-    // Click the footer button 'q background: on' on antigravity-light: flips it off live
-    const footer = f.output.lines.findIndex(line => line.includes('q background: on'));
-    await f.click(f.output.lines[footer]!.indexOf('q background: on') + 2, footer);
-    assert.match(f.screen(), /q background: off/);
+    // Click the footer button 'b background: on' on antigravity-light: flips it off live
+    const footer = f.output.lines.findIndex(line => line.includes('b background: on'));
+    await f.click(f.output.lines[footer]!.indexOf('b background: on') + 2, footer);
+    assert.match(f.screen(), /b background: off/);
     assert.equal(canvasBg(), undefined, 'clicking footer button turns light background off live');
 
     // Move to a third dark theme (antigravity): unaffected by logox-dark or antigravity-light overrides
     await f.move(8, f.rowOf('antigravity'));
-    assert.match(f.screen(), /q background: off/);
+    assert.match(f.screen(), /b background: off/);
     assert.equal(canvasBg(), undefined);
 
     // Esc restores original palette, active theme and empty overrides
@@ -263,7 +263,7 @@ test('per-theme background toggle: b key and footer button preview live, isolate
 
     // Reopen, toggle logox-dark on, choose it with Enter -> persisted per theme
     f.open(); await f.flush();
-    assert.match(f.screen(), /q background: off/);
+    assert.match(f.screen(), /b background: off/);
     await f.key('b');
     assert.equal(canvasBg(), f.palettes['logox-dark']!.bg);
     await f.key('\r');
