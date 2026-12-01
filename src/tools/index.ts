@@ -1,4 +1,5 @@
-import {dirname, join, relative, resolve} from 'node:path';
+import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import type {ThinkingEffort} from '../config/model-preferences.js';
 import type {Activity} from '../runtime/contracts.js';
 import {isDirector} from '../runtime/director-id.js';
 import {inside, overreach, overreachNote, patternHolder, patternsOverlap} from './ownership.js';
@@ -41,8 +42,9 @@ import {ASK_USER_QUESTION_DESCRIPTION} from './AskUserQuestionTool/prompt.js';
 import {webFetchSchema, executeWebFetch} from './WebFetchTool/WebFetchTool.js';
 import {WEB_FETCH_DESCRIPTION} from './WebFetchTool/prompt.js';
 import {actorSchema, type ActorArgs, type TaskSpec} from './orchestration/ActorTool/ActorTool.js';
-import {ACTOR_DESCRIPTION, ACTOR_TOOL_NAME, BRIEF_CHECK_SYSTEM_PROMPT} from './orchestration/ActorTool/prompt.js';
-import {renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from './orchestration/ActorTool/brief-check.js';
+import {ACTOR_DESCRIPTION, ACTOR_TOOL_NAME, BRIEF_CHECK_SYSTEM_PROMPT, BRIEF_CHECK_TURN_CAP_REMINDER, briefCheckOutsideRoot} from './orchestration/ActorTool/prompt.js';
+import {BRIEF_CHECK_MAX_TOKENS, BRIEF_CHECK_MAX_TURNS, inspectBriefCheckWorkspace, renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from './orchestration/ActorTool/brief-check.js';
+import {within} from './orchestration/AutomaTool/paths.js';
 import {craftActorSchema, type CraftActorArgs} from './orchestration/CraftActorTool/CraftActorTool.js';
 import {CRAFT_ACTOR_DESCRIPTION, CRAFT_ACTOR_TOOL_NAME} from './orchestration/CraftActorTool/prompt.js';
 import {readActorSchema, type ReadActorArgs} from './orchestration/ReadActorTool/ReadActorTool.js';
@@ -275,7 +277,7 @@ export interface AutomaEnvironment {
    * With `vision` set (a job marked `vision: true`) a model that cannot see images is replaced by the vision fallback;
    * the result's `vision` says whether the returned model can see images and `route` which route it came from.
    */
-  resolveModel(preferred: string | undefined, vision?: boolean, writes?: boolean): ResolvedAutomaModel;
+  resolveModel(preferred: string | undefined, vision?: boolean, writes?: boolean, effort?: ThinkingEffort): ResolvedAutomaModel;
   profile?(ownerId: string): AutomaProfile | undefined;
   actorName?(ownerId: string): string | undefined;
   /** Jobs of one dispatch that run at once by default (`[automa] max_parallel`). */
@@ -517,6 +519,19 @@ export class Tools {
     if (context.via!.fork && ((FORK_REFUSED_TOOLS as readonly string[]).includes(name) || this.registryFor(context.sessionId)?.getMetadata(name)?.category === 'orchestration')) return FORK_REFUSAL;
     if (name === 'Automa' && ((parsed as AutomaArgs).jobs ?? []).some(job => job.fork)) return FORK_NOT_HERE;
     if (!grantTools(grant).includes(name)) return `Tool \`${name}\` is not available to a worker. Available: ${grantTools(grant).join(', ')}.`;
+    if (grant.confineToRoot && (name === 'Read' || name === 'Glob' || name === 'Grep')) {
+      const root = await realpath(this.cwd);
+      const target = filePathOf(parsed);
+      if (target) {
+        const lexical = resolve(this.cwd, target);
+        const canonical = await resolvedPath(lexical);
+        if (!within(root, lexical) || !within(root, canonical)) return briefCheckOutsideRoot(target);
+      }
+      if (name === 'Glob') {
+        const pattern = (parsed as {pattern?: string}).pattern;
+        if (pattern && (isAbsolute(pattern) || pattern.split(/[\\/]/).includes('..'))) return briefCheckOutsideRoot(pattern);
+      }
+    }
     if (name !== 'Edit' && name !== 'Write') return undefined;
     const target = filePathOf(parsed);
     const lexical = target ? resolve(this.cwd, target) : this.cwd;
@@ -693,22 +708,35 @@ export class Tools {
     const environment = this.automaFor(context.sessionId);
     if (!environment) return {status: 'failed', reason: 'no model provider is configured'};
     const {sessionId, ownerId, activityId} = context;
-    const {startTool: _step, reportSwarm: _swarm, ...principal} = context;
-    const grant: JobGrant = {writes: [], exclusive: [], tools: BRIEF_CHECK_TOOLS};
+    const {startTool: _step, reportSwarm: _swarm, reportBriefCheck, ...principal} = context;
+    const grant: JobGrant = {writes: [], exclusive: [], tools: BRIEF_CHECK_TOOLS, confineToRoot: true};
     const shelf = new WorkerShelf();
+    const startedAt = Date.now();
+    reportBriefCheck?.({startedAt, detail: 'thinking'});
     let verdict: {status: string; summary: string; question?: string | undefined} | undefined;
     try {
+      const workspace = input.workspace ?? await inspectBriefCheckWorkspace(this.cwd, input.tasks);
+      context.signal.throwIfAborted();
       await executeAutomaDispatch({
-        jobs: [{id: 'B1', job: {title: 'Check dispatch briefs', brief: renderBriefCheckInput(input), scope: 'exact'}, grant, system: BRIEF_CHECK_SYSTEM_PROMPT}],
+        jobs: [{id: 'B1', job: {title: 'Check dispatch briefs', brief: renderBriefCheckInput({...input, workspace}), scope: 'exact'}, grant, system: BRIEF_CHECK_SYSTEM_PROMPT}],
         parallel: 1, swarmName: 'Brief check', signal: context.signal, cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId,
-        resolveModel: (preferred, vision) => environment.resolveModel(preferred, vision, true),
+        resolveModel: (preferred, vision) => environment.resolveModel(preferred, vision, true, 'low'),
         ...(environment.retries ? {retries: environment.retries()} : {}),
+        maxTurns: BRIEF_CHECK_MAX_TURNS,
+        finalTurnReminder: BRIEF_CHECK_TURN_CAP_REMINDER,
+        maxTokens: BRIEF_CHECK_MAX_TOKENS,
         workers: shelf,
         ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
         readOnly: call => isReadOnlyTool(call.name),
         executeTool: ({workerId, grant: given}, call) => this.execute(call, {...principal, via: {label: 'the brief check', workerId, grant: given}}),
         trackWrites: (workerId, listener) => this.snapshots.trackWrites(workerId, listener, sessionId),
         journalPath: environment.journalPath?.(sessionId),
+        onProgress: swarm => {
+          const job = swarm.jobs[0];
+          if (!job || (job.state !== 'running' && job.state !== 'queued')) return;
+          const detail = job.tool ?? job.calls.at(-1)?.title ?? 'thinking';
+          reportBriefCheck?.({startedAt, detail});
+        },
         onEnd: end => {verdict = end;},
         ...(environment.priceUsage ? {priceUsage: environment.priceUsage} : {}),
         ...(environment.charge ? {charge: (usage: ModelTurn['usage'], model: string) => environment.charge!(context, usage, model)} : {}),
@@ -717,6 +745,7 @@ export class Tools {
       context.signal.throwIfAborted();
       return {status: 'failed', reason: oneLine(error instanceof Error ? error.message : String(error))};
     } finally {
+      reportBriefCheck?.(undefined);
       await shelf.closeActivity(sessionId, activityId).catch(() => {});
     }
     context.signal.throwIfAborted();

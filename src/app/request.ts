@@ -10,6 +10,7 @@ import type {ActorServices} from '../actors/services.js';
 import type {DeliveryQueue} from '../actors/delivery-queue.js';
 import type {TaskModels} from '../actors/task-models.js';
 import type {Config} from '../config/config.js';
+import {minimalThinkingEffort} from '../config/model-preferences.js';
 import {turnUsageOf} from '../context/cost.js';
 import {sessionLanguage} from '../context/language.js';
 import {EnvironmentState, environmentVersion, formatEnvironment} from '../context/environment.js';
@@ -70,7 +71,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   // A gateway that mirrors another vendor's catalog (`[catalogs.<provider>]`) gets that catalog's tier and vision defaults.
   for (const store of new Set([tools.marks, modelPool.marks])) store.configure({catalogs: config.catalogs});
   tools.setAutomaEnvironment({
-    resolveModel: (preferred, vision, writes) => {
+    resolveModel: (preferred, vision, writes, effort) => {
       const session = registry.selection(), pool = modelPool.snapshot(), route = writes ? 'code' as const : 'read' as const;
       // Two routes, decided by the grant: a job with `writes` runs on the code model, any other on the read model; an unbound key resolves to its automatic default.
       const chosen = chooseAutomaModel({dedicated: tools.modelStorage.get(writes ? AUTOMA_MODEL_KEY : AUTOMA_READ_KEY), preferred, session, pool,
@@ -80,7 +81,10 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       const fallback = vision && !tools.marks.vision(chosen.provider, chosen.model) ? tools.modelStorage.get(AUTOMA_VISION_KEY) : undefined;
       const switched = Boolean(fallback && tools.marks.vision(fallback.provider, fallback.model));
       const used = switched ? fallback! : chosen;
-      return {provider: registry.candidate(used.provider, used.model, used.effort).provider(), model: used.provider + '/' + used.model,
+      const requestedEffort = effort === 'low'
+        ? minimalThinkingEffort(registry.configuredSettings(used.provider, used.model).thinkingLevels) ?? 'low'
+        : effort ?? used.effort;
+      return {provider: registry.candidate(used.provider, used.model, requestedEffort).provider(), model: used.provider + '/' + used.model,
         vision: tools.marks.vision(used.provider, used.model), route: switched ? 'vision' as const : route};
     },
     profile: ownerId => actors.find(ownerId)?.automa,

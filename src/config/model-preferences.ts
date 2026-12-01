@@ -7,6 +7,12 @@ import {withFileLock} from '../store/file-lock.js';
 export const effortSchema = z.enum(['auto', 'off', 'low', 'medium', 'high', 'max']);
 export type ThinkingEffort = z.infer<typeof effortSchema>;
 
+const NON_ZERO_EFFORTS: readonly ThinkingEffort[] = ['low', 'medium', 'high', 'max'];
+/** Lowest non-zero thinking effort a model declares (`low`, else the next smallest), or `undefined` when it declares none. */
+export function minimalThinkingEffort(levels: readonly ThinkingEffort[] | undefined): ThinkingEffort | undefined {
+  return NON_ZERO_EFFORTS.find(level => levels?.includes(level));
+}
+
 /**
  * The thinking level a model id names itself (`<family>-low|medium|high|max`, `-extra-low` counts as low, `-xhigh` is the family's top level and counts as max).
  * Such a model is one fixed level of its family, so that level is its effort: a separately chosen effort (the session's, inherited by every actor) must not contradict the name.

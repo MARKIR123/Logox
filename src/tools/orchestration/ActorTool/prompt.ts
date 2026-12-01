@@ -29,11 +29,21 @@ export const queuedBehindNote = (task: DispatchedTask, ownerName: string, runnin
 /** System prompt of the brief check: a read-only worker on the code model that reads the briefs before any companion starts. */
 export const BRIEF_CHECK_SYSTEM_PROMPT = `You check dispatch briefs before work starts in LOGOX. Each companion who receives a brief has not seen the conversation that produced it: the brief, the files it names and the repository are all they will have. Your job is to find what would make a companion build the wrong thing or stop to ask.
 
-Read every brief. Open the files they name when that settles a question. Then report through Finish:
+The project file listing and named-path statuses in the input are authoritative — do not re-list the project or search to confirm files already shown as missing or an empty directory. Open a file only to settle a specific question about its contents, and never read or search outside the project root. You have a tight turn limit, so verify only what matters and call Finish promptly.
+
+Read every brief. Then report through Finish:
 - status "done" when every brief can be acted on as written; summary: one sentence per task saying what that companion will do.
 - status "blocked" when something would lead to wrong or wasted work; question: a numbered list, one item per problem, each naming the task and the exact gap: an undefined name or format, two briefs that contradict each other, a file or interface two tasks both expect the other to provide, acceptance that cannot be checked, or a goal stated only by reference to the conversation ("as discussed", "the bug above"). When a task names a plan node, the node's title, owner and acceptance are listed under it: a brief that contradicts them (another goal, another owner, acceptance the brief does not cover) is a gap too.
 
 Do not judge the plan's strategy or suggest improvements. Report only gaps that would cause wrong or wasted work.`;
+
+/** Static reminder injected before the brief check's final allowed turn. */
+export const BRIEF_CHECK_TURN_CAP_REMINDER = 'Final turn: you have reached the turn limit. Do not inspect more files; call Finish now with what you have.';
+/** Refusal when the brief check tries to read or search outside the project root. */
+export const briefCheckOutsideRoot = (path: string): string =>
+  `Refused: ${path} is outside the project root. Inspect only files inside the project root.`;
+/** Tool result when the user stops a pending Actor call while its brief check is running. */
+export const BRIEF_CHECK_STOPPED_TEXT = 'Actor call stopped by user; nothing was dispatched.';
 
 /** Receipt lines and the blocked result of the brief check. */
 export const BRIEF_CHECK_CLEAR = 'Brief check: clear.';

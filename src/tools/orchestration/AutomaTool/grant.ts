@@ -17,6 +17,8 @@ export interface JobGrant {
   readonly exclusive: readonly string[];
   /** Narrows the tools offered to the worker; absent means all of them. Only runtime-built jobs (the brief check) set it, never a dispatcher. */
   readonly tools?: readonly string[];
+  /** Confines Read, Glob and Grep to the project root (used by the brief check). */
+  readonly confineToRoot?: boolean;
 }
 
 const TOOLS = ['Read', 'Glob', 'Grep', 'WebFetch', 'Edit', 'Write', 'Shell'] as const;

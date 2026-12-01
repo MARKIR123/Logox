@@ -3,6 +3,7 @@ import {appendFile, mkdir, readFile} from 'node:fs/promises';
 import {dirname, relative} from 'node:path';
 import {diffLines} from 'diff';
 import {z} from 'zod';
+import type {ThinkingEffort} from '../../../config/model-preferences.js';
 import type {AutomaSwarm, AutomaJobState} from '../../../runtime/contracts.js';
 import {definitionChangeNote, definitionChanges, definitionFingerprint} from '../../../runtime/definition-fingerprint.js';
 import {stopReasonFor, type StopReasonCode} from '../../../runtime/stop-reason.js';
@@ -268,7 +269,13 @@ export interface DispatchOptions {
   readonly released?: readonly string[];
   /** Provider retries per request (the kernel's `max_retries`). */
   readonly retries?: number;
-  resolveModel(preferred: string | undefined, vision?: boolean, writes?: boolean): ResolvedAutomaModel;
+  /** Optional turn cap for the worker (used by the brief check). */
+  readonly maxTurns?: number | undefined;
+  /** Static reminder injected before the final allowed turn when `maxTurns` is set. */
+  readonly finalTurnReminder?: string | undefined;
+  /** Optional output/reasoning token cap per model request (`ModelRequest.maxTokens`). */
+  readonly maxTokens?: number | undefined;
+  resolveModel(preferred: string | undefined, vision?: boolean, writes?: boolean, effort?: ThinkingEffort): ResolvedAutomaModel;
   /** Where finished workers wait for a continue. */
   readonly workers: WorkerShelf;
   /** Session-wide running limit (`[automa] max_running`): a job holds one slot while it runs; the others show as queued. */
@@ -604,6 +611,9 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
         provider: resolved.provider, model: resolved.model, vision: resolved.vision, system: planned.system, tools: forkBase ? forkBase.frame.tools : automaToolDefinitions(grant), messages, signal,
         ...(forkBase ? {fork: {frame: forkBase.frame, prefix: forkBase.prefix}} : {}),
         cwd: options.cwd, sessionId: options.sessionId, workerId, cacheKey: forkBase?.frame.cacheKey ?? promptCacheKey(options.sessionId, 'automa:' + options.activityId), retries: options.retries ?? DEFAULT_PROVIDER_RETRIES,
+        ...(options.maxTurns !== undefined ? {maxTurns: options.maxTurns} : {}),
+        ...(options.finalTurnReminder !== undefined ? {finalTurnReminder: options.finalTurnReminder} : {}),
+        ...(options.maxTokens !== undefined ? {maxTokens: options.maxTokens} : {}),
         terminal: {name: FINISH_TOOL_NAME, reminder: AUTOMA_NO_TOOL_REMINDER, alone: AUTOMA_FINISH_ALONE, accepted: AUTOMA_FINISH_ACCEPTED, settle: call => parseFinish(call.arguments),
           // A plain reply is a worker's answer: kept far longer than a Finish summary, so the answer is not cut.
           plain: (reply: string): FinishArgs => {plainEnd = isFork && !finishDeclared; return {status: 'done', summary: reply.length > PLAIN_RESULT_CHARS ? reply.slice(0, PLAIN_RESULT_CHARS - 1).trimEnd() + '…' : reply};}},

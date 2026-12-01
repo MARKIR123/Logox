@@ -60,6 +60,12 @@ export interface WorkerRun<T> {
   readonly cacheKey: string;
   /** Provider retries per request; a temporary failure waits at least the cooldown it states. */
   readonly retries: number;
+  /** Optional turn cap (used by the brief check); on the final allowed turn only the terminal tool is offered so it finishes with what it has. */
+  readonly maxTurns?: number | undefined;
+  /** Static reminder injected before the final allowed turn when `maxTurns` is reached. */
+  readonly finalTurnReminder?: string | undefined;
+  /** Optional output/reasoning token budget per model request (`ModelRequest.maxTokens`). */
+  readonly maxTokens?: number | undefined;
   readonly terminal: WorkerTerminal<T>;
   /** Calls that only observe may run side by side, `concurrency` at a time (`permissions.readonly_concurrency`); absent: strictly in order. */
   readOnly?(call: ToolCall): boolean;
@@ -109,13 +115,17 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
   let imagesOmitted = false, silent = 0, echoes = 0, truncatedBefore = false, refusals = 0;
   for (let turnNumber = 1;; turnNumber++) {
     run.signal.throwIfAborted();
+    const finalTurn = run.maxTurns !== undefined && turnNumber >= run.maxTurns;
+    if (finalTurn && run.finalTurnReminder) note(run.finalTurnReminder, 'turn-cap');
     const capabilities = await run.provider.resolveCapabilities?.(run.signal) ?? run.provider.capabilities ?? FALLBACK_CAPABILITIES;
     const projected = normalizeMessages(capabilities.appendOnlyHistory === true ? messages : withoutAnsweredTransient(messages));
     const blind = run.vision === false ? omitImages(projected, run.model, 'worker') : undefined;
     if (blind?.omitted) imagesOmitted = true;
+    const offeredTools = finalTurn ? run.tools.filter(tool => tool.name === terminal.name) : run.tools;
     const request: ModelRequest = run.fork ? {...run.fork.frame, messages: [...run.fork.prefix, ...blind?.messages ?? projected]}
       : {system: run.system, messages: blind?.messages ?? projected,
-        tools: run.tools.map(tool => {const {$schema: _schema, ...parameters} = tool.parameters; return {...tool, parameters};}),
+        tools: offeredTools.map(tool => {const {$schema: _schema, ...parameters} = tool.parameters; return {...tool, parameters};}),
+        ...(run.maxTokens !== undefined ? {maxTokens: run.maxTokens} : {}),
         supportsVision: run.vision !== false, cacheKey: run.cacheKey, cacheRetention: {role: 'short'}};
     const answered = await respondWithRetries(run, request);
     run.onUsage?.(answered);
@@ -134,6 +144,7 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
     if (!calls.length) {
       // A complete plain reply is the result.
       if (terminal.plain && turn.stop !== 'length' && !turn.echo && turn.message.text.trim()) return {kind: 'finished', value: terminal.plain(turn.message.text.trim()), imagesOmitted, plain: true};
+      if (finalTurn) return {kind: 'stalled', lastText: turn.message.text.trim(), imagesOmitted};
       // A turn with neither a tool call nor a usable reply leaves the job open; only a streak of them is a stall.
       echoes = turn.echo ? echoes + 1 : 0;
       if (++silent >= LOOP_STREAK) return {kind: 'stalled', lastText: echoes >= LOOP_STREAK ? ECHO_STOP_ERROR : turn.message.text.trim(), imagesOmitted};
@@ -182,6 +193,7 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
     }
     if (truncated) {
       for (const call of calls.filter(item => item.name === terminal.name)) messages.push({role: 'tool', callId: call.id, name: call.name, text: NOT_EXECUTED, isError: true, unexecuted: true});
+      if (finalTurn) return {kind: 'stalled', lastText: turn.message.text.trim(), imagesOmitted};
       note(executionRecoveryInstruction('truncated_tools', run.workerId, truncatedBefore), 'truncated');
       truncatedBefore = true;
     } else if (closing) {
@@ -191,8 +203,11 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
         return {kind: 'finished', value: decision.value, imagesOmitted};
       }
       messages.push({role: 'tool', callId: closing.id, name: closing.name, text: decision.text, isError: true});
+      if (finalTurn) return {kind: 'refused', reason: decision.text, imagesOmitted};
       // Only a refused argument counts toward the limit: a call that merely came with others is answered with its fix and is no repeat.
       if (!business.length && ++refusals >= REFUSED_TERMINAL_LIMIT) return {kind: 'refused', reason: decision.text, imagesOmitted};
+    } else if (finalTurn) {
+      return {kind: 'stalled', lastText: turn.message.text.trim(), imagesOmitted};
     }
     if (!closing || business.length) refusals = 0;
     if (loopNote) note(loopNote, 'loop');
