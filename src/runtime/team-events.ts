@@ -41,6 +41,8 @@ export interface TeamEvent {
   readonly ref: string;
   /** `assign` of a batch of more than one activity, `workers` of more than one job: every delegation id of the dispatch, `ref` being the first (the acts of `team-acts.ts` need them all to follow the work). */
   readonly refs?: readonly string[];
+  /** `assign` only: start times of dispatched tasks. Null means the task is still queued or was stopped before starting. */
+  readonly starts?: Readonly<Record<string, number | null>>;
   /** `assign` and `workers` only: the Director asked that this dispatch reopen the previous act of the team stage if its round started after that act closed (`continueAct`; only a Director's dispatch carries it). */
   readonly continueAct?: true;
   /** `workers` only: the jobs, in dispatch order. */
@@ -188,8 +190,12 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
   }
   for (const item of assigns) {
     const titles = item.activities.map(activity => oneLine(activity.taskTitle ?? activity.title, 120));
+    const starts = Object.fromEntries(item.activities.flatMap<readonly [string, number | null]>(activity => activity.startedAt !== undefined && (item.at === undefined || activity.startedAt >= item.at)
+      ? [[activity.activityId, activity.startedAt] as const]
+      : activity.status === 'queued' || activity.status === 'paused' ? [[activity.activityId, null] as const] : []));
     add({id: 'assign:' + item.activities[0]!.activityId, from: item.from, to: [...new Set(item.activities.map(activity => activity.ownerId))], kind: 'assign',
       text: oneLine(titles.join(' ／ ')), ref: item.activities[0]!.activityId, ...(item.activities.length > 1 ? {refs: item.activities.map(activity => activity.activityId)} : {}),
+      ...(Object.keys(starts).length ? {starts} : {}),
       ...(item.activities.some(activity => activity.continueAct) ? {continueAct: true as const} : {})}, item.at, item.seq);
   }
 
@@ -243,8 +249,9 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
       // Only a wait that held up the work: a prerequisite that had already ended when this was dispatched is not one.
       const held = item.after.some(id => {const other = delegationById.get(id); return !other || other.finishedAt === undefined || waitAt === undefined || other.finishedAt > waitAt;});
       if (held) add({id: 'wait:' + item.id, from: item.ownerId, to: names, kind: 'waiting', text: 'waiting on ' + names.join(', '), ref: item.id}, waitAt, seqOf(item.id, first));
-    } else if (item.waiting && (item.waiting.kind === 'approval' || item.waiting.kind === 'question')) {
-      add({id: 'wait:' + item.id, from: item.ownerId, to: ['user'], kind: 'waiting', text: item.waiting.text, ref: item.id}, last.has(item.id) ? messages[last.get(item.id)!]!.time : waitAt, seqOf(item.id, last));
+    }
+    if (item.waiting && (item.waiting.kind === 'approval' || item.waiting.kind === 'question')) {
+      add({id: 'wait:' + item.id + (item.after?.length ? ':user' : ''), from: item.ownerId, to: ['user'], kind: 'waiting', text: item.waiting.text, ref: item.id}, last.has(item.id) ? messages[last.get(item.id)!]!.time : waitAt, seqOf(item.id, last));
     }
   }
 

@@ -313,7 +313,9 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const foldIds = [...new Set(messageRows.flatMap(row => (row as SceneRow).action?.foldId ? [(row as SceneRow).action!.foldId!] : []))];
   const foldActivityId = (id: string | undefined) => {
     if (!id) return '';
-    id = id.replace(/-(more|image)$/, ''); // a body expander belongs to its card
+    const target = (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
+    if (target) return target;
+    id = id.replace(/-(more|image|task-detail)$/, ''); // a body expander or nested task belongs to its activity
     const direct = activities.find(item => item.activityId === id);
     if (direct) return direct.activityId;
     return snapshot.messages.findLast(message => message.id === id || message.step?.groupId === id)?.activityId ?? '';

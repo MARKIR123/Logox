@@ -610,8 +610,10 @@ export function appendActorCard(
     /** The live subtitle after `task`: the model's own `⏵` line (clipped first on a narrow card), what is running now, and its live clock. */
     subtitle?: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined};
     stop?: {readonly disabled: boolean; readonly focused: boolean; readonly hovered: boolean};
+    activityId?: string;
     /** `frame` is inset two columns under the symbol; `outer` starts right after the surface rail, where the inner `│` rail of an open card runs. */
     renderBody(frame: FrameWrap, actorColor: string, bodyAction: SceneAction, outer: FrameWrap): void;
+    renderQueue?(outer: FrameWrap): void;
   },
 ) {
   const roles: ActorStyles = opts.roles ?? cast;
@@ -626,7 +628,7 @@ export function appendActorCard(
   const headFrame: FrameWrap = cardBg ? {...outerFrame, bg: cardBg, depth: 1} : outerFrame;
   const frame: FrameWrap = {...insetFrame(outerFrame, cardBg), ...(cardBg ? {depth: 1} : {})};
   // A card whose owner has no window of its own (Anamnesis) only folds; a double click has nowhere to go.
-  const action: SceneAction = opts.foldOnly ? {kind: 'toggle_fold', foldId: opts.id} : {kind: 'actor_summary', foldId: opts.id, owner: opts.owner};
+  const action: SceneAction = opts.foldOnly ? {kind: 'toggle_fold', foldId: opts.id} : {kind: 'actor_summary', foldId: opts.id, owner: opts.owner, ...(opts.activityId ? {value: opts.activityId} : {})};
   const statusText = shortStatus + (opts.stop ? opts.stop.disabled ? ' · Stopping…' : ' · ■ Stop' : '') + ' ' + (opts.open ? '▾' : '▸');
   const live = actorSubtitle(opts.task, opts.subtitle, headFrame.innerWidth - stringWidth(role.symbol + ' ' + role.name) - stringWidth(statusText) - 4);
   builder.pushCardHeader(
@@ -660,12 +662,14 @@ export function appendActorCard(
           {...segment, text: segment.text.slice(split + label.length)}];
       });
       builder.rows[index] = {...row, ...(segments ? {segments} : {}), controls: [{startCol, endCol: startCol + stringWidth(label),
-        action: {kind: 'stop_actor', foldId: opts.id, owner: opts.owner}, disabled: opts.stop.disabled}]};
+        action: {kind: 'stop_actor', foldId: opts.activityId ?? opts.id, owner: opts.owner}, disabled: opts.stop.disabled}]};
     }
   }
   if (opts.open) {
     opts.renderBody(frame, role.color, action, headFrame);
   }
+  const queueStart = builder.rows.length;
+  opts.renderQueue?.(headFrame);
   for (let index = firstRow; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
     const isCardOuter = row.messageId === opts.id || row.messageId === opts.id + '-top' || row.messageId === opts.id + '-bottom';
@@ -686,7 +690,9 @@ export function appendActorCard(
       },
     };
   }
-  if (!opts.open) markHover(builder.rows, firstRow, opts.id, builder.baseGutterCols, builder.width);
+  if (!opts.open) for (let index = firstRow; index < queueStart; index++) {
+    builder.rows[index] = {...builder.rows[index]!, hover: {foldId: opts.id, startCol: builder.baseGutterCols, endCol: builder.width}};
+  }
 }
 
 /** An Anamnesis (dream) card: the same actor card as any other actor, with the theme's `anamnesis` colour as its identity. */

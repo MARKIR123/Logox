@@ -35,6 +35,8 @@ export interface ActorActivityContext {
   originalPrompt: string;
   detailed: boolean;
   stop: {disabled: boolean; focused: boolean; hovered: boolean};
+  cardId?: string;
+  otherTasks?: readonly {detail: ActorActivityContext; label: string}[];
   /** Folds all thinking of the card into one row (first row inside an open card). */
   renderThinking?: ((messages: readonly Message[], frame: ToolFrame, activityId: string, ownerId: string) => void) | undefined;
   /** `run` (merged same-file edits) renders as one row; the first message carries the card. */
@@ -54,120 +56,133 @@ function parseIncomingCollaboration(message: Message, roles: ActorStyles) {
 }
 
 export function renderActivity(context: ActorActivityContext): void {
-  const {builder, activity, roles, messages} = context;
+  const {builder, activity, roles} = context;
   const color = context.railColor ?? ownerColor(activity.ownerId, roles);
   const roleColor = ownerColor(activity.ownerId, roles);
-
-  appendActorCard(builder, {id: activity.activityId, owner: activity.ownerId, roles,
+  appendActorCard(builder, {id: context.cardId ?? activity.activityId, ...(context.cardId && context.cardId !== activity.activityId ? {activityId: activity.activityId} : {}), owner: activity.ownerId, roles,
     task: context.title, ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open, railColor: color,
     ...(['queued', 'running', 'waiting_input', 'paused'].includes(activity.status) ? {stop: context.stop} : {}),
-    renderBody(frame, _color, _action, outer) {
-      const actorTreeFrame = insetRailFrame(outer, roleColor);
-      if (context.detailed && context.renderThinking) context.renderThinking(messages.filter(m => m.kind === 'thinking'), actorTreeFrame, activity.activityId, activity.ownerId);
-      if (context.originalPrompt && context.originalPrompt.trim()) {
-        const goalId = activity.activityId + '-goal';
-        const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
-        const sender = activity.inputKind === 'collaboration' || activity.inputKind === 'collaboration_interrupt'
-          ? 'peer'
-          : DIRECTOR_ID;
-        const senderRole = roles[sender];
-        const senderLabel = senderRole ? `${senderRole.symbol} ${senderRole.name}` : isDirector(sender) ? '◈ Logox' : sender;
-        const senderColor = senderRole ? senderRole.color : isDirector(sender) ? palette.accent : roleColor;
-        const goalTitle = `Task from ${senderLabel}`;
-
-        builder.pushOrdinaryCard({
-          id: goalId,
-          ownerId: sender,
-          kind: 'Task',
-          title: goalTitle,
-          titleSegments: [
-            {text: (goalOpen ? '▾ ' : '▸ ') + 'Task from ', color: palette.muted, selectionKey: goalId + ':title_prefix'},
-            {text: senderLabel, color: senderColor, bold: true, selectionKey: goalId + ':title_sender'},
-          ],
-          status: 'Full brief',
-          bodyLines: [],
-          expandable: true,
-          open: goalOpen,
-          railColor: color,
-          parentFrame: actorTreeFrame,
-          renderBody(inner) {
-            builder.pushMarkdown(goalId + '-body', context.originalPrompt, color, inner, senderColor);
-          },
-        });
-      }
-      const renderableItems = groupToolMessages(messages.filter(message => {
-        if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') return true;
-        if (!context.detailed || message.role === 'user' || (message.role === 'system' && ['failed', 'cancelled'].includes(activity.status))) return false;
-        if ((message.role as string) === 'context') return false;
-        return !(message.role === 'assistant' && !message.kind && (!message.text || !message.text.trim()));
-      }));
-
-      for (let i = 0; i < renderableItems.length; i++) {
-        const item = renderableItems[i]!;
-
-        if (item.type === 'group') {
-          pushToolGroupCard(builder, item, {
-            ownerId: activity.ownerId, open: context.isOpen ? context.isOpen(item.id) : false,
-            railColor: color, parentFrame: actorTreeFrame,
-            verbs: roles[activity.ownerId]?.activityVerbs,
-            renderChild: (m, inner) => context.renderMessage(m, inner),
-          });
-          continue;
-        }
-
-        if (item.type === 'edits') {
-          context.renderMessage(item.messages[0]!, actorTreeFrame, item.messages);
-          continue;
-        }
-        const message = item.message;
-        if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') {
-          const isInterrupt = message.inputKind === 'collaboration_interrupt';
-          const {rawSender, senderLabel, summary, cleanBody, lines} = parseIncomingCollaboration(message, roles);
-          const senderColor = isInterrupt ? palette.directorIntervention : ownerColor(rawSender, roles);
-          const prefix = isInterrupt ? 'Interrupt from ' : 'Message from ';
-          const title = `${prefix}${senderLabel}${summary ? ` · ${summary}` : ''}`;
-          const titleSegments: SceneSegment[] = [
-            {text: prefix, color: palette.muted, selectionKey: message.id + ':title', selectionOffset: 0},
-            {text: senderLabel, color: senderColor, bold: true, selectionKey: message.id + ':title_sender'},
-            ...(summary ? [{text: ` · ${summary}`, color: palette.fg, selectionKey: message.id + ':title_summary'}] : []),
-          ];
-          const cardOpen = context.isOpen ? context.isOpen(message.id) : false;
-          builder.pushOrdinaryCard({
-            id: message.id,
-            ownerId: rawSender,
-            kind: 'Tool',
-            title,
-            titleSegments,
-            status: lines > 0 ? `${lines} line${lines === 1 ? '' : 's'}` : '',
-            bodyLines: [],
-            open: cardOpen,
-            railColor: color,
-            parentFrame: actorTreeFrame,
-            renderBody(inner) {
-              if (cleanBody) builder.pushMarkdown(message.id + '-body', cleanBody, senderColor, inner, senderColor);
-            },
-          });
-        } else {
-          context.renderMessage(message, actorTreeFrame);
-        }
-      }
-      if (context.detailed) for (const request of context.pending) context.renderInteraction(request, actorTreeFrame);
-      // The delivered report closes the card. A completed round's report is its last substantive assistant message, possibly wrapped
-      // (`Goal/Status/Reply:`) or clipped, so it is not repeated when that message is in the transcript and holds the whole reply body.
-      const wrapped = activity.summary ? /(?:^|\n)Reply: ([\s\S]*?)(?:\n[A-Za-z]+: |$)/.exec(activity.summary.report) : null;
-      const reply = (wrapped?.[1] ?? activity.summary?.report ?? '').trim();
-      const deliveredInTranscript = context.detailed && activity.status === 'completed' && !!reply &&
-        messages.some(m => m.role === 'assistant' && !m.kind && stripNarration(m.text).includes(reply));
-      if (activity.summary && !deliveredInTranscript) {
-        builder.pushMarkdown(activity.activityId + '-summary', activity.summary.report, color, actorTreeFrame, roleColor);
-      }
-      if (['failed', 'cancelled'].includes(activity.status)) {
-        // The header already shows the first line of a failure; the body adds the diagnostic lines, and the first line only when it is too long for the header.
-        const [first = '', ...rest] = activity.detail.split('\n');
-        const body = activity.status === 'failed' && first.length <= 70 ? rest.join('\n') : activity.detail;
-        if (body.trim()) builder.pushProse(activity.activityId + '-error', body, palette.muted, 'body', actorTreeFrame, undefined, palette.muted);
+    renderBody(_frame, _color, _action, outer) {
+      renderDetails(context, insetRailFrame(outer, roleColor), color, roleColor);
+    },
+    renderQueue(outer) {
+      if (!context.otherTasks?.length) return;
+      const frame = insetRailFrame(outer, roleColor);
+      for (const {detail, label} of context.otherTasks) {
+        const id = detail.activity.activityId + '-task-detail';
+        builder.pushOrdinaryCard({id, kind: 'Task', title: label, status: detail.status, bodyLines: [], expandable: true,
+          railColor: color, parentFrame: frame, open: context.isOpen?.(id) ?? false,
+          renderBody(inner) {renderDetails(detail, inner, color, roleColor);}});
       }
     }});
+}
+
+function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string): void {
+  const {builder, activity, roles, messages} = context;
+  if (context.detailed && context.renderThinking) context.renderThinking(messages.filter(m => m.kind === 'thinking'), actorTreeFrame, activity.activityId, activity.ownerId);
+  if (context.originalPrompt && context.originalPrompt.trim()) {
+    const goalId = activity.activityId + '-goal';
+    const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
+    const sender = activity.inputKind === 'collaboration' || activity.inputKind === 'collaboration_interrupt'
+      ? 'peer'
+      : DIRECTOR_ID;
+    const senderRole = roles[sender];
+    const senderLabel = senderRole ? `${senderRole.symbol} ${senderRole.name}` : isDirector(sender) ? '◈ Logox' : sender;
+    const senderColor = senderRole ? senderRole.color : isDirector(sender) ? palette.accent : roleColor;
+    const goalTitle = `Task from ${senderLabel}`;
+
+    builder.pushOrdinaryCard({
+      id: goalId,
+      ownerId: sender,
+      kind: 'Task',
+      title: goalTitle,
+      titleSegments: [
+        {text: (goalOpen ? '▾ ' : '▸ ') + 'Task from ', color: palette.muted, selectionKey: goalId + ':title_prefix'},
+        {text: senderLabel, color: senderColor, bold: true, selectionKey: goalId + ':title_sender'},
+      ],
+      status: 'Full brief',
+      bodyLines: [],
+      expandable: true,
+      open: goalOpen,
+      railColor: color,
+      parentFrame: actorTreeFrame,
+      renderBody(inner) {
+        builder.pushMarkdown(goalId + '-body', context.originalPrompt, color, inner, senderColor);
+      },
+    });
+  }
+  const renderableItems = groupToolMessages(messages.filter(message => {
+    if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') return true;
+    if (!context.detailed || message.role === 'user' || (message.role === 'system' && ['failed', 'cancelled'].includes(activity.status))) return false;
+    if ((message.role as string) === 'context') return false;
+    return !(message.role === 'assistant' && !message.kind && (!message.text || !message.text.trim()));
+  }));
+
+  for (let i = 0; i < renderableItems.length; i++) {
+    const item = renderableItems[i]!;
+
+    if (item.type === 'group') {
+      pushToolGroupCard(builder, item, {
+        ownerId: activity.ownerId, open: context.isOpen ? context.isOpen(item.id) : false,
+        railColor: color, parentFrame: actorTreeFrame,
+        verbs: roles[activity.ownerId]?.activityVerbs,
+        renderChild: (m, inner) => context.renderMessage(m, inner),
+      });
+      continue;
+    }
+
+    if (item.type === 'edits') {
+      context.renderMessage(item.messages[0]!, actorTreeFrame, item.messages);
+      continue;
+    }
+    const message = item.message;
+    if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') {
+      const isInterrupt = message.inputKind === 'collaboration_interrupt';
+      const {rawSender, senderLabel, summary, cleanBody, lines} = parseIncomingCollaboration(message, roles);
+      const senderColor = isInterrupt ? palette.directorIntervention : ownerColor(rawSender, roles);
+      const prefix = isInterrupt ? 'Interrupt from ' : 'Message from ';
+      const title = `${prefix}${senderLabel}${summary ? ` · ${summary}` : ''}`;
+      const titleSegments: SceneSegment[] = [
+        {text: prefix, color: palette.muted, selectionKey: message.id + ':title', selectionOffset: 0},
+        {text: senderLabel, color: senderColor, bold: true, selectionKey: message.id + ':title_sender'},
+        ...(summary ? [{text: ` · ${summary}`, color: palette.fg, selectionKey: message.id + ':title_summary'}] : []),
+      ];
+      const cardOpen = context.isOpen ? context.isOpen(message.id) : false;
+      builder.pushOrdinaryCard({
+        id: message.id,
+        ownerId: rawSender,
+        kind: 'Tool',
+        title,
+        titleSegments,
+        status: lines > 0 ? `${lines} line${lines === 1 ? '' : 's'}` : '',
+        bodyLines: [],
+        open: cardOpen,
+        railColor: color,
+        parentFrame: actorTreeFrame,
+        renderBody(inner) {
+          if (cleanBody) builder.pushMarkdown(message.id + '-body', cleanBody, senderColor, inner, senderColor);
+        },
+      });
+    } else {
+      context.renderMessage(message, actorTreeFrame);
+    }
+  }
+  if (context.detailed) for (const request of context.pending) context.renderInteraction(request, actorTreeFrame);
+  // The delivered report closes the card. A completed round's report is its last substantive assistant message, possibly wrapped
+  // (`Goal/Status/Reply:`) or clipped, so it is not repeated when that message is in the transcript and holds the whole reply body.
+  const wrapped = activity.summary ? /(?:^|\n)Reply: ([\s\S]*?)(?:\n[A-Za-z]+: |$)/.exec(activity.summary.report) : null;
+  const reply = (wrapped?.[1] ?? activity.summary?.report ?? '').trim();
+  const deliveredInTranscript = context.detailed && activity.status === 'completed' && !!reply &&
+    messages.some(m => m.role === 'assistant' && !m.kind && stripNarration(m.text).includes(reply));
+  if (activity.summary && !deliveredInTranscript) {
+    builder.pushMarkdown(activity.activityId + '-summary', activity.summary.report, color, actorTreeFrame, roleColor);
+  }
+  if (['failed', 'cancelled'].includes(activity.status)) {
+    // The header already shows the first line of a failure; the body adds the diagnostic lines, and the first line only when it is too long for the header.
+    const [first = '', ...rest] = activity.detail.split('\n');
+    const body = activity.status === 'failed' && first.length <= 70 ? rest.join('\n') : activity.detail;
+    if (body.trim()) builder.pushProse(activity.activityId + '-error', body, palette.muted, 'body', actorTreeFrame, undefined, palette.muted);
+  }
 }
 const base = createToolUI(['actor', 'ownerId']);
 function dispatchTarget(call: ToolCall): string {

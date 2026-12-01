@@ -145,6 +145,7 @@ export interface ActModel {
   readonly outcomeAt: readonly (Outcome | undefined)[];
   /** Delegation or job id -> the index of the event that settled it. */
   readonly resultAt: ReadonlyMap<string, number>;
+  readonly taskStarts: ReadonlyMap<string, number | null>;
   readonly nodes: ReadonlyMap<string, DerivedNode>;
 }
 
@@ -195,13 +196,14 @@ export function actModel(graph: TaskGraph | undefined, events: readonly TeamEven
   });
   const byAct: number[][] = acts.map(() => []);
   const position = actOf.map((act, at) => act < 0 ? -1 : byAct[act]!.push(at) - 1);
-  const nodeEvents = new Map<string, number[]>(), resultAt = new Map<string, number>();
+  const nodeEvents = new Map<string, number[]>(), resultAt = new Map<string, number>(), taskStarts = new Map<string, number | null>();
   const outcomeAt = events.map(settleOf);
   nodesOfEvent.forEach((ids, at) => {
     for (const id of ids) nodeEvents.set(id, [...nodeEvents.get(id) ?? [], at]);
     if (outcomeAt[at]) resultAt.set(events[at]!.ref, at);
+    for (const [id, start] of Object.entries(events[at]!.starts ?? {})) taskStarts.set(id, start);
   });
-  return {acts, events, graph, actOf, byAct, position, nodeAct, nodeEvents, outcomeAt, resultAt, nodes: byId};
+  return {acts, events, graph, actOf, byAct, position, nodeAct, nodeEvents, outcomeAt, resultAt, taskStarts, nodes: byId};
 }
 
 /** The act whose scene a replay point shows: the act of the event at `index`; an event in no act shows the last act before it, at rest (the first act when none came yet); -1 with no acts. */
@@ -280,9 +282,17 @@ const approvalWait = (text: string): string => /\?|question|answer|\bask/i.test(
 /** The card of every actor on the stage of `act` at `index` (an index into all events). */
 export function stageCards(model: ActModel, act: Act, index: number, snapshot: StageSnapshot): ReadonlyMap<string, StageCard> {
   const cards = new Map<string, StageCard>();
+  const cutoff = index >= model.events.length - 1 ? Infinity : model.events[index]?.at ?? -Infinity;
   for (const actor of snapshot.actors) {
     const mine = nodesOf(model, act, actor.id);
-    const states = mine.map(node => ({node, state: stateOf(model, node.id, index)})).filter(item => item.state.begun);
+    const tasks = mine.map(node => {
+      const state = stateOf(model, node.id, index);
+      const activityId = node.links.findLast(link => link.activityId)?.activityId;
+      const start = activityId ? model.taskStarts.get(activityId) : undefined;
+      const queued = state.begun && !state.outcome && (start === null || (start !== undefined && start > cutoff));
+      return {node, state, start, queued};
+    });
+    const states = tasks.filter(item => item.state.begun && !item.queued);
     const pick = (list: typeof states) => [...list].sort((a, b) => b.state.last - a.state.last || b.node.depth - a.node.depth)[0];
     const current = pick(states.filter(item => !item.state.outcome)) ?? pick(states);
     let card: {-readonly [K in keyof StageCard]: StageCard[K]} = {};
@@ -290,6 +300,7 @@ export function stageCards(model: ActModel, act: Act, index: number, snapshot: S
       card.title = current.node.title;
       if (current.state.outcome) card.outcome = current.state.outcome;
       else {
+        if (typeof current.start === 'number') card.running = true;
         const below = current.node.children.length ? subleaves(model, current.node.id) : [];
         if (below.length) {card.m = below.length; card.n = below.filter(id => leafOutcome(model, id, index) !== undefined).length;}
         else {
@@ -301,14 +312,14 @@ export function stageCards(model: ActModel, act: Act, index: number, snapshot: S
     if (actor.state === 'waiting') {
       const waits = snapshot.waits.filter(wait => wait.from === actor.id);
       if (!waits.length) card.wait = 'waiting';
-      else if (waits.every(wait => wait.to === 'user')) {
+      else if (waits.some(wait => wait.to === 'user')) {
         const asked = model.events.slice(0, index + 1).findLast(event => event.kind === 'waiting' && event.from === actor.id && event.to.includes('user'));
         card.wait = approvalWait(asked?.text ?? '');
-      } else card.wait = 'waits ' + [...new Set(waits.map(wait => wait.to))].join(', ');
+      } else if (!card.running) card.wait = 'waits ' + [...new Set(waits.map(wait => wait.to))].join(', ');
     }
-    const next = mine.find(node => !node.children.length && node !== current?.node && !stateOf(model, node.id, index).begun
+    const next = tasks.find(({node, state, queued}) => !node.children.length && node !== current?.node && (queued || !state.begun)
       && !((model.nodeEvents.get(node.id)?.length ?? 0) === 0 && ['done', 'accepted', 'failed', 'interrupted'].includes(node.status)));
-    if (next) card = {...card, next: next.title};
+    if (next) card = {...card, next: next.node.title};
     cards.set(actor.id, card);
   }
   return cards;
@@ -344,8 +355,13 @@ export function eventsOfAct(model: ActModel, act: number): readonly TeamEvent[] 
   if (!lists) {lists = []; actEvents.set(model, lists);}
   return lists[act] ??= model.byAct[act]!.map(at => model.events[at]!);
 }
-const withCards = (base: StageSnapshot, cards: ReadonlyMap<string, StageCard>): StageSnapshot =>
-  ({...base, actors: base.actors.map((actor): StageActor => ({...actor, ...(cards.has(actor.id) ? {card: cards.get(actor.id)!} : {})}))});
+const withCards = (base: StageSnapshot, cards: ReadonlyMap<string, StageCard>): StageSnapshot => ({...base,
+  waits: base.waits.filter(wait => wait.to === 'user' || !cards.get(wait.from)?.running),
+  actors: base.actors.map((actor): StageActor => {
+    const card = cards.get(actor.id);
+    return card ? {...actor, card, ...(card.running && !card.wait ? {state: 'working'} : {})} : actor;
+  }),
+});
 /**
  * The stage of the replay point `index` (an index into all events; -1 before the first): the current act's events up to it, with every card filled. An event in
  * no act shows the act before it as it ended (at rest); before the first act the first act is on stage with nobody on it yet.

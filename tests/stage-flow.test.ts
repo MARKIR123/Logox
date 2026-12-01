@@ -5,12 +5,44 @@ import {Steps} from '../src/runtime/steps.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {decorateRow} from '../src/tui/timeline/row-presentation.js';
-import {actionAt} from '../src/tui/timeline/scene.js';
+import {actionAt, hoveredCardAt} from '../src/tui/timeline/scene.js';
 import {expandedTint} from '../src/tui/appearance/colors.js';
 import {cast} from '../src/actors/ensemble.js';
 import {contentPoint, selectionRange} from '../src/tui/timeline/selection.js';
 import {extractSelection} from '../src/tui/timeline/viewport.js';
 import type {ActorContext} from '../src/actors/ensemble.js';
+
+test('one actor card per batch follows the running task and exposes independent queued and completed task details', () => {
+  const store = new RuntimeStore();
+  const task = (activityId: string, ownerId: string, taskTitle: string, status: 'running' | 'queued', after: string[] = [], batchId = 'pipeline') => {
+    store.activities.create({sessionId: 's', activityId, ownerId, kind: 'actor', title: taskTitle, taskTitle, status, stage: '', detail: '', inputKind: 'director', batchId, after});
+    store.message('s', ownerId, 'user', `Brief for ${taskTitle}`, {activityId, inputKind: 'director'});
+  };
+  task('engine', 'techne', 'Build engine', 'running');
+  task('review', 'kalon', 'Review visuals', 'running');
+  task('audit', 'aletheia', 'Audit work', 'running');
+  task('polish', 'techne', 'Polish animation', 'queued', ['review', 'audit']);
+  task('ship', 'techne', 'Ship animation', 'queued', ['polish']);
+  task('separate', 'techne', 'Separate dispatch', 'queued', [], 'another batch');
+  const rows = (folds = {}, hover: string | null = null) => buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, hover);
+  const headers = () => rows().filter(row => row.action?.kind === 'actor_summary' && row.action.owner === 'techne');
+  assert.deepEqual(headers().map(row => row.action!.foldId), ['engine', 'separate']);
+  assert.match(headers()[0]!.text, /Build engine.*Running/);
+  const queue = rows({}, 'polish-task-detail').find(row => row.messageId === 'polish-task-detail')!;
+  assert.match(queue.text, /Next: Polish animation \(after Kalon, Aletheia\)/);
+  assert.equal(actionAt(queue, queue.gutterCols)?.foldId, 'polish-task-detail');
+  assert.equal(hoveredCardAt(queue, queue.gutterCols), 'polish-task-detail');
+  assert.ok(rows({'polish-task-detail': true, 'polish-goal': true}).some(row => row.text.includes('Brief for Polish animation')));
+  assert.ok(!rows({'polish-task-detail': true, 'polish-goal': true}).some(row => row.text.includes('Brief for Ship animation')));
+  store.activities.update('s', 'engine', {status: 'completed'});
+  store.activities.update('s', 'polish', {status: 'running'});
+  store.message('s', 'techne', 'assistant', '⏵ Adjusting movement', {activityId: 'polish'});
+  const renewed = headers()[0]!;
+  assert.equal(renewed.action?.foldId, 'engine', 'the main fold stays put when the active task changes');
+  assert.equal(renewed.controls?.[0]?.action.foldId, 'polish', 'Stop follows the running activity');
+  assert.match(renewed.text, /Polish animation.*Running/);
+  assert.match(rows().find(row => row.messageId === 'engine-task-detail')!.text, /Build engine.*Completed/);
+});
 
 // CJK fixtures exercise wrapping, selection and historical stage snapshots.
 const skeleton = {id: 'skeleton', title: '铺好可运行骨架', purpose: '形成打开即运行的动画', activeForm: '正在铺好动画骨架'};

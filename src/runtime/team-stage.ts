@@ -27,6 +27,8 @@ export interface StageJob {
 }
 /** What a card says of the actor's work in the current act (`team-acts.ts:stageCards` fills it from the task graph; absent for a stage with no acts). */
 export interface StageCard {
+  /** Real activity start is known and this task is still running at the replay point. */
+  readonly running?: true;
   /** The title of the actor's current task (the node it is working on, or the last one it settled). */
   readonly title?: string;
   /** Settled over total of what the task holds (its sub-tasks, else its workers); absent when it holds nothing. */

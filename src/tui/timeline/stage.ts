@@ -32,6 +32,7 @@ import {draftingLabel, liveStatus, reconnectLabel, type LiveStatus} from './live
 import {renderEditRun} from '../../tools/EditTool/UI.js';
 import {pushToolGroupCard} from './group-row.js';
 import {parseSynopsis, visibleWhileStreaming, type Synopsis} from '../../context/synopsis.js';
+import type {ActorActivityContext} from '../../tools/orchestration/ActorTool/UI.js';
 
 /** Opens each thought in a thinking body (Claude Code's thinking marker); continuation rows hang under the text. */
 const THOUGHT_MARK = '∴ ';
@@ -43,6 +44,11 @@ const statuses: Record<string, string> = {
   queued: 'Queued', running: 'Running', waiting_input: 'Awaiting answer', completed: 'Completed',
   failed: 'Failed', cancelled: 'Stopped', paused: 'Paused',
 };
+type ActorActivity = RuntimeSnapshot['activities'][number];
+const runningActor = (activity: ActorActivity): boolean => activity.status === 'running' || activity.status === 'waiting_input';
+const actorGroupKey = (activity: ActorActivity): string => activity.batchId ? JSON.stringify([activity.batchId, activity.ownerId]) : activity.activityId;
+const currentActorTask = (tasks: readonly ActorActivity[]): ActorActivity => tasks.find(runningActor) ??
+  tasks.find(activity => activity.status === 'queued') ?? tasks.find(activity => activity.status === 'paused') ?? tasks.at(-1)!;
 function isTimelineError(message: Message): boolean {
   return message.role === 'system' && !message.activityId && message.systemPresentation === 'timeline' &&
     (message.systemEventKind === 'command_error' || message.systemEventKind === 'model_error');
@@ -117,6 +123,12 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   // Empty assistant messages are never drawn; a message that is only the model's `⏵` line is (as a step heading).
   const messages = candidates.filter(message => !(message.role === 'assistant' && !message.kind && !message.text.trim()));
   const activities = sessionActivities;
+  const actorGroups = new Map<string, ActorActivity[]>();
+  if (isDirector(view)) for (const activity of activities.values()) {
+    if (activity.kind !== 'actor') continue;
+    const key = actorGroupKey(activity), group = actorGroups.get(key);
+    if (group) group.push(activity); else actorGroups.set(key, [activity]);
+  }
   const grouped = new Map<string, Message[]>();
   for (const message of messages) if (message.activityId) {
     const group = grouped.get(message.activityId) ?? [];
@@ -131,7 +143,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   }
   // Asks and their replies are matched over the whole session: a reply in one actor's window needs the question from another's.
   const pairs = pairSendMessages(snapshot.messages.filter(message => message.sessionId === sessionId), snapshot.activities.filter(item => item.sessionId === sessionId));
-  return {messages, candidates, staged, activities, grouped, thinking, pairs, attempts};
+  return {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, attempts};
 }
 function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: string) {
   let views = projections.get(snapshot);
@@ -162,8 +174,13 @@ function pushSynopsis(target: RowBuilder, id: string, synopsis: Synopsis, isOpen
 }
 
 export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Readonly<Record<string, boolean>>): boolean {
-  return folds[id] ?? (snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === id || request.requestId === id))
-    || uiSettings().thinkingDisplay !== 'folded' && isThinkingId(snapshot, id));
+  if (folds[id] !== undefined) return folds[id];
+  const anchor = snapshot.interactions.some(request => request.status === 'pending')
+    ? snapshot.activities.find(activity => activity.activityId === id && activity.kind === 'actor' && activity.batchId) : undefined;
+  const primaryId = anchor ? currentActorTask(snapshot.activities.filter(activity => activity.sessionId === anchor.sessionId &&
+    activity.batchId === anchor.batchId && activity.ownerId === anchor.ownerId)).activityId : id;
+  return snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === primaryId || request.requestId === id))
+    || uiSettings().thinkingDisplay !== 'folded' && isThinkingId(snapshot, id);
 }
 /** Uses the demo's row builder but reads only real messages and activities. */
 export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
@@ -172,7 +189,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
-  const {messages, candidates, staged, activities, grouped, thinking, pairs, attempts} = messageProjection(snapshot, sessionId, view);
+  const {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, attempts} = messageProjection(snapshot, sessionId, view);
   const pending = snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view));
   const requests = new Map<string, Interaction[]>();
   for (const request of pending) {
@@ -364,9 +381,11 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       run = [];
     };
     for (const message of candidates) {
-      if (!message.activityId || activities.get(message.activityId)?.kind !== 'actor' || !isDirector(view)) { run.push(message); continue; }
-      if (drawnCards.has(message.activityId)) continue;
-      drawnCards.add(message.activityId);
+      const activity = message.activityId ? activities.get(message.activityId) : undefined;
+      if (activity?.kind !== 'actor' || !isDirector(view)) { run.push(message); continue; }
+      const key = actorGroupKey(activity);
+      if (drawnCards.has(key)) continue;
+      drawnCards.add(key);
       flushRun();
     }
     flushRun();
@@ -394,7 +413,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const temporary = temporaryState(r.who);
     if (temporary) return {label: temporary.label};
     if (!thinkingNow && !tool && waiting.length) {
-      const names = waiting.map(item => roles[item.ownerId]?.name ?? item.ownerId);
+      const names = [...new Set(waiting.map(item => roles[item.ownerId]?.name ?? item.ownerId))];
       return {label: 'Waiting on ' + (names.length > 2 ? names.slice(0, 2).join(', ') + ` +${names.length - 2}` : names.join(', '))};
     }
     return undefined;
@@ -485,6 +504,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   const renderThinking = (items: readonly Message[], frame: FrameWrap, _activityId: string, ownerId: string) =>
     pushThinking(builder, items, frame, ownerId);
+  const actorDetails = (activity: ActorActivity, openCard: boolean): ActorActivityContext => {
+    const {override, live} = cardState(activity, !openCard);
+    return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity),
+      active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
+      messages: staged.get(activity.activityId) ?? [], pending: requests.get(activity.activityId) ?? [], renderThinking,
+      thinking, originalPrompt: actorGoal(activity), detailed: true, renderMessage: body, renderInteraction: interaction};
+  };
   const flushRound = () => {
     if (!round) return;
     const r: Round = round; round = null;
@@ -525,6 +551,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     while (notesPlaced < notes.length && message.time !== undefined && notes[notesPlaced]!.createdAt !== undefined && notes[notesPlaced]!.createdAt! <= message.time) placeNote(notes[notesPlaced++]!);
     const activity = message.activityId ? activities.get(message.activityId) : undefined;
     const actor = activity?.kind === 'actor';
+    if (isDirector(view) && actor && activity && seen.has(activity.activityId)) continue;
     const source = message.role === 'user' ? inputKind(message) : undefined;
     const collaboration = source === 'collaboration' || source === 'collaboration_interrupt';
     const humanLike = message.role === 'user' && !collaboration && !(isDirector(view) && actor);
@@ -532,7 +559,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (!humanLike && !systemLike) {
       const who = actor && isDirector(view) ? DIRECTOR_ID : message.ownerId || view;
       const current = ensureRound(who, message);
-      if (actor && activity && isDirector(view)) current.actors.set(activity.activityId, activity);
+      if (actor && activity && isDirector(view)) {
+        for (const task of actorGroups.get(actorGroupKey(activity)) ?? [activity]) current.actors.set(task.activityId, task);
+      }
       else {
         current.messages.push(message);
         if (message.kind === 'thinking') current.thinking.push(message);
@@ -554,14 +583,24 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       continue;
     }
     if (isDirector(view) && actor && activity) {
-      if (seen.has(activity.activityId)) continue;
-      seen.add(activity.activityId);
+      const tasks = actorGroups.get(actorGroupKey(activity)) ?? [activity];
+      const anchor = tasks[0]!.activityId;
+      if (seen.has(anchor)) continue;
+      for (const task of tasks) seen.add(task.activityId);
       if (gapBefore(true)) builder.pushBlank(viewColor);
-      const {override, live} = cardState(activity, !open(activity.activityId));
-      getToolUI('Actor').renderActivity?.({builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity),
-        active: animated(activity), open: open(activity.activityId), isOpen: open, stop: activeStop(activity.activityId),
-        messages: staged.get(activity.activityId) ?? [], pending: requests.get(activity.activityId) ?? [], renderThinking,
-        thinking, originalPrompt: actorGoal(activity), detailed: true, renderMessage: body, renderInteraction: interaction});
+      const primary = currentActorTask(tasks);
+      const otherTasks = tasks.filter(task => task !== primary).map(task => {
+        const waiting = task.status === 'queued' || task.status === 'paused';
+        const owners = [...new Set(task.after?.flatMap(id => {
+          const prerequisite = activities.get(id);
+          return prerequisite && ['queued', 'paused', 'running', 'waiting_input'].includes(prerequisite.status)
+            ? [roles[prerequisite.ownerId]?.name ?? prerequisite.ownerId] : [];
+        }) ?? [])];
+        const title = task.taskTitle ?? task.title;
+        const detail = actorDetails(task, false);
+        return {detail: {...detail, status: statuses[task.status] ?? detail.status}, label: waiting ? `Next: ${title}${owners.length ? ` (after ${owners.join(', ')})` : ''}` : title};
+      });
+      getToolUI('Actor').renderActivity?.({...actorDetails(primary, open(anchor)), cardId: anchor, otherTasks});
       continue;
     }
     if (actor && activity && !seen.has(activity.activityId)) {

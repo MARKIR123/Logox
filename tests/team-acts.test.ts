@@ -28,6 +28,29 @@ const result = (ref: string, dispatcher: string): TeamEvent => ev({from: 'automa
 const start = () => {n = 0;};
 const actOf = (events: readonly TeamEvent[], closes: readonly number[]) => computeActs(events, closes).actOf;
 
+test('the actor stage shows one card with the running task and the next queued assignment in the same dispatch', () => {
+  start();
+  const root = d('R', {kind: 'director', ownerId: 'logox'});
+  const engine = d('engine', {title: 'Build engine', rootId: 'R', parentId: 'R', status: 'running'});
+  const polish = d('polish', {title: 'Polish animation', rootId: 'R', parentId: 'R', status: 'queued', after: ['engine']});
+  const dispatch = {...assign('engine', 'techne'), refs: ['engine', 'polish'], starts: {engine: time(0), polish: null}};
+  const work = taskGraph(undefined, [root, engine, polish], 's');
+  const model = actModel(work, [dispatch, wait('polish', 'techne', 'techne')]);
+  const actors = sceneAt(model, 1).snapshot.actors.filter(actor => actor.id === 'techne');
+  assert.equal(actors.length, 1);
+  assert.equal(actors[0]!.state, 'working');
+  assert.equal(actors[0]!.card?.title, 'Build engine');
+  assert.equal(actors[0]!.card?.next, 'Polish animation');
+  assert.equal(programme(model)[0]!.tasks.length, 2);
+
+  const advanced = actModel(work, [{...dispatch, starts: {engine: time(0), polish: time(3)}}, report('engine', 'techne')]);
+  assert.equal(sceneAt(advanced, 0).snapshot.actors.find(actor => actor.id === 'techne')?.card?.next, 'Polish animation');
+  const active = sceneAt(advanced, 1).snapshot.actors.find(actor => actor.id === 'techne');
+  assert.equal(active?.state, 'working');
+  assert.equal(active?.card?.title, 'Polish animation');
+  assert.equal(active?.card?.next, undefined);
+});
+
 // ---------------------------------------------------------------------------------------------------------------------------------- the acts
 test('an act opens at the first dispatch after the person\'s request and closes with the Director\'s normal close once its work ended; the next dispatch opens act 2; a discussion in between belongs to none', () => {
   start();
