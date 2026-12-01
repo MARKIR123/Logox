@@ -211,12 +211,13 @@ export async function createSessionApplication(options: SessionApplicationOption
       store.message(session, target, 'user', text, {activityId, source, inputKind: 'collaboration'});
     },
     cancelTool: (actorId, toolId, reason) => ensemble.cancelTool(actorId, toolId, reason),
-    cancelActor: (actorId, scope, toolId, reason) => ensemble.cancelActor(actorId, scope, toolId, reason),
+    cancelActor: (actorId, scope, toolId, reason, activityId) => ensemble.cancelActor(actorId, scope, toolId, reason, activityId),
     cancelActivity: (activityId, reason) => ensemble.cancel(activityId, 'director_cancel', reason),
     getSnapshot: () => store.getSnapshot(),
     projectDir: cwd,
     pauseBatch: batch => ensemble.pauseBatch(batch),
     resumeBatch: batch => ensemble.resumeBatch(batch),
+    resumePaused: (activity, prompt) => ensemble.resumePaused(activity, prompt),
     coordinationPath: join(stateDir, 'actor-coordination', createHash('sha256').update(session).digest('hex') + '.json'),
     approve: (context, review) => tools.permissionGuard(context).authorize({tool: 'craft_actor', paths: [review.path], risky: false, effect: 'write'},
       {path: review.path, content: review.content, previous: review.previous ?? null}, context),
@@ -254,6 +255,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     model: identity => taskModels.model(identity), summarizer: identity => taskModels.summarizer(identity),
     contract: identity => actorServices.contract(identity.ownerId),
     folded: identity => {tools.forgetFileViews(identity.sessionId, identity.ownerId); return actorServices.recordDueFor(identity.ownerId);},
+    restored: (identity, files) => tools.noteRestoredReads(identity.sessionId, identity.ownerId, files),
     anchors: async identity => isDirector(identity.ownerId)
       ? (await journal.activeTasks(session)).filter(task => task.source === 'direct' && !isDirector(task.ownerId) &&
           ['completed', 'failed', 'cancelled'].includes(task.status)).slice(-16).map(task => ({role: 'user',

@@ -31,7 +31,7 @@ export function useShellJobs(source: ShellJobsSource | undefined) {
 
 export function useActivePills({snapshot, sessionId, roles, width, themeVersion, jobs}: {snapshot: RuntimeSnapshot; sessionId: string; roles: ActorStyles; width: number; themeVersion: number; jobs?: {readonly count: number; readonly oldestMs: number} | undefined}) {
   const activeOwners = useMemo(() => {
-    const live = snapshot.activities.filter(a => a.sessionId === sessionId && ['running', 'waiting_input', 'paused', 'queued'].includes(a.status) && a.ownerId && !isDirector(a.ownerId) && a.kind !== 'anamnesis');
+    const live = snapshot.activities.filter(a => a.sessionId === sessionId && ['running', 'waiting_input', 'queued'].includes(a.status) && a.ownerId && !isDirector(a.ownerId) && a.kind !== 'anamnesis');
     return new Set(live.map(a => a.ownerId));
   }, [snapshot.activities, sessionId]);
   // A failed actor keeps its pill briefly; existing failures at mount or session change never count as new.

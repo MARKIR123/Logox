@@ -106,6 +106,10 @@ test('state: keeps the last terminal state, distinguishes approval from question
   assert.equal(windowState(fakeStore([act('logox', 'completed', 'director'), act('techne', 'running'), act('kalon', 'queued')]), 'logox'), 'Waiting on 2 actors');
   assert.equal(windowState(fakeStore([act('techne', 'running')]), 'logox'), 'Waiting on 1 actor');
   assert.equal(windowState(fakeStore([act('logox', 'running', 'director'), act('techne', 'running')]), 'logox'), 'Running');
+  assert.equal(windowState(fakeStore([act('techne', 'paused')]), 'techne'), 'Ready');
+  assert.equal(windowState(fakeStore([act('techne', 'completed'), act('techne', 'paused')]), 'techne'), 'Completed');
+  assert.equal(windowState(fakeStore([act('techne', 'queued'), act('techne', 'paused')]), 'techne'), 'Queued');
+  assert.equal(windowState(fakeStore([act('logox', 'completed', 'director'), act('techne', 'paused')]), 'logox'), 'Completed');
 });
 
 test('idle model selection follows actor model overrides and the unregistered-provider fallback', () => {

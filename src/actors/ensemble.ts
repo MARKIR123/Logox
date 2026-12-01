@@ -22,6 +22,7 @@ import {killActiveProcess, killActivityProcesses, killBackgroundJobs} from '../t
 import {createRuntimeContextMessage, type RuntimeContextMessage} from '../runtime/context-updates.js';
 import {DIRECTOR_STOP_DEFAULT_REASON, USER_INTERRUPT_MARKER, directorStopMarker, userInterruptMarkerWithWorking} from '../prompts/runtime/interruption.js';
 import {diagnosticOf, stopReasonFor, type StopReasonCode} from '../runtime/stop-reason.js';
+import {DEPENDENCY_REPORTS_HEADER, RESUMED_AFTER_STOP, resumePausedPrompt} from '../tools/orchestration/ActorTool/prompt.js';
 
 import {builtinActors} from './builtins.js';
 import {parseSynopsis} from '../context/synopsis.js';
@@ -123,19 +124,18 @@ interface QueuedTask<Id extends string> extends Task<Id> {
   /** A dependency failed or was stopped: the task is being cancelled and never runs. */
   doomed?: boolean;
   dependenciesReleased?: boolean;
+  resumedByDirector?: boolean;
 }
 /** A teammate-message activity's title: the message summary from its `[Message from X · summary]` header, else the task title. */
 function asideTitle(prompt: string, origin: TaskOrigin): string | undefined {
   return /^\[(?:Message|Broadcast) from [^\]·]+ · ([^\]]+)\]/.exec(prompt)?.[1]?.trim() || origin.taskTitle?.trim() || undefined;
 }
 const DEPENDENCY_REPORT_LIMIT = 8000;
-const DEPENDENCY_REPORTS_HEADER = 'Reports from the work this task was waiting for:';
 export class EnsembleRuntime<Id extends string> {
   private readonly queue: QueuedTask<Id>[] = [];
   private readonly tasks = new Map<string, QueuedTask<Id>>();
   private readonly finished = new Map<string, {ownerId: string; status: RoundStatus; title: string; text: string}>();
   private readonly activeSlots = new Map<Id, Promise<void>>();
-  private readonly pausedBatches = new Set<string>();
   /** Blockers a restart interrupted (activity id to owner); they count as unfinished until the Director resumes them. */
   private readonly interrupted = new Map<string, string>();
   private readonly controllers = new Map<string, AbortController>();
@@ -166,11 +166,10 @@ export class EnsembleRuntime<Id extends string> {
     if (host) return this.foldIntoQueued(host, prompt, source);
     const activityId = randomUUID();
     origin = {...origin, rootActivityId: origin.rootActivityId ?? activityId, inputKind: inputKind({ownerId, source, ...origin})};
-    const paused = !!origin.batchId && this.pausedBatches.has(origin.batchId);
     this.store.activities.create({
       sessionId: this.sessionId, activityId, ownerId, kind: isDirector(ownerId) ? 'director' : 'actor',
       title: origin.taskTitle ?? (member.name + ' · ' + member.title),
-      status: paused ? 'paused' : 'queued', stage: this.waitingStage(origin.after) ?? 'Waiting to enter', detail: prompt,
+      status: 'queued', stage: this.waitingStage(origin.after) ?? 'Waiting to enter', detail: prompt,
       ...this.identityOrigin(origin),
     });
     if (!(isDirector(ownerId) && origin.inputKind === 'actor')) this.store.message(this.sessionId, ownerId, 'user', prompt, {activityId, source, inputKind: origin.inputKind ?? 'unknown'});
@@ -182,7 +181,7 @@ export class EnsembleRuntime<Id extends string> {
         task.progress = progress;
         this.store.activities.update(this.sessionId, activityId, {progress});
       }
-      await this.checkpoint(task, paused ? 'paused' : 'queued');
+      await this.checkpoint(task, 'queued');
     });
     // Work waiting on the task being resumed (interrupted by a restart, or ended failed or stopped) now waits on its continuation, so a resumed batch keeps its dependents instead of cancelling them.
     if (origin.resumeTaskId) {
@@ -216,7 +215,6 @@ export class EnsembleRuntime<Id extends string> {
       const {activityId, ownerId, prompt, source, progress, time} = checkpoint, origin = checkpointOrigin(checkpoint);
       const member = this.options.member ? this.options.member(ownerId as Id) : Object.hasOwn(cast, ownerId) ? cast[ownerId as ActorId] : undefined;
       if (!member || !origin.batchId || this.tasks.has(activityId)) continue;
-      this.pausedBatches.add(origin.batchId);
       if (!this.store.activities.get(this.sessionId, activityId)) {
         this.store.activities.create({sessionId: this.sessionId, activityId, ownerId, kind: 'actor', title: origin.taskTitle ?? (member.name + ' · ' + member.title),
           status: 'paused', stage: 'Waiting for further instructions', detail: prompt, ...this.identityOrigin(origin)});
@@ -233,6 +231,7 @@ export class EnsembleRuntime<Id extends string> {
     for (const task of this.queue) {
       if (!task.origin.after?.includes(previous)) continue;
       task.origin = {...task.origin, after: task.origin.after.map(id => id === previous ? next : id)};
+      this.store.activities.update(this.sessionId, task.activityId, {after: [...task.origin.after!]});
       task.ready = this.trackWrite(task.ready.then(() => this.checkpoint(task, this.store.activities.get(this.sessionId, task.activityId)?.status === 'paused' ? 'paused' : 'queued')));
       void task.ready.catch(() => {});
     }
@@ -308,20 +307,23 @@ export class EnsembleRuntime<Id extends string> {
     return {success: true, message: `Tool cancellation signal delivered to ${actorId}. Tool may have already completed.`};
   }
 
-  cancelActor(actorId: string, scope: 'tool' | 'activity', toolId?: string, reason = 'Cancelled by Director'): {success: boolean; message: string} {
+  cancelActor(actorId: string, scope: 'tool' | 'activity', toolId?: string, reason = 'Cancelled by Director', activityId?: string): {success: boolean; message: string} {
     if (scope === 'tool') {
       return this.cancelTool(actorId, toolId, reason);
     }
-    const active = this.getActiveTask(actorId);
-    if (!active) {
-      return {success: false, message: `No active running activity found for actor '${actorId}'.`};
+    const target = activityId === undefined
+      ? this.getActiveTask(actorId) ?? [...this.tasks.values()].find(task => task.ownerId === actorId &&
+        ['queued', 'paused'].includes(this.store.activities.get(this.sessionId, task.activityId)?.status ?? ''))
+      : this.tasks.get(activityId);
+    if (target?.ownerId !== actorId) {
+      return {success: false, message: `No matching running, queued or paused activity found for actor '${actorId}'.`};
     }
-    const cancelled = this.cancel(active.activityId, 'director_cancel', reason);
+    const cancelled = this.cancel(target.activityId, 'director_cancel', reason);
     return {
       success: cancelled,
       message: cancelled
-        ? `Successfully cancelled activity ${active.activityId} for actor '${actorId}': ${reason}`
-        : `Activity ${active.activityId} was already finalized.`,
+        ? `Successfully cancelled activity ${target.activityId} for actor '${actorId}': ${reason}`
+        : `Activity ${target.activityId} was already finalized.`,
     };
   }
   cancel(activityId: string, reason: StopReason = 'user', detail?: string): boolean {
@@ -335,9 +337,8 @@ export class EnsembleRuntime<Id extends string> {
     const index = this.queue.indexOf(task);
     if (index >= 0) {
       this.queue.splice(index, 1);
-      this.controllers.delete(activityId); this.tasks.delete(activityId);
+      this.controllers.delete(activityId);
       task.stop = stopReasonFor({status: 'cancelled', cause: reason});
-      this.finished.set(activityId, {ownerId: task.ownerId, status: 'cancelled', title: 'Queued task cancelled', text: (reason === 'user' ? undefined : detail) ?? 'The task had not started.'});
       this.store.activities.update(this.sessionId, activityId, {status: 'cancelled', stage: 'Interrupted', stopReason: task.stop, detail: (reason === 'user' ? undefined : detail) ?? 'Queued task cancelled'});
       void this.trackWrite(task.ready.catch(() => {}).then(async () => {
         // A task that never started keeps its queued checkpoint on shutdown, so the next session can restore it.
@@ -345,33 +346,50 @@ export class EnsembleRuntime<Id extends string> {
         await this.options.handoff?.({sessionId: this.sessionId, ownerId: task.ownerId, activityId, source: task.source,
           ...task.origin, status: 'cancelled', stopReason: reason, stop: task.stop!, summary: {title: 'Queued task cancelled', report: 'The task had not started.', source: 'local'}});
         await this.options.settled?.(activityId, 'cancelled');
+      }).finally(() => {
+        // Keep the prerequisite open until its cancellation handoff has paused dependent work.
+        this.finished.set(activityId, {ownerId: task.ownerId, status: 'cancelled', title: 'Queued task cancelled', text: (reason === 'user' ? undefined : detail) ?? 'The task had not started.'});
+        this.tasks.delete(activityId);
+        this.pump();
       })).catch(() => {this.store.message(this.sessionId, task.ownerId, 'notice', 'Failed to save queued-cancel checkpoint; the task will not run automatically after restart', {activityId});});
       task.resolve();
     }
     return true;
   }
   pauseBatch(batchId: string): void {
-    this.pausedBatches.add(batchId);
     for (const task of this.queue.filter(task => task.origin.batchId === batchId)) {
+      if (this.store.activities.get(this.sessionId, task.activityId)?.status !== 'queued' || task.doomed) continue;
       this.store.activities.update(this.sessionId, task.activityId, {status: 'paused', stage: 'Waiting for further instructions'});
       task.ready = this.trackWrite(task.ready.then(() => this.checkpoint(task, 'paused')));
       void task.ready.catch(() => {});
     }
   }
+  resumePaused(activityId: string, request: string): boolean {
+    const task = this.queue.find(task => task.activityId === activityId);
+    if (!task || task.doomed || this.store.activities.get(this.sessionId, activityId)?.status !== 'paused') return false;
+    task.prompt = resumePausedPrompt(task.prompt, request);
+    this.requeuePaused(task);
+    this.pump();
+    return true;
+  }
   resumeBatch(batchId: string): void {
-    this.pausedBatches.delete(batchId);
     for (const task of this.queue.filter(task => task.origin.batchId === batchId)) {
+      if (this.store.activities.get(this.sessionId, task.activityId)?.status !== 'paused' || task.doomed) continue;
       const lost = task.origin.after?.find(id => this.interrupted.has(id));
       if (lost) {
         task.doomed = true; task.dependenciesReleased = true;
         queueMicrotask(() => {this.cancel(task.activityId, 'director_cancel', `Not started: the task it waited for (${this.interrupted.get(lost)}, ${lost}) was interrupted by a restart.`);});
         continue;
       }
-      this.store.activities.update(this.sessionId, task.activityId, {status: 'queued', stage: this.waitingStage(task.origin.after) ?? 'Waiting to enter'});
-      task.ready = this.trackWrite(task.ready.then(() => this.checkpoint(task, 'queued')));
-      void task.ready.catch(() => {});
+      this.requeuePaused(task);
     }
     this.pump();
+  }
+  private requeuePaused(task: QueuedTask<Id>): void {
+    task.resumedByDirector = true;
+    this.store.activities.update(this.sessionId, task.activityId, {status: 'queued', stage: this.waitingStage(task.origin.after) ?? 'Waiting to enter'});
+    task.ready = this.trackWrite(task.ready.then(() => this.checkpoint(task, 'queued')));
+    void task.ready.catch(() => {});
   }
   async close(): Promise<void> {
     this.closed = true;
@@ -413,7 +431,7 @@ export class EnsembleRuntime<Id extends string> {
     if (!actorConcurrency && this.activeSlots.size > 0) return;
     for (let index = 0; index < this.queue.length; index++) {
       const task = this.queue[index]!;
-      if (task.origin.batchId && this.pausedBatches.has(task.origin.batchId)) continue;
+      if (this.store.activities.get(this.sessionId, task.activityId)?.status === 'paused') continue;
       if (task.doomed) continue;
       if (this.releaseDependencies(task)) continue;
       if (this.activeSlots.has(task.ownerId)) {this.markBusy(task); continue;}
@@ -439,7 +457,6 @@ export class EnsembleRuntime<Id extends string> {
   }
   /** Shows why a task that is ready but not running yet waits: its actor is still on an earlier activity. */
   private markBusy(task: QueuedTask<Id>): void {
-    if (task.origin.batchId && this.pausedBatches.has(task.origin.batchId)) return;
     const member = this.options.member ? this.options.member(task.ownerId as Id) : Object.hasOwn(cast, task.ownerId) ? cast[task.ownerId as ActorId] : undefined;
     const stage = `Waiting on ${member?.name ?? task.ownerId}'s current task`;
     const current = this.store.activities.get(this.sessionId, task.activityId);
@@ -463,7 +480,7 @@ export class EnsembleRuntime<Id extends string> {
     if (!after?.length || task.dependenciesReleased) return false;
     const waiting = this.waitingStage(after);
     if (waiting) {
-      if (this.store.activities.get(this.sessionId, task.activityId)?.stage !== waiting && !(task.origin.batchId && this.pausedBatches.has(task.origin.batchId))) {
+      if (this.store.activities.get(this.sessionId, task.activityId)?.stage !== waiting) {
         this.store.activities.update(this.sessionId, task.activityId, {stage: waiting});
       }
       return true;
@@ -471,13 +488,14 @@ export class EnsembleRuntime<Id extends string> {
     task.dependenciesReleased = true;
     const reports = after.flatMap(id => {const done = this.finished.get(id); return done ? [{id, ...done}] : [];});
     const failed = reports.find(report => report.status !== 'completed');
-    if (failed) {
+    if (failed && !task.resumedByDirector) {
       task.doomed = true;
       queueMicrotask(() => {this.cancel(task.activityId, 'director_cancel', `Not started: the task it waited for (${failed.ownerId}, ${failed.id}) ${failed.status === 'failed' ? 'failed' : 'was stopped'}.`);});
       return true;
     }
     if (reports.length) {
-      task.prompt = [DEPENDENCY_REPORTS_HEADER, reports.map(report => `[${report.ownerId} · ${report.title || report.id}]\n${report.text.slice(0, DEPENDENCY_REPORT_LIMIT)}`).join('\n\n'), task.prompt].join('\n\n');
+      task.prompt = [...(failed ? [RESUMED_AFTER_STOP] : []), DEPENDENCY_REPORTS_HEADER,
+        reports.map(report => `[${report.ownerId} · ${report.title || report.id}${report.status === 'completed' ? '' : ' · ' + report.status}]\n${report.text.slice(0, DEPENDENCY_REPORT_LIMIT)}`).join('\n\n'), task.prompt].join('\n\n');
     }
     this.store.activities.update(this.sessionId, task.activityId, {stage: 'Waiting to enter'});
     task.ready = this.trackWrite(task.ready.then(() => this.checkpoint(task, 'queued')));

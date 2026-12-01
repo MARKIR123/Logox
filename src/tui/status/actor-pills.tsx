@@ -12,12 +12,12 @@ export const PL_RIGHT_ROUND = '';
 export const PL_LEFT_ARROW = '';
 
 /** Every non-idle actor state a pill can show; idle actors have no pill. */
-export type PillState = 'running' | 'question' | 'approval' | 'queued' | 'paused' | 'failed' | 'jobs';
+export type PillState = 'running' | 'question' | 'approval' | 'queued' | 'failed' | 'jobs';
 /** The owner id of the pill that stands for the session's running background Shell jobs; no actor id can look like it. */
 export const JOBS_PILL_ID = '⧗jobs';
 /** Distinct static glyphs (`running` animates through the actor's own frames). */
-export const PILL_GLYPHS: Readonly<Record<Exclude<PillState, 'running'>, string>> = {question: '?', approval: '!', queued: '◷', paused: '‖', failed: '✗', jobs: '⧗'};
-const PILL_LABELS: Readonly<Record<PillState, string>> = {running: '', question: 'answer', approval: 'approval', queued: 'queued', paused: 'paused', failed: 'failed', jobs: ''};
+export const PILL_GLYPHS: Readonly<Record<Exclude<PillState, 'running'>, string>> = {question: '?', approval: '!', queued: '◷', failed: '✗', jobs: '⧗'};
+const PILL_LABELS: Readonly<Record<PillState, string>> = {running: '', question: 'answer', approval: 'approval', queued: 'queued', failed: 'failed', jobs: ''};
 /** How long a failed actor keeps its pill after it was first seen failing. */
 export const FAILED_PILL_MS = 8000;
 
@@ -51,12 +51,11 @@ export function shortDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return seconds < 60 ? seconds + 's' : seconds < 3600 ? Math.floor(seconds / 60) + 'm' : Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm';
 }
-const rank: Readonly<Record<PillState, number>> = {question: 0, approval: 0, running: 1, paused: 2, queued: 3, failed: 4, jobs: 5};
+const rank: Readonly<Record<PillState, number>> = {question: 0, approval: 0, running: 1, queued: 2, failed: 3, jobs: 4};
 
 function pillState(activity: any, options: PillOptions, now: number): PillState | undefined {
   if (activity.status === 'running') return 'running';
   if (activity.status === 'waiting_input') return options.asking?.get(activity.ownerId) === 'permission' ? 'approval' : 'question';
-  if (activity.status === 'paused') return 'paused';
   if (activity.status === 'queued') return 'queued';
   if (activity.status === 'failed') {
     const seen = options.failedSince?.get(activity.activityId);
@@ -75,7 +74,7 @@ export function computeActivePills(
 ): ActivePillItem[] {
   // The failed hold is measured on the wall clock; callers animate with a synthetic `now`, so they pass failedSince in the same clock.
   const clock = options.failedSince ? Date.now() : now;
-  // One pill per actor: its most urgent state wins (asking, running, paused, queued, recently failed).
+  // One pill per actor: its most urgent state wins (asking, running, queued, recently failed).
   const owners = new Map<string, {activity: any; state: PillState}>();
   for (const activity of activities) {
     if (activity.sessionId !== sessionId || !activity.ownerId || isDirector(activity.ownerId) || activity.kind === 'anamnesis') continue;

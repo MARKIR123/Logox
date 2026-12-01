@@ -19,14 +19,24 @@ export const DIRECTOR_EXECUTION_REVIEW = 'The actor delivered nothing and automa
 export const DIRECTOR_STREAM_REVIEW = 'The actor output was cut off repeatedly and recovery gave up. Its complete text and tool results are valid; tool batches that were cut off did not run. Continue with smaller steps instead of the same long output.';
 export const DIRECTOR_USER_STOP = 'The human stopped this Actor task. Do not automatically retry, reassign or take over.';
 export const DIRECTOR_RESUME_ADVICE = 'Prefer resuming the original Actor activity with resumeTask: ';
-export const DIRECTOR_PAUSED_BATCH = 'Dependent work remains paused in batch ';
 export const DIRECTOR_PAUSED_BATCHES = 'Earlier dependent tasks are still paused. Decide based on the new user instructions first; to resume, use Actor({resumeBatch: "<batch id>"}) to restore the existing queue instead of dispatching again. Batches: ';
 /** Appended to a restored batch that waits for work a restart interrupted. */
 export const DIRECTOR_RESTART_BLOCKERS = ' (waits for work a restart interrupted; resume that first with resumeTask, or its dependents are cancelled when the batch resumes: ';
 export function pausedBatchesHint(batches: ReadonlyArray<{id: string; interrupted: readonly string[]}>): string {
   return DIRECTOR_PAUSED_BATCHES + batches.map(batch => batch.id + (batch.interrupted.length ? DIRECTOR_RESTART_BLOCKERS + batch.interrupted.join(', ') + ')' : '')).join(', ');
 }
-export const DIRECTOR_PAUSED_BATCH_RULE = '. Use Actor resumeBatch only when safe; do not duplicate queued tasks.';
+export function directorPausedTasks(tasks: readonly {ownerId: string; activityId: string; batchId?: string | undefined; title: string; taskTitle?: string | undefined}[]): string {
+  const batches = [...new Set(tasks.flatMap(task => task.batchId ? [task.batchId] : []))];
+  return [
+    'Dependent work remains paused. Resume only if the remaining work can proceed with the available inputs.',
+    ...batches.map(batch => `Resume batch: Actor(${JSON.stringify({resumeBatch: batch})})`),
+    ...tasks.map(task => {
+      const resume = {tasks: [{ownerId: task.ownerId, resumeTask: task.activityId, prompt: 'Continue using the available inputs. Report any missing input.'}]};
+      const cancel = {actor: task.ownerId, scope: 'activity', activity_id: task.activityId, reason: 'This work no longer needs to run.'};
+      return `- ${task.ownerId} · ${task.taskTitle ?? task.title} (${task.activityId})\n  Resume: Actor(${JSON.stringify(resume)})\n  Cancel: CancelActor(${JSON.stringify(cancel)})`;
+    }),
+  ].join('\n');
+}
 export function directorResumeAdvice(target: {ownerId: string; activityId: string}): string {
   return DIRECTOR_FAILURE + '\n' + DIRECTOR_RESUME_ADVICE + target.activityId + '\nActor(' +
     JSON.stringify({tasks: [{ownerId: target.ownerId, resumeTask: target.activityId, prompt: 'Continue only the remaining work using preserved results.'}]}) + ')';

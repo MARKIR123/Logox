@@ -48,13 +48,13 @@ import {planUnknownLinkNode} from '../prompts/runtime/plan.js';
 import {renderBrief} from '../tools/orchestration/ActorTool/brief.js';
 import {parseExpectMinutes} from '../tools/orchestration/ActorTool/expect.js';
 import type {ListActorsMemo} from '../tools/coordination/ListActorsTool/ListActorsTool.js';
-import type {RuntimeSnapshot} from '../runtime/contracts.js';
+import type {Activity, RuntimeSnapshot} from '../runtime/contracts.js';
 import {DeliveryQueue} from './delivery-queue.js';
 import {activeEnsembleRoster, directorFacts, hasOpenWork, heldProgress, openWork, teammatesBlock} from './facts.js';
 import {ENSEMBLE_RECORD_HEADER, DIRECTOR_COORDINATION_WAKE, DIRECTOR_FAILURE,
   DIRECTOR_RECOVERY_EXHAUSTED, DIRECTOR_RECOVERY_LIFTED, DIRECTOR_EXECUTION_REVIEW, DIRECTOR_STREAM_REVIEW, DIRECTOR_USER_STOP,
-  DIRECTOR_PAUSED_BATCH, DIRECTOR_PAUSED_BATCH_RULE, directorResumeAdvice, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
-import {BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, NO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
+  directorPausedTasks, directorResumeAdvice, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
+import {BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, NO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
 import {briefCheckNeeded, type BriefChecker, type BriefCheckInput, type BriefCheckOutcome} from '../tools/orchestration/ActorTool/brief-check.js';
 import {checkpointOrigin, restartStopped} from './restart.js';
 import type {TaskCheckpoint} from '../store/journal.js';
@@ -80,9 +80,10 @@ export interface ActorServicesOptions {
   recordPeerMessage?(targetOwnerId: string, activityId: string, text: string, source: string): void;
   pauseBatch?(batchId: string): void;
   resumeBatch?(batchId: string): void;
+  resumePaused?(activityId: string, prompt: string): boolean;
   cancelActivity?(activityId: string, reason?: string): boolean;
   cancelTool?(actorId: string, toolId?: string, reason?: string): {success: boolean; message: string};
-  cancelActor?(actorId: string, scope: 'tool' | 'activity', toolId?: string, reason?: string): {success: boolean; message: string};
+  cancelActor?(actorId: string, scope: 'tool' | 'activity', toolId?: string, reason?: string, activityId?: string): {success: boolean; message: string};
   getSnapshot?(): RuntimeSnapshot;
   projectDir?: string;
   coordinationPath?: string;
@@ -120,7 +121,6 @@ export class ActorServices {
   private wakeTask: TaskHandle | undefined;
   private releaseTask: Promise<void> = Promise.resolve();
   private readonly continuedTasks = new Set<string>();
-  private readonly resumableBatches = new Set<string>();
   /** Activities a restart interrupted that the Director may resume from a later root, and the interrupted blockers each restored batch still waits for. */
   private readonly restartInterrupted = new Set<string>();
   private readonly restartBlockers = new Map<string, Set<string>>();
@@ -268,6 +268,8 @@ export class ActorServices {
         const {tasks, resumeBatch, briefCheck, continueAct} = parsedInput;
         const saved = tasks.some(task => task.resumeTask) ? await this.options.journal.activeTasks(context.sessionId) : [];
         const resumed = new Set<string>(), roots = new Set<string>(), resumeNotes: string[] = [];
+        const paused = new Map<string, Activity>();
+        const liveTasks = this.options.getSnapshot?.().activities.filter(item => item.sessionId === this.options.sessionId) ?? [];
         for (const task of tasks) {
           const explicitTitle = task.title?.replace(/\s+/g, ' ').trim().slice(0, 120);
           if (explicitTitle) task.title = explicitTitle;
@@ -277,12 +279,20 @@ export class ActorServices {
             if (refusal) throw new Error(refusal);
           }
           if (task.resumeTask) {
+            const waiting = liveTasks.find(item => item.activityId === task.resumeTask && item.status === 'paused');
+            if (this.options.resumePaused && waiting) {
+              if (waiting.ownerId !== task.ownerId) throw new Error('Resume actor mismatch: the original activity belongs to ' + waiting.ownerId);
+              if (paused.has(task.resumeTask)) throw new Error('This paused activity was already named in this call: ' + task.resumeTask);
+              paused.set(task.resumeTask, waiting);
+              roots.add(waiting.rootActivityId ?? waiting.activityId);
+              continue;
+            }
             const previous = saved.find(previous => previous.activityId === task.resumeTask);
             if (!previous) throw new Error('Resume activity does not exist or is not in the current session effective history: ' + task.resumeTask);
             if (previous.ownerId !== task.ownerId) throw new Error('Resume actor mismatch: the original activity belongs to ' + previous.ownerId);
+            const root = previous.rootActivityId ?? previous.activityId;
             if (normalizeStopReason(previous.stopReason) === 'cancelled_by_user') throw new Error('This activity was stopped by the user and cannot be resumed automatically');
             if (previous.status !== 'failed' && !restartStopped(previous)) throw new Error('Only failed or restart-interrupted activities can be resumed; current status: ' + previous.status);
-            const root = previous.rootActivityId ?? previous.activityId;
             if (root !== (context.rootActivityId ?? context.activityId) && !this.recovery.canResume(context.activityId, root) && !this.restartInterrupted.has(task.resumeTask) &&
               !this.deliveries.snapshot().some(item => isDirector(item.ownerId) && item.kind === 'failure' && item.sourceActivityId === task.resumeTask) &&
               !this.deliveries.snapshot().some(item => item.recipientActivityId === context.activityId && item.rootActivityId === root)) {
@@ -298,6 +308,11 @@ export class ActorServices {
             task.prompt = '[Resuming interrupted Actor task]\n' + (changed ? changed + '\n' : '') + 'Original activity: ' + previous.activityId + '\nOriginal goal: ' + previous.prompt +
               '\nContinuation request: ' + task.prompt + '\nFirst check your own history summary and completed tool results, and do only the unfinished part. Keep existing output and do not re-run writes or commands that already succeeded; tool calls that were not fully generated were not executed, and approval denials still stand.';
           }
+        }
+        for (const activity of paused.values()) {
+          const waiting = activity.after?.find(dependency => !resumed.has(dependency) && (this.restartInterrupted.has(dependency) ||
+            liveTasks.some(item => item.activityId === dependency && item.status === 'paused' && !paused.has(dependency) && item.batchId !== resumeBatch)));
+          if (waiting) throw new Error('Resume the prerequisite first: ' + waiting);
         }
         if (roots.size > 1) throw new Error('A single dispatch cannot mix resumes of different root goals; schedule them separately');
         const rootActivityId = roots.values().next().value ?? context.rootActivityId ?? context.activityId;
@@ -328,10 +343,10 @@ export class ActorServices {
           const group = [...this.groups.values()].find(group => group.batchId === resumeBatch);
           const finishedBatch = !group && saved.some(previous => previous.batchId === resumeBatch && resumed.has(previous.activityId)) &&
             !saved.some(previous => previous.batchId === resumeBatch && !['completed', 'failed', 'cancelled'].includes(previous.status));
-          if (!finishedBatch && (!group || (group.origin.rootActivityId !== rootActivityId && !this.resumableBatches.has(resumeBatch)))) {
-            throw new Error('Cannot resume a batch from another task or a batch that does not exist');
+          if (!finishedBatch && !group) {
+            throw new Error('Cannot resume a batch that does not exist in this session');
           }
-          if (group) applyBatch = () => {this.resumableBatches.delete(resumeBatch); this.restartBlockers.delete(resumeBatch); group.paused = false; this.options.resumeBatch?.(resumeBatch);};
+          if (group) applyBatch = () => {this.restartBlockers.delete(resumeBatch); group.paused = false; this.options.resumeBatch?.(resumeBatch);};
           if (!tasks.length) {applyBatch?.(); return {text: applyBatch ? resumedBatchResult(resumeBatch) : endedBatchResult(resumeBatch), isError: false};}
         }
         // The deterministic gate comes first and is never skipped: tasks that may run at the same time cannot both own a file.
@@ -355,6 +370,12 @@ export class ActorServices {
           if (outcome.status === 'blocked') return {text: briefCheckBlocked(outcome.gaps), isError: false};
           briefLine = outcome.status === 'clear' ? BRIEF_CHECK_CLEAR : briefCheckFailed(outcome.reason);
         }
+        if (paused.size) {
+          const latest = this.options.getSnapshot?.().activities;
+          for (const id of paused.keys()) if (!latest?.some(item => item.sessionId === this.options.sessionId && item.activityId === id && item.status === 'paused')) {
+            throw new Error('This activity is no longer paused: ' + id);
+          }
+        }
         const origin: TaskOrigin = {parentActivityId: context.activityId, rootActivityId,
           inputKind: 'director', authorization: context.reviewMessages?.().filter(message => message.role === 'user').map(message => message.text).slice(-8) ?? context.authorization ?? [],
           ...(recovery ? {recovery} : {}), ...(continueAct && isDirector(context.ownerId) ? {continueAct: true} : {})};
@@ -368,6 +389,13 @@ export class ActorServices {
         for (const {key, task, inCall, external} of graph.ordered) {
           const owner = task.ownerId;
           const after = [...inCall.map(ref => dispatched.get(ref)!), ...external];
+          const original = task.resumeTask ? paused.get(task.resumeTask) : undefined;
+          if (original) {
+            // This assignment has never run. Keep its id, brief, plan link and original place in the queue.
+            dispatched.set(key, original.activityId);
+            receipt.push({activityId: original.activityId, ownerId: owner, title: original.taskTitle ?? original.title, owns: original.ownedFiles ?? [], after: original.after ?? [], ...(task.id ? {id: task.id} : {})});
+            continue;
+          }
           const fingerprint = this.fingerprintOf(owner);
           const childOrigin = {...origin, batchId: group.batchId, ...(fingerprint ? {fingerprint} : {}), ...(task.resumeTask ? {resumeTaskId: task.resumeTask} : {}), ...(task.title ? {taskTitle: task.title} : {}),
             ...(task.owns?.length ? {ownedFiles: [...new Set(task.owns)]} : {}), ...(task.acceptance?.length ? {acceptance: task.acceptance} : {}), ...(after.length ? {after} : {}),
@@ -387,13 +415,14 @@ export class ActorServices {
           dispatched.set(key, handle.activityId);
           receipt.push({activityId: handle.activityId, ownerId: owner, title: titleOf(task), owns: [...new Set(task.owns ?? [])], after, ...(task.id ? {id: task.id} : {})});
         }
+        for (const task of tasks) if (task.resumeTask && paused.has(task.resumeTask)) this.options.resumePaused?.(task.resumeTask, task.prompt);
         applyBatch?.();
         for (const activityId of resumed) {
           this.continuedTasks.add(activityId); this.restartInterrupted.delete(activityId);
           for (const waiting of this.restartBlockers.values()) waiting.delete(activityId);
         }
         return {
-          text: dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir ?? process.cwd()), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir ?? process.cwd()), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planAdvice ? [NO_PLAN_NOTE] : [])], briefLine),
+          text: paused.size === tasks.length ? resumedPausedResult(receipt) : dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir ?? process.cwd()), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir ?? process.cwd()), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planAdvice ? [NO_PLAN_NOTE] : [])], briefLine),
           isError: false,
         };
       }
@@ -442,11 +471,11 @@ export class ActorServices {
           cancelTool: (actorId, toolId, reason) => {
             return this.options.cancelTool ? this.options.cancelTool(actorId, toolId, reason) : {success: false, message: 'Tool cancellation not available.'};
           },
-          cancelActivity: (actorId, reason) => {
+          cancelActivity: (actorId, reason, activityId) => {
             if (this.options.cancelActor) {
-              return this.options.cancelActor(actorId, 'activity', undefined, reason);
+              return this.options.cancelActor(actorId, 'activity', undefined, reason, activityId);
             }
-            const success = this.options.cancelActivity ? this.options.cancelActivity(actorId, reason) : false;
+            const success = this.options.cancelActivity ? this.options.cancelActivity(activityId ?? actorId, reason) : false;
             return {success, message: success ? `Activity for ${actorId} cancelled.` : `Failed to cancel activity for ${actorId}.`};
           },
         });
@@ -485,6 +514,8 @@ export class ActorServices {
   }
   stopActor(activityId: string): void {
     this.stoppedActors.add(activityId);
+    const activity = this.options.getSnapshot?.().activities.find(item => item.activityId === activityId && item.sessionId === this.options.sessionId);
+    if (activity?.status === 'queued' || activity?.status === 'paused') return;
     const group = this.groups.get(activityId);
     const batchId = group?.batchId ?? this.origins.get(activityId)?.batchId;
     if (group) group.paused = true;
@@ -501,9 +532,26 @@ export class ActorServices {
         .then(() => this.deliveries.release(DIRECTOR_ID)).then(() => {});
     }
     const report = this.recovery.resume(activityId);
-    const batches = [...new Set([...this.groups.values()].filter(group => group.paused).map(group => group.batchId))];
-    if (activityId) for (const batch of batches) this.resumableBatches.add(batch);
+    const snapshot = this.options.getSnapshot?.();
+    const batches = [...new Set([...this.groups.values()].filter(group => group.paused && (!snapshot || snapshot.activities.some(item =>
+      item.sessionId === this.options.sessionId && item.batchId === group.batchId && item.status === 'paused'))).map(group => group.batchId))];
     return [report, batches.length ? pausedBatchesHint(batches.map(id => ({id, interrupted: [...this.restartBlockers.get(id) ?? []]}))) : ''].filter(Boolean).join('\n');
+  }
+  /** A cancelled prerequisite can hold work in later batches as well as its own. */
+  private pauseFailedWork(activityId: string, ownBatch?: string) {
+    const waiting = this.options.getSnapshot?.().activities.filter(item => item.sessionId === this.options.sessionId &&
+      (item.status === 'queued' || item.status === 'paused')) ?? [];
+    const affected = new Set([activityId]), batches = new Set(ownBatch ? [ownBatch] : []);
+    for (const id of affected) for (const item of waiting) {
+      if (!item.after?.includes(id)) continue;
+      affected.add(item.activityId);
+      if (item.batchId) batches.add(item.batchId);
+    }
+    for (const batchId of batches) {
+      this.options.pauseBatch?.(batchId);
+      for (const group of this.groups.values()) if (group.batchId === batchId) group.paused = true;
+    }
+    return waiting.filter(item => item.batchId && batches.has(item.batchId));
   }
   /**
    * After a restart: Director dispatches that never started return as paused groups (listed by `resumeDirector` and resumable from the next root),
@@ -517,7 +565,6 @@ export class ActorServices {
       const origin: TaskOrigin = {...checkpointOrigin(tasks[0]!), inputKind: 'director'};
       const depth = Math.max(0, ...tasks.map(task => task.dispatchDepth ?? 0)), group = {remaining: new Set(tasks.map(task => task.activityId)), depth, batchId, origin, paused: true};
       for (const task of tasks) {this.groups.set(task.activityId, group); this.origins.set(task.activityId, checkpointOrigin(task)); this.depths.set(task.activityId, depth);}
-      this.resumableBatches.add(batchId);
       const waiting = new Set(tasks.flatMap(task => task.after ?? []).filter(id => blockers.has(id)));
       if (waiting.size) this.restartBlockers.set(batchId, waiting);
     }
@@ -635,11 +682,9 @@ export class ActorServices {
       (origin.coordinationWake || origin.recovery?.key.startsWith('provider:temporary:'))) {
       this.armOutage(result.error); this.closeHandoff(result.activityId); return;
     }
-    if (failed || userStopped) {
-      if (group) group.paused = true;
-      const batchId = group?.batchId ?? origin.batchId;
-      if (batchId) this.options.pauseBatch?.(batchId);
-    }
+    const status = this.options.getSnapshot?.().activities.find(item => item.sessionId === this.options.sessionId && item.activityId === result.activityId)?.status;
+    // A task cancelled from the queue is already terminal here. Pause its dependents, leaving unrelated queued work alone.
+    const paused = failed || userStopped ? this.pauseFailedWork(result.activityId, status === 'cancelled' ? undefined : group?.batchId ?? origin.batchId) : [];
     // Recovery state describes one failure: it follows the work only while the failure it names is the cause that ended it (never across a resume that failed differently).
     const faultCause = executionError ? 'execution:' + (executionError.kind === 'no_delivery' ? 'no_delivery' : 'truncated') : faultKey(result.error, result.stop);
     const sameFault = origin.recovery?.key === faultCause;
@@ -664,7 +709,7 @@ export class ActorServices {
       : recovery?.exhausted ? DIRECTOR_RECOVERY_EXHAUSTED
       : failed && recovery?.actorTask ? directorResumeAdvice(recovery.actorTask)
       : failed ? DIRECTOR_FAILURE : '';
-    const batches = group?.paused && [...group.remaining].some(id => id !== result.activityId) ? '\n' + DIRECTOR_PAUSED_BATCH + group.batchId + DIRECTOR_PAUSED_BATCH_RULE : '';
+    const batches = paused.length ? '\n' + directorPausedTasks(paused) : '';
     await this.admitHandoff(deliverySchema.parse({id: eventId, sessionId: this.options.sessionId, status: 'pending', time: Date.now(),
       ownerId: DIRECTOR_ID, source: result.ownerId, sourceActivityId: result.activityId,
       rootActivityId, kind: failed ? 'failure' : 'report', inputKind: 'actor', text: (instruction + batches ? instruction + batches + '\n' : '') + report,

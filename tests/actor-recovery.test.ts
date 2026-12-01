@@ -40,7 +40,8 @@ async function fixture(execute: (prompt: string, context: ActorContext, services
     resources: new Resources(directory, {home: directory, boundary: directory}), requireIdle() {}, outageDelaysMs: [5], approve: async () => false,
     getSnapshot: () => store.getSnapshot(), getActiveTask: owner => ensemble.getActiveTask(owner), canReceiveMessage: owner => ensemble.canReceiveMessage(owner),
     enqueue: (owner, prompt, source, origin) => ensemble.dispatch(owner, prompt, source, origin),
-    pauseBatch: id => ensemble.pauseBatch(id), resumeBatch: id => ensemble.resumeBatch(id), coordinationPath: join(directory, 'coordination.json')});
+    pauseBatch: id => ensemble.pauseBatch(id), resumeBatch: id => ensemble.resumeBatch(id), resumePaused: (id, prompt) => ensemble.resumePaused(id, prompt),
+    cancelActor: (...args) => ensemble.cancelActor(...args), coordinationPath: join(directory, 'coordination.json')});
   await services.recover();
   return {directory, ensemble, services, store, journal,
     async close() {await ensemble.close(); await services.flush(); await rm(directory, {recursive: true, force: true});}};
@@ -197,6 +198,64 @@ test('new human instructions resume paused batches without repeating completed w
     assert.equal(dependentRuns, 1);
     assert.equal(f.store.activities.get('s', dependent.activityId)?.status, 'completed');
     assert.equal(f.store.getSnapshot().activities.filter(task => task.ownerId === 'techne').length, 1);
+  } finally {await f.close();}
+});
+
+for (const resume of ['batch', 'task'] as const) test(`a later Director root can resume paused work by ${resume} after its prerequisite was cancelled`, {timeout: 8000}, async () => {
+  const started = barrier();
+  const executions: {activityId: string; prompt: string}[] = [];
+  let firstRoot = '', blocker = '', polish = '', batch = '', discarded = '', optional = '';
+  const tool = (name: string, input: unknown) => ({id: name, name, arguments: JSON.stringify(input)});
+  const f = await fixture(async (prompt, context, services) => {
+    if (prompt === 'Dispatch the pipeline') {
+      firstRoot = context.activityId;
+      assert.equal((await services.execute(tool('Actor', {tasks: [
+        {id: 'review', ownerId: 'kalon', title: 'Visual review', prompt: 'Review the art'},
+        {ownerId: 'techne', title: 'Polish', prompt: 'Polish the animation', after: ['review']},
+        {ownerId: 'techne', title: 'Discarded', prompt: 'Do not run this queued task', after: ['review']},
+        {ownerId: 'aletheia', title: 'Optional', prompt: 'Optional audit', after: ['review']},
+      ]}), context)).isError, false);
+      const tasks = f.store.getSnapshot().activities;
+      blocker = tasks.find(task => task.taskTitle === 'Visual review')!.activityId;
+      const paused = tasks.find(task => task.taskTitle === 'Polish')!;
+      polish = paused.activityId; batch = paused.batchId!;
+      discarded = tasks.find(task => task.taskTitle === 'Discarded')!.activityId;
+      optional = tasks.find(task => task.taskTitle === 'Optional')!.activityId;
+      const cancelled = await services.execute(tool('CancelActor', {actor: 'techne', scope: 'activity', activity_id: discarded, reason: 'Remove the extra pass.'}), context);
+      assert.equal(cancelled.isError, false, cancelled.text);
+      assert.equal(f.store.activities.get('s', polish)?.status, 'queued');
+    } else if (prompt.startsWith('Review the art')) {
+      started.resolve();
+      await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), {once: true}));
+    } else if (prompt === 'Resume after cancellation') {
+      assert.notEqual(context.rootActivityId, firstRoot);
+      const cancelled = await services.execute(tool('CancelActor', {actor: 'aletheia', scope: 'activity', reason: 'The optional audit is no longer needed.'}), context);
+      assert.equal(cancelled.isError, false, cancelled.text);
+      const args = resume === 'batch' ? {resumeBatch: batch} : {tasks: [{ownerId: 'techne', resumeTask: polish, prompt: 'Use the existing review notes.'}]};
+      const result = await services.execute(tool('Actor', args), context);
+      assert.equal(result.isError, false, result.text);
+    } else if (context.ownerId !== 'logox') executions.push({activityId: context.activityId, prompt});
+    context.say('Done.');
+  });
+  try {
+    await f.ensemble.dispatch('logox', 'Dispatch the pipeline', 'direct').done;
+    await started.promise;
+    assert.equal(f.ensemble.cancelActor('kalon', 'activity').success, true);
+    await idle(f.ensemble);
+    assert.equal(f.store.activities.get('s', polish)?.status, 'paused');
+    const failure = f.services.deliveries.snapshot().find(item => item.sourceActivityId === blocker && item.kind === 'failure')?.text ?? '';
+    assert.ok(failure.includes(`techne · Polish (${polish})`));
+    assert.ok(failure.includes(`Actor({"resumeBatch":"${batch}"})`));
+    assert.ok(failure.includes(`"resumeTask":"${polish}"`));
+    assert.ok(failure.includes(`CancelActor({"actor":"techne","scope":"activity","activity_id":"${polish}"`));
+    await f.ensemble.dispatch('logox', 'Resume after cancellation', 'direct').done;
+    await idle(f.ensemble);
+    assert.deepEqual(executions.map(run => run.activityId), [polish]);
+    assert.match(executions[0]!.prompt, /prerequisite ended without completing/);
+    if (resume === 'task') assert.match(executions[0]!.prompt, /Use the existing review notes/);
+    const saved = await f.journal.activeTasks('s');
+    assert.equal(saved.find(task => task.activityId === polish)?.status, 'completed');
+    for (const id of [discarded, optional]) assert.equal(saved.find(task => task.activityId === id)?.status, 'cancelled');
   } finally {await f.close();}
 });
 

@@ -238,8 +238,8 @@ test('notification line shows exactly one thing: notice over hover over hints, a
 const actor = (id: string, status: string, activityId = id + '-1') => ({sessionId: 's', activityId, ownerId: id, kind: 'actor', status});
 const roles = {kalon: {symbol: '✦', name: 'Kalon', title: '', color: '#e8a8dc'}, techne: {symbol: '◇', name: 'Techne', title: '', color: '#e5b567'}, aletheia: {symbol: '◎', name: 'Aletheia', title: '', color: '#7fc8a9'}};
 
-test('pills show every non-idle state with its own glyph and vanish when idle', () => {
-  const states = [['running', undefined], ['queued', '◷'], ['paused', '‖'], ['waiting_input', '?']] as const;
+test('pills show live activity states with their own glyphs and vanish when idle', () => {
+  const states = [['running', undefined], ['queued', '◷'], ['waiting_input', '?']] as const;
   for (const [state, glyph] of states) {
     const [pill] = computeActivePills([actor('kalon', state)], 's', roles, 0, 100, ['kalon']);
     assert.ok(pill, state);
@@ -250,6 +250,9 @@ test('pills show every non-idle state with its own glyph and vanish when idle', 
   assert.equal(approval!.icon, '!');
   assert.equal(approval!.state, 'approval');
   assert.deepEqual(computeActivePills([actor('kalon', 'completed'), actor('techne', 'cancelled')], 's', roles, 0, 100), []);
+  assert.deepEqual(computeActivePills([actor('techne', 'paused')], 's', roles, 0, 100), []);
+  const [working] = computeActivePills([actor('techne', 'paused'), actor('techne', 'queued', 'actual-work')], 's', roles, 0, 100);
+  assert.equal(working?.id, 'actual-work');
   assert.deepEqual(computeActivePills([{...actor('kalon', 'running'), kind: 'anamnesis'}], 's', roles, 0, 100), []);
   assert.deepEqual(computeActivePills([actor('logox', 'running')], 's', roles, 0, 100), []);
 });

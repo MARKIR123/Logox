@@ -99,7 +99,7 @@ export function directorFacts(snapshot: RuntimeSnapshot, context: {ownerId: stri
   const tasks = snapshot.activities.filter(activity => !isDirector(activity.ownerId) && activity.inputKind === 'director' &&
     (!['completed', 'failed', 'cancelled'].includes(activity.status) || activity.rootActivityId === root || related.has(activity.activityId)));
   if (!tasks.length && !deliveries.some(item => isDirector(item.ownerId) && item.status === 'pending' && !item.targetActivityId)) return undefined;
-  const rank = (activity: Activity) => ['running', 'waiting_input'].includes(activity.status) ? 0 : ['queued', 'paused'].includes(activity.status) ? 1 : 2;
+  const rank = (activity: Activity) => ['running', 'waiting_input'].includes(activity.status) ? 0 : activity.status === 'queued' ? 1 : activity.status === 'paused' ? 2 : 3;
   tasks.sort((a, b) => rank(a) - rank(b));
   const progress = heldProgress(snapshot, deliveries);
   return {tasks: tasks.slice(0, 8).map(activityFacts), additionalTasks: Math.max(0, tasks.length - 8), ...(progress ? {progress} : {})};
