@@ -33,7 +33,7 @@ export function planRestart(tasks: readonly TaskCheckpoint[], isActor: (ownerId:
 export interface RestartDependencies {
   /** Unfinished blockers a restart interrupted (activity id to owner): restored tasks wait for them until the Director resumes them. */
   interrupted: Map<string, string>;
-  /** Blockers that ended badly before the restart: their outcome is included if the Director releases their dependents. */
+  /** Blockers that ended badly before the restart: retained so release uses the same dependency rules as live work. */
   ended: Map<string, {ownerId: string; status: RoundStatus; title: string; text: string}>;
 }
 /** Classifies what the restored tasks wait for; `all` holds the checkpoints after the interrupted ones were rewritten. */

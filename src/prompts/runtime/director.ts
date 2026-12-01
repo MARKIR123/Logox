@@ -28,7 +28,7 @@ export function pausedBatchesHint(batches: ReadonlyArray<{id: string; interrupte
 export function directorPausedTasks(tasks: readonly {ownerId: string; activityId: string; batchId?: string | undefined; title: string; taskTitle?: string | undefined}[]): string {
   const batches = [...new Set(tasks.flatMap(task => task.batchId ? [task.batchId] : []))];
   return [
-    'Dependent work remains paused. Resume only if the remaining work can proceed with the available inputs.',
+    'Dependent work remains paused. Resume failed or restart-interrupted prerequisites before resuming a batch. If one task can already proceed with the available inputs, resume that task with instructions.',
     ...batches.map(batch => `Resume batch: Actor(${JSON.stringify({resumeBatch: batch})})`),
     ...tasks.map(task => {
       const resume = {tasks: [{ownerId: task.ownerId, resumeTask: task.activityId, prompt: 'Continue using the available inputs. Report any missing input.'}]};

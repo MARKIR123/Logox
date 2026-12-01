@@ -124,7 +124,7 @@ interface QueuedTask<Id extends string> extends Task<Id> {
   /** A dependency failed or was stopped: the task is being cancelled and never runs. */
   doomed?: boolean;
   dependenciesReleased?: boolean;
-  resumedByDirector?: boolean;
+  resume?: 'task' | 'batch';
 }
 /** A teammate-message activity's title: the message summary from its `[Message from X · summary]` header, else the task title. */
 function asideTitle(prompt: string, origin: TaskOrigin): string | undefined {
@@ -368,7 +368,7 @@ export class EnsembleRuntime<Id extends string> {
     const task = this.queue.find(task => task.activityId === activityId);
     if (!task || task.doomed || this.store.activities.get(this.sessionId, activityId)?.status !== 'paused') return false;
     task.prompt = resumePausedPrompt(task.prompt, request);
-    this.requeuePaused(task);
+    this.requeuePaused(task, 'task');
     this.pump();
     return true;
   }
@@ -381,12 +381,12 @@ export class EnsembleRuntime<Id extends string> {
         queueMicrotask(() => {this.cancel(task.activityId, 'director_cancel', `Not started: the task it waited for (${this.interrupted.get(lost)}, ${lost}) was interrupted by a restart.`);});
         continue;
       }
-      this.requeuePaused(task);
+      this.requeuePaused(task, 'batch');
     }
     this.pump();
   }
-  private requeuePaused(task: QueuedTask<Id>): void {
-    task.resumedByDirector = true;
+  private requeuePaused(task: QueuedTask<Id>, resume: 'task' | 'batch'): void {
+    task.resume = resume;
     this.store.activities.update(this.sessionId, task.activityId, {status: 'queued', stage: this.waitingStage(task.origin.after) ?? 'Waiting to enter'});
     task.ready = this.trackWrite(task.ready.then(() => this.checkpoint(task, 'queued')));
     void task.ready.catch(() => {});
@@ -487,14 +487,15 @@ export class EnsembleRuntime<Id extends string> {
     }
     task.dependenciesReleased = true;
     const reports = after.flatMap(id => {const done = this.finished.get(id); return done ? [{id, ...done}] : [];});
-    const failed = reports.find(report => report.status !== 'completed');
-    if (failed && !task.resumedByDirector) {
+    // A batch can continue after a stopped prerequisite. A failed prerequisite needs a continuation or explicit instructions for this task.
+    const blocked = reports.find(report => report.status !== 'completed' && (!task.resume || task.resume === 'batch' && report.status === 'failed'));
+    if (blocked) {
       task.doomed = true;
-      queueMicrotask(() => {this.cancel(task.activityId, 'director_cancel', `Not started: the task it waited for (${failed.ownerId}, ${failed.id}) ${failed.status === 'failed' ? 'failed' : 'was stopped'}.`);});
+      queueMicrotask(() => {this.cancel(task.activityId, 'director_cancel', `Not started: the task it waited for (${blocked.ownerId}, ${blocked.id}) ${blocked.status === 'failed' ? 'failed' : 'was stopped'}.`);});
       return true;
     }
     if (reports.length) {
-      task.prompt = [...(failed ? [RESUMED_AFTER_STOP] : []), DEPENDENCY_REPORTS_HEADER,
+      task.prompt = [...(reports.some(report => report.status !== 'completed') ? [RESUMED_AFTER_STOP] : []), DEPENDENCY_REPORTS_HEADER,
         reports.map(report => `[${report.ownerId} · ${report.title || report.id}${report.status === 'completed' ? '' : ' · ' + report.status}]\n${report.text.slice(0, DEPENDENCY_REPORT_LIMIT)}`).join('\n\n'), task.prompt].join('\n\n');
     }
     this.store.activities.update(this.sessionId, task.activityId, {stage: 'Waiting to enter'});
