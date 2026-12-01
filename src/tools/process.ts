@@ -1,6 +1,7 @@
 import {spawn, type ChildProcess} from 'node:child_process';
 import {appendFileSync, closeSync, mkdirSync, openSync, readSync, fstatSync, writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
+import {chunkDecoder} from './stream-decoding.js';
 
 export interface ProcessResult {code: number; stdout: string; stderr: string; /** Set when the command ran past `autoBackground.afterMs` and was moved to the background: the process is still running as this job. */ background?: BackgroundJob}
 
@@ -155,11 +156,10 @@ export function runProcess(
       child.once('close', () => unregister?.());
     }
 
-    child.stdout?.setEncoding('utf8');
-    child.stderr?.setEncoding('utf8');
-
-    const onStdout = (data: string) => {
+    const decodeOut = chunkDecoder(), decodeErr = chunkDecoder();
+    const onStdout = (chunk: Buffer | string) => {
       if (limited) return;
+      const data = decodeOut(chunk);
       stdout = bounded(stdout, data);
       if (!onLine) return;
       lineBuffer += data;
@@ -183,7 +183,7 @@ export function runProcess(
         }
       }
     };
-    const onStderr = (data: string) => {stderr = bounded(stderr, data);};
+    const onStderr = (chunk: Buffer | string) => {stderr = bounded(stderr, decodeErr(chunk));};
     child.stdout?.on('data', onStdout);
     child.stderr?.on('data', onStderr);
 
@@ -369,8 +369,8 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     appendLog(log, data);
   };
   if (initial) collect(initial);
-  child.stdout?.setEncoding('utf8'); child.stderr?.setEncoding('utf8');
-  child.stdout?.on('data', collect); child.stderr?.on('data', collect);
+  const decodeOut = chunkDecoder(), decodeErr = chunkDecoder();
+  child.stdout?.on('data', (chunk: Buffer | string) => collect(decodeOut(chunk))); child.stderr?.on('data', (chunk: Buffer | string) => collect(decodeErr(chunk)));
   let stallTimer: ReturnType<typeof setInterval> | undefined;
   let finished = false;
   const finish = (code: number | null) => {
