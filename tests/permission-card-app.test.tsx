@@ -40,24 +40,24 @@ test('审批卡渲染：头部、$ 命令、风险行与模式、四个选项和
   assert.match(shown, /Allow once\s+y/); assert.match(shown, /for this session\s+s/); assert.match(shown, /in this project\s+a/); assert.match(shown, /Deny and tell Techne why…\s+n/);
 });
 
-test('单键快捷键：y 允许一次，s 会话授权，a 项目授权；Enter 确认当前选项', {timeout: 8000}, async () => {
+test('单键快捷键：显式聚焦后 y 允许一次，s 会话授权，a 项目授权；自动聚焦直接 ↓ + Enter 确认', {timeout: 8000}, async () => {
   for (const [shortcut, decision] of [['y', 'allow_once'], ['s', 'allow_session'], ['a', 'allow_project']] as const) {
-    const outcome = await run(async key => {await key(shortcut);});
+    const outcome = await run(async key => {await key('\t'); await key(shortcut);});
     assert.ok(outcome?.status === 'answered' && outcome.response.kind === 'permission' && outcome.response.decision === decision, shortcut);
   }
   const enter = await run(async key => {await key('\x1b[B'); await key('\r');});
   assert.ok(enter?.status === 'answered' && enter.response.kind === 'permission' && enter.response.decision === 'allow_session', '↓ 后 Enter');
 });
 
-test('拒绝说明：n 打开单行说明，Esc 返回，Enter 发送并带上说明；空说明直接拒绝', {timeout: 8000}, async () => {
+test('拒绝说明：显式聚焦后 n 打开单行说明，Esc 返回，Enter 发送并带上说明；空说明直接拒绝', {timeout: 8000}, async () => {
   let opened = '';
   const outcome = await run(async (key, screen) => {
-    await key('n'); opened = screen();
+    await key('\t'); await key('n'); opened = screen();
     await key('\x1b'); await key('n'); await key('先跑测试'); await key('\r');
   });
   assert.match(opened, /Tell Techne why/);
   assert.ok(outcome?.status === 'answered' && outcome.response.kind === 'permission' && outcome.response.decision === 'deny' && outcome.response.note === '先跑测试');
-  const bare = await run(async key => {await key('n'); await key('\r');});
+  const bare = await run(async key => {await key('\t'); await key('n'); await key('\r');});
   assert.ok(bare?.status === 'answered' && bare.response.kind === 'permission' && bare.response.decision === 'deny' && bare.response.note === undefined);
 });
 
@@ -191,4 +191,87 @@ test('multiple pending approvals: oldest auto-focuses first, count shows, and �
     const out1 = await Promise.race([first.result, delay(500).then(() => undefined)]);
     assert.ok(out1?.status === 'answered' && out1.response.kind === 'permission' && out1.response.decision === 'allow_once', 'remaining approval auto-focused and answered');
   } finally {await f.close();}
+});
+
+test('auto-focused approval keeps y/s/a/n off: typing "yes" or "now" goes to composer and defers, hint omits shortcuts, Enter still confirms', {timeout: 15000}, async () => {
+  const openShell = (store: RuntimeStore) => {
+    store.activities.create({sessionId: 's', activityId: 'a-techne', ownerId: 'techne', kind: 'actor', title: 'Build', taskTitle: 'Build', status: 'waiting_input', stage: 'Awaiting approval', detail: ''});
+    store.message('s', 'techne', 'assistant', 'Running build', {activityId: 'a-techne'});
+    return store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a-techne', ownerId: 'techne', title: 'Allow shell?', tool: 'shell',
+      arguments: {command: 'npm test'}, reason: 'runs tests', mode: 'auto',
+      suggestion: {tool: 'shell', pattern: 'npm test', label: 'npm test *'}});
+  };
+  // 1. Typing "yes" (starting with 'y') goes to the composer instead of approving.
+  const f1 = await mountStage(store => {openShell(store);});
+  try {
+    assert.match(f1.screen(), /↑↓ choose · Enter confirm · Esc later/, 'auto-focused hint omits shortcuts');
+    assert.doesNotMatch(f1.screen(), /y s a n shortcuts/, 'shortcuts are not advertised while auto-focused');
+    for (const ch of ['y', 'e', 's']) await f1.key(ch);
+    assert.match(f1.screen(), /❯ yes/, 'typing "yes" while auto-focused lands in composer');
+    assert.equal(f1.store.getSnapshot().interactions[0]!.status, 'pending', 'approval stays pending');
+  } finally {await f1.close();}
+  // 2. Typing "now" (starting with 'n') goes to the composer instead of opening deny.
+  const f2 = await mountStage(store => {openShell(store);});
+  try {
+    for (const ch of ['n', 'o', 'w']) await f2.key(ch);
+    assert.match(f2.screen(), /❯ now/, 'typing "now" while auto-focused lands in composer');
+    assert.doesNotMatch(f2.screen(), /Tell Techne why/, 'deny note did not open');
+    assert.equal(f2.store.getSnapshot().interactions[0]!.status, 'pending', 'approval stays pending');
+  } finally {await f2.close();}
+  // 3. Direct Enter while auto-focused still confirms immediately.
+  let ticket3!: ReturnType<RuntimeStore['interactions']['open']>;
+  const f3 = await mountStage(store => {ticket3 = openShell(store);});
+  try {
+    await f3.key('\r');
+    const out = await Promise.race([ticket3.result, delay(500).then(() => undefined)]);
+    assert.ok(out?.status === 'answered' && out.response.kind === 'permission' && out.response.decision === 'allow_once');
+  } finally {await f3.close();}
+});
+
+test('explicit focus (Tab, ↑/↓, card click, pill/notification click, Ctrl+P) enables y/s/a/n shortcuts and updates the hint line', {timeout: 20000}, async () => {
+  const openShell = (store: RuntimeStore) => {
+    store.activities.create({sessionId: 's', activityId: 'a-techne', ownerId: 'techne', kind: 'actor', title: 'Build', taskTitle: 'Build', status: 'waiting_input', stage: 'Awaiting approval', detail: ''});
+    store.message('s', 'techne', 'assistant', 'Running build', {activityId: 'a-techne'});
+    return store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a-techne', ownerId: 'techne', title: 'Allow shell?', tool: 'shell',
+      arguments: {command: 'npm test'}, reason: 'runs tests', mode: 'auto',
+      suggestion: {tool: 'shell', pattern: 'npm test', label: 'npm test *'}});
+  };
+  // 1. Pressing ↓ on an auto-focused approval enables shortcuts and updates the hint.
+  let t1!: ReturnType<RuntimeStore['interactions']['open']>;
+  const f1 = await mountStage(store => {t1 = openShell(store);});
+  try {
+    assert.doesNotMatch(f1.screen(), /y s a n shortcuts/);
+    await f1.key('\x1b[B');
+    assert.match(f1.screen(), /↑↓ choose · Enter confirm · y s a n shortcuts · Esc later/, '↓ activates shortcuts and updates hint');
+    await f1.key('s');
+    const out = await Promise.race([t1.result, delay(500).then(() => undefined)]);
+    assert.ok(out?.status === 'answered' && out.response.kind === 'permission' && out.response.decision === 'allow_session');
+  } finally {await f1.close();}
+  // 2. Pressing Tab on an auto-focused approval enables shortcuts without leaving the approval.
+  let t2!: ReturnType<RuntimeStore['interactions']['open']>;
+  const f2 = await mountStage(store => {t2 = openShell(store);});
+  try {
+    await f2.key('\t');
+    assert.match(f2.screen(), /y s a n shortcuts/, 'Tab activates shortcuts on auto-focused approval');
+    await f2.key('a');
+    const out = await Promise.race([t2.result, delay(500).then(() => undefined)]);
+    assert.ok(out?.status === 'answered' && out.response.kind === 'permission' && out.response.decision === 'allow_project');
+  } finally {await f2.close();}
+  // 3. Clicking the card (or Ctrl+P) after deferring enables shortcuts.
+  let t3!: ReturnType<RuntimeStore['interactions']['open']>;
+  const f3 = await mountStage(store => {t3 = openShell(store);});
+  try {
+    await f3.key('\x1b');
+    assert.doesNotMatch(f3.screen(), /y s a n shortcuts/);
+    await f3.key('\x10'); // Ctrl+P
+    assert.match(f3.screen(), /y s a n shortcuts/, 'Ctrl+P enables shortcuts');
+    await f3.key('\x1b');
+    const targetRow = f3.output.lines.findIndex(line => line.includes('$ npm test'));
+    assert.ok(targetRow >= 0);
+    await f3.click(f3.output.lines[targetRow]!.indexOf('$ npm test') + 1, targetRow);
+    assert.match(f3.screen(), /y s a n shortcuts/, 'clicking the approval card enables shortcuts');
+    await f3.key('y');
+    const out = await Promise.race([t3.result, delay(500).then(() => undefined)]);
+    assert.ok(out?.status === 'answered' && out.response.kind === 'permission' && out.response.decision === 'allow_once');
+  } finally {await f3.close();}
 });

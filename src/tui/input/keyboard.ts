@@ -96,6 +96,10 @@ export function useKeyboard(ctx: ShellContext): void {
       }
     }
     if (key.tab) {
+      if (!demoScene && !key.shift && focus === 'question' && request?.kind === 'permission' && !ctx.approvalExplicit) {
+        ctx.focusRequest(request);
+        return;
+      }
       if (stage) {
         const stops = [...new Set(messageRows.flatMap(row => (row as SceneRow).controls?.filter(item => !item.disabled).flatMap(item => item.action.foldId ? [item.action.foldId] : []) ?? []))];
         const targets = ['input', ...pending.map(item => 'question:' + item.requestId), ...stops.map(id => 'stop:' + id), ...(pending.length || stops.length ? [] : ['timeline']), ...(planSidebar.docked ? ['plan'] : [])];
@@ -206,7 +210,7 @@ export function useKeyboard(ctx: ShellContext): void {
           ctx.focusRequest(next);
           return;
         }
-        if (!key.ctrl && !key.meta && input.length === 1) {
+        if (ctx.approvalExplicit && !key.ctrl && !key.meta && input.length === 1) {
           const at = optionIndex(approvalModel(request, actorNameOf(request)), input.toLowerCase());
           const option = approvalModel(request, actorNameOf(request)).options[at];
           if (option) {choosePermission(request, option.id); return;}
@@ -309,6 +313,7 @@ export function useKeyboard(ctx: ShellContext): void {
       }
     }
     if ((!inlineRequest || stage) && focus === 'question' && request && response && (key.upArrow || key.downArrow)) {
+      if (request.kind === 'permission' && !response.noting) ctx.setApprovalExplicit(true);
       changeResponse(current => request.kind === 'permission'
         ? current.noting ? current : (() => {
           const count = approvalModel(request, '').options.length;

@@ -201,6 +201,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const clearSelection = () => {contentSelection.current = null; gesture.current = null; stopEdgeScroll(); presentReading();};
   useEffect(() => () => stopEdgeScroll(), []);
   const [focus, setFocus] = useState<'input' | 'question' | 'stop' | 'plan'>('input');
+  const [approvalExplicit, setApprovalExplicit] = useState(false);
   const [composerBlurred, setComposerBlurred] = useState(false);
   const keepTimeline = useRef(false);
   useEffect(() => {if (focus === 'input') {if (keepTimeline.current) keepTimeline.current = false; else setComposerBlurred(false);}}, [focus]);
@@ -306,9 +307,10 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     if (demoScene) return buildDemoSceneRows(scene, timelineWidth, hoveredFoldId);
     if (stage) return buildStageRows(deferredSnapshot, sessionId, currentView, timelineWidth, sceneUi.folds, hoveredFoldId, responses, roles,
       {stopping, focusedStop: focus === 'stop' ? focusedStop : '', hoveredStop,
-        focusedQuestionId: dockQuestion ? request.requestId : ''});
+        focusedQuestionId: dockQuestion ? request.requestId : '',
+        activeShortcutsId: focus === 'question' && approvalExplicit && request?.kind === 'permission' ? request.requestId : ''});
     return timelineRows(visibleMessages, timelineWidth);
-  }, [themeVersion, demoScene, stage, responses, deferredSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, timelineWidth, hoveredFoldId, roles, stopping, focusedStop, focus === 'stop', hoveredStop, request, dockQuestion]);
+  }, [themeVersion, demoScene, stage, responses, deferredSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, timelineWidth, hoveredFoldId, roles, stopping, focusedStop, focus === 'stop', focus === 'question', approvalExplicit, hoveredStop, request, dockQuestion]);
 
   const foldIds = [...new Set(messageRows.flatMap(row => (row as SceneRow).action?.foldId ? [(row as SceneRow).action!.foldId!] : []))];
   const foldActivityId = (id: string | undefined) => {
@@ -468,15 +470,17 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     x: Math.min(width - 1, promptWidth + inputLayout.cursorColumn),
     y: inputY + inputLayout.cursorRow - inputView.start,
   } : undefined);
-  useEffect(() => { if (!request) {setFocus('input'); setEditingCustom(false);} }, [request]);
+  useEffect(() => { if (!request) {setFocus('input'); setEditingCustom(false); setApprovalExplicit(false);} }, [request]);
   const deferredApprovals = useRef(new Set<string>());
   const deferApproval = (requestId?: string) => {
+    setApprovalExplicit(false);
     if (requestId) deferredApprovals.current.add(requestId);
     else for (const item of pending) if (item.kind === 'permission') deferredApprovals.current.add(item.requestId);
   };
   const focusRequest = (target: (typeof pending)[number]) => {
     deferredApprovals.current.delete(target.requestId);
     setSelectedRequestId(target.requestId);
+    setApprovalExplicit(target.kind === 'permission');
     setFocus('question');
     setDetailOffset(0);
     setScene(previous => ({...previous, folds: {...previous.folds, [target.activityId]: true, [target.requestId]: true}}));
@@ -490,6 +494,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     const next = pending.find(item => item.kind === 'permission' && !deferredApprovals.current.has(item.requestId));
     if (!next) return;
     setSelectedRequestId(next.requestId);
+    setApprovalExplicit(false);
     setFocus('question');
     setDetailOffset(0);
   }, [demoScene, loginState, surface, composerExpanded, editingCustom, focus, composerBlurred, draft.text, pending]);
@@ -591,7 +596,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldIds, foldActivityId, cardCursor,
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
-    interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, actorNameOf, confirmScenePermission,
+    interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, approvalExplicit, setApprovalExplicit, actorNameOf, confirmScenePermission,
     confirmSceneStyle, draft, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY,
     inputHeight, promptWidth, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, setPendingHover, atExpandButton,
     setExpandHovered, menuHeight, suggestions, suggestionIndex, query, setCompletion, moveSuggestion, complete, stopActor, cancelledInputs,
@@ -638,7 +643,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
       setFocus={setFocus} changeResponse={changeResponse}/>}
     {!questionPanel && !stage && (!demoScene || !inlineRequest) && request && response && questionHeight > 0 && <Box height={questionHeight} flexShrink={0} overflow="hidden" contentOffsetY={detailStart} flexDirection="column">
       <Box ref={detailRef} flexDirection="column" flexShrink={0}>
-        <InteractionCard request={request} draft={response} focused={focus === 'question'} height={questionHeight}
+        <InteractionCard request={request} draft={response} focused={focus === 'question'} shortcuts={approvalExplicit} height={questionHeight}
           {...(approvalPosition ? {pendingIndex: approvalPosition.index, pendingCount: approvalPosition.total} : {})}/>
       </Box>
     </Box>}

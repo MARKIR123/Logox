@@ -39,6 +39,7 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
         ? {...current, selected: Number(act.value), error: ''}
         : reduceResponse(clicked, current, {kind: 'select', index: Number(act.value)})};
     }); setFocus('question');
+    if (clicked.kind === 'permission') ctx.setApprovalExplicit(true);
     // A click on an approval option is deliberate: it answers (Deny opens the note first).
     const option = clicked.kind === 'permission' ? approvalModel(clicked, actorNameOf(clicked)).options[Number(act.value)] : undefined;
     if (option) choosePermission(clicked, option.id);}

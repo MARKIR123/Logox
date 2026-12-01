@@ -74,8 +74,8 @@ export function targetSegments(model: ApprovalModel): ApprovalSegment[] {
 }
 export const approvalStatus = (multi?: {readonly index: number; readonly total: number}) =>
   multi && multi.total > 1 ? `Awaiting approval · ${multi.index + 1}/${multi.total}` : 'Awaiting approval';
-export const approvalHint = (noting: boolean, options?: readonly ApprovalOption[], multi?: {readonly index: number; readonly total: number}) =>
+export const approvalHint = (noting: boolean, options?: readonly ApprovalOption[], multi?: {readonly index: number; readonly total: number}, shortcuts = true) =>
   noting ? 'Type why · Enter send denial · Esc back'
-    : `↑↓ choose · Enter confirm · ${options ? options.map(option => option.key).join(' ') : 'y s a n'} shortcuts${multi && multi.total > 1 ? ` · ←→ switch (${multi.index + 1}/${multi.total})` : ''} · Esc later`;
+    : `↑↓ choose · Enter confirm${shortcuts ? ` · ${options ? options.map(option => option.key).join(' ') : 'y s a n'} shortcuts` : ''}${multi && multi.total > 1 ? ` · ←→ switch (${multi.index + 1}/${multi.total})` : ''} · Esc later`;
 export const noteSegments = (actorName: string, text: string): ApprovalSegment[] => [
   {text: 'Tell ' + actorName + ' why › ', color: palette.muted}, {text: text, color: palette.fg}, {text: '▌', color: palette.accent}];

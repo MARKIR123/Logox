@@ -38,7 +38,7 @@ import type {ActorActivityContext} from '../../tools/orchestration/ActorTool/UI.
 const THOUGHT_MARK = '∴ ';
 interface ThinkingEntry {readonly item: Message; readonly request: ThinkingRequest}
 
-export interface StageControls {readonly stopping?: ReadonlySet<string>; readonly focusedStop?: string; readonly hoveredStop?: string; readonly focusedQuestionId?: string}
+export interface StageControls {readonly stopping?: ReadonlySet<string>; readonly focusedStop?: string; readonly hoveredStop?: string; readonly focusedQuestionId?: string; readonly activeShortcutsId?: string}
 
 const statuses: Record<string, string> = {
   queued: 'Queued', running: 'Running', waiting_input: 'Awaiting answer', completed: 'Completed',
@@ -377,6 +377,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     builder.pushBlank(rail, frame, focusAction);
     if (draft.error) builder.pushProse(request.requestId + '-error', draft.error, rail, 'body', frame, focusAction, palette.error);
+    const shortcutsLive = controls.activeShortcutsId === request.requestId;
     if (multi) {
       const prevText = '‹ Prev', countText = ` ${multi.index + 1}/${multi.total} `, nextText = 'Next ›', sep = ' · ';
       const hintRowAt = builder.rows.length;
@@ -385,7 +386,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         {text: countText, color: palette.muted},
         {text: nextText, color: accent, bold: true},
         {text: sep, color: faintColor()},
-        {text: approvalHint(draft.noting === true, model.options, multi), color: faintColor()},
+        {text: approvalHint(draft.noting === true, model.options, multi, shortcutsLive), color: faintColor()},
       ], frame, focusAction);
       const row = builder.rows[hintRowAt];
       if (row) {
@@ -398,7 +399,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         ]};
       }
     } else {
-      builder.pushProse(request.requestId + '-confirm', approvalHint(draft.noting === true, model.options), rail, 'body', frame, focusAction, faintColor());
+      builder.pushProse(request.requestId + '-confirm', approvalHint(draft.noting === true, model.options, undefined, shortcutsLive), rail, 'body', frame, focusAction, faintColor());
     }
     builder.pushBlank(rail, frame, focusAction);
     // Every non-option row on a pending approval card focuses it and never folds the card or its parent actor card.
