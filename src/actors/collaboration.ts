@@ -1,6 +1,9 @@
 import {isDirector} from '../runtime/director-id.js';
 import {randomUUID} from 'node:crypto';
 import {sendMessageSchema, sendMessageTool} from '../tools/coordination/SendMessageTool/SendMessageTool.js';
+import {ASK_AFTER_REFUSED, ASK_WITHDRAWN} from '../tools/coordination/SendMessageTool/prompt.js';
+import {askWaitsForAsker} from '../runtime/asks.js';
+import type {RuntimeSnapshot} from '../runtime/contracts.js';
 import {normalizeToolInput} from '../tools/normalize.js';
 import type {ActorContext, TaskHandle, TaskOrigin} from './ensemble.js';
 import type {ToolCall, ToolDefinition, ModelMessage} from '../runtime/messages.js';
@@ -17,6 +20,7 @@ export interface CollaborationOptions {
   interrupt?: ((targetOwnerId: string, message: string, source: string, summary?: string) => boolean) | undefined;
   deliverToCompletedPeer?: ((targetOwnerId: string, message: string, source: string, summary: string | undefined, context: ActorContext) => Promise<boolean> | boolean) | undefined;
   hasOnStageActivity?: ((targetOwnerId: string, context: ActorContext) => boolean) | undefined;
+  getSnapshot?: (() => RuntimeSnapshot) | undefined;
   projectDir?: string | undefined;
   members?: (() => string[]) | undefined;
   coordinate?(callId: string, message: string, summary: string | undefined, context: ActorContext): Promise<void>;
@@ -40,9 +44,17 @@ export class Collaboration {
         const to = sendInput.to;
         const isBroadcast = to.toLowerCase() === 'all';
         const asking = sendInput.type === 'ask';
+        if (sendInput.type === 'withdraw') {
+          if (isBroadcast) throw new Error('Withdraw questions for one recipient at a time.');
+          return {role: 'tool' as const, callId: call.id, name: call.name, text: ASK_WITHDRAWN, isError: false};
+        }
         if (asking) {
           if (isBroadcast) throw new Error('An ask needs one recipient who owes the answer; use inform for `all`.');
           if (to === context.ownerId) throw new Error('You cannot ask yourself.');
+          if (!isDirector(context.ownerId) && !isDirector(to) &&
+            askWaitsForAsker(this.options.getSnapshot?.().activities ?? [], context.sessionId, context.activityId, to)) {
+            throw new Error(ASK_AFTER_REFUSED);
+          }
           if (!isDirector(to) && this.options.member(to) && !this.options.getActiveTask?.(to) && this.options.hasOnStageActivity && !this.options.hasOnStageActivity(to, context)) {
             throw new Error(`${to} has not been dispatched, so nobody would answer. Ask Director (logox) instead.`);
           }

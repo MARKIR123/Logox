@@ -189,6 +189,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
             const result = diagnoseToolError(call, rawResult);
             const sent = (canonicalToolName(call.name) ?? call.name) === 'SendMessage' && !result.isError ? sendMessageSchema.safeParse(normalizeToolInput('SendMessage', JSON.parse(call.arguments))) : undefined;
             if (sent?.success && sent.data.type === 'reply') run.asks.answer(context.sessionId, context.ownerId, sent.data.to);
+            if (sent?.success && sent.data.type === 'withdraw') run.asks.withdraw(context.activityId, sent.data.to);
             if (sent?.success && sent.data.type === 'ask') {
               run.asks.open({sessionId: context.sessionId, from: context.ownerId, fromActivityId: context.activityId, to: sent.data.to,
                 label: (sent.data.summary || sent.data.message).replace(/\s+/g, ' ').slice(0, 120)});

@@ -11,6 +11,7 @@ export interface FailedToolReport {
 
 /** Sent to the asker chosen to break a cycle of actors waiting on each other. */
 export const ASK_DEADLOCK_RELEASED = 'You and the teammate you asked are waiting on each other, so your question was closed to break the deadlock. Do not wait for that answer. Answer what you have been asked with type "reply", stating what you assumed, then continue.';
+export const ASK_AFTER_RELEASED = 'The teammate you asked can start only after this task ends, so your question was closed. Put the request in your report or handoff, send an inform, or ask the Director.';
 
 export function askRecipientEnded(recipient: string): string {
   return `${recipient} ended its work without replying to your question, so stop waiting for it and continue. Check what they left, or ask Director if you still need the answer.`;

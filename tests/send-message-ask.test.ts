@@ -231,3 +231,55 @@ test('an ask wakes a completed teammate; an inform to one stays passive', async 
   assert.equal((await informed.send('kalon', 'inform')).isError, false);
   assert.equal(informed.enqueued.length, 0);
 });
+
+test('an ask is refused before delivery when the recipient is queued after the asker, including transitively', async () => {
+  const store = new RuntimeStore();
+  const add = (ownerId: string, activityId: string, status: 'queued' | 'paused' | 'running', after: string[] = []) =>
+    store.activities.create({sessionId: 's', activityId, ownerId, kind: 'actor', title: activityId, status, stage: '', detail: '', inputKind: 'director', after});
+  add('kalon', 'review', 'running');
+  add('aletheia', 'audit', 'queued', ['review']);
+  add('techne', 'polish', 'paused', ['audit']);
+  let enqueued = 0;
+  const cooperate = new Collaboration({sessionId: 's', journal: {collaborations: async () => [], saveCollaborations: async () => {}} as unknown as Journal,
+    member: () => true, hasOnStageActivity: () => true, getSnapshot: () => store.getSnapshot(),
+    enqueue: () => {enqueued++; return {activityId: 'new', done: Promise.resolve(), cancel() {}};}});
+  const context = {sessionId: 's', activityId: 'review', ownerId: 'kalon', signal: new AbortController().signal} as ActorContext;
+  for (const recipient of ['aletheia', 'techne']) {
+    const result = await cooperate.execute(send('a', recipient, 'ask'), context);
+    assert.equal(result.isError, true);
+    assert.match(result.text, /start only after this task ends.*report or handoff.*send an inform.*ask the Director/);
+  }
+  assert.equal(enqueued, 0);
+  assert.equal((await cooperate.execute(send('i', 'techne', 'inform'), context)).isError, false);
+  add('techne', 'engine', 'running');
+  assert.equal((await cooperate.execute(send('r', 'techne', 'ask'), context)).isError, false, 'running work can take the question');
+});
+
+test('a parked actor releases an ask when a queued recipient gains a dependency on the asker', async () => {
+  const store = new RuntimeStore(), signal = AbortSignal.timeout(2_000);
+  store.activities.create({sessionId: 's', activityId: 'audit', ownerId: 'aletheia', kind: 'actor', title: 'Audit', status: 'running', stage: '', detail: ''});
+  store.activities.create({sessionId: 's', activityId: 'polish', ownerId: 'techne', kind: 'actor', title: 'Polish', status: 'queued', stage: '', detail: '', inputKind: 'director'});
+  const peer = new PeerWait({store, sessionId: 's', activityId: 'audit', ownerId: 'aletheia', signal, pollMs: 5});
+  const board = asksFor(store);
+  board.open({sessionId: 's', from: 'aletheia', fromActivityId: 'audit', to: 'techne', label: 'Ready?'});
+  const parking = peer.park();
+  assert.equal(board.isParked('s', 'aletheia'), true);
+  store.activities.update('s', 'polish', {after: ['audit']});
+  await parking;
+  assert.match(peer.take()[0]!.text, /starts? only after this task ends.*question was closed/);
+  assert.equal(board.owed('s', 'techne').length, 0);
+});
+
+test('withdraw releases questions from the current activity only, without parking', async () => {
+  const f = await fixture((_request, index) => index === 1 ? tools(send('a', 'kalon', 'ask'))
+    : index === 2 ? tools(send('w', 'kalon', 'withdraw', 'The input is available.')) : closing('Done.'));
+  try {
+    f.peer('kalon');
+    f.board.open({sessionId: 's', from: 'techne', fromActivityId: 'old', to: 'kalon', label: 'Another question'});
+    const task = f.ensemble.dispatch('techne', 'Ask and then withdraw', 'direct');
+    await task.done;
+    assert.equal(f.status(task.activityId), 'completed');
+    assert.equal(f.requests.length, 3);
+    assert.deepEqual(f.board.owed('s', 'kalon').map(ask => ask.fromActivityId), ['old']);
+  } finally {await f.cleanup();}
+});

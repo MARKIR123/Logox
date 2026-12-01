@@ -12,12 +12,13 @@ export interface SendPairing {
   readonly answered?: boolean;
   /** For an unanswered ask: its sender's activity is over and the recipient has nothing running, so no reply is coming. */
   readonly ended?: boolean;
+  readonly withdrawn?: boolean;
 }
 
 export interface SendFacts {
   readonly sender: string;
   readonly to: string;
-  readonly type: 'inform' | 'ask' | 'reply';
+  readonly type: 'inform' | 'ask' | 'reply' | 'withdraw';
   readonly text: string;
 }
 
@@ -28,7 +29,7 @@ export function sendFacts(message: Message): SendFacts | undefined {
   const call = messageToolCall(message);
   if (!call || call.name.toLowerCase() !== 'sendmessage') return undefined;
   const args = callArgs(call);
-  const type = args.type === 'ask' || args.type === 'reply' ? args.type : 'inform';
+  const type = args.type === 'ask' || args.type === 'reply' || args.type === 'withdraw' ? args.type : 'inform';
   return {sender: message.ownerId, to: String(args.to ?? '').toLowerCase(), type, text: typeof args.message === 'string' ? args.message : ''};
 }
 
@@ -48,11 +49,18 @@ export function hiddenFromView(message: Message, view: string): boolean {
  */
 export function pairSendMessages(messages: readonly Message[], activities: readonly Pick<Activity, 'sessionId' | 'activityId' | 'ownerId' | 'status'>[] = []): ReadonlyMap<string, SendPairing> {
   const pairs = new Map<string, SendPairing>();
-  const open: {id: string; from: string; to: string; text: string}[] = [];
+  const open: {id: string; activityId: string | undefined; from: string; to: string; text: string}[] = [];
   for (const message of messages) {
     if (!isSend(message) || failed(message)) continue;
     const facts = sendFacts(message);
     if (!facts) continue;
+    if (facts.type === 'withdraw') {
+      for (const ask of open.filter(ask => ask.activityId === message.activityId && ask.from === facts.sender && ask.to === facts.to)) {
+        pairs.set(ask.id, {...pairs.get(ask.id), withdrawn: true});
+        open.splice(open.indexOf(ask), 1);
+      }
+      continue;
+    }
     const owed = open.filter(ask => ask.from === facts.to && ask.to === facts.sender);
     if (facts.type === 'reply') {
       if (owed.length) {
@@ -65,7 +73,7 @@ export function pairSendMessages(messages: readonly Message[], activities: reado
       continue;
     }
     if (facts.type === 'ask') {
-      open.push({id: message.id, from: facts.sender, to: facts.to, text: facts.text});
+      open.push({id: message.id, activityId: message.activityId, from: facts.sender, to: facts.to, text: facts.text});
       pairs.set(message.id, {answered: false, ...(owed.length ? {question: owed.at(-1)!.text} : {})});
     }
   }

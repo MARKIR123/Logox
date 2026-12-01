@@ -15,17 +15,18 @@ function recipient(call: ToolCall) {
 
 /** `ask · awaiting reply`, `ask · answered`, `ask · no reply`, `inform`, `reply`, or `ask` for a follow-up question; `interrupt` is appended when it cut in. */
 function summaryOf(args: Record<string, unknown>, pairing: SendPairing): string {
-  const type = args.type === 'ask' || args.type === 'reply' ? args.type : 'inform';
-  const base = type === 'ask' && !pairing.question ? `ask · ${pairing.answered ? 'answered' : pairing.ended ? 'no reply' : 'awaiting reply'}` : type;
+  const type = args.type === 'ask' || args.type === 'reply' || args.type === 'withdraw' ? args.type : 'inform';
+  const base = type === 'ask' && pairing.withdrawn ? 'ask · withdrawn' : type === 'ask' && !pairing.question
+    ? `ask · ${pairing.answered ? 'answered' : pairing.ended ? 'no reply' : 'awaiting reply'}` : type;
   return args.mode === 'interrupt' ? base + ' · interrupt' : base;
 }
 
 /** SendMessage view: `Q` and `A` rows for a conversation, the message text for an inform. */
 export function sendMessageView(args: Record<string, unknown>, pairing: SendPairing): ToolView {
-  const type = args.type === 'ask' || args.type === 'reply' ? args.type : 'inform';
+  const type = args.type === 'ask' || args.type === 'reply' || args.type === 'withdraw' ? args.type : 'inform';
   const text = typeof args.message === 'string' ? args.message : '';
   const lines = (width: number): readonly ToolLine[] => {
-    if (type === 'inform') return textLines(text, width, palette.fg);
+    if (type === 'inform' || type === 'withdraw') return textLines(text, width, palette.fg);
     return [
       ...(pairing.question ? labelledLines('Q', pairing.question, width) : []),
       ...(type === 'ask' ? labelledLines('Q', text, width) : labelledLines('A', text, width)),

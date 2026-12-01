@@ -1,8 +1,29 @@
 import {isDirector} from './director-id.js';
 import {randomUUID} from 'node:crypto';
 import type {RuntimeStore} from './store.js';
+import type {Activity} from './contracts.js';
 
-/** An open question from one actor to another: `SendMessage` with `type: 'ask'`. Only `type: 'reply'` closes it. */
+/** The queued assignment that would receive the question can be reached only after the asker ends. */
+export function askWaitsForAsker(activities: readonly Activity[], sessionId: string, asker: string, recipient: string): boolean {
+  const open = activities.filter(activity => activity.sessionId === sessionId &&
+    ['queued', 'paused', 'running', 'waiting_input'].includes(activity.status));
+  const own = open.filter(activity => activity.ownerId === recipient);
+  if (own.some(activity => activity.status === 'running' || activity.status === 'waiting_input')) return false;
+  // Collaboration folds the message into the first queued Director assignment. Older restored activities may lack inputKind.
+  const host = own.find(activity => activity.inputKind === 'director' || !activity.inputKind);
+  const byId = new Map(open.map(activity => [activity.activityId, activity]));
+  const pending = [...host?.after ?? []], visited = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (id === asker) return true;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    pending.push(...byId.get(id)?.after ?? []);
+  }
+  return false;
+}
+
+/** An open question from one actor to another: `SendMessage` with `type: 'ask'`. */
 export interface Ask {
   readonly id: string;
   readonly sessionId: string;
@@ -29,6 +50,10 @@ export class AskBoard {
   /** `responder` sent a final reply to `asker`. */
   answer(sessionId: string, responder: string, asker: string): void {
     this.asks = this.asks.filter(ask => !(ask.sessionId === sessionId && ask.to === responder && ask.from === asker));
+  }
+
+  withdraw(activityId: string, recipient: string): void {
+    this.asks = this.asks.filter(ask => !(ask.fromActivityId === activityId && ask.to === recipient));
   }
 
   /** Questions this actor still has to answer. */

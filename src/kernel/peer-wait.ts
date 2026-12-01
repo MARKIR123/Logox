@@ -1,6 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises';
-import {ASK_DEADLOCK_RELEASED, askRecipientEnded} from '../prompts/runtime/recovery.js';
-import {asksFor, type AskBoard} from '../runtime/asks.js';
+import {ASK_AFTER_RELEASED, ASK_DEADLOCK_RELEASED, askRecipientEnded} from '../prompts/runtime/recovery.js';
+import {asksFor, askWaitsForAsker, type AskBoard} from '../runtime/asks.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {BackgroundBoard} from '../runtime/background-jobs.js';
 import {isDirector} from './director.js';
@@ -50,11 +50,17 @@ export class PeerWait {
   /** Reports and clears what is over. Never waits. */
   take(): readonly PeerWaitNotice[] {
     const notices = this.released.splice(0);
-    const active = this.teammates();
+    const {store, sessionId, ownerId, activityId} = this.env;
+    const activities = store.getSnapshot().activities;
+    const active = activities.filter(activity => activity.sessionId === sessionId && activity.kind === 'actor' &&
+      activity.ownerId !== ownerId && ACTIVE.has(activity.status));
     for (const ask of this.asks) {
       if (ask.ended || !isDirector(ask.to) && !active.some(activity => activity.ownerId === ask.to)) {
         this.board.close(ask.id);
         notices.push({id: ask.id, text: askRecipientEnded(ask.to)});
+      } else if (!isDirector(ask.to) && askWaitsForAsker(activities, sessionId, activityId, ask.to)) {
+        this.board.close(ask.id);
+        notices.push({id: ask.id, text: ASK_AFTER_RELEASED});
       }
     }
     return notices;
@@ -91,9 +97,4 @@ export class PeerWait {
     }
   }
 
-  private teammates() {
-    const {env} = this;
-    return env.store.getSnapshot().activities.filter(activity => activity.sessionId === env.sessionId && activity.kind === 'actor' &&
-      activity.ownerId !== env.ownerId && ACTIVE.has(activity.status));
-  }
 }
