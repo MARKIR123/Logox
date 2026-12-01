@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {pathArg, type ToolResult} from '../types.js';
 import {bytesOrMissing, type Snapshots} from '../snapshots.js';
 import {normalizeAliases} from '../aliases.js';
+import {decodeText} from '../file-encoding.js';
 
 const readArgs = z.strictObject({
   file_path: pathArg.describe('The absolute path to the file to read'),
@@ -22,16 +23,6 @@ const imageMimes: Record<string, string> = {
   '.gif': 'image/gif',
   '.webp': 'image/webp',
 };
-
-function decode(bytes: Buffer): {text: string; bom: boolean} {
-  if (bytes.includes(0)) throw new Error('Binary or UTF-16 files are not supported yet');
-  const bom = bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
-  try {
-    return {text: new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bom ? bytes.subarray(3) : bytes), bom};
-  } catch {
-    throw new Error('File is not valid UTF-8, no changes applied');
-  }
-}
 
 export async function executeRead(args: ReadArgs, canonicalPath: string, snapshots?: Snapshots, ownerId?: string, sessionId?: string): Promise<ToolResult> {
   const size = await stat(canonicalPath).then(info => info.size).catch(error => {
@@ -58,7 +49,7 @@ export async function executeRead(args: ReadArgs, canonicalPath: string, snapsho
 
   const offset = args.offset ?? 1;
   const limit = args.limit ?? 2000;
-  const lines = decode(bytes).text.split(/\r?\n/);
+  const lines = decodeText(bytes).text.split(/\r?\n/);
   const text = lines.slice(offset - 1, offset - 1 + limit)
     .map((line, index) => (offset + index) + ': ' + line).join('\n') +
     (lines.length > offset - 1 + limit ? '\n(Remaining lines omitted)' : '');

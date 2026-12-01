@@ -10,3 +10,20 @@ export const HISTORY_MEMO_INSTRUCTION = `Summarize only the supplied historical 
 export function supersededReadText(range: string): string {
   return `[Superseded by a later read of this file (${range}); see the newer result.]`;
 }
+
+/** Opens the one request-only message that re-attaches the files a fold took out of view (`context/file-restore.ts`); the sections follow. */
+export const RESTORED_FILES_HEADER = 'Files you were working on before this context was folded, as they were when it was folded (re-read before editing if you need the exact current text):';
+
+/** One re-attached file: its path and the numbered lines as `Read` prints them. */
+export function restoredFileText(path: string, body: string): string {
+  return '\n\nFile: ' + path + '\n' + body;
+}
+
+/** Last line of a file cut at the per-file cap: where the cut fell and how to `Read` the rest by line range. */
+export function restoredTruncationText(path: string, shown: number, total: number): string {
+  return `(Truncated after line ${shown} of ${total}; Read ${path} with offset ${shown + 1} for the rest.)`;
+}
+
+export function restoredFilesText(files: readonly {path: string; text: string}[]): string {
+  return RESTORED_FILES_HEADER + files.map(file => restoredFileText(file.path, file.text)).join('');
+}

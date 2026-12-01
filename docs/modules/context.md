@@ -41,6 +41,16 @@
 
 整理之后，整理点之前产生的思考内容不再发送，工具调用和文字保留。Anthropic 新模型的思考块签名绑定了它之前的全部内容，整理后这些内容已经变了，继续发送会被拒绝；其他服务也不需要这些旧思考。
 
+## 折叠后重新附上正在用的文件
+
+折叠（水位线整理、轮次开始时的折叠、缓存临界压缩生效）会把已结束轮里的文件内容移出视图，演员只能再调用 `Read`。所以每次折叠在保存视图之前，顺手把被折叠部分里 `Read`、`Edit`、`Write` 成功过的文件的当前内容附回去（[file-restore.ts](../../src/context/file-restore.ts)）：
+
+- **选哪些**：最近动过的优先；已不存在、二进制或非 UTF-8、图片、超过 256 KiB 的文件，以及落在暂存区 `tool-results/` 里的离线输出一律跳过，不占名额。仍留在保留轮里“看得见”的文件（保留轮里的 `Edit`/`Write`，或还没归档、没被覆盖的 `Read`）不重复附。
+- **多大**：最多 5 个文件，每个约 5,000 token（超出的从头截断，末尾标记写明从第几行起用 `Read` 的 `offset` 取剩余部分），合计约 25,000 token；并且不超过低水位的 20%、也不超过折叠之后低水位下剩余的空间，小窗口因此自动缩小。水位线整理和缓存临界压缩另要求加上文件后请求仍小于折叠前，装不下就一个也不附。
+- **缓存稳定**：快照在折叠那一刻读盘一次，和折叠一起写进上下文状态文件的 `restored`，作为一条仅用于请求的消息放在最后一个被折叠部分之后；之后的请求和重启后都逐字节重放同一份，磁盘上的文件再变也不重读，直到下一次折叠才整体重算。
+- **Edit 守卫**：附上的文件按快照时的内容登记为“已读”（`Tools.noteRestoredReads()`），折叠本来会清空的视图因此立即恢复到快照；紧接着的 `Edit` 可用，之后文件被别人改动仍会被未见行范围守卫和过期读检测拦下。重启后的进程没有这些视图，与历史里的普通 `Read` 一样走原有规则。
+- Director 和同伴都适用；Automa 工人无状态，不受影响。没有开关：常量见 `file-restore.ts`。
+
 ## 被覆盖的读取、重复提示与大输出索引
 
 - **被覆盖的 `Read`**：同一个演员后来成功读取了同一文件，且后一次的行范围包含前一次（完整读取包含任何范围；被工具截断的读取只算它实际返回的行；图片按路径同理），前一次的结果在请求里只显示一行 `[Superseded by a later read of this file (<范围>); see the newer result.]`。编辑和写入不覆盖读取；失败的读取从不覆盖别人，只会被之后同一选择器的成功读取覆盖。只改请求投影，账本不动，助手消息不改写，调用与结果的配对保留。
@@ -97,6 +107,7 @@ token 估算（`TokenMeter`）优先用上一次响应的真实 usage 作为锚�
 - [cache.ts](../../src/providers/cache.ts)：缓存时长 `cacheLifetimeMs()`，供 Logox 的缓存过期判断和缓存保活共用。
 - [contracts.ts](../../src/context/contracts.ts)：摘要、检查点与本地兜底。
 - [round-memory.ts](../../src/context/round-memory.ts)：轮次记忆与四列索引，以及旧 `_FinishRound` 记录的识别；摘要块的解析在 [synopsis.ts](../../src/context/synopsis.ts)。
+- [file-restore.ts](../../src/context/file-restore.ts)：折叠后重新附上正在用的文件（选择、上限、快照）。
 - [continuity.ts](../../src/context/continuity.ts)、[environment.ts](../../src/context/environment.ts)：压缩后保留的工具发现与环境基线。
 - [usage.ts](../../src/context/usage.ts)：持久用量与费用估算。
 - [journal.ts](../../src/store/journal.ts)：原文、分支、归档与绑定验证。

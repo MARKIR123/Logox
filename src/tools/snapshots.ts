@@ -1,6 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, readFile, writeFile, unlink, readdir, realpath} from 'node:fs/promises';
-import {replaceFile} from '../store/replace-file.js';
+import {atomicWrite} from './atomic-write.js';
 import {dirname, join, resolve} from 'node:path';
 import {z} from 'zod';
 import {FileViews, type LineRange} from './file-views.js';
@@ -23,12 +23,7 @@ export async function bytesOrMissing(path: string): Promise<Buffer | null> {
 export function sameBytes(a: Buffer | null, b: Buffer | null): boolean {
   return a === null ? b === null : b !== null && a.equals(b);
 }
-export async function atomicWrite(path: string, bytes: Buffer): Promise<void> {
-  await mkdir(dirname(path), {recursive: true});
-  const temporary = join(dirname(path), '.' + randomUUID() + '.logox-tmp');
-  try {await writeFile(temporary, bytes, {flag: 'wx'}); await replaceFile(temporary, path);}
-  finally {await unlink(temporary).catch(() => {});}
-}
+export {atomicWrite};
 export class Snapshots {
   private lastTime = 0;
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -98,7 +93,7 @@ export class Snapshots {
     try {
       signal.throwIfAborted();
       if (!sameBytes(before, await bytesOrMissing(path))) throw new Error('The file changed during backup; modification not performed');
-      await atomicWrite(path, after);
+      await atomicWrite(path, after, {durable: true});
       if (ownerId) {
         this.writers.set(path, {ownerId, activityId, afterHash, time: this.lastTime, ...(sessionId ? {sessionId} : {})});
         this.observeHash(path, after, ownerId, sessionId);
@@ -171,7 +166,7 @@ export class Snapshots {
     return {success: failed.length === 0, restored, failed, ...(error ? {error} : {})};
   }
   protected async writeRestored(path: string, bytes: Buffer | null): Promise<void> {
-    if (bytes === null) await unlink(path); else await atomicWrite(path, bytes);
+    if (bytes === null) await unlink(path); else await atomicWrite(path, bytes, {durable: true});
   }
   private async validatePath(path: string): Promise<void> {
     if (resolve(path) !== path || path.split(/[\\/]/).some(part => ['.logox', '.git', 'legacy'].includes(part.toLowerCase()))) throw new Error('Invalid rewind path: ' + path);

@@ -16,6 +16,12 @@ export const roundSchema = z.strictObject({
   delivery: taskDeliverySchema.optional(),
 });
 export type RoundRecord = z.infer<typeof roundSchema>;
+/** One file re-attached by a fold: its path, the SHA-256 of the whole file at that moment, how many of its `total` lines `text` shows, and the numbered text itself. */
+export const restoredFileSchema = z.strictObject({
+  path: z.string().min(1), hash: z.string().regex(/^[a-f0-9]{64}$/),
+  shown: z.number().int().positive(), total: z.number().int().positive(), text: z.string().min(1),
+});
+export type RestoredFile = z.infer<typeof restoredFileSchema>;
 export const contextStateSchema = z.strictObject({
   version: z.literal(1), sessionId: z.string(), ownerId: z.string(),
   sourceLength: z.number().int().nonnegative(), sourceHash: z.string(),
@@ -31,6 +37,8 @@ export const contextStateSchema = z.strictObject({
   imageCut: z.number().int().positive().optional(),
   /** `Read` results shown as a one-line tombstone, as tool call id to the range of the later read that covers them. Decided once (cold cache, cheap suffix or a fold) and only grows, so a request never flips back. */
   superseded: z.record(z.string(), z.string()).optional(),
+  /** Files re-attached after the fold or compaction that wrote this view (`file-restore.ts`): the lines the model was shown, fixed at that moment and replayed byte for byte until the next fold replaces them. */
+  restored: z.array(restoredFileSchema).optional(),
 });
 export type ContextState = z.infer<typeof contextStateSchema>;
 /**

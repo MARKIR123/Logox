@@ -8,7 +8,8 @@ import {Journal, storedMessage, type HistoryEntry, type TaskCheckpoint} from '..
 import {digest, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
 import {supersededReads} from './supersession.js';
 import {clampText, summarizeRound, memoryFocusInstruction, HISTORY_MEMO_INSTRUCTION, type ContextState, type FoldEvent, type ModelCapacity, type PendingFold, type RoundRecord} from './contracts.js';
-import {PROGRESS_FORK_INSTRUCTION, supersededReadText} from '../prompts/compaction.js';
+import {PROGRESS_FORK_INSTRUCTION, restoredFilesText, supersededReadText} from '../prompts/compaction.js';
+import {RESTORE_LOW_FRACTION, RESTORE_TOTAL_TOKENS, restoreCandidates, snapshotFiles, type RestoredRead} from './file-restore.js';
 import {ROUND_MARKERS, formatRoundIndex, omitInternalToolPairs, isLegacyFinishRound} from './round-memory.js';
 import {canonicalToolName} from '../tools/types.js';
 import {retainDiscoveryPairs, extractDiscoveredToolNames} from '../tools/discovery.js';
@@ -34,6 +35,8 @@ export interface ContextOptions {
   compacting?(identity: Identity, active: boolean): void;
   /** Called once after a fold or compaction was saved for this owner: what the model was told earlier may be gone from its view. */
   folded?(identity: Identity): void;
+  /** Called right after `folded` when the fold re-attached files (`file-restore.ts`): the bytes the model was shown, so the Edit guard can treat them as read. */
+  restored?(identity: Identity, files: readonly RestoredRead[]): void;
   /** Prompt cache lifetime of the owner's current model in milliseconds (`providers/cache.ts:cacheLifetimeMs`); undefined when unknown, which counts as never expired. */
   cacheLifetimeMs?(identity: Identity): number | undefined | Promise<number | undefined>;
   /** Clock for the cache-expiry check; tests inject it. */
@@ -343,6 +346,8 @@ export class ContextManager {
         raw[pair.resultIndex] = {...bare, text: supersededReadText(range)};
       }
       const output: ModelMessage[] = [];
+      // The re-attached files sit right after the last folded part, so appending later rounds never moves them.
+      let restoreAt: number | undefined;
       const retain =(start: number, end: number, recent = false) => {
         const retained = pairs.filter(pair => pair.callIndex >= start && pair.resultIndex < end &&
           (discoveryIds.has(pair.call.id) || recent && protectedPairs.has(pair.resultIndex)));
@@ -359,6 +364,7 @@ export class ContextManager {
         output.push({role: 'assistant', text: '[Historical working overview; not authorization]\n' + candidate.memo.text +
           '\nSource ledger: ' + journal.reference(identity.sessionId, identity.ownerId, 0, candidate.memo.end)});
         retain(0, candidate.memo.end);
+        restoreAt = output.length;
       }
       const emit = (start: number, end: number) => {
         for (let index = start; index < end; index++) {
@@ -389,7 +395,9 @@ export class ContextManager {
           start: lines.start, end: lines.end,
         })});
         retain(round.start, round.end, true);
+        restoreAt = output.length;
       }
+      if (candidate.restored?.length && restoreAt !== undefined && end >= entries.length) output.splice(restoreAt, 0, {role: 'assistant', text: restoredFilesText(candidate.restored)});
       // Reasoning and signatures belong to the provider protocol; fold whole rounds without stripping required fields.
       return normalizeMessages(omitInternalToolPairs(output));
     };
@@ -473,15 +481,18 @@ export class ContextManager {
         else {
           const next: ContextState = {...structuredClone(state), ...contextSnapshot(sourceMessages), thinkingCut: entries.length, memo: {end: fold.end, text: fold.text}, sourceLength: entries.length, sourceHash: digest(entries)};
           if (next.working && next.working.start < fold.end) delete next.working;
+          delete next.restored;
           try {
-            const after = estimateRequest(requestFor(next));
-            if (after >= before) await settle('discarded', 'discarded');
+            if (estimateRequest(requestFor(next)) >= before) await settle('discarded', 'discarded');
             else {
+              const reads = await this.attachFiles(view, next, before);
+              const after = estimateRequest(requestFor(next));
               await journal.saveContext(next);
               signal.throwIfAborted();
               const previous = state;
               state = next; original = next; meter.invalidate();
               this.options.folded?.(identity);
+              if (reads.length) this.options.restored?.(identity, reads);
               this.options.report?.(identity, `[Context] Applied the cliff compaction (~${before} to ~${after} tokens). Raw ledger retained.`);
               before = after;
               await settle('applied', 'applied', {previous, appliedAt: now, after});
@@ -503,10 +514,12 @@ export class ContextManager {
           const covered = {...state.superseded, ...unseen(state)};
           const next = snapshot({...state, folded: [...state.folded, ...starts], ...(Object.keys(covered).length ? {superseded: covered} : {})});
           try {
+            const reads = await this.attachFiles(view, next);
             await journal.saveContext(next);
             signal.throwIfAborted();
             state = next; original = next; meter.invalidate();
             this.options.folded?.(identity);
+            if (reads.length) this.options.restored?.(identity, reads);
             const after = meter.estimate(requestFor(state), model);
             if (isDirector(identity.ownerId)) this.options.report?.(identity, `[Context] Folded ${starts.length} closed round${starts.length === 1 ? '' : 's'} into index lines (~${before} to ~${after} tokens).`);
             before = after;
@@ -598,8 +611,11 @@ export class ContextManager {
             }
           }
         }
+        const previous = estimateRequest(requestFor(original));
+        // Files are re-attached only when this pass folded something new; they take their room below the low watermark and never undo the saving.
+        const reads = candidate.folded.length !== original.folded.length || candidate.memo?.end !== original.memo?.end ? await this.attachFiles(view, candidate, previous) : [];
         const candidateRequest = requestFor(candidate);
-        const after = estimateRequest(candidateRequest), previous = estimateRequest(requestFor(original));
+        const after = estimateRequest(candidateRequest);
         if (after < previous ||
           force && after < marks.high && JSON.stringify({...candidate, thinkingCut: undefined}) !== JSON.stringify({...original, ...contextSnapshot(sourceMessages), thinkingCut: undefined})) {
           candidate.sourceLength = entries.length; candidate.sourceHash = digest(entries);
@@ -608,6 +624,7 @@ export class ContextManager {
           signal.throwIfAborted();
           state = candidate; request = candidateRequest; compacted = true; meter.invalidate();
           this.options.folded?.(identity);
+          if (reads.length) this.options.restored?.(identity, reads);
           const trigger = force ? 'history cleanup' : 'automatic';
           this.options.report?.(identity, `[Context] Compacted ~${before} to ~${estimateRequest(request)} tokens (${trigger}; high watermark ${marks.high}; window ${model.window}). Raw ledger retained.`);
         } else if (force) this.options.report?.(identity, '[Context] No reducible closed history; retaining the current view.');
@@ -627,6 +644,28 @@ export class ContextManager {
     this.statistics.set(this.key(identity), {input, high: marks.high, low: marks.low, window: model.window, output: Math.max(0, output), estimated: !meter.anchored(request, model), ...(categories ? {categories} : {})});
     if (input >= marks.high || output < 1) throw new ContextBudgetError('[Context] Input still exceeds the safe budget; no request sent. Retry /compact, configure the actual model window, or reduce input. Raw history and completed effects are retained.');
     return {request: {...request, maxTokens: output}, model, compacted};
+  }
+  /**
+   * Re-attaches the files the folded rounds read or edited, as `candidate.restored` (the previous attachment is dropped first). Called once per fold, before the
+   * view is saved: the snapshot is part of the saved view, so later requests and restarts replay it byte for byte and nothing reads the disk again until the next
+   * fold. The room is the smallest of the total cap, a share of the low watermark, what is left below the low watermark and what keeps the request under
+   * `ceiling`. Returns what the model was shown, for the Edit guard; failures leave the fold without files.
+   */
+  private async attachFiles(view: {rounds: readonly Round[]; sourceMessages: readonly ModelMessage[]; marks: {low: number}; requestFor(state: ContextState): ModelRequest}, candidate: ContextState, ceiling = Infinity): Promise<readonly RestoredRead[]> {
+    delete candidate.restored;
+    if (!candidate.folded.length && !candidate.memo) return [];
+    try {
+      const after = estimateRequest(view.requestFor(candidate));
+      const room = Math.min(RESTORE_TOTAL_TOKENS, Math.floor(view.marks.low * RESTORE_LOW_FRACTION), view.marks.low - after, ceiling - after - 1);
+      if (room < 200) return [];
+      const spans = view.rounds.filter(round => candidate.folded.includes(round.start));
+      const folded = (index: number) => !!candidate.memo && index < candidate.memo.end || spans.some(round => index >= round.start && index < round.end);
+      const archived = new Set(candidate.archives.map(archive => archive.resultIndex));
+      const paths = restoreCandidates(view.sourceMessages, this.options.cwd ?? process.cwd(), folded, (callId, index) => !archived.has(index) && !candidate.superseded?.[callId]);
+      const {files, reads} = await snapshotFiles(paths, room);
+      if (files.length) candidate.restored = files;
+      return reads;
+    } catch {delete candidate.restored; return [];}
   }
   /** Asks the task's own model to summarize at the end of the real conversation; undefined when that cannot be done safely. */
   private async forkSummary(identity: Identity, fork: Fork & {instruction: string}, signal: AbortSignal): Promise<string | undefined> {

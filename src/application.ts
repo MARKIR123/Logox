@@ -255,6 +255,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     model: identity => taskModels.model(identity), summarizer: identity => taskModels.summarizer(identity),
     contract: identity => actorServices.contract(identity.ownerId),
     folded: identity => {tools.forgetFileViews(identity.sessionId, identity.ownerId); return actorServices.recordDueFor(identity.ownerId);},
+    restored: (identity, files) => tools.noteRestoredReads(identity.sessionId, identity.ownerId, files),
     anchors: async identity => isDirector(identity.ownerId)
       ? (await journal.activeTasks(session)).filter(task => task.source === 'direct' && !isDirector(task.ownerId) &&
           ['completed', 'failed', 'cancelled'].includes(task.status)).slice(-16).map(task => ({role: 'user',

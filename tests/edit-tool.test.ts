@@ -76,7 +76,7 @@ test('Edit replace_all preserves the local newline style of each occurrence', as
 test('Edit keeps whitespace matching exact and leaves a missing target unchanged', async t => {
   const before = 'header\r\n  old\n  line\n';
   const f = await fixture(t, before);
-  await assert.rejects(f.edit('old\nline', 'new'), /No match/);
+  await assert.rejects(f.edit('old\n line', 'new'), /No match/);
   assert.deepEqual(await readFile(f.file), Buffer.from(before));
   assert.deepEqual(await f.snapshots.undo(['edit-round']), []);
 });

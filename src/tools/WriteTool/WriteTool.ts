@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {pathArg, type ToolResult} from '../types.js';
 import {bytesOrMissing, type Snapshots} from '../snapshots.js';
 import {normalizeAliases} from '../aliases.js';
+import {decodeText, encodeText, type TextEncoding} from '../file-encoding.js';
 import {recordWrite} from './record.js';
 import {WRITE_OVERWRITE_DESCRIPTION, WRITE_LARGE_FILE_NOTICE, WRITE_LARGE_FILE_SAVED, WRITE_LARGE_FILE_BYTES, WRITE_LARGE_FILE_LINES} from './prompt.js';
 
@@ -65,7 +66,10 @@ export async function executeWrite(
       throw new Error(WRITE_LARGE_FILE_NOTICE + await saveRefused(scratchDir, canonicalPath, args.content));
     }
 
-    const after = Buffer.from(args.content);
+    // An existing file keeps its encoding and BOM (UTF-16, GB18030); a new file, or one that is not text, is written as UTF-8.
+    let encoding: TextEncoding = 'utf8', bom = false;
+    if (before) try {({encoding, bom} = decodeText(before));} catch {/* binary or unknown: replaced as UTF-8 */}
+    const after = encoding === 'utf8' && !bom ? Buffer.from(args.content) : encodeText(args.content, encoding, bom);
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB');
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);

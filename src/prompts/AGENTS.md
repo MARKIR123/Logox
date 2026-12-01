@@ -17,6 +17,7 @@
 | Change the formal task-report contract | `collaboration/reporting.ts:TASK_REPORT_CONTRACT` | `../context/round-memory.ts:TaskDelivery`, `runtime/director.ts:RUNTIME_RECORD_LABELS` |
 | Change Director wake-up or recovery wording | `runtime/director.ts` | `runtime/recovery.ts`, `../actors/services.ts` |
 | Change the live environment or restriction text | `runtime/environment.ts` | `../runtime/context-updates.ts`, `../app/request.ts` |
+| Change the text that re-attaches files after a fold | `compaction.ts:restoredFilesText()` | `../context/file-restore.ts`, `../context/manager.ts:ContextManager.attachFiles()` |
 | Change history summarization instructions | `compaction.ts:HISTORY_MEMO_INSTRUCTION` | `../context/manager.ts:mergeMemo()` |
 
 ## 3. Common Changes

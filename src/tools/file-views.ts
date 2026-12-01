@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
+import {looseText} from './file-encoding.js';
 import {FILE_CHANGES_HEADER, FILE_CHANGE_OUTSIDE, fileChangedLine, fileDeletedLine, fileHunkHeader, fileHunkLines, fileNotShownLine, fileOwedLine, fileTooLargeLine} from '../prompts/runtime/file-changes.js';
 
 /** A change between two versions of a file, in 0-based line indexes: `al` old lines at `a` became `bl` new lines at `b`. */
@@ -21,7 +22,7 @@ const NOTE_RANGE_LIMIT = 12;
 const DIFF_CELLS = 2_500_000;
 
 export function linesOf(bytes: Uint8Array | string): string[] {
-  const text = typeof bytes === 'string' ? bytes : Buffer.from(bytes).toString('utf8');
+  const text = typeof bytes === 'string' ? bytes : looseText(bytes);
   return text.replace(/^﻿/, '').split(/\r?\n/);
 }
 function digest(bytes: Uint8Array): string {return createHash('sha256').update(bytes).digest('hex');}

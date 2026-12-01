@@ -4,7 +4,9 @@ import {pathArg, type ToolResult} from '../types.js';
 import {bytesOrMissing, type Snapshots} from '../snapshots.js';
 import {normalizeAliases} from '../aliases.js';
 import {formatRanges, mergeRanges, type LineRange} from '../file-views.js';
+import {decodeText, encodeText, ENCODING_NAMES} from '../file-encoding.js';
 import {editNoMatchRanges, editUnseenError} from '../../prompts/runtime/file-changes.js';
+import {findFallback, type EditSpan} from './matchers.js';
 
 const editArgs = z.strictObject({
   file_path: pathArg.describe('The absolute path to the file to modify'),
@@ -20,16 +22,6 @@ export const editSchema = z.preprocess(
 );
 
 export type EditArgs = z.infer<typeof editArgs>;
-
-function decode(bytes: Buffer): {text: string; bom: boolean} {
-  if (bytes.includes(0)) throw new Error('Binary or UTF-16 files are not supported yet');
-  const bom = bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]));
-  try {
-    return {text: new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bom ? bytes.subarray(3) : bytes), bom};
-  } catch {
-    throw new Error('File is not valid UTF-8, no changes applied');
-  }
-}
 
 export async function executeEdit(
   args: EditArgs,
@@ -51,33 +43,51 @@ export async function executeEdit(
     if (!before) throw new Error('File not found: ' + canonicalPath);
     if (before.length > 32 * 1024 * 1024) throw new Error('File exceeds 32 MiB');
 
-    const decoded = decode(before);
+    const decoded = decodeText(before);
+    // A legacy encoding is only rewritten when it round-trips byte for byte, so an edit never changes text outside the match.
+    if (decoded.encoding !== 'utf8' && !encodeText(decoded.text, decoded.encoding, decoded.bom).equals(before)) {
+      throw new Error('File cannot be re-encoded as ' + ENCODING_NAMES[decoded.encoding] + ' without changing other bytes, no changes applied');
+    }
     const normalized = decoded.text.replace(/\r\n/g, '\n');
     const old = args.old_string.replace(/\r\n/g, '\n');
     const replaceAll = args.replace_all ?? false;
-    let index = normalized.indexOf(old);
+    const first = normalized.indexOf(old);
+    const spans: EditSpan[] = [];
+    let replacement = args.new_string, note = '';
 
-    if (index < 0) {
+    if (first < 0) {
       const peer = snapshots.stalePeerWriter(canonicalPath, before, ownerId, sessionId);
       if (peer) {
         const changed = snapshots.views.unseenIn(canonicalPath, before, ownerId ?? '', sessionId);
         throw new Error(`No match found for old_string; file was updated by ${peer} since your last read — please Read the file again before editing` +
           (changed.length ? editNoMatchRanges(formatRanges(changed.slice(0, 12))) : ''));
       }
-      throw new Error('No match found for old_string; please re-read file');
-    }
-    if (!replaceAll && normalized.indexOf(old, index + 1) >= 0) {
-      throw new Error('Multiple matches found; provide more context or set replace_all: true');
+      // Only an old_string with no exact match reaches the fallbacks, and each accepts one place only (see `matchers.ts`).
+      const found = findFallback(normalized, old, args.new_string.replace(/\r\n/g, '\n'), replaceAll);
+      if (found?.kind === 'ambiguous') {
+        throw new Error(`No match found for old_string exactly; ${found.count} places match after ${found.note}. Add surrounding context so it is unique, or re-read the file`);
+      }
+      if (!found) throw new Error('No match found for old_string; please re-read file');
+      spans.push(...found.spans);
+      replacement = found.replacement;
+      note = ' (matched after ' + found.note + ')';
+    } else {
+      if (!replaceAll && normalized.indexOf(old, first + 1) >= 0) {
+        throw new Error('Multiple matches found; provide more context or set replace_all: true');
+      }
+      for (let at = first; at >= 0; at = replaceAll ? normalized.indexOf(old, at + old.length) : -1) spans.push({start: at, end: at + old.length});
     }
     // Lines another actor or process changed after this actor saw the file, whose content no note showed: do not edit blind over them.
     if (ownerId) {
       const unseen = snapshots.views.unseenIn(canonicalPath, before, ownerId, sessionId);
       if (unseen.length) {
-        const touched: LineRange[] = [], span = old.split('\n').length - 1;
-        for (let at = normalized.indexOf(old); at >= 0; at = replaceAll ? normalized.indexOf(old, at + old.length) : -1) {
-          let first = 1;
-          for (let cursor = normalized.indexOf('\n'); cursor >= 0 && cursor < at; cursor = normalized.indexOf('\n', cursor + 1)) first++;
-          for (const range of unseen) if (range.from <= first + span && range.to >= first) touched.push(range);
+        const touched: LineRange[] = [];
+        let line = 1, position = 0;
+        for (const span of spans) {
+          for (let at = normalized.indexOf('\n', position); at >= 0 && at < span.start; at = normalized.indexOf('\n', at + 1)) line++;
+          position = span.start;
+          const last = line + normalized.slice(span.start, span.end).split('\n').length - 1;
+          for (const range of unseen) if (range.from <= last && range.to >= line) touched.push(range);
         }
         if (touched.length) throw new Error(editUnseenError(canonicalPath, formatRanges(mergeRanges(touched).slice(0, 12))));
       }
@@ -95,27 +105,27 @@ export async function executeEdit(
     };
     const parts: string[] = [];
     let cursor = 0;
-    do {
-      const start = rawOffset(index), end = rawOffset(index + old.length);
-      let replacement = args.new_string;
-      if (replacement.includes('\n')) {
+    for (const span of spans) {
+      const start = rawOffset(span.start), end = rawOffset(span.end);
+      let text = replacement;
+      if (text.includes('\n')) {
         let lineEnd = decoded.text.indexOf('\n', start);
         if (lineEnd < 0) lineEnd = decoded.text.lastIndexOf('\n', start - 1);
         const newline = lineEnd > 0 && decoded.text[lineEnd - 1] === '\r' ? '\r\n' : '\n';
-        replacement = replacement.replace(/\r?\n/g, newline);
+        text = text.replace(/\r?\n/g, newline);
       }
-      parts.push(decoded.text.slice(cursor, start), replacement);
+      parts.push(decoded.text.slice(cursor, start), text);
       cursor = end;
-      index = replaceAll ? normalized.indexOf(old, index + old.length) : -1;
-    } while (index >= 0);
+    }
     parts.push(decoded.text.slice(cursor));
-    const after = Buffer.from((decoded.bom ? '﻿' : '') + parts.join(''));
+    const after = encodeText(parts.join(''), decoded.encoding, decoded.bom);
 
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB');
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);
     return {
-      text: 'Updated ' + canonicalPath + '; use /undo to revert file changes from this round.',
+      text: 'Updated ' + canonicalPath + note + (decoded.encoding === 'utf8' ? '' : ' (' + ENCODING_NAMES[decoded.encoding] + ' encoding kept)') +
+        '; use /undo to revert file changes from this round.',
       isError: false,
     };
   });

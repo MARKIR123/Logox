@@ -469,6 +469,10 @@ export class Tools {
   }
   /** Forgets what an actor saw of files: its context was folded or compacted, so no content or note is in its view any more. */
   forgetFileViews(sessionId: string, ownerId: string): void {this.snapshots.views.reset(ownerId, sessionId);}
+  /** A fold re-attached these files to the actor's request (`context/file-restore.ts`): they count as read at exactly the bytes it was shown, so an Edit right after works and a later outside change is still caught by the stale-read guards. */
+  noteRestoredReads(sessionId: string, ownerId: string, files: readonly {path: string; bytes: Uint8Array; shown: number}[]): void {
+    for (const file of files) this.snapshots.observe(file.path, file.bytes, ownerId, sessionId, {from: 1, to: file.shown});
+  }
   /** Releases everything a closed session registered here; other sessions keep their guards, probes, workers and environments. */
   async releaseSession(sessionId: string): Promise<void> {
     this.guards.delete(sessionId); this.registries.delete(sessionId); this.activitiesBySession.delete(sessionId);
