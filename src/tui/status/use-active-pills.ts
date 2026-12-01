@@ -49,8 +49,20 @@ export function useActivePills({snapshot, sessionId, roles, width, themeVersion,
     const timer = setTimeout(() => setPillTick(value => value + 1), Math.min(...live) + FAILED_PILL_MS - Date.now() + 20);
     return () => clearTimeout(timer);
   }, [failedSince, pillTick]);
-  const askingOwners = useMemo(() => new Map(snapshot.interactions.filter(item => item.sessionId === sessionId && item.status === 'pending')
-    .map(item => [item.ownerId, item.kind === 'permission' ? 'permission' as const : 'question' as const] as const)), [snapshot.interactions, sessionId]);
+  const {askingOwners, askingCount} = useMemo(() => {
+    const owners = new Map<string, 'question' | 'permission'>();
+    const counts = new Map<string, number>();
+    for (const item of snapshot.interactions) {
+      if (item.sessionId !== sessionId || item.status !== 'pending') continue;
+      if (item.kind === 'permission') {
+        owners.set(item.ownerId, 'permission');
+        counts.set(item.ownerId, (counts.get(item.ownerId) ?? 0) + 1);
+      } else if (!owners.has(item.ownerId)) {
+        owners.set(item.ownerId, 'question');
+      }
+    }
+    return {askingOwners: owners, askingCount: counts};
+  }, [snapshot.interactions, sessionId]);
 
   const activationOrderRef = useRef<string[]>([]);
   useEffect(() => {
@@ -68,7 +80,7 @@ export function useActivePills({snapshot, sessionId, roles, width, themeVersion,
     0,
     width,
     activationOrderRef.current,
-    {asking: askingOwners, failedSince, maxWidth: Math.max(0, width - Math.min(width, 14)), ...(jobs ? {jobs} : {})}
-  ), [themeVersion, snapshot.activities, sessionId, roles, width, askingOwners, failedSince, pillTick, jobs?.count, jobs ? Math.floor(jobs.oldestMs / 1000) : 0]);
+    {asking: askingOwners, askingCount, failedSince, maxWidth: Math.max(0, width - Math.min(width, 14)), ...(jobs ? {jobs} : {})}
+  ), [themeVersion, snapshot.activities, sessionId, roles, width, askingOwners, askingCount, failedSince, pillTick, jobs?.count, jobs ? Math.floor(jobs.oldestMs / 1000) : 0]);
   return {activePills};
 }

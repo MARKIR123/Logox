@@ -41,6 +41,7 @@ export interface ComposerDeps {
   request: Interaction | undefined;
   response: ResponseDraft | undefined;
   changeResponse(update: (current: ResponseDraft) => ResponseDraft): void;
+  deferApproval(requestId?: string): void;
   inlineRequest: unknown;
   setPendingHover: Setter<{id: string; control: 'send' | 'discard'} | null>;
   pendingAll: readonly PendingInput[];
@@ -50,7 +51,7 @@ export interface ComposerDeps {
 
 export function useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit, onDraft, onSendPending, onDiscardPending, setComposerMode, setNotice, flash,
   draftRevisions, historyFor, setDrafts, setAnchor, setDraft, setCompletion, completion, editingCustom, setCustomDraft, setScene, focus, setFocus, request, response,
-  changeResponse, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId}: ComposerDeps) {
+  changeResponse, deferApproval, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId}: ComposerDeps) {
   const submitting = useRef(false);
   const sendSceneInput = (text = draft.text, delivery: SubmitDelivery = {mode: 'queue'}) => {
     if (!text.trim() || submitting.current) return;
@@ -97,6 +98,7 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
         return reduceResponse(request, {...current, editor, text: editor.text}, {kind: 'text', text: editor.text});
       });
     } else {
+      if (focus === 'question' && request?.kind === 'permission') deferApproval();
       setFocus('input');
       if (completion.query) setCompletion({query: '', selected: 0, dismissed: false});
       setDraft(fn);

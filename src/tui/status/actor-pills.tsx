@@ -17,7 +17,7 @@ export type PillState = 'running' | 'question' | 'approval' | 'queued' | 'failed
 export const JOBS_PILL_ID = '⧗jobs';
 /** Distinct static glyphs (`running` animates through the actor's own frames). */
 export const PILL_GLYPHS: Readonly<Record<Exclude<PillState, 'running'>, string>> = {question: '?', approval: '!', queued: '◷', failed: '✗', jobs: '⧗'};
-const PILL_LABELS: Readonly<Record<PillState, string>> = {running: '', question: 'answer', approval: 'approval', queued: 'queued', failed: 'failed', jobs: ''};
+const PILL_LABELS: Readonly<Record<PillState, string>> = {running: '', question: 'answer', approval: 'waiting for approval', queued: 'queued', failed: 'failed', jobs: ''};
 /** How long a failed actor keeps its pill after it was first seen failing. */
 export const FAILED_PILL_MS = 8000;
 
@@ -27,6 +27,7 @@ export interface ActivePillItem {
   readonly name: string;
   readonly icon: string;
   readonly state: PillState;
+  readonly count?: number | undefined;
   readonly bg: string;
   readonly fg: string;
   readonly width: number;
@@ -39,6 +40,8 @@ export interface ActivePillItem {
 export interface PillOptions {
   /** Owners with a pending interaction: a waiting actor shows `?` (question) or `!` (approval). */
   readonly asking?: ReadonlyMap<string, 'question' | 'permission'>;
+  /** Number of pending approvals per owner, shown when an owner has several waiting. */
+  readonly askingCount?: ReadonlyMap<string, number>;
   /** Activity id -> time it was first seen failed; failed pills disappear `FAILED_PILL_MS` later. */
   readonly failedSince?: ReadonlyMap<string, number>;
   /** Cells the pills may use; defaults to the container width. Overflow compacts, then drops the oldest. */
@@ -54,8 +57,9 @@ export function shortDuration(ms: number): string {
 const rank: Readonly<Record<PillState, number>> = {question: 0, approval: 0, running: 1, queued: 2, failed: 3, jobs: 4};
 
 function pillState(activity: any, options: PillOptions, now: number): PillState | undefined {
+  if ((activity.status === 'running' || activity.status === 'waiting_input') && options.asking?.get(activity.ownerId) === 'permission') return 'approval';
   if (activity.status === 'running') return 'running';
-  if (activity.status === 'waiting_input') return options.asking?.get(activity.ownerId) === 'permission' ? 'approval' : 'question';
+  if (activity.status === 'waiting_input') return 'question';
   if (activity.status === 'queued') return 'queued';
   if (activity.status === 'failed') {
     const seen = options.failedSince?.get(activity.activityId);
@@ -108,13 +112,14 @@ export function computeActivePills(
     const frames = role?.thinkingAnimation;
     const icon = state === 'running' ? stepIcon({state: 'running'} as any, now, true, frames) : PILL_GLYPHS[state];
     const name = (role?.name ?? ownerId).toLowerCase();
-    const label = PILL_LABELS[state];
+    const count = state === 'approval' ? options.askingCount?.get(ownerId) : undefined;
+    const label = PILL_LABELS[state] + (count && count > 1 ? ` (${count})` : '');
     const text = ' ' + icon + (compact ? ' ' : ' ' + name + (label ? ' ' + label : '') + ' ');
     // Pills wear the actor's identity: a faint tint of its colour behind a lightened copy of it; alarms borrow the semantic colour.
     const tone = state === 'approval' || state === 'question' ? palette.warning : state === 'failed' ? palette.error : role?.color;
     const bg = tone ? mixHex(tone, palette.bg, 0.26) : palette.actorPillBg;
     const fg = tone ? mixHex(tone, palette.strong, 0.85) : palette.actorPillFg;
-    return {id: activity.activityId as string, ownerId, name, icon, state, bg, fg, width: stringWidth(text), frames, compact, startX: 0, endX: 0};
+    return {id: activity.activityId as string, ownerId, name, icon, state, ...(count && count > 1 ? {count} : {}), bg, fg, width: stringWidth(text), frames, compact, startX: 0, endX: 0};
   });
   // Starship bar total width: left cap + widths + one arrow between pills + right cap.
   const widthOf = (items: readonly {width: number}[]) => items.length ? 2 + items.reduce((sum, p, i) => sum + p.width + (i > 0 ? 1 : 0), 0) : 0;
@@ -167,7 +172,7 @@ export function ActorPills({
     const segBg = isHover ? pill.fg : pill.bg;
     const segFg = isHover ? palette.bg : pill.fg;
     const currentIcon = pill.state === 'running' && pill.frames ? stepIcon({state: 'running'} as any, clock, true, pill.frames) : pill.icon;
-    const label = PILL_LABELS[pill.state];
+    const label = PILL_LABELS[pill.state] + (pill.count && pill.count > 1 ? ` (${pill.count})` : '');
 
     if (i === 0) {
       segments.push(

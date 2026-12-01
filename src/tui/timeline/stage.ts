@@ -4,12 +4,12 @@ import {hiddenOutageNotices, isOutageWake} from '../../runtime/outage.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
-import {approvalHint, approvalModel, noteSegments, optionLabelWidth, optionSegments, riskSegments, targetSegments} from '../interactions/approval-view.js';
+import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, riskSegments, targetSegments} from '../interactions/approval-view.js';
 import {palette} from '../appearance/theme.js';
 import {cast} from '../../actors/ensemble.js';
 import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
 import {expanderId, isCancellableStep, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
-import {faintColor, windowAccent} from '../appearance/colors.js';
+import {expandedTint, faintColor, windowAccent} from '../appearance/colors.js';
 import wrapAnsi from 'wrap-ansi';
 import {getToolUI, isVisibleToolMessage} from '../../tools/ui-registry.js';
 import {hiddenFromView, pairSendMessages} from '../../tools/coordination/SendMessageTool/pairing.js';
@@ -71,7 +71,8 @@ function activityTitle(activity: RuntimeSnapshot['activities'][number], override
 function activityLive(activity: RuntimeSnapshot['activities'][number], activityMessages: readonly Message[] | undefined, override: string | undefined, folded: boolean): LiveStatus | undefined {
   return folded && activity.status === 'running' && !override ? liveStatus(activityMessages ?? []) : undefined;
 }
-function activityStatus(activity: RuntimeSnapshot['activities'][number]): string {
+function activityStatus(activity: RuntimeSnapshot['activities'][number], pendingPermission = false): string {
+  if (pendingPermission && ['running', 'waiting_input'].includes(activity.status)) return 'Awaiting approval';
   if (activity.status === 'queued' && activity.stage.startsWith('Waiting on ')) return activity.stage;
   return activity.status === 'running' && ['Resuming', 'Adjusting'].includes(activity.stage)
     ? activity.stage : activity.stage === 'History' ? 'History' : statuses[activity.status] ?? activity.status;
@@ -174,11 +175,15 @@ function pushSynopsis(target: RowBuilder, id: string, synopsis: Synopsis, isOpen
 }
 
 export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Readonly<Record<string, boolean>>): boolean {
-  if (folds[id] !== undefined) return folds[id];
   const anchor = snapshot.interactions.some(request => request.status === 'pending')
     ? snapshot.activities.find(activity => activity.activityId === id && activity.kind === 'actor' && activity.batchId) : undefined;
   const primaryId = anchor ? currentActorTask(snapshot.activities.filter(activity => activity.sessionId === anchor.sessionId &&
     activity.batchId === anchor.batchId && activity.ownerId === anchor.ownerId)).activityId : id;
+  // A pending approval and the actor card containing it stay unfolded so they are impossible to miss and clicking them never folds the card.
+  if (snapshot.interactions.some(request => request.status === 'pending' && request.kind === 'permission' && (request.activityId === primaryId || request.activityId === id || request.requestId === id))) {
+    return true;
+  }
+  if (folds[id] !== undefined) return folds[id];
   return snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === primaryId || request.requestId === id))
     || uiSettings().thinkingDisplay !== 'folded' && isThinkingId(snapshot, id);
 }
@@ -191,6 +196,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, attempts} = messageProjection(snapshot, sessionId, view);
   const pending = snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view));
+  const pendingPermissions = pending.filter(request => request.kind === 'permission');
+  const renderedRequests = new Set<string>();
   const requests = new Map<string, Interaction[]>();
   for (const request of pending) {
     const group = requests.get(request.activityId) ?? [];
@@ -327,6 +334,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     builder.pushOrdinaryCard({id: activityId, kind, title, bodyLines, open: open(activityId), railColor: palette.muted, toneColor: palette.muted});
   };
   const interaction = (request: Interaction, parent?: Frame) => {
+    renderedRequests.add(request.requestId);
     // The focused question is rendered in the dedicated panel above the composer.
     if (request.requestId === controls.focusedQuestionId) return;
     const rail = railFor(request.ownerId);
@@ -337,27 +345,67 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       return;
     }
     const actorName = ownerHeader(request.ownerId, roles).replace(/^\S+\s+/, ''), model = approvalModel(request, actorName);
-    builder.pushOrdinaryCard({id: request.requestId, kind: 'Approval', title: actorName + ' wants to run · ' + model.tool, status: 'Awaiting approval', bodyLines: [], open: open(request.requestId), railColor: rail,
+    const accent = ownerColor(request.ownerId, roles);
+    const multi = pendingPermissions.length > 1 ? {index: Math.max(0, pendingPermissions.findIndex(item => item.requestId === request.requestId)), total: pendingPermissions.length} : undefined;
+    const focusAction: SceneAction = {kind: 'focus_interaction', requestId: request.requestId};
+    const startRow = builder.rows.length;
+    builder.pushOrdinaryCard({id: request.requestId, kind: 'Approval', title: actorName + ' wants to run · ' + model.tool, status: approvalStatus(multi), bodyLines: [], open: true, fixed: true, railColor: rail,
       ...(parent ? {parentFrame: parent} : {})});
-    if (!open(request.requestId)) return;
     const frame = insetFrame(parent ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth}, parent?.bg);
     const segments = (parts: ReturnType<typeof targetSegments>): SceneSegment[] => parts.map(part => ({text: part.text, color: part.color, ...part.bold ? {bold: true} : {}, ...part.italic ? {italic: true} : {}}));
-    builder.pushBlank(rail, frame);
+    builder.pushBlank(rail, frame, focusAction);
     // The command wraps in full (capped by the model); the reason and mode follow on their own line.
-    builder.pushProse(request.requestId + '-target', (model.target.kind === 'shell' ? '$ ' : '') + model.target.text, rail, 'body', frame, undefined, palette.path);
-    builder.pushFramedLine(request.requestId + '-risk', rail, segments(riskSegments(model)), frame);
+    builder.pushProse(request.requestId + '-target', (model.target.kind === 'shell' ? '$ ' : '') + model.target.text, rail, 'body', frame, focusAction, palette.path);
+    builder.pushFramedLine(request.requestId + '-risk', rail, segments(riskSegments(model)), frame, focusAction);
     const labelWidth = optionLabelWidth(model);
     for (const [index, option] of model.options.entries()) {
       const action: SceneAction = {kind: 'select_answer', requestId: request.requestId, value: String(index)};
-      builder.pushBlank(rail, frame, action);
-      builder.pushFramedLine(request.requestId + '-option-' + index, rail, segments(optionSegments(option, index === draft.selected, labelWidth, rail)), frame, action);
-      if (option.id === 'deny' && draft.noting) builder.pushFramedLine(request.requestId + '-note', rail, segments([{text: '    ', color: palette.muted}, ...noteSegments(actorName, draft.text)]), frame, action);
+      const hoverId = request.requestId + '-option-' + index;
+      const isHovered = builder.hoveredFoldId === hoverId;
+      const lineBg = isHovered ? expandedTint(accent, (frame.depth ?? 1) + 1) : undefined;
+      builder.pushBlank(rail, frame, focusAction);
+      const optStart = builder.rows.length;
+      builder.pushFramedLine(hoverId, rail, segments(optionSegments(option, index === draft.selected, labelWidth, accent, isHovered)), frame, action, lineBg);
+      for (let i = optStart; i < builder.rows.length; i++) {
+        const row = builder.rows[i]!;
+        builder.rows[i] = {...row, hover: {foldId: hoverId, startCol: row.gutterCols, endCol: builder.width}, hoverColor: accent,
+          hits: [{startCol: row.gutterCols, endCol: builder.width, action}]};
+      }
+      if (option.id === 'deny' && draft.noting) {
+        builder.pushFramedLine(request.requestId + '-note', rail, segments([{text: '    ', color: palette.muted}, ...noteSegments(actorName, draft.text)]), frame, focusAction);
+      }
     }
-    builder.pushBlank(rail, frame);
-    if (draft.error) builder.pushProse(request.requestId + '-error', draft.error, rail, 'body', frame, undefined, palette.error);
-    builder.pushProse(request.requestId + '-confirm', approvalHint(draft.noting === true), rail, 'body', frame,
-      {kind: 'confirm_answer', requestId: request.requestId}, faintColor());
-    builder.pushBlank(rail, frame);
+    builder.pushBlank(rail, frame, focusAction);
+    if (draft.error) builder.pushProse(request.requestId + '-error', draft.error, rail, 'body', frame, focusAction, palette.error);
+    if (multi) {
+      const prevText = '‹ Prev', countText = ` ${multi.index + 1}/${multi.total} `, nextText = 'Next ›', sep = ' · ';
+      const hintRowAt = builder.rows.length;
+      builder.pushFramedLine(request.requestId + '-confirm', rail, [
+        {text: prevText, color: accent, bold: true},
+        {text: countText, color: palette.muted},
+        {text: nextText, color: accent, bold: true},
+        {text: sep, color: faintColor()},
+        {text: approvalHint(draft.noting === true, model.options, multi), color: faintColor()},
+      ], frame, focusAction);
+      const row = builder.rows[hintRowAt];
+      if (row) {
+        const prevStart = row.gutterCols, prevEnd = prevStart + stringWidth(prevText);
+        const nextStart = prevEnd + stringWidth(countText), nextEnd = nextStart + stringWidth(nextText);
+        builder.rows[hintRowAt] = {...row, hits: [
+          {startCol: prevStart, endCol: prevEnd, action: {kind: 'cycle_approval', requestId: request.requestId, value: '-1'}},
+          {startCol: nextStart, endCol: nextEnd, action: {kind: 'cycle_approval', requestId: request.requestId, value: '1'}},
+          {startCol: row.gutterCols, endCol: builder.width, action: focusAction},
+        ]};
+      }
+    } else {
+      builder.pushProse(request.requestId + '-confirm', approvalHint(draft.noting === true, model.options), rail, 'body', frame, focusAction, faintColor());
+    }
+    builder.pushBlank(rail, frame, focusAction);
+    // Every non-option row on a pending approval card focuses it and never folds the card or its parent actor card.
+    for (let i = startRow; i < builder.rows.length; i++) {
+      const row = builder.rows[i]!;
+      if (!row.hits) builder.rows[i] = {...row, action: focusAction, hits: [{startCol: row.gutterCols, endCol: builder.width, action: focusAction}]};
+    }
   };
   // Runs of collapsible calls (Read/Grep/Glob/Shell/browser reads) fold into one group row.
   // An actor card draws once, at its activity's first message, so only that message splits a run; later ones draw nothing here.
@@ -506,9 +554,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     pushThinking(builder, items, frame, ownerId);
   const actorDetails = (activity: ActorActivity, openCard: boolean): ActorActivityContext => {
     const {override, live} = cardState(activity, !openCard);
-    return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity),
+    const pendingList = requests.get(activity.activityId) ?? [];
+    return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
-      messages: staged.get(activity.activityId) ?? [], pending: requests.get(activity.activityId) ?? [], renderThinking,
+      messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking,
       thinking, originalPrompt: actorGoal(activity), detailed: true, renderMessage: body, renderInteraction: interaction};
   };
   const flushRound = () => {
@@ -609,9 +658,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         // In an actor's own thread, completed tasks skip the self-referencing outer Actor card and show the conversation body directly.
       } else {
         const {override, live} = cardState(activity, false);
-        getToolUI('Actor').renderActivity?.({builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity),
+        const pendingList = requests.get(activity.activityId) ?? [];
+        getToolUI('Actor').renderActivity?.({builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
           active: animated(activity), open: open(activity.activityId), isOpen: open, stop: activeStop(activity.activityId),
-          messages: staged.get(activity.activityId) ?? [], pending: [], renderThinking, thinking, originalPrompt: actorGoal(activity),
+          messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking, thinking, originalPrompt: actorGoal(activity),
           detailed: false, renderMessage: body, renderInteraction: interaction});
       }
     }
@@ -670,7 +720,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   finalRound = true;
   flushRound();
   finalRound = false;
-  for (const request of pending.filter(item => !seen.has(item.activityId))) interaction(request);
+  for (const request of pending.filter(item => !renderedRequests.has(item.requestId))) interaction(request);
   while (notesPlaced < notes.length) placeNote(notes[notesPlaced++]!);
   for (const activity of snapshot.activities.filter(item => item.sessionId === sessionId && (isDirector(view) || item.ownerId === view))) {
     if (activity.kind !== 'anamnesis' && !grouped.has(activity.activityId) && activity.ownerId === view) failure(activity.activityId);

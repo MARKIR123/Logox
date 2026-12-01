@@ -106,6 +106,10 @@ export interface ShellContext {
   changeResponse(update: (current: ResponseDraft) => ResponseDraft): void;
   choosePermission(item: Interaction, decision: ApprovalDecision, note?: string): void;
   commitAnswer(): void;
+  /** Focuses an open interaction, opens its folds, clears any deferral on it, and scrolls to it. */
+  focusRequest(target: Interaction): void;
+  /** Marks pending approvals as deferred so auto-focus keeps focus in the composer until a new approval arrives or the user clicks one. */
+  deferApproval(requestId?: string): void;
   actorNameOf(item: Interaction): string;
   confirmScenePermission(): void;
   confirmSceneStyle(): void;

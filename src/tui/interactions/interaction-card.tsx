@@ -6,32 +6,33 @@ import {palette} from '../appearance/theme.js';
 import {ownerColor, ownerHeader, ownerSurface} from '../appearance/actor-style.js';
 import {safeText} from '../terminal/text.js';
 import type {QuestionDraft} from './choice-style.js';
-import {approvalHint, approvalModel, noteSegments, optionLabelWidth, optionSegments, riskSegments, targetSegments, type ApprovalSegment} from './approval-view.js';
+import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, riskSegments, targetSegments, type ApprovalSegment} from './approval-view.js';
 
 const draw = (segments: readonly ApprovalSegment[], bg?: string) => <Text wrap="truncate-end" {...(bg ? {backgroundColor: bg} : {})}>{segments.map((segment, at) =>
   <Text key={at} color={segment.color} bold={segment.bold === true} italic={segment.italic === true}>{segment.text}</Text>)}</Text>;
 
 /** Rows of the approval card below the pinned part (options, note, hint), with the index of the row holding the selection. */
-export function approvalBody(request: Extract<Interaction, {kind: 'permission'}>, draft: QuestionDraft, accent: string, actorName: string, focused: boolean) {
+export function approvalBody(request: Extract<Interaction, {kind: 'permission'}>, draft: QuestionDraft, accent: string, actorName: string, focused: boolean, multi?: {readonly index: number; readonly total: number}) {
   const model = approvalModel(request, actorName), width = optionLabelWidth(model), rows: {key: string; segments: ApprovalSegment[]; selected?: boolean}[] = [];
   model.options.forEach((option, index) => {
     rows.push({key: option.id, segments: optionSegments(option, index === draft.selected, width, accent), selected: index === draft.selected});
     if (option.id === 'deny' && draft.noting) rows.push({key: 'note', segments: [{text: '    ', color: palette.muted}, ...noteSegments(actorName, draft.text)]});
   });
-  return {model, rows, hint: focused ? approvalHint(draft.noting === true) : 'Tab Focus answer · Main input still editable'};
+  return {model, rows, hint: focused ? approvalHint(draft.noting === true, model.options, multi) : 'Tab Focus answer · Main input still editable'};
 }
 
-export const InteractionCard = memo(function InteractionCard({request, draft, focused, height}: {request: Interaction; draft: QuestionDraft; focused: boolean; height?: number}) {
+export const InteractionCard = memo(function InteractionCard({request, draft, focused, height, pendingIndex, pendingCount}: {request: Interaction; draft: QuestionDraft; focused: boolean; height?: number; pendingIndex?: number; pendingCount?: number}) {
   const color = ownerColor(request.ownerId);
   const mutedColor = palette.muted;
   const bg = ownerSurface(request.ownerId, focused) ?? (focused ? palette.cardExpanded : palette.cardCollapsed);
   if (request.kind === 'permission') {
     const header = ownerHeader(request.ownerId), actorName = header.replace(/^\S+\s+/, '');
-    const body = approvalBody(request, draft, color, actorName, focused);
+    const multi = pendingCount && pendingCount > 1 && pendingIndex !== undefined ? {index: pendingIndex, total: pendingCount} : undefined;
+    const body = approvalBody(request, draft, color, actorName, focused, multi);
     const pinned: ReactNode[] = [
       <Box key="title" justifyContent="space-between" backgroundColor={bg}>
         <Text wrap="truncate-end"><Text bold color={color}>{safeText(header)}</Text><Text color={mutedColor}> wants to run · </Text><Text bold color={palette.fg}>{body.model.tool}</Text></Text>
-        <Text color={palette.warning}> Awaiting approval</Text>
+        <Text color={palette.warning}> {approvalStatus(multi)}</Text>
       </Box>,
       <Box key="target" paddingLeft={2} backgroundColor={bg}>{draw(targetSegments(body.model), bg)}</Box>,
       <Box key="risk" paddingLeft={2} backgroundColor={bg}>{draw(riskSegments(body.model), bg)}</Box>,

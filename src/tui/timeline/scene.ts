@@ -43,6 +43,8 @@ export interface SceneAction {
     | 'confirm_style'
     | 'select_answer'
     | 'confirm_answer'
+    | 'focus_interaction'
+    | 'cycle_approval'
     | 'stop_actor'
     | 'open_image'
     | 'jump_bottom'
@@ -545,7 +547,8 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       // Open card: the whole tinted block is interactive (blank tint closes it; children's own hits come first). Folded: only the text extent.
       const startCol = opts.open ? baseGutterCols + pf.leftCols : row.gutterCols;
       const endCol = opts.open ? width - pf.rightCols : row.gutterCols + (index === firstRow && headerCols >= 0 ? headerCols : stringWidth(row.text.trimEnd()));
-      rows[index] = {...row, hits: [...row.hits ?? [], {startCol, endCol, action}],
+      const ownHits = row.hits ?? (row.action && row.action !== action ? [{startCol: row.gutterCols, endCol: width, action: row.action}] : []);
+      rows[index] = {...row, hits: [...ownHits, {startCol, endCol, action}],
         ...(row.hoverColor ? {} : {hoverColor: highlightColor}),
         ...(!opts.open ? {hover: {foldId: opts.id, startCol, endCol}} : {})};
     }
@@ -675,10 +678,11 @@ export function appendActorCard(
     const isCardOuter = row.messageId === opts.id || row.messageId === opts.id + '-top' || row.messageId === opts.id + '-bottom';
     // The card's own header (name, title, status, arrow, stop) highlights in the actor's color, not the hosting surface's.
     const isHeader = isCardOuter || row.messageId === opts.id + '-status' || row.messageId === opts.id + '-task';
+    const ownHits = row.hits ?? (row.action && row.action !== action ? [{startCol: row.gutterCols, endCol: builder.width, action: row.action}] : []);
     builder.rows[index] = {
       ...row,
       ...(isHeader ? {hoverColor: role.color} : {}),
-      hits: [...row.hits ?? [], {startCol: builder.baseGutterCols, endCol: builder.width, action}],
+      hits: [...ownHits, {startCol: builder.baseGutterCols, endCol: builder.width, action}],
       animation: {
         ...row.animation,
         ...(isCardOuter && cardBg ? {actorBg: cardBg} : {}),

@@ -41,7 +41,9 @@ export function approvalModel(request: PermissionRequest, actorName: string): Ap
   const options: ApprovalOption[] = [{id: 'allow_once', key: 'y', prefix: 'Allow once'}];
   if (request.suggestion) {
     options.push({id: 'allow_session', key: 's', prefix: 'Allow ', emphasis: request.suggestion.label, suffix: ' for this session'});
-    options.push({id: 'allow_project', key: 'a', prefix: 'Always allow ', emphasis: request.suggestion.label, suffix: ' in this project'});
+    if (!request.suggestion.sessionOnly) {
+      options.push({id: 'allow_project', key: 'a', prefix: 'Always allow ', emphasis: request.suggestion.label, suffix: ' in this project'});
+    }
   }
   options.push({id: 'deny', key: 'n', prefix: 'Deny ', suffix: 'and tell ' + actorName + ' why…'});
   return {tool: toolTitle(request.tool), target: approvalTarget(request.tool, request.arguments), risk: safeText(request.reason), mode: request.mode, options};
@@ -49,15 +51,16 @@ export function approvalModel(request: PermissionRequest, actorName: string): Ap
 export const optionIndex = (model: ApprovalModel, key: string) => model.options.findIndex(option => option.key === key);
 
 /** One option row: `❯ Allow once        y`. `width` is the label column so the shortcuts align. */
-export function optionSegments(option: ApprovalOption, selected: boolean, labelWidth: number, accent: string): ApprovalSegment[] {
+export function optionSegments(option: ApprovalOption, selected: boolean, labelWidth: number, accent: string, hovered = false): ApprovalSegment[] {
   const text = option.prefix + (option.emphasis ?? '') + (option.suffix ?? '');
   const pad = ' '.repeat(Math.max(2, labelWidth - text.length + 2));
+  const active = selected || hovered;
   return [
-    {text: selected ? '❯ ' : '  ', color: selected ? accent : palette.muted, bold: true},
-    {text: option.prefix, color: selected ? palette.fg : palette.fg, bold: selected},
-    ...option.emphasis ? [{text: option.emphasis, color: palette.path, bold: selected}] : [],
-    ...option.suffix ? [{text: option.suffix, color: option.id === 'deny' ? palette.muted : palette.fg, bold: false}] : [],
-    {text: pad + option.key, color: palette.muted},
+    {text: selected ? '❯ ' : hovered ? '› ' : '  ', color: active ? accent : palette.muted, bold: true},
+    {text: option.prefix, color: hovered && !selected ? accent : palette.fg, bold: active},
+    ...option.emphasis ? [{text: option.emphasis, color: palette.path, bold: active}] : [],
+    ...option.suffix ? [{text: option.suffix, color: option.id === 'deny' ? (hovered ? accent : palette.muted) : (hovered && !selected ? accent : palette.fg), bold: false}] : [],
+    {text: pad + option.key, color: active ? accent : palette.muted, ...(hovered ? {bold: true} : {})},
   ];
 }
 export const optionLabelWidth = (model: ApprovalModel) => Math.max(...model.options.map(option => (option.prefix + (option.emphasis ?? '') + (option.suffix ?? '')).length));
@@ -69,6 +72,10 @@ export function targetSegments(model: ApprovalModel): ApprovalSegment[] {
   return model.target.kind === 'shell' ? [{text: '$ ', color: palette.muted}, {text: model.target.text, color: palette.path}]
     : [{text: model.target.text, color: palette.path}];
 }
-export const approvalHint = (noting: boolean) => noting ? 'Type why · Enter send denial · Esc back' : '↑↓ choose · Enter confirm · y s a n shortcuts · Esc later';
+export const approvalStatus = (multi?: {readonly index: number; readonly total: number}) =>
+  multi && multi.total > 1 ? `Awaiting approval · ${multi.index + 1}/${multi.total}` : 'Awaiting approval';
+export const approvalHint = (noting: boolean, options?: readonly ApprovalOption[], multi?: {readonly index: number; readonly total: number}) =>
+  noting ? 'Type why · Enter send denial · Esc back'
+    : `↑↓ choose · Enter confirm · ${options ? options.map(option => option.key).join(' ') : 'y s a n'} shortcuts${multi && multi.total > 1 ? ` · ←→ switch (${multi.index + 1}/${multi.total})` : ''} · Esc later`;
 export const noteSegments = (actorName: string, text: string): ApprovalSegment[] => [
   {text: 'Tell ' + actorName + ' why › ', color: palette.muted}, {text: text, color: palette.fg}, {text: '▌', color: palette.accent}];

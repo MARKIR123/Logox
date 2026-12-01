@@ -100,7 +100,7 @@ function interactionNotices(interactions: readonly Interaction[], sessionId: str
     const action: NoticeAction = {kind: 'jump-request', requestId: request.requestId, ownerId: request.ownerId};
     const name = nameOf(request.ownerId);
     out.push(request.kind === 'permission'
-      ? {id: 'pending:' + request.requestId, kind: 'pending', at: index, tone: 'warning', parts: [{text: name + ' awaits approval', action}, {text: request.tool}]}
+      ? {id: 'pending:' + request.requestId, kind: 'pending', at: index, tone: 'warning', parts: [{text: name + ' waiting for approval', action}, {text: request.tool}]}
       : {id: 'pending:' + request.requestId, kind: 'pending', at: index, tone: 'warning', parts: [{text: name + ' asks you', action}, {text: clip(request.title, INTERACTION_TITLE_MAX)}]});
   });
   return out.reverse();

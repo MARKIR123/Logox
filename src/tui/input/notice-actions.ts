@@ -26,11 +26,7 @@ export function runNoticeAction(ctx: ShellContext, action: NoticeAction): void {
       if (!isDirector(currentView) && currentView !== action.ownerId) {jumpLater(action); switchView(DIRECTOR_ID); return;}
       const target = ctx.pending.find(item => item.requestId === action.requestId);
       if (!target) {flash('That request is no longer open.', 2500, 'info'); return;}
-      ctx.setFocus('question');
-      ctx.setSelectedRequestId(action.requestId);
-      ctx.setScene(previous => ({...previous, folds: {...previous.folds, [target.activityId]: true, [action.requestId]: true}}));
-      const index = ctx.messageRows.findIndex(row => row.messageId === action.requestId);
-      if (index >= 0) ctx.setAnchor({messageId: '__top__', line: Math.max(0, index - 1)});
+      ctx.focusRequest(target);
       return;
     }
     case 'jump-activity': {

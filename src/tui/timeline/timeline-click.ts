@@ -44,6 +44,20 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
     if (option) choosePermission(clicked, option.id);}
     return;
   }
+  if (stage && act.kind === 'focus_interaction' && act.requestId) {
+    const clicked = pending.find(item => item.requestId === act.requestId);
+    if (clicked) ctx.focusRequest(clicked);
+    return;
+  }
+  if (stage && act.kind === 'cycle_approval') {
+    const approvals = pending.filter(item => item.kind === 'permission');
+    if (approvals.length > 1) {
+      const currentIndex = Math.max(0, approvals.findIndex(item => item.requestId === (act.requestId ?? request?.requestId)));
+      const delta = Number(act.value) < 0 ? -1 : 1;
+      ctx.focusRequest(approvals[(currentIndex + delta + approvals.length) % approvals.length]!);
+    }
+    return;
+  }
   if (stage && act.kind === 'confirm_answer' && act.requestId) {
     if (request?.requestId === act.requestId) commitAnswer(); else {setSelectedRequestId(act.requestId); setFocus('question');}
     return;
@@ -51,12 +65,27 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
   if (act.kind === 'open_image' && act.value) {activateImage(ctx, act.value); return;}
   if (act.kind === 'toggle_fold' && act.foldId) {
     const id = act.foldId;
+    const cardApproval = stage ? pending.find(item => item.kind === 'permission' && (item.requestId === id || item.activityId === id)) : undefined;
+    if (cardApproval) {ctx.focusRequest(cardApproval); return;}
     setScene(prev => ({...prev, folds: {...prev.folds, [id]: !(stage ? stageFoldOpen(snapshot, id, prev.folds) : isFoldOpen(prev, id, false))}}));
     return;
   }
   if ((act.kind === 'actor_summary' || act.kind === 'actor_body') && act.foldId && act.owner) {
     const id = act.foldId;
     const owner = act.owner;
+    const cardApproval = stage ? pending.find(item => item.kind === 'permission' && (item.activityId === id || item.activityId === act.value || item.ownerId === owner)) : undefined;
+    if (cardApproval) {
+      if (now - lastClickRef.current.time < 320 && lastClickRef.current.key === `actor:${owner}`) {
+        if (foldTimerRef.current) { clearTimeout(foldTimerRef.current); foldTimerRef.current = null; }
+        lastClickRef.current = {time: 0, key: ''};
+        switchView(owner);
+      } else {
+        lastClickRef.current = {time: now, key: `actor:${owner}`};
+        if (foldTimerRef.current) { clearTimeout(foldTimerRef.current); foldTimerRef.current = null; }
+        ctx.focusRequest(cardApproval);
+      }
+      return;
+    }
     if (now - lastClickRef.current.time < 320 && lastClickRef.current.key === `actor:${owner}`) {
       if (foldTimerRef.current) { clearTimeout(foldTimerRef.current); foldTimerRef.current = null; }
       lastClickRef.current = {time: 0, key: ''};

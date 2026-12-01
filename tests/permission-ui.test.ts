@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {answerEnvelope} from '../src/runtime/interactions.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {actionAt, hoveredCardAt} from '../src/tui/timeline/scene.js';
 import {approvalModel, approvalTarget, optionIndex} from '../src/tui/interactions/approval-view.js';
 import {initialPermissionsUi, permissionsView, reducePermissions, selectedRule, type PermissionsUi} from '../src/tui/panels/permissions-editor.js';
 import type {PermissionsPageData} from '../src/runtime/command-surface.js';
@@ -61,6 +62,35 @@ test('审批响应模式：会话与项目授权需要建议，说明只属于�
   assert.ok(outcome.status === 'answered' && outcome.response.kind === 'permission' && outcome.response.note === '先备份' && outcome.response.decision === 'deny');
   const withRule = open(store, {suggestion});
   assert.equal(store.interactions.respond(answerEnvelope(withRule.request, {kind: 'permission', decision: 'allow_project'})).ok, true);
+  const sessionOnly = open(store, {suggestion: {tool: 'edit', pattern: '.logox/skills/**', label: 'edits under .logox/skills/', sessionOnly: true}});
+  assert.deepEqual(approvalModel(sessionOnly.request, 'Techne').options.map(option => option.id), ['allow_once', 'allow_session', 'deny'], 'sessionOnly omits allow_project');
+  assert.equal(store.interactions.respond(answerEnvelope(sessionOnly.request, {kind: 'permission', decision: 'allow_project'})).ok, false, 'sessionOnly rejects allow_project');
+  assert.equal(store.interactions.respond(answerEnvelope(sessionOnly.request, {kind: 'permission', decision: 'allow_session'})).ok, true);
+  store.interactions.close();
+});
+
+test('timeline approval inside an actor card renders unfolded at the top, preserves option hits over actor_summary, and highlights hovered options', () => {
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'techne', kind: 'actor', title: 'Rig pedals', status: 'waiting_input', stage: 'Awaiting approval', detail: ''});
+  store.message('s', 'techne', 'assistant', 'Working on rig notes', {activityId: 'a'});
+  const {request} = open(store, {suggestion});
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {a: false}, null, {});
+  const approvalAt = rows.findIndex(row => row.text.includes('wants to run · Shell'));
+  const messageAt = rows.findIndex(row => row.text.includes('Working on rig notes'));
+  assert.ok(approvalAt >= 0 && messageAt > approvalAt, 'pending approval renders unfolded at the top of the actor card, ahead of transcript');
+  const optionRow = rows.find(row => row.text.includes('for this session'))!;
+  assert.ok(optionRow);
+  const clickX = optionRow.gutterCols + 2;
+  assert.deepEqual(actionAt(optionRow, clickX), {kind: 'select_answer', requestId: request.requestId, value: '1'}, 'option hit takes priority over actor_summary');
+  const hoverId = hoveredCardAt(optionRow, clickX);
+  assert.equal(hoverId, request.requestId + '-option-1');
+  const hoveredRows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, hoverId, {});
+  const hoveredOption = hoveredRows.find(row => row.messageId === hoverId)!;
+  assert.match(hoveredOption.text, /^› Allow npm ci \* for this session/, 'hovered option highlights with indicator');
+  assert.notEqual(hoveredOption.bg, optionRow.bg, 'hovered option gets a distinct row tint');
+  // Clicking non-option approval rows focuses the interaction instead of folding.
+  const targetRow = rows.find(row => row.text.includes('npm ci --ignore-scripts'))!;
+  assert.deepEqual(actionAt(targetRow, targetRow.gutterCols + 2), {kind: 'focus_interaction', requestId: request.requestId});
   store.interactions.close();
 });
 

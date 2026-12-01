@@ -12,7 +12,7 @@ import {extractStatusBarSlice} from '../status/statusbar.js';
 import {widgetCommand} from '../status/notification-line.js';
 import {regionAt} from '../status/notice-line.js';
 import {JOBS_PILL_ID} from '../status/actor-pills.js';
-import {clickNoticeRegion} from './notice-actions.js';
+import {clickNoticeRegion, runNoticeAction} from './notice-actions.js';
 import {osc52Clipboard} from '../terminal/clipboard.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import {cursorAt, imageTagAt} from './editor.js';
@@ -207,6 +207,15 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
           return;
         }
         if (clickedPill) {
+          if (clickedPill.state === 'approval' || clickedPill.state === 'question') {
+            const kind = clickedPill.state === 'approval' ? 'permission' : 'question';
+            const target = ctx.snapshot.interactions.find(item => item.sessionId === sessionId && item.status === 'pending' && item.ownerId === clickedPill.ownerId && item.kind === kind);
+            if (target) {
+              clearSelection();
+              runNoticeAction(ctx, {kind: 'jump-request', requestId: target.requestId, ownerId: target.ownerId});
+              return;
+            }
+          }
           const now = Date.now();
           if (now - lastClickRef.current.time < 350 && lastClickRef.current.key === 'pill:' + clickedPill.ownerId) {
             switchView(clickedPill.ownerId);
@@ -238,6 +247,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       // Composer input click focuses input
       if (event.y >= inputY && event.y < inputY + inputHeight) {
         setComposerBlurred(false);
+        if (focus === 'question' && ctx.request?.kind === 'permission') ctx.deferApproval();
         if (editableComposer) {
           if (focus === 'plan') setFocus('input');
           const cursor = cursorAt(inputLayout, inputView.start + event.y - inputY, Math.max(0, event.x - promptWidth));

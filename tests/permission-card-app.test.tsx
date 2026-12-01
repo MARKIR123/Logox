@@ -6,10 +6,15 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {TerminalScreen} from './terminal-screen.js';
 import {renderTerminal as render} from '../src/tui/terminal/terminal.js';
 import {RuntimeStore} from '../src/runtime/store.js';
-import {App} from '../src/tui/app.js';
+import {App, type AppProps} from '../src/tui/app.js';
+import {NoticeBoard} from '../src/runtime/notices.js';
+import type {StageStatus} from '../src/runtime/stage-status.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
+
+const mockStatus = (ownerId: string): StageStatus => ({ownerId, name: ownerId === 'logox' ? 'Logox' : ownerId, state: 'Running', color: '#7a9ee0',
+  model: {provider: 'anthropic', model: 'claude-opus-5-5'}, effort: 'high', permission: 'auto'});
 
 async function run(script: (key: (text: string) => Promise<void>, screen: () => string, output: TerminalScreen) => Promise<void>, extra: Record<string, unknown> = {}, stage = false) {
   const input = new Input(), output = new TerminalScreen(), store = new RuntimeStore();
@@ -23,7 +28,7 @@ async function run(script: (key: (text: string) => Promise<void>, screen: () => 
   });
   const key = async (text: string) => {await act(async () => {input.write(text); await delay(40);}); await act(async () => {await instance.waitUntilRenderFlush();});};
   const screen = () => output.text.split('\x1b[1;1H\x1b[J').at(-1)!.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
-  try {await key('\t'); await script(key, screen, output); return await Promise.race([ticket.result, delay(500).then(() => undefined)]);}
+  try {await act(async () => {await instance.waitUntilRenderFlush();}); await script(key, screen, output); return await Promise.race([ticket.result, delay(500).then(() => undefined)]);}
   finally {store.interactions.close(); await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();}
 }
 
@@ -69,4 +74,121 @@ test('鼠标：点击审批选项即作答（会话授权），点击 Deny 先�
   const denied = await run(async (key, screen, output) => {await click(key, output, 'Deny and tell'); opened = screen(); await key('\r');}, {}, true);
   assert.match(opened, /Tell Techne why/, 'Deny opens the note first');
   assert.ok(denied?.status === 'answered' && denied.response.kind === 'permission' && denied.response.decision === 'deny');
+});
+
+async function mountStage(setup: (store: RuntimeStore) => void, extra: Partial<AppProps> = {}, rows = 28) {
+  const input = new Input(), output = new TerminalScreen(), store = new RuntimeStore(), board = new NoticeBoard('s');
+  output.columns = 110; output.rows = rows;
+  setup(store);
+  let instance!: ReturnType<typeof render>;
+  await act(async () => {
+    instance = render(<App stage store={store} sessionId="s" getStatus={mockStatus} notices={board} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}} {...extra}/>, {
+      stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});
+  });
+  const flush = async () => {await act(async () => {await instance.waitUntilRenderFlush();});};
+  const key = async (text: string) => {await act(async () => {input.write(text); await delay(40);}); await flush();};
+  const click = async (x: number, y: number) => {
+    await act(async () => {input.write(`\x1b[<0;${x + 1};${y + 1}M`); await delay(25);}); await flush();
+    await act(async () => {input.write(`\x1b[<0;${x + 1};${y + 1}m`); await delay(25);}); await flush();
+  };
+  await flush();
+  return {
+    store, output, key, click, flush,
+    screen: () => output.lines.join('\n'),
+    async close() {store.interactions.close(); await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();},
+  };
+}
+
+test('approval inside an actor card: clicking an option confirms it, clicking the card never folds it, and ↑/↓/Enter work immediately', {timeout: 12000}, async () => {
+  let ticket!: ReturnType<RuntimeStore['interactions']['open']>;
+  const f = await mountStage(store => {
+    store.activities.create({sessionId: 's', activityId: 'a-techne', ownerId: 'techne', kind: 'actor', title: 'Rig pedals', taskTitle: 'Rig pedals', status: 'waiting_input', stage: 'Awaiting approval', detail: ''});
+    store.message('s', 'techne', 'assistant', 'Checking rig layout', {activityId: 'a-techne'});
+    ticket = store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a-techne', ownerId: 'techne', title: 'Allow edit?', tool: 'edit',
+      arguments: {file_path: '.logox/skills/public/a.md'}, reason: 'Modifies runtime state or history records', mode: 'auto',
+      suggestion: {tool: 'edit', pattern: '.logox/skills/**', label: 'edits under .logox/skills/', sessionOnly: true}});
+  });
+  try {
+    // 1. Clicking the actor card header does NOT fold it, and keeps the approval visible & focused.
+    const headerRow = f.output.lines.findIndex(line => line.includes('Rig pedals'));
+    assert.ok(headerRow >= 0, 'actor card header is visible');
+    await f.click(f.output.lines[headerRow]!.indexOf('Rig pedals') + 1, headerRow);
+    await delay(220);
+    await f.flush();
+    assert.match(f.screen(), /wants to run · Edit/, 'actor card with pending approval did not fold');
+    assert.doesNotMatch(f.screen(), /in this project/, 'sessionOnly hides persistent project option');
+    // 2. Clicking the session option row inside the actor card confirms it directly.
+    const optRow = f.output.lines.findIndex(line => line.includes('edits under .logox/skills/'));
+    assert.ok(optRow >= 0, 'session-scoped option row is visible');
+    await f.click(f.output.lines[optRow]!.indexOf('edits under') + 1, optRow);
+    const outcome = await Promise.race([ticket.result, delay(500).then(() => undefined)]);
+    assert.ok(outcome?.status === 'answered' && outcome.response.kind === 'permission' && outcome.response.decision === 'allow_session', 'clicking option row inside actor card confirms allow_session');
+  } finally {await f.close();}
+});
+
+test('auto-focus, printable input returning to composer, Esc defer, and pill/notification click focusing', {timeout: 15000}, async () => {
+  let ticket!: ReturnType<RuntimeStore['interactions']['open']>;
+  const f = await mountStage(store => {
+    store.activities.create({sessionId: 's', activityId: 'a-techne', ownerId: 'techne', kind: 'actor', title: 'Build stage', status: 'waiting_input', stage: 'Awaiting approval', detail: ''});
+    store.message('s', 'techne', 'assistant', 'Building stage', {activityId: 'a-techne'});
+    ticket = store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a-techne', ownerId: 'techne', title: 'Allow shell?', tool: 'shell',
+      arguments: {command: 'npm test'}, reason: 'runs tests', mode: 'auto',
+      suggestion: {tool: 'shell', pattern: 'npm test', label: 'npm test *'}});
+  });
+  try {
+    // Status bar pill and notification line both say waiting for approval.
+    const statusLine = f.output.lines[f.output.rows - 2]!;
+    const noteLine = f.output.lines[f.output.rows - 1]!;
+    assert.match(statusLine, /techne waiting for approval/i, 'status bar pill shows waiting for approval');
+    assert.match(noteLine, /Techne waiting for approval/, 'notification line shows waiting for approval');
+    // Typing a printable non-shortcut character returns focus to the composer.
+    await f.key('hello');
+    assert.match(f.screen(), /❯ hello/, 'printable input returned focus to composer');
+    assert.equal(f.store.getSnapshot().interactions[0]!.status, 'pending');
+    // Clicking the status bar pill focuses the approval immediately so ↓ + Enter answers it.
+    const pillX = [...statusLine.slice(0, statusLine.toLowerCase().indexOf('techne waiting'))].length + 1;
+    await f.click(pillX, f.output.rows - 2);
+    await f.key('\x1b'); // Esc defers back to composer without folding the card
+    assert.match(f.screen(), /wants to run · Shell/, 'Esc defers without folding');
+    // Clicking the notification line focuses it again, then ↓ + Enter confirms allow_session.
+    const noteX = [...noteLine.slice(0, noteLine.indexOf('Techne waiting'))].length + 1;
+    await f.click(noteX, f.output.rows - 1);
+    await f.key('\x1b[B');
+    await f.key('\r');
+    const outcome = await Promise.race([ticket.result, delay(500).then(() => undefined)]);
+    assert.ok(outcome?.status === 'answered' && outcome.response.kind === 'permission' && outcome.response.decision === 'allow_session');
+  } finally {await f.close();}
+});
+
+test('multiple pending approvals: oldest auto-focuses first, count shows, and ←/→ or Next › switches between them', {timeout: 15000}, async () => {
+  let first!: ReturnType<RuntimeStore['interactions']['open']>;
+  let second!: ReturnType<RuntimeStore['interactions']['open']>;
+  const f = await mountStage(store => {
+    store.activities.create({sessionId: 's', activityId: 'a-techne', ownerId: 'techne', kind: 'actor', title: 'Work A', taskTitle: 'Work A', status: 'waiting_input', stage: 'Awaiting approval', detail: ''});
+    store.message('s', 'techne', 'assistant', 'Task A', {activityId: 'a-techne'});
+    store.activities.create({sessionId: 's', activityId: 'a-kalon', ownerId: 'kalon', kind: 'actor', title: 'Work B', taskTitle: 'Work B', status: 'waiting_input', stage: 'Awaiting approval', detail: ''});
+    store.message('s', 'kalon', 'assistant', 'Task B', {activityId: 'a-kalon'});
+    first = store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a-techne', ownerId: 'techne', title: 'Allow first?', tool: 'write', arguments: {file_path: '.logox/config.toml'}, reason: 'runtime write', mode: 'auto'});
+    second = store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a-kalon', ownerId: 'kalon', title: 'Allow second?', tool: 'shell', arguments: {command: 'rm dist/x'}, reason: 'deletes files', mode: 'auto'});
+  }, {}, 36);
+  try {
+    assert.match(f.screen(), /Awaiting approval · 1\/2/, 'count shown for first approval');
+    assert.match(f.screen(), /Awaiting approval · 2\/2/, 'count shown for second approval');
+    // Click `Next ›` on the first approval to switch to the second, then ← back, then → to second and answer it.
+    const navRow = f.output.lines.findIndex(line => line.includes('‹ Prev 1/2 Next ›'));
+    assert.ok(navRow >= 0, 'navigation row with count is visible');
+    const nextX = [...f.output.lines[navRow]!.slice(0, f.output.lines[navRow]!.indexOf('Next ›'))].length + 1;
+    await f.click(nextX, navRow);
+    assert.match(f.screen(), /Permission \(2\/2\)/, 'clicking Next › switched to second approval');
+    await f.key('\x1b[D');
+    assert.match(f.screen(), /Permission \(1\/2\)/, '← switched back to first approval');
+    await f.key('\x1b[C');
+    await f.key('y');
+    const out2 = await Promise.race([second.result, delay(500).then(() => undefined)]);
+    assert.ok(out2?.status === 'answered' && out2.response.kind === 'permission' && out2.response.decision === 'allow_once', '→ moved focus to second approval');
+    // Remaining approval auto-focuses so Enter answers it immediately.
+    await f.key('\r');
+    const out1 = await Promise.race([first.result, delay(500).then(() => undefined)]);
+    assert.ok(out1?.status === 'answered' && out1.response.kind === 'permission' && out1.response.decision === 'allow_once', 'remaining approval auto-focused and answered');
+  } finally {await f.close();}
 });

@@ -80,6 +80,8 @@ export function renderActivity(context: ActorActivityContext): void {
 
 function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string): void {
   const {builder, activity, roles, messages} = context;
+  // Pending approvals render unfolded at the very top of the actor card so they are never buried under a long tool transcript.
+  for (const request of context.pending.filter(item => item.kind === 'permission')) context.renderInteraction(request, actorTreeFrame);
   if (context.detailed && context.renderThinking) context.renderThinking(messages.filter(m => m.kind === 'thinking'), actorTreeFrame, activity.activityId, activity.ownerId);
   if (context.originalPrompt && context.originalPrompt.trim()) {
     const goalId = activity.activityId + '-goal';
@@ -168,7 +170,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       context.renderMessage(message, actorTreeFrame);
     }
   }
-  if (context.detailed) for (const request of context.pending) context.renderInteraction(request, actorTreeFrame);
+  if (context.detailed) for (const request of context.pending.filter(item => item.kind !== 'permission')) context.renderInteraction(request, actorTreeFrame);
   // The delivered report closes the card. A completed round's report is its last substantive assistant message, possibly wrapped
   // (`Goal/Status/Reply:`) or clipped, so it is not repeated when that message is in the transcript and holds the whole reply body.
   const wrapped = activity.summary ? /(?:^|\n)Reply: ([\s\S]*?)(?:\n[A-Za-z]+: |$)/.exec(activity.summary.report) : null;

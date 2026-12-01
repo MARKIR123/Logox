@@ -101,21 +101,19 @@ export function useKeyboard(ctx: ShellContext): void {
         const targets = ['input', ...pending.map(item => 'question:' + item.requestId), ...stops.map(id => 'stop:' + id), ...(pending.length || stops.length ? [] : ['timeline']), ...(planSidebar.docked ? ['plan'] : [])];
         const current = focus === 'stop' ? 'stop:' + focusedStop : focus === 'question' ? 'question:' + request?.requestId : focus === 'plan' ? 'plan' : composerBlurred ? 'timeline' : 'input';
         const selected = targets[(Math.max(0, targets.indexOf(current)) + targets.length + (key.shift ? -1 : 1)) % targets.length]!;
-        if (selected === 'input') {setComposerBlurred(false); setFocus('input'); return;}
+        if (selected === 'input') {if (focus === 'question' && request?.kind === 'permission') ctx.deferApproval(); setComposerBlurred(false); setFocus('input'); return;}
         if (selected === 'timeline') {keepTimeline.current = focus !== 'input'; setComposerBlurred(true); setFocus('input'); return;}
         if (selected === 'plan') {setFocus('plan'); return;}
         const kind = selected.startsWith('stop:') ? 'stop' : 'question', id = selected.slice(kind.length + 1);
-        setFocus(kind);
         if (kind === 'stop') {
+          setFocus(kind);
           setFocusedStop(id);
           const index = messageRows.findIndex(row => (row as SceneRow).controls?.some(item => item.action.foldId === id));
           if (index >= 0) setAnchor({messageId: '__top__', line: Math.max(0, index - 1)});
         } else {
           const target = pending.find(item => item.requestId === id);
-          setSelectedRequestId(id);
-          if (target) setScene(prev => ({...prev, folds: {...prev.folds, [target.activityId]: true, [id]: true}}));
-          const index = messageRows.findIndex(row => row.messageId === id);
-          if (index >= 0) setAnchor({messageId: '__top__', line: Math.max(0, index - 1)});
+          if (target) ctx.focusRequest(target);
+          else {setFocus('question'); setSelectedRequestId(id);}
         }
         return;
       }
@@ -139,12 +137,16 @@ export function useKeyboard(ctx: ShellContext): void {
         }
         return;
       }
-      if (request) { setFocus(value => value === 'input' ? 'question' : 'input'); return; }
+      if (request) {
+        if (focus === 'question') {if (request.kind === 'permission') ctx.deferApproval(); setFocus('input');}
+        else ctx.focusRequest(request);
+        return;
+      }
     }
     if (key.ctrl && input === 'p' && pending.length) {
       const next = pending[(pending.findIndex(item => item.requestId === request?.requestId) + 1) % pending.length];
-      if (next) setSelectedRequestId(next.requestId);
-      setDetailOffset(0); return;
+      if (next) ctx.focusRequest(next);
+      return;
     }
     if (stage && key.ctrl && (input === 'n' || input === 'o')) {
       if (input === 'n') {
@@ -196,16 +198,26 @@ export function useKeyboard(ctx: ShellContext): void {
       if (response.noting) {
         if (key.escape) {changeResponse(current => ({...current, noting: false, error: ''})); return;}
         if (key.return && !key.shift && !key.meta) {choosePermission(request, 'deny', response.text); return;}
-      } else if (!key.ctrl && !key.meta && input.length === 1) {
-        const at = optionIndex(approvalModel(request, actorNameOf(request)), input.toLowerCase());
-        const option = approvalModel(request, actorNameOf(request)).options[at];
-        if (option) {choosePermission(request, option.id); return;}
+      } else {
+        const pendingPermissions = pending.filter(item => item.kind === 'permission');
+        if ((key.leftArrow || key.rightArrow) && pendingPermissions.length > 1) {
+          const at = Math.max(0, pendingPermissions.findIndex(item => item.requestId === request.requestId));
+          const next = pendingPermissions[(at + (key.leftArrow ? -1 : 1) + pendingPermissions.length) % pendingPermissions.length]!;
+          ctx.focusRequest(next);
+          return;
+        }
+        if (!key.ctrl && !key.meta && input.length === 1) {
+          const at = optionIndex(approvalModel(request, actorNameOf(request)), input.toLowerCase());
+          const option = approvalModel(request, actorNameOf(request)).options[at];
+          if (option) {choosePermission(request, option.id); return;}
+        }
       }
     }
     if (key.ctrl && input === 'x' && focus === 'question' && request) {
       store.interactions.cancel(request.requestId); setFocus('input'); return;
     }
     if (key.escape) {
+      if (!demoScene && focus === 'question' && request?.kind === 'permission') {ctx.deferApproval(); setFocus('input'); return;}
       if (stage && focus === 'question' && request) {setScene(prev => ({...prev, folds: {...prev.folds, [request.activityId]: false, [request.requestId]: false}})); setFocus('input'); return;}
       if (editingCustom) { setEditingCustom(false); setFocus('input'); return; }
       if (demoScene && focus === 'question') {

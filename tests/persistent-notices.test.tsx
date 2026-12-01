@@ -76,7 +76,7 @@ test('a pending notice shows for every open approval and question and goes when 
     assert.match(f.note(), /Enter send/);
     const approval = await f.open(() => permission(f.store, 'techne'));
     await f.flush();
-    assert.match(f.note(), /▲ Techne awaits approval · Shell/);
+    assert.match(f.note(), /▲ Techne waiting for approval · Shell/);
     const asked = await f.open(() => question(f.store, 'kalon'));
     await f.flush();
     assert.match(f.note(), /Kalon asks you · Pick a palette/, 'the newest pending notice leads');
@@ -101,7 +101,7 @@ test('a click on a pending notice from another window opens the Director window,
     await f.change(() => f.surfaces.requestWindow('techne'));
     const ticket = await f.open(() => permission(f.store, 'kalon'));
     await f.flush();
-    assert.match(f.note(), /Kalon awaits approval · Shell/, 'the notice belongs to the session, not to the Techne window');
+    assert.match(f.note(), /Kalon waiting for approval · Shell/, 'the notice belongs to the session, not to the Techne window');
     await f.click(cellOf(f.note(), 'Kalon') + 1, 23);
     await f.flush();
     assert.match(f.screen(), /Awaiting approval/);
@@ -180,13 +180,13 @@ test('the +N badge opens the Notices page: pending first, keyboard and mouse run
     assert.match(f.note(), /Second notice · open\s+\+1 ×$/, 'newest first, with a badge for the rest');
     const ticket = await f.open(() => permission(f.store, 'techne'));
     await f.flush();
-    assert.match(f.note(), /Techne awaits approval · Shell\s+\+2$/);
+    assert.match(f.note(), /Techne waiting for approval · Shell\s+\+2$/);
     await f.click(f.note().length - 2, 23);
     assert.equal(f.surfaces.getSnapshot()?.kind, 'notices');
     let text = f.screen();
-    assert.ok(text.indexOf('Needs you') < text.indexOf('Techne awaits approval') && text.indexOf('Techne awaits approval') < text.indexOf('Kept until dismissed'), 'pending first');
+    assert.ok(text.indexOf('Needs you') < text.indexOf('Techne waiting for approval') && text.indexOf('Techne waiting for approval') < text.indexOf('Kept until dismissed'), 'pending first');
     assert.ok(text.indexOf('Second notice') < text.indexOf('First notice'), 'newest first within a kind');
-    assert.match(f.lines().find(line => line.includes('Techne awaits'))!, /^ +❯ ▲ Techne awaits approval/, 'the first row is selected');
+    assert.match(f.lines().find(line => line.includes('Techne waiting'))!, /^ +❯ ▲ Techne waiting for approval/, 'the first row is selected');
     // Keyboard: down to the second notice, d dismisses it, D dismisses the rest, Esc leaves.
     await f.key('\x1b[B');
     assert.match(f.lines().find(line => line.includes('Second notice'))!, /❯/);
@@ -195,7 +195,7 @@ test('the +N badge opens the Notices page: pending first, keyboard and mouse run
     await f.key('\x1b[A'); await f.key('d');
     assert.equal(f.board.getSnapshot().length, 1, 'd on a pending notice dismisses nothing');
     await f.key('D');
-    assert.equal(f.board.getSnapshot().length, 0); assert.match(f.screen(), /Techne awaits approval/);
+    assert.equal(f.board.getSnapshot().length, 0); assert.match(f.screen(), /Techne waiting for approval/);
     await f.key('\x1b');
     assert.equal(f.surfaces.getSnapshot(), null);
     // Enter on the pending notice closes the page and focuses the approval.
@@ -252,7 +252,7 @@ test('a one-row footer (under 8 rows) keeps today\'s behaviour and shows no pers
   try {
     await f.post(read('Harvested 23:39'));
     await f.change(() => {permission(f.store, 'techne');});
-    assert.doesNotMatch(f.screen(), /Harvested|awaits approval/);
+    assert.doesNotMatch(f.screen(), /Harvested|waiting for approval/);
   } finally {await f.close();}
 });
 
