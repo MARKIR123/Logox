@@ -139,7 +139,7 @@ export class EnsembleRuntime<Id extends string> {
   /** Blockers a restart interrupted (activity id to owner); they count as unfinished until the Director resumes them. */
   private readonly interrupted = new Map<string, string>();
   private readonly controllers = new Map<string, AbortController>();
-  private readonly pendingWrites = new Set<Promise<void>>();
+  private readonly pendingWrites = new Map<Promise<void>, boolean>();
   readonly deliveries: DeliveryQueue;
   private readonly inboxes = new Map<string, {pending: Set<Promise<void>>; sealed: boolean}>();
   private closed = false;
@@ -190,14 +190,16 @@ export class EnsembleRuntime<Id extends string> {
     }
     return {activityId, done: task.done, cancel: () => {this.cancel(activityId);}};
   }
-  /** Registers a task and queues it behind everything of equal or higher priority; `prepare` is its recorded start. */
+  /** Registers a task and queues it behind everything of equal or higher priority; `prepare` writes its initial checkpoint. */
   private enqueue(ownerId: Id, prompt: string, activityId: string, source: string, origin: TaskOrigin, prepare: (task: QueuedTask<Id>) => Promise<void>): QueuedTask<Id> {
     const controller = new AbortController();
     this.controllers.set(activityId, controller);
     let resolve!: () => void;
     const done = new Promise<void>(finish => {resolve = finish;});
     const task: QueuedTask<Id> = {ownerId, prompt, activityId, source, origin, controller, resolve, done, ready: Promise.resolve()};
-    task.ready = this.trackWrite(prepare(task));
+    // A restored paused task remains idle while its checkpoint is flushed.
+    const status = this.store.activities.get(this.sessionId, activityId)?.status;
+    task.ready = this.trackWrite(prepare(task), status !== 'paused');
     void task.ready.catch(() => {});
     this.tasks.set(activityId, task);
     const priority = (item: QueuedTask<Id>) => item.origin.inputKind === 'human' ? 0 : item.origin.priority ? 1 : item.origin.coordinationWake ? 3 : 2;
@@ -248,7 +250,7 @@ export class EnsembleRuntime<Id extends string> {
     void host.ready.catch(() => {});
     return {activityId: host.activityId, done: host.done, cancel: () => {}};
   }
-  isBusy(): boolean {return [...this.controllers.keys()].some(id => this.store.activities.get(this.sessionId, id)?.status !== 'paused') || this.pendingWrites.size > 0;}
+  isBusy(): boolean {return [...this.controllers.keys()].some(id => this.store.activities.get(this.sessionId, id)?.status !== 'paused') || [...this.pendingWrites.values()].some(Boolean);}
   queuedInputs(ownerId?: string) {
     return this.queue.filter(task => task.origin.inputKind === 'human' && (!ownerId || task.ownerId === ownerId))
       .map(task => ({activityId: task.activityId, ownerId: task.ownerId, text: task.prompt}));
@@ -397,7 +399,7 @@ export class EnsembleRuntime<Id extends string> {
     await Promise.allSettled([...this.activeSlots.values()]);
     // Session close is where background jobs die with their session (they outlive the activities that started them).
     killBackgroundJobs(undefined, this.sessionId);
-    await Promise.allSettled([...this.pendingWrites]);
+    await Promise.allSettled([...this.pendingWrites.keys()]);
   }
   private identityOrigin(origin: TaskOrigin) {
     const {parentActivityId, rootActivityId, batchId, resumeTaskId, taskTitle} = origin;
@@ -503,8 +505,8 @@ export class EnsembleRuntime<Id extends string> {
     void task.ready.catch(() => {});
     return false;
   }
-  private trackWrite(operation: Promise<void>): Promise<void> {
-    this.pendingWrites.add(operation);
+  private trackWrite(operation: Promise<void>, countsAsBusy = true): Promise<void> {
+    this.pendingWrites.set(operation, countsAsBusy);
     const remove = () => {this.pendingWrites.delete(operation);};
     void operation.then(remove, remove);
     return operation;

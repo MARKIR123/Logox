@@ -92,6 +92,7 @@ export async function replaySession(deps: ReplayDeps) {
         ...(checkpoint?.rootActivityId ? {rootActivityId: checkpoint.rootActivityId} : {}),
         ...(checkpoint?.parentActivityId ? {parentActivityId: checkpoint.parentActivityId} : {}),
         ...(checkpoint?.batchId ? {batchId: checkpoint.batchId} : {}),
+        ...(checkpoint?.after?.length ? {after: checkpoint.after} : {}),
         ...(checkpoint?.resumeTaskId ? {resumeTaskId: checkpoint.resumeTaskId} : {}),
         ...(checkpoint?.progress ? {progress: checkpoint.progress} : {}),
         ...(checkpoint?.recovery ? {recovery: checkpoint.recovery} : {}),
