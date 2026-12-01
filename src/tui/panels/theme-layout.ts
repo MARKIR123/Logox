@@ -179,7 +179,7 @@ export function themeLayout(input: {
 
   const hints = [
     {label: '↑↓ preview', command: {kind: 'move', delta: 1} as ThemeCommand},
-    ...(selected >= 0 ? [{label: background ? 'b background: on' : 'b background: off', command: {kind: 'toggle_bg'} as ThemeCommand}] : []),
+    ...(selected >= 0 ? [{label: background ? 'q background: on' : 'q background: off', command: {kind: 'toggle_bg'} as ThemeCommand}] : []),
     {label: 'Enter use', command: {kind: 'choose', index: -1} as ThemeCommand},
     {label: 'Esc cancel', command: {kind: 'cancel'} as ThemeCommand},
   ];
