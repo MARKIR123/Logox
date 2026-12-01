@@ -291,8 +291,8 @@ export class PermissionEngine {
       })()
       : target.paths.some(path => globMatch(rule.pattern, path))));
     // Precedence is by decision, never by scope: deny, then ask, then allow. Credit goes to the narrowest scope that matches.
-    const decided = (decision: PermissionDecision) => {
-      const rule = [...scoped, ...this.rules.filter(item => item.scope !== 'session')].find(item => item.decision === decision && matches(item));
+    const decided = (decision: PermissionDecision, extra?: (rule: PermissionRule) => boolean) => {
+      const rule = [...scoped, ...this.rules.filter(item => item.scope !== 'session')].find(item => item.decision === decision && matches(item) && (!extra || extra(item)));
       if (rule) this.hit(rule);
       return rule;
     };
@@ -311,6 +311,10 @@ export class PermissionEngine {
     // journals. Credential and VCS-internal protection are separate dangers and stay.
     if (danger === RUNTIME_WRITE_DANGER && this.mode === 'creative') {
       return {decision: 'allow', reason: 'creative: development mode allows writes to the runtime directory (credentials and repositories remain protected)'};
+    }
+    // An explicit runtime-scoped allow rule (such as a session grant for `.logox/skills/**`) lifts only `RUNTIME_WRITE_DANGER`; broad `*`/`**` rules never do.
+    if (danger === RUNTIME_WRITE_DANGER && decided('allow', rule => /(?:^|\/)\.logox(?:-ts)?(?:\/|$)/i.test(rule.pattern.replaceAll('\\', '/')))) {
+      return {decision: 'allow', reason: 'Matched an explicit runtime-path allow rule'};
     }
     if (danger) return {decision: this.mode === 'creative' ? 'deny' : 'ask', reason: danger};
     if (decided('allow')) return {decision: 'allow', reason: 'Matched an allow rule'};

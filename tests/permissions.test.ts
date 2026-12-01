@@ -166,33 +166,49 @@ test('a write into the project data folder under the home is still a runtime wri
   assert.equal(pathDanger(join(data, 'memory', 'note.md'), 'write', cwd, home), RUNTIME_WRITE_DANGER, 'no memory exemption inside the data folder');
 });
 
-test('the bulletin exemption is exact: everything else under .logox, other locations and the user-level file stay protected', async () => {
+test('project .logox/ narrows protection to sensitive and executable entries; plain files under <project>/.logox/ are ordinary while config, hooks, actors, skills, permissions, nested .logox, .logox-ts and <home>/.logox/** stay protected', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-bulletin-narrow-')), home = await mkdtemp(join(tmpdir(), 'logox-bulletin-home-'));
   try {
+    const ordinaryPaths = [
+      join(cwd, '.logox', 'bulletin.md'), join(cwd, '.logox', 'notes.md'), join(cwd, '.logox', 'rig-spec.md'), join(cwd, '.logox', 'baseline', 'shot.png'),
+    ];
+    for (const path of ordinaryPaths) {
+      assert.equal(pathDanger(path, 'write', cwd, home), undefined, path);
+      assert.equal(riskyPath(path, 'write', cwd, home), false, path);
+      assert.equal(new PermissionEngine(cwd, 'auto').evaluate({tool: 'write', paths: [path], effect: 'write', risky: false}).decision, 'allow', path);
+    }
     const protectedPaths = [
-      join(cwd, '.logox', 'permissions.json'), join(cwd, '.logox', 'actors', 'x.md'), join(cwd, '.logox', 'bulletin.md.bak'),
-      join(cwd, '.logox', 'sub', 'bulletin.md'), join(cwd, 'sub', '.logox', 'bulletin.md'), join(cwd, '.logox-ts', 'bulletin.md'),
-      join(home, '.logox', 'bulletin.md'), join(cwd, '..', 'sibling', '.logox', 'bulletin.md'),
+      join(cwd, '.logox'),
+      join(cwd, '.logox', 'config.toml'), join(cwd, '.logox', 'tools.json'), join(cwd, '.logox', 'AGENTS.md'),
+      join(cwd, '.logox', 'permissions.json'), join(cwd, '.logox', 'hooks', 'pre.sh'), join(cwd, '.logox', 'actors', 'x.md'),
+      join(cwd, '.logox', 'skills', 'public', 'x.md'), join(cwd, '.logox', 'commands', 'x.md'), join(cwd, '.logox', 'state', 'x.json'),
+      join(cwd, 'sub', '.logox', 'notes.md'), join(cwd, '.logox-ts', 'notes.md'),
+      join(home, '.logox', 'notes.md'), join(home, '.logox', 'bulletin.md'), join(cwd, '..', 'sibling', '.logox', 'notes.md'),
     ];
     for (const path of protectedPaths) {
-      assert.equal(pathDanger(path, 'write', cwd), RUNTIME_WRITE_DANGER, path);
-      assert.equal(riskyPath(path, 'write', cwd), true, path);
-      assert.equal(new PermissionEngine(cwd, 'auto').evaluate({tool: 'write', paths: [path], effect: 'write', risky: true, danger: pathDanger(path, 'write', cwd)!}).decision, 'ask', path);
+      assert.equal(pathDanger(path, 'write', cwd, home), RUNTIME_WRITE_DANGER, path);
+      assert.equal(riskyPath(path, 'write', cwd, home), true, path);
+      assert.equal(new PermissionEngine(cwd, 'auto').evaluate({tool: 'write', paths: [path], effect: 'write', risky: true, danger: pathDanger(path, 'write', cwd, home)!}).decision, 'ask', path);
     }
-    // The shell checks agree: redirecting into or removing other runtime files is still a danger, the project's bulletin is not.
+    // Credentials and .git stay protected everywhere, including inside <project>/.logox/.
+    assert.equal(pathDanger(join(cwd, '.logox', 'auth.json'), 'write', cwd, home), 'Target involves credentials or private keys');
+    assert.equal(pathDanger(join(cwd, '.logox', '.env'), 'write', cwd, home), 'Target involves credentials or private keys');
+    assert.equal(pathDanger(join(cwd, '.git', 'config'), 'write', cwd, home), 'Target involves repository internals');
+    // The shell checks agree: redirecting into or copying to plain project .logox files is not a runtime danger; sensitive/home/nested ones still are.
     assert.notEqual(shellImpact('echo note >> .logox/bulletin.md', 0, cwd).kind, 'danger');
-    assert.notEqual(shellImpact('cp draft.md .logox/bulletin.md', 0, cwd).kind, 'danger');
-    for (const command of ['echo x >> .logox/permissions.json', 'echo x >> sub/.logox/bulletin.md', 'echo x >> ' + join(home, '.logox', 'bulletin.md').replaceAll('\\', '/'), 'rm .logox/actors/x.md']) {
+    assert.notEqual(shellImpact('cp draft.md .logox/notes.md', 0, cwd).kind, 'danger');
+    for (const command of ['echo x >> .logox/permissions.json', 'echo x >> .logox/config.toml', 'rm .logox/hooks/pre.sh', 'rm -rf .logox', 'echo x >> sub/.logox/notes.md', 'echo x >> ' + join(home, '.logox', 'notes.md').replaceAll('\\', '/'), 'rm .logox/actors/x.md']) {
       assert.equal(shellImpact(command, 0, cwd).kind, 'danger', command);
     }
     assert.equal(shellImpact('echo x >> .logox/bulletin.md').kind, 'danger', 'no project root, no exemption');
     // Glob and Grep keep hiding the runtime tree; the exclusion list is unchanged.
     assert.ok(searchExclusions(false).includes('**/.logox/**'));
     assert.equal(searchablePath(join(cwd, '.logox', 'bulletin.md'), false), false);
+    assert.equal(searchablePath(join(cwd, '.logox', 'notes.md'), false), false);
   } finally {await rm(cwd, {recursive: true, force: true}); await rm(home, {recursive: true, force: true});}
 });
 
-test('real tools: the project bulletin needs no approval in auto mode, other runtime files and symlinked routes still ask', async () => {
+test('real tools: plain files under <project>/.logox/ need no approval in auto mode, while sensitive runtime files and symlinked routes still ask', async () => {
   const f = await fixture(), elsewhere = await mkdtemp(join(tmpdir(), 'logox-bulletin-elsewhere-'));
   try {
     f.permissions.mode = 'auto';
@@ -203,14 +219,18 @@ test('real tools: the project bulletin needs no approval in auto mode, other run
     assert.deepEqual(f.requests, [], 'no approval prompt');
     assert.equal((await f.tools.execute(call('read', {file_path: '.logox/bulletin.md'}), f.context)).isError, false);
     assert.equal((await f.tools.execute(call('edit', {file_path: '.logox/bulletin.md', old_string: 'first', new_string: 'second'}), f.context)).isError, false);
-    assert.deepEqual(f.requests, []);
-    await f.tools.execute(call('write', {file_path: '.logox/other.md', content: 'x'}), f.context);
-    assert.deepEqual(f.requests, ['write'], 'any other file in the runtime tree still asks');
-    // A directory link that routes the bulletin path elsewhere is judged by where it really points.
+    assert.equal((await f.tools.execute(call('write', {file_path: '.logox/notes.md', content: 'plain note'}), f.context)).isError, false);
+    assert.deepEqual(f.requests, [], 'plain file under <project>/.logox/ needs no approval in auto mode');
+    await f.tools.execute(call('write', {file_path: '.logox/config.toml', content: 'x'}), f.context);
+    assert.deepEqual(f.requests, ['write'], 'sensitive .logox/config.toml still asks');
+    f.requests.length = 0;
+    await f.tools.execute(call('write', {file_path: '.logox/hooks/post.sh', content: 'echo hi'}), f.context);
+    assert.deepEqual(f.requests, ['write'], 'executable .logox/hooks/* still asks');
+    // A directory link that routes the path to protected runtime files is judged by where it really points.
     await symlink(join(f.cwd, '.logox'), join(f.cwd, 'notes'), 'junction');
     f.requests.length = 0;
     await f.tools.execute(call('write', {file_path: 'notes/permissions.json', content: '{}'}), f.context);
-    assert.deepEqual(f.requests, ['write'], 'a link to another runtime file is that file');
+    assert.deepEqual(f.requests, ['write'], 'a link to a protected runtime file is that file');
     await rm(join(f.cwd, '.logox'), {recursive: true, force: true});
     await symlink(elsewhere, join(f.cwd, '.logox'), 'junction');
     f.permissions.mode = 'default';
@@ -220,7 +240,7 @@ test('real tools: the project bulletin needs no approval in auto mode, other run
   } finally {await f.close(); await rm(elsewhere, {recursive: true, force: true});}
 });
 
-test('exactly a Markdown record directly inside <project>/.logox/memory or <home>/.logox/memory is ordinary for path risk; everything near it stays protected', async () => {
+test('exactly a Markdown record directly inside <project>/.logox/memory or <home>/.logox/memory is a memory record; subfolders, other extensions and home files stay protected', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-memory-perm-')), home = await mkdtemp(join(tmpdir(), 'logox-memory-home-'));
   try {
     const allowed = [join(cwd, '.logox', 'memory', 'prefers-tabs.md'), join(home, '.logox', 'memory', 'who-i-am.md'), join(cwd, '.logox', 'memory', 'MEMORY.md'),
@@ -231,10 +251,12 @@ test('exactly a Markdown record directly inside <project>/.logox/memory or <home
       assert.equal(riskyPath(path, 'write', cwd, home), false, path);
     }
     assert.equal(pathDanger('.logox/memory/a.md', 'write', cwd, home), undefined, 'the workspace-relative twin');
+    for (const sibling of [join(cwd, '.logox', 'memory-x', 'a.md'), join(cwd, '.logox', 'memoryx.md'), join(cwd, '.logox', 'memory.md')]) {
+      assert.equal(isMemoryRecord(sibling, cwd, home), false, sibling + ' is not a memory record');
+    }
     const protectedPaths = [
       join(cwd, '.logox', 'memory', 'sub', 'a.md'), join(cwd, '.logox', 'memory', 'a.txt'), join(cwd, '.logox', 'memory', 'a'), join(cwd, '.logox', 'memory', '.md'),
-      join(cwd, '.logox', 'memory-x', 'a.md'), join(cwd, '.logox', 'memoryx.md'), join(cwd, '.logox', 'memory.md'),
-      join(cwd, '.logox', 'memory', '..', 'permissions.json'), join(cwd, '.logox', 'memory', '..', 'memory-x', 'a.md'), join(cwd, '.logox', 'memory', '..', '..', '.logox', 'actors', 'x.md'),
+      join(cwd, '.logox', 'memory', '..', 'permissions.json'), join(cwd, '.logox', 'memory', '..', '..', '.logox', 'actors', 'x.md'),
       join(cwd, 'sub', '.logox', 'memory', 'a.md'), join(cwd, '.logox-ts', 'memory', 'a.md'),
       join(home, '.logox', 'auth.json'), join(home, '.logox', 'user-permissions.json'), join(home, '.logox', 'memory', 'sub', 'a.md'), join(home, '.logox', 'memory-x', 'a.md'),
       join(home, '.logox', 'memory', '..', 'auth.json'), join(home, '.logox', 'actor-models.json'), join(home, 'other', '.logox', 'memory', 'a.md'),

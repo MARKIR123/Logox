@@ -39,6 +39,7 @@ export class Interactions {
     }
     if (request.kind === 'permission' && response.kind === 'permission') {
       if ((response.decision === 'allow_session' || response.decision === 'allow_project') && !request.suggestion) return {ok: false, reason: 'No rule can cover this call; allow it once'};
+      if (response.decision === 'allow_project' && request.suggestion?.sessionOnly) return {ok: false, reason: 'Only a session grant is allowed for this call'};
       if (response.note !== undefined && response.decision !== 'deny') return {ok: false, reason: 'A note belongs only to a denial'};
     }
     if (request.kind === 'question' && response.kind === 'question') {

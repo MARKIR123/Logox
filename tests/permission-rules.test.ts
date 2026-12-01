@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DEFAULT_PERMISSION_MODE, PermissionEngine, type PermissionTarget} from '../src/permissions/engine.js';
 import {PermissionGuard} from '../src/permissions/guard.js';
+import {RUNTIME_WRITE_DANGER} from '../src/permissions/paths.js';
 import {routineShell} from '../src/permissions/shell.js';
 import {shellPrefix, suggestRule} from '../src/permissions/suggest.js';
 import {validateRuleInput, ageLabel} from '../src/permissions/rule-input.js';
@@ -222,6 +223,15 @@ test('规则输入校验与建议前缀：静态前缀、作用域、不可覆�
   assert.equal(suggestRule(shell('git reset --hard'), 'May discard existing work or rewrite remote history'), undefined);
   assert.deepEqual(suggestRule(write('src/a/b.ts'), undefined), {tool: 'write', pattern: 'src/a/**', label: 'Write in src/a/'});
   assert.equal(suggestRule(write('../out.txt'), undefined), undefined);
+  // Safe session-only scoped grants for non-credential runtime paths under <project>/.logox/, never for credentials, .git or permissions files.
+  assert.deepEqual(suggestRule({tool: 'edit', paths: ['.logox/skills/public/foo.md'], risky: true, effect: 'write'}, RUNTIME_WRITE_DANGER),
+    {tool: 'edit', pattern: '.logox/skills/**', label: 'edits under .logox/skills/', sessionOnly: true});
+  assert.deepEqual(suggestRule(write('.logox/config.toml', true, RUNTIME_WRITE_DANGER), RUNTIME_WRITE_DANGER),
+    {tool: 'write', pattern: '.logox/config.toml', label: 'writes to .logox/config.toml', sessionOnly: true});
+  assert.equal(suggestRule(write('.logox/permissions.json', true, RUNTIME_WRITE_DANGER), RUNTIME_WRITE_DANGER), undefined);
+  assert.equal(suggestRule(write('.logox/auth.json', true, 'Target involves credentials or private keys'), 'Target involves credentials or private keys'), undefined);
+  assert.equal(suggestRule(write('.git/config', true, 'Target involves repository internals'), 'Target involves repository internals'), undefined);
+  assert.equal(suggestRule(write('../home/.logox/skills/a.md', true, RUNTIME_WRITE_DANGER), RUNTIME_WRITE_DANGER), undefined);
   assert.equal(ageLabel(undefined), 'never'); assert.equal(ageLabel(1000, 1000 + 5 * 60_000), '5m ago');
 });
 
@@ -284,5 +294,29 @@ test('拒绝说明到达模型：Tools 的拒绝结果带上用户说明，无�
     assert.equal(first.isError, true); assert.match(first.text, /Operation denied/); assert.match(first.text, /The user said why: "run the tests first"/);
     const second = await tools.execute({id: '2', name: 'shell', arguments: JSON.stringify({command: 'make other'})}, a.context);
     assert.ok(!second.text.includes('The user said why'));
+  } finally {await f.cleanup();}
+});
+
+test('runtime-path session grant allows subsequent edits under .logox/<sub>/ without persisting a project rule; broad * never lifts runtime danger', async () => {
+  const f = await fixture('auto');
+  try {
+    await f.engine.add({scope: 'project', decision: 'allow', tool: 'edit', pattern: '**'});
+    const target1 = {tool: 'edit', paths: ['.logox/skills/public/a.md'], risky: true, effect: 'write' as const, danger: RUNTIME_WRITE_DANGER};
+    const target2 = {tool: 'edit', paths: ['.logox/skills/public/b.md'], risky: true, effect: 'write' as const, danger: RUNTIME_WRITE_DANGER};
+    const hooks = {tool: 'edit', paths: ['.logox/hooks/pre.sh'], risky: true, effect: 'write' as const, danger: RUNTIME_WRITE_DANGER};
+    assert.equal(f.engine.evaluate(target1).decision, 'ask', 'broad ** allow rule must not lift runtime write danger');
+    const guard = new PermissionGuard(f.engine);
+    const a = guardFixture('auto', [{decision: 'allow_project'}, {decision: 'allow_session'}]);
+    // allow_project is ignored for sessionOnly suggestions (allowed once, no project rule written).
+    assert.equal(await guard.authorize(hooks, {file_path: '.logox/hooks/pre.sh'}, a.context), true);
+    assert.equal(f.engine.snapshot().some(rule => rule.pattern === '.logox/hooks/**'), false);
+    // allow_session creates a session-only rule that covers subsequent edits in .logox/skills/**.
+    assert.equal(await guard.authorize(target1, {file_path: '.logox/skills/public/a.md'}, a.context), true);
+    const prompt = a.prompts[1] as {suggestion?: {pattern: string; sessionOnly?: true}};
+    assert.equal(prompt.suggestion?.pattern, '.logox/skills/**');
+    assert.equal(prompt.suggestion?.sessionOnly, true);
+    assert.equal(f.engine.evaluate(target2).decision, 'allow');
+    assert.equal(await guard.authorize(target2, {file_path: '.logox/skills/public/b.md'}, a.context), true);
+    assert.equal(a.prompts.length, 2, 'second edit under .logox/skills/ did not ask again');
   } finally {await f.cleanup();}
 });

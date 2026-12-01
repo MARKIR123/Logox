@@ -123,7 +123,7 @@ export const interactionInputSchema = z.discriminatedUnion('kind', [
     /** Permission mode in force, shown faint on the card. */
     mode: z.string().min(1).optional(),
     /** The static rule a session/project grant would create; absent when no rule could cover the call. */
-    suggestion: z.strictObject({tool: id, pattern: z.string().min(1), label: z.string().min(1)}).optional(),
+    suggestion: z.strictObject({tool: id, pattern: z.string().min(1), label: z.string().min(1), sessionOnly: z.literal(true).optional()}).optional(),
   }),
 ]);
 export type InteractionInput = z.infer<typeof interactionInputSchema>;

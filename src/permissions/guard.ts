@@ -147,7 +147,7 @@ export class PermissionGuard {
         : {decision: await context.permission(prompt) ? 'allow_once' : 'deny'};
       context.signal.throwIfAborted();
       let granted = '';
-      if (suggestion && (answer.decision === 'allow_session' || answer.decision === 'allow_project')) {
+      if (suggestion && (answer.decision === 'allow_session' || (answer.decision === 'allow_project' && !suggestion.sessionOnly))) {
         // The grant is created from the suggestion computed here, never from anything the answer carries.
         try {
           await this.engine.add({scope: answer.decision === 'allow_session' ? 'session' : 'project', decision: 'allow', tool: suggestion.tool, pattern: suggestion.pattern}, context.sessionId);
