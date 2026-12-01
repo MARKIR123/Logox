@@ -438,7 +438,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const thinking = opts.kind === 'Thinking';
       const terminal = opts.step && ['completed', 'failed', 'cancelled'].includes(opts.step.state);
       const title = thinking ? terminal ? 'Thought for' : 'Thinking...' : opts.title;
-      const status = thinking ? (opts.step ? thinkingDuration(opts.step, Date.now()) : '') : opts.step ? stepStatus(opts.step, Date.now()) : opts.status ?? '';
+      const status = thinking ? (opts.step ? thinkingDuration(opts.step, Date.now()) : '') : opts.step ? (opts.step.briefCheck ? '' : stepStatus(opts.step, Date.now())) : opts.status ?? '';
       const live = opts.step?.state === 'running';
       const icon = thinking && opts.step ? stepIcon(opts.step, Date.now(), false) : opts.open && !live ? '▾' : '▮';
       const fault = opts.step?.disposition === 'denied' ? 'Denied' : opts.step?.disposition === 'error' || opts.step?.state === 'failed' ? 'Error' : '';
@@ -518,7 +518,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       if (opts.step) for (let index = firstRow; index < rows.length; index++) {
         const row = rows[index]!;
         const frames = opts.ownerId && roles[opts.ownerId]?.thinkingAnimation ? roles[opts.ownerId]?.thinkingAnimation : undefined;
-        rows[index] = {...row, animation: {step: opts.step, thinking, highlighted: hoveredFoldId === opts.id, actorColor: highlightColor, frames}};
+        rows[index] = {...row, animation: {step: opts.step, thinking, highlighted: hoveredFoldId === opts.id, actorColor: highlightColor, frames, ...(opts.step.briefCheck ? {clockStart: opts.step.briefCheck.startedAt} : {})}};
       }
       if (!opts.open && opts.renderAfterHeader) {
         subFrom = rows.length;

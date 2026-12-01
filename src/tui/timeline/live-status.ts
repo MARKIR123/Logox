@@ -30,6 +30,18 @@ export function draftingLabel(drafting: NonNullable<Step['drafting']>): string {
   return `Writing ${drafting.tool}${file ? '(' + file + ')' : ''} · ${chars} chars`;
 }
 
+/** Formats elapsed milliseconds as `m:ss` (e.g. `0:42`) for the live brief-check row. */
+export function briefCheckClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+/** `Checking briefs · 0:42 · Read rig-contract.md` (or `thinking` before any tool runs). */
+export function briefCheckLabel(briefCheck: NonNullable<Step['briefCheck']>, now = Date.now()): string {
+  const detail = briefCheck.detail?.replace(/\s+/g, ' ').trim() || 'thinking';
+  return `Checking briefs · ${briefCheckClock(now - briefCheck.startedAt)} · ${detail}`;
+}
+
 /** `Reconnecting (1/5)`: the live state between a dropped request and the next attempt, from the counter of the agent loop's `Connection interrupted. Retrying (1/5)...` report. */
 export function reconnectLabel(detail: string): string {
   const counter = /Retrying(?: in \d+s)? \((\d+)\/(\d+)\)/i.exec(detail) ?? /retrying \((\d+)\)/i.exec(detail);
@@ -58,6 +70,10 @@ export function liveStatus(messages: readonly Message[]): LiveStatus | undefined
   const first = tools[0];
   const call = first ? messageToolCall(first) : undefined;
   if (first && call) {
+    if (first.step?.briefCheck) {
+      const detail = first.step.briefCheck.detail?.replace(/\s+/g, ' ').trim() || 'thinking';
+      return {...(line ? {narration: line} : {}), activity: `Checking briefs · ${detail}`, clockStart: first.step.briefCheck.startedAt};
+    }
     const text = messageCardTitle(first, call).replace(/\s+/g, ' ').trim() + (tools.length > 1 ? ` +${tools.length - 1}` : '');
     const start = startOf(first.step!);
     return {...(line ? {narration: line} : {}), activity: text, ...(start !== undefined ? {clockStart: start} : {})};

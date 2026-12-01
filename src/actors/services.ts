@@ -54,8 +54,9 @@ import {activeEnsembleRoster, directorFacts, hasOpenWork, heldProgress, openWork
 import {ENSEMBLE_RECORD_HEADER, DIRECTOR_COORDINATION_WAKE, DIRECTOR_FAILURE,
   DIRECTOR_RECOVERY_EXHAUSTED, DIRECTOR_RECOVERY_LIFTED, DIRECTOR_EXECUTION_REVIEW, DIRECTOR_STREAM_REVIEW, DIRECTOR_USER_STOP,
   directorPausedTasks, directorResumeAdvice, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
-import {BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, NO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
+import {BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, NO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
 import {briefCheckNeeded, type BriefChecker, type BriefCheckInput, type BriefCheckOutcome} from '../tools/orchestration/ActorTool/brief-check.js';
+import {registerActiveProcess} from '../tools/process.js';
 import {checkpointOrigin, restartStopped} from './restart.js';
 import type {TaskCheckpoint} from '../store/journal.js';
 import {deliveryPriority, deliverySchema, type Delivery} from '../runtime/delivery.js';
@@ -360,13 +361,25 @@ export class ActorServices {
             tasks: fresh.map(task => ({ownerId: task.ownerId, title: task.title ?? task.prompt.split('\n', 1)[0]!.slice(0, 80), prompt: task.prompt,
               owns: task.owns ?? [], acceptance: task.acceptance ?? [], after: task.after ?? [],
               ...(task.node ? this.briefNode(task.node) : {})}))};
-          const resume = context.wait?.('Checking briefs');
+          const controller = new AbortController();
+          let stoppedByTool = false;
+          const onAbort = () => controller.abort(context.signal.reason);
+          if (context.signal.aborted) onAbort();
+          else context.signal.addEventListener('abort', onAbort, {once: true});
+          const releaseProcess = registerActiveProcess(call.id, {pid: 0, activityId: context.activityId, toolId: call.id, sessionId: context.sessionId,
+            kill: (reason = 'Stopped by user') => {stoppedByTool = true; controller.abort(new Error(reason));}});
           let outcome: BriefCheckOutcome;
-          try {outcome = await this.briefChecker(input, context);}
+          try {outcome = await this.briefChecker(input, {...context, signal: controller.signal});}
           catch (error) {
-            context.signal.throwIfAborted();
+            if (context.signal.aborted) throw error;
+            if (stoppedByTool) return {text: BRIEF_CHECK_STOPPED_TEXT, isError: true};
             outcome = {status: 'failed', reason: (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim().slice(0, 200) || 'unknown error'};
-          } finally {resume?.();}
+          } finally {
+            releaseProcess();
+            context.signal.removeEventListener('abort', onAbort);
+            context.reportBriefCheck?.(undefined);
+          }
+          if (stoppedByTool) return {text: BRIEF_CHECK_STOPPED_TEXT, isError: true};
           if (outcome.status === 'blocked') return {text: briefCheckBlocked(outcome.gaps), isError: false};
           briefLine = outcome.status === 'clear' ? BRIEF_CHECK_CLEAR : briefCheckFailed(outcome.reason);
         }
@@ -482,7 +495,10 @@ export class ActorServices {
       }
       const collab = await this.collaboration.execute(call, context);
       return {text: collab.text, isError: collab.isError, ...(collab.images ? {images: collab.images} : {})};
-    } catch (error) {return {text: error instanceof Error ? error.message : 'Actor operation failed', isError: true};}
+    } catch (error) {
+      if (context.signal.aborted) throw error;
+      return {text: error instanceof Error ? error.message : 'Actor operation failed', isError: true};
+    }
   }
   /** What the brief check reads of a plan node a task names: its title, owner and acceptance. */
   private briefNode(id: string): {node?: {id: string; title: string; owner: string; acceptance: readonly string[]}} {

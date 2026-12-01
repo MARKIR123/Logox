@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DynamicEnsemble, type ActorContext} from '../src/actors/ensemble.js';
@@ -10,16 +10,23 @@ import {DeliveryQueue} from '../src/actors/delivery-queue.js';
 import {ProviderRegistry} from '../src/providers/registry.js';
 import {Resources} from '../src/resources/manager.js';
 import {RuntimeStore} from '../src/runtime/store.js';
+import {Steps} from '../src/runtime/steps.js';
 import {Journal} from '../src/store/journal.js';
 import {loadConfig} from '../src/config/config.js';
+import type {ThinkingEffort} from '../src/config/model-preferences.js';
 import {PermissionEngine} from '../src/permissions/engine.js';
 import {Tools} from '../src/tools/index.js';
+import {killActiveProcess} from '../src/tools/process.js';
 import {getScratchpadDir} from '../src/kernel/scratchpad.js';
 import {actorSchema} from '../src/tools/orchestration/ActorTool/ActorTool.js';
-import {ACTOR_DESCRIPTION, BRIEF_CHECK_SYSTEM_PROMPT} from '../src/tools/orchestration/ActorTool/prompt.js';
-import {briefCheckNeeded, renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from '../src/tools/orchestration/ActorTool/brief-check.js';
+import {ACTOR_DESCRIPTION, BRIEF_CHECK_STOPPED_TEXT, BRIEF_CHECK_SYSTEM_PROMPT, BRIEF_CHECK_TURN_CAP_REMINDER} from '../src/tools/orchestration/ActorTool/prompt.js';
+import {BRIEF_CHECK_MAX_TOKENS, BRIEF_CHECK_MAX_TURNS, briefCheckNeeded, inspectBriefCheckWorkspace, renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from '../src/tools/orchestration/ActorTool/brief-check.js';
 import type {AutomaProvider} from '../src/tools/orchestration/AutomaTool/AutomaTool.js';
-import type {ModelMessage} from '../src/runtime/messages.js';
+import type {ModelMessage, ModelRequest} from '../src/runtime/messages.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {decorateRow} from '../src/tui/timeline/row-presentation.js';
+import {createTestApplication} from './runtime-fixture.js';
+import {rowText} from './tool-fixture.js';
 
 const call = (input: Record<string, unknown>) => ({id: 'assign', name: 'Actor', arguments: JSON.stringify(input)});
 const short = (ownerId: string, extra: Record<string, unknown> = {}) => ({ownerId, title: 'Task for ' + ownerId, prompt: 'Do the ' + ownerId + ' part.', ...extra});
@@ -179,24 +186,24 @@ test('without a checker (minimal setups) nothing is checked and no line is added
 });
 
 /** The Tools side: a real read-only worker run against a scripted provider. */
-async function checkRun(script: (request: {system: string; tools: readonly string[]; messages: readonly ModelMessage[]}, turn: number) => {name: string; args: unknown}) {
+async function checkRun(script: (request: {system: string; tools: readonly string[]; messages: readonly ModelMessage[]; maxTokens?: number}, turn: number, signal: AbortSignal) => {name: string; args: unknown} | Promise<{name: string; args: unknown}>) {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-brief-check-'));
   await writeFile(join(cwd, 'spec.md'), 'The spec.\n');
   const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
-  const requests: {system: string; tools: readonly string[]; messages: readonly ModelMessage[]}[] = [];
-  const provider: AutomaProvider = {async respond(request) {
-    const shown = {system: request.system, tools: request.tools.map(tool => tool.name), messages: [...request.messages]};
+  const requests: {system: string; tools: readonly string[]; messages: readonly ModelMessage[]; maxTokens?: number}[] = [];
+  const provider: AutomaProvider = {async respond(request: ModelRequest, _onDelta, signal) {
+    const shown = {system: request.system, tools: request.tools.map(tool => tool.name), messages: [...request.messages], ...(request.maxTokens !== undefined ? {maxTokens: request.maxTokens} : {})};
     requests.push(shown);
-    const step = script(shown, requests.length - 1);
+    const step = await script(shown, requests.length - 1, signal);
     return {message: {role: 'assistant', text: '', toolCalls: [{id: 'call_' + requests.length, name: step.name, arguments: JSON.stringify(step.args)}]}, stop: 'tools', usage: {input: 7, output: 3}};
   }};
-  const asked: (boolean | undefined)[] = [], charged: [string, string][] = [];
-  tools.setAutomaEnvironment({retries: () => 0, resolveModel: (_preferred, _vision, writes) => {asked.push(writes); return {provider, model: 'mock/' + (writes ? 'code' : 'read'), route: writes ? 'code' : 'read'};},
+  const asked: (boolean | undefined)[] = [], efforts: (ThinkingEffort | undefined)[] = [], charged: [string, string][] = [];
+  tools.setAutomaEnvironment({retries: () => 0, resolveModel: (_preferred, _vision, writes, effort) => {asked.push(writes); efforts.push(effort); return {provider, model: 'mock/' + (writes ? 'code' : 'read'), route: writes ? 'code' : 'read'};},
     charge: (context, _usage, model) => {charged.push([context.ownerId, model]);}});
   const context: ActorContext = {sessionId: 's', activityId: 'act', ownerId: 'logox', history: [], signal: new AbortController().signal,
     report() {}, say() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};}, async permission() {throw new Error('Unexpected approval');}};
   const input: BriefCheckInput = {companions: ['Techne'], tasks: [{ownerId: 'techne', title: 'Build', prompt: 'Build it per spec.md.', owns: [], acceptance: [], after: []}]};
-  return {cwd, tools, requests, asked, charged, context, input, async done() {await rm(getScratchpadDir(cwd, 's'), {recursive: true, force: true}); await rm(cwd, {recursive: true, force: true});}};
+  return {cwd, tools, requests, asked, efforts, charged, context, input, async done() {await rm(getScratchpadDir(cwd, 's'), {recursive: true, force: true}); await rm(cwd, {recursive: true, force: true});}};
 }
 
 test('the check worker is read-only on the code model: it offers Read, Glob and Grep, refuses a Write call, and charges the dispatcher', {timeout: 10000}, async () => {
@@ -232,4 +239,241 @@ test('the check worker reports gaps through Finish blocked, and a failed worker 
     const outcome = await crashed.tools.runBriefCheck(crashed.input, crashed.context);
     assert.equal(outcome.status, 'failed');
   } finally {await crashed.done();}
+});
+
+test('brief check workspace facts include project listing and named-path existence, skip ignored folders, and respect the bound', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-brief-facts-'));
+  const empty = await mkdtemp(join(tmpdir(), 'logox-brief-empty-'));
+  try {
+    await mkdir(join(root, 'src', 'nested'), {recursive: true});
+    await mkdir(join(root, 'node_modules', 'pkg'), {recursive: true});
+    await mkdir(join(root, '.git'), {recursive: true});
+    await mkdir(join(root, 'dist'), {recursive: true});
+    await writeFile(join(root, 'spec.md'), 'spec\n');
+    await writeFile(join(root, 'src', 'app.ts'), 'export {};\n');
+    await writeFile(join(root, 'src', 'nested', 'deep.ts'), 'export {};\n');
+    await writeFile(join(root, 'node_modules', 'pkg', 'index.js'), 'ignored\n');
+    await writeFile(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    await writeFile(join(root, 'dist', 'app.js'), 'compiled\n');
+    const tasks = [{
+      ownerId: 'techne', title: 'Build',
+      prompt: 'Follow spec.md and `rig-contract.md`. Inspect src/ and never touch ../outside.md.',
+      owns: ['src/app.ts', 'src/missing.ts'],
+      acceptance: ['src/nested/deep.ts compiles'], after: [],
+    }];
+    const workspace = await inspectBriefCheckWorkspace(root, tasks);
+    const rendered = renderBriefCheckInput({companions: ['Techne'], tasks, workspace});
+    assert.match(rendered, /## Project files \(authoritative\)/);
+    for (const expected of ['- spec.md', '- src/', '- src/app.ts', '- src/nested/', '- src/nested/deep.ts']) {
+      assert.ok(rendered.includes(expected), expected + '\n' + rendered);
+    }
+    assert.doesNotMatch(rendered, /node_modules|\.git|dist/);
+    assert.match(rendered, /## Named paths/);
+    assert.match(rendered, /- spec\.md: exists/);
+    assert.match(rendered, /- rig-contract\.md: missing/);
+    assert.match(rendered, /- src\/: exists \(directory\)/);
+    assert.match(rendered, /- src\/app\.ts: exists/);
+    assert.match(rendered, /- src\/missing\.ts: missing/);
+    assert.match(rendered, /- \.\.\/outside\.md: outside project root/);
+
+    // Bounding: when more entries exist than the limit, the listing is truncated cleanly.
+    for (let i = 0; i < 10; i++) await writeFile(join(root, `extra-${i}.txt`), 'x\n');
+    const bounded = await inspectBriefCheckWorkspace(root, tasks, 4);
+    assert.equal(bounded.files.length, 4);
+    assert.equal(bounded.truncated, true);
+    assert.match(renderBriefCheckInput({companions: ['Techne'], tasks, workspace: bounded}), /truncated at 4 paths/);
+
+    // Empty project folder is reported explicitly as empty.
+    const emptyWs = await inspectBriefCheckWorkspace(empty, tasks);
+    assert.deepEqual(emptyWs.files, []);
+    assert.match(renderBriefCheckInput({companions: ['Techne'], tasks, workspace: emptyWs}), /\(empty directory\)/);
+  } finally {
+    await rm(root, {recursive: true, force: true});
+    await rm(empty, {recursive: true, force: true});
+  }
+});
+
+test('checker path confinement refuses Read, Glob and Grep paths outside the project root', {timeout: 10000}, async () => {
+  const outsideDir = await mkdtemp(join(tmpdir(), 'logox-brief-outside-'));
+  const outsideFile = join(outsideDir, 'secret.txt');
+  await writeFile(outsideFile, 'OUTSIDE_SECRET_CONTENT\n');
+  const f = await checkRun((_request, turn) => {
+    if (turn === 0) return {name: 'Read', args: {file_path: outsideFile}};
+    if (turn === 1) return {name: 'Glob', args: {pattern: '**/*', path: '..'}};
+    if (turn === 2) return {name: 'Grep', args: {pattern: 'OUTSIDE', path: outsideDir}};
+    return {name: 'Finish', args: {status: 'done', summary: 'Checked in-root only.'}};
+  });
+  try {
+    await f.tools.runBriefCheck(f.input, f.context);
+    const toolMsgs = f.requests.at(-1)!.messages.filter(m => m.role === 'tool');
+    assert.equal(toolMsgs.length, 3);
+    for (const msg of toolMsgs) {
+      assert.equal(msg.isError, true);
+      assert.match(msg.text, /outside the project root/);
+      assert.doesNotMatch(msg.text, /OUTSIDE_SECRET_CONTENT/);
+    }
+    // The initial user message also carries the project listing and named path existence.
+    const firstUser = f.requests[0]!.messages[0]!.text;
+    assert.match(firstUser, /## Project files \(authoritative\)/);
+    assert.match(firstUser, /- spec\.md: exists/);
+  } finally {
+    await f.done();
+    await rm(outsideDir, {recursive: true, force: true});
+  }
+});
+
+test('effort override: brief check requests low effort and modest token budget even when session effort is high', {timeout: 15000}, async () => {
+  // Unit check: runBriefCheck passes 'low' to resolveModel and sets BRIEF_CHECK_MAX_TOKENS.
+  const unit = await checkRun(() => ({name: 'Finish', args: {status: 'done', summary: 'ok'}}));
+  try {
+    assert.deepEqual(await unit.tools.runBriefCheck(unit.input, unit.context), {status: 'clear'});
+    assert.deepEqual(unit.efforts, ['low']);
+    assert.equal(unit.requests[0]!.maxTokens, BRIEF_CHECK_MAX_TOKENS);
+  } finally {await unit.done();}
+
+  // Integration check through createTestApplication + request assembly + real ProviderRegistry/http provider.
+  const sse = (chunk: unknown) => 'data: ' + JSON.stringify(chunk) + '\n\n';
+  const finishResponse = () => new Response(
+    sse({choices: [{index: 0, delta: {tool_calls: [{index: 0, id: 'c1', type: 'function', function: {name: 'Finish', arguments: JSON.stringify({status: 'done', summary: 'all clear'})}}]}, finish_reason: 'tool_calls'}]}) +
+    sse({choices: [], usage: {prompt_tokens: 10, completion_tokens: 4}}) + 'data: [DONE]\n\n',
+    {status: 200, headers: {'content-type': 'text/event-stream'}});
+
+  for (const scenario of [
+    {label: 'deepseek with low level', model: 'deepseek-flash', levels: undefined, expectedEffort: 'low'},
+    {label: 'model whose minimal non-zero level is medium', model: 'deepseek-flash', levels: ['auto', 'off', 'medium', 'high'] as ThinkingEffort[], expectedEffort: 'medium'},
+  ]) {
+    const cwd = await mkdtemp(join(tmpdir(), 'logox-brief-effort-'));
+    const bodies: Record<string, unknown>[] = [];
+    const fetcher: typeof fetch = async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return finishResponse();
+    };
+    const config = await loadConfig(cwd, {
+      permissions: {mode: 'creative'},
+      provider: {name: 'deepseek', model: scenario.model, thinking_effort: 'high'},
+      providers: {deepseek: {base_url: 'http://127.0.0.1:7777/v1'}},
+      models: {['deepseek/' + scenario.model]: {context_window: 64000, ...(scenario.levels ? {thinking_levels: scenario.levels} : {})}},
+      kernel: {max_retries: 0},
+    }, {}, cwd, cwd);
+    const app = await createTestApplication({cwd, resourceOptions: {home: cwd, boundary: cwd}, config, env: {DEEPSEEK_API_KEY: 'test-key'}, authPath: join(cwd, 'auth.json'), fetcher, sessionId: 'effort-session'});
+    try {
+      const ctx: ActorContext = {sessionId: 'effort-session', activityId: 'act-1', ownerId: 'logox', history: [], signal: new AbortController().signal,
+        report() {}, say() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};}, async permission() {throw new Error('Unexpected');}};
+      const outcome = await app.tools.runBriefCheck({companions: ['Techne'], tasks: [{ownerId: 'techne', title: 'Build', prompt: 'Do it.', owns: [], acceptance: [], after: []}]}, ctx);
+      assert.deepEqual(outcome, {status: 'clear'}, scenario.label);
+      assert.equal(bodies.length, 1, scenario.label);
+      assert.equal(bodies[0]!.reasoning_effort, scenario.expectedEffort, scenario.label);
+      assert.equal(bodies[0]!.max_tokens, BRIEF_CHECK_MAX_TOKENS, scenario.label);
+    } finally {
+      await app.close();
+      await rm(cwd, {recursive: true, force: true, maxRetries: 20, retryDelay: 25});
+    }
+  }
+});
+
+test('turn cap restricts the final turn to Finish and prevents exceeding the cap', {timeout: 10000}, async () => {
+  // Model inspects until the final turn offers only Finish, then finishes with what it has.
+  const capped = await checkRun(request => request.tools.includes('Read')
+    ? {name: 'Read', args: {file_path: 'spec.md'}}
+    : {name: 'Finish', args: {status: 'done', summary: 'Finished at cap.'}});
+  try {
+    const outcome = await capped.tools.runBriefCheck(capped.input, capped.context);
+    assert.deepEqual(outcome, {status: 'clear'});
+    assert.equal(capped.requests.length, BRIEF_CHECK_MAX_TURNS);
+    for (let i = 0; i < BRIEF_CHECK_MAX_TURNS - 1; i++) assert.deepEqual(capped.requests[i]!.tools, ['Read', 'Glob', 'Grep', 'Finish']);
+    const last = capped.requests.at(-1)!;
+    assert.deepEqual(last.tools, ['Finish']);
+    assert.ok(last.messages.some(m => m.text.includes(BRIEF_CHECK_TURN_CAP_REMINDER)), 'final turn includes turn-cap reminder');
+  } finally {await capped.done();}
+
+  // A stubborn model that never calls Finish still stops at BRIEF_CHECK_MAX_TURNS instead of looping.
+  const stubborn = await checkRun(() => ({name: 'Read', args: {file_path: 'spec.md'}}));
+  try {
+    const outcome = await stubborn.tools.runBriefCheck(stubborn.input, stubborn.context);
+    assert.equal(stubborn.requests.length, BRIEF_CHECK_MAX_TURNS);
+    assert.equal(outcome.status, 'failed');
+  } finally {await stubborn.done();}
+});
+
+test('Actor card shows the live brief-check progress line while pending, hides on completion, and cancelling stops the check cleanly', {timeout: 10000}, async () => {
+  // 1. Timeline rendering of the pending Actor brief-check card + live clock decoration.
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'main', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: ''});
+  store.message('s', 'user', 'user', 'Build it.', {activityId: 'main', inputKind: 'human'});
+  const steps = new Steps(store, {sessionId: 's', activityId: 'main', ownerId: 'logox'});
+  const id = steps.tool({id: 'actor-1', name: 'Actor', arguments: JSON.stringify({tasks: [short('techne'), short('kalon')]})});
+  steps.start(id);
+  const startedAt = Date.now() - 42_000;
+  steps.briefCheck(id, {startedAt, detail: 'thinking'});
+  const thinkingRows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null);
+  const thinkingRow = thinkingRows.find(row => row.messageId === id);
+  assert.ok(thinkingRow, 'Actor card is visible while brief check runs');
+  assert.match(rowText(thinkingRow), /Actor\(techne, kalon\) · Checking briefs · 0:4\d · thinking/);
+  assert.ok(thinkingRow.controls?.some(control => control.action.kind === 'stop_actor'), 'pending brief check exposes Stop control');
+  // Live clock decoration advances the m:ss slot in place without rebuilding rows.
+  const ticked = decorateRow(thinkingRow, startedAt + 47_000, false);
+  assert.match(rowText(ticked), /Checking briefs · 0:47 · thinking/);
+
+  // Updating to latest tool replaces "thinking" with the tool title.
+  steps.briefCheck(id, {startedAt, detail: 'Read rig-contract.md'});
+  const toolRow = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null).find(row => row.messageId === id);
+  assert.ok(toolRow);
+  assert.match(rowText(toolRow), /Checking briefs · 0:4\d · Read rig-contract\.md/);
+
+  // Once the brief check finishes and the Actor step completes, the hidden Actor tool card disappears again.
+  steps.briefCheck(id, undefined);
+  steps.finish(id, 'completed', 'Actor\nDispatched');
+  assert.equal(buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null).find(row => row.messageId === id), undefined);
+
+  // 2. Cancelling via AbortSignal (Esc) and via killActiveProcess (Stop button) both abort the check and dispatch nothing.
+  for (const mode of ['abort', 'stop-tool'] as const) {
+    let checkerAborted = false;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => {release = resolve;});
+    const reported: (string | undefined)[] = [];
+    const directory = await mkdtemp(join(tmpdir(), 'logox-brief-cancel-'));
+    try {
+      const config = await loadConfig(directory, {}, {}, directory, directory);
+      const catalog = new ActorCatalog(directory, {home: directory}); await catalog.load();
+      const journal = new Journal(join(directory, 'journal')), s = new RuntimeStore(), deliveries = new DeliveryQueue('s', journal);
+      let services!: ActorServices;
+      const ensemble = new DynamicEnsemble('s', s, journal, async () => {}, {concurrency: 'actor', deliveries, member: owner => catalog.find(owner)});
+      services = new ActorServices({sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
+        resources: new Resources(directory, {home: directory, boundary: directory}), getSnapshot: () => s.getSnapshot(),
+        getActiveTask: owner => ensemble.getActiveTask(owner), canReceiveMessage: owner => ensemble.canReceiveMessage(owner),
+        requireIdle() {}, approve: async () => false, enqueue: (owner, prompt, source, origin) => ensemble.dispatch(owner, prompt, source, origin),
+        pauseBatch: id => ensemble.pauseBatch(id), resumeBatch: id => ensemble.resumeBatch(id), coordinationPath: join(directory, 'coordination.json')});
+      services.setBriefCheck(async (_input, ctx) => {
+        ctx.reportBriefCheck?.({startedAt: Date.now(), detail: 'thinking'});
+        release();
+        return await new Promise<BriefCheckOutcome>((_resolve, reject) => {
+          ctx.signal.addEventListener('abort', () => {checkerAborted = true; reject(ctx.signal.reason ?? new Error('aborted'));}, {once: true});
+        });
+      });
+      await services.recover();
+      const controller = new AbortController();
+      const ctx: ActorContext = {sessionId: 's', activityId: 'director-1', ownerId: 'logox', history: [], signal: controller.signal,
+        reportBriefCheck: status => {reported.push(status?.detail);},
+        report() {}, say() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};}, async permission() {return true;}};
+      const execPromise = services.execute(call({tasks: [short('techne'), short('kalon')]}), ctx);
+      await entered;
+      if (mode === 'abort') {
+        controller.abort(new Error('User cancelled'));
+        await assert.rejects(execPromise);
+      } else {
+        assert.equal(killActiveProcess('assign', 'Stopped by user', 'user', 's'), true);
+        const result = await execPromise;
+        assert.equal(result.isError, true);
+        assert.equal(result.text, BRIEF_CHECK_STOPPED_TEXT);
+      }
+      assert.equal(checkerAborted, true, mode + ' aborts the brief check worker');
+      assert.equal(reported[0], 'thinking');
+      assert.equal(reported.at(-1), undefined, 'progress is cleared on cancel');
+      assert.deepEqual(s.activities.list(), [], 'nothing was dispatched');
+      await ensemble.close();
+      await services.flush();
+    } finally {
+      await rm(directory, {recursive: true, force: true});
+    }
+  }
 });

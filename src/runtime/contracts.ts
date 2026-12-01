@@ -210,6 +210,8 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   swarm: automaSwarmSchema.optional(),
   /** Live only: the tool call this request is still streaming arguments for. Never kept on a finished step. */
   drafting: z.strictObject({tool: z.string(), target: z.string().optional(), chars: z.number().nonnegative()}).optional(),
+  /** Live only: the brief check running before an Actor dispatch starts. Never kept on a finished step. */
+  briefCheck: z.strictObject({startedAt: z.number(), detail: z.string().optional()}).optional(),
   terminalVisibility: z.enum(['card', 'notice', 'silent']).optional(),
   /** A request attempt the connection dropped on and the loop is retrying: it ended `failed`, its row reads `interrupted after <time>`. */
   interrupted: z.boolean().optional(),
@@ -225,7 +227,7 @@ export type StepEnd = 'completed' | 'failed' | 'cancelled';
  */
 export function settleStep(step: Step, state: StepEnd, at = Date.now()): Step {
   if (step.state === 'completed' || step.state === 'failed' || step.state === 'cancelled') return step;
-  const {runningSince, waiting: _, drafting: __, ...rest} = step;
+  const {runningSince, waiting: _, drafting: __, briefCheck: ___, ...rest} = step;
   return {...rest, state, elapsedMs: step.elapsedMs + (step.state === 'running' && runningSince !== undefined ? Math.max(0, at - runningSince) : 0)};
 }
 /** A human message held back because its target was mid-round; it is not part of the timeline until it is delivered or steered. */

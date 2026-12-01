@@ -1,5 +1,5 @@
 import stringWidth from 'string-width';
-import type {Message} from '../../runtime/contracts.js';
+import type {Message, Step} from '../../runtime/contracts.js';
 import type {ToolFrame, ToolRenderContext} from '../../tools/ui-types.js';
 import {palette} from '../appearance/theme.js';
 import {faintColor} from '../appearance/colors.js';
@@ -85,6 +85,10 @@ export function messageCardTitle(message: Message, call: ToolCall): string {
 
 /** Tools whose single call can be stopped without ending the owner's step: they run a registered child process (`src/tools/process.ts:killActiveProcess`). */
 export const CANCELLABLE_TOOLS: ReadonlySet<string> = new Set(['Shell']);
+/** True while a running tool step can be cancelled directly via its `■ Stop` control (Shell commands and active Actor brief checks). */
+export function isCancellableStep(step: Step | undefined): boolean {
+  return step?.state === 'running' && Boolean(step.call) && (CANCELLABLE_TOOLS.has(step.call!.name) || Boolean(step.briefCheck));
+}
 
 export const expanderId = (messageId: string): string => messageId + '-more';
 
@@ -234,7 +238,7 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   else if (failed && !options.handlesFailure) view = {...failureView(result, state === 'cancelled'), ...(options.quietFailure ? {quietFault: true} : {})};
   else if (done || (failed && options.handlesFailure)) view = options.view?.(result);
   const expanded = context.isOpen?.(expanderId(message.id)) ?? false;
-  const stoppable = step?.state === 'running' && Boolean(step.call) && CANCELLABLE_TOOLS.has(step.call!.name) && context.stop;
+  const stoppable = isCancellableStep(step) && context.stop;
   builder.pushOrdinaryCard({
     id: message.id, ownerId: message.ownerId, kind: 'Tool', title: options.title, bodyLines: [], open: view?.fixed ? false : open, railColor: accent,
     ...(options.titleSegments ? {titleSegments: options.titleSegments.map((segment, index) => ({...segment,

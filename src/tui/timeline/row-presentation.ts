@@ -2,6 +2,7 @@ import stringWidth from 'string-width';
 import type {Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import {stepIcon, thinkingDuration, stepStatus, subtitleClock, swarmElapsed} from '../appearance/animation.js';
+import {briefCheckClock} from './live-status.js';
 import {mixHex, quietRail, QUIET_RAIL} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import type {SceneRow, SceneSegment} from './scene.js';
@@ -100,6 +101,7 @@ export function decorateRow(raw: Row, now: number, motion = true): SceneRow {
       segment = {...segment, text: status[cell.offset] ?? segment.text};
     if (running && animation.step && /:swarm_icon$/.test(cell?.key ?? '') && cell?.offset === 0) segment = {...segment, text: stepIcon(animation.step, now, motion, animation.frames), color: actorColor};
     if (clocked && cell?.key.endsWith(':subtitle_time')) segment = {...segment, text: subtitleClock(now - animation.clockStart!)[cell.offset] ?? ' '};
+    if (clocked && cell?.key.endsWith(':brief_time')) segment = {...segment, text: briefCheckClock(now - animation.clockStart!)[cell.offset] ?? ' '};
     if (running && animation.step && /:swarm_time$/.test(cell?.key ?? '')) segment = {...segment, text: swarmElapsed(stepElapsed(animation.step, now))[cell?.offset ?? 0] ?? ' '};
     if (isWorking && cell?.key.endsWith(':icon') && cell.offset === 0) {
       if (!activeActor || !animation.open) {

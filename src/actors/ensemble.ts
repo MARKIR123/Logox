@@ -70,6 +70,7 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   readonly parentTurn?: ParentTurn;
   startTool?(): void;
   reportSwarm?(swarm: AutomaSwarm): void;
+  reportBriefCheck?(status: Step['briefCheck']): void;
   wait?(reason: string): () => void;
   drainInbox?(): readonly ModelMessage[] | Promise<readonly ModelMessage[]>;
   humanInputs?(): readonly string[];

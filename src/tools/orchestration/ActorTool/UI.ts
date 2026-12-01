@@ -1,7 +1,8 @@
 import {DIRECTOR_ID, isDirector} from '../../../runtime/director-id.js';
 import {basename} from 'node:path';
 import type {Activity, Interaction, Message} from '../../../runtime/contracts.js';
-import type {LiveStatus} from '../../../tui/timeline/live-status.js';
+import {briefCheckClock, type LiveStatus} from '../../../tui/timeline/live-status.js';
+import {faintColor} from '../../../tui/appearance/colors.js';
 import type {ThinkingRequest} from '../../../tui/timeline/thinking-groups.js';
 import {type ActorStyles} from '../../../tui/appearance/actor-style.js';
 import type {ToolFrame} from '../../ui-types.js';
@@ -11,7 +12,7 @@ import {appendActorCard, type createBuilder, type SceneSegment, insetRailFrame} 
 import {stepElapsed} from '../../../runtime/steps.js';
 import type {ToolCall} from '../../../runtime/messages.js';
 import type {ToolUI} from '../../ui-types.js';
-import {callLabel, createToolUI, hiddenToolUI} from '../../../tui/timeline/tool-ui.js';
+import {callLabel, createToolUI, hiddenToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
 import {stripNarration} from '../../../runtime/narration.js';
 import {groupToolMessages} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
@@ -213,4 +214,31 @@ const visible: ToolUI = {...base, renderActivity, title(call: Parameters<typeof 
   return base.title(call);
 }};
 
-export const UI: ToolUI = hiddenToolUI(visible, dispatchTarget);
+const hidden = hiddenToolUI(visible, dispatchTarget);
+export const UI: ToolUI = {
+  ...hidden,
+  render(context) {
+    const call = context.call ?? messageToolCall(context.message);
+    const briefCheck = context.message.step?.state === 'running' ? context.message.step.briefCheck : undefined;
+    if (call && briefCheck) {
+      const {builder, message, frame, accent} = context;
+      const step = message.step!;
+      const detail = briefCheck.detail?.replace(/\s+/g, ' ').trim() || 'thinking';
+      builder.pushOrdinaryCard({
+        id: message.id, ownerId: message.ownerId, kind: 'Tool', title: dispatchTarget(call),
+        summarySegments: [
+          {text: 'Checking briefs', color: palette.muted},
+          {text: ' · ', color: palette.muted, separator: true},
+          {text: briefCheckClock(Date.now() - briefCheck.startedAt), color: faintColor(), selectionKey: message.id + ':brief_time', selectionOffset: 0},
+          {text: ' · ', color: palette.muted, separator: true},
+          {text: detail, color: palette.fg},
+        ],
+        bodyLines: [], open: false, fixed: true, railColor: accent, step,
+        ...(context.stop ? {stop: {...context.stop, action: {kind: 'stop_actor', foldId: message.id, owner: message.ownerId}}} : {}),
+        ...(frame ? {parentFrame: frame} : {}),
+      });
+      return;
+    }
+    hidden.render?.(context);
+  },
+};

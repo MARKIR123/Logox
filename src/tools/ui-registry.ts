@@ -46,6 +46,7 @@ export function getInteractionUI(request: Interaction): ToolInteractionAdapter |
 export function isVisibleToolMessage(message: Message, showFailures = true): boolean {
   const call = messageToolCall(message);
   if (!call) return true;
+  if (message.step?.state === 'running' && message.step.briefCheck) return true;
   const silent = (message.step?.terminalVisibility ?? defaultToolRegistry.getTerminalVisibility(call.name)) === 'silent';
   if (!silent && getToolUI(call.name).visibility !== 'hidden') return true;
   // Hidden and silent tools draw nothing on success; a failed call shows one quiet row so the failure is never lost.

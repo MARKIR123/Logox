@@ -37,7 +37,7 @@ export class Steps {
   }
   /** Ends a request attempt the connection dropped on: `failed`, flagged so its row reads `interrupted after <time>` and never looks live. */
   interrupted(id: string): Step {
-    const previous = this.get(id), {runningSince: _, waiting: __, drafting: ___, ...rest} = previous;
+    const previous = this.get(id), {runningSince: _, waiting: __, drafting: ___, briefCheck: ____, ...rest} = previous;
     const step: Step = {...rest, state: 'failed', elapsedMs: stepElapsed(previous, this.now()), interrupted: true};
     this.stepsCache.set(id, step);
     try {this.store.updateMessage(id, {step});} catch {}
@@ -125,8 +125,17 @@ export class Steps {
     this.stepsCache.set(id, updated);
     this.store.updateMessage(id, {step: updated});
   }
+  /** Live-only progress of a brief check running inside an Actor tool call; `undefined` clears it. */
+  briefCheck(id: string, status: Step['briefCheck']): void {
+    const step = this.get(id);
+    if (['completed', 'failed', 'cancelled'].includes(step.state)) return;
+    const {briefCheck: _previous, ...rest} = step;
+    const updated: Step = status ? {...rest, briefCheck: status} : rest;
+    this.stepsCache.set(id, updated);
+    this.store.updateMessage(id, {step: updated});
+  }
   finish(id: string, state: 'completed' | 'failed' | 'cancelled', text?: string, disposition?: Step['disposition']): Step {
-    const previous = this.get(id), {runningSince: _, waiting: __, drafting: ___, interrupted: ____, ...rest} = previous;
+    const previous = this.get(id), {runningSince: _, waiting: __, drafting: ___, interrupted: ____, briefCheck: _____, ...rest} = previous;
     const step: Step = {...rest, state, elapsedMs: stepElapsed(previous, this.now()), ...(disposition ? {disposition} : {})};
     this.stepsCache.set(id, step);
     try {

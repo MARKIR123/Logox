@@ -154,6 +154,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
       };
       const toolContext = {...context, parentTurn, startTool: () => steps.start(id), wait: (reason: string) => steps.wait(id, reason),
         reportSwarm: (swarm: NonNullable<Step['swarm']>) => steps.swarm(id, swarm),
+        reportBriefCheck: (status: Step['briefCheck']) => steps.briefCheck(id, status),
         permission: (input: Parameters<typeof context.permission>[0]) => waiting('Awaiting permission', () => context.permission(input)),
         ...context.askPermission ? {askPermission: (input: Parameters<typeof context.permission>[0]) => waiting('Awaiting permission', () => context.askPermission!(input))} : {},
         ask: (input: Parameters<typeof context.ask>[0]) => waiting('Awaiting answer', () => context.ask(input))};

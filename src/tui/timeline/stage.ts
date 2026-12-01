@@ -8,7 +8,7 @@ import {approvalHint, approvalModel, noteSegments, optionLabelWidth, optionSegme
 import {palette} from '../appearance/theme.js';
 import {cast} from '../../actors/ensemble.js';
 import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
-import {CANCELLABLE_TOOLS, expanderId, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
+import {expanderId, isCancellableStep, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
 import {faintColor, windowAccent} from '../appearance/colors.js';
 import wrapAnsi from 'wrap-ansi';
 import {getToolUI, isVisibleToolMessage} from '../../tools/ui-registry.js';
@@ -247,7 +247,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const systemError = isTimelineError(message);
     const frameKey = (frame ? frame.innerWidth + ':' + (frame.bg ?? '') : '') + '|' + (frame?.surfaceColor ?? viewColor);
     // A running, stoppable tool draws its `■ Stop` state (stopping, focused, hovered) into the row.
-    const stoppable = message.step?.state === 'running' && Boolean(message.step.call) && CANCELLABLE_TOOLS.has(message.step.call!.name);
+    const stoppable = isCancellableStep(message.step);
     const stop = {disabled: controls.stopping?.has(message.id) ?? false, focused: controls.focusedStop === message.id, hovered: controls.hoveredStop === message.id};
     const run = runArg ?? editRuns.get(message.id)?.messages;
     const runKey = run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|') : null;
