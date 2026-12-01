@@ -9,7 +9,7 @@ export const BRIEF_CHECK_PROMPT_LIMIT = 1500;
 /** Maximum model turns the brief check may take before it must Finish with what it has. */
 export const BRIEF_CHECK_MAX_TURNS = 4;
 /** Modest output/reasoning token cap per turn for the brief check. */
-export const BRIEF_CHECK_MAX_TOKENS = 4096;
+export const BRIEF_CHECK_MAX_TOKENS = 8192;
 /** Maximum project paths included in the up-front listing given to the brief check. */
 export const BRIEF_CHECK_LISTING_LIMIT = 200;
 
