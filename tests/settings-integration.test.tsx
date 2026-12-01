@@ -255,9 +255,9 @@ test('Theme background: live toggle in /theme paints the canvas, Esc restores tr
   try {
     assert.equal(f.output.backgroundColors[0]?.[0], undefined, 'dark theme starts transparent');
     await f.open('/theme');
-    assert.match(f.text(), /b background: off/);
+    assert.match(f.text(), /q background: off/);
     await f.key('b');
-    assert.match(f.text(), /b background: on/);
+    assert.match(f.text(), /q background: on/);
     assert.equal(f.output.backgroundColors[0]?.[0], palette.bg.toLowerCase(), 'toggling b on dark theme paints the canvas live');
     await f.key('\x1b');
     assert.equal(f.app.surfaces.getSnapshot(), null);
@@ -265,7 +265,7 @@ test('Theme background: live toggle in /theme paints the canvas, Esc restores tr
     await assert.rejects(readFile(f.uiPath, 'utf8'), {code: 'ENOENT'}, 'Esc writes nothing');
 
     await f.open('/theme');
-    assert.match(f.text(), /b background: off/, 'reopening reflects restored state');
+    assert.match(f.text(), /q background: off/, 'reopening reflects restored state');
     await f.key('b');
     assert.equal(f.output.backgroundColors[0]?.[0], palette.bg.toLowerCase());
     await f.key('\r');

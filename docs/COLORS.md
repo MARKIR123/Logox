@@ -116,7 +116,7 @@ Logox 的系统颜色来自主题 JSON，角色身份色与卡片底色来自角
 | 状态 | `success`、`warning`、`error` | 成功、警告、失败 |
 | 文本选区 | `selectionBg`、`selectionFg` | 拖选背景与文字，独立于焦点和勾选 |
 
-默认情况下，深色主题保持终端背景透明（`bg` 仅作混色基准和对比度计算依据），浅色主题则将 `bg` 铺满整个画布，使浅色主题在深色半透明终端上依然清晰；可在 `/theme` 中按 `b`（或点击页脚 `b background: on` / `off`）逐主题切换是否绘制背景，按主题保存在 `~/.logox/ui-preferences.json` 的 `themeBackgrounds` 中。终端原生光标和 emoji 字形仍由终端控制。
+默认情况下，深色主题保持终端背景透明（`bg` 仅作混色基准和对比度计算依据），浅色主题则将 `bg` 铺满整个画布，使浅色主题在深色半透明终端上依然清晰；可在 `/theme` 中按 `q`（或 `b`，或点击页脚 `q background: on` / `off`）逐主题切换是否绘制背景，按主题保存在 `~/.logox/ui-preferences.json` 的 `themeBackgrounds` 中。终端原生光标和 emoji 字形仍由终端控制。
 
 ## 专用语义色
 
