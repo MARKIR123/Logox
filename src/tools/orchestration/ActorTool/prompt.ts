@@ -52,6 +52,12 @@ export const briefCheckFailed = (reason: string): string => `Brief check: failed
 export const briefCheckBlocked = (gaps: string): string =>
   `Brief check found gaps; nothing was dispatched. Fix the briefs and call Actor again, or add "briefCheck": "skip" to dispatch them as they are.\n${gaps}`;
 
+/** Refusal when a dispatch assigns owned paths inside `.logox/` outside the bulletin/memory exemptions. */
+export const reservedOwnsRefusal = (entries: readonly {readonly owner: string; readonly path: string}[]): string =>
+  'Nothing was dispatched: `.logox/` is reserved for runtime config, hooks, actors, skills, bulletin and memory, not work files.\n' +
+  entries.map(({owner, path}) => `- ${owner} cannot own ${path}`).join('\n') +
+  '\nPut shared specs, notes, baselines and intermediate artifacts in ordinary project paths (for example `docs/` or `assets/`) or the session scratchpad, then call Actor again.';
+
 /** The deterministic gate before any brief check (never skipped): tasks that may run at the same time claim the same files. Nothing starts. */
 export const ownsConflictRefusal = (conflicts: readonly {readonly a: string; readonly b: string; readonly path: string}[]): string =>
   'Nothing was dispatched: tasks that may run at the same time both own the same files.\n' +

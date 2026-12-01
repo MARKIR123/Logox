@@ -1,3 +1,5 @@
+import {isAbsolute, relative, resolve} from 'node:path';
+import {isMemoryRecord, isProjectBulletin} from '../../../permissions/paths.js';
 import {patternHolder, patternsOverlap} from '../../ownership.js';
 import {liveOwnsNote, missingAcceptanceNote, missingOwnsNote} from './prompt.js';
 import type {TaskSpec} from './ActorTool.js';
@@ -12,6 +14,30 @@ function labels(tasks: readonly NoteTask[]): string[] {
     const several = tasks.filter(other => other.ownerId === task.ownerId).length > 1;
     return task.id ? `${task.ownerId} (${task.id})` : several ? `${task.ownerId} (${taskKey(task, index)})` : task.ownerId;
   });
+}
+
+/**
+ * Work files do not belong under `.logox/`: refuse any `owns` entry pointing inside `.logox/`
+ * other than the bulletin (`.logox/bulletin.md`) and memory (`.logox/memory/` or `.logox/memory/*.md`) exemptions.
+ */
+export function reservedOwns(tasks: readonly NoteTask[], cwd: string): {owner: string; path: string}[] {
+  const names = labels(tasks), issues: {owner: string; path: string}[] = [];
+  for (const [index, task] of tasks.entries()) {
+    if (task.resumeTask) continue;
+    for (const raw of task.owns ?? []) {
+      const normalized = raw.trim().replaceAll('\\', '/');
+      if (!normalized) continue;
+      const full = isAbsolute(normalized) ? resolve(normalized) : resolve(cwd, normalized);
+      const rel = relative(cwd, full).replaceAll('\\', '/');
+      const segments = rel.split('/').filter(Boolean);
+      const lower = segments.map(segment => segment.toLowerCase());
+      if (!lower.includes('.logox') && !lower.includes('.logox-ts')) continue;
+      if (isProjectBulletin(raw, cwd) || isMemoryRecord(raw, cwd)) continue;
+      if (lower.length === 2 && lower[0] === '.logox' && lower[1] === 'memory') continue;
+      issues.push({owner: names[index]!, path: raw});
+    }
+  }
+  return issues;
 }
 
 /**

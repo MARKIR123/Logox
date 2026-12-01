@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {tmpdir} from 'node:os';
-import {dispatchNotes, liveOwnsNotes, ownsConflicts} from '../src/tools/orchestration/ActorTool/notes.js';
-import {dispatchedResult, ownsConflictRefusal} from '../src/tools/orchestration/ActorTool/prompt.js';
+import {join} from 'node:path';
+import {dispatchNotes, liveOwnsNotes, ownsConflicts, reservedOwns} from '../src/tools/orchestration/ActorTool/notes.js';
+import {dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal} from '../src/tools/orchestration/ActorTool/prompt.js';
+import {actorCall, delegationFixture} from './delegation-fixture.js';
 import type {Activity} from '../src/runtime/contracts.js';
 
 const cwd = tmpdir();
@@ -60,4 +62,45 @@ test('notes follow the dispatch result on their own lines', () => {
   assert.match(text, /\nNote: one\nNote: two$/);
   assert.match(text, /^Dispatched to techne \(Batch b1\):\n- a1 techne: Build \| owns: src\/a\.ts \| after: a0\n/);
   assert.equal(dispatchedResult(tasks, 'b1'), dispatchedResult(tasks, 'b1', []));
+});
+
+test('reservedOwns refuses work paths under .logox/ except bulletin and memory exemptions', () => {
+  const blocked = reservedOwns([
+    task('techne', {owns: ['.logox/rig-spec.md', '.logox/baseline/', 'src/rig.ts']}),
+    task('kalon', {owns: ['./.logox/art-spec.md', join(cwd, '.logox', 'config.toml')]}),
+    task('aletheia', {owns: ['.logox/memory/sub/x.md', '.logox/memory/note.txt', '.logox-ts/notes.md']}),
+  ], cwd);
+  assert.deepEqual(blocked.map(item => [item.owner, item.path]), [
+    ['techne', '.logox/rig-spec.md'],
+    ['techne', '.logox/baseline/'],
+    ['kalon', './.logox/art-spec.md'],
+    ['kalon', join(cwd, '.logox', 'config.toml')],
+    ['aletheia', '.logox/memory/sub/x.md'],
+    ['aletheia', '.logox/memory/note.txt'],
+    ['aletheia', '.logox-ts/notes.md'],
+  ]);
+  const msg = reservedOwnsRefusal(blocked.slice(0, 1));
+  assert.match(msg, /Nothing was dispatched: `\.logox\/` is reserved/);
+  assert.match(msg, /techne cannot own \.logox\/rig-spec\.md/);
+  assert.match(msg, /docs\/.*scratchpad/i);
+  // Exemptions: bulletin.md and memory/ (or memory/*.md), plus ordinary project paths.
+  assert.deepEqual(reservedOwns([
+    task('techne', {owns: ['.logox/bulletin.md', '.logox/memory/', '.logox/memory/fact.md', '.logox/memory/*.md', 'docs/rig-spec.md']}),
+  ], cwd), []);
+});
+
+test('Actor dispatch refuses owned paths inside .logox/ even with briefCheck skip, while allowing bulletin/memory', async () => {
+  const f = await delegationFixture(async () => {});
+  const context = {sessionId: 's', ownerId: 'logox', activityId: 'root', history: [], signal: new AbortController().signal, say() {}, report() {}, record: async () => {}, permission: async () => false, ask: async () => ({status: 'cancelled' as const, reason: 'test'})};
+  try {
+    const refused = await f.services.execute(actorCall([{ownerId: 'techne', title: 'Rig', prompt: 'Write rig spec', owns: ['.logox/rig-spec.md']}], {briefCheck: 'skip'}), context);
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /Nothing was dispatched/);
+    assert.match(refused.text, /\.logox\/rig-spec\.md/);
+    assert.match(refused.text, /docs\/.*scratchpad/i);
+    assert.equal(f.store.getSnapshot().activities.filter(item => item.kind === 'actor').length, 0, 'nothing started');
+    const allowed = await f.services.execute(actorCall([{ownerId: 'techne', title: 'Update bulletin', prompt: 'Record convention', owns: ['.logox/bulletin.md', '.logox/memory/fact.md']}]), context);
+    assert.equal(allowed.isError, false, allowed.text);
+    await f.idle();
+  } finally {await f.close();}
 });

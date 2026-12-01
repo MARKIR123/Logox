@@ -13,7 +13,7 @@ import {builtinActors} from './builtins.js';
 import {Collaboration} from './collaboration.js';
 import type {Resources} from '../resources/manager.js';
 import {storedMessage, type Journal} from '../store/journal.js';
-import {dispatchNotes, liveOwnsNotes, ownsConflicts} from '../tools/orchestration/ActorTool/notes.js';
+import {dispatchNotes, liveOwnsNotes, ownsConflicts, reservedOwns} from '../tools/orchestration/ActorTool/notes.js';
 import {buildRuntimeRecord} from './runtime-record.js';
 import type {ProviderRegistry} from '../providers/registry.js';
 import type {ModelPool} from '../providers/model-pool.js';
@@ -54,7 +54,7 @@ import {activeEnsembleRoster, directorFacts, hasOpenWork, heldProgress, openWork
 import {ENSEMBLE_RECORD_HEADER, DIRECTOR_COORDINATION_WAKE, DIRECTOR_FAILURE,
   DIRECTOR_RECOVERY_EXHAUSTED, DIRECTOR_RECOVERY_LIFTED, DIRECTOR_EXECUTION_REVIEW, DIRECTOR_STREAM_REVIEW, DIRECTOR_USER_STOP,
   directorPausedTasks, directorResumeAdvice, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
-import {BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, NO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
+import {BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, NO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
 import {briefCheckNeeded, type BriefChecker, type BriefCheckInput, type BriefCheckOutcome} from '../tools/orchestration/ActorTool/brief-check.js';
 import {registerActiveProcess} from '../tools/process.js';
 import {checkpointOrigin, restartStopped} from './restart.js';
@@ -350,8 +350,11 @@ export class ActorServices {
           if (group) applyBatch = () => {this.restartBlockers.delete(resumeBatch); group.paused = false; this.options.resumeBatch?.(resumeBatch);};
           if (!tasks.length) {applyBatch?.(); return {text: applyBatch ? resumedBatchResult(resumeBatch) : endedBatchResult(resumeBatch), isError: false};}
         }
-        // The deterministic gate comes first and is never skipped: tasks that may run at the same time cannot both own a file.
-        const conflicts = ownsConflicts(tasks, this.options.projectDir ?? process.cwd(), graph);
+        // The deterministic gates come first and are never skipped: no work files under `.logox/` and no concurrent overlapping `owns`.
+        const projectDir = this.options.projectDir ?? process.cwd();
+        const reserved = reservedOwns(tasks, projectDir);
+        if (reserved.length) return {text: reservedOwnsRefusal(reserved), isError: true};
+        const conflicts = ownsConflicts(tasks, projectDir, graph);
         if (conflicts.length) return {text: ownsConflictRefusal(conflicts), isError: true};
         // A larger dispatch is read by a read-only check first: gaps return to the Director with nothing started; a failed check never blocks.
         let briefLine: string | undefined = briefCheck === 'skip' ? BRIEF_CHECK_SKIPPED : undefined;

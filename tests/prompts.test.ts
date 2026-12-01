@@ -150,3 +150,15 @@ test('browser guidance opens static pages with file:// and keeps any HTTP server
   assert.ok(skill.includes('Open static pages with `file://`. Start a local HTTP server only when the page needs a real origin (fetch, ES modules, service workers); start your own inside your own task and never share one across actors.'));
   assert.doesNotMatch(skill, /Start the HTTP preview for local files/);
 });
+
+test('.logox work-file rule lives once in SHARED_EXECUTION_RULES and is not repeated in other prompt layers', () => {
+  assert.match(SHARED_EXECUTION_RULES, /Keep work files out of `\.logox\/`/);
+  assert.equal(SHARED_EXECUTION_RULES.split('Keep work files out of `.logox/`').length - 1, 1);
+  const everywhereElse = [
+    collaborationFor('logox'),
+    collaborationFor('techne'),
+    ACTOR_DESCRIPTION,
+    ...['logox', 'techne', 'kalon', 'aletheia'].flatMap(id => ['persona.md', 'execution.md', 'collaboration.md'].map(f => profile(id, f))),
+  ].join('\n');
+  assert.doesNotMatch(everywhereElse, /Keep work files out of `\.logox\/`/);
+});
