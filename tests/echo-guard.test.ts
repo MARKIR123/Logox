@@ -29,6 +29,8 @@ test('every kind of runtime marker is recognised verbatim and with whitespace di
     '[Interrupted by user]\nThe user stopped your previous run before it finished.',
     'Dispatched to techne (Batch b1):\n- a1 techne: Build',
     'Brief check: clear.',
+    'Brief check: already checked once; dispatched without re-checking.',
+    'Brief check found gaps; nothing was dispatched. Fix only the named points briefly—do not expand the briefs—and call Actor again; the revised dispatch will proceed without another check.\n- Task A: missing goal.',
     ...FIXED_MARKER_TEXTS.map(item => item.text), ...FIXED_MARKER_TEXTS.map(item => item.text.replace(/ /g, '\n'))];
   for (const sample of samples) {
     const result = stripMarkers(sample);

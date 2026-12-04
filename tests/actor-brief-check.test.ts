@@ -19,8 +19,8 @@ import {Tools} from '../src/tools/index.js';
 import {killActiveProcess} from '../src/tools/process.js';
 import {getScratchpadDir} from '../src/kernel/scratchpad.js';
 import {actorSchema} from '../src/tools/orchestration/ActorTool/ActorTool.js';
-import {ACTOR_DESCRIPTION, BRIEF_CHECK_STOPPED_TEXT, BRIEF_CHECK_SYSTEM_PROMPT, BRIEF_CHECK_TURN_CAP_REMINDER} from '../src/tools/orchestration/ActorTool/prompt.js';
-import {BRIEF_CHECK_MAX_TOKENS, BRIEF_CHECK_MAX_TURNS, briefCheckNeeded, inspectBriefCheckWorkspace, renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from '../src/tools/orchestration/ActorTool/brief-check.js';
+import {ACTOR_DESCRIPTION, BRIEF_CHECK_ALREADY_CHECKED, BRIEF_CHECK_STOPPED_TEXT, BRIEF_CHECK_SYSTEM_PROMPT, BRIEF_CHECK_TURN_CAP_REMINDER, briefCheckBlocked} from '../src/tools/orchestration/ActorTool/prompt.js';
+import {BRIEF_CHECK_MAX_TOKENS, BRIEF_CHECK_MAX_TURNS, BRIEF_CHECK_TIMEOUT_MS, briefCheckNeeded, inspectBriefCheckWorkspace, renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from '../src/tools/orchestration/ActorTool/brief-check.js';
 import type {AutomaProvider} from '../src/tools/orchestration/AutomaTool/AutomaTool.js';
 import type {ModelMessage, ModelRequest} from '../src/runtime/messages.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
@@ -30,6 +30,7 @@ import {rowText} from './tool-fixture.js';
 
 const call = (input: Record<string, unknown>) => ({id: 'assign', name: 'Actor', arguments: JSON.stringify(input)});
 const short = (ownerId: string, extra: Record<string, unknown> = {}) => ({ownerId, title: 'Task for ' + ownerId, prompt: 'Do the ' + ownerId + ' part.', ...extra});
+const dependent = () => [short('techne', {id: 'build', owns: ['src/a.ts'], acceptance: ['it builds']}), short('kalon', {after: ['build']})];
 
 async function fixture(checker: ((input: BriefCheckInput, context: ActorContext) => Promise<BriefCheckOutcome>) | undefined) {
   const directory = await mkdtemp(join(tmpdir(), 'logox-test-brief-check-'));
@@ -57,20 +58,43 @@ async function fixture(checker: ((input: BriefCheckInput, context: ActorContext)
     await ensemble.dispatch('logox', 'start', 'logox', {inputKind: 'human'}).done;
     return result!;
   };
+  /** Runs a sequence of Actor calls inside one Director activity (e.g. blocked call followed by revised call). */
+  const dispatchSequence = async (inputs: readonly Record<string, unknown>[]) => {
+    const results: Awaited<ReturnType<ActorServices['execute']>>[] = [];
+    run = async context => {
+      for (let i = 0; i < inputs.length; i++) {
+        results.push(await services.execute({id: 'assign-' + i, name: 'Actor', arguments: JSON.stringify(inputs[i])}, context));
+      }
+    };
+    await ensemble.dispatch('logox', 'start', 'logox', {inputKind: 'human'}).done;
+    return results;
+  };
   const started = () => store.activities.list().filter(activity => activity.ownerId !== 'logox').map(activity => activity.ownerId).sort();
-  return {dispatch, started, async close() {await ensemble.close(); await services.flush(); await rm(directory, {recursive: true, force: true});}};
+  return {dispatch, dispatchSequence, started, async close() {await ensemble.close(); await services.flush(); await rm(directory, {recursive: true, force: true});}};
 }
 
-test('the check runs for two or more new tasks or one prompt over 1500 characters, never for resumeTask', () => {
+test('briefCheckNeeded runs only for multi-task batches with dependencies or shared paths, never for single-companion, independent parallel, or resumeTask dispatches', () => {
   const task = (prompt = 'short', extra: Record<string, unknown> = {}) => ({prompt, ...extra});
+  // Single-companion dispatches never run the brief check regardless of prompt length or after.
   assert.equal(briefCheckNeeded([task()]), false, 'one short task');
-  assert.equal(briefCheckNeeded([task(), task()]), true, 'two tasks');
-  assert.equal(briefCheckNeeded([task('x'.repeat(1500))]), false, '1500 characters is not longer than 1500');
-  assert.equal(briefCheckNeeded([task('x'.repeat(1501))]), true, 'one long prompt');
+  assert.equal(briefCheckNeeded([task('x'.repeat(3500))]), false, 'one long prompt is not checked');
+  assert.equal(briefCheckNeeded([task('short', {after: ['earlier-act'], owns: ['src/a.ts']})]), false, 'single task with after');
+  // Resumed tasks are excluded.
   assert.equal(briefCheckNeeded([task('x'.repeat(5000), {resumeTask: 'a1'})]), false, 'a resumed task');
-  assert.equal(briefCheckNeeded([task('short', {resumeTask: 'a1'}), task('short', {resumeTask: 'a2'})]), false, 'two resumed tasks');
-  assert.equal(briefCheckNeeded([task('short', {resumeTask: 'a1'}), task()]), false, 'only one of them is new');
+  assert.equal(briefCheckNeeded([task('short', {resumeTask: 'a1', after: ['a0']}), task('short', {resumeTask: 'a2', owns: ['src/a.ts']})]), false, 'two resumed tasks');
+  assert.equal(briefCheckNeeded([task('short', {resumeTask: 'a1', owns: ['src/a.ts']}), task('edit src/a.ts', {owns: ['src/a.ts']})]), false, 'only one of them is new');
   assert.equal(briefCheckNeeded([]), false);
+  // Independent parallel multi-task batches with no dependencies and disjoint paths skip the check.
+  assert.equal(briefCheckNeeded([task('Build engine.'), task('Draw art.')]), false, 'two parallel tasks with no shared paths or deps');
+  assert.equal(briefCheckNeeded([task('Edit src/engine.ts', {owns: ['src/engine.ts']}), task('Draw art/pelican.svg', {owns: ['art/pelican.svg']})]), false, 'disjoint paths');
+  // Multi-task batches with `after` dependencies are checked.
+  assert.equal(briefCheckNeeded([task('Build engine.'), task('Assemble it.', {after: ['engine']})]), true, 'in-batch after dependency');
+  assert.equal(briefCheckNeeded([task('Part A.', {after: ['prev-1']}), task('Part B.')]), true, 'external after dependency');
+  // Multi-task batches sharing or overlapping workspace paths are checked.
+  assert.equal(briefCheckNeeded([task('Update pelican-bike.html animation.'), task('Style pelican-bike.html layout.')]), true, 'same file named in both prompts');
+  assert.equal(briefCheckNeeded([task('Edit module', {owns: ['src/']}), task('Inspect src/app.ts')]), true, 'owned directory overlaps path referenced in another prompt');
+  assert.equal(briefCheckNeeded([task('Build', {owns: ['src/*.ts']}), task('Verify', {acceptance: ['src/index.ts compiles']})]), true, 'owned glob overlaps acceptance path');
+  assert.equal(briefCheckNeeded([task('Write docs/a.md', {acceptance: ['shared/types.ts matches']}), task('Write docs/b.md', {acceptance: ['shared/types.ts exports foo']})]), true, 'shared path in acceptance');
 });
 
 test('briefCheck accepts only "skip", and the parameter is described on itself, not in the main description', () => {
@@ -88,22 +112,25 @@ test('the check input carries every field of every task and the companions', () 
   for (const part of ['Techne, Kalon', 'Task 1: Build', 'Build it.', '- src/a.ts', '- it builds', 'Task 2: Style', 'Style it.', '- techne']) assert.ok(text.includes(part), part);
 });
 
-test('one short task starts at once and nothing is checked', {timeout: 10000}, async () => {
+test('single tasks (even long ones) and independent parallel batches start at once without running the check', {timeout: 10000}, async () => {
   const seen: BriefCheckInput[] = [];
   const f = await fixture(async input => {seen.push(input); return {status: 'clear'};});
   try {
-    const result = await f.dispatch({tasks: [short('techne')]});
+    const singleLong = await f.dispatch({tasks: [short('techne', {prompt: 'x'.repeat(2500)})]});
     assert.equal(seen.length, 0);
-    assert.doesNotMatch(result.text, /Brief check/);
-    assert.deepEqual(f.started(), ['techne']);
+    assert.doesNotMatch(singleLong.text, /Brief check/);
+    const independent = await f.dispatch({tasks: [short('techne', {owns: ['src/engine.ts']}), short('kalon', {owns: ['art/pelican.svg']})]});
+    assert.equal(seen.length, 0);
+    assert.doesNotMatch(independent.text, /Brief check/);
+    assert.deepEqual(f.started(), ['kalon', 'techne', 'techne']);
   } finally {await f.close();}
 });
 
-test('two tasks are checked once with all fields; clear dispatches them and the receipt says so', {timeout: 10000}, async () => {
+test('two tasks with dependencies are checked once with all fields; clear dispatches them and the receipt says so', {timeout: 10000}, async () => {
   const seen: BriefCheckInput[] = [];
   const f = await fixture(async input => {seen.push(input); return {status: 'clear'};});
   try {
-    const result = await f.dispatch({tasks: [short('techne', {id: 'build', owns: ['src/a.ts'], acceptance: ['it builds']}), short('kalon', {after: ['build']})]});
+    const result = await f.dispatch({tasks: dependent()});
     assert.equal(result.isError, false);
     assert.equal(seen.length, 1);
     assert.deepEqual([...seen[0]!.companions].sort(), ['Kalon', 'Techne']);
@@ -115,32 +142,50 @@ test('two tasks are checked once with all fields; clear dispatches them and the 
   } finally {await f.close();}
 });
 
-test('one prompt over 1500 characters is checked', {timeout: 10000}, async () => {
+test('two parallel tasks sharing a path in their prompts are checked', {timeout: 10000}, async () => {
   let calls = 0;
   const f = await fixture(async () => {calls++; return {status: 'clear'};});
   try {
-    const result = await f.dispatch({tasks: [short('techne', {prompt: 'x'.repeat(1501)})]});
+    const result = await f.dispatch({tasks: [short('techne', {prompt: 'Animate pelican-bike.html.'}), short('kalon', {prompt: 'Polish art in pelican-bike.html.'})]});
     assert.equal(calls, 1);
     assert.match(result.text, /^Brief check: clear\.$/m);
   } finally {await f.close();}
 });
 
-test('blocked: nothing starts and the result (not an error) is the fixed text followed by the numbered gaps', {timeout: 10000}, async () => {
-  const gaps = '1. Task "Build": the file format "the spec" is never defined.\n2. Tasks "Build" and "Style" both expect the other to create src/theme.ts.';
-  const f = await fixture(async () => ({status: 'blocked', gaps}));
+test('blocked: nothing starts, result tells Director to fix briefly without expanding, and the revised dispatch proceeds without a second check', {timeout: 10000}, async () => {
+  let calls = 0;
+  const gaps = '- Task "Build": references missing input spec.md that no earlier task creates.';
+  const f = await fixture(async () => {calls++; return {status: 'blocked', gaps};});
   try {
-    const result = await f.dispatch({tasks: [short('techne'), short('kalon')]});
-    assert.equal(result.isError, false);
-    assert.equal(result.text, 'Brief check found gaps; nothing was dispatched. Fix the briefs and call Actor again, or add "briefCheck": "skip" to dispatch them as they are.\n' + gaps);
-    assert.deepEqual(f.started(), []);
+    const [first, conflict, revised] = await f.dispatchSequence([
+      {tasks: dependent()},
+      // A deterministic owns conflict on an intermediate retry must not consume the once-per-batch pass.
+      {tasks: [short('techne', {owns: ['src/a.ts']}), short('kalon', {owns: ['src/a.ts']})]},
+      // Revised dispatch proceeds without invoking the checker a second time.
+      {tasks: dependent()},
+    ]);
+    assert.equal(calls, 1, 'checker runs at most once per batch');
+    assert.equal(first!.isError, false);
+    assert.equal(first!.text, briefCheckBlocked(gaps));
+    assert.match(first!.text, /Fix only the named points briefly—do not expand the briefs—and call Actor again; the revised dispatch will proceed without another check\./);
+    assert.equal(conflict!.isError, true);
+    assert.match(conflict!.text, /both own the same files/);
+    assert.equal(revised!.isError, false);
+    assert.ok(revised!.text.includes(BRIEF_CHECK_ALREADY_CHECKED), revised!.text);
+    assert.deepEqual(f.started(), ['kalon', 'techne']);
+
+    // A genuinely new batch in a later Director turn gets its own single check.
+    const nextBatch = await f.dispatch({tasks: dependent()});
+    assert.equal(calls, 2);
+    assert.equal(nextBatch.text, briefCheckBlocked(gaps));
   } finally {await f.close();}
 });
 
 test('briefCheck "skip" runs no check, says so, and dispatches', {timeout: 10000}, async () => {
   let calls = 0;
-  const f = await fixture(async () => {calls++; return {status: 'blocked', gaps: '1. x'};});
+  const f = await fixture(async () => {calls++; return {status: 'blocked', gaps: '- x'};});
   try {
-    const result = await f.dispatch({tasks: [short('techne'), short('kalon')], briefCheck: 'skip'});
+    const result = await f.dispatch({tasks: dependent(), briefCheck: 'skip'});
     assert.equal(calls, 0);
     assert.match(result.text, /^Brief check: skipped\.$/m);
     assert.deepEqual(f.started(), ['kalon', 'techne']);
@@ -164,22 +209,55 @@ test('the owns gate runs before any check and is never skipped: tasks that may r
   } finally {await f.close();}
 });
 
-test('a failed check never blocks: a failed outcome or a throw dispatches with the failure line', {timeout: 10000}, async () => {
-  for (const checker of [async (): Promise<BriefCheckOutcome> => ({status: 'failed', reason: 'provider unavailable'}), async (): Promise<BriefCheckOutcome> => {throw new Error('boom');}]) {
+test('a failed or stalled check never blocks: failed outcome, throw, worker stall, or timeout all dispatch with the failure line', {timeout: 10000}, async () => {
+  for (const checker of [
+    async (): Promise<BriefCheckOutcome> => ({status: 'failed', reason: 'provider unavailable'}),
+    async (): Promise<BriefCheckOutcome> => ({status: 'failed', reason: 'timed out'}),
+    async (): Promise<BriefCheckOutcome> => {throw new Error('boom');},
+  ]) {
     const f = await fixture(checker);
     try {
-      const result = await f.dispatch({tasks: [short('techne'), short('kalon')]});
+      const result = await f.dispatch({tasks: dependent()});
       assert.equal(result.isError, false);
-      assert.match(result.text, /^Brief check: failed \((?:provider unavailable|boom)\); dispatched without it\.$/m);
+      assert.match(result.text, /^Brief check: failed \((?:provider unavailable|timed out|boom)\); dispatched without it\.$/m);
       assert.deepEqual(f.started(), ['kalon', 'techne']);
     } finally {await f.close();}
+  }
+
+  // Real Tools.runBriefCheck with a stalled (hung) provider times out cleanly and lets dispatch proceed.
+  assert.ok(BRIEF_CHECK_TIMEOUT_MS > 0);
+  const hung = await checkRun(async (_req, _turn, signal) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason ?? new Error('aborted')), {once: true});
+  }));
+  const f = await fixture((input, ctx) => hung.tools.runBriefCheck(input, {...ctx, sessionId: 's'}, 40));
+  try {
+    const result = await f.dispatch({tasks: dependent()});
+    assert.equal(result.isError, false);
+    assert.match(result.text, /^Brief check: failed \(timed out\); dispatched without it\.$/m);
+    assert.deepEqual(f.started(), ['kalon', 'techne']);
+  } finally {
+    await f.close();
+    await hung.done();
+  }
+
+  // Real Tools.runBriefCheck where the worker stalls at BRIEF_CHECK_MAX_TURNS also lets dispatch proceed.
+  const stalled = await checkRun(() => ({name: 'Read', args: {file_path: 'spec.md'}}));
+  const fStalled = await fixture((input, ctx) => stalled.tools.runBriefCheck(input, {...ctx, sessionId: 's'}));
+  try {
+    const result = await fStalled.dispatch({tasks: dependent()});
+    assert.equal(result.isError, false);
+    assert.match(result.text, /^Brief check: failed \(.+\); dispatched without it\.$/m);
+    assert.deepEqual(fStalled.started(), ['kalon', 'techne']);
+  } finally {
+    await fStalled.close();
+    await stalled.done();
   }
 });
 
 test('without a checker (minimal setups) nothing is checked and no line is added', {timeout: 10000}, async () => {
   const f = await fixture(undefined);
   try {
-    const result = await f.dispatch({tasks: [short('techne'), short('kalon')]});
+    const result = await f.dispatch({tasks: dependent()});
     assert.doesNotMatch(result.text, /Brief check/);
     assert.deepEqual(f.started(), ['kalon', 'techne']);
   } finally {await f.close();}
@@ -455,7 +533,7 @@ test('Actor card shows the live brief-check progress line while pending, hides o
       const ctx: ActorContext = {sessionId: 's', activityId: 'director-1', ownerId: 'logox', history: [], signal: controller.signal,
         reportBriefCheck: status => {reported.push(status?.detail);},
         report() {}, say() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};}, async permission() {return true;}};
-      const execPromise = services.execute(call({tasks: [short('techne'), short('kalon')]}), ctx);
+      const execPromise = services.execute(call({tasks: dependent()}), ctx);
       await entered;
       if (mode === 'abort') {
         controller.abort(new Error('User cancelled'));

@@ -1,7 +1,7 @@
 export const ACTOR_TOOL_NAME = 'Actor';
 
 export const ACTOR_DESCRIPTION =
-  'Dispatch work to persistent ensemble companions (Techne, Kalon, Aletheia or custom actors). Each task has a short `title` and a `prompt` written for a capable colleague who has not seen your conversation: the goal and why it matters, what is already known or ruled out, the names, IDs and formats others rely on, and what is out of scope. `owns` lists the paths the task may change, and two tasks that may run at the same time cannot own the same path; `acceptance` lists the checks that define done, and comes back to you beside the report. When a task needs another task\'s output, give that task an `id` and set `after` to it (or to the activity id of an earlier task): the runtime starts it only when that work has ended and hands it the report. Tasks without `after` run in parallel. One actor may have several tasks in a call, as waves of one pipeline, e.g. Kalon draws (`id` "assets") while Techne writes the engine (`id` "engine"), Techne assembles `after` both, then Kalon and Aletheia review `after` the assembly; you are woken once, when all of it has ended. ' +
+  'Dispatch work to persistent ensemble companions (Techne, Kalon, Aletheia or custom actors). Each task takes a short `title` and a concise colleague `prompt`. `owns` lists the paths the task may change, and two tasks that may run at the same time cannot own the same path; `acceptance` lists the checks that define done, and comes back to you beside the report. Tasks without `after` run in parallel. When a task genuinely depends on another task\'s output, give that task an `id` and set `after` to it (or to the activity id of an earlier task): the runtime starts it only when that work has ended and hands it the report; you are woken once, when all of it has ended. ' +
   '`resumeTask` continues a failed or restart-interrupted activity, or requeues a paused assignment with additional instructions. `resumeBatch` requeues the paused tasks in a batch from this session. Resume dependents only if their available inputs are enough.';
 
 
@@ -26,16 +26,22 @@ export const NO_PLAN_NOTE = 'No plan yet: for work in several parts, create one 
 export const queuedBehindNote = (task: DispatchedTask, ownerName: string, runningTitle: string, runningId: string): string =>
   `Queued: ${task.title} (${task.activityId}) waits behind ${ownerName}'s running task "${runningTitle.replace(/\s+/g, ' ').trim().slice(0, 80)}" (${runningId}); it starts when that ends.`;
 
-/** System prompt of the brief check: a read-only worker on the code model that reads the briefs before any companion starts. */
-export const BRIEF_CHECK_SYSTEM_PROMPT = `You check dispatch briefs before work starts in LOGOX. Each companion who receives a brief has not seen the conversation that produced it: the brief, the files it names and the repository are all they will have. Your job is to find what would make a companion build the wrong thing or stop to ask.
+/** System prompt of the brief check: a light read-only sanity check before multi-task batches with dependencies or shared paths. */
+export const BRIEF_CHECK_SYSTEM_PROMPT = `You do a light sanity check on dispatch briefs before companions start in LOGOX. Each companion sees the brief, the files it names and the repository, and can talk to teammates and the Director during the work. Default is pass.
 
-The project file listing and named-path statuses in the input are authoritative — do not re-list the project or search to confirm files already shown as missing or an empty directory. Open a file only to settle a specific question about its contents, and never read or search outside the project root. You have a tight turn limit, so verify only what matters and call Finish promptly.
+The project file listing and named-path statuses in the input are authoritative — do not re-list the project or search to confirm files already shown as missing or an empty directory. Open a file only to verify an obvious discrepancy, and never read or search outside the project root. Call Finish promptly.
 
-Read every brief. Then report through Finish:
-- status "done" when every brief can be acted on as written; summary: one sentence per task saying what that companion will do.
-- status "blocked" when something would lead to wrong or wasted work; question: a numbered list, one item per problem, each naming the task and the exact gap: an undefined name or format, two briefs that contradict each other, a file or interface two tasks both expect the other to provide, acceptance that cannot be checked, or a goal stated only by reference to the conversation ("as discussed", "the bug above"). When a task names a plan node, the node's title, owner and acceptance are listed under it: a brief that contradicts them (another goal, another owner, acceptance the brief does not cover) is a gap too.
+Flag ONLY obvious problems that would make a companion do clearly wrong or wasted work:
+- directly contradictory instructions (within a brief, between briefs, or against the linked plan node's goal or owner)
+- two tasks writing the same file without ordering (\`after\`)
+- a referenced input file that does not exist and no earlier task produces
+- a missing goal (including one that only points at the unseen conversation, such as "as discussed" or "the bug above") or missing acceptance
 
-Do not judge the plan's strategy or suggest improvements. Report only gaps that would cause wrong or wasted work.`;
+Explicitly NOT your job: simulating or rehearsing the work, checking numbers, geometry, coordinates, or naming conventions, judging style or strategy, checking spec completeness, or flagging anything teammates can settle by talking.
+
+Report through Finish:
+- status "done" (the default when in doubt): brief summary of the dispatch.
+- status "blocked" only for clear problems from the list above; question: a short verdict of a few bullets at most, each naming the task and the exact problem.`;
 
 /** Static reminder injected before the brief check's final allowed turn. */
 export const BRIEF_CHECK_TURN_CAP_REMINDER = 'Final turn: you have reached the turn limit. Do not inspect more files; call Finish now with what you have.';
@@ -48,9 +54,10 @@ export const BRIEF_CHECK_STOPPED_TEXT = 'Actor call stopped by user; nothing was
 /** Receipt lines and the blocked result of the brief check. */
 export const BRIEF_CHECK_CLEAR = 'Brief check: clear.';
 export const BRIEF_CHECK_SKIPPED = 'Brief check: skipped.';
+export const BRIEF_CHECK_ALREADY_CHECKED = 'Brief check: already checked once; dispatched without re-checking.';
 export const briefCheckFailed = (reason: string): string => `Brief check: failed (${reason}); dispatched without it.`;
 export const briefCheckBlocked = (gaps: string): string =>
-  `Brief check found gaps; nothing was dispatched. Fix the briefs and call Actor again, or add "briefCheck": "skip" to dispatch them as they are.\n${gaps}`;
+  `Brief check found gaps; nothing was dispatched. Fix only the named points briefly—do not expand the briefs—and call Actor again; the revised dispatch will proceed without another check.\n${gaps}`;
 
 /** Refusal when a dispatch assigns owned paths inside `.logox/` outside the bulletin/memory exemptions. */
 export const reservedOwnsRefusal = (entries: readonly {readonly owner: string; readonly path: string}[]): string =>

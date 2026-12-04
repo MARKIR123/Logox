@@ -43,7 +43,7 @@ import {webFetchSchema, executeWebFetch} from './WebFetchTool/WebFetchTool.js';
 import {WEB_FETCH_DESCRIPTION} from './WebFetchTool/prompt.js';
 import {actorSchema, type ActorArgs, type TaskSpec} from './orchestration/ActorTool/ActorTool.js';
 import {ACTOR_DESCRIPTION, ACTOR_TOOL_NAME, BRIEF_CHECK_SYSTEM_PROMPT, BRIEF_CHECK_TURN_CAP_REMINDER, briefCheckOutsideRoot} from './orchestration/ActorTool/prompt.js';
-import {BRIEF_CHECK_MAX_TOKENS, BRIEF_CHECK_MAX_TURNS, inspectBriefCheckWorkspace, renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from './orchestration/ActorTool/brief-check.js';
+import {BRIEF_CHECK_MAX_TOKENS, BRIEF_CHECK_MAX_TURNS, BRIEF_CHECK_TIMEOUT_MS, inspectBriefCheckWorkspace, renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from './orchestration/ActorTool/brief-check.js';
 import {within} from './orchestration/AutomaTool/paths.js';
 import {craftActorSchema, type CraftActorArgs} from './orchestration/CraftActorTool/CraftActorTool.js';
 import {CRAFT_ACTOR_DESCRIPTION, CRAFT_ACTOR_TOOL_NAME} from './orchestration/CraftActorTool/prompt.js';
@@ -704,7 +704,7 @@ export class Tools {
    * The brief check before a larger `Actor` dispatch: one fresh read-only worker (Read, Glob, Grep; any other call is refused by the grant) on the code model
    * that reads the briefs and reports through `Finish`. Its usage is charged to the dispatcher as Automa work. It never throws for a failed run: the outcome says so.
    */
-  async runBriefCheck(input: BriefCheckInput, context: ActorContext): Promise<BriefCheckOutcome> {
+  async runBriefCheck(input: BriefCheckInput, context: ActorContext, timeoutMs = BRIEF_CHECK_TIMEOUT_MS): Promise<BriefCheckOutcome> {
     const environment = this.automaFor(context.sessionId);
     if (!environment) return {status: 'failed', reason: 'no model provider is configured'};
     const {sessionId, ownerId, activityId} = context;
@@ -713,13 +713,21 @@ export class Tools {
     const shelf = new WorkerShelf();
     const startedAt = Date.now();
     reportBriefCheck?.({startedAt, detail: 'thinking'});
+    const checkController = new AbortController();
+    let timedOut = false;
+    const onParentAbort = () => checkController.abort(context.signal.reason);
+    if (context.signal.aborted) onParentAbort();
+    else context.signal.addEventListener('abort', onParentAbort, {once: true});
+    const timer = timeoutMs > 0 ? setTimeout(() => {timedOut = true; checkController.abort(new Error('timed out'));}, timeoutMs) : undefined;
+    timer?.unref?.();
     let verdict: {status: string; summary: string; question?: string | undefined} | undefined;
     try {
       const workspace = input.workspace ?? await inspectBriefCheckWorkspace(this.cwd, input.tasks);
       context.signal.throwIfAborted();
+      checkController.signal.throwIfAborted();
       await executeAutomaDispatch({
         jobs: [{id: 'B1', job: {title: 'Check dispatch briefs', brief: renderBriefCheckInput({...input, workspace}), scope: 'exact'}, grant, system: BRIEF_CHECK_SYSTEM_PROMPT}],
-        parallel: 1, swarmName: 'Brief check', signal: context.signal, cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId,
+        parallel: 1, swarmName: 'Brief check', signal: checkController.signal, cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId,
         resolveModel: (preferred, vision) => environment.resolveModel(preferred, vision, true, 'low'),
         ...(environment.retries ? {retries: environment.retries()} : {}),
         maxTurns: BRIEF_CHECK_MAX_TURNS,
@@ -728,7 +736,7 @@ export class Tools {
         workers: shelf,
         ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
         readOnly: call => isReadOnlyTool(call.name),
-        executeTool: ({workerId, grant: given}, call) => this.execute(call, {...principal, via: {label: 'the brief check', workerId, grant: given}}),
+        executeTool: ({workerId, grant: given}, call) => this.execute(call, {...principal, signal: checkController.signal, via: {label: 'the brief check', workerId, grant: given}}),
         trackWrites: (workerId, listener) => this.snapshots.trackWrites(workerId, listener, sessionId),
         journalPath: environment.journalPath?.(sessionId),
         onProgress: swarm => {
@@ -743,12 +751,16 @@ export class Tools {
       });
     } catch (error) {
       context.signal.throwIfAborted();
+      if (timedOut) return {status: 'failed', reason: 'timed out'};
       return {status: 'failed', reason: oneLine(error instanceof Error ? error.message : String(error))};
     } finally {
+      if (timer) clearTimeout(timer);
+      context.signal.removeEventListener('abort', onParentAbort);
       reportBriefCheck?.(undefined);
       await shelf.closeActivity(sessionId, activityId).catch(() => {});
     }
     context.signal.throwIfAborted();
+    if (timedOut) return {status: 'failed', reason: 'timed out'};
     if (verdict?.status === 'done') return {status: 'clear'};
     if (verdict?.status === 'blocked') return {status: 'blocked', gaps: (verdict.question?.trim() || verdict.summary).trim()};
     return {status: 'failed', reason: oneLine(verdict?.summary ?? 'the check ended without a verdict')};

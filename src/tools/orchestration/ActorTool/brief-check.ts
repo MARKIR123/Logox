@@ -1,15 +1,16 @@
 import {readdir, stat} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import type {ActorContext} from '../../../actors/ensemble.js';
+import {patternsOverlap} from '../../ownership.js';
 import {canonicalPath, within} from '../AutomaTool/paths.js';
 import type {TaskSpec} from './ActorTool.js';
 
-/** A prompt longer than this (characters) makes a single-task dispatch worth a brief check. */
-export const BRIEF_CHECK_PROMPT_LIMIT = 1500;
 /** Maximum model turns the brief check may take before it must Finish with what it has. */
 export const BRIEF_CHECK_MAX_TURNS = 4;
 /** Modest output/reasoning token cap per turn for the brief check. */
 export const BRIEF_CHECK_MAX_TOKENS = 8192;
+/** Wall-clock timeout (ms) for a brief check; a stalled check times out and lets the dispatch proceed. */
+export const BRIEF_CHECK_TIMEOUT_MS = 90_000;
 /** Maximum project paths included in the up-front listing given to the brief check. */
 export const BRIEF_CHECK_LISTING_LIMIT = 200;
 
@@ -60,10 +61,30 @@ export type BriefCheckOutcome =
 /** Runs the check; supplied by the application (`Tools.runBriefCheck()`), absent in minimal setups, where no check runs. */
 export type BriefChecker = (input: BriefCheckInput, context: ActorContext) => Promise<BriefCheckOutcome>;
 
-/** The check runs for a dispatch of new tasks (never `resumeTask`) that carries two or more of them or one prompt over the limit. */
-export function briefCheckNeeded(tasks: readonly Pick<TaskSpec, 'prompt' | 'resumeTask'>[]): boolean {
+type BriefCheckTaskLike = Pick<TaskSpec, 'prompt' | 'resumeTask' | 'owns' | 'acceptance' | 'after'>;
+
+/**
+ * The check runs only for multi-task batches of new tasks (never single-companion dispatches or `resumeTask`)
+ * that have ordering dependencies (`after`) or share/overlap workspace paths across tasks.
+ */
+export function briefCheckNeeded(tasks: readonly BriefCheckTaskLike[], cwd = process.cwd()): boolean {
   const fresh = tasks.filter(task => !task.resumeTask);
-  return fresh.length >= 2 || fresh.some(task => task.prompt.length > BRIEF_CHECK_PROMPT_LIMIT);
+  if (fresh.length < 2) return false;
+  if (fresh.some(task => (task.after?.length ?? 0) > 0)) return true;
+  const perTask = fresh.map(task => {
+    const paths = extractNamedPaths([{owns: task.owns ?? [], prompt: task.prompt, acceptance: task.acceptance ?? []}]);
+    for (const owned of task.owns ?? []) {
+      const trimmed = owned.trim();
+      if (trimmed && !paths.includes(trimmed)) paths.push(trimmed);
+    }
+    return paths;
+  });
+  for (let i = 0; i < perTask.length; i++) {
+    for (let j = i + 1; j < perTask.length; j++) {
+      if (perTask[i]!.some(left => perTask[j]!.some(right => patternsOverlap(left, right, cwd)))) return true;
+    }
+  }
+  return false;
 }
 
 function cleanCandidate(raw: string): string | undefined {
@@ -89,7 +110,7 @@ function looksLikePath(text: string, inBackticks: boolean): boolean {
 }
 
 /** Extracts deduplicated workspace path references from `owns`, `prompt` and `acceptance` fields. */
-export function extractNamedPaths(tasks: readonly BriefCheckTask[]): string[] {
+export function extractNamedPaths(tasks: readonly Pick<BriefCheckTask, 'owns' | 'prompt' | 'acceptance'>[]): string[] {
   const found: string[] = [];
   const seen = new Set<string>();
   const add = (raw: string, explicit: boolean, inBackticks = false) => {

@@ -54,7 +54,7 @@ import {activeEnsembleRoster, directorFacts, hasOpenWork, heldProgress, openWork
 import {ENSEMBLE_RECORD_HEADER, DIRECTOR_COORDINATION_WAKE, DIRECTOR_FAILURE,
   DIRECTOR_RECOVERY_EXHAUSTED, DIRECTOR_RECOVERY_LIFTED, DIRECTOR_EXECUTION_REVIEW, DIRECTOR_STREAM_REVIEW, DIRECTOR_USER_STOP,
   directorPausedTasks, directorResumeAdvice, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
-import {BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, NO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
+import {BRIEF_CHECK_ALREADY_CHECKED, BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, NO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
 import {briefCheckNeeded, type BriefChecker, type BriefCheckInput, type BriefCheckOutcome} from '../tools/orchestration/ActorTool/brief-check.js';
 import {registerActiveProcess} from '../tools/process.js';
 import {checkpointOrigin, restartStopped} from './restart.js';
@@ -127,7 +127,9 @@ export class ActorServices {
   private readonly restartBlockers = new Map<string, Set<string>>();
   private readonly dispatchSignatures = new Map<string, number>();
   private briefChecker: BriefChecker | undefined;
-  /** Installs the brief check run before a larger dispatch (`src/app/request.ts` wires `Tools.runBriefCheck()`); without one no check runs. */
+  /** Director activities whose pending dispatch already got a `blocked` brief-check verdict; their revised call proceeds without re-checking. */
+  private readonly briefCheckedActivities = new Set<string>();
+  /** Installs the brief check run before multi-task batches with dependencies or shared paths (`src/app/request.ts` wires `Tools.runBriefCheck()`); without one no check runs. */
   setBriefCheck(checker: BriefChecker | undefined): void {this.briefChecker = checker;}
   private readonly groups = new Map<string, {remaining: Set<string>; depth: number; batchId: string; origin: TaskOrigin; paused: boolean}>();
   constructor(readonly options: ActorServicesOptions) {
@@ -356,35 +358,43 @@ export class ActorServices {
         if (reserved.length) return {text: reservedOwnsRefusal(reserved), isError: true};
         const conflicts = ownsConflicts(tasks, projectDir, graph);
         if (conflicts.length) return {text: ownsConflictRefusal(conflicts), isError: true};
-        // A larger dispatch is read by a read-only check first: gaps return to the Director with nothing started; a failed check never blocks.
+        // Multi-task batches with dependencies or shared paths are checked at most once: a first `blocked` verdict returns notes, and the revised call proceeds without re-checking; a failed/stalled check never blocks.
         let briefLine: string | undefined = briefCheck === 'skip' ? BRIEF_CHECK_SKIPPED : undefined;
-        if (!briefLine && this.briefChecker && briefCheckNeeded(tasks)) {
-          const fresh = tasks.filter(task => !task.resumeTask);
-          const input: BriefCheckInput = {companions: [...new Set(fresh.map(task => this.options.catalog.find(task.ownerId)?.name ?? task.ownerId))],
-            tasks: fresh.map(task => ({ownerId: task.ownerId, title: task.title ?? task.prompt.split('\n', 1)[0]!.slice(0, 80), prompt: task.prompt,
-              owns: task.owns ?? [], acceptance: task.acceptance ?? [], after: task.after ?? [],
-              ...(task.node ? this.briefNode(task.node) : {})}))};
-          const controller = new AbortController();
-          let stoppedByTool = false;
-          const onAbort = () => controller.abort(context.signal.reason);
-          if (context.signal.aborted) onAbort();
-          else context.signal.addEventListener('abort', onAbort, {once: true});
-          const releaseProcess = registerActiveProcess(call.id, {pid: 0, activityId: context.activityId, toolId: call.id, sessionId: context.sessionId,
-            kill: (reason = 'Stopped by user') => {stoppedByTool = true; controller.abort(new Error(reason));}});
-          let outcome: BriefCheckOutcome;
-          try {outcome = await this.briefChecker(input, {...context, signal: controller.signal});}
-          catch (error) {
-            if (context.signal.aborted) throw error;
+        const alreadyChecked = this.briefCheckedActivities.has(context.activityId);
+        if (!briefLine && this.briefChecker && briefCheckNeeded(tasks, projectDir)) {
+          if (alreadyChecked) {
+            briefLine = BRIEF_CHECK_ALREADY_CHECKED;
+          } else {
+            const fresh = tasks.filter(task => !task.resumeTask);
+            const input: BriefCheckInput = {companions: [...new Set(fresh.map(task => this.options.catalog.find(task.ownerId)?.name ?? task.ownerId))],
+              tasks: fresh.map(task => ({ownerId: task.ownerId, title: task.title ?? task.prompt.split('\n', 1)[0]!.slice(0, 80), prompt: task.prompt,
+                owns: task.owns ?? [], acceptance: task.acceptance ?? [], after: task.after ?? [],
+                ...(task.node ? this.briefNode(task.node) : {})}))};
+            const controller = new AbortController();
+            let stoppedByTool = false;
+            const onAbort = () => controller.abort(context.signal.reason);
+            if (context.signal.aborted) onAbort();
+            else context.signal.addEventListener('abort', onAbort, {once: true});
+            const releaseProcess = registerActiveProcess(call.id, {pid: 0, activityId: context.activityId, toolId: call.id, sessionId: context.sessionId,
+              kill: (reason = 'Stopped by user') => {stoppedByTool = true; controller.abort(new Error(reason));}});
+            let outcome: BriefCheckOutcome;
+            try {outcome = await this.briefChecker(input, {...context, signal: controller.signal});}
+            catch (error) {
+              if (context.signal.aborted) throw error;
+              if (stoppedByTool) return {text: BRIEF_CHECK_STOPPED_TEXT, isError: true};
+              outcome = {status: 'failed', reason: (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim().slice(0, 200) || 'unknown error'};
+            } finally {
+              releaseProcess();
+              context.signal.removeEventListener('abort', onAbort);
+              context.reportBriefCheck?.(undefined);
+            }
             if (stoppedByTool) return {text: BRIEF_CHECK_STOPPED_TEXT, isError: true};
-            outcome = {status: 'failed', reason: (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim().slice(0, 200) || 'unknown error'};
-          } finally {
-            releaseProcess();
-            context.signal.removeEventListener('abort', onAbort);
-            context.reportBriefCheck?.(undefined);
+            if (outcome.status === 'blocked') {
+              this.briefCheckedActivities.add(context.activityId);
+              return {text: briefCheckBlocked(outcome.gaps), isError: false};
+            }
+            briefLine = outcome.status === 'clear' ? BRIEF_CHECK_CLEAR : briefCheckFailed(outcome.reason);
           }
-          if (stoppedByTool) return {text: BRIEF_CHECK_STOPPED_TEXT, isError: true};
-          if (outcome.status === 'blocked') return {text: briefCheckBlocked(outcome.gaps), isError: false};
-          briefLine = outcome.status === 'clear' ? BRIEF_CHECK_CLEAR : briefCheckFailed(outcome.reason);
         }
         if (paused.size) {
           const latest = this.options.getSnapshot?.().activities;
@@ -392,6 +402,7 @@ export class ActorServices {
             throw new Error('This activity is no longer paused: ' + id);
           }
         }
+        if (alreadyChecked) this.briefCheckedActivities.delete(context.activityId);
         const origin: TaskOrigin = {parentActivityId: context.activityId, rootActivityId,
           inputKind: 'director', authorization: context.reviewMessages?.().filter(message => message.role === 'user').map(message => message.text).slice(-8) ?? context.authorization ?? [],
           ...(recovery ? {recovery} : {}), ...(continueAct && isDirector(context.ownerId) ? {continueAct: true} : {})};
@@ -753,6 +764,7 @@ export class ActorServices {
   }
   async settled(activityId: string, status: RoundStatus) {
     this.ended.add(activityId);
+    this.briefCheckedActivities.delete(activityId);
     await this.recovery.settled(activityId, status);
     await this.collaboration.settle(activityId, status);
     const pending = this.pendingHandoffs.get(activityId);
