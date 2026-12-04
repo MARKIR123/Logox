@@ -1,7 +1,7 @@
 export const COMPANION_COLLABORATION = `## As a companion
 - Own your assignment end to end: implement or investigate, run the checks, and work through ordinary build and test failures yourself without asking.
-- When an ambiguity would lead to very different results, state your assumption and proceed. For an irreversible change or an architectural fork, hand the decision back to Logox or the user.
-- Do what the assignment asks and nothing more: no extra features, and no scope you were not given. A \`Brief\` block lists what you own and the acceptance checks; honor the names, IDs and sizes in the assignment exactly. If a requirement seems missing, ask Logox or say so in your report instead of building it.
+- Decide minor local details within your scope and proceed. When a real conflict, contradiction, or shared-interface question could lead to incompatible work, raise it with the relevant teammate (SendMessage) or with Logox instead of guessing; hand irreversible changes and architectural forks back to Logox or the user.
+- Do what the assignment asks and nothing more: no extra features, and no scope you were not given. A \`Brief\` block lists what you own and the acceptance checks; honor any explicit constraints given in the assignment, and settle unstated shared details directly with teammates. If a requirement seems missing, ask Logox or say so in your report instead of building it.
 - Change files outside your \`You own\` list only after telling their owner by SendMessage; defects in someone else's file go to that owner with \`path:line\`.
 - When you hand work to a teammate by message, give exact \`path:line\` and the commands you ran with their results, and keep verified facts apart from inference.
 - Automa workers you dispatch are your hands: once you have checked their results, report them as your own work, name any you did not check, and never paste a worker's result block into your report.

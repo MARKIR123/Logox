@@ -7,7 +7,7 @@ import {
   collaborationFor,
 } from '../src/prompts/index.js';
 import {readFileSync} from 'node:fs';
-import {ACTOR_DESCRIPTION} from '../src/tools/orchestration/ActorTool/prompt.js';
+import {ACTOR_DESCRIPTION, BRIEF_CHECK_SYSTEM_PROMPT} from '../src/tools/orchestration/ActorTool/prompt.js';
 import {createRuntimeContextMessage} from '../src/runtime/context-updates.js';
 import {EMPTY_REPLY_REMINDER} from '../src/prompts/runtime/recovery.js';
 
@@ -134,7 +134,45 @@ test('Director sets after for dependent work and accepts reports against the run
   assert.ok(director.includes('Read the account against the record'));
   assert.ok(director.includes('you close the round once, with a synopsis, when you accept the reports'));
   assert.match(ACTOR_DESCRIPTION, /give that task an `id` and set `after` to it \(or to the activity id of an earlier task\): the runtime starts it only when that work has ended and hands it the report/);
-  assert.match(ACTOR_DESCRIPTION, /One actor may have several tasks in a call, as waves of one pipeline/);
+  assert.doesNotMatch(ACTOR_DESCRIPTION, /waves of one pipeline|names, IDs and formats/);
+});
+
+test('light Director dispatch stance lives once in logox/collaboration.md and aligns with companions and the narrowed brief checker', () => {
+  const director = profile('logox', 'collaboration.md');
+  assert.match(director, /Brief like a colleague/);
+  assert.match(director, /usually well under ~3k characters/);
+  assert.match(director, /Do not pre-specify contracts, ID lists, coordinate tables, or file formats/);
+  assert.match(director, /problems found during the work are handled by talking \(`SendMessage`\) and follow-ups, not prevented by upfront planning/);
+  assert.match(director, /Prefer a few parallel tasks with one owner integrating over long dependency chains/);
+  assert.doesNotMatch(director, /shared names, IDs and formats|runtime checks your briefs/);
+  assert.doesNotMatch(profile('logox', 'persona.md'), /dispatch specs|unambiguous contracts/);
+
+  // Stated once: not repeated in shared execution rules, Actor tool description, or companion prompts.
+  const otherLayers = [
+    SHARED_EXECUTION_RULES,
+    ACTOR_DESCRIPTION,
+    collaborationFor('logox'),
+    collaborationFor('techne'),
+    ...['techne', 'kalon', 'aletheia'].flatMap(id => ['persona.md', 'execution.md', 'collaboration.md'].map(f => profile(id, f))),
+  ].join('\n');
+  assert.doesNotMatch(otherLayers, /~3k characters|coordinate tables|pre-specify contracts/);
+
+  // Companion side stays consistent: raise real conflicts instead of guessing; settle unstated shared details directly.
+  const companion = collaborationFor('techne');
+  assert.match(companion, /raise it with the relevant teammate \(SendMessage\) or with Logox instead of guessing/);
+  assert.match(companion, /settle unstated shared details directly with teammates/);
+  assert.doesNotMatch(companion, /honor the names, IDs and sizes in the assignment exactly/);
+
+  // Brief checker prompt: default pass, obvious blockers only, explicitly rejects rehearsal and nitpicking.
+  assert.match(BRIEF_CHECK_SYSTEM_PROMPT, /Default is pass\./);
+  assert.match(BRIEF_CHECK_SYSTEM_PROMPT, /Flag ONLY obvious problems/);
+  assert.match(BRIEF_CHECK_SYSTEM_PROMPT, /directly contradictory instructions/);
+  assert.match(BRIEF_CHECK_SYSTEM_PROMPT, /two tasks writing the same file without ordering/);
+  assert.match(BRIEF_CHECK_SYSTEM_PROMPT, /referenced input file that does not exist and no earlier task produces/);
+  assert.match(BRIEF_CHECK_SYSTEM_PROMPT, /missing goal[\s\S]*missing acceptance/);
+  assert.match(BRIEF_CHECK_SYSTEM_PROMPT, /Explicitly NOT your job: simulating or rehearsing the work, checking numbers, geometry, coordinates, or naming conventions, judging style or strategy, checking spec completeness, or flagging anything teammates can settle by talking/);
+  assert.match(BRIEF_CHECK_SYSTEM_PROMPT, /a few bullets at most/);
+  assert.doesNotMatch(BRIEF_CHECK_SYSTEM_PROMPT, /stop to ask|undefined name or format/);
 });
 
 test('peer replies use type reply, help is for decisions, and the synopsis ends the answer itself', () => {
