@@ -3,15 +3,16 @@
  * the two automatic switches (user preference over config), the usage it is charged to, and the idle service with its interval.
  * `application.ts` calls `createAnamnesis` once and exposes `api` to commands and the `/anamnesis` page; `lifecycle` is what the container drives.
  */
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {z} from 'zod';
 import type {ActorCatalog} from '../actors/catalog.js';
 import type {ActorModel} from '../actors/definitions.js';
 import {ANAMNESIS_ID, anamnesisModel, bindAnamnesisModel, resolveModel, type AnamnesisModel} from '../anamnesis/model.js';
 import {MemoryStore, type MemoryRecord, type MemoryScope} from '../anamnesis/memory.js';
 import {changesPage, type HarvestParts, type HarvestReport, type HarvestSource} from '../anamnesis/harvest.js';
-import {SkillStore, skillsPage} from '../anamnesis/skills.js';
-import {builtinSkillsRoot} from '../resources/manager.js';
+import {LearnedReadState, memoryReadKey, skillReadKey} from '../anamnesis/read-state.js';
+import {SkillStore, skillsPage, type LearnedSkillRecord} from '../anamnesis/skills.js';
+import {builtinSkillsRoot, type Resources} from '../resources/manager.js';
 import type {SkillUsage} from '../resources/skill-usage.js';
 import {SHORT_CACHE_MS} from '../providers/cache.js';
 import {AnamnesisRunner} from '../anamnesis/runner.js';
@@ -45,7 +46,10 @@ export interface AnamnesisSettings {recap: boolean; dream: boolean}
 const settingsSchema = z.strictObject({version: z.literal(1), recap: z.boolean().optional(), dream: z.boolean().optional()});
 
 export interface AnamnesisAppDeps {
-  session: string; cwd: string; homeDir: string; stateDir: string; config: Config;
+  session: string; cwd: string; homeDir: string; stateDir: string;
+  /** Project data directory (`~/.logox/projects/<key>/`), where `anamnesis-read.json` lives; defaults to `dirname(stateDir)`. */
+  dataDir?: string | undefined;
+  config: Config;
   store: RuntimeStore; journal: Journal; actors: ActorCatalog; registry: ProviderRegistry;
   /** The application's provider override (tests); requests go through it. */
   provider?: Provider | undefined;
@@ -55,15 +59,28 @@ export interface AnamnesisAppDeps {
   contexts: ContextManager;
   /** Posts a persistent read notice (the harvest's `Harvested 23:39 · recap · 2 memories`); the board exists after this module is built, so it is only called later. */
   postNotice(input: NoticeInput): void;
-  /** Project skill usage store: supplies reuse evidence for promoting learned project skills. */
+  /** Dismisses one persistent read notice (used to clear the learned-review notice once all its items are read). */
+  dismissNotice?(id: string): void;
+  /** True when the notice with `id` is currently active on the session notice board. */
+  hasNotice?(id: string): boolean;
+  /** Project skill usage store: supplies reuse evidence and use counts for learned skills. */
   skillUsage?: SkillUsage | undefined;
+  /** Project resources & curator: reloads skills after edit/promote/demote and archives learned skills on delete. */
+  resources?: Resources | undefined;
   options?: AnamnesisAppOptions | undefined;
 }
+/** Persistent notice ID prefix for items Anamnesis learned in a session (`anamnesis-learned:<sessionId>`). */
+export const LEARNED_NOTICE_PREFIX = 'anamnesis-learned:';
 const clock = (at: number): string => {const date = new Date(at); return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');};
 
 export async function createAnamnesis(deps: AnamnesisAppDeps) {
   const {session, cwd, homeDir, stateDir, config, store, journal, actors, registry, contexts} = deps, options = deps.options ?? {};
+  const dataDir = deps.dataDir ?? dirname(stateDir);
   const memory = new MemoryStore(cwd, homeDir);
+  const readState = new LearnedReadState(dataDir, options.wall);
+  const learnedNoticeId = LEARNED_NOTICE_PREFIX + session;
+  const pendingReview = {memories: new Set<string>(), skills: new Set<string>()};
+  let trackedReview = false;
   const watermarks = new WatermarkStore(join(stateDir, 'sessions', session));
   const preferenceFile = new StateFile(join(homeDir, '.logox', 'anamnesis.json'), settingsSchema);
   let preferences: z.infer<typeof settingsSchema> | undefined;
@@ -156,6 +173,37 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
       ...(learned.length ? [{text: count(learned.length, 'skill', 'skills'), action: {kind: 'open-page' as const, title: 'Learned skills', text: page(learned, skillsPage), markdown: true}}] : []),
       ...foldParts]});
   };
+  const countWord = (n: number, one: string, more: string) => n + ' ' + (n === 1 ? one : more);
+  const postLearnedReviewNotice = (): void => {
+    const skillCount = pendingReview.skills.size, memoryCount = pendingReview.memories.size;
+    if (!skillCount && !memoryCount) return;
+    const summaryParts = [
+      ...(skillCount ? [countWord(skillCount, 'skill', 'skills')] : []),
+      ...(memoryCount ? [countWord(memoryCount, 'memory', 'memories')] : []),
+    ];
+    const targetTab = skillCount && !memoryCount ? 'skills' : 'memory';
+    deps.postNotice({
+      kind: 'read', tone: 'info', id: learnedNoticeId,
+      parts: [
+        {text: 'Anamnesis learned ' + summaryParts.join(' and ')},
+        {text: 'review', action: {kind: 'command', name: 'anamnesis', args: targetTab}},
+      ],
+    });
+  };
+  const maybeClearLearnedNotice = async (): Promise<void> => {
+    if (trackedReview) {
+      if (pendingReview.memories.size === 0 && pendingReview.skills.size === 0) {
+        trackedReview = false;
+        deps.dismissNotice?.(learnedNoticeId);
+      }
+      return;
+    }
+    if (!deps.hasNotice?.(learnedNoticeId)) return;
+    const [seen, memories, learned] = await Promise.all([readState.readSet(), memory.list(), skills.listLearned()]);
+    const hasUnread = memories.some(record => !seen.has(memoryReadKey(record.scope, record.name)))
+      || learned.some(skill => !seen.has(skillReadKey(skill.name)));
+    if (!hasUnread) deps.dismissNotice?.(learnedNoticeId);
+  };
   const announce = (finished: Finished, startedAt: number): void => {
     const {report} = finished;
     if (!report.recap && !report.changes.length && !report.skills.length && !report.fold) return;
@@ -164,6 +212,24 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     group.items.push(finished); group.last = report.at;
     if (finished.fold) folds.set(report.owner, {item: finished, group});
     render(group, report.at);
+    // Any harvest that created or updated/patched memory or skills marks those items unread (queued behind `readState.idle()`) and posts one persistent review notice.
+    const learnedMemories = report.changes.filter(change => change.kind === 'created' || change.kind === 'updated');
+    const learnedSkills = report.skills.filter(change => change.kind === 'created' || change.kind === 'patched');
+    if (learnedMemories.length || learnedSkills.length) {
+      const unreadKeys = [
+        ...learnedMemories.map(change => memoryReadKey(change.scope, change.name)),
+        ...learnedSkills.map(change => skillReadKey(change.name)),
+      ];
+      void readState.markUnread(unreadKeys).catch(() => {});
+      if (deps.hasNotice && !deps.hasNotice(learnedNoticeId)) {
+        pendingReview.memories.clear();
+        pendingReview.skills.clear();
+      }
+      for (const change of learnedMemories) pendingReview.memories.add(change.scope + '/' + change.name);
+      for (const change of learnedSkills) pendingReview.skills.add(change.name.toLowerCase());
+      trackedReview = true;
+      postLearnedReviewNotice();
+    }
   };
   // The context manager tells what became of a staged compaction; the notice that offered it changes its button.
   contexts.foldListener = (identity, event) => {
@@ -209,8 +275,79 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     running: (): RunKind | undefined => service.running(),
     /** Every record of both folders, project first, then by name. */
     memories: (): Promise<readonly MemoryRecord[]> => memory.list(),
-    /** Deletes one record file; false when it did not exist. The prompt section keeps its list until the next session or `/reload`. */
-    forget: (scope: MemoryScope, name: string): Promise<boolean> => memory.delete(name, scope),
+    /** Learned skills only (`origin: learned`, project and user roots), project first then by name. */
+    learnedSkills: (): Promise<readonly LearnedSkillRecord[]> => skills.listLearned(),
+    /** Use counts per scope (`skill-usage.json` for project, `.usage.json` for user). */
+    async skillUseCounts(): Promise<{readonly project: Readonly<Record<string, number>>; readonly user: Readonly<Record<string, number>>}> {
+      if (!deps.skillUsage) return {project: {}, user: {}};
+      const stored = await deps.skillUsage.usage();
+      const counts = (entries: Readonly<Record<string, {readonly count: number}>>) =>
+        Object.fromEntries(Object.entries(entries).map(([name, entry]) => [name, entry.count]));
+      return {project: counts(stored.project), user: counts(stored.user)};
+    },
+    /** Read state keys stored in `<project data>/anamnesis-read.json`. */
+    readSet: (): Promise<ReadonlySet<string>> => readState.readSet(),
+    /** Path of the project-local read-state file (never in the project tree). */
+    readStatePath: readState.path,
+    /** Marks a memory (`<scope>/<name>`) or learned skill (`<name>`) read and clears the review notice once all its items are read. */
+    async markRead(kind: 'memory' | 'skill', id: string): Promise<void> {
+      if (kind === 'memory') {
+        const slash = id.indexOf('/');
+        if (slash <= 0) return;
+        const scope = id.slice(0, slash) as MemoryScope, name = id.slice(slash + 1);
+        await readState.markRead(memoryReadKey(scope, name));
+        pendingReview.memories.delete(id);
+      } else {
+        const lower = id.toLowerCase();
+        await readState.markRead(skillReadKey(lower));
+        pendingReview.skills.delete(lower);
+      }
+      await maybeClearLearnedNotice();
+    },
+    /** Deletes one record file; false when it did not exist. Rebuilds the prompt section so edits/deletes take effect. */
+    async forget(scope: MemoryScope, name: string): Promise<boolean> {
+      const removed = await memory.delete(name, scope);
+      if (removed) {
+        await readState.markUnread([memoryReadKey(scope, name)]).catch(() => {});
+        pendingReview.memories.delete(scope + '/' + name);
+        await maybeClearLearnedNotice();
+      }
+      return removed;
+    },
+    /** Archives a learned skill via the curator so it can be restored later from `/skills` or `Skill` search. */
+    async archiveSkill(name: string, filePath?: string): Promise<{readonly name: string; readonly scope: 'user' | 'project'; readonly path: string}> {
+      const curator = deps.resources?.curator;
+      if (!curator) throw new Error('Skill archive is not available.');
+      const archived = await curator.archive(name, filePath);
+      await readState.markUnread([skillReadKey(archived.name)]).catch(() => {});
+      pendingReview.skills.delete(archived.name);
+      await maybeClearLearnedNotice();
+      return archived;
+    },
+    /** User-initiated promote (project → user): bypasses harvest reuse gate, still refuses bodies naming project paths. */
+    async promoteSkill(name: string): Promise<{readonly ok: boolean; readonly message: string}> {
+      const outcome = await skills.promoteByUser(name);
+      if (typeof outcome === 'string') return {ok: false, message: outcome};
+      await deps.resources?.reload().catch(() => {});
+      return {ok: true, message: 'Promoted ' + outcome.name + ' to user skills.'};
+    },
+    /** User-initiated demote (user → project): moves a learned user skill back into this project's library. */
+    async demoteSkill(name: string): Promise<{readonly ok: boolean; readonly message: string}> {
+      const outcome = await skills.demoteByUser(name);
+      if (typeof outcome === 'string') return {ok: false, message: outcome};
+      await deps.resources?.reload().catch(() => {});
+      return {ok: true, message: 'Demoted ' + outcome.name + ' to project skills.'};
+    },
+    /** Reloads memory indexes and cached prompt section after an external edit. */
+    async reloadMemory(): Promise<void> {
+      await memory.rebuildIndex('project').catch(() => {});
+      await memory.rebuildIndex('user').catch(() => {});
+      await refreshMemory();
+    },
+    /** Reloads skills in `Resources` after an external edit. */
+    async reloadSkills(): Promise<void> {
+      await deps.resources?.reload();
+    },
     /** The two memory folders (absolute). */
     folders: (): {project: string; user: string} => ({...folders}),
     /** The binding of Anamnesis, or the Director's selection (`inherited: true`). */

@@ -122,11 +122,25 @@ export interface SkillReuseStore {
   sessions(name: string): Promise<readonly string[]>;
   recordSession?(name: string, sessionId: string): Promise<void>;
 }
-export interface SkillInfo {readonly name: string; readonly path: string; readonly origin: 'builtin' | SkillScope; readonly actor: string; readonly category?: string; readonly learned: boolean; readonly description: string}
+export interface SkillInfo {
+  readonly name: string; readonly path: string; readonly origin: 'builtin' | SkillScope; readonly actor: string;
+  readonly category?: string; readonly learned: boolean; readonly description: string;
+  readonly learnedAt?: string; readonly learnedBy?: string;
+}
+/** A learned (`origin: learned`) skill in the project or user library, with its body and metadata for review in `/anamnesis`. */
+export interface LearnedSkillRecord {
+  readonly name: string; readonly path: string; readonly scope: SkillScope; readonly actor: string;
+  readonly category?: string; readonly description: string; readonly body: string;
+  readonly learnedAt?: string; readonly learnedBy?: string;
+}
 export type SkillChange =
   | {readonly kind: 'created'; readonly path: string; readonly scope: SkillScope; readonly actor: string; readonly category: string; readonly name: string; readonly text: string; readonly newCategory: boolean}
   | {readonly kind: 'patched'; readonly path: string; readonly scope: SkillScope; readonly actor: string; readonly category: string; readonly name: string; readonly before: string; readonly after: string}
   | {readonly kind: 'promoted'; readonly path: string; readonly from: string; readonly scope: 'user'; readonly actor: string; readonly category: string; readonly name: string; readonly text: string; readonly newCategory: boolean};
+export interface SkillDemoted {
+  readonly kind: 'demoted'; readonly path: string; readonly from: string; readonly scope: 'project';
+  readonly actor: string; readonly category: string; readonly name: string; readonly text: string; readonly newCategory: boolean;
+}
 export interface SkillResult {readonly changes: readonly SkillChange[]; readonly refused: readonly string[]}
 
 async function walk(dir: string, depth = 0): Promise<string[]> {
@@ -180,10 +194,35 @@ export class SkillStore {
         try {raw = await readFile(path, 'utf8');} catch {continue;}
         const {fields} = fieldsOf(raw), parts = relative(root, path).replaceAll('\\', '/').split('/');
         const name = String(fields['name'] ?? (basename(path).toLowerCase() === 'skill.md' ? parts.at(-2) : basename(path, '.md'))).toLowerCase();
-        found.push({name, path, origin, actor: parts[0] ?? '', ...(parts.length > 2 ? {category: parts[1]!.toLowerCase()} : {}), learned: fields['origin'] === 'learned', description: String(fields['description'] ?? name)});
+        const learnedAt = typeof fields['learned_at'] === 'string' ? fields['learned_at'] : undefined;
+        const learnedBy = typeof fields['learned_by'] === 'string' ? fields['learned_by'] : undefined;
+        found.push({name, path, origin, actor: parts[0] ?? '', ...(parts.length > 2 ? {category: parts[1]!.toLowerCase()} : {}), learned: fields['origin'] === 'learned', description: String(fields['description'] ?? name), ...(learnedAt ? {learnedAt} : {}), ...(learnedBy ? {learnedBy} : {})});
       }
     }
     return found;
+  }
+  /** Learned skills only (`origin: learned`, project and user roots, never built-ins or hand-written skills), sorted project first then by name. */
+  async listLearned(): Promise<LearnedSkillRecord[]> {
+    const out: LearnedSkillRecord[] = [];
+    for (const scope of ['project', 'user'] as const) {
+      const root = this.rootOf(scope);
+      if (!root) continue;
+      for (const path of await walk(root)) {
+        if (basename(path).toLowerCase() === 'agent.md') continue;
+        let raw: string;
+        try {raw = await readFile(path, 'utf8');} catch {continue;}
+        const {fields, body} = fieldsOf(raw);
+        if (fields['origin'] !== 'learned') continue;
+        const parts = relative(root, path).replaceAll('\\', '/').split('/');
+        const name = String(fields['name'] ?? (basename(path).toLowerCase() === 'skill.md' ? parts.at(-2) : basename(path, '.md'))).toLowerCase();
+        const learnedAt = typeof fields['learned_at'] === 'string' ? fields['learned_at'] : undefined;
+        const learnedBy = typeof fields['learned_by'] === 'string' ? fields['learned_by'] : undefined;
+        const firstLine = body.split(/\r?\n/).find(line => line.trim())?.replace(/^#+\s*/, '').trim() ?? '';
+        const description = typeof fields['description'] === 'string' && fields['description'].trim() ? fields['description'].trim() : (firstLine || name);
+        out.push({name, path, scope, actor: parts[0] ?? '', ...(parts.length > 2 ? {category: parts[1]!.toLowerCase()} : {}), description, body: body.trim(), ...(learnedAt ? {learnedAt} : {}), ...(learnedBy ? {learnedBy} : {})});
+      }
+    }
+    return out.sort((a, b) => (a.scope === b.scope ? 0 : a.scope === 'project' ? -1 : 1) || a.name.localeCompare(b.name));
   }
   private async categoriesIn(actor: string, origins: readonly ('builtin' | SkillScope)[]): Promise<Map<string, string>> {
     const result = new Map<string, string>();
@@ -288,30 +327,39 @@ export class SkillStore {
     const parts = relative(this.rootOf(target.origin as SkillScope)!, target.path).replaceAll('\\', '/').split('/');
     return {kind: 'patched', path: target.path, scope: target.origin as SkillScope, actor: parts[0] ?? '', category: parts[1] ?? '', name: operation.name, before: operation.old, after: operation.new};
   }
-  private async promote(operation: Extract<SkillOperation, {op: 'promote'}>): Promise<SkillChange | string> {
+  private promote(operation: Extract<SkillOperation, {op: 'promote'}>): Promise<SkillChange | string> {
+    return this.promoteInternal(operation.name, {requireReuse: true});
+  }
+  /** User-initiated promotion from `/anamnesis`: bypasses the harvest reuse-evidence gate, but still refuses a body naming project paths. */
+  promoteByUser(name: string): Promise<SkillChange | string> {
+    return this.promoteInternal(name, {requireReuse: false});
+  }
+  private async promoteInternal(name: string, options: {requireReuse: boolean}): Promise<SkillChange | string> {
     const all = await this.list();
-    const target = all.find(skill => skill.name === operation.name && skill.origin === 'project');
+    const target = all.find(skill => skill.name === name && skill.origin === 'project');
     if (!target) {
-      if (all.some(skill => skill.name === operation.name && skill.origin === 'user')) return operation.name + ': already at user scope';
-      if (all.some(skill => skill.name === operation.name && skill.origin === 'builtin')) return operation.name + ': built-in skills cannot be promoted';
-      return operation.name + ': no learned project skill with that name';
+      if (all.some(skill => skill.name === name && skill.origin === 'user')) return name + ': already at user scope';
+      if (all.some(skill => skill.name === name && skill.origin === 'builtin')) return name + ': built-in skills cannot be promoted';
+      return name + ': no learned project skill with that name';
     }
-    if (!target.learned) return operation.name + ': only learned project skills can be promoted';
+    if (!target.learned) return name + ': only learned project skills can be promoted';
     const raw = await readFile(target.path, 'utf8'), parsed = fieldsOf(raw);
-    if (parsed.fields['origin'] !== 'learned') return operation.name + ': only learned project skills can be promoted';
-    if (all.some(skill => skill.name === operation.name && skill.origin !== 'project')) return operation.name + ': a user or built-in skill with that name already exists';
-    const learnedSession = typeof parsed.fields['learned_session'] === 'string' ? parsed.fields['learned_session'] : undefined;
-    const learnedAt = typeof parsed.fields['learned_at'] === 'string' ? parsed.fields['learned_at'] : undefined;
-    const sessions = await this.reuseSessions(operation.name);
-    if (!hasReuseEvidence(learnedSession, learnedAt, this.today(), sessions)) {
-      return operation.name + ': not eligible to promote yet (must be loaded or patched in a different session first)';
+    if (parsed.fields['origin'] !== 'learned') return name + ': only learned project skills can be promoted';
+    if (all.some(skill => skill.name === name && skill.origin !== 'project')) return name + ': a user or built-in skill with that name already exists';
+    if (options.requireReuse) {
+      const learnedSession = typeof parsed.fields['learned_session'] === 'string' ? parsed.fields['learned_session'] : undefined;
+      const learnedAt = typeof parsed.fields['learned_at'] === 'string' ? parsed.fields['learned_at'] : undefined;
+      const sessions = await this.reuseSessions(name);
+      if (!hasReuseEvidence(learnedSession, learnedAt, this.today(), sessions)) {
+        return name + ': not eligible to promote yet (must be loaded or patched in a different session first)';
+      }
     }
     const projectPath = findProjectPath(parsed.body, this.projectCwd());
-    if (projectPath) return operation.name + ': cannot promote because the body names a project path (' + projectPath + ')';
+    if (projectPath) return name + ': cannot promote because the body names a project path (' + projectPath + ')';
     const {actor, category} = target;
-    if (!category || !SKILL_ACTORS.includes(actor as never)) return operation.name + ': cannot promote a skill without a valid actor and category';
+    if (!category || !SKILL_ACTORS.includes(actor as never)) return name + ': cannot promote a skill without a valid actor and category';
     const dest = join(this.roots.user, actor, category, basename(target.path));
-    if (existsSync(dest)) return operation.name + ': target already exists in the user library';
+    if (existsSync(dest)) return name + ': target already exists in the user library';
     const userKnown = await this.categoriesIn(actor, ['builtin', 'user']);
     let newCategory = false;
     if (!userKnown.has(category)) {
@@ -320,7 +368,34 @@ export class SkillStore {
     }
     await writeAtomic(dest, raw);
     await rm(target.path);
-    return {kind: 'promoted', path: dest, from: target.path, scope: 'user', actor, category, name: operation.name, text: raw, newCategory};
+    return {kind: 'promoted', path: dest, from: target.path, scope: 'user', actor, category, name, text: raw, newCategory};
+  }
+  /** User-initiated demotion from `/anamnesis`: moves a learned user-root skill back into this project's library. */
+  async demoteByUser(name: string): Promise<SkillDemoted | string> {
+    const all = await this.list();
+    const target = all.find(skill => skill.name === name && skill.origin === 'user');
+    if (!target) {
+      if (all.some(skill => skill.name === name && skill.origin === 'project')) return name + ': already at project scope';
+      if (all.some(skill => skill.name === name && skill.origin === 'builtin')) return name + ': built-in skills cannot be demoted';
+      return name + ': no learned user skill with that name';
+    }
+    if (!target.learned) return name + ': only learned user skills can be demoted';
+    const raw = await readFile(target.path, 'utf8'), parsed = fieldsOf(raw);
+    if (parsed.fields['origin'] !== 'learned') return name + ': only learned user skills can be demoted';
+    if (all.some(skill => skill.name === name && skill.origin === 'project')) return name + ': a project skill with that name already exists';
+    const {actor, category} = target;
+    if (!category || !SKILL_ACTORS.includes(actor as never)) return name + ': cannot demote a skill without a valid actor and category';
+    const dest = join(this.roots.project, actor, category, basename(target.path));
+    if (existsSync(dest)) return name + ': target already exists in the project library';
+    const projectKnown = await this.categoriesIn(actor, ['builtin', 'project']);
+    let newCategory = false;
+    if (!projectKnown.has(category)) {
+      const desc = (await this.categoriesIn(actor, ['user'])).get(category);
+      if (desc) {await this.registerCategory(this.roots.project, actor, category, desc); newCategory = true;}
+    }
+    await writeAtomic(dest, raw);
+    await rm(target.path);
+    return {kind: 'demoted', path: dest, from: target.path, scope: 'project', actor, category, name, text: raw, newCategory};
   }
 }
 

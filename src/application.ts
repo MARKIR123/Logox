@@ -90,6 +90,8 @@ export interface ApplicationOptions {
   statusbarPath?: string;
   /** Test hook: the card clock, the date shown to the model and the headless switch of Anamnesis. */
   anamnesis?: AnamnesisAppOptions;
+  /** Test hook: overrides the external editor opener (`openInEditor`) used by `/anamnesis`. */
+  editFile?: (path: string) => Promise<{readonly ok: boolean; readonly message: string}>;
   /** False for embedded adapters: no terminal onboarding, notifications or other TTY-only side effects. */
   interactive?: boolean;
 }
@@ -316,8 +318,11 @@ export async function createSessionApplication(options: SessionApplicationOption
   });
   const extraTools = [...actorServices.definitionsForValidation(), ...extensions.mcp.definitions()];
   const sessionStatus = createSessionStatus({session, cwd, stateDir, config, store, actors, registry, taskModels, contexts, permissions, statusbar, usage});
-  const anamnesis = await createAnamnesis({session, cwd, homeDir, stateDir, config, store, journal, actors, registry, provider: options.provider, busy,
-    configureMeter: sessionStatus.configureMeter, contexts, skillUsage: options.skillUsage, options: options.anamnesis, postNotice: input => {notices.board.postNotice(input);}});
+  const anamnesis = await createAnamnesis({session, cwd, homeDir, stateDir, dataDir: options.dataDir, config, store, journal, actors, registry, provider: options.provider, busy,
+    configureMeter: sessionStatus.configureMeter, contexts, skillUsage: options.skillUsage, resources, options: options.anamnesis,
+    postNotice: input => {notices.board.postNotice(input);},
+    dismissNotice: id => {notices.board.dismiss(id);},
+    hasNotice: id => notices.board.getSnapshot().some(item => item.id === id)});
   const {requestBase, keepAlive} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, profileReady, directorReports, harvest: anamnesis.lifecycle.harvest,
     configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPrompt,
@@ -462,7 +467,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const input = createInput({session, state, store, ensemble, actorServices, systems, notice, beforeTask: options.beforeTask});
   const submitCommand = createSubmit({session, cwd, homeDir, state, env: options.env ?? process.env, resourceOptions: options.resourceOptions, store, journal,
     surfaces, authentication, ensemble, permissions, tools, toolRegistry, actors, actorServices, plans, resources, contexts, registry, modelPool, owners,
-    memory: {prompt: anamnesis.lifecycle.memoryPrompt, refresh: anamnesis.lifecycle.refreshMemory}, anamnesis: anamnesis.api, shellJobs, profileReady, signal: commands.signal, notice, receipt, queryResult, input, modelSelection, providers, pages, buildContext,
+    memory: {prompt: anamnesis.lifecycle.memoryPrompt, refresh: anamnesis.lifecycle.refreshMemory}, anamnesis: anamnesis.api, ...(options.editFile ? {editFile: options.editFile} : {}), shellJobs, profileReady, signal: commands.signal, notice, receipt, queryResult, input, modelSelection, providers, pages, buildContext,
     sessionCommand: options.sessionCommand, requireIdle});
   return {
     sendPendingNow: input.sendPendingNow, discardPending: input.discardPending,

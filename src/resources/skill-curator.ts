@@ -96,6 +96,25 @@ export class SkillCurator {
   }
 
   /**
+   * Moves one live skill into `<root>/.archive/` so it can be restored later (used when the user removes a learned skill in `/anamnesis`).
+   * Accepts an explicit `filePath` so a skill created mid-session before `/reload` can also be archived; reloads resources afterwards.
+   */
+  async archive(name: string, filePath?: string): Promise<{readonly name: string; readonly scope: SkillScope; readonly path: string}> {
+    const {usage, resources} = this.options;
+    const wanted = name.trim().toLowerCase();
+    const targetPath = filePath ?? resources.snapshot().skills.find(item => item.name === wanted)?.path;
+    if (!targetPath) throw new Error('No live skill named ' + name);
+    const roots = await usage.roots();
+    const scope: SkillScope | undefined = inside(roots.user, targetPath) ? 'user' : inside(roots.project, targetPath) ? 'project' : undefined;
+    if (!scope) throw new Error('Skill is outside the user and project skill roots: ' + targetPath);
+    const archivedPath = await archiveSkillFile(roots[scope], targetPath);
+    await usage.update(scope, current => ({...current, archive: {...current.archive,
+      [wanted]: {archivedAt: this.now(), restores: current.archive[wanted]?.restores ?? 0}}}));
+    await resources.reload();
+    return {name: wanted, scope, path: archivedPath};
+  }
+
+  /**
    * Moves an archived skill back, resets its idle clock and counts the restore. The skill is usable at once; the prompt lists it again
    * after the next reload. Throws when no such archived skill exists or something already stands at its place.
    */

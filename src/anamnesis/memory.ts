@@ -20,21 +20,31 @@ export const memoryRecordSchema = z.strictObject({
   content: z.string().trim().min(1).max(8000),
   scope: memoryScopeSchema.default('project'),
   filePath: z.string().optional(),
+  learnedAt: z.string().optional(),
+  learnedBy: z.string().optional(),
 });
 
 export type MemoryRecord = z.infer<typeof memoryRecordSchema>;
 /** What a caller supplies to `save`: the scope is a separate argument and the path is the store's business. */
-export type MemoryDraft = Pick<MemoryRecord, 'name' | 'description' | 'type' | 'content'>;
+export type MemoryDraft = Pick<MemoryRecord, 'name' | 'description' | 'type' | 'content'> & Partial<Pick<MemoryRecord, 'learnedAt' | 'learnedBy'>>;
 
 const frontmatterSchema = z.object({
   name: z.string().optional(),
   description: z.string(),
   metadata: z.object({type: memoryTypeSchema}).optional(),
   type: memoryTypeSchema.optional(),
+  learned_at: z.string().optional(),
+  learned_by: z.string().optional(),
 });
 
 export function serializeMemoryFile(record: MemoryDraft): string {
-  const frontmatter = {name: record.name, description: record.description, metadata: {type: record.type}};
+  const frontmatter = {
+    name: record.name,
+    description: record.description,
+    metadata: {type: record.type},
+    ...(record.learnedAt ? {learned_at: record.learnedAt} : {}),
+    ...(record.learnedBy ? {learned_by: record.learnedBy} : {}),
+  };
   return `---\n${stringifyYaml(frontmatter).trim()}\n---\n\n${record.content.trim()}\n`;
 }
 
@@ -46,7 +56,13 @@ export function parseMemoryFile(raw: string): Omit<MemoryDraft, 'name'> | undefi
     const parsed = frontmatterSchema.parse(parseYaml(match[1]!));
     // A record written by hand may carry a long or wrapped description; it is clipped, never refused.
     const description = parsed.description.replace(/\s+/g, ' ').trim().slice(0, 200);
-    return {description, type: parsed.metadata?.type ?? parsed.type ?? 'project', content: match[2]?.trim() ?? ''};
+    return {
+      description,
+      type: parsed.metadata?.type ?? parsed.type ?? 'project',
+      content: match[2]?.trim() ?? '',
+      ...(parsed.learned_at ? {learnedAt: parsed.learned_at} : {}),
+      ...(parsed.learned_by ? {learnedBy: parsed.learned_by} : {}),
+    };
   } catch {
     return undefined;
   }
@@ -88,7 +104,8 @@ export class MemoryStore {
         try {
           const parsed = parseMemoryFile(await readFile(fullPath, 'utf8'));
           if (!parsed) continue;
-          const record = memoryRecordSchema.safeParse({...parsed, name: file.slice(0, -3), scope: s, filePath: fullPath});
+          const learnedAt = parsed.learnedAt ?? (await stat(fullPath)).mtime.toISOString().slice(0, 10);
+          const record = memoryRecordSchema.safeParse({...parsed, learnedAt, name: file.slice(0, -3), scope: s, filePath: fullPath});
           if (record.success) results.push(record.data);
         } catch {}
       }
@@ -98,7 +115,11 @@ export class MemoryStore {
 
   /** Validates the record, then writes its file and the derived index. Throws on an invalid record. */
   async save(record: MemoryDraft, scope: MemoryScope = 'project'): Promise<string> {
-    const valid = memoryRecordSchema.parse({name: record.name, description: record.description, type: record.type, content: record.content, scope});
+    const valid = memoryRecordSchema.parse({
+      name: record.name, description: record.description, type: record.type, content: record.content, scope,
+      ...(record.learnedAt ? {learnedAt: record.learnedAt} : {}),
+      ...(record.learnedBy ? {learnedBy: record.learnedBy} : {}),
+    });
     const dir = this.dirFor(valid.scope);
     await mkdir(dir, {recursive: true});
     const targetFile = join(dir, `${valid.name}.md`);

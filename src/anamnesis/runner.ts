@@ -124,7 +124,7 @@ export class AnamnesisRunner implements AnamnesisDriver {
       let changes: MemoryChange[] = [], dream: Awaited<ReturnType<typeof applyOperations>> | undefined, learned: SkillResult | undefined;
       if (answer.memory) {
         const before = await this.deps.memory.list();
-        dream = await applyOperations(this.deps.memory, answer.memory);
+        dream = await applyOperations(this.deps.memory, answer.memory, undefined, {learnedBy: ownerId, today});
         changes = memoryChanges(before, await this.deps.memory.list(), dream);
       }
       if (answer.skills && this.deps.skills) learned = await this.deps.skills.apply(answer.skills, ownerId, this.deps.sessionId);
@@ -181,7 +181,7 @@ export class AnamnesisRunner implements AnamnesisDriver {
     if (!operations) throw new Error('Anamnesis could not read the dream answer; this part of the session will be reviewed again.');
     // The model has answered: from here the run finishes without yielding to an abort, so a dream never half-applies.
     context.signal.throwIfAborted();
-    const result = await applyOperations(this.deps.memory, operations);
+    const result = await applyOperations(this.deps.memory, operations, undefined, {learnedBy: 'anamnesis', today});
     await this.deps.watermarks.save('dream', marksOf(owners));
     return {stage: dreamStage(result), detail: dreamDetail(result), empty: !result.saved.length && !result.deleted.length};
   }

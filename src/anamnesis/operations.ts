@@ -58,14 +58,15 @@ export function validOperations(raw: readonly unknown[]): DreamOperation[] {
 }
 
 /** Applies the valid operations and reports what actually changed. A `user` record always goes to the user folder; the other types go where the model said (default project). */
-export async function applyOperations(store: MemoryStore, raw: readonly unknown[], signal?: AbortSignal): Promise<DreamResult> {
+export async function applyOperations(store: MemoryStore, raw: readonly unknown[], signal?: AbortSignal, meta?: {readonly learnedBy?: string; readonly today?: string}): Promise<DreamResult> {
   const operations = validOperations(raw);
   const saved: SavedRecord[] = [], deleted: {scope: MemoryScope; name: string}[] = [];
   for (const operation of operations) {
     signal?.throwIfAborted();
     if (operation.op === 'save') {
       const scope: MemoryScope = operation.type === 'user' ? 'user' : operation.scope ?? 'project';
-      try {await store.save({name: operation.name, description: operation.description, type: operation.type, content: operation.content}, scope);}
+      try {await store.save({name: operation.name, description: operation.description, type: operation.type, content: operation.content,
+        ...(meta?.today ? {learnedAt: meta.today} : {}), ...(meta?.learnedBy ? {learnedBy: meta.learnedBy} : {})}, scope);}
       catch {continue;}
       saved.push({scope, name: operation.name, type: operation.type, description: operation.description});
     } else {
