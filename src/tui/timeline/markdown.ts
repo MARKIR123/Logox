@@ -18,10 +18,14 @@ export interface MarkdownLine {
 const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 const glyphWidths = new Map<string, number>();
 function glyphWidth(glyph: string): number {
+  if (glyph.length === 1) {
+    const code = glyph.charCodeAt(0);
+    if (code >= 0x20 && code <= 0x7e) return 1;
+  }
   const known = glyphWidths.get(glyph);
   if (known !== undefined) return known;
   const width = stringWidth(glyph);
-  if (glyphWidths.size >= 2048) glyphWidths.clear();
+  if (glyphWidths.size >= 4096) glyphWidths.clear();
   glyphWidths.set(glyph, width);
   return width;
 }
@@ -89,20 +93,91 @@ function wrapPieces(source: string, pieces: readonly Piece[], width: number, off
   return rows;
 }
 
+interface FenceState {readonly marker: string; readonly length: number}
+interface CachedBlock {
+  readonly offset: number;
+  readonly endOffset: number;
+  readonly raw: string;
+  readonly fenceAfter: FenceState | undefined;
+  readonly isTable: boolean;
+  readonly rows: readonly MarkdownLine[];
+}
+interface MarkdownCacheEntry {
+  readonly source: string;
+  readonly width: number;
+  readonly blocks: readonly CachedBlock[];
+  readonly rows: readonly MarkdownLine[];
+}
+const MARKDOWN_CACHE_LIMIT = 12;
+const markdownCache: MarkdownCacheEntry[] = [];
+
+function findMarkdownPrefix(source: string, width: number): MarkdownCacheEntry | undefined {
+  let best: MarkdownCacheEntry | undefined;
+  for (let i = markdownCache.length - 1; i >= 0; i--) {
+    const entry = markdownCache[i]!;
+    if (entry.width !== width) continue;
+    if (entry.source === source) return entry;
+    if (source.length > entry.source.length && source.startsWith(entry.source)) {
+      if (!best || entry.source.length > best.source.length) best = entry;
+    }
+  }
+  return best;
+}
+
+function rememberMarkdown(entry: MarkdownCacheEntry): void {
+  const existing = markdownCache.findIndex(item => item.width === entry.width && (item.source === entry.source || entry.source.startsWith(item.source)));
+  if (existing >= 0) markdownCache.splice(existing, 1);
+  else if (markdownCache.length >= MARKDOWN_CACHE_LIMIT) markdownCache.shift();
+  markdownCache.push(entry);
+}
+
 /** A terminal view of common Markdown, with display cells mapped back to the untouched source. */
 export function layoutMarkdown(source: string, width: number): readonly MarkdownLine[] {
   width = Math.max(1, width);
+  const cached = findMarkdownPrefix(source, width);
+  if (cached && cached.source === source) return cached.rows;
+
+  const blocks: CachedBlock[] = [];
   const rows: MarkdownLine[] = [];
   let offset = 0;
-  let fence: {marker: string; length: number} | undefined;
+  let fence: FenceState | undefined;
+
+  if (cached && cached.blocks.length > 1) {
+    // Re-parse from at least the last line of the cached source, stepping back past any trailing table or pipe-bearing line
+    // so newly appended delimiter rows (`| --- |`) can turn the preceding line into a table identically to a full parse.
+    let keep = cached.blocks.length - 1;
+    while (keep > 0) {
+      const prev = cached.blocks[keep - 1]!;
+      if (prev.isTable || prev.raw.includes('|')) keep--;
+      else break;
+    }
+    if (keep > 0) {
+      for (let i = 0; i < keep; i++) {
+        const block = cached.blocks[i]!;
+        blocks.push(block);
+        for (const row of block.rows) rows.push(row);
+      }
+      const lastKept = cached.blocks[keep - 1]!;
+      offset = lastKept.endOffset + 1;
+      fence = lastKept.fenceAfter;
+    }
+  }
+
   const input: TableInputLine[] = [];
-  for (const raw of source.split('\n')) {input.push({raw, offset}); offset += raw.length + 1;}
+  const tail = offset > 0 ? source.slice(offset) : source;
+  for (const raw of tail.split('\n')) {input.push({raw, offset}); offset += raw.length + 1;}
   for (let lineIndex = 0; lineIndex < input.length; lineIndex++) {
     const {raw, offset} = input[lineIndex]!;
     if (!fence) {
       const table = layoutTable(input, lineIndex, width, (text, start, cellWidth, bold = false) =>
         wrapPieces(source, inline(safeText(text), start, bold ? {bold: true} : {}), cellWidth, start, start + text.length));
-      if (table) {rows.push(...table.rows); lineIndex += table.consumed - 1; continue;}
+      if (table) {
+        const lastTableLine = input[lineIndex + table.consumed - 1]!;
+        blocks.push({offset, endOffset: lastTableLine.offset + lastTableLine.raw.length, raw, fenceAfter: undefined, isTable: true, rows: table.rows});
+        for (const row of table.rows) rows.push(row);
+        lineIndex += table.consumed - 1;
+        continue;
+      }
     }
     const text = safeText(raw);
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
@@ -119,9 +194,11 @@ export function layoutMarkdown(source: string, width: number): readonly Markdown
       }
       const gap = label && used < width ? ' ' : '';
       const display = label + gap + '─'.repeat(width - used - gap.length);
-      rows.push({text: display, pieces: [{text: display, muted: true}],
+      const fenceRow: MarkdownLine = {text: display, pieces: [{text: display, muted: true}],
         cells: label ? [{column: 0, width: used, start: offset, end: offset + raw.length}] : [],
-        start: offset, end: offset + raw.length, softWrap: false, sourceBlock: {start: offset, end: offset + raw.length}});
+        start: offset, end: offset + raw.length, softWrap: false, sourceBlock: {start: offset, end: offset + raw.length}};
+      blocks.push({offset, endOffset: offset + raw.length, raw, fenceAfter: fence, isTable: false, rows: [fenceRow]});
+      rows.push(fenceRow);
       continue;
     } else if (fence || (/^ {4}|^\t/.test(text) && !/^\s*(?:[-+*]|\d+[.)])\s+/.test(text))) {
       pieces = [];
@@ -142,7 +219,10 @@ export function layoutMarkdown(source: string, width: number): readonly Markdown
       else if (prefix && pieces.length) pieces[0] = {...pieces[0]!, start: offset};
       if (!pieces.length && raw.length) pieces = [{text, start: offset, end: offset + raw.length}];
     }
-    rows.push(...wrapPieces(source, pieces, width, offset, offset + raw.length));
+    const lineRows = wrapPieces(source, pieces, width, offset, offset + raw.length);
+    blocks.push({offset, endOffset: offset + raw.length, raw, fenceAfter: fence, isTable: false, rows: lineRows});
+    for (const row of lineRows) rows.push(row);
   }
+  rememberMarkdown({source, width, blocks, rows});
   return rows;
 }

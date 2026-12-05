@@ -1,7 +1,7 @@
 // The reading surface: how the timeline rectangle reaches the terminal plane (or a re-render when there is none), the
 // pre-paint transfer of the visible rows, scrolling by anchor, and copying the selection with row decoration applied.
 // `presentReading` is called from event handlers that may run between renders, so it recomputes the viewport itself.
-import {useInsertionEffect, useState, type MutableRefObject} from 'react';
+import {useInsertionEffect, useRef, useState, type MutableRefObject} from 'react';
 import type {Message} from '../../runtime/contracts.js';
 import type {CommandSurface} from '../../runtime/command-surface.js';
 import type {StatusbarSnapshot} from '../../config/statusbar-preferences.js';
@@ -43,25 +43,34 @@ export interface ReadingInput {
 export function useReading({plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface, welcome, width, layout, contentSelection,
   hoveredFoldIdRef, view, baselines, selection, setAnchor, side, band, perch, welcomeRows, planOverlay = false, focused = false}: ReadingInput) {
   const [, refreshReading] = useState(0);
+  const rowsRef = useRef<readonly Row[]>(messageRows);
+  rowsRef.current = messageRows;
   const covered = () => composerExpanded || planOverlay || surface?.kind === 'page' || surface?.kind === 'settings' || surface?.kind === 'ensemble' || surface?.kind === 'notices' || surface?.kind === 'theme' || surface?.kind === 'result' || surface?.kind === 'image' || welcome && !welcomeRows;
   const welcomePlane = welcomeRows ? {rows: welcomeRows, selection: null, side: undefined} : {};
-  const presentReading = () => {
-    const current = timelineView(messageRows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView);
-    if (plane && covered()) {plane.hide(); return;}
+  const presentRows = (rows: readonly Row[], streaming = false) => {
+    const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView);
+    if (plane && covered()) {plane.hide(); return current;}
     if (plane) plane.present({
       ...current,
       width,
       height: timelineHeight,
-      selection: selectionInViewport(selectionRange(messageRows, contentSelection.current), current.start),
+      selection: selectionInViewport(selectionRange(rows, contentSelection.current), current.start),
       motion: layout?.motion ?? true,
       hoveredFoldId: hoveredFoldIdRef.current,
       side,
       band,
       perch,
       focus: focused,
+      ...(streaming ? {streaming: true} : {}),
       ...welcomePlane,
     });
     else refreshReading(value => value + 1);
+    return current;
+  };
+  const presentReading = () => {presentRows(rowsRef.current);};
+  const pushStreamRows = (nextRows: readonly Row[]) => {
+    rowsRef.current = nextRows;
+    return presentRows(nextRows, true);
   };
   // Transfer the rectangle before Ink's resetAfterCommit paints the surrounding UI.
   useInsertionEffect(() => {
@@ -82,15 +91,16 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     });
   });
   const copySelection = () => {
-    const range = selectionRange(messageRows, contentSelection.current);
+    const rows = rowsRef.current;
+    const range = selectionRange(rows, contentSelection.current);
     if (!range) return '';
     const {start, end} = normalizeSelection(range);
     const firstY = Math.max(0, start.y);
-    const lastY = Math.min(messageRows.length - 1, end.y);
+    const lastY = Math.min(rows.length - 1, end.y);
     if (firstY > lastY) return '';
-    const decoratedRows = [...messageRows];
+    const decoratedRows = [...rows];
     for (let y = firstY; y <= lastY; y++) {
-      decoratedRows[y] = decorateRow(messageRows[y]!, plane?.time ?? Date.now(), layout?.motion ?? true);
+      decoratedRows[y] = decorateRow(rows[y]!, plane?.time ?? Date.now(), layout?.motion ?? true);
     }
     return extractSelection(decoratedRows, range);
   };
@@ -99,16 +109,17 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     return view.rows;
   };
   const scroll = (amount: number, height = timelineHeight) => {
-    const maxStart = Math.max(0, messageRows.length - height);
-    const current = viewport(messageRows, height, anchors.current[currentView] ?? null);
+    const rows = rowsRef.current;
+    const maxStart = Math.max(0, rows.length - height);
+    const current = viewport(rows, height, anchors.current[currentView] ?? null);
     const start = Math.max(0, Math.min(maxStart, current.start + amount));
     if (start === current.start && !(amount > 0 && start === maxStart && anchors.current[currentView] !== null)) return;
     let readableIndex = start;
-    while (readableIndex < start + height && messageRows[readableIndex]?.noSelect) readableIndex++;
-    const readable = messageRows[readableIndex];
+    while (readableIndex < start + height && rows[readableIndex]?.noSelect) readableIndex++;
+    const readable = rows[readableIndex];
     setAnchor(start >= maxStart ? null : readable ? {messageId: readable.messageId, line: readable.line,
       screenOffset: readableIndex - start,
       ...(readable.sourceStart !== undefined ? {sourceOffset: readable.sourceStart} : {})} : {messageId: '__top__', line: start});
   };
-  return {presentReading, copySelection, readingRows, scroll};
+  return {presentReading, pushStreamRows, copySelection, readingRows, scroll};
 }

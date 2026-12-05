@@ -1,4 +1,6 @@
+import {performance} from 'node:perf_hooks';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
+import {perf} from '../../runtime/perf.js';
 import {type Interaction, type Message, type RuntimeSnapshot, type Step} from '../../runtime/contracts.js';
 import {hiddenOutageNotices, isOutageWake} from '../../runtime/outage.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
@@ -18,6 +20,7 @@ import {clipLine} from '../terminal/text.js';
 import stringWidth from 'string-width';
 import {inputKind} from '../../runtime/provenance.js';
 import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
+import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import {themeRevision} from '../../config/theme-palette.js';
 import {imageRevision} from '../terminal/image-source.js';
@@ -80,9 +83,38 @@ function activityStatus(activity: RuntimeSnapshot['activities'][number], pending
 // Runtime messages are immutable; streaming replaces only the changed message.
 // Weak ownership releases old streams/history; keep at most two layouts per message on resize.
 const messageLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
+const toolGroupLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
+const verbIds = new WeakMap<object, number>();
+let nextVerbId = 1;
+const verbIdOf = (verbs: object | undefined): number => {
+  if (!verbs) return 0;
+  let id = verbIds.get(verbs);
+  if (id === undefined) {id = nextVerbId++; verbIds.set(verbs, id);}
+  return id;
+};
+const actorCardLayouts = new WeakMap<ActorActivity, Map<string, readonly SceneRow[]>>();
+const roundHeaderLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
 // Like Claude Code's Messages grouping useMemo, semantic projection depends on
 // immutable messages/activity state, never on viewport, hover or fold state.
-const projections = new WeakMap<RuntimeSnapshot, Map<string, ReturnType<typeof projectMessages>>>();
+const projections = new WeakMap<RuntimeSnapshot, Map<string, StageProjection>>();
+const lastProjections = new Map<string, {snapshot: RuntimeSnapshot; projection: StageProjection}>();
+const MAX_LAST_PROJECTIONS = 16;
+
+interface StageProjection {
+  readonly messages: readonly Message[];
+  readonly candidates: readonly Message[];
+  readonly staged: ReadonlyMap<string, readonly Message[]>;
+  readonly activities: ReadonlyMap<string, ActorActivity>;
+  readonly actorGroups: ReadonlyMap<string, readonly ActorActivity[]>;
+  readonly grouped: ReadonlyMap<string, readonly Message[]>;
+  readonly thinking: ReadonlyMap<string, ThinkingRequest>;
+  readonly pairs: ReturnType<typeof pairSendMessages>;
+  readonly attempts: ReadonlyMap<string, string>;
+  readonly groupAt: ReadonlyMap<string, ToolGroup>;
+  readonly absorbed: ReadonlySet<string>;
+  readonly editRuns: ReadonlyMap<string, EditRun>;
+  readonly editAbsorbed: ReadonlySet<string>;
+}
 const RETRY_NOTICE = /^\[Network\] Connection interrupted\. Retrying/;
 /**
  * A retry notice belongs to the attempt it announced: the k-th notice of an activity pairs with its k-th interrupted request attempt, and the pair is drawn as one row
@@ -113,13 +145,15 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
   }
   return {attached, labels};
 }
-function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: string) {
-  const visible = snapshot.messages.filter(message => message.sessionId === sessionId && (isDirector(view) || message.ownerId === view) &&
+function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: string): StageProjection {
+  const sessionMessages = snapshot.messages.filter(message => message.sessionId === sessionId);
+  const sessionActivityList = snapshot.activities.filter(item => item.sessionId === sessionId);
+  const visible = sessionMessages.filter(message => (isDirector(view) || message.ownerId === view) &&
     isTimelineMessage(message) && isVisibleToolMessage(message) && !hiddenFromView(message, view) && !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor'));
-  const sessionActivities = new Map(snapshot.activities.filter(item => item.sessionId === sessionId).map(item => [item.activityId, item]));
+  const sessionActivities = new Map(sessionActivityList.map(item => [item.activityId, item]));
   const {attached, labels: attempts} = retryAttachments(visible, sessionActivities);
   // Provider-outage wait lines are live state: gone once the outage ended (the ledger and events.json keep them).
-  const waits = hiddenOutageNotices(snapshot.messages.filter(message => message.sessionId === sessionId));
+  const waits = hiddenOutageNotices(sessionMessages);
   const candidates = attached.size || waits.size ? visible.filter(message => !attached.has(message.id) && !waits.has(message.id)) : visible;
   // Empty assistant messages are never drawn; a message that is only the model's `⏵` line is (as a step heading).
   const messages = candidates.filter(message => !(message.role === 'assistant' && !message.kind && !message.text.trim()));
@@ -143,15 +177,128 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     group.push(message); staged.set(message.activityId, group);
   }
   // Asks and their replies are matched over the whole session: a reply in one actor's window needs the question from another's.
-  const pairs = pairSendMessages(snapshot.messages.filter(message => message.sessionId === sessionId), snapshot.activities.filter(item => item.sessionId === sessionId));
-  return {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, attempts};
+  const pairs = pairSendMessages(sessionMessages, sessionActivityList);
+  // Runs of collapsible calls (Read/Grep/Glob/Shell/browser reads) fold into one group row.
+  // An actor card draws once, at its activity's first message, so only that message splits a run; later ones draw nothing here.
+  const groupAt = new Map<string, ToolGroup>();
+  const absorbed = new Set<string>();
+  const editRuns = new Map<string, EditRun>(); // merged same-file edits, keyed by the first edit's message id
+  const editAbsorbed = new Set<string>();
+  {
+    let run: Message[] = [];
+    const drawnCards = new Set<string>();
+    const flushRun = () => {
+      for (const item of groupToolMessages(run)) {
+        if (item.type === 'group') {
+          groupAt.set(item.messages[0]!.id, item);
+          for (const member of item.messages.slice(1)) absorbed.add(member.id);
+        } else if (item.type === 'edits') {
+          editRuns.set(item.messages[0]!.id, item);
+          for (const member of item.messages.slice(1)) editAbsorbed.add(member.id);
+        }
+      }
+      run = [];
+    };
+    for (const message of candidates) {
+      const activity = message.activityId ? activities.get(message.activityId) : undefined;
+      if (activity?.kind !== 'actor' || !isDirector(view)) { run.push(message); continue; }
+      const key = actorGroupKey(activity);
+      if (drawnCards.has(key)) continue;
+      drawnCards.add(key);
+      flushRun();
+    }
+    flushRun();
+  }
+  return {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, attempts, groupAt, absorbed, editRuns, editAbsorbed};
 }
-function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: string) {
+/**
+ * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
+ * without crossing the empty/non-empty boundary and activities did not change, reuse tool groups, pairings and retry maps.
+ */
+function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProjection}, next: RuntimeSnapshot, sessionId: string, view: string): StageProjection | undefined {
+  if (prev.snapshot.activities !== next.activities || prev.snapshot.messages.length !== next.messages.length) return undefined;
+  const oldMsgs = prev.snapshot.messages, newMsgs = next.messages;
+  const changed: {oldMsg: Message; newMsg: Message}[] = [];
+  for (let i = 0; i < newMsgs.length; i++) {
+    const a = oldMsgs[i]!, b = newMsgs[i]!;
+    if (a === b) continue;
+    if (changed.length >= 8) return undefined;
+    if (a.id !== b.id || a.sessionId !== b.sessionId || a.ownerId !== b.ownerId || a.role !== b.role || a.kind !== b.kind ||
+        a.activityId !== b.activityId || a.step !== b.step || a.inputKind !== b.inputKind || a.systemPresentation !== b.systemPresentation) return undefined;
+    if (a.role !== 'assistant') return undefined;
+    if (Boolean(a.text.trim()) !== Boolean(b.text.trim())) return undefined;
+    changed.push({oldMsg: a, newMsg: b});
+  }
+  if (!changed.length) return prev.projection;
+  const relevant = changed.filter(({newMsg}) => newMsg.sessionId === sessionId && (isDirector(view) || newMsg.ownerId === view));
+  if (!relevant.length) return prev.projection;
+  const replacements = new Map(relevant.map(({oldMsg, newMsg}) => [oldMsg.id, newMsg]));
+  const replaceList = (list: readonly Message[]): Message[] => {
+    let copy: Message[] | undefined;
+    for (let i = 0; i < list.length; i++) {
+      const replacement = replacements.get(list[i]!.id);
+      if (replacement) {
+        copy ??= [...list];
+        copy[i] = replacement;
+      }
+    }
+    return copy ?? (list as Message[]);
+  };
+  const messages = replaceList(prev.projection.messages);
+  const candidates = replaceList(prev.projection.candidates);
+  let grouped: Map<string, readonly Message[]> | undefined;
+  let staged: Map<string, readonly Message[]> | undefined;
+  let thinking: Map<string, ThinkingRequest> | undefined;
+  for (const {newMsg} of relevant) {
+    if (newMsg.activityId) {
+      const gList = (grouped ?? prev.projection.grouped).get(newMsg.activityId);
+      if (gList) {
+        const nextList = replaceList(gList);
+        if (nextList !== gList) {
+          grouped ??= new Map(prev.projection.grouped);
+          grouped.set(newMsg.activityId, nextList);
+        }
+      }
+      const sList = (staged ?? prev.projection.staged).get(newMsg.activityId);
+      if (sList) {
+        const nextList = replaceList(sList);
+        if (nextList !== sList) {
+          staged ??= new Map(prev.projection.staged);
+          staged.set(newMsg.activityId, nextList);
+        }
+      }
+    }
+    if (newMsg.kind === 'thinking') {
+      const existing = prev.projection.thinking.get(newMsg.id);
+      if (existing) {
+        thinking ??= new Map(prev.projection.thinking);
+        thinking.set(newMsg.id, {...existing, tokens: estimateText(newMsg.text)});
+      }
+    }
+  }
+  return {
+    ...prev.projection,
+    messages,
+    candidates,
+    grouped: grouped ?? prev.projection.grouped,
+    staged: staged ?? prev.projection.staged,
+    thinking: thinking ?? prev.projection.thinking,
+  };
+}
+function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: string): StageProjection {
   let views = projections.get(snapshot);
   if (!views) {views = new Map(); projections.set(snapshot, views);}
-  const key = JSON.stringify([sessionId, view]);
+  const key = sessionId + '\0' + view;
   let projection = views.get(key);
-  if (!projection) {projection = projectMessages(snapshot, sessionId, view); views.set(key, projection);}
+  if (!projection) {
+    const prev = lastProjections.get(key);
+    projection = (prev && patchProjection(prev, snapshot, sessionId, view)) ?? projectMessages(snapshot, sessionId, view);
+    views.set(key, projection);
+    if (lastProjections.size >= MAX_LAST_PROJECTIONS && !lastProjections.has(key)) {
+      lastProjections.delete(lastProjections.keys().next().value!);
+    }
+    lastProjections.set(key, {snapshot, projection});
+  }
   return projection;
 }
 /** Rows of a finished thought shown by `Thinking display: preview` before the `… N more lines` expander. */
@@ -191,11 +338,15 @@ export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Read
 export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
   folds: Readonly<Record<string, boolean>>, hovered: string | null,
   responses: Readonly<Record<string, QuestionDraft>> = {}, roles: ActorStyles = cast, controls: StageControls = {}): readonly SceneRow[] {
+  const perfStart = perf.active ? performance.now() : 0;
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
-  const {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, attempts} = messageProjection(snapshot, sessionId, view);
-  const pending = snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view));
+  const {messages, staged, activities, actorGroups, grouped, thinking, pairs, attempts, groupAt, absorbed, editRuns, editAbsorbed} = messageProjection(snapshot, sessionId, view);
+  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision();
+  const thinkingDisplay = uiSettings().thinkingDisplay;
+  const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
+  const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
   const pendingPermissions = pending.filter(request => request.kind === 'permission');
   const renderedRequests = new Set<string>();
   const requests = new Map<string, Interaction[]>();
@@ -207,11 +358,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     !['approval', 'question', 'retry'].includes(activity.phase ?? '') && !requests.has(activity.activityId) &&
     !(grouped.get(activity.activityId) ?? []).some(message => message.step?.state === 'waiting');
   /** A temporary state that replaces the stage text while it holds: pending answer/approval, provider retry, compaction. */
+  const liveActivities = [...activities.values()].filter(item => item.status === 'running' || item.status === 'waiting_input');
   const temporaryState = (ownerId: string, activityId?: string): {label: string; clockStart?: number} | undefined => {
     const asked = pending.find(request => activityId ? request.activityId === activityId : request.ownerId === ownerId);
     if (asked) return {label: asked.kind === 'permission' ? 'Awaiting approval' : 'Awaiting your answer'};
-    const mine = snapshot.activities.filter(item => item.sessionId === sessionId && ['running', 'waiting_input'].includes(item.status) &&
-      (activityId ? item.activityId === activityId : item.ownerId === ownerId));
+    if (!liveActivities.length) return undefined;
+    const mine = liveActivities.filter(item => activityId ? item.activityId === activityId : item.ownerId === ownerId);
     const compacting = mine.find(item => item.phase === 'compacting' || item.stage === 'Compacting context');
     if (compacting) return {label: 'Compacting context'};
     const retrying = mine.find(item => item.phase === 'retry');
@@ -226,7 +378,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   const seen = new Set<string>();
   type Frame = Parameters<typeof insetFrame>[0];
-  const open = (id: string) => stageFoldOpen(snapshot, id, folds);
+  const open = (id: string) => hasAnyPending
+    ? stageFoldOpen(snapshot, id, folds)
+    : folds[id] !== undefined ? folds[id]! : thinkingDisplay !== 'folded' && thinking.has(id);
   // The rail belongs to the surface, not the subagent: everything shown in the
   // Director's timeline is orchestrated by the Director, so it carries the
   // Director accent. An actor's own window keeps that actor's color.
@@ -408,42 +562,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (!row.hits) builder.rows[i] = {...row, action: focusAction, hits: [{startCol: row.gutterCols, endCol: builder.width, action: focusAction}]};
     }
   };
-  // Runs of collapsible calls (Read/Grep/Glob/Shell/browser reads) fold into one group row.
-  // An actor card draws once, at its activity's first message, so only that message splits a run; later ones draw nothing here.
-  const groupAt = new Map<string, ToolGroup>();
-  const absorbed = new Set<string>();
-  const editRuns = new Map<string, EditRun>(); // merged same-file edits, keyed by the first edit's message id
-  const editAbsorbed = new Set<string>();
-  {
-    let run: Message[] = [];
-    const drawnCards = new Set<string>();
-    const flushRun = () => {
-      for (const item of groupToolMessages(run)) {
-        if (item.type === 'group') {
-          groupAt.set(item.messages[0]!.id, item);
-          for (const member of item.messages.slice(1)) absorbed.add(member.id);
-        } else if (item.type === 'edits') {
-          editRuns.set(item.messages[0]!.id, item);
-          for (const member of item.messages.slice(1)) editAbsorbed.add(member.id);
-        }
-      }
-      run = [];
-    };
-    for (const message of candidates) {
-      const activity = message.activityId ? activities.get(message.activityId) : undefined;
-      if (activity?.kind !== 'actor' || !isDirector(view)) { run.push(message); continue; }
-      const key = actorGroupKey(activity);
-      if (drawnCards.has(key)) continue;
-      drawnCards.add(key);
-      flushRun();
-    }
-    flushRun();
-  }
   // --- Speaker rounds: one header per speaker turn, with the thinking of the round folded into one row under it. ---
   interface Round {
-    readonly who: string; readonly id: string; readonly insertAt: number; readonly since: number;
+    readonly who: string; readonly id: string; readonly firstMessage: Message; readonly insertAt: number; readonly since: number;
     readonly thinking: Message[]; readonly messages: Message[]; readonly actors: Map<string, RuntimeSnapshot['activities'][number]>;
   }
+  const headerSlots: {readonly insertAt: number; readonly rows: readonly SceneRow[]}[] = [];
   let round: Round | null = null;
   let lastUserTime: number | undefined;
   // 'UpdateTaskProgress' stays for ledgers saved before the tool was removed.
@@ -556,25 +680,50 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const actorDetails = (activity: ActorActivity, openCard: boolean): ActorActivityContext => {
     const {override, live} = cardState(activity, !openCard);
     const pendingList = requests.get(activity.activityId) ?? [];
+    const needsGoal = openCard || open(activity.activityId + '-task-detail');
     return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
       messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking,
-      thinking, originalPrompt: actorGoal(activity), detailed: true, renderMessage: body, renderInteraction: interaction};
+      thinking, originalPrompt: needsGoal ? actorGoal(activity) : '', detailed: true, renderMessage: body, renderInteraction: interaction};
   };
   const flushRound = () => {
     if (!round) return;
     const r: Round = round; round = null;
-    const chunk = createBuilder(width, hovered, roles, viewColor);
     const state = describeRound(r);
+    const hasLiveThinking = r.thinking.some(m => thinking.get(m.id)?.step.state === 'running');
+    const canCache = !state && !hasLiveThinking;
+    if (canCache) {
+      const role = roles[r.who];
+      const thinkingSig = r.thinking.map(m => {
+        const req = thinking.get(m.id);
+        const id = m.id;
+        return `${id}:${m.text.length}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${req?.step.note ?? ''}:${attempts.get(id) ?? ''}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
+      }).join('|');
+      const key = `${rev}|${width}|${viewColor}|${r.who}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${thinkingDisplay}|${thinkingSig}`;
+      let layouts = roundHeaderLayouts.get(r.firstMessage);
+      if (!layouts) {layouts = new Map(); roundHeaderLayouts.set(r.firstMessage, layouts);}
+      let rows = layouts.get(key);
+      if (!rows) {
+        const chunk = createBuilder(width, hovered, roles, viewColor);
+        chunk.pushTurnHeader(r.id + '-who', r.who, undefined, undefined, state);
+        pushThinking(chunk, r.thinking, undefined, r.who);
+        rows = chunk.rows;
+        if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
+        layouts.set(key, rows);
+      }
+      headerSlots.push({insertAt: r.insertAt, rows});
+      return;
+    }
+    const chunk = createBuilder(width, hovered, roles, viewColor);
     chunk.pushTurnHeader(r.id + '-who', r.who, undefined, undefined, state);
     pushThinking(chunk, r.thinking, undefined, r.who);
-    builder.rows.splice(r.insertAt, 0, ...chunk.rows);
+    headerSlots.push({insertAt: r.insertAt, rows: chunk.rows});
   };
   const ensureRound = (who: string, message: Message): Round => {
     if (round?.who === who) return round;
     flushRound();
     builder.pushBlank(); // between rounds: no rail, no speaker owns it
-    round = {who, id: message.id, insertAt: builder.rows.length, since: lastUserTime ?? message.time ?? Date.now(), thinking: [], messages: [], actors: new Map()};
+    round = {who, id: message.id, firstMessage: message, insertAt: builder.rows.length, since: lastUserTime ?? message.time ?? Date.now(), thinking: [], messages: [], actors: new Map()};
     return round;
   };
   /** Blank row between prose and a card; consecutive folded cards and tool rows stack tightly. */
@@ -622,8 +771,26 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const group = groupAt.get(message.id);
       if (group) {
         const rail = railFor(message.ownerId);
-        pushToolGroupCard(builder, group, {ownerId: message.ownerId, open: open(group.id), railColor: rail, verbs: roles[message.ownerId]?.activityVerbs,
-          renderChild: (child, inner) => body(child, inner)});
+        const groupOpen = open(group.id);
+        if (!group.running && !groupOpen) {
+          const anchorMsg = group.messages[0]!;
+          const key = `${rev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${verbIdOf(roles[message.ownerId]?.activityVerbs)}`;
+          let layouts = toolGroupLayouts.get(anchorMsg);
+          if (!layouts) {layouts = new Map(); toolGroupLayouts.set(anchorMsg, layouts);}
+          let rows = layouts.get(key);
+          if (!rows) {
+            const chunk = createBuilder(width, hovered, roles, viewColor);
+            pushToolGroupCard(chunk, group, {ownerId: message.ownerId, open: false, railColor: rail, verbs: roles[message.ownerId]?.activityVerbs,
+              renderChild: (child, inner) => body(child, inner)});
+            rows = chunk.rows;
+            if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
+            layouts.set(key, rows);
+          }
+          for (const row of rows) builder.rows.push(row);
+        } else {
+          pushToolGroupCard(builder, group, {ownerId: message.ownerId, open: groupOpen, railColor: rail, verbs: roles[message.ownerId]?.activityVerbs,
+            renderChild: (child, inner) => body(child, inner)});
+        }
       }
       if (activity && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
       continue;
@@ -639,6 +806,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       for (const task of tasks) seen.add(task.activityId);
       if (gapBefore(true)) builder.pushBlank(viewColor);
       const primary = currentActorTask(tasks);
+      const isOpenCard = open(anchor);
       const otherTasks = tasks.filter(task => task !== primary).map(task => {
         const waiting = task.status === 'queued' || task.status === 'paused';
         const owners = [...new Set(task.after?.flatMap(id => {
@@ -650,7 +818,29 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const detail = actorDetails(task, false);
         return {detail: {...detail, status: statuses[task.status] ?? detail.status}, label: waiting ? `Next: ${title}${owners.length ? ` (after ${owners.join(', ')})` : ''}` : title};
       });
-      getToolUI('Actor').renderActivity?.({...actorDetails(primary, open(anchor)), cardId: anchor, otherTasks});
+      const primaryDetail = actorDetails(primary, isOpenCard);
+      const anyOtherOpen = otherTasks.some(item => open(item.detail.activity.activityId + '-task-detail'));
+      const anyHoveredInside = hovered !== null && (hovered === anchor || otherTasks.some(item => hovered === item.detail.activity.activityId + '-task-detail'));
+      if (!isOpenCard && !anyOtherOpen && !requests.has(primary.activityId)) {
+        const role = roles[primary.ownerId];
+        const stop = primaryDetail.stop;
+        const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
+        const live = primaryDetail.live;
+        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}`;
+        let layouts = actorCardLayouts.get(primary);
+        if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
+        let rows = layouts.get(key);
+        if (!rows) {
+          const chunk = createBuilder(width, hovered, roles, viewColor);
+          getToolUI('Actor').renderActivity?.({...primaryDetail, builder: chunk, cardId: anchor, otherTasks: otherTasks.map(item => ({...item, detail: {...item.detail, builder: chunk}}))});
+          rows = chunk.rows;
+          if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
+          layouts.set(key, rows);
+        }
+        for (const row of rows) builder.rows.push(row);
+      } else {
+        getToolUI('Actor').renderActivity?.({...primaryDetail, cardId: anchor, otherTasks});
+      }
       continue;
     }
     if (actor && activity && !seen.has(activity.activityId)) {
@@ -726,8 +916,23 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   for (const activity of snapshot.activities.filter(item => item.sessionId === sessionId && (isDirector(view) || item.ownerId === view))) {
     if (activity.kind !== 'anamnesis' && !grouped.has(activity.activityId) && activity.ownerId === view) failure(activity.activityId);
   }
+  // Merge deferred round headers into the row list in one linear pass (no O(N^2) mid-array splicing).
+  let assembled: SceneRow[];
+  if (headerSlots.length) {
+    assembled = [];
+    let cursor = 0;
+    for (const slot of headerSlots) {
+      while (cursor < slot.insertAt) assembled.push(builder.rows[cursor++]!);
+      for (const row of slot.rows) assembled.push(row);
+    }
+    while (cursor < builder.rows.length) assembled.push(builder.rows[cursor++]!);
+  } else {
+    assembled = builder.rows;
+  }
   // The timeline never opens with spacer rows (a gap only separates content).
   let lead = 0;
-  while (lead < builder.rows.length && builder.rows[lead]!.tone === 'spacer') lead++;
-  return lead ? builder.rows.slice(lead) : builder.rows;
+  while (lead < assembled.length && assembled[lead]!.tone === 'spacer') lead++;
+  const result = lead ? assembled.slice(lead) : assembled;
+  if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: result.length});
+  return result;
 }

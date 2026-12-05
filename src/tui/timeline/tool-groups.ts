@@ -60,21 +60,28 @@ export function browserAction(call: ToolCall): {readonly action: string; readonl
   return {action: tool.replace(/^.*browser_/i, '').replace(/^mcp__.*?__/, '').toLowerCase(), args: call.name.toLowerCase() === 'mcp' ? inner : args};
 }
 
+const categoryCache = new WeakMap<Message, ToolGroupCategory | null>();
 export function categorizeToolMessage(message: Message): ToolGroupCategory | undefined {
   if (message.kind !== 'tool') return undefined;
+  const cached = categoryCache.get(message);
+  if (cached !== undefined) return cached ?? undefined;
   const call = messageToolCall(message);
-  if (!call) return undefined;
+  if (!call) {categoryCache.set(message, null); return undefined;}
   const args = parseArgs(call.arguments);
+  let result: ToolGroupCategory | undefined;
   switch (call.name.toLowerCase()) {
-    case 'read': return 'read';
+    case 'read': result = 'read'; break;
     case 'grep':
-    case 'glob': return 'search';
+    case 'glob': result = 'search'; break;
     case 'shell': {
       const command = text(args.command);
-      return command === undefined ? 'command' : classifyShellCommand(command);
+      result = command === undefined ? 'command' : classifyShellCommand(command);
+      break;
     }
-    default: return browseTool(call.name, args) ? 'browse' : undefined;
+    default: result = browseTool(call.name, args) ? 'browse' : undefined;
   }
+  categoryCache.set(message, result ?? null);
+  return result;
 }
 
 function leaf(value: string): string {
@@ -104,25 +111,36 @@ function shellTarget(command: string, category: ToolGroupCategory): string | und
   return last ? leaf(last) : undefined;
 }
 
+const targetCache = new WeakMap<Message, string | null>();
 function callTarget(message: Message, category: ToolGroupCategory): string | undefined {
+  if (category === 'command') return undefined; // command names only count in `ran N`, never as targets
+  const cached = targetCache.get(message);
+  if (cached !== undefined) return cached ?? undefined;
   const call = messageToolCall(message);
-  if (!call) return undefined;
+  if (!call) {targetCache.set(message, null); return undefined;}
   const args = parseArgs(call.arguments);
+  let result: string | undefined;
   switch (category) {
     case 'browse': {
       const url = text(args.url);
-      if (url) return hostOf(url);
-      const tool = browseTool(call.name, args);
-      return tool ? tool.replace(/^.*browser_/, '').replace(/^mcp__/, '') : undefined;
+      if (url) result = hostOf(url);
+      else {
+        const tool = browseTool(call.name, args);
+        result = tool ? tool.replace(/^.*browser_/, '').replace(/^mcp__/, '') : undefined;
+      }
+      break;
     }
-    case 'command': return undefined; // command names only count in `ran N`, never as targets
     default: {
-      if (call.name.toLowerCase() === 'shell') return text(args.command) ? shellTarget(String(args.command), category) : undefined;
-      const file = text(args.file_path) ?? text(args.path);
-      if (call.name.toLowerCase() === 'read' && file) return leaf(file);
-      return text(args.pattern) ?? (file ? leaf(file) : undefined);
+      if (call.name.toLowerCase() === 'shell') result = text(args.command) ? shellTarget(String(args.command), category) : undefined;
+      else {
+        const file = text(args.file_path) ?? text(args.path);
+        if (call.name.toLowerCase() === 'read' && file) result = leaf(file);
+        else result = text(args.pattern) ?? (file ? leaf(file) : undefined);
+      }
     }
   }
+  targetCache.set(message, result ?? null);
+  return result;
 }
 
 function activeLabel(message: Message): string | undefined {

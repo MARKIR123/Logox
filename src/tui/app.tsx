@@ -1,5 +1,5 @@
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
-import {useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {Box, Text, useApp, useCursor, usePaste, useStdin, useStdout, useWindowSize, type DOMElement} from 'ink';
 import stringWidth from 'string-width';
 import {TerminalPlaneContext} from './terminal/terminal.js';
@@ -131,8 +131,30 @@ const noLoginSnapshot = () => null;
 const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
 export function App({store, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const deferredSnapshot = useDeferredValue(snapshot);
+  const plane = useContext(TerminalPlaneContext);
+  const directPlaneStream = Boolean(plane) && stage && !demoScene;
+  const appSnapshotRef = useRef({store, structure: store.structureRevision, snapshot: store.getSnapshot()});
+  if (appSnapshotRef.current.store !== store) {
+    appSnapshotRef.current = {store, structure: store.structureRevision, snapshot: store.getSnapshot()};
+  }
+  const subscribeForApp = useCallback((listener: () => void) => {
+    let seenStructure = store.structureRevision;
+    return store.subscribe(() => {
+      if (directPlaneStream && store.structureRevision === seenStructure) return;
+      seenStructure = store.structureRevision;
+      appSnapshotRef.current = {store, structure: seenStructure, snapshot: store.getSnapshot()};
+      listener();
+    });
+  }, [store, directPlaneStream]);
+  const getAppSnapshot = useCallback(() => {
+    if (!directPlaneStream || store.structureRevision !== appSnapshotRef.current.structure) {
+      appSnapshotRef.current = {store, structure: store.structureRevision, snapshot: store.getSnapshot()};
+    }
+    return appSnapshotRef.current.snapshot;
+  }, [store, directPlaneStream]);
+  const snapshot = useSyncExternalStore(subscribeForApp, getAppSnapshot);
+  const structureRev = store.structureRevision;
+  const liveSnapshot = directPlaneStream ? store.getSnapshot() : snapshot;
   const imageVersion = useSyncExternalStore(subscribeImages, imageRevision);
   const themeRev = useSyncExternalStore(subscribeTheme, themeRevision);
   const themeVersion = themeRev * 1000 + userLabelRevision() + uiSettingsRevision() * 1e9 + imageVersion * 1e12;
@@ -173,7 +195,6 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     kalon: emptyDraft,
   }));
   const topAnchor: Anchor | null = demoScene ? {messageId: '__top__', line: 0} : null;
-  const plane = useContext(TerminalPlaneContext);
   const baselines = useRef<Record<string, number>>({});
   const anchors = useRef<Record<string, Anchor | null>>({
     logox: topAnchor,
@@ -279,21 +300,21 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     activities.findLast(item => ['running', 'queued', 'paused'].includes(item.status)) ??
     activities.at(-1);
 
-  const visibleMessages = useMemo(() => deferredSnapshot.messages.filter(message =>
+  const visibleMessages = useMemo(() => snapshot.messages.filter(message =>
     message.sessionId === sessionId &&
     (isDirector(currentView) || message.ownerId === currentView)
-  ), [deferredSnapshot.messages, sessionId, currentView]);
+  ), [snapshot.messages, sessionId, currentView]);
 
   const welcome = !demoScene && !activities.length && !pending.length && !visibleMessages.some(message =>
     message.role !== 'system' || !message.systemPresentation || message.systemPresentation === 'timeline'
   ) ? visibleMessages.findLast(message => message.role === 'system' && message.systemPresentation === 'welcome') : undefined;
   // The sidebar (the team stage): docked beside the timeline (the timeline is then `timelineWidth` wide) or, in a narrow terminal, an overlay opened on request.
   const locateRef = useRef<(ownerId: string) => void>(() => {});
-  // The team event stream the stage replays: projected once per store revision, the same array while the events do not change.
+  // The team event stream the stage replays: projected once per structural store revision, the same array while the events do not change.
   const teamStream = useMemo(() => new TeamStream(), []);
-  const planSidebar = useTeamSidebar({board: plans, surfaces, revision: deferredSnapshot.revision, sessionId, delegations: () => projectDelegations({snapshot: deferredSnapshot, sessionId}),
-    team: () => teamStream.get({snapshot: deferredSnapshot, sessionId}), closes: () => directorCloses(deferredSnapshot, sessionId),
-    changes: () => fileChanges(deferredSnapshot.messages, sessionId), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus,
+  const planSidebar = useTeamSidebar({board: plans, surfaces, revision: structureRev, sessionId, delegations: () => projectDelegations({snapshot, sessionId}),
+    team: () => teamStream.get({snapshot, sessionId}), closes: () => directorCloses(snapshot, sessionId),
+    changes: () => fileChanges(snapshot.messages, sessionId), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus,
     setFocus, flash});
   const timelineWidth = planSidebar.timelineWidth;
   const welcomeLines = useMemo(() => welcome
@@ -301,18 +322,23 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     : [], [welcome, timelineWidth]);
 
   const dockQuestion = !loginState && !surface && !demoScene && request?.kind === 'question' &&
-    (!stage || stageFoldOpen(deferredSnapshot, request.requestId, sceneUi.folds));
+    (!stage || stageFoldOpen(snapshot, request.requestId, sceneUi.folds));
+
+  const stageControls = useMemo(() => ({
+    stopping,
+    focusedStop: focus === 'stop' ? focusedStop : '',
+    hoveredStop,
+    focusedQuestionId: dockQuestion ? request.requestId : '',
+    activeShortcutsId: focus === 'question' && approvalExplicit && request?.kind === 'permission' ? request.requestId : '',
+  }), [stopping, focus, focusedStop, hoveredStop, dockQuestion, request, approvalExplicit]);
 
   const messageRows: readonly Row[] = useMemo(() => {
     if (demoScene) return buildDemoSceneRows(scene, timelineWidth, hoveredFoldId);
-    if (stage) return buildStageRows(deferredSnapshot, sessionId, currentView, timelineWidth, sceneUi.folds, hoveredFoldId, responses, roles,
-      {stopping, focusedStop: focus === 'stop' ? focusedStop : '', hoveredStop,
-        focusedQuestionId: dockQuestion ? request.requestId : '',
-        activeShortcutsId: focus === 'question' && approvalExplicit && request?.kind === 'permission' ? request.requestId : ''});
+    if (stage) return buildStageRows(liveSnapshot, sessionId, currentView, timelineWidth, sceneUi.folds, hoveredFoldId, responses, roles, stageControls);
     return timelineRows(visibleMessages, timelineWidth);
-  }, [themeVersion, demoScene, stage, responses, deferredSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, timelineWidth, hoveredFoldId, roles, stopping, focusedStop, focus === 'stop', focus === 'question', approvalExplicit, hoveredStop, request, dockQuestion]);
+  }, [themeVersion, demoScene, stage, responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, timelineWidth, hoveredFoldId, roles, stageControls]);
 
-  const foldIds = [...new Set(messageRows.flatMap(row => (row as SceneRow).action?.foldId ? [(row as SceneRow).action!.foldId!] : []))];
+  const foldIds = useMemo(() => [...new Set(messageRows.flatMap(row => (row as SceneRow).action?.foldId ? [(row as SceneRow).action!.foldId!] : []))], [messageRows]);
   const foldActivityId = (id: string | undefined) => {
     if (!id) return '';
     const target = (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
@@ -333,7 +359,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const cachedStageStatus = useMemo(() => {
     if (!getStatus) return undefined;
     return getStatus(currentView);
-  }, [getStatus, currentView, snapshot.revision, themeVersion, footerClock]);
+  }, [getStatus, currentView, structureRev, themeVersion, footerClock]);
   useFooterClock(Boolean(cachedStageStatus?.cache) && Boolean(layout?.modules.some(module => module.id === 'cache' && module.enabled)), setFooterClock);
   const statusLeft = statusLeftText({notice, cachedStageStatus, width, layout, demoScene, own, currentView, roles, request, scenario, pending, activities, scene});
   const statusLeftColor = notice
@@ -424,8 +450,8 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const theaterEnabled = Boolean(plane) && !demoScene;
   const {theater: theaterSetting, theaterGraphics, theaterSize, theaterShadow} = uiSettings();
   const facts = useMemo(() => theaterEnabled && theaterSetting !== 'off'
-    ? stageFacts(deferredSnapshot, sessionId, teamStream.get({snapshot: deferredSnapshot, sessionId}), roles) : noStageFacts,
-  [deferredSnapshot, sessionId, teamStream, roles, theaterEnabled, theaterSetting]);
+    ? stageFacts(snapshot, sessionId, teamStream.get({snapshot, sessionId}), roles) : noStageFacts,
+  [snapshot, structureRev, sessionId, teamStream, roles, theaterEnabled, theaterSetting]);
   const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
   const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
     cols: timelineWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
@@ -550,7 +576,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   }, [snapshot.activities, snapshot.messages, stopping]);
   const region = focusRegion({focus, timelineChosen: composerBlurred, editingCustom, takeover: Boolean(surface) || Boolean(loginState)});
   const composerActive = region === 'composer';
-  const {presentReading, copySelection, readingRows, scroll} = useReading({focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
+  const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
     band: theater.band, perch: theater.perch, welcomeRows, planOverlay});
 
@@ -619,6 +645,36 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     jumpAfterSwitch.current = null;
     runNoticeAction(shellRef.current, action);
   }, [currentView, messageRows]);
+
+  // Direct plane streaming: mid-reply text appends update the timeline rectangle directly without a full React/Ink commit.
+  const streamSyncRef = useRef({
+    sessionId, currentView, timelineWidth, folds: sceneUi.folds, hoveredFoldId, responses, roles, stageControls, pushStreamRows,
+  });
+  streamSyncRef.current = {
+    sessionId, currentView, timelineWidth, folds: sceneUi.folds, hoveredFoldId, responses, roles, stageControls, pushStreamRows,
+  };
+  useEffect(() => {
+    if (!directPlaneStream) return;
+    let seenStructure = store.structureRevision;
+    let lastRevision = store.getSnapshot().revision;
+    return store.subscribe(() => {
+      const latest = store.getSnapshot();
+      const currentStructure = store.structureRevision;
+      if (currentStructure !== seenStructure) {
+        seenStructure = currentStructure;
+        lastRevision = latest.revision;
+        return; // Structural change triggers a normal React render.
+      }
+      if (latest.revision === lastRevision) return;
+      lastRevision = latest.revision;
+      const deps = streamSyncRef.current;
+      const nextRows = buildStageRows(latest, deps.sessionId, deps.currentView, deps.timelineWidth, deps.folds, deps.hoveredFoldId, deps.responses, deps.roles, deps.stageControls);
+      const nextView = deps.pushStreamRows(nextRows);
+      if (shellRef.current) {
+        shellRef.current = {...shellRef.current, messageRows: nextRows, view: nextView};
+      }
+    });
+  }, [store, directPlaneStream]);
 
   const bg = canvasBg();
   const overlay = overlayPage(shell);

@@ -25,12 +25,17 @@ export interface SendFacts {
 const isSend = (message: Message): boolean => message.kind === 'tool' && message.step?.call?.name.toLowerCase() === 'sendmessage';
 const failed = (message: Message): boolean => message.step?.state === 'failed' || message.step?.state === 'cancelled' || Boolean(message.step?.disposition);
 
+const sendFactsCache = new WeakMap<Message, SendFacts | null>();
 export function sendFacts(message: Message): SendFacts | undefined {
+  const cached = sendFactsCache.get(message);
+  if (cached !== undefined) return cached ?? undefined;
   const call = messageToolCall(message);
-  if (!call || call.name.toLowerCase() !== 'sendmessage') return undefined;
+  if (!call || call.name.toLowerCase() !== 'sendmessage') {sendFactsCache.set(message, null); return undefined;}
   const args = callArgs(call);
   const type = args.type === 'ask' || args.type === 'reply' || args.type === 'withdraw' ? args.type : 'inform';
-  return {sender: message.ownerId, to: String(args.to ?? '').toLowerCase(), type, text: typeof args.message === 'string' ? args.message : ''};
+  const result: SendFacts = {sender: message.ownerId, to: String(args.to ?? '').toLowerCase(), type, text: typeof args.message === 'string' ? args.message : ''};
+  sendFactsCache.set(message, result);
+  return result;
 }
 
 /**

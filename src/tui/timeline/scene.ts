@@ -223,26 +223,71 @@ export function insetRailFrame(parent: FrameWrap, railColor: string, bg?: string
 }
 
 const segmenter = new Intl.Segmenter('zh', {granularity: 'grapheme'});
+const glyphWidths = new Map<string, number>();
+function isPrintableAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+function glyphWidth(glyph: string): number {
+  if (glyph.length === 1) {
+    const code = glyph.charCodeAt(0);
+    if (code >= 0x20 && code <= 0x7e) return 1;
+  }
+  const known = glyphWidths.get(glyph);
+  if (known !== undefined) return known;
+  const width = stringWidth(glyph);
+  if (glyphWidths.size >= 4096) glyphWidths.clear();
+  glyphWidths.set(glyph, width);
+  return width;
+}
+function textWidth(text: string): number {
+  if (!text) return 0;
+  if (isPrintableAscii(text)) return text.length;
+  return stringWidth(text);
+}
 
 // Preserve segment styling while wrapping at display-cell boundaries.
 function wrapSegments(segments: readonly SceneSegment[], width: number): SceneSegment[][] {
   const lines: SceneSegment[][] = [[]];
   let used = 0;
+  const pushMerged = (line: SceneSegment[], segment: SceneSegment, text: string, selectionOffset: number) => {
+    const last = line.at(-1);
+    if (last && last.color === segment.color && last.bg === segment.bg && last.bold === segment.bold && last.italic === segment.italic && last.underline === segment.underline && last.separator === segment.separator && last.selectionKey === segment.selectionKey) {
+      line[line.length - 1] = {...last, text: last.text + text};
+    } else line.push({...segment, text, selectionOffset});
+  };
   for (const segment of segments) {
+    const clean = safeText(segment.text);
+    if (!clean) continue;
     let offset = segment.selectionOffset ?? 0;
-    for (const {segment: part} of segmenter.segment(safeText(segment.text))) {
-      if (part === '\n' || (used > 0 && used + stringWidth(part) > width)) {
-        lines.push([]); used = 0;
-        if (part === '\n') continue;
+    if (isPrintableAscii(clean)) {
+      let pos = 0;
+      while (pos < clean.length) {
+        if (used >= width && used > 0) {lines.push([]); used = 0;}
+        const room = Math.max(1, width - used);
+        const take = Math.min(room, clean.length - pos);
+        pushMerged(lines.at(-1)!, segment, clean.slice(pos, pos + take), offset + pos);
+        used += take;
+        pos += take;
       }
-      const line = lines.at(-1)!;
-      const last = line.at(-1);
-      const value = {...segment, text: part, selectionOffset: offset};
+      continue;
+    }
+    for (const {segment: part} of segmenter.segment(clean)) {
+      if (part === '\n') {
+        lines.push([]); used = 0;
+        offset += part.length;
+        continue;
+      }
+      const partWidth = glyphWidth(part);
+      if (used > 0 && used + partWidth > width) {
+        lines.push([]); used = 0;
+      }
+      pushMerged(lines.at(-1)!, segment, part, offset);
       offset += part.length;
-      if (last && last.color === value.color && last.bg === value.bg && last.bold === value.bold && last.italic === value.italic && last.underline === value.underline && last.separator === value.separator && last.selectionKey === value.selectionKey) {
-        line[line.length - 1] = {...last, text: last.text + part};
-      } else line.push(value);
-      used += stringWidth(part);
+      used += partWidth;
     }
   }
   return lines;
@@ -275,22 +320,32 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     let offset = 0;
     for (let index = 0; index < wrapped.length; index++) {
       const inner = wrapped[index]!;
-      const used = inner.reduce((sum, s) => sum + stringWidth(s.text), 0);
+      let used = 0;
+      for (const s of inner) used += textWidth(s.text);
+      const padLen = Math.max(0, frame.innerWidth - used);
       const segments = [...frame.leftSegments,
         ...inner.map(s => bg && !s.bg ? {...s, bg} : s),
-        {text: ' '.repeat(Math.max(0, frame.innerWidth - used)), ...(bg ? {bg} : {})},
+        {text: ' '.repeat(padLen), ...(bg ? {bg} : {})},
         ...frame.rightSegments];
       const selectionCells: ContentCell[] = [];
       let column = 0;
-      for (const [partIndex, segment] of segments.entries()) {
+      for (let partIndex = 0; partIndex < segments.length; partIndex++) {
+        const segment = segments[partIndex]!;
         let fieldOffset = segment.selectionOffset ?? offset;
         const key = segment.selectionKey ?? (partIndex >= frame.leftSegments.length && partIndex < frame.leftSegments.length + inner.length ? id : id + ':frame:' + index);
-        for (const {segment: glyph} of segmenter.segment(segment.text)) {
-          const width = Math.max(1, stringWidth(glyph));
-          selectionCells.push({column, width, key, offset: fieldOffset});
-          column += width; fieldOffset += glyph.length;
+        const text = segment.text;
+        if (isPrintableAscii(text)) {
+          for (let i = 0; i < text.length; i++) {
+            selectionCells.push({column: column++, width: 1, key, offset: fieldOffset++});
+          }
+        } else {
+          for (const {segment: glyph} of segmenter.segment(text)) {
+            const w = Math.max(1, glyphWidth(glyph));
+            selectionCells.push({column, width: w, key, offset: fieldOffset});
+            column += w; fieldOffset += glyph.length;
+          }
         }
-        if (partIndex >= frame.leftSegments.length && partIndex < frame.leftSegments.length + inner.length) offset += segment.text.length;
+        if (partIndex >= frame.leftSegments.length && partIndex < frame.leftSegments.length + inner.length) offset += text.length;
       }
       rows.push({
         messageId: id, line: index, text: inner.map(s => s.text).join(''), displayText: segments.map(s => s.text).join(''), selectionCells, railColor,
@@ -353,18 +408,22 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const f = frame ?? topFrame();
     text = trimTrailingBlankLines(text.replace(/^(?:[ \t]*\r?\n)+/, '')); // leading and trailing blank lines are never content
     if (!text.trim()) return;
+    const leftText = f.leftCols ? f.leftSegments.map(s => s.text).join('') : '';
+    const rightText = f.rightCols ? f.rightSegments.map(s => s.text).join('') : '';
+    const needPad = Boolean(f.bg || f.rightCols);
     for (const [line, value] of layoutMarkdown(text, f.innerWidth).entries()) {
-      rows.push({messageId: id, line, text: value.text, displayText: f.leftSegments.map(s => s.text).join('') + value.text + (f.bg || f.rightCols ? ' '.repeat(Math.max(0, f.innerWidth - stringWidth(value.text))) + f.rightSegments.map(s => s.text).join('') : ''), railColor, gutterCols: baseGutterCols + f.leftCols,
+      const padStr = needPad ? ' '.repeat(Math.max(0, f.innerWidth - textWidth(value.text))) : '';
+      rows.push({messageId: id, line, text: value.text, displayText: leftText + value.text + (needPad ? padStr + rightText : ''), railColor, gutterCols: baseGutterCols + f.leftCols,
         softWrap: value.softWrap, noSelect: Boolean(value.noSelect), tone: 'body', sourceText: text,
         sourceStart: value.start, sourceEnd: value.end, sourceCells: value.cells,
         ...(value.sourceBlock ? {sourceBlock: value.sourceBlock} : {}),
         ...(f.bg ? {bg: f.bg} : {}),
         ...(f.leftCols ? {prefixSegments: f.leftSegments} : {}),
-        ...(f.bg || f.rightCols ? {suffixSegments: [{text: ' '.repeat(Math.max(0, f.innerWidth - stringWidth(value.text))), ...(f.bg ? {bg: f.bg} : {})}, ...f.rightSegments]} : {}),
+        ...(needPad ? {suffixSegments: [{text: padStr, ...(f.bg ? {bg: f.bg} : {})}, ...f.rightSegments]} : {}),
         segments: [...f.leftSegments, ...value.pieces.map(piece => ({text: piece.text,
           ...(piece.bold ? {bold: true} : {}), ...(piece.italic ? {italic: true} : {}),
           color: piece.muted ? palette.muted : piece.code ? accent : palette.fg})),
-          ...(f.bg || f.rightCols ? [{text: ' '.repeat(Math.max(0, f.innerWidth - stringWidth(value.text)))}, ...f.rightSegments] : [])],
+          ...(needPad ? [{text: padStr}, ...f.rightSegments] : [])],
       });
     }
   };

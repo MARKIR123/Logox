@@ -19,11 +19,11 @@ export function useNotices({store, sessionId, currentView, snapshot}: {store: Ru
   };
   useEffect(() => () => {if (noticeTimer.current) clearTimeout(noticeTimer.current);}, []);
   // Baseline every record already present at mount or session change. Replays and window switches never re-toast history.
-  const observedSystems = useRef({store, sessionId, view: currentView, ids: new Set(snapshot.messages.map(message => message.id))});
+  const observedSystems = useRef({store, sessionId, view: currentView, checkedLength: snapshot.messages.length, lastId: snapshot.messages.at(-1)?.id ?? '', ids: new Set(snapshot.messages.map(message => message.id))});
   useEffect(() => {
     const previous = observedSystems.current;
     if (previous.store !== store || previous.sessionId !== sessionId) {
-      observedSystems.current = {store, sessionId, view: currentView, ids: new Set(snapshot.messages.map(message => message.id))};
+      observedSystems.current = {store, sessionId, view: currentView, checkedLength: snapshot.messages.length, lastId: snapshot.messages.at(-1)?.id ?? '', ids: new Set(snapshot.messages.map(message => message.id))};
       if (noticeTimer.current) clearTimeout(noticeTimer.current);
       setNotice('');
       return;
@@ -33,8 +33,17 @@ export function useNotices({store, sessionId, currentView, snapshot}: {store: Ru
       if (noticeTimer.current) clearTimeout(noticeTimer.current);
       setNotice('');
     }
+    // Fast path: when no new messages were appended to the end, skip scanning the whole history.
+    const msgs = snapshot.messages;
+    const prefixStable = msgs.length >= previous.checkedLength &&
+      (previous.checkedLength === 0 || msgs[previous.checkedLength - 1]?.id === previous.lastId);
+    const startIndex = prefixStable ? previous.checkedLength : 0;
+    previous.checkedLength = msgs.length;
+    previous.lastId = msgs.at(-1)?.id ?? '';
+    if (startIndex >= msgs.length) return;
     let latest = '', latestTone: NoticeTone = 'info';
-    for (const message of snapshot.messages) {
+    for (let i = startIndex; i < msgs.length; i++) {
+      const message = msgs[i]!;
       if (previous.ids.has(message.id)) continue;
       previous.ids.add(message.id);
       if (message.role === 'system' && message.systemPresentation === 'status' && !message.systemReplay &&
