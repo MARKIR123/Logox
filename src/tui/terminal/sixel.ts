@@ -145,12 +145,41 @@ export function encodeSixel(source: Raster, crop: Crop, outWidth: number, outHei
 export function encodeTransparentSixel(source: Raster, crop: Crop, outWidth: number, outHeight: number, topPadding?: number, leftPadding?: number): string {
   const small = resample(source, crop, outWidth, outHeight);
   const count = small.width * small.height;
-  const rgb = new Uint8Array(count * 3), opaque = new Uint8Array(count);
+  const opaque = new Uint8Array(count);
+  // Fast exact palette for pixel art / low-color sprites (<= 256 distinct opaque colors): avoids allocating 32K histogram tables.
+  const colorToIndex = new Map<number, number>();
+  const exactIndices = new Uint8Array(count);
+  let overflow = false;
   for (let i = 0; i < count; i++) {
     const at = i * 4;
     if (small.data[at + 3]! < 128) continue;
     opaque[i] = 1;
-    rgb.set(small.data.subarray(at, at + 3), i * 3);
+    if (overflow) continue;
+    const key = (small.data[at]! << 16) | (small.data[at + 1]! << 8) | small.data[at + 2]!;
+    let idx = colorToIndex.get(key);
+    if (idx === undefined) {
+      if (colorToIndex.size >= 256) {overflow = true; continue;}
+      idx = colorToIndex.size;
+      colorToIndex.set(key, idx);
+    }
+    exactIndices[i] = idx;
+  }
+  if (!overflow && colorToIndex.size > 0) {
+    const palette = new Uint8Array(colorToIndex.size * 3);
+    for (const [key, idx] of colorToIndex) {
+      palette[idx * 3] = (key >> 16) & 255;
+      palette[idx * 3 + 1] = (key >> 8) & 255;
+      palette[idx * 3 + 2] = key & 255;
+    }
+    return sixelData({palette, indices: exactIndices}, small.width, small.height, opaque, topPadding, leftPadding);
+  }
+  const rgb = new Uint8Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    if (!opaque[i]) continue;
+    const at = i * 4;
+    rgb[i * 3] = small.data[at]!;
+    rgb[i * 3 + 1] = small.data[at + 1]!;
+    rgb[i * 3 + 2] = small.data[at + 2]!;
   }
   return sixelData(quantize(rgb, count), small.width, small.height, opaque, topPadding, leftPadding);
 }

@@ -185,15 +185,34 @@ function poseFrame(pose: CritterPose, tick: number, motion: boolean): Frame {
   return frames[0]!;
 }
 
+const composedCache = new WeakMap<CritterArt, Map<string, CritterGrid>>();
+const frameIds = new WeakMap<Frame, number>();
+let nextFrameId = 1;
+function frameIdOf(frame: Frame): number {
+  let id = frameIds.get(frame);
+  if (id === undefined) {id = nextFrameId++; frameIds.set(frame, id);}
+  return id;
+}
+
 export function composeCritter(art: CritterArt, pose: CritterPose, tick: number, overlays: CritterOverlays = {}): CritterGrid {
   const {width, height, palette, parts} = art;
-  const frame = poseFrame(pose, tick, overlays.motion !== false);
+  const motion = overlays.motion !== false;
+  const frame = poseFrame(pose, tick, motion);
+  const bgKey = frame.opacity !== undefined && overlays.background !== undefined ? overlays.background : '';
+  const eyes = (motion && overlays.blink) || (pose !== 'doze' && pose !== 'faint' && overlays.look) || '';
+  const carried = pose === 'carried' ? 1 : 0;
+  const nudgeLeft = pose === 'nudge' && overlays.look === 'lookL' ? 1 : 0;
+  const cacheKey = `${frameIdOf(frame)}|${motion ? 1 : 0}|${carried}|${nudgeLeft}|${eyes}|${bgKey}`;
+  let byKey = composedCache.get(art);
+  if (!byKey) {byKey = new Map(); composedCache.set(art, byKey);}
+  const cached = byKey.get(cacheKey);
+  if (cached) return cached;
+
   const colors = frame.opacity !== undefined && overlays.background !== undefined
     ? Object.fromEntries(Object.entries(palette).map(([glyph, color]) => [glyph, mixHex(color, overlays.background, frame.opacity)])) : palette;
-  const lift = overlays.motion === false ? 0 : frame.lift ?? 0;
-  const bodyDx = (pose === 'nudge' && overlays.look === 'lookL' ? -1 : 1) * (frame.bodyDx ?? 0);
+  const lift = !motion ? 0 : frame.lift ?? 0;
+  const bodyDx = (nudgeLeft ? -1 : 1) * (frame.bodyDx ?? 0);
   const pixels = new Array<string | null>(width * height).fill(null);
-  const eyes = (overlays.motion !== false && overlays.blink) || (pose !== 'doze' && pose !== 'faint' && overlays.look);
   for (const slot of partSlots) {
     if (frame.propOnly && slot !== 'prop' || frame.hide?.includes(slot)) continue;
     const variants = parts[slot];
@@ -204,7 +223,7 @@ export function composeCritter(art: CritterArt, pose: CritterPose, tick: number,
     const fallback = recipeDefaults[slot];
     const part = (variant && variants[variant]) || (fallback && variants[fallback]) || variants[defaultPart[slot]];
     if (!part) continue;
-    const moves = slot !== 'legs' && overlays.motion !== false;
+    const moves = slot !== 'legs' && motion;
     const followsBody = slot === 'body' || slot === 'hat' || slot === 'eyes' || slot === 'mouth';
     const x0 = part.x + (moves ? (frame.dx ?? 0) + (followsBody ? bodyDx : 0) : 0);
     const y0 = part.y + (moves ? frame.dy ?? 0 : 0) - lift;
@@ -213,7 +232,10 @@ export function composeCritter(art: CritterArt, pose: CritterPose, tick: number,
       if (glyph !== '.' && dx >= 0 && dx < width && dy >= 0 && dy < height) pixels[dy * width + dx] = colors[glyph]!;
     }
   }
-  return {width, height, pixels, ...(frame.symbol && {symbol: frame.symbol}), ...(lift && {lift}), ...(frame.propOnly && {smoke: true})};
+  const result: CritterGrid = {width, height, pixels, ...(frame.symbol && {symbol: frame.symbol}), ...(lift && {lift}), ...(frame.propOnly && {smoke: true})};
+  if (byKey.size >= 256) byKey.delete(byKey.keys().next().value!);
+  byKey.set(cacheKey, result);
+  return result;
 }
 
 const poseMap: Readonly<Record<Pose, CritterPose>> = {

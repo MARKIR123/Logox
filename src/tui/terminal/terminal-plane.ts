@@ -1,5 +1,6 @@
 import {performance} from 'node:perf_hooks';
 import stringWidth from 'string-width';
+import {perf} from '../../runtime/perf.js';
 import type {SceneRow, SceneSegment} from '../timeline/scene.js';
 import {palette} from '../appearance/theme.js';
 import {canvasBg} from '../appearance/colors.js';
@@ -23,6 +24,9 @@ const OVERLAY_TRAIL = 16;
  * repaints visibly): the view under the pointer is encoded in the background and drawn once the pointer has rested this long, or on release.
  */
 export const DRAG_PAUSE_MS = 120;
+/** Lowered theater animation cadence (ms) while timeline text is actively streaming. */
+export const STREAM_THEATER_MS = 250;
+const STREAM_ACTIVE_WINDOW_MS = 300;
 
 /** A segment of a side line; `clock` marks a fixed-width placeholder the plane fills with the time elapsed since that epoch time (ms) each second. */
 export interface SideSegment extends SceneSegment {readonly clock?: number}
@@ -50,7 +54,7 @@ export interface PlanePerch {
     readonly cells: readonly PerchCell[]; readonly sprites: readonly Placed[]; readonly busy: boolean;
   };
 }
-export interface PlaneFrame {readonly rows: readonly Row[]; readonly start: number; readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly band?: PlaneBand | undefined; readonly perch?: PlanePerch | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean}
+export interface PlaneFrame {readonly rows: readonly Row[]; readonly start: number; readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly band?: PlaneBand | undefined; readonly perch?: PlanePerch | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean; /** True when this frame carries a streaming text update (throttles non-essential theater ticks). */ readonly streaming?: boolean}
 export interface PlaneMetrics {readonly renderTime: number; readonly scrolled: number; readonly paintedRows: number}
 const reset = '\x1b[0m';
 function rgb(color: string | undefined, background = false): string {
@@ -184,6 +188,12 @@ export class TerminalPlane {
   private bandShown: Placed[] = [];
   private perchCells = new Map<string, PaintedCell>();
   private perchSprites: Placed[] = [];
+  private perchReadyCache: {spot: Placed; data: string}[] = [];
+  private lastPerchRef: PlanePerch | undefined;
+  private lastPerchAt = -Infinity;
+  private lastPerchBusy = false;
+  private perchPendingEncode = false;
+  private lastStreamAt = -Infinity;
   private perchInkDirty = false;
   /** Hover fades of the controls floating over the timeline (`SceneRow.glow`): the eased level per id, and whether any still moves. */
   private glows = new Map<string, GlowState>();
@@ -221,6 +231,8 @@ export class TerminalPlane {
   }
   noteInput(): void {this.lastInputAt = performance.now();}
   present(frame: PlaneFrame): void {
+    if (frame.streaming) this.lastStreamAt = performance.now();
+    else this.lastPerchAt = -Infinity;
     if (this.frame && (this.frame.width !== frame.width || this.frame.height !== frame.height || this.frame.side?.x !== frame.side?.x || this.frame.side?.width !== frame.side?.width)) this.erase();
     const hoverChanged = this.frame?.hoveredFoldId !== frame.hoveredFoldId || this.frame?.focus !== frame.focus;
     // The first content after an empty history (a new approval, the first message) must not wait for frame pacing.
@@ -261,7 +273,8 @@ export class TerminalPlane {
   /** A cleared or repainted screen no longer shows any picture: the next frame draws them again. */
   invalidate(): void {
     this.previous = undefined; this.previousLines = []; this.previousSide = []; this.shown = []; this.overlayShown = null;
-    this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchInkDirty = false;
+    this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchReadyCache = [];
+    this.lastPerchRef = undefined; this.lastPerchAt = -Infinity; this.lastPerchBusy = false; this.perchPendingEncode = false; this.perchInkDirty = false;
   }
   /**
    * The lightbox's picture: `null` removes it (its cells are blanked). The picture is drawn after the next Ink write, or when its encoding
@@ -376,7 +389,9 @@ export class TerminalPlane {
       // A side animation (the team pulse) asks for the animation frame rhythm until it is done.
       if (this.sideBusy || this.bandBusy || this.glowBusy) {
         const stageTick = this.frame?.perch?.frameMs ?? this.frame?.band?.frameMs;
-        const wait = this.glowBusy ? 40 : this.frame?.motion === false ? 100 : this.sideBusy ? 80 : stageTick ?? 80;
+        const streamingActive = performance.now() - this.lastStreamAt < STREAM_ACTIVE_WINDOW_MS;
+        const throttledStage = streamingActive ? Math.max(STREAM_THEATER_MS, stageTick ?? 100) : stageTick ?? 80;
+        const wait = this.glowBusy ? 40 : this.frame?.motion === false ? 100 : this.sideBusy ? 80 : throttledStage;
         this.animationTimer = setTimeout(() => {this.animationTimer = undefined; this.flush();}, wait);
         this.animationTimer.unref?.();
         return;
@@ -531,17 +546,60 @@ export class TerminalPlane {
       const run = runs.find(run => x < run.end);
       return run ? run.bg : fillBg;
     };
-    const perch = frame.perch?.animate(this.clock, frame.motion !== false, backgroundAt);
-    const perchCells = new Map((perch?.cells ?? []).map(({x, y, ...cell}) =>
-      [`${y}:${x}`, {x, y, text: cell.text, style: styleOf(cell, palette.fg, fillBg)}]));
-    const perchReady = (perch?.sprites ?? []).flatMap(spot => {
-      const owner = spriteOwner(spot);
-      const data = imageGraphics.encoded(spot.spec, 'theater-perch:' + owner);
-      if (data !== undefined) return [{spot, data}];
-      const before = cachedPose(spot, this.perchSprites);
-      const old = before && imageGraphics.cached(before.spec);
-      return before && old !== undefined ? [{spot: before, data: old}] : [];
-    });
+    const streamingActive = performance.now() - this.lastStreamAt < STREAM_ACTIVE_WINDOW_MS;
+    const minPerchGap = frame.perch
+      ? Math.max(STREAM_THEATER_MS, frame.perch.frameMs ?? 100)
+      : 0;
+    const halfblockUnderlayDirty = this.perchCells.size > 0 && (scrolled !== 0 || !same || [...this.perchCells.values()].some(cell =>
+      cell.y < lines.length && (lines[cell.y] !== shifted[cell.y] || forced.has(cell.y))));
+    const reusePerch = Boolean(
+      streamingActive &&
+      frame.perch &&
+      frame.perch === this.lastPerchRef &&
+      !this.perchInkDirty &&
+      !this.perchPendingEncode &&
+      !halfblockUnderlayDirty &&
+      this.clock - this.lastPerchAt < minPerchGap,
+    );
+    let perchCells: Map<string, PaintedCell>;
+    let perchReady: {spot: Placed; data: string}[];
+    let perchBusy: boolean;
+    if (!frame.perch) {
+      perchCells = new Map();
+      perchReady = [];
+      perchBusy = false;
+      this.lastPerchRef = undefined;
+      this.lastPerchAt = -Infinity;
+      this.perchPendingEncode = false;
+      this.perchReadyCache = [];
+      this.lastPerchBusy = false;
+    } else if (reusePerch) {
+      perchCells = this.perchCells;
+      perchReady = this.perchReadyCache;
+      perchBusy = this.lastPerchBusy;
+    } else {
+      const perchStart = perf.active ? performance.now() : 0;
+      const perch = frame.perch.animate(this.clock, frame.motion !== false, backgroundAt);
+      if (perf.active) perf.recordRender('theater_perch', performance.now() - perchStart);
+      perchCells = new Map((perch.cells ?? []).map(({x, y, ...cell}) =>
+        [`${y}:${x}`, {x, y, text: cell.text, style: styleOf(cell, palette.fg, fillBg)}]));
+      let pendingEncode = false;
+      perchReady = (perch.sprites ?? []).flatMap(spot => {
+        const owner = spriteOwner(spot);
+        const data = imageGraphics.encoded(spot.spec, 'theater-perch:' + owner);
+        if (data !== undefined) return [{spot, data}];
+        pendingEncode = true;
+        const before = cachedPose(spot, this.perchSprites);
+        const old = before && imageGraphics.cached(before.spec);
+        return before && old !== undefined ? [{spot: before, data: old}] : [];
+      });
+      perchBusy = perch.busy;
+      this.lastPerchRef = frame.perch;
+      this.lastPerchAt = this.clock;
+      this.perchPendingEncode = pendingEncode;
+      this.perchReadyCache = perchReady;
+      this.lastPerchBusy = perchBusy;
+    }
     const perchSprites = perchReady.map(({spot}) => spot);
     // Restoring the text first erases the opaque pixels from the old pose and any departed labels.
     // The terminal scroll operation may have carried old overlays with the text.
@@ -608,7 +666,7 @@ export class TerminalPlane {
       for (const y of spriteRows(want)) repainted.add(y);
     }
     this.shown = kept;
-    this.bandBusy = perch?.busy ?? false;
+    this.bandBusy = perchBusy;
     if (band) this.paintBand(band, frame.motion !== false, chunks);
     const rule = frame.perch?.rule ?? previous?.perch?.rule;
     if (rule && rule.y === frame.height && forced.has(rule.y)) {
@@ -633,7 +691,9 @@ export class TerminalPlane {
       // DEC save/restore preserves Ink's composer cursor (including pending wrap); margins are always reset.
       this.write('\x1b[?2026h\x1b7' + chunks.join('') + reset + '\x1b8\x1b[?2026l');
       this.lastPaint = performance.now();
-      this.onFrame?.({renderTime: performance.now() - began, scrolled, paintedRows});
+      const renderTime = performance.now() - began;
+      if (perf.active) perf.recordRender('plane_flush', renderTime, {paintedRows, scrolled});
+      this.onFrame?.({renderTime, scrolled, paintedRows});
     }
     this.armAnimation();
   }
