@@ -1,8 +1,10 @@
+import {performance} from 'node:perf_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import {ProviderError, isProviderInterruption, retryDiagnostic} from '../providers/http.js';
 import type {Delta, ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
 import {extractNarration} from '../runtime/narration.js';
+import {perf} from '../runtime/perf.js';
 import {FINGERPRINT_VERSION, appendFingerprint} from '../providers/fingerprint.js';
 import type {ReadyRequest} from './request.js';
 import type {AgentRun} from './run.js';
@@ -111,7 +113,12 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
           });
           if (kind === 'text') textId = id;
         }
+        const chunkStart = perf.active ? performance.now() : 0;
         options.store.appendMessage(id, delta.text);
+        if (perf.active) {
+          const chunkEnd = performance.now();
+          perf.recordStreamChunk(run.context.ownerId + ':' + kind, chunkEnd - chunkStart, delta.text.length, chunkEnd);
+        }
       }, run.context.signal);
       endDraft('completed');
       // Calls written as text become real calls and repeated runtime text leaves the reply, before anything is shown as the reply or delivered.

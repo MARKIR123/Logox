@@ -1,6 +1,7 @@
-import {createContext, type ReactNode} from 'react';
+import {createContext, Profiler, type ReactNode} from 'react';
 import {Writable} from 'node:stream';
 import {render, type Instance, type RenderOptions} from 'ink';
+import {perf} from '../../runtime/perf.js';
 import {TerminalPlane, type PlaneMetrics} from './terminal-plane.js';
 
 export const TerminalPlaneContext = createContext<TerminalPlane | null>(null);
@@ -62,11 +63,27 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
   }();
   const resize = () => {resized = true; plane.hide(); output.emit('resize');};
   terminal.on('resize', resize);
+  const stopPerf = perf.acquireMonitor();
   let cleaned = false;
-  const cleanup = () => {if (cleaned) return; cleaned = true; plane.dispose(); terminal.removeListener('resize', resize);};
-  const wrap = (content: ReactNode) => <TerminalPlaneContext.Provider value={plane}>{content}</TerminalPlaneContext.Provider>;
+  const cleanup = () => {if (cleaned) return; cleaned = true; stopPerf(); plane.dispose(); terminal.removeListener('resize', resize);};
+  const wrap = (content: ReactNode) => {
+    const provided = <TerminalPlaneContext.Provider value={plane}>{content}</TerminalPlaneContext.Provider>;
+    return perf.active
+      ? <Profiler id="terminal" onRender={(_id, phase, actualDuration) => perf.recordRender('react_commit', actualDuration, {phase})}>{provided}</Profiler>
+      : provided;
+  };
   let ink: Instance;
-  try {ink = render(wrap(node), {...options, stdout: output});}
+  try {
+    const onRender = options.onRender;
+    ink = render(wrap(node), {
+      ...options,
+      stdout: output,
+      ...(perf.active || onRender ? {onRender: metrics => {
+        if (perf.active) perf.recordRender('ink_render', metrics.renderTime);
+        onRender?.(metrics);
+      }} : {}),
+    });
+  }
   catch (error) {cleanup(); throw error;}
   const exited = ink.waitUntilExit().finally(() => {cleanup(); output.destroy();});
   // Consumers may use unmount without awaiting exit; detach immediately in that case as well.
