@@ -12,6 +12,8 @@ export interface ToolResult {
   images?: ImageBlock[] | undefined;
   /** Workspace files a foreground Shell command changed (`ShellTool/workspace-diff.ts`), workspace-relative with `/`. */
   changedFiles?: readonly string[] | undefined;
+  /** Full plan outline after a Plan mutation, carried for the timeline card while the model keeps the compact result text. */
+  planOutline?: string | undefined;
 }
 
 export const toolAliases = {

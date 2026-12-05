@@ -41,6 +41,7 @@ import {
   executeCancelActor,
   planSchema,
   executePlan,
+  formatToolValidationError,
   canonicalToolName,
 } from '../tools/index.js';
 import type {PlanBoard} from '../store/plans.js';
@@ -256,7 +257,11 @@ export class ActorServices {
       );
       if (!matchedTool) throw new Error('Actor is not allowed to run this tool');
       const input: unknown = normalizeToolInput(canonical, JSON.parse(call.arguments));
-      z.fromJSONSchema(matchedTool.parameters).parse(input);
+      const checked = z.fromJSONSchema(matchedTool.parameters).safeParse(input);
+      if (!checked.success) {
+        const plain = formatToolValidationError(canonical, checked.error.issues, input);
+        return {text: plain ?? checked.error.message, isError: true};
+      }
       if (canonical !== 'CraftActor' && this.options.authorize && !await this.options.authorize(call, context)) return {text: 'Actor action was not permitted; find another approach.', isError: true, disposition: 'denied'};
       if (canonical !== 'CraftActor') context.startTool?.();
       if (canonical === 'Actor') {
@@ -490,7 +495,11 @@ export class ActorServices {
           memo: this.listActorsMemo,
         });
       }
-      if (canonical === 'Plan') return executePlan(planSchema.parse(input), {caller: context.ownerId, board: this.options.plans});
+      if (canonical === 'Plan') {
+        const parsedPlan = planSchema.safeParse(input);
+        if (!parsedPlan.success) return {text: formatToolValidationError('Plan', parsedPlan.error.issues, input) ?? parsedPlan.error.message, isError: true};
+        return executePlan(parsedPlan.data, {caller: context.ownerId, board: this.options.plans});
+      }
       if (canonical === 'CancelActor') {
         const cancelArgs = cancelActorSchema.parse(input);
         return executeCancelActor(cancelArgs, {

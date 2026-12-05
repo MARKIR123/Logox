@@ -34,8 +34,14 @@ export const planCannotAccept = (id: string, parent: string | undefined, parentO
 export const planAbandonedNode = (id: string) => `Node ${id} is abandoned. Fix: reopen it first with {"op":"reopen","id":"${id}"}.`;
 export const planRemoveRunning = (id: string, active: readonly string[]) =>
   `Node ${id} has linked work in progress (${active.join(', ')}). Fix: stop that work first (CancelActor for an actor task), then remove the node; or abandon it once the work ended.`;
-export const planUnknownAfter = (id: string, ref: string) =>
-  `Node ${id} waits for unknown node "${ref}". Fix: after takes node ids of this plan (for example "1.1").`;
+export const planUnknownAfter = (id: string, ref: string, known: readonly string[] = []) =>
+  known.length
+    ? `Node ${id} waits for unknown node "${ref}". Fix: use a node id or sibling title of this plan (${known.slice(0, 12).join(', ')}${known.length > 12 ? ', ...' : ''}).`
+    : `Node ${id} waits for unknown node "${ref}". Fix: after takes node ids of this plan (for example "1.1").`;
+export const planAmbiguousAfter = (id: string, ref: string, matches: readonly string[], known: readonly string[]) =>
+  `Node ${id} waits for "${ref}", which matches more than one node (${matches.slice(0, 6).join(', ')}). Fix: use an exact node id or a more specific title (valid: ${known.slice(0, 12).join(', ')}${known.length > 12 ? ', ...' : ''}).`;
+export const planAddAmbiguousFields = (fields: readonly string[], count: number) =>
+  `Plan op "add" has ${count} nodes and op-level ${fields.join(', ')}. Fix: put ${fields.join(', ')} inside each node in nodes instead of at the top of the op.`;
 export const planAfterSelf = (id: string) => `Node ${id} cannot wait for itself. Fix: remove it from after.`;
 export const planAfterCycle = (path: readonly string[]) =>
   `after would make nodes wait for each other (${path.join(' -> ')}). Fix: drop one of these dependencies.`;

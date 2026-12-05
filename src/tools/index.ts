@@ -53,7 +53,7 @@ import {listActorsSchema, executeListActors, type ListActorsArgs} from './coordi
 import {LIST_ACTORS_DESCRIPTION, LIST_ACTORS_TOOL_NAME} from './coordination/ListActorsTool/prompt.js';
 import {cancelActorSchema, executeCancelActor, type CancelActorArgs} from './orchestration/CancelActorTool/CancelActorTool.js';
 import {CANCEL_ACTOR_DESCRIPTION, CANCEL_ACTOR_TOOL_NAME} from './orchestration/CancelActorTool/prompt.js';
-import {planSchema, executePlan, type PlanArgs} from './coordination/PlanTool/PlanTool.js';
+import {planSchema, executePlan, formatPlanValidationError, type PlanArgs} from './coordination/PlanTool/PlanTool.js';
 import {normalizeToolInput} from './normalize.js';
 import {PLAN_DESCRIPTION, PLAN_TOOL_NAME} from './coordination/PlanTool/prompt.js';
 import {loadToolsSchema} from './protocol/LoadToolsTool/LoadToolsTool.js';
@@ -183,7 +183,12 @@ export const toolDefinitions: readonly ToolDefinition[] = (
   parameters: z.toJSONSchema(schemas[name]),
 }));
 
-export function validateToolCall(call: ToolCall): {valid: true; data: unknown} | {valid: false; error: string} {
+export function formatToolValidationError(tool: string, issues: readonly z.ZodIssue[], input?: unknown): string | undefined {
+  if ((canonicalToolName(tool) ?? tool) === 'Plan') return formatPlanValidationError(issues, input);
+  return undefined;
+}
+
+export function validateToolCall(call: ToolCall): {valid: true; data: unknown} | {valid: false; error: string; plain?: true} {
   const canonical = canonicalToolName(call.name);
   if (!canonical || !Object.hasOwn(schemas, canonical)) {
     return {valid: false, error: `Unknown tool: ${call.name}. Available tools: ${Object.keys(schemas).join(', ')}`};
@@ -209,8 +214,11 @@ export function validateToolCall(call: ToolCall): {valid: true; data: unknown} |
     }
   }
   const toolName = canonical as ToolName;
-  const result = schemas[toolName].safeParse(toolName === 'Automa' ? normalizeAutomaInput(args) : normalizeToolInput(toolName, args));
+  const normalized = toolName === 'Automa' ? normalizeAutomaInput(args) : normalizeToolInput(toolName, args);
+  const result = schemas[toolName].safeParse(normalized);
   if (result.success) return {valid: true, data: result.data};
+  const plain = formatToolValidationError(toolName, result.error.issues, normalized);
+  if (plain) return {valid: false, error: plain, plain: true};
 
   const missingParams = result.error.issues
     .filter((issue: z.ZodIssue) => issue.code === 'invalid_type' && (issue.message.includes('required') || (issue as unknown as {received?: string}).received === 'undefined'))

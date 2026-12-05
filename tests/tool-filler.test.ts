@@ -4,7 +4,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PlanBoard} from '../src/store/plans.js';
-import {executePlan, PLAN_OP_FIELDS, type PlanArgs} from '../src/tools/coordination/PlanTool/PlanTool.js';
+import {executePlan, normalizePlanInput, PLAN_OP_FIELDS, type PlanArgs} from '../src/tools/coordination/PlanTool/PlanTool.js';
 import {normalizeToolInput} from '../src/tools/normalize.js';
 import {dropEmpty, onlyFields} from '../src/tools/filler.js';
 import {normalizeAutomaInput} from '../src/tools/orchestration/AutomaTool/AutomaTool.js';
@@ -43,7 +43,7 @@ test('filler on every op type is ignored, whatever the placeholder', async () =>
   await withBoard(async board => {
     assert.equal((await plan(board, {op: 'create', title: 'Work', nodes: [{title: 'One', owner: 'kalon'}, {title: 'Two', owner: 'techne'}], ...FILLER})).isError, false);
     const steps: Record<string, unknown>[] = [
-      {op: 'add', parent: '1', nodes: [{title: 'Child', owner: 'kalon', after: [], acceptance: [], nodes: []}], id: 'x', owner: 'x', title: '', note: 'x', evidence: ['x'], after: ['x'], acceptance: ['x']},
+      {op: 'add', parent: '1', nodes: [{title: 'Child', owner: 'kalon', after: [], acceptance: [], nodes: []}], id: 'x', owner: 'x', title: '', note: 'x', evidence: ['x'], after: [], acceptance: []},
       {op: 'update', id: '2', title: 'Two renamed', parent: 'x', nodes: [], evidence: ['x'], owner: '', after: [], acceptance: [], note: ''},
       {op: 'accept', id: '1.1', evidence: ['it works'], parent: 'x', title: 'x', owner: 'x', nodes: [{title: 'x'}], note: 'x', after: ['x'], acceptance: ['x']},
       {op: 'reopen', id: '1.1', parent: 'x', title: 'x', owner: 'x', evidence: ['x'], note: 'x', nodes: []},
@@ -132,4 +132,130 @@ test('audited tools accept filler for fields they do not use', () => {
 test('validateToolCall applies the same normalisation', () => {
   const check = validateToolCall({id: 'c', name: 'Actor', arguments: JSON.stringify({tasks: [{ownerId: 'techne', prompt: 'do it', owns: [], node: ''}], resumeBatch: ''})});
   assert.equal(check.valid, true);
+});
+
+test('Plan lenient input regressions: the four v17 refused shapes all apply as intended without dropping op-level fields', async () => {
+  // 1. create with title-fragment `after`
+  await withBoard(async board => {
+    const createCall = {
+      op: 'create',
+      title: '鹈鹕骑车 SVG 动画（单文件 HTML）',
+      nodes: [
+        {title: '场景美术：鹈鹕与自行车静态 SVG 编排', owner: 'kalon', acceptance: ['清晰剪影']},
+        {title: '动画引擎：滚动、踏频、IK 与视差', owner: 'techne', after: ['美术'], acceptance: ['单 rAF 同步']},
+        {title: '独立审计与缺陷分级', owner: 'aletheia', after: ['引擎'], acceptance: ['缺陷分级']},
+      ],
+    };
+    assert.deepEqual(normalizePlanInput(normalizePlanInput(createCall)), normalizePlanInput(createCall), 'idempotent');
+    const created = await plan(board, createCall);
+    assert.equal(created.isError, false, created.text);
+    const active = board.active()!;
+    assert.deepEqual(active.nodes.find(n => n.id === '2')!.after, ['1']);
+    assert.deepEqual(active.nodes.find(n => n.id === '3')!.after, ['2']);
+
+    // 2. ops items with no `op` (and bare top-level `op: "add"`), plus flat `title/owner/after/acceptance`
+    const call2 = {
+      op: 'add',
+      ops: [
+        {title: '角色辨识度定向返工', owner: 'kalon', after: ['1'], acceptance: ['60% 可读']},
+        {title: '动效回归与速度线修正', owner: 'techne', after: ['1', '4'], acceptance: ['运动连贯']},
+        {title: '返工面复查', owner: 'aletheia', after: ['4', '5'], acceptance: ['交付结论']},
+      ],
+    };
+    assert.deepEqual(normalizePlanInput(normalizePlanInput(call2)), normalizePlanInput(call2), 'call2 idempotent');
+    const added2 = await plan(board, call2);
+    assert.equal(added2.isError, false, added2.text);
+    assert.equal(board.active()!.nodes.length, 6);
+    assert.equal(board.active()!.nodes.find(n => n.id === '4')!.owner, 'kalon');
+    assert.deepEqual(board.active()!.nodes.find(n => n.id === '5')!.after, ['1', '4']);
+    assert.deepEqual(board.active()!.nodes.find(n => n.id === '6')!.acceptance, ['交付结论']);
+  });
+
+  // 2b. ops items without `op` and with NO top-level `op`
+  await withBoard(async board => {
+    await plan(board, {op: 'create', title: 'P', nodes: [{title: 'Art', owner: 'kalon'}]});
+    const callNoOp = {
+      ops: [
+        {title: 'Rework art', owner: 'kalon', after: ['1'], acceptance: ['sharp silhouette']},
+        {title: 'Verify rework', owner: 'aletheia', after: ['Rework'], acceptance: ['shippable']},
+      ],
+    };
+    assert.deepEqual(normalizePlanInput(normalizePlanInput(callNoOp)), normalizePlanInput(callNoOp), 'idempotent');
+    const res = await plan(board, callNoOp);
+    assert.equal(res.isError, false, res.text);
+    const active = board.active()!;
+    assert.deepEqual(active.nodes.find(n => n.id === '2')!.after, ['1']);
+    assert.deepEqual(active.nodes.find(n => n.id === '3')!.after, ['2']);
+    assert.deepEqual(active.nodes.find(n => n.id === '3')!.acceptance, ['shippable']);
+  });
+
+  // 3. flat `{op: "add", title, owner, after, acceptance}` (no `nodes`)
+  await withBoard(async board => {
+    await plan(board, {op: 'create', title: 'P', nodes: [{title: 'First', owner: 'kalon'}]});
+    const flatAdd = {
+      ops: [
+        {op: 'add', title: 'Second', owner: 'techne', after: ['1'], acceptance: ['smooth motion']},
+        {op: 'add', title: 'Third', owner: 'aletheia', after: ['2'], acceptance: ['looks right']},
+      ],
+    };
+    assert.deepEqual(normalizePlanInput(normalizePlanInput(flatAdd)), normalizePlanInput(flatAdd), 'flatAdd idempotent');
+    const res = await plan(board, flatAdd);
+    assert.equal(res.isError, false, res.text);
+    const active = board.active()!;
+    assert.equal(active.nodes.find(n => n.id === '2')!.owner, 'techne');
+    assert.deepEqual(active.nodes.find(n => n.id === '2')!.after, ['1']);
+    assert.deepEqual(active.nodes.find(n => n.id === '2')!.acceptance, ['smooth motion']);
+    assert.deepEqual(active.nodes.find(n => n.id === '3')!.after, ['2']);
+  });
+
+  // 4. mixed `{op: "add", nodes: [{title}], owner, after, acceptance}` merges op-level fields without dropping them; node's own value wins
+  await withBoard(async board => {
+    await plan(board, {op: 'create', title: 'P', nodes: [{title: 'Base', owner: 'kalon'}]});
+    const mixed = {
+      ops: [
+        {op: 'add', nodes: [{title: 'Rework'}], owner: 'kalon', after: ['1'], acceptance: ['clean outline']},
+        {op: 'add', nodes: [{title: 'Override', owner: 'aletheia'}], owner: 'techne', after: ['2'], acceptance: ['verified']},
+      ],
+    };
+    assert.deepEqual(normalizePlanInput(normalizePlanInput(mixed)), normalizePlanInput(mixed), 'mixed idempotent');
+    const res = await plan(board, mixed);
+    assert.equal(res.isError, false, res.text);
+    const active = board.active()!;
+    assert.equal(active.nodes.find(n => n.id === '2')!.owner, 'kalon');
+    assert.deepEqual(active.nodes.find(n => n.id === '2')!.after, ['1']);
+    assert.deepEqual(active.nodes.find(n => n.id === '2')!.acceptance, ['clean outline']);
+    assert.equal(active.nodes.find(n => n.id === '3')!.owner, 'aletheia', 'node own owner wins over op-level owner');
+    assert.deepEqual(active.nodes.find(n => n.id === '3')!.after, ['2']);
+    assert.deepEqual(active.nodes.find(n => n.id === '3')!.acceptance, ['verified']);
+
+    // Multi-node `add` with op-level node fields is refused with a clear fix (never silently dropped)
+    const multiMixed = await plan(board, {
+      op: 'add',
+      nodes: [{title: 'One'}, {title: 'Two'}],
+      owner: 'techne',
+      after: ['1'],
+    });
+    assert.equal(multiMixed.isError, true);
+    assert.match(multiMixed.text, /2 nodes and op-level owner, after/);
+    assert.match(multiMixed.text, /Fix:/);
+  });
+});
+
+test('Plan schema validation failure returns one plain sentence plus one minimal example instead of raw Zod text', () => {
+  const cases = [
+    {ops: [{id: '1'}]}, // missing op with id (cannot infer add)
+    {op: 'bogus'}, // invalid op enum
+    {op: 'create', title: 'T', nodes: [{owner: 'techne'}]}, // node missing title
+    {op: 'create', title: 'T', nodes: [{title: 'A', after: '1'}]}, // after not array
+    {op: 'create', title: 'T', nodes: 'not-a-list'}, // nodes not array
+    {foo: 'bar'}, // unknown key without op
+  ];
+  for (const args of cases) {
+    const check = validateToolCall({id: 'c', name: 'Plan', arguments: JSON.stringify(args)});
+    assert.equal(check.valid, false, JSON.stringify(args));
+    if (check.valid) continue;
+    assert.match(check.error, /Example: \{/, check.error);
+    assert.doesNotMatch(check.error, /Parameter validation failed|Invalid option|expected one of|Unrecognized key|ops\.0\.op/, check.error);
+    assert.ok(!check.error.includes('\n'), 'single-line plain refusal: ' + check.error);
+  }
 });

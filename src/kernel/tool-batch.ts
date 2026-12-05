@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import type {ModelMessage, ModelRequest, ModelTurn, Provider, ToolCall} from '../runtime/messages.js';
 import {modelKey} from '../context/cost.js';
 import type {Step} from '../runtime/contracts.js';
-import {validateToolCall, canonicalToolName, type ToolResult} from '../tools/tools.js';
+import {validateToolCall, formatToolValidationError, canonicalToolName, type ToolResult} from '../tools/tools.js';
 import {extractDiscoveredToolNames, resolveToolLoad} from '../tools/discovery.js';
 import {loadToolsSchema} from '../tools/protocol/LoadToolsTool/LoadToolsTool.js';
 import {diagnoseToolError} from '../tools/diagnostics.js';
@@ -59,17 +59,19 @@ function observationOnly(run: AgentRun, call: ToolCall): boolean {
   return isReadOnlyTool(call.name) && !run.options.extraTools?.some(tool => tool.name.toLowerCase() === call.name.toLowerCase());
 }
 
+interface SchemaError {readonly text: string; readonly plain?: true}
+
 /** Availability and argument checks for a complete batch; the message per call id is the reason it cannot run. */
-async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly ToolCall[]): Promise<Map<string, string>> {
+async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly ToolCall[]): Promise<Map<string, SchemaError>> {
   const {options} = run;
-  const schemaErrors = new Map<string, string>();
+  const schemaErrors = new Map<string, SchemaError>();
   const current = options.requestBase ? await options.requestBase(run.context, {capabilities: ready.assembly.capabilities, history: run.messages}) : ready.instruction;
   for (const call of calls) {
     const canonical = canonicalToolName(call.name);
     const eligible = current.pool?.some(item => item.definition.name.toLowerCase() === (canonical ?? call.name).toLowerCase()) ?? true;
     const callableNow = current.tools.some(tool => tool.name.toLowerCase() === (canonical ?? call.name).toLowerCase());
     if (!eligible || !callableNow) {
-      schemaErrors.set(call.id, 'Tool is no longer available for this actor: ' + call.name);
+      schemaErrors.set(call.id, {text: 'Tool is no longer available for this actor: ' + call.name});
       continue;
     }
     const toolMatch = ready.base.tools.find(tool =>
@@ -77,7 +79,7 @@ async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly
       (canonical && canonicalToolName(tool.name) === canonical)
     );
     if (!toolMatch) {
-      schemaErrors.set(call.id, 'Unknown tool: ' + call.name + '. Available tools: ' + ready.base.tools.map(t => t.name).join(', '));
+      schemaErrors.set(call.id, {text: 'Unknown tool: ' + call.name + '. Available tools: ' + ready.base.tools.map(t => t.name).join(', ')});
       continue;
     }
     const extra = options.extraTools?.find(tool =>
@@ -89,18 +91,21 @@ async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly
       if (extra) {
         const check = z.fromJSONSchema(extra.parameters).safeParse(args);
         if (!check.success) {
-          schemaErrors.set(call.id, check.error.issues.map(i => `${i.path.join('.') || 'arguments'}: ${i.message}`).join('; ') + ' (argument validation failed)');
+          const plain = formatToolValidationError(canonical ?? call.name, check.error.issues, args);
+          schemaErrors.set(call.id, plain
+            ? {text: plain, plain: true}
+            : {text: check.error.issues.map(i => `${i.path.join('.') || 'arguments'}: ${i.message}`).join('; ') + ' (argument validation failed)'});
           continue;
         }
       } else {
         const check = validateToolCall(call);
         if (!check.valid) {
-          schemaErrors.set(call.id, check.error);
+          schemaErrors.set(call.id, {text: check.error, ...(check.plain ? {plain: true as const} : {})});
           continue;
         }
       }
     } catch (e) {
-      schemaErrors.set(call.id, e instanceof Error ? e.message : String(e));
+      schemaErrors.set(call.id, {text: e instanceof Error ? e.message : String(e)});
       continue;
     }
   }
@@ -118,11 +123,11 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   const {instruction} = ready;
   const refusal = instruction.refuseTools;
   const calls = turn.message.toolCalls ?? [];
-  const schemaErrors = !truncated ? await validateBatch(run, ready, calls) : new Map<string, string>();
+  const schemaErrors = !truncated ? await validateBatch(run, ready, calls) : new Map<string, SchemaError>();
   const voidBatch = schemaErrors.size > 0 && calls.some(call => !observationOnly(run, call));
   if (truncated) options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: 'Tool arguments were incomplete and this batch was not executed; switch to smaller, complete calls.'}});
   else if (schemaErrors.size) options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: 'Tool argument validation failed; ' +
-    (voidBatch ? 'the whole batch was not executed: ' : 'the other read-only calls ran: ') + [...schemaErrors.values()][0]}});
+    (voidBatch ? 'the whole batch was not executed: ' : 'the other read-only calls ran: ') + [...schemaErrors.values()][0]!.text}});
   const reasoning = turn.message.reasoning || options.store.getSnapshot().messages.find(message => message.id === thinkingId)?.text;
   const stored: Extract<ModelMessage, {role: 'assistant'}> = truncated ? {...turn.message, toolsExcluded: true, ...(reasoning ? {reasoning} : {})} : {...turn.message, ...(reasoning ? {reasoning} : {})};
   await run.persist(stored, steps.get(thinkingId));
@@ -141,9 +146,12 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
       if (refusal && !truncated) return {text: refusal, isError: true, disposition: 'error'};
       if (truncated) return {text: NOT_EXECUTED_TEXT, isError: true};
       const invalid = schemaErrors.get(call.id);
-      if (invalid) return {text: 'Parameter validation failed for tool `' + call.name + '`: ' + invalid + (voidBatch
-        ? '. To prevent partial side effects, the whole batch was not executed. Fix the arguments and reissue.'
-        : '. The other read-only calls in this batch ran; fix the arguments and reissue only this call.'), isError: true, disposition: 'error'};
+      if (invalid) {
+        if (invalid.plain) return {text: invalid.text, isError: true, disposition: 'error'};
+        return {text: 'Parameter validation failed for tool `' + call.name + '`: ' + invalid.text + (voidBatch
+          ? '. To prevent partial side effects, the whole batch was not executed. Fix the arguments and reissue.'
+          : '. The other read-only calls in this batch ran; fix the arguments and reissue only this call.'), isError: true, disposition: 'error'};
+      }
       if (voidBatch) return {text: 'Parameter validation failed for another tool in the same batch; to prevent partial side effects, this tool was not executed. Fix the arguments and reissue complete calls.', isError: true, disposition: 'error'};
       context.signal.throwIfAborted();
       context.report('Running tool', call.name);
@@ -202,7 +210,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
               directorWaiting: run.directorWaiting(),
               automaOffered: instruction.tools.some(tool => tool.name === AUTOMA_TOOL_NAME)});
             steps.finish(id, context.signal.aborted ? 'cancelled' : result.isError ? 'failed' : 'completed', call.name + '\n' + result.text,
-              result.isError ? result.disposition ?? 'error' : undefined);
+              result.isError ? result.disposition ?? 'error' : undefined, result.planOutline);
             if (note) automaNote = note;
             return result;
           } catch (error) {

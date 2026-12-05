@@ -245,3 +245,57 @@ test('the change feed lists only what others changed and ignores progress that i
   const lines = planChanges(derived(crowd), seen);
   assert.equal(lines.length, 21); assert.match(lines.at(-1)!, /^\.\.\. and 4 more changed nodes\.$/);
 });
+
+test('after in create and add resolves sibling titles (exact, else unique substring) and lists valid ids with titles on error', () => {
+  // Exact title and unique substring in create
+  const created = ok(applyPlanOp(undefined, {
+    op: 'create',
+    title: 'Pelican ride',
+    nodes: [
+      {title: '场景美术：鹈鹕与自行车', owner: 'kalon'},
+      {title: '动画引擎：IK 与视差', owner: 'techne', after: ['美术']},
+      {title: '独立审计', owner: 'aletheia', after: ['动画引擎：IK 与视差']},
+    ],
+  }, 'logox', env()));
+  assert.deepEqual(created.nodes.find(n => n.id === '2')!.after, ['1']);
+  assert.deepEqual(created.nodes.find(n => n.id === '3')!.after, ['2']);
+
+  // Title resolution across added siblings and existing nodes in add
+  const extended = ok(applyPlanOp(created, {
+    op: 'add',
+    nodes: [
+      {title: '角色返工', owner: 'kalon', after: ['场景美术']},
+      {title: '动效回归', owner: 'techne', after: ['角色返工']},
+    ],
+  }, 'logox', env()));
+  assert.deepEqual(extended.nodes.find(n => n.id === '4')!.after, ['1']);
+  assert.deepEqual(extended.nodes.find(n => n.id === '5')!.after, ['4']);
+
+  // Ambiguous substring stays an error naming matches and valid ids with titles
+  const ambiguous = refused(applyPlanOp(undefined, {
+    op: 'create',
+    title: 'Art',
+    nodes: [
+      {title: 'Scene art', owner: 'kalon'},
+      {title: 'Character art', owner: 'kalon'},
+      {title: 'Animate', owner: 'techne', after: ['art']},
+    ],
+  }, 'logox', env()));
+  assert.match(ambiguous, /matches more than one node/);
+  assert.match(ambiguous, /1 "Scene art"/);
+  assert.match(ambiguous, /2 "Character art"/);
+  assert.match(ambiguous, /3 "Animate"/);
+
+  // Unknown reference stays an error listing valid ids with titles
+  const unknown = refused(applyPlanOp(undefined, {
+    op: 'create',
+    title: 'Art',
+    nodes: [
+      {title: 'Scene art', owner: 'kalon'},
+      {title: 'Animate', owner: 'techne', after: ['missing']},
+    ],
+  }, 'logox', env()));
+  assert.match(unknown, /unknown node "missing"/);
+  assert.match(unknown, /1 "Scene art"/);
+  assert.match(unknown, /2 "Animate"/);
+});

@@ -131,12 +131,15 @@ export function settlePlan(plan: Plan): Plan {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------- applying ops
+const validNodeLabels = (nodes: readonly PlanNode[]) => sortNodes(nodes).map(node => `${node.id} "${node.title}"`);
+
 /** `after` entries must name nodes of the plan, never the node itself, and never form a cycle. */
 function checkAfter(nodes: readonly PlanNode[]): string | undefined {
   const ids = new Set(nodes.map(node => node.id));
+  const valid = validNodeLabels(nodes);
   for (const node of nodes) for (const ref of node.after) {
     if (ref === node.id) return text.planAfterSelf(node.id);
-    if (!ids.has(ref)) return text.planUnknownAfter(node.id, ref);
+    if (!ids.has(ref)) return text.planUnknownAfter(node.id, ref, valid);
   }
   const state = new Map<string, 1 | 2>();
   const visit = (id: string, path: string[]): string | undefined => {
@@ -149,6 +152,44 @@ function checkAfter(nodes: readonly PlanNode[]): string | undefined {
   };
   for (const node of nodes) {const found = visit(node.id, []); if (found) return found;}
   return undefined;
+}
+
+/** Resolves title-based `after` entries on newly added nodes against all nodes in the plan (exact id, else exact title, else unique substring). */
+function resolveAddedAfter(all: readonly PlanNode[], added: readonly PlanNode[]): {nodes: PlanNode[]; added: PlanNode[]} | string {
+  const byId = new Set(all.map(node => node.id));
+  const valid = validNodeLabels(all);
+  const resolved = new Map<string, readonly string[]>();
+  for (const node of added) {
+    const next: string[] = [];
+    for (const ref of node.after) {
+      if (byId.has(ref)) {
+        if (!next.includes(ref)) next.push(ref);
+        continue;
+      }
+      const others = all.filter(other => other.id !== node.id);
+      const lower = ref.toLowerCase();
+      const exactCase = others.filter(other => other.title === ref);
+      const exact = exactCase.length ? exactCase : others.filter(other => other.title.toLowerCase() === lower);
+      if (exact.length === 1) {
+        if (!next.includes(exact[0]!.id)) next.push(exact[0]!.id);
+        continue;
+      }
+      if (exact.length > 1) return text.planAmbiguousAfter(node.id, ref, exact.map(item => `${item.id} "${item.title}"`), valid);
+      const partial = others.filter(other => other.title.toLowerCase().includes(lower));
+      if (partial.length === 1) {
+        if (!next.includes(partial[0]!.id)) next.push(partial[0]!.id);
+        continue;
+      }
+      if (partial.length > 1) return text.planAmbiguousAfter(node.id, ref, partial.map(item => `${item.id} "${item.title}"`), valid);
+      if (node.title.toLowerCase() === lower) return text.planAfterSelf(node.id);
+      return text.planUnknownAfter(node.id, ref, valid);
+    }
+    resolved.set(node.id, next);
+  }
+  return {
+    nodes: all.map(node => resolved.has(node.id) ? {...node, after: resolved.get(node.id)!} : node),
+    added: added.map(node => ({...node, after: resolved.get(node.id) ?? node.after})),
+  };
 }
 
 /** Adds `items` under `parent` (undefined: top level); returns the new nodes or a refusal. */
@@ -173,8 +214,10 @@ function grow(nodes: readonly PlanNode[], parent: string | undefined, items: rea
   };
   const failed = place(parent, items);
   if (failed) return failed;
-  const bad = checkAfter(all);
-  return bad ?? {nodes: all, added};
+  const resolved = resolveAddedAfter(all, added);
+  if (typeof resolved === 'string') return resolved;
+  const bad = checkAfter(resolved.nodes);
+  return bad ?? resolved;
 }
 
 const label = (node: PlanNode) => `${node.id} ${node.title} (${node.owner})`;

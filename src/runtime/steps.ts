@@ -134,9 +134,9 @@ export class Steps {
     this.stepsCache.set(id, updated);
     this.store.updateMessage(id, {step: updated});
   }
-  finish(id: string, state: 'completed' | 'failed' | 'cancelled', text?: string, disposition?: Step['disposition']): Step {
+  finish(id: string, state: 'completed' | 'failed' | 'cancelled', text?: string, disposition?: Step['disposition'], planOutline?: string): Step {
     const previous = this.get(id), {runningSince: _, waiting: __, drafting: ___, interrupted: ____, briefCheck: _____, ...rest} = previous;
-    const step: Step = {...rest, state, elapsedMs: stepElapsed(previous, this.now()), ...(disposition ? {disposition} : {})};
+    const step: Step = {...rest, state, elapsedMs: stepElapsed(previous, this.now()), ...(disposition ? {disposition} : {}), ...(planOutline ? {planOutline} : {})};
     this.stepsCache.set(id, step);
     try {
       this.store.updateMessage(id, {step, ...(text !== undefined ? {text} : {})});

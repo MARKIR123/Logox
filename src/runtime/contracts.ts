@@ -216,6 +216,8 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   /** A request attempt the connection dropped on and the loop is retrying: it ended `failed`, its row reads `interrupted after <time>`. */
   interrupted: z.boolean().optional(),
   stage: stepStageSchema.optional(), disposition: z.enum(['denied', 'error']).optional(), note: z.string().max(1000).optional(),
+  /** Full plan outline after a Plan call, for the expanded timeline card while the model receives compact text. */
+  planOutline: z.string().optional(),
   groupId: z.string().optional(), groupState: z.enum(['completed', 'failed', 'cancelled']).optional(),
   state: z.enum(['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled']),
   elapsedMs: z.number().nonnegative(), runningSince: z.number().optional(), waiting: z.string().optional()});

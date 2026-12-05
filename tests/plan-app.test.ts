@@ -170,3 +170,24 @@ test('the hub lists a session\'s plans, accepts the person\'s edits as `user`, a
     stop();
   } finally {await hub.shutdown(); await p.close();}
 });
+
+test('Plan schema failure in the full agent loop returns the plain sentence + example instead of raw Zod text', {timeout: 60000}, async () => {
+  const p = await project();
+  const seen: string[] = [];
+  const provider: Provider = {async respond(request) {
+    const results = request.messages.filter(message => message.role === 'tool');
+    if (results.length === 0) return call('Plan', {ops: [{id: '1'}]}, 'plan-bad-schema');
+    seen.push(results.at(-1)!.text);
+    if (results.length === 1) return call('Plan', {op: 'create', title: 'Recovered', nodes: [{title: 'First', owner: 'techne'}]}, 'plan-ok');
+    return reply('Done.');
+  }};
+  const app = await createTestApplication({cwd: p.cwd, resourceOptions: {home: p.cwd, boundary: p.cwd}, config: p.config, env: {}, authPath: join(p.cwd, 'auth.json'), provider, sessionId: 'plan-schema-err'});
+  try {
+    await app.submit('Plan it.');
+    await waitForSnapshot(app.store, snapshot => snapshot.activities.some(activity => activity.ownerId === 'logox') && snapshot.activities.every(activity => ['completed', 'failed', 'cancelled'].includes(activity.status)));
+    assert.ok(seen.length >= 1);
+    assert.match(seen[0]!, /Every item in Plan "ops" needs a valid op/);
+    assert.match(seen[0]!, /Example: \{/);
+    assert.doesNotMatch(seen[0]!, /Parameter validation failed|Invalid option|expected one of|Check the Plan tool schema/);
+  } finally {await app.close(); await p.close();}
+});
