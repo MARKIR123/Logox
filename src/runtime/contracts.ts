@@ -251,6 +251,7 @@ export interface RuntimeSnapshot {
 
 export function immutable<T>(value: T): T {
   if (value !== null && typeof value === 'object') {
+    if (Object.isFrozen(value)) return value;
     for (const child of Object.values(value)) immutable(child);
     Object.freeze(value);
   }

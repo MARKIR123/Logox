@@ -88,9 +88,15 @@ export function createSessionStatus(deps: SessionStatusDeps) {
     sessionUsageRecords: () => [...contexts.sessionMeters(session).values()].flatMap(meter => meter.usageRecords()),
     /** The settling refresh of the subscription list; read at close time because every refresh replaces it. */
     subscriptionsDone: () => subscriptionsDone,
-    revision: () => store.getSnapshot().revision + ':' + statusbar.getSnapshot().revision + ':' + statusTick,
+    revision: () => store.structureRevision + ':' + statusbar.getSnapshot().revision + ':' + statusTick,
     subscribe(listener: () => void) {
-      const stopStore = store.subscribe(() => {if (gitStarted) gitStatus.touch(); listener();}), stopPreferences = statusbar.subscribe(listener);
+      let seenStructure = store.structureRevision;
+      const stopStore = store.subscribe(() => {
+        if (store.structureRevision === seenStructure) return;
+        seenStructure = store.structureRevision;
+        if (gitStarted) gitStatus.touch();
+        listener();
+      }), stopPreferences = statusbar.subscribe(listener);
       statusListeners.add(listener);
       return () => {stopStore(); stopPreferences(); statusListeners.delete(listener);};
     },
