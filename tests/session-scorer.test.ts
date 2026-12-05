@@ -10,6 +10,7 @@ interface Score {
   session: {label: string; others: {id: string}[]; wallMs: number | null};
   roots: {finalReports: number; wakes: number; lateWakes: number; lateWakeReports: number; wallMs: number | null; usage: {input: number} | null}[];
   stages: Record<string, {turns: number; withStage: number; share: number | null; distinct: number | null}>;
+  toolCalls: Record<string, {turns: number; toolTurns: number; calls: number; mean: number | null; meanToolTurn: number | null; single: number; multi: number; multiShare: number | null; max: number; histogram: Record<string, number>}>;
   roundClosing: Record<string, {rounds: number; inline: number; followUp: number; missing: number; legacy: number}>;
   roundSummaries: Record<string, {rounds: number; model: number; runtime: number; failed: number; interrupted: number; reply: number; modelShare: number | null}>;
   failures: {failedTasks: number; emptyReplyFailures: number; modelErrorEvents: number};
@@ -104,6 +105,10 @@ test('scoreSession computes the workflow metrics of a synthetic session', async 
       [{finalReports: 2, wakes: 2, lateWakes: 1, lateWakeReports: 1}]);
     assert.ok((score.roots[0]?.wallMs ?? 0) > 0);
     assert.deepEqual(score.stages['logox'], {turns: 6, withStage: 1, share: 1 / 6, distinct: 1});
+    assert.deepEqual(score.toolCalls['logox'], {turns: 6, toolTurns: 3, calls: 6, mean: 1, meanToolTurn: 2, single: 2, multi: 1, multiShare: 1 / 3, max: 4, histogram: {'0': 3, '1': 2, '4': 1}});
+    assert.deepEqual(score.toolCalls['techne'], {turns: 5, toolTurns: 3, calls: 3, mean: 3 / 5, meanToolTurn: 1, single: 3, multi: 0, multiShare: 0, max: 1, histogram: {'0': 2, '1': 3}});
+    assert.deepEqual(score.toolCalls['kalon'], {turns: 1, toolTurns: 0, calls: 0, mean: 0, meanToolTurn: null, single: 0, multi: 0, multiShare: null, max: 0, histogram: {'0': 1}});
+    assert.deepEqual(score.toolCalls['total'], {turns: 12, toolTurns: 6, calls: 9, mean: 9 / 12, meanToolTurn: 1.5, single: 5, multi: 1, multiShare: 1 / 6, max: 4, histogram: {'0': 6, '1': 5, '4': 1}});
     assert.equal(score.stages['techne']?.withStage, 1);
     assert.equal(score.stages['techne']?.distinct, 2, 'stage history from tasks.json joins the ledger stage');
     assert.deepEqual(score.roundClosing['techne'], {rounds: 1, inline: 0, followUp: 1, missing: 0, legacy: 0});
@@ -145,6 +150,11 @@ test('resolveSession picks the newest session of a .logox directory and renderTa
     const second = scorer.scoreSession(join(sessions, 'old'));
     const table = scorer.renderTable([first, second]);
     assert.match(table, /final reports \(total\)\s+2\s+2/);
+    assert.match(table, /\[Tool calls\]/);
+    assert.match(table, /logox calls\/turn \(tool turns\)\s+1\.00 \(2\.00\)/);
+    assert.match(table, /logox turns 0\/1\/2\+ \(max\)\s+3\/2\/1 of 6 \(max 4\)/);
+    assert.match(table, /kalon calls\/turn \(tool turns\)\s+0\.00 \(n\/a\)/);
+    assert.match(table, /total turns 0\/1\/2\+ \(max\)\s+6\/5\/1 of 12 \(max 4\)/);
     assert.match(table, /tokens in \/ out\s+n\/a\s+n\/a/);
     assert.throws(() => scorer.resolveSession(join(root, 'missing')), /No LOGOX session/);
   } finally {

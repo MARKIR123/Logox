@@ -24,6 +24,9 @@
 //                  coordinationWake). Late wake: a wake whose first ledger record (task time when it has none)
 //                  is after the first final report of that root.
 //   Status line share    Assistant turns of an actor that began with a status line (since the per-reply contract this is a compliance rate; earlier builds asked for two to four per task): a stage (`message.stage` or a `⏵` line in the text) divided by all its assistant turns.
+//   Tool calls     Per actor and in total, from assistant ledger records (`toolCalls.length`): total turns, turns with >=1 call (`toolTurns`),
+//                  total calls, mean calls per assistant turn (`mean`), mean calls per tool-calling turn (`meanToolTurn`), single-call turns (`single`),
+//                  multi-call turns (`multi`, >=2 calls), multi-call share of tool-calling turns (`multiShare`), `max`, and exact `histogram` by call count.
 //   Round closing  Per actor activity (round) that has assistant turns: `inline` = a delivered reply ends with a `<synopsis>` block;
 //                  `followUp` = only the closing follow-up (`memoryOnly`) brought one; `missing` = no synopsis at all (the runtime wrote the
 //                  record); `legacy` = an old session that closed through the retired `_FinishRound` call.
@@ -186,6 +189,30 @@ export function scoreSession(dir, {others = []} = {}) {
     delete entry.names;
   }
   if (!stagesRecorded) missing.push('stage lines: no assistant record has a `stage` or a ⏵ line and tasks.json has no progress.stageHistory (older build)');
+
+  // 2b. Tool calls per assistant turn per actor (and in total).
+  const newToolCalls = () => ({turns: 0, toolTurns: 0, calls: 0, mean: null, meanToolTurn: null, single: 0, multi: 0, multiShare: null, max: 0, histogram: {}});
+  const toolCalls = {};
+  const toolCallsTotal = newToolCalls();
+  for (const message of assistant) {
+    const count = message.toolCalls.length;
+    for (const entry of [toolCalls[message.actor] ??= newToolCalls(), toolCallsTotal]) {
+      entry.turns++;
+      entry.calls += count;
+      if (count > 0) entry.toolTurns++;
+      if (count === 1) entry.single++;
+      else if (count >= 2) entry.multi++;
+      if (count > entry.max) entry.max = count;
+      bump(entry.histogram, String(count));
+    }
+  }
+  for (const entry of [...Object.values(toolCalls), toolCallsTotal]) {
+    entry.mean = rate(entry.calls, entry.turns);
+    entry.meanToolTurn = rate(entry.calls, entry.toolTurns);
+    entry.multiShare = rate(entry.multi, entry.toolTurns);
+    entry.histogram = Object.fromEntries(Object.entries(entry.histogram).sort((a, b) => Number(a[0]) - Number(b[0])));
+  }
+  toolCalls.total = toolCallsTotal;
 
   // 3. Round closing per actor activity.
   const closing = {};
@@ -351,7 +378,7 @@ export function scoreSession(dir, {others = []} = {}) {
     : basename(data) === '.logox' ? basename(dirname(data)) : id.slice(0, 8);
   return {session: {id, project, label: project, dir, wallMs, actors, others}, roots,
     finalReports: {total: sum(roots.map(root => root.finalReports))},
-    stages, roundClosing: closing, roundSummaries, failures, writes, preview, messaging, automa: automaStats, usage, cache, interruptions, missing};
+    stages, toolCalls, roundClosing: closing, roundSummaries, failures, writes, preview, messaging, automa: automaStats, usage, cache, interruptions, missing};
 }
 
 const na = 'n/a';
@@ -382,6 +409,10 @@ export function flatten(score) {
   for (const [actor, entry] of Object.entries(score.stages)) {
     add('Status lines', actor + ' status line share', entry.share === null ? na : pct(entry.share) + ' (' + entry.withStage + '/' + entry.turns + ')');
     add('Status lines', actor + ' distinct lines', num(entry.distinct));
+  }
+  for (const [actor, entry] of Object.entries(score.toolCalls)) {
+    add('Tool calls', actor + ' calls/turn (tool turns)', entry.mean === null ? na : entry.mean.toFixed(2) + ' (' + (entry.meanToolTurn === null ? na : entry.meanToolTurn.toFixed(2)) + ')');
+    add('Tool calls', actor + ' turns 0/1/2+ (max)', [entry.histogram['0'] ?? 0, entry.single, entry.multi].join('/') + ' of ' + entry.turns + ' (max ' + entry.max + ')');
   }
   for (const [actor, entry] of Object.entries(score.roundClosing)) {
     add('Round closing', actor + ' inline/followUp/missing/legacy', [entry.inline, entry.followUp, entry.missing, entry.legacy].join('/') + ' of ' + entry.rounds);
