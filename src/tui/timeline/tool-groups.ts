@@ -20,7 +20,9 @@ export interface ToolGroup {
 }
 /** Consecutive Edit calls (and Write overwrites) of one actor on one file with nothing between them: one `Edit(a.css) ×4` row. */
 export interface EditRun {readonly type: 'edits'; readonly id: string; readonly path: string; readonly messages: readonly Message[]}
-export type TimelineItem = {readonly type: 'message'; readonly message: Message} | ToolGroup | EditRun;
+/** Failed Plan calls followed by a successful Plan call of the same actor (no other tool call in between): one row with `(N retries)`. */
+export interface PlanRun {readonly type: 'plan'; readonly id: string; readonly message: Message; readonly retries: readonly Message[]}
+export type TimelineItem = {readonly type: 'message'; readonly message: Message} | ToolGroup | EditRun | PlanRun;
 
 const categoryOrder: readonly ToolGroupCategory[] = ['search', 'read', 'list', 'browse', 'command'];
 
@@ -220,6 +222,62 @@ function mergeEdits(items: readonly TimelineItem[]): TimelineItem[] {
   return result;
 }
 
+function isPlanMessage(message: Message): boolean {
+  if (message.kind !== 'tool') return false;
+  return messageToolCall(message)?.name.toLowerCase() === 'plan';
+}
+function isPlanFailure(message: Message): boolean {
+  return message.step?.state === 'failed' || message.step?.disposition === 'error';
+}
+function isPlanSuccess(message: Message): boolean {
+  return (message.step?.state === 'completed' || message.step?.state === undefined) && !message.step?.disposition;
+}
+
+/** Folds failed Plan calls into the subsequent successful Plan call of the same actor when no other tool call or user turn intervened. */
+function mergePlanRetries(items: readonly TimelineItem[]): TimelineItem[] {
+  const result: TimelineItem[] = [];
+  let pending: {failures: Message[]; items: TimelineItem[]; ownerId: string; activityId?: string} | undefined;
+  const flush = () => {
+    if (!pending) return;
+    result.push(...pending.items);
+    pending = undefined;
+  };
+  for (const item of items) {
+    if (item.type !== 'message') {flush(); result.push(item); continue;}
+    const msg = item.message;
+    if (isPlanMessage(msg)) {
+      if (pending && pending.ownerId !== msg.ownerId) flush();
+      if (isPlanFailure(msg)) {
+        if (!pending) pending = {failures: [msg], items: [item], ownerId: msg.ownerId, ...(msg.activityId ? {activityId: msg.activityId} : {})};
+        else {pending.failures.push(msg); pending.items.push(item);}
+        continue;
+      }
+      if (isPlanSuccess(msg)) {
+        if (pending) {
+          const failureSet = new Set(pending.failures);
+          for (const held of pending.items) if (held.type !== 'message' || !failureSet.has(held.message)) result.push(held);
+          result.push({type: 'plan', id: msg.id, message: msg, retries: pending.failures});
+          pending = undefined;
+        } else {
+          result.push(item);
+        }
+        continue;
+      }
+      flush(); result.push(item); continue;
+    }
+    if (pending) {
+      if (isNeutral(msg)) {pending.items.push(item); continue;}
+      if (msg.role === 'assistant' && !msg.kind && msg.ownerId === pending.ownerId && (!msg.activityId || !pending.activityId || msg.activityId === pending.activityId)) {
+        pending.items.push(item); continue;
+      }
+      flush();
+    }
+    result.push(item);
+  }
+  flush();
+  return result;
+}
+
 export function groupToolMessages(messages: readonly Message[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const now = Date.now();
@@ -265,7 +323,7 @@ export function groupToolMessages(messages: readonly Message[]): TimelineItem[] 
     emit(message);
   }
   flush();
-  return mergeEdits(items);
+  return mergePlanRetries(mergeEdits(items));
 }
 
 export function summarizeGroup(group: ToolGroup): string {

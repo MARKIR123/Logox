@@ -138,6 +138,10 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       context.renderMessage(item.messages[0]!, actorTreeFrame, item.messages);
       continue;
     }
+    if (item.type === 'plan') {
+      context.renderMessage(item.message, actorTreeFrame, [...item.retries, item.message]);
+      continue;
+    }
     const message = item.message;
     if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') {
       const isInterrupt = message.inputKind === 'collaboration_interrupt';

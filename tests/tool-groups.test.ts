@@ -166,3 +166,30 @@ test('consecutive edits of one file by one owner fold into one edits item; other
   assert.deepEqual(shape(groupToolMessages([edit('a.css'), msg('assistant', '⏵ Next'), edit('a.css')])), ['M', 'M', 'M'], 'a status line is a heading row: it breaks the run');
   assert.deepEqual(shape(groupToolMessages([edit('a.css'), msg('assistant', '⏵ Next\nReal words'), edit('a.css')])), ['M', 'M', 'M'], 'visible prose does');
 });
+
+test('failed Plan calls fold into the following successful Plan call of the same actor; other tools or actors break the fold', () => {
+  const planFail = (owner = 'logox') => ({...tool('Plan', {op: 'add'}, {state: 'failed', disposition: 'error'}), ownerId: owner});
+  const planOk = (owner = 'logox') => ({...tool('Plan', {op: 'add', nodes: [{title: 'A'}]}), ownerId: owner});
+  const f1 = planFail(), f2 = planFail(), ok = planOk();
+
+  const folded = groupToolMessages([f1, thinking(), f2, thinking(), ok]);
+  const planItem = folded.find(item => item.type === 'plan');
+  assert.ok(planItem && planItem.type === 'plan');
+  assert.equal(planItem.message.id, ok.id);
+  assert.deepEqual(planItem.retries.map(m => m.id), [f1.id, f2.id]);
+
+  // Interleaved other tool call breaks the fold
+  const broken = groupToolMessages([planFail(), read('a.ts'), planOk()]);
+  assert.ok(broken.every(item => item.type === 'message'));
+  assert.equal(broken.length, 3);
+
+  // Different actor breaks the fold
+  const otherOwner = groupToolMessages([planFail('logox'), planOk('techne')]);
+  assert.ok(otherOwner.every(item => item.type === 'message'));
+  assert.equal(otherOwner.length, 2);
+
+  // Unresolved failure stays an ordinary message
+  const unresolved = groupToolMessages([planFail(), planFail()]);
+  assert.ok(unresolved.every(item => item.type === 'message'));
+  assert.equal(unresolved.length, 2);
+});

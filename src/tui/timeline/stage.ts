@@ -30,9 +30,10 @@ import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
 import {extractNarration, stripNarration} from '../../runtime/narration.js';
-import {groupToolMessages, type EditRun, type ToolGroup} from './tool-groups.js';
+import {groupToolMessages, type EditRun, type PlanRun, type ToolGroup} from './tool-groups.js';
 import {draftingLabel, liveStatus, reconnectLabel, type LiveStatus} from './live-status.js';
 import {renderEditRun} from '../../tools/EditTool/UI.js';
+import {renderPlanRun} from '../../tools/coordination/PlanTool/UI.js';
 import {pushToolGroupCard} from './group-row.js';
 import {parseSynopsis, visibleWhileStreaming, type Synopsis} from '../../context/synopsis.js';
 import type {ActorActivityContext} from '../../tools/orchestration/ActorTool/UI.js';
@@ -114,6 +115,8 @@ interface StageProjection {
   readonly absorbed: ReadonlySet<string>;
   readonly editRuns: ReadonlyMap<string, EditRun>;
   readonly editAbsorbed: ReadonlySet<string>;
+  readonly planRuns: ReadonlyMap<string, PlanRun>;
+  readonly planAbsorbed: ReadonlySet<string>;
 }
 const RETRY_NOTICE = /^\[Network\] Connection interrupted\. Retrying/;
 /**
@@ -184,6 +187,8 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const absorbed = new Set<string>();
   const editRuns = new Map<string, EditRun>(); // merged same-file edits, keyed by the first edit's message id
   const editAbsorbed = new Set<string>();
+  const planRuns = new Map<string, PlanRun>(); // folded Plan retries, keyed by the successful Plan message id
+  const planAbsorbed = new Set<string>();
   {
     let run: Message[] = [];
     const drawnCards = new Set<string>();
@@ -195,6 +200,9 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
         } else if (item.type === 'edits') {
           editRuns.set(item.messages[0]!.id, item);
           for (const member of item.messages.slice(1)) editAbsorbed.add(member.id);
+        } else if (item.type === 'plan') {
+          planRuns.set(item.message.id, item);
+          for (const retry of item.retries) planAbsorbed.add(retry.id);
         }
       }
       run = [];
@@ -209,7 +217,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     }
     flushRun();
   }
-  return {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, attempts, groupAt, absorbed, editRuns, editAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, attempts, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -342,7 +350,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
-  const {messages, staged, activities, actorGroups, grouped, thinking, pairs, attempts, groupAt, absorbed, editRuns, editAbsorbed} = messageProjection(snapshot, sessionId, view);
+  const {messages, staged, activities, actorGroups, grouped, thinking, pairs, attempts, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed} = messageProjection(snapshot, sessionId, view);
   const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision();
   const thinkingDisplay = uiSettings().thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
@@ -410,8 +418,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     // A running, stoppable tool draws its `■ Stop` state (stopping, focused, hovered) into the row.
     const stoppable = isCancellableStep(message.step);
     const stop = {disabled: controls.stopping?.has(message.id) ?? false, focused: controls.focusedStop === message.id, hovered: controls.hoveredStop === message.id};
-    const run = runArg ?? editRuns.get(message.id)?.messages;
-    const runKey = run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|') : null;
+    const planRetries = runArg && runArg.length > 1 && messageToolCall(message)?.name.toLowerCase() === 'plan'
+      ? runArg.slice(0, -1)
+      : planRuns.get(message.id)?.retries;
+    const run = planRetries ? undefined : (runArg ?? editRuns.get(message.id)?.messages);
+    const runKey = planRetries
+      ? 'plan:' + planRetries.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|')
+      : run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|') : null;
     const synopsisId = synopsisFoldId(message.id);
     const key = JSON.stringify([themeRevision(), imageRevision(), userLabelRevision(), width, frameKey, rail, accent, Boolean((message.kind || systemError) && open(message.id)), hovered === message.id, nestedKey(message), pairs.get(message.id) ?? null, stoppable ? stop : null, runKey,
       message.role === 'assistant' && open(synopsisId), hovered === synopsisId]);
@@ -428,6 +441,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           title: clipLine(summary, Math.max(0, innerWidth - stringWidth(kind) - 3)), bodyLines: [],
           open: open(message.id), railColor: rail, toneColor: palette.error, ...(frame ? {parentFrame: frame} : {}),
           renderBody(inner) {chunk.pushProse(message.id, message.text, rail, 'body', inner, undefined, palette.error);}});
+      } else if (planRetries && planRetries.length > 0) {
+        renderPlanRun({builder: chunk, message, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, message, planRetries);
       } else if (run && run.length > 1) {
         renderEditRun({builder: chunk, message, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, run);
       } else if (message.kind === 'tool' || (message.role as string) === 'tool') {
@@ -766,7 +781,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         if (message.kind === 'thinking') current.thinking.push(message);
       }
     }
-    if (editAbsorbed.has(message.id)) continue;
+    if (editAbsorbed.has(message.id) || planAbsorbed.has(message.id)) continue;
     if ((!actor || !isDirector(view)) && (absorbed.has(message.id) || groupAt.has(message.id))) {
       const group = groupAt.get(message.id);
       if (group) {
