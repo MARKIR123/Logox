@@ -120,8 +120,8 @@ test('final reports separate unverified checks and known risks; verification is 
   assert.match(SHARED_EXECUTION_RULES, /say plainly what is verified, what is inferred and what was not run[\s\S]*list the risks you found along the way/);
   assert.match(collaborationFor('techne'), /Verify incrementally: read the evidence a teammate's report provides or what the assignment says is already verified/);
   assert.doesNotMatch(collaborationFor('logox'), /Verify incrementally/);
-  assert.match(profile('logox', 'collaboration.md'), /Accept on the record[\s\S]*check yourself only what the two leave doubtful[\s\S]*say in your answer what you relied on/);
-  assert.match(profile('logox', 'collaboration.md'), /Accept on the record[\s\S]*Do not redefine success as a smaller or easier part of the request: check each requested outcome against evidence, and treat what you could not verify as not done\./);
+  assert.match(profile('logox', 'collaboration.md'), /Accept on the record[\s\S]*check yourself only what is genuinely doubtful or unchecked at integration boundaries[\s\S]*say in your answer what you relied on/);
+  assert.match(profile('logox', 'collaboration.md'), /Accept on the record[\s\S]*Do not drop a requested user-visible outcome; check each one against the delivered evidence, and state plainly anything that could not be checked rather than claiming it verified\./);
 });
 
 test('the empty-reply reminder is one static constant', () => {
@@ -143,7 +143,7 @@ test('light Director dispatch stance lives once in logox/collaboration.md and al
   assert.match(director, /usually well under ~3k characters/);
   assert.match(director, /Do not pre-specify contracts, ID lists, coordinate tables, or file formats/);
   assert.match(director, /problems found during the work are handled by talking \(`SendMessage`\) and follow-ups, not prevented by upfront planning/);
-  assert.match(director, /Prefer a few parallel tasks with one owner integrating over long dependency chains/);
+  assert.match(director, /Prefer a few parallel legs with one integration over multi-leg relays or long dependency chains/);
   assert.doesNotMatch(director, /shared names, IDs and formats|runtime checks your briefs/);
   assert.doesNotMatch(profile('logox', 'persona.md'), /dispatch specs|unambiguous contracts/);
 
@@ -199,4 +199,44 @@ test('.logox work-file rule lives once in SHARED_EXECUTION_RULES and is not repe
     ...['logox', 'techne', 'kalon', 'aletheia'].flatMap(id => ['persona.md', 'execution.md', 'collaboration.md'].map(f => profile(id, f))),
   ].join('\n');
   assert.doesNotMatch(everywhereElse, /Keep work files out of `\.logox\/`/);
+});
+
+test('proportional verification principle lives once in SHARED_EXECUTION_RULES and aligns with Director, Aletheia and Kalon', () => {
+  // Stated once in shared execution layer.
+  assert.match(SHARED_EXECUTION_RULES, /Verify proportionally: match verification effort to what is at stake and to what the user can perceive/);
+  assert.match(SHARED_EXECUTION_RULES, /Verify what could plausibly be wrong and would matter to the user, then stop once the evidence is sufficient; code correctness still keeps its normal tests—this is about proportion, not skipping checks/);
+  assert.match(SHARED_EXECUTION_RULES, /For visual and creative work, judge by looking at a few representative screenshots at normal size; do not measure or prove properties a viewer cannot see \(sub-pixel offsets, exhaustive phase sampling, long drift runs\) unless the task is about them/);
+  assert.match(SHARED_EXECUTION_RULES, /Do not re-verify what a teammate already verified unless you have a concrete reason to doubt it/);
+  assert.equal(SHARED_EXECUTION_RULES.split('Verify proportionally:').length - 1, 1);
+
+  const otherLayers = [
+    collaborationFor('logox'),
+    collaborationFor('techne'),
+    ACTOR_DESCRIPTION,
+    ...['logox', 'techne', 'kalon', 'aletheia'].flatMap(id => ['persona.md', 'execution.md', 'collaboration.md'].map(f => profile(id, f))),
+  ].join('\n');
+  assert.doesNotMatch(otherLayers, /Verify proportionally:|exhaustive phase sampling|long drift runs|representative screenshots at normal size/);
+
+  // Director layer: user-visible acceptance, few parallel legs + one integration, no read-only prep legs, one review pass, no re-opening for unnoticeable issues.
+  const directorCollab = profile('logox', 'collaboration.md');
+  assert.match(directorCollab, /acceptance as user-visible outcomes/);
+  assert.match(directorCollab, /do not dispatch read-only prep or analysis legs before the real work when a companion can just do the work/);
+  assert.match(directorCollab, /One review pass is normally enough before delivering/);
+  assert.match(directorCollab, /do not open a new round for issues a user would not notice—mention them as known minor points instead/);
+  assert.doesNotMatch(directorCollab, /treat what you could not verify as not done|after integration the artifact's owner reviews the rendered result/);
+  assert.doesNotMatch(profile('logox', 'persona.md'), /verify everyone's conclusions yourself/);
+
+  // Aletheia (reviewer): fresh independent look, not re-measuring everything; user-noticeable findings ranked by severity.
+  const aletheiaExec = profile('aletheia', 'execution.md');
+  assert.match(aletheiaExec, /fresh, independent look rather than re-measuring everything a teammate already checked/);
+  assert.match(aletheiaExec, /Report what a user would notice or hit, ranked by severity, and list minor or sub-perceptual items briefly or omit them/);
+  assert.doesNotMatch(aletheiaExec, /critical skepticism|Prove the code works/);
+  assert.doesNotMatch(profile('aletheia', 'persona.md'), /detail-obsessed \*\*Perception\*\* that lets nothing slip/);
+
+  // Kalon: judicious polish, viewer-noticeable review ranked by severity, no pixel-level perfectionism.
+  const kalonExec = profile('kalon', 'execution.md');
+  assert.match(kalonExec, /instead of chasing pixel-level perfection/);
+  assert.match(kalonExec, /report or fix what a viewer would actually notice, ranked by severity, and keep minor or sub-perceptual items brief or omit them/);
+  assert.doesNotMatch(kalonExec, /execute pixel-level refinement/);
+  assert.doesNotMatch(profile('kalon', 'persona.md'), /Criticize work ruthlessly|delivering flawless work/);
 });
