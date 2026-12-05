@@ -7,9 +7,10 @@ import type {SkillResource} from './manager.js';
 const entrySchema = z.strictObject({count: z.number().int().nonnegative(), lastUsedAt: z.number().nonnegative(), lastUsedDay: z.string()});
 /** The curator's record of a skill: when it was archived (absent while it is live) and how many times it was restored. */
 const archiveSchema = z.strictObject({archivedAt: z.number().nonnegative().optional(), restores: z.number().int().nonnegative()});
-/** `seen` is the day a skill's idle clock started (first seen, or last restored); `archive` is the curator's record. Older files without them read as empty. */
+/** `seen` is the day a skill's idle clock started (first seen, or last restored); `archive` is the curator's record; `sessions` records distinct session IDs that loaded or patched a skill. Older files without them read as empty. */
 const usageSchema = z.strictObject({version: z.literal(1), activeDays: z.array(z.string()).default([]), skills: z.record(z.string(), entrySchema).default({}),
-  seen: z.record(z.string(), z.string()).default({}), archive: z.record(z.string(), archiveSchema).default({})});
+  seen: z.record(z.string(), z.string()).default({}), archive: z.record(z.string(), archiveSchema).default({}),
+  sessions: z.record(z.string(), z.array(z.string())).default({})});
 export type SkillArchiveRecord = z.infer<typeof archiveSchema>;
 export type SkillUsageEntry = z.infer<typeof entrySchema>;
 export type SkillUsageFile = z.infer<typeof usageSchema>;
@@ -27,9 +28,11 @@ export interface SkillUsageOptions {
   readonly onError?: (error: unknown) => void;
 }
 const keepDays = 400;
-const emptyUsage = (): SkillUsageFile => ({version: 1, activeDays: [], skills: {}, seen: {}, archive: {}});
+const keepSessions = 20;
+const emptyUsage = (): SkillUsageFile => ({version: 1, activeDays: [], skills: {}, seen: {}, archive: {}, sessions: {}});
 const inside = (root: string, path: string) => {const rel = relative(root, path); return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);};
 const withDay = (days: readonly string[], day: string) => [...new Set([...days, day])].sort().slice(-keepDays);
+const withSession = (sessions: readonly string[] | undefined, sessionId: string) => sessionId ? [...new Set([...(sessions ?? []), sessionId])].slice(-keepSessions) : [...(sessions ?? [])];
 /** The local calendar day (`YYYY-MM-DD`) of an epoch-ms time. */
 export function dayOf(time: number): string {
   const date = new Date(time);
@@ -98,7 +101,8 @@ export class SkillUsage {
     this.enqueue(scope === 'user' ? this.userFile : this.projectFile, current => {
       const before = current.skills[skill.name];
       return {...current, ...(scope === 'user' ? {activeDays: withDay(current.activeDays, day)} : {}),
-        skills: {...current.skills, [skill.name]: {count: (before?.count ?? 0) + 1, lastUsedAt: time, lastUsedDay: day}}};
+        skills: {...current.skills, [skill.name]: {count: (before?.count ?? 0) + 1, lastUsedAt: time, lastUsedDay: day}},
+        sessions: {...current.sessions, [skill.name]: withSession(current.sessions[skill.name], context.sessionId)}};
     });
     if (scope === 'project') this.recordDay();
   }
@@ -117,12 +121,23 @@ export class SkillUsage {
     }
     return result;
   }
+  /** Records that a skill was reused (loaded or patched) in `sessionId` and resolves once written. */
+  async recordSession(scope: SkillScope, name: string, sessionId: string): Promise<void> {
+    if (!sessionId) return;
+    await this.update(scope, current => ({...current, sessions: {...current.sessions, [name]: withSession(current.sessions[name], sessionId)}}));
+  }
+  /** Distinct session IDs recorded as having loaded or patched `name` in `scope`. */
+  async sessionsFor(scope: SkillScope, name: string): Promise<readonly string[]> {
+    return (await this.usage()).sessions[scope][name] ?? [];
+  }
   /** Both scopes as stored; only the user file carries the active days. */
   async usage(): Promise<{activeDays: readonly string[]; user: Readonly<Record<string, SkillUsageEntry>>; project: Readonly<Record<string, SkillUsageEntry>>;
-    seen: Readonly<Record<SkillScope, Readonly<Record<string, string>>>>; archive: Readonly<Record<SkillScope, Readonly<Record<string, SkillArchiveRecord>>>>}> {
+    seen: Readonly<Record<SkillScope, Readonly<Record<string, string>>>>; archive: Readonly<Record<SkillScope, Readonly<Record<string, SkillArchiveRecord>>>>;
+    sessions: Readonly<Record<SkillScope, Readonly<Record<string, readonly string[]>>>>}> {
     await this.idle();
     const [user, project] = await Promise.all([this.userFile.read(), this.projectFile.read()]);
     return {activeDays: user?.activeDays ?? [], user: user?.skills ?? {}, project: project?.skills ?? {},
-      seen: {user: user?.seen ?? {}, project: project?.seen ?? {}}, archive: {user: user?.archive ?? {}, project: project?.archive ?? {}}};
+      seen: {user: user?.seen ?? {}, project: project?.seen ?? {}}, archive: {user: user?.archive ?? {}, project: project?.archive ?? {}},
+      sessions: {user: user?.sessions ?? {}, project: project?.sessions ?? {}}};
   }
 }

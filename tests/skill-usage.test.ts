@@ -128,3 +128,17 @@ test('concurrent records in one process do not lose updates', async () => {
     assert.equal((await f.usage.usage()).user.alpha?.count, 5);
   } finally {await f.done();}
 });
+
+test('distinct session IDs are recorded per skill on reads and recordSession without writing into the project', async () => {
+  const f = await setup();
+  try {
+    const file = join(f.projectDir, 'beta.md');
+    await f.read(file, {...f.context('act-1'), sessionId: 's1'});
+    await f.read(file, {...f.context('act-2'), sessionId: 's1'});
+    await f.read(file, {...f.context('act-3'), sessionId: 's2'});
+    assert.deepEqual(await f.usage.sessionsFor('project', 'beta'), ['s1', 's2']);
+    await f.usage.recordSession('project', 'beta', 's3');
+    await f.usage.recordSession('project', 'beta', 's2');
+    assert.deepEqual(await f.usage.sessionsFor('project', 'beta'), ['s1', 's2', 's3']);
+  } finally {await f.done();}
+});
