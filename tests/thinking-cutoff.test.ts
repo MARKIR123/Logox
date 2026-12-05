@@ -152,10 +152,68 @@ test('THINKING_CUTOFF_REMINDER is a single static English constant stripped by e
   assert.equal(stripped.text, '');
 });
 
-test('thinking-only cutoff escalates cap, then lowers effort with note, then succeeds and restores defaults', {timeout: 15000}, async () => {
-  const cwd = await mkdtemp(join(tmpdir(), 'logox-cutoff-escalate-'));
+test('default-cap (65536) thinking cutoff skips cap raise, lowers effort with reminder, succeeds, and restores defaults', {timeout: 15000}, async () => {
+  assert.equal(ESCALATED_MAX_TOKENS, DEFAULT_REASONING_MAX_TOKENS);
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-cutoff-default-cap-'));
   const config = await loadConfig(cwd, {
     provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'high'},
+    kernel: {max_retries: 0},
+    permissions: {mode: 'creative'},
+  }, {}, cwd, cwd);
+  const seen: ModelRequest[] = [];
+  const app = await createTestApplication({
+    cwd, config, sessionId: 'cutoff-default-cap',
+    resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json'),
+    provider: {
+      async respond(request, onDelta): Promise<ModelTurn> {
+        seen.push(request);
+        if (seen.length === 1) {
+          onDelta({kind: 'reasoning', text: 'runaway reasoning hitting 64k default cap'});
+          return {stop: 'length', message: {role: 'assistant', text: '', reasoning: 'runaway reasoning hitting 64k default cap'}, usage: {input: 1000, output: 65536}};
+        }
+        if (seen.length === 2) {
+          return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'g1', name: 'glob', arguments: JSON.stringify({pattern: '*.none'})}]}, usage: {input: 1200, output: 120}};
+        }
+        return {stop: 'complete', message: {role: 'assistant', text: 'Recovered and completed.'}, usage: {input: 1300, output: 60}};
+      },
+    },
+  });
+  try {
+    const handle = app.ensemble.dispatch('techne', 'Build the feature');
+    await handle.done;
+    const activity = app.store.activities.get('cutoff-default-cap', handle.activityId);
+    assert.equal(activity?.status, 'completed', 'task succeeds without failing after lowered-effort recovery');
+    assert.equal(seen.length, 3);
+
+    // Attempt 1: default reasoning cap (65536), no override, no reminder
+    assert.equal(seen[0]!.maxTokens, 65536);
+    assert.equal(seen[0]!.maxTokensOverride, undefined);
+    assert.equal(seen[0]!.thinkingEffort, undefined);
+
+    // Attempt 2: already at 65536 ceiling -> skips cap raise, keeps 65536, lowers effort high -> low + cutoff reminder
+    assert.equal(seen[1]!.maxTokens, 65536);
+    assert.equal(seen[1]!.maxTokensOverride, undefined);
+    assert.equal(seen[1]!.thinkingEffort, 'low');
+    assert.ok(JSON.stringify(seen[1]!.messages).includes(THINKING_CUTOFF_REMINDER));
+
+    // Attempt 3 (after recovery succeeded): back to normal cap and normal effort
+    assert.equal(seen[2]!.maxTokens, 65536);
+    assert.equal(seen[2]!.maxTokensOverride, undefined);
+    assert.equal(seen[2]!.thinkingEffort, undefined);
+
+    const notices = app.store.getSnapshot().messages.filter(m => m.role === 'notice' || m.systemEventKind === 'task_notice').map(m => m.text);
+    assert.ok(!notices.some(text => /cap raised/i.test(text)), 'default-cap cutoff does not raise cap above 65536');
+    assert.ok(notices.some(text => /\[Output\].*thinking effort lowered to low/.test(text)), 'effort reduction notice emitted: ' + JSON.stringify(notices));
+  } finally {
+    await app.close();
+    await rm(cwd, {recursive: true, force: true});
+  }
+});
+
+test('explicit lower max_tokens (16384) cutoff escalates cap to 65536, then lowers effort with note, succeeds, and restores explicit cap', {timeout: 15000}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-cutoff-escalate-'));
+  const config = await loadConfig(cwd, {
+    provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'high', max_tokens: 16384},
     kernel: {max_retries: 0},
     permissions: {mode: 'creative'},
   }, {}, cwd, cwd);
@@ -168,7 +226,7 @@ test('thinking-only cutoff escalates cap, then lowers effort with note, then suc
         seen.push(request);
         if (seen.length === 1) {
           onDelta({kind: 'reasoning', text: 'long runaway reasoning attempt 1'});
-          return {stop: 'length', message: {role: 'assistant', text: '', reasoning: 'long runaway reasoning attempt 1'}, usage: {input: 1000, output: 65536}};
+          return {stop: 'length', message: {role: 'assistant', text: '', reasoning: 'long runaway reasoning attempt 1'}, usage: {input: 1000, output: 16384}};
         }
         if (seen.length === 2) {
           onDelta({kind: 'reasoning', text: 'still reasoning at escalated cap'});
@@ -189,31 +247,31 @@ test('thinking-only cutoff escalates cap, then lowers effort with note, then suc
     assert.equal(activity?.status, 'completed', 'task succeeds without failing after escalating recovery');
     assert.equal(seen.length, 4);
 
-    // Attempt 1: default reasoning cap (65536), no override, no reminder
-    assert.equal(seen[0]!.maxTokens, 65536);
+    // Attempt 1: explicit cap (16384), no override, no reminder
+    assert.equal(seen[0]!.maxTokens, 16384);
     assert.equal(seen[0]!.maxTokensOverride, undefined);
     assert.equal(seen[0]!.thinkingEffort, undefined);
 
-    // Attempt 2 (Step a): cap raised to bounded ceiling (131072), same effort, no cutoff reminder yet
-    assert.equal(seen[1]!.maxTokens, ESCALATED_MAX_TOKENS);
+    // Attempt 2 (Step a): cap raised to bounded ceiling (65536), same effort, no cutoff reminder yet
+    assert.equal(seen[1]!.maxTokens, 65536);
     assert.equal(seen[1]!.maxTokensOverride, true);
     assert.equal(seen[1]!.thinkingEffort, undefined);
     assert.ok(!JSON.stringify(seen[1]!.messages).includes(THINKING_CUTOFF_REMINDER));
 
-    // Attempt 3 (Step b): escalated cap kept, effort lowered high -> low (DeepSeek has no medium), cutoff reminder present
-    assert.equal(seen[2]!.maxTokens, ESCALATED_MAX_TOKENS);
+    // Attempt 3 (Step b): escalated cap (65536) kept, effort lowered high -> low (DeepSeek has no medium), cutoff reminder present
+    assert.equal(seen[2]!.maxTokens, 65536);
     assert.equal(seen[2]!.maxTokensOverride, true);
     assert.equal(seen[2]!.thinkingEffort, 'low');
     assert.ok(JSON.stringify(seen[2]!.messages).includes(THINKING_CUTOFF_REMINDER));
 
-    // Attempt 4 (after recovery succeeded): back to normal cap and normal effort
-    assert.equal(seen[3]!.maxTokens, 65536);
+    // Attempt 4 (after recovery succeeded): back to explicit cap (16384) and normal effort
+    assert.equal(seen[3]!.maxTokens, 16384);
     assert.equal(seen[3]!.maxTokensOverride, undefined);
     assert.equal(seen[3]!.thinkingEffort, undefined);
 
     // Concise English [Output] notices were emitted for both steps
     const notices = app.store.getSnapshot().messages.filter(m => m.role === 'notice' || m.systemEventKind === 'task_notice').map(m => m.text);
-    assert.ok(notices.some(text => /\[Output\].*65536.*131072/.test(text)), 'cap escalation notice emitted: ' + JSON.stringify(notices));
+    assert.ok(notices.some(text => /\[Output\].*16384.*65536/.test(text)), 'cap escalation notice emitted: ' + JSON.stringify(notices));
     assert.ok(notices.some(text => /\[Output\].*thinking effort lowered to low/.test(text)), 'effort reduction notice emitted: ' + JSON.stringify(notices));
   } finally {
     await app.close();
@@ -261,7 +319,7 @@ test('cutoff when already at model capacity skips cap raise and lowers effort to
 test('cutoff fails only after both cap escalation and lowered-effort retry are cut off', {timeout: 15000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-cutoff-fail-'));
   const config = await loadConfig(cwd, {
-    provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'high'},
+    provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'high', max_tokens: 16384},
     kernel: {max_retries: 0},
     permissions: {mode: 'creative'},
   }, {}, cwd, cwd);
@@ -272,7 +330,7 @@ test('cutoff fails only after both cap escalation and lowered-effort retry are c
     provider: {
       async respond(request): Promise<ModelTurn> {
         seen.push(request);
-        return {stop: 'length', message: {role: 'assistant', text: '', reasoning: 'runaway thought'}, usage: {input: 1000, output: request.maxTokens ?? 65536}};
+        return {stop: 'length', message: {role: 'assistant', text: '', reasoning: 'runaway thought'}, usage: {input: 1000, output: request.maxTokens ?? 16384}};
       },
     },
   });
@@ -281,8 +339,8 @@ test('cutoff fails only after both cap escalation and lowered-effort retry are c
     await handle.done;
     assert.equal(app.store.activities.get('cutoff-fail', handle.activityId)?.status, 'failed');
     assert.equal(seen.length, 3, 'original + cap escalation + lowered effort, then fail');
-    assert.equal(seen[0]!.maxTokens, 65536);
-    assert.equal(seen[1]!.maxTokens, ESCALATED_MAX_TOKENS);
+    assert.equal(seen[0]!.maxTokens, 16384);
+    assert.equal(seen[1]!.maxTokens, 65536);
     assert.equal(seen[2]!.thinkingEffort, 'low');
   } finally {
     await app.close();
@@ -357,7 +415,7 @@ test('HTTP wire requests and fingerprints honestly record escalated max_tokens, 
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const config = await loadConfig(cwd, {
-    provider: {name: 'ds', model: 'deepseek-flash', thinking_effort: 'high'},
+    provider: {name: 'ds', model: 'deepseek-flash', thinking_effort: 'high', max_tokens: 16384},
     providers: {ds: {base_url: `http://127.0.0.1:${address.port}/v1`, kind: 'openai_compat'}},
     models: {'ds/deepseek-flash': {context_window: 1_000_000, max_output_tokens: 384_000, thinking_protocol: 'deepseek'}},
     kernel: {max_retries: 0, request_fingerprints: true},
@@ -374,11 +432,11 @@ test('HTTP wire requests and fingerprints honestly record escalated max_tokens, 
 
     assert.equal(app.store.activities.get('cutoff-wire', handle.activityId)?.status, 'completed');
     assert.equal(wireBodies.length, 3);
-    assert.equal(wireBodies[0]!.max_tokens, 65536);
+    assert.equal(wireBodies[0]!.max_tokens, 16384);
     assert.equal(wireBodies[0]!.reasoning_effort, 'high');
-    assert.equal(wireBodies[1]!.max_tokens, ESCALATED_MAX_TOKENS);
+    assert.equal(wireBodies[1]!.max_tokens, 65536);
     assert.equal(wireBodies[1]!.reasoning_effort, 'high');
-    assert.equal(wireBodies[2]!.max_tokens, ESCALATED_MAX_TOKENS);
+    assert.equal(wireBodies[2]!.max_tokens, 65536);
     assert.equal(wireBodies[2]!.reasoning_effort, 'low');
 
     // Fingerprints record all 3 requests and results with honest caps, thinking levels, and usage
@@ -388,9 +446,9 @@ test('HTTP wire requests and fingerprints honestly record escalated max_tokens, 
     const results = lines.filter(l => l.kind === 'result');
     assert.equal(reqs.length, 3);
     assert.equal(results.length, 3);
-    assert.deepEqual(reqs.map(r => (r.fields as Record<string, unknown>).maxTokens), [65536, ESCALATED_MAX_TOKENS, ESCALATED_MAX_TOKENS]);
+    assert.deepEqual(reqs.map(r => (r.fields as Record<string, unknown>).maxTokens), [16384, 65536, 65536]);
     assert.deepEqual(reqs.map(r => (r.fields as Record<string, unknown>).thinking), ['deepseek:high', 'deepseek:high', 'deepseek:low']);
-    assert.deepEqual(results.map(r => (r.usage as Record<string, unknown>).output), [65536, ESCALATED_MAX_TOKENS, 45]);
+    assert.deepEqual(results.map(r => (r.usage as Record<string, unknown>).output), [16384, 65536, 45]);
   } finally {
     await app.close();
     server.closeAllConnections();

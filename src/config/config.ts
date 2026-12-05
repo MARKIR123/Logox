@@ -14,8 +14,8 @@ import {modelTable, thinkingHint} from '../providers/model-table.js';
 export const DEFAULT_MAX_TOKENS = 16384;
 /** Default output cap when `max_tokens` is unset for thinking models with a higher known capacity. */
 export const DEFAULT_REASONING_MAX_TOKENS = 65536;
-/** Upper bound when escalating `max_tokens` after a reply is cut off at the output limit while thinking. */
-export const ESCALATED_MAX_TOKENS = 131072;
+/** Upper bound when escalating `max_tokens` after a reply is cut off at a smaller output limit while thinking (same as `DEFAULT_REASONING_MAX_TOKENS`). */
+export const ESCALATED_MAX_TOKENS = DEFAULT_REASONING_MAX_TOKENS;
 
 export const priceSchema = z.object({currency: z.string().min(1).default('USD'),
   input: z.number().finite().nonnegative().optional(), output: z.number().finite().nonnegative().optional(),
