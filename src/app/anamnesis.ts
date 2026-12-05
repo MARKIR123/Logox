@@ -10,8 +10,11 @@ import type {ActorModel} from '../actors/definitions.js';
 import {ANAMNESIS_ID, anamnesisModel, bindAnamnesisModel, resolveModel, type AnamnesisModel} from '../anamnesis/model.js';
 import {MemoryStore, type MemoryRecord, type MemoryScope} from '../anamnesis/memory.js';
 import {changesPage, type HarvestParts, type HarvestReport, type HarvestSource} from '../anamnesis/harvest.js';
+import {computeAnamnesisOverview, readProjectNotices, readProjectUsageRecords} from '../anamnesis/overview.js';
 import {LearnedReadState, memoryReadKey, skillReadKey} from '../anamnesis/read-state.js';
 import {SkillStore, skillsPage, type LearnedSkillRecord} from '../anamnesis/skills.js';
+import type {AnamnesisOverview} from '../runtime/anamnesis-view.js';
+import type {NoticeInput, ReadNotice} from '../runtime/notices.js';
 import {builtinSkillsRoot, type Resources} from '../resources/manager.js';
 import type {SkillUsage} from '../resources/skill-usage.js';
 import {SHORT_CACHE_MS} from '../providers/cache.js';
@@ -26,7 +29,6 @@ import type {KeepAliveTarget, KeepAliveWho} from '../kernel/cache-keepalive.js';
 import {memorySection} from '../prompts/memory.js';
 import type {ProviderRegistry} from '../providers/registry.js';
 import type {Provider} from '../runtime/messages.js';
-import type {NoticeInput} from '../runtime/notices.js';
 import {cacheLifetimeFor, modelOfIdentity} from './cache-lifetime.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {RuntimeStore} from '../runtime/store.js';
@@ -63,6 +65,8 @@ export interface AnamnesisAppDeps {
   dismissNotice?(id: string): void;
   /** True when the notice with `id` is currently active on the session notice board. */
   hasNotice?(id: string): boolean;
+  /** Live read notices of the current session (for Overview figures without waiting on disk flush). */
+  sessionNotices?(): readonly ReadNotice[];
   /** Project skill usage store: supplies reuse evidence and use counts for learned skills. */
   skillUsage?: SkillUsage | undefined;
   /** Project resources & curator: reloads skills after edit/promote/demote and archives learned skills on delete. */
@@ -347,6 +351,32 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     /** Reloads skills in `Resources` after an external edit. */
     async reloadSkills(): Promise<void> {
       await deps.resources?.reload();
+    },
+    /** Derives the project-level Anamnesis Overview figures from existing stores, usage ledgers and notices. */
+    async overview(): Promise<AnamnesisOverview> {
+      const [memories, learnedSkills, archivedLearned, readKeys, storedUsage, projectUsage, notices] = await Promise.all([
+        memory.list(),
+        skills.listLearned(),
+        skills.listArchivedLearned(),
+        readState.readSet(),
+        deps.skillUsage ? deps.skillUsage.usage() : Promise.resolve({activeDays: [], user: {}, project: {}, seen: {user: {}, project: {}}, archive: {user: {}, project: {}}, sessions: {user: {}, project: {}}}),
+        readProjectUsageRecords(stateDir),
+        readProjectNotices(stateDir, session, deps.sessionNotices?.() ?? []),
+      ]);
+      const sessionUsage = [...contexts.sessionMeters(session).values()].flatMap(meter => meter.usageRecords());
+      const activities = store.getSnapshot().activities.filter(item => item.sessionId === session && item.kind === 'anamnesis');
+      return computeAnamnesisOverview({
+        memories,
+        skills: learnedSkills,
+        archivedLearned,
+        readKeys,
+        skillUsage: {project: storedUsage.project, user: storedUsage.user, sessions: storedUsage.sessions},
+        sessionUsage,
+        projectUsage,
+        notices,
+        activities,
+        config,
+      });
     },
     /** The two memory folders (absolute). */
     folders: (): {project: string; user: string} => ({...folders}),

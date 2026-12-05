@@ -593,8 +593,9 @@ dream = true             # 收割时更新记忆与 skill
 
 两个自动开关也可以保存为用户偏好（`~/.logox/anamnesis.json`），优先于配置文件。Anamnesis 的模型默认跟随 Director 当前选择（不改变思考档位）；也可以为它单独选定模型，选定的模型不可用时本次运行失败并提示，不会悄悄换别的模型。它的用量记在 `/usage` 的 `anamnesis` 类别下。
 
-`/anamnesis recap` 和 `/anamnesis dream` 立即开始对应的运行（状态行提示 `Anamnesis is writing a recap.` 或 `Anamnesis is reviewing the session.`，结果显示在卡片上）；有任务在跑时会报错，参数写错时提示 `Usage: /anamnesis [recap|dream]`。输入 `/anamnesis` 打开带页签的审阅页面（`Memory`、`Skills`、`Controls`），`Tab` / `←` `→` 或点击页签切换：
+`/anamnesis recap` 和 `/anamnesis dream` 立即开始对应的运行（状态行提示 `Anamnesis is writing a recap.` 或 `Anamnesis is reviewing the session.`，结果显示在卡片上）；有任务在跑时会报错，参数写错时提示 `Usage: /anamnesis [recap|dream]`。输入 `/anamnesis` 打开带页签的审阅页面（`Overview`、`Memory`、`Skills`、`Controls`），`Tab` / `←` `→` 或点击页签切换：
 
+- **Overview 页签**（首页）：以四张圆角卡片汇总本项目与本会话的 Anamnesis 数据（全部直接从已有记忆、自学习技能、`skill-usage.json`、用量账本和收割通知推导，不额外建库）：**Library**（记忆总数与未读、自学习技能项目/用户分布与未读、已归档自学习技能数）、**Activity**（本会话与本项目收割次数、最近运行时间、写入记忆数、技能新建/修补/晋升/拒绝、回顾/入梦与压缩统计）、**Use**（最常用的 5 个自学习技能及调用次数与会话数、从未用过的自学习技能数）、**Cost**（收割与手动运行的 token、USD 费用、占本会话费用比例以及项目总计）。点击对应数字可直接跳到已筛选的 Memory/Skills 页签（例如未读记忆、未读技能、从未使用的技能，按 `Esc` 或点击 `Clear filter` 清除筛选），点击高频技能直接打开详情。
 - **Memory 页签**：以圆角卡片（`╭ ╮ ╰ ╯`）列出项目与用户级记忆记录（标题为记录键，第二行描述，第三行弱化的角色、范围、类型与日期）。未读卡片边框为强调色且右上角标 `NEW!`，打开（Enter 或单击卡片）后立刻标记已读并转为普通淡色边框；已读状态按项目保存在项目数据目录 `~/.logox/projects/<键>/anamnesis-read.json`（不写入项目目录，用户级自学习技能也随当前项目记录）。
 - **Skills 页签**：仅列出 Anamnesis 自学习的技能（`origin: learned`，包含项目库与用户库；手写技能仍在 `/skills`），同样以圆角卡片展示名称、描述和弱化元信息行（角色/分类、范围 `project`/`user`、学习日期，以及来自 `skill-usage.json` 的使用次数）。
 - **卡片操作**（列表页与打开的全文详情页均支持，键盘与页脚可点击提示一致）：

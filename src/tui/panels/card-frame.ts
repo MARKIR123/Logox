@@ -87,3 +87,76 @@ export function roundedCard(input: CardFrameInput): Seg[][] {
 
   return [topRow, titleRow, descRow, metaRow, bottomRow];
 }
+
+export interface GroupCardRow {
+  readonly label: string;
+  readonly value: string;
+  readonly tone?: 'normal' | 'accent' | 'muted' | 'warning';
+  readonly interactive?: boolean;
+  readonly selected?: boolean;
+  readonly hovered?: boolean;
+}
+
+/**
+ * Draws one rounded-corner summary card (`╭─ Title ───╮` ... `╰───╯`) with muted left labels and right-aligned values.
+ * Every row is exactly `width` display cells wide; interactive rows highlight instantly on hover or selection.
+ */
+export function roundedGroupCard(input: {
+  readonly width: number;
+  readonly title: string;
+  readonly rows: readonly GroupCardRow[];
+  readonly hoverColor?: string;
+}): Seg[][] {
+  const width = Math.max(8, input.width);
+  const hoverColor = input.hoverColor ?? palette.accent;
+  const borderColor = palette.borderMuted;
+  const titleText = ' ' + safeText(input.title) + ' ';
+  const maxTitle = Math.max(2, width - 4);
+  const clippedTitle = clipLine(titleText, maxTitle);
+  const tailDashes = Math.max(0, width - 3 - stringWidth(clippedTitle));
+  const topRow: Seg[] = [
+    {text: '╭─', color: borderColor},
+    {text: clippedTitle, color: palette.accent, bold: true},
+    {text: '─'.repeat(tailDashes) + '╮', color: borderColor},
+  ];
+
+  const inner = Math.max(1, width - 4);
+  const prefixWidth = inner >= 4 ? 2 : 0;
+  const contentRoom = Math.max(1, inner - prefixWidth);
+  const selectedBg = mixHex(hoverColor, palette.bg, 0.12);
+
+  const bodyRows: Seg[][] = input.rows.map(item => {
+    const selected = Boolean(item.selected);
+    const hovered = Boolean(item.hovered);
+    const bg = selected ? selectedBg : undefined;
+    const withBg = (seg: Seg): Seg => bg ? {...seg, bg} : seg;
+
+    const valText = clipLine(safeText(item.value), Math.max(1, Math.floor(contentRoom * 0.72)));
+    const valWidth = stringWidth(valText);
+    const labelRoom = Math.max(1, contentRoom - valWidth - 1);
+    const labelText = clipLine(safeText(item.label), labelRoom);
+    const gap = Math.max(1, contentRoom - stringWidth(labelText) - valWidth);
+
+    const labelColor = hovered ? hoverColor : selected ? palette.strong : item.interactive ? palette.fg : palette.muted;
+    const valueColor = hovered
+      ? hoverColor
+      : item.tone === 'accent' ? palette.accent
+        : item.tone === 'warning' ? palette.warning
+          : item.tone === 'muted' ? palette.muted
+            : selected ? palette.strong : palette.fg;
+
+    return [
+      {text: '│', color: borderColor},
+      withBg({text: ' ', color: palette.fg}),
+      ...(prefixWidth ? [withBg({text: selected ? '❯ ' : '  ', color: hovered ? hoverColor : palette.accent, bold: selected})] : []),
+      withBg({text: labelText, color: labelColor, ...(selected || hovered ? {bold: true} : {})}),
+      withBg({text: ' '.repeat(gap), color: palette.fg}),
+      withBg({text: valText, color: valueColor, ...(selected || hovered || item.tone === 'accent' ? {bold: true} : {})}),
+      withBg({text: ' ', color: palette.fg}),
+      {text: '│', color: borderColor},
+    ];
+  });
+
+  const bottomRow: Seg[] = [{text: '╰' + '─'.repeat(Math.max(0, width - 2)) + '╯', color: borderColor}];
+  return [topRow, ...bodyRows, bottomRow];
+}

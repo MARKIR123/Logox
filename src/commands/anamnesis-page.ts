@@ -60,7 +60,8 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
   };
 
   const buildData = async (options?: OpenAnamnesisOptions): Promise<AnamnesisData> => {
-    const [memories, learnedSkills, useCounts, seen] = await Promise.all([
+    const [overview, memories, learnedSkills, useCounts, seen] = await Promise.all([
+      anamnesis.overview(),
       anamnesis.memories(),
       anamnesis.learnedSkills(),
       anamnesis.skillUseCounts(),
@@ -75,6 +76,7 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
       {id: 'auto-dream', label: 'Dream when the cache expires', value: settings.dream ? 'On' : 'Off'},
     ];
     return {
+      overview,
       memories: memories.map(record => ({
         id: record.scope + '/' + record.name,
         name: record.name,
@@ -221,7 +223,7 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
         await openPage({tab: head, ...(parts[1] ? {open: parts[1]} : {})});
         return;
       }
-      if (head === 'controls' && parts.length === 1) {await openPage({tab: 'controls'}); return;}
+      if ((head === 'overview' || head === 'controls') && parts.length === 1) {await openPage({tab: head}); return;}
       throw new Error(ANAMNESIS_USAGE);
     },
     openPage,

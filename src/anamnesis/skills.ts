@@ -201,6 +201,21 @@ export class SkillStore {
     }
     return found;
   }
+  /** Learned skills (`origin: learned`) sitting in `<root>/.archive/` across project and user roots. */
+  async listArchivedLearned(): Promise<{readonly project: number; readonly user: number}> {
+    const counts = {project: 0, user: 0};
+    for (const scope of ['project', 'user'] as const) {
+      const root = this.rootOf(scope);
+      if (!root) continue;
+      for (const path of await walk(join(root, '.archive'))) {
+        if (basename(path).toLowerCase() === 'agent.md') continue;
+        let raw: string;
+        try {raw = await readFile(path, 'utf8');} catch {continue;}
+        if (fieldsOf(raw).fields['origin'] === 'learned') counts[scope]++;
+      }
+    }
+    return counts;
+  }
   /** Learned skills only (`origin: learned`, project and user roots, never built-ins or hand-written skills), sorted project first then by name. */
   async listLearned(): Promise<LearnedSkillRecord[]> {
     const out: LearnedSkillRecord[] = [];

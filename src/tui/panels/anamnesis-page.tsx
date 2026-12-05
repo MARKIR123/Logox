@@ -86,7 +86,7 @@ export function AnamnesisPage({data, width, height, y = 0, error = '', notice = 
     const wheel = event.action === 'wheel_up' ? -1 : event.action === 'wheel_down' ? 1 : 0;
     if (wheel) {
       if (view.current.confirm) return;
-      run({kind: 'scroll', delta: wheel * (view.current.open ? WHEEL_DETAIL_LINES : 1)});
+      run({kind: 'scroll', delta: wheel * (view.current.open || view.current.tab === 'overview' ? WHEEL_DETAIL_LINES : 1)});
       return;
     }
     if (event.action !== 'press' || event.button !== 0) return;

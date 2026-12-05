@@ -1,5 +1,67 @@
 /** Public data behind `/anamnesis`: plain values only, so the renderer never reads stores or files directly. */
-export type AnamnesisTabId = 'memory' | 'skills' | 'controls';
+export type AnamnesisTabId = 'overview' | 'memory' | 'skills' | 'controls';
+export type AnamnesisMemoryFilter = 'all' | 'unread';
+export type AnamnesisSkillFilter = 'all' | 'unread' | 'unused';
+
+export interface AnamnesisOverviewCostBucket {
+  readonly requests: number;
+  readonly tokens: number;
+  readonly usd?: number;
+  readonly partial?: boolean;
+}
+
+export interface AnamnesisOverviewTopSkill {
+  readonly name: string;
+  readonly scope: 'project' | 'user';
+  readonly actor: string;
+  readonly uses: number;
+  readonly sessions: number;
+}
+
+export interface AnamnesisOverview {
+  readonly library: {
+    readonly memoriesTotal: number;
+    readonly memoriesProject: number;
+    readonly memoriesUser: number;
+    readonly memoriesUnread: number;
+    readonly skillsTotal: number;
+    readonly skillsProject: number;
+    readonly skillsUser: number;
+    readonly skillsUnread: number;
+    readonly archivedTotal: number;
+    readonly archivedProject: number;
+    readonly archivedUser: number;
+  };
+  readonly activity: {
+    readonly harvestsSession: number;
+    readonly harvestsProject: number;
+    readonly transcriptSession: number;
+    readonly transcriptProject: number;
+    readonly lastRunAt?: number;
+    readonly memoriesWritten: number;
+    readonly skillsCreated: number;
+    readonly skillsPatched: number;
+    readonly skillsPromoted: number;
+    readonly skillsRefused: number;
+    readonly recaps: number;
+    readonly dreams: number;
+    readonly compactionsApplied: number;
+    readonly compactionsStaged: number;
+    readonly compactionsKept: number;
+    readonly compactionsRestored: number;
+  };
+  readonly use: {
+    readonly topUsed: readonly AnamnesisOverviewTopSkill[];
+    readonly neverUsed: number;
+  };
+  readonly cost: {
+    readonly sessionHarvest: AnamnesisOverviewCostBucket;
+    readonly sessionAnamnesis: AnamnesisOverviewCostBucket;
+    readonly sessionTotal: AnamnesisOverviewCostBucket;
+    readonly projectTotal: AnamnesisOverviewCostBucket;
+    readonly sessionSharePct?: number;
+  };
+}
 
 export interface AnamnesisMemoryItem {
   /** Stable key: `<scope>/<name>`. */
@@ -41,6 +103,7 @@ export interface AnamnesisControlRow {
 }
 
 export interface AnamnesisData {
+  readonly overview?: AnamnesisOverview;
   readonly memories: readonly AnamnesisMemoryItem[];
   readonly skills: readonly AnamnesisSkillItem[];
   readonly controls: readonly AnamnesisControlRow[];
