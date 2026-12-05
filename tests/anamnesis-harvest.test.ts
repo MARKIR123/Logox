@@ -828,7 +828,7 @@ test('companion and Director harvests that finish together share one notice: nam
     assert.equal(notice!.parts.find(part => part.text === '1 skill')!.action?.kind, 'open-page');
     const fork = harvests(f.seen).find(req => !req.messages.at(-1)!.text.includes('<recap>'))!;
     assert.ok(fork.messages.at(-1)!.text.startsWith(HARVEST_INSTRUCTIONS['memory+skills']!), 'a companion never gets the recap part');
-    assert.ok(await readFile(await findFile(join(f.home, '.logox', 'skills'), 'run-fast.md'), 'utf8').then(text => text.includes('learned_by: techne')));
+    assert.ok(await readFile(await findFile(join(f.cwd, '.logox', 'skills'), 'run-fast.md'), 'utf8').then(text => text.includes('learned_by: techne') && text.includes('learned_session: ' + app.sessionId)));
     const techne = app.contexts.sessionMeters(app.sessionId).get('techne')!;
     assert.equal(techne.usageRecords().filter(record => record.category === 'harvest').length, 1, 'charged to the companion\'s own meter');
     const marks = JSON.parse(await readFile(await findFile(f.root, 'anamnesis.json'), 'utf8')) as {dream: Record<string, number>};

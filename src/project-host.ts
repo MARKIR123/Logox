@@ -163,7 +163,7 @@ export class ProjectHost {
     return this.factory({...this.options, cwd: this.cwd, config: this.config, sessionId: options.sessionId, dataDir: this.dataDir,
       registry: this.registry, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
       extensions: this.extensions, actors: this.actors, sessionCommand: options.sessionCommand, beforeTask: options.beforeTask,
-      isPersistent: options.isPersistent, statusbar: this.statusbar, uiPreferences: this.ui, profile: this.profile,
+      isPersistent: options.isPersistent, statusbar: this.statusbar, uiPreferences: this.ui, profile: this.profile, skillUsage: this.skillUsage,
       ...(options.interactive === undefined ? {} : {interactive: options.interactive})});
   }
 

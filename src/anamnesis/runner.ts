@@ -127,7 +127,7 @@ export class AnamnesisRunner implements AnamnesisDriver {
         dream = await applyOperations(this.deps.memory, answer.memory);
         changes = memoryChanges(before, await this.deps.memory.list(), dream);
       }
-      if (answer.skills && this.deps.skills) learned = await this.deps.skills.apply(answer.skills, ownerId);
+      if (answer.skills && this.deps.skills) learned = await this.deps.skills.apply(answer.skills, ownerId, this.deps.sessionId);
       // The overview is only staged here: it becomes the actor's view at its next real request, and only if the cache expired by then.
       let fold: {before: number; after: number; window: number} | undefined;
       if (answer.compaction && source.fold) {try {fold = await this.deps.stageFold?.(ownerId, source.fold, answer.compaction, source.request, touchedAt);} catch {fold = undefined;}}

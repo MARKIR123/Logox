@@ -70,6 +70,7 @@ import {createAnamnesis, type AnamnesisAppOptions} from './app/anamnesis.js';
 import {recoverCheckpoints, replaySession} from './app/restore.js';
 import {createNotices} from './app/notices.js';
 import {createShellJobs} from './app/shell-jobs.js';
+import type {SkillUsage} from './resources/skill-usage.js';
 import type {SessionState} from './app/state.js';
 
 export interface ApplicationOptions {
@@ -112,6 +113,8 @@ export interface SessionApplicationOptions extends ApplicationOptions {
   uiPreferences?: ReturnType<typeof loadUiPreferences>;
   /** The preferred name loaded once by the host; each session copies it into its own state. */
   profile?: Promise<string | undefined>;
+  /** Project skill usage store wired by the host for learned-skill reuse evidence. */
+  skillUsage?: SkillUsage;
 }
 export async function createSessionApplication(options: SessionApplicationOptions) {
   const {cwd, config, registry, preferences, permissions, tools, usage, extensions, actors} = options;
@@ -314,7 +317,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const extraTools = [...actorServices.definitionsForValidation(), ...extensions.mcp.definitions()];
   const sessionStatus = createSessionStatus({session, cwd, stateDir, config, store, actors, registry, taskModels, contexts, permissions, statusbar, usage});
   const anamnesis = await createAnamnesis({session, cwd, homeDir, stateDir, config, store, journal, actors, registry, provider: options.provider, busy,
-    configureMeter: sessionStatus.configureMeter, contexts, options: options.anamnesis, postNotice: input => {notices.board.postNotice(input);}});
+    configureMeter: sessionStatus.configureMeter, contexts, skillUsage: options.skillUsage, options: options.anamnesis, postNotice: input => {notices.board.postNotice(input);}});
   const {requestBase, keepAlive} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, profileReady, directorReports, harvest: anamnesis.lifecycle.harvest,
     configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPrompt,

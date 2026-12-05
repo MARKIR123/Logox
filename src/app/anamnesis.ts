@@ -12,6 +12,7 @@ import {MemoryStore, type MemoryRecord, type MemoryScope} from '../anamnesis/mem
 import {changesPage, type HarvestParts, type HarvestReport, type HarvestSource} from '../anamnesis/harvest.js';
 import {SkillStore, skillsPage} from '../anamnesis/skills.js';
 import {builtinSkillsRoot} from '../resources/manager.js';
+import type {SkillUsage} from '../resources/skill-usage.js';
 import {SHORT_CACHE_MS} from '../providers/cache.js';
 import {AnamnesisRunner} from '../anamnesis/runner.js';
 import {Anamnesis, type RunKind, type RunResult} from '../anamnesis/service.js';
@@ -54,6 +55,8 @@ export interface AnamnesisAppDeps {
   contexts: ContextManager;
   /** Posts a persistent read notice (the harvest's `Harvested 23:39 · recap · 2 memories`); the board exists after this module is built, so it is only called later. */
   postNotice(input: NoticeInput): void;
+  /** Project skill usage store: supplies reuse evidence for promoting learned project skills. */
+  skillUsage?: SkillUsage | undefined;
   options?: AnamnesisAppOptions | undefined;
 }
 const clock = (at: number): string => {const date = new Date(at); return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');};
@@ -80,7 +83,14 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
 
   // Usage lands on the meter of the owner `anamnesis` (restored from the usage ledger like any other owner), so `/usage` lists it.
   void deps.configureMeter(ANAMNESIS_ID).catch(() => {});
-  const skills = new SkillStore({user: join(homeDir, '.logox', 'skills'), project: join(cwd, '.logox', 'skills'), builtin: builtinSkillsRoot()}, options.today);
+  const skills = new SkillStore(
+    {user: join(homeDir, '.logox', 'skills'), project: join(cwd, '.logox', 'skills'), builtin: builtinSkillsRoot(), cwd},
+    options.today,
+    deps.skillUsage ? {
+      sessions: name => deps.skillUsage!.sessionsFor('project', name),
+      recordSession: (name, sessionId) => deps.skillUsage!.recordSession('project', name, sessionId),
+    } : undefined,
+  );
   const runner = new AnamnesisRunner({
     sessionId: session, cwd, journal, memory, watermarks,
     owners: async () => [DIRECTOR_ID, ...actors.list().map(actor => actor.id), ...(await journal.activeTasks(session)).map(task => task.ownerId)],
