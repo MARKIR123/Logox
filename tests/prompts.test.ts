@@ -8,6 +8,7 @@ import {
 } from '../src/prompts/index.js';
 import {readFileSync} from 'node:fs';
 import {ACTOR_DESCRIPTION, BRIEF_CHECK_SYSTEM_PROMPT} from '../src/tools/orchestration/ActorTool/prompt.js';
+import {PLAN_DESCRIPTION} from '../src/tools/coordination/PlanTool/prompt.js';
 import {SHELL_DESCRIPTION} from '../src/tools/ShellTool/prompt.js';
 import {createRuntimeContextMessage} from '../src/runtime/context-updates.js';
 import {EMPTY_REPLY_REMINDER} from '../src/prompts/runtime/recovery.js';
@@ -258,4 +259,24 @@ test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell cov
 
   assert.ok(SHELL_DESCRIPTION.includes('Send independent commands as separate calls in one response; chain dependent steps in one command so a failure stops the rest (sh: `a && b`; Windows PowerShell 5.1 has no &&: `a; if ($?) { b }`)'));
   assert.doesNotMatch(SHELL_DESCRIPTION, /Batch independent tool calls:|one call per question/);
+});
+
+test('Director proportional acceptance-check rule lives once in logox/collaboration.md alongside positional Plan id guidance', () => {
+  const directorCollab = profile('logox', 'collaboration.md');
+  const sentence = 'Acceptance checks and briefs describe outcomes the user can perceive and leave the checking method to the owner: no hashes, sample counts, sweeps or numeric tolerances unless the user asked for them.';
+  assert.ok(directorCollab.includes(sentence));
+  assert.equal(directorCollab.split(sentence).length - 1, 1);
+  assert.match(PLAN_DESCRIPTION, /Node ids are positional \(`1`, `1\.2`\); `after` in `create`\/`add` may name a sibling in the same call by title\./);
+
+  const otherLayers = [
+    SHARED_EXECUTION_RULES,
+    PLAN_DESCRIPTION,
+    ACTOR_DESCRIPTION,
+    collaborationFor('logox'),
+    collaborationFor('techne'),
+    profile('logox', 'persona.md'),
+    profile('logox', 'execution.md'),
+    ...['techne', 'kalon', 'aletheia'].flatMap(id => ['persona.md', 'execution.md', 'collaboration.md'].map(f => profile(id, f))),
+  ].join('\n');
+  assert.doesNotMatch(otherLayers, /no hashes, sample counts, sweeps or numeric tolerances|leave the checking method to the owner|measurement procedures or numeric tolerances/);
 });
