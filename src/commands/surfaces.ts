@@ -22,6 +22,21 @@ export interface EnsembleActions {
   /** Moves an archived skill back and returns the page data rebuilt after the move (absent on failure). */
   restore(name: string): Promise<{readonly ok: boolean; readonly message: string; readonly data?: import('../runtime/ensemble-view.js').EnsembleData}>;
 }
+/** Result of one action on the `/anamnesis` page: optional refreshed snapshot, status message, or close request. */
+export interface AnamnesisActionResult {
+  readonly ok: boolean;
+  readonly message?: string;
+  readonly data?: import('../runtime/anamnesis-view.js').AnamnesisData;
+  readonly close?: boolean;
+}
+/** Callbacks of the `/anamnesis` page: read state, external editor + reload, delete/archive, promote/demote and controls. */
+export interface AnamnesisActions {
+  markRead(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
+  edit(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
+  remove(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
+  promote(id: string): Promise<AnamnesisActionResult>;
+  control(id: import('../runtime/anamnesis-view.js').AnamnesisControlId): Promise<AnamnesisActionResult>;
+}
 export interface PickerActions {readonly deleteLabel: string; onDelete(id: string): void | Promise<void>}
 /** Lets a model list edit the marks of its rows: `change` persists an edit, `resolve` reads the marks a row's `markKey` stands for. */
 export interface PickerMarks {change(markKey: string, change: MarkChange): Promise<void>; resolve(markKey: string): ItemMarks}
@@ -71,6 +86,7 @@ export class CommandSurfaces {
   private pageActions: PageActions | undefined;
   private settingsActions: SettingsActions | undefined;
   private ensembleActions: EnsembleActions | undefined;
+  private anamnesisActions: AnamnesisActions | undefined;
   private subActions: PageActions | undefined;
   private themeActions: ThemeActions | undefined;
   /** The palette, active theme name and background overrides in force when the /theme page opened; present while a preview may be on screen. */
@@ -316,6 +332,45 @@ export class CommandSurfaces {
     if (result.data && current?.kind === 'ensemble' && current.id === surfaceId) this.publish({...current, data: result.data});
     return {ok: result.ok, message: result.message};
   }
+  /** Opens `/anamnesis`: Memory and learned Skills as rounded cards, plus Controls. */
+  openAnamnesis(data: import('../runtime/anamnesis-view.js').AnamnesisData, actions: AnamnesisActions): void {
+    this.assertIdle();
+    this.anamnesisActions = actions;
+    this.publish({id: randomUUID(), kind: 'anamnesis', title: 'Anamnesis', data, ...this.origin?.()});
+  }
+  private async runAnamnesis(surfaceId: string, run: (actions: AnamnesisActions) => Promise<AnamnesisActionResult>): Promise<AnamnesisActionResult> {
+    const state = this.state, actions = this.anamnesisActions;
+    if (state?.kind !== 'anamnesis' || state.id !== surfaceId || !actions) return {ok: false, message: 'The page is closed.'};
+    let result: AnamnesisActionResult;
+    try {result = await run(actions);}
+    catch (error) {result = {ok: false, message: error instanceof Error ? error.message : 'Operation failed'};}
+    const current = this.state;
+    if (result.close) {
+      if (current?.kind === 'anamnesis' && current.id === surfaceId) this.dismiss();
+      if (result.message) this.onDone({message: result.message, presentation: 'status', ...(result.ok ? {} : {kind: 'command_error' as const})}, this.completion(state, true));
+      return result;
+    }
+    if (current?.kind === 'anamnesis' && current.id === surfaceId) {
+      if (result.data) this.publish({...current, data: result.data, error: result.ok ? '' : (result.message ?? '')});
+      else if (!result.ok && result.message) this.publish({...current, error: result.message});
+    }
+    return result;
+  }
+  anamnesisMarkRead(surfaceId: string, kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult> {
+    return this.runAnamnesis(surfaceId, actions => actions.markRead(kind, id));
+  }
+  anamnesisEdit(surfaceId: string, kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult> {
+    return this.runAnamnesis(surfaceId, actions => actions.edit(kind, id));
+  }
+  anamnesisRemove(surfaceId: string, kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult> {
+    return this.runAnamnesis(surfaceId, actions => actions.remove(kind, id));
+  }
+  anamnesisPromote(surfaceId: string, id: string): Promise<AnamnesisActionResult> {
+    return this.runAnamnesis(surfaceId, actions => actions.promote(id));
+  }
+  anamnesisControl(surfaceId: string, id: import('../runtime/anamnesis-view.js').AnamnesisControlId): Promise<AnamnesisActionResult> {
+    return this.runAnamnesis(surfaceId, actions => actions.control(id));
+  }
   /** Live preview of one draft; failures are the page's own concern, not an error state. */
   previewSetting(surfaceId: string, key: string, value: string | number | boolean): void {
     if (this.state?.kind === 'settings' && this.state.id === surfaceId) this.settingsActions?.preview?.(key, value);
@@ -449,6 +504,6 @@ export class CommandSurfaces {
     if (back) {this.dismiss(); void Promise.resolve().then(back).catch(() => {}); return;}
     if (state?.kind === 'page' ? !state.saving : state?.kind !== 'picker' || state.status !== 'saving') this.dismiss();
   }
-  private dismiss(): void {this.restoreTheme(); this.controller?.abort(); this.controller = undefined; this.select = undefined; this.pickerActions = undefined; this.pickerBack = undefined; this.pickerMarks = undefined; this.pageActions = undefined; this.settingsActions = undefined; this.ensembleActions = undefined; this.subActions = undefined; this.publish(null);}
+  private dismiss(): void {this.restoreTheme(); this.controller?.abort(); this.controller = undefined; this.select = undefined; this.pickerActions = undefined; this.pickerBack = undefined; this.pickerMarks = undefined; this.pageActions = undefined; this.settingsActions = undefined; this.ensembleActions = undefined; this.anamnesisActions = undefined; this.subActions = undefined; this.publish(null);}
   close(): void {this.dismiss();}
 }

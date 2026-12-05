@@ -14,63 +14,80 @@ import {commandCatalog, commandHelp} from '../src/commands.js';
 import {commandSuggestions} from '../src/tui/commands/completion.js';
 import {emptyDraft} from '../src/tui/input/editor.js';
 import {MemoryStore} from '../src/anamnesis/memory.js';
+import {SkillStore} from '../src/anamnesis/skills.js';
+import {LEARNED_NOTICE_PREFIX} from '../src/app/anamnesis.js';
 import {loadConfig} from '../src/config/config.js';
+import {palette} from '../src/tui/appearance/theme.js';
+import {roundedCard} from '../src/tui/panels/card-frame.js';
+import {anamnesisLayout, initialAnamnesisState, stepAnamnesis} from '../src/tui/panels/anamnesis-layout.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {actionAt, type SceneRow} from '../src/tui/timeline/scene.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
 import type {CommandSurface} from '../src/runtime/command-surface.js';
-import {createTestApplication as createApplication, waitForSnapshot} from './runtime-fixture.js';
+import type {AnamnesisData} from '../src/runtime/anamnesis-view.js';
+import {createTestApplication as createApplication, projectData, waitForSnapshot} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class TerminalInput extends PassThrough {
   isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}
 }
-type App = Awaited<ReturnType<typeof createApplication>>;
+type AppInstance = Awaited<ReturnType<typeof createApplication>>;
 const isAnamnesis = (request: ModelRequest) => request.tools.length === 0 && request.system.startsWith('You are Anamnesis');
+const isHarvest = (request: ModelRequest) => request.purpose === 'harvest';
 
-async function fixture() {
+async function fixture(options: {ttl?: number; harvestAnswer?: string | ((req: ModelRequest) => string)} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-anamnesis-cmd-')));
   const cwd = join(root, 'project'), home = join(root, 'home');
   await mkdir(cwd, {recursive: true}); await mkdir(join(home, '.logox'), {recursive: true});
   await writeFile(join(home, '.logox', 'models-store.json'), JSON.stringify({version: 1, updatedAt: Date.now(),
     models: [{provider: 'openai', id: 'model-a', window: 131072, thinkingLevels: ['low', 'high']}, {provider: 'openai', id: 'model-b', window: 131072}]}));
-  const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, home, root);
+  const config = await loadConfig(cwd, {
+    permissions: {mode: 'default'},
+    provider: {model: 'fixture', context_window: 131072, ...(options.ttl ? {cache_ttl_seconds: options.ttl} : {})},
+  }, {}, home, root);
   const seen: ModelRequest[] = [];
-  const control = {hold: false};
+  const control = {hold: false, harvestAnswer: options.harvestAnswer};
   const provider: Provider = {async respond(request, _delta, signal) {
     seen.push(request);
+    if (isHarvest(request)) {
+      const text = typeof control.harvestAnswer === 'function' ? control.harvestAnswer(request)
+        : control.harvestAnswer ?? '<recap>Done work\n\nDone: x</recap><memory>[]</memory><skills>[]</skills>';
+      return {message: {role: 'assistant', text}, stop: 'complete'};
+    }
     if (isAnamnesis(request)) {
       if (control.hold) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once: true}));
       return {message: {role: 'assistant', text: request.system.includes('memory keeper of the LOGOX ensemble. While') ? '{"operations": []}' : 'Where it stands\n\nDone: x'}, stop: 'complete'};
     }
     return {message: {role: 'assistant', text: 'Understood, noted.'}, stop: 'complete'};
   }};
-  const apps: App[] = [];
-  const open = async (extra: Record<string, unknown> = {}, sessionId = 'anamnesis-cmd'): Promise<App> => {
+  const apps: AppInstance[] = [];
+  const open = async (extra: Record<string, unknown> = {}, sessionId = 'anamnesis-cmd'): Promise<AppInstance> => {
     const app = await createApplication({cwd, config, provider, sessionId, resourceOptions: {home, boundary: root}, env: {}, authPath: join(root, 'auth.json'), ...extra});
     apps.push(app); return app;
   };
-  return {root, cwd, home, seen, control, open, memory: new MemoryStore(cwd, home),
+  const skills = new SkillStore({user: join(home, '.logox', 'skills'), project: join(cwd, '.logox', 'skills'), cwd}, () => '2026-12-05');
+  return {root, cwd, home, seen, control, open, memory: new MemoryStore(cwd, home), skills,
     async close() {for (const app of apps) await app.close().catch(() => {}); await rm(root, {recursive: true, force: true});}};
 }
-async function speak(app: App, text: string) {
+async function speak(app: AppInstance, text: string) {
   const before = app.store.getSnapshot().activities.filter(activity => activity.status === 'completed').length;
   await app.submit(text);
   await waitForSnapshot(app.store, snapshot => snapshot.activities.filter(activity => activity.status === 'completed').length > before && !app.ensemble.isBusy());
 }
-const surface = (app: App) => app.surfaces.getSnapshot();
+const surface = (app: AppInstance) => app.surfaces.getSnapshot();
 type Picker = Extract<CommandSurface, {kind: 'picker'}>;
-const picker = (app: App): Picker => {const current = surface(app); assert.equal(current?.kind, 'picker', 'a picker is open: ' + current?.kind); return current as Picker;};
-const rows = (app: App) => Object.fromEntries(picker(app).items.map(item => [item.label, item.description ?? '']));
-/** Esc: the level closes and its parent opens (a moment later, the parent reads its values again). */
-async function back(app: App, title: string) {
-  app.surfaces.cancel();
-  await waitFor(() => surface(app)?.kind === 'picker' && picker(app).title, found => found === title, {label: 'back on ' + title});
-}
-const statusTexts =(app: App) => app.store.getSnapshot().messages.filter(message => message.role === 'system').map(message => message.text);
+type AnamnesisSurf = Extract<CommandSurface, {kind: 'anamnesis'}>;
+const picker = (app: AppInstance): Picker => {const current = surface(app); assert.equal(current?.kind, 'picker', 'a picker is open: ' + current?.kind); return current as Picker;};
+const anamnesisSurface = (app: AppInstance): AnamnesisSurf => {const current = surface(app); assert.equal(current?.kind, 'anamnesis', 'anamnesis surface is open: ' + current?.kind); return current as AnamnesisSurf;};
+const controlMap = (app: AppInstance) => Object.fromEntries(anamnesisSurface(app).data.controls.map(item => [item.label, item.value]));
+const statusTexts = (app: AppInstance) => app.store.getSnapshot().messages.filter(message => message.role === 'system').map(message => message.text);
+const learnedNotices = (app: AppInstance) => app.notices.getSnapshot().filter(item => item.id.startsWith(LEARNED_NOTICE_PREFIX));
 
 test('the catalog, /help and completion know /anamnesis and its two arguments', async () => {
   const entry = commandCatalog.find(command => command.name === 'anamnesis')!;
-  assert.deepEqual({usage: entry.usage, description: entry.description}, {usage: '/anamnesis [recap|dream]', description: 'Recap and memory: run one now, browse or delete memory records, choose the model'});
+  assert.equal(entry.usage, '/anamnesis [recap|dream]');
+  assert.match(entry.description, /Recap and memory:.*skills/);
   assert.ok(commandHelp().includes('/anamnesis [recap|dream]: Recap and memory'));
   const suggest = (text: string) => commandSuggestions({text, cursor: text.length}, {providers: [], loginProviders: [], models: []});
   assert.ok(suggest('/anam').some(item => item.label === '/anamnesis'));
@@ -110,244 +127,339 @@ test('/anamnesis recap and dream start at once with a receipt, an unknown argume
   } finally {await f.close();}
 });
 
-test('the page lists six rows whose values follow the state: inherited, bound, unavailable provider, running, switches off', async () => {
+test('rounded card frame uses ╭ ╮ ╰ ╯ with accent border + NEW! only for unread cards and muted border for read cards', () => {
+  const unread = roundedCard({width: 72, title: 'run-fast', description: 'Run a single test file quickly', meta: 'techne/testing · project · 2026-12-05 · 3 uses', unread: true, selected: false});
+  const read = roundedCard({width: 72, title: 'verify-migrations', description: 'Check rollback before changing schema', meta: 'logox/db · user · 2026-11-28 · 5 uses', unread: false, selected: false});
+  const textOf = (card: typeof unread) => card.map(row => row.map(seg => seg.text).join('')).join('\n');
+  const unreadText = textOf(unread), readText = textOf(read);
+  assert.match(unreadText, /^╭─+ NEW! ─╮/m);
+  assert.match(unreadText, /^╰─+╯$/m);
+  assert.equal(unread[0]![0]!.color, palette.accent, 'unread top border uses accent color');
+  assert.equal(unread[0]![1]!.text, ' NEW! ');
+  assert.equal(unread[0]![1]!.color, palette.accent);
+
+  assert.match(readText, /^╭─+╮$/m);
+  assert.match(readText, /^╰─+╯$/m);
+  assert.ok(!readText.includes('NEW!'), 'read card never shows NEW!');
+  assert.equal(read[0]![0]!.color, palette.borderMuted, 'read border uses muted color');
+
+  // Layout level: Skills tab renders one unread card and one read card with proper footer hints.
+  const data: AnamnesisData = {
+    memories: [],
+    skills: [
+      {id: 'run-fast', name: 'run-fast', scope: 'project', actor: 'techne', category: 'testing', description: 'Run a single test file quickly', body: 'Use node --test on the compiled file.', filePath: '/p/run-fast.md', learnedAt: '2026-12-05', learnedBy: 'techne', uses: 3, unread: true},
+      {id: 'verify-migrations', name: 'verify-migrations', scope: 'user', actor: 'logox', category: 'db', description: 'Check rollback before changing schema', body: 'Write down rollback SQL first.', filePath: '/u/verify-migrations.md', learnedAt: '2026-11-28', learnedBy: 'logox', uses: 5, unread: false},
+    ],
+    controls: [{id: 'recap', label: 'Recap now', value: 'Write a note'}],
+    initialTab: 'skills',
+  };
+  const state = initialAnamnesisState(data);
+  const plan = anamnesisLayout({data, state, width: 80, height: 22, y: 0, pointer: null, hoverColor: palette.accent});
+  const rendered = plan.rows.map(row => row.map(seg => seg.text).join('')).join('\n');
+  assert.match(rendered, /╭─+ NEW! ─╮/);
+  assert.match(rendered, /run-fast/);
+  assert.match(rendered, /techne\/testing · project · 2026-12-05 · 3 uses/);
+  assert.match(rendered, /verify-migrations/);
+  assert.match(rendered, /logox\/db · user · 2026-11-28 · 5 uses/);
+  assert.match(plan.footer.text, /Enter Open · e Edit · d Archive · p Promote/);
+  // Selecting the user-root skill flips the footer hint to p Demote.
+  const moved = stepAnamnesis(state, {kind: 'move', delta: 1}, plan, data).state;
+  const plan2 = anamnesisLayout({data, state: moved, width: 80, height: 22, y: 0, pointer: null, hoverColor: palette.accent});
+  assert.match(plan2.footer.text, /p Demote/);
+});
+
+test('tabs list memories and learned skills only (never hand-written), read state persists in project data, and edit reloads both stores', async () => {
+  const f = await fixture();
+  try {
+    await f.memory.save({name: 'prefers-tabs', description: 'The user wants tabs', type: 'feedback', content: 'Tabs everywhere.', learnedAt: '2026-12-05', learnedBy: 'logox'}, 'project');
+    await f.memory.save({name: 'role', description: 'Staff engineer', type: 'user', content: 'Staff.', learnedAt: '2026-12-01', learnedBy: 'logox'}, 'user');
+    // One learned project skill, one learned user skill, and two hand-written skills (project + user) that MUST NOT appear.
+    await f.skills.apply([{op: 'create', actor: 'techne', category: 'testing', name: 'run-fast', description: 'Run one test file', body: 'Run compiled js directly.', category_description: 'Running tests'}], 'techne', 'sess-1');
+    const userLearned = join(f.home, '.logox', 'skills', 'logox', 'workflow', 'check-diffs.md');
+    await mkdir(join(f.home, '.logox', 'skills', 'logox', 'workflow'), {recursive: true});
+    await writeFile(userLearned, '---\nname: check-diffs\ndescription: Inspect git diff first\norigin: learned\nlearned_at: 2026-12-02\nlearned_by: logox\n---\n\nAlways inspect git diff.\n');
+    const handProject = join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'manual-proj.md');
+    await writeFile(handProject, '---\nname: manual-proj\ndescription: Hand-written project skill\n---\n\nManual steps.\n');
+    const handUser = join(f.home, '.logox', 'skills', 'logox', 'workflow', 'manual-user.md');
+    await writeFile(handUser, '---\nname: manual-user\ndescription: Hand-written user skill\n---\n\nManual user steps.\n');
+
+    // Seed project skill usage count in project data (`skill-usage.json`).
+    const projData = await projectData(f.cwd, f.home);
+    await mkdir(projData, {recursive: true});
+    await writeFile(join(projData, 'skill-usage.json'), JSON.stringify({version: 1, activeDays: [], skills: {'run-fast': {count: 4, lastUsedAt: Date.now(), lastUsedDay: '2026-12-05'}}, seen: {}, archive: {}, sessions: {}}));
+
+    const edited: string[] = [];
+    const editFile = async (path: string) => {
+      edited.push(path);
+      const raw = await readFile(path, 'utf8');
+      await writeFile(path, raw.replace('Tabs everywhere.', 'Tabs updated by editor.').replace('Run compiled js directly.', 'Run node --test directly.'), 'utf8');
+      return {ok: true, message: 'Edited ' + path};
+    };
+
+    const app = await f.open({editFile});
+    await app.submit('/anamnesis');
+    const surf = anamnesisSurface(app);
+    assert.deepEqual(surf.data.memories.map(item => [item.id, item.unread]), [['project/prefers-tabs', true], ['user/role', true]]);
+    assert.deepEqual(surf.data.skills.map(item => [item.name, item.scope, item.uses, item.unread]), [
+      ['run-fast', 'project', 4, true],
+      ['check-diffs', 'user', 0, true],
+    ], 'only origin: learned skills from project and user roots appear; hand-written skills stay in /skills');
+
+    // Opening marks read and persists in project data (`~/.logox/projects/<key>/anamnesis-read.json`), never in `<cwd>/.logox/`.
+    await app.surfaces.anamnesisMarkRead(surf.id, 'memory', 'project/prefers-tabs');
+    await app.surfaces.anamnesisMarkRead(surf.id, 'skill', 'run-fast');
+    assert.equal(anamnesisSurface(app).data.memories.find(item => item.id === 'project/prefers-tabs')!.unread, false);
+    assert.equal(anamnesisSurface(app).data.skills.find(item => item.name === 'run-fast')!.unread, false);
+    assert.ok(existsSync(join(projData, 'anamnesis-read.json')), 'read state lives in project data');
+    assert.ok(!existsSync(join(f.cwd, '.logox', 'anamnesis-read.json')), 'never written into the project directory');
+
+    // Edit memory and skill via external editor -> both stores reload immediately.
+    await app.surfaces.anamnesisEdit(surf.id, 'memory', 'project/prefers-tabs');
+    assert.equal(anamnesisSurface(app).data.memories.find(item => item.id === 'project/prefers-tabs')!.content, 'Tabs updated by editor.');
+    assert.equal((await app.anamnesis.memories()).find(item => item.name === 'prefers-tabs')!.content, 'Tabs updated by editor.');
+    await app.surfaces.anamnesisEdit(surf.id, 'skill', 'run-fast');
+    assert.equal(anamnesisSurface(app).data.skills.find(item => item.name === 'run-fast')!.body, 'Run node --test directly.');
+    assert.ok(app.resources.snapshot().skills.some(item => item.name === 'run-fast'), 'Resources reloaded after editing skill');
+    assert.equal(edited.length, 2);
+
+    // Persisted read state survives reopening in a brand-new application instance.
+    app.surfaces.cancel();
+    await app.close();
+    const reopened = await f.open({}, 'anamnesis-reopen');
+    await reopened.submit('/anamnesis');
+    assert.equal(anamnesisSurface(reopened).data.memories.find(item => item.id === 'project/prefers-tabs')!.unread, false);
+    assert.equal(anamnesisSurface(reopened).data.memories.find(item => item.id === 'user/role')!.unread, true);
+    assert.equal(anamnesisSurface(reopened).data.skills.find(item => item.name === 'run-fast')!.unread, false);
+    assert.equal(anamnesisSurface(reopened).data.skills.find(item => item.name === 'check-diffs')!.unread, true);
+    reopened.surfaces.cancel();
+  } finally {await f.close();}
+});
+
+test('delete removes memory and archives learned skill (restorable); promote bypasses reuse gate, refuses project paths, and demote moves back', async () => {
+  const f = await fixture();
+  try {
+    await f.memory.save({name: 'old-note', description: 'Drop me', type: 'project', content: 'Temporary.'}, 'project');
+    await f.skills.apply([{op: 'create', actor: 'techne', category: 'testing', name: 'clean-skill', description: 'General method', body: 'Isolate flaky tests with seed logging.', category_description: 'Testing habits'}], 'techne', 'sess-1');
+    await f.skills.apply([{op: 'create', actor: 'techne', category: 'testing', name: 'path-coupled', description: 'Coupled to repo', body: 'Edit src/anamnesis/skills.ts before running.', category_description: 'Testing habits'}], 'techne', 'sess-1');
+    const app = await f.open();
+    await app.submit('/anamnesis');
+    const id = anamnesisSurface(app).id;
+
+    // 1. Delete memory removes the file.
+    const removedMem = await app.surfaces.anamnesisRemove(id, 'memory', 'project/old-note');
+    assert.equal(removedMem.ok, true);
+    assert.ok(!existsSync(join(f.cwd, '.logox', 'memory', 'old-note.md')));
+    assert.equal(anamnesisSurface(app).data.memories.length, 0);
+
+    // 2. Promote refuses a skill whose body names a project path and reports the reason.
+    const refused = await app.surfaces.anamnesisPromote(id, 'path-coupled');
+    assert.equal(refused.ok, false);
+    assert.match(refused.message ?? '', /cannot promote because the body names a project path \(src\/anamnesis\/skills\.ts\)/);
+    assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'path-coupled')!.scope, 'project');
+
+    // 3. Promote moves a clean learned project skill to user root on the user's say-so (NO reuse evidence required!).
+    const promoted = await app.surfaces.anamnesisPromote(id, 'clean-skill');
+    assert.equal(promoted.ok, true, promoted.message);
+    assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'clean-skill')!.scope, 'user');
+    assert.ok(existsSync(join(f.home, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
+    assert.ok(!existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
+
+    // 4. Demote moves the user-root learned skill back to this project.
+    const demoted = await app.surfaces.anamnesisPromote(id, 'clean-skill');
+    assert.equal(demoted.ok, true, demoted.message);
+    assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'clean-skill')!.scope, 'project');
+    assert.ok(existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
+    assert.ok(!existsSync(join(f.home, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
+
+    // 5. Delete on a learned skill archives it through the curator so it can be restored!
+    const archived = await app.surfaces.anamnesisRemove(id, 'skill', 'clean-skill');
+    assert.equal(archived.ok, true, archived.message);
+    assert.ok(!anamnesisSurface(app).data.skills.some(s => s.name === 'clean-skill'), 'gone from learned list');
+    assert.ok(existsSync(join(f.cwd, '.logox', 'skills', '.archive', 'techne', 'testing', 'clean-skill.md')), 'moved to curator archive');
+    assert.ok(app.resources.archived().some(s => s.name === 'clean-skill'), 'visible to curator restore');
+    await app.resources.curator!.restore('clean-skill');
+    assert.ok(existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')), 'restored back to project library');
+    assert.ok((await app.anamnesis.learnedSkills()).some(s => s.name === 'clean-skill'));
+    app.surfaces.cancel();
+  } finally {await f.close();}
+});
+
+test('Controls tab keeps recap/dream/model/switches working and /model anamnesis returns to Controls', async () => {
   const f = await fixture();
   try {
     const app = await f.open();
     await speak(app, 'hello');
     await app.submit('/anamnesis');
-    const page = picker(app);
-    assert.equal(page.title, 'Anamnesis');
-    assert.deepEqual(page.items.map(item => item.label), ['Recap now', 'Dream now', 'Memory records', 'Model', 'Recap when the cache expires', 'Dream when the cache expires']);
-    assert.deepEqual(rows(app), {'Recap now': 'Write a note on where the work stands', 'Dream now': 'Review the session and update memory', 'Memory records': 'None yet',
-      Model: 'Follows Logox (openai / fixture)', 'Recap when the cache expires': 'On', 'Dream when the cache expires': 'On'});
-    app.surfaces.cancel();
+    assert.deepEqual(controlMap(app), {
+      'Recap now': 'Write a note on where the work stands',
+      'Dream now': 'Review the session and update memory',
+      Model: 'Follows Logox (openai / fixture)',
+      'Recap when the cache expires': 'On',
+      'Dream when the cache expires': 'On',
+    });
 
-    await f.memory.save({name: 'prefers-tabs', description: 'The user wants tabs', type: 'feedback', content: 'Tabs.'}, 'project');
-    await f.memory.save({name: 'role', description: 'Staff engineer', type: 'user', content: 'Staff.'}, 'user');
-    await f.memory.save({name: 'dashboard', description: 'Where the dashboard lives', type: 'reference', content: 'https://example.test'}, 'project');
-    await app.anamnesis.setAnamnesisModel({provider: 'openai', model: 'model-a', effort: 'high'});
-    await app.anamnesis.setAuto('recap', false);
-    await app.submit('/anamnesis');
-    assert.equal(rows(app)['Memory records'], '2 in this project · 1 for this user');
-    assert.equal(rows(app).Model, 'openai / model-a · high');
-    assert.equal(rows(app)['Recap when the cache expires'], 'Off');
-    assert.equal(picker(app).items.find(item => item.id === 'model')!.valueTone, undefined);
-    app.surfaces.cancel();
+    // Toggle switches stay open and persist to ~/.logox/anamnesis.json.
+    const id = anamnesisSurface(app).id;
+    await app.surfaces.anamnesisControl(id, 'auto-dream');
+    assert.equal(controlMap(app)['Dream when the cache expires'], 'Off');
+    assert.deepEqual(JSON.parse(await readFile(join(f.home, '.logox', 'anamnesis.json'), 'utf8')), {version: 1, dream: false});
 
-    await app.anamnesis.setAnamnesisModel({provider: 'vanished', model: 'gone-1'});
-    await app.submit('/anamnesis');
-    const unavailable = picker(app).items.find(item => item.id === 'model')!;
-    assert.equal(unavailable.description, 'vanished / gone-1 · unavailable');
-    assert.equal(unavailable.valueTone, 'warning');
-    app.surfaces.cancel();
-    await app.anamnesis.setAnamnesisModel(undefined);
+    // Model row opens model picker; choosing saves and returns to /anamnesis Controls tab.
+    await app.surfaces.anamnesisControl(id, 'model');
+    assert.equal(picker(app).title, 'Select Model for Anamnesis');
+    assert.equal(picker(app).items[0]!.label, 'Follow Logox (default)');
+    await app.surfaces.choose(picker(app).id, picker(app).items.find(item => item.label === 'model-a')!.id, 'high');
+    assert.equal(anamnesisSurface(app).data.initialTab, 'controls');
+    assert.equal(controlMap(app).Model, 'openai / model-a · high');
+    assert.deepEqual(app.anamnesis.anamnesisModel(), {provider: 'openai', model: 'model-a', effort: 'high', inherited: false});
 
-    f.control.hold = true;
-    // Opening the page is a submit and stops a run, so a run starts while the page is open and the next toggle reads it.
-    await app.submit('/anamnesis');
-    const run = app.anamnesis.runNow('recap');
-    await app.surfaces.choose(picker(app).id, 'auto-dream');
-    assert.equal(rows(app)['Recap now'], 'Running…');
-    assert.equal(rows(app)['Dream now'], 'Running…');
-    // Activating a row while a run is in flight reports the runNow error as a status message and starts nothing.
-    await app.surfaces.choose(picker(app).id, 'dream');
-    assert.equal(surface(app), null);
-    assert.ok(statusTexts(app).some(text => /already running/.test(text)), statusTexts(app).join('|'));
-    await waitFor(() => f.seen.filter(isAnamnesis).length, count => count === 1, {label: 'only the one held request'});
-    await app.submit('stop');
-    assert.equal((await run.done).status, 'aborted');
-  } finally {await f.close();}
-});
-
-test('rows 1 and 2 start the run and close the page; the switch rows toggle, persist and keep the page open', async () => {
-  const f = await fixture();
-  try {
-    const app = await f.open();
-    await speak(app, 'material');
-    await app.submit('/anamnesis');
-    await app.surfaces.choose(picker(app).id, 'recap');
+    // Recap now closes page and starts run.
+    await app.surfaces.anamnesisControl(anamnesisSurface(app).id, 'recap');
     assert.equal(surface(app), null);
     assert.ok(statusTexts(app).includes('Anamnesis is writing a recap.'));
-    await waitFor(() => app.store.getSnapshot().activities.find(activity => activity.kind === 'anamnesis'), card => card?.status === 'completed', {label: 'recap'});
-    await app.submit('/anamnesis');
-    await app.surfaces.choose(picker(app).id, 'dream');
-    assert.ok(statusTexts(app).includes('Anamnesis is reviewing the session.'));
-    await waitFor(() => f.seen.filter(isAnamnesis).length, count => count === 2, {label: 'dream request'});
+    await waitFor(() => app.store.getSnapshot().activities.find(activity => activity.kind === 'anamnesis'), card => card?.status === 'completed', {label: 'recap done'});
 
-    await app.submit('/anamnesis');
-    await app.surfaces.choose(picker(app).id, 'auto-dream');
-    assert.equal(picker(app).title, 'Anamnesis', 'the page stays');
-    assert.equal(rows(app)['Dream when the cache expires'], 'Off');
-    assert.equal(picker(app).focus, 'auto-dream', 'and keeps the row you changed');
-    assert.deepEqual(JSON.parse(await readFile(join(f.home, '.logox', 'anamnesis.json'), 'utf8')), {version: 1, dream: false});
-    await app.surfaces.choose(picker(app).id, 'auto-recap');
-    assert.equal(rows(app)['Recap when the cache expires'], 'Off');
-    await app.surfaces.choose(picker(app).id, 'auto-recap');
-    assert.equal(rows(app)['Recap when the cache expires'], 'On');
-    assert.equal(app.anamnesis.settings().dream, false);
-    app.surfaces.cancel();
-    assert.equal(surface(app), null);
-  } finally {await f.close();}
-});
-
-test('the Model row opens the model picker with Follow Logox first; choosing saves or clears the binding and Esc goes back to the page', async () => {
-  const f = await fixture();
-  try {
-    const app = await f.open();
-    await app.submit('/anamnesis');
-    await app.surfaces.choose(picker(app).id, 'model');
-    const models = picker(app);
-    assert.equal(models.title, 'Select Model for Anamnesis');
-    assert.equal(models.items[0]!.label, 'Follow Logox (default)');
-    assert.equal(models.current, 'inherit');
-    const a = models.items.find(item => item.label === 'model-a')!;
-    assert.ok(a, models.items.map(item => item.label).join(','));
-    await back(app, 'Anamnesis');
-    assert.equal(rows(app).Model, 'Follows Logox (openai / fixture)');
-
-    await app.surfaces.choose(picker(app).id, 'model');
-    await app.surfaces.choose(picker(app).id, picker(app).items.find(item => item.label === 'model-a')!.id, 'high');
-    assert.equal(picker(app).title, 'Anamnesis', 'saving returns to the page');
-    assert.deepEqual(app.anamnesis.anamnesisModel(), {provider: 'openai', model: 'model-a', effort: 'high', inherited: false});
-    assert.equal(rows(app).Model, 'openai / model-a · high');
-    assert.deepEqual(JSON.parse(await readFile(join(f.home, '.logox', 'actor-models.json'), 'utf8')).anamnesis, {provider: 'openai', model: 'model-a', effort: 'high'});
-    assert.ok(!app.actors.list().some(actor => actor.id === 'anamnesis'));
-
-    await app.surfaces.choose(picker(app).id, 'model');
-    assert.equal(picker(app).current, JSON.stringify({provider: 'openai', model: 'model-a'}), 'the bound model is marked');
-    await app.surfaces.choose(picker(app).id, 'inherit');
+    // /model anamnesis direct text forms still work.
+    const before = app.status('logox').model;
+    await app.submit('/model anamnesis inherit');
     assert.equal(app.anamnesis.anamnesisModel().inherited, true);
-    assert.equal(rows(app).Model, 'Follows Logox (openai / fixture)');
-    app.surfaces.cancel();
-    assert.equal(surface(app), null, 'Esc on the page closes');
+    await assert.rejects(app.submit('/model anamnesis openai/ghost'), /Unknown model "ghost"/);
+    assert.deepEqual(app.status('logox').model, before);
   } finally {await f.close();}
 });
 
-test('the record list shows two-line rows, a record page deletes after confirmation, and every Esc goes back one level', async () => {
-  const f = await fixture();
+test('harvest posts one persistent learned-review notice only when something was learned, clears on reading all or dismiss, and harvest card links open the item', async () => {
+  const f = await fixture({
+    ttl: 300,
+    harvestAnswer: req => {
+      if (req.messages.at(-1)!.text.includes('<recap>')) return '<recap>Recap only\n\nDone: nothing learned</recap>';
+      return '<memory>' + JSON.stringify([
+        {op: 'save', scope: 'project', type: 'feedback', name: 'prefer-tabs', description: 'Use tabs', content: 'Always use tabs.'},
+        {op: 'save', scope: 'project', type: 'project', name: 'build-cmd', description: 'Build before test', content: 'Run npm run build.'},
+      ]) + '</memory><skills>' + JSON.stringify([
+        {op: 'create', actor: 'logox', category: 'testing', name: 'single-test', description: 'Run one test file', body: 'Run node --test on the file.', category_description: 'Test runs'},
+      ]) + '</skills>';
+    },
+  });
   try {
     const app = await f.open();
-    await app.submit('/anamnesis');
-    await app.surfaces.choose(picker(app).id, 'records');
-    assert.equal(picker(app).title, 'Memory records');
-    assert.deepEqual(picker(app).items, []);
-    assert.equal(picker(app).emptyText, 'No records yet. Anamnesis saves them when a prompt cache is about to expire, and you can ask any actor to remember something.');
-    await back(app, 'Anamnesis');
+    await speak(app, 'Please always use tabs and run one test file.');
+
+    // 1. Recap-only harvest creates NO learned-review notice.
+    await app.anamnesis.runNow('recap').done;
+    assert.deepEqual(learnedNotices(app), [], 'recap-only harvest creates no learned notice');
+
+    // 2. Dream harvest creates 1 skill and 2 memories -> posts ONE persistent notice: "Anamnesis learned 1 skill and 2 memories · review".
+    await app.anamnesis.runNow('dream').done;
+    await waitFor(() => learnedNotices(app).length, n => n === 1, {label: 'learned review notice'});
+    const [notice] = learnedNotices(app);
+    assert.deepEqual(notice!.parts.map(part => part.text), ['Anamnesis learned 1 skill and 2 memories', 'review']);
+    assert.deepEqual(notice!.parts[1]!.action, {kind: 'command', name: 'anamnesis', args: 'memory'});
+
+    // 3. Timeline harvest card has clickable links to open `/anamnesis` on the right tab and item.
+    const dreamCard = app.store.getSnapshot().activities.findLast(a => a.kind === 'anamnesis')!;
+    const rows = buildStageRows(app.store.getSnapshot(), app.sessionId, 'logox', 100, {[dreamCard.activityId]: true}, null);
+    const skillRow = rows.find(row => (row.displayText ?? row.text).includes('single-test')) as SceneRow | undefined;
+    const memRow = rows.find(row => (row.displayText ?? row.text).includes('prefer-tabs')) as SceneRow | undefined;
+    assert.ok(skillRow && memRow, 'harvest card renders bullets for learned skill and memory');
+    assert.deepEqual(actionAt(skillRow, skillRow.gutterCols + 2), {kind: 'open_command', value: '/anamnesis skills single-test'});
+    assert.deepEqual(actionAt(memRow, memRow.gutterCols + 2), {kind: 'open_command', value: '/anamnesis memory project/prefer-tabs'});
+
+    // Clicking the harvest-card link runs `/anamnesis skills single-test` -> opens Skills tab on single-test and marks it read.
+    await app.submit('/anamnesis skills single-test');
+    assert.equal(anamnesisSurface(app).data.initialTab, 'skills');
+    assert.equal(anamnesisSurface(app).data.initialOpen, 'single-test');
+    assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'single-test')!.unread, false);
+    assert.equal(learnedNotices(app).length, 1, 'still 2 unread memories left');
+
+    // Reading the remaining two memories clears the persistent learned-review notice automatically!
+    const surfId = anamnesisSurface(app).id;
+    await app.surfaces.anamnesisMarkRead(surfId, 'memory', 'project/prefer-tabs');
+    assert.equal(learnedNotices(app).length, 1, 'still 1 unread memory left');
+    await app.surfaces.anamnesisMarkRead(surfId, 'memory', 'project/build-cmd');
+    assert.equal(learnedNotices(app).length, 0, 'notice clears once all its items are read');
     app.surfaces.cancel();
 
-    await f.memory.save({name: 'zeta-note', description: 'A project fact', type: 'project', content: 'Line one.\n\nLine three.'}, 'project');
-    await f.memory.save({name: 'prefers-tabs', description: 'The user wants tabs', type: 'feedback', content: 'Tabs.'}, 'project');
-    await f.memory.save({name: 'role', description: 'Staff engineer', type: 'user', content: 'Staff.'}, 'user');
-    await app.submit('/anamnesis');
-    await app.surfaces.choose(picker(app).id, 'records');
-    assert.deepEqual(picker(app).items.map(item => [item.id, item.label, item.description, item.detail]), [
-      ['project/prefers-tabs', 'prefers-tabs', 'feedback · project', 'The user wants tabs'],
-      ['project/zeta-note', 'zeta-note', 'project · project', 'A project fact'],
-      ['user/role', 'role', 'user · user', 'Staff engineer']], 'project records first');
-    await app.surfaces.choose(picker(app).id, 'project/zeta-note');
-    const detail = surface(app)!;
-    assert.equal(detail.kind, 'page');
-    const tab = (detail as Extract<CommandSurface, {kind: 'page'}>).tabs[0]!;
-    assert.deepEqual(tab.actions, [{id: 'delete', label: 'Delete record', key: 'd'}]);
-    const text = tab.lines.join('\n');
-    assert.match(text, /Description: A project fact/);
-    assert.ok(text.includes(join(f.cwd, '.logox', 'memory', 'zeta-note.md')));
-    assert.match(text, /Content\nLine one\.\n\nLine three\./);
-
-    await back(app, 'Memory records');
-    await app.surfaces.choose(picker(app).id, 'project/zeta-note');
-    const id = surface(app)!.id;
-    await app.surfaces.triggerTabAction(id, 'record', 'delete');
-    assert.equal((surface(app) as Extract<CommandSurface, {kind: 'page'}>).confirm?.prompt, 'Delete project/zeta-note? This removes the file.');
-    await app.surfaces.triggerTabAction(id, 'record', 'cancel_confirm');
-    assert.equal((surface(app) as Extract<CommandSurface, {kind: 'page'}>).confirm, undefined);
-    assert.ok(existsSync(join(f.cwd, '.logox', 'memory', 'zeta-note.md')), 'cancelling deletes nothing');
-    await app.surfaces.triggerTabAction(id, 'record', 'delete');
-    await app.surfaces.triggerTabAction(id, 'record', 'delete_confirmed');
-    assert.ok(!existsSync(join(f.cwd, '.logox', 'memory', 'zeta-note.md')));
-    assert.ok(statusTexts(app).includes('Deleted project/zeta-note.'));
-    await waitFor(() => surface(app)?.kind === 'picker' && picker(app).title, title => title === 'Memory records', {label: 'back on the list'});
-    assert.deepEqual(picker(app).items.map(item => item.id), ['project/prefers-tabs', 'user/role']);
-    await back(app, 'Anamnesis');
-    assert.equal(rows(app)['Memory records'], '1 in this project · 1 for this user');
-    app.surfaces.cancel(); assert.equal(surface(app), null);
+    // A second harvest that patches a learned skill marks it unread again and posts a notice that can also be cleared by dismissing it.
+    f.control.harvestAnswer = '<memory>[]</memory><skills>' + JSON.stringify([
+      {op: 'patch', name: 'single-test', old: 'Run node --test on the file.', new: 'Run node --test dist/tests/<file>.test.js directly.'},
+    ]) + '</skills>';
+    await speak(app, 'Another lesson to harvest.');
+    await app.anamnesis.runNow('dream').done;
+    await waitFor(() => learnedNotices(app).length, n => n === 1, {label: 'second learned notice'});
+    assert.deepEqual(learnedNotices(app)[0]!.parts.map(p => p.text), ['Anamnesis learned 1 skill', 'review']);
+    assert.equal(app.notices.dismiss(learnedNotices(app)[0]!.id), true);
+    assert.equal(learnedNotices(app).length, 0, 'dismissing clears the persistent notice');
   } finally {await f.close();}
 });
 
-test('with the real screen every level works with the mouse: click to activate rows, two-line records, footer actions, wheel', async () => {
+test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks read, tab click, wheel, hover, inline delete confirmation', async () => {
   const f = await fixture();
   const input = new TerminalInput(), output = new TerminalScreen();
-  output.columns = 100; output.rows = 30;
+  output.columns = 92; output.rows = 30;
   let instance!: ReturnType<typeof render>;
   try {
-    await f.memory.save({name: 'prefers-tabs', description: 'The user wants tabs', type: 'feedback', content: 'Tabs.'}, 'project');
-    await f.memory.save({name: 'role', description: 'Staff engineer', type: 'user', content: 'Staff.'}, 'user');
+    await f.memory.save({name: 'prefers-tabs', description: 'The user wants tabs', type: 'feedback', content: 'Tabs everywhere.', learnedAt: '2026-12-05', learnedBy: 'logox'}, 'project');
+    await f.memory.save({name: 'role', description: 'Staff engineer', type: 'user', content: 'Staff.', learnedAt: '2026-12-01', learnedBy: 'logox'}, 'user');
+    await f.skills.apply([{op: 'create', actor: 'techne', category: 'testing', name: 'run-fast', description: 'Run one test file quickly', body: 'Use node --test.', category_description: 'Running tests'}], 'techne', 'sess-1');
+
     const app = await f.open();
     await act(async () => {instance = render(<App stage sessionId={app.sessionId} store={app.store} surfaces={app.surfaces}
       onSubmit={app.submit} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
-    const send = async (value: string) => {await act(async () => {input.write(value); await delay(value === '\x1b' ? 40 : 10);}); await instance.waitUntilRenderFlush();};
+    const send = async (value: string) => {await act(async () => {input.write(value); await delay(value === '\x1b' ? 40 : 15);}); await instance.waitUntilRenderFlush();};
     const screen = () => output.lines.join('\n');
     const find = (needle: string) => {const y = output.lines.findIndex(line => line.includes(needle)); assert.ok(y >= 0, needle + ' on screen:\n' + screen()); return {y, x: output.lines[y]!.indexOf(needle)};};
-    const click = async (needle: string, dy = 0) => {const {x, y} = find(needle); await send(`\x1b[<0;${x + 1};${y + dy + 1}M`); await send(`\x1b[<0;${x + 1};${y + dy + 1}m`);};
+    const click = async (needle: string) => {const {x, y} = find(needle); await send(`\x1b[<0;${x + 1};${y + 1}M`); await send(`\x1b[<0;${x + 1};${y + 1}m`);};
+
     await act(async () => {await app.submit('/anamnesis');}); await instance.waitUntilRenderFlush();
-    assert.match(screen(), /Recap now\s+Write a note on where the work stands/);
-    assert.match(screen(), /Memory records\s+1 in this project · 1 for this user/);
+    assert.match(screen(), /Memory \(2 · 2 new\)/);
+    assert.match(screen(), /Skills \(1 · 1 new\)/);
+    assert.match(screen(), /╭─+ NEW! ─╮/);
+    assert.match(screen(), /project\/prefers-tabs/);
+    assert.match(screen(), /The user wants tabs/);
 
-    // Level 1: the first click selects the row, the second activates it (as in every picker); the toggle keeps the page.
-    await click('Recap when the cache expires');
-    assert.match(screen(), /❯ Recap when the cache expires/);
-    await click('Recap when the cache expires');
-    await waitFor(() => screen(), text => /Recap when the cache expires\s+Off/.test(text), {label: 'toggle through the mouse'});
-    assert.equal(app.anamnesis.settings().recap, false);
-    // Hover moves nothing but colours; the wheel moves the highlight.
-    const rowAt = find('Dream when the cache expires');
-    await send(`\x1b[<65;${rowAt.x + 1};${rowAt.y + 1}M`);
-    assert.match(screen(), /❯ Dream when the cache expires/, 'the wheel moved the highlight');
+    // Mouse click on a card opens its full text and marks it read!
+    await click('The user wants tabs');
+    await waitFor(() => screen(), text => /Tabs everywhere\./.test(text) && /← Back/.test(text), {label: 'opened memory detail'});
+    // Esc returns to the card list; prefers-tabs is now read (no NEW! on first card, tab shows 1 new).
+    await send('\x1b');
+    await waitFor(() => screen(), text => /Memory \(2 · 1 new\)/.test(text), {label: 'prefers-tabs now read'});
 
-    // Level 2: the record list, two lines per record.
-    await click('Memory records'); await click('Memory records');
-    await waitFor(() => screen(), text => /Memory records/.test(text) && /prefers-tabs\s+feedback · project/.test(text), {label: 'record list'});
-    const first = find('prefers-tabs'), second = find('role  ');
-    assert.equal(output.lines[first.y + 1]!.trim().replace(/[│]/g, '').trim().startsWith('The user wants tabs'), true, 'description on the second line');
-    assert.equal(second.y, first.y + 2, 'two rows per record');
-    await send(`\x1b[<65;${first.x + 1};${first.y + 1}M`);
-    assert.match(screen(), /❯ role/, 'the wheel moves the highlight over two-line rows');
-    await click('The user wants tabs'); await click('The user wants tabs');
+    // Wheel down over the card list moves selection to the second card (`user/role`).
+    const cardPos = find('project/prefers-tabs');
+    await send(`\x1b[<65;${cardPos.x + 1};${cardPos.y + 1}M`);
+    await waitFor(() => screen(), text => /❯ user\/role/.test(text), {label: 'wheel moved selection to second card'});
+    // Wheel up returns selection to the first card (`project/prefers-tabs`).
+    await send(`\x1b[<64;${cardPos.x + 1};${cardPos.y + 1}M`);
+    await waitFor(() => screen(), text => /❯ project\/prefers-tabs/.test(text), {label: 'wheel moved selection back to first card'});
 
-    // Level 3: the record page; the footer action asks, a click on Delete record needs the confirmation.
-    await waitFor(() => screen(), text => /Delete record/.test(text) && /Staff|The user wants tabs/.test(text), {label: 'record page'});
-    await click('d Delete record');
-    await waitFor(() => screen(), text => /Delete project\/prefers-tabs\? This removes the file\./.test(text), {label: 'confirmation'});
+    // Click Skills tab -> shows rounded card with NEW! for run-fast; press p to promote to user scope.
+    await click('Skills (1 · 1 new)');
+    await waitFor(() => screen(), text => /run-fast/.test(text) && /techne\/testing · project · 2026-12-05 · 0 uses/.test(text), {label: 'skills tab'});
+    await send('p');
+    await waitFor(() => screen(), text => /techne\/testing · user · 2026-12-05 · 0 uses/.test(text) && /p Demote/.test(text), {label: 'promoted to user'});
+
+    // Click back to Memory tab, delete prefers-tabs with d -> confirm y.
+    await click('Memory (2 · 1 new)');
+    await waitFor(() => screen(), text => /project\/prefers-tabs/.test(text), {label: 'back on memory tab'});
+    await send('d');
+    await waitFor(() => screen(), text => /Delete project\/prefers-tabs\? This removes the file\./.test(text), {label: 'inline confirm'});
     await send('n');
-    assert.ok(existsSync(join(f.cwd, '.logox', 'memory', 'prefers-tabs.md')));
+    assert.ok(existsSync(join(f.cwd, '.logox', 'memory', 'prefers-tabs.md')), 'n cancels');
     await send('d'); await send('y');
-    await waitFor(() => !existsSync(join(f.cwd, '.logox', 'memory', 'prefers-tabs.md')), done => done, {label: 'deleted'});
-    await waitFor(() => screen(), text => /Memory records/.test(text) && !/prefers-tabs/.test(text), {label: 'back on the list'});
-    await send('\x1b'); await waitFor(() => screen(), text => /Recap now/.test(text), {label: 'back on the page'});
-    await send('\x1b'); await waitFor(() => screen(), text => !/Recap now/.test(text), {label: 'closed'});
+    await waitFor(() => !existsSync(join(f.cwd, '.logox', 'memory', 'prefers-tabs.md')), done => done, {label: 'deleted file'});
+    await waitFor(() => screen(), text => !/project\/prefers-tabs/.test(text) && /user\/role/.test(text), {label: 'removed from screen'});
+
+    // Click Controls tab and toggle Recap when the cache expires.
+    await click('Controls');
+    await waitFor(() => screen(), text => /Recap when the cache expires/.test(text), {label: 'controls tab'});
+    await click('Recap when the cache expires');
+    await waitFor(() => screen(), text => /Recap when the cache expires\s+Off/.test(text), {label: 'toggled off'});
+    await send('\x1b');
+    await waitFor(() => screen(), text => !/Recap when the cache expires/.test(text), {label: 'closed'});
   } finally {
     await act(async () => {instance?.unmount();});
     await instance?.waitUntilExit(); input.destroy(); output.destroy(); await f.close();
   }
-});
-
-test('/model anamnesis binds the Anamnesis model, never the session model; an unknown model name is refused', async () => {
-  const f = await fixture();
-  try {
-    const app = await f.open();
-    const before = app.status('logox').model;
-    await app.submit('/model anamnesis openai/model-a');
-    assert.deepEqual(app.anamnesis.anamnesisModel(), {provider: 'openai', model: 'model-a', inherited: false});
-    assert.deepEqual(app.status('logox').model, before, 'the session model is untouched');
-    await app.submit('/model anamnesis inherit');
-    assert.equal(app.anamnesis.anamnesisModel().inherited, true);
-    await app.submit('/model anamnesis');
-    assert.equal(surface(app)?.title, 'Select Model for Anamnesis');
-    app.surfaces.cancel();
-    await assert.rejects(app.submit('/model anamnesis openai/ghost'), /Unknown model "ghost"/);
-    await assert.rejects(app.submit('/model ghost-model'), /Unknown model "ghost-model"/);
-    assert.deepEqual(app.status('logox').model, before);
-  } finally {await f.close();}
 });

@@ -2,6 +2,7 @@ import type {SystemPresentation} from './system-events.js';
 import type {StatusbarAppearance} from '../config/statusbar-preferences.js';
 import type {StageStatus} from './stage-status.js';
 import type {EnsembleData} from './ensemble-view.js';
+import type {AnamnesisData} from './anamnesis-view.js';
 
 /** The command surface carries public data only; credentials and business callbacks never enter the snapshot. */
 export interface PickerItem {readonly id: string; readonly label: string; readonly description?: string | undefined; readonly disabled?: boolean | undefined; readonly deletable?: boolean | undefined; readonly color?: string | undefined; readonly effort?: string | undefined; readonly effortLevels?: readonly string[] | undefined; readonly group?: string | undefined;
@@ -67,6 +68,7 @@ export type CommandSurface = Partial<CommandOrigin> & (
       readonly theme?: ThemePageData}
   | ({readonly id: string; readonly kind: 'theme'; readonly title: string} & ThemePageData)
   | {readonly id: string; readonly kind: 'ensemble'; readonly title: string; readonly data: EnsembleData}
+  | {readonly id: string; readonly kind: 'anamnesis'; readonly title: string; readonly data: AnamnesisData; readonly error?: string}
   | {readonly id: string; readonly kind: 'page'; readonly title: string; readonly tabs: readonly CommandTab[]; readonly initialTab: string;
       readonly saving?: boolean; readonly error?: string;
       /** An action waiting for an inline yes/no on this page (for example entering creative mode). */

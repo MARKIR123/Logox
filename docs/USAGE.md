@@ -444,7 +444,7 @@ Logox 向角色正式派工后，各角色的结果通过持久化的优先队�
 ## 资源与扩展
 
 - 规范：按目录加载 `LOGOX.md`、`AGENTS.md`，或你自备的 `CLAUDE.md`。
-- 技能：内置库、用户 `.logox/skills/`、项目 `.logox/skills/` 按名称覆盖。支持递归的 Markdown、角色目录和 `agent.md` 分类路标，正文按需读取，模型也可以用 `Skill` 工具搜索和加载。`/skills` 直接打开 `/ensemble` 里当前角色（Director 或你正在看的角色窗口）的 Skills 树（见「角色总览」）。
+- 技能：内置库、用户 `.logox/skills/`、项目 `.logox/skills/` 按名称覆盖。支持递归的 Markdown、角色目录和 `agent.md` 分类路标，正文按需读取，模型也可以用 `Skill` 工具搜索和加载。`/skills` 直接打开 `/ensemble` 里当前角色（Director 或你正在看的角色窗口）的 Skills 树（见「角色总览」），展示所有手写与已加载技能及已归档分支；若要专门审阅、编辑、归档或晋升/降级 Anamnesis 自动学到的技能（`origin: learned`），请打开 `/anamnesis` 的 **Skills** 页签。
 - 技能园丁（归档）：长期不用的技能会被自动收起，永远不会被删除。闲置按活跃天数计（有会话的日子，不是自然日）：连续 14 个活跃日未使用，技能在 `/skills` 树里标 `stale`；再过 16 个活跃日（共 30 个）则移到所在技能根目录下的 `.archive/`，保留相对路径（例如 `~/.logox/skills/.archive/techne/eng/x.md`）。检查每次启动会话时运行一次。从未用过的技能从第一次被看到那天起计时，新装的技能不会当天被归档。在 frontmatter 写 `pinned: true` 可永远保留某个技能；自学习的技能和你自己装的技能都会被归档，内置技能通过它们的种子副本归档，之后不会被重新种回来。归档后提示词只多一行 `N archived skills — searchable with Skill search`。找回的方式有三种：模型用 `Skill` 工具 `search`（结果标 `archived`）再 `load`，加载即自动恢复；`/skills` 树里每个来源下的 `Archived · N` 分支（默认折叠，N 大于 0 才出现，行显示为暗色）列出已归档技能，`Enter` 或点击打开详情，按 `r` 或点击页脚的 `r restore` 恢复，恢复后树刷新、技能回到原来的位置；或者直接输入 `/<技能名>`。恢复会把闲置计时清零，同一个技能恢复到第二次时会收到一条通知，建议加上 `pinned: true`。恢复后的技能立刻可用，但要到下次 `/reload` 或启动才重新出现在提示词里。
 - 命令模板：在用户或项目的 `.logox/commands/` 下定义，展开成任务输入，不直接执行 Shell。
 - `/reload`：空闲时重新加载规范、技能、模板和角色定义；不会替换运行中的提供商，也不会重启 MCP。
@@ -593,14 +593,19 @@ dream = true             # 收割时更新记忆与 skill
 
 两个自动开关也可以保存为用户偏好（`~/.logox/anamnesis.json`），优先于配置文件。Anamnesis 的模型默认跟随 Director 当前选择（不改变思考档位）；也可以为它单独选定模型，选定的模型不可用时本次运行失败并提示，不会悄悄换别的模型。它的用量记在 `/usage` 的 `anamnesis` 类别下。
 
-`/anamnesis recap` 和 `/anamnesis dream` 立即开始对应的运行（状态行提示 `Anamnesis is writing a recap.` 或 `Anamnesis is reviewing the session.`，结果显示在卡片上）；有任务在跑时会报错，参数写错时提示 `Usage: /anamnesis [recap|dream]`。输入 `/anamnesis` 打开 Anamnesis 页面，六行每行左边是名称、右边是当前值：
+`/anamnesis recap` 和 `/anamnesis dream` 立即开始对应的运行（状态行提示 `Anamnesis is writing a recap.` 或 `Anamnesis is reviewing the session.`，结果显示在卡片上）；有任务在跑时会报错，参数写错时提示 `Usage: /anamnesis [recap|dream]`。输入 `/anamnesis` 打开带页签的审阅页面（`Memory`、`Skills`、`Controls`），`Tab` / `←` `→` 或点击页签切换：
 
-- **Recap now / Dream now**：Enter 或点击立即运行并关闭页面；运行中值显示 `Running…`。
-- **Memory records**：值为本项目与用户级记录的数量。进入后每条记录占两行（名称加 `<类型> · <project|user>` 标记，下面是弱化的描述），项目记录在前；选中一条打开详情（描述、文件路径、可滚动的内容），按 `d` 或点击 `Delete record` 并确认后删除文件，Esc 返回列表。没有记录时列表给出提示。
-- **Model**：跟随 Director 时显示 `Follows Logox (…)`；进入后与 `/ensemble` 相同的模型与思考档位选择器，第一项 `Follow Logox (default)` 取消专用模型。所选提供商已不存在时值以警告色显示 `· unavailable`。
-- **Recap when idle / Dream when idle**：Enter 或点击切换自动触发（`On · after <n> min` / `Off`），保存为用户偏好，停留在页面上。
+- **Memory 页签**：以圆角卡片（`╭ ╮ ╰ ╯`）列出项目与用户级记忆记录（标题为记录键，第二行描述，第三行弱化的角色、范围、类型与日期）。未读卡片边框为强调色且右上角标 `NEW!`，打开（Enter 或单击卡片）后立刻标记已读并转为普通淡色边框；已读状态按项目保存在项目数据目录 `~/.logox/projects/<键>/anamnesis-read.json`（不写入项目目录，用户级自学习技能也随当前项目记录）。
+- **Skills 页签**：仅列出 Anamnesis 自学习的技能（`origin: learned`，包含项目库与用户库；手写技能仍在 `/skills`），同样以圆角卡片展示名称、描述和弱化元信息行（角色/分类、范围 `project`/`user`、学习日期，以及来自 `skill-usage.json` 的使用次数）。
+- **卡片操作**（列表页与打开的全文详情页均支持，键盘与页脚可点击提示一致）：
+  - `Enter` / 单击卡片：打开全文并标记已读，`Esc` 返回列表。
+  - `e`：通过外部编辑器（`$VISUAL` / `$EDITOR` / 系统默认打开方式）编辑对应文件，并在打开后重新加载记忆或技能库。
+  - `d`：经页内确认后删除记忆文件；对自学习技能则是移入技能园丁的 `.archive/` 归档，可随时在 `/skills` 或 `Skill` 工具里恢复。
+  - `p`（Skills 页签）：由你手动把项目自学习技能晋升到用户库（跳过自动收割的跨会话复用门槛，但正文含项目路径时仍会拒绝并说明原因）；对已在用户库的自学习技能按 `p` 则降级回本项目。
+- **Controls 页签**：保留原有的五项控制行——**Recap now** / **Dream now**（立即运行并关闭页面，运行中显示 `Running…`）、**Model**（与 `/ensemble` 相同的模型选择器，第一项 `Follow Logox (default)`，提供商不可用时标警告色 `· unavailable`）、**Recap when the cache expires** / **Dream when the cache expires**（切换自动开关并保存到 `~/.logox/anamnesis.json`）。
+- **收割后的入口**：时间线里展开的收割卡片中，新建或更新的记忆与技能条目本身可点击，直接跳到 `/anamnesis` 对应页签并打开该条目；只要一次收割新建或修改了任何记忆或技能，`/notices` 中还会留下常驻提示（例如 `Anamnesis learned 1 skill and 2 memories · review`），点击直达审阅页，手动关闭或把涉及条目全部读完后自动清除。
 
-每一层都支持键盘与鼠标（点击选中、再点击确认，悬停高亮，滚轮移动），Esc 返回上一层，最外层再按 Esc 关闭。打开页面本身算一次提交，会中止正在进行的自动回顾或入梦。
+每一层都支持键盘与鼠标（单击打开、悬停即时高亮、滚轮滚动或移动选中项，页脚提示逐项可点），`Esc` 返回上一层或关闭。打开页面本身算一次提交，会中止正在进行的自动回顾或入梦。
 
 ## 全部斜杠命令
 

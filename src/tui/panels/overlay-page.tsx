@@ -7,6 +7,7 @@ import type {ShellContext} from '../input/shell-context.js';
 import {MouseHost} from '../terminal/mouse.js';
 import {osc52Clipboard} from '../terminal/clipboard.js';
 import {CommandResultPanel} from './command-result.js';
+import {AnamnesisPage} from './anamnesis-page.js';
 import {EnsemblePage} from './ensemble-page.js';
 import {ImageLightbox} from './image-lightbox.js';
 import {NoticesPage} from './notices-page.js';
@@ -57,6 +58,13 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
     onNotice={text => flash(text, 3500, 'info')}
     onRestore={name => {void surfaces.ensembleRestore(surface.id, name).then(result => flash(result.message, 3500, result.ok ? 'success' : 'error'));}}
     onEdit={path => {void surfaces.ensembleEdit(surface.id, path).then(result => flash(result.message, 5000, result.ok ? 'success' : 'error'));}}/></MouseHost>;
+  if (surface?.kind === 'anamnesis' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><AnamnesisPage key={surface.id} data={surface.data} width={width} height={screenRows} error={surface.error ?? ''} notice={notice}
+    onClose={() => surfaces.cancel()}
+    onMarkRead={(kind, id) => {void surfaces.anamnesisMarkRead(surface.id, kind, id);}}
+    onEdit={(kind, id) => {void surfaces.anamnesisEdit(surface.id, kind, id).then(result => {if (result.message) flash(result.message, 5000, result.ok ? 'success' : 'error');});}}
+    onRemove={(kind, id) => {void surfaces.anamnesisRemove(surface.id, kind, id).then(result => {if (result.message) flash(result.message, 3500, result.ok ? 'success' : 'error');});}}
+    onPromote={id => {void surfaces.anamnesisPromote(surface.id, id).then(result => {if (result.message) flash(result.message, 4000, result.ok ? 'success' : 'error');});}}
+    onControl={id => {void surfaces.anamnesisControl(surface.id, id).then(result => {if (!result.close && result.message) flash(result.message, 3500, result.ok ? 'success' : 'error');});}}/></MouseHost>;
   if (surface?.kind === 'page' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><TabbedPage key={surface.id} title={surface.title} tabs={surface.tabs}
     initialTab={surface.initialTab} width={width} height={screenRows} onClose={() => surfaces.cancel()}
     saving={surface.saving ?? false} error={surface.error ?? ''} notice={notice} onSave={(tabId, items, appearance) => surfaces.saveToggles(surface.id, tabId, items, appearance)}

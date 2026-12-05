@@ -65,6 +65,8 @@ export interface SubmitDeps {
   memory: {prompt(): string; refresh(): Promise<void>};
   /** The Anamnesis API behind `/anamnesis`. */
   anamnesis: AnamnesisApi;
+  /** Optional external-editor override for `/anamnesis` (tests). */
+  editFile?: ((path: string) => Promise<{readonly ok: boolean; readonly message: string}>) | undefined;
   /** The session's background Shell jobs behind `/jobs`. */
   shellJobs: ShellJobs;
   profileReady: Promise<void>;
@@ -85,7 +87,7 @@ export function createSubmit(deps: SubmitDeps) {
     actors, actorServices, plans, resources, contexts, registry, modelPool, owners, memory, anamnesis, shellJobs, profileReady, signal, notice, receipt, queryResult, input, modelSelection,
     providers, pages, buildContext, sessionCommand, requireIdle} = deps;
   const {beginTask, dispatchInput, ownerIsBusy} = input;
-  const anamnesisCommand = createAnamnesisCommand({surfaces, anamnesis, registry, modelPool, receipt});
+  const anamnesisCommand = createAnamnesisCommand({surfaces, anamnesis, registry, modelPool, receipt, env, ...(deps.editFile ? {editFile: deps.editFile} : {})});
   const jobsCommand = createJobsCommand({surfaces, shellJobs});
   const tasksCommand = createTasksCommand({surfaces, store, session, actors, deliveries: () => actorServices.deliveries.snapshot(), journalPath: () => tools.automa?.journalPath?.(session),
     costs: async () => activityCosts((await Promise.all(owners.map(owner => journal.load(session, owner).catch(() => [])))).flat())});

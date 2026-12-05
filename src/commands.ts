@@ -33,7 +33,7 @@ export const commandCatalog: readonly CommandDefinition[] = [
   {name: 'sidebar', usage: '/sidebar [team|changes|usage] [show|hide|toggle]', description: 'Sidebar tabs: the team stage, files changed in this session, tokens and cost per actor; without a tab it only shows or hides the sidebar', argument: 'none'},
   {name: 'jobs', usage: '/jobs', description: 'Background Shell jobs: run time, last output, full log, stop (the footer ⧗ pill opens it)', argument: 'none'},
   {name: 'notices', usage: '/notices', description: 'Persistent footer notices: open approvals and questions first, then results kept until dismissed', argument: 'none'},
-  {name: 'anamnesis', usage: '/anamnesis [recap|dream]', description: 'Recap and memory: run one now, browse or delete memory records, choose the model', argument: 'none'},
+  {name: 'anamnesis', usage: '/anamnesis [recap|dream]', description: 'Recap and memory: review learned memories and skills, run recap or dream, choose the model', argument: 'none'},
   {name: 'name', usage: '/name [new name | --reset]', description: 'Show, set or clear the name Logox calls you', argument: 'text'},
   {name: 'doctor', usage: '/doctor', description: 'Check the environment: fonts, browser, ripgrep, credentials and actor profiles', argument: 'none'},
   {name: 'setup', usage: '/setup', description: 'Re-run initial setup guide (connect providers and enable models)', argument: 'none'},

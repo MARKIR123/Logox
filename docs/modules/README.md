@@ -49,7 +49,7 @@ Logox 把终端显示、任务执行、模型请求和持久化分开，让每�
 
 - 没有 PDF 或 Notebook 的专门读取工具；图片通过 `Read` 读取。
 - 权限模式是应用内的裁决，不是操作系统沙箱。
-- 入梦（`src/anamnesis/`）已由 `src/app/anamnesis.ts` 装配进正式应用（空闲回顾与入梦、记忆记录、提示词记忆段）；`/anamnesis` 页面尚未提供，随下一次改动到来。
+- 入梦（`src/anamnesis/`）已由 `src/app/anamnesis.ts` 装配进正式应用（缓存临界收割、记忆与自学习技能、`anamnesis-read.json` 已读状态与 `/anamnesis` 审阅页）。
 - 没有磁盘插件的正式加载器。
 
 ## 开发验证

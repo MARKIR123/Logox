@@ -47,6 +47,7 @@ export interface SceneAction {
     | 'cycle_approval'
     | 'stop_actor'
     | 'open_image'
+    | 'open_command'
     | 'jump_bottom'
     | 'jump_message'
     | 'later';
@@ -758,11 +759,52 @@ export function appendActorCard(
   }
 }
 
-/** An Anamnesis (dream) card: the same actor card as any other actor, with the theme's `anamnesis` colour as its identity. */
+/** An Anamnesis (dream/harvest) card: the same actor card as any other actor, with the theme's `anamnesis` colour as its identity. Harvest memory and skill bullets link straight to `/anamnesis` on the matching tab and item. */
 export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; title: string; status: string; bodyLines: readonly string[]; open: boolean; railColor: string}) {
   appendActorCard(builder, {id: opts.id, owner: 'anamnesis', task: opts.title, status: opts.status, open: opts.open, railColor: opts.railColor, foldOnly: true,
     renderBody(_frame, actorColor, action, outer) {
       const tree = insetRailFrame(outer, actorColor);
-      opts.bodyLines.filter(line => line.trim()).forEach((text, index) => builder.pushProse(opts.id + '-body-' + index, text, actorColor, 'body', tree, action));
+      const raw = opts.bodyLines.filter(line => line.trim()).join('\n');
+      if (!raw) return;
+      let section: 'project-memory' | 'user-memory' | 'skills' | undefined;
+      let proseBuf: string[] = [];
+      let blockIndex = 0;
+      const flushProse = () => {
+        if (!proseBuf.length) return;
+        builder.pushProse(opts.id + '-body-' + blockIndex++, proseBuf.join('\n'), actorColor, 'body', tree, action);
+        proseBuf = [];
+      };
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed === "Remembered in this project's memory") {section = 'project-memory'; proseBuf.push(line); continue;}
+        if (trimmed === 'Remembered in your memory (all projects)') {section = 'user-memory'; proseBuf.push(line); continue;}
+        if (trimmed === 'Learned skills') {section = 'skills'; proseBuf.push(line); continue;}
+        if (!trimmed || trimmed.startsWith('Forgotten from ') || trimmed === 'Skill changes refused') {section = undefined; proseBuf.push(line); continue;}
+        const bullet = section && /^•\s+([a-z0-9][a-z0-9_-]{0,63})\b(.*)$/i.exec(trimmed);
+        if (bullet) {
+          flushProse();
+          const name = bullet[1]!, rest = bullet[2] ?? '';
+          const command = section === 'skills'
+            ? '/anamnesis skills ' + name.toLowerCase()
+            : '/anamnesis memory ' + (section === 'project-memory' ? 'project/' : 'user/') + name.toLowerCase();
+          const linkAction: SceneAction = {kind: 'open_command', value: command};
+          const rowStart = builder.rows.length;
+          builder.pushFramedLine(
+            opts.id + '-link-' + blockIndex++,
+            actorColor,
+            [{text: '• ', color: palette.muted}, {text: name, color: palette.link, underline: true}, ...(rest ? [{text: rest, color: palette.fg}] : [])],
+            tree,
+            linkAction,
+          );
+          const added = builder.rows[rowStart];
+          if (added) {
+            const textCols = stringWidth(added.text);
+            builder.rows[rowStart] = {...added, hits: [{startCol: added.gutterCols, endCol: added.gutterCols + textCols, action: linkAction}]};
+          }
+          continue;
+        }
+        proseBuf.push(line);
+      }
+      flushProse();
     }});
 }

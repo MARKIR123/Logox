@@ -64,6 +64,10 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
     return;
   }
   if (act.kind === 'open_image' && act.value) {activateImage(ctx, act.value); return;}
+  if (act.kind === 'open_command' && act.value) {
+    void ctx.onSubmit(act.value, ctx.currentView, {mode: 'queue'}).catch(error => ctx.flash(error instanceof Error ? error.message : String(error), 3500, 'error'));
+    return;
+  }
   if (act.kind === 'toggle_fold' && act.foldId) {
     const id = act.foldId;
     const cardApproval = stage ? pending.find(item => item.kind === 'permission' && (item.requestId === id || item.activityId === id)) : undefined;

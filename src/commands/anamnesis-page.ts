@@ -1,20 +1,21 @@
 /**
- * `/anamnesis`: the page and its two arguments. The page is a stack of the existing surfaces: a picker of rows (label, current value in muted text),
- * the memory record list (a picker whose rows take two lines), a record page with a `d` action and the page confirmation, and the same model picker
- * the ensemble page uses. Esc goes back one level (`CommandSurfaces` `back`), then closes. Nothing here owns state: every value is read from
- * the Anamnesis API when a level opens, and a change reopens the level it came from.
+ * `/anamnesis`: tabbed review page for what Anamnesis learned (Memory records and learned Skills as rounded-corner cards with unread state,
+ * external-editor editing with store reload, delete/archive with confirmation, and user-initiated promote/demote), plus a Controls tab for
+ * manual recap/dream, model selection and auto-harvest switches. `/anamnesis recap|dream` still starts a run directly.
  */
 import type {AnamnesisApi} from '../app/anamnesis.js';
 import type {Receipt} from '../app/state.js';
-import type {MemoryRecord} from '../anamnesis/memory.js';
+import type {MemoryScope} from '../anamnesis/memory.js';
+import {memoryReadKey, skillReadKey} from '../anamnesis/read-state.js';
 import {detectEffortLevels} from '../config/model-grouping.js';
 import {modelLabel} from '../config/model-preferences.js';
 import type {ModelPool} from '../providers/model-pool.js';
 import type {ProviderRegistry} from '../providers/registry.js';
-import type {CommandResult, PickerItem, TabRow} from '../runtime/command-surface.js';
+import type {AnamnesisControlId, AnamnesisControlRow, AnamnesisData, AnamnesisTabId} from '../runtime/anamnesis-view.js';
+import type {PickerItem} from '../runtime/command-surface.js';
+import {openInEditor} from './editor.js';
 import {INHERIT_CHOICE, MARKS_HINT, bindingChoices, type ChoiceModel} from './model-choices.js';
-import {row, tabContent} from './tab-rows.js';
-import type {CommandSurfaces, PageActions} from './surfaces.js';
+import type {AnamnesisActions, CommandSurfaces} from './surfaces.js';
 
 export const ANAMNESIS_USAGE = 'Usage: /anamnesis [recap|dream]';
 export const RUN_RECEIPTS = {recap: 'Anamnesis is writing a recap.', dream: 'Anamnesis is reviewing the session.'} as const;
@@ -29,12 +30,22 @@ export interface AnamnesisPageDeps {
   /** `marks` is optional so a test double without a mark store still works; the real pool always has one. */
   modelPool: Pick<ModelPool, 'snapshot'> & {readonly marks?: ModelPool['marks'] | undefined};
   receipt: Receipt;
+  /** Optional editor override (tests); defaults to `openInEditor` from `src/commands/editor.ts`. */
+  editFile?: (path: string) => Promise<{readonly ok: boolean; readonly message: string}>;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface OpenAnamnesisOptions {
+  readonly tab?: AnamnesisTabId;
+  readonly open?: string;
+  readonly control?: AnamnesisControlId;
 }
 
 export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
   const {surfaces, anamnesis, registry, modelPool, receipt} = deps;
-  /** Opens a level over whatever is open (a row that changes something replaces its own level). */
-  const open = async (...args: Parameters<CommandSurfaces['openPicker']>) => {
+  const editFile = deps.editFile ?? (path => openInEditor(path, deps.env ? {env: deps.env} : {}));
+
+  const openPicker = async (...args: Parameters<CommandSurfaces['openPicker']>) => {
     if (surfaces.getSnapshot()) surfaces.close();
     await surfaces.openPicker(...args);
   };
@@ -48,40 +59,53 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
     return registry.names().includes(model.provider) ? {text: shown, warning: false} : {text: shown + ' · unavailable', warning: true};
   };
 
-  const openRecord = async (record: MemoryRecord, backTo: () => Promise<void>) => {
-    const key = record.scope + '/' + record.name;
-    const body: TabRow[] = [row.field('Description', record.description), row.field('File', record.filePath ?? ''), row.field('Type', record.type + ' · ' + record.scope), row.blank(), row.heading('Content'),
-      ...record.content.split(/\r?\n/).map(line => line.trim() ? row.text(line) : row.blank())];
-    const actions: PageActions = {
-      onSaveToggles: () => ({}),
-      onBack: backTo,
-      onTabAction: async (_tab, action) => {
-        if (action === 'delete') return {confirm: {action: 'delete_confirmed', prompt: 'Delete ' + key + '? This removes the file.'}};
-        if (action !== 'delete_confirmed') return {};
-        if (!await anamnesis.forget(record.scope, record.name)) throw new Error(key + ' no longer exists.');
-        // The page is replaced by the list, which a late status receipt would not survive, so the receipt is sent here.
-        surfaces.close();
-        receipt('Deleted ' + key + '.', 'status');
-        await backTo();
-        return {};
-      },
+  const buildData = async (options?: OpenAnamnesisOptions): Promise<AnamnesisData> => {
+    const [memories, learnedSkills, useCounts, seen] = await Promise.all([
+      anamnesis.memories(),
+      anamnesis.learnedSkills(),
+      anamnesis.skillUseCounts(),
+      anamnesis.readSet(),
+    ]);
+    const settings = anamnesis.settings(), running = anamnesis.running() !== undefined, model = modelValue();
+    const controls: AnamnesisControlRow[] = [
+      {id: 'recap', label: 'Recap now', value: running ? 'Running…' : 'Write a note on where the work stands'},
+      {id: 'dream', label: 'Dream now', value: running ? 'Running…' : 'Review the session and update memory'},
+      {id: 'model', label: 'Model', value: model.text, ...(model.warning ? {warning: true} : {})},
+      {id: 'auto-recap', label: 'Recap when the cache expires', value: settings.recap ? 'On' : 'Off'},
+      {id: 'auto-dream', label: 'Dream when the cache expires', value: settings.dream ? 'On' : 'Off'},
+    ];
+    return {
+      memories: memories.map(record => ({
+        id: record.scope + '/' + record.name,
+        name: record.name,
+        scope: record.scope,
+        type: record.type,
+        description: record.description,
+        content: record.content,
+        filePath: record.filePath ?? '',
+        ...(record.learnedBy ? {actor: record.learnedBy} : {}),
+        ...(record.learnedAt ? {learnedAt: record.learnedAt} : {}),
+        unread: !seen.has(memoryReadKey(record.scope, record.name)),
+      })),
+      skills: learnedSkills.map(skill => ({
+        id: skill.name,
+        name: skill.name,
+        scope: skill.scope,
+        actor: skill.actor,
+        ...(skill.category ? {category: skill.category} : {}),
+        description: skill.description,
+        body: skill.body,
+        filePath: skill.path,
+        ...(skill.learnedAt ? {learnedAt: skill.learnedAt} : {}),
+        ...(skill.learnedBy ? {learnedBy: skill.learnedBy} : {}),
+        uses: (skill.scope === 'project' ? useCounts.project[skill.name] : useCounts.user[skill.name]) ?? 0,
+        unread: !seen.has(skillReadKey(skill.name)),
+      })),
+      controls,
+      ...(options?.tab ? {initialTab: options.tab} : {}),
+      ...(options?.open ? {initialOpen: options.open} : {}),
+      ...(options?.control ? {initialControl: options.control} : {}),
     };
-    if (surfaces.getSnapshot()) surfaces.close();
-    surfaces.openPage('Memory record · ' + record.name, [{id: 'record', title: record.name, ...tabContent(body),
-      actions: [{id: 'delete', label: 'Delete record', key: 'd'}]}], 'record', actions);
-  };
-
-  const openRecords = async (focus?: string): Promise<void> => {
-    const records = await anamnesis.memories();
-    const items: PickerItem[] = records.map(record => ({id: record.scope + '/' + record.name, label: record.name,
-      description: record.type + ' · ' + record.scope, detail: record.description}));
-    await open({title: 'Memory records', description: records.length ? 'Enter opens a record · Esc back' : '', current: '', ...(focus ? {focus} : {}), items, emptyText: NO_RECORDS_TEXT},
-      async () => ({items}), async id => {
-        const record = records.find(item => item.scope + '/' + item.name === id);
-        if (!record) throw new Error('That record no longer exists.');
-        await openRecord(record, async () => {await openRecords(id);});
-        return {};
-      }, undefined, () => openPage('records'));
   };
 
   const openModel = async (): Promise<void> => {
@@ -90,7 +114,7 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
     const choices = bindingChoices(current.inherited ? undefined : {provider: current.provider, model: current.model, ...(current.effort ? {effort: current.effort} : {})}, marks);
     const poolModels = modelPool.snapshot();
     const list = (models: readonly ChoiceModel[]): PickerItem[] => choices.items(models).map(item => item.id === INHERIT_CHOICE ? {...item, label: FOLLOW_LOGOX_LABEL} : item);
-    await open({title: 'Select Model for Anamnesis', description: 'Confirm to apply to Anamnesis only; Esc to go back · ' + MARKS_HINT, current: choices.current,
+    await openPicker({title: 'Select Model for Anamnesis', description: 'Confirm to apply to Anamnesis only; Esc to go back · ' + MARKS_HINT, current: choices.current,
       ...(poolModels.length ? {items: list(poolModels)} : {})},
     async signal => {
       let models: readonly ChoiceModel[] = poolModels, warning: string | undefined;
@@ -105,51 +129,103 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
       if (binding === null) throw new Error('Invalid model selection');
       await anamnesis.setAnamnesisModel(binding ? {provider: binding.provider, model: binding.model, ...(binding.effort ? {effort: binding.effort} : {})} : undefined);
       receipt(binding ? 'Anamnesis model saved.' : 'Anamnesis follows Logox.', 'status');
-      await openPage('model');
+      await openPage({tab: 'controls', control: 'model'});
       return {};
-    }, undefined, () => openPage('model'), marks?.pickerMarks());
+    }, undefined, () => openPage({tab: 'controls', control: 'model'}), marks?.pickerMarks());
   };
 
-  /** The page: six rows, each with its value read now. `focus` keeps the highlight on the row that was just changed. */
-  const openPage = async (focus?: string): Promise<void> => {
-    const settings = anamnesis.settings(), running = anamnesis.running() !== undefined, records = await anamnesis.memories();
-    const project = records.filter(record => record.scope === 'project').length, user = records.length - project, model = modelValue();
-    const items: PickerItem[] = [
-      {id: 'recap', label: 'Recap now', description: running ? 'Running…' : 'Write a note on where the work stands'},
-      {id: 'dream', label: 'Dream now', description: running ? 'Running…' : 'Review the session and update memory'},
-      {id: 'records', label: 'Memory records', description: records.length ? project + ' in this project · ' + user + ' for this user' : 'None yet'},
-      {id: 'model', label: 'Model', description: model.text, ...(model.warning ? {valueTone: 'warning' as const} : {})},
-      {id: 'auto-recap', label: 'Recap when the cache expires', description: settings.recap ? 'On' : 'Off'},
-      {id: 'auto-dream', label: 'Dream when the cache expires', description: settings.dream ? 'On' : 'Off'},
-    ];
-    await open({title: 'Anamnesis', description: 'Enter runs, opens or toggles a row · Esc closes', current: '', ...(focus ? {focus} : {}), items},
-      async () => ({items}), async (id): Promise<CommandResult> => {
-        if (id === 'recap' || id === 'dream') {
-          try {anamnesis.runNow(id);}
-          catch (error) {return {message: error instanceof Error ? error.message : String(error), kind: 'command_error', presentation: 'status'};}
-          return {message: RUN_RECEIPTS[id], presentation: 'status'};
-        }
-        if (id === 'records') await openRecords();
-        else if (id === 'model') await openModel();
-        else if (id === 'auto-recap' || id === 'auto-dream') {
-          const kind = id === 'auto-recap' ? 'recap' : 'dream';
-          await anamnesis.setAuto(kind, !anamnesis.settings()[kind]);
-          await openPage(id);
-        } else throw new Error('Unknown row.');
-        return {};
-      });
+  const actions: AnamnesisActions = {
+    async markRead(kind, id) {
+      await anamnesis.markRead(kind, id);
+      return {ok: true, data: await buildData()};
+    },
+    async edit(kind, id) {
+      if (kind === 'memory') {
+        const record = (await anamnesis.memories()).find(item => item.scope + '/' + item.name === id);
+        if (!record?.filePath) return {ok: false, message: id + ' no longer exists.', data: await buildData()};
+        const opened = await editFile(record.filePath);
+        if (opened.ok) await anamnesis.reloadMemory();
+        return {ok: opened.ok, message: opened.message, data: await buildData()};
+      }
+      const skill = (await anamnesis.learnedSkills()).find(item => item.name === id);
+      if (!skill) return {ok: false, message: id + ' no longer exists.', data: await buildData()};
+      const opened = await editFile(skill.path);
+      if (opened.ok) await anamnesis.reloadSkills();
+      return {ok: opened.ok, message: opened.message, data: await buildData()};
+    },
+    async remove(kind, id) {
+      if (kind === 'memory') {
+        const slash = id.indexOf('/');
+        if (slash <= 0) return {ok: false, message: 'Invalid memory record: ' + id};
+        const scope = id.slice(0, slash) as MemoryScope, name = id.slice(slash + 1);
+        if (!await anamnesis.forget(scope, name)) return {ok: false, message: id + ' no longer exists.', data: await buildData()};
+        await anamnesis.reloadMemory();
+        receipt('Deleted ' + id + '.', 'status');
+        return {ok: true, message: 'Deleted ' + id + '.', data: await buildData()};
+      }
+      const skill = (await anamnesis.learnedSkills()).find(item => item.name === id);
+      if (!skill) return {ok: false, message: id + ' no longer exists.', data: await buildData()};
+      await anamnesis.archiveSkill(skill.name, skill.path);
+      receipt('Archived skill ' + skill.name + '.', 'status');
+      return {ok: true, message: 'Archived skill ' + skill.name + '. Restore from /skills.', data: await buildData()};
+    },
+    async promote(id) {
+      const skill = (await anamnesis.learnedSkills()).find(item => item.name === id);
+      if (!skill) return {ok: false, message: id + ' no longer exists.', data: await buildData()};
+      const outcome = skill.scope === 'project' ? await anamnesis.promoteSkill(skill.name) : await anamnesis.demoteSkill(skill.name);
+      return {ok: outcome.ok, message: outcome.message, data: await buildData()};
+    },
+    async control(id) {
+      if (id === 'recap' || id === 'dream') {
+        try {anamnesis.runNow(id);}
+        catch (error) {return {ok: false, close: true, message: error instanceof Error ? error.message : String(error)};}
+        return {ok: true, close: true, message: RUN_RECEIPTS[id]};
+      }
+      if (id === 'model') {
+        await openModel();
+        return {ok: true};
+      }
+      const kind: Kind = id === 'auto-recap' ? 'recap' : 'dream';
+      await anamnesis.setAuto(kind, !anamnesis.settings()[kind]);
+      return {ok: true, data: await buildData()};
+    },
+  };
+
+  const openPage = async (options?: OpenAnamnesisOptions): Promise<void> => {
+    // Opening a specific item directly (e.g. from a harvest timeline card) marks it read at once.
+    if (options?.open && (options.tab === 'memory' || options.tab === 'skills')) {
+      const kind = options.tab === 'memory' ? 'memory' : 'skill';
+      if (kind === 'memory') {
+        const match = (await anamnesis.memories()).find(item => item.scope + '/' + item.name === options.open || item.name === options.open);
+        if (match) await anamnesis.markRead('memory', match.scope + '/' + match.name);
+      } else {
+        const target = options.open.toLowerCase();
+        const match = (await anamnesis.learnedSkills()).find(item => item.name === target);
+        if (match) await anamnesis.markRead('skill', match.name);
+      }
+    }
+    const data = await buildData(options);
+    if (surfaces.getSnapshot()) surfaces.close();
+    surfaces.openAnamnesis(data, actions);
   };
 
   return {
-    /** `/anamnesis` opens the page; `/anamnesis recap|dream` starts that run at once. Anything else is a usage error. */
+    /** `/anamnesis` opens the tabbed page; `/anamnesis recap|dream` runs now; `/anamnesis memory|skills [id]` opens that tab/item. */
     async command(argument: string, source?: string): Promise<void> {
-      const word = argument.trim().toLowerCase();
-      if (!word) {await openPage(); return;}
-      if (word !== 'recap' && word !== 'dream') throw new Error(ANAMNESIS_USAGE);
-      start(word, source);
+      const trimmed = argument.trim();
+      if (!trimmed) {await openPage(); return;}
+      const parts = trimmed.split(/\s+/);
+      const head = parts[0]!.toLowerCase();
+      if ((head === 'recap' || head === 'dream') && parts.length === 1) {start(head, source); return;}
+      if ((head === 'memory' || head === 'skills') && parts.length <= 2) {
+        await openPage({tab: head, ...(parts[1] ? {open: parts[1]} : {})});
+        return;
+      }
+      if (head === 'controls' && parts.length === 1) {await openPage({tab: 'controls'}); return;}
+      throw new Error(ANAMNESIS_USAGE);
     },
     openPage,
-    /** The model picker alone (`/model anamnesis`); Esc goes back to the Anamnesis page. */
+    /** The model picker alone (`/model anamnesis`); Esc goes back to the Anamnesis Controls tab. */
     openModel,
   };
 }
