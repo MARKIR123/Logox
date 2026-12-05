@@ -1,4 +1,5 @@
 import type {ModelMessage, TurnUsage} from '../runtime/messages.js';
+import type {ThinkingEffort} from '../config/model-preferences.js';
 import type {ExecutionRecoveryKind} from './execution-recovery.js';
 
 /** Times a finishing actor is told to answer before it may finish anyway; the asker is then told it ended without replying. */
@@ -24,6 +25,13 @@ export class RoundState {
   private imagesRetried = false;
   /** Consecutive replies that only repeated runtime text. */
   private echoes = 0;
+  /** Single-step escalating recovery state for replies cut off at the output limit while thinking. */
+  private cutoffCap: number | undefined;
+  private cutoffCapEscalated = false;
+  private cutoffEffortOverride: ThinkingEffort | undefined;
+  private cutoffEffortLowered = false;
+  private cutoffReminderSent = false;
+  private cutoffRetried = false;
   private readonly owedSightings = new Map<string, number>();
   private usage: TurnUsage | undefined;
   /** Signatures minted by a model that has since been replaced. */
@@ -33,6 +41,12 @@ export class RoundState {
   get closing(): boolean {return this.closingFollowUp;}
   get recovery(): string {return this.note;}
   get recoveringKind(): ExecutionRecoveryKind | undefined {return this.noteKind;}
+  get cutoffMaxTokens(): number | undefined {return this.cutoffCap;}
+  get cutoffEffort(): ThinkingEffort | undefined {return this.cutoffEffortOverride;}
+  get cutoffCapTried(): boolean {return this.cutoffCapEscalated;}
+  get cutoffEffortTried(): boolean {return this.cutoffEffortLowered;}
+  get cutoffNoteTried(): boolean {return this.cutoffReminderSent;}
+  get cutoffAttempted(): boolean {return this.cutoffRetried;}
   /** Whether a finishing actor may still be told to answer what it owes. */
   get mayRemindOwed(): boolean {return this.ownedReminders < ASK_CLOSE_REMINDERS;}
 
@@ -47,6 +61,7 @@ export class RoundState {
   newInput(): void {
     this.ownedReminders = 0;
     this.closingFollowUp = false; this.note = ''; this.noteKind = undefined;
+    this.cutoffEnded();
   }
   /** A wait ended: the same reset as new input. */
   waitEnded(): void {this.newInput();}
@@ -54,11 +69,47 @@ export class RoundState {
   replyOwed(note: string): void {
     this.ownedReminders++;
     this.note = note; this.noteKind = undefined; this.closingFollowUp = false;
+    this.cutoffEnded();
   }
 
   /** The next request is the single closing follow-up, asking only for the synopsis the delivered reply left out. */
   synopsisRequested(): void {
     this.closingFollowUp = true; this.note = ''; this.noteKind = undefined;
+    this.cutoffEnded();
+  }
+
+  /** Cutoff recovery step (a): retry the same request once with a raised output cap and no reminder note yet. */
+  cutoffRaiseCap(maxTokens: number): void {
+    this.cutoffCap = maxTokens;
+    this.cutoffCapEscalated = true;
+    this.cutoffRetried = true;
+    this.note = '';
+    this.noteKind = undefined;
+  }
+  /** Cutoff recovery step (b): retry once with thinking effort lowered one level plus a short cutoff note. */
+  cutoffLowerEffort(effort: ThinkingEffort, note: string): void {
+    this.cutoffEffortOverride = effort;
+    this.cutoffEffortLowered = true;
+    this.cutoffReminderSent = true;
+    this.cutoffRetried = true;
+    this.note = note;
+    this.noteKind = 'no_delivery';
+  }
+  /** Cutoff recovery step (b) when cap was raised but no lower thinking level exists: send the cutoff note once. */
+  cutoffSendNote(note: string): void {
+    this.cutoffReminderSent = true;
+    this.cutoffRetried = true;
+    this.note = note;
+    this.noteKind = 'no_delivery';
+  }
+  /** Any non-cutoff turn or new input clears the per-step cutoff escalation overrides. */
+  cutoffEnded(): void {
+    this.cutoffCap = undefined;
+    this.cutoffCapEscalated = false;
+    this.cutoffEffortOverride = undefined;
+    this.cutoffEffortLowered = false;
+    this.cutoffReminderSent = false;
+    this.cutoffRetried = false;
   }
 
   /** The reply needs a fresh request with this note. `render` receives whether an earlier recovery already happened in this run. */
@@ -68,7 +119,7 @@ export class RoundState {
   /** Signatures minted by the replaced model must not be replayed. */
   foreignModelSignatures(signatures: Iterable<string>): void {for (const signature of signatures) this.foreignSignatures.add(signature);}
   /** The task model was replaced: the note changes, the recovery kind (if any) stays. */
-  taskModelChanged(note: string): void {this.note = note;}
+  taskModelChanged(note: string): void {this.note = note; this.cutoffEnded();}
   /** A tool batch ran normally: the recovery note has been answered. */
   batchRan(): void {this.note = ''; this.noteKind = undefined;}
   /** Counts one tool batch; true when this was the second refused one in a row (the count restarts). */

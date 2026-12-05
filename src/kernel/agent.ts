@@ -21,7 +21,9 @@ import {RepeatGuard} from './repeat-guard.js';
 import {PeerWait} from './peer-wait.js';
 import {asksFor} from '../runtime/asks.js';
 import {roundEffect} from '../runtime/round-scope.js';
-import {TEXT_TOOL_CALL_NOTE, askOwedAtClose} from '../prompts/runtime/recovery.js';
+import {ESCALATED_MAX_TOKENS} from '../config/config.js';
+import {lowerThinkingEffort} from '../config/model-preferences.js';
+import {TEXT_TOOL_CALL_NOTE, THINKING_CUTOFF_REMINDER, askOwedAtClose} from '../prompts/runtime/recovery.js';
 import {storedMessage} from '../store/journal.js';
 import type {RuntimeContextMessage} from '../runtime/context-updates.js';
 import {composeBaseSystemPrompt} from '../prompts/index.js';
@@ -189,19 +191,72 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           await wait.park();
           return true;
         },
-        recoverOutput: async (kind, thinkingId) => {
+        recoverOutput: async (kind, thinkingId, noteOverride) => {
           const context = run.context;
           context.signal.throwIfAborted();
           const decision = await (options.recoverExecution?.(context, kind) ?? localRecovery.execution(root, kind, context.ownerId));
           context.signal.throwIfAborted();
-          const note = kind === 'no_delivery' ? 'This turn produced only thinking; narrow the current step and deliver verifiable output first.'
+          const note = noteOverride ? '[Output] Reply hit the output limit while thinking. Retrying with a shorter-step reminder...'
+            : kind === 'no_delivery' ? 'This turn produced only thinking; narrow the current step and deliver verifiable output first.'
             : kind === 'text_tool_call' ? TEXT_TOOL_CALL_NOTE
             : kind === 'truncated_tools' ? 'Tool arguments were incomplete and this batch was not executed; switch to smaller, complete calls.' : 'Output limit reached; a cut-off tool call is lost and must be redone in smaller pieces, cut-off text resumes where it stopped.';
           options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
           options.executionNotice?.(context, note);
           if (decision !== 'retry') throw new ExecutionRecoveryError(kind, decision);
           context.report(kind === 'no_delivery' ? 'Adjusting' : 'Resuming', note);
-          state.recovering(kind, repeated => executionRecoveryInstruction(kind, context.ownerId, repeated));
+          state.recovering(kind, repeated => noteOverride ?? executionRecoveryInstruction(kind, context.ownerId, repeated));
+        },
+        recoverCutoff: async (thinkingId, request, turn, ready) => {
+          const context = run.context;
+          context.signal.throwIfAborted();
+          const model = ready.prepared?.model ?? taskModel?.model();
+          const reading = options.context?.status(context);
+          const currentCap = request.maxTokens ?? reading?.output;
+          const capacityCeiling = model?.maxOutput !== undefined ? Math.min(model.maxOutput, ESCALATED_MAX_TOKENS) : undefined;
+          const inputTokens = turn.usage?.input && turn.usage.input > 0 ? turn.usage.input : reading?.input ?? 0;
+          const safety = model ? Math.max(16, Math.min(128, Math.floor(model.window / 32))) : 0;
+          const windowRoom = model ? Math.floor(model.window - inputTokens - safety) : Infinity;
+          const targetCap = capacityCeiling !== undefined ? Math.min(capacityCeiling, windowRoom) : undefined;
+          // Step (a): retry once with the output cap raised toward the model capacity (bounded) if not already there.
+          if (!state.cutoffCapTried && targetCap !== undefined && currentCap !== undefined && targetCap > currentCap) {
+            const note = `[Output] Reply hit the ${currentCap}-token limit while thinking. Retrying with cap raised to ${targetCap}...`;
+            options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
+            options.executionNotice?.(context, note);
+            context.report('Resuming', note);
+            state.cutoffRaiseCap(targetCap);
+            return;
+          }
+          // Step (b): if cut off again (or already at capacity), retry once with thinking effort lowered one level plus a short note.
+          const thinking = taskModel?.thinking();
+          const currentEffort = state.cutoffEffort ?? thinking?.effort;
+          const nextEffort = currentEffort ? lowerThinkingEffort(currentEffort, thinking?.levels) : undefined;
+          if (!state.cutoffEffortTried && nextEffort !== undefined) {
+            const again = state.cutoffCapTried ? ' again' : '';
+            const note = `[Output] Reply hit the output limit while thinking${again}. Retrying with thinking effort lowered to ${nextEffort}...`;
+            options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
+            options.executionNotice?.(context, note);
+            context.report('Adjusting', note);
+            state.cutoffLowerEffort(nextEffort, THINKING_CUTOFF_REMINDER);
+            return;
+          }
+          // Step (b) when cap was escalated but no lower thinking level exists: still send the cutoff reminder once before failing.
+          if (state.cutoffCapTried && !state.cutoffNoteTried) {
+            const note = '[Output] Reply hit the output limit while thinking again. Retrying with a shorter-step reminder...';
+            options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
+            options.executionNotice?.(context, note);
+            context.report('Adjusting', note);
+            state.cutoffSendNote(THINKING_CUTOFF_REMINDER);
+            return;
+          }
+          // Step (c): fail after cutoff recovery was already attempted and cut off again.
+          if (state.cutoffAttempted) {
+            const note = '[Output] Reply still hit the output limit while thinking after recovery.';
+            options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
+            options.executionNotice?.(context, note);
+            throw new ExecutionRecoveryError('no_delivery', isDirector(context.ownerId) ? 'stop' : 'handoff');
+          }
+          // Neither cap escalation nor effort reduction applied (unknown capacity and no thinking levels): fall back to standard recovery with the cutoff reminder.
+          await run.recoverOutput('no_delivery', thinkingId, THINKING_CUTOFF_REMINDER);
         },
       };
       const buildInstruction = (assembly: AgentAssembly): Promise<RequestInstruction> => options.requestBase ? options.requestBase(run.context, assembly)
@@ -226,7 +281,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
         const {turn, thinkingStep} = presentTurn(run, ready, got);
         const {request, thinkingId} = got;
         const {prepared} = ready;
-        const kind = classifyTurn(turn, {closing: state.closing, peerPending: wait.pending || run.owesReply(), directorWaiting: directorWaiting(), offered: ready.definitions});
+        const kind = classifyTurn(turn, {closing: state.closing, peerPending: wait.pending || run.owesReply(), directorWaiting: directorWaiting(), offered: ready.definitions, maxTokens: request.maxTokens});
         if (kind.kind !== 'closing_with_calls' && kind.kind !== 'tools' && prepared && !run.context.signal.aborted) {
           options.context?.observe(run.context, request, turn, prepared.model);
         }

@@ -5,6 +5,8 @@ import {textToolCallName} from './text-tool-call.js';
 export interface TurnShape {
   readonly stop: ModelTurn['stop'];
   readonly message: {readonly text: string; readonly toolCalls?: readonly {readonly name: string; readonly arguments: string}[] | undefined};
+  /** Provider-reported usage, when available; output reaching the request cap counts as an output-limit cutoff even if the stop reason says `complete`. */
+  readonly usage?: {readonly output?: number | undefined} | undefined;
   /** The reply was only runtime text the model repeated (`turn-refine.ts`); its text is already empty. */
   readonly echo?: true | undefined;
 }
@@ -18,6 +20,8 @@ export interface TurnFacts {
   readonly directorWaiting: boolean;
   /** Tools offered in this request; only these count when a call is written as text. */
   readonly offered: readonly {readonly name: string}[];
+  /** The output token cap sent with this request, when known (used to detect output-limit cutoffs when a gateway reports `complete`). */
+  readonly maxTokens?: number | undefined;
 }
 
 /**
@@ -42,7 +46,7 @@ export type TurnOutcome =
   | {readonly kind: 'closing_reply'}
   | {readonly kind: 'empty_awaiting_peer'}
   | {readonly kind: 'empty_director_waiting'}
-  | {readonly kind: 'no_delivery'}
+  | {readonly kind: 'no_delivery'; readonly cutoff?: true}
   | {readonly kind: 'truncated_text'}
   | {readonly kind: 'delivered'}
   | {readonly kind: 'abnormal_stop'};
@@ -65,9 +69,11 @@ export function classifyTurn(turn: TurnShape, facts: TurnFacts): TurnOutcome {
   if (turn.echo && !facts.closing) return {kind: 'echo'};
   if (facts.closing) return {kind: 'closing_reply'};
   const empty = !turn.message.text.trim();
+  const outputCutoff = turn.stop === 'length' || (facts.maxTokens !== undefined && facts.maxTokens > 0 && (turn.usage?.output ?? 0) >= facts.maxTokens);
+  if (empty && outputCutoff) return {kind: 'no_delivery', cutoff: true};
   if (turn.stop === 'complete' && empty && facts.peerPending) return {kind: 'empty_awaiting_peer'};
   if (turn.stop === 'complete' && empty && facts.directorWaiting) return {kind: 'empty_director_waiting'};
-  if (empty && (turn.stop === 'complete' || turn.stop === 'length')) return {kind: 'no_delivery'};
+  if (empty && turn.stop === 'complete') return {kind: 'no_delivery'};
   if (turn.stop === 'length') return {kind: 'truncated_text'};
   if (turn.stop === 'complete') return {kind: 'delivered'};
   return {kind: 'abnormal_stop'};

@@ -37,6 +37,8 @@ export const ECHO_STOP_ERROR = 'The model kept repeating runtime text instead of
 
 /** Sent once per run when the model returns only thinking or an empty reply, before the runtime counts it as a failure. */
 export const EMPTY_REPLY_REMINDER = 'Your previous reply was empty. Continue the task: call a tool or give your answer.';
+/** Request-only note when a reply hit the output limit while thinking and produced no text or tool calls. */
+export const THINKING_CUTOFF_REMINDER = 'Your previous reply was cut off at the output limit while thinking and delivered no text or tool calls. Do not re-derive the plan or reason everything out in thought; take the smallest concrete step now (for example, write a runnable skeleton or run a script for computation) and emit a tool call or reply immediately.';
 
 /** Request-only note for the single closing follow-up: the reply that closed the round was delivered without a synopsis (`src/context/synopsis.ts`). */
 export const SYNOPSIS_FOLLOW_UP = `# Round closure

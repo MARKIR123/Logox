@@ -109,7 +109,7 @@ export async function prepareRequest(run: AgentRun, buildInstruction: (assembly:
     ...(instruction.toolDiscovery ? {toolDiscovery: instruction.toolDiscovery} : {}),
     // Tool fields and validation are unchanged; omits the draft-version URL repeated in every schema.
     tools: definitions.map(tool => {const {$schema: _, ...parameters} = tool.parameters; return {...tool, parameters};})};
-  const prepared = await options.context?.prepare(context, base, context.signal, false, undefined, appendOnly);
+  const prepared = await options.context?.prepare(context, base, context.signal, false, undefined, appendOnly, state.cutoffMaxTokens);
   if (await run.drainInbox()) return {kind: 'rebuild'};
   if (taskModel && prepared && prepared.model.identity !== taskModel.model().identity) {
     throw new ProviderError('Task model and context budget identity mismatch; wire ContextManager.model to TaskModels.model');
@@ -131,7 +131,11 @@ export async function prepareRequest(run: AgentRun, buildInstruction: (assembly:
       ? {role: 'assistant' as const, text: message.text, ...(message.toolCalls ? {toolCalls: message.toolCalls} : {})} : message)} : {...projected, supportsVision: sendsImages, messages: sendable};
   const dumpDir = options.requestDumpDir?.(context);
   const fingerprintFile = options.requestFingerprintFile?.(context);
-  request = {...request, cacheKey: promptCacheKey(context.sessionId, context.ownerId),
+  const cutoffFields = {
+    ...(state.cutoffMaxTokens !== undefined ? {maxTokensOverride: true as const, ...(!prepared ? {maxTokens: state.cutoffMaxTokens} : {})} : {}),
+    ...(state.cutoffEffort !== undefined ? {thinkingEffort: state.cutoffEffort, ...(state.cutoffEffort === 'off' ? {thinking: false as const} : {})} : {}),
+  };
+  request = {...request, ...cutoffFields, cacheKey: promptCacheKey(context.sessionId, context.ownerId),
     cacheRetention: {role: roleCacheRetention(context.ownerId), ...(instruction.cacheRetention ? {actor: instruction.cacheRetention} : {})}, ...(dumpDir ? {dumpDir} : {}),
     ...(fingerprintFile ? {fingerprint: {file: fingerprintFile, ownerId: context.ownerId, activityId: context.activityId, purpose: 'task'}} : {})};
   return {kind: 'ready', assembly, instruction, base, definitions, prepared, request, appendUpdate};

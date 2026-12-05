@@ -89,6 +89,7 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
     return 'done';
   };
   if (kind.kind !== 'echo') state.echoEnded();
+  if (kind.kind !== 'no_delivery' || !kind.cutoff) state.cutoffEnded();
   switch (kind.kind) {
     case 'echo': {
       // Nothing was delivered: the turn is kept (usage, reasoning), its text is already empty, and the model is told once per turn what it did.
@@ -150,6 +151,11 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
       run.context.signal.throwIfAborted();
       return 'done';
     case 'no_delivery':
+      try {
+        if (kind.cutoff) await run.recoverCutoff(thinkingId, request, turn, ready);
+        else await recoverOutput('no_delivery', thinkingId);
+      } finally {await persist(turn.message, steps.get(thinkingId));}
+      return 'again';
     case 'truncated_text':
       try {await recoverOutput(kind.kind, thinkingId);}
       finally {await persist(turn.message, steps.get(thinkingId));}
