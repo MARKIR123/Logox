@@ -495,6 +495,47 @@ test('真实 Agent 扩展 schema 合法才审批；拒绝不执行；无效扩�
 
 });
 
+test('batched non-read-only and Playwright MCP calls run serially in call order and return results in order', async () => {
+  const f = await fixture();
+  try {
+    let active = 0, peak = 0;
+    const events: string[] = [];
+    const extension = {name: 'mcp', description: 'mcp', parameters: {type: 'object', properties: {tool: {type: 'string'}}, required: ['tool'], additionalProperties: false}};
+    const turns: ModelTurn[] = [
+      {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [
+        call('mcp', {tool: 'browser_navigate'}, 'm1'),
+        call('mcp', {tool: 'browser_evaluate'}, 'm2'),
+        call('mcp', {tool: 'browser_take_screenshot'}, 'm3'),
+      ]}},
+      {stop: 'complete', message: {role: 'assistant', text: 'done'}},
+    ];
+    f.permissions.mode = 'auto';
+    const run = createAgent({
+      cwd: f.cwd, store: new RuntimeStore(), tools: f.tools,
+      provider: () => finalizingProvider({async respond() {return turns.shift()!;}}),
+      iterations: 10, retries: 0, readonlyConcurrency: 4,
+      extraTools: [extension],
+      extraRegistrations: [{definition: extension, metadata: {name: 'mcp', category: 'extensions', roles: 'all', terminalVisibility: 'card'}}],
+      extraApprovalHandled: ['mcp'],
+      async executeExtra(item) {
+        active++; peak = Math.max(peak, active);
+        events.push('start:' + item.id);
+        await new Promise(resolve => setTimeout(resolve, item.id === 'm1' ? 25 : 5));
+        events.push('end:' + item.id);
+        active--;
+        return {text: 'ok:' + item.id, isError: false};
+      },
+    });
+    await run('browser batch', f.context);
+    assert.equal(peak, 1, 'MCP / Playwright calls must not overlap');
+    assert.deepEqual(events, ['start:m1', 'end:m1', 'start:m2', 'end:m2', 'start:m3', 'end:m3']);
+    assert.deepEqual(
+      f.messages.filter(m => m.role === 'tool').map(m => m.role === 'tool' ? [m.callId, m.text] : []),
+      [['m1', 'ok:m1'], ['m2', 'ok:m2'], ['m3', 'ok:m3']],
+    );
+  } finally {await f.close();}
+});
+
 
 
 test('真实 Tools 审批等待取消释放，Agent 保持工具配对', async () => {

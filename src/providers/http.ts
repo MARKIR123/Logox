@@ -275,8 +275,8 @@ const eventSchema = z.object({
       reasoning: z.string().nullable().optional(), thinking: z.string().nullable().optional(),
       reasoning_details: z.array(z.object({text: z.string().nullish(), summary: z.string().nullish()}).passthrough()).nullish(),
       tool_calls: z.array(z.object({
-        index: z.number().int().nonnegative(), id: z.string().optional(),
-        function: z.object({name: z.string().optional(), arguments: z.string().optional()}).optional(),
+        index: z.number().int().nonnegative(), id: z.string().nullish(),
+        function: z.object({name: z.string().nullish(), arguments: z.string().nullish()}).optional(),
       })).optional(),
     }).optional(),
   })).optional(),
@@ -918,7 +918,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
         throw error;
       }
     }
-      const toolCalls = [...calls.values()];
+      const toolCalls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => call);
       if (toolCalls.some(call => call.kind === 'tool-search') && (toolCalls.some(call => call.kind === 'tool-search' && (!call.id || !call.arguments)) ||
         new Set(toolCalls.map(call => call.id)).size !== toolCalls.length)) throw new ProviderError('Client tool search requires a completed item with a unique original call_id.');
       fingerprint?.settle(usage ? {usage} : {});
