@@ -256,6 +256,6 @@ test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell cov
   ].join('\n');
   assert.doesNotMatch(otherLayers, /Batch independent tool calls:|one call per question/);
 
-  assert.match(SHELL_DESCRIPTION, /Send independent commands as separate calls in one response; chain dependent steps in one command with &&/);
+  assert.ok(SHELL_DESCRIPTION.includes('Send independent commands as separate calls in one response; chain dependent steps in one command so a failure stops the rest (sh: `a && b`; Windows PowerShell 5.1 has no &&: `a; if ($?) { b }`)'));
   assert.doesNotMatch(SHELL_DESCRIPTION, /Batch independent tool calls:|one call per question/);
 });
