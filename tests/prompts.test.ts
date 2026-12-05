@@ -8,6 +8,7 @@ import {
 } from '../src/prompts/index.js';
 import {readFileSync} from 'node:fs';
 import {ACTOR_DESCRIPTION, BRIEF_CHECK_SYSTEM_PROMPT} from '../src/tools/orchestration/ActorTool/prompt.js';
+import {SHELL_DESCRIPTION} from '../src/tools/ShellTool/prompt.js';
 import {createRuntimeContextMessage} from '../src/runtime/context-updates.js';
 import {EMPTY_REPLY_REMINDER} from '../src/prompts/runtime/recovery.js';
 
@@ -239,4 +240,22 @@ test('proportional verification principle lives once in SHARED_EXECUTION_RULES a
   assert.match(kalonExec, /report or fix what a viewer would actually notice, ranked by severity, and keep minor or sub-perceptual items brief or omit them/);
   assert.doesNotMatch(kalonExec, /execute pixel-level refinement/);
   assert.doesNotMatch(profile('kalon', 'persona.md'), /Criticize work ruthlessly|delivering flawless work/);
+});
+
+test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell covers command chaining without duplicating it', () => {
+  assert.match(SHARED_EXECUTION_RULES, /Batch independent tool calls: you can call several tools in one response\./);
+  assert.match(SHARED_EXECUTION_RULES, /Send independent calls \(reads, searches, screenshots, checks, status commands\) together in the same response and wait only when a call depends on an earlier result\./);
+  assert.match(SHARED_EXECUTION_RULES, /Prefer one check that answers several questions \(one screenshot, or one script or evaluate call measuring several things at once\) over one call per question\./);
+  assert.equal(SHARED_EXECUTION_RULES.split('Batch independent tool calls:').length - 1, 1);
+
+  const otherLayers = [
+    collaborationFor('logox'),
+    collaborationFor('techne'),
+    ACTOR_DESCRIPTION,
+    ...['logox', 'techne', 'kalon', 'aletheia'].flatMap(id => ['persona.md', 'execution.md', 'collaboration.md'].map(f => profile(id, f))),
+  ].join('\n');
+  assert.doesNotMatch(otherLayers, /Batch independent tool calls:|one call per question/);
+
+  assert.match(SHELL_DESCRIPTION, /Send independent commands as separate calls in one response; chain dependent steps in one command with &&/);
+  assert.doesNotMatch(SHELL_DESCRIPTION, /Batch independent tool calls:|one call per question/);
 });
