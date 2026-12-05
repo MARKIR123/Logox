@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {z} from 'zod';
 import type {ModelCapacity} from '../context/contracts.js';
 import type {Provider} from '../runtime/messages.js';
-import {modelSettings, presets, providerFamily, templateNames, type Config, type ModelSettings} from '../config/config.js';
+import {modelSettings, presets, providerFamily, resolveKnownMaxOutput, resolveMaxTokens, templateNames, type Config, type ModelSettings} from '../config/config.js';
 import {resolveProviderCapabilities} from './capabilities.js';
 import {createProvider, ProviderError} from './http.js';
 import {modelCapacities} from './model-capacities.js';
@@ -185,7 +185,7 @@ export class ProviderRegistry {
     if (custom) providers[name] = recordEntry(custom, providers[name]);
     return {...this.config, providers, provider: name === current.name
       ? {...current, ...(model !== undefined ? {model, ...(model !== current.model ? {context_window: undefined, max_output_tokens: undefined, max_images: undefined} : {})} : {})}
-      : {name, model: model ?? '', temperature: current.temperature, max_tokens: current.max_tokens, timeout: current.timeout, thinking_effort: current.thinking_effort}};
+      : {name, model: model ?? '', temperature: current.temperature, ...(current.max_tokens !== undefined ? {max_tokens: current.max_tokens} : {}), timeout: current.timeout, thinking_effort: current.thinking_effort}};
   }
   thinking(): {effort: ThinkingEffort; levels: readonly ThinkingEffort[]} {
     const settings = modelSettings(this.config, this.env);
@@ -217,14 +217,34 @@ export class ProviderRegistry {
     modelSettings(next, this.env);
     this.config = next;
   }
+  /** Known output capacity without low-confidence inferred catalog matches (used for output caps and clamps). */
+  private knownMaxOutput(name: string, config: Config, settings: ModelSettings): number | undefined {
+    const learned = this.capabilities.get(JSON.stringify([name, settings.model]));
+    const override = config.models[name + '/' + settings.model];
+    const hit = settings.model ? this.tableHit(name, settings.model, settings.baseUrl) : undefined;
+    const tableMaxOutput = hit && hit.confidence !== 'inferred' ? hit.model.maxOutput : undefined;
+    return resolveKnownMaxOutput({providerName: name, model: settings.model, baseUrl: settings.baseUrl,
+      providerMaxOutput: config.provider.max_output_tokens, modelMaxOutput: override?.max_output_tokens,
+      learnedMaxOutput: learned?.maxOutput, tableMaxOutput});
+  }
+  /** Effective per-request output token cap for `name`/`model` (explicit `max_tokens` wins, else capacity-based default). */
+  effectiveMaxTokens(name = this.config.provider.name, model?: string, effort?: ThinkingEffort): number {
+    const config = this.configFor(name, model);
+    if (effort !== undefined) config.provider = {...config.provider, thinking_effort: effort};
+    const settings = modelSettings(config, this.env);
+    const maxOutput = this.knownMaxOutput(name, config, settings);
+    return resolveMaxTokens({explicitMaxTokens: settings.explicitMaxTokens, maxOutput,
+      hasThinking: Boolean(settings.thinkingProtocol && settings.thinkingEffort !== 'off')});
+  }
   /** Settings as configured for one provider/model, without credentials or network access. */
   configuredSettings(name: string, model?: string): ModelSettings {return modelSettings(this.configFor(name, model), this.env);}
   async settings(requireAuth = true): Promise<ModelSettings> {return this.settingsFor(this.config.provider.name, requireAuth);}
   private async settingsFor(name: string, requireAuth: boolean): Promise<ModelSettings> {
     const config = this.configFor(name), settings = modelSettings(config, this.env), provider = config.provider;
-    const learned = this.capabilities.get(JSON.stringify([name, settings.model]));
-    const builtin = settings.baseUrl.replace(/\/$/, '') === presets[name]?.base_url.replace(/\/$/, '') ? modelCapacities[providerFamily(name) + '/' + settings.model] : undefined;
-    settings.maxTokens = Math.min(settings.maxTokens, config.provider.max_output_tokens ?? config.models[name + '/' + settings.model]?.max_output_tokens ?? learned?.maxOutput ?? builtin?.maxOutput ?? Infinity);
+    const maxOutput = this.knownMaxOutput(name, config, settings);
+    settings.maxTokens = resolveMaxTokens({explicitMaxTokens: settings.explicitMaxTokens, maxOutput,
+      hasThinking: Boolean(settings.thinkingProtocol && settings.thinkingEffort !== 'off')});
+    if (maxOutput !== undefined) settings.maxOutput = maxOutput;
     const cred = await this.auth.credential(name);
     if (cred?.type === 'oauth') this.oauthProviders.add(name);
     // The stored credential type decides; the only OAuth login Logox ships is the ChatGPT account (`oauth.ts`), so no provider name is consulted.
@@ -275,13 +295,8 @@ export class ProviderRegistry {
       : isReasoning ? 272_000
       : cleanModel.includes('gpt-4') ? 128_000
       : undefined;
-    const defaultOutput = isAntigravity && cleanModel.includes('claude') ? 128_000
-      : isClaudeOrGemini ? 64_000
-      : isReasoning ? 128_000
-      : cleanModel.includes('gpt-4') ? 16_384
-      : undefined;
     const window = config.provider.context_window ?? override?.context_window ?? learned?.window ?? table?.window ?? base?.window ?? defaultWindow ?? guessed?.window;
-    const maxOutput = config.provider.max_output_tokens ?? override?.max_output_tokens ?? learned?.maxOutput ?? table?.maxOutput ?? base?.maxOutput ?? defaultOutput ?? guessed?.maxOutput;
+    const maxOutput = this.knownMaxOutput(name, config, settings) ?? guessed?.maxOutput;
     if (!window) throw new ProviderError('Context window for model ' + name + '/' + settings.model + ' is unknown; set context_window under [models."' + name + '/' + settings.model + '"] and restart (for local models, use the actual num_ctx).', false, 'capacity');
     // Anthropic documents 100 images per request; every other protocol has no built-in limit and relies on configuration or a provider rejection.
     const maxImages = config.provider.max_images ?? override?.max_images ?? (settings.kind === 'anthropic' ? ANTHROPIC_MAX_IMAGES : undefined);

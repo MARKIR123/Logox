@@ -7,7 +7,7 @@ import {Journal} from '../src/store/journal.js';
 import {ContextManager, ContextBudgetError} from '../src/context/manager.js';
 import {TokenMeter, estimateRequest, watermarks} from '../src/context/budget.js';
 import {summarizeRound, type ModelCapacity} from '../src/context/contracts.js';
-import {contextPolicySchema, loadConfig} from '../src/config/config.js';
+import {contextPolicySchema, loadConfig, modelSettings} from '../src/config/config.js';
 import {ProviderRegistry} from '../src/providers/registry.js';
 import {AuthStorage} from '../src/providers/auth.js';
 import type {ModelMessage, ModelRequest, Provider} from '../src/runtime/messages.js';
@@ -373,7 +373,7 @@ test('application auto-compaction and manual compaction share policy and restore
     await app.ensemble.dispatch('logox', '继续').done;
     assert.ok(requests[3]!.messages.some(message => message.text.includes('|已完成核对|')));
     assert.equal(requests[3]!.messages.findLast(message => message.role === 'user')?.text, '继续');
-    assert.ok(requests[3]!.maxTokens! < config.provider.max_tokens);
+    assert.ok(requests[3]!.maxTokens! < modelSettings(config).maxTokens);
   } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
 });
 

@@ -9,7 +9,7 @@ import type {ApplicationCommandContext} from '../application-commands.js';
 import type {SessionState} from '../app/state.js';
 import type {SessionStatus} from '../app/status.js';
 import {commandHelp} from '../commands.js';
-import type {Config} from '../config/config.js';
+import {DEFAULT_MAX_TOKENS, modelSettings, type Config} from '../config/config.js';
 import type {StatusbarPreferences} from '../config/statusbar-preferences.js';
 import type {ContextManager} from '../context/manager.js';
 import {planUsageRows, sessionUsageRows, usageTotalRows, type UsagePageInput} from '../context/usage.js';
@@ -129,7 +129,7 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
           row.blank(),
           row.rule('Execution Limits'),
           row.field('Temperature', config.provider.temperature),
-          row.field('Max tokens', config.provider.max_tokens),
+          row.field('Max tokens', config.provider.max_tokens !== undefined ? config.provider.max_tokens : (() => {try {return modelSettings(config).maxTokens + ' (auto)';} catch {return DEFAULT_MAX_TOKENS + ' (auto)';}})()),
           row.field('Request timeout', config.provider.timeout + 's'),
           ...(config.kernel.max_iterations > 0 ? [row.field('Max loop iterations', config.kernel.max_iterations)] : []),
           row.field('Max connection retries', config.kernel.max_retries),

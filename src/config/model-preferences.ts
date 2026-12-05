@@ -8,9 +8,22 @@ export const effortSchema = z.enum(['auto', 'off', 'low', 'medium', 'high', 'max
 export type ThinkingEffort = z.infer<typeof effortSchema>;
 
 const NON_ZERO_EFFORTS: readonly ThinkingEffort[] = ['low', 'medium', 'high', 'max'];
+const EFFORT_ORDER: readonly ThinkingEffort[] = ['off', 'low', 'medium', 'high', 'max'];
 /** Lowest non-zero thinking effort a model declares (`low`, else the next smallest), or `undefined` when it declares none. */
 export function minimalThinkingEffort(levels: readonly ThinkingEffort[] | undefined): ThinkingEffort | undefined {
   return NON_ZERO_EFFORTS.find(level => levels?.includes(level));
+}
+/** One thinking effort below `current` among the model's declared `levels`, or `undefined` when none exists. */
+export function lowerThinkingEffort(current: ThinkingEffort, levels: readonly ThinkingEffort[] | undefined): ThinkingEffort | undefined {
+  if (!levels?.length || current === 'off') return undefined;
+  const declared = EFFORT_ORDER.filter(level => levels.includes(level));
+  if (!declared.length) return undefined;
+  if (current === 'auto') return declared.includes('low') ? 'low' : declared.includes('off') ? 'off' : undefined;
+  const rank = EFFORT_ORDER.indexOf(current);
+  for (let index = declared.length - 1; index >= 0; index--) {
+    if (EFFORT_ORDER.indexOf(declared[index]!) < rank) return declared[index]!;
+  }
+  return undefined;
 }
 
 /**

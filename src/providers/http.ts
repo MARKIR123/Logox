@@ -537,7 +537,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
   return {capabilities, async cacheProfile(request) {
     if (settings.kind !== 'anthropic' || capabilities.caching !== 'anthropic') return undefined;
     // Budget thinking derives `budget_tokens` from `max_tokens`, so a `maxTokens: 1` replay would change the thinking configuration and the cache key.
-    const effort = request.thinking === false ? 'off' : settings.thinkingEffort ?? 'auto';
+    const effort = request.thinking === false ? 'off' : request.thinkingEffort ?? settings.thinkingEffort ?? 'auto';
     return {ttlMs: cacheLifetimeMs(settings, request) ?? SHORT_CACHE_MS, replayable: !(settings.thinkingProtocol === 'anthropic-budget' && effort !== 'off')};
   }, async respond(request, onDelta, signal) {
     if (!settings.model) throw new ProviderError('No model configured; use /model <name> or --model <name>');
@@ -561,8 +561,9 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
     const tools = native ? encodeAnthropicTools(request.tools, caching, retention) : request.tools.map(tool => isResponsesApi
         ? request.toolDiscovery === 'openai-responses' && tool.name === 'LoadTools' ? encodeOpenAIToolSearch(tool.parameters) : encodeOpenAIFunction(tool)
         : {type: 'function', function: {name: tool.name, description: tool.description, parameters: tool.parameters}});
-    const maxTokens = Math.min(settings.maxTokens, request.maxTokens ?? Infinity);
-    const effort = request.thinking === false ? 'off' : settings.thinkingEffort ?? 'auto';
+    const ceiling = request.maxTokensOverride ? (settings.maxOutput ?? Infinity) : settings.maxTokens;
+    const maxTokens = request.maxTokens !== undefined ? Math.min(ceiling, request.maxTokens) : settings.maxTokens;
+    const effort = request.thinking === false ? 'off' : request.thinkingEffort ?? settings.thinkingEffort ?? 'auto';
     const protocol = settings.thinkingProtocol;
     const thinking: ObjectValue = {};
     if (protocol) {

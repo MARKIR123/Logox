@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {runtimeContextMessageSchema} from './context-updates.js';
+import type {ThinkingEffort} from '../config/model-preferences.js';
 
 /** `path` is the file the image lives in on disk (decided when the image enters history); it is never sent to a provider. */
 export const imageBlockSchema = z.strictObject({data: z.string(), mimeType: z.string(), path: z.string().optional()});
@@ -56,7 +57,11 @@ export interface ModelRequest {
   tools: readonly ToolDefinition[];
   toolDiscovery?: Exclude<ToolDiscoveryProtocol, 'none'>;
   maxTokens?: number;
+  /** Allows `maxTokens` on this single request to exceed the default cap up to the model's known output capacity (used by cutoff escalation). */
+  maxTokensOverride?: true;
   thinking?: false;
+  /** Single-request thinking effort override (used by thinking-cutoff recovery). Unset uses the model's configured effort. */
+  thinkingEffort?: ThinkingEffort;
   supportsVision?: boolean;
   stream?: boolean;
   /** Stable per session and actor; sent as `prompt_cache_key` where the provider's `caching` capability is `openai-key`. */

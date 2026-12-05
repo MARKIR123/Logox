@@ -24,7 +24,7 @@ interface Pair {callIndex: number; resultIndex: number; call: ToolCall}
 export interface ContextOptions {
   journal: Journal;
   policy: ContextPolicy | ((identity: Identity) => ContextPolicy);
-  maxOutput: number;
+  maxOutput: number | ((identity: Identity) => number);
   model(identity: Identity): ModelCapacity;
   summarizer(identity: Identity): {model: ModelCapacity; provider: Provider};
   contract?(identity: Identity): string | undefined;
@@ -173,8 +173,9 @@ export class ContextManager {
       const marks = watermarks(model, policy);
       const input = estimateRequest({system: '', tools: [], messages: normalizeMessages(entries.map(message))});
       const restored = normalizeMessages(entries.map(message)), categories = allocateContext(input, categoryWeights({system: '', tools: [], messages: restored}));
+      const configuredOutput = typeof this.options.maxOutput === 'function' ? this.options.maxOutput(identity) : this.options.maxOutput;
       if (!this.statistics.has(key)) this.statistics.set(key, {input, high: marks.high, low: marks.low, window: model.window, estimated: true, ...(categories ? {categories} : {}),
-        output: Math.max(0, Math.floor(Math.min(this.options.maxOutput, model.maxOutput ?? Infinity, model.window - input - marks.safety)))});
+        output: Math.max(0, Math.floor(Math.min(configuredOutput, model.maxOutput ?? Infinity, model.window - input - marks.safety)))});
     } catch {}
   }
   /** Called after every change of a pending fold: staged, applied, discarded, kept, restored. */
@@ -410,7 +411,7 @@ export class ContextManager {
     return {model, journal, policy, marks, entries, rounds, pairs, sourceMessages, closed, protectedPairs, projected, requestFor, state, empty, base};
   }
   /** `appendOnly` (the provider binds replayed thinking to every earlier message) forbids rewriting any sent message, so superseded reads stay in full. */
-  async prepare(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, signal: AbortSignal, force = false, routine?: RoundStartFold, appendOnly = false):
+  async prepare(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, signal: AbortSignal, force = false, routine?: RoundStartFold, appendOnly = false, maxOutputOverride?: number):
     Promise<{request: ModelRequest; model: ModelCapacity; compacted: boolean}> {
     signal.throwIfAborted();
     base = this.requestBase(identity, base);
@@ -638,7 +639,8 @@ export class ContextManager {
       }
     }
     const input = meter.estimate(request, model);
-    const output = Math.floor(Math.min(this.options.maxOutput, model.maxOutput ?? Infinity, model.window - input - marks.safety));
+    const configuredOutput = maxOutputOverride ?? (typeof this.options.maxOutput === 'function' ? this.options.maxOutput(identity) : this.options.maxOutput);
+    const output = Math.floor(Math.min(configuredOutput, model.maxOutput ?? Infinity, model.window - input - marks.safety));
     // Rebuilt from the request actually sent, so a compaction resets the split together with the total.
     const categories = allocateContext(input, categoryWeights(request));
     this.statistics.set(this.key(identity), {input, high: marks.high, low: marks.low, window: model.window, output: Math.max(0, output), estimated: !meter.anchored(request, model), ...(categories ? {categories} : {})});

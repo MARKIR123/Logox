@@ -114,6 +114,19 @@ export class ModelPool {
     return this.visible();
   }
 
+  private modelCapacity(name: string, modelId: string): {window: number; maxOutput: number} {
+    try {
+      const cap = this.registry?.capacity(name, modelId);
+      if (cap) return {window: cap.window, maxOutput: cap.maxOutput ?? 16_384};
+    } catch {}
+    const isAntigravity = name === 'antigravity' || name.toLowerCase().includes('proxy');
+    const isClaudeOrGemini = modelId.toLowerCase().includes('claude') || modelId.toLowerCase().includes('gemini');
+    const window = isAntigravity && isClaudeOrGemini ? 1_000_000 : 128_000;
+    const isClaude = modelId.toLowerCase().includes('claude');
+    const maxOutput = isAntigravity && isClaudeOrGemini ? (isClaude ? 128_000 : 64_000) : 16_384;
+    return {window, maxOutput};
+  }
+
   /** Syncs one provider's models; runs after the registry loaded its store, so it also drops cached entries of providers that are no longer listed. */
   async syncProvider(name: string, signal?: AbortSignal): Promise<DiscoveredModel[]> {
     if (!this.registry) return this.models;
@@ -125,11 +138,7 @@ export class ModelPool {
       const result = await this.registry.modelsFor(name, timeoutSignal);
       this.models = this.visible().filter(m => m.provider !== name);
       for (const modelId of result) {
-        const isAntigravity = name === 'antigravity' || name.toLowerCase().includes('proxy');
-        const isClaudeOrGemini = modelId.toLowerCase().includes('claude') || modelId.toLowerCase().includes('gemini');
-        const window = isAntigravity && isClaudeOrGemini ? 1_000_000 : 128_000;
-        const isClaude = modelId.toLowerCase().includes('claude');
-        const maxOutput = isAntigravity && isClaudeOrGemini ? (isClaude ? 128_000 : 64_000) : 16_384;
+        const {window, maxOutput} = this.modelCapacity(name, modelId);
         const levels = detectEffortLevels(modelId, name);
         this.models.push({
           provider: name,
@@ -165,11 +174,7 @@ export class ModelPool {
       try {
         const result = await this.registry!.modelsFor(name, timeoutSignal);
         for (const modelId of result) {
-          const isAntigravity = name === 'antigravity' || name.toLowerCase().includes('proxy');
-          const isClaudeOrGemini = modelId.toLowerCase().includes('claude') || modelId.toLowerCase().includes('gemini');
-          const window = isAntigravity && isClaudeOrGemini ? 1_000_000 : 128_000;
-          const isClaude = modelId.toLowerCase().includes('claude');
-        const maxOutput = isAntigravity && isClaudeOrGemini ? (isClaude ? 128_000 : 64_000) : 16_384;
+          const {window, maxOutput} = this.modelCapacity(name, modelId);
           const levels = detectEffortLevels(modelId, name);
           discovered.push({
             provider: name,

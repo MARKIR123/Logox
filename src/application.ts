@@ -251,7 +251,10 @@ export async function createSessionApplication(options: SessionApplicationOption
       const selection = taskModels.selection(identity), actor = actors.find(identity.ownerId);
       return cacheLifetimeMs(registry.configuredSettings(selection.provider, selection.model),
         {cacheRetention: {role: roleCacheRetention(identity.ownerId), ...(actor?.cacheRetention ? {actor: actor.cacheRetention} : {})}});
-    }, policy: identity => actorServices.policy(identity.ownerId), maxOutput: config.provider.max_tokens,
+    }, policy: identity => actorServices.policy(identity.ownerId), maxOutput: identity => {
+      const selection = taskModels.selection(identity);
+      return registry.effectiveMaxTokens(selection.provider, selection.model, selection.effort);
+    },
     model: identity => taskModels.model(identity), summarizer: identity => taskModels.summarizer(identity),
     contract: identity => actorServices.contract(identity.ownerId),
     folded: identity => {tools.forgetFileViews(identity.sessionId, identity.ownerId); return actorServices.recordDueFor(identity.ownerId);},
@@ -349,7 +352,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       // The plan update reached the model: what it said is not news again.
       if (update.kind === 'task-state' && update.data?.slot === 'plan' && typeof update.data.token === 'string') plans.commit(context.ownerId, update.data.token);
       if (update.kind === 'environment-change') notice('Execution environment updated:\n' + update.text, 'environment_change', context.ownerId, context.activityId, {presentation: 'silent'});},
-    executionNotice: (context, text) => {if (isDirector(context.ownerId)) notice(text, 'task_notice', context.ownerId, context.activityId);},
+    executionNotice: (context, text) => {notice(text, 'task_notice', context.ownerId, context.activityId);},
     resources, extraTools, extraApprovalHandled: extraTools.map(tool => tool.name),
     executeExtra: observeExtra(extensions.hooks, async (call, context) => {
       if (call.name === 'mcp') return extensions.mcp.execute(call, context);

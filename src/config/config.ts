@@ -7,7 +7,15 @@ import {effortInName, effortSchema, isOpenAiReasoningModel, preferenceSchema, St
 import {hooksSchema, mcpServerSchema} from '../extensions/config.js';
 import {defaultPalette, hexColorSchema} from './theme-palette.js';
 import {projectDataDir} from './project-data.js';
+import {modelCapacities} from '../providers/model-capacities.js';
 import {modelTable, thinkingHint} from '../providers/model-table.js';
+
+/** Default output cap when `max_tokens` is unset for non-thinking models or models with unknown capacity. */
+export const DEFAULT_MAX_TOKENS = 16384;
+/** Default output cap when `max_tokens` is unset for thinking models with a higher known capacity. */
+export const DEFAULT_REASONING_MAX_TOKENS = 65536;
+/** Upper bound when escalating `max_tokens` after a reply is cut off at the output limit while thinking. */
+export const ESCALATED_MAX_TOKENS = 131072;
 
 export const priceSchema = z.object({currency: z.string().min(1).default('USD'),
   input: z.number().finite().nonnegative().optional(), output: z.number().finite().nonnegative().optional(),
@@ -28,6 +36,7 @@ const capacitySchema = z.object({
   thinking_levels: z.array(effortSchema).min(1).optional(), prices: priceSchema.optional(),
   context_window: z.number().int().min(256).optional(),
   max_output_tokens: z.number().int().positive().optional(),
+  max_tokens: z.number().int().positive().optional(),
   /** Most images one request may carry; Anthropic Messages defaults to 100, other protocols have no default. */
   max_images: z.number().int().positive().optional(),
 });
@@ -97,9 +106,9 @@ const schema = z.object({
     model_kinds: modelKindsSchema.optional(),
     api: z.enum(['completions', 'responses']).optional(),
     temperature: z.number().min(0).max(2).default(0.2),
-    max_tokens: z.number().int().positive().default(16384),
+    max_tokens: z.number().int().positive().optional(),
     timeout: z.number().positive().default(600),
-  }).default({thinking_effort: 'auto', name: 'openai', model: '', temperature: 0.2, max_tokens: 16384, timeout: 600}),
+  }).default({thinking_effort: 'auto', name: 'openai', model: '', temperature: 0.2, timeout: 600}),
   automa: automaConfigSchema.default({max_parallel: 4, max_per_dispatch: 16, max_running: 24, max_forks_running: 3}),
   /**
    * Anamnesis, the memory keeper: `recap` writes a note for the returning user, `dream` keeps memory and learned skills. Both run only as a harvest of an actor's
@@ -134,6 +143,7 @@ const schema = z.object({
     model_kinds: modelKindsSchema.optional(),
     api: z.enum(['completions', 'responses']).optional(),
     base_url: z.string().url(), api_key_env: z.string().optional(), default_model: z.string().optional(),
+    max_tokens: z.number().int().positive().optional(),
     auth_file: z.string().min(1).optional(), auth_provider: z.string().min(1).optional(),
     /** Requests of this provider in flight at once (actors and workers together); unset means no ceiling. */
     max_concurrent_requests: z.number().int().min(1).max(256).optional(),
@@ -153,6 +163,10 @@ export interface ModelSettings {
   providerKind?: 'openai_compat' | 'anthropic';
   baseUrl: string; model: string; key: string;
   temperature: number; maxTokens: number; timeoutMs: number; thinkingControl?: boolean;
+  /** Explicit `max_tokens` configured on model, active provider, or named provider; unset lets defaults scale with known capacity. */
+  explicitMaxTokens?: number | undefined;
+  /** Known model output capacity ceiling, when available; allows single-request cutoff escalation without exceeding the API limit. */
+  maxOutput?: number | undefined;
   thinkingEffort?: import('./model-preferences.js').ThinkingEffort;
   thinkingProtocol?: 'deepseek' | 'anthropic-budget' | 'anthropic-adaptive' | 'reasoning-effort';
   toolDiscovery?: z.infer<typeof toolDiscoverySchema>;
@@ -301,6 +315,47 @@ function withLegacyNames(config: Config): Config {
   }));
   return {...config, models: {...models, ...config.models}, provider: alias === name ? config.provider : {...config.provider, name: alias}};
 }
+/** Known output capacity from explicit config, non-inferred catalog rows, built-in table and name heuristics (never low-confidence inferred rows). */
+export function resolveKnownMaxOutput(options: {
+  readonly providerName: string;
+  readonly model: string;
+  readonly baseUrl: string;
+  readonly providerMaxOutput?: number | undefined;
+  readonly modelMaxOutput?: number | undefined;
+  readonly learnedMaxOutput?: number | undefined;
+  readonly tableMaxOutput?: number | undefined;
+}): number | undefined {
+  const {providerName, model, baseUrl, providerMaxOutput, modelMaxOutput, learnedMaxOutput, tableMaxOutput} = options;
+  if (!model) return providerMaxOutput ?? modelMaxOutput ?? learnedMaxOutput;
+  const base = modelCapacities[providerFamily(providerName) + '/' + model] ?? modelCapacities['openai/' + model];
+  const isAntigravity = providerName === 'antigravity' || baseUrl.includes('8045');
+  const cleanModel = model.toLowerCase();
+  const isReasoning = isOpenAiReasoningModel(cleanModel);
+  const isClaudeOrGemini = cleanModel.includes('gemini') || cleanModel.includes('claude');
+  const defaultOutput = isAntigravity && cleanModel.includes('claude') ? 128_000
+    : isClaudeOrGemini ? 64_000
+    : isReasoning ? 128_000
+    : cleanModel.includes('gpt-4') ? 16_384
+    : undefined;
+  return providerMaxOutput ?? modelMaxOutput ?? learnedMaxOutput ?? tableMaxOutput ?? base?.maxOutput ?? defaultOutput;
+}
+
+/** Resolves the per-request output token cap: explicit `max_tokens` always wins (clamped to known capacity); otherwise reasoning models scale up to `DEFAULT_REASONING_MAX_TOKENS` and others stay at `DEFAULT_MAX_TOKENS` (or smaller known capacity). */
+export function resolveMaxTokens(options: {
+  readonly explicitMaxTokens?: number | undefined;
+  readonly maxOutput?: number | undefined;
+  readonly hasThinking: boolean;
+}): number {
+  const {explicitMaxTokens, maxOutput, hasThinking} = options;
+  if (explicitMaxTokens !== undefined) {
+    return maxOutput !== undefined ? Math.min(explicitMaxTokens, maxOutput) : explicitMaxTokens;
+  }
+  if (hasThinking && maxOutput !== undefined) {
+    return Math.min(maxOutput, DEFAULT_REASONING_MAX_TOKENS);
+  }
+  return maxOutput !== undefined ? Math.min(maxOutput, DEFAULT_MAX_TOKENS) : DEFAULT_MAX_TOKENS;
+}
+
 export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.env): ModelSettings {
   const provider = config.provider;
   const template = templateName(provider.name, Boolean(provider.base_url || config.providers[provider.name]));
@@ -335,8 +390,14 @@ export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.e
   const streamThoughts = declared?.stream_thoughts ?? provider.stream_thoughts ?? config.providers[provider.name]?.stream_thoughts;
   const cacheRetention = declared?.cache_retention ?? provider.cache_retention ?? config.providers[provider.name]?.cache_retention;
   const cacheTtl = declared?.cache_ttl_seconds ?? provider.cache_ttl_seconds ?? config.providers[provider.name]?.cache_ttl_seconds;
+  const explicitMaxTokens = declared?.max_tokens ?? provider.max_tokens ?? config.providers[provider.name]?.max_tokens;
+  const thinkingEffort = effortInName(model) ?? provider.thinking_effort;
+  const tableHit = model ? modelTable.resolve(provider.name, model, {catalogs: config.catalogs, baseUrl, oauth: Boolean(presets[template]?.account)}) : undefined;
+  const tableMaxOutput = tableHit && tableHit.confidence !== 'inferred' ? tableHit.model.maxOutput : undefined;
+  const maxOutput = resolveKnownMaxOutput({providerName: provider.name, model, baseUrl, providerMaxOutput: provider.max_output_tokens, modelMaxOutput: declared?.max_output_tokens, tableMaxOutput});
+  const maxTokens = resolveMaxTokens({explicitMaxTokens, maxOutput, hasThinking: Boolean(protocol && thinkingEffort !== 'off')});
   return {kind, providerKind, baseUrl, toolDiscovery, promptCacheKey, ...(streamThoughts !== undefined ? {streamThoughts} : {}), cacheRetention, ...(cacheTtl !== undefined ? {cacheTtlMs: Math.round(cacheTtl * 1000)} : {}), api: provider.api ?? config.providers[provider.name]?.api,
-    model, thinkingEffort: effortInName(model) ?? provider.thinking_effort,
+    model, thinkingEffort,
     ...(protocol ? {
       thinkingProtocol: protocol,
       thinkingLevels: declared?.thinking_levels ?? (
@@ -350,6 +411,6 @@ export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.e
       ),
     } : {}),
     key: keyEnv ? env[keyEnv] ?? '' : '',
-    temperature: provider.temperature, maxTokens: provider.max_tokens, timeoutMs: provider.timeout * 1000,
+    temperature: provider.temperature, maxTokens, ...(explicitMaxTokens !== undefined ? {explicitMaxTokens} : {}), ...(maxOutput !== undefined ? {maxOutput} : {}), timeoutMs: provider.timeout * 1000,
     ...(provider.name === 'deepseek' && url.hostname === 'api.deepseek.com' ? {thinkingControl: true} : {})};
 }
