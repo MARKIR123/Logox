@@ -243,6 +243,19 @@ test('promotion requires reuse evidence from a different session (Skill load or 
     assert.deepEqual(patchAndPromote.refused, []);
     assert.deepEqual(patchAndPromote.changes.map(item => item.kind), ['patched', 'promoted']);
 
+    // 4b. Reading a project skill file with Read in a later session also earns promotion reuse evidence (even before /reload).
+    await store.apply([create({name: 'read-reused', category: 'engineering', category_description: undefined, body: 'Check the diff before running tests.'})], 'techne', 'sess-1');
+    const readTools = new Tools(e.cwd, undefined, new PermissionEngine(e.cwd, 'creative'), {home: e.home, dataDir});
+    readTools.onSkillRead = (path, context) => usage.read(path, context);
+    const readRes = await readTools.execute({id: 'r1', name: 'Read', arguments: JSON.stringify({file_path: join(e.project, 'techne', 'engineering', 'read-reused.md')})}, ctx('sess-2', 'act-r1'));
+    assert.equal(readRes.isError, false);
+    await usage.idle();
+    assert.equal((await usage.usage()).project['read-reused']?.count, 1);
+    assert.deepEqual(await usage.sessionsFor('project', 'read-reused'), ['sess-2']);
+    const promotedByRead = await store.apply([{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2');
+    assert.deepEqual(promotedByRead.refused, []);
+    assert.equal(promotedByRead.changes[0]?.kind, 'promoted');
+
     // 5. A body naming project paths is NEVER promoted even after reuse in a later session.
     await writeFile(join(e.cwd, 'pelican-bike.html'), '<svg></svg>\n');
     await store.apply([create({name: 'repo-coupled', category: 'engineering', category_description: undefined, body: 'Inspect `src/anamnesis/skills.ts` before editing.'})], 'techne', 'sess-1');

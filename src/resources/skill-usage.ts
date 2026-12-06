@@ -1,8 +1,9 @@
-import {mkdir, realpath} from 'node:fs/promises';
-import {dirname, join, resolve, relative, isAbsolute} from 'node:path';
+import {mkdir, readFile, realpath} from 'node:fs/promises';
+import {basename, dirname, join, resolve, relative, isAbsolute} from 'node:path';
 import {z} from 'zod';
 import {StateFile} from '../config/model-preferences.js';
 import type {SkillResource} from './manager.js';
+import {forbiddenPath, metadata} from './skill-archive.js';
 
 const entrySchema = z.strictObject({count: z.number().int().nonnegative(), lastUsedAt: z.number().nonnegative(), lastUsedDay: z.string()});
 /** The curator's record of a skill: when it was archived (absent while it is live) and how many times it was restored. */
@@ -89,22 +90,41 @@ export class SkillUsage {
     const task: Promise<void> = this.count(path, context).catch(error => this.fail(error)).then(() => {this.counting.delete(task);});
     this.counting.add(task);
   }
+  private async resolveSkill(path: string, dirs: {user: string; project: string}): Promise<{name: string; scope: SkillScope} | undefined> {
+    const at = await realpath(path).catch(() => resolve(path));
+    const loaded = this.options.resources.skillAt(path) ?? this.options.resources.skillAt(at);
+    if (loaded) {
+      const loadedAt = resolve(loaded.path);
+      return {name: loaded.name, scope: !inside(dirs.user, loadedAt) && inside(dirs.project, loadedAt) ? 'project' : 'user'};
+    }
+    const scope: SkillScope | undefined = !inside(dirs.user, at) && inside(dirs.project, at) ? 'project' : inside(dirs.user, at) ? 'user' : undefined;
+    if (!scope) return undefined;
+    const segments = relative(dirs[scope], at).split(/[\\/]/);
+    if (segments.some(part => part.startsWith('.') || forbiddenPath(part))) return undefined;
+    const file = basename(at);
+    if (!file.toLowerCase().endsWith('.md') || file.toLowerCase() === 'agent.md') return undefined;
+    let raw: string;
+    try {raw = await readFile(at, 'utf8');} catch {return undefined;}
+    const meta = metadata(raw);
+    const rawName = meta.fields.name || (file.toLowerCase() === 'skill.md' ? basename(dirname(at)) : file.slice(0, -3));
+    const name = rawName.toLowerCase();
+    return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name) ? {name, scope} : undefined;
+  }
   private async count(path: string, context: SkillReadContext): Promise<void> {
-    const skill = this.options.resources.skillAt(path);
+    const dirs = await this.scopes();
+    const skill = await this.resolveSkill(path, dirs);
     if (!skill) return;
-    const id = [context.sessionId, context.activityId, skill.name].join('\0');
+    const id = [context.sessionId, context.activityId, skill.scope, skill.name].join('\0');
     if (this.counted.has(id)) return;
     this.counted.add(id);
-    const dirs = await this.scopes(), at = resolve(skill.path);
-    const scope: SkillScope = !inside(dirs.user, at) && inside(dirs.project, at) ? 'project' : 'user';
     const time = this.now(), day = dayOf(time);
-    this.enqueue(scope === 'user' ? this.userFile : this.projectFile, current => {
+    this.enqueue(skill.scope === 'user' ? this.userFile : this.projectFile, current => {
       const before = current.skills[skill.name];
-      return {...current, ...(scope === 'user' ? {activeDays: withDay(current.activeDays, day)} : {}),
+      return {...current, ...(skill.scope === 'user' ? {activeDays: withDay(current.activeDays, day)} : {}),
         skills: {...current.skills, [skill.name]: {count: (before?.count ?? 0) + 1, lastUsedAt: time, lastUsedDay: day}},
         sessions: {...current.sessions, [skill.name]: withSession(current.sessions[skill.name], context.sessionId)}};
     });
-    if (scope === 'project') this.recordDay();
+    if (skill.scope === 'project') this.recordDay();
   }
   /** Resolves once every write queued so far has finished. */
   async idle(): Promise<void> {

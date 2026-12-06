@@ -140,5 +140,38 @@ test('distinct session IDs are recorded per skill on reads and recordSession wit
     await f.usage.recordSession('project', 'beta', 's3');
     await f.usage.recordSession('project', 'beta', 's2');
     assert.deepEqual(await f.usage.sessionsFor('project', 'beta'), ['s1', 's2', 's3']);
+    // User skill reads also record both use count and session ID.
+    await f.read(join(f.userDir, 'alpha.md'), {...f.context('act-4'), sessionId: 's9'});
+    assert.deepEqual(await f.usage.sessionsFor('user', 'alpha'), ['s9']);
+    assert.equal((await f.usage.usage()).user.alpha?.count, 1);
+  } finally {await f.done();}
+});
+
+test('a Read of a newly written skill file inside a project or user skill root counts before /reload, while archived and ordinary files do not', async () => {
+  const f = await setup();
+  try {
+    const freshProject = join(f.projectDir, 'testing', 'fresh-proj.md');
+    const freshUser = join(f.userDir, 'testing', 'fresh-user.md');
+    const archived = join(f.cwd, '.logox', 'skills', '.archive', 'techne', 'old-skill.md');
+    await mkdir(join(f.projectDir, 'testing'), {recursive: true});
+    await mkdir(join(f.userDir, 'testing'), {recursive: true});
+    await mkdir(join(f.cwd, '.logox', 'skills', '.archive', 'techne'), {recursive: true});
+    await writeFile(freshProject, skillText('fresh-proj'));
+    await writeFile(freshUser, skillText('fresh-user'));
+    await writeFile(archived, skillText('old-skill'));
+
+    // Read without calling resources.reload() — simulates reading a skill created by a harvest in the same session.
+    await f.read(freshProject, {...f.context('act-1'), sessionId: 's10'});
+    await f.read(freshUser, {...f.context('act-2'), sessionId: 's11'});
+    await f.read(archived, {...f.context('act-3'), sessionId: 's12'});
+    await f.read(join(f.cwd, 'notes.md'), {...f.context('act-4'), sessionId: 's13'});
+
+    const seen = await f.usage.usage();
+    assert.equal(seen.project['fresh-proj']?.count, 1);
+    assert.deepEqual(seen.sessions.project['fresh-proj'], ['s10']);
+    assert.equal(seen.user['fresh-user']?.count, 1);
+    assert.deepEqual(seen.sessions.user['fresh-user'], ['s11']);
+    assert.equal(seen.project['old-skill'], undefined, 'archived skill reads do not count');
+    assert.equal(seen.project['notes'], undefined, 'ordinary file reads do not count');
   } finally {await f.done();}
 });
