@@ -69,8 +69,8 @@ export interface ThemeActions {
 }
 /** What `/team` and `/sidebar` ask of the terminal: show, hide or toggle the sidebar (with a tab: that tab; `src/tui/panels/sidebar-tabs.ts:SidebarTabId`). */
 export type SidebarMode = 'show' | 'hide' | 'toggle';
-/** The tabs of the sidebar, in the order `+` opens them (their titles and pages are `src/tui/panels/sidebar-tabs.ts`). */
-export const SIDEBAR_TAB_IDS = ['team', 'changes', 'usage'] as const;
+/** The tabs of the sidebar, in the order the `+` menu lists them (their titles, icons and pages are `src/tui/panels/sidebar-tabs.ts`). */
+export const SIDEBAR_TAB_IDS = ['team', 'plan', 'changes', 'usage'] as const;
 export type SidebarTabId = typeof SIDEBAR_TAB_IDS[number];
 export interface CommandCompletion extends Partial<CommandOrigin> {readonly surfaceId: string; readonly active: boolean}
 
@@ -103,9 +103,12 @@ export class CommandSurfaces {
   subscribeSidebar = (listener: (mode: SidebarMode, tab?: string) => void): (() => void) => {this.sidebarListeners.add(listener); return () => this.sidebarListeners.delete(listener);};
   /** Asks the terminal to show, hide or toggle the sidebar (with `tab`: open and show that tab); true when a terminal is listening (a headless run has none). */
   requestSidebar(mode: SidebarMode, tab?: string): boolean {for (const listener of this.sidebarListeners) listener(mode, tab); return this.sidebarListeners.size > 0;}
-  /** Opens the Programme page (set by `src/commands/plan-page.ts`; a click on the act header and `p` call `openProgramme`); `current` is the act the stage shows (marked on the page). */
+  /** Opens the Programme page (set by `src/commands/plan-page.ts`; a click on the act header, the Plan tab header action and `p` call `openProgramme`); `current` is the act the stage shows (marked on the page). */
   programmeOpener: ((current?: number) => Promise<void>) | undefined;
   openProgramme(current?: number): void {void this.programmeOpener?.(current).catch(() => {});}
+  /** Opens a plan task's detail page (plan node page or delegation page; set by `src/commands/plan-page.ts` for the sidebar's Plan tab). */
+  planTaskOpener: ((nodeId: string) => Promise<boolean>) | undefined;
+  openPlanTask(nodeId: string): void {void this.planTaskOpener?.(nodeId).catch(() => {});}
   private stageListeners = new Set<(act: number) => void>();
   /** The terminal subscribes here to move the stage to an act (the Programme page's act headings). */
   subscribeStageAct = (listener: (act: number) => void): (() => void) => {this.stageListeners.add(listener); return () => this.stageListeners.delete(listener);};

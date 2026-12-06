@@ -18,7 +18,7 @@ import {SIDEBAR_TAB_IDS} from './surfaces.js';
 
 export const TEAM_USAGE = 'Usage: /team [sidebar] [show|hide|toggle]';
 export const TEAM_NO_TERMINAL = 'The team sidebar needs the terminal UI.';
-export const SIDEBAR_USAGE = 'Usage: /sidebar [team|changes|usage] [show|hide|toggle]';
+export const SIDEBAR_USAGE = 'Usage: /sidebar [team|plan|changes|usage] [show|hide|toggle]';
 
 export interface TasksPageDeps {
   surfaces: CommandSurfaces;

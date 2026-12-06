@@ -1,9 +1,11 @@
 /**
- * The sidebar's tab registry and its header bar, as pure functions. The sidebar is a small window host: a header bar (a tab strip with an underline rule, `+` to open
- * another tab and the toggle icon at its right end) over the page of the active tab. The pages themselves are `team-sidebar.ts` (Team) and `sidebar-pages.ts`
- * (Changes, Usage); `use-team-sidebar.ts` hosts them. Nothing here reads a clock, a store or the terminal.
+ * The sidebar's tab registry, its header bar and the `+` tab menu, as pure functions. The sidebar is a small window host: a header bar (a tab strip with an
+ * underline rule, `+` to open the tab menu, an optional muted active-plan progress hint while Plan is closed and the toggle icon at its right end) over the page of
+ * the active tab. The pages themselves are `team-sidebar.ts` (Team) and `sidebar-pages.ts` (Plan, Changes, Usage); `use-team-sidebar.ts` hosts them. Nothing here
+ * reads a clock, a store or the terminal.
  *
- * Adding a tab: add its id to `SidebarTabId` and an entry to `SIDEBAR_TABS` (title, one-line summary), then give the host a page for it.
+ * Adding a tab: add its id to `SidebarTabId` and an entry to `SIDEBAR_TABS` (title, one-cell icon present in Cascadia Mono and Consolas, one-line summary), then
+ * give the host a page for it.
  */
 import stringWidth from 'string-width';
 import {faintColor} from '../appearance/colors.js';
@@ -14,18 +16,20 @@ import {fit} from './panel-text.js';
 import {dimmed, lerpColor} from './hover-fade.js';
 
 export type {SidebarTabId};
-export interface SidebarTabSpec {readonly id: SidebarTabId; readonly title: string; readonly summary: string}
-/** Every tab the sidebar knows, in the order `+` opens them. */
+export interface SidebarTabSpec {readonly id: SidebarTabId; readonly title: string; readonly icon: string; readonly summary: string}
+/** Every tab the sidebar knows, in the order the `+` menu lists them. Icons are one cell wide and present in both Cascadia Mono and Consolas. */
 export const SIDEBAR_TABS: readonly SidebarTabSpec[] = [
-  {id: 'team', title: 'Team', summary: 'the team stage: acts, task graph and the posts of the team'},
-  {id: 'changes', title: 'Changes', summary: 'files changed in this session with added and removed lines'},
-  {id: 'usage', title: 'Usage', summary: 'tokens and cost per actor in this session'},
+  {id: 'team', title: 'Team', icon: '◊', summary: 'the team stage: acts, task graph and the posts of the team'},
+  {id: 'plan', title: 'Plan', icon: '≡', summary: 'acts and tasks of this session, with progress and details'},
+  {id: 'changes', title: 'Changes', icon: '±', summary: 'files changed in this session with added and removed lines'},
+  {id: 'usage', title: 'Usage', icon: '$', summary: 'tokens and cost per actor in this session'},
 ];
 const known = new Set<string>(SIDEBAR_TAB_IDS);
 export const isTabId = (value: string): value is SidebarTabId => known.has(value);
-/** A tab named by a person (`Team`, `changes`), case-insensitive; undefined when unknown. */
+/** A tab named by a person (`Team`, `plan`, `changes`), case-insensitive; undefined when unknown. */
 export const parseTabId = (text: string): SidebarTabId | undefined => {const id = text.trim().toLowerCase(); return isTabId(id) ? id : undefined;};
 export const tabTitle = (id: SidebarTabId): string => SIDEBAR_TABS.find(tab => tab.id === id)!.title;
+export const tabIcon = (id: SidebarTabId): string => SIDEBAR_TABS.find(tab => tab.id === id)!.icon;
 
 /** Which tabs are open (in strip order) and which one is shown. `active` is always one of `open`, and `open` is never empty. */
 export interface SidebarTabsState {readonly open: readonly SidebarTabId[]; readonly active: SidebarTabId}
@@ -52,8 +56,6 @@ export function cycleTab(state: SidebarTabsState, direction: 1 | -1): SidebarTab
   const at = state.open.indexOf(state.active), next = state.open[(at + direction + state.open.length) % state.open.length]!;
   return next === state.active ? state : {...state, active: next};
 }
-/** The closed tab `+` opens next (registry order); undefined when everything is open. */
-export const nextClosedTab = (state: SidebarTabsState): SidebarTabId | undefined => SIDEBAR_TABS.find(tab => !state.open.includes(tab.id))?.id;
 
 // ---------------------------------------------------------------------------------------------------------------------------------- header bar
 /** The header is the tab strip and the rule under it. */
@@ -63,14 +65,24 @@ export const TOGGLE_ICON = '◨';
 /** Columns the timeline leaves free at the right while no sidebar is docked: row 0 holds the toggle icon there (a space and the icon). */
 export const TOGGLE_GUTTER = 2;
 export const CLOSE_MARK = '×', ADD_MARK = '+';
+/** Progress of the active plan (`done/total`), shown muted left of the toggle while the Plan tab is closed. */
+export interface PlanHint {readonly done: number; readonly total: number}
+export interface TabHeaderOptions {
+  /** True while the `+` menu is open (`+` stays highlighted in the accent colour). */
+  readonly menuOpen?: boolean | undefined;
+  /** Progress of the active plan; shown left of the toggle only while the Plan tab is not in `state.open`. */
+  readonly planHint?: PlanHint | undefined;
+}
 export type HeaderTarget =
   | {readonly kind: 'tab'; readonly id: SidebarTabId}
   | {readonly kind: 'close'; readonly id: SidebarTabId}
   | {readonly kind: 'add'}
+  | {readonly kind: 'hint'}
   | {readonly kind: 'toggle'};
 /** The key a control's hover fade is stored under (`FadeSet`). */
 export const targetKey = (target: HeaderTarget): string => target.kind === 'tab' || target.kind === 'close' ? target.kind + ':' + target.id : target.kind;
-export const sameTarget = (a: HeaderTarget | undefined, b: HeaderTarget | undefined): boolean => a === b || a !== undefined && b !== undefined && a.kind === b.kind && (a.kind === 'add' || a.kind === 'toggle' || a.kind === b.kind && 'id' in b && a.id === b.id);
+export const sameTarget = (a: HeaderTarget | undefined, b: HeaderTarget | undefined): boolean =>
+  a === b || a !== undefined && b !== undefined && a.kind === b.kind && (a.kind === 'add' || a.kind === 'toggle' || a.kind === 'hint' || a.kind === b.kind && 'id' in b && a.id === b.id);
 /** A clickable span of the strip in content cells (`x0` inclusive, `x1` exclusive). */
 export interface HeaderRegion {readonly x0: number; readonly x1: number; readonly target: HeaderTarget}
 export interface TabHeader {
@@ -84,39 +96,56 @@ const pad = (count: number): SideSegment => ({text: ' '.repeat(Math.max(0, count
 export const TOGGLE_SPAN = 3;
 
 /**
- * The header in `content` cells: ` Team   Changes ×   Usage ×  +            ◨ ` over a rule whose active stretch is drawn heavy in the accent colour. The active tab is
- * bold and strong, the others muted, the pointer's target accent; a tab that does not fit loses its `×` (inactive ones first) and then its words. The toggle is
- * the last cell; `hover` is what the pointer is over, `fade` the eased hover level 0..1 of a control by `targetKey` (default: 1 under the pointer, else 0) and `focused`
- * whether the sidebar has the keyboard.
+ * The header in `content` cells: the active tab shows its full title (` Team × ` or ` Team ` when sole), inactive tabs show only their icon (` ≡ `, `$`) and
+ * expand inline to ` ≡ Plan × ` while hovered, `+` opens the tab menu, an optional muted `≡ 2/6` hint sits left of the toggle while a plan is active and the Plan
+ * tab is closed, and the toggle `◨` is the last cell; row 1 draws a heavy accent rule under the active tab and a light rule elsewhere. `hover` is what the pointer
+ * is over, `fade` the eased hover level 0..1 by `targetKey`, `focused` whether the sidebar has the keyboard and `focusLevel` the eased focus chrome 0..1.
  */
-export function tabHeader(state: SidebarTabsState, content: number, hover?: HeaderTarget, focused = false, fade?: (key: string) => number, focusLevel?: number): TabHeader {
+export function tabHeader(state: SidebarTabsState, content: number, hover?: HeaderTarget, focused = false, fade?: (key: string) => number, focusLevel?: number, options?: TabHeaderOptions): TabHeader {
   // The rule is the header's focus chrome: full accent (active tab) and line strength while the sidebar is the focused region, dimmed otherwise (`focusLevel` 0..1).
   const ruleColor = (active: boolean): string => {
     const full = active ? palette.accent : palette.line;
     return focusLevel === undefined ? full : lerpColor(dimmed(full), full, focusLevel);
   };
   const level = (target: HeaderTarget): number => fade ? fade(targetKey(target)) : sameTarget(hover, target) ? 1 : 0;
-  const room = Math.max(0, content - TOGGLE_SPAN - 1);
   const closable = state.open.length > 1;
-  const adding = nextClosedTab(state) !== undefined;
-  const addWidth = adding ? 3 : 0;
-  // Each tab is ` Title ×` (the close mark only when closable); shrink until the strip fits.
-  let showClose: (id: SidebarTabId) => boolean = () => closable, limit = Infinity;
-  const widths = (): number[] => state.open.map(id => 2 + Math.min(limit, stringWidth(tabTitle(id))) + (showClose(id) ? 2 : 0));
-  const total = () => widths().reduce((sum, width) => sum + width, 0) + addWidth;
-  if (total() > room) showClose = id => closable && (id === state.active || sameTarget(hover, {kind: 'tab', id}) || sameTarget(hover, {kind: 'close', id}));
-  while (total() > room && limit > 3) limit = limit === Infinity ? Math.max(...state.open.map(id => stringWidth(tabTitle(id)))) - 1 : limit - 1;
+  const addWidth = 3;
+  const isExpanded = (id: SidebarTabId): boolean => id !== state.active && (sameTarget(hover, {kind: 'tab', id}) || sameTarget(hover, {kind: 'close', id}));
+  const hintText = options?.planHint && !state.open.includes('plan') ? ` ${tabIcon('plan')} ${options.planHint.done}/${options.planHint.total} ` : undefined;
+  const hintWidth = hintText ? stringWidth(hintText) : 0;
+
+  let showClose: (id: SidebarTabId) => boolean = id => closable && (id === state.active || isExpanded(id));
+  let limit = Infinity;
+  const labelFor = (id: SidebarTabId): string => {
+    if (id === state.active) return fit(tabTitle(id), limit === Infinity ? 99 : limit);
+    if (isExpanded(id)) return tabIcon(id) + ' ' + fit(tabTitle(id), limit === Infinity ? 99 : Math.max(1, limit - 2));
+    return tabIcon(id);
+  };
+  const tabWidth = (id: SidebarTabId): number => 2 + stringWidth(labelFor(id)) + (showClose(id) ? 2 : 0);
+  const total = () => state.open.reduce((sum, id) => sum + tabWidth(id), 0) + addWidth;
+
+  const baseRoom = Math.max(0, content - TOGGLE_SPAN);
+  let showHint = hintWidth > 0 && total() + hintWidth <= baseRoom;
+  const room = Math.max(0, baseRoom - (showHint ? hintWidth : 0));
+  if (total() > room) showClose = id => closable && id === state.active;
+  if (total() > room) showClose = () => false;
+  while (total() > room && limit > 3) {
+    const widest = Math.max(...state.open.map(id => id === state.active ? stringWidth(tabTitle(id)) : isExpanded(id) ? stringWidth(tabTitle(id)) + 2 : 1));
+    limit = limit === Infinity ? widest - 1 : limit - 1;
+  }
+  if (showHint && total() + hintWidth > baseRoom) showHint = false;
+  const finalRoom = Math.max(0, baseRoom - (showHint ? hintWidth : 0));
+
   const strip: SideSegment[] = [], rule: SideSegment[] = [], regions: HeaderRegion[] = [];
   let x = 0;
   for (const id of state.open) {
     const active = id === state.active;
-    const overTab = sameTarget(hover, {kind: 'tab', id}), overClose = sameTarget(hover, {kind: 'close', id});
-    const title = fit(tabTitle(id), limit === Infinity ? 99 : limit), close = showClose(id);
-    const width = 2 + stringWidth(title) + (close ? 2 : 0);
-    if (x + width > room && regions.length) break;
+    const text = labelFor(id), close = showClose(id);
+    const width = 2 + stringWidth(text) + (close ? 2 : 0);
+    if (x + width > finalRoom && regions.length) break;
     const tabLevel = level({kind: 'tab', id}), closeLevel = level({kind: 'close', id});
     const color = active ? palette.strong : lerpColor(palette.muted, palette.fg, tabLevel);
-    strip.push({text: ' ' + title, color, ...(active ? {bold: true} : tabLevel >= 0.5 ? {underline: true} : {})});
+    strip.push({text: ' ' + text, color, ...(active ? {bold: true} : tabLevel >= 0.5 ? {underline: true} : {})});
     if (close) strip.push({text: ' ' + CLOSE_MARK, color: lerpColor(active ? palette.muted : faintColor(), palette.error, closeLevel), ...(closeLevel >= 0.5 ? {bold: true} : {})});
     strip.push({text: ' ', color: palette.fg});
     regions.push({x0: x, x1: x + width - (close ? 3 : 0), target: {kind: 'tab', id}});
@@ -124,20 +153,176 @@ export function tabHeader(state: SidebarTabsState, content: number, hover?: Head
     rule.push({text: (active ? '━' : '─').repeat(width), color: ruleColor(active)});
     x += width;
   }
-  if (adding && x <= room) {
-    const over = level({kind: 'add'});
+  if (x + addWidth <= finalRoom) {
+    const over = options?.menuOpen ? 1 : level({kind: 'add'});
     strip.push({text: ' ' + ADD_MARK + ' ', color: lerpColor(faintColor(), palette.accent, over), ...(over >= 0.5 ? {bold: true} : {})});
     rule.push({text: '─'.repeat(addWidth), color: ruleColor(false)});
     regions.push({x0: x, x1: x + addWidth, target: {kind: 'add'}});
     x += addWidth;
   }
+  const rightUsed = TOGGLE_SPAN + (showHint ? hintWidth : 0);
+  const gap = Math.max(0, content - rightUsed - x);
+  if (gap > 0) strip.push(pad(gap));
+  if (showHint && hintText) {
+    const hintOver = level({kind: 'hint'});
+    const hx0 = x + gap;
+    strip.push({text: hintText, color: lerpColor(palette.muted, palette.accent, hintOver), ...(hintOver >= 0.5 ? {bold: true} : {})});
+    regions.push({x0: hx0, x1: hx0 + hintWidth, target: {kind: 'hint'}});
+  }
   const toggleOver = level({kind: 'toggle'});
-  const gap = Math.max(0, content - TOGGLE_SPAN - x);
-  strip.push(pad(gap), {text: ' ' + TOGGLE_ICON + ' ', color: lerpColor(focused ? palette.accent : palette.muted, palette.accent, toggleOver), ...(toggleOver >= 0.5 ? {bold: true} : {})});
+  strip.push({text: ' ' + TOGGLE_ICON + ' ', color: lerpColor(focused ? palette.accent : palette.muted, palette.accent, toggleOver), ...(toggleOver >= 0.5 ? {bold: true} : {})});
   rule.push({text: '─'.repeat(Math.max(0, content - x)), color: ruleColor(false)});
   regions.push({x0: content - TOGGLE_SPAN, x1: content, target: {kind: 'toggle'}});
   return {strip, rule, regions};
 }
 /** The strip target at content column `cx`, if any. */
 export const headerTargetAt = (header: TabHeader, cx: number): HeaderTarget | undefined => header.regions.find(region => cx >= region.x0 && cx < region.x1)?.target;
+
+// ---------------------------------------------------------------------------------------------------------------------------------- + tab menu
+export interface TabMenuState {
+  /** Index into `SIDEBAR_TABS` highlighted by keyboard. */
+  readonly selected: number;
+  /** Index into `SIDEBAR_TABS` under the pointer, if any. */
+  readonly hovered?: number | undefined;
+}
+export interface TabMenuBox {
+  /** Content-relative horizontal bounds (`x0` inclusive, `x1` exclusive). */
+  readonly x0: number;
+  readonly x1: number;
+  /** Body-relative vertical bounds (`y0 = 0`, `y1` exclusive; row 0 is immediately below the header rule). */
+  readonly y0: number;
+  readonly y1: number;
+  readonly framed: boolean;
+  /** Rows of segments, each exactly `x1 - x0` cells wide. */
+  readonly rows: readonly (readonly SideSegment[])[];
+  readonly itemAtRow: (bodyY: number) => number | undefined;
+}
+/** Initial menu selection: the first closed tab, else the active tab. */
+export function initialTabMenu(tabs: SidebarTabsState): TabMenuState {
+  const closed = SIDEBAR_TABS.findIndex(tab => !tabs.open.includes(tab.id));
+  if (closed >= 0) return {selected: closed};
+  const active = SIDEBAR_TABS.findIndex(tab => tab.id === tabs.active);
+  return {selected: Math.max(0, active)};
+}
+/**
+ * Builds the `+` popup anchored under `addX0` in content coordinates: every sidebar tab with its icon and name, `✓` on open ones, and `❯ ` + accent on the
+ * selected row (never a background). Clamped horizontally inside `content`, drops its frame when `bodyRows` is too short for `SIDEBAR_TABS.length + 2`.
+ */
+export function buildTabMenu(tabs: SidebarTabsState, menu: TabMenuState, content: number, bodyRows: number, addX0: number): TabMenuBox | null {
+  if (bodyRows < 1 || content < 10) return null;
+  const maxName = Math.max(...SIDEBAR_TABS.map(tab => stringWidth(tab.title)));
+  const framed = bodyRows >= SIDEBAR_TABS.length + 2;
+  const chrome = framed ? 2 : 0; // left & right `│`
+  // Inner row: ` ❯ ◊ Changes  ✓ ` => 1 + 2 + 2 + maxName + 2 + 1 + 1 = maxName + 9
+  const width = Math.min(content, maxName + 9 + chrome);
+  const inner = Math.max(8, width - chrome);
+  const nameRoom = Math.max(1, inner - 8); // 1 lead + 2 cursor + 2 icon + 1 gap + 1 check + 1 trail
+  const x0 = Math.max(0, Math.min(content - width, addX0));
+  const shown = Math.min(SIDEBAR_TABS.length, framed ? SIDEBAR_TABS.length : bodyRows);
+  const start = Math.max(0, Math.min(SIDEBAR_TABS.length - shown, menu.selected - shown + 1));
+  const rows: SideSegment[][] = [];
+  if (framed) rows.push([{text: '╭' + '─'.repeat(inner) + '╮', color: palette.line}]);
+  for (let offset = 0; offset < shown; offset++) {
+    const index = start + offset, tab = SIDEBAR_TABS[index]!;
+    const selected = index === menu.selected, hovered = index === menu.hovered && !selected;
+    const isOpen = tabs.open.includes(tab.id);
+    const label = fit(tab.title, nameRoom);
+    const fill = Math.max(1, inner - 7 - stringWidth(label));
+    const line: SideSegment[] = [];
+    if (framed) line.push({text: '│', color: palette.line});
+    line.push({text: ' ', color: palette.fg});
+    line.push(selected ? {text: '❯ ', color: palette.accent, bold: true} : {text: '  ', color: palette.fg});
+    line.push({text: tab.icon + ' ', color: selected || hovered ? palette.accent : palette.muted, ...(selected ? {bold: true} : {})});
+    line.push({text: label, color: selected ? palette.accent : hovered ? palette.strong : palette.fg, ...(selected || hovered ? {bold: true} : {})});
+    line.push({text: ' '.repeat(fill), color: palette.fg});
+    line.push({text: isOpen ? '✓' : ' ', color: isOpen ? palette.success : palette.fg, ...(selected && isOpen ? {bold: true} : {})});
+    line.push({text: ' ', color: palette.fg});
+    if (framed) line.push({text: '│', color: palette.line});
+    rows.push(line);
+  }
+  if (framed) rows.push([{text: '╰' + '─'.repeat(inner) + '╯', color: palette.line}]);
+  const itemAtRow = (bodyY: number): number | undefined => {
+    const local = framed ? bodyY - 1 : bodyY;
+    return local >= 0 && local < shown ? start + local : undefined;
+  };
+  return {x0, x1: x0 + width, y0: 0, y1: rows.length, framed, rows, itemAtRow};
+}
+
+const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
+/** Slices styled segments to display columns `[from, to)` and pads to `to - from` cells; wide characters straddling a cut become spaces so columns never drift. */
+function sliceSegments(segments: readonly SideSegment[], from: number, to: number): SideSegment[] {
+  const want = Math.max(0, to - from);
+  if (want === 0) return [];
+  const out: SideSegment[] = [];
+  let col = 0, emitted = 0;
+  for (const segment of segments) {
+    const segWidth = stringWidth(segment.text);
+    if (col + segWidth <= from) {col += segWidth; continue;}
+    if (col >= to) break;
+    if (col >= from && col + segWidth <= to) {
+      out.push(segment); col += segWidth; emitted += segWidth; continue;
+    }
+    const {clock: _clock, ...base} = segment;
+    let chunk = '';
+    for (const {segment: g} of graphemes.segment(segment.text)) {
+      const w = stringWidth(g);
+      if (col + w <= from) {col += w; continue;}
+      if (col >= to) break;
+      if (col < from || col + w > to) {
+        const overlap = Math.min(col + w, to) - Math.max(col, from);
+        if (overlap > 0) {
+          if (chunk) {out.push({...base, text: chunk}); chunk = '';}
+          out.push({text: ' '.repeat(overlap), color: palette.fg});
+          emitted += overlap;
+        }
+      } else {
+        chunk += g;
+        emitted += w;
+      }
+      col += w;
+    }
+    if (chunk) out.push({...base, text: chunk});
+  }
+  if (emitted < want) out.push({text: ' '.repeat(want - emitted), color: palette.fg});
+  return out;
+}
+
+/** Overlays `box` onto painted sidebar body lines (each `width` cells wide, content starting at `contentX`), keeping border and cells outside the box intact. */
+export function overlayTabMenu(lines: readonly (readonly SideSegment[])[], box: TabMenuBox, width: number, contentX: number): SideSegment[][] {
+  const start = contentX + box.x0, end = Math.min(width, contentX + box.x1);
+  return lines.map((line, y) => {
+    if (y < box.y0 || y >= box.y1) return [...line];
+    const row = box.rows[y - box.y0]!;
+    return [...sliceSegments(line, 0, start), ...sliceSegments(row, 0, end - start), ...sliceSegments(line, end, width)];
+  });
+}
+
+export interface TabMenuKey {readonly up?: boolean; readonly down?: boolean; readonly home?: boolean; readonly end?: boolean; readonly enter?: boolean; readonly escape?: boolean; readonly toggle?: boolean}
+export interface TabMenuPointer {readonly cx: number; readonly bodyY: number; readonly action: 'press' | 'move' | 'wheel_up' | 'wheel_down'}
+export interface TabMenuStep {readonly menu: TabMenuState | undefined; readonly choose?: SidebarTabId | undefined; readonly consumed: boolean}
+
+export function stepTabMenuKey(menu: TabMenuState, key: TabMenuKey): TabMenuStep {
+  const last = SIDEBAR_TABS.length - 1;
+  if (key.escape || key.toggle) return {menu: undefined, consumed: true};
+  if (key.up) return {menu: {...menu, selected: Math.max(0, menu.selected - 1), hovered: undefined}, consumed: true};
+  if (key.down) return {menu: {...menu, selected: Math.min(last, menu.selected + 1), hovered: undefined}, consumed: true};
+  if (key.home) return {menu: {...menu, selected: 0, hovered: undefined}, consumed: true};
+  if (key.end) return {menu: {...menu, selected: last, hovered: undefined}, consumed: true};
+  if (key.enter) return {menu: undefined, choose: SIDEBAR_TABS[menu.selected]!.id, consumed: true};
+  return {menu, consumed: true};
+}
+
+export function stepTabMenuMouse(menu: TabMenuState, box: TabMenuBox, pointer: TabMenuPointer): TabMenuStep {
+  const last = SIDEBAR_TABS.length - 1;
+  if (pointer.action === 'wheel_up' || pointer.action === 'wheel_down') {
+    const selected = Math.max(0, Math.min(last, menu.selected + (pointer.action === 'wheel_down' ? 1 : -1)));
+    return {menu: selected === menu.selected && menu.hovered === undefined ? menu : {selected, hovered: undefined}, consumed: true};
+  }
+  const inside = pointer.cx >= box.x0 && pointer.cx < box.x1 && pointer.bodyY >= box.y0 && pointer.bodyY < box.y1;
+  const item = inside ? box.itemAtRow(pointer.bodyY) : undefined;
+  if (pointer.action === 'move') return {menu: item === menu.hovered ? menu : {...menu, hovered: item}, consumed: true};
+  if (!inside) return {menu: undefined, consumed: true};
+  if (item === undefined) return {menu, consumed: true};
+  return {menu: undefined, choose: SIDEBAR_TABS[item]!.id, consumed: true};
+}
 
