@@ -18,4 +18,14 @@ npm install -g --prefix "$WORK/bundle/opt/logox" "$PACKAGE" --no-audit --no-fund
 test -x bundle/opt/logox/lib/node_modules/@kurios/logox/node_modules/@vscode/ripgrep-linux-x64/bin/rg
 
 tar -czf logox-bundle.tar.gz -C bundle opt
+# Provenance of the bundle, copied into each job's logox-manifest.json by run.sh.
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+python3 - "$REPO" "$WORK" "$(node -v)" <<'PY'
+import hashlib, json, subprocess, sys
+repo, work, node = sys.argv[1:4]
+git = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True).stdout.strip()
+info = {"gitCommit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+        "bundleSha256": hashlib.sha256(open(f"{work}/logox-bundle.tar.gz", "rb").read()).hexdigest(), "node": node}
+json.dump(info, open(f"{work}/bundle-info.json", "w"), indent=2)
+PY
 echo "bundle: $WORK/logox-bundle.tar.gz ($(du -h logox-bundle.tar.gz | cut -f1), $(node -v))"

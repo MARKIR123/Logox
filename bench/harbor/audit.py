@@ -26,8 +26,11 @@ def short(text, limit=220):
 
 
 for trial in sorted(glob.glob(os.path.join(JOB, "*", ""))):
-    files = glob.glob(os.path.join(trial, "agent/logox-projects/*/state/sessions/*/director.jsonl")) + \
-        glob.glob(os.path.join(trial, "agent/logox-projects/*/state/sessions/*/subagents/*.jsonl"))
+    # New layout keeps the whole LOGOX home (agent/logox-home/projects); older trials keep agent/logox-projects.
+    files = []
+    for root in ("agent/logox-home/projects", "agent/logox-projects"):
+        files += glob.glob(os.path.join(trial, root, "*/state/sessions/*/director.jsonl")) + \
+            glob.glob(os.path.join(trial, root, "*/state/sessions/*/subagents/*.jsonl"))
     if not files:
         continue
     print("=" * 100)

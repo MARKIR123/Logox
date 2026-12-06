@@ -23,7 +23,7 @@ bash bench/harbor/build-bundle.sh <目录>/kurios-logox-<版本>.tgz
 # 2. 每次重启 WSL 后，让容器能用代理（直连可省略）
 bash bench/harbor/setup-proxy.sh
 
-# 3. 运行；另开一个窗格看实时详情
+# 3. 运行（--job-name 必填，run.sh 靠它把清单写进作业目录）；另开一个窗格看实时详情
 bash bench/harbor/run.sh -d terminal-bench/terminal-bench-2-1 -n 4 --job-name tb21
 python3 bench/harbor/follow.py
 
@@ -31,7 +31,7 @@ python3 bench/harbor/follow.py
 python3 bench/harbor/audit.py ~/logox-bench/jobs/tb21/
 ```
 
-环境变量：`DEEPSEEK_API_KEY`（未设置时从 `~/.bashrc` 读取）、`LOGOX_MODEL`（默认 `deepseek/deepseek-flash`）、`LOGOX_THINKING`（默认 `auto`，即开启思考、强度用服务端默认值）、`LOGOX_BENCH_DIR`（默认 `~/logox-bench`）。
+环境变量：`LOGOX_RECORD=1`（给 `harbor run` 加 `--record`，见下）、`DEEPSEEK_API_KEY`（未设置时从 `~/.bashrc` 读取）、`LOGOX_MODEL`（默认 `deepseek/deepseek-flash`）、`LOGOX_THINKING`（默认 `auto`，即开启思考、强度用服务端默认值）、`LOGOX_BENCH_DIR`（默认 `~/logox-bench`）。
 
 ## 约定
 
@@ -40,3 +40,21 @@ python3 bench/harbor/audit.py ~/logox-bench/jobs/tb21/
 - LOGOX 在 Harbor 的 agent 超时前 90 秒自行停止，保证仍能输出报告和用量；超时取自题目的 `task.toml`。
 - 运行结束后，若 `.logox/` 是本次新建的，会先拷进日志再删除，评分脚本看到的工作目录只有任务本身的改动。
 - 费用按 LOGOX 内置价格表（高峰价）估算，实际以服务商账单为准。
+
+## 每次运行的记录
+
+`run.sh` 要求必须带 `--job-name <名字>`，缺失时直接报错退出。启动 Harbor 前，它把 `~/logox-bench/jobs/<名字>/logox-manifest.json` 写好：UTC 开始时间、LOGOX 版本、`build-bundle.sh` 留下的 `bundle-info.json`（构建所用仓库的 git 提交、是否有未提交改动、安装包 sha256、Node 版本）、模型、思考强度、适配器参数、`harbor --version` 和完整的 `harbor run` 参数。清单不含 API 密钥（密钥只存在于环境变量）。
+
+每个题目目录（`jobs/<名字>/<题目>__<随机串>/`）里 `agent/` 保存：
+
+| 路径 | 内容 |
+|---|---|
+| `logox.json`、`logox.stderr.log`、`exit-code` | 无头运行的报告（含用量）、详细日志、退出码 |
+| `logox-home/` | 容器里整个 `$HOME/.logox`（`config.toml`、`actors`、`projects/<key>/state/sessions/...` 会话记录等）；旧版本的试验只有 `logox-projects/`，`audit.py` 两种布局都认 |
+| `scratchpad.tar.gz` | 各角色的临时目录 `<tmpdir>/logox-scratchpad`（临时脚本、被转存的超长工具输出 `tool-results/`、后台任务日志）；排除 `venv*`、`.venv`、`node_modules`、`__pycache__`、`site-packages`、`.cache`，跳过大于 20 MB 的文件，打包失败也不影响运行 |
+| `project-logox/` | 工作目录下本次运行产生的 `.logox/`（运行后会从工作目录删除） |
+| `task.md` | 发给 LOGOX 的任务文本 |
+
+题目目录的其余部分是 Harbor 自己的：`verifier/`（评分输出与 reward）、`result.json`、`trial.log`、`artifacts/`。
+
+`--record` 是 Harbor 的工作区变更记录（写入 `workspace/history.jsonl` 与 `workspace/contents/`），它通过 SSH 在容器里运行 `python3`，所以镜像里没有 python3 时（例如 `harbor/hello-world` 的 ubuntu:24.04）整个试验会在 agent 启动前报错。因此默认关闭，确认题目镜像带 python3 后用 `LOGOX_RECORD=1 bash run.sh ...` 打开。

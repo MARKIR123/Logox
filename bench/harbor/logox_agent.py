@@ -30,6 +30,16 @@ _KEY_VARIABLES = ("DEEPSEEK_API_KEY",)
 # LOGOX stops this long before Harbor's agent timeout, leaving time to cancel, write its report and copy the session out.
 _TIMEOUT_MARGIN_SEC = 90
 
+# Actors' scratchpad (temp scripts, offloaded tool output, job logs): tarred without bulky reproducible trees or files over 20 MB.
+# Only busybox/GNU tar and gzip are assumed; never fails the run.
+_SCRATCHPAD_COPY = (
+    '''pad="$(/opt/logox/bin/node -p 'require("os").tmpdir()' 2>/dev/null || echo /tmp)/logox-scratchpad"; '''
+    '[ -d "$pad" ] && { find "$pad" -type f -size -20M '
+    "! -path '*/venv*' ! -path '*/.venv/*' ! -path '*/node_modules/*' ! -path '*/__pycache__/*' "
+    "! -path '*/site-packages/*' ! -path '*/.cache/*' -print "
+    f'| tar -czf {_LOGS}/scratchpad.tar.gz -T - 2>/dev/null || true; }}; '
+)
+
 _WRAPPER = """#!/bin/sh
 exec /opt/logox/bin/node /opt/logox/lib/node_modules/@kurios/logox/dist/src/cli.js "$@"
 """
@@ -107,7 +117,8 @@ class Logox(BaseInstalledAgent):
             f"{'--dangerously-skip-permissions ' if self._skip_permissions else ''}"
             f"> {_LOGS}/logox.json 2> {_LOGS}/logox.stderr.log; "
             f"echo $? > {_LOGS}/exit-code; "
-            f'cp -r "$HOME/.logox/projects" {_LOGS}/logox-projects 2>/dev/null; '
+            f'cp -r "$HOME/.logox" {_LOGS}/logox-home 2>/dev/null; '
+            + _SCRATCHPAD_COPY +
             f'[ -d .logox ] && cp -r .logox {_LOGS}/project-logox 2>/dev/null; '
             '[ -z "$had_logox" ] && rm -rf .logox; '
             "exit 0"))
