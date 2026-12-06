@@ -40,6 +40,32 @@ _SCRATCHPAD_COPY = (
     f'| tar -czf {_LOGS}/scratchpad.tar.gz -T - 2>/dev/null || true; }}; '
 )
 
+# Files LOGOX reports as changed (`changedFiles` of the headless report; relative to the working directory, else absolute): regular files
+# under 20 MB go into workspace-changes.tar.gz, every entry with its outcome into workspace-changes.txt. `.logox/` is handled separately.
+# Parsed with the bundled node because the task image may lack python; never fails the run.
+_CHANGES_SCRIPT = r"""
+const fs = require('fs'), path = require('path');
+const lines = fs.readFileSync(process.argv[1], 'utf8').trim().split('\n');
+let files = [];
+try { files = JSON.parse(lines[lines.length - 1]).changedFiles || []; } catch {}
+const keep = [], log = [];
+for (const file of files) {
+  const rel = path.relative(process.cwd(), path.resolve(file)).split(path.sep).join('/');
+  if (rel === '.logox' || rel.startsWith('.logox/') || file.split('/').includes('.logox')) { log.push('skipped (.logox)\t' + file); continue; }
+  let st; try { st = fs.statSync(file); } catch { log.push('missing\t' + file); continue; }
+  if (!st.isFile()) log.push('skipped (not a regular file)\t' + file);
+  else if (st.size >= 20 * 1024 * 1024) log.push('skipped (over 20 MB)\t' + file);
+  else { keep.push(file); log.push('kept\t' + file); }
+}
+fs.writeFileSync(process.argv[2], log.join('\n') + (log.length ? '\n' : ''));
+fs.writeFileSync(process.argv[3], keep.join('\n') + (keep.length ? '\n' : ''));
+"""
+_CHANGES_COPY = (
+    f"/opt/logox/bin/node -e {shlex.quote(_CHANGES_SCRIPT)} {_LOGS}/logox.json {_LOGS}/workspace-changes.txt /tmp/logox-changes.list 2>/dev/null "
+    f"&& [ -s /tmp/logox-changes.list ] && {{ tar -czf {_LOGS}/workspace-changes.tar.gz -T /tmp/logox-changes.list 2>/dev/null || true; }}; "
+    "rm -f /tmp/logox-changes.list; "
+)
+
 _WRAPPER = """#!/bin/sh
 exec /opt/logox/bin/node /opt/logox/lib/node_modules/@kurios/logox/dist/src/cli.js "$@"
 """
@@ -118,7 +144,7 @@ class Logox(BaseInstalledAgent):
             f"> {_LOGS}/logox.json 2> {_LOGS}/logox.stderr.log; "
             f"echo $? > {_LOGS}/exit-code; "
             f'cp -r "$HOME/.logox" {_LOGS}/logox-home 2>/dev/null; '
-            + _SCRATCHPAD_COPY +
+            + _SCRATCHPAD_COPY + _CHANGES_COPY +
             f'[ -d .logox ] && cp -r .logox {_LOGS}/project-logox 2>/dev/null; '
             '[ -z "$had_logox" ] && rm -rf .logox; '
             "exit 0"))

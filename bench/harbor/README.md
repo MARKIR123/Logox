@@ -6,6 +6,7 @@
 
 | 文件 | 作用 |
 |---|---|
+| `pack-clean.sh` | 在 Windows（Git Bash）里对指定提交（默认 `HEAD`）建临时 worktree，`npm ci` 并 `npm pack`，输出 tgz 路径；不含未提交改动，并在 tgz 旁留下 `.commit` 记录提交 |
 | `build-bundle.sh` | 把 `npm pack` 出的包和 Node 22 打成一个 Linux 安装包（`~/logox-bench/logox-bundle.tar.gz`），题目容器里不用联网安装 |
 | `logox_agent.py` | Harbor 适配器：安装包上传解压、写入配置、以 `logox --task-file … --output json --dangerously-skip-permissions` 运行、回收用量 |
 | `run.sh` | 运行入口，其余参数原样传给 `harbor run` |
@@ -16,9 +17,9 @@
 ## 用法
 
 ```bash
-# 1. Windows 侧打包，WSL 侧生成安装包
-npm pack --pack-destination <目录>
-bash bench/harbor/build-bundle.sh <目录>/kurios-logox-<版本>.tgz
+# 1. Windows 侧（Git Bash）从干净提交打包，WSL 侧生成安装包
+bash bench/harbor/pack-clean.sh [提交，默认 HEAD] [输出目录]      # 打印 tgz 路径
+bash bench/harbor/build-bundle.sh <tgz 路径>                       # WSL 内；优先采用 <tgz>.commit 记录的提交
 
 # 2. 每次重启 WSL 后，让容器能用代理（直连可省略）
 bash bench/harbor/setup-proxy.sh
@@ -43,7 +44,7 @@ python3 bench/harbor/audit.py ~/logox-bench/jobs/tb21/
 
 ## 每次运行的记录
 
-`run.sh` 要求必须带 `--job-name <名字>`，缺失时直接报错退出。启动 Harbor 前，它把 `~/logox-bench/jobs/<名字>/logox-manifest.json` 写好：UTC 开始时间、LOGOX 版本、`build-bundle.sh` 留下的 `bundle-info.json`（构建所用仓库的 git 提交、是否有未提交改动、安装包 sha256、Node 版本）、模型、思考强度、适配器参数、`harbor --version` 和完整的 `harbor run` 参数。清单不含 API 密钥（密钥只存在于环境变量）。
+`run.sh` 要求必须带 `--job-name <名字>`，缺失时直接报错退出。启动 Harbor 前，它把 `~/logox-bench/jobs/<名字>/logox-manifest.json` 写好：UTC 开始时间、LOGOX 版本、`build-bundle.sh` 留下的 `bundle-info.json`（所打包提交的 git 哈希、是否有未提交改动；经 `pack-clean.sh` 打包时恒为 `false`、安装包 sha256、Node 版本）、模型、思考强度、适配器参数、`harbor --version` 和完整的 `harbor run` 参数。清单不含 API 密钥（密钥只存在于环境变量）。
 
 每个题目目录（`jobs/<名字>/<题目>__<随机串>/`）里 `agent/` 保存：
 
@@ -52,6 +53,7 @@ python3 bench/harbor/audit.py ~/logox-bench/jobs/tb21/
 | `logox.json`、`logox.stderr.log`、`exit-code` | 无头运行的报告（含用量）、详细日志、退出码 |
 | `logox-home/` | 容器里整个 `$HOME/.logox`（`config.toml`、`actors`、`projects/<key>/state/sessions/...` 会话记录等）；旧版本的试验只有 `logox-projects/`，`audit.py` 两种布局都认 |
 | `scratchpad.tar.gz` | 各角色的临时目录 `<tmpdir>/logox-scratchpad`（临时脚本、被转存的超长工具输出 `tool-results/`、后台任务日志）；排除 `venv*`、`.venv`、`node_modules`、`__pycache__`、`site-packages`、`.cache`，跳过大于 20 MB 的文件，打包失败也不影响运行 |
+| `workspace-changes.tar.gz`、`workspace-changes.txt` | LOGOX 报告（`logox.json` 的 `changedFiles`）改动过的文件：仍存在、是普通文件且小于 20 MB 的打进压缩包（报告里的绝对路径去掉开头的 `/` 存放，`.logox/` 下的不收，另见 `project-logox/`）；`.txt` 列出全部条目及结果（`kept`、`missing`、`skipped (原因)`）。用 LOGOX 自带的 node 解析，镜像无 python 也可用，失败不影响运行 |
 | `project-logox/` | 工作目录下本次运行产生的 `.logox/`（运行后会从工作目录删除） |
 | `task.md` | 发给 LOGOX 的任务文本 |
 
