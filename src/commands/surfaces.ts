@@ -34,7 +34,7 @@ export interface AnamnesisActions {
   markRead(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
   edit(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
   remove(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
-  promote(id: string): Promise<AnamnesisActionResult>;
+  promote(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
   control(id: import('../runtime/anamnesis-view.js').AnamnesisControlId): Promise<AnamnesisActionResult>;
 }
 export interface PickerActions {readonly deleteLabel: string; onDelete(id: string): void | Promise<void>}
@@ -373,8 +373,8 @@ export class CommandSurfaces {
   anamnesisRemove(surfaceId: string, kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult> {
     return this.runAnamnesis(surfaceId, actions => actions.remove(kind, id));
   }
-  anamnesisPromote(surfaceId: string, id: string): Promise<AnamnesisActionResult> {
-    return this.runAnamnesis(surfaceId, actions => actions.promote(id));
+  anamnesisPromote(surfaceId: string, kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult> {
+    return this.runAnamnesis(surfaceId, actions => actions.promote(kind, id));
   }
   anamnesisControl(surfaceId: string, id: import('../runtime/anamnesis-view.js').AnamnesisControlId): Promise<AnamnesisActionResult> {
     return this.runAnamnesis(surfaceId, actions => actions.control(id));

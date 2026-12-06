@@ -1,7 +1,7 @@
 /**
  * Pure layout and reducer for `/anamnesis`: four tabs (`Overview`, `Memory`, `Skills`, `Controls`), rounded-corner group cards for Overview,
  * rounded-corner item cards for Memory and learned Skills (with unread Anamnesis border + `NEW!`, accent border + `❯` on selection),
- * full-text detail view on open, external edit (`e`), delete/archive with inline confirmation (`d`), and promote/demote for learned skills (`p`).
+ * full-text detail view on open, external edit (`e`), delete/archive with inline confirmation (`d`), and promote/demote (`p`).
  * Drawing and mouse hit-testing come from this one plan.
  */
 import stringWidth from 'string-width';
@@ -68,7 +68,7 @@ export type AnamnesisEffect =
   | {readonly kind: 'markRead'; readonly itemKind: 'memory' | 'skill'; readonly id: string}
   | {readonly kind: 'edit'; readonly itemKind: 'memory' | 'skill'; readonly id: string}
   | {readonly kind: 'remove'; readonly itemKind: 'memory' | 'skill'; readonly id: string}
-  | {readonly kind: 'promote'; readonly id: string}
+  | {readonly kind: 'promote'; readonly itemKind: 'memory' | 'skill'; readonly id: string}
   | {readonly kind: 'control'; readonly id: AnamnesisControlId};
 
 export interface AnamnesisHit {readonly region: Region; readonly command: AnamnesisCommand}
@@ -379,10 +379,16 @@ export function anamnesisLayout(input: {
   };
   let open = input.state.open;
   if (open) {
-    const exists = open.kind === 'memory'
-      ? data.memories.some(item => item.id === open!.id)
-      : data.skills.some(item => item.id === open!.id);
-    if (!exists) open = undefined;
+    if (open.kind === 'memory') {
+      if (!data.memories.some(item => item.id === open!.id)) {
+        const slash = open.id.indexOf('/');
+        const flipped = slash > 0 ? (open.id.slice(0, slash) === 'project' ? 'user/' : 'project/') + open.id.slice(slash + 1) : '';
+        if (flipped && data.memories.some(item => item.id === flipped)) open = {...open, id: flipped};
+        else open = undefined;
+      }
+    } else if (!data.skills.some(item => item.id === open!.id)) {
+      open = undefined;
+    }
   }
   let confirm = input.state.confirm;
   if (confirm) {
@@ -665,7 +671,9 @@ export function anamnesisLayout(input: {
   } else if (open) {
     footerActions.push({label: 'e Edit', command: {kind: 'edit'}});
     if (open.kind === 'memory') {
+      const memory = data.memories.find(item => item.id === open!.id);
       footerActions.push({label: 'd Delete', command: {kind: 'delete'}});
+      if (memory) footerActions.push({label: memory.scope === 'project' ? 'p Promote' : 'p Demote', command: {kind: 'promote'}});
     } else {
       const skill = data.skills.find(item => item.id === open!.id);
       footerActions.push({label: 'd Archive', command: {kind: 'delete'}});
@@ -676,11 +684,13 @@ export function anamnesisLayout(input: {
     if (overviewTargets.length) footerActions.push({label: 'Enter Open', command: {kind: 'open', index: -1}});
     footerActions.push({label: 'Tab Switch', command: {kind: 'tabStep', delta: 1}}, {label: 'Esc Close', command: {kind: 'back'}});
   } else if (tab === 'memory') {
-    if (shownMemories.length) {
+    const memory = shownMemories[selected.memory];
+    if (memory) {
       footerActions.push(
         {label: 'Enter Open', command: {kind: 'open', index: -1}},
         {label: 'e Edit', command: {kind: 'edit'}},
         {label: 'd Delete', command: {kind: 'delete'}},
+        {label: memory.scope === 'project' ? 'p Promote' : 'p Demote', command: {kind: 'promote'}},
       );
     }
     if (memoryFilter !== 'all') footerActions.push({label: 'Esc Clear filter', command: {kind: 'clearFilter'}});
@@ -905,8 +915,8 @@ export function stepAnamnesis(
       return {state: current};
     case 'promote': {
       const target = activeItem();
-      if (!target || target.kind !== 'skill') return {state: current};
-      return {state: current, effect: {kind: 'promote', id: target.id}};
+      if (!target) return {state: current};
+      return {state: current, effect: {kind: 'promote', itemKind: target.kind, id: target.id}};
     }
   }
 }

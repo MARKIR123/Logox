@@ -319,6 +319,32 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
       await maybeClearHarvestNotices();
       return archived;
     },
+    /** User-initiated promote (project → user): moves a project memory record into user memory and reloads the cached prompt section. */
+    async promoteMemory(name: string): Promise<{readonly ok: boolean; readonly message: string}> {
+      const outcome = await memory.promoteByUser(name);
+      if (typeof outcome === 'string') return {ok: false, message: outcome};
+      const seen = await readState.readSet();
+      if (seen.has(memoryReadKey('project', outcome.name))) {
+        await readState.markRead(memoryReadKey('user', outcome.name)).catch(() => {});
+        await readState.markUnread([memoryReadKey('project', outcome.name)]).catch(() => {});
+      }
+      await refreshMemory();
+      await maybeClearHarvestNotices();
+      return {ok: true, message: 'Promoted ' + outcome.name + ' to user memory.'};
+    },
+    /** User-initiated demote (user → project): moves a user memory record back into this project's memory and reloads the cached prompt section. */
+    async demoteMemory(name: string): Promise<{readonly ok: boolean; readonly message: string}> {
+      const outcome = await memory.demoteByUser(name);
+      if (typeof outcome === 'string') return {ok: false, message: outcome};
+      const seen = await readState.readSet();
+      if (seen.has(memoryReadKey('user', outcome.name))) {
+        await readState.markRead(memoryReadKey('project', outcome.name)).catch(() => {});
+        await readState.markUnread([memoryReadKey('user', outcome.name)]).catch(() => {});
+      }
+      await refreshMemory();
+      await maybeClearHarvestNotices();
+      return {ok: true, message: 'Demoted ' + outcome.name + ' to project memory.'};
+    },
     /** User-initiated promote (project → user): bypasses harvest reuse gate, still refuses bodies naming project paths. */
     async promoteSkill(name: string): Promise<{readonly ok: boolean; readonly message: string}> {
       const outcome = await skills.promoteByUser(name);

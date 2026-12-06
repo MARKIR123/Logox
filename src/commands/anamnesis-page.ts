@@ -175,7 +175,13 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
       receipt('Archived skill ' + skill.name + '.', 'status');
       return {ok: true, message: 'Archived skill ' + skill.name + '. Restore from /skills.', data: await buildData()};
     },
-    async promote(id) {
+    async promote(kind, id) {
+      if (kind === 'memory') {
+        const record = (await anamnesis.memories()).find(item => item.scope + '/' + item.name === id);
+        if (!record) return {ok: false, message: id + ' no longer exists.', data: await buildData()};
+        const outcome = record.scope === 'project' ? await anamnesis.promoteMemory(record.name) : await anamnesis.demoteMemory(record.name);
+        return {ok: outcome.ok, message: outcome.message, data: await buildData()};
+      }
       const skill = (await anamnesis.learnedSkills()).find(item => item.name === id);
       if (!skill) return {ok: false, message: id + ' no longer exists.', data: await buildData()};
       const outcome = skill.scope === 'project' ? await anamnesis.promoteSkill(skill.name) : await anamnesis.demoteSkill(skill.name);

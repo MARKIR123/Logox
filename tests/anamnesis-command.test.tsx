@@ -269,10 +269,11 @@ test('tabs list memories and learned skills only (never hand-written), read stat
   } finally {await f.close();}
 });
 
-test('delete removes memory and archives learned skill (restorable); promote bypasses reuse gate, refuses project paths, and demote moves back', async () => {
+test('delete removes memory and archives learned skill (restorable); promote/demote works for memories and skills (refusing project paths for skills)', async () => {
   const f = await fixture();
   try {
     await f.memory.save({name: 'old-note', description: 'Drop me', type: 'project', content: 'Temporary.'}, 'project');
+    await f.memory.save({name: 'standing-pref', description: 'Use tabs', type: 'feedback', content: 'Always use tabs.'}, 'project');
     await f.skills.apply([{op: 'create', actor: 'techne', category: 'testing', name: 'clean-skill', description: 'General method', body: 'Isolate flaky tests with seed logging.', category_description: 'Testing habits'}], 'techne', 'sess-1');
     await f.skills.apply([{op: 'create', actor: 'techne', category: 'testing', name: 'path-coupled', description: 'Coupled to repo', body: 'Edit src/anamnesis/skills.ts before running.', category_description: 'Testing habits'}], 'techne', 'sess-1');
     const app = await f.open();
@@ -283,23 +284,39 @@ test('delete removes memory and archives learned skill (restorable); promote byp
     const removedMem = await app.surfaces.anamnesisRemove(id, 'memory', 'project/old-note');
     assert.equal(removedMem.ok, true);
     assert.ok(!existsSync(join(f.cwd, '.logox', 'memory', 'old-note.md')));
-    assert.equal(anamnesisSurface(app).data.memories.length, 0);
+    assert.equal(anamnesisSurface(app).data.memories.length, 1);
+
+    // 1b. Promote and demote a memory record on the user's say-so (preserving read state).
+    await app.surfaces.anamnesisMarkRead(id, 'memory', 'project/standing-pref');
+    const promotedMem = await app.surfaces.anamnesisPromote(id, 'memory', 'project/standing-pref');
+    assert.equal(promotedMem.ok, true, promotedMem.message);
+    assert.equal(anamnesisSurface(app).data.memories.find(m => m.name === 'standing-pref')!.scope, 'user');
+    assert.equal(anamnesisSurface(app).data.memories.find(m => m.name === 'standing-pref')!.unread, false, 'read state moves with the record');
+    assert.ok(existsSync(join(f.home, '.logox', 'memory', 'standing-pref.md')));
+    assert.ok(!existsSync(join(f.cwd, '.logox', 'memory', 'standing-pref.md')));
+
+    const demotedMem = await app.surfaces.anamnesisPromote(id, 'memory', 'user/standing-pref');
+    assert.equal(demotedMem.ok, true, demotedMem.message);
+    assert.equal(anamnesisSurface(app).data.memories.find(m => m.name === 'standing-pref')!.scope, 'project');
+    assert.equal(anamnesisSurface(app).data.memories.find(m => m.name === 'standing-pref')!.unread, false);
+    assert.ok(existsSync(join(f.cwd, '.logox', 'memory', 'standing-pref.md')));
+    assert.ok(!existsSync(join(f.home, '.logox', 'memory', 'standing-pref.md')));
 
     // 2. Promote refuses a skill whose body names a project path and reports the reason.
-    const refused = await app.surfaces.anamnesisPromote(id, 'path-coupled');
+    const refused = await app.surfaces.anamnesisPromote(id, 'skill', 'path-coupled');
     assert.equal(refused.ok, false);
     assert.match(refused.message ?? '', /cannot promote because the body names a project path \(src\/anamnesis\/skills\.ts\)/);
     assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'path-coupled')!.scope, 'project');
 
     // 3. Promote moves a clean learned project skill to user root on the user's say-so (NO reuse evidence required!).
-    const promoted = await app.surfaces.anamnesisPromote(id, 'clean-skill');
+    const promoted = await app.surfaces.anamnesisPromote(id, 'skill', 'clean-skill');
     assert.equal(promoted.ok, true, promoted.message);
     assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'clean-skill')!.scope, 'user');
     assert.ok(existsSync(join(f.home, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
     assert.ok(!existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
 
     // 4. Demote moves the user-root learned skill back to this project.
-    const demoted = await app.surfaces.anamnesisPromote(id, 'clean-skill');
+    const demoted = await app.surfaces.anamnesisPromote(id, 'skill', 'clean-skill');
     assert.equal(demoted.ok, true, demoted.message);
     assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'clean-skill')!.scope, 'project');
     assert.ok(existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
@@ -527,10 +544,17 @@ test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks
 
     // Mouse click on a card opens its full text and marks it read!
     await click('The user wants tabs');
-    await waitFor(() => screen(), text => /Tabs everywhere\./.test(text) && /← Back/.test(text), {label: 'opened memory detail'});
+    await waitFor(() => screen(), text => /Tabs everywhere\./.test(text) && /← Back/.test(text) && /p Promote/.test(text), {label: 'opened memory detail'});
+    // Pressing p inside detail view promotes the memory to user scope (detail stays open and flips to p Demote), then p demotes it back!
+    await send('p');
+    await waitFor(() => screen(), text => /Memory · user\/prefers-tabs/.test(text) && /p Demote/.test(text), {label: 'promoted memory in detail view'});
+    assert.ok(existsSync(join(f.home, '.logox', 'memory', 'prefers-tabs.md')));
+    await send('p');
+    await waitFor(() => screen(), text => /Memory · project\/prefers-tabs/.test(text) && /p Promote/.test(text), {label: 'demoted memory in detail view'});
+    assert.ok(existsSync(join(f.cwd, '.logox', 'memory', 'prefers-tabs.md')));
     // Esc returns to the card list; prefers-tabs is now read (no NEW! on first card, tab shows 1 new).
     await send('\x1b');
-    await waitFor(() => screen(), text => /Memory \(2 · 1 new\)/.test(text), {label: 'prefers-tabs now read'});
+    await waitFor(() => screen(), text => /Memory \(2 · 1 new\)/.test(text) && /p Promote/.test(text), {label: 'prefers-tabs now read'});
 
     // Wheel down over the card list moves selection to the second card (`user/role`).
     const cardPos = find('project/prefers-tabs');

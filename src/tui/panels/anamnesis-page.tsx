@@ -25,7 +25,7 @@ export function AnamnesisPage({data, width, height, y = 0, error = '', notice = 
   onMarkRead(kind: 'memory' | 'skill', id: string): void;
   onEdit(kind: 'memory' | 'skill', id: string): void;
   onRemove(kind: 'memory' | 'skill', id: string): void;
-  onPromote(id: string): void;
+  onPromote(kind: 'memory' | 'skill', id: string): void;
   onControl(id: AnamnesisControlId): void;
 }): ReactElement {
   const view = useRef<AnamnesisViewState>(initialAnamnesisState(data));
@@ -42,7 +42,7 @@ export function AnamnesisPage({data, width, height, y = 0, error = '', notice = 
     else if (effect.kind === 'markRead') onMarkRead(effect.itemKind, effect.id);
     else if (effect.kind === 'edit') onEdit(effect.itemKind, effect.id);
     else if (effect.kind === 'remove') onRemove(effect.itemKind, effect.id);
-    else if (effect.kind === 'promote') onPromote(effect.id);
+    else if (effect.kind === 'promote') onPromote(effect.itemKind, effect.id);
     else onControl(effect.id);
   };
   const run = (command: AnamnesisCommand) => {
