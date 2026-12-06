@@ -6,11 +6,12 @@ import {z} from 'zod';
 import {memoryNameSchema, memoryRecordSchema, memoryScopeSchema, memoryTypeSchema, type MemoryScope, type MemoryStore, type MemoryType} from './memory.js';
 
 export const MAX_DREAM_OPERATIONS = 6;
+const lenientScope = z.preprocess(value => value === 'project' || value === 'user' ? value : undefined, memoryScopeSchema.optional());
 const saveSchema = z.object({
-  op: z.literal('save'), scope: memoryScopeSchema.optional(), type: memoryTypeSchema,
+  op: z.literal('save'), scope: lenientScope, type: memoryTypeSchema,
   name: memoryNameSchema, description: memoryRecordSchema.shape.description, content: memoryRecordSchema.shape.content,
 });
-const deleteSchema = z.object({op: z.literal('delete'), scope: memoryScopeSchema.optional(), name: memoryNameSchema});
+const deleteSchema = z.object({op: z.literal('delete'), scope: lenientScope, name: memoryNameSchema});
 const operationSchema = z.discriminatedUnion('op', [saveSchema, deleteSchema]);
 export type DreamOperation = z.infer<typeof operationSchema>;
 export interface SavedRecord {scope: MemoryScope; name: string; type: MemoryType; description: string}
@@ -57,22 +58,37 @@ export function validOperations(raw: readonly unknown[]): DreamOperation[] {
   return result.slice(0, MAX_DREAM_OPERATIONS);
 }
 
-/** Applies the valid operations and reports what actually changed. A `user` record always goes to the user folder; the other types go where the model said (default project). */
+/**
+ * Applies the valid operations and reports what actually changed.
+ * Placement is decided by the runtime: a `user` record always goes to user memory, and every other new `save` lands in project memory even when the
+ * answer names `user`; updating or deleting an existing record keeps working in whichever scope it already lives.
+ */
 export async function applyOperations(store: MemoryStore, raw: readonly unknown[], signal?: AbortSignal, meta?: {readonly learnedBy?: string; readonly today?: string}): Promise<DreamResult> {
   const operations = validOperations(raw);
   const saved: SavedRecord[] = [], deleted: {scope: MemoryScope; name: string}[] = [];
   for (const operation of operations) {
     signal?.throwIfAborted();
     if (operation.op === 'save') {
-      const scope: MemoryScope = operation.type === 'user' ? 'user' : operation.scope ?? 'project';
+      let scope: MemoryScope;
+      if (operation.type === 'user') {
+        scope = 'user';
+      } else {
+        const [projectRecords, userRecords] = await Promise.all([store.list('project'), store.list('user')]);
+        const inProject = projectRecords.some(record => record.name === operation.name);
+        const inUser = userRecords.some(record => record.name === operation.name);
+        scope = inUser && (operation.scope === 'user' || (!operation.scope && !inProject)) ? 'user' : 'project';
+      }
       try {await store.save({name: operation.name, description: operation.description, type: operation.type, content: operation.content,
         ...(meta?.today ? {learnedAt: meta.today} : {}), ...(meta?.learnedBy ? {learnedBy: meta.learnedBy} : {})}, scope);}
       catch {continue;}
       saved.push({scope, name: operation.name, type: operation.type, description: operation.description});
     } else {
-      const scope = operation.scope ?? 'project';
-      if (!(await store.list(scope)).some(record => record.name === operation.name)) continue;
-      if (await store.delete(operation.name, scope)) deleted.push({scope, name: operation.name});
+      const scopes: readonly MemoryScope[] = operation.scope ? [operation.scope] : ['project', 'user'];
+      for (const scope of scopes) {
+        if (!(await store.list(scope)).some(record => record.name === operation.name)) continue;
+        if (await store.delete(operation.name, scope)) deleted.push({scope, name: operation.name});
+        break;
+      }
     }
   }
   return {saved, deleted};

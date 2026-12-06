@@ -100,31 +100,75 @@ test('operations: invalid ones are dropped, at most six remain, order is kept', 
   assert.deepEqual(valid.map(operation => operation.op === 'save' ? operation.name : ''), ['one', 'two', 'three', 'four', 'five', 'six']);
 });
 
-test('operations: a user record always goes to the user folder, others to the stated scope (default project); delete of a missing record is ignored', async () => {
+test('operations: new saves land in project unless type is user; patching and deleting existing records work in whichever scope they live', async () => {
   const f = await fixture();
   try {
     await f.store.save(draft('old-fact'), 'project');
+    await f.store.save(draft('old-user-fact', 'feedback'), 'user');
+    await f.store.save({name: 'promoted-pref', description: 'Old pref', type: 'feedback', content: 'Old body.'}, 'user');
     const result = await applyOperations(f.store, [
       {op: 'save', scope: 'project', type: 'user', name: 'who-i-am', description: 'The user is a data scientist', content: 'Works in notebooks.'},
       {op: 'save', scope: 'user', type: 'reference', name: 'dashboard', description: 'Where the dashboard lives', content: 'https://example.test/d'},
-      {op: 'save', type: 'feedback', name: 'terse', description: 'Prefers terse answers', content: 'Why: said so.'},
+      {op: 'save', scope: 'user', type: 'feedback', name: 'terse', description: 'Prefers terse answers', content: 'Why: said so.'},
+      {op: 'save', scope: 'user', type: 'project', name: 'release-window', description: 'Releases freeze Fridays', content: 'Why: on-call.'},
       {op: 'delete', scope: 'project', name: 'old-fact'},
       {op: 'delete', scope: 'project', name: 'never-existed'},
       {op: 'delete', scope: 'user', name: 'old-fact'},
     ]);
-    assert.deepEqual(result.saved.map(item => item.scope + '/' + item.name), ['user/who-i-am', 'user/dashboard', 'project/terse']);
+    assert.deepEqual(result.saved.map(item => item.scope + '/' + item.name), ['user/who-i-am', 'project/dashboard', 'project/terse', 'project/release-window']);
     assert.deepEqual(result.deleted, [{scope: 'project', name: 'old-fact'}]);
-    assert.deepEqual((await f.store.list()).map(record => record.scope + '/' + record.name), ['project/terse', 'user/dashboard', 'user/who-i-am']);
-    assert.equal(dreamStage(result), 'Saved 3 memory records, removed 1');
-    assert.equal(dreamDetail(result), "Remembered in your memory (all projects)\n• who-i-am (about you): The user is a data scientist\n• dashboard (pointer): Where the dashboard lives\n\nRemembered in this project's memory\n• terse (preference): Prefers terse answers\n\nForgotten from this project's memory\n• old-fact");
+    assert.deepEqual((await f.store.list()).map(record => record.scope + '/' + record.name),
+      ['project/dashboard', 'project/release-window', 'project/terse', 'user/old-user-fact', 'user/promoted-pref', 'user/who-i-am']);
+    assert.equal(dreamStage(result), 'Saved 4 memory records, removed 1');
+    assert.equal(dreamDetail(result), "Remembered in your memory (all projects)\n• who-i-am (about you): The user is a data scientist\n\nRemembered in this project's memory\n• dashboard (pointer): Where the dashboard lives\n• terse (preference): Prefers terse answers\n• release-window (about the project): Releases freeze Fridays\n\nForgotten from this project's memory\n• old-fact");
     assert.equal(dreamStage({saved: [result.saved[0]!], deleted: []}), 'Saved 1 memory record');
     assert.equal(dreamStage({saved: [], deleted: result.deleted}), 'Removed 1 memory record');
     assert.equal(dreamStage({saved: [], deleted: []}), 'Nothing new to remember');
-    // Saving under an existing name and scope updates that record: no near-duplicate file.
-    await applyOperations(f.store, [{op: 'save', scope: 'project', type: 'feedback', name: 'terse', description: 'Prefers terse answers, always', content: 'Updated.'}]);
+    // Updating an existing record patches it in whichever scope it already lives (project or user), with or without scope in the op.
+    await applyOperations(f.store, [
+      {op: 'save', scope: 'project', type: 'feedback', name: 'terse', description: 'Prefers terse answers, always', content: 'Updated.'},
+      {op: 'save', type: 'feedback', name: 'promoted-pref', description: 'Updated pref', content: 'New body.'},
+      {op: 'save', scope: 'unknown', type: 'reference', name: 'lenient-scope', description: 'Lenient scope still lands in project', content: 'Ok.'},
+      {op: 'delete', name: 'old-user-fact'},
+    ]);
     const terse = (await f.store.list('project')).filter(record => record.name === 'terse');
     assert.equal(terse.length, 1);
     assert.equal(terse[0]!.content, 'Updated.');
+    const promoted = (await f.store.list()).filter(record => record.name === 'promoted-pref');
+    assert.deepEqual(promoted.map(record => [record.scope, record.content]), [['user', 'New body.']], 'existing user record patched in place');
+    assert.ok((await f.store.list('project')).some(record => record.name === 'lenient-scope'), 'unrecognized scope is read leniently and lands in project');
+    assert.ok(!(await f.store.list('user')).some(record => record.name === 'old-user-fact'), 'delete without scope removes an existing user record');
+  } finally {await f.close();}
+});
+
+test('promoteByUser and demoteByUser move a record between project and user memory and rebuild both indexes', async () => {
+  const f = await fixture();
+  try {
+    await f.store.save({name: 'prefer-tabs', description: 'Use tabs', type: 'feedback', content: 'Always use tabs.', learnedAt: '2026-12-05', learnedBy: 'logox'}, 'project');
+    const promoted = await f.store.promoteByUser('prefer-tabs');
+    assert.ok(typeof promoted !== 'string', String(promoted));
+    assert.deepEqual([promoted.kind, promoted.from, promoted.to], ['promoted', 'project', 'user']);
+    assert.deepEqual((await f.store.list()).map(r => r.scope + '/' + r.name), ['user/prefer-tabs']);
+    assert.equal(await readFile(f.store.indexPathFor('project'), 'utf8'), '');
+    assert.equal(await readFile(f.store.indexPathFor('user'), 'utf8'), '- [prefer-tabs](prefer-tabs.md) — Use tabs\n');
+
+    const already = await f.store.promoteByUser('prefer-tabs');
+    assert.equal(typeof already, 'string');
+    assert.match(already as string, /already at user scope/);
+
+    const demoted = await f.store.demoteByUser('prefer-tabs');
+    assert.ok(typeof demoted !== 'string', String(demoted));
+    assert.deepEqual([demoted.kind, demoted.from, demoted.to], ['demoted', 'user', 'project']);
+    assert.deepEqual((await f.store.list()).map(r => r.scope + '/' + r.name), ['project/prefer-tabs']);
+    assert.equal(await readFile(f.store.indexPathFor('user'), 'utf8'), '');
+    assert.equal(await readFile(f.store.indexPathFor('project'), 'utf8'), '- [prefer-tabs](prefer-tabs.md) — Use tabs\n');
+
+    // Refuses to overwrite an existing record with the same name in the destination scope.
+    await f.store.save({name: 'prefer-tabs', description: 'User copy', type: 'feedback', content: 'Keep me.'}, 'user');
+    const collision = await f.store.promoteByUser('prefer-tabs');
+    assert.equal(typeof collision, 'string');
+    assert.match(collision as string, /already exists/);
+    assert.equal((await f.store.list('user')).find(r => r.name === 'prefer-tabs')!.content, 'Keep me.');
   } finally {await f.close();}
 });
 

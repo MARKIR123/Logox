@@ -27,6 +27,14 @@ export const memoryRecordSchema = z.strictObject({
 export type MemoryRecord = z.infer<typeof memoryRecordSchema>;
 /** What a caller supplies to `save`: the scope is a separate argument and the path is the store's business. */
 export type MemoryDraft = Pick<MemoryRecord, 'name' | 'description' | 'type' | 'content'> & Partial<Pick<MemoryRecord, 'learnedAt' | 'learnedBy'>>;
+/** Result of a user-initiated promote or demote between project and user memory. */
+export interface MemoryMoved {
+  readonly kind: 'promoted' | 'demoted';
+  readonly name: string;
+  readonly from: MemoryScope;
+  readonly to: MemoryScope;
+  readonly path: string;
+}
 
 const frontmatterSchema = z.object({
   name: z.string().optional(),
@@ -140,6 +148,42 @@ export class MemoryStore {
     }
     await this.rebuildIndex(scope).catch(() => {});
     return true;
+  }
+
+  /** User-initiated promotion from `/anamnesis`: moves a project memory record to user memory. The user's say-so is the gate. */
+  promoteByUser(name: string): Promise<MemoryMoved | string> {
+    return this.moveByUser(name, 'project', 'user');
+  }
+
+  /** User-initiated demotion from `/anamnesis`: moves a user memory record back into this project's memory. */
+  demoteByUser(name: string): Promise<MemoryMoved | string> {
+    return this.moveByUser(name, 'user', 'project');
+  }
+
+  private async moveByUser(name: string, from: MemoryScope, to: MemoryScope): Promise<MemoryMoved | string> {
+    const kind = to === 'user' ? 'promoted' : 'demoted';
+    if (!memoryNameSchema.safeParse(name).success) return `${name}: invalid memory record name`;
+    const fromDir = this.dirFor(from), toDir = this.dirFor(to);
+    if (fromDir === toDir) return `${name}: project and user memory folders are the same`;
+    const source = join(fromDir, `${name}.md`), dest = join(toDir, `${name}.md`);
+    let raw: string;
+    try {
+      if (!(await stat(source)).isFile()) return `${name}: no ${from} memory record with that name`;
+      raw = await readFile(source, 'utf8');
+    } catch {
+      const inTarget = await stat(dest).then(info => info.isFile(), () => false);
+      if (inTarget) return `${name}: already at ${to} scope`;
+      return `${name}: no ${from} memory record with that name`;
+    }
+    if (!parseMemoryFile(raw)) return `${name}: invalid memory record file`;
+    const existsDest = await stat(dest).then(() => true, () => false);
+    if (existsDest) return `${name}: a ${to} memory record with that name already exists`;
+    await mkdir(toDir, {recursive: true});
+    await this.atomicWrite(dest, raw);
+    await rm(source, {force: true});
+    await this.rebuildIndex(from).catch(() => {});
+    await this.rebuildIndex(to).catch(() => {});
+    return {kind, name, from, to, path: dest};
   }
 
   async rebuildIndex(scope: MemoryScope): Promise<void> {

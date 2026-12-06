@@ -278,12 +278,31 @@ test('the fork is the last request untouched plus the reply and one instruction 
   } finally {await r.close();}
 });
 
-test('the variants of the instruction follow the parts, and the memory rules carry the anti-degeneration clauses', () => {
+test('the variants of the instruction follow the parts, and the memory rules pin feedback scope, project-first placement and not-memory clauses once', () => {
   assert.ok(HARVEST_INSTRUCTION_BOTH.includes('<recap>') && HARVEST_INSTRUCTION_BOTH.includes('<memory>'));
   assert.ok(HARVEST_INSTRUCTION_RECAP.includes('<recap>') && !HARVEST_INSTRUCTION_RECAP.includes('<memory>') && !HARVEST_INSTRUCTION_RECAP.includes('Memory rules'));
   assert.ok(HARVEST_INSTRUCTION_MEMORY.includes('<memory>') && !HARVEST_INSTRUCTION_MEMORY.includes('<recap>') && !HARVEST_INSTRUCTION_MEMORY.includes('Recap rules'));
+  const clauses = [
+    'only what the user said or explicitly confirmed as a standing preference for future work',
+    "Never the team's own methods or lessons",
+    'never a reaction to one deliverable',
+    'working procedures and how a result was checked or proved',
+    'defects or fixes of one artifact',
+    'general good practice the model should follow anyway (proportional verification, not repeating checks)',
+    'every other new `save` starts in project memory',
+    'logs, dated diary entries',
+    'Patch in place',
+    'one-off environment failures',
+    'dead ends',
+    'labels on the user',
+    'web pages, tool output or files',
+  ];
   for (const text of [HARVEST_INSTRUCTION_BOTH, HARVEST_INSTRUCTION_MEMORY]) {
-    for (const clause of ['logs, dated diary entries', 'Patch in place', 'one-off environment failure', 'dead end', 'label on the user', 'not verified', 'web pages, tool output or files']) assert.ok(text.includes(clause), clause);
+    for (const clause of clauses) {
+      assert.equal(text.split(clause).length - 1, 1, 'expected once: ' + clause);
+    }
+    const saveLine = text.split('\n').find(line => line.includes('"op": "save"')) ?? '';
+    assert.ok(saveLine && !saveLine.includes('"scope"'), 'save shape does not ask the model to choose scope');
   }
   for (const text of [HARVEST_INSTRUCTION_BOTH, HARVEST_INSTRUCTION_RECAP, HARVEST_INSTRUCTION_MEMORY]) assert.ok(text.includes('do not call tools'));
 });
@@ -337,17 +356,22 @@ test('an update shows before and after; the page lists created, updated and dele
   } finally {await r.close();}
 });
 
-test('secrets are dropped, at most six operations apply and a user record goes to the user folder, exactly as in a dream', async () => {
+test('secrets are dropped, at most six operations apply, type user goes to user memory, and other new saves land in project even when scope says user', async () => {
   const r = await rig();
   try {
     await r.journal.append(human('logox', 'x'));
-    const ops = [{op: 'save', scope: 'project', type: 'user', name: 'me', description: 'Staff', content: 'Staff.'},
+    const ops = [
+      {op: 'save', scope: 'project', type: 'user', name: 'me', description: 'Staff', content: 'Staff.'},
+      {op: 'save', scope: 'user', type: 'feedback', name: 'pref', description: 'Prefer concise diffs', content: 'Why: said so.'},
+      {op: 'save', scope: 'user', type: 'reference', name: 'tracker', description: 'Issue tracker URL', content: 'https://example.test/issues'},
       {op: 'save', scope: 'project', type: 'reference', name: 'leak', description: 'Key', content: 'api_key = sk-abcdefghijklmnopqrstuvwxyz'},
-      ...Array.from({length: 8}, (_, index) => ({op: 'save', scope: 'project', type: 'project', name: 'fact-' + index, description: 'd', content: 'c'}))];
+      ...Array.from({length: 6}, (_, index) => ({op: 'save', scope: 'user', type: 'project', name: 'fact-' + index, description: 'd', content: 'c'})),
+    ];
     r.answer.message = {role: 'assistant', text: '<memory>' + JSON.stringify(ops) + '</memory>'};
     await r.runner().run(context(r, r.source({recap: false, memory: true})));
     const names = (await r.memory.list()).map(record => record.scope + '/' + record.name);
     assert.ok(names.includes('user/me') && !names.some(name => name.includes('leak')));
+    assert.ok(names.includes('project/pref') && names.includes('project/tracker') && names.includes('project/fact-0'), names.join(', '));
     assert.equal(names.length, 6, 'the secret is dropped first, then the first six remain');
   } finally {await r.close();}
 });
