@@ -1,7 +1,8 @@
 /** Public data behind `/anamnesis`: plain values only, so the renderer never reads stores or files directly. */
 export type AnamnesisTabId = 'overview' | 'memory' | 'skills' | 'controls';
-export type AnamnesisMemoryFilter = 'all' | 'unread';
-export type AnamnesisSkillFilter = 'all' | 'unread' | 'unused';
+export type AnamnesisHarvestFilter = {readonly kind: 'harvest'; readonly items: readonly string[]};
+export type AnamnesisMemoryFilter = 'all' | 'unread' | AnamnesisHarvestFilter;
+export type AnamnesisSkillFilter = 'all' | 'unread' | 'unused' | AnamnesisHarvestFilter;
 
 export interface AnamnesisOverviewCostBucket {
   readonly requests: number;
@@ -108,8 +109,12 @@ export interface AnamnesisData {
   readonly skills: readonly AnamnesisSkillItem[];
   readonly controls: readonly AnamnesisControlRow[];
   readonly initialTab?: AnamnesisTabId;
-  /** Item id to open immediately on `initialTab` (e.g. from clicking a harvest card). */
+  /** Item id to open immediately on `initialTab` (e.g. from clicking a single-item harvest link or timeline card). */
   readonly initialOpen?: string;
+  /** Item ids to filter `initialTab` to on open (e.g. from clicking a multi-item harvest link). */
+  readonly initialFilterItems?: readonly string[];
+  /** Short status line shown on open (e.g. when a linked memory or skill has since been deleted). */
+  readonly initialNotice?: string;
   /** Control row id to focus on the `controls` tab (e.g. returning from `/model anamnesis`). */
   readonly initialControl?: AnamnesisControlId;
 }

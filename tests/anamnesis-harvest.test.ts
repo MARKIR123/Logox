@@ -513,7 +513,7 @@ test('a manual recap while the Director\'s cache is warm forks its request; the 
   } finally {await f.close();}
 });
 
-test('a manual dream forks too and applies the memory; the notice lists the change and opens a page', async () => {
+test('a manual dream forks too and applies the memory; the notice lists the change and opens /anamnesis on that item', async () => {
   const f = await appFixture({ttl: 300});
   try {
     const app = await f.open();
@@ -523,10 +523,14 @@ test('a manual dream forks too and applies the memory; the notice lists the chan
     assert.ok(harvests(f.seen)[0]!.messages.at(-1)!.text.startsWith(HARVEST_INSTRUCTIONS['memory+skills']!), 'a dream asks for the memory and the skills');
     assert.deepEqual((await app.anamnesis.memories()).map(record => record.name), ['prefers-tabs']);
     const [notice] = notices(app);
+    assert.equal(notices(app).length, 1, 'only one notice per harvest');
     assert.deepEqual(notice!.parts.map(part => part.text).slice(1), ['1 memory']);
-    const action = notice!.parts[1]!.action;
-    assert.equal(action?.kind, 'open-page');
-    assert.match(action?.kind === 'open-page' ? action.text : '', /## Created · project\/prefers-tabs \(feedback\)/);
+    assert.deepEqual(notice!.parts[1]!.action, {
+      kind: 'open-anamnesis',
+      tab: 'memory',
+      items: ['project/prefers-tabs'],
+      counts: {created: 1, updated: 0, deleted: 0},
+    });
   } finally {await f.close();}
 });
 
@@ -824,8 +828,14 @@ test('companion and Director harvests that finish together share one notice: nam
     assert.deepEqual(texts[1]!.split(', ').sort(), ['Logox', 'Techne']);
     assert.deepEqual(texts.slice(2), ['recap', '2 memories', '1 skill']);
     const memoryAction = notice!.parts.find(part => part.text === '2 memories')!.action;
-    assert.equal(memoryAction?.kind === 'open-page' && /# Logox[\s\S]*# Techne|# Techne[\s\S]*# Logox/.test(memoryAction.text), true, 'the page names each actor');
-    assert.equal(notice!.parts.find(part => part.text === '1 skill')!.action?.kind, 'open-page');
+    assert.equal(memoryAction?.kind, 'open-anamnesis');
+    if (memoryAction?.kind === 'open-anamnesis') {
+      assert.equal(memoryAction.tab, 'memory');
+      assert.deepEqual([...memoryAction.items].sort(), ['project/parser-quirk', 'project/prefers-tabs']);
+      assert.deepEqual(memoryAction.counts, {created: 2, updated: 0, deleted: 0});
+    }
+    const skillAction = notice!.parts.find(part => part.text === '1 skill')!.action;
+    assert.deepEqual(skillAction, {kind: 'open-anamnesis', tab: 'skills', items: ['run-fast'], counts: {created: 1, patched: 0, promoted: 0}});
     const fork = harvests(f.seen).find(req => !req.messages.at(-1)!.text.includes('<recap>'))!;
     assert.ok(fork.messages.at(-1)!.text.startsWith(HARVEST_INSTRUCTIONS['memory+skills']!), 'a companion never gets the recap part');
     assert.ok(await readFile(await findFile(join(f.cwd, '.logox', 'skills'), 'run-fast.md'), 'utf8').then(text => text.includes('learned_by: techne') && text.includes('learned_session: ' + app.sessionId)));

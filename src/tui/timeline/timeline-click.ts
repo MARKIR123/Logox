@@ -4,6 +4,7 @@ import {defaultSceneFoldOpen, isFoldOpen} from '../../demo/scene.js';
 import {approvalModel} from '../interactions/approval-view.js';
 import {initialResponse, reduceResponse} from '../interactions/response-draft.js';
 import type {ShellContext} from '../input/shell-context.js';
+import {runNoticeAction} from '../input/notice-actions.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import type {SceneAction, SceneRow} from './scene.js';
 import {stageFoldOpen} from './stage.js';
@@ -66,6 +67,10 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
   if (act.kind === 'open_image' && act.value) {activateImage(ctx, act.value); return;}
   if (act.kind === 'open_command' && act.value) {
     void ctx.onSubmit(act.value, ctx.currentView, {mode: 'queue'}).catch(error => ctx.flash(error instanceof Error ? error.message : String(error), 3500, 'error'));
+    return;
+  }
+  if (act.kind === 'notice_action' && act.noticeAction) {
+    runNoticeAction(ctx, act.noticeAction);
     return;
   }
   if (act.kind === 'toggle_fold' && act.foldId) {

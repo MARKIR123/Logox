@@ -81,7 +81,22 @@ function computeActivity(
     let hadDreamPart = false;
     for (const part of notice.parts) {
       if (part.text === 'recap') recaps++;
-      if (part.action?.kind === 'open-page') {
+      if (part.action?.kind === 'open-anamnesis') {
+        hadDreamPart = true;
+        if (part.action.tab === 'memory') {
+          memoriesWritten += part.action.counts
+            ? (part.action.counts.created ?? 0) + (part.action.counts.updated ?? 0)
+            : part.action.items.length;
+        } else {
+          if (part.action.counts) {
+            skillsCreated += part.action.counts.created ?? 0;
+            skillsPatched += part.action.counts.patched ?? 0;
+            skillsPromoted += part.action.counts.promoted ?? 0;
+          } else {
+            skillsCreated += part.action.items.length;
+          }
+        }
+      } else if (part.action?.kind === 'open-page') {
         const text = part.action.text;
         if (part.action.title === 'Harvested memory') {
           hadDreamPart = true;
@@ -113,15 +128,28 @@ function computeActivity(
     if (refusedBlock) {
       skillsRefused += refusedBlock[1]!.split(/\r?\n/).filter(line => line.trim().startsWith('•')).length;
     }
-    // Manual transcript runs never post a `harvest:` notice; count them if no harvest notice covers that run.
+    // Manual transcript runs (or harvests whose notice was dismissed after reading) have no active harvest notice; count from the card detail.
     const isHarvestNoticeCard = seenNotices.size > 0 && notices.some(n => n.id.startsWith('harvest:') && n.parts.some(p => p.action?.kind === 'jump-activity' && p.action.activityId === activity.activityId));
     if (!isHarvestNoticeCard && !harvestNoticeSessions.has(activity.sessionId)) {
       if (/\bDone:/.test(detail) && /\bNext:/.test(detail)) recaps++;
-      if (/Remembered in /.test(detail)) {
-        dreams++;
-        const memMatches = detail.match(/^• /gm);
-        if (memMatches && !/Learned skills/.test(detail)) memoriesWritten += memMatches.length;
+      let cardDream = false;
+      const memSections = detail.matchAll(/(?:^|\n)Remembered in [^\n]+\n([\s\S]*?)(?:\n\n|$)/g);
+      for (const match of memSections) {
+        const count = match[1]!.split(/\r?\n/).filter(line => line.trim().startsWith('•')).length;
+        if (count > 0) {memoriesWritten += count; cardDream = true;}
       }
+      const skillBlock = /(?:^|\n)Learned skills\n([\s\S]*?)(?:\n\n|$)/.exec(detail);
+      if (skillBlock) {
+        for (const line of skillBlock[1]!.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('•')) continue;
+          cardDream = true;
+          if (/\(created,/.test(trimmed)) skillsCreated++;
+          else if (/\(patched,/.test(trimmed)) skillsPatched++;
+          else if (/\(promoted,/.test(trimmed)) skillsPromoted++;
+        }
+      }
+      if (cardDream) dreams++;
     }
   }
   // Transcript runs from earlier sessions (recorded as `category: 'anamnesis'` in usage files) count toward dream/recap activity if not already counted.

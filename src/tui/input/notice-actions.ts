@@ -21,6 +21,16 @@ export function runNoticeAction(ctx: ShellContext, action: NoticeAction): void {
       try {surfaces?.openResult(action.title, action.text, undefined, undefined, action.markdown === true);}
       catch (error) {flash(error instanceof Error ? error.message : 'Close the open page first.', 3500, 'error');}
       return;
+    case 'open-anamnesis':
+      if (surfaces?.anamnesisOpener) {
+        void surfaces.requestAnamnesis({tab: action.tab, items: action.items})
+          .catch(error => flash(error instanceof Error ? error.message : String(error), 3500, 'error'));
+      } else {
+        const arg = action.items.length === 1 ? ' ' + action.items[0] : '';
+        void onSubmit('/anamnesis ' + action.tab + arg, currentView, {mode: 'queue'})
+          .catch(error => flash(error instanceof Error ? error.message : String(error), 3500, 'error'));
+      }
+      return;
     case 'jump-request': {
       // The request is answered where it waits: its owner's window, or the Director window, which lists every open request.
       if (!isDirector(currentView) && currentView !== action.ownerId) {jumpLater(action); switchView(DIRECTOR_ID); return;}

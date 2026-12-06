@@ -12,18 +12,35 @@ export const noticeToneSchema = z.enum(['success', 'warning', 'error', 'info']);
 
 /**
  * What a click on a part does. `jump-request` focuses an open approval or question (pending notices), `jump-activity` scrolls the Director
- * timeline to an activity's card, `open-page` opens a read-only Markdown page (a list of changes), `command` runs a slash command line
- * (`/anamnesis`, `/compact`) as the person would.
+ * timeline to an activity's card, `open-page` opens a read-only Markdown page, `open-anamnesis` opens `/anamnesis` on the matching tab
+ * (single item open in full text, or multiple items under the harvest filter), `command` runs a slash command line (`/anamnesis`, `/compact`)
+ * as the person would.
  */
+export interface AnamnesisActionCounts {
+  readonly created?: number | undefined;
+  readonly updated?: number | undefined;
+  readonly deleted?: number | undefined;
+  readonly patched?: number | undefined;
+  readonly promoted?: number | undefined;
+}
 export type NoticeAction =
   | {readonly kind: 'jump-request'; readonly requestId: string; readonly ownerId: string}
   | {readonly kind: 'jump-activity'; readonly activityId: string}
   | {readonly kind: 'open-page'; readonly title: string; readonly text: string; readonly markdown?: boolean | undefined}
+  | {readonly kind: 'open-anamnesis'; readonly tab: 'memory' | 'skills'; readonly items: readonly string[]; readonly counts?: AnamnesisActionCounts | undefined}
   | {readonly kind: 'command'; readonly name: string; readonly args?: string | undefined};
+const anamnesisActionCountsSchema = z.strictObject({
+  created: z.number().int().nonnegative().optional(),
+  updated: z.number().int().nonnegative().optional(),
+  deleted: z.number().int().nonnegative().optional(),
+  patched: z.number().int().nonnegative().optional(),
+  promoted: z.number().int().nonnegative().optional(),
+});
 export const noticeActionSchema = z.discriminatedUnion('kind', [
   z.strictObject({kind: z.literal('jump-request'), requestId: z.string().min(1), ownerId: z.string().min(1)}),
   z.strictObject({kind: z.literal('jump-activity'), activityId: z.string().min(1)}),
   z.strictObject({kind: z.literal('open-page'), title: z.string().min(1).max(200), text: z.string().max(200_000), markdown: z.boolean().optional()}),
+  z.strictObject({kind: z.literal('open-anamnesis'), tab: z.enum(['memory', 'skills']), items: z.array(z.string().min(1).max(200)).max(50), counts: anamnesisActionCountsSchema.optional()}),
   z.strictObject({kind: z.literal('command'), name: z.string().regex(/^[a-z][a-z0-9-]*$/), args: z.string().max(500).optional()}),
 ]);
 

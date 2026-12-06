@@ -39,6 +39,8 @@ export interface AnamnesisViewState {
   readonly skillFilter: AnamnesisSkillFilter;
   readonly open?: AnamnesisOpenItem | undefined;
   readonly confirm?: AnamnesisConfirm | undefined;
+  /** One-shot status line shown on open (e.g. when a linked item was deleted since the harvest); cleared on next action. */
+  readonly status?: string | undefined;
 }
 
 export type OverviewTarget =
@@ -86,24 +88,34 @@ export function initialAnamnesisState(data: AnamnesisData): AnamnesisViewState {
   const tab: AnamnesisTabId = data.initialTab ?? 'overview';
   const controlIndex = data.initialControl ? Math.max(0, data.controls.findIndex(item => item.id === data.initialControl)) : 0;
   let memoryIndex = 0, skillIndex = 0;
+  let memoryFilter: AnamnesisMemoryFilter = 'all';
+  let skillFilter: AnamnesisSkillFilter = 'all';
   let open: AnamnesisOpenItem | undefined;
+  let status = data.initialNotice;
+  if (data.initialFilterItems?.length) {
+    if (tab === 'memory') memoryFilter = {kind: 'harvest', items: [...data.initialFilterItems]};
+    else if (tab === 'skills') skillFilter = {kind: 'harvest', items: [...data.initialFilterItems]};
+  }
   if (data.initialOpen) {
     if (tab === 'memory') {
       const at = data.memories.findIndex(item => item.id === data.initialOpen || item.name === data.initialOpen);
       if (at >= 0) {memoryIndex = at; open = {kind: 'memory', id: data.memories[at]!.id, scroll: 0};}
+      else if (!status) status = data.initialOpen + ' no longer exists.';
     } else if (tab === 'skills') {
       const target = data.initialOpen.toLowerCase();
       const at = data.skills.findIndex(item => item.id === target || item.name === target);
       if (at >= 0) {skillIndex = at; open = {kind: 'skill', id: data.skills[at]!.id, scroll: 0};}
+      else if (!status) status = data.initialOpen + ' no longer exists.';
     }
   }
   return {
     tab,
     selected: {overview: 0, memory: memoryIndex, skills: skillIndex, controls: controlIndex},
     scroll: {overview: 0, memory: 0, skills: 0, controls: 0},
-    memoryFilter: 'all',
-    skillFilter: 'all',
+    memoryFilter,
+    skillFilter,
     ...(open ? {open} : {}),
+    ...(status ? {status} : {}),
   };
 }
 
@@ -122,12 +134,21 @@ export function skillCardMeta(item: AnamnesisSkillItem): string {
 }
 
 export function visibleMemories(data: AnamnesisData, filter: AnamnesisMemoryFilter): readonly AnamnesisMemoryItem[] {
-  return filter === 'unread' ? data.memories.filter(item => item.unread) : data.memories;
+  if (filter === 'unread') return data.memories.filter(item => item.unread);
+  if (typeof filter === 'object') {
+    const allowed = new Set(filter.items);
+    return data.memories.filter(item => allowed.has(item.id) || allowed.has(item.name));
+  }
+  return data.memories;
 }
 
 export function visibleSkills(data: AnamnesisData, filter: AnamnesisSkillFilter): readonly AnamnesisSkillItem[] {
   if (filter === 'unread') return data.skills.filter(item => item.unread);
   if (filter === 'unused') return data.skills.filter(item => item.uses === 0);
+  if (typeof filter === 'object') {
+    const allowed = new Set(filter.items.map(item => item.toLowerCase()));
+    return data.skills.filter(item => allowed.has(item.id) || allowed.has(item.name.toLowerCase()));
+  }
   return data.skills;
 }
 
@@ -433,10 +454,12 @@ export function anamnesisLayout(input: {
     reserved = 3;
   }
 
-  // Filter banner when Memory or Skills tab is filtered from Overview.
+  // Filter banner when Memory or Skills tab is filtered (from Overview or a multi-item harvest link).
   const activeFilterLabel = !open && !confirm
-    ? (tab === 'memory' && memoryFilter !== 'all' ? 'unread (' + shownMemories.length + ')'
-      : tab === 'skills' && skillFilter !== 'all' ? (skillFilter === 'unused' ? 'never used' : 'unread') + ' (' + shownSkills.length + ')'
+    ? (tab === 'memory' && memoryFilter !== 'all'
+      ? (typeof memoryFilter === 'object' ? 'this harvest' : 'unread') + ' (' + shownMemories.length + ')'
+      : tab === 'skills' && skillFilter !== 'all'
+        ? (typeof skillFilter === 'object' ? 'this harvest' : skillFilter === 'unused' ? 'never used' : 'unread') + ' (' + shownSkills.length + ')'
         : undefined)
     : undefined;
   if (activeFilterLabel) {
@@ -684,14 +707,15 @@ export function anamnesisLayout(input: {
   const footerHint = open && !confirm
     ? footerActions.slice(0, -1).map(a => a.label).join(' · ') + ' · ↑↓ Scroll · Esc Back'
     : footerActions.map(a => a.label).join(' · ');
-  const footerText = error || notice || footerHint;
+  const status = input.state.status;
+  const footerText = error || notice || status || footerHint;
 
   return {
     tabs: tabsSegs,
     rows,
     hits,
-    footer: {text: footerText, actions: error || notice ? [] : footerActions},
-    state: {tab, selected, scroll: nextScroll, memoryFilter, skillFilter, ...(open ? {open} : {}), ...(confirm ? {confirm} : {})},
+    footer: {text: footerText, actions: error || notice || status ? [] : footerActions},
+    state: {tab, selected, scroll: nextScroll, memoryFilter, skillFilter, ...(open ? {open} : {}), ...(confirm ? {confirm} : {}), ...(status ? {status} : {})},
     bodyRows: listHeight,
     detailMaxScroll,
     overviewTargets,
@@ -706,7 +730,7 @@ export function stepAnamnesis(
   plan: AnamnesisLayout,
   data: AnamnesisData,
 ): {readonly state: AnamnesisViewState; readonly effect?: AnamnesisEffect} {
-  const current = plan.state;
+  const {status: _status, ...current} = plan.state;
   const shownMemories = visibleMemories(data, current.memoryFilter);
   const shownSkills = visibleSkills(data, current.skillFilter);
 

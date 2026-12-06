@@ -332,6 +332,11 @@ export class CommandSurfaces {
     if (result.data && current?.kind === 'ensemble' && current.id === surfaceId) this.publish({...current, data: result.data});
     return {ok: result.ok, message: result.message};
   }
+  /** Opens `/anamnesis` on a specific tab and item(s) (set by `src/commands/anamnesis-page.ts:createAnamnesisCommand`; harvest notices and timeline cards call `requestAnamnesis`). */
+  anamnesisOpener: ((target: {readonly tab: 'memory' | 'skills'; readonly items: readonly string[]}) => Promise<void>) | undefined;
+  requestAnamnesis(target: {readonly tab: 'memory' | 'skills'; readonly items: readonly string[]}): Promise<void> {
+    return this.anamnesisOpener ? this.anamnesisOpener(target) : Promise.resolve();
+  }
   /** Opens `/anamnesis`: Memory and learned Skills as rounded cards, plus Controls. */
   openAnamnesis(data: import('../runtime/anamnesis-view.js').AnamnesisData, actions: AnamnesisActions): void {
     this.assertIdle();

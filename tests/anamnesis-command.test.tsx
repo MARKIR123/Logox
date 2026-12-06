@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import {act} from 'react';
@@ -15,7 +15,6 @@ import {commandSuggestions} from '../src/tui/commands/completion.js';
 import {emptyDraft} from '../src/tui/input/editor.js';
 import {MemoryStore} from '../src/anamnesis/memory.js';
 import {SkillStore} from '../src/anamnesis/skills.js';
-import {LEARNED_NOTICE_PREFIX} from '../src/app/anamnesis.js';
 import {loadConfig} from '../src/config/config.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {roundedCard} from '../src/tui/panels/card-frame.js';
@@ -82,7 +81,7 @@ const picker = (app: AppInstance): Picker => {const current = surface(app); asse
 const anamnesisSurface = (app: AppInstance): AnamnesisSurf => {const current = surface(app); assert.equal(current?.kind, 'anamnesis', 'anamnesis surface is open: ' + current?.kind); return current as AnamnesisSurf;};
 const controlMap = (app: AppInstance) => Object.fromEntries(anamnesisSurface(app).data.controls.map(item => [item.label, item.value]));
 const statusTexts = (app: AppInstance) => app.store.getSnapshot().messages.filter(message => message.role === 'system').map(message => message.text);
-const learnedNotices = (app: AppInstance) => app.notices.getSnapshot().filter(item => item.id.startsWith(LEARNED_NOTICE_PREFIX));
+const harvestNotices = (app: AppInstance) => app.notices.getSnapshot().filter(item => item.id.startsWith('harvest:'));
 
 test('the catalog, /help and completion know /anamnesis and its two arguments', async () => {
   const entry = commandCatalog.find(command => command.name === 'anamnesis')!;
@@ -363,7 +362,8 @@ test('Controls tab keeps recap/dream/model/switches working and /model anamnesis
   } finally {await f.close();}
 });
 
-test('harvest posts one persistent learned-review notice only when something was learned, clears on reading all or dismiss, and harvest card links open the item', async () => {
+test('one harvest notice per harvest: single-item link opens item, multi-item link filters tab, clears on reading all, handles deleted items, and timeline card uses the same action', async () => {
+  mock.timers.enable({apis: ['Date'], now: 1_900_000_000_000});
   const f = await fixture({
     ttl: 300,
     harvestAnswer: req => {
@@ -377,55 +377,122 @@ test('harvest posts one persistent learned-review notice only when something was
     },
   });
   try {
+    // Seed an unrelated older memory so we can verify the multi-item harvest filter isolates only this harvest's items.
+    await f.memory.save({name: 'older-note', description: 'Older unrelated record', type: 'user', content: 'Kept from earlier.'}, 'user');
     const app = await f.open();
     await speak(app, 'Please always use tabs and run one test file.');
 
-    // 1. Recap-only harvest creates NO learned-review notice.
+    // 1. Recap-only harvest posts one harvest notice (and zero separate anamnesis-learned notices).
     await app.anamnesis.runNow('recap').done;
-    assert.deepEqual(learnedNotices(app), [], 'recap-only harvest creates no learned notice');
+    assert.equal(app.notices.getSnapshot().length, 1, 'only one notice after recap harvest');
+    const recapNoticeId = harvestNotices(app)[0]!.id;
+    assert.ok(!app.notices.getSnapshot().some(n => n.id.startsWith('anamnesis-learned:')), 'no separate learned-review notice');
 
-    // 2. Dream harvest creates 1 skill and 2 memories -> posts ONE persistent notice: "Anamnesis learned 1 skill and 2 memories · review".
+    // Advance past NOTICE_COALESCE_MS so the dream harvest gets its own harvest notice.
+    mock.timers.tick(10_000);
+    await speak(app, 'Remember tabs and build command too.');
     await app.anamnesis.runNow('dream').done;
-    await waitFor(() => learnedNotices(app).length, n => n === 1, {label: 'learned review notice'});
-    const [notice] = learnedNotices(app);
-    assert.deepEqual(notice!.parts.map(part => part.text), ['Anamnesis learned 1 skill and 2 memories', 'review']);
-    assert.deepEqual(notice!.parts[1]!.action, {kind: 'command', name: 'anamnesis', args: 'memory'});
+    await waitFor(() => harvestNotices(app).length, n => n === 2, {label: 'dream harvest notice'});
+    assert.equal(app.notices.getSnapshot().length, 2, 'exactly one notice per harvest (no separate learned-review notice)');
+    const dreamNotice = harvestNotices(app).find(n => n.id !== recapNoticeId)!;
+    assert.deepEqual(dreamNotice.parts.map(part => part.text).slice(1), ['2 memories', '1 skill']);
+    const memPart = dreamNotice.parts.find(part => part.text === '2 memories')!;
+    const skillPart = dreamNotice.parts.find(part => part.text === '1 skill')!;
+    assert.deepEqual(memPart.action, {
+      kind: 'open-anamnesis',
+      tab: 'memory',
+      items: ['project/prefer-tabs', 'project/build-cmd'],
+      counts: {created: 2, updated: 0, deleted: 0},
+    });
+    assert.deepEqual(skillPart.action, {
+      kind: 'open-anamnesis',
+      tab: 'skills',
+      items: ['single-test'],
+      counts: {created: 1, patched: 0, promoted: 0},
+    });
 
-    // 3. Timeline harvest card has clickable links to open `/anamnesis` on the right tab and item.
+    // 2. Timeline harvest card bullets use the exact same `open-anamnesis` NoticeAction.
     const dreamCard = app.store.getSnapshot().activities.findLast(a => a.kind === 'anamnesis')!;
     const rows = buildStageRows(app.store.getSnapshot(), app.sessionId, 'logox', 100, {[dreamCard.activityId]: true}, null);
     const skillRow = rows.find(row => (row.displayText ?? row.text).includes('single-test')) as SceneRow | undefined;
     const memRow = rows.find(row => (row.displayText ?? row.text).includes('prefer-tabs')) as SceneRow | undefined;
     assert.ok(skillRow && memRow, 'harvest card renders bullets for learned skill and memory');
-    assert.deepEqual(actionAt(skillRow, skillRow.gutterCols + 2), {kind: 'open_command', value: '/anamnesis skills single-test'});
-    assert.deepEqual(actionAt(memRow, memRow.gutterCols + 2), {kind: 'open_command', value: '/anamnesis memory project/prefer-tabs'});
+    assert.deepEqual(actionAt(skillRow, skillRow.gutterCols + 2), {kind: 'notice_action', noticeAction: {kind: 'open-anamnesis', tab: 'skills', items: ['single-test']}});
+    assert.deepEqual(actionAt(memRow, memRow.gutterCols + 2), {kind: 'notice_action', noticeAction: {kind: 'open-anamnesis', tab: 'memory', items: ['project/prefer-tabs']}});
 
-    // Clicking the harvest-card link runs `/anamnesis skills single-test` -> opens Skills tab on single-test and marks it read.
-    await app.submit('/anamnesis skills single-test');
-    assert.equal(anamnesisSurface(app).data.initialTab, 'skills');
-    assert.equal(anamnesisSurface(app).data.initialOpen, 'single-test');
-    assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'single-test')!.unread, false);
-    assert.equal(learnedNotices(app).length, 1, 'still 2 unread memories left');
+    // 3. Single-item link (`1 skill`) opens `/anamnesis` on Skills tab with cursor on that item, full text open, and marks it read.
+    assert.equal(skillPart.action?.kind, 'open-anamnesis');
+    if (skillPart.action?.kind === 'open-anamnesis') {
+      await app.surfaces.requestAnamnesis({tab: skillPart.action.tab, items: skillPart.action.items});
+    }
+    const skillSurf = anamnesisSurface(app);
+    assert.equal(skillSurf.data.initialTab, 'skills');
+    assert.equal(skillSurf.data.initialOpen, 'single-test');
+    assert.equal(skillSurf.data.skills.find(s => s.name === 'single-test')!.unread, false);
+    const skillState = initialAnamnesisState(skillSurf.data);
+    assert.equal(skillState.open?.id, 'single-test');
+    assert.equal(skillState.selected.skills, 0);
+    assert.ok(harvestNotices(app).some(n => n.id === dreamNotice.id), 'notice stays while 2 memories are still unread');
 
-    // Reading the remaining two memories clears the persistent learned-review notice automatically!
-    const surfId = anamnesisSurface(app).id;
-    await app.surfaces.anamnesisMarkRead(surfId, 'memory', 'project/prefer-tabs');
-    assert.equal(learnedNotices(app).length, 1, 'still 1 unread memory left');
-    await app.surfaces.anamnesisMarkRead(surfId, 'memory', 'project/build-cmd');
-    assert.equal(learnedNotices(app).length, 0, 'notice clears once all its items are read');
+    // 4. Multi-item link (`2 memories`) opens Memory tab filtered to this harvest, cursor on first, excluding older-note; Esc clears filter.
+    assert.equal(memPart.action?.kind, 'open-anamnesis');
+    if (memPart.action?.kind === 'open-anamnesis') {
+      await app.surfaces.requestAnamnesis({tab: memPart.action.tab, items: memPart.action.items});
+    }
+    const memSurf = anamnesisSurface(app);
+    assert.equal(memSurf.data.initialTab, 'memory');
+    assert.equal(memSurf.data.initialOpen, undefined, 'multi-item link opens filtered list, not a single item');
+    assert.deepEqual(memSurf.data.initialFilterItems, ['project/prefer-tabs', 'project/build-cmd']);
+    const memState = initialAnamnesisState(memSurf.data);
+    assert.equal(memState.selected.memory, 0, 'cursor starts on first item of harvest filter');
+    const filteredPlan = anamnesisLayout({data: memSurf.data, state: memState, width: 84, height: 24, y: 0, pointer: null, hoverColor: palette.accent});
+    const filteredText = filteredPlan.rows.map(row => row.map(seg => seg.text).join('')).join('\n');
+    assert.match(filteredText, /Filter: this harvest \(2\) · Clear filter/);
+    assert.match(filteredText, /project\/prefer-tabs/);
+    assert.match(filteredText, /project\/build-cmd/);
+    assert.ok(!filteredText.includes('user/older-note'), 'unrelated memory is filtered out');
+    const cleared = stepAnamnesis(memState, {kind: 'back'}, filteredPlan, memSurf.data);
+    assert.equal(cleared.effect, undefined, 'Esc clears harvest filter without closing page');
+    assert.equal(cleared.state.memoryFilter, 'all');
+
+    // 5. Reading the remaining two memories clears the dream harvest notice automatically (recap-only notice remains!).
+    await app.surfaces.anamnesisMarkRead(memSurf.id, 'memory', 'project/prefer-tabs');
+    assert.ok(harvestNotices(app).some(n => n.id === dreamNotice.id), 'still 1 unread memory left');
+    await app.surfaces.anamnesisMarkRead(memSurf.id, 'memory', 'project/build-cmd');
+    assert.ok(!harvestNotices(app).some(n => n.id === dreamNotice.id), 'harvest notice clears once all its items are read');
+    assert.ok(harvestNotices(app).some(n => n.id === recapNoticeId), 'recap-only harvest notice is untouched');
+
+    // 6. Deleted-item case: deleting a memory then clicking its link opens the tab with a status line saying it no longer exists.
+    await app.surfaces.anamnesisRemove(memSurf.id, 'memory', 'project/prefer-tabs');
+    app.surfaces.cancel();
+    await app.surfaces.requestAnamnesis({tab: 'memory', items: ['project/prefer-tabs']});
+    const deletedMemSurf = anamnesisSurface(app);
+    assert.equal(deletedMemSurf.data.initialTab, 'memory');
+    assert.equal(deletedMemSurf.data.initialOpen, undefined);
+    assert.equal(deletedMemSurf.data.initialNotice, 'project/prefer-tabs no longer exists.');
+    const deletedPlan = anamnesisLayout({data: deletedMemSurf.data, state: initialAnamnesisState(deletedMemSurf.data), width: 84, height: 20, y: 0, pointer: null, hoverColor: palette.accent});
+    assert.equal(deletedPlan.footer.text, 'project/prefer-tabs no longer exists.');
+
+    // Multi-item link when one item was deleted since: filters to the remaining item and notes the deleted one.
+    await app.surfaces.requestAnamnesis({tab: 'memory', items: ['project/prefer-tabs', 'project/build-cmd']});
+    const partialSurf = anamnesisSurface(app);
+    assert.deepEqual(partialSurf.data.initialFilterItems, ['project/build-cmd']);
+    assert.equal(partialSurf.data.initialNotice, 'project/prefer-tabs no longer exists.');
     app.surfaces.cancel();
 
-    // A second harvest that patches a learned skill marks it unread again and posts a notice that can also be cleared by dismissing it.
+    // 7. A second harvest that patches a learned skill marks it unread again and posts one harvest notice that can also be dismissed manually.
+    mock.timers.tick(10_000);
     f.control.harvestAnswer = '<memory>[]</memory><skills>' + JSON.stringify([
       {op: 'patch', name: 'single-test', old: 'Run node --test on the file.', new: 'Run node --test dist/tests/<file>.test.js directly.'},
     ]) + '</skills>';
     await speak(app, 'Another lesson to harvest.');
     await app.anamnesis.runNow('dream').done;
-    await waitFor(() => learnedNotices(app).length, n => n === 1, {label: 'second learned notice'});
-    assert.deepEqual(learnedNotices(app)[0]!.parts.map(p => p.text), ['Anamnesis learned 1 skill', 'review']);
-    assert.equal(app.notices.dismiss(learnedNotices(app)[0]!.id), true);
-    assert.equal(learnedNotices(app).length, 0, 'dismissing clears the persistent notice');
-  } finally {await f.close();}
+    await waitFor(() => harvestNotices(app).length, n => n === 2, {label: 'second dream harvest notice'});
+    const secondNotice = harvestNotices(app).find(n => n.id !== recapNoticeId)!;
+    assert.deepEqual(secondNotice.parts.map(p => p.text).slice(1), ['1 skill']);
+    assert.equal(app.notices.dismiss(secondNotice.id), true);
+    assert.ok(!harvestNotices(app).some(n => n.id === secondNotice.id), 'dismissing clears the harvest notice');
+  } finally {mock.timers.reset(); await f.close();}
 });
 
 test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks read, tab click, wheel, hover, inline delete confirmation', async () => {

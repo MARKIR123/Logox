@@ -52,8 +52,8 @@ test('computeAnamnesisOverview derives Library, Activity, Use and Cost figures a
       parts: [
         {text: 'Harvested 14:20'},
         {text: 'recap', action: {kind: 'jump-activity', activityId: 'a1'}},
-        {text: '2 memories', action: {kind: 'open-page', title: 'Harvested memory', text: '## Created · project/prefer-tabs (feedback)\n\n## Updated · project/build-step (project)', markdown: true}},
-        {text: '2 skills', action: {kind: 'open-page', title: 'Learned skills', text: '## Created · techne/testing/run-fast (project)\n\n## Patched · logox/git/check-diffs (user)', markdown: true}},
+        {text: '2 memories', action: {kind: 'open-anamnesis', tab: 'memory', items: ['project/prefer-tabs', 'project/build-step'], counts: {created: 1, updated: 1, deleted: 0}}},
+        {text: '2 skills', action: {kind: 'open-anamnesis', tab: 'skills', items: ['run-fast', 'check-diffs'], counts: {created: 1, patched: 1, promoted: 0}}},
         {text: 'compacted 60% → 25%'},
         {text: 'Restore full context', button: true, action: {kind: 'command', name: 'fold', args: 'restore logox'}},
       ],
@@ -62,6 +62,7 @@ test('computeAnamnesisOverview derives Library, Activity, Use and Cost figures a
       id: 'harvest:s1:50', kind: 'read', sessionId: 's1', at: 1_764_900_000_000, tone: 'info',
       parts: [
         {text: 'Harvested 10:00'},
+        // Legacy open-page harvest notice from an earlier session is still parsed accurately.
         {text: '1 skill', action: {kind: 'open-page', title: 'Learned skills', text: '## Promoted · logox/git/check-diffs (project → user)', markdown: true}},
         {text: 'full context kept'},
       ],
@@ -241,4 +242,25 @@ test('selection on cards follows the pickers: border, cursor and title in accent
   assert.ok(selectedGroup[1]!.some(seg => seg.text === '❯ ' && seg.color === palette.accent));
   const plainGroup = roundedGroupCard({width: 40, title: 'Cost', rows: [{label: 'Total', value: '$0.00'}]});
   assert.equal(plainGroup[0]![0]!.color, palette.borderMuted, 'unselected group card border uses borderMuted');
+});
+
+test('Overview still counts session harvest outcomes from activity cards after the harvest notice auto-clears', () => {
+  const activities: Activity[] = [
+    {
+      sessionId: 's3', activityId: 'a9', ownerId: 'anamnesis', kind: 'anamnesis', title: 'Anamnesis', status: 'completed',
+      stage: 'Saved 1 memory', version: 1, createdAt: 1_765_000_050_000,
+      detail: "Remembered in this project's memory\n• prefer-tabs (feedback): Use tabs\n\nLearned skills\n• run-fast (created, project techne/testing)\n• check-diffs (patched, user logox/git)",
+    },
+  ];
+  const usage: UsageRecord[] = [{id: 'h1', model: 'openai/test-model', category: 'harvest', input: 1000, output: 100, cacheRead: 800, cacheWrite: 0}];
+  const overview = computeAnamnesisOverview({
+    memories: [], skills: [], archivedLearned: {project: 0, user: 0}, readKeys: new Set(),
+    skillUsage: {project: {}, user: {}, sessions: {project: {}, user: {}}},
+    sessionUsage: usage, projectUsage: usage, notices: [], activities, config: priceConfig,
+  });
+  assert.equal(overview.activity.harvestsSession, 1);
+  assert.equal(overview.activity.memoriesWritten, 1);
+  assert.equal(overview.activity.skillsCreated, 1);
+  assert.equal(overview.activity.skillsPatched, 1);
+  assert.equal(overview.activity.dreams, 1);
 });

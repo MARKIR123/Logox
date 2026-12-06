@@ -48,6 +48,7 @@ export interface SceneAction {
     | 'stop_actor'
     | 'open_image'
     | 'open_command'
+    | 'notice_action'
     | 'jump_bottom'
     | 'jump_message'
     | 'later';
@@ -55,6 +56,7 @@ export interface SceneAction {
   readonly foldId?: string;
   readonly owner?: string;
   readonly value?: string;
+  readonly noticeAction?: import('../../runtime/notices.js').NoticeAction;
 }
 
 export interface SceneRow extends Row {
@@ -784,10 +786,11 @@ export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; titl
         if (bullet) {
           flushProse();
           const name = bullet[1]!, rest = bullet[2] ?? '';
-          const command = section === 'skills'
-            ? '/anamnesis skills ' + name.toLowerCase()
-            : '/anamnesis memory ' + (section === 'project-memory' ? 'project/' : 'user/') + name.toLowerCase();
-          const linkAction: SceneAction = {kind: 'open_command', value: command};
+          const tab = section === 'skills' ? 'skills' as const : 'memory' as const;
+          const itemId = section === 'skills'
+            ? name.toLowerCase()
+            : (section === 'project-memory' ? 'project/' : 'user/') + name.toLowerCase();
+          const linkAction: SceneAction = {kind: 'notice_action', noticeAction: {kind: 'open-anamnesis', tab, items: [itemId]}};
           const rowStart = builder.rows.length;
           builder.pushFramedLine(
             opts.id + '-link-' + blockIndex++,

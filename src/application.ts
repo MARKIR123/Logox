@@ -322,7 +322,6 @@ export async function createSessionApplication(options: SessionApplicationOption
     configureMeter: sessionStatus.configureMeter, contexts, skillUsage: options.skillUsage, resources, options: options.anamnesis,
     postNotice: input => {notices.board.postNotice(input);},
     dismissNotice: id => {notices.board.dismiss(id);},
-    hasNotice: id => notices.board.getSnapshot().some(item => item.id === id),
     sessionNotices: () => notices.board.getSnapshot()});
   const {requestBase, keepAlive} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, profileReady, directorReports, harvest: anamnesis.lifecycle.harvest,

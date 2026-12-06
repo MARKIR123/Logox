@@ -38,6 +38,8 @@ export interface AnamnesisPageDeps {
 export interface OpenAnamnesisOptions {
   readonly tab?: AnamnesisTabId;
   readonly open?: string;
+  readonly filterItems?: readonly string[];
+  readonly notice?: string;
   readonly control?: AnamnesisControlId;
 }
 
@@ -106,6 +108,8 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
       controls,
       ...(options?.tab ? {initialTab: options.tab} : {}),
       ...(options?.open ? {initialOpen: options.open} : {}),
+      ...(options?.filterItems?.length ? {initialFilterItems: options.filterItems} : {}),
+      ...(options?.notice ? {initialNotice: options.notice} : {}),
       ...(options?.control ? {initialControl: options.control} : {}),
     };
   };
@@ -194,7 +198,7 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
   };
 
   const openPage = async (options?: OpenAnamnesisOptions): Promise<void> => {
-    // Opening a specific item directly (e.g. from a harvest timeline card) marks it read at once.
+    // Opening a specific item directly marks it read at once.
     if (options?.open && (options.tab === 'memory' || options.tab === 'skills')) {
       const kind = options.tab === 'memory' ? 'memory' : 'skill';
       if (kind === 'memory') {
@@ -211,6 +215,56 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
     surfaces.openAnamnesis(data, actions);
   };
 
+  /**
+   * Routes an `open-anamnesis` action (harvest notice or timeline harvest card):
+   * - 1 item: opens the tab with cursor on that item and its full text open (marks read); if deleted since, opens the tab with a short status line.
+   * - >1 items: opens the tab filtered to the harvest's existing items, cursor on the first; notes any items deleted since.
+   */
+  const openFromItems = async (tab: 'memory' | 'skills', items: readonly string[]): Promise<void> => {
+    if (!items.length) {await openPage({tab}); return;}
+    if (tab === 'memory') {
+      const live = await anamnesis.memories();
+      const resolve = (raw: string) => live.find(item => item.scope + '/' + item.name === raw || item.name === raw);
+      if (items.length === 1) {
+        const match = resolve(items[0]!);
+        if (!match) {await openPage({tab, notice: items[0]! + ' no longer exists.'}); return;}
+        await openPage({tab, open: match.scope + '/' + match.name});
+        return;
+      }
+      const existing: string[] = [], missing: string[] = [];
+      for (const raw of items) {
+        const match = resolve(raw);
+        if (match) existing.push(match.scope + '/' + match.name);
+        else missing.push(raw);
+      }
+      const notice = missing.length === 1 ? missing[0]! + ' no longer exists.'
+        : missing.length > 1 ? missing.length + ' memories from this harvest no longer exist.' : undefined;
+      if (!existing.length) {await openPage({tab, ...(notice ? {notice} : {})}); return;}
+      await openPage({tab, filterItems: existing, ...(notice ? {notice} : {})});
+      return;
+    }
+    const live = await anamnesis.learnedSkills();
+    const resolve = (raw: string) => live.find(item => item.name === raw.toLowerCase());
+    if (items.length === 1) {
+      const match = resolve(items[0]!);
+      if (!match) {await openPage({tab, notice: items[0]! + ' no longer exists.'}); return;}
+      await openPage({tab, open: match.name});
+      return;
+    }
+    const existing: string[] = [], missing: string[] = [];
+    for (const raw of items) {
+      const match = resolve(raw);
+      if (match) existing.push(match.name);
+      else missing.push(raw);
+    }
+    const notice = missing.length === 1 ? missing[0]! + ' no longer exists.'
+      : missing.length > 1 ? missing.length + ' skills from this harvest no longer exist.' : undefined;
+    if (!existing.length) {await openPage({tab, ...(notice ? {notice} : {})}); return;}
+    await openPage({tab, filterItems: existing, ...(notice ? {notice} : {})});
+  };
+
+  surfaces.anamnesisOpener = target => openFromItems(target.tab, target.items);
+
   return {
     /** `/anamnesis` opens the tabbed page; `/anamnesis recap|dream` runs now; `/anamnesis memory|skills [id]` opens that tab/item. */
     async command(argument: string, source?: string): Promise<void> {
@@ -220,13 +274,15 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
       const head = parts[0]!.toLowerCase();
       if ((head === 'recap' || head === 'dream') && parts.length === 1) {start(head, source); return;}
       if ((head === 'memory' || head === 'skills') && parts.length <= 2) {
-        await openPage({tab: head, ...(parts[1] ? {open: parts[1]} : {})});
+        if (parts[1]) await openFromItems(head, [parts[1]]);
+        else await openPage({tab: head});
         return;
       }
       if ((head === 'overview' || head === 'controls') && parts.length === 1) {await openPage({tab: head}); return;}
       throw new Error(ANAMNESIS_USAGE);
     },
     openPage,
+    openFromItems,
     /** The model picker alone (`/model anamnesis`); Esc goes back to the Anamnesis Controls tab. */
     openModel,
   };
