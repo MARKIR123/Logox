@@ -1,6 +1,7 @@
 /**
- * The sidebar's host: a small window host with a header bar of tabs (`sidebar-tabs.ts`: Team, Changes, Usage; `+` opens another, `×` closes one, the toggle icon at the
- * right closes the sidebar) over the page of the active tab. Team is the team stage (`team-sidebar.ts`); Changes and Usage are the list pages of `sidebar-pages.ts`.
+ * The sidebar's host: a small window host with a header bar of tabs (`sidebar-tabs.ts`: Team, Plan, Changes, Usage; `+` opens the tab menu, `×` closes a tab,
+ * an optional muted active-plan progress hint opens Plan, the toggle icon at the right closes the sidebar) over the page of the active tab. Team is the team stage
+ * (`team-sidebar.ts`); Plan, Changes and Usage are the list pages of `sidebar-pages.ts`.
  * The open tabs and the active one are remembered in `ui-preferences.json`. The same toggle icon is mirrored at the right end of the footer's status row
  * (`status/footer-bar.tsx`, always visible), so a closed sidebar opens by mouse. The Team page shows one act at a time of the session's task graph (`src/runtime/task-graph.ts`: the plan with the work nobody
  * linked to it added, or the work alone when there is no plan; `src/runtime/team-acts.ts` maps the team events to its acts). It decides whether the sidebar is docked
@@ -10,8 +11,9 @@
  *
  * The graph is rebuilt from `PlanBoard.peek()` and the delegation record on every store change and kept as the same object while nothing the sidebar shows has
  * changed, so the acts and the layout are built once per change of events, graph, width or filter, never per frame. Visibility rules: a plan that becomes active
- * shows the sidebar (docked terminals only, unless the person hid it), a plan that is done or abandoned hides it with a notice, and the person's last explicit
- * choice is remembered for the session. A session without a plan never opens it by itself: `/team`, `/sidebar`, Ctrl+B, the toggle icon or a click on the footer chip show it.
+ * shows the sidebar (docked terminals only, unless the person hid it) without opening or switching tabs, a plan that is done or abandoned hides it with a notice,
+ * and the person's last explicit choice is remembered for the session. A session without a plan never opens it by itself: `/team`, `/sidebar`, Ctrl+B, the toggle
+ * icon or a click on the footer chip show it.
  */
 import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {subscribeTerminalFocus, terminalFocus} from '../terminal/focus.js';
@@ -20,7 +22,7 @@ import type {Delegation} from '../../runtime/delegations.js';
 import {AUTOMA_OWNER, type DerivedPlan} from '../../runtime/plan.js';
 import {taskGraph, type TaskGraph} from '../../runtime/task-graph.js';
 import type {PlanBoard} from '../../store/plans.js';
-import {actModel} from '../../runtime/team-acts.js';
+import {actModel, programme} from '../../runtime/team-acts.js';
 import {teamMembers, type TeamEvent} from '../../runtime/team-events.js';
 import type {CommandSurfaces, SidebarMode} from '../../commands/surfaces.js';
 import {basename} from 'node:path';
@@ -29,11 +31,11 @@ import {palette} from '../appearance/theme.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import type {PlaneSide, SideSegment} from '../terminal/terminal-plane.js';
 import {CONTENT_X, DOCK_MIN_COLUMNS, DOUBLE_CLICK_MS, SIDEBAR_MAX, SIDEBAR_MIN, dragWidth, sideLine, sidebarWidth} from './sidebar-frame.js';
-import {HEADER_ROWS, TOGGLE_GUTTER, TOGGLE_ICON, parseTabId, targetKey, closeTab, cycleTab, headerTargetAt, nextClosedTab, normalizeTabs, openTab, activateTab, sameTabs, sameTarget, tabHeader, tabTitle, type HeaderTarget, type SidebarTabId,
-  type SidebarTabsState} from './sidebar-tabs.js';
+import {HEADER_ROWS, TOGGLE_GUTTER, TOGGLE_ICON, activateTab, buildTabMenu, closeTab, cycleTab, headerTargetAt, initialTabMenu, normalizeTabs, openTab, overlayTabMenu, parseTabId, sameTabs, sameTarget, stepTabMenuKey, stepTabMenuMouse, tabHeader, targetKey, type HeaderTarget, type PlanHint, type SidebarTabId,
+  type SidebarTabsState, type TabMenuState} from './sidebar-tabs.js';
 import {FADE_TICK_MS, FadeSet, lerpColor} from './hover-fade.js';
 import {changeDetail, type FileChange} from './changes-model.js';
-import {changesModel, clampView, emptyListView, paintList, stepListKey, stepListMouse, usageModel, type ListModel, type ListStep, type ListView, type UsageEntry} from './sidebar-pages.js';
+import {MARKER, PLAN_ACT_PREFIX, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, clampView, emptyListView, paintList, planModel, stepListKey, stepListMouse, usageModel, type ListModel, type ListStep, type ListView, type UsageEntry} from './sidebar-pages.js';
 import {actorDetail} from '../../runtime/team-stage.js';
 import {PLAY_STEP_MS, arrived, buildTeamLayout, currentAct, emptyTeamView, jumpToAct, paintTeam, selectedId, stepPlay, stepTeamKey, stepTeamMouse, teamGeometryFor, teamLabeler, teamWidth, type TeamEffect,
   type TeamLayout, type TeamStep, type TeamView} from './team-sidebar.js';
@@ -130,13 +132,35 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     tabsRef.current = next; setTabsState(next);
     surfaces?.sidebarTabsStore?.set({open: next.open, active: next.active});
   };
-  const [headerHover, setHeaderHover] = useState<HeaderTarget | undefined>(undefined);
+  const [headerHover, setHeaderHoverState] = useState<HeaderTarget | undefined>(undefined);
+  const headerHoverRef = useRef<HeaderTarget | undefined>(undefined);
+  const setHeaderHover = (next: HeaderTarget | undefined) => {
+    if (sameTarget(next, headerHoverRef.current)) return;
+    headerHoverRef.current = next; setHeaderHoverState(next);
+  };
+  const [tabMenu, setTabMenuState] = useState<TabMenuState | undefined>(undefined);
+  const tabMenuRef = useRef<TabMenuState | undefined>(undefined);
+  const setTabMenu = (next: TabMenuState | undefined) => {
+    if (next === tabMenuRef.current) return;
+    tabMenuRef.current = next; setTabMenuState(next);
+  };
   const [edgeHover, setEdgeHover] = useState(false);
   // The pointer is over the toggle icon in the top-right gutter (sidebar closed).
   const [toggleHover, setToggleHover] = useState(false);
-  const [views, setViews] = useState<Readonly<Record<'changes' | 'usage', ListView>>>({changes: emptyListView, usage: emptyListView});
+  const [views, setViews] = useState<Readonly<Record<'plan' | 'changes' | 'usage', ListView>>>({plan: emptyListView, changes: emptyListView, usage: emptyListView});
   const viewsRef = useRef(views); viewsRef.current = views;
   const activeTab = tabs.active;
+  // Progress of the active plan (`done/total` over live non-synthetic leaves): shown muted left of the toggle while the Plan tab is closed.
+  const planHint = useMemo((): PlanHint | undefined => {
+    if (boardPlan?.status !== 'active' || !graph?.planned) return undefined;
+    const byId = new Map(graph.plan.nodes.map(node => [node.id, node] as const));
+    const leaves = graph.plan.nodes.filter(node => !graph.synthetic.has(node.id) && node.status !== 'abandoned'
+      && !node.children.some(child => !graph.synthetic.has(child) && byId.get(child)?.status !== 'abandoned'));
+    return {done: leaves.filter(node => node.status === 'done' || node.status === 'accepted').length, total: leaves.length};
+  }, [boardPlan?.status, graph]);
+  const planHintRef = useRef(planHint); planHintRef.current = planHint;
+  useEffect(() => {if (!panelVisible || !overlay && focus !== 'plan') setTabMenu(undefined);}, [panelVisible, overlay, focus]);
+  useEffect(() => {setTabMenu(undefined);}, [sessionId]);
   // The width the person dragged the border to (undefined: the default). It is kept as chosen and re-clamped into the current range, so a narrow terminal never loses it.
   const [preferred, setPreferred] = useState<number | undefined>(() => surfaces?.sidebarWidthStore?.get());
   const preferredRef = useRef(preferred); preferredRef.current = preferred;
@@ -303,17 +327,20 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   const requestRef = useRef(request); requestRef.current = request;
   useEffect(() => surfaces?.subscribeSidebar((mode, tab) => requestRef.current(mode, tab === undefined ? undefined : parseTabId(tab))), [surfaces]);
 
-  // The list page of the active tab (Changes or Usage): rebuilt when its data, the width or the actors change (items lose two cells to the selection marker).
+  // The list page of the active tab (Plan, Changes or Usage): rebuilt when its data, the width or the actors change (items lose two cells to the selection marker).
   const content = panelWidth - CONTENT_X;
   const nameOf = (id: string) => rolesRef.current[id]?.name ?? id;
+  const planActs = useMemo(() => panelVisible && tabs.active === 'plan' ? programme(acts) : [], [panelVisible, tabs.active, acts]);
+  const planStageAct = useMemo(() => panelVisible && tabs.active === 'plan' ? currentAct(layoutNow(), teamView) : -1, [panelVisible, tabs.active, acts, teamView, panelWidth, teamOwnersKey]);
   const changesData = useMemo(() => panelVisible && tabs.active === 'changes' ? input.changes() : [], [panelVisible, tabs.active, revision, sessionId]);
   const usageData = useMemo(() => panelVisible && tabs.active === 'usage' ? input.usage() : [], [panelVisible, tabs.active, revision, sessionId, roles]);
   const page = useMemo((): ListModel | undefined => {
     if (!panelVisible) return undefined;
-    if (tabs.active === 'changes') return changesModel(changesData, content - 2, {name: nameOf});
-    if (tabs.active === 'usage') return usageModel(usageData, content - 2);
+    if (tabs.active === 'plan') return planModel({acts: planActs, stageAct: planStageAct, title: graph?.planned ? graph.plan.title : undefined, name: nameOf}, content - MARKER);
+    if (tabs.active === 'changes') return changesModel(changesData, content - MARKER, {name: nameOf});
+    if (tabs.active === 'usage') return usageModel(usageData, content - MARKER);
     return undefined;
-  }, [panelVisible, tabs.active, changesData, usageData, content, roles]);
+  }, [panelVisible, tabs.active, planActs, planStageAct, graph, changesData, usageData, content, roles]);
   const pageRef = useRef(page); pageRef.current = page;
   const fullHeightRef = useRef(0);
   const bodyHeight = () => Math.max(0, fullHeightRef.current - HEADER_ROWS);
@@ -323,8 +350,28 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     if (id === 'team' || viewsRef.current[id] === view) return;
     const next = {...viewsRef.current, [id]: view}; viewsRef.current = next; setViews(next);
   };
-  /** What activating a list item does: a file opens its diff as a page, an actor opens its window. */
+  /** What activating a list item does: Plan items move the stage or open details/Programme, Changes opens a file diff, Usage opens an actor window. */
   const openItem = (id: string) => {
+    if (tabsRef.current.active === 'plan') {
+      if (id === PLAN_PROGRAMME_ID) {
+        if (overlay) setOverlay(false);
+        const here = currentAct(layoutNow(), teamViewRef.current);
+        surfaces?.openProgramme(here >= 0 ? here : undefined);
+        return;
+      }
+      if (id.startsWith(PLAN_ACT_PREFIX)) {
+        jump(Number(id.slice(PLAN_ACT_PREFIX.length)));
+        setHeaderHover(undefined);
+        setTabs(openTab(tabsRef.current, 'team'));
+        return;
+      }
+      if (id.startsWith(PLAN_TASK_PREFIX)) {
+        if (overlay) setOverlay(false);
+        surfaces?.openPlanTask(id.slice(PLAN_TASK_PREFIX.length));
+        return;
+      }
+      return;
+    }
     if (overlay) setOverlay(false);
     if (tabsRef.current.active === 'changes') {
       const change = changesData.find(item => item.path === id);
@@ -347,12 +394,29 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     if (!panelVisible) return false;
     if (key.tab) return false;
     if (key.ctrl || key.meta) return overlay;
+    if (tabMenuRef.current !== undefined) {
+      const step = stepTabMenuKey(tabMenuRef.current, {up: key.upArrow, down: key.downArrow, home: key.home, end: key.end, enter: key.return || typed === ' ', escape: key.escape, toggle: typed === '+'});
+      setTabMenu(step.menu);
+      if (step.choose) {setHeaderHover(undefined); setTabs(openTab(tabsRef.current, step.choose));}
+      return true;
+    }
+    // `+` opens the tab menu from any sidebar tab (except while Team's member picker is open).
+    if (typed === '+' && !(teamActive && teamViewRef.current.picker !== undefined)) {
+      setTabMenu(initialTabMenu(tabsRef.current)); return true;
+    }
     // Digits pick the Nth open tab, `w` closes the shown one (a tab always remains).
     if (/^[1-9]$/.test(typed) && Number(typed) <= tabsRef.current.open.length && !(teamActive && teamViewRef.current.picker !== undefined)) {
+      setHeaderHover(undefined);
       setTabs(activateTab(tabsRef.current, tabsRef.current.open[Number(typed) - 1]!)); return true;
     }
-    if (typed === 'w' && tabsRef.current.open.length > 1) {setTabs(closeTab(tabsRef.current, tabsRef.current.active)); return true;}
+    if (typed === 'w' && tabsRef.current.open.length > 1) {setHeaderHover(undefined); setTabs(closeTab(tabsRef.current, tabsRef.current.active)); return true;}
     if (!teamActive) {
+      if (tabsRef.current.active === 'plan' && typed === 'p') {
+        if (overlay) setOverlay(false);
+        const here = currentAct(layoutNow(), teamViewRef.current);
+        surfaces?.openProgramme(here >= 0 ? here : undefined);
+        return true;
+      }
       const model = pageRef.current;
       if (model) {
         const step = stepListKey(model, clampView(model, pageView(), bodyHeight()), bodyHeight(), {up: key.upArrow, down: key.downArrow, enter: key.return, escape: key.escape,
@@ -367,7 +431,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     if (!layout) return false;
     const mapped = {up: key.upArrow, down: key.downArrow, left: key.leftArrow, right: key.rightArrow, enter: key.return, escape: key.escape,
       pageUp: key.pageUp, pageDown: key.pageDown, home: key.home, end: key.end, programme: typed === 'p', actPrev: typed === '[', actNext: typed === ']', filter: typed === 'f',
-      space: typed === ' ', faster: typed === '+' || typed === '=', slower: typed === '-' || typed === '_'};
+      space: typed === ' ', faster: typed === '=', slower: typed === '-' || typed === '_'};
     const step = stepTeamKey(layout, teamViewRef.current, teamGeometryFor(layout, heightRef.current), mapped, Date.now());
     if (step.consumed) {applyTeam(step); return true;}
     if (overlay) return true;
@@ -383,9 +447,11 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   };
   const clearPageHover = () => {
     const id = tabsRef.current.active;
-    if (id !== 'team' && viewsRef.current[id].hovered !== undefined) setPageView({...viewsRef.current[id], hovered: undefined});
+    if (id !== 'team' && (viewsRef.current[id].hovered !== undefined || viewsRef.current[id].hoveredHead))
+      setPageView({...viewsRef.current[id], hovered: undefined, hoveredHead: undefined});
   };
-  const clearHovers = () => {if (headerHover) setHeaderHover(undefined); if (edgeHover) setEdgeHover(false); clearTeamHover(); clearPageHover();};
+  const clearHovers = () => {if (headerHoverRef.current) setHeaderHover(undefined); if (edgeHover) setEdgeHover(false); clearTeamHover(); clearPageHover();};
+  const currentHeader = () => tabHeader(tabsRef.current, content, headerHoverRef.current, undefined, undefined, undefined, {menuOpen: tabMenuRef.current !== undefined, planHint: planHintRef.current});
   /** Routes one mouse event; true when the sidebar took it. `busy` is a timeline or composer gesture in progress. */
   const handleMouse = (event: SgrMouseEvent, busy: boolean): boolean => {
     if (!panelVisible) {
@@ -414,6 +480,11 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     }
     const inside = event.x >= x0 && event.x < x0 + panelWidth && event.y < fullHeightRef.current;
     if (!inside) {
+      if (tabMenuRef.current !== undefined && event.action === 'press' && event.button === 0) {
+        setTabMenu(undefined);
+        if (overlay) return true;
+        return false;
+      }
       if (overlay) {if (event.action === 'press' && event.button === 0) closeOverlay(); return true;}
       if (event.action === 'move') clearHovers();
       return false;
@@ -426,6 +497,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     if (lx === 0 && !overlay) {
       if (event.action === 'move') {if (!edgeHover) {setEdgeHover(true); setHeaderHover(undefined); clearTeamHover(); clearPageHover();} return true;}
       if (event.action === 'press') {
+        if (tabMenuRef.current !== undefined) setTabMenu(undefined);
         setFocus('plan');
         const double = now - lastEdgeClick.current <= DOUBLE_CLICK_MS;
         lastEdgeClick.current = double ? 0 : now;
@@ -434,25 +506,51 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       return true;
     }
     if (edgeHover) setEdgeHover(false);
-    // The header bar: tabs, close marks, `+` and the toggle; the wheel cycles the tabs.
+    // The header bar: tabs, close marks, `+` menu button, optional plan hint and toggle; the wheel cycles the tabs.
     if (ly < HEADER_ROWS) {
-      const target = headerTargetAt(tabHeader(tabsRef.current, content, undefined), lx - CONTENT_X);
+      const target = headerTargetAt(currentHeader(), lx - CONTENT_X);
       if (event.action === 'move') {
         clearTeamHover(); clearPageHover();
-        if (!sameTarget(target, headerHover)) setHeaderHover(target);
+        if (tabMenuRef.current?.hovered !== undefined) setTabMenu({...tabMenuRef.current, hovered: undefined});
+        setHeaderHover(target);
         return true;
       }
-      if (event.action === 'wheel_up' || event.action === 'wheel_down') {setTabs(cycleTab(tabsRef.current, event.action === 'wheel_down' ? 1 : -1)); return true;}
+      if (event.action === 'wheel_up' || event.action === 'wheel_down') {
+        if (tabMenuRef.current !== undefined) setTabMenu(undefined);
+        setHeaderHover(undefined);
+        setTabs(cycleTab(tabsRef.current, event.action === 'wheel_down' ? 1 : -1));
+        return true;
+      }
       if (!overlay) setFocus('plan');
+      if (target?.kind === 'add') {
+        setTabMenu(tabMenuRef.current ? undefined : initialTabMenu(tabsRef.current));
+        return true;
+      }
+      if (tabMenuRef.current !== undefined) {
+        setTabMenu(undefined);
+        if (!target) return true;
+      }
       if (!target) return true;
       if (target.kind === 'toggle') toggleOff();
-      else if (target.kind === 'tab') setTabs(activateTab(tabsRef.current, target.id));
-      else if (target.kind === 'close') setTabs(closeTab(tabsRef.current, target.id));
-      else {const next = nextClosedTab(tabsRef.current); if (next) setTabs(openTab(tabsRef.current, next));}
+      else if (target.kind === 'hint') {setHeaderHover(undefined); setTabs(openTab(tabsRef.current, 'plan'));}
+      else if (target.kind === 'tab') {setHeaderHover(undefined); setTabs(activateTab(tabsRef.current, target.id));}
+      else if (target.kind === 'close') {setHeaderHover(undefined); setTabs(closeTab(tabsRef.current, target.id));}
       return true;
     }
-    if (headerHover) setHeaderHover(undefined);
+    if (headerHoverRef.current) setHeaderHover(undefined);
     const y = ly - HEADER_ROWS;
+    // The open `+` menu intercepts pointer events over the body: clicks outside the box close it without acting on the page below.
+    if (tabMenuRef.current !== undefined) {
+      const addX0 = currentHeader().regions.find(region => region.target.kind === 'add')?.x0 ?? 0;
+      const box = buildTabMenu(tabsRef.current, tabMenuRef.current, content, bodyHeight(), addX0);
+      if (box) {
+        const step = stepTabMenuMouse(tabMenuRef.current, box, {cx: lx - CONTENT_X, bodyY: y, action: event.action});
+        setTabMenu(step.menu);
+        if (step.choose) {setHeaderHover(undefined); setTabs(openTab(tabsRef.current, step.choose));}
+        if (event.action === 'press' && !overlay) setFocus('plan');
+        return true;
+      }
+    }
     if (!teamActive) {
       const model = pageRef.current;
       if (model) applyList(stepListMouse(model, clampView(model, pageView(), bodyHeight()), bodyHeight(), {x: lx, y, action: event.action}));
@@ -482,19 +580,27 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     const layout = teamActive ? teamLayoutFor() : undefined;
     const focused = overlay || focus === 'plan';
     const view = page ? clampView(page, pageView(), bodyRows) : emptyListView;
-    const deps = [tabs, headerHover, edgeHover, teamActive ? layout : page, teamActive ? teamView : view, panelWidth, height, focused, themeVersion, dragging, fades.signature()];
+    const deps = [tabs, headerHover, tabMenu, planHint?.done, planHint?.total, edgeHover, teamActive ? layout : page, teamActive ? teamView : view, panelWidth, height, focused, themeVersion, dragging, fades.signature()];
     const paint = (pulseMs?: number): SideSegment[][] => {
       const focusLevel = fades.level('focus');
       const frame = {width: panelWidth, hoveredEdge: edgeHover ? 'handle' as const : undefined, accent: dragging, level: focusLevel};
-      const header = tabHeader(tabs, content, headerHover, focused, fades.level, focusLevel);
+      const header = tabHeader(tabs, content, headerHover, focused, fades.level, focusLevel, {menuOpen: tabMenu !== undefined, planHint});
       const head = [sideLine(frame, header.strip), sideLine(frame, header.rule)];
       if (height <= HEADER_ROWS) return head.slice(0, height);
+      let body: SideSegment[][];
       if (teamActive) {
         if (!layout) return head;
-        return [...head, ...paintTeam({layout, view: teamView, width: panelWidth, height: bodyRows, focused, dragging, hoveredEdge: edgeHover, focusLevel, label, stage: true, fade: fades.level,
-          ownerColor: id => id === AUTOMA_OWNER ? palette.automa : ownerColor(id, rolesRef.current), ...(pulseMs !== undefined ? {pulseMs} : {})})];
+        body = paintTeam({layout, view: teamView, width: panelWidth, height: bodyRows, focused, dragging, hoveredEdge: edgeHover, focusLevel, label, stage: true, fade: fades.level,
+          ownerColor: id => id === AUTOMA_OWNER ? palette.automa : ownerColor(id, rolesRef.current), ...(pulseMs !== undefined ? {pulseMs} : {})});
+      } else {
+        body = (page ? paintList(page, view, content, bodyRows, focused) : []).map(line => sideLine(frame, line));
       }
-      return [...head, ...(page ? paintList(page, view, content, bodyRows, focused) : []).map(line => sideLine(frame, line))];
+      if (tabMenu !== undefined) {
+        const addX0 = header.regions.find(region => region.target.kind === 'add')?.x0 ?? 0;
+        const box = buildTabMenu(tabs, tabMenu, content, bodyRows, addX0);
+        if (box) body = overlayTabMenu(body, box, panelWidth, CONTENT_X);
+      }
+      return [...head, ...body];
     };
     if (!paintCache.current || !shallow(paintCache.current.deps, deps)) paintCache.current = {deps, lines: paint()};
     const lines = paintCache.current.lines;

@@ -100,12 +100,22 @@ export function createPlanPages(deps: PlanPageDeps) {
       description: `${p.done}/${p.total}` + (p.failed ? ` · ${p.failed} failed` : '') + ' · ' + act.status};
   };
 
+  /** Opens the detail page of a task (delegation detail for unplanned work, else the plan node's page); Esc runs `backTo`. */
+  const openTask = async (nodeId: string, backTo: () => Promise<void> = async () => {}): Promise<boolean> => {
+    const {graph, model} = current();
+    const task = programme(model).flatMap(act => act.tasks).find(item => item.id === nodeId);
+    const node = graph?.plan.nodes.find(item => item.id === nodeId);
+    if (task?.delegation && await tasks.openDelegation(task.delegation, backTo)) return true;
+    if (graph && node) {await openDetail(graph.plan, node, backTo); return true;}
+    return false;
+  };
+
   /**
    * The Programme page: every act with its tasks, the act the stage shows marked (`here`, else the act of the newest event), and the plans of earlier sessions to
    * re-activate at the bottom.
    */
   const openProgramme = async (here?: number): Promise<void> => {
-    const {graph, model} = current();
+    const {model} = current();
     const acts = programme(model), shown = here ?? actIndexAt(model, model.events.length - 1);
     const earlier = (await board.projectPlans().catch(() => [])).filter(header => !header.current && header.status !== 'abandoned');
     const items: PickerItem[] = acts.flatMap(act => [actRow(act, acts.length, shown), ...act.tasks.map(taskRow)]);
@@ -123,10 +133,7 @@ export function createPlanPages(deps: PlanPageDeps) {
           return {};
         }
         if (id.startsWith(TASK)) {
-          const nodeId = id.slice(TASK.length), task = acts.flatMap(act => act.tasks).find(item => item.id === nodeId);
-          const node = graph?.plan.nodes.find(item => item.id === nodeId);
-          if (task?.delegation && await tasks.openDelegation(task.delegation, back)) return {};
-          if (graph && node) {await openDetail(graph.plan, node, back); return {};}
+          if (await openTask(id.slice(TASK.length), back)) return {};
           return {message: 'That task no longer exists.', kind: 'command_error' as const};
         }
         if (id.startsWith(ADOPT)) {
@@ -139,8 +146,9 @@ export function createPlanPages(deps: PlanPageDeps) {
       });
   };
   surfaces.programmeOpener = openProgramme;
+  surfaces.planTaskOpener = nodeId => openTask(nodeId);
 
-  return {openProgramme, openDetail};
+  return {openProgramme, openDetail, openTask};
 }
 export type PlanPages = ReturnType<typeof createPlanPages>;
 
