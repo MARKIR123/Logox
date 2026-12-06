@@ -1,10 +1,10 @@
 /**
  * Reusable rounded-corner card renderer (`╭ ╮ ╰ ╯`) for scrollable card lists in the panels layer.
- * Every card is `CARD_HEIGHT` (5) rows tall and exactly `width` display cells wide. Unread cards draw their frame in the
- * Anamnesis identity colour (`palette.anamnesis`) with bold `NEW!` in the top-right corner; read cards use the muted border
- * colour. Selection follows the pickers (`panels/picker.tsx`): a `❯` cursor, title and whole border in `palette.accent`
- * (selection wins over unread on the border while `NEW!` keeps `palette.anamnesis`), never a background. Hover keeps the
- * hover colour on the border. Switches are instant (no fade).
+ * Every card is `CARD_HEIGHT` (5) rows tall and exactly `width` display cells wide. The border means selection only: muted,
+ * or `palette.accent` with a `❯` cursor and an accent title when selected (as in the pickers, `panels/picker.tsx`), never a
+ * background. Unread is told by a bold `NEW!` in the top-right corner in the Anamnesis identity colour (`palette.anamnesis`),
+ * never by the border: in most shipped themes that colour is a tint of the accent and would read as selection. Hover keeps
+ * the hover colour on the border. Switches are instant (no fade).
  */
 import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
@@ -22,7 +22,7 @@ export interface CardFrameInput {
   readonly unread?: boolean;
   readonly selected?: boolean;
   readonly hovered?: boolean;
-  /** Colour used for an unread frame and its `NEW!` corner badge (defaults to `palette.anamnesis`). */
+  /** Colour of the unread `NEW!` corner badge (defaults to `palette.anamnesis`); the border never shows unread. */
   readonly unreadColor?: string;
   /** Hover highlight colour (defaults to `palette.accent`). */
   readonly hoverColor?: string;
@@ -43,7 +43,7 @@ export function roundedCard(input: CardFrameInput): Seg[][] {
   const selected = Boolean(input.selected);
   const hovered = Boolean(input.hovered);
 
-  const borderColor = hovered ? hoverColor : selected ? palette.accent : unread ? unreadColor : palette.borderMuted;
+  const borderColor = hovered ? hoverColor : selected ? palette.accent : palette.borderMuted;
   const borderBold = hovered;
 
   // Top border: unread cards carry ` NEW! ` in the top-right corner when there is room.

@@ -157,10 +157,10 @@ test('rounded card frame covers all four states (plain, selected, unread, select
   assert.ok(selected[1]!.some(seg => seg.text.startsWith('run-fast') && seg.color === palette.accent && seg.bold === true));
   assert.ok(selected.flat().every(seg => !seg.bg));
 
-  // 3. Unread (unselected): whole border and NEW! in palette.anamnesis, no ❯, no bg.
+  // 3. Unread (unselected): muted border (the border means selection only), NEW! in palette.anamnesis, no ❯, no bg.
   assert.match(textOf(unread), /^╭─+ NEW! ─╮/m);
   assert.ok(!textOf(unread).includes('❯'));
-  assert.ok(borderSegs(unread).every(seg => seg.color === palette.anamnesis), 'unread whole border uses palette.anamnesis');
+  assert.ok(borderSegs(unread).every(seg => seg.color === palette.borderMuted), 'unread border stays muted; only NEW! marks it');
   assert.equal(unread[0]![1]!.text, ' NEW! ');
   assert.equal(unread[0]![1]!.color, palette.anamnesis);
   assert.ok(unread.flat().every(seg => !seg.bg));
