@@ -10,7 +10,6 @@ import type {
   AnamnesisControlId, AnamnesisData, AnamnesisMemoryFilter, AnamnesisMemoryItem,
   AnamnesisOverview, AnamnesisOverviewCostBucket, AnamnesisSkillFilter, AnamnesisSkillItem, AnamnesisTabId,
 } from '../../runtime/anamnesis-view.js';
-import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
@@ -610,29 +609,25 @@ export function anamnesisLayout(input: {
     if (selIndex < scroll) scroll = selIndex;
     if (selIndex >= scroll + listHeight) scroll = selIndex - listHeight + 1;
     nextScroll.controls = scroll;
-    const selectedBg = mixHex(hoverColor, palette.bg, 0.12);
-
     controls.slice(scroll, scroll + listHeight).forEach((rowItem, offset) => {
       const idx = scroll + offset, rowY = listTop + offset;
       const isSelected = idx === selIndex;
       const region: Region = {y: rowY, x0: padding, x1: padding + columns};
       const isHovered = !confirm && inRegion(pointer, region);
-      const bg = isSelected ? selectedBg : undefined;
-      const withBg = (seg: Seg): Seg => bg ? {...seg, bg} : seg;
       const marker = isSelected ? '❯ ' : '  ';
       const labelText = rowItem.label;
       const valueMax = Math.max(0, columns - 2 - stringWidth(labelText) - 2);
       const valueText = valueMax > 0 ? clipLine(rowItem.value, valueMax) : '';
       const gap = Math.max(1, columns - 2 - stringWidth(labelText) - stringWidth(valueText));
-      const labelColor = isHovered ? hoverColor : isSelected ? palette.strong : palette.fg;
+      const labelColor = isSelected ? palette.accent : isHovered ? hoverColor : palette.fg;
       const valueColor = rowItem.warning ? palette.warning : palette.muted;
       rows.push([
-        {text: ' '.repeat(padding), color: palette.fg, ...(bg ? {bg} : {})},
-        withBg({text: marker, color: isHovered ? hoverColor : palette.accent, bold: isSelected}),
-        withBg({text: labelText, color: labelColor, bold: isSelected || isHovered}),
-        withBg({text: ' '.repeat(gap), color: palette.fg}),
-        ...(valueText ? [withBg({text: valueText, color: valueColor})] : []),
-        {text: ' '.repeat(padding), color: palette.fg, ...(bg ? {bg} : {})},
+        {text: ' '.repeat(padding), color: palette.fg},
+        {text: marker, color: palette.accent, bold: isSelected},
+        {text: labelText, color: labelColor, bold: isSelected || isHovered},
+        {text: ' '.repeat(gap), color: palette.fg},
+        ...(valueText ? [{text: valueText, color: valueColor}] : []),
+        {text: ' '.repeat(padding), color: palette.fg},
       ]);
       if (!confirm) hits.push({region, command: {kind: 'open', index: idx}});
     });

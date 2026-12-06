@@ -12,6 +12,7 @@ import type {ReadNotice} from '../src/runtime/notices.js';
 import type {AnamnesisData} from '../src/runtime/anamnesis-view.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {anamnesisLayout, initialAnamnesisState, stepAnamnesis} from '../src/tui/panels/anamnesis-layout.js';
+import {roundedCard, roundedGroupCard} from '../src/tui/panels/card-frame.js';
 
 const priceConfig = {
   models: {
@@ -221,4 +222,15 @@ test('Overview tab renders four rounded group cards and clicking a figure opens 
   assert.equal(opened.state.tab, 'skills');
   assert.equal(opened.state.open?.id, 'run-fast');
   assert.deepEqual(opened.effect, {kind: 'markRead', itemKind: 'skill', id: 'run-fast'});
+});
+
+test('selection on cards follows the pickers: a cursor and the accent colour, never a background', () => {
+  const card = roundedCard({width: 40, title: 'run-fast', description: 'Run one test file', meta: 'techne · project', selected: true, unread: true});
+  assert.ok(card.flat().every(seg => !('bg' in seg) || seg.bg === undefined), 'no cell of a selected card has a background');
+  const title = card[1]!;
+  assert.ok(title.some(seg => seg.text === '❯ ' && seg.color === palette.accent));
+  assert.ok(title.some(seg => seg.text.startsWith('run-fast') && seg.color === palette.accent));
+  const group = roundedGroupCard({width: 40, title: 'Library', rows: [{label: 'Memories', value: '3', selected: true, interactive: true}, {label: 'Skills', value: '2'}]});
+  assert.ok(group.flat().every(seg => !('bg' in seg) || seg.bg === undefined), 'no cell of a group card has a background');
+  assert.ok(group[1]!.some(seg => seg.text === '❯ ' && seg.color === palette.accent));
 });
