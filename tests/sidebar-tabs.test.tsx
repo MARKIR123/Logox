@@ -24,6 +24,7 @@ import {changesModel, compact, emptyListView, paintList, stepListKey, stepListMo
 import {changeDetail, fileChanges} from '../src/tui/panels/changes-model.js';
 import {createTestApplication as createApplication} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
+import {usageEntries} from '../src/tui/app.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class TerminalInput extends PassThrough {
@@ -134,6 +135,20 @@ test('Usage lists the actors by tokens with cost, and compact numbers read well'
   assert.match(text(model.items[0]!.lines[0]), /^⊞ Techne +34k tok {2}USD 0\.4100$/);
   assert.match(text(model.items[0]!.lines[1]), /in 20k · out 14k · cached 8k · mock\/m/);
   assert.match(text(model.items[1]!.lines[0]), /~USD 0\.0500/, 'a partial price is marked');
+});
+
+test('Usage takes the own window figures of each actor, never the session totals every status also carries', () => {
+  const session = {input: 900_000, output: 300_000, cached: 9_000_000};
+  const own: Record<string, {input: number; output: number; cached: number; cost: number}> = {
+    logox: {input: 100_000, output: 20_000, cached: 1_000_000, cost: 0.1}, techne: {input: 500_000, output: 200_000, cached: 6_000_000, cost: 0.6},
+  };
+  const getStatus = (id: string) => ({ownerId: id, name: id, model: {provider: 'mock', model: 'm'}, effort: 'Unsupported', permission: 'default', state: 'Ready',
+    tokens: session.input + session.output, cost: 0.95, costCurrency: 'USD',
+    usage: {window: own[id] ?? {input: 0, output: 0, cached: 0}, session},
+    ...(own[id] ? {windowCost: {amount: own[id]!.cost, currency: 'USD'}} : {})}) as never;
+  const entries = usageEntries(getStatus, {logox: {symbol: '◈', name: 'Logox', color: '#fff'}, techne: {symbol: '⊞', name: 'Techne', color: '#fff'}, kalon: {symbol: '✧', name: 'Kalon', color: '#fff'}} as never);
+  assert.deepEqual(entries.map(entry => [entry.id, entry.input, entry.output, entry.cost?.amount]), [['logox', 100_000, 20_000, 0.1], ['techne', 500_000, 200_000, 0.6]],
+    'per-actor figures; an actor with no usage of its own is left out');
 });
 
 test('list pages scroll by wheel and keys, hover marks an item, a click opens it and Enter opens the selected one', () => {
@@ -267,7 +282,7 @@ test('tabs: /sidebar opens Changes and Usage, a click switches, the wheel over t
   try {
     const app = await f.open();
     const sample = (ownerId: string) => ({ownerId, name: ownerId === 'logox' ? 'Logox' : ownerId, state: 'ready', model: {provider: 'mock', model: 'm'},
-      usage: {window: {input: 0, output: 0, cached: 0}, session: {input: ownerId === 'logox' ? 1200 : 0, output: 300, cached: 0}}, cost: 0.02, costCurrency: 'USD'});
+      usage: {window: ownerId === 'logox' ? {input: 1200, output: 300, cached: 0} : {input: 0, output: 0, cached: 0}, session: {input: 1200, output: 300, cached: 0}}, cost: 0.02, costCurrency: 'USD', windowCost: {amount: 0.02, currency: 'USD'}});
     rig = await mount(app, 120, 34, {getStatus: sample});
     await waitFor(() => rig.screen(), screen => screen.includes('Ready when you are.'), {label: 'mounted'});
     await submit(rig, '/team');
@@ -324,7 +339,7 @@ test('the open tabs and the active tab are remembered across runs, and the Usage
     const file = join(f.root, 'home', '.logox', 'ui-preferences.json');
     await waitFor(() => readFile(file, 'utf8').catch(() => '{}'), raw => raw.includes('"sidebarActive": "usage"') || raw.includes('"sidebarActive":"usage"'), {label: 'saved to ui-preferences.json'});
     const second = await f.open('two');
-    const sample = (ownerId: string) => ({ownerId, name: ownerId, state: 'ready', usage: {window: {input: 0, output: 0, cached: 0}, session: {input: ownerId === 'logox' ? 900 : 0, output: 100, cached: 0}}});
+    const sample = (ownerId: string) => ({ownerId, name: ownerId, state: 'ready', usage: {window: ownerId === 'logox' ? {input: 900, output: 100, cached: 0} : {input: 0, output: 0, cached: 0}, session: {input: 900, output: 100, cached: 0}}});
     const windows: string[] = [];
     second.surfaces.subscribeWindow(id => windows.push(id));
     rig = await mount(second, 120, 34, {getStatus: sample});
@@ -332,7 +347,7 @@ test('the open tabs and the active tab are remembered across runs, and the Usage
     await submit(rig, '/sidebar show');
     await waitFor(() => rig.screen(), screen => /1k tok/.test(screen), {label: 'the second run starts on the remembered Usage tab'});
     assert.match(stripOf(rig), /Team ×  Usage ×/);
-    const row = rig.find('1k tok', rig.sidebarX);
+    const row = rig.find('in 900', rig.sidebarX); // the Director's item (its second line); the head line reads '1k tokens' too
     await rig.mouse('move', row.x, row.y);
     await rig.click(row.x, row.y);
     await waitFor(() => windows, list => list.includes('logox'), {label: 'a click on the Director opens its window'});

@@ -113,15 +113,16 @@ export interface AppProps {
   onClose(): Promise<void>;
 }
 /** Tokens and cost of the Director and every actor this session, for the sidebar's Usage tab. */
-function usageEntries(getStatus: AppProps['getStatus'], roles: ActorStyles): UsageEntry[] {
+export function usageEntries(getStatus: AppProps['getStatus'], roles: ActorStyles): UsageEntry[] {
   if (!getStatus) return [];
   const entries: UsageEntry[] = [];
   for (const id of new Set([DIRECTOR_ID, ...Object.keys(roles)])) {
     try {
-      const status = getStatus(id), role = roles[id], session = status.usage?.session;
-      if (!session) continue;
-      entries.push({id, name: role?.name ?? status.name, symbol: role?.symbol ?? '◇', color: role?.color, model: status.model?.model, input: session.input, output: session.output, cached: session.cached,
-        ...(status.cost !== undefined && status.costCurrency ? {cost: {amount: status.cost, currency: status.costCurrency, partial: Boolean(status.costPartial)}} : {})});
+      // Per actor: this window's own totals and cost (`usage.session` and `cost` are the whole session's, for the footer).
+      const status = getStatus(id), role = roles[id], own = status.usage?.window;
+      if (!own || !(own.input + own.output)) continue;
+      entries.push({id, name: role?.name ?? status.name, symbol: role?.symbol ?? '◇', color: role?.color, model: status.model?.model, input: own.input, output: own.output, cached: own.cached,
+        ...(status.windowCost ? {cost: {amount: status.windowCost.amount, currency: status.windowCost.currency, partial: Boolean(status.windowCost.partial)}} : {})});
     } catch {}
   }
   return entries;

@@ -72,6 +72,7 @@ export function stageStatus(options: StageStatusOptions, ownerId: string): Stage
   const windowTotals = totals(meter.usageRecords()), session = totals(sessionRecords);
   const subscriptions = options.subscriptions?.() ?? new Set<string>();
   const cost = costOf(sessionRecords, config, provider => subscriptions.has(provider));
+  const ownCost = costOf(meter.usageRecords(), config, provider => subscriptions.has(provider));
   const actor = actors.find(ownerId);
   const git = options.git?.();
   const hit = modelTable.resolve(selected.provider, selected.model, {catalogs: config.catalogs}), price = modelPrice(config, selected.provider, selected.model);
@@ -88,6 +89,7 @@ export function stageStatus(options: StageStatusOptions, ownerId: string): Stage
       ...(reading.categories ? {categories: reading.categories} : {})}} : {}),
     tokens: session.input + session.output, usage: {window: windowTotals, session},
     ...(cost ? {cost: cost.amount, costCurrency: cost.currency, ...(cost.partial ? {costPartial: true} : {})} : {}),
+    ...(ownCost ? {windowCost: {amount: ownCost.amount, currency: ownCost.currency, ...(ownCost.partial ? {partial: true} : {})}} : {}),
     ...(cache ? {cache} : {}), ...(git ? {git} : {}), session: sessionId, project: cwd};
 }
 /** Tokens and cost of one actor's window in this session (the /ensemble "This session" block). */

@@ -37,7 +37,10 @@ export interface StageStatus {
   /** Session total across all windows: fresh input plus output (cache reads excluded). */
   readonly tokens?: number;
   readonly usage?: {readonly window: TokenTotals; readonly session: TokenTotals};
+  /** Cost of the whole session (every window); the footer shows it. */
   readonly cost?: number;
+  /** Cost of this window alone (the Usage sidebar's per-actor figure). */
+  readonly windowCost?: {readonly amount: number; readonly currency: string; readonly partial?: boolean};
   readonly costCurrency?: string;
   /** True when some usage could not be priced or a cache rate fell back to the input rate. */
   readonly costPartial?: boolean;
