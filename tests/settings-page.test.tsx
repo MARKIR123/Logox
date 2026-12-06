@@ -278,5 +278,11 @@ test('the layout plan is the single source for drawing and hit regions', async (
     assert.deepEqual(cursor.map(hit => hit.command.kind), ['change', 'change', 'select'], 'narrow regions come before the row-wide one');
     assert.ok(cursor[0]!.region.x1 === cursor[0]!.region.x0 + 1 && cursor[1]!.region.x1 === 98, 'the arrows are one cell at the value block edges');
     assert.deepEqual(changedDrafts(items, {cursor: 'Bar |', animations: true, ghost: 1}), {cursor: 'Bar |'}, 'unchanged and unknown drafts are not changes');
+    // Selected rows use the picker style (❯ cursor and accent label, never a background).
+    const selectedRow = plan.rows.find(row => row.some(seg => seg.text === '❯ '))!;
+    assert.ok(selectedRow, 'selected row carries the ❯ cursor');
+    assert.ok(selectedRow.every(seg => !seg.bg), 'a selected settings row has no background');
+    assert.ok(selectedRow.some(seg => seg.text === '❯ ' && seg.color === palette.accent && seg.bold === true));
+    assert.ok(selectedRow.some(seg => seg.text === 'Theme' && seg.color === palette.accent && seg.bold === true));
   } finally {await f.close();}
 });

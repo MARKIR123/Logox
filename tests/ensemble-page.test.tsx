@@ -264,6 +264,10 @@ test('skills tree: the row under the pointer is highlighted without moving the s
     assert.notDeepEqual(colors(hovered, row), colors(plain, row), 'a hovered skill row is recoloured');
     assert.deepEqual(colors(hovered, row - 1), colors(plain, row - 1), 'other rows stay as they were');
     assert.equal(hovered.state.selected, 0);
+    const selected = plain.rows.find(segs => segs.some(seg => seg.text === '❯ '))!;
+    assert.ok(selected, 'selected tree row carries ❯');
+    assert.ok(selected.every(seg => !seg.bg), 'selected ensemble row has no background');
+    assert.ok(selected.some(seg => seg.text === '❯ ' && seg.color === palette.accent && seg.bold === true));
   } finally {await f.close();}
 });
 

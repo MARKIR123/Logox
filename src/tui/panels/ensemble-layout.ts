@@ -142,7 +142,7 @@ function mainContent(actor: EnsembleActor, columns: number, pad: number, home: s
     // `parts` is a list of wrapped rows of value segments; the first is aligned with the label.
     parts.forEach((value, index) => {
       const active = mark !== undefined && selected === mark;
-      const lead: Seg[] = [{text: index === 0 && hit ? (active ? '❯ ' : '  ') : '  ', color: actor.color, bold: true}, {text: (index === 0 ? label : '').padEnd(LABEL), color: palette.muted}];
+      const lead: Seg[] = [{text: index === 0 && hit ? (active ? '❯ ' : '  ') : '  ', color: palette.accent, bold: active}, {text: (index === 0 ? label : '').padEnd(LABEL), color: active ? palette.accent : palette.muted, bold: active}];
       if (index === 0 && mark !== undefined) actionable[mark] = lines.length;
       lines.push({segs: [margin, ...lead, ...value], ...(hit ? {hit} : {}), ...(active ? {selected: true} : {}), ...(hit ? {hover: true} : {})});
     });
@@ -169,8 +169,8 @@ function mainContent(actor: EnsembleActor, columns: number, pad: number, home: s
     const text = label + ' · ' + count, room = columns - 2;
     const gap = Math.max(1, room - stringWidth(text) - 1), active = selected === mark;
     actionable[mark] = lines.length;
-    lines.push({segs: [margin, {text: active ? '❯ ' : '  ', color: actor.color, bold: true}, {text: label, color: palette.fg, bold: active}, {text: ' · ' + count, color: palette.muted},
-      {text: ' '.repeat(gap), color: palette.fg}, {text: '›', color: active ? actor.color : palette.muted, bold: active}], hit: {kind: 'open', index: mark}, hover: true, ...(active ? {selected: true} : {})});
+    lines.push({segs: [margin, {text: active ? '❯ ' : '  ', color: palette.accent, bold: active}, {text: label, color: active ? palette.accent : palette.fg, bold: active}, {text: ' · ' + count, color: palette.muted},
+      {text: ' '.repeat(gap), color: palette.fg}, {text: '›', color: active ? palette.accent : palette.muted, bold: active}], hit: {kind: 'open', index: mark}, hover: true, ...(active ? {selected: true} : {})});
   };
   link('Tools', actor.tools.length, 1);
   link('Skills', actor.skills.length, 2);
@@ -206,15 +206,15 @@ function treeContent(actor: EnsembleActor, list: List, columns: number, pad: num
   const nameWidth = Math.min(Math.max(...rows.map(row => row.kind === 'leaf' ? stringWidth(indent(row.depth) + row.name) : 0), 8), Math.max(8, Math.floor(columns / 2) - 2));
   rows.forEach((row, index) => {
     const active = index === selected, flags = {hit: {kind: 'open', index} as EnsembleCommand, hover: true, ...(active ? {selected: true} : {})};
-    const lead: Seg = {text: active ? '❯ ' : '  ', color: actor.color, bold: true};
+    const lead: Seg = {text: active ? '❯ ' : '  ', color: palette.accent, bold: active};
     if (row.kind === 'folder') {
-      lines.push({segs: [margin, lead, {text: clipLine(indent(row.depth) + (row.open ? '▾ ' : '▸ ') + row.label, columns - 2), color: palette.fg, bold: active}, {text: ' · ' + row.count, color: palette.muted}], ...flags});
+      lines.push({segs: [margin, lead, {text: clipLine(indent(row.depth) + (row.open ? '▾ ' : '▸ ') + row.label, columns - 2), color: active ? palette.accent : palette.fg, bold: active}, {text: ' · ' + row.count, color: palette.muted}], ...flags});
       return;
     }
     const {item} = row, name = clipLine(indent(row.depth) + row.name, nameWidth), marks = item.marks;
     const room = columns - 2 - nameWidth - 2, markWidth = marks ? stringWidth(marks) + 2 : 0;
     const detail = room - markWidth >= 6 ? clipLine(item.detail, room - markWidth) : '';
-    lines.push({segs: [margin, lead, {text: name + ' '.repeat(Math.max(0, nameWidth - stringWidth(name))), color: item.dim ? palette.muted : palette.fg, bold: active},
+    lines.push({segs: [margin, lead, {text: name + ' '.repeat(Math.max(0, nameWidth - stringWidth(name))), color: active ? palette.accent : item.dim ? palette.muted : palette.fg, bold: active},
       ...(detail ? [{text: '  ' + detail + ' '.repeat(Math.max(0, room - markWidth - stringWidth(detail))), color: item.dim ? faint : palette.muted}] : []),
       ...(marks && (detail || room >= markWidth) ? [{text: '  ' + marks, color: faint}] : [])], ...flags});
   });
@@ -338,7 +338,6 @@ export function ensembleLayout(input: LayoutInput): EnsemblePlan {
 
   // Body rows and their hit regions.
   const bodyY = y + frame.bodyY + (showCrumbs ? 1 : 0), faint = faintColor();
-  const tinted = mixHex(color, palette.bg, 0.12);
   const rows: Seg[][] = [], hits: EnsembleHit[] = [];
   const tabs = tabsRow(data, tabIndex, width, y + 1, pointer);
   hits.push(...tabs.hits);
@@ -360,10 +359,6 @@ export function ensembleLayout(input: LayoutInput): EnsemblePlan {
     const rowY = bodyY + offset, hovered = line.hover === true && pointer !== null && pointer.y === rowY && !line.selected;
     let segs = line.segs;
     if (hovered) segs = segs.map(seg => seg.color === palette.fg || seg.color === palette.muted ? {...seg, color: hoverColor, bold: true} : seg);
-    if (line.selected) {
-      const used = segs.reduce((sum, seg) => sum + stringWidth(seg.text), 0);
-      segs = [...segs.map(seg => ({...seg, bg: tinted})), {text: ' '.repeat(Math.max(0, width - used)), color: palette.fg, bg: tinted}];
-    }
     rows.push([...segs]);
     if (line.hit) hits.push({region: {y: rowY, x0: 0, x1: width}, command: line.hit.kind === 'open' ? {...line.hit} : line.hit});
   });

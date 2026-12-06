@@ -2,7 +2,7 @@ import stringWidth from 'string-width';
 import type {ThemeRow} from '../../runtime/command-surface.js';
 import {legibilityReport, type LegibilityPair} from '../../config/theme-legibility.js';
 import {palette} from '../appearance/theme.js';
-import {faintColor, mixHex} from '../appearance/colors.js';
+import {faintColor} from '../appearance/colors.js';
 import {clipLine} from '../terminal/text.js';
 import type {Region} from '../terminal/mouse.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
@@ -94,7 +94,7 @@ export function themeLayout(input: {
   const bodyY = y + frame.bodyY;
   const mode: ThemeMode = columns >= themeTiers.wideColumns && body >= themeTiers.wideRows ? 'wide'
     : columns >= themeTiers.stackedColumns && body >= themeTiers.stackedRows ? 'stacked' : 'list';
-  const selected = normalizeSelection(themes, view.selected, current), faint = faintColor(), selectedBg = mixHex(palette.accent, palette.bg, 0.12);
+  const selected = normalizeSelection(themes, view.selected, current), faint = faintColor();
 
   // Geometry of the list column(s).
   const longest = Math.max(8, ...themes.map(theme => stringWidth(theme.name) + (theme.source === 'user' ? 7 : 0)));
@@ -113,18 +113,17 @@ export function themeLayout(input: {
   const listRow = (offset: number): SampleRow => {
     const index = scroll + offset, theme = themes[index];
     if (!theme) return fitRow([], listWidth);
-    const here = index === selected, saved = theme.name === current && !theme.unavailable, bg = here ? selectedBg : undefined;
-    const tint = (seg: Seg): Seg => bg ? {...seg, bg} : seg;
-    const segs: Seg[] = [tint({text: here ? '❯ ' : '  ', color: palette.accent, bold: true})];
+    const here = index === selected, saved = theme.name === current && !theme.unavailable;
+    const segs: Seg[] = [{text: here ? '❯ ' : '  ', color: palette.accent, bold: here}];
     if (theme.unavailable) {
-      segs.push(tint({text: theme.name, color: palette.muted, italic: true}), tint({text: ' ✗ ', color: palette.error}), tint({text: theme.unavailable, color: palette.error}));
-      return fitRow(segs, listWidth, bg);
+      segs.push({text: theme.name, color: palette.muted, italic: true}, {text: ' ✗ ', color: palette.error}, {text: theme.unavailable, color: palette.error});
+      return fitRow(segs, listWidth);
     }
-    segs.push(tint({text: theme.name, color: here ? palette.fg : palette.muted, bold: here}));
-    if (theme.source === 'user') segs.push(tint({text: ' · user', color: faint}));
+    segs.push({text: theme.name, color: here ? palette.accent : palette.muted, bold: here});
+    if (theme.source === 'user') segs.push({text: ' · user', color: faint});
     const used = segs.reduce((sum, seg) => sum + stringWidth(seg.text), 0);
-    if (saved) segs.push(tint({text: ' '.repeat(Math.max(1, listWidth - used - 1)), color: palette.fg}), tint({text: '✓', color: palette.success, bold: true}));
-    return fitRow(segs, listWidth, bg);
+    if (saved) segs.push({text: ' '.repeat(Math.max(1, listWidth - used - 1)), color: palette.fg}, {text: '✓', color: palette.success, bold: true});
+    return fitRow(segs, listWidth);
   };
   const listRegion = (offset: number, x0: number, x1: number, rowY: number) => {
     const index = scroll + offset, theme = themes[index];

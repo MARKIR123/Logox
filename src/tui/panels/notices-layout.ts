@@ -3,7 +3,7 @@
 // newest first; one notice per row, its clickable parts and its `×` as hit cells, the row itself selects.
 import {mainAction, type PersistentNotice} from '../../runtime/notices.js';
 import {palette} from '../appearance/theme.js';
-import {faintColor, mixHex} from '../appearance/colors.js';
+import {faintColor} from '../appearance/colors.js';
 import {clipLine} from '../terminal/text.js';
 import type {Pointer, Region} from '../terminal/mouse.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
@@ -33,7 +33,6 @@ export function noticesLayout(input: {notices: readonly PersistentNotice[]; view
   const padding = panePadding(width), columns = Math.max(1, width - 2 * padding), frame = panelRows(height);
   const listRows = Math.max(1, frame.bodyHeight), bodyY = y + frame.bodyY, faint = faintColor();
   const selected = Math.max(0, Math.min(notices.length - 1, view.selected));
-  const selectedBg = mixHex(hoverColor, palette.bg, 0.12);
 
   type Line = {readonly kind: 'group'; readonly text: string} | {readonly kind: 'entry'; readonly index: number};
   const lines: Line[] = [];
@@ -52,7 +51,7 @@ export function noticesLayout(input: {notices: readonly PersistentNotice[]; view
   lines.slice(scroll, scroll + listRows).forEach((line, offset) => {
     const rowY = bodyY + offset;
     if (line.kind === 'group') {rows.push([{text: ' '.repeat(padding), color: palette.fg}, {text: clipLine(line.text, columns), color: palette.muted, bold: true}]); return;}
-    const notice = notices[line.index]!, isSelected = line.index === selected, bg = isSelected ? selectedBg : undefined;
+    const notice = notices[line.index]!, isSelected = line.index === selected;
     // The row is the footer's row: parts and `×` come from the same plan, with room for the marker on the left.
     const room = Math.max(1, columns - 2);
     const first = noticeRow({top: notice, total: 1, width: room, hoverColor});
@@ -66,9 +65,12 @@ export function noticesLayout(input: {notices: readonly PersistentNotice[]; view
       hits.push({region: absolute, command: effect.kind === 'dismiss' ? {kind: 'dismiss', index: line.index}
         : {kind: 'open', index: line.index, ...(region.id.startsWith('part:') ? {part: Number(region.id.slice(5))} : {})}});
     }
-    const marker: Seg = {text: isSelected ? '❯ ' : '  ', color: hoverColor, bold: true, ...(bg ? {bg} : {})};
-    rows.push([{text: ' '.repeat(padding), color: palette.fg, ...(bg ? {bg} : {})}, marker,
-      ...plan.segments.map((segment): Seg => ({text: segment.text, color: segment.color ?? palette.fg, ...(segment.bold ? {bold: true} : {}), ...(segment.italic ? {italic: true} : {}), ...(segment.underline ? {underline: true} : {}), ...(bg ? {bg} : {})}))]);
+    const marker: Seg = {text: isSelected ? '❯ ' : '  ', color: palette.accent, bold: isSelected};
+    rows.push([{text: ' '.repeat(padding), color: palette.fg}, marker,
+      ...plan.segments.map((segment, segIndex): Seg => {
+        const promote = isSelected && !hovered && segment.color === palette.fg && segIndex <= 1 && !segment.underline;
+        return {text: segment.text, color: promote ? palette.accent : (segment.color ?? palette.fg), ...(segment.bold || promote ? {bold: true} : {}), ...(segment.italic ? {italic: true} : {}), ...(segment.underline ? {underline: true} : {})};
+      })]);
     hits.push({region: {y: rowY, x0: 0, x1: width}, command: {kind: 'select', index: line.index}});
   });
   if (!notices.length) rows.push([{text: ' '.repeat(padding), color: palette.fg}, {text: clipLine(EMPTY_TEXT, columns), color: faint, italic: true}]);

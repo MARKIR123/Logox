@@ -2,7 +2,7 @@ import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
 import type {SettingsItem, SettingsPageLink} from '../../runtime/command-surface.js';
 import {palette} from '../appearance/theme.js';
-import {faintColor, mixHex} from '../appearance/colors.js';
+import {faintColor} from '../appearance/colors.js';
 import {clipLine} from '../terminal/text.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
@@ -125,7 +125,7 @@ export function settingsLayout(input: {
   const dirty = items.filter(item => Object.hasOwn(view.drafts, item.key) && view.drafts[item.key] !== item.value).length;
   // One description row on a short page, two (wrapped) when the page is tall enough.
   const descriptionRows = frame.bodyHeight >= 12 ? 2 : frame.bodyHeight >= 4 ? 1 : 0, showDescription = descriptionRows > 0, listRows = Math.max(1, frame.bodyHeight - descriptionRows);
-  const bodyY = y + frame.bodyY, faint = faintColor(), selectedBg = mixHex(hoverColor, palette.bg, 0.12);
+  const bodyY = y + frame.bodyY, faint = faintColor();
   const hits: SettingsHit[] = [], rowWide: SettingsHit[] = [];
   // The description follows the row under the pointer (any row, the selected one too), else the selected row.
   const muted = view.hoverMuted && pointer && view.hoverMuted.x === pointer.x && view.hoverMuted.y === pointer.y;
@@ -147,18 +147,18 @@ export function settingsLayout(input: {
 
   const arrows = ARROWS_ALWAYS(columns);
   const rows: Seg[][] = [];
-  const pad = (text: string, bg?: string): Seg => ({text, color: palette.fg, ...(bg ? {bg} : {})});
+  const pad = (text: string): Seg => ({text, color: palette.fg});
   lines.slice(scroll, scroll + listRows).forEach((line, offset) => {
     const rowY = bodyY + offset;
     if (line.kind === 'group') {
       rows.push([pad(' '.repeat(padding)), {text: clipLine(line.text, columns), color: palette.muted, bold: true}]);
       return;
     }
-    const index = line.index, current = entries[index]!, isSelected = index === selected, bg = isSelected ? selectedBg : undefined;
+    const index = line.index, current = entries[index]!, isSelected = index === selected;
     if (pointer !== null && !muted && pointer.y === rowY && pointer.x >= 0 && pointer.x < width) hoverEntry = current;
     const rowHover = !isSelected && pointer !== null && pointer.y === rowY && pointer.x >= 0 && pointer.x < width;
-    const labelColor = isSelected ? palette.fg : rowHover ? hoverColor : palette.muted;
-    const marker: Seg = {text: isSelected ? '❯ ' : '  ', color: hoverColor, bold: true, ...(bg ? {bg} : {})};
+    const labelColor = isSelected ? palette.accent : rowHover ? hoverColor : palette.muted;
+    const marker: Seg = {text: isSelected ? '❯ ' : '  ', color: palette.accent, bold: isSelected};
     // Value block on the right.
     const value = entryValue(current, view.drafts);
     const segs: Seg[] = [];
@@ -170,15 +170,15 @@ export function settingsLayout(input: {
       const shown = current.value ? clipLine(current.value, Math.max(4, Math.floor(columns / 2))) + ' ' : '';
       valueWidth = stringWidth(shown) + 1;
       const region = regionFor(right - 1, right);
-      if (shown) segs.push({text: shown, color: isSelected ? palette.fg : palette.muted, ...(bg ? {bg} : {})});
-      segs.push({text: '›', color: isSelected ? hoverColor : over(region) ? hoverColor : palette.muted, bold: isSelected || over(region), ...(bg ? {bg} : {})});
+      if (shown) segs.push({text: shown, color: isSelected ? palette.fg : palette.muted});
+      segs.push({text: '›', color: isSelected ? hoverColor : over(region) ? hoverColor : palette.muted, bold: isSelected || over(region)});
     } else {
       const item = current.item!, dirtyRow = isDirty(current, view.drafts);
       const valueColor = dirtyRow ? palette.warning : palette.fg;
       if (item.kind === 'boolean') {
         valueWidth = 3;
         const region = regionFor(right - 3, right), hot = over(region);
-        segs.push({text: valueText(item, value!), color: hot ? hoverColor : dirtyRow ? palette.warning : isSelected ? hoverColor : palette.fg, bold: isSelected || hot, ...(bg ? {bg} : {})});
+        segs.push({text: valueText(item, value!), color: hot ? hoverColor : dirtyRow ? palette.warning : isSelected ? hoverColor : palette.fg, bold: isSelected || hot});
         hits.push({region, command: {kind: 'toggle', index}});
       } else if (item.kind === 'text') {
         const editing = isSelected && view.editing !== undefined;
@@ -188,7 +188,7 @@ export function settingsLayout(input: {
         const text = clipLine(shown, room);
         valueWidth = stringWidth(text);
         const region = regionFor(right - valueWidth, right);
-        segs.push({text, color: editing ? hoverColor : !raw ? faint : dirtyRow ? palette.warning : palette.fg, bold: isSelected, italic: !raw && !editing, ...(bg ? {bg} : {})});
+        segs.push({text, color: editing ? hoverColor : !raw ? faint : dirtyRow ? palette.warning : palette.fg, bold: isSelected, italic: !raw && !editing});
         hits.push({region, command: {kind: 'edit', index}});
       } else {
         const text = valueText(item, value!);
@@ -199,18 +199,18 @@ export function settingsLayout(input: {
         if (withArrows) {
           const dec = regionFor(x0, x0 + 1), inc = regionFor(right - 1, right);
           const hotDec = over(dec), hotInc = over(inc);
-          segs.push({text: '‹', color: hotDec ? hoverColor : isSelected ? hoverColor : palette.muted, bold: isSelected || hotDec, ...(bg ? {bg} : {})});
-          segs.push({text: ' ' + text + ' ', color: valueColor, bold: isSelected, ...(bg ? {bg} : {})});
-          segs.push({text: '›', color: hotInc ? hoverColor : isSelected ? hoverColor : palette.muted, bold: isSelected || hotInc, ...(bg ? {bg} : {})});
+          segs.push({text: '‹', color: hotDec ? hoverColor : isSelected ? hoverColor : palette.muted, bold: isSelected || hotDec});
+          segs.push({text: ' ' + text + ' ', color: valueColor, bold: isSelected});
+          segs.push({text: '›', color: hotInc ? hoverColor : isSelected ? hoverColor : palette.muted, bold: isSelected || hotInc});
           hits.push({region: dec, command: {kind: 'change', index, delta: -1}}, {region: inc, command: {kind: 'change', index, delta: 1}});
-        } else segs.push({text, color: valueColor, ...(bg ? {bg} : {})});
+        } else segs.push({text, color: valueColor});
       }
     }
     const labelRoom = Math.max(1, columns - 2 - valueWidth - 2);
     const label = clipLine(current.label, labelRoom);
     const gap = Math.max(1, columns - 2 - stringWidth(label) - valueWidth);
-    rows.push([pad(' '.repeat(padding), bg), marker, {text: label, color: labelColor, bold: isSelected || rowHover, ...(bg ? {bg} : {})}, pad(' '.repeat(gap), bg), ...segs,
-      pad(' '.repeat(padding), bg)]);
+    rows.push([pad(' '.repeat(padding)), marker, {text: label, color: labelColor, bold: isSelected || rowHover}, pad(' '.repeat(gap)), ...segs,
+      pad(' '.repeat(padding))]);
     rowWide.push({region: regionFor(0, width), command: current.kind === 'page' ? {kind: 'open', index} : {kind: 'select', index}});
   });
   while (rows.length < listRows) rows.push([pad(' ')]);

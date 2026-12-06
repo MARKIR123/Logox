@@ -402,6 +402,20 @@ test('the page and its sample use no colour literal: every colour comes from the
   }
 });
 
+test('a selected theme list row uses the ❯ cursor and accent colour with no background', () => {
+  const original = {...palette};
+  try {
+    applyThemePreset('logox-dark');
+    const plan = themeLayout({themes: themeListing(), current: 'logox-dark', view: {selected: 0, scroll: 0, sampleScroll: 0}, width: 44, height: 20, y: 0, saving: false, error: ''});
+    assert.equal(plan.mode, 'list');
+    const selectedRow = plan.rows.find(row => row.some(seg => seg.text === '❯ '))!;
+    assert.ok(selectedRow, 'selected theme row carries the ❯ cursor');
+    assert.ok(selectedRow.every(seg => !seg.bg), 'a selected theme row has no background');
+    assert.ok(selectedRow.some(seg => seg.text === '❯ ' && seg.color === palette.accent && seg.bold === true));
+    assert.ok(selectedRow.some(seg => seg.text === 'logox-dark' && seg.color === palette.accent && seg.bold === true));
+  } finally {applyTheme(original);}
+});
+
 test('/theme is in the command catalog and help', () => {
   const command = commandCatalog.find(entry => entry.name === 'theme');
   assert.ok(command && command.usage === '/theme' && command.argument === 'none' && command.description.length > 10);

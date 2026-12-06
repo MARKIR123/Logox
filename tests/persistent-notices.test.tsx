@@ -18,6 +18,8 @@ import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
 import {SettingsPage} from '../src/tui/panels/settings-page.js';
 import {settingsLayout} from '../src/tui/panels/settings-layout.js';
+import {noticesLayout} from '../src/tui/panels/notices-layout.js';
+import {palette} from '../src/tui/appearance/theme.js';
 import {noticeRow, clipWords} from '../src/tui/status/notice-line.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {settingsFixture} from './settings-fixture.js';
@@ -379,4 +381,16 @@ test('/settings mounted: moving the pointer onto a row changes the description, 
     assert.ok(!descriptionRows().replace(/\s+/g, ' ').includes(other.description.slice(0, 30)) || items[1]!.description === other.description, 'a key returns to the selected row');
     await move(0, 0);
   } finally {await act(async () => {instance?.unmount();}); await instance?.waitUntilExit(); input.destroy(); output.destroy(); await f.close();}
+});
+
+test('/notices selected row uses ❯ cursor and accent colour with no background', () => {
+  const notices: PersistentNotice[] = [
+    {id: 'n1', kind: 'read', sessionId: 's1', at: 1000, tone: 'info', parts: [{text: 'Harvested 14:20'}, {text: '1 memory', action: {kind: 'open-page', title: 'M', text: 'x'}}]},
+  ];
+  const plan = noticesLayout({notices, view: {selected: 0, scroll: 0}, width: 80, height: 12, y: 0, pointer: null, hoverColor: '#ff8800'});
+  const selectedRow = plan.rows.find(row => row.some(seg => seg.text === '❯ '))!;
+  assert.ok(selectedRow, 'selected notice row carries ❯');
+  assert.ok(selectedRow.every(seg => !seg.bg), 'selected notice row has no background');
+  assert.ok(selectedRow.some(seg => seg.text === '❯ ' && seg.color === palette.accent && seg.bold === true));
+  assert.ok(selectedRow.some(seg => seg.text === 'Harvested 14:20' && seg.color === palette.accent && seg.bold === true));
 });
