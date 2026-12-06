@@ -4,3 +4,6 @@ export const permissionModes = {
   auto: {colorToken: 'permissionAuto', description: 'Ordinary edits and dev commands run freely; risky actions go to the review model, dangerous ones to you.'},
   creative: {colorToken: 'permissionCreative', description: 'Everything runs without asking except dangerous actions, which are denied; no review model.'},
 } as const;
+
+/** The model's permission line when a headless run skips every check (`PermissionEngine.skipChecks`). */
+export const SKIPPED_PERMISSIONS_DESCRIPTION = 'unrestricted · This run is in a disposable sandbox: every tool call runs without checks or approval, system-level and destructive commands included.';

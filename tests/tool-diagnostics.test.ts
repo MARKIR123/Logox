@@ -50,16 +50,32 @@ test('WriteTool diagnostics: directory path error returns two-part context and f
   );
 });
 
-test('ShellTool diagnostics: command not found 127 returns two-part context and alternative prescription', () => {
-  const result = diagnoseToolError(
-    {id: '4', name: 'Shell', arguments: JSON.stringify({command: 'unknown-cli --flag'})},
-    {isError: true, text: 'Exit code: 127\nunknown-cli: command not found'}
-  );
-  assert.equal(result.isError, true);
-  assert.equal(
-    result.text,
-    'Command "unknown-cli" is not installed or not recognized in PATH. Use built-in tools (Read, Grep, or a Node.js script) instead of retrying the missing command.'
-  );
+const shellCall = (command: string) => ({id: '4', name: 'Shell', arguments: JSON.stringify({command})});
+
+test('ShellTool diagnostics: exit 127 keeps the output and names the command the shell reported, not the first word', () => {
+  const bash = diagnoseToolError(shellCall('cd /app && unknown-cli --flag'), {isError: true, text: 'Exit code: 127\n\nStderr:\nbash: line 1: unknown-cli: command not found'});
+  assert.equal(bash.isError, true);
+  assert.ok(bash.text.startsWith('Exit code: 127\n\nStderr:\nbash: line 1: unknown-cli: command not found\n\nHint: "unknown-cli" was not found on PATH.'), bash.text);
+  assert.doesNotMatch(bash.text, /"cd"/);
+  const dash = diagnoseToolError(shellCall('cd /app && python3 x.py'), {isError: true, text: 'Exit code: 127\n\nStderr:\n/bin/sh: 1: python3: not found'});
+  assert.match(dash.text, /Hint: "python3" was not found on PATH/);
+});
+
+test('ShellTool diagnostics: the command output is never replaced, and words in it do not trigger hints', () => {
+  for (const text of [
+    'Exit code: 1\nconnect to 127.0.0.1:8080 failed',
+    'Exit code: 1\nerror: timeout waiting for lock',
+    'Exit code: 2\ngcc: fatal error: no such file or directory: main.c',
+    'Exit code: 1\nfoo: command not found inside a script',
+  ]) {
+    const original = {isError: true, text};
+    assert.equal(diagnoseToolError(shellCall('make'), original), original, text);
+  }
+});
+
+test('ShellTool diagnostics: the runner timeout appends a hint after its own message', () => {
+  const result = diagnoseToolError(shellCall('make'), {isError: true, text: 'Command timed out after 5000ms'});
+  assert.match(result.text, /^Command timed out after 5000ms\n\nHint: the command hit its timeout/);
 });
 
 test('GrepTool diagnostics: 0 matches returns two-part context and regex broadening prescription', () => {
@@ -152,16 +168,7 @@ test('MCP diagnostics: direct mcp__ names reuse the same rules and unrelated err
   assert.equal(unrelated.text, 'Timeout 5000ms exceeded');
 });
 
-test('Shell ENOENT without a path argument names the path from the error, never the literal "target"', () => {
-  const named = diagnoseToolError(
-    {id: '9', name: 'Shell', arguments: JSON.stringify({command: 'node /tmp/scratch/motion-test.cjs'})},
-    {isError: true, text: "Exit code: 1\nError: ENOENT: no such file or directory, open '/tmp/scratch/motion-input.json'"},
-  );
-  assert.match(named.text, /File or path "\/tmp\/scratch\/motion-input\.json" does not exist/);
-  const unnamed = diagnoseToolError(
-    {id: '10', name: 'Shell', arguments: JSON.stringify({command: 'node motion-test.cjs'})},
-    {isError: true, text: 'Exit code: 1\nENOENT'},
-  );
-  assert.doesNotMatch(unnamed.text, /"target"/);
-  assert.match(unnamed.text, /does not exist\. Call Glob/);
+test('Shell ENOENT output stays the command output itself: the script already names the missing path', () => {
+  const original = {isError: true, text: "Exit code: 1\nError: ENOENT: no such file or directory, open '/tmp/scratch/motion-input.json'"};
+  assert.equal(diagnoseToolError({id: '9', name: 'Shell', arguments: JSON.stringify({command: 'node /tmp/scratch/motion-test.cjs'})}, original), original);
 });

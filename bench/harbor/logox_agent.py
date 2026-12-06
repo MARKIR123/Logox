@@ -1,0 +1,147 @@
+"""Harbor installed-agent adapter for LOGOX.
+
+Runs `logox -p` (headless mode, see src/headless.ts) inside a Harbor task container.
+The agent ships as one prebuilt tarball (bench/harbor/build-bundle.sh): Node 22 plus the
+installed package under /opt/logox, so a task image needs only tar and gzip, no network
+for the install.
+
+    harbor run -d terminal-bench@2.0 -a logox_agent:Logox -m deepseek/deepseek-flash \
+        --ak bundle=$HOME/logox-bench/logox-bundle.tar.gz
+
+The model is `<logox provider>/<model>`; the provider's key variable (DEEPSEEK_API_KEY for
+the built-in deepseek provider) is forwarded from the host environment.
+"""
+
+import json
+import os
+import shlex
+import tomllib
+from pathlib import Path
+from typing import override
+
+from harbor.agents.installed.base import BaseInstalledAgent, with_prompt_template
+from harbor.environments.base import BaseEnvironment
+from harbor.models.agent.context import AgentContext
+
+_REMOTE_BUNDLE = "/tmp/logox-bundle.tar.gz"
+_REMOTE_TASK = "/tmp/logox-task.md"
+_LOGS = "/logs/agent"
+_KEY_VARIABLES = ("DEEPSEEK_API_KEY",)
+# LOGOX stops this long before Harbor's agent timeout, leaving time to cancel, write its report and copy the session out.
+_TIMEOUT_MARGIN_SEC = 90
+
+_WRAPPER = """#!/bin/sh
+exec /opt/logox/bin/node /opt/logox/lib/node_modules/@kurios/logox/dist/src/cli.js "$@"
+"""
+
+
+class Logox(BaseInstalledAgent):
+    def __init__(self, *args, bundle: str | None = None, thinking: str = "auto",
+                 permission_mode: str = "creative", skip_permissions: bool | str = True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._bundle = Path(bundle or Path.home() / "logox-bench" / "logox-bundle.tar.gz").expanduser()
+        self._thinking = thinking
+        self._permission_mode = permission_mode
+        self._skip_permissions = str(skip_permissions).lower() not in ("false", "0", "no")
+
+    @staticmethod
+    @override
+    def name() -> str:
+        return "logox"
+
+    @override
+    def get_version_command(self) -> str | None:
+        return "/opt/logox/bin/node -p \"require('/opt/logox/lib/node_modules/@kurios/logox/package.json').version\""
+
+    @override
+    async def install(self, environment: BaseEnvironment) -> None:
+        if not self._bundle.is_file():
+            raise FileNotFoundError(f"LOGOX bundle not found: {self._bundle} (run bench/harbor/build-bundle.sh)")
+        await environment.upload_file(self._bundle, _REMOTE_BUNDLE)
+        wrapper = shlex.quote(_WRAPPER)
+        await self.exec_as_root(environment, command=(
+            f"tar -xzf {_REMOTE_BUNDLE} -C / && rm -f {_REMOTE_BUNDLE} && "
+            f"printf '%s' {wrapper} > /usr/local/bin/logox && chmod 755 /usr/local/bin/logox && "
+            "/opt/logox/bin/node --version"))
+
+    @override
+    async def configure(self, environment: BaseEnvironment) -> None:
+        provider, _, model = (self.model_name or "deepseek/deepseek-flash").partition("/")
+        config = "\n".join([
+            "[provider]",
+            f"name = {json.dumps(provider)}",
+            f"model = {json.dumps(model)}",
+            f"thinking_effort = {json.dumps(self._thinking)}",
+            "",
+            "# Idle memory work is not part of solving the task.",
+            "[anamnesis]",
+            "recap = false",
+            "dream = false",
+            "",
+        ])
+        await self.exec_as_agent(environment, command=(
+            'mkdir -p "$HOME/.logox" && '
+            f'printf "%s" {shlex.quote(config)} > "$HOME/.logox/config.toml" && '
+            "logox --install-profiles >/dev/null"))
+
+    @override
+    @with_prompt_template
+    async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
+        local_task = self.logs_dir / "task.md"
+        local_task.write_text(instruction, encoding="utf-8")
+        await environment.upload_file(local_task, _REMOTE_TASK)
+        env = {name: os.environ[name] for name in _KEY_VARIABLES if os.environ.get(name)}
+        # Stop LOGOX just before Harbor's own agent timeout: a killed `docker exec` leaves the process working inside the container
+        # while the verifier runs, and loses the usage report. Harbor hands the timeout only to its oracle agent, so read it from the task.
+        budget = self._agent_timeout_sec()
+        guard = f"--timeout {max(1.0, (budget - _TIMEOUT_MARGIN_SEC) / 60):.2f} " if budget else ""
+        # Exit 0 whatever LOGOX returns: the verifier judges the work, and the report must still be collected.
+        # LOGOX keeps its plans under `<project>/.logox/`: copied into the logs, then removed when the run created the folder, so the
+        # verifier sees the workspace as the task left it plus the agent's own work.
+        await self.exec_as_agent(environment, env=env, command=(
+            f"mkdir -p {_LOGS}; "
+            "[ -e .logox ] && had_logox=1 || had_logox=; "
+            f"logox --task-file {_REMOTE_TASK} --output json --verbose {guard}"
+            f"--permission-mode {shlex.quote(self._permission_mode)} "
+            # The task container is disposable, as for Claude Code's --dangerously-skip-permissions under Harbor.
+            f"{'--dangerously-skip-permissions ' if self._skip_permissions else ''}"
+            f"> {_LOGS}/logox.json 2> {_LOGS}/logox.stderr.log; "
+            f"echo $? > {_LOGS}/exit-code; "
+            f'cp -r "$HOME/.logox/projects" {_LOGS}/logox-projects 2>/dev/null; '
+            f'[ -d .logox ] && cp -r .logox {_LOGS}/project-logox 2>/dev/null; '
+            '[ -z "$had_logox" ] && rm -rf .logox; '
+            "exit 0"))
+
+    def _agent_timeout_sec(self) -> float | None:
+        """The trial's agent timeout as Harbor computes it: the override, else the task's `[agent] timeout_sec`, times the multiplier."""
+        try:
+            trial = json.loads((self.logs_dir.parent / "config.json").read_text(encoding="utf-8"))
+            agent = trial.get("agent") or {}
+            base = agent.get("override_timeout_sec")
+            if base is None:
+                task = trial["task"]
+                digest = str(task["ref"]).removeprefix("sha256:")
+                toml = Path.home() / ".cache" / "harbor" / "tasks" / "packages" / task["name"] / digest / "task.toml"
+                base = tomllib.loads(toml.read_text(encoding="utf-8"))["agent"]["timeout_sec"]
+            multiplier = trial.get("agent_timeout_multiplier") or trial.get("timeout_multiplier") or 1.0
+            seconds = float(base) * float(multiplier)
+            cap = agent.get("max_timeout_sec")
+            return min(seconds, float(cap)) if cap else seconds
+        except (OSError, KeyError, TypeError, ValueError):
+            self.logger.warning("LOGOX: agent timeout unknown; running without a self-timeout")
+            return None
+
+    @override
+    def populate_context_post_run(self, context: AgentContext) -> None:
+        report_path = self.logs_dir / "logox.json"
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8").strip().splitlines()[-1])
+        except (OSError, ValueError, IndexError):
+            return
+        usage = report.get("usage") or {}
+        context.n_input_tokens = usage.get("inputTokens")
+        context.n_cache_tokens = usage.get("cacheReadTokens")
+        context.n_output_tokens = usage.get("outputTokens")
+        context.cost_usd = usage.get("costUsd")
+        context.metadata = {**(context.metadata or {}), "logox_status": report.get("status"),
+                            "logox_actors": report.get("actors"), "logox_errors": report.get("errors")}

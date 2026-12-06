@@ -12,6 +12,8 @@ export {shellWords} from './shell.js';
 export const permissionModeSchema = z.enum(['default', 'auto', 'creative']);
 /** Mode used when neither the config nor the project file names one. */
 export const DEFAULT_PERMISSION_MODE: z.infer<typeof permissionModeSchema> = 'auto';
+/** The rule reason recorded for every call of a run whose permission checks are skipped (`PermissionEngine.skipChecks`). */
+export const SKIPPED_CHECKS_REASON = 'Permission checks are skipped for this headless run (--dangerously-skip-permissions).';
 export const permissionScopeSchema = z.enum(['session', 'project', 'user']);
 export const permissionDecisionSchema = z.enum(['allow', 'ask', 'deny']);
 export const permissionRuleSchema = z.strictObject({
@@ -276,7 +278,14 @@ export class PermissionEngine {
     if (!outside.length || !outside.every(path => isScratchpadPath(path, scratchpadDir))) return true;
     return target.paths.some(path => riskyPath(path, target.effect, this.root));
   }
+  /**
+   * Set only by a headless run given `--dangerously-skip-permissions` (a disposable sandbox such as a benchmark container): every call is
+   * allowed, forbidden and dangerous ones included. Held in memory for that run, never saved, never set by the TUI.
+   */
+  skipChecks = false;
+
   evaluate(target: PermissionTarget, sessionId?: string): {decision: 'allow' | 'deny' | 'ask' | 'review'; reason: string} {
+    if (this.skipChecks) return {decision: 'allow', reason: SKIPPED_CHECKS_REASON};
     const shell = target.command === undefined ? undefined : shellWords(target.command);
     const impact = target.command === undefined ? undefined : shellImpact(target.command, 0, this.root);
     if (impact?.kind === 'forbidden') return {decision: 'deny', reason: impact.reason};

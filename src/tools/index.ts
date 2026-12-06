@@ -936,7 +936,14 @@ export class Tools {
       if (name === 'Shell') {
         for (const word of shellWords(schemas.Shell.parse(parsed).command).words.slice(1)) {
           if (word.startsWith('-') || word.startsWith('$')) continue;
-          const original = resolve(this.cwd, word), canonical = await resolvedPath(original);
+          const original = resolve(this.cwd, word);
+          // A word the file system cannot even name (a script body, a long literal) is text, not a path: it neither fails the command
+          // nor joins the targets. Any other lookup error keeps failing closed below.
+          const canonical = await resolvedPath(original).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENAMETOOLONG' || error.code === 'EINVAL') return undefined;
+            throw error;
+          });
+          if (canonical === undefined) continue;
           if ([original, canonical].some(c => c.split(/[\\/]/).some(part => part.toLowerCase() === 'legacy'))) {
             throw new Error('Project conventions forbid reading or modifying legacy materials');
           }

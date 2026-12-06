@@ -44,6 +44,7 @@ export const HEADLESS_HELP =
   '  --output <text|json>           Headless output: the final reply (default) or one JSON object\n' +
   '  --verbose                      Headless progress lines on stderr: [mm:ss] <actor> · <title> · <status or tool>\n' +
   '  --permission-mode <mode>       Headless only: default, auto or creative for this run (not saved)\n' +
+  '  --dangerously-skip-permissions Headless only: allow every tool call without any check (disposable sandboxes such as benchmark containers)\n' +
   '  --timeout <minutes>            Headless only: cancel all work after this wall-clock time and exit 2 (a harness guard, not an agent limit)\n';
 
 export interface HeadlessIo {
@@ -71,14 +72,14 @@ export function isHeadlessArgv(argv: readonly string[]): boolean {
 
 interface HeadlessArgs {
   task: {kind: 'text'; text: string} | {kind: 'stdin'} | {kind: 'file'; path: string};
-  output: 'text' | 'json'; verbose: boolean; timeoutMs?: number; permissionMode?: ReturnType<typeof permissionModeSchema.parse>;
+  output: 'text' | 'json'; verbose: boolean; timeoutMs?: number; permissionMode?: ReturnType<typeof permissionModeSchema.parse>; skipPermissions: boolean;
   session?: string; resume: boolean; model?: string; provider?: string; baseUrl?: string; authFile?: string;
 }
 function parseHeadless(argv: readonly string[]): HeadlessArgs {
   const {values} = parseArgs({args: [...argv], options: {
     print: {type: 'string', short: 'p'}, 'task-file': {type: 'string'}, output: {type: 'string'}, verbose: {type: 'boolean'}, timeout: {type: 'string'},
     'permission-mode': {type: 'string'}, session: {type: 'string'}, resume: {type: 'boolean'}, model: {type: 'string'}, provider: {type: 'string'},
-    'base-url': {type: 'string'}, 'auth-file': {type: 'string'},
+    'base-url': {type: 'string'}, 'auth-file': {type: 'string'}, 'dangerously-skip-permissions': {type: 'boolean'},
   }});
   if (values.print !== undefined && values['task-file'] !== undefined) throw new Error('Use either -p/--print or --task-file, not both');
   if (values.print === undefined && values['task-file'] === undefined) throw new Error('A headless run needs -p/--print <task> or --task-file <path>');
@@ -95,7 +96,7 @@ function parseHeadless(argv: readonly string[]): HeadlessArgs {
   if (values.session !== undefined && !values.session.trim()) throw new Error('--session requires a valid session ID');
   const task = values['task-file'] !== undefined ? {kind: 'file' as const, path: values['task-file']}
     : values.print === '-' ? {kind: 'stdin' as const} : {kind: 'text' as const, text: values.print!};
-  return {task, output, verbose: values.verbose === true, ...(timeoutMs !== undefined ? {timeoutMs} : {}), ...(mode?.success ? {permissionMode: mode.data} : {}),
+  return {task, output, verbose: values.verbose === true, skipPermissions: values['dangerously-skip-permissions'] === true, ...(timeoutMs !== undefined ? {timeoutMs} : {}), ...(mode?.success ? {permissionMode: mode.data} : {}),
     ...(values.session ? {session: values.session} : {}), resume: values.resume === true, ...(values.model ? {model: values.model} : {}),
     ...(values.provider ? {provider: values.provider} : {}), ...(values['base-url'] ? {baseUrl: values['base-url']} : {}), ...(values['auth-file'] ? {authFile: values['auth-file']} : {})};
 }
@@ -149,7 +150,8 @@ export async function runHeadless(argv: readonly string[], io: HeadlessIo): Prom
   try {
     // Unlike the TUI, a headless run starts a fresh session unless `--session` or `--resume` says otherwise (the TUI reopens the project's latest one),
     // so two unattended runs in one project never share a conversation by accident.
-    app = await createApplication({cwd: io.cwd, config, env: io.env, anamnesis: {disabled: true},
+    // A run leaves the project as the task leaves it: no bulletin is seeded (an actor may still write one).
+    app = await createApplication({cwd: io.cwd, config, env: io.env, anamnesis: {disabled: true}, seedBulletin: false,
       ...(args.session ? {sessionId: args.session} : args.resume ? {resume: true} : {sessionId: randomUUID()}),
       ...(io.provider ? {provider: io.provider} : {}), ...(io.fetcher ? {fetcher: io.fetcher} : {}), ...(io.resourceOptions ? {resourceOptions: io.resourceOptions} : {}),
       ...(io.authPath ? {authPath: io.authPath} : {}), ...(io.outageDelaysMs ? {outageDelaysMs: io.outageDelaysMs} : {})});
@@ -167,6 +169,7 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   io.stderr('Session ' + session + '\n');
   // This run only: the mode is held by the engine in memory and never written (`setMode` is what saves). Notifications and bells are a terminal matter.
   if (args.permissionMode) app.permissions.mode = args.permissionMode;
+  if (args.skipPermissions) app.permissions.skipChecks = true;
   applyUiSettings({notify: 'off'});
   const baselineActivities = new Set(store.getSnapshot().activities.map(activity => activity.activityId));
   const ledger = await app.journal.load(session, DIRECTOR_ID);

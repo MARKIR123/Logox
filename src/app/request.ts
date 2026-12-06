@@ -30,7 +30,7 @@ import {PENDING_HANDOFF_HEADER, REVOCATION_RESTRICTION, TOOLS_RESTRICTED_RESULT}
 import {asksFor} from '../runtime/asks.js';
 import {createRuntimeContextMessage, type RuntimeContextMessage} from '../runtime/context-updates.js';
 import {isDirector} from '../runtime/director-id.js';
-import {permissionModes} from '../runtime/permission-mode.js';
+import {SKIPPED_PERMISSIONS_DESCRIPTION, permissionModes} from '../runtime/permission-mode.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import {storedMessage, type Journal} from '../store/journal.js';
 import {markInterruptedJobs} from '../tools/orchestration/AutomaTool/AutomaTool.js';
@@ -143,9 +143,8 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     const language = sessionLanguage(store.getSnapshot().messages
       .filter(message => message.role === 'user' && message.inputKind === 'human').map(message => message.text));
     const effective = environment.plan({model: model.provider + '/' + model.model,
-      effort: thinking.levels.length > 1 ? thinking.effort : 'unsupported', permission: permissions.mode + ' · ' +
-        permissionModes[permissions.mode].description +
-        '\nExplicit rules (still adjudicated per call): ' + permissionRules,
+      effort: thinking.levels.length > 1 ? thinking.effort : 'unsupported', permission: permissions.skipChecks ? SKIPPED_PERMISSIONS_DESCRIPTION
+        : permissions.mode + ' · ' + permissionModes[permissions.mode].description + '\nExplicit rules (still adjudicated per call): ' + permissionRules,
       directory: cwd, scratchpad: actorScratchpad,
       rules: environmentVersion(resources.prompt(policy).context), services: extensions.mcp.status().map(service => service.name + ':' + service.state).sort(),
       ...(language ? {language} : {}), ...(state.userName ? {userName: state.userName} : {})}, history);

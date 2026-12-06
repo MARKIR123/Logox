@@ -1,3 +1,4 @@
+import {accessSync, constants} from 'node:fs';
 import {z} from 'zod';
 import type {ToolResult} from '../types.js';
 import {ProcessStoppedError, autoBackgroundJob, runProcess, startBackgroundProcess, type JobMetadata, type StopSource} from '../process.js';
@@ -23,6 +24,12 @@ export type ShellArgs = z.infer<typeof shellSchema>;
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
+/** Bash where installed (models write bash: `<<<`, `&>`, `<(…)`, `[[ ]]`, `set -o pipefail`), else POSIX sh. Probed once per process. */
+let probedShell: string | undefined;
+export function unixShell(): string {
+  return probedShell ??= ['/bin/bash', '/usr/bin/bash'].find(path => {try {accessSync(path, constants.X_OK); return true;} catch {return false;}}) ?? '/bin/sh';
+}
+
 /** The result of a command stopped while the workspace audit ran, before it started: worded like any stopped command, with no output. */
 export function stoppedBeforeStart(by: StopSource, reason: string): ToolResult {
   if (by === 'system') return {text: reason, isError: true};
@@ -43,7 +50,7 @@ export async function executeShell(
   const command = args.command;
 
   const timeoutMs = args.timeout ?? DEFAULT_TIMEOUT_MS;
-  const executable = process.platform === 'win32' ? 'powershell.exe' : '/bin/sh';
+  const executable = process.platform === 'win32' ? 'powershell.exe' : unixShell();
   const shellArgs = process.platform === 'win32' ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command];
 
   if (args.run_in_background) {

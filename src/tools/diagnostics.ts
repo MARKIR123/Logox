@@ -51,7 +51,12 @@ export function diagnoseToolError(call: ToolCall, result: ToolResult): ToolResul
   const canonical = direct ? 'mcp' : canonicalToolName(call.name) ?? call.name;
   const handler = diagnosticHandlers[canonical];
 
-  // 1. Tool-specific diagnostic recipe
+  // 1. Tool-specific diagnostic recipe. A Shell result is the command's own output: the hint follows it, and no generic rewrite below
+  // ever replaces it (a compiler's "No such file or directory" is evidence, not a missing argument path).
+  if (canonical === 'Shell') {
+    const hint = handler?.(args, result.text);
+    return hint ? {...result, text: result.text.replace(/\s+$/, '') + '\n\n' + hint} : result;
+  }
   if (handler) {
     const prescription = handler(args, result.text);
     if (prescription) {

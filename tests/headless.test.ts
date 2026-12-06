@@ -131,6 +131,19 @@ test('a permission request that would ask is denied with the headless reason; --
   } finally {await rm(dir, {recursive: true, force: true});}
 });
 
+test('--dangerously-skip-permissions lets a default-mode write proceed unasked, tells the model, and seeds no bulletin', {timeout: 90000}, async () => {
+  const dir = await root();
+  try {
+    const file = join(dir, 'out.txt');
+    const allowed = writer(file), h = harness(dir, allowed.provider);
+    assert.equal(await runHeadless(['-p', 'write the file', '--permission-mode', 'default', '--dangerously-skip-permissions'], h.io), 0, h.stderr());
+    assert.equal(await readFile(file, 'utf8'), 'hello\n');
+    assert.ok(!allowed.requests.some(request => JSON.stringify(request.messages).includes(HEADLESS_DENIAL)), 'nothing was denied');
+    assert.ok(allowed.requests.some(request => JSON.stringify(request).includes('disposable sandbox')), 'the environment names the unrestricted run');
+    assert.equal(await exists(join(dir, '.logox', 'bulletin.md')), false, 'a headless run seeds no bulletin');
+  } finally {await rm(dir, {recursive: true, force: true});}
+});
+
 test('AskUserQuestion is answered with the headless text and the run goes on', {timeout: 60000}, async () => {
   const dir = await root();
   try {

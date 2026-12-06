@@ -94,6 +94,8 @@ export interface ApplicationOptions {
   editFile?: (path: string) => Promise<{readonly ok: boolean; readonly message: string}>;
   /** False for embedded adapters: no terminal onboarding, notifications or other TTY-only side effects. */
   interactive?: boolean;
+  /** False when nothing may appear in the project until an actor writes it (headless runs): the bulletin is then not seeded at startup. */
+  seedBulletin?: boolean;
 }
 export interface SessionApplicationOptions extends ApplicationOptions {
   sessionId: string;
@@ -193,7 +195,7 @@ export async function createSessionApplication(options: SessionApplicationOption
         model: policy.summary_model ?? taskModels.selection(identity).model};
     },
   });
-  void ensureProjectBulletin(cwd);
+  if (options.seedBulletin !== false) void ensureProjectBulletin(cwd);
   // Tasks, compaction, reload, a model save or a permission save each make the session busy; a switch of model or provider waits for idle.
   const busy = () => ensemble.isBusy() || !!state.compactTask || modelSelection.isSelecting() || !!state.reloadTask || !!state.permissionTask;
   const requireIdle = () => {if (busy()) throw new Error('Tasks are running. Please wait for completion or cancel before switching models or providers.');};

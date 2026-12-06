@@ -694,6 +694,7 @@ logox -p "整理 README" --verbose --timeout 30 2> progress.log
 | `--task-file <路径>` | 从文件读取任务（与 `-p` 二选一） |
 | `--output text\|json` | `text`（默认）：stdout 只有 Director 本次运行最后一轮的最终回复；`json`：stdout 只有一个 JSON 对象 |
 | `--permission-mode default\|auto\|creative` | 只对本次运行生效，不会写入保存的权限模式 |
+| `--dangerously-skip-permissions` | 跳过所有权限检查，危险和禁止的操作也直接执行。只对本次运行生效，仅用于一次性的沙箱（如测评容器），不要在真实项目里用 |
 | `--timeout <分钟>` | 可选，无默认值。到点后像 Esc / Ctrl+C 一样取消所有工作，等它们收尾，输出状态 `timeout` 并以 2 退出。它是外部的墙钟保险，不是智能体循环里的轮数或时间上限 |
 | `--verbose` | 进度写到 stderr，每个事件一行：`[mm:ss] <角色> · <标题> · <状态或工具名>`，绝不混入 stdout |
 | `--session <id>`、`--resume`、`--provider`、`--model`、`--base-url`、`--auth-file` | 与界面模式相同 |
@@ -701,6 +702,7 @@ logox -p "整理 README" --verbose --timeout 30 2> progress.log
 - **新会话**：不带 `--session` 和 `--resume` 时 headless 总是新建会话（界面模式会重开项目里最近的会话），所以同一项目里连续的两次运行互不污染。会话 ID 在启动时写到 stderr（`Session <id>`），`--output json` 时也是；会话照常保存在 `~/.logox/projects/<键>/`，`scripts/score-session.mjs`、`scripts/cache-report.mjs`、`scripts/automa-outcomes.mjs` 可以直接分析。
 - **何时结束**：Director 的这一轮已收尾，并且会话里没有任何角色的活动或 Automa 任务处于排队、运行或等待状态（连续约 150 ms 没有变化）。派给同伴或 Automa 的工作会等到汇报回来、Director 处理完才算完。
 - **没人能回答的交互**：需要询问用户的权限请求由权限引擎照常裁决，凡是会弹审批的一律拒绝，理由是 `Headless run: nobody can approve this. Use --permission-mode auto or creative to let it proceed.`；`AskUserQuestion` 等提问一律回答 `No user is available in this headless run. Decide yourself from the task and the code, and state your assumption.`；需要登录时立即失败（退出码 3，`No usable model: run logox interactively and /login first.`）。
+- **不往项目里预写文件**：headless 启动时不会创建 `.logox/bulletin.md`，只有角色主动写入时才会出现。
 - **Ctrl+C**（SIGINT）：取消、等待收尾、输出状态 `cancelled` 并以 2 退出；第二次 Ctrl+C 不再等待。
 
 | 退出码 | 含义 |
