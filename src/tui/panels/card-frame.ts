@@ -1,8 +1,10 @@
 /**
  * Reusable rounded-corner card renderer (`╭ ╮ ╰ ╯`) for scrollable card lists in the panels layer.
- * Every card is `CARD_HEIGHT` (5) rows tall and exactly `width` display cells wide. Unread cards draw their frame in a distinct
- * accent colour with bold `NEW!` in the top-right corner; read cards use the muted border colour. Switches are instant (no fade).
- * Selection follows the pickers (`panels/picker.tsx`): a `❯` cursor and the title in the accent colour, never a background.
+ * Every card is `CARD_HEIGHT` (5) rows tall and exactly `width` display cells wide. Unread cards draw their frame in the
+ * Anamnesis identity colour (`palette.anamnesis`) with bold `NEW!` in the top-right corner; read cards use the muted border
+ * colour. Selection follows the pickers (`panels/picker.tsx`): a `❯` cursor, title and whole border in `palette.accent`
+ * (selection wins over unread on the border while `NEW!` keeps `palette.anamnesis`), never a background. Hover keeps the
+ * hover colour on the border. Switches are instant (no fade).
  */
 import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
@@ -20,7 +22,7 @@ export interface CardFrameInput {
   readonly unread?: boolean;
   readonly selected?: boolean;
   readonly hovered?: boolean;
-  /** Accent colour used for an unread frame and its `NEW!` corner badge (defaults to `palette.accent`). */
+  /** Colour used for an unread frame and its `NEW!` corner badge (defaults to `palette.anamnesis`). */
   readonly unreadColor?: string;
   /** Hover highlight colour (defaults to `palette.accent`). */
   readonly hoverColor?: string;
@@ -35,13 +37,13 @@ function padCell(text: string, room: number): string {
 /** Draws one rounded-corner card as five exact-width styled segment rows. */
 export function roundedCard(input: CardFrameInput): Seg[][] {
   const width = Math.max(6, input.width);
-  const unreadColor = input.unreadColor ?? palette.accent;
+  const unreadColor = input.unreadColor ?? palette.anamnesis;
   const hoverColor = input.hoverColor ?? palette.accent;
   const unread = Boolean(input.unread);
   const selected = Boolean(input.selected);
   const hovered = Boolean(input.hovered);
 
-  const borderColor = hovered ? hoverColor : unread ? unreadColor : palette.borderMuted;
+  const borderColor = hovered ? hoverColor : selected ? palette.accent : unread ? unreadColor : palette.borderMuted;
   const borderBold = hovered;
 
   // Top border: unread cards carry ` NEW! ` in the top-right corner when there is room.
@@ -107,7 +109,8 @@ export function roundedGroupCard(input: {
 }): Seg[][] {
   const width = Math.max(8, input.width);
   const hoverColor = input.hoverColor ?? palette.accent;
-  const borderColor = palette.borderMuted;
+  const hasSelected = input.rows.some(row => row.selected);
+  const borderColor = hasSelected ? palette.accent : palette.borderMuted;
   const titleText = ' ' + safeText(input.title) + ' ';
   const maxTitle = Math.max(2, width - 4);
   const clippedTitle = clipLine(titleText, maxTitle);

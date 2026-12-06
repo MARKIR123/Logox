@@ -224,13 +224,21 @@ test('Overview tab renders four rounded group cards and clicking a figure opens 
   assert.deepEqual(opened.effect, {kind: 'markRead', itemKind: 'skill', id: 'run-fast'});
 });
 
-test('selection on cards follows the pickers: a cursor and the accent colour, never a background', () => {
+test('selection on cards follows the pickers: border, cursor and title in accent, NEW! in anamnesis colour, never a background', () => {
   const card = roundedCard({width: 40, title: 'run-fast', description: 'Run one test file', meta: 'techne · project', selected: true, unread: true});
   assert.ok(card.flat().every(seg => !('bg' in seg) || seg.bg === undefined), 'no cell of a selected card has a background');
+  assert.equal(card[0]![0]!.color, palette.accent, 'selected+unread top border uses accent');
+  assert.equal(card[0]![1]!.color, palette.anamnesis, 'NEW! stays palette.anamnesis');
+  assert.equal(card[4]![0]!.color, palette.accent, 'selected+unread bottom border uses accent');
   const title = card[1]!;
   assert.ok(title.some(seg => seg.text === '❯ ' && seg.color === palette.accent));
   assert.ok(title.some(seg => seg.text.startsWith('run-fast') && seg.color === palette.accent));
-  const group = roundedGroupCard({width: 40, title: 'Library', rows: [{label: 'Memories', value: '3', selected: true, interactive: true}, {label: 'Skills', value: '2'}]});
-  assert.ok(group.flat().every(seg => !('bg' in seg) || seg.bg === undefined), 'no cell of a group card has a background');
-  assert.ok(group[1]!.some(seg => seg.text === '❯ ' && seg.color === palette.accent));
+  const selectedGroup = roundedGroupCard({width: 40, title: 'Library', rows: [{label: 'Memories', value: '3', selected: true, interactive: true}, {label: 'Skills', value: '2'}]});
+  assert.ok(selectedGroup.flat().every(seg => !('bg' in seg) || seg.bg === undefined), 'no cell of a group card has a background');
+  assert.equal(selectedGroup[0]![0]!.color, palette.accent, 'selected group card top border uses accent');
+  assert.equal(selectedGroup[1]![0]!.color, palette.accent, 'selected group card side border uses accent');
+  assert.equal(selectedGroup.at(-1)![0]!.color, palette.accent, 'selected group card bottom border uses accent');
+  assert.ok(selectedGroup[1]!.some(seg => seg.text === '❯ ' && seg.color === palette.accent));
+  const plainGroup = roundedGroupCard({width: 40, title: 'Cost', rows: [{label: 'Total', value: '$0.00'}]});
+  assert.equal(plainGroup[0]![0]!.color, palette.borderMuted, 'unselected group card border uses borderMuted');
 });

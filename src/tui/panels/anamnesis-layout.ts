@@ -1,7 +1,7 @@
 /**
  * Pure layout and reducer for `/anamnesis`: four tabs (`Overview`, `Memory`, `Skills`, `Controls`), rounded-corner group cards for Overview,
- * rounded-corner item cards for Memory and learned Skills (with unread accent border + `NEW!`), full-text detail view on open, external
- * edit (`e`), delete/archive with inline confirmation (`d`), and promote/demote for learned skills (`p`).
+ * rounded-corner item cards for Memory and learned Skills (with unread Anamnesis border + `NEW!`, accent border + `❯` on selection),
+ * full-text detail view on open, external edit (`e`), delete/archive with inline confirmation (`d`), and promote/demote for learned skills (`p`).
  * Drawing and mouse hit-testing come from this one plan.
  */
 import stringWidth from 'string-width';
@@ -589,7 +589,7 @@ export function anamnesisLayout(input: {
           unread: items[i]!.unread,
           selected: i === selIndex,
           hovered: i === hoveredIndex,
-          unreadColor: palette.accent,
+          unreadColor: palette.anamnesis,
           hoverColor,
         });
         for (const rowSegs of card) renderedRows.push({segs: rowSegs, cardIndex: i});

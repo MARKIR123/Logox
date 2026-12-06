@@ -127,21 +127,56 @@ test('/anamnesis recap and dream start at once with a receipt, an unknown argume
   } finally {await f.close();}
 });
 
-test('rounded card frame uses ╭ ╮ ╰ ╯ with accent border + NEW! only for unread cards and muted border for read cards', () => {
-  const unread = roundedCard({width: 72, title: 'run-fast', description: 'Run a single test file quickly', meta: 'techne/testing · project · 2026-12-05 · 3 uses', unread: true, selected: false});
-  const read = roundedCard({width: 72, title: 'verify-migrations', description: 'Check rollback before changing schema', meta: 'logox/db · user · 2026-11-28 · 5 uses', unread: false, selected: false});
+test('rounded card frame covers all four states (plain, selected, unread, selected+unread) plus hover', () => {
+  const borderSegs = (card: ReturnType<typeof roundedCard>) => [
+    ...card[0]!.filter(seg => seg.text !== ' NEW! '),
+    card[1]![0]!, card[1]!.at(-1)!,
+    card[2]![0]!, card[2]!.at(-1)!,
+    card[3]![0]!, card[3]!.at(-1)!,
+    ...card[4]!,
+  ];
+  const base = {width: 72, title: 'run-fast', description: 'Run a single test file quickly', meta: 'techne/testing · project · 2026-12-05 · 3 uses'};
+  const plain = roundedCard({...base, unread: false, selected: false});
+  const selected = roundedCard({...base, unread: false, selected: true});
+  const unread = roundedCard({...base, unread: true, selected: false});
+  const both = roundedCard({...base, unread: true, selected: true});
+  const hovered = roundedCard({...base, unread: true, selected: false, hovered: true, hoverColor: '#ff8800'});
   const textOf = (card: typeof unread) => card.map(row => row.map(seg => seg.text).join('')).join('\n');
-  const unreadText = textOf(unread), readText = textOf(read);
-  assert.match(unreadText, /^╭─+ NEW! ─╮/m);
-  assert.match(unreadText, /^╰─+╯$/m);
-  assert.equal(unread[0]![0]!.color, palette.accent, 'unread top border uses accent color');
-  assert.equal(unread[0]![1]!.text, ' NEW! ');
-  assert.equal(unread[0]![1]!.color, palette.accent);
 
-  assert.match(readText, /^╭─+╮$/m);
-  assert.match(readText, /^╰─+╯$/m);
-  assert.ok(!readText.includes('NEW!'), 'read card never shows NEW!');
-  assert.equal(read[0]![0]!.color, palette.borderMuted, 'read border uses muted color');
+  // 1. Plain (read, unselected): muted border, no NEW!, no ❯, no bg.
+  assert.match(textOf(plain), /^╭─+╮$/m);
+  assert.match(textOf(plain), /^╰─+╯$/m);
+  assert.ok(!textOf(plain).includes('NEW!'), 'plain card never shows NEW!');
+  assert.ok(!textOf(plain).includes('❯'), 'plain card has no cursor');
+  assert.ok(borderSegs(plain).every(seg => seg.color === palette.borderMuted), 'plain border uses borderMuted');
+  assert.ok(plain.flat().every(seg => !seg.bg));
+
+  // 2. Selected (read): whole border, ❯ and title in palette.accent, no NEW!, no bg.
+  assert.ok(!textOf(selected).includes('NEW!'));
+  assert.ok(borderSegs(selected).every(seg => seg.color === palette.accent), 'selected whole border uses accent');
+  assert.ok(selected[1]!.some(seg => seg.text === '❯ ' && seg.color === palette.accent && seg.bold === true));
+  assert.ok(selected[1]!.some(seg => seg.text.startsWith('run-fast') && seg.color === palette.accent && seg.bold === true));
+  assert.ok(selected.flat().every(seg => !seg.bg));
+
+  // 3. Unread (unselected): whole border and NEW! in palette.anamnesis, no ❯, no bg.
+  assert.match(textOf(unread), /^╭─+ NEW! ─╮/m);
+  assert.ok(!textOf(unread).includes('❯'));
+  assert.ok(borderSegs(unread).every(seg => seg.color === palette.anamnesis), 'unread whole border uses palette.anamnesis');
+  assert.equal(unread[0]![1]!.text, ' NEW! ');
+  assert.equal(unread[0]![1]!.color, palette.anamnesis);
+  assert.ok(unread.flat().every(seg => !seg.bg));
+
+  // 4. Selected + unread: selection wins on whole border (accent), NEW! stays palette.anamnesis, ❯ and title accent, no bg.
+  assert.match(textOf(both), /^╭─+ NEW! ─╮/m);
+  assert.ok(borderSegs(both).every(seg => seg.color === palette.accent), 'selected+unread whole border uses accent');
+  assert.equal(both[0]![1]!.text, ' NEW! ');
+  assert.equal(both[0]![1]!.color, palette.anamnesis, 'NEW! stays palette.anamnesis when selected');
+  assert.ok(both[1]!.some(seg => seg.text === '❯ ' && seg.color === palette.accent && seg.bold === true));
+  assert.ok(both[1]!.some(seg => seg.text.startsWith('run-fast') && seg.color === palette.accent && seg.bold === true));
+  assert.ok(both.flat().every(seg => !seg.bg));
+
+  // 5. Hover keeps the hover colour on the border.
+  assert.ok(borderSegs(hovered).every(seg => seg.color === '#ff8800'), 'hovered border uses hoverColor');
 
   // Layout level: Skills tab renders one unread card and one read card with proper footer hints.
   const data: AnamnesisData = {

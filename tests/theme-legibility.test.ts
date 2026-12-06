@@ -118,3 +118,22 @@ test('abyss-lantern keeps its border legible and its user orange distinct from t
     assert.deepEqual(report.confusable.map(pair => pair.a + '≈' + pair.b + ' (' + pair.distance.toFixed(0) + '°)'), [], 'abyss-lantern confusable semantic colours');
   } finally {Object.assign(palette, original);}
 });
+
+test('every shipped theme keeps palette.anamnesis distinguishable from palette.accent', () => {
+  const original = {...palette};
+  try {
+    const failures: string[] = [];
+    for (const theme of listThemes().filter(item => item.source === 'shipped')) {
+      const tokens = applyThemePreset(theme.name);
+      const hueA = hueOf(tokens.accent), hueB = hueOf(tokens.anamnesis);
+      const confusable = confusablePairs(tokens, ['accent', 'anamnesis']);
+      const ratio = contrastRatio(tokens.accent, tokens.anamnesis);
+      const tooClose = hueA !== undefined && hueB !== undefined ? confusable.length > 0 : hueA === undefined && hueB === undefined;
+      if (tooClose && ratio < GRAPHIC_CONTRAST) {
+        const angle = confusable[0] ? confusable[0].distance.toFixed(1) + '°' : 'grey';
+        failures.push(`${theme.name}: accent ${tokens.accent} ≈ anamnesis ${tokens.anamnesis} (${angle}, contrast ${ratio.toFixed(2)})`);
+      }
+    }
+    assert.deepEqual(failures, [], 'shipped themes where palette.anamnesis is not distinguishable from palette.accent');
+  } finally {Object.assign(palette, original);}
+});
