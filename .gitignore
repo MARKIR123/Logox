@@ -19,3 +19,4 @@ evals/results/
 /docs/PROJECT-REPORT.md
 /.superpowers/
 /.playwright-mcp/
+__pycache__/
