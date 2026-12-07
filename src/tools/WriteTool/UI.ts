@@ -5,6 +5,7 @@ import {cardTitle, diffSummary, renderToolCard, summaryPiece, type ToolView} fro
 import {codeLines, diffLines} from '../../tui/timeline/tool-code.js';
 import {callArgs, stageText} from '../ui-format.js';
 import {lookupWrite} from './record.js';
+import {fileRunView} from '../ShellTool/UI.js';
 
 /** The diff of a Write that replaced a file whose previous text is known; undefined for a new file or an unknown record. */
 export function writeDiff(args: Record<string, unknown>, width?: number): ReturnType<typeof diffLines> | undefined {
@@ -40,6 +41,9 @@ export const UI: ToolUI = {
   render(context) {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
-    renderToolCard(context, {title: cardTitle(context, call), view: () => writeView(callArgs(call), context.builder.width)});
+    const args = callArgs(call);
+    const run = args.run, preview = () => writeView(args, context.builder.width);
+    renderToolCard(context, {title: cardTitle(context, call), handlesFailure: typeof run === 'string',
+      view: typeof run === 'string' ? result => fileRunView(preview, run, result, context.message.step?.state) : preview});
   },
 };

@@ -292,3 +292,25 @@ test('a background job that never ends keeps the run waiting until --timeout, wh
     assert.ok(report.durationMs < 30000);
   } finally {await rm(dir, {recursive: true, force: true, maxRetries: 20, retryDelay: 250});}
 });
+
+test('--timeout interrupts an active ShellJob wait none', {timeout: 60000}, async () => {
+  const dir = await root();
+  try {
+    let requestedWait = false;
+    const h = harness(dir, {respond: async request => {
+      const receipt = request.messages.find(message => message.role === 'tool' && message.name === 'Shell');
+      if (!receipt) return calls({name: 'Shell', arguments: {command: jobCommand('setInterval(()=>{},1000)'), run_in_background: true}});
+      assert.equal(requestedWait, false, 'the provider does not run again while the tool is waiting');
+      const id = /Background job (job-\d+)/.exec(receipt.text)?.[1];
+      assert.ok(id, receipt.text);
+      requestedWait = true;
+      return calls({name: 'ShellJob', arguments: {id, wait: 'none'}});
+    }});
+    assert.equal(await runHeadless(['-p', 'wait for the job', '--output', 'json', '--dangerously-skip-permissions', '--timeout', '0.1'], h.io), 2);
+    assert.equal(requestedWait, true);
+    const report = JSON.parse(h.stdout());
+    assert.equal(report.status, 'timeout');
+    assert.equal(report.actors.logox.toolCalls, 2);
+    assert.ok(report.durationMs < 30000);
+  } finally {await rm(dir, {recursive: true, force: true, maxRetries: 20, retryDelay: 250});}
+});

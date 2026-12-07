@@ -3,21 +3,7 @@
 import {readFile} from 'node:fs/promises';
 import {DIRECTOR_ID} from '../runtime/director-id.js';
 import {listBackgroundJobs, onBackgroundJobEvent, onBackgroundJobsChanged, stopBackgroundJob, type BackgroundJob, type BackgroundJobEvent} from '../tools/process.js';
-import {jobEndedNotice, jobStalledNotice, type JobNoticeFacts} from '../tools/ShellJobTool/prompt.js';
-
-/** Lines of output a notification carries, and the most characters they may take. */
-export const NOTICE_TAIL_LINES = 40;
-const NOTICE_TAIL_CHARS = 6000;
-const LINE_CHARS = 400;
-
-/** The last `count` non-empty lines of an output, each cut to a bounded length, the whole bounded too. */
-export function lastLines(output: string, count = NOTICE_TAIL_LINES, maxChars = NOTICE_TAIL_CHARS): string {
-  const lines = output.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').split(/\r?\n|\r/).map(line => line.trimEnd()).filter(line => line.trim());
-  const kept = lines.slice(-count).map(line => line.length > LINE_CHARS ? line.slice(0, LINE_CHARS - 1) + '…' : line);
-  let text = kept.join('\n');
-  if (text.length > maxChars) text = '…' + text.slice(-(maxChars - 1));
-  return text;
-}
+import {jobEndedNotice, jobStalledNotice, lastLines, type JobNoticeFacts} from '../tools/ShellJobTool/prompt.js';
 
 export type ShellJobState = 'running' | 'exited' | 'failed' | 'stopped';
 export interface ShellJobView {

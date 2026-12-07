@@ -260,9 +260,9 @@ export interface BackgroundJob {
   stopped: boolean;
   /** Whoever killed it (`ShellJob` stop, the user's Stop, session close) already knows: no exit notification. */
   suppressed: boolean;
-  /** The exit notification was delivered (or deliberately dropped); it is sent at most once. */
+  /** The exit event was handled by a waiter, routed to the runtime, or deliberately dropped. */
   notified: boolean;
-  /** The interactive-prompt notification was sent; it is sent at most once. */
+  /** An interactive stall was detected. It is reported at most once. */
   stalled: boolean;
   /** Output not yet returned to the model, bounded to its most recent bytes. */
   unread: string;
@@ -292,6 +292,7 @@ export const LOG_KEEP_BYTES = 5 * 1024 * 1024;
 export const backgroundTuning = {stallMs: 45_000, stallCheckMs: 5_000, forgetMs: 10 * 60_000};
 const backgroundJobs = new Map<string, BackgroundJob>();
 const listeners = new Map<string, Set<BackgroundJobListener>>();
+const waiters = new Map<BackgroundJob, Set<(kind: BackgroundJobEvent['kind']) => void>>();
 const changeListeners = new Set<() => void>();
 let backgroundCounter = 0;
 
@@ -306,13 +307,48 @@ export function onBackgroundJobEvent(sessionId: string | undefined, listener: Ba
   return () => {set.delete(listener); if (!set.size) listeners.delete(key);};
 }
 function emit(kind: BackgroundJobEvent['kind'], job: BackgroundJob): void {
+  const claimed = waiters.get(job);
+  if (claimed?.size) {
+    for (const receive of [...claimed]) receive(kind);
+    return;
+  }
+  if (job.suppressed) return;
   for (const listener of [...listeners.get(job.sessionId ?? '') ?? []]) try {listener({kind, job});} catch {}
 }
 
-function findBackgroundJob(id: string, sessionId?: string): BackgroundJob | undefined {
+export function findBackgroundJob(id: string, sessionId?: string): BackgroundJob | undefined {
   if (sessionId !== undefined) return backgroundJobs.get(scopeKey(sessionId, id));
   // Legacy callers without a session still address the job key they were given; a job id is unique case by case.
   return backgroundJobs.get(scopeKey(undefined, id)) ?? [...backgroundJobs.values()].find(job => job.id === id);
+}
+
+export type JobWaitResult = BackgroundJobEvent['kind'] | 'incoming message' | 'wait limit';
+
+/** Claim an exit or stall for a live wait, releasing the claim synchronously on every way out. */
+export function waitForBackgroundJob(job: BackgroundJob, limitMs?: number, signal?: AbortSignal, hasPendingInbox?: () => boolean): Promise<JobWaitResult> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    if (job.exitCode !== undefined) {resolve('exit'); return;}
+    if (hasPendingInbox?.()) {resolve('incoming message'); return;}
+
+    const claimed = waiters.get(job) ?? new Set<(kind: BackgroundJobEvent['kind']) => void>();
+    const cleanup = () => {
+      claimed.delete(settle);
+      if (!claimed.size) waiters.delete(job);
+      clearTimeout(limit);
+      clearInterval(inbox);
+      signal?.removeEventListener('abort', abort);
+    };
+    const settle = (reason: JobWaitResult) => {cleanup(); resolve(reason);};
+    const abort = () => {cleanup(); reject(signal?.reason);};
+    const limit = limitMs === undefined ? undefined : setTimeout(() => settle('wait limit'), limitMs);
+    const inbox = hasPendingInbox && setInterval(() => {
+      if (hasPendingInbox()) settle('incoming message');
+    }, 250);
+    claimed.add(settle);
+    waiters.set(job, claimed);
+    signal?.addEventListener('abort', abort, {once: true});
+  });
 }
 
 /** Every job of a session (running and recently finished), oldest first. */
@@ -379,7 +415,7 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     if (stallTimer) clearInterval(stallTimer);
     job.exitCode = code; job.endedAt = Date.now();
     setTimeout(() => {if (backgroundJobs.get(scopeKey(job.sessionId, job.id)) === job) {backgroundJobs.delete(scopeKey(job.sessionId, job.id)); changed();}}, backgroundTuning.forgetMs).unref?.();
-    if (!job.notified && !job.suppressed) {job.notified = true; emit('exit', job);}
+    if (!job.notified) {job.notified = true; emit('exit', job);}
     changed();
   };
   child.once('close', code => finish(code));

@@ -6,12 +6,14 @@ import {bytesOrMissing, type Snapshots} from '../snapshots.js';
 import {normalizeAliases} from '../aliases.js';
 import {decodeText, encodeText, type TextEncoding} from '../file-encoding.js';
 import {recordWrite} from './record.js';
+import {WRITE_EDIT_RUN_DESCRIPTION} from '../ShellTool/prompt.js';
 import {WRITE_OVERWRITE_DESCRIPTION, WRITE_LARGE_FILE_NOTICE, WRITE_LARGE_FILE_SAVED, WRITE_LARGE_FILE_BYTES, WRITE_LARGE_FILE_LINES} from './prompt.js';
 
 const writeArgs = z.strictObject({
   file_path: pathArg.describe('The absolute path to the file to write'),
   content: z.string().describe('The content to write to the file'),
   overwrite: z.boolean().optional().describe(WRITE_OVERWRITE_DESCRIPTION),
+  run: z.string().min(1).optional().describe(WRITE_EDIT_RUN_DESCRIPTION),
 });
 
 /** Deprecated alias: `path` is accepted during the migration window. */

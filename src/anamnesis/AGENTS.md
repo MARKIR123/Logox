@@ -48,4 +48,4 @@
 ## 6. Verification & Gaps
 - Fast run: `node --test dist/tests/anamnesis*.test.js dist/tests/stage-anamnesis.test.js dist/tests/cache-keepalive-budget.test.js`
 - Also: `node --test dist/tests/anamnesis-command.test.js` for the `/anamnesis` page (keyboard and mouse).
-- Not covered offline: the quality of real recaps and dreams, live provider behaviour with an effort on the binding, and whether a provider really reads the warm prefix for the fork (the fingerprints in `tests/anamnesis-harvest.test.ts` prove the bytes are unchanged, not that the cache hits). Model compaction (pending fold, Keep full context) is a later step of the cache-harvest design (`docs/development/designs/2026-11-27-cache-harvest-and-skill-curation.md`).
+- Not covered offline: the quality of real recaps and dreams, live provider behaviour with an effort on the binding, and whether a provider really reads the warm prefix for the fork (the fingerprints in `tests/anamnesis-harvest.test.ts` prove the bytes are unchanged, not that the cache hits). See [usage](../../docs/USAGE.md) for the pending fold and Keep full context controls.

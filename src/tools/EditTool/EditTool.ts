@@ -7,12 +7,14 @@ import {formatRanges, mergeRanges, type LineRange} from '../file-views.js';
 import {decodeText, encodeText, ENCODING_NAMES} from '../file-encoding.js';
 import {editNoMatchRanges, editUnseenError} from '../../prompts/runtime/file-changes.js';
 import {findFallback, type EditSpan} from './matchers.js';
+import {WRITE_EDIT_RUN_DESCRIPTION} from '../ShellTool/prompt.js';
 
 const editArgs = z.strictObject({
   file_path: pathArg.describe('The absolute path to the file to modify'),
   old_string: z.string().min(1).describe('The text to replace'),
   new_string: z.string().describe('The text to replace it with (must be different from old_string)'),
   replace_all: z.boolean().optional().describe('Replace all occurrences of old_string (default false)'),
+  run: z.string().min(1).optional().describe(WRITE_EDIT_RUN_DESCRIPTION),
 });
 
 /** Deprecated aliases: `path`, `old_text`, `new_text` are accepted during the migration window. */

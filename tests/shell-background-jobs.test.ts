@@ -7,11 +7,11 @@ import {RuntimeStore} from '../src/runtime/store.js';
 import {Ensemble} from '../src/actors/ensemble.js';
 import {Journal} from '../src/store/journal.js';
 import {executeShell, isSleep, shellSchema} from '../src/tools/ShellTool/ShellTool.js';
-import {executeShellJob} from '../src/tools/ShellJobTool/ShellJobTool.js';
-import {jobEndedNotice, jobStalledNotice} from '../src/tools/ShellJobTool/prompt.js';
+import {executeShellJob, shellJobSchema} from '../src/tools/ShellJobTool/ShellJobTool.js';
+import {jobEndedNotice, jobStalledNotice, lastLines} from '../src/tools/ShellJobTool/prompt.js';
 import {backgroundTuning, killBackgroundJobs, listBackgroundJobs, looksInteractive, onBackgroundJobEvent, startBackgroundProcess, stopBackgroundJob,
   type BackgroundJobEvent, type JobMetadata} from '../src/tools/process.js';
-import {createShellJobs, lastLines} from '../src/app/shell-jobs.js';
+import {createShellJobs} from '../src/app/shell-jobs.js';
 import {waitFor} from './wait-for.js';
 
 const node = process.platform === 'win32' ? `& '${process.execPath}'` : `'${process.execPath}'`;
@@ -34,6 +34,113 @@ const collect = (sessionId: string) => {
   const stop = onBackgroundJobEvent(sessionId, event => {events.push(event);});
   return {events, stop};
 };
+
+async function startGated(cwd: string, sessionId: string, output: string, logFile?: string) {
+  const script = `const fs = require('node:fs');\n${output}\n`
+    + `const timer = setInterval(() => {if (fs.existsSync('release')) {clearInterval(timer); process.exitCode = 0;}}, 20);`;
+  return startBackgroundProcess(process.execPath, ['-e', script], cwd, {...(logFile ? {logFile} : {}), sessionId}, 10);
+}
+
+test('ShellJob wait none blocks until exit, returns the last 40 lines and suppresses the routed notice', {timeout: 20_000}, async () => {
+  const f = await fixture(), session = 'wait-exit', logFile = join(f.cwd, 'job.log');
+  const notices: string[] = [];
+  const jobs = createShellJobs({sessionId: session, nameOf: id => id, closed: () => false,
+    deliverToTask: async () => false, notifyDirector: async text => {notices.push(text);}});
+  try {
+    const job = await startGated(f.cwd, session, `for (let i = 1; i <= 50; i++) console.log('row ' + i);`, logFile);
+    let returned = false;
+    const waiting = executeShellJob({id: job.id, wait: 'none'}, session).then(result => {returned = true; return result;});
+    await waitFor(() => job.tail, text => text.includes('row 50'), {label: 'job has printed its output'});
+    assert.equal(returned, false);
+    await writeFile(join(f.cwd, 'release'), '');
+    const result = await waiting;
+    assert.match(result.text, /exited with code 0\.\nRun time: \d+s/);
+    assert.ok(result.text.includes(logFile));
+    assert.match(result.text, /Last output:\nrow 11\n/);
+    assert.match(result.text, /row 50$/);
+    assert.deepEqual(notices, []);
+    assert.equal(jobs.undelivered(), 0);
+    assert.deepEqual(await executeShellJob({id: job.id, wait: true}, session), result, 'an ended job returns immediately');
+  } finally {jobs.dispose(); await f.cleanup(session);}
+});
+
+test('ShellJob wait limit returns the last 20 lines and releases the claim', {timeout: 20_000}, async () => {
+  const f = await fixture(), session = 'wait-limit', {events, stop} = collect(session);
+  try {
+    const job = await startGated(f.cwd, session, `for (let i = 1; i <= 25; i++) console.log('row ' + i);`);
+    await waitFor(() => job.tail, text => text.includes('row 25'), {label: 'job has printed its output'});
+    const result = await executeShellJob({id: job.id, wait: '40ms'}, session);
+    assert.match(result.text, /still running \(wait limit\)\.\nRun time: \d+s/);
+    assert.match(result.text, /Last output:\nrow 6\n/);
+    assert.equal(result.text.split('\n').filter(line => line.startsWith('row ')).length, 20);
+    await writeFile(join(f.cwd, 'release'), '');
+    await waitFor(() => events[0]?.kind, kind => kind === 'exit', {label: 'exit notice after wait limit'});
+  } finally {stop(); await f.cleanup(session);}
+});
+
+test('ShellJob wait returns on a pending actor message without taking it from the inbox', {timeout: 20_000}, async () => {
+  const f = await fixture(), session = 'wait-inbox';
+  const directory = await mkdtemp(join(tmpdir(), 'logox-jobs-j-'));
+  const job = await startGated(f.cwd, session, '');
+  const {events, stop} = collect(session);
+  let started!: () => void;
+  const ready = new Promise<void>(resolve => {started = resolve;});
+  let result = '', drained: readonly {text: string}[] = [];
+  const ensemble = new Ensemble(session, new RuntimeStore(), new Journal(directory), async (_prompt, context) => {
+    const waiting = executeShellJob({id: job.id, wait: 'none'}, session, context);
+    started();
+    result = (await waiting).text;
+    assert.equal(context.hasPendingInbox?.(), true);
+    drained = await context.drainInbox?.() ?? [];
+  });
+  try {
+    const handle = ensemble.dispatch('techne', 'wait for job');
+    await ready;
+    assert.equal(await ensemble.injectTaskMessage('techne', 'continue with the new input', 'runtime', 'New input'), true);
+    await handle.done;
+    assert.match(result, /still running \(incoming message\)/);
+    assert.match(drained[0]?.text ?? '', /continue with the new input/);
+    await writeFile(join(f.cwd, 'release'), '');
+    await waitFor(() => events[0]?.kind, kind => kind === 'exit', {label: 'exit notice after incoming message'});
+  } finally {stop(); await ensemble.close(); await f.cleanup(session); await rm(directory, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});}
+});
+
+test('aborting ShellJob wait leaves the process running and restores the exit notice', {timeout: 20_000}, async () => {
+  const f = await fixture(), session = 'wait-abort', {events, stop} = collect(session);
+  try {
+    const job = await startGated(f.cwd, session, '');
+    const controller = new AbortController();
+    const waiting = executeShellJob({id: job.id, wait: true}, session, {signal: controller.signal, hasPendingInbox: () => false});
+    controller.abort(new Error('wait cancelled by caller'));
+    await assert.rejects(waiting, /wait cancelled by caller/);
+    assert.equal(job.exitCode, undefined);
+    assert.ok(alive(job.pid));
+    await writeFile(join(f.cwd, 'release'), '');
+    await waitFor(() => events[0]?.kind, kind => kind === 'exit', {label: 'exit notice after cancellation'});
+  } finally {stop(); await f.cleanup(session);}
+});
+
+test('ShellJob wait reports a stall once and the later exit still sends its notice', {timeout: 20_000}, async () => {
+  const f = await fixture(), session = 'wait-stall', {events, stop} = collect(session);
+  const original = {...backgroundTuning};
+  Object.assign(backgroundTuning, {stallMs: 100, stallCheckMs: 20});
+  try {
+    const job = await startGated(f.cwd, session, `console.log('Continue? [y/n]');`);
+    const result = await executeShellJob({id: job.id, wait: 'none'}, session);
+    assert.match(result.text, /probably waiting for input/);
+    assert.match(result.text, /Continue\? \[y\/n\]/);
+    assert.equal(events.length, 0);
+    await writeFile(join(f.cwd, 'release'), '');
+    await waitFor(() => events[0]?.kind, kind => kind === 'exit', {label: 'exit notice after stall'});
+  } finally {Object.assign(backgroundTuning, original); stop(); await f.cleanup(session);}
+});
+
+test('ShellJob rejects malformed waits and a combined stop and wait', () => {
+  for (const args of [{wait: '0s'}, {wait: '90'}, {wait: false}, {wait: 'none', stop: true}]) {
+    assert.equal(shellJobSchema.safeParse({id: 'job-1', ...args}).success, false);
+  }
+  for (const wait of ['none', '90s', '10m', '2h', true]) assert.equal(shellJobSchema.safeParse({id: 'job-1', wait}).success, true);
+});
 
 test('a background job outlives the companion activity that started it', {timeout: 20_000}, async () => {
   const f = await fixture(), directory = await mkdtemp(join(tmpdir(), 'logox-jobs-j-'));
@@ -163,7 +270,7 @@ test('a foreground command that outlives the threshold moves to the background i
     assert.equal(result.isError, false);
     const id = /moved to background job (job-\d+) \(pid (\d+)\)/.exec(result.text);
     assert.ok(id, result.text);
-    assert.match(result.text, /You will be notified when it ends; do not poll or sleep/);
+    assert.match(result.text, /use ShellJob with wait: "none"/);
     assert.match(result.text, /first/);
     assert.ok(alive(Number(id[2])));
     await waitFor(() => events.length, count => count === 1, {label: 'exit notice after auto-background'});

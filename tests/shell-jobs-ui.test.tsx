@@ -4,7 +4,8 @@ import {computeActivePills, JOBS_PILL_ID, shortDuration} from '../src/tui/status
 import {jobsHoverDetail} from '../src/tui/status/notification-line.js';
 import {CommandSurfaces} from '../src/commands/surfaces.js';
 import {createJobsCommand, jobItems, JOBS_TITLE} from '../src/commands/jobs-page.js';
-import {lastLines, type ShellJobs, type ShellJobView} from '../src/app/shell-jobs.js';
+import type {ShellJobs, ShellJobView} from '../src/app/shell-jobs.js';
+import {lastLines} from '../src/tools/ShellJobTool/prompt.js';
 import {commandCatalog} from '../src/commands.js';
 import {settingDefinition} from '../src/config/settings-definitions.js';
 import {settingsFixture} from './settings-fixture.js';

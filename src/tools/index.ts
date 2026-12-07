@@ -34,7 +34,7 @@ import {GLOB_DESCRIPTION} from './GlobTool/prompt.js';
 import {grepSchema, executeGrep} from './GrepTool/GrepTool.js';
 import {GREP_DESCRIPTION} from './GrepTool/prompt.js';
 import {shellSchema, executeShell, stoppedBeforeStart} from './ShellTool/ShellTool.js';
-import {SHELL_DESCRIPTION} from './ShellTool/prompt.js';
+import {SHELL_DESCRIPTION, WRITE_EDIT_RUN_RESULT} from './ShellTool/prompt.js';
 import {shellJobSchema, executeShellJob} from './ShellJobTool/ShellJobTool.js';
 import {SHELL_JOB_DESCRIPTION} from './ShellJobTool/prompt.js';
 import {askUserQuestionSchema, executeAskUserQuestion} from './AskUserQuestionTool/AskUserQuestionTool.js';
@@ -911,7 +911,7 @@ export class Tools {
       if (name === 'ShellJob') {
         const args = schemas.ShellJob.parse(parsed);
         context.startTool?.();
-        return await executeShellJob(args, context.sessionId);
+        return await executeShellJob(args, context.sessionId, context);
       }
 
       if (name === 'Shell' && context.via && schemas.Shell.parse(parsed).run_in_background) {
@@ -924,6 +924,11 @@ export class Tools {
         return await executeGitStatus(args, this.cwd);
       }
 
+      const fileRun = name === 'Write' || name === 'Edit' ? (parsed as {run?: string}).run : undefined;
+      if (fileRun !== undefined && (context.via && !grantTools(context.via.grant).includes('Shell') ||
+        registry && !registry.getToolsForActor(context.ownerId).some(tool => tool.name === 'Shell'))) {
+        return {text: 'The run parameter requires access to Shell.', isError: true, disposition: 'denied'};
+      }
       const targetPath = filePathOf(parsed);
       const originalPath = targetPath ? resolve(this.cwd, targetPath) : this.cwd;
       const path = await resolvedPath(originalPath);
@@ -981,6 +986,7 @@ export class Tools {
         ...(name === 'Shell' ? {command: schemas.Shell.parse(parsed).command} : {}),
       };
       const guard = this.permissionGuard(context), permissionArgs = JSON.parse(JSON.stringify(parsed)) as Record<string, z.infer<ReturnType<typeof z.json>>>;
+      if (fileRun !== undefined) delete permissionArgs.run;
       if (!context.via) this.report(context, name + ' · ' + (targetPath ?? (name === 'Shell' ? schemas.Shell.parse(parsed).command : 'url' in parsed ? (parsed as {url: string}).url : '')));
       let policy: string;
       do {
@@ -1004,11 +1010,15 @@ export class Tools {
         if (!read.isError) try {this.onSkillRead?.(path, context);} catch {}
         return read;
       }
-      if (name === 'Write') {
-        return await this.withOverreachNote(path, context, () => executeWrite(schemas.Write.parse(parsed), path, this.snapshots, context.activityId, context.signal, context.via?.workerId ?? context.ownerId, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), context.sessionId));
-      }
-      if (name === 'Edit') {
-        return await this.withOverreachNote(path, context, () => executeEdit(schemas.Edit.parse(parsed), path, this.snapshots, context.activityId, context.signal, context.via?.workerId ?? context.ownerId, context.sessionId));
+      if (name === 'Write' || name === 'Edit') {
+        const owner = context.via?.workerId ?? context.ownerId;
+        const file = await this.withOverreachNote(path, context, () => name === 'Write'
+          ? executeWrite(schemas.Write.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), context.sessionId)
+          : executeEdit(schemas.Edit.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, context.sessionId));
+        if (file.isError || fileRun === undefined) return file;
+        // Re-enter the normal Shell path after the edit lock is released. The step id still owns permission UI, process stop and the log.
+        const shell = await this.execute({id: call.id, name: 'Shell', arguments: JSON.stringify({command: fileRun})}, context);
+        return {...shell, text: file.text + WRITE_EDIT_RUN_RESULT + shell.text};
       }
       if (name === 'Glob') {
         return await executeGlob(schemas.Glob.parse(parsed), path, originalPath, context.signal);
@@ -1020,7 +1030,7 @@ export class Tools {
         const args = schemas.Shell.parse(parsed);
         const run = () => executeShell(args, this.cwd, context.signal, {activityId: context.activityId, toolId: call.id, sessionId: context.sessionId, ownerId: context.ownerId,
           logFile: join(getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), 'shell-' + call.id.replace(/[^\w.-]/g, '_').slice(-48) + '.log')},
-          this.shellAutoBackgroundMs?.() ?? 0);
+          context.via ? 0 : this.shellAutoBackgroundMs?.() ?? 0);
         const exec = () => context.via && isExclusiveCommand(context.via.grant, args.command) ? this.snapshots.withLock('automa-exclusive-command', run) : run();
         // A background command has no end to compare against; only a foreground one is audited.
         return await (args.run_in_background ? exec() : this.withShellAudit(context, call.id, exec));

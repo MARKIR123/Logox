@@ -1,16 +1,33 @@
 import {z} from 'zod';
 import type {ToolResult} from '../types.js';
-import {stopBackgroundJob, takeBackgroundOutput} from '../process.js';
-import {shellJobUnknownText} from './prompt.js';
+import {findBackgroundJob, stopBackgroundJob, takeBackgroundOutput, waitForBackgroundJob} from '../process.js';
+import {SHELL_JOB_WAIT_DESCRIPTION, shellJobUnknownText, shellJobWaitText} from './prompt.js';
+
+const DEFAULT_WAIT_MS = 10 * 60_000;
+const MAX_WAIT_MS = 60 * 60_000;
+const durationUnit = {ms: 1, s: 1000, m: 60_000, h: 3_600_000};
+function durationMs(text: string): number {
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/i.exec(text);
+  if (!match) return 0;
+  return Math.min(MAX_WAIT_MS, Math.ceil(Number(match[1]) * durationUnit[match[2]!.toLowerCase() as keyof typeof durationUnit]));
+}
 
 export const shellJobSchema = z.strictObject({
-  id: z.string().min(1).describe('The job id returned by Shell run_in_background, such as "job-1"'),
+  id: z.string().min(1).describe('The job id returned by Shell, such as "job-1"'),
   stop: z.boolean().optional().describe('Kill the job and its child processes, then return the output it still held'),
-});
+  wait: z.union([z.literal(true), z.string().trim().refine(value => value === 'none' || durationMs(value) > 0, 'Use "none" or a positive duration, e.g. "90s" or "10m"')]).optional().describe(SHELL_JOB_WAIT_DESCRIPTION),
+}).refine(args => !args.stop || args.wait === undefined, {path: ['wait'], message: 'Cannot wait and stop in the same call'});
 
 export type ShellJobArgs = z.infer<typeof shellJobSchema>;
 
-export async function executeShellJob(args: ShellJobArgs, sessionId?: string): Promise<ToolResult> {
+export async function executeShellJob(args: ShellJobArgs, sessionId?: string, context?: {signal: AbortSignal; hasPendingInbox?(): boolean}): Promise<ToolResult> {
+  if (args.wait !== undefined) {
+    const job = findBackgroundJob(args.id, sessionId);
+    if (!job) return {text: shellJobUnknownText(args.id), isError: true};
+    const limit = args.wait === 'none' ? undefined : args.wait === true ? DEFAULT_WAIT_MS : durationMs(args.wait);
+    const reason = await waitForBackgroundJob(job, limit, context?.signal, context?.hasPendingInbox);
+    return {text: shellJobWaitText(job, reason), isError: false};
+  }
   if (args.stop && !stopBackgroundJob(args.id, sessionId)) return {text: shellJobUnknownText(args.id), isError: true};
   if (args.stop) await new Promise(settle => setTimeout(settle, 150));
   const taken = takeBackgroundOutput(args.id, sessionId);
@@ -23,4 +40,4 @@ export async function executeShellJob(args: ShellJobArgs, sessionId?: string): P
   return {text: `Job ${job.id} (pid ${job.pid}) ${state}, started ${seconds}s ago.${job.logPath ? '\nFull output: ' + job.logPath : ''}\n${dropped ? '[Older output dropped]\n' : ''}${output || '(no new output)'}`, isError: false};
 }
 
-export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'ShellJob', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Read output of or stop a background Shell job'};
+export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'ShellJob', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Read output of, wait for, or stop a background Shell job'};

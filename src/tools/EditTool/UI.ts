@@ -8,6 +8,7 @@ import {cardTitle, diffSummary, failureView, renderToolCard, resultText, type To
 import {diffLines, type DiffStats} from '../../tui/timeline/tool-code.js';
 import {callArgs, formatToolCardTitle, stageText} from '../ui-format.js';
 import {writeDiff} from '../WriteTool/UI.js';
+import {fileRunView} from '../ShellTool/UI.js';
 import {palette} from '../../tui/appearance/theme.js';
 import {faintColor} from '../../tui/appearance/colors.js';
 
@@ -61,6 +62,7 @@ export function mergeableEditPath(message: Message): string | undefined {
   const name = call?.name.toLowerCase();
   if (!call || (name !== 'edit' && name !== 'write')) return undefined;
   const args = callArgs(call);
+  if (typeof args.run === 'string') return undefined;
   const path = String(args.file_path ?? args.path ?? '');
   if (!path) return undefined;
   if (name === 'write' && !writeDiff(args)) return undefined;
@@ -111,6 +113,9 @@ export const UI: ToolUI = {
   render(context) {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
-    renderToolCard(context, {title: cardTitle(context, call), view: () => editView(callArgs(call), context.builder.width)});
+    const args = callArgs(call);
+    const run = args.run, preview = () => editView(args, context.builder.width);
+    renderToolCard(context, {title: cardTitle(context, call), handlesFailure: typeof run === 'string',
+      view: typeof run === 'string' ? result => fileRunView(preview, run, result, context.message.step?.state) : preview});
   },
 };

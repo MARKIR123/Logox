@@ -4,6 +4,7 @@ import type {ModelMessage} from '../runtime/messages.js';
 import type {RoundStatus} from './contracts.js';
 import {truncateToTokens} from './budget.js';
 import {canonicalToolName} from '../tools/types.js';
+import {WRITE_EDIT_RUN_RESULT} from '../tools/ShellTool/prompt.js';
 import {stripNarration} from '../runtime/narration.js';
 
 /** Estimated-token caps (`budget.ts:estimateText`) on a round's memory; over-long values are truncated, never rejected. */
@@ -62,15 +63,20 @@ export function ledgerFacts(messages: readonly ModelMessage[]): {files: string[]
     if (message.role !== 'assistant' || message.contextExcluded || message.toolsExcluded) continue;
     for (const call of message.toolCalls ?? []) {
       const name = canonicalToolName(call.name) ?? call.name, result = results.get(call.id);
-      if (!result || result.isError && name !== 'Shell') continue; // a failed Shell run still reports its exit code
+      if (!result) continue;
       let args: Record<string, unknown>;
       try {args = JSON.parse(call.arguments) as Record<string, unknown>;} catch {continue;}
-      if ((name === 'Edit' || name === 'Write') && typeof args.file_path === 'string' && !files.includes(args.file_path)) files.push(args.file_path);
+      if (!args || typeof args !== 'object') continue;
+      const fileTool = name === 'Edit' || name === 'Write';
+      const shellStart = fileTool && typeof args.run === 'string' ? result.text.indexOf(WRITE_EDIT_RUN_RESULT) : -1;
+      if (fileTool && (!result.isError || shellStart >= 0) && typeof args.file_path === 'string' && !files.includes(args.file_path)) files.push(args.file_path);
       // A foreground command's own changes, as the runtime saw them on disk (`src/tools/ShellTool/workspace-diff.ts`).
-      if (name === 'Shell') for (const path of result.changedFiles ?? []) if (!files.includes(path)) files.push(path);
-      if (name === 'Shell' && typeof args.command === 'string' && args.run_in_background !== true) {
-        const exit = /^Exit code:\s*(-?\d+)/i.exec(result.text)?.[1];
-        if (exit !== undefined) commands.push({text: truncateToTokens(args.command.replace(/\s+/g, ' '), COMMAND_TOKENS), exit});
+      for (const path of result.changedFiles ?? []) if (!files.includes(path)) files.push(path);
+      const command = shellStart >= 0 ? args.run : name === 'Shell' && args.run_in_background !== true ? args.command : undefined;
+      if (typeof command === 'string') {
+        const output = shellStart >= 0 ? result.text.slice(shellStart + WRITE_EDIT_RUN_RESULT.length) : result.text;
+        const exit = /^Exit code:\s*(-?\d+)/i.exec(output)?.[1];
+        if (exit !== undefined) commands.push({text: truncateToTokens(command.replace(/\s+/g, ' '), COMMAND_TOKENS), exit});
       }
     }
   }

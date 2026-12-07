@@ -30,7 +30,7 @@
 - Tests: `tests/hierarchical-skills.test.ts`
 
 ### Add a guideline source or skill root
-1. Guideline files and their per-level candidate order live in `manager.ts:Resources.reload()` (user level: `AGENTS.md`, `CLAUDE.md`; project ancestors additionally accept a LOGOX markdown file; each candidate is also looked up under `.logox/`).
+1. `manager.ts:Resources.reload()` defines the order of optional guideline files. User-level candidates are `AGENTS.md` and `<home>/CLAUDE.md`. Project ancestors also accept a LOGOX Markdown file. Each candidate is also looked up under `.logox/`.
 2. Skill roots are the `skillRoots` list in the same method, scanned built-in, then user, then project, so later roots override same-named skills. Command roots are `commandRoots`.
 3. Keep the file in the result of `reload()`; failures must be reported via `issue(...)` so `/reload` can show them.
 - Tests: `tests/resources.test.ts`, `tests/hierarchical-skills.test.ts`
