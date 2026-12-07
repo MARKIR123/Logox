@@ -170,6 +170,8 @@ export interface Message {
   readonly systemEventKind?: SystemEvent['kind'];
   readonly systemTitle?: string;
   readonly systemReplay?: boolean;
+  /** Partial reply streamed by a dropped retry attempt; folded into that attempt's retry row in the timeline. */
+  readonly droppedByAttempt?: string;
 }
 const automaJobStateSchema = z.strictObject({
   /** The worker's readable id (`T1`), which a later `continue` names. */
@@ -219,9 +221,12 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   /** Live only: the brief check running before an Actor dispatch starts. Never kept on a finished step. */
   briefCheck: z.strictObject({startedAt: z.number(), detail: z.string().optional()}).optional(),
   terminalVisibility: z.enum(['card', 'notice', 'silent']).optional(),
-  /** A request attempt the connection dropped on and the loop is retrying: it ended `failed`, its row reads `interrupted after <time>`. */
+  /** A request attempt the connection dropped on and the loop is retrying: it ended `failed`, its row folds into the live retry row. */
   interrupted: z.boolean().optional(),
-  stage: stepStageSchema.optional(), disposition: z.enum(['denied', 'error']).optional(), note: z.string().max(1000).optional(),
+  /** Structured retry metadata attached to an interrupted attempt (live countdown, reason, provider, discarded partial reply size). */
+  retry: z.strictObject({attempt: z.number().int().positive(), max: z.number().int().nonnegative(), reason: z.string(),
+    waitMs: z.number().nonnegative().optional(), provider: z.string().optional(), model: z.string().optional(), partialChars: z.number().int().nonnegative().optional()}).optional(),
+  stage: stepStageSchema.optional(), disposition: z.enum(['denied', 'error', 'skipped', 'timeout']).optional(), note: z.string().max(1000).optional(),
   /** Full plan outline after a Plan call, for the expanded timeline card while the model receives compact text. */
   planOutline: z.string().optional(),
   groupId: z.string().optional(), groupState: z.enum(['completed', 'failed', 'cancelled']).optional(),

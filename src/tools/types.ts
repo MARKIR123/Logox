@@ -7,7 +7,7 @@ export const pathArg = z.string().trim().min(1);
 export interface ToolResult {
   text: string;
   isError: boolean;
-  disposition?: 'denied' | 'error' | undefined;
+  disposition?: 'denied' | 'error' | 'skipped' | 'timeout' | undefined;
   discoveredTools?: readonly string[] | undefined;
   images?: ImageBlock[] | undefined;
   /** Workspace files a foreground Shell command changed (`ShellTool/workspace-diff.ts`), workspace-relative with `/`. */

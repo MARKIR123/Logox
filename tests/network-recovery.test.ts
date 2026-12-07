@@ -75,16 +75,17 @@ test('真实 SSE 断流两次后恢复，已执行写入一次，失败输出保
   } finally {await f.close();}
 });
 
-test('持续断流最多补救两次，预算耗尽保留真实错误，重启不自动重放', {timeout: 10000}, async () => {
+test('持续断流按 max_retries 重试后失败，保留真实错误，重启不自动重放', {timeout: 15000}, async () => {
   const f = await fixture(res => {send(res, {reasoning_content: 'network-partial'}); setTimeout(() => res.destroy(), 20);});
   try {
     const task = f.app.ensemble.dispatch('logox', '失败合成任务'); await task.done;
-    assert.equal(f.requests.length, 3);
+    // Default kernel.max_retries is 3: 1 initial attempt + 3 in-loop retries = 4 requests.
+    assert.equal(f.requests.length, 4);
     assert.equal(f.app.store.activities.get('network', task.activityId)?.status, 'failed');
     assert.match(f.app.store.activities.get('network', task.activityId)?.detail ?? '', /UND_ERR_SOCKET|ECONNRESET/);
     await f.app.close();
     const restored = await createApplication(f.options);
-    try {assert.equal(f.requests.length, 3); assert.equal(restored.store.activities.get('network', task.activityId)?.status, 'failed');}
+    try {assert.equal(f.requests.length, 4); assert.equal(restored.store.activities.get('network', task.activityId)?.status, 'failed');}
     finally {await restored.close();}
   } finally {await f.close();}
 });
@@ -99,16 +100,16 @@ test('退避等待时用户取消立即结束，不再发请求', {timeout: 5000
   } finally {await f.close();}
 });
 
-test('Actor 请求重试与 Director 接管共用预算，不叠加第三次自动续做', {timeout: 18000}, async () => {
+test('Actor 环内重试按 max_retries，任务级失败交接仍由 Director 预算控制', {timeout: 18000}, async () => {
   const f = await fixture((res, count) => {
-    if (count <= 3) {send(res, {reasoning_content: 'actor-partial'}); setTimeout(() => res.destroy(), 20);}
-    else {send(res, {content: '同一故障已补救两次，需要检查网络'}, 'stop'); res.end('data: [DONE]\n\n');}
+    if (count <= 4) {send(res, {reasoning_content: 'actor-partial'}); setTimeout(() => res.destroy(), 20);}
+    else {send(res, {content: '已收到失败报告'}, 'stop'); res.end('data: [DONE]\n\n');}
   });
   try {
     await f.app.ensemble.dispatch('techne', 'Synthetic formal assignment', 'logox', {inputKind: 'director'}).done;
     await waitForSnapshot(f.app.store, s => s.activities.some(a => a.ownerId === 'logox' && a.status === 'completed'), 15000);
-    assert.equal(f.requests.length, 4, 'Actor 三次请求后只允许 Director 说明，不继续派工');
-    assert.match(JSON.stringify(f.requests[3]), /exhausted its recovery budget/);
-    assert.ok((f.requests[3]?.tools.length ?? 0) > 1, 'the restricted turn keeps the full tool list; only the note asks for none');
+    // Techne tried 1 + 3 (max_retries) = 4 requests, then handed off to Director (5th request).
+    assert.equal(f.requests.length, 5, 'Actor finishes its in-loop retries before waking the Director');
+    assert.ok((f.requests[4]?.tools.length ?? 0) > 1, 'Director keeps full tool list on first handoff');
   } finally {await f.close();}
 });

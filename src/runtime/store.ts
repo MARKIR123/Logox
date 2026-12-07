@@ -93,7 +93,7 @@ export class RuntimeStore {
       this.publishTimer.unref?.();
     }
   }
-  updateMessage(id: string, patch: Partial<Pick<Message, 'text' | 'step' | 'role'>>): void {
+  updateMessage(id: string, patch: Partial<Pick<Message, 'text' | 'step' | 'role' | 'droppedByAttempt'>>): void {
     this.applyPendingAppends();
     const index = this.messageIndex.get(id);
     const message = index !== undefined ? this.messages[index] : undefined;

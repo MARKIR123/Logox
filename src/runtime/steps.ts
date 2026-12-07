@@ -35,10 +35,10 @@ export class Steps {
     let ended = false;
     return () => {if (!ended) {ended = true; this.phase('model');}};
   }
-  /** Ends a request attempt the connection dropped on: `failed`, flagged so its row reads `interrupted after <time>` and never looks live. */
-  interrupted(id: string): Step {
+  /** Ends a request attempt the connection dropped on: `failed`, flagged so its row folds into the retry row and never looks live. */
+  interrupted(id: string, retry?: Step['retry']): Step {
     const previous = this.get(id), {runningSince: _, waiting: __, drafting: ___, briefCheck: ____, ...rest} = previous;
-    const step: Step = {...rest, state: 'failed', elapsedMs: stepElapsed(previous, this.now()), interrupted: true};
+    const step: Step = {...rest, state: 'failed', elapsedMs: stepElapsed(previous, this.now()), interrupted: true, ...(retry ? {retry} : {})};
     this.stepsCache.set(id, step);
     try {this.store.updateMessage(id, {step});} catch {}
     return step;

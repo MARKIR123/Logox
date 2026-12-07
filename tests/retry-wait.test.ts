@@ -85,7 +85,7 @@ test('a retry waits for the gateway cooldown and says so in one concise line', {
   const f = await loop([temporary(1500)]);
   try {
     const detail = await f.retryDetail();
-    assert.equal(detail, '[Network] Service unavailable (HTTP 503). Retrying in 2s (1/3)...');
+    assert.equal(detail, '[Network] Service unavailable (HTTP 503) · Retrying in 2s (1/3)');
     await f.task.done;
     assert.equal(f.sent.length, 2);
     assert.ok(f.sent[1]! - f.sent[0]! >= 1500, 'the retry came after at least the stated wait: ' + (f.sent[1]! - f.sent[0]!));
@@ -96,7 +96,7 @@ test('a retry waits for the gateway cooldown and says so in one concise line', {
 test('without a hint the notice and the schedule are unchanged', {timeout: 15_000}, async () => {
   const f = await loop([temporary()]);
   try {
-    assert.equal(await f.retryDetail(), '[Network] Service unavailable (HTTP 503). Retrying (1/3)...');
+    assert.equal(await f.retryDetail(), '[Network] Service unavailable (HTTP 503) · Retrying (1/3)');
     await f.task.done;
     const gap = f.sent[1]! - f.sent[0]!;
     assert.ok(gap >= 450 && gap < 1400, 'about the 500 ms first backoff: ' + gap);

@@ -10,11 +10,17 @@ const OUTAGE_WAITING = /^\[Network\] Waiting for /;
  * end marker exists, and every one restored from `events.json` (a replayed or resumed session is not waiting). The ledger keeps them all.
  */
 export function hiddenOutageNotices(messages: readonly {readonly id: string; readonly role: string; readonly text: string; readonly systemReplay?: boolean | undefined}[]): ReadonlySet<string> {
-  const hidden = new Set<string>(), waiting: string[] = [];
+  const hidden = new Set<string>(), latest = new Map<string, string>();
   for (const message of messages) {
     if (message.role !== 'system') continue;
-    if (message.text === OUTAGE_ENDED_TEXT) {for (const id of waiting) hidden.add(id); waiting.length = 0;}
-    else if (OUTAGE_WAITING.test(message.text)) {if (message.systemReplay) hidden.add(message.id); else waiting.push(message.id);}
+    if (message.text === OUTAGE_ENDED_TEXT) {for (const id of latest.values()) hidden.add(id); latest.clear();}
+    else if (OUTAGE_WAITING.test(message.text)) {
+      if (message.systemReplay) {hidden.add(message.id); continue;}
+      const provider = /^\[Network\] Waiting for ([^·\n]+)/.exec(message.text)?.[1]?.trim() || 'provider';
+      const previous = latest.get(provider);
+      if (previous) hidden.add(previous);
+      latest.set(provider, message.id);
+    }
   }
   return hidden;
 }

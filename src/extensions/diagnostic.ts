@@ -4,6 +4,7 @@
  */
 const FILE_PROTOCOL = /protocol is blocked|"file:"[^\n]*blocked|blocked[^\n]*"file:"/i;
 const SCHEMA_ERROR = /do not satisfy the full schema|additionalProperties|must have required property/i;
+const PLAYWRIGHT_MISSING = /Executable doesn't exist|browserType\.launch.*executable|playwright.*install/i;
 
 function schemaProblems(rawError: string): {unexpected: string[]; missing: string[]} {
   const unexpected = new Set<string>(), missing = new Set<string>();
@@ -16,6 +17,10 @@ export function diagnoseMcp(args: Record<string, unknown>, rawError: string): st
   const tool = String(args.tool ?? args.__tool ?? '');
   const server = String(args.server ?? args.__server ?? '');
   const base = rawError.trim().replace(/\.+$/, '');
+
+  if (server === 'playwright' && PLAYWRIGHT_MISSING.test(rawError)) {
+    return `${base}. Playwright Chromium is not installed. Run \`npm run browser:install\` in the project root, then retry.`;
+  }
 
   if (FILE_PROTOCOL.test(rawError)) {
     return `${base}. Serve the folder over HTTP first (e.g. \`npx -y serve -l <free-port> <dir>\` or \`python -m http.server <free-port>\`), confirm the port is listening, then navigate to \`http://127.0.0.1:<port>/<file>\`.`;

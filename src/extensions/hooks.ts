@@ -78,7 +78,7 @@ export class Hooks {
         if (this.controller.signal.aborted) abort();
       });
       this.results.push(result); if (this.results.length > 64) this.results.shift();
-      if (!result.ok) this.diagnose('Observer hook ' + event + ' failed: ' + (result.reason || 'exit code ' + result.code));
+      if (!result.ok) this.diagnose('Observer hook ' + event + ' failed: ' + (result.reason || 'exit code ' + result.code) + ' · tool unaffected');
     }
   }
   async drain(): Promise<void> {await Promise.all([...this.pending]);}

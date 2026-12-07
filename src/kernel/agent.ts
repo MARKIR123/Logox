@@ -63,7 +63,7 @@ export interface AgentOptions {
   retries: number;
   /** Only headless runners supply a callback for stopping an unattended tool loop. */
   onRepeatLimit?(reason: string): void;
-  retryProvider?(context: Parameters<ActorExecutor<string>>[1], error: ProviderError, diagnostic?: string): Promise<boolean>;
+  retryProvider?(context: Parameters<ActorExecutor<string>>[1], error: ProviderError, diagnostic?: string, attempt?: number, maxRetries?: number): Promise<boolean>;
   recoverExecution?(context: Parameters<ActorExecutor<string>>[1], kind: ExecutionRecoveryKind): Promise<'retry' | 'handoff' | 'stop'>;
   executionProgress?(context: Parameters<ActorExecutor<string>>[1], fingerprint: string): Promise<boolean>;
   contextUpdated?(context: Parameters<ActorExecutor<string>>[1], update: RuntimeContextMessage): void;

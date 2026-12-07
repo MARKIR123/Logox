@@ -17,6 +17,7 @@ import {settleToolResults} from './scratchpad.js';
 import {TOOL_CANCELLED_TEXT, DIRECTOR_INTERRUPTED_TOOL_TEXT, USER_INTERRUPTED_TOOL_TEXT} from '../prompts/runtime/interruption.js';
 import {automaContextNote, LOOP_STOP_ERROR} from '../prompts/runtime/recovery.js';
 import {readUnchangedStub} from '../prompts/runtime/file-changes.js';
+import {baseCardTitle} from '../tools/ui-format.js';
 import {earlierIdenticalRead, readDigest} from './read-reuse.js';
 import type {Prepared, ReadyRequest} from './request.js';
 import type {AgentRun} from './run.js';
@@ -26,7 +27,36 @@ export function interruptedToolText(reason: 'user' | 'shutdown' | 'interrupted' 
   return reason === 'user' ? USER_INTERRUPTED_TOOL_TEXT : reason === 'director_cancel' ? DIRECTOR_INTERRUPTED_TOOL_TEXT : fallback;
 }
 
-const NOT_EXECUTED_TEXT = 'This batch of tools was not executed: the response did not end normally or the arguments were incomplete. Reissue complete tool calls.';
+export const TRUNCATED_LIMIT_TEXT = 'This call was not executed: the response hit the output token limit before tool calls finished. Reissue smaller, complete calls.';
+export const TRUNCATED_ARGS_TEXT = 'This call was not executed: tool arguments were incomplete or invalid JSON. Reissue complete tool calls.';
+export const TRUNCATED_ABNORMAL_TEXT = 'This call was not executed: the model response did not end normally. Reissue complete tool calls.';
+
+/** Specific unexecuted reason and disposition for a call inside a truncated or abnormally ended batch. */
+export function truncatedCallResult(turn: Pick<ModelTurn, 'stop'>, call: ToolCall): ToolResult {
+  if (turn.stop === 'length') return {text: TRUNCATED_LIMIT_TEXT, isError: true, disposition: 'skipped'};
+  try {
+    const parsed: unknown = JSON.parse(call.arguments);
+    if (!parsed || typeof parsed !== 'object') return {text: TRUNCATED_ARGS_TEXT, isError: true, disposition: 'error'};
+  } catch {
+    return {text: TRUNCATED_ARGS_TEXT, isError: true, disposition: 'error'};
+  }
+  return {text: TRUNCATED_ABNORMAL_TEXT, isError: true, disposition: 'skipped'};
+}
+
+/** Short human-readable summary of the first invalid call in a voided batch, for sibling results and muted TUI cards. */
+export function voidBatchCulprit(calls: readonly ToolCall[], schemaErrors: ReadonlyMap<string, Pick<SchemaError, 'text'>>): {readonly label: string; readonly name: string; readonly reason: string} {
+  const failing = calls.find(call => schemaErrors.has(call.id));
+  const raw = failing ? schemaErrors.get(failing.id)!.text : '';
+  const name = failing ? canonicalToolName(failing.name) ?? failing.name : 'another tool';
+  const label = failing ? baseCardTitle(failing) : name;
+  const cleaned = raw
+    .replace(/^Parameter validation failed for tool `[^`]+`:\s*/i, '')
+    .replace(/^The required parameter\(s\)\s+(`[^`]+`(?:,\s*`[^`]+`)*)\s+is missing\.?/i, (_m, params: string) => 'missing ' + params.replaceAll('`', ''))
+    .replace(/^Unexpected parameter\(s\)\s+(`[^`]+`(?:,\s*`[^`]+`)*)\s+provided\.?/i, (_m, params: string) => 'unexpected ' + params.replaceAll('`', ''))
+    .split(/\.\s+Details:|\r?\n/)[0]!.trim().replace(/\.+$/, '');
+  const reason = cleaned.length > 80 ? cleaned.slice(0, 79).trimEnd() + '…' : cleaned || 'invalid arguments';
+  return {label, name, reason};
+}
 
 export interface ToolBatch {
   readonly ready: ReadyRequest;
@@ -149,7 +179,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
     const execute = async (call: ToolCall): Promise<ToolResult> => {
       const context = run.context;
       if (refusal && !truncated) return {text: refusal, isError: true, disposition: 'error'};
-      if (truncated) return {text: NOT_EXECUTED_TEXT, isError: true};
+      if (truncated) return truncatedCallResult(turn, call);
       const invalid = schemaErrors.get(call.id);
       if (invalid) {
         if (invalid.plain) return {text: invalid.text, isError: true, disposition: 'error'};
@@ -157,7 +187,10 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           ? '. To prevent partial side effects, the whole batch was not executed. Fix the arguments and reissue.'
           : '. The other read-only calls in this batch ran; fix the arguments and reissue only this call.'), isError: true, disposition: 'error'};
       }
-      if (voidBatch) return {text: 'Parameter validation failed for another tool in the same batch; to prevent partial side effects, this tool was not executed. Fix the arguments and reissue complete calls.', isError: true, disposition: 'error'};
+      if (voidBatch) {
+        const culprit = voidBatchCulprit(calls, schemaErrors);
+        return {text: `Skipped: blocked by ${culprit.label} (${culprit.reason}). To prevent partial side effects, this tool was not executed. Fix ${culprit.name} and reissue complete calls.`, isError: true, disposition: 'skipped'};
+      }
       context.signal.throwIfAborted();
       context.report('Running tool', call.name);
       const canonical = canonicalToolName(call.name);
@@ -211,8 +244,11 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
               steps.finish(id, context.signal.aborted ? 'cancelled' : 'completed', call.name + '\n' + result.text);
               return result;
             }
+            const inferredDisposition = result.isError
+              ? result.disposition ?? (/(?:Command|MCP operation) timed out/i.test(result.text) ? 'timeout' : 'error')
+              : undefined;
             steps.finish(id, context.signal.aborted ? 'cancelled' : result.isError ? 'failed' : 'completed', call.name + '\n' + result.text,
-              result.isError ? result.disposition ?? 'error' : undefined, result.planOutline);
+              inferredDisposition, result.planOutline);
             return result;
           } catch (error) {
             const rawErr: ToolResult = {text: context.signal.aborted ? 'Tool cancelled.' : String(error), isError: true};
@@ -278,9 +314,9 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
     }
   } finally {
     for (const call of calls) if (!completed.has(call.id)) {
-      const text = repeatLimit ? LOOP_STOP_ERROR : 'Tool execution was interrupted before a complete result was obtained.';
+      const text = repeatLimit ? LOOP_STOP_ERROR : interruptedToolText(run.context.stopReason?.(), 'Tool execution was interrupted before a complete result was obtained.');
       const step = steps.finish(toolIds.get(call.id)!, 'cancelled', call.name + '\n' + text);
-      await run.persist({role: 'tool', callId: call.id, name: call.name, text: interruptedToolText(run.context.stopReason?.(), text), isError: true,
+      await run.persist({role: 'tool', callId: call.id, name: call.name, text, isError: true,
         ...(repeatLimit ? {unexecuted: true as const} : {})}, step);
     }
   }

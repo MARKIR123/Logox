@@ -1,7 +1,7 @@
 import {performance} from 'node:perf_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
-import {ProviderError, isProviderInterruption, retryDiagnostic} from '../providers/http.js';
+import {ProviderError, isProviderInterruption, isProviderTimeout, retryDiagnostic} from '../providers/http.js';
 import type {Delta, ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
 import {extractNarration} from '../runtime/narration.js';
 import {perf} from '../runtime/perf.js';
@@ -35,6 +35,19 @@ export function retryDelay(error: unknown, attempt: number, random = Math.random
   return {ms: Math.min(MAX_HINTED_WAIT_MS, hinted + Math.floor(random() * HINT_JITTER_MS)), hintedMs: hinted};
 }
 const retryIn = (hintedMs: number | undefined) => hintedMs === undefined ? '' : ' in ' + Math.ceil(hintedMs / 1000) + 's';
+
+/** Concise display cause for a retried provider attempt (`stream interrupted (ECONNRESET)`, `HTTP 429 rate limited`, etc.). */
+export function retryReason(error: unknown): string {
+  if (!(error instanceof ProviderError)) return error instanceof Error ? error.message.split('\n')[0]!.slice(0, 100) : 'request failed';
+  if (isProviderTimeout(error)) return 'request timed out';
+  const d = error.diagnostic;
+  if (d?.phase === 'stream') return 'stream interrupted' + (d.code ? ' (' + d.code + ')' : '');
+  if (d?.phase === 'connection') return 'connection failed' + (d.code ? ' (' + d.code + ')' : '');
+  if (d?.status === 429) return 'HTTP 429 rate limited';
+  if (d?.status === 529) return 'HTTP 529 overloaded';
+  if (d?.status !== undefined) return 'HTTP ' + d.status + ' service unavailable';
+  return error.message.replace(/^\[Network\]\s*/i, '').split('\n')[0]!.slice(0, 100);
+}
 
 /** What one request came to: a turn, or an instruction to the loop. */
 export type ModelTurnResult =
@@ -179,24 +192,38 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       }
       const interruption = isProviderInterruption(error);
       const retryable = !run.context.signal.aborted && error instanceof ProviderError && error.retryable && attempt < options.retries;
+      const wait = retryable ? retryDelay(error, attempt) : undefined;
+      const selection = taskModel?.selection();
+      const providerName = selection?.provider;
+      const modelName = selection?.model;
+      const reason = retryReason(error);
       // The failed attempt ends before anything announces a retry: no snapshot holds a live request clock next to a retry notice.
       let attemptStep: ReturnType<typeof steps.interrupted> | undefined;
       let failedOutput: {text: string; reasoning: string | undefined} | undefined;
       if (retryable && (interruption || !emitted)) {
         const snapshot = options.store.getSnapshot();
         failedOutput = {text: snapshot.messages.find(message => message.id === textId)?.text ?? '', reasoning: snapshot.messages.find(message => message.id === thinkingId)?.text};
-        attemptStep = steps.interrupted(thinkingId); steps.endGroup('failed');
+        const retryMeta = {attempt: attempt + 1, max: options.retries, reason,
+          ...(wait ? {waitMs: wait.hintedMs ?? wait.ms} : {}),
+          ...(providerName ? {provider: providerName} : {}),
+          ...(modelName ? {model: modelName} : {}),
+          ...(failedOutput.text.length ? {partialChars: failedOutput.text.length} : {})};
+        attemptStep = steps.interrupted(thinkingId, retryMeta); steps.endGroup('failed');
+        // Partial text streamed by a dropped attempt folds into the retry row in the timeline instead of sitting as an orphan reply.
+        if (textId && failedOutput.text.trim()) options.store.updateMessage(textId, {droppedByAttempt: thinkingId});
       }
-      const retry = retryable && (interruption
-        ? await (options.retryProvider?.(run.context, error as ProviderError, retryDiagnostic(error as ProviderError, {...taskModel?.selection(), attempt: attempt + 1, retries: options.retries, streamed: emitted})) ?? Promise.resolve(attempt < 2))
-        : !emitted);
-      if (retry && attemptStep && failedOutput) {
+      // Stream drops and HTTP 429/5xx share one in-loop retry path up to `options.retries` (`max_retries`); task-level handoffs keep `actorServices.recovery`.
+      const diagnostic = retryable && (interruption || !emitted)
+        ? retryDiagnostic(error as ProviderError, {...selection, attempt: attempt + 1, retries: options.retries, streamed: emitted})
+        : undefined;
+      const retry = retryable && (interruption || !emitted) &&
+        await (options.retryProvider?.(run.context, error as ProviderError, diagnostic, attempt + 1, options.retries) ?? Promise.resolve(true));
+      if (retry && attemptStep && failedOutput && wait) {
         // A failed attempt is kept for history reading only. Retries reuse the original request and never splice partial replies or run half-received tool arguments.
         if (interruption && emitted) await run.context.record({role: 'assistant', text: failedOutput.text, ...(failedOutput.reasoning ? {reasoning: failedOutput.reasoning} : {}), contextExcluded: true}, attemptStep);
         textId = undefined; emitted = false;
-        const wait = retryDelay(error, attempt);
-        run.context.report('Network retry', (interruption ? 'Connection interrupted.' : '[Network] Service unavailable' + ((error as ProviderError).diagnostic?.status ? ' (HTTP ' + (error as ProviderError).diagnostic!.status + ')' : '') + '.') +
-          ' Retrying' + retryIn(wait.hintedMs) + ' (' + (attempt + 1) + '/' + options.retries + ')...');
+        run.context.report('Network retry', (interruption ? '[Network] ' + (reason[0]!.toUpperCase() + reason.slice(1)) : '[Network] Service unavailable' + ((error as ProviderError).diagnostic?.status ? ' (HTTP ' + (error as ProviderError).diagnostic!.status + ')' : '')) +
+          ' · Retrying' + retryIn(wait.hintedMs) + ' (' + (attempt + 1) + '/' + options.retries + ')');
         const resume = steps.reconnecting();
         try {await delay(wait.ms, undefined, {signal: run.context.signal});} finally {resume();}
         // A retry resends the same request and keeps streaming: a silent non-streaming request is the first thing an idle-cutting intermediary drops.
@@ -207,8 +234,12 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       const snapshot = options.store.getSnapshot();
       const text = snapshot.messages.find(message => message.id === textId)?.text ?? '';
       const reasoning = snapshot.messages.find(message => message.id === thinkingId)?.text;
-      // A connection that dropped on the last attempt ends it the same way as a retried one (`interrupted after <time>`), so its row shows `gave up`.
-      const step = run.context.signal.aborted ? steps.finish(thinkingId, 'cancelled') : interruption ? steps.interrupted(thinkingId) : steps.finish(thinkingId, 'failed');
+      // A connection that dropped on the last attempt ends it the same way as a retried one, carrying its reason for the final error row.
+      const finalRetry = error instanceof ProviderError && (interruption || attempt > 0)
+        ? {attempt: attempt + 1, max: options.retries, reason, ...(providerName ? {provider: providerName} : {}), ...(modelName ? {model: modelName} : {}), ...(text.length ? {partialChars: text.length} : {})}
+        : undefined;
+      const step = run.context.signal.aborted ? steps.finish(thinkingId, 'cancelled') : (interruption || attempt > 0) ? steps.interrupted(thinkingId, finalRetry) : steps.finish(thinkingId, 'failed');
+      if (!run.context.signal.aborted && textId && text.trim() && (interruption || attempt > 0)) options.store.updateMessage(textId, {droppedByAttempt: thinkingId});
       // The store keeps the raw `⏵` line while the reply streams; the ledger never does.
       const partial = extractNarration(text);
       await run.persist({role: 'assistant', text: partial ? partial.cleanText : text, ...(partial ? {stage: partial.narration} : {}), ...(reasoning ? {reasoning} : {}), ...(state.closing ? {memoryOnly: true as const} : {})}, step);

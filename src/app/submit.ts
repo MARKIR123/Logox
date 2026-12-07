@@ -289,7 +289,8 @@ export function createSubmit(deps: SubmitDeps) {
         } catch (error) {
           store.activities.update(session, activityId, {status: controller.signal.aborted ? 'cancelled' : 'failed',
             stage: controller.signal.aborted ? 'Aborted' : 'Compaction failed', detail: error instanceof Error ? error.message : String(error)});
-          notice(controller.signal.aborted ? 'Compaction cancelled. Raw records preserved.' : 'Compaction failed: ' + (error instanceof Error ? error.message : String(error)), 'command_error', source, activityId);
+          notice(controller.signal.aborted ? 'Compaction cancelled. Raw records preserved.' : 'Compaction failed: ' + (error instanceof Error ? error.message : String(error)),
+            controller.signal.aborted ? 'task_notice' : 'command_error', source, activityId);
         } finally {state.compactTask = undefined;}
       })();
       state.compactTask = {activityId, controller, done: operation};

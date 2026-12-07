@@ -168,7 +168,7 @@ export function providerFailure(status: number, payload?: unknown, retryAfterMs?
   const code = parsed.success ? parsed.data.error?.code ?? parsed.data.error?.type : undefined;
   const snippet = publicSnippet(parsed.success && parsed.data.error?.message ? parsed.data.error.message : response?.body);
   const evidence = {...(response?.requestId ? {requestId: response.requestId} : {}), ...(snippet ? {snippet} : {})};
-  if (status === 401 || status === 403) return new ProviderError('Model authentication or permission unavailable', false, 'authentication');
+  if (status === 401 || status === 403) return new ProviderError('Model authentication or permission unavailable. Run /login to reconnect.', false, 'authentication', {status, ...evidence});
   if (status === 402 || ['insufficient_quota', 'quota_exceeded', 'billing_hard_limit_reached', 'credit_balance_exhausted'].includes(code ?? '')) {
     const message = parsed.success ? parsed.data.error?.message?.trim() ?? '' : '';
     // Keep only fully matched public balance hints so error bodies never carry request data or credentials.
@@ -177,8 +177,8 @@ export function providerFailure(status: number, payload?: unknown, retryAfterMs?
     return new ProviderError('Model request failed (HTTP ' + status + '): ' + reason + '. Top up to continue, or use /model to switch models.',
       false, 'quota', {status});
   }
-  if (['authentication_error', 'permission_error'].includes(code ?? '')) return new ProviderError('Model authentication or permission unavailable', false, 'authentication');
-  if (['model_not_found', 'model_not_exist', 'model_not_available'].includes(code ?? '')) return new ProviderError('Selected model does not exist or is unavailable', false, 'model_missing');
+  if (['authentication_error', 'permission_error'].includes(code ?? '')) return new ProviderError('Model authentication or permission unavailable. Run /login to reconnect.', false, 'authentication', {status, ...evidence});
+  if (['model_not_found', 'model_not_exist', 'model_not_available'].includes(code ?? '')) return new ProviderError('Selected model does not exist or is unavailable. Use /model to choose an available model.', false, 'model_missing', {status, ...evidence});
   const rateLimited = status === 429 || status === 529 || rateLimitCodes.includes(code ?? '');
   // The wait a temporary failure asks for: the `Retry-After` header first, else a conservative statement in the error text ("Cooldown wait 27s").
   const hint = retryAfterMs ?? waitHintMs(parsed.success ? parsed.data.error?.message : undefined) ?? waitHintMs(response?.body);

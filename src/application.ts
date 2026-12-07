@@ -346,16 +346,13 @@ export async function createSessionApplication(options: SessionApplicationOption
     iterations: config.kernel.max_iterations, retries: config.kernel.max_retries, readonlyConcurrency: config.permissions.readonly_concurrency,
     ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
     supportsVision: () => true,
-    retryProvider: async (context, error, diagnostic) => {
+    retryProvider: async (context, error, diagnostic, attempt, maxRetries) => {
       const facts = diagnostic ? {diagnostic} : {};
-      // A Director wake that meets an outage waits on the outage backoff and never spends the root's recovery budget.
-      if (context.coordinationWake) {notice('[Network] Connection interrupted. Retrying...', 'task_notice', context.ownerId, context.activityId, facts); return true;}
-      const recovery = await actorServices.recovery.next(context.rootActivityId ?? context.activityId, error, context.recovery);
-      context.signal.throwIfAborted();
-      if (recovery.exhausted) return false;
-      const attemptText = `(${recovery.attempt}/${config.kernel.max_retries})`;
-      notice(`[Network] Connection interrupted. Retrying ${attemptText}...`,
-        'task_notice', context.ownerId, context.activityId, facts);
+      // In-loop retries are bounded by `kernel.max_retries` (stream drops and HTTP 429/5xx alike); `actorServices.recovery` budgets task-level handoffs only.
+      const status = error.diagnostic?.status;
+      const head = status !== undefined ? `[Network] Service unavailable (HTTP ${status})` : '[Network] Connection interrupted';
+      const counter = attempt !== undefined ? ` (${attempt}/${maxRetries ?? config.kernel.max_retries})` : '';
+      notice(`${head} · Retrying${counter}`, 'task_notice', context.ownerId, context.activityId, facts);
       return true;
     },
     recoverExecution: (context, kind) => actorServices.recovery.execution(context.rootActivityId ?? context.activityId, kind, context.ownerId),
