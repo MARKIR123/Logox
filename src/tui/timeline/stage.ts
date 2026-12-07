@@ -8,6 +8,7 @@ import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
 import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, riskSegments, targetSegments} from '../interactions/approval-view.js';
 import {palette} from '../appearance/theme.js';
+import {formatElapsed} from '../appearance/animation.js';
 import {cast} from '../../actors/ensemble.js';
 import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
 import {expanderId, isCancellableStep, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
@@ -751,10 +752,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     return undefined;
   };
-  const formatDuration = (ms: number): string => {
-    const total = Math.round(ms / 1000);
-    return total < 60 ? total + 's' : Math.floor(total / 60) + 'm ' + String(total % 60).padStart(2, '0') + 's';
-  };
+  const formatDuration = (ms: number): string => formatElapsed(ms, 'spaced');
   const renderOutageGroup = (group: OutageGroup) => {
     const id = group.id;
     const isCardOpen = folds[id] ?? false;

@@ -198,7 +198,7 @@ test('the card clock stays blank under a second, then ticks from the row animati
   const row = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null).find(r => r.messageId === 'k')!;
   const clock = (now: number) => decorateRow(row, now).displayText!.replace(/\s+/g, ' ');
   assert.match(clock(Date.now()), /Rig the pedals · Thinking Running/, 'under a second: no time');
-  assert.match(clock(Date.now() + 12_000), /Rig the pedals · Thinking · 12\.\ds Running/, 'the same row shows the live time later');
+  assert.match(clock(Date.now() + 12_000), /Rig the pedals · Thinking · 12s Running/, 'the same row shows the live time later');
 });
 
 test('a reply with no ⏵ line gets a fallback stage label from its latest tool call, only on the card subtitle and only when nothing runs or thinks; the model\'s own line wins', async () => {

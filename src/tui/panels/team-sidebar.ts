@@ -382,7 +382,7 @@ function footerChrome(layout: TeamLayout, view: TeamView, content: number, label
   const position = positionOf(layout, view), selected = selectedId(layout, view);
   const at = selected === undefined ? undefined : layout.events[layout.byId.get(selected)!]!.at;
   const counter = `${position} / ${layout.ids.length}`;
-  const elapsed = at === undefined ? '' : ' · +' + formatTook(Math.max(0, at - layout.firstAt));
+  const elapsed = at === undefined ? '' : ' · +' + (at <= layout.firstAt ? '0s' : formatTook(at - layout.firstAt));
   const name = view.filter === undefined ? 'all members' : label(view.filter).name;
   const filters = [name + ' ▾', view.filter === undefined ? 'all ▾' : '▾'];
   const base = 4 + 2;

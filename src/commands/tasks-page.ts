@@ -15,6 +15,7 @@ import {readFile} from 'node:fs/promises';
 import {row, tabContent} from './tab-rows.js';
 import type {CommandSurfaces, PageActions, SidebarMode} from './surfaces.js';
 import {SIDEBAR_TAB_IDS} from './surfaces.js';
+import {formatElapsed} from '../tui/appearance/animation.js';
 
 export const TEAM_USAGE = 'Usage: /team [sidebar] [show|hide|toggle]';
 export const TEAM_NO_TERMINAL = 'The team sidebar needs the terminal UI.';
@@ -32,12 +33,9 @@ export interface TasksPageDeps {
   journalPath(): string | undefined;
 }
 
-/** `45s`, `2m 13s`, `1h 05m`. */
+/** `<1s`, `45s`, `2m 13s`, `1h 05m`. */
 export function formatDuration(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000));
-  if (total < 60) return total + 's';
-  const minutes = Math.floor(total / 60);
-  return minutes < 60 ? minutes + 'm ' + String(total % 60).padStart(2, '0') + 's' : Math.floor(minutes / 60) + 'h ' + String(minutes % 60).padStart(2, '0') + 'm';
+  return formatElapsed(ms, 'spaced');
 }
 const money = (usd: number) => '$' + (usd >= 1 ? usd.toFixed(2) : usd.toFixed(4));
 

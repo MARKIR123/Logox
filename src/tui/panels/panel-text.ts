@@ -21,9 +21,11 @@ export function fit(text: string, width: number): string {
   }
   return out + '…';
 }
-/** `45s`, `3m12s`, `2m`, `1h05m`: how long finished work took. */
+/** `<1s`, `45s`, `3m12s`, `2m`, `1h05m`: how long finished work took. */
 export function formatTook(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000)), minutes = Math.floor(total / 60), seconds = total % 60;
+  const clamped = Math.max(0, ms);
+  if (clamped < 1000) return '<1s';
+  const total = Math.floor(clamped / 1000), minutes = Math.floor(total / 60), seconds = total % 60;
   if (minutes < 1) return total + 's';
   if (minutes < 60) return minutes + 'm' + (seconds ? String(seconds).padStart(2, '0') + 's' : '');
   return Math.floor(minutes / 60) + 'h' + String(minutes % 60).padStart(2, '0') + 'm';

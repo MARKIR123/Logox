@@ -2,9 +2,24 @@ import type {Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
 
 const dots = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/** Whole-second elapsed duration (`<1s`, `7s`, `2m05s`/`2m 05s`, `1h05m`/`1h 05m`). Never shows decimal fractions. */
+export function formatElapsed(ms: number, style: 'compact' | 'spaced' = 'compact'): string {
+  const clamped = Math.max(0, ms);
+  if (clamped < 1000) return '<1s';
+  const total = Math.floor(clamped / 1000);
+  if (total < 60) return total + 's';
+  const sep = style === 'spaced' ? ' ' : '';
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return minutes + 'm' + sep + String(total % 60).padStart(2, '0') + 's';
+  return Math.floor(minutes / 60) + 'h' + sep + String(minutes % 60).padStart(2, '0') + 'm';
+}
+
 export function thinkingDuration(step: Step, now: number): string {
-  const seconds = stepElapsed(step, now) / 1000;
-  return ['completed', 'failed', 'cancelled'].includes(step.state) ? Math.round(seconds) + 's' : (seconds.toFixed(1) + 's').padEnd(7).slice(0, 7);
+  const ms = stepElapsed(step, now);
+  return ['completed', 'failed', 'cancelled'].includes(step.state)
+    ? formatElapsed(ms, 'spaced')
+    : formatElapsed(ms, 'compact').padEnd(7).slice(0, 7);
 }
 export function stepIcon(step: Step, now: number, motion: boolean, frames?: readonly string[]): string {
   const activeFrames = frames && frames.length ? frames : dots;
@@ -12,8 +27,7 @@ export function stepIcon(step: Step, now: number, motion: boolean, frames?: read
   return step.state === 'running' && motion ? activeFrames[Math.floor(now / interval) % activeFrames.length]! : step.state === 'running' ? '·' : step.state === 'waiting' ? '○' : step.state === 'queued' ? '◦' : '▮';
 }
 export function stepStatus(step: Step, now: number): string {
-  const seconds = stepElapsed(step, now) / 1000;
-  const duration = (seconds < 60 ? seconds.toFixed(1) + 's' : Math.floor(seconds / 60) + 'm' + String(Math.floor(seconds % 60)).padStart(2, '0') + 's').padStart(7).slice(-7);
+  const duration = formatElapsed(stepElapsed(step, now), 'compact').padStart(7).slice(-7);
   const state = step.state === 'waiting' ? step.waiting ?? 'Waiting' : step.state === 'queued' ? 'Queued' : '';
   return duration + (state ? ' ' + state : '');
 }
@@ -21,8 +35,7 @@ export function stepStatus(step: Step, now: number): string {
 /** Width of the live elapsed slot on swarm job rows; the slot is padded so the row never changes length. */
 export const SWARM_TIME_WIDTH = 6;
 export function swarmElapsed(ms: number): string {
-  const s = Math.max(0, ms) / 1000;
-  return (s < 60 ? s.toFixed(1) + 's' : Math.floor(s / 60) + 'm' + String(Math.floor(s % 60)).padStart(2, '0') + 's').padEnd(SWARM_TIME_WIDTH).slice(0, SWARM_TIME_WIDTH);
+  return formatElapsed(ms, 'compact').padEnd(SWARM_TIME_WIDTH).slice(0, SWARM_TIME_WIDTH);
 }
 
 /** A card subtitle's clock stays blank until the work has run this long, so quick calls do not flash a time. */

@@ -244,8 +244,9 @@ export function failureView(text: string, stateOrCancelled: boolean | {readonly 
   if (cancelled) {
     const byUser = /user interrupted|stopped by user|cancelled by user/i.test(first);
     const byDirector = /director stopped|stopped by director/i.test(first);
+    const genericStop = !first || byUser || byDirector || /^(?:tool call )?(?:cancelled|stopped|interrupted)\b/i.test(first);
     const label = byUser ? 'Stopped by user' : byDirector ? 'Stopped by Director' : 'Stopped';
-    const hasExtra = lines.length > 1;
+    const hasExtra = lines.length > 1 || !genericStop;
     return {
       summary: [{text: label, color: palette.muted}],
       ...(hasExtra ? {expandedSummary: [{text: 'Stopped', color: palette.muted}], body: {lines: lines.map(line => ({prose: line, color: palette.muted}))}} : {fixed: true}),

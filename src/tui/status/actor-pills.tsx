@@ -51,7 +51,8 @@ export interface PillOptions {
 }
 /** `45s`, `12m`, `2h 5m`: the run time shown in the jobs pill. */
 export function shortDuration(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (Math.max(0, ms) < 1000) return '<1s';
+  const seconds = Math.floor(ms / 1000);
   return seconds < 60 ? seconds + 's' : seconds < 3600 ? Math.floor(seconds / 60) + 'm' : Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm';
 }
 const rank: Readonly<Record<PillState, number>> = {question: 0, approval: 0, running: 1, queued: 2, failed: 3, jobs: 4};

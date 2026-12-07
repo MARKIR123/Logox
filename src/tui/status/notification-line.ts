@@ -8,6 +8,7 @@ import type {NoticeTone} from '../../runtime/notices.js';
 import {palette} from '../appearance/theme.js';
 import {mixHex, windowAccent} from '../appearance/colors.js';
 import {cacheHitRate, cacheLook, clockTime, contextOver, contextRamp, contextTone, formatCountdown, formatMinutes} from './statusbar.js';
+import {formatElapsed} from '../appearance/animation.js';
 
 /** One styled run of the notification line (row 2 of the footer). */
 export interface NoteSegment {readonly text: string; readonly color?: string; readonly bold?: boolean; readonly italic?: boolean; readonly underline?: boolean}
@@ -173,8 +174,7 @@ export interface PillDetailInput {
   readonly stage: string; readonly elapsedMs?: number | undefined; readonly contextPercent?: number | undefined;
 }
 function elapsed(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + String(seconds % 60).padStart(2, '0') + 's';
+  return formatElapsed(ms, 'spaced');
 }
 /** `<symbol> Name · <task title> · <stage or wait state> · <elapsed> · ctx NN%` · `click to open`. */
 export function pillDetail(input: PillDetailInput, openHint = 'click to open'): NoteSegment[] {

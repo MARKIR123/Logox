@@ -106,7 +106,7 @@ test('runtime dispositions control Denied and Error styling without marking succ
     const id = f.steps.tool({id: disposition, name: 'read', arguments: '{"file_path":"README.md"}'});
     f.steps.finish(id, 'failed', 'read\n原始错误可展开查看', disposition);
     const row = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true}, null).find(row => row.messageId === id)!;
-    assert.match(row.text, disposition === 'denied' ? /Denied · 原始错误可展开查看 · 0\.0s/ : /Read\(README\.md\) · 原始错误可展开查看 · 0\.0s/);
+    assert.match(row.text, disposition === 'denied' ? /Denied · 原始错误可展开查看 · <1s/ : /Read\(README\.md\) · 原始错误可展开查看 · <1s/);
     assert.ok(!/Error/.test(row.text), 'no trailing Error label');
     assert.equal(row.segments!.find(part => part.selectionKey === id + ':icon')!.color, palette.error);
     const fault = row.segments!.find(part => part.selectionKey === id + ':fault');

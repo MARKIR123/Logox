@@ -33,7 +33,7 @@ test('一轮只有一行 Thinking：运行中携带实时时钟，结束后为�
   f.store.appendMessage(id, '再确认');
   f.steps.close('failed');
   const done = thinkingRow(buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {}, null), id)!;
-  assert.match(done.displayText!, /▸ Thought for \d+s · \d+ tokens/);
+  assert.match(done.displayText!, /▸ Thought for (?:<1s|\d+s) · \d+ tokens/);
   assert.ok(!done.animation?.step, '结束后没有实时时钟');
   assert.ok(!thinkingRow(buildStageRows(f.store.getSnapshot(), 's', 'techne', 99, {}, null), id));
   assert.ok(!thinkingRow(buildStageRows(f.store.getSnapshot(), 'other', 'logox', 99, {}, null), id));
@@ -80,7 +80,7 @@ test('一轮的所有思考合并为标题下的一行；工具是同级卡片�
   const resume = f.steps.wait(tool, '等待审批'); f.advance(1000);
   assert.equal(f.requests().get(first)!.step.state, 'completed');
   assert.equal(f.requests().get(first)!.step.elapsedMs, 500); resume();
-  f.steps.start(tool); f.advance(3000); f.steps.finish(tool, 'failed', 'read\n暂时失败');
+  f.steps.start(tool); f.advance(3000); f.steps.finish(tool, 'failed', 'read\n暂时失败\n请检查文件路径');
   const second = f.steps.thinking(); f.store.appendMessage(second, '再确认'); f.advance(800); f.steps.finish(second, 'completed'); f.steps.endGroup('completed');
   f.store.message('s', 'logox', 'assistant', '完成', {activityId: 'a'});
   const request = f.requests().get(first)!;
@@ -153,13 +153,13 @@ test('工具运行中呈现角色流光动效，完成恢复浅灰，异常红�
   f.steps.finish(tool, 'completed');
   for (const state of ['completed', 'failed', 'cancelled'] as const) {
     const id = state === 'completed' ? tool : f.steps.tool({id: state, name: 'shell', arguments: '{}'});
-    if (id !== tool) f.steps.finish(id, state);
+    if (id !== tool) f.steps.finish(id, state, state === 'failed' ? 'shell\nExit code: 1\nboom' : 'shell\nStopped by user\npartial output');
     for (const open of [false, true]) {
       row = header(id, open);
       assert.match(row.displayText!, open ? /▾\s*(read|shell)/i : /▮\s*(read|shell)/i);
       assert.ok(!/[✓!×]/.test(row.displayText!));
       const icon = row.segments!.find(segment => segment.selectionKey === id + ':icon')!.color;
-      assert.equal(icon, state === 'failed' ? palette.error : open ? palette.fg : palette.muted);
+      assert.equal(icon, state === 'failed' ? palette.error : state === 'cancelled' ? palette.muted : open ? palette.fg : palette.muted);
       assert.equal(row.segments!.find(segment => segment.selectionKey === id + ':title')!.color, open ? palette.fg : palette.muted, open ? '展开的标题更亮一档' : '完成恢复浅灰');
       assert.equal(header(id, open, id).segments!.find(segment => segment.selectionKey === id + ':title')!.color, cast.techne!.color, '悬停恢复执行者主题色');
     }

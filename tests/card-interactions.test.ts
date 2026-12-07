@@ -153,10 +153,10 @@ test('time follows the content inline, a running Shell shows ■ Stop at the far
   const group = rows({}).find(row => row.messageId.endsWith('-group'))!.messageId;
   const collapsed = rows({}, null, 100);
   const peek = header(collapsed, running);
-  assert.match(text(peek), /^└ ▮ Shell\(sleep 30\) · \d+\.\ds? +■ Stop\s*$/, 'a running call under a collapsed group has its own Stop');
+  assert.match(text(peek), /^└ ▮ Shell\(sleep 30\) · (?:<1s|\d+s) +■ Stop\s*$/, 'a running call under a collapsed group has its own Stop');
   const all = rows({[group]: true}, null, 100);
   const live = header(all, running);
-  assert.match(text(live), /▮ Shell\(sleep 30\) · \d+\.\ds? +■ Stop\s*$/, text(live));
+  assert.match(text(live), /▮ Shell\(sleep 30\) · (?:<1s|\d+s) +■ Stop\s*$/, text(live));
   const control = live.controls![0]!;
   assert.equal(control.endCol, 100 - 2, 'Stop sits at the far right of the row');
   assert.equal(control.action.kind, 'stop_actor'); assert.equal(control.action.foldId, running);
@@ -169,7 +169,7 @@ test('time follows the content inline, a running Shell shows ■ Stop at the far
   assert.equal(stopping.controls![0]!.disabled, true);
   assert.ok(!text(header(all, read)).includes('Stop'), 'a call that cannot be cancelled on its own has no Stop');
   const finished = text(header(all, done));
-  assert.match(finished, /▮ Shell\(ls\) · \d+\.\ds\s*$/);
+  assert.match(finished, /▮ Shell\(ls\) · (?:<1s|\d+s)\s*$/);
   assert.ok(!/Completed|Stop/.test(finished));
   assert.ok(!header(all, done).controls?.length);
 });

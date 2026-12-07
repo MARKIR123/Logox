@@ -504,7 +504,7 @@ export function controlsRow(input: ControlsInput): ControlsRow {
   const {width, playing, speed, position, total} = input;
   const hot = (control: StageControl, base: FlowTone): FlowTone => input.hovered === control ? 'accent' : base;
   const playLong = playing ? '❚❚ Pause' : '▶ Play', playShort = playing ? '❚❚' : '▶';
-  const counter = `${position}/${total}`, elapsed = ' · +' + formatTook(Math.max(0, input.elapsed)), speedText = speed + '×';
+  const counter = `${position}/${total}`, elapsed = ' · +' + (input.elapsed <= 0 ? '0s' : formatTook(input.elapsed)), speedText = speed + '×';
   let chosen: {play: string; elapsed: boolean; bar: number} | undefined;
   for (const [play, withElapsed] of [[playLong, true], [playLong, false], [playShort, true], [playShort, false]] as const) {
     const fixed = 4 + stringWidth(play) + 1 + 1 + counter.length + (withElapsed ? elapsed.length : 0) + 2 + speedText.length;

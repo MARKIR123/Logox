@@ -89,7 +89,7 @@ test('thinking: the title row is an italic summary; a running one keeps the acto
     const glyph = drawn.segments!.find(s => s.selectionKey === id + ':icon')!;
     assert.ok(frames.includes(glyph.text.trim()), 'the role thinkingAnimation frames: ' + glyph.text);
     seen.add(glyph.text);
-    assert.match(drawn.displayText!, /^\S Thinking · \d+\.\ds/, 'glyph, Thinking, live clock: ' + drawn.displayText);
+    assert.match(drawn.displayText!, /^\S Thinking · (?:<1s|\d+s)/, 'glyph, Thinking, live clock: ' + drawn.displayText);
   }
   assert.ok(seen.size > 1, 'the glyph animates');
   const title = (now: number) => decorateRow(liveRow, now).segments!.filter(s => s.selectionKey === id + ':title').map(s => s.color).join();
@@ -164,7 +164,7 @@ test('consecutive edits of one file fold into one summed row; expanded it shows 
   const rows = f.rows(110);
   const head = rows.filter(row => ids.includes(row.messageId));
   assert.equal(head.length, 1, 'one row for four edits: ' + rows.map(text).join('|'));
-  assert.match(plain(head[0]!), /^▮ Edit\(animation\.css\) ×4 · added 4 · removed 4 · 1\.6s$/);
+  assert.match(plain(head[0]!), /^▮ Edit\(animation\.css\) ×4 · added 4 · removed 4 · 1s$/);
   const expanded = f.rows(110, {[ids[0]!]: true});
   const body = expanded.filter(row => row.messageId.startsWith(ids[0]! + '-b-')).map(text);
   const order = [1, 2, 3, 4].map(n => body.findIndex(line => line.includes(`.a${n} {top: ${n + 1}px}`)));

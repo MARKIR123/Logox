@@ -246,7 +246,7 @@ test('group header uses the actor pool, no role verb and no target list', () => 
   const group = {id: 'x-group', running: false, elapsedMs: 2400, messages: [], targets: ['pelican.html'], counts: {search: 2, read: 3, command: 1}} as unknown as ToolGroup;
   const row = toolGroupRow(group, {id: 'x-group', open: false, width: 80, verbs: {search: ['Scouting/Scouted'], read: ['Examining/Examined'], run: ['Testing/Tested']}});
   assert.equal(row.titleSegments[0]!.text, '▸ Scouted 2 patterns · Examined 3 files · Tested 1 command');
-  assert.equal(row.status, '2.4s');
+  assert.equal(row.status, '2s');
   const narrow = toolGroupRow(group, {id: 'x-group', open: false, width: 40, verbs: {search: ['Scouting/Scouted'], read: ['Examining/Examined']}});
   assert.match(narrow.titleSegments[0]!.text, /^▸ Scouted 2 patterns · …$/);
   assert.ok(!/pelican|Inspect|Probe/.test(text(header(f.rows(100)))));
@@ -259,7 +259,7 @@ test('too-narrow headers drop list then browse first and mark the loss with one 
   assert.equal(at(200).titleSegments[0]!.text, '▸ Scouted 1 pattern · Examined 1 file · Mapped 1 directory · Viewed 1 page action · Tested 1 command');
   const three = at(76);
   assert.equal(three.titleSegments[0]!.text, '▸ Scouted 1 pattern · Examined 1 file · Tested 1 command · …');
-  assert.equal(three.status, '2.4s');
+  assert.equal(three.status, '2s');
   assert.ok(!/Mapped|Viewed/.test(three.titleSegments[0]!.text));
 });
 

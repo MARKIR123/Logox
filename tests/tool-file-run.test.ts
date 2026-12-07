@@ -143,6 +143,6 @@ test('file tool cards show the chained command and its outcome', () => {
   assert.match(write, /\$ node script\.cjs[\s\S]*script output[\s\S]*code/);
   const edit = toolFixture('Edit', {file_path: 'script.cjs', old_string: 'x', new_string: 'y', run: 'node script.cjs'},
     'Updated script.cjs\n\nShell result:\nExit code: 2\ncommand error', 'failed').rows().map(rowText).join('\n');
-  assert.match(edit, /Edit.*exit 2/);
+  assert.match(edit, /Edit.*Exit 2/);
   assert.match(edit, /\$ node script\.cjs[\s\S]*command error/);
 });

@@ -86,7 +86,7 @@ export function fileRunView(preview: () => ToolView, run: string, result: string
   const file = preview();
   const output = result.slice(split + WRITE_EDIT_RUN_RESULT.length);
   const shell = shellView(run, output, step);
-  const status = shell.summary?.[0] ?? summaryPiece(/^Exit code: 0\b/.test(output) ? 'Exit 0' :
+  const status = shell.summary?.[0] ?? summaryPiece(/^Exit code: 0\b/.test(output) ? 'exit 0' :
     /^Still running after /.test(output) ? 'background job' : failed ? 'run failed' : 'run completed', failed ? 'error' : 'muted');
   const expandedStatus = shell.expandedSummary?.[0] ?? status;
   const lines = (width: number): readonly ToolLine[] => {

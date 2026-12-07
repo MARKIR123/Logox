@@ -40,7 +40,7 @@ const header = (rows: readonly SceneRow[]) => rows.find(row => HEADER.test(text(
 test('running header names the swarm, counts jobs and returns, and failures', () => {
   const rows = fixture(swarm()).rows();
   const row = header(rows);
-  assert.match(text(row), /^\s*▸ Drone swarm · 4 drones · 2 returned · 1 failed · \d+\.\ds\s*$/);
+  assert.match(text(row), /^\s*▸ Drone swarm · 4 drones · 2 returned · 1 failed · \d+s\s*$/);
   assert.ok(!text(row).includes('▮'), 'expandable header has no icon');
   const separators = row.segments!.filter(s => s.text.trim() === '·');
   assert.ok(separators.length >= 4);
@@ -54,7 +54,7 @@ test('finished header is muted, fully counted, and noun follows the swarm name',
   const done = swarm();
   const finished: AutomaSwarm = {name: 'work crew', jobs: done.jobs.slice(1, 2)};
   const row = header(fixture(finished, {finish: true}).rows());
-  assert.match(text(row), /▸ Work crew · 1 member · 1 returned · \d+\.\ds/);
+  assert.match(text(row), /▸ Work crew · 1 member · 1 returned · \d+s/);
   const title = row.segments!.find(s => s.selectionKey?.endsWith(':title') && s.text.includes('Work'));
   assert.equal(title?.color, palette.muted, 'finished header is muted');
   for (const [name, noun] of [['atelier hands', 'hands'], ['runners', 'runners'], ['other', 'jobs']] as const) {
@@ -71,7 +71,7 @@ test('collapsed running swarm lists only running jobs as └ rows with their own
   const live = rows.filter(r => /└/.test(text(r)));
   assert.equal(live.length, 1);
   assert.equal(rows[index + 1], live[0]);
-  assert.match(text(live[0]!), /^\s*└ [◜◠◝◞◡◟] Trace resume path in delivery-queue · \d+\.\ds\s*$/);
+  assert.match(text(live[0]!), /^\s*└ [◜◠◝◞◡◟] Trace resume path in delivery-queue · \d+s\s*$/);
   const row = live[0]!;
   assert.equal(row.hover?.foldId, f.id, 'the └ row belongs to the swarm card');
   assert.equal(hoveredCardAt(row, row.gutterCols + 6), f.id);
@@ -98,8 +98,8 @@ test('expanded swarm shows no └ rows and nests one card per job', () => {
   assert.ok(!lines.some(l => /└/.test(l)));
   assert.match(lines.find(l => HEADER.test(l))!, /▾ Drone swarm/);
   assert.ok(lines.some(l => /▸ Trace resume path in delivery-queue · running · \d/.test(l)));
-  assert.ok(lines.some(l => /▸ Map the retry handlers · done · 4\.1s/.test(l)));
-  assert.ok(lines.some(l => /▸ Check lock release · failed · 0\.9s/.test(l)));
+  assert.ok(lines.some(l => /▸ Map the retry handlers · done · 4s/.test(l)));
+  assert.ok(lines.some(l => /▸ Check lock release · failed · <1s/.test(l)));
   assert.ok(lines.some(l => /▸ Count the exports · queued/.test(l)));
   assert.ok(!lines.some(l => /http\.ts|Three handlers/.test(l)), 'collapsed jobs hide calls and receipt');
 });
@@ -181,7 +181,7 @@ test('a running header redraws its whole elapsed time, not the padded slice of i
   const row = header(rows());
   const started = row.animation!.step!.runningSince!;
   const live = text(decorateRow(row, started + 21_300));
-  assert.match(live, /· 21\.3s/, live);
+  assert.match(live, /· 21s/, live);
 });
 
 test('job bodies use the shared anatomy: 12-line cap with the one expander, italic faint empty state', () => {

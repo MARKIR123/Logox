@@ -1,5 +1,6 @@
 import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
+import {formatElapsed} from '../appearance/animation.js';
 import type {ActivityVerbs} from '../appearance/actor-style.js';
 import {clipLine} from '../terminal/text.js';
 import type {Message, Step} from '../../runtime/contracts.js';
@@ -44,8 +45,7 @@ export function groupVerb(groupId: string, category: VerbCategory, running: bool
 }
 
 export function seconds(ms: number): string {
-  const s = ms / 1000;
-  return s < 60 ? s.toFixed(1) + 's' : Math.floor(s / 60) + 'm' + String(Math.floor(s % 60)).padStart(2, '0') + 's';
+  return formatElapsed(ms, 'compact');
 }
 function fit(text: string, width: number): string {
   if (width <= 0) return '';

@@ -67,7 +67,7 @@ test('the delegation record carries the work of a round: after edges and statuse
     const rows = projectDelegations({snapshot: app.store.getSnapshot(), sessionId: app.sessionId});
     assert.deepEqual(rows.find(row => row.id === 'kal')?.after, ['tech'], 'the full after list is exposed, not only the unfinished part');
     const text = (id: string) => statusText(rows.find(row => row.id === id)!, undefined);
-    assert.match(text('tech'), /^waiting_input · awaiting approval \(Write\) · \d+s$/);
+    assert.match(text('tech'), /^waiting_input · awaiting approval \(Write\) · (?:<1s|\d+s)$/);
     assert.match(text('kal'), /^queued · blocked by techne$/);
     assert.match(text('tech/T1'), /^done · 4s$/);
   } finally {await f.close();}
@@ -145,7 +145,7 @@ test('with no plan the work of a round is one act on the stage (/team); the act 
 });
 
 test('helpers: durations, status words and the worker transcript', () => {
-  assert.deepEqual([0, 4200, 59_400, 133_000, 3_900_000].map(formatDuration), ['0s', '4s', '59s', '2m 13s', '1h 05m']);
+  assert.deepEqual([0, 4200, 59_400, 133_000, 3_900_000].map(formatDuration), ['<1s', '4s', '59s', '2m 13s', '1h 05m']);
   const node = (extra: Partial<Delegation>): Delegation => ({id: 'x', kind: 'actor', ownerId: 'techne', title: 't', status: 'failed', rootId: 'x', children: [], blockedBy: [], assignment: {title: 't', owns: [], acceptance: []}, ...extra});
   assert.equal(statusText(node({stopReason: 'max_tokens', durationMs: 65_000}), 0.5), 'failed (stop: max_tokens) · 1m 05s · $0.5000');
   assert.equal(statusText(node({status: 'completed', stopReason: 'completed'}), undefined), 'completed');

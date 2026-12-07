@@ -78,7 +78,7 @@ test('失败原位置折叠、系统灰色轨道、终态卡片不在新消息�
   for (const width of [20, 40, 79]) {
     const long = new RuntimeStore(); task(long, 'long-title', 'logox');
     long.activities.update('s', 'long-title', {status: 'failed', title: '这是很长的任务标题'.repeat(20), detail: '失败原因'});
-    assert.equal(buildStageRows(long.getSnapshot(), 's', 'logox', width, {}, null).filter(row => row.action?.foldId === 'long-title').length, 1, '长故障标题仍收为一行');
+    assert.equal(buildStageRows(long.getSnapshot(), 's', 'logox', width, {}, null).filter(row => row.messageId === 'long-title').length, 1, '长故障标题仍收为一行');
   }
   task(store, 'actor'); store.activities.update('s', 'actor', {status: 'failed', detail: 'Actor模型故障'});
   store.message('s', 'techne', 'system', 'Actor模型故障', {activityId: 'actor'});

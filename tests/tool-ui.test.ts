@@ -173,7 +173,7 @@ test('completed tool cards format titles with coordinates and outcomes without �
   });
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null);
   // Title contains path inside parenthesis and outcome outside; timing appended with '·'
-  assert.ok(rows.some(row => row.text.includes('Read(src/app.ts) · 3 lines') && row.text.includes('0.1s')));
+  assert.ok(rows.some(row => row.text.includes('Read(src/app.ts) · 3 lines') && row.text.includes('<1s')));
   // No ⎿ branch symbol
   assert.ok(rows.every(row => !row.text.includes('⎿')));
 });

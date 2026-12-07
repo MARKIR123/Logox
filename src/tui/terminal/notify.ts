@@ -1,5 +1,6 @@
 import type {RuntimeSnapshot} from '../../runtime/contracts.js';
 import type {UiSettings} from '../../config/ui-settings.js';
+import {formatElapsed} from '../appearance/animation.js';
 
 /** A round has to run at least this long before `Notify when done` speaks up. */
 export const NOTIFY_AFTER_MS = 30_000;
@@ -32,7 +33,7 @@ export class RoundNotifier {
     if (mode === 'off' || elapsed < (this.options.threshold ?? NOTIFY_AFTER_MS)) return false;
     // Without focus reporting the terminal never says it is focused, so it counts as unfocused.
     if (mode === 'unfocused' && this.options.focused() === true) return false;
-    this.options.write(notificationSequence('Logox: round finished after ' + Math.round(elapsed / 1000) + 's', this.options.env));
+    this.options.write(notificationSequence('Logox: round finished after ' + formatElapsed(elapsed, 'spaced'), this.options.env));
     return true;
   }
 }

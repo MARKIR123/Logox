@@ -9,6 +9,9 @@ import type {ToolCall} from '../src/runtime/messages.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {palette} from '../src/tui/appearance/theme.js';
+import {formatElapsed, stepStatus, subtitleClock, swarmElapsed, thinkingDuration} from '../src/tui/appearance/animation.js';
+import {formatDuration} from '../src/commands/tasks-page.js';
+import {formatTook} from '../src/tui/panels/panel-text.js';
 
 const text = (row: SceneRow) => (row.displayText ?? row.text).replace(/\s+/g, ' ').trim();
 const allText = (rows: readonly SceneRow[]) => rows.map(text).join('\n');
@@ -82,16 +85,16 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
 
   // Expanded: each card shows fault word in header and reason ONCE in body (zero header+body duplication)
   const expanded = f.rows({[readId]: true, [denyId]: true, [timeoutId]: true, [exitId]: true, [editOk]: true, [sysId]: true});
-  assert.match(text(expanded.find(r => r.messageId === readId)!), /▾ Read\(src\/missing\.ts\) · Error · 0\.2s/);
+  assert.match(text(expanded.find(r => r.messageId === readId)!), /▾ Read\(src\/missing\.ts\) · Error · <1s/);
   assert.equal(expanded.filter(r => r.text.includes('File not found: src/missing.ts')).length, 1);
 
-  assert.match(text(expanded.find(r => r.messageId === denyId)!), /▾ Shell\(rm -rf dist\) · Denied · 0\.1s/);
+  assert.match(text(expanded.find(r => r.messageId === denyId)!), /▾ Shell\(rm -rf dist\) · Denied · <1s/);
   assert.equal(expanded.filter(r => r.text.includes('keep build cache')).length, 1);
 
   assert.match(text(expanded.find(r => r.messageId === timeoutId)!), /▾ Shell\(npm test\) · Timed out · 2m00s/);
   assert.equal(expanded.filter(r => r.text.includes('Command timed out after 120000ms')).length, 1);
 
-  assert.match(text(expanded.find(r => r.messageId === exitId)!), /▾ Shell\(npm run build\) · Exit 1 · 1\.4s/);
+  assert.match(text(expanded.find(r => r.messageId === exitId)!), /▾ Shell\(npm run build\) · Exit 1 · 1s/);
   assert.equal(expanded.filter(r => r.text.includes('TS2345: Type mismatch')).length, 1);
 
   assert.match(text(expanded.find(r => r.messageId === editOk)!), /▾ Edit\(src\/app\.ts\) ×2 · Error/);
@@ -272,7 +275,7 @@ test('user cancel is always muted Stopped by user (never red, never 0.4s Cancell
 
   const rows = f.rows({});
   const shellRow = rows.find(r => r.messageId === shellId)!;
-  assert.match(text(shellRow), /Shell\(sleep 30\) · Stopped by user · 0\.4s$/);
+  assert.match(text(shellRow), /Shell\(sleep 30\) · Stopped by user · <1s$/);
   assert.ok(!text(shellRow).includes('Cancelled'), 'never 0.4s Cancelled');
   assert.ok(shellRow.segments!.every(s => s.color !== palette.error), 'cancelled shell is muted, never red');
 
@@ -337,4 +340,21 @@ test('actor card preserves taskTitle on failure and hides [Notice] UUIDs; Anamne
   assert.ok(!allText(expanded).includes('11111111-2222-3333-4444-555555555555'), '[Notice] UUID row hidden inside open actor card');
   assert.ok(expanded.some(r => r.messageId === 'act1-error' && r.color === palette.error && r.text.includes('Model service temporarily unavailable')));
   assert.ok(expanded.some(r => r.text.includes('Skipped: blocked by J1 (Build app) (failed)')), 'skipped job resolves dependency title');
+});
+
+test('elapsed durations are whole seconds everywhere in the TUI with <1s under one second and no decimals', () => {
+  assert.deepEqual([0, 400, 999, 1000, 4900, 59_900, 65_000, 3_900_000].map(ms => formatElapsed(ms, 'compact')),
+    ['<1s', '<1s', '<1s', '1s', '4s', '59s', '1m05s', '1h05m']);
+  assert.deepEqual([0, 999, 1000, 133_000, 3_900_000].map(ms => formatElapsed(ms, 'spaced')),
+    ['<1s', '<1s', '1s', '2m 13s', '1h 05m']);
+  assert.deepEqual([0, 999, 4200, 120_000, 192_000].map(formatTook), ['<1s', '<1s', '4s', '2m', '3m12s']);
+  assert.deepEqual([0, 500, 1500, 133_000].map(formatDuration), ['<1s', '<1s', '1s', '2m 13s']);
+  assert.equal(stepStatus({state: 'completed', title: 'Read', elapsedMs: 420}, 0).trim(), '<1s');
+  assert.equal(stepStatus({state: 'completed', title: 'Read', elapsedMs: 1850}, 0).trim(), '1s');
+  assert.equal(thinkingDuration({state: 'running', title: 'Thinking', elapsedMs: 800}, 0).trim(), '<1s');
+  assert.equal(thinkingDuration({state: 'running', title: 'Thinking', elapsedMs: 12_400}, 0).trim(), '12s');
+  assert.equal(swarmElapsed(500).trim(), '<1s');
+  assert.equal(swarmElapsed(21_300).trim(), '21s');
+  assert.equal(subtitleClock(999).trim(), '');
+  assert.equal(subtitleClock(12_400).trim(), '· 12s');
 });

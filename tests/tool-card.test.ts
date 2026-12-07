@@ -69,9 +69,9 @@ test('empty results render one italic faint line, never nothing, and the header 
 test('header anatomy: open ▾ with the title in fg, folded ▮ muted, elapsed time faint and inline', () => {
   const {id, rows} = toolFixture('Glob', {pattern: 'src/*.ts'}, 'src/a.ts\nsrc/b.ts');
   const open = rows().find(row => row.messageId === id)!;
-  assert.match(open.text, /^▾ Glob\(src\/\*\.ts\) · 2 files · 0\.0s\s*$/);
+  assert.match(open.text, /^▾ Glob\(src\/\*\.ts\) · 2 files · <1s\s*$/);
   const folded = rows({[id]: false}).find(row => row.messageId === id)!;
-  assert.match(folded.text, /^▮ Glob\(src\/\*\.ts\) · 2 files · 0\.0s\s*$/);
+  assert.match(folded.text, /^▮ Glob\(src\/\*\.ts\) · 2 files · <1s\s*$/);
   const time = folded.segments!.find(segment => segment.selectionKey === id + ':status')!;
   assert.equal(time.color, faintColor());
   assert.equal(folded.segments!.find(segment => segment.selectionKey === id + ':title')!.color, palette.muted);
@@ -83,7 +83,7 @@ test('a failed call shows its reason folded, and the fault word + full text once
   const folded = rows({[id]: false});
   assert.match(rowText(folded.find(row => row.messageId === id)!), /Read\(missing\.ts\) · File not found: missing\.ts/);
   const expanded = rows({[id]: true});
-  assert.match(rowText(expanded.find(row => row.messageId === id)!), /Read\(missing\.ts\) · Error · 0\.0s/);
+  assert.match(rowText(expanded.find(row => row.messageId === id)!), /Read\(missing\.ts\) · Error · <1s/);
   assert.equal(expanded.filter(row => row.text.includes('File not found: missing.ts')).length, 1, 'reason shown once in body, not repeated in header');
   assert.ok(expanded.some(row => row.text === 'Check the path.' && row.color === palette.error));
 });
@@ -110,7 +110,7 @@ test('shell shows the command, then the output tail with the expander above it; 
   assert.equal(closed[more]!.text, '… 9 more lines');
   assert.ok(at('line 9') < 0 && at('line 10') > 0 && at('boom') > at('line 20'));
   assert.equal(closed.find(row => row.text === 'boom')!.color, palette.error, 'stderr in the error color');
-  assert.match(rowText(closed.find(row => row.messageId === id)!), /Shell\(npm test\) · Exit 1 · 0\.0s\s*$/);
+  assert.match(rowText(closed.find(row => row.messageId === id)!), /Shell\(npm test\) · Exit 1 · <1s\s*$/);
   assert.ok(!rowText(closed.find(row => row.messageId === id)!).includes('Error'), 'exit code replaces the Error label');
   const expanded = rows({[id + '-more']: true});
   assert.ok(expanded.findIndex(row => row.text === 'line 1') < expanded.findIndex(row => row.text === 'line 20'));
@@ -135,8 +135,8 @@ test('an expanded tool group lists each member as its own folded row with its su
   const group = snapshot.messages.find(message => message.kind === 'tool')!.id + '-group';
   const rows = (folds: Record<string, boolean>) => buildStageRows(snapshot, 's', 'logox', 90, folds, null).map(rowText);
   const folded = rows({[group]: true});
-  assert.ok(folded.some(text => /^ {2}▮ Read\(src\/a\.ts\) · 2 lines · 0\.0s/.test(text)));
-  assert.ok(folded.some(text => /^ {2}▮ Grep\("x"\) · 1 match in 1 file · 0\.0s/.test(text)));
+  assert.ok(folded.some(text => /^ {2}▮ Read\(src\/a\.ts\) · 2 lines · <1s/.test(text)));
+  assert.ok(folded.some(text => /^ {2}▮ Grep\("x"\) · 1 match in 1 file · <1s/.test(text)));
   const one = rows({[group]: true, [read]: true});
   assert.ok(one.some(text => /^ {2}▾ Read\(src\/a\.ts\)/.test(text)) && one.some(text => /^ {4}1 {2}x/.test(text)));
   assert.ok(one.some(text => /^ {2}▮ Grep/.test(text)), 'siblings stay folded');
