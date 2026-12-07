@@ -211,6 +211,10 @@ test('shared verification checks the change once and closes when the request is 
   assert.match(SHARED_EXECUTION_RULES, /Survey first: list the working directory and inspect the supplied inputs/);
   assert.match(SHARED_EXECUTION_RULES, /runnable version of the requested deliverable in its intended place/);
   assert.match(SHARED_EXECUTION_RULES, /Thinking aims at the next concrete action/);
+  const standardUse = '- When the request names a tool, library or model, start with its standard documented use on the real input. ' +
+    'Customize (extra prompts, tiling or data-specific tuning) only if requested or if a measured problem with the standard result requires it. ' +
+    'Compare the customized result against that baseline.';
+  assert.equal(SHARED_EXECUTION_RULES.split('\n').filter(line => line === standardUse).length, 1);
   assert.match(SHARED_EXECUTION_RULES, /Extend the same measurement script as you iterate/);
   assert.match(SHARED_EXECUTION_RULES, /the project root stays clean/);
   assert.match(SHARED_EXECUTION_RULES, /Keep added features, hardening and checks within the requested scope/);
