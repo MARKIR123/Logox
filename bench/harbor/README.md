@@ -12,7 +12,7 @@
 | `run.sh` | 运行入口，其余参数原样传给 `harbor run` |
 | `follow.py` | 实时查看每个题目容器里 LOGOX 的会话记录（思考、工具调用和结果、回复） |
 | `audit.py` | 跑完后审查轨迹：工具报错、权限拒绝、超时、运行时注记 |
-| `setup-proxy.sh`、`proxy-forward.py` | 让容器通过宿主机代理联网（评分脚本要现场下载 uv 和 pytest） |
+| `setup-proxy.sh`、`proxy-forward.py` | 让容器通过宿主机代理联网（评分脚本要现场下载 uv 和 pytest）；DeepSeek 与 Debian/Ubuntu 的 apt 镜像（`deb.debian.org`、`security.debian.org`、`archive.debian.org`、`archive.ubuntu.com`、`security.ubuntu.com`、`ports.ubuntu.com`）写进 Docker 的 `noProxy` 直连，因为 Clash 偶尔对 apt 下载回 502，而镜像直连约一秒即可 |
 
 ## 用法
 
@@ -40,6 +40,8 @@ python3 bench/harbor/audit.py ~/logox-bench/jobs/tb21/
 - 权限检查全部跳过（`--dangerously-skip-permissions`），与 Harbor 下 Claude Code 的做法一致；题目容器用完即删。
 - LOGOX 在 Harbor 的 agent 超时前 90 秒自行停止，保证仍能输出报告和用量；超时取自题目的 `task.toml`。
 - 运行结束后，若 `.logox/` 是本次新建的，会先拷进日志再删除，评分脚本看到的工作目录只有任务本身的改动。
+- 与官方环境的偏差（仅基础设施，LOGOX 运行结束之后才生效，agent 看不到）：适配器参数 `apt_repair`（默认开，`--ak apt_repair=false` 关闭）在 LOGOX 退出后以 root 向容器写入 `/etc/apt/apt.conf.d/80-bench-retries`（`Acquire::Retries "5"`），并且当 apt 源含 `bullseye-security` 时把它改指 `archive.debian.org` 并关闭 `Check-Valid-Until`。原因：题目自带的评分脚本 `/tests/test.sh` 先 `apt-get update && apt-get install -y curl` 再装 uv；Debian 11 已停止维护，`deb.debian.org/debian-security` 上的 bullseye 软件包已被移走（直连和走代理都是 404，`qemu-startup`、`qemu-alpine-ssh` 因此无法评分），只能从 `archive.debian.org` 取。
+- 评分脚本装 curl 失败也可能是 agent 自己造成的：agent 在容器里 `apt-get install` 时撞上超时被杀，会留下半配置的包（例如 `ca-certificates`），评分脚本里的 curl 随后报 `error setting certificate file`（`extract-moves-from-video` 即如此），这属于 agent 结果，适配器不做修复。
 - 费用按 LOGOX 内置价格表（高峰价）估算，实际以服务商账单为准。
 
 ## 每次运行的记录

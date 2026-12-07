@@ -66,6 +66,20 @@ _CHANGES_COPY = (
     "rm -f /tmp/logox-changes.list; "
 )
 
+# Infra robustness for the task-owned verifier (`apt-get update && apt-get install -y curl`), applied after LOGOX has finished so the agent
+# never sees it: apt retries transient failures, and Debian bullseye (end of life: its security packages left deb.debian.org and now
+# answer 404 there) is pointed at archive.debian.org, whose expired Release files need Check-Valid-Until off.
+_APT_REPAIR = r"""
+[ -d /etc/apt/apt.conf.d ] || exit 0
+printf 'Acquire::Retries "5";\n' > /etc/apt/apt.conf.d/80-bench-retries
+for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+  [ -f "$f" ] && grep -q 'bullseye-security' "$f" || continue
+  sed -i 's|deb.debian.org/debian-security|archive.debian.org/debian-security|g; s|security.debian.org/debian-security|archive.debian.org/debian-security|g' "$f"
+  printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/81-bench-archive
+done
+exit 0
+"""
+
 _WRAPPER = """#!/bin/sh
 exec /opt/logox/bin/node /opt/logox/lib/node_modules/@kurios/logox/dist/src/cli.js "$@"
 """
@@ -73,12 +87,14 @@ exec /opt/logox/bin/node /opt/logox/lib/node_modules/@kurios/logox/dist/src/cli.
 
 class Logox(BaseInstalledAgent):
     def __init__(self, *args, bundle: str | None = None, thinking: str = "auto",
-                 permission_mode: str = "creative", skip_permissions: bool | str = True, **kwargs):
+                 permission_mode: str = "creative", skip_permissions: bool | str = True,
+                 apt_repair: bool | str = True, **kwargs):
         super().__init__(*args, **kwargs)
         self._bundle = Path(bundle or Path.home() / "logox-bench" / "logox-bundle.tar.gz").expanduser()
         self._thinking = thinking
         self._permission_mode = permission_mode
         self._skip_permissions = str(skip_permissions).lower() not in ("false", "0", "no")
+        self._apt_repair = str(apt_repair).lower() not in ("false", "0", "no")
 
     @staticmethod
     @override
@@ -148,6 +164,8 @@ class Logox(BaseInstalledAgent):
             f'[ -d .logox ] && cp -r .logox {_LOGS}/project-logox 2>/dev/null; '
             '[ -z "$had_logox" ] && rm -rf .logox; '
             "exit 0"))
+        if self._apt_repair:
+            await self.exec_as_root(environment, command=_APT_REPAIR)
 
     def _agent_timeout_sec(self) -> float | None:
         """The trial's agent timeout as Harbor computes it: the override, else the task's `[agent] timeout_sec`, times the multiplier."""
