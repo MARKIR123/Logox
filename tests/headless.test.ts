@@ -256,3 +256,39 @@ test('node dist/src/cli.js -p runs end to end against a local OpenAI-compatible 
     assert.equal(report.status, 'completed'); assert.equal(report.final, 'Smoke reply.');
   } finally {server.closeAllConnections(); server.close(); await rm(dir, {recursive: true, force: true});}
 });
+
+// A turn that ends while a Shell background job runs is not the end of the run: the job's exit notice wakes the Director, as in the TUI.
+const jobCommand = (script: string) => `node -e "${script}"`;
+function jobProvider(command: string, seen: ModelRequest[] = []): Provider {
+  return {respond: async request => {
+    seen.push(request);
+    const text = JSON.stringify(request.messages);
+    if (text.includes('[Background job')) return reply('Job finished, everything is verified.');
+    if (answered(request)) return reply('The job is still running. I will continue as soon as it completes.');
+    return calls({name: 'Shell', arguments: {command, run_in_background: true, description: 'long job'}});
+  }};
+}
+
+test('a turn that ends with a running background job waits for its notice, delivers it and lets the agent continue', {timeout: 60000}, async () => {
+  const dir = await root();
+  try {
+    const seen: ModelRequest[] = [], h = harness(dir, jobProvider(jobCommand("setTimeout(()=>console.log('JOBDONE'),1500)"), seen));
+    assert.equal(await runHeadless(['-p', 'run the job', '--output', 'json', '--dangerously-skip-permissions'], h.io), 0);
+    const report = JSON.parse(h.stdout());
+    assert.equal(report.status, 'completed');
+    assert.equal(report.final, 'Job finished, everything is verified.');
+    assert.ok(seen.some(request => JSON.stringify(request.messages).includes('JOBDONE')), 'the model saw the notice with the job output');
+  } finally {await rm(dir, {recursive: true, force: true});}
+});
+
+test('a background job that never ends keeps the run waiting until --timeout, which still applies', {timeout: 60000}, async () => {
+  const dir = await root();
+  try {
+    const h = harness(dir, jobProvider(jobCommand("setInterval(()=>{},1000)")));
+    // No notice ever arrives, so the Director ends its turn once and nothing wakes it: the run must still be bounded by --timeout.
+    assert.equal(await runHeadless(['-p', 'start the server', '--output', 'json', '--dangerously-skip-permissions', '--timeout', '0.1'], h.io), 2);
+    const report = JSON.parse(h.stdout());
+    assert.equal(report.status, 'timeout');
+    assert.ok(report.durationMs < 30000);
+  } finally {await rm(dir, {recursive: true, force: true, maxRetries: 20, retryDelay: 250});}
+});

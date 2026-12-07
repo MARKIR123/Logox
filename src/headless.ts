@@ -106,6 +106,8 @@ const LIVE = new Set(['queued', 'running', 'waiting_input']);
 /** The work must look settled and the store must not have changed for this long before the run ends (a report handoff wakes the Director a moment after a companion ends). */
 const STABLE_MS = 150;
 const POLL_MS = 50;
+/** A background Shell job of the run is waited for through this many Director turn ends (see `holdForJobs`). */
+const JOB_WAIT_TURNS = 3;
 /** After a cancel the work gets this long to wind down before the application is closed anyway. */
 const CANCEL_GRACE_MS = 60_000;
 
@@ -238,6 +240,20 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   // Background Automa jobs are part of the dispatcher's open work: the run does not settle before they ended and reached it.
   const settledNow = () => !runActivities().some(activity => LIVE.has(activity.status)) && !app.ensemble.isBusy() && !app.tools.background.open(session) &&
     !app.getInputQueue().queued.length && !app.getInputQueue().steering.length;
+  // Shell background jobs: their exit notice wakes the Director in the TUI, so a run whose turn ended while one is still running waits for it.
+  // The rule: every Director turn that ends with a job of this run still running counts once for that job; the run waits (the job's exit notice, a
+  // stall notice or a report wakes the Director, which then continues) until the job is gone or has seen `JOB_WAIT_TURNS` such turn ends. A server the
+  // agent kept on purpose therefore costs at most a few wake-ups and never hangs the run (the `--timeout` bounds it anyway).
+  const directorTurns = () => runActivities().filter(activity => activity.ownerId === DIRECTOR_ID).length;
+  const turnEnds = new Map<string, number>();
+  let counted = -1;
+  const holdForJobs = (): boolean => {
+    if (app.shellJobs.undelivered() > 0) return true;
+    const running = app.shellJobs.list().filter(job => job.state === 'running' && job.startedAt >= started);
+    const turns = directorTurns();
+    if (running.length && turns !== counted) {counted = turns; for (const job of running) turnEnds.set(job.id, (turnEnds.get(job.id) ?? 0) + 1);}
+    return running.some(job => (turnEnds.get(job.id) ?? 0) < JOB_WAIT_TURNS);
+  };
   try {
     try {await app.submit(task);}
     catch (error) {errors.push(error instanceof Error ? error.message : String(error)); cancelling = true;}
@@ -249,7 +265,7 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
       if (settledNow()) {
         const revision = store.getSnapshot().revision;
         await sleep(STABLE_MS);
-        if (settledNow() && store.getSnapshot().revision === revision) break;
+        if (settledNow() && store.getSnapshot().revision === revision && (cancelling || !holdForJobs())) break;
         continue;
       }
       await sleep(POLL_MS);

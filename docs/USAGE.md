@@ -702,6 +702,7 @@ logox -p "整理 README" --verbose --timeout 30 2> progress.log
 - **新会话**：不带 `--session` 和 `--resume` 时 headless 总是新建会话（界面模式会重开项目里最近的会话），所以同一项目里连续的两次运行互不污染。会话 ID 在启动时写到 stderr（`Session <id>`），`--output json` 时也是；会话照常保存在 `~/.logox/projects/<键>/`，`scripts/score-session.mjs`、`scripts/cache-report.mjs`、`scripts/automa-outcomes.mjs` 可以直接分析。
 - **何时结束**：Director 的这一轮已收尾，并且会话里没有任何角色的活动或 Automa 任务处于排队、运行或等待状态（连续约 150 ms 没有变化）。派给同伴或 Automa 的工作会等到汇报回来、Director 处理完才算完。
 - **没人能回答的交互**：需要询问用户的权限请求由权限引擎照常裁决，凡是会弹审批的一律拒绝，理由是 `Headless run: nobody can approve this. Use --permission-mode auto or creative to let it proceed.`；`AskUserQuestion` 等提问一律回答 `No user is available in this headless run. Decide yourself from the task and the code, and state your assumption.`；需要登录时立即失败（退出码 3，`No usable model: run logox interactively and /login first.`）。
+- **后台任务**：Director 这一轮结束时，如果本次运行用 `run_in_background`（或自动转入后台）启动的 Shell 任务还在跑，运行不会结束：任务退出的通知和交互界面里一样送到 Director 并唤醒它，它继续工作。对同一个任务，Director 每结束一轮（任务仍在运行）计一次，满 3 次后不再等它，所以刻意留着的服务不会让运行挂住；`--timeout` 和 Ctrl+C 仍然直接结束运行。运行结束时会话的后台任务连同其进程组被终止；用 `setsid`/`nohup` 脱离进程组的守护进程不受影响。
 - **不往项目里预写文件**：headless 启动时不会创建 `.logox/bulletin.md`，只有角色主动写入时才会出现。
 - **Ctrl+C**（SIGINT）：取消、等待收尾、输出状态 `cancelled` 并以 2 退出；第二次 Ctrl+C 不再等待。
 

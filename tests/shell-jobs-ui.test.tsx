@@ -19,7 +19,7 @@ function fakeJobs(initial: ShellJobView[]) {
     stopped: [], set(next) {jobs = next; for (const listener of [...listeners]) listener();},
     list: () => jobs, subscribe: listener => {listeners.add(listener); return () => {listeners.delete(listener);};},
     stop(id) {const job = jobs.find(item => item.id === id); if (!job || job.state !== 'running') return false; api.stopped.push(id); api.set(jobs.map(item => item.id === id ? {...item, state: 'stopped' as const} : item)); return true;},
-    log: async id => id === 'job-1' ? 'epoch 1\nepoch 2\nepoch 3\n' : undefined, running: () => jobs.filter(job => job.state === 'running').length, dispose() {listeners.clear();},
+    log: async id => id === 'job-1' ? 'epoch 1\nepoch 2\nepoch 3\n' : undefined, running: () => jobs.filter(job => job.state === 'running').length, undelivered: () => 0, dispose() {listeners.clear();},
   };
   return api;
 }

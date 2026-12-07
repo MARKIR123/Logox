@@ -60,6 +60,8 @@ export interface ShellJobs {
   log(id: string): Promise<string | undefined>;
   /** Number of jobs still running. */
   running(): number;
+  /** Number of exit or stall notices still on their way to an actor or the Director (a headless run does not settle before they are queued). */
+  undelivered(): number;
   /** Stops listening and stops nothing: the session's jobs are killed by the ensemble's close. */
   dispose(): void;
 }
@@ -76,6 +78,7 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
   const factsOf = (job: BackgroundJob, audience: JobNoticeFacts['audience']): JobNoticeFacts => ({id: job.id, command: job.command,
     starter: job.ownerId ? deps.nameOf(job.ownerId) + (job.ownerId === DIRECTOR_ID ? '' : ` (${job.ownerId})`) : 'unknown', runMs: (job.endedAt ?? Date.now()) - job.startedAt,
     exitCode: job.exitCode, tail: lastLines(job.tail), logPath: job.logPath, audience});
+  let inflight = 0;
   const route = async (event: BackgroundJobEvent): Promise<void> => {
     const {job} = event;
     if (deps.closed()) return;
@@ -87,7 +90,7 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
       await deps.notifyDirector(text('director'), job.ownerId ?? DIRECTOR_ID);
     } catch {}
   };
-  const stopListening = onBackgroundJobEvent(deps.sessionId, event => {void route(event);});
+  const stopListening = onBackgroundJobEvent(deps.sessionId, event => {inflight++; void route(event).finally(() => {inflight--;});});
   return {
     list: () => listBackgroundJobs(deps.sessionId).map(job => view(job, deps.nameOf)),
     subscribe: listener => onBackgroundJobsChanged(listener),
@@ -104,6 +107,7 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
       return job.tail;
     },
     running: () => listBackgroundJobs(deps.sessionId).filter(job => job.exitCode === undefined && !job.stopped).length,
+    undelivered: () => inflight,
     dispose: stopListening,
   };
 }
