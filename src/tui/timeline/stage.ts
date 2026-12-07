@@ -8,7 +8,7 @@ import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
 import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, riskSegments, targetSegments} from '../interactions/approval-view.js';
 import {palette} from '../appearance/theme.js';
-import {formatElapsed} from '../appearance/animation.js';
+import {formatElapsed, roundFooterText} from '../appearance/animation.js';
 import {cast} from '../../actors/ensemble.js';
 import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
 import {expanderId, isCancellableStep, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
@@ -994,6 +994,51 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking,
       thinking, originalPrompt: needsGoal ? actorGoal(activity) : '', detailed: true, renderMessage: body, renderInteraction: interaction};
   };
+  const emittedFooters = new Set<string>();
+  const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number) => {
+    const tone = status === 'failed' ? palette.error : palette.muted;
+    builder.pushProse(id + '-footer', roundFooterText(status, Math.max(0, endAt - startAt), endAt), railFor(who), 'body', undefined, undefined, tone);
+  };
+  const emitRoundFooter = (r: Round) => {
+    const roundActivities: ActorActivity[] = [];
+    const seenActs = new Set<string>();
+    const addAct = (act: ActorActivity | undefined) => {
+      if (!act || act.kind === 'anamnesis' || isOutageWake(act) || seenActs.has(act.activityId)) return;
+      seenActs.add(act.activityId);
+      roundActivities.push(act);
+    };
+    for (const m of r.messages) if (m.activityId) addAct(activities.get(m.activityId));
+    for (const a of r.actors.values()) addAct(a);
+    if (!roundActivities.length) return;
+    // Include any sibling companion activities sharing the same root so the footer waits for and covers their work too.
+    const roots = new Set(roundActivities.map(a => a.rootActivityId ?? a.activityId));
+    if (isDirector(view) && isDirector(r.who)) {
+      for (const act of activities.values()) {
+        if (act.kind === 'actor' && act.rootActivityId && roots.has(act.rootActivityId)) addAct(act);
+      }
+    }
+    if (roundActivities.some(act => !['completed', 'failed', 'cancelled'].includes(act.status))) return;
+    const footerKey = roundActivities.map(act => act.activityId).sort().join(',');
+    if (emittedFooters.has(footerKey)) return;
+    const finishedTimes = roundActivities.map(act => act.finishedAt).filter((t): t is number => typeof t === 'number' && t > 0);
+    if (!finishedTimes.length) return;
+    const endAt = Math.max(...finishedTimes);
+    const startCandidates = [
+      ...(r.since && r.since > 0 ? [r.since] : []),
+      ...roundActivities.map(act => act.startedAt).filter((t): t is number => typeof t === 'number' && t > 0),
+      ...r.messages.map(m => m.time).filter((t): t is number => typeof t === 'number' && t > 0),
+    ];
+    if (!startCandidates.length) return;
+    const startAt = r.since && r.since > 0 ? r.since : Math.min(...startCandidates);
+    const ownerActs = roundActivities.filter(act => act.ownerId === r.who);
+    const terminalOwner = ownerActs.at(-1);
+    const outcome: 'completed' | 'cancelled' | 'failed' = terminalOwner
+      ? (terminalOwner.status as 'completed' | 'cancelled' | 'failed')
+      : roundActivities.every(act => act.status === 'failed') ? 'failed'
+      : roundActivities.some(act => act.status === 'cancelled') ? 'cancelled' : 'completed';
+    emittedFooters.add(footerKey);
+    pushRoundFooter(r.id, r.who, outcome, startAt, endAt);
+  };
   const flushRound = () => {
     if (!round) return;
     const r: Round = round; round = null;
@@ -1026,12 +1071,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         layouts.set(key, rows);
       }
       headerSlots.push({insertAt: r.insertAt, rows});
+      emitRoundFooter(r);
       return;
     }
     const chunk = createBuilder(width, hovered, roles, viewColor);
     chunk.pushTurnHeader(r.id + '-who', r.who, undefined, undefined, state);
     pushThinking(chunk, r.thinking, undefined, r.who);
     headerSlots.push({insertAt: r.insertAt, rows: chunk.rows});
+    emitRoundFooter(r);
   };
   const ensureRound = (who: string, message: Message): Round => {
     if (round?.who === who) return round;
@@ -1236,7 +1283,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   for (const request of pending.filter(item => !renderedRequests.has(item.requestId))) interaction(request);
   while (notesPlaced < notes.length) placeNote(notes[notesPlaced++]!);
   for (const activity of snapshot.activities.filter(item => item.sessionId === sessionId && (isDirector(view) || item.ownerId === view))) {
-    if (activity.kind !== 'anamnesis' && !grouped.has(activity.activityId) && activity.ownerId === view) failure(activity.activityId);
+    if (activity.kind !== 'anamnesis' && !grouped.has(activity.activityId) && activity.ownerId === view) {
+      failure(activity.activityId);
+      if (['failed', 'cancelled'].includes(activity.status) && !isOutageWake(activity) && activity.finishedAt && !emittedFooters.has(activity.activityId)) {
+        const startAt = lastUserTime && lastUserTime > 0 ? lastUserTime : activity.startedAt ?? activity.finishedAt;
+        emittedFooters.add(activity.activityId);
+        pushRoundFooter(activity.activityId, activity.ownerId, activity.status as 'failed' | 'cancelled', startAt, activity.finishedAt);
+      }
+    }
   }
   // Merge deferred round headers into the row list in one linear pass (no O(N^2) mid-array splicing).
   let assembled: SceneRow[];

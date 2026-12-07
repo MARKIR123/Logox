@@ -45,3 +45,18 @@ export const SUBTITLE_CLOCK_WIDTH = 3 + SWARM_TIME_WIDTH;
 export function subtitleClock(ms: number): string {
   return ms < SUBTITLE_CLOCK_AFTER_MS ? ' '.repeat(SUBTITLE_CLOCK_WIDTH) : ' · ' + swarmElapsed(ms);
 }
+
+/** Local clock time `HH:MM`, adding `YYYY-MM-DD ` only when `at` falls on a different local calendar day than `now`. */
+export function formatFinishTime(at: number, now = Date.now()): string {
+  const end = new Date(at), ref = new Date(now);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hhmm = `${pad(end.getHours())}:${pad(end.getMinutes())}`;
+  const sameDay = end.getFullYear() === ref.getFullYear() && end.getMonth() === ref.getMonth() && end.getDate() === ref.getDate();
+  return sameDay ? hhmm : `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())} ${hhmm}`;
+}
+
+/** Round-end footer text (`✻ Worked for 3m 12s · 14:32`, `✻ Stopped after …`, `✻ Failed after …`). */
+export function roundFooterText(status: 'completed' | 'cancelled' | 'failed', durationMs: number, finishedAt: number, now = Date.now()): string {
+  const lead = status === 'failed' ? 'Failed after' : status === 'cancelled' ? 'Stopped after' : 'Worked for';
+  return `✻ ${lead} ${formatElapsed(durationMs, 'spaced')} · ${formatFinishTime(finishedAt, now)}`;
+}

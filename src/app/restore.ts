@@ -71,6 +71,13 @@ export async function replaySession(deps: ReplayDeps) {
     catch {notice(`Could not load round summary for ${owner}; preserving raw messages.`);}
     return entries;
   }))).flat().sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+  const activityBounds = new Map<string, {first: number; last: number}>();
+  for (const entry of restored) {
+    if (!entry.activityId || !entry.time) continue;
+    const prev = activityBounds.get(entry.activityId);
+    if (!prev) activityBounds.set(entry.activityId, {first: entry.time, last: entry.time});
+    else {if (entry.time < prev.first) prev.first = entry.time; if (entry.time > prev.last) prev.last = entry.time;}
+  }
   for (const entry of restored) {
     if (entry.role === 'context') continue;
     const origin = {...(entry.activityId ? {activityId: entry.activityId} : {}), ...(entry.source ? {source: entry.source} : {}),
@@ -79,13 +86,19 @@ export async function replaySession(deps: ReplayDeps) {
     if (activityId && !store.activities.get(session, activityId)) {
       const round = savedRounds.get(activityId), checkpoint = checkpoints.find(task => task.activityId === activityId);
       const savedModel = savedModels.find(item => item.activityId === activityId);
+      const status = round?.status ?? checkpoint?.status ?? 'completed';
+      const bounds = activityBounds.get(activityId);
+      const startedAt = bounds?.first ?? (checkpoint?.time || undefined);
+      const finishedAt = ['completed', 'failed', 'cancelled'].includes(status) ? (bounds?.last ?? (checkpoint?.time || undefined)) : undefined;
       store.activities.create({sessionId: session, activityId, ownerId: entry.ownerId, kind: isDirector(entry.ownerId) ? 'director' : 'actor',
-        title: checkpoint?.taskTitle ?? (entry.text.slice(0, 80) || entry.ownerId), status: round?.status ?? checkpoint?.status ?? 'completed',
+        title: checkpoint?.taskTitle ?? (entry.text.slice(0, 80) || entry.ownerId), status,
         stage: round ? ({completed: 'Completed', failed: 'Failed', cancelled: 'Interrupted'}[round.status] ?? 'Completed')
           : checkpoint ? checkpoint.status === 'completed' ? 'Completed' : checkpoint.status === 'failed' ? 'Failed' : 'Interrupted' : 'History',
         detail: checkpoint?.error ? 'Failure reason: ' + checkpoint.error + '\n' + (round?.summary.report ?? '')
           : round?.summary.report ?? (checkpoint ? 'Loaded checkpoint from a previous session' : 'Historical session record'),
         inputKind: inputKind(checkpoint ?? entry),
+        ...(startedAt ? {startedAt} : {}),
+        ...(finishedAt ? {finishedAt} : {}),
         ...(checkpoint?.taskTitle ? {taskTitle: checkpoint.taskTitle} : {}),
         ...(round ? {summary: round.summary} : {}),
         ...(checkpoint?.stopReason ? {stopReason: checkpoint.stopReason} : {}),
@@ -130,6 +143,8 @@ export async function replaySession(deps: ReplayDeps) {
       status: task.status, stage: task.status === 'cancelled' ? 'Interrupted' : 'Checkpoint loaded',
       detail: task.error ? 'Failure reason: ' + task.error : 'Loaded checkpoint from a previous session',
       inputKind: inputKind(task),
+      ...(task.time ? {startedAt: task.time} : {}),
+      ...(['completed', 'failed', 'cancelled'].includes(task.status) && task.time ? {finishedAt: task.time} : {}),
       ...(task.taskTitle ? {taskTitle: task.taskTitle} : {}),
       ...(task.parentActivityId ? {parentActivityId: task.parentActivityId} : {}), ...(task.batchId ? {batchId: task.batchId} : {}),
       ...(task.progress ? {progress: task.progress} : {}), ...(task.recovery ? {recovery: task.recovery} : {}),

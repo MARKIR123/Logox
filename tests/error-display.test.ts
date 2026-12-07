@@ -9,7 +9,20 @@ import type {ToolCall} from '../src/runtime/messages.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {palette} from '../src/tui/appearance/theme.js';
-import {formatElapsed, stepStatus, subtitleClock, swarmElapsed, thinkingDuration} from '../src/tui/appearance/animation.js';
+import {formatElapsed, formatFinishTime, roundFooterText, stepStatus, subtitleClock, swarmElapsed, thinkingDuration} from '../src/tui/appearance/animation.js';
+import {synopsisBlock} from '../src/context/synopsis.js';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Journal} from '../src/store/journal.js';
+import {replaySession} from '../src/app/restore.js';
+import {ActorCatalog} from '../src/actors/catalog.js';
+import {ActorServices} from '../src/actors/services.js';
+import {DynamicEnsemble} from '../src/actors/ensemble.js';
+import {DeliveryQueue} from '../src/actors/delivery-queue.js';
+import {ProviderRegistry} from '../src/providers/registry.js';
+import {Resources} from '../src/resources/manager.js';
+import {loadConfig} from '../src/config/config.js';
 import {formatDuration} from '../src/commands/tasks-page.js';
 import {formatTook} from '../src/tui/panels/panel-text.js';
 
@@ -357,4 +370,91 @@ test('elapsed durations are whole seconds everywhere in the TUI with <1s under o
   assert.equal(swarmElapsed(21_300).trim(), '21s');
   assert.equal(subtitleClock(999).trim(), '');
   assert.equal(subtitleClock(12_400).trim(), '· 12s');
+});
+
+test('round footer shows total work time (including companions) and finish time after synopsis, with matching tone on stop/fail and across restore', async () => {
+  const sameDayNow = new Date(2026, 11, 7, 16, 0, 0).getTime();
+  const sameDayEnd = new Date(2026, 11, 7, 14, 32, 0).getTime();
+  const prevDayEnd = new Date(2026, 11, 6, 9, 5, 0).getTime();
+  assert.equal(formatFinishTime(sameDayEnd, sameDayNow), '14:32');
+  assert.equal(formatFinishTime(prevDayEnd, sameDayNow), '2026-12-06 09:05');
+  assert.equal(roundFooterText('completed', 192_000, sameDayEnd, sameDayNow), '✻ Worked for 3m 12s · 14:32');
+  assert.equal(roundFooterText('cancelled', 12_000, sameDayEnd, sameDayNow), '✻ Stopped after 12s · 14:32');
+  assert.equal(roundFooterText('failed', 65_000, prevDayEnd, sameDayNow), '✻ Failed after 1m 05s · 2026-12-06 09:05');
+
+  // 1. Live completed round with companion work + folded synopsis
+  const store = new RuntimeStore();
+  const t0 = Date.now() - 192_000;
+  const tTechEnd = t0 + 180_000;
+  const tEnd = t0 + 192_000;
+  store.activities.create({sessionId: 's', activityId: 'r1', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: '', startedAt: t0});
+  store.message('s', 'user', 'user', 'Build feature.', {activityId: 'r1', inputKind: 'human', time: t0});
+  store.activities.create({sessionId: 's', activityId: 'c1', rootActivityId: 'r1', ownerId: 'techne', kind: 'actor', title: 'Techne', taskTitle: 'Implement feature', status: 'running', stage: 'x', detail: '', startedAt: t0 + 5_000});
+  store.message('s', 'techne', 'user', 'Implement feature.', {activityId: 'c1', inputKind: 'director', source: 'logox', time: t0 + 5_000});
+  store.activities.update('s', 'r1', {status: 'completed', finishedAt: t0 + 10_000});
+  // While companion c1 is still running, no footer yet!
+  const midRows = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null);
+  assert.ok(!midRows.some(r => r.text.includes('✻')), 'no round footer while companion is still running');
+
+  // Companion finishes, Director wraps up with synopsis
+  store.activities.update('s', 'c1', {status: 'completed', finishedAt: tTechEnd});
+  store.activities.create({sessionId: 's', activityId: 'r2', rootActivityId: 'r1', ownerId: 'logox', kind: 'director', title: 'Wrap', status: 'running', stage: 'x', detail: '', startedAt: tTechEnd});
+  store.message('s', 'logox', 'assistant', 'All done.\n\n' + synopsisBlock({title: 'Feature built', summary: 'Implemented and verified.'}), {activityId: 'r2', time: tEnd});
+  store.activities.update('s', 'r2', {status: 'completed', finishedAt: tEnd});
+
+  const doneRows = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null);
+  const synIdx = doneRows.findIndex(r => r.text.includes('Synopsis · Feature built'));
+  const footIdx = doneRows.findIndex(r => r.text.includes('✻ Worked for 3m 12s · '));
+  assert.ok(synIdx >= 0 && footIdx > synIdx, 'footer sits right after folded synopsis: ' + allText(doneRows));
+  assert.equal(doneRows[footIdx]!.color, palette.muted);
+
+  // 2. Cancelled & failed rounds without a synopsis
+  const tCancelStart = Date.now() - 12_000;
+  const tCancelEnd = tCancelStart + 12_000;
+  store.activities.create({sessionId: 's', activityId: 'rc', ownerId: 'logox', kind: 'director', title: 'Cancel', status: 'running', stage: 'x', detail: '', startedAt: tCancelStart});
+  store.message('s', 'user', 'user', 'Stop me.', {activityId: 'rc', inputKind: 'human', time: tCancelStart});
+  store.message('s', 'logox', 'assistant', 'Starting...', {activityId: 'rc', time: tCancelStart + 2000});
+  store.activities.update('s', 'rc', {status: 'cancelled', detail: 'Stopped by user', finishedAt: tCancelEnd});
+
+  const tFailStart = Date.now() - 65_000;
+  const tFailEnd = tFailStart + 65_000;
+  store.activities.create({sessionId: 's', activityId: 'rf', ownerId: 'logox', kind: 'director', title: 'Fail', status: 'running', stage: 'x', detail: '', startedAt: tFailStart});
+  store.message('s', 'user', 'user', 'Break.', {activityId: 'rf', inputKind: 'human', time: tFailStart});
+  store.message('s', 'logox', 'assistant', 'Trying...', {activityId: 'rf', time: tFailStart + 1000});
+  store.activities.update('s', 'rf', {status: 'failed', detail: 'HTTP 500', finishedAt: tFailEnd});
+
+  const allDone = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null);
+  const stopFoot = allDone.find(r => r.text.includes('✻ Stopped after 12s · '));
+  assert.ok(stopFoot, allText(allDone));
+  assert.equal(stopFoot!.color, palette.muted);
+  const failFoot = allDone.find(r => r.text.includes('✻ Failed after 1m 05s · '));
+  assert.ok(failFoot, allText(allDone));
+  assert.equal(failFoot!.color, palette.error);
+
+  // 3. Restored session shows the footer from persisted ledger timestamps (including date when from an earlier day)
+  const dir = await mkdtemp(join(tmpdir(), 'logox-round-footer-restore-'));
+  try {
+    const journal = new Journal(join(dir, 'sessions'));
+    const oldStart = new Date(2025, 4, 10, 11, 20, 0).getTime();
+    const oldEnd = oldStart + 75_000;
+    await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'hist1', role: 'user', text: 'Earlier task', inputKind: 'human', time: oldStart});
+    await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'hist1', role: 'assistant', text: 'Done earlier.\n\n' + synopsisBlock({title: 'Earlier', summary: 'Finished.'}), time: oldEnd});
+    await journal.checkpoint('rs', {activityId: 'hist1', ownerId: 'logox', rootActivityId: 'hist1', inputKind: 'human', source: 'direct', prompt: 'Earlier task', status: 'completed', time: oldStart});
+
+    const config = await loadConfig(dir, {}, {}, dir, dir);
+    const actors = new ActorCatalog(dir, {home: dir}); await actors.load();
+    const rStore = new RuntimeStore();
+    const deliveries = new DeliveryQueue('rs', journal);
+    const ensemble = new DynamicEnsemble('rs', rStore, journal, async () => {}, {concurrency: 'actor', deliveries, member: o => actors.find(o), handoff: async () => {}});
+    const actorServices = new ActorServices({sessionId: 'rs', catalog: actors, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
+      resources: new Resources(dir, {home: dir, boundary: dir}), getSnapshot: () => rStore.getSnapshot(), getActiveTask: () => undefined,
+      canReceiveMessage: () => true, requireIdle() {}, approve: async () => false, enqueue: (o, p, s, or) => ensemble.dispatch(o, p, s, or),
+      pauseBatch: () => {}, resumeBatch: () => {}});
+    const checkpoints = await journal.activeTasks('rs');
+    const replay = await replaySession({session: 'rs', journal, store: rStore, ensemble, actors, actorServices, notice: () => {}, checkpoints, owners: ['logox'], savedModels: []});
+    await replay.heldTail(); replay.stopHeld();
+    const restoredRows = buildStageRows(rStore.getSnapshot(), 'rs', 'logox', 120, {}, null);
+    assert.ok(restoredRows.some(r => r.text.includes('✻ Worked for 1m 15s · 2025-05-10 11:21')), allText(restoredRows));
+    actorServices.close(); await ensemble.close();
+  } finally {await rm(dir, {recursive: true, force: true});}
 });
