@@ -9,6 +9,8 @@ import {FINGERPRINT_VERSION, appendFingerprint} from '../providers/fingerprint.j
 import type {ReadyRequest} from './request.js';
 import type {AgentRun} from './run.js';
 import {refineTurn} from './turn-refine.js';
+import {DEFAULT_REASONING_SOFT_CAP} from '../config/config.js';
+import {estimateRequest, textTokenWeight} from '../context/budget.js';
 
 /** Card step note on a turn whose tool call was recovered from reply text. */
 const TEXT_CALL_RECOVERED_STEP_NOTE = 'Tool call written as text was run as a real call.';
@@ -82,11 +84,18 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
     }
     let streamedText = '';
     let streamNarrationExtracted = false;
+    const cap = taskModel?.reasoningSoftCap() ?? DEFAULT_REASONING_SOFT_CAP;
+    const cutoff = cap > 0 ? new AbortController() : undefined;
+    const signal = cutoff ? AbortSignal.any([run.context.signal, cutoff.signal]) : run.context.signal;
+    let reasoningWeight = 0;
+    let beganAnswer = false;
     try {
       usedProvider = taskModel?.provider() ?? options.provider();
       options.keepAlive?.wake(run.context);
       requestedAt = Date.now();
       const answered = await usedProvider.respond(request, delta => {
+        if (signal.aborted) return;
+        if (delta.kind !== 'reasoning') beganAnswer = true;
         if (delta.kind === 'tool') return draft(delta);
         emitted = true;
         const kind = delta.kind;
@@ -115,14 +124,30 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         }
         const chunkStart = perf.active ? performance.now() : 0;
         options.store.appendMessage(id, delta.text);
+        if (cutoff && kind === 'reasoning' && !beganAnswer) {
+          reasoningWeight += textTokenWeight(delta.text);
+          if (reasoningWeight > cap) cutoff.abort();
+        }
         if (perf.active) {
           const chunkEnd = performance.now();
           perf.recordStreamChunk(run.context.ownerId + ':' + kind, chunkEnd - chunkStart, delta.text.length, chunkEnd);
         }
-      }, run.context.signal);
+      }, signal).catch(error => {
+        if (!cutoff?.signal.aborted || run.context.signal.aborted) throw error;
+        return undefined;
+      });
+      run.context.signal.throwIfAborted();
       endDraft('completed');
+      if (cutoff?.signal.aborted) {
+        options.store.flush();
+        const reasoning = options.store.getSnapshot().messages.find(message => message.id === thinkingId)?.text ?? '';
+        const turn: ModelTurn = {message: {role: 'assistant', text: '', reasoning, contextExcluded: true}, stop: 'length', softCutoff: true,
+          usage: answered?.usage ?? {input: estimateRequest(request), output: Math.ceil(reasoningWeight), estimated: true}};
+        state.providerAnswered();
+        return {kind: 'turn', turn, request, thinkingId, textId, usedProvider, requestedAt};
+      }
       // Calls written as text become real calls and repeated runtime text leaves the reply, before anything is shown as the reply or delivered.
-      const turn = refineTurn(answered, request);
+      const turn = refineTurn(answered!, request);
       if (turn !== answered) {
         if (textId) options.store.updateMessage(textId, {text: turn.message.text});
         if (turn.recovered) options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: TEXT_CALL_RECOVERED_STEP_NOTE}});

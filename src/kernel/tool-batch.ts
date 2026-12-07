@@ -14,6 +14,7 @@ import {sendMessageSchema} from '../tools/coordination/SendMessageTool/SendMessa
 import {AUTOMA_TOOL_NAME} from '../tools/orchestration/AutomaTool/prompt.js';
 import {settleToolResults} from './scratchpad.js';
 import {TOOL_CANCELLED_TEXT, DIRECTOR_INTERRUPTED_TOOL_TEXT, USER_INTERRUPTED_TOOL_TEXT} from '../prompts/runtime/interruption.js';
+import {LOOP_STOP_ERROR} from '../prompts/runtime/recovery.js';
 import {readUnchangedStub} from '../prompts/runtime/file-changes.js';
 import {earlierIdenticalRead, readDigest} from './read-reuse.js';
 import type {Prepared, ReadyRequest} from './request.js';
@@ -40,8 +41,7 @@ export interface ToolBatch {
 /** What the loop needs after the batch: the Automa reminder to deliver and whether the batch was answered with the restriction text. */
 export interface ToolBatchResult {
   readonly automaNote: string | undefined;
-  /** The reminder for a streak of identical calls with unchanged results (`repeat-guard.ts:RepeatGuard.loopNote`). */
-  readonly loopNote: string | undefined;
+  readonly repeatLimit: boolean;
   readonly refused: boolean;
 }
 
@@ -137,7 +137,8 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   // The same conditions `execute` below answers with an error before running anything; marks the stored result for the request projection.
   const neverRan = (call: ToolCall) => truncated || !!refusal || schemaErrors.has(call.id) || voidBatch;
   const completed = new Set<string>();
-  let automaNote: string | undefined, loopNote: string | undefined;
+  let automaNote: string | undefined, repeatLimit = false;
+  run.repeat.beginReply();
   const toolIds = new Map(calls.map(call => [call.id, steps.tool(call,
     instruction.pool?.find(item => item.definition.name === (canonicalToolName(call.name) ?? call.name))?.metadata.terminalVisibility)]));
   try {
@@ -183,10 +184,10 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
       }
       return options.tools.execute(call, toolContext);
     };
-    for (let start = 0; start < calls.length;) {
+    for (let start = 0; start < calls.length && !repeatLimit;) {
       let end = start + 1;
       if (!truncated && !voidBatch && observationOnly(run, calls[start]!)) while (end < calls.length && observationOnly(run, calls[end]!)) end++;
-      for (let offset = start; offset < end; offset += run.concurrency) {
+      for (let offset = start; offset < end && !repeatLimit; offset += run.concurrency) {
         run.context.signal.throwIfAborted();
         const group = calls.slice(offset, Math.min(end, offset + run.concurrency));
         // Wait for all started tools to finish, then save in model order; cancellation will not leave background processes.
@@ -235,7 +236,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
         for (let index = 0; index < group.length; index++) {
           const call = group[index]!, result = finals[index]!, output = settledOutputs[index]!;
           const step = steps.get(toolIds.get(call.id)!);
-          // Observed in model order on the undecorated result: a fact about this read goes into its result, a streak of identical calls into one reminder.
+          // Observe undecorated results in model order so notes cannot become part of a signature.
           let text = output.text;
           if (!neverRan(call)) {
             const unchanged = run.repeat.readNote(call, result);
@@ -245,7 +246,10 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
             if (earlier) text = readUnchangedStub(earlier, readDigest(result.text));
             else if (unchanged) text += '\n' + unchanged;
             const looping = run.repeat.loopNote(call, result, run.directorWaiting());
-            if (looping) loopNote = looping;
+            const failed = run.repeat.failureNote(call, result);
+            if (looping) text += '\n\n' + looping;
+            if (failed) text += '\n\n' + failed;
+            if (options.onRepeatLimit && run.repeat.atStopLimit) repeatLimit = true;
           }
           const toolMessage: ModelMessage = {
             role: 'tool', callId: call.id, name: call.name,
@@ -265,9 +269,11 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
     }
   } finally {
     for (const call of calls) if (!completed.has(call.id)) {
-      const step = steps.finish(toolIds.get(call.id)!, 'cancelled', call.name + '\nTool execution was interrupted before a complete result was obtained.');
-      await run.persist({role: 'tool', callId: call.id, name: call.name, text: interruptedToolText(run.context.stopReason?.(), 'Tool execution was interrupted before a complete result was obtained.'), isError: true}, step);
+      const text = repeatLimit ? LOOP_STOP_ERROR : 'Tool execution was interrupted before a complete result was obtained.';
+      const step = steps.finish(toolIds.get(call.id)!, 'cancelled', call.name + '\n' + text);
+      await run.persist({role: 'tool', callId: call.id, name: call.name, text: interruptedToolText(run.context.stopReason?.(), text), isError: true,
+        ...(repeatLimit ? {unexecuted: true as const} : {})}, step);
     }
   }
-  return {automaNote, loopNote, refused: !!refusal && !truncated};
+  return {automaNote, repeatLimit, refused: !!refusal && !truncated};
 }

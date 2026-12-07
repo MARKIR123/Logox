@@ -24,7 +24,7 @@ const imageMimes: Record<string, string> = {
   '.webp': 'image/webp',
 };
 
-export async function executeRead(args: ReadArgs, canonicalPath: string, snapshots?: Snapshots, ownerId?: string, sessionId?: string): Promise<ToolResult> {
+export async function executeRead(args: ReadArgs, canonicalPath: string, snapshots?: Snapshots, ownerId?: string, sessionId?: string, activityId?: string): Promise<ToolResult> {
   const size = await stat(canonicalPath).then(info => info.size).catch(error => {
     if (error.code === 'ENOENT') return 0;
     throw error;
@@ -56,7 +56,7 @@ export async function executeRead(args: ReadArgs, canonicalPath: string, snapsho
   if (Buffer.byteLength(text, 'utf8') > 256 * 1024) {
     throw new Error('Read output exceeds 256 KiB. Use offset and limit to select fewer lines, or a bounded extraction for a single oversized line.');
   }
-  snapshots?.observe(canonicalPath, bytes, ownerId, sessionId, {from: offset, to: offset + limit - 1});
+  snapshots?.observe(canonicalPath, bytes, ownerId, sessionId, {from: offset, to: offset + limit - 1}, activityId);
   return {text, isError: false};
 }
 

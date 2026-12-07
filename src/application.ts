@@ -94,6 +94,7 @@ export interface ApplicationOptions {
   editFile?: (path: string) => Promise<{readonly ok: boolean; readonly message: string}>;
   /** False for embedded adapters: no terminal onboarding, notifications or other TTY-only side effects. */
   interactive?: boolean;
+  onRepeatLimit?: (reason: string) => void;
   /** False when nothing may appear in the project until an actor writes it (headless runs): the bulletin is then not seeded at startup. */
   seedBulletin?: boolean;
 }
@@ -343,6 +344,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     ...(config.kernel.request_fingerprints ? {requestFingerprintFile: (context: {sessionId: string; ownerId: string}) => join(stateDir, 'sessions', context.sessionId, 'requests', context.ownerId + '.fingerprints.jsonl')} : {}),
     ...(dumpRequests ? {requestDumpDir: (context: {sessionId: string; ownerId: string}) => join(stateDir, 'sessions', context.sessionId, 'requests', context.ownerId)} : {}),
     iterations: config.kernel.max_iterations, retries: config.kernel.max_retries, readonlyConcurrency: config.permissions.readonly_concurrency,
+    ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
     supportsVision: () => true,
     retryProvider: async (context, error, diagnostic) => {
       const facts = diagnostic ? {diagnostic} : {};

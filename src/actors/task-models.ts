@@ -138,6 +138,7 @@ export class TaskModelScope {
   provider(): Provider {return this.options.provider?.(this.selection(), this.registry.provider()) ?? this.registry.provider();}
   snapshot(): TaskModelCheckpoint {return structuredClone(this.state);}
   thinking() {return this.registry.thinking();}
+  reasoningSoftCap(): number | undefined {return this.registry.configuredSettings(this.state.actual.provider, this.state.actual.model).reasoningSoftCap;}
   async save(): Promise<void> {await this.options.ledger?.save(this.snapshot()); await this.options.checkpoint?.(this.snapshot());}
   async finish(phase: 'completed' | 'failed' | 'cancelled'): Promise<void> {
     this.state.phase = phase; delete this.state.candidate; delete this.state.confirmationId; await this.save();

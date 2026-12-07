@@ -1,7 +1,7 @@
 import type {ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
 import {extractNarration} from '../runtime/narration.js';
 import type {Step} from '../runtime/contracts.js';
-import {ECHO_REMINDER, ECHO_STOP_ERROR, SYNOPSIS_CLOSING_TOOL_RESULT, TEXT_CALL_RECOVERED_NOTE, TEXT_TOOL_CALL_NOTE} from '../prompts/runtime/recovery.js';
+import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, SYNOPSIS_CLOSING_TOOL_RESULT, TEXT_CALL_RECOVERED_NOTE, TEXT_TOOL_CALL_NOTE} from '../prompts/runtime/recovery.js';
 import {LOOP_STREAK} from './repeat-guard.js';
 import {isTextToolCall} from './turn-outcome.js';
 import type {ModelTurnResult} from './model-turn.js';
@@ -23,7 +23,7 @@ export function presentTurn(run: AgentRun, ready: ReadyRequest, got: Extract<Mod
   // The timeline message keeps the raw `⏵` line while the reply streams (the activity reads it as that reply's own status line); the ledger text never does.
   let storedText = turn.message.text;
   state.turnMetered(prepared ? options.context?.turnUsage(turn, prepared.model) : undefined);
-  if (prepared && usedProvider) void options.keepAlive?.arm(run.context, {request, provider: usedProvider, model: prepared.model.identity, startedAt: requestedAt, usage: turn.usage, reply: turn.message});
+  if (prepared && usedProvider && !turn.softCutoff) void options.keepAlive?.arm(run.context, {request, provider: usedProvider, model: prepared.model.identity, startedAt: requestedAt, usage: turn.usage, reply: turn.message});
   const extracted = extractNarration(turn.message.text);
   if (extracted) {
     // A reply that is only the status line (no tool call, no other text but a synopsis) is the answer itself: it keeps the line's words as its
@@ -115,9 +115,14 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
     case 'tools': {
       const {truncated} = kind;
       const result = await runToolBatch(run, {ready, prepared, request, turn, thinkingId, truncated, provider: usedProvider});
-      // Delivered after the results as a request-only note, so the tool results stay clean in history.
+      if (result.repeatLimit) {
+        if (await drainInbox(true)) return 'again';
+        run.context.signal.throwIfAborted();
+        options.onRepeatLimit?.(LOOP_STOP_ERROR);
+        throw new Error(LOOP_STOP_ERROR);
+      }
+      // The Automa suggestion is a request-only note.
       if (result.automaNote) await ready.appendUpdate(createRuntimeContextMessage('reminder', result.automaNote, {slot: 'automa'}));
-      if (result.loopNote) await ready.appendUpdate(createRuntimeContextMessage('reminder', result.loopNote, {slot: 'loop'}));
       // Once per recovered turn: the call ran, and the model is told how it should have been written.
       if (turn.recovered) await ready.appendUpdate(createRuntimeContextMessage('reminder', TEXT_CALL_RECOVERED_NOTE, {slot: 'text-call'}));
       if (truncated) await recoverOutput('truncated_tools', thinkingId);
@@ -137,7 +142,7 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
       return 'again';
     case 'closing_reply':
       // The follow-up's reply holds the synopsis, or it does not and the runtime writes the record; the delivered text stands either way.
-      await persist(turn.message, thinkingStep);
+      await persist(turn.message, thinkingStep, turn.softCutoff);
       run.context.signal.throwIfAborted();
       return finishAsOutcome();
     case 'empty_awaiting_peer':
@@ -154,7 +159,7 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
       try {
         if (kind.cutoff) await run.recoverCutoff(thinkingId, request, turn, ready);
         else await recoverOutput('no_delivery', thinkingId);
-      } finally {await persist(turn.message, steps.get(thinkingId));}
+      } finally {await persist(turn.message, steps.get(thinkingId), turn.softCutoff);}
       return 'again';
     case 'truncated_text':
       try {await recoverOutput(kind.kind, thinkingId);}

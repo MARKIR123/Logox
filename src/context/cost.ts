@@ -32,7 +32,7 @@ export function turnUsageOf(usage: NonNullable<ModelTurn['usage']>, identity: st
     provider: at < 0 ? '' : key.slice(0, at), model: at < 0 ? key : key.slice(at + 1)};
   const cost = config && entry.cacheRead + entry.cacheWrite <= entry.input
     ? costOf([{id: 'turn', category: 'task', input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, ...(entry.cacheWrite1h ? {cacheWrite1h: entry.cacheWrite1h} : {}), model: key}], config) : undefined;
-  return {...entry, ...(cost ? {cost: cost.amount, currency: cost.currency} : {})};
+  return {...entry, ...(usage.estimated ? {estimated: true as const} : {}), ...(cost ? {cost: cost.amount, currency: cost.currency} : {})};
 }
 export interface Cost {readonly amount: number; readonly currency: string; readonly partial: boolean}
 /** Sums priced usage. Missing cache rates fall back to the input rate (partial); records with no price are skipped (partial). Undefined when nothing could be priced. */

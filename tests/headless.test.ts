@@ -314,3 +314,22 @@ test('--timeout interrupts an active ShellJob wait none', {timeout: 60000}, asyn
     assert.ok(report.durationMs < 30000);
   } finally {await rm(dir, {recursive: true, force: true, maxRetries: 20, retryDelay: 250});}
 });
+
+test('headless stops on the twelfth identical tool result with a failed report', {timeout: 60000}, async () => {
+  const dir = await root();
+  try {
+    let requests = 0;
+    const h = harness(dir, {respond: async () => {
+      requests++;
+      return requests < 13 ? {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [
+        {id: `glob-${requests}`, name: 'Glob', arguments: JSON.stringify({pattern: '*.unmatched'})},
+      ]}} : reply('Escaped the limit.');
+    }});
+    assert.equal(await runHeadless(['-p', 'check the directory', '--output', 'json', '--dangerously-skip-permissions'], h.io), 1);
+    const report = JSON.parse(h.stdout());
+    assert.equal(report.status, 'failed');
+    assert.equal(requests, 12);
+    assert.equal(report.actors.logox.toolCalls, 12);
+    assert.match(report.errors.join('\n'), /Stopped after 12 identical tool calls/);
+  } finally {await rm(dir, {recursive: true, force: true});}
+});

@@ -61,6 +61,8 @@ export interface AgentOptions {
   requestBase?(context: Parameters<ActorExecutor<string>>[1], assembly: AgentAssembly): Promise<Omit<AgentRequestBase, 'pool'> & {pool?: readonly ResolvedTool[]}>;
   iterations: number;
   retries: number;
+  /** Only headless runners supply a callback for stopping an unattended tool loop. */
+  onRepeatLimit?(reason: string): void;
   retryProvider?(context: Parameters<ActorExecutor<string>>[1], error: ProviderError, diagnostic?: string): Promise<boolean>;
   recoverExecution?(context: Parameters<ActorExecutor<string>>[1], kind: ExecutionRecoveryKind): Promise<'retry' | 'handoff' | 'stop'>;
   executionProgress?(context: Parameters<ActorExecutor<string>>[1], fingerprint: string): Promise<boolean>;
@@ -153,9 +155,10 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
         signal: context.signal, hasPendingInbox: () => run.context.hasPendingInbox?.() ?? false, background: options.tools.background});
       const run: AgentRun = {
         options, messages, steps, state, asks, wait, taskModel, approvalHandled, concurrency, pacing: new ToolPacing(), repeat: new RepeatGuard(options.cwd),
-        context: {...context, reviewMessages: () => [...userRequests, ...messages.filter(message => message.role === 'assistant')]},
-        persist: async (message, step) => {
-          const usage = state.takeUsage(message);
+        context: {...context, ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
+          reviewMessages: () => [...userRequests, ...messages.filter(message => message.role === 'assistant')]},
+        persist: async (message, step, includeExcludedUsage) => {
+          const usage = state.takeUsage(message, includeExcludedUsage);
           await run.context.record(message, step, usage); messages.push(message);
         },
         observeProgress,
@@ -176,6 +179,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
             run.context = inboundRecovery ? {...rest, recovery: inboundRecovery} : rest;
           }
           state.newInput();
+          run.repeat.reset();
           return true;
         },
         owesReply: () => state.mayRemindOwed && asks.owed(run.context.sessionId, run.context.ownerId).length > 0,
@@ -218,7 +222,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           const windowRoom = model ? Math.floor(model.window - inputTokens - safety) : Infinity;
           const targetCap = capacityCeiling !== undefined ? Math.min(capacityCeiling, windowRoom) : undefined;
           // Step (a): retry once with the output cap raised toward the model capacity (bounded) if not already there.
-          if (!state.cutoffCapTried && targetCap !== undefined && currentCap !== undefined && targetCap > currentCap) {
+          if (!turn.softCutoff && !state.cutoffCapTried && targetCap !== undefined && currentCap !== undefined && targetCap > currentCap) {
             const note = `[Output] Reply hit the ${currentCap}-token limit while thinking. Retrying with cap raised to ${targetCap}...`;
             options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
             options.executionNotice?.(context, note);
@@ -232,7 +236,8 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           const nextEffort = currentEffort ? lowerThinkingEffort(currentEffort, thinking?.levels) : undefined;
           if (!state.cutoffEffortTried && nextEffort !== undefined) {
             const again = state.cutoffCapTried ? ' again' : '';
-            const note = `[Output] Reply hit the output limit while thinking${again}. Retrying with thinking effort lowered to ${nextEffort}...`;
+            const note = turn.softCutoff ? `[Output] Reasoning reached the soft limit. Retrying with thinking effort lowered to ${nextEffort}...`
+              : `[Output] Reply hit the output limit while thinking${again}. Retrying with thinking effort lowered to ${nextEffort}...`;
             options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
             options.executionNotice?.(context, note);
             context.report('Adjusting', note);
@@ -240,8 +245,9 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
             return;
           }
           // Step (b) when cap was escalated but no lower thinking level exists: still send the cutoff reminder once before failing.
-          if (state.cutoffCapTried && !state.cutoffNoteTried) {
-            const note = '[Output] Reply hit the output limit while thinking again. Retrying with a shorter-step reminder...';
+          if ((turn.softCutoff || state.cutoffCapTried) && !state.cutoffNoteTried) {
+            const note = turn.softCutoff ? '[Output] Reasoning reached the soft limit. Retrying with a shorter-step reminder...'
+              : '[Output] Reply hit the output limit while thinking again. Retrying with a shorter-step reminder...';
             options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
             options.executionNotice?.(context, note);
             context.report('Adjusting', note);

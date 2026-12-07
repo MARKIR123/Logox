@@ -4,7 +4,7 @@ import {normalizeMessages, type ModelMessage, type ModelRequest, type ModelTurn,
 import {createRuntimeContextMessage, withoutAnsweredTransient} from '../runtime/context-updates.js';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import {omitImages} from '../providers/vision-fallback.js';
-import {ECHO_REMINDER, ECHO_STOP_ERROR, TEXT_CALL_RECOVERED_NOTE, executionRecoveryInstruction} from '../prompts/runtime/recovery.js';
+import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, TEXT_CALL_RECOVERED_NOTE, executionRecoveryInstruction} from '../prompts/runtime/recovery.js';
 import {refineTurn} from './turn-refine.js';
 import type {ToolResult} from '../tools/types.js';
 import {settleToolResults} from './scratchpad.js';
@@ -62,6 +62,7 @@ export interface WorkerRun<T> {
   readonly retries: number;
   /** Optional turn cap (used by the brief check); on the final allowed turn only the terminal tool is offered so it finishes with what it has. */
   readonly maxTurns?: number | undefined;
+  onRepeatLimit?(reason: string): void;
   /** Static reminder injected before the final allowed turn when `maxTurns` is reached. */
   readonly finalTurnReminder?: string | undefined;
   /** Optional output/reasoning token budget per model request (`ModelRequest.maxTokens`). */
@@ -179,17 +180,26 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
     }
     const settled = await settleToolResults(business.map((call, index) => ({callId: safeId(`${run.workerId}-${turnNumber}-${call.id}`), text: results[index]!.text, images: results[index]!.images, tool: call.name, arguments: call.arguments})),
       run.cwd, run.sessionId, run.workerId);
-    let loopNote: string | undefined;
+    repeat.beginReply();
+    let repeatLimit = false;
     for (const [index, call] of business.entries()) {
       const result = results[index]!, output = settled[index]!;
       let text = output.text;
       if (!truncated) {
         const unchanged = repeat.readNote(call, result);
         if (unchanged) text += '\n' + unchanged;
-        loopNote = repeat.loopNote(call, result, false) ?? loopNote;
+        const looping = repeat.loopNote(call, result, false);
+        const failed = repeat.failureNote(call, result);
+        if (looping) text += '\n\n' + looping;
+        if (failed) text += '\n\n' + failed;
+        if (run.onRepeatLimit && repeat.atStopLimit) repeatLimit = true;
       }
       messages.push({role: 'tool', callId: call.id, name: call.name, text, isError: Boolean(result.isError), ...(output.images ? {images: output.images} : {}), ...(truncated ? {unexecuted: true as const} : {})});
       await run.onResult?.(call, result, text);
+    }
+    if (repeatLimit) {
+      run.onRepeatLimit?.(LOOP_STOP_ERROR);
+      return {kind: 'stalled', lastText: LOOP_STOP_ERROR, imagesOmitted};
     }
     if (truncated) {
       for (const call of calls.filter(item => item.name === terminal.name)) messages.push({role: 'tool', callId: call.id, name: call.name, text: NOT_EXECUTED, isError: true, unexecuted: true});
@@ -210,7 +220,6 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
       return {kind: 'stalled', lastText: turn.message.text.trim(), imagesOmitted};
     }
     if (!closing || business.length) refusals = 0;
-    if (loopNote) note(loopNote, 'loop');
     if (turn.recovered) note(TEXT_CALL_RECOVERED_NOTE, 'text-call');
   }
 }

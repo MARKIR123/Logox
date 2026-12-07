@@ -6,11 +6,12 @@ import {extractDiscoveredToolNames, retainDiscoveryPairs} from '../tools/discove
 import {runtimeContextText} from '../runtime/context-updates.js';
 
 export function digest(value: unknown): string {return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
-export function estimateText(text: string): number {
+export function textTokenWeight(text: string): number {
   let tokens = 0;
   for (const char of text) tokens += char.codePointAt(0)! > 0x7f ? 1 : 0.25;
-  return Math.ceil(tokens);
+  return tokens;
 }
+export function estimateText(text: string): number {return Math.ceil(textTokenWeight(text));}
 /** Shortens text to at most `budget` estimated tokens (same weights as `estimateText`), ending with an ellipsis when it was cut. Never throws. */
 export function truncateToTokens(text: string, budget: number): string {
   const value = text.trim();
@@ -54,6 +55,7 @@ export function watermarks(model: ModelCapacity, policy: BudgetPolicy) {
 }
 export const usageRecordSchema = z.strictObject({id: z.string().min(1), model: z.string(), category: z.enum(['task', 'summary', 'approval', 'automa', 'fork', 'keepalive', 'anamnesis', 'harvest']),
   input: z.number().finite().nonnegative(), output: z.number().finite().nonnegative(),
+  estimated: z.literal(true).optional(),
   cacheRead: z.number().finite().nonnegative(), cacheWrite: z.number().finite().nonnegative(),
   /** Part of `cacheWrite` stored with the 1-hour lifetime (billed at 2x instead of 1.25x). */
   cacheWrite1h: z.number().finite().nonnegative().optional()})
@@ -98,7 +100,8 @@ export class TokenMeter {
     if (![cacheRead, cacheWrite].every(value => Number.isFinite(value) && value >= 0) || cacheRead + cacheWrite > usage.input) return;
     const oneHour = usage.cacheWrite1h ?? 0;
     if (!Number.isFinite(oneHour) || oneHour < 0 || oneHour > cacheWrite) return;
-    const record = {id: randomUUID(), model, category, input: usage.input, output: usage.output, cacheRead, cacheWrite, ...(oneHour > 0 ? {cacheWrite1h: oneHour} : {})};
+    const record = {id: randomUUID(), model, category, input: usage.input, output: usage.output, cacheRead, cacheWrite,
+      ...(usage.estimated ? {estimated: true as const} : {}), ...(oneHour > 0 ? {cacheWrite1h: oneHour} : {})};
     this.records.push(record); this.add(record); this.onCharge({...record});
   }
   observe(request: ModelRequest, turn: ModelTurn, model: ModelCapacity): void {

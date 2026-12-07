@@ -154,8 +154,8 @@ export class RoundState {
   turnStarted(): void {this.usage = undefined;}
   turnMetered(usage: TurnUsage | undefined): void {this.usage = usage;}
   /** The first assistant message persisted for a turn carries its usage into the ledger once. */
-  takeUsage(message: ModelMessage): TurnUsage | undefined {
-    const usage = message.role === 'assistant' && !message.contextExcluded ? this.usage : undefined;
+  takeUsage(message: ModelMessage, includeExcluded = false): TurnUsage | undefined {
+    const usage = message.role === 'assistant' && (!message.contextExcluded || includeExcluded) ? this.usage : undefined;
     if (usage) this.usage = undefined;
     return usage;
   }

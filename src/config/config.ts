@@ -14,6 +14,7 @@ import {modelTable, thinkingHint} from '../providers/model-table.js';
 export const DEFAULT_MAX_TOKENS = 16384;
 /** Default output cap when `max_tokens` is unset for thinking models with a higher known capacity. */
 export const DEFAULT_REASONING_MAX_TOKENS = 65536;
+export const DEFAULT_REASONING_SOFT_CAP = 32_000;
 /** Upper bound when escalating `max_tokens` after a reply is cut off at a smaller output limit while thinking (same as `DEFAULT_REASONING_MAX_TOKENS`). */
 export const ESCALATED_MAX_TOKENS = DEFAULT_REASONING_MAX_TOKENS;
 
@@ -37,6 +38,7 @@ const capacitySchema = z.object({
   context_window: z.number().int().min(256).optional(),
   max_output_tokens: z.number().int().positive().optional(),
   max_tokens: z.number().int().positive().optional(),
+  reasoning_soft_cap: z.number().int().nonnegative().optional(),
   /** Most images one request may carry; Anthropic Messages defaults to 100, other protocols have no default. */
   max_images: z.number().int().positive().optional(),
 });
@@ -107,6 +109,7 @@ const schema = z.object({
     api: z.enum(['completions', 'responses']).optional(),
     temperature: z.number().min(0).max(2).default(0.2),
     max_tokens: z.number().int().positive().optional(),
+    reasoning_soft_cap: z.number().int().nonnegative().optional(),
     timeout: z.number().positive().default(600),
   }).default({thinking_effort: 'auto', name: 'openai', model: '', temperature: 0.2, timeout: 600}),
   automa: automaConfigSchema.default({max_parallel: 4, max_per_dispatch: 16, max_running: 24, max_forks_running: 3}),
@@ -144,6 +147,7 @@ const schema = z.object({
     api: z.enum(['completions', 'responses']).optional(),
     base_url: z.string().url(), api_key_env: z.string().optional(), default_model: z.string().optional(),
     max_tokens: z.number().int().positive().optional(),
+    reasoning_soft_cap: z.number().int().nonnegative().optional(),
     auth_file: z.string().min(1).optional(), auth_provider: z.string().min(1).optional(),
     /** Requests of this provider in flight at once (actors and workers together); unset means no ceiling. */
     max_concurrent_requests: z.number().int().min(1).max(256).optional(),
@@ -163,6 +167,7 @@ export interface ModelSettings {
   providerKind?: 'openai_compat' | 'anthropic';
   baseUrl: string; model: string; key: string;
   temperature: number; maxTokens: number; timeoutMs: number; thinkingControl?: boolean;
+  reasoningSoftCap?: number;
   /** Explicit `max_tokens` configured on model, active provider, or named provider; unset lets defaults scale with known capacity. */
   explicitMaxTokens?: number | undefined;
   /** Known model output capacity ceiling, when available; allows single-request cutoff escalation without exceeding the API limit. */
@@ -391,13 +396,14 @@ export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.e
   const cacheRetention = declared?.cache_retention ?? provider.cache_retention ?? config.providers[provider.name]?.cache_retention;
   const cacheTtl = declared?.cache_ttl_seconds ?? provider.cache_ttl_seconds ?? config.providers[provider.name]?.cache_ttl_seconds;
   const explicitMaxTokens = declared?.max_tokens ?? provider.max_tokens ?? config.providers[provider.name]?.max_tokens;
+  const reasoningSoftCap = declared?.reasoning_soft_cap ?? provider.reasoning_soft_cap ?? config.providers[provider.name]?.reasoning_soft_cap ?? DEFAULT_REASONING_SOFT_CAP;
   const thinkingEffort = effortInName(model) ?? provider.thinking_effort;
   const tableHit = model ? modelTable.resolve(provider.name, model, {catalogs: config.catalogs, baseUrl, oauth: Boolean(presets[template]?.account)}) : undefined;
   const tableMaxOutput = tableHit && tableHit.confidence !== 'inferred' ? tableHit.model.maxOutput : undefined;
   const maxOutput = resolveKnownMaxOutput({providerName: provider.name, model, baseUrl, providerMaxOutput: provider.max_output_tokens, modelMaxOutput: declared?.max_output_tokens, tableMaxOutput});
   const maxTokens = resolveMaxTokens({explicitMaxTokens, maxOutput, hasThinking: Boolean(protocol && thinkingEffort !== 'off')});
   return {kind, providerKind, baseUrl, toolDiscovery, promptCacheKey, ...(streamThoughts !== undefined ? {streamThoughts} : {}), cacheRetention, ...(cacheTtl !== undefined ? {cacheTtlMs: Math.round(cacheTtl * 1000)} : {}), api: provider.api ?? config.providers[provider.name]?.api,
-    model, thinkingEffort,
+    model, thinkingEffort, reasoningSoftCap,
     ...(protocol ? {
       thinkingProtocol: protocol,
       thinkingLevels: declared?.thinking_levels ?? (

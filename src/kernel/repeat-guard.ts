@@ -2,12 +2,13 @@ import {createHash} from 'node:crypto';
 import type {ToolCall} from '../runtime/messages.js';
 import {canonicalToolName} from '../tools/types.js';
 import {READ_UNCHANGED_NOTE} from '../tools/ReadTool/prompt.js';
-import {repeatedCallNote} from '../prompts/runtime/recovery.js';
+import {WRITE_EDIT_RUN_RESULT} from '../tools/ShellTool/prompt.js';
+import {LOOP_REPORT_NOTE, repeatedCallNote, repeatedCallWarning, REPEATED_FAILURE_NOTE} from '../prompts/runtime/recovery.js';
 import {readPathKey} from '../context/supersession.js';
 import {canonicalJson} from './execution-recovery.js';
 
-/** Identical calls with an unchanged result in a row before the single loop reminder of that streak. */
 export const LOOP_STREAK = 3;
+const LOOP_WARNING = 5, LOOP_REPORT = 8, LOOP_STOP = 12;
 /** Read selectors remembered per activity; the least recently read is forgotten first. */
 export const READ_MEMORY_LIMIT = 64;
 /**
@@ -17,6 +18,10 @@ export const READ_MEMORY_LIMIT = 64;
  */
 export const LOOP_EXEMPT_TOOLS: ReadonlySet<string> = new Set(['ShellJob', 'ReadActor', 'ListActors', 'SendMessage', 'AskUserQuestion', 'LoadTools']);
 const WRITE_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write']);
+
+function wroteFile(tool: string, result: {readonly text: string; readonly isError: boolean}): boolean {
+  return WRITE_TOOLS.has(tool) && (!result.isError || result.text.startsWith('Updated ') && result.text.includes(WRITE_EDIT_RUN_RESULT));
+}
 
 function exempt(call: ToolCall): boolean {
   const canonical = canonicalToolName(call.name);
@@ -30,9 +35,38 @@ function exempt(call: ToolCall): boolean {
  */
 export class RepeatGuard {
   private readonly reads = new Map<string, {key: string; text: string}>();
-  private streak = {signature: '', count: 0, reminded: false};
+  private streak = {signature: '', count: 0};
+  private failure: {target: string; path: string | undefined; signature: string; count: number} | undefined;
+  private readonly failedThisReply = new Set<string>();
 
   constructor(private readonly cwd: string) {}
+
+  reset(): void {this.streak = {signature: '', count: 0}; this.failure = undefined;}
+  beginReply(): void {this.failedThisReply.clear();}
+  get atStopLimit(): boolean {return this.streak.count >= LOOP_STOP;}
+
+  /** Counts an error category at most once per model reply. Successful calls clear the same target. */
+  failureNote(call: ToolCall, result: {readonly text: string; readonly isError: boolean}): string | undefined {
+    const tool = canonicalToolName(call.name) ?? call.name;
+    let args: unknown;
+    try {args = JSON.parse(call.arguments);} catch {return undefined;}
+    const path = args && typeof args === 'object' ? Reflect.get(args, 'file_path') ?? Reflect.get(args, 'path') : undefined;
+    const command = args && typeof args === 'object' ? Reflect.get(args, 'command') : undefined;
+    if (tool === 'Shell' && typeof command !== 'string') return undefined;
+    const pathKey = tool !== 'Shell' && typeof path === 'string' ? readPathKey(this.cwd, path) : undefined;
+    const target = JSON.stringify([tool, tool === 'Shell' ? command : pathKey]);
+    if (!result.isError || wroteFile(tool, result)) {
+      if (this.failure?.target === target || WRITE_TOOLS.has(tool) && pathKey !== undefined && this.failure?.path === pathKey) this.failure = undefined;
+      return undefined;
+    }
+    const first = result.text.trimStart().split('\n', 1)[0]!.trim();
+    const normalized = (typeof path === 'string' && path ? first.replaceAll(path, '<path>') : first).toLowerCase().replace(/\b\d+\b/g, '#').replace(/\s+/g, ' ');
+    const signature = JSON.stringify([target, normalized]);
+    if (this.failedThisReply.has(signature)) return undefined;
+    this.failedThisReply.add(signature);
+    this.failure = {target, path: pathKey, signature, count: this.failure?.signature === signature ? this.failure.count + 1 : 1};
+    return this.failure.count === LOOP_STREAK ? REPEATED_FAILURE_NOTE : undefined;
+  }
 
   /** The note to append to a successful text `Read` result that equals the previous result of the same selector, with no Edit or Write of that file in between. */
   readNote(call: ToolCall, result: {readonly text: string; readonly isError: boolean; readonly images?: readonly unknown[] | undefined}): string | undefined {
@@ -57,13 +91,19 @@ export class RepeatGuard {
 
   /** The reminder for a call that completes a streak of identical calls with unchanged results; once per streak. A waiting Director is left alone, as with the Automa note. */
   loopNote(call: ToolCall, result: {readonly text: string; readonly isError: boolean}, directorWaiting: boolean): string | undefined {
-    if (directorWaiting || exempt(call)) {this.streak = {signature: '', count: 0, reminded: false}; return undefined;}
+    const tool = canonicalToolName(call.name) ?? call.name;
+    if (directorWaiting || exempt(call) || wroteFile(tool, result)) {this.streak = {signature: '', count: 0}; return undefined;}
     let args: unknown;
     try {args = canonicalJson(JSON.parse(call.arguments));} catch {args = call.arguments;}
     const signature = createHash('sha256').update(JSON.stringify([canonicalToolName(call.name) ?? call.name, args, result.isError, result.text])).digest('hex');
-    this.streak = signature === this.streak.signature ? {...this.streak, count: this.streak.count + 1} : {signature, count: 1, reminded: false};
-    if (this.streak.count < LOOP_STREAK || this.streak.reminded) return undefined;
-    this.streak.reminded = true;
-    return repeatedCallNote(canonicalToolName(call.name) ?? call.name, this.streak.count);
+    const count = signature === this.streak.signature ? this.streak.count + 1 : 1;
+    this.streak = {signature, count};
+    if (count === LOOP_STREAK) return repeatedCallNote(tool, count);
+    if (count === LOOP_WARNING) {
+      const text = JSON.stringify(args);
+      return repeatedCallWarning(tool, count, text.length > 240 ? text.slice(0, 239) + '…' : text);
+    }
+    if (count === LOOP_REPORT) return LOOP_REPORT_NOTE;
+    return undefined;
   }
 }

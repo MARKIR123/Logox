@@ -37,7 +37,7 @@ export interface AgentRun {
   recoverOutput(kind: ExecutionRecoveryKind, thinkingId: string, noteOverride?: string): Promise<void>;
   /** A reply cut off at the output limit while thinking with no text or tool calls: escalates cap, then lowers effort with a note, then fails. */
   recoverCutoff(thinkingId: string, request: ModelRequest, turn: ModelTurn, ready: ReadyRequest): Promise<void>;
-  persist(message: ModelMessage, step?: Step): Promise<void>;
+  persist(message: ModelMessage, step?: Step, includeExcludedUsage?: boolean): Promise<void>;
   /** Takes queued input into history; true when something arrived (the request must be rebuilt). */
   drainInbox(closing?: boolean): Promise<boolean>;
   observeProgress(fingerprint: string): Promise<boolean> | boolean;

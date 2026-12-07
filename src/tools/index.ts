@@ -409,22 +409,24 @@ export class Tools {
    */
   private async withShellAudit(context: ActorContext, toolId: string, run: () => Promise<ToolResult>): Promise<ToolResult> {
     const started = Date.now();
+    const owner = context.via?.workerId ?? context.ownerId;
     // The step already shows as running while the state is taken: a Stop in that window is held here and the command never starts.
     let stopped: {by: StopSource; reason: string} | undefined;
     const release = registerActiveProcess(toolId, {pid: 0, activityId: context.activityId, toolId, sessionId: context.sessionId,
       kill: (reason = 'Terminated', by = 'system') => {stopped = {by, reason};}});
     let before: Awaited<ReturnType<typeof workspaceState>>;
+    let watched: Awaited<ReturnType<Snapshots['views']['watchShell']>>;
     let root: string;
     try {
       root = await realpath(this.cwd);
-      before = await workspaceState(root).catch(() => undefined);
+      [before, watched] = await Promise.all([workspaceState(root).catch(() => undefined), this.snapshots.views.watchShell(owner, context.sessionId, context.activityId)]);
     } finally {release();}
     if (stopped) return stoppedBeforeStart(stopped.by, stopped.reason);
     const result = await run();
-    if (!before || context.signal.aborted) return result;
-    const after = await workspaceState(root).catch(() => undefined);
-    if (!after) return result;
-    const changed = changedBetween(before, after).filter(path => (this.toolWrites.get(process.platform === 'win32' ? path.toLowerCase() : path) ?? 0) < started);
+    if (context.signal.aborted) return result;
+    const after = before ? await workspaceState(root).catch(() => undefined) : undefined;
+    const changed = before && after ? changedBetween(before, after).filter(path => (this.toolWrites.get(process.platform === 'win32' ? path.toLowerCase() : path) ?? 0) < started) : [];
+    await this.snapshots.views.shellWrote(changed.map(path => join(root, path)), owner, context.sessionId, watched);
     if (!changed.length) return result;
     const recorded = this.shellChanges.get(context.activityId) ?? new Set<string>();
     for (const path of changed) recorded.add(path);
@@ -471,11 +473,11 @@ export class Tools {
   }
   private automaFor(sessionId: string): AutomaEnvironment | undefined {return this.automas.get(sessionId) ?? this.legacyAutoma;}
   /** The model-only note for files this actor had read or written that someone else changed since (`file-views.ts:FileViews.collect`); null when none changed. */
-  fileChanges(sessionId: string, ownerId: string): Promise<string | null> {
+  fileChanges(sessionId: string, ownerId: string, activityId?: string): Promise<string | null> {
     return this.snapshots.views.collect(ownerId, sessionId, path => {
       const shown = relative(this.cwd, path);
       return shown && !shown.startsWith('..') ? shown.replaceAll('\\', '/') : path;
-    });
+    }, activityId);
   }
   /** Forgets what an actor saw of files: its context was folded or compacted, so no content or note is in its view any more. */
   forgetFileViews(sessionId: string, ownerId: string): void {this.snapshots.views.reset(ownerId, sessionId);}
@@ -658,6 +660,7 @@ export class Tools {
         cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId, released,
         resolveModel: environment.resolveModel,
         ...(environment.retries ? {retries: environment.retries()} : {}),
+        ...(context.onRepeatLimit ? {onRepeatLimit: context.onRepeatLimit} : {}),
         workers: this.shelf, slots, promptHash: workerPromptHash(rules),
         ...(context.stopReason ? {stopCause: context.stopReason} : {}),
         ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
@@ -1006,7 +1009,7 @@ export class Tools {
       context.startTool?.();
 
       if (name === 'Read') {
-        const read = await executeRead(schemas.Read.parse(parsed), path, this.snapshots, context.via?.workerId ?? context.ownerId, context.sessionId);
+        const read = await executeRead(schemas.Read.parse(parsed), path, this.snapshots, context.via?.workerId ?? context.ownerId, context.sessionId, context.activityId);
         if (!read.isError) try {this.onSkillRead?.(path, context);} catch {}
         return read;
       }
@@ -1032,8 +1035,12 @@ export class Tools {
           logFile: join(getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), 'shell-' + call.id.replace(/[^\w.-]/g, '_').slice(-48) + '.log')},
           context.via ? 0 : this.shellAutoBackgroundMs?.() ?? 0);
         const exec = () => context.via && isExclusiveCommand(context.via.grant, args.command) ? this.snapshots.withLock('automa-exclusive-command', run) : run();
-        // A background command has no end to compare against; only a foreground one is audited.
-        return await (args.run_in_background ? exec() : this.withShellAudit(context, call.id, exec));
+        if (!args.run_in_background) return await this.withShellAudit(context, call.id, exec);
+        // Only attribute changes up through the startup receipt. Detached activity has no bounded audit window.
+        const watched = await this.snapshots.views.watchShell(context.ownerId, context.sessionId, context.activityId);
+        const result = await exec();
+        await this.snapshots.views.shellWrote([], context.ownerId, context.sessionId, watched);
+        return result;
       }
       throw new Error('Unhandled tool: ' + name);
     } catch (error) {

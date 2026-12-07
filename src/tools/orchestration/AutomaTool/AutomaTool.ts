@@ -271,6 +271,7 @@ export interface DispatchOptions {
   readonly retries?: number;
   /** Optional turn cap for the worker (used by the brief check). */
   readonly maxTurns?: number | undefined;
+  onRepeatLimit?(reason: string): void;
   /** Static reminder injected before the final allowed turn when `maxTurns` is set. */
   readonly finalTurnReminder?: string | undefined;
   /** Optional output/reasoning token cap per model request (`ModelRequest.maxTokens`). */
@@ -612,6 +613,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
         ...(forkBase ? {fork: {frame: forkBase.frame, prefix: forkBase.prefix}} : {}),
         cwd: options.cwd, sessionId: options.sessionId, workerId, cacheKey: forkBase?.frame.cacheKey ?? promptCacheKey(options.sessionId, 'automa:' + options.activityId), retries: options.retries ?? DEFAULT_PROVIDER_RETRIES,
         ...(options.maxTurns !== undefined ? {maxTurns: options.maxTurns} : {}),
+        ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
         ...(options.finalTurnReminder !== undefined ? {finalTurnReminder: options.finalTurnReminder} : {}),
         ...(options.maxTokens !== undefined ? {maxTokens: options.maxTokens} : {}),
         terminal: {name: FINISH_TOOL_NAME, reminder: AUTOMA_NO_TOOL_REMINDER, alone: AUTOMA_FINISH_ALONE, accepted: AUTOMA_FINISH_ACCEPTED, settle: call => parseFinish(call.arguments),

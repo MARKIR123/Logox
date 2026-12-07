@@ -64,7 +64,8 @@ export async function restoreBrokenReadStubs(messages: readonly ModelMessage[], 
   }
   const output: ModelMessage[] = [];
   for (const message of messages) {
-    const match = message.role === 'tool' ? parseStub(message.text) : null;
+    const stub = message.role === 'tool' ? message.text.split('\n\n', 1)[0]! : '';
+    const match = parseStub(stub);
     if (message.role !== 'tool' || !match || present.has(match[0] + ':' + match[1])) {output.push(message); continue;}
     let text = READ_STUB_UNAVAILABLE;
     try {
@@ -75,7 +76,7 @@ export async function restoreBrokenReadStubs(messages: readonly ModelMessage[], 
         if (!result.isError) text = result.text;
       }
     } catch {/* keeps the unavailable text */}
-    output.push({...message, text});
+    output.push({...message, text: text + message.text.slice(stub.length)});
   }
   return output;
 }

@@ -14,6 +14,9 @@ import {WRITE_DESCRIPTION} from '../src/tools/WriteTool/prompt.js';
 import {supersededReads} from '../src/context/supersession.js';
 import {READ_UNCHANGED_STUB, readUnchangedStub} from '../src/prompts/runtime/file-changes.js';
 import type {ModelMessage} from '../src/runtime/messages.js';
+import {Tools} from '../src/tools/tools.js';
+import type {ActorContext} from '../src/actors/ensemble.js';
+import {PermissionEngine} from '../src/permissions/engine.js';
 
 const signal = new AbortController().signal;
 const numbered = (count: number, tag = 'line') => Array.from({length: count}, (_, index) => `${tag} ${index + 1}`).join('\n') + '\n';
@@ -53,6 +56,27 @@ test('a peer edit reaches the other actor as one note with its hunks, and the sh
   const result = await f.edit('techne', 'line 50 changed by kalon\n', 'line 50 final\n');
   assert.equal(result.isError, false);
   assert.match(await readFile(f.file, 'utf8'), /line 50 final/);
+});
+
+test('own Shell writes are quiet, foreign edits still notify current readers, and stale ranges stay protected', async t => {
+  const f = await fixture(t, 'first line\nsecond line\n');
+  const tools = new Tools(f.root, undefined, new PermissionEngine(f.root, 'creative'), {home: f.root});
+  const context = (ownerId: string, activityId: string): ActorContext => ({sessionId: 's', ownerId, activityId, history: [], signal,
+    say() {}, report() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};}, async permission() {return false;}});
+  const actor = context('techne', 'current'), peer = context('kalon', 'peer');
+  const call = (name: string, args: unknown, owner: ActorContext) => tools.execute({id: name, name, arguments: JSON.stringify(args)}, owner);
+  assert.equal((await call('Read', {file_path: f.file}, actor)).isError, false);
+  const command = `node -e "require('node:fs').writeFileSync('index.html','shell line\\nsecond line\\n')"`;
+  const shell = await call('Shell', {command}, actor);
+  assert.equal(shell.isError, false, shell.text);
+  assert.equal(await tools.fileChanges('s', 'techne', 'current'), null);
+  const blind = await call('Edit', {file_path: f.file, old_string: 'shell line', new_string: 'blind edit'}, actor);
+  assert.equal(blind.isError, true);
+  assert.match(blind.text, /changed since you last saw them/);
+  assert.equal((await call('Read', {file_path: f.file}, actor)).isError, false);
+  assert.equal((await call('Edit', {file_path: f.file, old_string: 'second line', new_string: 'peer line'}, peer)).isError, false);
+  assert.equal(await tools.fileChanges('s', 'techne', 'next'), null);
+  assert.match(await tools.fileChanges('s', 'techne', 'current') ?? '', /changed by kalon[\s\S]*peer line/);
 });
 
 test('an Edit over lines whose change was not shown is refused with only those ranges, and a Read of them clears it', async t => {

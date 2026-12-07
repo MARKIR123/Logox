@@ -93,7 +93,7 @@ test('the status line is unambiguously the first line of each reply; personas ne
 });
 
 test('brief, scope and ownership rules live in the lowest layer that can enforce them', () => {
-  assert.match(SHARED_EXECUTION_RULES, /State no figure \(frame rate, timing, size, count\) you did not measure/);
+  assert.match(SHARED_EXECUTION_RULES, /Quote measured figures only/);
   const companion = collaborationFor('techne');
   assert.match(companion, /Do what the assignment asks and nothing more/);
   assert.match(companion, /outside your `You own` list only after telling their owner/);
@@ -103,8 +103,8 @@ test('brief, scope and ownership rules live in the lowest layer that can enforce
     assert.ok(director.includes(needle), needle);
   }
   assert.match(profile('techne', 'execution.md'), /Edit, Never Rewrite/);
-  assert.match(profile('aletheia', 'execution.md'), /Behaviour first[\s\S]*Skip what the brief lists as already verified/);
-  assert.match(profile('kalon', 'execution.md'), /Artifacts, Not Specs[\s\S]*review the rendered result/);
+  assert.match(profile('aletheia', 'execution.md'), /Start with behavior and use the source to locate observed defects/);
+  assert.match(profile('kalon', 'execution.md'), /Visual assets.*Use exact values/);
 });
 
 test('status line rule: one line per reply, short, stated once, nothing about phases or history', () => {
@@ -118,12 +118,12 @@ test('status line rule: one line per reply, short, stated once, nothing about ph
   assert.ok(!everywhere.includes('⏵'), 'no other layer restates the stage rule');
 });
 
-test('final reports separate unverified checks and known risks; verification is incremental in both layers', () => {
-  assert.match(SHARED_EXECUTION_RULES, /say plainly what is verified, what is inferred and what was not run[\s\S]*list the risks you found along the way/);
-  assert.match(collaborationFor('techne'), /Verify incrementally: read the evidence a teammate's report provides or what the assignment says is already verified/);
+test('final reports separate unverified checks and known risks under one shared guide', () => {
+  assert.match(SHARED_EXECUTION_RULES, /report the result and remaining risks/);
+  assert.match(SHARED_EXECUTION_RULES, /Say what you verified, inferred or did not run/);
+  assert.doesNotMatch(collaborationFor('techne'), /Verify incrementally/);
   assert.doesNotMatch(collaborationFor('logox'), /Verify incrementally/);
-  assert.match(profile('logox', 'collaboration.md'), /Accept on the record[\s\S]*check yourself only what is genuinely doubtful or unchecked at integration boundaries[\s\S]*say in your answer what you relied on/);
-  assert.match(profile('logox', 'collaboration.md'), /Accept on the record[\s\S]*Do not drop a requested user-visible outcome; check each one against the delivered evidence, and state plainly anything that could not be checked rather than claiming it verified\./);
+  assert.match(profile('logox', 'collaboration.md'), /Accept on the record.*Compare the reports and user-visible outcomes against those records/);
 });
 
 test('the empty-reply reminder is one static constant', () => {
@@ -132,9 +132,9 @@ test('the empty-reply reminder is one static constant', () => {
 
 test('Director sets after for dependent work and accepts reports against the runtime record', () => {
   const director = profile('logox', 'collaboration.md');
-  assert.ok(director.includes('The wake already carries the full reports.'));
-  assert.ok(director.includes('Read the account against the record'));
-  assert.ok(director.includes('you close the round once, with a synopsis, when you accept the reports'));
+  assert.ok(director.includes('The wake carries the full reports'));
+  assert.ok(director.includes('Compare the reports and user-visible outcomes against those records'));
+  assert.ok(director.includes('Close it with a synopsis once you accept the reports'));
   assert.match(ACTOR_DESCRIPTION, /give that task an `id` and set `after` to it \(or to the activity id of an earlier task\): the runtime starts it only when that work has ended and hands it the report/);
   assert.doesNotMatch(ACTOR_DESCRIPTION, /waves of one pipeline|names, IDs and formats/);
 });
@@ -203,12 +203,15 @@ test('.logox work-file rule lives once in SHARED_EXECUTION_RULES and is not repe
   assert.doesNotMatch(everywhereElse, /Keep work files out of `\.logox\/`/);
 });
 
-test('proportional verification principle lives once in SHARED_EXECUTION_RULES and aligns with Director, Aletheia and Kalon', () => {
-  // Stated once in shared execution layer.
-  assert.match(SHARED_EXECUTION_RULES, /Verify proportionally: match verification effort to what is at stake and to what the user can perceive/);
-  assert.match(SHARED_EXECUTION_RULES, /Verify what could plausibly be wrong and would matter to the user, then stop once the evidence is sufficient; code correctness still keeps its normal tests—this is about proportion, not skipping checks/);
-  assert.match(SHARED_EXECUTION_RULES, /For visual and creative work, judge by looking at a few representative screenshots at normal size; do not measure or prove properties a viewer cannot see \(sub-pixel offsets, exhaustive phase sampling, long drift runs\) unless the task is about them/);
-  assert.match(SHARED_EXECUTION_RULES, /Do not re-verify what a teammate already verified unless you have a concrete reason to doubt it/);
+test('shared verification checks the change once and closes when the request is met', () => {
+  assert.match(SHARED_EXECUTION_RULES, /use the narrowest check that covers your change, and the full suite when no narrower check covers it/);
+  assert.match(SHARED_EXECUTION_RULES, /Reuse passing checks, including a teammate's, while the work they cover is unchanged/);
+  assert.match(SHARED_EXECUTION_RULES, /representative screenshots at normal size.*When the request is met, report the result and remaining risks, then finish/);
+  assert.match(SHARED_EXECUTION_RULES, /claim completion only with evidence.*verified, inferred or did not run.*measured figures only, and fetch missing output/);
+  assert.match(SHARED_EXECUTION_RULES, /Survey first: list the working directory and inspect the supplied inputs/);
+  assert.match(SHARED_EXECUTION_RULES, /runnable version of the requested deliverable in its intended place/);
+  assert.match(SHARED_EXECUTION_RULES, /Extend the same measurement script as you iterate/);
+  assert.match(SHARED_EXECUTION_RULES, /After two failures of the same approach, list likely causes/);
   assert.equal(SHARED_EXECUTION_RULES.split('Verify proportionally:').length - 1, 1);
 
   const otherLayers = [
@@ -219,26 +222,20 @@ test('proportional verification principle lives once in SHARED_EXECUTION_RULES a
   ].join('\n');
   assert.doesNotMatch(otherLayers, /Verify proportionally:|exhaustive phase sampling|long drift runs|representative screenshots at normal size/);
 
-  // Director layer: user-visible acceptance, few parallel legs + one integration, no read-only prep legs, one review pass, no re-opening for unnoticeable issues.
   const directorCollab = profile('logox', 'collaboration.md');
   assert.match(directorCollab, /acceptance as user-visible outcomes/);
   assert.match(directorCollab, /do not dispatch read-only prep or analysis legs before the real work when a companion can just do the work/);
-  assert.match(directorCollab, /One review pass is normally enough before delivering/);
-  assert.match(directorCollab, /do not open a new round for issues a user would not notice—mention them as known minor points instead/);
+  assert.match(directorCollab, /Compare the reports and user-visible outcomes against those records/);
   assert.doesNotMatch(directorCollab, /treat what you could not verify as not done|after integration the artifact's owner reviews the rendered result/);
   assert.doesNotMatch(profile('logox', 'persona.md'), /verify everyone's conclusions yourself/);
 
-  // Aletheia (reviewer): fresh independent look, not re-measuring everything; user-noticeable findings ranked by severity.
   const aletheiaExec = profile('aletheia', 'execution.md');
-  assert.match(aletheiaExec, /fresh, independent look rather than re-measuring everything a teammate already checked/);
-  assert.match(aletheiaExec, /Report what a user would notice or hit, ranked by severity, and list minor or sub-perceptual items briefly or omit them/);
+  assert.match(aletheiaExec, /Rank findings by their impact on the user/);
   assert.doesNotMatch(aletheiaExec, /critical skepticism|Prove the code works/);
   assert.doesNotMatch(profile('aletheia', 'persona.md'), /detail-obsessed \*\*Perception\*\* that lets nothing slip/);
 
-  // Kalon: judicious polish, viewer-noticeable review ranked by severity, no pixel-level perfectionism.
   const kalonExec = profile('kalon', 'execution.md');
-  assert.match(kalonExec, /instead of chasing pixel-level perfection/);
-  assert.match(kalonExec, /report or fix what a viewer would actually notice, ranked by severity, and keep minor or sub-perceptual items brief or omit them/);
+  assert.match(kalonExec, /semantic IDs, meaningful layer names and a clear structure/);
   assert.doesNotMatch(kalonExec, /execute pixel-level refinement/);
   assert.doesNotMatch(profile('kalon', 'persona.md'), /Criticize work ruthlessly|delivering flawless work/);
 });

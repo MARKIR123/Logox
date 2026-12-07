@@ -98,7 +98,7 @@ export async function prepareRequest(run: AgentRun, buildInstruction: (assembly:
     options.store.message(context.sessionId, context.ownerId, 'notice', notice.text, {activityId: context.activityId});
   }
   // Files this actor had read or written that someone else changed: one compact note per request, before the budgeted projection.
-  const fileChanges = await options.tools.fileChanges?.(context.sessionId, context.ownerId);
+  const fileChanges = await options.tools.fileChanges?.(context.sessionId, context.ownerId, context.activityId);
   if (fileChanges) await appendUpdate(createRuntimeContextMessage('task-state', fileChanges, {slot: 'file-changes'}));
   for (const ask of run.asks.owed(context.sessionId, context.ownerId)) {
     if (state.owedSeen(ask.id) === ASK_WORK_REMINDER_AFTER) await appendUpdate(createRuntimeContextMessage('reminder', askOwedWhileWorking(ask.from, ask.label), {slot: 'owed-' + ask.id}));

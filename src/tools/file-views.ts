@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {readFile, stat} from 'node:fs/promises';
 import {looseText} from './file-encoding.js';
 import {FILE_CHANGES_HEADER, FILE_CHANGE_OUTSIDE, fileChangedLine, fileDeletedLine, fileHunkHeader, fileHunkLines, fileNotShownLine, fileOwedLine, fileTooLargeLine} from '../prompts/runtime/file-changes.js';
 
@@ -100,10 +100,20 @@ interface View {
   unseen: LineRange[];
   /** Write sequence at the time the view was taken: later writes by others are what changed since. */
   seq: number;
+  /** The activity that actually requested a Read. Kept separate from the persistent read guard's view. */
+  readActivity: string | undefined;
   /** Another actor's change that landed before this actor's own write: announced by ranges only, as its hunks were not kept. */
   owed?: {ranges: LineRange[]; by: string[]};
 }
-interface WriteEntry {readonly seq: number; readonly owner: string; readonly sessionId: string | undefined; readonly hash: string}
+interface WriteEntry {readonly seq: number; readonly owner: string; readonly sessionId: string | undefined; readonly hash: string | null}
+type WatchedFiles = ReadonlyMap<string, {version: string; seq: number | undefined}>;
+
+async function shellVersion(path: string): Promise<string | undefined> {
+  try {
+    const info = await stat(path);
+    return `${info.mtimeMs}:${info.ctimeMs}:${info.size}:${info.ino}`;
+  } catch (error) {return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : undefined;}
+}
 
 /**
  * What each actor has seen of each file: the base of the change notes (`collect`) and of the Edit guard (`unseenIn`). Kept in memory only:
@@ -124,12 +134,12 @@ export class FileViews {
     views.delete(path); views.set(path, view);
     if (views.size > VIEW_FILE_LIMIT) views.delete(views.keys().next().value!);
   }
-  private make(bytes: Uint8Array, unseen: LineRange[] = []): View {
-    return {lines: bytes.length > VIEW_TEXT_LIMIT ? undefined : linesOf(bytes), hash: digest(bytes), unseen, seq: this.seq};
+  private make(bytes: Uint8Array, unseen: LineRange[] = [], readActivity?: string): View {
+    return {lines: bytes.length > VIEW_TEXT_LIMIT ? undefined : linesOf(bytes), hash: digest(bytes), unseen, seq: this.seq, readActivity};
   }
 
   /** The actor read the file (`range` is the part it was shown, or all). Changes it has not been shown stay unseen outside that range. */
-  read(path: string, bytes: Uint8Array, ownerId: string, sessionId: string | undefined, range?: LineRange): void {
+  read(path: string, bytes: Uint8Array, ownerId: string, sessionId: string | undefined, range?: LineRange, activityId?: string): void {
     const views = this.owner(ownerId, sessionId), previous = views.get(path);
     let unseen: LineRange[] = [];
     if (previous && previous.hash !== digest(bytes)) {
@@ -142,24 +152,61 @@ export class FileViews {
       ...item.from < range.from ? [{from: item.from, to: Math.min(item.to, range.from - 1)}] : [],
       ...item.to > range.to ? [{from: Math.max(item.from, range.to + 1), to: item.to}] : [],
     ]); else unseen = [];
-    this.put(views, path, this.make(bytes, unseen));
+    this.put(views, path, this.make(bytes, unseen, activityId));
+  }
+
+  private logWrite(path: string, ownerId: string, sessionId: string | undefined, hash: string | null): void {
+    this.seq++;
+    const log = this.writes.get(path) ?? [];
+    log.push({seq: this.seq, owner: ownerId, sessionId, hash});
+    if (log.length > 16) log.shift();
+    this.writes.set(path, log);
+  }
+
+  /** Current reads also cover ignored files and files outside the audited workspace. */
+  async watchShell(ownerId: string, sessionId: string, activityId: string): Promise<WatchedFiles> {
+    const watched = new Map<string, {version: string; seq: number | undefined}>();
+    await Promise.all([...this.owner(ownerId, sessionId)].filter(([, view]) => view.readActivity === activityId).map(async ([path]) => {
+      const version = await shellVersion(path);
+      if (version !== undefined) watched.set(path, {version, seq: this.writes.get(path)?.at(-1)?.seq});
+    }));
+    return watched;
+  }
+
+  /** Attribute audited Shell effects without marking any new content as seen or changing the write guard. */
+  async shellWrote(paths: readonly string[], ownerId: string, sessionId: string, watched: WatchedFiles): Promise<void> {
+    const changed = new Set(paths);
+    await Promise.all([...watched].map(async ([path, before]) => {
+      const version = await shellVersion(path);
+      if (this.writes.get(path)?.at(-1)?.seq !== before.seq) changed.delete(path);
+      else if (version !== undefined && version !== before.version) changed.add(path);
+    }));
+    await Promise.all([...changed].map(async path => {
+      if (![...this.views].some(([key, views]) => key.startsWith(sessionId + '\0') && views.has(path))) return;
+      const before = this.writes.get(path)?.at(-1);
+      let hash: string | null;
+      try {hash = digest(await readFile(path));} catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
+        hash = null;
+      }
+      if (this.writes.get(path)?.at(-1) === before) this.logWrite(path, ownerId, sessionId, hash);
+    }));
   }
 
   /** A write made through `Snapshots.apply`. The writer's own view moves on to the result without swallowing another actor's pending change. */
   wrote(path: string, before: Uint8Array | null, after: Uint8Array, ownerId: string, sessionId: string | undefined): void {
-    this.seq++;
-    const log = this.writes.get(path) ?? [];
-    log.push({seq: this.seq, owner: ownerId, sessionId, hash: digest(after)});
-    if (log.length > 16) log.shift();
-    this.writes.set(path, log);
+    this.logWrite(path, ownerId, sessionId, digest(after));
     const views = this.owner(ownerId, sessionId), view = views.get(path), next = linesOf(after);
-    if (!view || !before) {this.put(views, path, this.make(after)); return;}
-    if (!view.lines || view.hash === digest(before)) {this.put(views, path, this.make(after, view.lines ? remapRanges(view.unseen, lineDiff(linesOf(before), next), next.length) : [])); return;}
+    if (!view || !before) {this.put(views, path, this.make(after, [], view?.readActivity)); return;}
+    if (!view.lines || view.hash === digest(before)) {this.put(views, path, this.make(after, view.lines ? remapRanges(view.unseen, lineDiff(linesOf(before), next), next.length) : [], view.readActivity)); return;}
     // Others changed the file after this actor's view: their ranges stay unseen and are announced (ranges only) with the next note.
     const prior = linesOf(before), pending = lineDiff(view.lines, prior), own = lineDiff(prior, next);
     const ranges = remapRanges([...remapRanges(view.unseen, pending, prior.length), ...pending.map(hunk => hunkRange(hunk, prior.length))], own, next.length);
     const by = [...new Set((this.writes.get(path) ?? []).filter(entry => entry.seq > view.seq && entry.sessionId === sessionId && entry.owner !== ownerId).map(entry => entry.owner))];
-    this.put(views, path, {...this.make(after, ranges), owed: {ranges: mergeRanges([...(view.owed?.ranges ?? []), ...ranges]), by: [...new Set([...view.owed?.by ?? [], ...by])]}});
+    const last = this.writes.get(path)?.at(-2);
+    const ownPrior = last?.owner === ownerId && last.sessionId === sessionId && last.seq > view.seq && last.hash === digest(before);
+    const owed = view.owed ?? (ownPrior && !by.length ? undefined : {ranges: [], by: []});
+    this.put(views, path, {...this.make(after, ranges, view.readActivity), ...(owed ? {owed: {ranges: mergeRanges([...owed.ranges, ...ranges]), by: [...new Set([...owed.by, ...by])]}} : {})});
   }
 
   /** Forgets everything the actor saw (its context was folded or compacted: it no longer remembers any file content). */
@@ -176,29 +223,32 @@ export class FileViews {
   }
 
   /** The one note for everything that changed under this actor since its last request; null when nothing did. Delivering it marks the shown hunks as seen. */
-  async collect(ownerId: string, sessionId: string | undefined, label: (path: string) => string = path => path): Promise<string | null> {
+  async collect(ownerId: string, sessionId: string | undefined, label: (path: string) => string = path => path, activityId?: string): Promise<string | null> {
     const views = this.owner(ownerId, sessionId);
     if (!views.size) return null;
     let budget = NOTE_LINE_BUDGET;
     const sections: string[] = [];
     for (const [path, view] of [...views]) {
+      if (activityId !== undefined && view.readActivity !== activityId) continue;
       let bytes: Buffer | null;
       try {bytes = await readFile(path);} catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') bytes = null; else continue;
       }
-      if (view.owed && bytes && digest(bytes) === view.hash) {
+      const hash = bytes ? digest(bytes) : null;
+      if (view.owed && bytes && hash === view.hash) {
         sections.push(fileOwedLine(label(path), view.owed.by.join(', ') || FILE_CHANGE_OUTSIDE, formatRanges(view.owed.ranges.slice(0, NOTE_RANGE_LIMIT))));
         const {owed: _owed, ...rest} = view; this.put(views, path, rest);
         continue;
       }
-      if (bytes && digest(bytes) === view.hash) continue;
+      if (hash === view.hash) continue;
       const who = [...new Set((this.writes.get(path) ?? []).filter(entry => entry.seq > view.seq && (entry.sessionId === sessionId) && entry.owner !== ownerId).map(entry => entry.owner))];
       const last = this.writes.get(path)?.at(-1);
-      const outside = !bytes || !last || last.hash !== digest(bytes) || last.seq <= view.seq;
+      const outside = !last || last.hash !== hash || last.seq <= view.seq;
+      if (!outside && last.owner === ownerId && last.sessionId === sessionId && !who.length) continue;
       const by = [...who, ...outside ? [FILE_CHANGE_OUTSIDE] : []].join(', ');
       if (!bytes) {views.delete(path); sections.push(fileDeletedLine(label(path), by)); continue;}
       const lines = linesOf(bytes);
-      if (!view.lines) {this.put(views, path, this.make(bytes)); sections.push(fileTooLargeLine(label(path), by)); continue;}
+      if (!view.lines) {this.put(views, path, this.make(bytes, [], view.readActivity)); sections.push(fileTooLargeLine(label(path), by)); continue;}
       const hunks = lineDiff(view.lines, lines), body: string[] = [], hidden: LineRange[] = [];
       for (const hunk of hunks) {
         const range = hunkRange(hunk, lines.length), cost = hunk.al + hunk.bl;
@@ -213,7 +263,7 @@ export class FileViews {
       const shownRanges = formatRanges(listed.slice(0, NOTE_RANGE_LIMIT)), hiddenMerged = mergeRanges(hidden);
       sections.push([fileChangedLine(label(path), by, lines.length, shownRanges, listed.length > NOTE_RANGE_LIMIT), ...body,
         ...hidden.length ? [fileNotShownLine(formatRanges(hiddenMerged.slice(0, NOTE_RANGE_LIMIT)), hiddenMerged.length > NOTE_RANGE_LIMIT)] : []].join('\n'));
-      this.put(views, path, {lines, hash: digest(bytes), unseen, seq: this.seq});
+      this.put(views, path, {...view, lines, hash: hash!, unseen, seq: this.seq});
     }
     return sections.length ? FILE_CHANGES_HEADER + '\n' + sections.join('\n\n') : null;
   }

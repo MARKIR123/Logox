@@ -60,9 +60,9 @@ export class Snapshots {
     }
   }
   /** The actor read the file; `range` is the part of it the result showed, null for a file that is not text. */
-  observe(path: string, bytes: Uint8Array | null, ownerId?: string, sessionId?: string, range?: LineRange | null): void {
+  observe(path: string, bytes: Uint8Array | null, ownerId?: string, sessionId?: string, range?: LineRange | null, activityId?: string): void {
     if (!ownerId || !bytes) return;
-    if (range !== null) this.views.read(path, bytes, ownerId, sessionId, range);
+    if (range !== null) this.views.read(path, bytes, ownerId, sessionId, range, activityId);
     this.observeHash(path, bytes, ownerId, sessionId);
   }
   private observeHash(path: string, bytes: Uint8Array, ownerId: string, sessionId?: string): void {

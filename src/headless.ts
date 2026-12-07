@@ -148,25 +148,27 @@ export async function runHeadless(argv: readonly string[], io: HeadlessIo): Prom
       ...(args.baseUrl ? {base_url: args.baseUrl} : {}), ...(args.authFile ? {auth_file: args.authFile} : {})}}, io.env, io.resourceOptions?.home, io.resourceOptions?.boundary);
   } catch (error) {return setup(error instanceof Error ? error.message : String(error));}
   if (!io.provider && !await usableModel(config, io)) return setup(HEADLESS_NO_MODEL);
+  let repeatFailure: string | undefined;
   let app: Awaited<ReturnType<typeof createApplication>>;
   try {
     // Unlike the TUI, a headless run starts a fresh session unless `--session` or `--resume` says otherwise (the TUI reopens the project's latest one),
     // so two unattended runs in one project never share a conversation by accident.
     // A run leaves the project as the task leaves it: no bulletin is seeded (an actor may still write one).
     app = await createApplication({cwd: io.cwd, config, env: io.env, anamnesis: {disabled: true}, seedBulletin: false,
+      onRepeatLimit: reason => {repeatFailure = reason;},
       ...(args.session ? {sessionId: args.session} : args.resume ? {resume: true} : {sessionId: randomUUID()}),
       ...(io.provider ? {provider: io.provider} : {}), ...(io.fetcher ? {fetcher: io.fetcher} : {}), ...(io.resourceOptions ? {resourceOptions: io.resourceOptions} : {}),
       ...(io.authPath ? {authPath: io.authPath} : {}), ...(io.outageDelaysMs ? {outageDelaysMs: io.outageDelaysMs} : {})});
   } catch (error) {return setup(error instanceof Error ? error.message : String(error));}
   let outcome: Awaited<ReturnType<typeof drive>> | undefined;
-  try {outcome = await drive(app, task, args, config, io);}
+  try {outcome = await drive(app, task, args, config, io, () => repeatFailure);}
   catch (error) {io.stderr('[Error] ' + (error instanceof Error ? error.message : String(error)) + '\n');}
   finally {await app.close();}
   return outcome ? emit(outcome, args, io) : HEADLESS_EXIT.failed;
 }
 
 type App = Awaited<ReturnType<typeof createApplication>>;
-async function drive(app: App, task: string, args: HeadlessArgs, config: Config, io: HeadlessIo) {
+async function drive(app: App, task: string, args: HeadlessArgs, config: Config, io: HeadlessIo, repeatFailure: () => string | undefined) {
   const {store} = app, session = app.sessionId, started = Date.now();
   io.stderr('Session ' + session + '\n');
   // This run only: the mode is held by the engine in memory and never written (`setMode` is what saves). Notifications and bells are a terminal matter.
@@ -260,6 +262,7 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
     let cancelStarted: number | undefined;
     for (;;) {
       tick();
+      if (repeatFailure()) cancelling = true;
       if (cancelling) {cancelStarted ??= Date.now(); cancelAll(); if (Date.now() - cancelStarted > CANCEL_GRACE_MS) forced = true;}
       if (forced) break;
       if (settledNow()) {
@@ -289,7 +292,9 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   if (!lastDirector && !errors.length) errors.push('The task started no work.');
   if (activities.some(activity => activity.status === 'failed' && /not logged in|No model configured/i.test(activity.detail))) setupError ??= HEADLESS_NO_MODEL;
   if (lastDirector?.status === 'cancelled' && !interrupted && !timedOut) errors.push('The Director task was cancelled.');
-  const status: HeadlessStatus = timedOut ? 'timeout' : interrupted ? 'cancelled' : lastDirector?.status === 'completed' ? 'completed' : 'failed';
+  const loopError = repeatFailure();
+  if (loopError && !errors.some(error => error.includes(loopError))) errors.push(loopError);
+  const status: HeadlessStatus = timedOut ? 'timeout' : interrupted ? 'cancelled' : !loopError && lastDirector?.status === 'completed' ? 'completed' : 'failed';
 
   const toolMessages = snapshot.messages.filter((message: Message) => message.kind === 'tool' && message.step?.call && !message.step.call.name.startsWith('_') && message.activityId && ids.has(message.activityId));
   const actorStats: Record<string, {tasks: number; toolCalls: number}> = {};

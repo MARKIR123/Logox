@@ -1066,7 +1066,7 @@ test("Oversized tool output is offloaded to the worker's own tool-results direct
   } finally {await done();}
 });
 
-test('The same read twice carries the repeat note, and an identical call three times in a row earns one loop reminder', async () => {
+test('The same read twice carries the repeat note, and the third identical result carries a loop note', async () => {
   const {tools, done} = await project();
   try {
     const seen: ModelMessage[][] = [];
@@ -1077,8 +1077,24 @@ test('The same read twice carries the repeat note, and an identical call three t
     assert.match(result.text, /^Summary: stopped looping$/m);
     const results = seen.at(-1)!.filter(message => message.role === 'tool');
     assert.ok(results[1]!.text.length > results[0]!.text.length, 'the second identical read carries the repeat note');
-    const loop = contexts(seen.at(-1)!).find(message => message.kind === 'reminder');
-    assert.ok(loop && /3 times in a row/.test(loop.text), 'the loop reminder reaches the worker');
+    assert.match(results[2]!.text, /3 times in a row/, 'the loop note reaches the worker in the tool result');
+  } finally {await done();}
+});
+
+test('an Automa worker signals an unattended run at the repeat limit', async () => {
+  const {tools, done} = await project();
+  try {
+    let calls = 0, stopped = '';
+    tools.setAutomaEnvironment(environment({async respond() {
+      if (calls === 13) return finished('unexpected recovery');
+      return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [
+        {id: 'read-' + ++calls, name: 'Read', arguments: JSON.stringify({file_path: 'a.txt'})},
+      ]}};
+    }}));
+    const result = await tools.execute(dispatch({jobs: [job('x')]}), {...principal(), onRepeatLimit: reason => {stopped = reason;}});
+    assert.equal(calls, 12);
+    assert.match(stopped, /Stopped after 12 identical tool calls/);
+    assert.match(result.text, /Stopped after 12 identical tool calls/);
   } finally {await done();}
 });
 

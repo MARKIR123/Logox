@@ -13,6 +13,7 @@ import type {ModelRequest, ModelTurn, Provider, ToolCall} from '../src/runtime/m
 import {Journal} from '../src/store/journal.js';
 import {Tools, toolDefinitions} from '../src/tools/index.js';
 import {READ_UNCHANGED_NOTE} from '../src/tools/ReadTool/prompt.js';
+import {LOOP_REPORT_NOTE, REPEATED_FAILURE_NOTE} from '../src/prompts/runtime/recovery.js';
 
 const CWD = process.platform === 'win32' ? 'C:\\work' : '/work';
 const call = (name: string, args: object, id = 'c'): ToolCall => ({id, name, arguments: JSON.stringify(args)});
@@ -46,17 +47,70 @@ test('the read memory is capped and forgets the least recently read selector fir
   assert.equal(guard.readNote(call('Read', {file_path: 'f' + (READ_MEMORY_LIMIT + 4) + '.ts'}), ok('content ' + (READ_MEMORY_LIMIT + 4))), READ_UNCHANGED_NOTE, 'remembered');
 });
 
-test('the third identical call with an unchanged result earns one reminder per streak', () => {
+test('identical calls escalate only at 3, 5 and 8 and reach the stop limit at 12', () => {
   const guard = new RepeatGuard(CWD);
   const grep = call('Grep', {pattern: 'a', path: 'src'});
-  const notes = Array.from({length: 7}, () => guard.loopNote(grep, ok('same'), false));
-  assert.deepEqual(notes.map(note => note !== undefined), [false, false, true, false, false, false, false]);
+  const notes = Array.from({length: 12}, (_, index) => {
+    const note = guard.loopNote(grep, ok('same'), false);
+    assert.equal(guard.atStopLimit, index === 11);
+    return note;
+  });
+  assert.deepEqual(notes.flatMap((note, index) => note ? [index + 1] : []), [3, 5, 8]);
   assert.equal(notes[2], `You called Grep ${LOOP_STREAK} times in a row with identical arguments and got the same result. Do not repeat it: change the arguments, use another tool, or report what you have.`);
+  assert.match(notes[4]!, /Grep.*5 times.*"pattern":"a".*not making progress/);
+  assert.equal(notes[7], LOOP_REPORT_NOTE);
   // Key order and spacing of the arguments do not matter; a new streak may remind again.
   assert.equal(guard.loopNote({id: 'x', name: 'grep', arguments: '{"path": "src",  "pattern": "a"}'}, ok('same'), false), undefined, 'still the old streak');
   guard.loopNote(call('Glob', {pattern: '*'}), ok('g'), false);
   const again = [guard.loopNote(grep, ok('same'), false), guard.loopNote(grep, ok('same'), false), guard.loopNote(grep, ok('same'), false)];
   assert.ok(again[2], 'a streak after a different call is a new streak');
+});
+
+test('paging arguments, new input and successful file operations reset the repeat streak', () => {
+  const guard = new RepeatGuard(CWD);
+  for (const key of ['offset', 'limit', 'page', 'cursor']) {
+    for (let i = 1; i < 13; i++) assert.equal(guard.loopNote(call('Grep', {pattern: 'x', [key]: i}), ok('same'), false), undefined);
+  }
+  for (const tool of ['Write', 'Edit']) {
+    const write = call(tool, {file_path: 'x'});
+    for (let i = 0; i < 15; i++) assert.equal(guard.loopNote(write, ok('updated'), false), undefined);
+    assert.equal(guard.atStopLimit, false);
+  }
+  const grep = call('Grep', {pattern: 'x'});
+  guard.loopNote(grep, ok('same'), false);
+  guard.loopNote(grep, ok('same'), false);
+  guard.reset();
+  assert.equal(guard.loopNote(grep, ok('same'), false), undefined);
+});
+
+test('a failure note counts at most once per reply, resets on success and is scoped to path and shell command', () => {
+  const guard = new RepeatGuard(CWD);
+  const read = call('Read', {file_path: 'a.ts'});
+  const failure = (attempt: number) => ({isError: true, text: `Error on line ${attempt}\nmore details`});
+  for (let reply = 1; reply <= 5; reply++) {
+    guard.beginReply();
+    assert.equal(guard.failureNote(read, failure(reply)), reply === 3 ? REPEATED_FAILURE_NOTE : undefined);
+    assert.equal(guard.failureNote(read, failure(reply + 10)), undefined);
+  }
+  guard.failureNote(call('Edit', {file_path: 'a.ts'}), ok('updated'));
+  guard.beginReply();
+  assert.equal(guard.failureNote(read, failure(6)), undefined);
+  guard.beginReply();
+  assert.equal(guard.failureNote(read, failure(7)), undefined);
+  guard.beginReply();
+  assert.equal(guard.failureNote(call('Read', {file_path: 'other.ts'}), failure(7)), undefined);
+  for (let i = 0; i < 5; i++) {
+    guard.beginReply();
+    assert.equal(guard.failureNote(call('Shell', {command: 'npm test ' + i}), failure(i)), undefined);
+  }
+  const shell = call('Shell', {command: 'npm test app'});
+  for (let i = 1; i <= 3; i++) {
+    guard.beginReply();
+    assert.equal(guard.failureNote(shell, {isError: true, text: 'Exit code: 1\nchanged output ' + i}), i === 3 ? REPEATED_FAILURE_NOTE : undefined);
+  }
+  guard.failureNote(shell, ok('Exit code: 0'));
+  guard.beginReply();
+  assert.equal(guard.failureNote(shell, {isError: true, text: 'Exit code: 1'}), undefined);
 });
 
 test('a changed result, changed arguments or a failure-to-success change break the streak', () => {
@@ -89,7 +143,7 @@ test('polling tools, coordination and MCP calls are exempt, and a waiting Direct
 const reply = (text: string, calls: ToolCall[] = []): ModelTurn => ({message: {role: 'assistant', text, ...(calls.length ? {toolCalls: calls} : {})}, stop: calls.length ? 'tools' : 'complete'});
 const closed = '\n\n' + synopsisBlock({title: 'Done', summary: 'Round outcome.'});
 
-async function run(script: (index: number, cwd: string) => ModelTurn | Promise<ModelTurn>) {
+async function run(script: (index: number, cwd: string, ensemble: EnsembleRuntime<string>) => ModelTurn | Promise<ModelTurn>) {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-repeat-'));
   await writeFile(join(cwd, 'notes.txt'), 'alpha\nbeta\n');
   const store = new RuntimeStore();
@@ -97,11 +151,11 @@ async function run(script: (index: number, cwd: string) => ModelTurn | Promise<M
   const provider: Provider = {async respond(request, delta, signal) {
     signal.throwIfAborted();
     requests.push(request);
-    const value = await script(requests.length, cwd);
+    const value = await script(requests.length, cwd, ensemble);
     if (value.message.text) delta({kind: 'text', text: value.message.text});
     return value;
   }};
-  const execute = createAgent({cwd, store, tools: new Tools(cwd), provider: () => provider, iterations: 0, retries: 0,
+  const execute = createAgent({cwd, store, tools: new Tools(cwd, undefined, undefined, {home: cwd}), provider: () => provider, iterations: 0, retries: 0,
     requestBase: async () => ({...composeBaseSystemPrompt({cwd, ownerId: 'logox', builtinPrompt: 'Test'}), tools: toolDefinitions})});
   const ensemble = new EnsembleRuntime<string>('s', store, new Journal(join(cwd, 'sessions')), execute, {handoff: async () => {}});
   const task = ensemble.dispatch('logox', 'Go', 'direct');
@@ -109,7 +163,6 @@ async function run(script: (index: number, cwd: string) => ModelTurn | Promise<M
   return {requests, status: store.activities.get('s', task.activityId)?.status, cleanup: async () => {await ensemble.close(); await rm(cwd, {recursive: true, force: true});}};
 }
 const toolResults = (request: ModelRequest) => request.messages.flatMap(message => message.role === 'tool' && message.name === 'Read' ? [message.text] : []);
-const reminders = (request: ModelRequest) => request.messages.flatMap(message => message.role === 'context' && message.kind === 'reminder' ? [message.text] : []);
 
 test('an agent that re-reads an unchanged range is told so in the result, and not after the file changed', async () => {
   const f = await run(async (index, cwd) => {
@@ -127,12 +180,26 @@ test('an agent that re-reads an unchanged range is told so in the result, and no
   } finally {await f.cleanup();}
 });
 
-test('an agent that repeats an identical call with an identical result gets one reminder, after the third', async () => {
-  const f = await run(index => index <= 5 ? reply('', [call('Glob', {pattern: '*.txt'}, 'g' + index)]) : reply('Done.' + closed));
+test('interactive repeat notices are part of results and do not force-stop the run', async () => {
+  const f = await run(index => index <= 13 ? reply('', [call('Glob', {pattern: '*.txt'}, 'g' + index)]) : reply('Done.' + closed));
   try {
     assert.equal(f.status, 'completed');
-    assert.deepEqual(f.requests.map(request => reminders(request).length), [0, 0, 0, 1, 0, 0], 'present only in the request that follows the third call, gone once answered');
-    assert.match(reminders(f.requests[3]!)[0]!, /^You called Glob 3 times in a row with identical arguments and got the same result\./);
-    assert.ok(!toolResults(f.requests[3]!).length);
+    assert.equal(f.requests.length, 14);
+    const results = f.requests.at(-1)!.messages.flatMap(message => message.role === 'tool' ? [message.text] : []);
+    assert.match(results[2]!, /You called Glob 3 times in a row/);
+    assert.match(results[4]!, /not making progress/);
+    assert.match(results[7]!, /Stop calling tools in your next reply/);
+  } finally {await f.cleanup();}
+});
+
+test('a user message received between tool batches restarts the repeat streak', async () => {
+  const f = await run(async (index, _cwd, ensemble) => {
+    if (index === 2) assert.equal(await ensemble.injectTaskMessage('logox', 'Take another look.', 'user', undefined, 'queue', {inputKind: 'human'}), true);
+    return index <= 5 ? reply('', [call('Glob', {pattern: '*.txt'}, 'g' + index)]) : reply('Done.' + closed);
+  });
+  try {
+    assert.equal(f.status, 'completed');
+    const results = f.requests.at(-1)!.messages.flatMap(message => message.role === 'tool' ? [message.text] : []);
+    assert.deepEqual(results.flatMap((text, index) => text.includes('You called Glob') ? [index + 1] : []), [5]);
   } finally {await f.cleanup();}
 });

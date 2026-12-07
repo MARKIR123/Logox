@@ -68,6 +68,8 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   readonly via?: {readonly label: string; readonly workerId: string; readonly grant: JobGrant; /** A fork: a copy of the principal, not a worker with a brief. */ readonly fork?: boolean};
   /** Set by the kernel while it runs a turn's tool calls: the request that turn was sent as, so `Automa` can fork from it (`fork.ts`). Absent in a worker's context. */
   readonly parentTurn?: ParentTurn;
+  /** Stops an unattended run once a tool loop reaches its limit. Interactive contexts omit it. */
+  onRepeatLimit?(reason: string): void;
   startTool?(): void;
   reportSwarm?(swarm: AutomaSwarm): void;
   reportBriefCheck?(status: Step['briefCheck']): void;

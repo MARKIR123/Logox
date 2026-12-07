@@ -50,6 +50,7 @@
 - **Report mode follows Director dispatch provenance**, not text claiming it. Enforced by `tests/synopsis-flow.test.ts`.
 - **Tools & Skills is a discovery location only**: native parameter schemas are not system prose, and guidelines never mix into skill discovery. Enforced by `tests/prompt-composition.test.ts`, `tests/prompt-disclosure-integration.test.ts`.
 - **Prompt text and tool descriptions are English**; user guideline contents stay user-authored. *Unenforced*.
+- **Shared verification and delivery guidance lives in `charter.ts:SHARED_EXECUTION_RULES`**. Role layers carry role-specific work and handoff guidance. Runtime repeat, failure and cutoff notes live in `runtime/recovery.ts`. Enforced by `tests/prompts.test.ts`, `tests/tool-repeat-guard.test.ts`, `tests/thinking-cutoff.test.ts`.
 - **The status line is a request, never a requirement**: `charter.ts:SHARED_EXECUTION_RULES` ("## Status line") asks for one `⏵ <what you are doing>` first line per reply and nothing else restates it (no phase counts, no history promise). The card never depends on compliance and nothing reminds or retries on a missing line. Enforced by `tests/prompts.test.ts`.
 
 ## 5. Dependencies

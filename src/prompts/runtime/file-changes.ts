@@ -1,5 +1,5 @@
 /** Opens the model-only note that reports files an actor had seen and someone else changed (`src/tools/file-views.ts:FileViews.collect`). */
-export const FILE_CHANGES_HEADER = 'Files you had read or written changed since you last saw them. Hunks shown here count as seen; for lines that are not shown, Read just those lines before editing them. Line numbers are those of the current file.';
+export const FILE_CHANGES_HEADER = 'Files you read in this round changed outside your own tools. Shown hunks count as seen. Read unshown lines before editing them. Line numbers refer to the current file.';
 
 /** Start of the Read result that repeats a read whose identical result is still earlier in the conversation (`src/kernel/read-reuse.ts`). */
 export const READ_UNCHANGED_STUB = 'Unchanged since your last read of this range; the content is earlier in this conversation (tool call ';

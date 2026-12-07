@@ -57,6 +57,14 @@ export function repeatedCallNote(tool: string, count: number): string {
   return `You called ${tool} ${count} times in a row with identical arguments and got the same result. Do not repeat it: change the arguments, use another tool, or report what you have.`;
 }
 
+export function repeatedCallWarning(tool: string, count: number, args: string): string {
+  return `${tool} returned the same result ${count} times in a row with arguments ${args}. These calls are not making progress. Do not call it with these arguments again. Choose a different action or arguments, or finish with what you have.`;
+}
+
+export const LOOP_REPORT_NOTE = 'Stop calling tools in your next reply. Report the current problem, what you tried and what you need to proceed.';
+export const LOOP_STOP_ERROR = 'Stopped after 12 identical tool calls returned the same result.';
+export const REPEATED_FAILURE_NOTE = 'The same tool error has occurred three times. Read the error and check your assumptions about the path, permissions and inputs. Change the arguments or approach before trying again.';
+
 /** A tool call cut off by the output limit is lost whole: it cannot be continued, only redone smaller. */
 const TRUNCATED_TOOLS_INSTRUCTION = 'Your reply hit the output token limit while it was writing tool calls, so the cut-off call was lost and the entire batch was not executed. Do not continue it from where it stopped. Redo it in smaller pieces without replaying completed tools: for a large new file, write a short runnable skeleton first and fill it in with several smaller Edit calls.';
 /** A reply with no usable tool call that ended at the output limit: a lost call is redone smaller, plain text resumes where it stopped. */

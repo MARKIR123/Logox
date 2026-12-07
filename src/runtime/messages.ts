@@ -30,7 +30,7 @@ export const modelMessageSchema = z.discriminatedUnion('role', [
 ]);
 export type ModelMessage = z.infer<typeof modelMessageSchema>;
 /**
- * Provider-reported usage of one model turn, stored on the ledger entry of that turn's assistant message (never on the message
+ * Usage of one model turn, stored on the ledger entry of that turn's assistant message (never on the message
  * itself, so request digests stay unchanged). `input` includes cache tokens, as providers report it. `cost` is in `currency`
  * and present only when a price was known when the turn was recorded.
  */
@@ -38,6 +38,7 @@ export const turnUsageSchema = z.strictObject({
   input: z.number().finite().nonnegative(), output: z.number().finite().nonnegative(),
   cacheRead: z.number().finite().nonnegative(), cacheWrite: z.number().finite().nonnegative(),
   cacheWrite1h: z.number().finite().nonnegative().optional(),
+  estimated: z.literal(true).optional(),
   provider: z.string(), model: z.string(),
   cost: z.number().finite().nonnegative().optional(), currency: z.string().optional(),
 });
@@ -90,8 +91,10 @@ export interface ModelTurn {
   recovered?: number;
   /** Set by `src/kernel/turn-refine.ts` when the visible reply was only runtime text the model repeated (already stripped from `message.text`). Never persisted. */
   echo?: true;
+  /** Locally interrupted after streamed reasoning reached the configured limit. */
+  softCutoff?: true;
   /** `cacheWrite1h` is the part of `cacheWrite` stored with the 1-hour lifetime, when the provider reports it. */
-  usage?: {input: number; output: number; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number | undefined};
+  usage?: {input: number; output: number; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number | undefined; estimated?: true | undefined};
 }
 /** `tool` reports a tool call whose arguments are still streaming: `chars` is the accumulated argument length so far, `target` its file path once that has arrived. */
 export type Delta = {kind: 'text' | 'reasoning'; text: string} | {kind: 'tool'; name: string; chars: number; target?: string};

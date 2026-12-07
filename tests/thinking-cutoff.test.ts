@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {
   DEFAULT_MAX_TOKENS,
   DEFAULT_REASONING_MAX_TOKENS,
+  DEFAULT_REASONING_SOFT_CAP,
   ESCALATED_MAX_TOKENS,
   loadConfig,
   modelSettings,
@@ -151,6 +152,67 @@ test('THINKING_CUTOFF_REMINDER is a single static English constant stripped by e
   assert.equal(stripped.pure, true);
   assert.equal(stripped.text, '');
 });
+
+test('reasoning_soft_cap resolves model over active provider over named provider with a 32000 default', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-soft-cap-config-'));
+  try {
+    const defaultConfig = await loadConfig(cwd, {provider: {name: 'deepseek', model: 'deepseek-flash'}}, {}, cwd, cwd);
+    assert.equal(modelSettings(defaultConfig).reasoningSoftCap, DEFAULT_REASONING_SOFT_CAP);
+    const config = await loadConfig(cwd, {
+      provider: {name: 'deepseek', model: 'deepseek-flash', reasoning_soft_cap: 20},
+      providers: {deepseek: {base_url: 'https://api.deepseek.com/v1', reasoning_soft_cap: 30}},
+      models: {'deepseek/deepseek-flash': {reasoning_soft_cap: 0}},
+    }, {}, cwd, cwd);
+    assert.equal(modelSettings(config).reasoningSoftCap, 0);
+    assert.equal(modelSettings({...config, models: {}}).reasoningSoftCap, 20);
+    const {reasoning_soft_cap: _, ...provider} = config.provider;
+    assert.equal(modelSettings({...config, provider, models: {}}).reasoningSoftCap, 30);
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
+
+for (const mode of ['cutoff', 'disabled', 'after-text'] as const) {
+  test(`streamed reasoning soft cap: ${mode}`, {timeout: 30_000}, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'logox-soft-cap-'));
+    const config = await loadConfig(cwd, {provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'high', max_tokens: 16384,
+      reasoning_soft_cap: mode === 'disabled' ? 0 : 6}}, {}, cwd, cwd);
+    const seen: ModelRequest[] = [];
+    let streamAborted = false;
+    const app = await createTestApplication({cwd, config, sessionId: 'soft-cap', env: {}, resourceOptions: {home: cwd, boundary: cwd},
+      provider: {async respond(request, emit, signal) {
+        seen.push(request);
+        if (seen.length === 1) {
+          if (mode === 'after-text') emit({kind: 'text', text: 'Done.'});
+          emit({kind: 'reasoning', text: 'abcdefghijkl'});
+          assert.equal(signal.aborted, false);
+          emit({kind: 'reasoning', text: 'mnopqrstuvwxy'});
+          streamAborted = signal.aborted;
+          signal.throwIfAborted();
+        }
+        return {stop: 'complete', message: {role: 'assistant', text: 'Done.'}, usage: {input: 100, output: 5}};
+      }} });
+    try {
+      const task = app.ensemble.dispatch('techne', 'Do the work');
+      await task.done;
+      assert.equal(app.store.activities.get('soft-cap', task.activityId)?.status, 'completed');
+      assert.equal(streamAborted, mode === 'cutoff');
+      assert.equal(seen.length, mode === 'cutoff' ? 2 : 1);
+      if (mode !== 'cutoff') return;
+      assert.equal(seen[1]!.system, seen[0]!.system);
+      assert.deepEqual(seen[1]!.tools, seen[0]!.tools);
+      assert.equal(seen[1]!.maxTokens, seen[0]!.maxTokens);
+      assert.equal(seen[1]!.thinkingEffort, 'low');
+      assert.match(JSON.stringify(seen[1]!.messages), /cut off.*thinking/i);
+      assert.doesNotMatch(JSON.stringify(seen[1]!.messages), /abcdefghijkl/);
+      const entries = await app.journal.load('soft-cap', 'techne');
+      const cutoff = entries.find(entry => entry.message?.role === 'assistant' && entry.message.contextExcluded);
+      assert.equal(cutoff?.usage?.estimated, true);
+      assert.equal(cutoff?.usage?.output, 7);
+      assert.ok(cutoff.usage.input > 0);
+      assert.ok(app.contexts.meter({sessionId: 'soft-cap', ownerId: 'techne'}).usageRecords().some(usage => usage.estimated && usage.output === 7));
+      assert.ok(app.store.getSnapshot().messages.some(message => message.kind === 'thinking' && message.text.includes('abcdefghijkl') && message.step?.note?.includes('soft limit')));
+    } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
+  });
+}
 
 test('default-cap (65536) thinking cutoff skips cap raise, lowers effort with reminder, succeeds, and restores defaults', {timeout: 15000}, async () => {
   assert.equal(ESCALATED_MAX_TOKENS, DEFAULT_REASONING_MAX_TOKENS);
