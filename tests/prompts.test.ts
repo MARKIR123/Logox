@@ -103,8 +103,8 @@ test('brief, scope and ownership rules live in the lowest layer that can enforce
     assert.ok(director.includes(needle), needle);
   }
   assert.match(profile('techne', 'execution.md'), /Edit, Never Rewrite/);
-  assert.match(profile('aletheia', 'execution.md'), /Start with behavior and use the source to locate observed defects/);
-  assert.match(profile('kalon', 'execution.md'), /Visual assets.*Use exact values/);
+  assert.match(profile('aletheia', 'execution.md'), /Use targeted source reads to locate observed defects/);
+  assert.match(profile('kalon', 'execution.md'), /Artifacts, Not Specs.*exact colors, proportions and paths/);
 });
 
 test('status line rule: one line per reply, short, stated once, nothing about phases or history', () => {
@@ -123,7 +123,7 @@ test('final reports separate unverified checks and known risks under one shared 
   assert.match(SHARED_EXECUTION_RULES, /Say what you verified, inferred or did not run/);
   assert.doesNotMatch(collaborationFor('techne'), /Verify incrementally/);
   assert.doesNotMatch(collaborationFor('logox'), /Verify incrementally/);
-  assert.match(profile('logox', 'collaboration.md'), /Accept on the record.*Compare the reports and user-visible outcomes against those records/);
+  assert.match(profile('logox', 'collaboration.md'), /Accept on the record.*Say what you relied on and what you could not check/);
 });
 
 test('the empty-reply reminder is one static constant', () => {
@@ -133,7 +133,7 @@ test('the empty-reply reminder is one static constant', () => {
 test('Director sets after for dependent work and accepts reports against the runtime record', () => {
   const director = profile('logox', 'collaboration.md');
   assert.ok(director.includes('The wake carries the full reports'));
-  assert.ok(director.includes('Compare the reports and user-visible outcomes against those records'));
+  assert.ok(director.includes('Check every requested user-visible outcome against that evidence'));
   assert.ok(director.includes('Close it with a synopsis once you accept the reports'));
   assert.match(ACTOR_DESCRIPTION, /give that task an `id` and set `after` to it \(or to the activity id of an earlier task\): the runtime starts it only when that work has ended and hands it the report/);
   assert.doesNotMatch(ACTOR_DESCRIPTION, /waves of one pipeline|names, IDs and formats/);
@@ -210,7 +210,10 @@ test('shared verification checks the change once and closes when the request is 
   assert.match(SHARED_EXECUTION_RULES, /claim completion only with evidence.*verified, inferred or did not run.*measured figures only, and fetch missing output/);
   assert.match(SHARED_EXECUTION_RULES, /Survey first: list the working directory and inspect the supplied inputs/);
   assert.match(SHARED_EXECUTION_RULES, /runnable version of the requested deliverable in its intended place/);
+  assert.match(SHARED_EXECUTION_RULES, /Thinking aims at the next concrete action/);
   assert.match(SHARED_EXECUTION_RULES, /Extend the same measurement script as you iterate/);
+  assert.match(SHARED_EXECUTION_RULES, /the project root stays clean/);
+  assert.match(SHARED_EXECUTION_RULES, /Keep added features, hardening and checks within the requested scope/);
   assert.match(SHARED_EXECUTION_RULES, /After two failures of the same approach, list likely causes/);
   assert.equal(SHARED_EXECUTION_RULES.split('Verify proportionally:').length - 1, 1);
 
@@ -225,19 +228,31 @@ test('shared verification checks the change once and closes when the request is 
   const directorCollab = profile('logox', 'collaboration.md');
   assert.match(directorCollab, /acceptance as user-visible outcomes/);
   assert.match(directorCollab, /do not dispatch read-only prep or analysis legs before the real work when a companion can just do the work/);
-  assert.match(directorCollab, /Compare the reports and user-visible outcomes against those records/);
+  assert.match(directorCollab, /Run your own checks only where there is concrete doubt or an unchecked integration boundary/);
+  assert.match(directorCollab, /One review pass is normally enough before delivering/);
+  assert.match(directorCollab, /issues the user would not notice, list them as known minor points in the delivery reply and close the review/);
   assert.doesNotMatch(directorCollab, /treat what you could not verify as not done|after integration the artifact's owner reviews the rendered result/);
   assert.doesNotMatch(profile('logox', 'persona.md'), /verify everyone's conclusions yourself/);
 
   const aletheiaExec = profile('aletheia', 'execution.md');
-  assert.match(aletheiaExec, /Rank findings by their impact on the user/);
+  assert.match(aletheiaExec, /Give the deliverable a fresh look.*limit initial reads to focused ranges of large files/);
+  assert.match(aletheiaExec, /Reuse the brief's verified checks and evidence from teammates unless you have concrete reason to doubt them/);
+  assert.match(aletheiaExec, /Flag real defects.*Keep minor or sub-perceptual findings brief or omit them.*Measure only what matters to a user outcome/);
   assert.doesNotMatch(aletheiaExec, /critical skepticism|Prove the code works/);
   assert.doesNotMatch(profile('aletheia', 'persona.md'), /detail-obsessed \*\*Perception\*\* that lets nothing slip/);
 
   const kalonExec = profile('kalon', 'execution.md');
+  assert.match(kalonExec, /Strong Baseline, Judicious Polish.*Polish what visibly improves/);
+  assert.match(kalonExec, /Draw and write the requested SVG, assets and styles yourself.*Deliver working assets alongside any specs/);
   assert.match(kalonExec, /semantic IDs, meaningful layer names and a clear structure/);
+  assert.match(kalonExec, /When reviewing the rendered result, report or fix what a viewer would notice/);
   assert.doesNotMatch(kalonExec, /execute pixel-level refinement/);
   assert.doesNotMatch(profile('kalon', 'persona.md'), /Criticize work ruthlessly|delivering flawless work/);
+
+  const directorExec = profile('logox', 'execution.md');
+  assert.match(directorExec, /See the Whole Board Before Moving.*Verify current state and root causes before acting/);
+  assert.match(directorExec, /Completion in Clarity.*Clean up temporary probes and summarize the exact changes and remaining work/);
+  assert.match(directorExec, /Send runners to gather focused acceptance evidence.*Use the companion's existing verification/);
 });
 
 test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell covers command chaining without duplicating it', () => {
