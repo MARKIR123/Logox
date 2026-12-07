@@ -1,4 +1,5 @@
 import {createElement} from 'react';
+import type {Step} from '../../runtime/contracts.js';
 import {QuestionCard} from './QuestionCard.js';
 import type {ToolInteractionAdapter, ToolInteractionContext, ToolInteractionTransition, ToolUI} from '../ui-types.js';
 import {createToolUI, messageToolCall} from '../../tui/timeline/tool-ui.js';
@@ -127,12 +128,12 @@ function chosen(answer: unknown, question: AskedQuestion): {text: string; note?:
 }
 
 /** A record of the exchange once the picker is done: `Q` per question, the chosen answer bold in the user color; `answered` or `cancelled`. */
-export function questionView(args: Record<string, unknown>, result: string): ToolView {
+export function questionView(args: Record<string, unknown>, result: string, step?: Step): ToolView {
   let outcome: Record<string, unknown> = {};
   try {const parsed: unknown = JSON.parse(result); if (parsed && typeof parsed === 'object') outcome = parsed as Record<string, unknown>;} catch {}
   const response = outcome.response && typeof outcome.response === 'object' ? outcome.response as Record<string, unknown> : {};
   const answers = response.answers && typeof response.answers === 'object' ? response.answers as Record<string, unknown> : {};
-  if (outcome.status === undefined && result.trim()) return failureView(result, false);
+  if (outcome.status === undefined && result.trim()) return failureView(result, {state: step?.state, disposition: step?.disposition});
   const answered = outcome.status === 'answered';
   const questions = askedQuestions(args);
   const lines = (width: number): readonly ToolLine[] => questions.flatMap((question, index): ToolLine[] => {
@@ -142,8 +143,12 @@ export function questionView(args: Record<string, unknown>, result: string): Too
     return [...rows, ...labelledLines('A', answer.text, width, {color: palette.user, bold: true}),
       ...(answer.note ? labelledLines(' ', answer.note, width, {color: palette.muted}) : [])];
   });
-  return {summary: [summaryPiece(answered ? 'answered' : 'cancelled')], quietFault: true, ...(answered ? {} : {markColor: palette.muted}),
-    body: {lines, empty: 'No questions'}};
+  return {
+    summary: [summaryPiece(answered ? 'answered' : 'Stopped by user')],
+    ...(answered ? {} : {expandedSummary: [summaryPiece('Stopped')], markColor: palette.muted}),
+    quietFault: true,
+    body: {lines, empty: 'No questions'},
+  };
 }
 
 const base = createToolUI();
@@ -151,7 +156,7 @@ export const UI: ToolUI = {...base, interaction,
   render(context) {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
-    renderToolCard(context, {title: UI.title(call), handlesFailure: true, view: result => questionView(callArgs(call), result)});
+    renderToolCard(context, {title: UI.title(call), handlesFailure: true, view: result => questionView(callArgs(call), result, context.message.step)});
   },
   title(call) {
   try {

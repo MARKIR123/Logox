@@ -150,7 +150,7 @@ export const UI: ToolUI = {
     const step = message.step;
     const failed = step?.state === 'failed' || step?.state === 'cancelled' || Boolean(step?.disposition);
     const done = step === undefined || step.state === 'completed';
-    const failure = () => failureView(text, step?.state === 'cancelled');
+    const failure = () => failureView(text, {state: step?.state, disposition: step?.disposition});
     const browser = browserAction(call);
     if (browser && !list) {
       const row = browserRow(browser.action, parameters, done ? text : '', open ? palette.fg : palette.muted);

@@ -98,9 +98,22 @@ export function renderEditRun(context: Omit<ToolRenderContext, 'call'>, run: rea
       if (lines.length) lines.push({separator: true, segments: [{text: '    ⋯', color: faintColor()}]});
       lines.push(...part.lines); stats.added += part.stats.added; stats.removed += part.stats.removed;
     });
-    const failure = failedAt >= 0 ? failureView(resultText(run[failedAt]!), run[failedAt]!.step?.state === 'cancelled') : undefined;
-    const summary = [...failure?.summary ?? [], ...failure?.summary && (stats.added || stats.removed) ? [{text: ' · ', color: palette.muted, separator: true as const}] : [], ...diffSummary(stats)];
-    return {summary, body: {lines: lines.length ? lines : failure?.body?.lines ?? [], empty: 'No changes'}};
+    const failedStep = failedAt >= 0 ? run[failedAt]!.step : undefined;
+    const failure = failedAt >= 0 ? failureView(resultText(run[failedAt]!), {state: failedStep?.state, disposition: failedStep?.disposition}) : undefined;
+    const diff = diffSummary(stats);
+    const join = (head: readonly import('../../tui/timeline/scene.js').SceneSegment[] | undefined) =>
+      [...(head ?? []), ...(head?.length && diff.length ? [{text: ' · ', color: palette.muted, separator: true as const}] : []), ...diff];
+    const failureLines = failure?.body?.lines ? (typeof failure.body.lines === 'function' ? failure.body.lines(context.builder.width) : failure.body.lines)
+      : failedAt >= 0 ? [{prose: resultText(run[failedAt]!).trim(), color: failure?.markColor ?? palette.error}] : [];
+    const bodyLines: ToolLine[] = [...(lines.length && failureLines.length ? [...failureLines, {separator: true, segments: [{text: '    ⋯', color: faintColor()}]}, ...lines] : lines.length ? lines : failureLines)];
+    const expandedHead = failure ? (failure.expandedSummary ?? [{text: failedStep?.state === 'cancelled' ? 'Stopped' : failedStep?.disposition === 'denied' ? 'Denied' : 'Error', color: failure.markColor ?? palette.error}]) : undefined;
+    return {
+      summary: join(failure?.summary),
+      ...(expandedHead ? {expandedSummary: join(expandedHead)} : {}),
+      ...(failure?.markColor ? {markColor: failure.markColor} : {}),
+      ...(failure?.quietFault ? {quietFault: true} : {}),
+      body: {lines: bodyLines, empty: 'No changes'},
+    };
   }});
 }
 
@@ -116,6 +129,6 @@ export const UI: ToolUI = {
     const args = callArgs(call);
     const run = args.run, preview = () => editView(args, context.builder.width);
     renderToolCard(context, {title: cardTitle(context, call), handlesFailure: typeof run === 'string',
-      view: typeof run === 'string' ? result => fileRunView(preview, run, result, context.message.step?.state) : preview});
+      view: typeof run === 'string' ? result => fileRunView(preview, run, result, context.message.step) : preview});
   },
 };

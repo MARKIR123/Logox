@@ -200,6 +200,6 @@ test('a long Shell title clips with an ellipsis inside the row instead of wrappi
   const own = rows({}, null, 80).filter(row => row.messageId === id);
   assert.equal(own.length, 1, 'one row, no continuation line');
   assert.ok(own[0]!.text.includes('…'));
-  assert.ok(own[0]!.text.includes('exit 1'), 'the summary and time keep their place');
+  assert.ok(own[0]!.text.includes('Exit 1'), 'the summary and time keep their place');
   assert.ok(stringWidth(text(own[0]!)) <= 80);
 });

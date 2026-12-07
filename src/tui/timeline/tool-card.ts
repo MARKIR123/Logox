@@ -45,14 +45,16 @@ export interface ToolBody {
   readonly limit?: number;
 }
 export interface ToolView {
-  /** Pieces after the title; only what the title does not already say. A ` · ` inside a segment becomes a muted separator. */
+  /** Pieces after the title when folded; only what the title does not already say. A ` · ` inside a segment becomes a muted separator. */
   readonly summary?: readonly SceneSegment[];
+  /** Replaces `summary` in the header when expanded (e.g. only the fault word `Error`/`Denied`/`Timed out` so the body does not repeat the header). */
+  readonly expandedSummary?: readonly SceneSegment[];
   readonly body?: ToolBody;
-  /** A single non-expandable row (an image): no fold, no hover. */
+  /** A single non-expandable row (an image, or a short single-line error with no extra body): no fold, no hover. */
   readonly fixed?: boolean;
-  /** Drop the red `Error` fault label (the summary already says it, for example `exit 1`). */
+  /** Drop the red `Error` fault label (the summary already says it, for example `Exit 1`). */
   readonly quietFault?: boolean;
-  /** Color of the leading `▮` (a console with errors is red, a cancelled question muted); defaults to the state color. */
+  /** Color of the leading `▮` (a console with errors is red, a cancelled or skipped call muted); defaults to the state color. */
   readonly markColor?: string;
 }
 export interface ToolCardOptions {
@@ -206,18 +208,130 @@ export function pushToolBody(builder: ReturnType<typeof createBuilder>, id: stri
   if (!body.tail && collapsible) pushExpander(builder, id, accent, frame, hidden, expanded ? 'less' : unit);
 }
 
-/** Summary and body for a failed, denied or cancelled call: the first line in the summary, the full text below when it says more. */
-export function failureView(text: string, cancelled: boolean): ToolView {
+/** Formats a millisecond timeout (`120000ms`) into human units (`2m`, `30s`). */
+export function formatTimeoutDuration(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  if (seconds >= 60 && seconds % 60 === 0) return `${seconds / 60}m`;
+  if (seconds > 60) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return `${seconds}s`;
+}
+
+/** First sentence or line clipped to `max` characters with `…` only when truncated. */
+function shortSentence(text: string, max = 80): {readonly text: string; readonly cut: boolean} {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return {text: '', cut: false};
+  const sentence = /^(.+?[.!?])(?:\s|$)/.exec(clean)?.[1] ?? clean;
+  const trimmed = sentence.replace(/\.+$/, '');
+  if (trimmed.length <= max) return {text: trimmed, cut: sentence.length < clean.length};
+  return {text: clipLine(trimmed, max - 1).trimEnd() + '…', cut: true};
+}
+
+/**
+ * Shared failure / denial / timeout / collateral-skip / stop presentation for every tool card.
+ * Folded: short reason in the header (first sentence, clipped). Expanded: fault word only in the header,
+ * full reason once in the body. Single-line uncut errors with no extra detail are `fixed` (non-expandable).
+ */
+export function failureView(text: string, stateOrCancelled: boolean | {readonly state?: Step['state'] | undefined; readonly disposition?: Step['disposition']} = false): ToolView {
+  const cancelled = typeof stateOrCancelled === 'boolean' ? stateOrCancelled : stateOrCancelled.state === 'cancelled';
+  const disposition = typeof stateOrCancelled === 'boolean' ? undefined : stateOrCancelled.disposition;
   // Markdown error envelopes (`### Error`, then `Error: reason`) never reach the screen: the reason is one clean line.
   const lines = text.replace(/\s+$/, '').split('\n');
   while (lines.length && (!lines[0]!.trim() || /^#{1,6}\s*Error\s*$/i.test(lines[0]!.trim()))) lines.shift();
   if (lines[0]) lines[0] = lines[0].replace(/^(?:Error:\s*)+/i, '');
   const first = (lines[0] ?? '').trim();
-  const color = cancelled ? palette.muted : palette.error;
-  const summary = clipLine(first, 80);
+
+  // 1. User / Director stop (deliberate cancel is never an error: muted).
+  if (cancelled) {
+    const byUser = /user interrupted|stopped by user|cancelled by user/i.test(first);
+    const byDirector = /director stopped|stopped by director/i.test(first);
+    const label = byUser ? 'Stopped by user' : byDirector ? 'Stopped by Director' : 'Stopped';
+    const hasExtra = lines.length > 1;
+    return {
+      summary: [{text: label, color: palette.muted}],
+      ...(hasExtra ? {expandedSummary: [{text: 'Stopped', color: palette.muted}], body: {lines: lines.map(line => ({prose: line, color: palette.muted}))}} : {fixed: true}),
+      markColor: palette.muted,
+      quietFault: true,
+    };
+  }
+
+  // 2. Collateral skip / truncated batch (muted, never red).
+  const blocked = /^Skipped:\s*blocked by (.+?)(?:\.\s*To prevent|\.$|$)/i.exec(first);
+  const hitLimit = /^This call was not executed:\s*the response hit the output token limit/i.test(first);
+  const abnormal = /^This call was not executed:\s*the model response did not end normally/i.test(first);
+  const closingRound = /^The round is closing, so this call was not executed/i.test(first);
+  if (disposition === 'skipped' || blocked || hitLimit || abnormal || closingRound) {
+    const faultWord = hitLimit || abnormal ? 'Not run' : 'Skipped';
+    const detail = blocked ? 'blocked by ' + blocked[1]!.trim()
+      : hitLimit ? 'response hit output limit'
+      : abnormal ? 'response ended abnormally'
+      : closingRound ? 'round closing'
+      : shortSentence(first.replace(/^Skipped:\s*/i, ''), 72).text;
+    const summaryText = detail ? `${faultWord} · ${detail}` : faultWord;
+    const clipped = summaryText.length > 88 ? clipLine(summaryText, 87).trimEnd() + '…' : summaryText;
+    const hasExtra = lines.length > 1 || summaryText.length > 88;
+    return {
+      summary: [{text: clipped, color: palette.muted}],
+      ...(hasExtra ? {expandedSummary: [{text: faultWord, color: palette.muted}], body: {lines: lines.map(line => ({prose: line, color: palette.muted}))}} : {fixed: true}),
+      markColor: palette.muted,
+      quietFault: true,
+    };
+  }
+
+  // 3. Permission / grant denial (red, strips model-facing lecture from the header).
+  if (disposition === 'denied') {
+    const noteMatch = /The user said why:\s*"([^"]+)"/i.exec(text);
+    let reason = '';
+    let condensed = false;
+    if (/^Operation denied\./i.test(first) || /^The user denied this MCP call/i.test(first) || /^Denied by user/i.test(first)) {
+      condensed = true;
+      reason = noteMatch ? `by user ("${clipLine(noteMatch[1]!, 48)}${noteMatch[1]!.length > 48 ? '…' : ''}")` : 'by user';
+    } else if (/denied by permission rules/i.test(first)) {
+      condensed = true;
+      reason = 'by permission rules';
+    } else {
+      const stripped = first.replace(/^Denied(?::|\s*·)?\s*/i, '');
+      const s = shortSentence(stripped, 72);
+      reason = s.text;
+      condensed = s.cut;
+    }
+    const summarySegments: SceneSegment[] = reason
+      ? [{text: 'Denied', color: palette.error, bold: true}, {text: ' · ', color: palette.muted, separator: true}, {text: reason, color: palette.error}]
+      : [{text: 'Denied', color: palette.error, bold: true}];
+    const hasExtra = lines.length > 1 || (noteMatch ? noteMatch[1]!.length > 48 : false) || (!condensed && first.length > 72);
+    return {
+      summary: summarySegments,
+      ...(hasExtra ? {expandedSummary: [{text: 'Denied', color: palette.error, bold: true}], body: {lines: lines.map(line => ({prose: line, color: palette.error}))}} : {fixed: true}),
+      markColor: palette.error,
+      quietFault: true,
+    };
+  }
+
+  // 4. Timeout (red, distinct `Timed out` fault word with human duration).
+  const cmdTimeout = /^Command timed out after (\d+)\s*ms/i.exec(first);
+  if (disposition === 'timeout' || cmdTimeout || /^MCP operation timed out/i.test(first)) {
+    const summaryText = cmdTimeout ? `Timed out after ${formatTimeoutDuration(Number(cmdTimeout[1]))}` : 'Timed out';
+    const hasExtra = lines.length > 1;
+    return {
+      summary: [{text: summaryText, color: palette.error}],
+      ...(hasExtra ? {expandedSummary: [{text: 'Timed out', color: palette.error}], body: {lines: lines.map(line => ({prose: line, color: palette.error}))}} : {fixed: true}),
+      markColor: palette.error,
+      quietFault: true,
+    };
+  }
+
+  // 5. General error (red): strip noisy boilerplate from folded summary; expanded header shows `Error` only.
+  const stripped = first
+    .replace(/^Parameter validation failed for tool `[^`]+`:\s*/i, '')
+    .replace(/^This call was not executed:\s*/i, '')
+    .replace(/^Invalid tool arguments:\s*/i, '')
+    .replace(/^Failure reason:\s*/i, '');
+  const short = shortSentence(stripped || first, 80);
+  const summaryText = short.text && /^[a-z]+\s/.test(short.text) ? short.text[0]!.toUpperCase() + short.text.slice(1) : short.text;
+  const hasExtra = lines.length > 1 || short.cut || first.length > 80;
   return {
-    ...(summary ? {summary: [{text: summary + (summary.length < first.length ? '…' : ''), color}]} : {}),
-    ...(lines.length > 1 || first.length > 80 ? {body: {lines: lines.map(line => ({prose: line, color}))}} : {}),
+    ...(summaryText ? {summary: [{text: summaryText, color: palette.error}]} : {}),
+    ...(hasExtra ? {expandedSummary: [{text: 'Error', color: palette.error}], body: {lines: lines.map(line => ({prose: line, color: palette.error}))}} : {fixed: true}),
+    markColor: palette.error,
   };
 }
 
@@ -235,7 +349,7 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   let view: ToolView | undefined;
   // Legacy records carry no structured call: their text is all there is, shown as plain output.
   if (!step?.call) view = result.trim() ? {body: {lines: result.replace(/\s+$/, '').split('\n').map(prose => ({prose, color: palette.muted}))}} : undefined;
-  else if (failed && !options.handlesFailure) view = {...failureView(result, state === 'cancelled'), ...(options.quietFailure ? {quietFault: true} : {})};
+  else if (failed && !options.handlesFailure) view = {...failureView(result, {state: step?.state, disposition: step?.disposition}), ...(options.quietFailure ? {quietFault: true} : {})};
   else if (done || (failed && options.handlesFailure)) view = options.view?.(result);
   const expanded = context.isOpen?.(expanderId(message.id)) ?? false;
   const stoppable = isCancellableStep(step) && context.stop;
@@ -245,6 +359,7 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
       selectionKey: segment.selectionKey ?? message.id + (index ? ':title_' + index : ':title'), selectionOffset: segment.selectionOffset ?? 0}))} : {}),
     ...(view?.markColor ? {markColor: view.markColor} : {}),
     ...(view?.summary?.length ? {summarySegments: view.summary} : {}),
+    ...(view?.expandedSummary !== undefined ? {expandedSummarySegments: view.expandedSummary} : {}),
     ...(view?.quietFault ? {faultLabel: ''} : {}),
     ...(view?.fixed ? {fixed: true} : {}),
     ...(step ? {step} : {}),

@@ -1,56 +1,106 @@
+import type {Step} from '../../runtime/contracts.js';
 import type {ToolUI} from '../ui-types.js';
 import {createToolUI, messageToolCall} from '../../tui/timeline/tool-ui.js';
-import {cardTitle, failureView, renderToolCard, summaryPiece, type ToolLine, type ToolView} from '../../tui/timeline/tool-card.js';
+import {cardTitle, failureView, formatTimeoutDuration, renderToolCard, summaryPiece, type ToolLine, type ToolView} from '../../tui/timeline/tool-card.js';
 import {faintColor} from '../../tui/appearance/colors.js';
 import {palette} from '../../tui/appearance/theme.js';
+import {clipLine} from '../../tui/terminal/text.js';
 import {callArgs, stageText} from '../ui-format.js';
 import {SHELL_CUT_SHORT_LINE, WRITE_EDIT_RUN_RESULT} from './prompt.js';
 
 const failureLine = /(error|failed|failure|exception|fatal|denied)|^\s*[✗×]/i;
 
-/** Shell card view: `$ command`, the output tail (stderr and error-looking lines in the error color), red `exit N` only on failure, `No output`. */
-export function shellView(command: string, result: string): ToolView {
+/** Shell card view: `$ command`, the output tail (stderr and error-looking lines in the error color), red `Exit N` / `Timed out` on failure, muted `Stopped` on deliberate stop, `No output`. */
+export function shellView(command: string, result: string, step?: Pick<Step, 'state' | 'disposition'>): ToolView {
+  const failed = step?.state === 'failed' || step?.state === 'cancelled' || Boolean(step?.disposition);
+  const head: ToolLine[] = command.split(/\r?\n/).filter(line => line.trim()).slice(0, 3).map((line, index) =>
+    ({segments: [{text: index === 0 ? '$ ' : '  ', color: faintColor()}, {text: line, color: palette.path}]}));
+
+  // Permission denials, collateral batch skips and validation errors use the shared failure anatomy directly.
+  if (step?.disposition === 'denied' || step?.disposition === 'skipped') {
+    return failureView(result, step);
+  }
+  const timeout = /^Command timed out after (\d+)\s*ms/i.exec(result.trim());
+  if (timeout || step?.disposition === 'timeout') {
+    const label = timeout ? `Timed out after ${formatTimeoutDuration(Number(timeout[1]))}` : 'Timed out';
+    const bodyLines = result.replace(/\s+$/, '').split(/\r?\n/).filter(line => line.trim()).map(prose => ({prose, color: palette.error}));
+    return {
+      summary: [summaryPiece(label, 'error')],
+      expandedSummary: [summaryPiece('Timed out', 'error')],
+      markColor: palette.error,
+      quietFault: true,
+      body: {head, lines: bodyLines, empty: 'Timed out'},
+    };
+  }
+
   // A deliberate stop is a neutral outcome, not a failure: one muted reason, the partial output still below.
   const stopped = /^Stopped by (user|Director)\./.exec(result);
   const cut = stopped ? result.indexOf(SHELL_CUT_SHORT_LINE) : -1;
   const exit = stopped ? null : /^Exit code:\s*(-?\d+)\s*\n?/i.exec(result);
+  if (failed && !stopped && !exit) {
+    return failureView(result, step ?? {state: 'failed'});
+  }
   const output = (stopped ? cut >= 0 ? result.slice(cut + SHELL_CUT_SHORT_LINE.length) : '' : exit ? result.slice(exit[0].length) : result).replace(/^\n|\s+$/g, '');
   const rows = output ? output.split(/\r?\n/) : [];
   let stderr = false;
+  let firstErrorLine = '';
   const lines: ToolLine[] = [];
   for (const row of rows) {
     if (/^Stderr:$/.test(row)) {stderr = true; continue;}
-    lines.push({prose: row, color: stderr || failureLine.test(row) ? palette.error : palette.muted});
+    const isErr = stderr || failureLine.test(row);
+    if (isErr && !firstErrorLine && row.trim()) firstErrorLine = row.trim();
+    lines.push({prose: row, color: isErr ? palette.error : palette.muted});
   }
-  const head: ToolLine[] = command.split(/\r?\n/).filter(line => line.trim()).slice(0, 3).map((line, index) =>
-    ({segments: [{text: index === 0 ? '$ ' : '  ', color: faintColor()}, {text: line, color: palette.path}]}));
   const code = exit ? Number(exit[1]) : undefined;
-  if (stopped) return {summary: [summaryPiece('Stopped by ' + stopped[1], 'muted')], quietFault: true, markColor: palette.muted,
-    body: {head, lines, tail: true, empty: 'No output'}};
+  if (stopped) return {
+    summary: [summaryPiece('Stopped by ' + stopped[1], 'muted')],
+    expandedSummary: [summaryPiece('Stopped', 'muted')],
+    quietFault: true, markColor: palette.muted,
+    body: {head, lines, tail: true, empty: 'No output'},
+  };
+  if (code !== undefined && code !== 0) {
+    const hintRaw = firstErrorLine.replace(/^(?:Error:\s*)+/i, '').trim();
+    const hint = hintRaw ? (hintRaw.length > 60 ? clipLine(hintRaw, 59).trimEnd() + '…' : hintRaw) : '';
+    const exitSeg = summaryPiece('Exit ' + code, 'error');
+    return {
+      summary: hint ? [exitSeg, {text: ' · ', color: palette.muted, separator: true}, summaryPiece(hint, 'error')] : [exitSeg],
+      expandedSummary: [exitSeg],
+      markColor: palette.error,
+      quietFault: true,
+      body: {head, lines, tail: true, empty: 'No output'},
+    };
+  }
   return {
     // Success is quiet: only a non-zero exit says anything.
-    ...(code !== undefined && code !== 0 ? {summary: [summaryPiece('exit ' + code, 'error')]} : {}),
     quietFault: true,
     body: {head, lines, tail: true, empty: 'No output'},
   };
 }
 
 /** Show the chained command and outcome alongside the file preview or diff. */
-export function fileRunView(preview: () => ToolView, run: string, result: string, state?: string): ToolView {
-  const failed = state === 'failed' || state === 'cancelled';
+export function fileRunView(preview: () => ToolView, run: string, result: string, stateOrStep?: string | Pick<Step, 'state' | 'disposition'>): ToolView {
+  const step = typeof stateOrStep === 'string' ? {state: stateOrStep as Step['state']} : stateOrStep;
+  const failed = step?.state === 'failed' || step?.state === 'cancelled' || Boolean(step?.disposition);
   const split = result.indexOf(WRITE_EDIT_RUN_RESULT);
-  if (split < 0) return failed ? failureView(result, state === 'cancelled') : preview();
+  if (split < 0) return failed ? failureView(result, step ?? {state: 'failed'}) : preview();
   const file = preview();
   const output = result.slice(split + WRITE_EDIT_RUN_RESULT.length);
-  const shell = shellView(run, output);
-  const status = shell.summary?.[0] ?? summaryPiece(/^Exit code: 0\b/.test(output) ? 'exit 0' :
+  const shell = shellView(run, output, step);
+  const status = shell.summary?.[0] ?? summaryPiece(/^Exit code: 0\b/.test(output) ? 'Exit 0' :
     /^Still running after /.test(output) ? 'background job' : failed ? 'run failed' : 'run completed', failed ? 'error' : 'muted');
+  const expandedStatus = shell.expandedSummary?.[0] ?? status;
   const lines = (width: number): readonly ToolLine[] => {
     const getLines = (body: ToolView['body']) => typeof body?.lines === 'function' ? body.lines(width) : body?.lines ?? [];
     return [...getLines(shell.body), ...getLines(file.body)];
   };
-  return {...file, quietFault: true, summary: [status, ...file.summary?.length ? [{text: ' · ', separator: true as const}] : [], ...file.summary ?? []],
-    body: {head: shell.body?.head ?? [], lines, empty: file.body?.empty ?? 'No output'}};
+  const joinSummary = (lead: typeof status) => [lead, ...file.summary?.length ? [{text: ' · ', color: palette.muted, separator: true as const}] : [], ...file.summary ?? []];
+  return {
+    ...file, quietFault: true,
+    ...(shell.markColor ? {markColor: shell.markColor} : {}),
+    summary: joinSummary(status),
+    expandedSummary: joinSummary(expandedStatus),
+    body: {head: shell.body?.head ?? [], lines, empty: file.body?.empty ?? 'No output'},
+  };
 }
 
 export const UI: ToolUI = {
@@ -63,6 +113,6 @@ export const UI: ToolUI = {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
     const command = String(callArgs(call).command ?? '');
-    renderToolCard(context, {title: cardTitle(context, call), handlesFailure: true, view: result => shellView(command, result)});
+    renderToolCard(context, {title: cardTitle(context, call), handlesFailure: true, view: result => shellView(command, result, context.message.step)});
   },
 };

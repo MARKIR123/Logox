@@ -169,8 +169,10 @@ export interface RowBuilder {
     title: string;
     titleSegments?: readonly SceneSegment[] | undefined;
     summary?: string | undefined;
-    /** Shown after the title behind a muted ` · ` (tool cards: `lines 1–200 of 312`, `exit 1`); only when it adds information the title lacks. */
+    /** Shown after the title behind a muted ` · ` (tool cards: `lines 1–200 of 312`, `Exit 1`); only when it adds information the title lacks. */
     summarySegments?: readonly SceneSegment[] | undefined;
+    /** Replaces `summarySegments` in the header when `open` is true (e.g. only the fault word `Error`/`Denied`/`Timed out` so the full reason is not repeated in header and body). */
+    expandedSummarySegments?: readonly SceneSegment[] | undefined;
     /** A running tool that can be cancelled on its own: draws `■ Stop` (or `Stopping…`) at the far right; the control carries `action`. */
     stop?: {readonly disabled: boolean; readonly focused: boolean; readonly hovered: boolean; readonly action: SceneAction};
     /** A static one-row card (an image): no fold action, no hover. */
@@ -501,11 +503,12 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     if (simple) {
       const thinking = opts.kind === 'Thinking';
       const terminal = opts.step && ['completed', 'failed', 'cancelled'].includes(opts.step.state);
-      const title = thinking ? terminal ? 'Thought for' : 'Thinking...' : opts.title;
+      const title = thinking ? terminal ? 'Thought for' : 'Thinking' : opts.title;
       const status = thinking ? (opts.step ? thinkingDuration(opts.step, Date.now()) : '') : opts.step ? (opts.step.briefCheck ? '' : stepStatus(opts.step, Date.now())) : opts.status ?? '';
       const live = opts.step?.state === 'running';
       const icon = thinking && opts.step ? stepIcon(opts.step, Date.now(), false) : opts.open && !live ? '▾' : '▮';
-      const fault = opts.step?.disposition === 'denied' ? 'Denied' : opts.step?.disposition === 'error' || opts.step?.state === 'failed' ? 'Error' : '';
+      const collateral = opts.step?.disposition === 'skipped' || opts.step?.state === 'cancelled';
+      const fault = collateral ? '' : opts.step?.disposition === 'denied' ? 'Denied' : opts.step?.disposition === 'timeout' ? 'Timed out' : opts.step?.disposition === 'error' || opts.step?.state === 'failed' ? 'Error' : '';
       const isTool = !thinking;
       // A running slot keeps its seven cells so the live clock never moves the row.
       const statusText = isTool && status ? live ? status.trim().padEnd(7) : status.trim() : status;
@@ -540,11 +543,18 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       // Quiet text is `palette.muted` or its faint mix (`faintColor()`: summary words such as `added 51`, the elapsed time); both take the hover color. Semantic colors (error red) stay.
       const quiet = (color: string | undefined) => !color || color === palette.muted || color === faintColor();
       const hoverMuted = (color: string) => isHovered && quiet(color) ? highlightColor : color;
-      // One reason per card: the tool's own summary (the red failure reason included) or, when it has none, the fault word. Never both.
+      // One reason per card: folded shows the short reason; expanded replaces it with the fault word only (`expandedSummarySegments`) so the full reason appears once in the body.
       const faultText = opts.faultLabel ?? fault;
-      // A denial keeps its distinct word in front of the reason; an error is its reason alone.
-      const denial: SceneSegment[] = fault === 'Denied' && opts.faultLabel === undefined ? [{text: 'Denied', color: palette.error, bold: true, selectionKey: opts.id + ':fault', selectionOffset: 0}] : [];
-      const summarySource: readonly SceneSegment[] = opts.summarySegments?.length ? [...denial, ...(denial.length ? [{text: SEPARATOR, color: palette.muted, separator: true as const}] : []), ...opts.summarySegments]
+      const activeSummary = opts.open && opts.expandedSummarySegments !== undefined ? opts.expandedSummarySegments : opts.summarySegments;
+      const hasLeadingFault = (segments: readonly SceneSegment[] | undefined, word: string) => Boolean(segments?.[0]?.text.trim().toLowerCase().startsWith(word.toLowerCase()));
+      // A denial keeps its distinct word in front of the reason when folded (unless the caller already led with it); expanded carries `Denied` alone.
+      const taggedSummary = fault === 'Denied' && hasLeadingFault(activeSummary, 'Denied') && activeSummary?.[0]
+        ? [{...activeSummary[0], bold: true, selectionKey: opts.id + ':fault', selectionOffset: 0}, ...activeSummary.slice(1)]
+        : activeSummary;
+      const denial: SceneSegment[] = fault === 'Denied' && opts.faultLabel === undefined && !hasLeadingFault(activeSummary, 'Denied')
+        ? [{text: 'Denied', color: palette.error, bold: true, selectionKey: opts.id + ':fault', selectionOffset: 0}] : [];
+      const summarySource: readonly SceneSegment[] = taggedSummary?.length
+        ? [...denial, ...(denial.length ? [{text: SEPARATOR, color: palette.muted, separator: true as const}] : []), ...taggedSummary]
         : faultText ? [{text: faultText, color: palette.error}] : [];
       // Tool summary: its own muted separator, then the caller's colored pieces (hover brightens the muted ones).
       const summaryPieces: SceneSegment[] = summarySource.length ? [separator(SEPARATOR, opts.id + ':summary_sep'),
@@ -762,7 +772,7 @@ export function appendActorCard(
 }
 
 /** An Anamnesis (dream/harvest) card: the same actor card as any other actor, with the theme's `anamnesis` colour as its identity. Harvest memory and skill bullets link straight to `/anamnesis` on the matching tab and item. */
-export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; title: string; status: string; bodyLines: readonly string[]; open: boolean; railColor: string}) {
+export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; title: string; status: string; bodyLines: readonly string[]; open: boolean; railColor: string; toneColor?: string}) {
   appendActorCard(builder, {id: opts.id, owner: 'anamnesis', task: opts.title, status: opts.status, open: opts.open, railColor: opts.railColor, foldOnly: true,
     renderBody(_frame, actorColor, action, outer) {
       const tree = insetRailFrame(outer, actorColor);
@@ -773,7 +783,7 @@ export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; titl
       let blockIndex = 0;
       const flushProse = () => {
         if (!proseBuf.length) return;
-        builder.pushProse(opts.id + '-body-' + blockIndex++, proseBuf.join('\n'), actorColor, 'body', tree, action);
+        builder.pushProse(opts.id + '-body-' + blockIndex++, proseBuf.join('\n'), actorColor, 'body', tree, action, opts.toneColor);
         proseBuf = [];
       };
       for (const line of raw.split(/\r?\n/)) {

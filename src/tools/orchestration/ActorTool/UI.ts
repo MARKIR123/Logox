@@ -34,6 +34,8 @@ export interface ActorActivityContext {
   pending: readonly Interaction[];
   thinking: ReadonlyMap<string, ThinkingRequest>;
   originalPrompt: string;
+  /** When true, the caller already rendered the activity's terminal failure in the unified retry row. */
+  omitError?: boolean;
   detailed: boolean;
   stop: {disabled: boolean; focused: boolean; hovered: boolean};
   cardId?: string;
@@ -116,6 +118,8 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   }
   const renderableItems = groupToolMessages(messages.filter(message => {
     if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') return true;
+    if (message.droppedByAttempt) return false;
+    if (message.role === 'notice' && message.text.startsWith('[Notice] ')) return false;
     if (!context.detailed || message.role === 'user' || (message.role === 'system' && ['failed', 'cancelled'].includes(activity.status))) return false;
     if ((message.role as string) === 'context') return false;
     return !(message.role === 'assistant' && !message.kind && (!message.text || !message.text.trim()));
@@ -184,11 +188,17 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   if (activity.summary && !deliveredInTranscript) {
     builder.pushMarkdown(activity.activityId + '-summary', activity.summary.report, color, actorTreeFrame, roleColor);
   }
-  if (['failed', 'cancelled'].includes(activity.status)) {
-    // The header already shows the first line of a failure; the body adds the diagnostic lines, and the first line only when it is too long for the header.
-    const [first = '', ...rest] = activity.detail.split('\n');
-    const body = activity.status === 'failed' && first.length <= 70 ? rest.join('\n') : activity.detail;
-    if (body.trim()) builder.pushProse(activity.activityId + '-error', body, palette.muted, 'body', actorTreeFrame, undefined, palette.muted);
+  if (!context.omitError && ['failed', 'cancelled'].includes(activity.status)) {
+    const detail = activity.detail.trim();
+    if (activity.status === 'failed' && detail) {
+      // An expanded actor card keeps its task title in the header and renders the full failure text once in red inside the body.
+      const [first = '', ...rest] = detail.split('\n');
+      const cleanFirst = first.replace(/^Failure reason:\s*/i, '').trim();
+      const body = [cleanFirst, ...rest].filter(line => line.trim()).join('\n');
+      if (body) builder.pushProse(activity.activityId + '-error', body, palette.error, 'body', actorTreeFrame, undefined, palette.error);
+    } else if (activity.status === 'cancelled' && detail && !/^(?:Stopped|Cancelled)(?:\s+by\s+.*)?\.?$/i.test(detail)) {
+      builder.pushProse(activity.activityId + '-error', detail, palette.muted, 'body', actorTreeFrame, undefined, palette.muted);
+    }
   }
 }
 const base = createToolUI(['actor', 'ownerId']);

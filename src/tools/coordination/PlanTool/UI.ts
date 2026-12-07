@@ -492,7 +492,7 @@ function renderPlanCard(context: ToolRenderContext, retries: readonly Message[])
   if (failed) {
     renderToolCard(context, {
       title: 'Plan',
-      view: result => failureView(result, step?.state === 'cancelled'),
+      view: result => failureView(result, {state: step?.state, disposition: step?.disposition}),
       handlesFailure: true,
     });
     return;

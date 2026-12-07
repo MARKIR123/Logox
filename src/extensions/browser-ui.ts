@@ -62,7 +62,7 @@ function consoleView(result: string): {view: ToolView; errors: number} {
   const lines: ToolLine[] = rows.map(row => ({prose: row, color: isError(row) ? palette.error : palette.muted}));
   const first = errorRows[0]?.replace(/^(?:[-*]\s*)?\[\w+\]\s*/, '') ?? '';
   return {errors, view: {...(errors ? {markColor: palette.error} : {}),
-    ...(first ? {summary: [{text: oneLine(first, 60), color: palette.muted}]} : {}), body: {lines, empty: 'No console messages'}}};
+    ...(first ? {summary: [{text: oneLine(first, 60), color: palette.muted}], expandedSummary: []} : {}), body: {lines, empty: 'No console messages'}}};
 }
 
 /** The row for one browser action. `action` is the tool name without `browser_`; `result` is empty while the call runs. */

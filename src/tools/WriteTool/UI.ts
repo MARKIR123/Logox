@@ -44,6 +44,6 @@ export const UI: ToolUI = {
     const args = callArgs(call);
     const run = args.run, preview = () => writeView(args, context.builder.width);
     renderToolCard(context, {title: cardTitle(context, call), handlesFailure: typeof run === 'string',
-      view: typeof run === 'string' ? result => fileRunView(preview, run, result, context.message.step?.state) : preview});
+      view: typeof run === 'string' ? result => fileRunView(preview, run, result, context.message.step) : preview});
   },
 };

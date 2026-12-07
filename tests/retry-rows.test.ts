@@ -46,38 +46,37 @@ function drop(f: ReturnType<typeof fixture>, ms: number, n: number) {
 }
 
 for (const where of ['actor', 'director'] as const) {
-  test(`${where}: an interrupted attempt keeps its own muted row with the retry attached, and no notice line trails the card`, () => {
+  test(`${where}: retries fold into one live row that disappears on recovery, with no trailing notice`, () => {
     const f = fixture(where);
-    // (a) attempt 1 interrupted, backoff running.
+    // (a) attempt 1 interrupted, backoff running -> one live warning retry row.
     const resume = drop(f, 155_246, 1);
     for (const view of f.views) {
       const text = lines(f.rows(view));
-      assert.ok(text.some(line => /Thinking · interrupted after 2m 35s · reconnecting \(1\/3\)$/.test(line)), view + ': ' + text.join('\n'));
-      assert.ok(!text.some(line => line.includes('[Network]')), view + ': the notice is not a line of its own');
-      assert.ok(!text.some(line => /^[▸▾⊞ ]*Thinking$/.test(line)), view + ': no live row while waiting');
+      assert.ok(text.some(line => /^↻ \[Network\] Reconnecting \(1\/3\)$/.test(line)), view + ': ' + text.join('\n'));
+      assert.equal(text.filter(line => line.includes('[Network]')).length, 1, view + ': one row only, no trailing notice');
+      assert.ok(!text.some(line => /^[▸▾⊞ ]*Thinking$/.test(line)), view + ': no live Thinking row while waiting');
     }
-    // (b) attempt 2 live after the reconnect: its clock counts attempt 2 only.
+    // (b) attempt 2 live after the reconnect: retry row disappears cleanly, live clock counts attempt 2 only.
     resume();
     const second = f.steps.thinking();
     f.advance(116_600);
     for (const view of f.views) {
       const rows = f.rows(view), text = lines(rows);
-      const dropped = text.findIndex(line => /Thinking · interrupted after 2m 35s · reconnected$/.test(line));
-      assert.ok(dropped >= 0, view + ': ' + text.join('\n'));
-      assert.ok(!text.some(line => line.includes('[Network]')), view + ': no trailing notice');
-      assert.ok(!text.some(line => /reconnecting/.test(line)));
+      assert.equal(text.filter(line => line.includes('[Network]')).length, 0, view + ': successful retry leaves nothing in timeline: ' + text.join('\n'));
+      assert.ok(!text.some(line => /Reconnecting|Reconnected/.test(line)));
       const live = rows.findIndex(row => row.animation?.step?.state === 'running' && row.animation.step.title.includes('Thinking'));
-      assert.ok(live > dropped, view + ': the live row comes last');
+      assert.ok(live >= 0, view + ': the live row is shown');
       assert.equal(rows[live]!.animation!.step!.elapsedMs, 0);
       assert.equal(rows[live]!.animation!.step!.runningSince, f.now() - 116_600, 'the live clock started with attempt 2');
     }
-    // (b2) a second drop and its retry: two interrupted rows, the first reconnected, the second reconnecting.
+    // (b2) a second drop merges into the same burst -> still ONE live row reading Reconnecting (2/3).
     f.steps.interrupted(second); f.steps.endGroup('failed'); f.notice(2); f.steps.reconnecting();
     const text = lines(f.rows('logox'));
-    assert.ok(text.some(line => /interrupted after 2m 35s · reconnected$/.test(line)) && text.some(line => /interrupted after 1m 57s · reconnecting \(2\/3\)$/.test(line)), text.join('\n'));
+    assert.equal(text.filter(line => line.includes('[Network]')).length, 1, text.join('\n'));
+    assert.ok(text.some(line => /^↻ \[Network\] Reconnecting \(2\/3\)$/.test(line)), text.join('\n'));
   });
 
-  test(`${where}: a final failure after the last retry reads gave up on the last interrupted row`, () => {
+  test(`${where}: a final failure after retries collapses into one final row with expanded attempt history`, () => {
     const f = fixture(where);
     drop(f, 155_246, 1)();
     drop(f, 131_608, 2)();
@@ -88,10 +87,14 @@ for (const where of ['actor', 'director'] as const) {
     f.store.activities.update('s', f.activityId, {status: 'failed', detail: '[Network] Connection failed.'});
     for (const view of f.views) {
       const text = lines(f.rows(view));
-      assert.ok(text.some(line => /interrupted after 2m 35s · reconnected$/.test(line)), view + ': ' + text.join('\n'));
-      assert.ok(text.some(line => /interrupted after 2m 12s · reconnected$/.test(line)), view);
-      assert.ok(text.some(line => /interrupted after 1m 30s · gave up$/.test(line)), view);
-      assert.ok(!text.some(line => /reconnecting/.test(line)));
+      const inActorCard = where === 'actor' && view === 'logox';
+      if (inActorCard) {
+        assert.ok(text.some(line => /^▸ \[Network\] 3 failed attempts · 6m 17s$/.test(line)), view + ': ' + text.join('\n'));
+      } else {
+        assert.ok(text.some(line => /^▮ \[Network\] Request failed · Connection failed after 3 retries · 6m 17s$/.test(line)), view + ': ' + text.join('\n'));
+        assert.equal(text.filter(line => line.includes('[Network]')).length, 1, view + ': no duplicate failure card');
+      }
+      assert.ok(!text.some(line => /Reconnecting/.test(line)));
     }
   });
 }
@@ -137,7 +140,9 @@ test('a streamed partial reply of a dropped attempt is kept for the UI but is ab
     assert.equal(attempts.length, 2);
     assert.ok(attempts.every(message => message.step!.state === 'failed' && message.step!.interrupted === true), 'both attempts end as interrupted rows');
     const text = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null));
-    assert.ok(text.some(line => /Thinking · interrupted after .* · reconnected$/.test(line)), text.join('\n'));
-    assert.ok(text.some(line => /Thinking · interrupted after .* · gave up$/.test(line)), text.join('\n'));
+    assert.ok(text.some(line => /^▮ \[Network\] Request failed · stream interrupted \(UND_ERR_SOCKET\) after 2 retries/.test(line)), text.join('\n'));
+    assert.ok(!text.some(line => line.includes('PARTIAL-1')), 'dropped partial reply folds into the retry row instead of dangling in the timeline');
+    const expanded = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {[attempts[0]!.id]: true}, null));
+    assert.ok(expanded.some(line => line.includes('discarded') && line.includes('PARTIAL-1')), expanded.join('\n'));
   } finally {await ensemble.close(); await rm(directory, {recursive: true, force: true});}
 });

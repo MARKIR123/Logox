@@ -42,10 +42,34 @@ export function briefCheckLabel(briefCheck: NonNullable<Step['briefCheck']>, now
   return `Checking briefs · ${briefCheckClock(now - briefCheck.startedAt)} · ${detail}`;
 }
 
-/** `Reconnecting (1/5)`: the live state between a dropped request and the next attempt, from the counter of the agent loop's `Connection interrupted. Retrying (1/5)...` report. */
+export interface RetryInfo {
+  readonly attempt?: number;
+  readonly max?: number;
+  readonly waitSeconds?: number;
+  readonly reason?: string;
+}
+
+/** Parses retry counter, wait seconds and concise reason from both `· Retrying` and legacy `. Retrying...` strings. */
+export function parseRetryDetail(detail: string): RetryInfo {
+  const counter = /Retrying(?: in (\d+)s)? \((\d+)\/(\d+)\)/i.exec(detail);
+  const single = !counter ? /retrying(?: in (\d+)s)? \((\d+)\)/i.exec(detail) : null;
+  const wait = counter?.[1] ?? single?.[1];
+  const attempt = counter ? Number(counter[2]) : single ? Number(single[2]) : undefined;
+  const max = counter ? Number(counter[3]) : undefined;
+  const before = detail.split(/\s*(?:·|\.)\s*Retrying/i)[0]?.replace(/^\[Network\]\s*/i, '').trim() ?? '';
+  const reason = before && !/^Connection interrupted$/i.test(before) ? before : undefined;
+  return {
+    ...(attempt !== undefined ? {attempt} : {}),
+    ...(max !== undefined ? {max} : {}),
+    ...(wait !== undefined ? {waitSeconds: Number(wait)} : {}),
+    ...(reason ? {reason} : {}),
+  };
+}
+
+/** `Reconnecting (1/5)`: the live state between a dropped request and the next attempt, from the counter of the agent loop's retry report. */
 export function reconnectLabel(detail: string): string {
-  const counter = /Retrying(?: in \d+s)? \((\d+)\/(\d+)\)/i.exec(detail) ?? /retrying \((\d+)\)/i.exec(detail);
-  return counter ? `Reconnecting (${counter[1]}${counter[2] ? '/' + counter[2] : ''})` : 'Reconnecting';
+  const info = parseRetryDetail(detail);
+  return info.attempt !== undefined ? `Reconnecting (${info.attempt}${info.max !== undefined ? '/' + info.max : ''})` : 'Reconnecting';
 }
 
 const running = (step: Step | undefined): step is Step => step?.state === 'running';

@@ -90,12 +90,33 @@ function renderSwarm(context: ToolRenderContext): void {
   const undelivered = background ? jobs.filter(job => !OPEN_JOB.has(job.state) && job.state !== 'interrupted' && !job.delivered).length : 0;
   const parentWidth = frame?.innerWidth ?? builder.contentWidth;
   const lead = open ? '▾ ' : '▸ ';
-  const summary = [capitalize(swarm.name), `${jobs.length} ${noun(swarm.name, jobs.length)}`, ...(background ? ['background'] : []), `${returned} returned`,
-    ...(waiting ? [`${waiting} waiting`] : []), ...(undelivered ? [`${undelivered} not delivered`] : []),
-    ...(blocked ? [`${blocked} blocked`] : []), ...(failed ? [`${failed} failed`] : []), ...(denied ? [`${denied} denied`] : []), ...(skipped ? [`${skipped} skipped`] : [])].join(SEP);
+  const baseColor = live ? palette.fg : palette.muted;
+  const parts: {text: string; color: string}[] = [
+    {text: capitalize(swarm.name), color: baseColor},
+    {text: `${jobs.length} ${noun(swarm.name, jobs.length)}`, color: baseColor},
+    ...(background ? [{text: 'background', color: baseColor}] : []),
+    {text: `${returned} returned`, color: baseColor},
+    ...(waiting ? [{text: `${waiting} waiting`, color: baseColor}] : []),
+    ...(undelivered ? [{text: `${undelivered} not delivered`, color: baseColor}] : []),
+    ...(blocked ? [{text: `${blocked} blocked`, color: baseColor}] : []),
+    ...(failed ? [{text: `${failed} failed`, color: palette.error}] : []),
+    ...(denied ? [{text: `${denied} denied`, color: palette.error}] : []),
+    ...(skipped ? [{text: `${skipped} skipped`, color: palette.muted}] : []),
+  ];
+  const summary = parts.map(part => part.text).join(SEP);
   const reserve = SEP.length + 7;
-  const text = lead + fit(summary, Math.max(1, parentWidth - 4 - reserve - lead.length));
-  const titleSegments: SceneSegment[] = [{text, color: live ? palette.fg : palette.muted, italic: true, selectionKey: message.id + ':title', selectionOffset: 0}];
+  const maxSummary = Math.max(1, parentWidth - 4 - reserve - lead.length);
+  const text = lead + fit(summary, maxSummary);
+  const titleSegments: SceneSegment[] = [];
+  if (stringWidth(summary) <= maxSummary) {
+    parts.forEach((part, index) => {
+      if (index > 0) titleSegments.push({text: SEP, color: palette.muted, separator: true, italic: true});
+      titleSegments.push({text: (index === 0 ? lead : '') + part.text, color: part.color, italic: true,
+        ...(index === 0 ? {selectionKey: message.id + ':title', selectionOffset: 0} : {})});
+    });
+  } else {
+    titleSegments.push({text, color: baseColor, italic: true, selectionKey: message.id + ':title', selectionOffset: 0});
+  }
   const elapsed = stepElapsed(step);
   const jobId = (index: number) => message.id + '-job-' + index;
   const jobOpen = (index: number) => context.isOpen?.(jobId(index)) ?? false;
@@ -107,7 +128,7 @@ function renderSwarm(context: ToolRenderContext): void {
       : background && jobs.some(job => job.startedAt !== undefined) ? {runningSince: Math.min(...jobs.flatMap(job => job.startedAt !== undefined ? [job.startedAt] : []))} : {})} as Step} : {}),
     ...(frame ? {parentFrame: frame} : {}),
     renderBody(inner) {
-      jobs.forEach((job, index) => renderJob(context, job, jobId(index), jobOpen(index), inner, background));
+      jobs.forEach((job, index) => renderJob(context, job, jobId(index), jobOpen(index), inner, background, jobs));
     },
     renderAfterHeader(headerFrame) {
       // Collapsed only: each running job shows as a `└` row with a live frame and its own clock.
@@ -139,7 +160,15 @@ function renderSwarm(context: ToolRenderContext): void {
   });
 }
 
-function renderJob(context: ToolRenderContext, job: AutomaJobState, id: string, open: boolean, parent: NonNullable<ToolRenderContext['frame']>, background = false): void {
+function formatSkippedReceipt(text: string, jobs: readonly AutomaJobState[]): string {
+  return text.replace(/^Not started:\s+([A-Za-z0-9_-]+)\s+ended\s+([a-z]+)\.?$/i, (_match, depId: string, status: string) => {
+    const dep = jobs.find(item => item.id === depId);
+    const label = dep ? `${depId} (${jobLabel(dep)})` : depId;
+    return `Skipped: blocked by ${label} (${status})`;
+  });
+}
+
+function renderJob(context: ToolRenderContext, job: AutomaJobState, id: string, open: boolean, parent: NonNullable<ToolRenderContext['frame']>, background = false, jobs: readonly AutomaJobState[] = []): void {
   const {builder, message, accent} = context;
   const bad = job.state === 'failed' || job.state === 'denied';
   const running = jobStep(job);
@@ -158,7 +187,10 @@ function renderJob(context: ToolRenderContext, job: AutomaJobState, id: string, 
       const calls: ToolLine[] = job.calls.map(call => ({segments: [
         {text: (call.state === 'completed' ? '✓' : call.state === 'failed' ? '✗' : '·') + ' ', color: call.state === 'failed' ? palette.error : palette.muted},
         {text: call.name + (call.title ? ' ' + call.title : ''), color: palette.muted}]}));
-      const receipt: ToolLine[] = job.receipt?.trim() ? job.receipt.trimEnd().split(/\r?\n/).map(prose => ({prose, color: palette.muted})) : [];
+      const rawReceipt = job.receipt?.trim() || (job.state === 'skipped' ? job.summary?.trim() : '') || '';
+      const receiptText = job.state === 'skipped' && rawReceipt ? formatSkippedReceipt(rawReceipt, jobs) : rawReceipt;
+      const receiptColor = bad ? palette.error : palette.muted;
+      const receipt: ToolLine[] = receiptText ? receiptText.trimEnd().split(/\r?\n/).map(prose => ({prose, color: receiptColor})) : [];
       pushToolBody(builder, id, accent, inner, {lines: [...calls, ...receipt], empty: job.state === 'queued' ? 'Waiting for a free slot' : job.state === 'waiting' ? 'Waiting for ' + (job.after ?? []).join(', ') : 'No details'}, context.isOpen?.(expanderId(id)) ?? false);
     },
   });

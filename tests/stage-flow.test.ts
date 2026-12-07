@@ -204,10 +204,13 @@ test('a failed round keeps one thinking row; only the activity failure owns the 
   assert.ok(!rows.some(row => row.messageId.endsWith('-error')));
   f.steps.finish(f.second, 'failed');
   f.store.activities.update('s', 'a', {status: 'failed', detail: '最终请求连接中断'});
+  const folded = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: false}, null);
+  assert.ok(folded.find(row => row.messageId === 'a')!.text.includes('最终请求连接中断'), 'the folded header shows the one-line failure');
   rows = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true, [f.first]: true}, null);
   assert.equal(rows.filter(row => row.messageId === f.first).length, 1);
-  assert.ok(rows.find(row => row.messageId === 'a')!.text.includes('最终请求连接中断'), 'the header owns the one-line failure');
-  assert.equal(rows.find(row => row.messageId === 'a-error'), undefined, 'the body does not repeat the title');
+  assert.ok(!rows.find(row => row.messageId === 'a')!.text.includes('最终请求连接中断'), 'expanded header keeps task title and does not repeat failure');
+  const errRow = rows.find(row => row.messageId === 'a-error');
+  assert.ok(errRow && errRow.text.includes('最终请求连接中断') && errRow.color === palette.error, 'expanded body shows failure once in error color');
 });
 
 test('actor resume follows same-owner links to the complete original goal', () => {

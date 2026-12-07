@@ -31,7 +31,8 @@ import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
 import {extractNarration, stripNarration} from '../../runtime/narration.js';
 import {groupToolMessages, type EditRun, type PlanRun, type ToolGroup} from './tool-groups.js';
-import {draftingLabel, liveStatus, reconnectLabel, type LiveStatus} from './live-status.js';
+import {draftingLabel, liveStatus, parseRetryDetail, reconnectLabel, type LiveStatus} from './live-status.js';
+import {TEXT_TOOL_CALL_NOTE} from '../../prompts/runtime/recovery.js';
 import {renderEditRun} from '../../tools/EditTool/UI.js';
 import {renderPlanRun} from '../../tools/coordination/PlanTool/UI.js';
 import {pushToolGroupCard} from './group-row.js';
@@ -62,11 +63,15 @@ function isTimelineError(message: Message): boolean {
  * that state is the subtitle; otherwise the live subtitle (`liveStatus`: the current reply's `⏵` line and what is running) is drawn after it by the card itself.
  * A finished card shows its main title only: a status line belongs to the reply that wrote it and never outlives it.
  */
-function activityTitle(activity: RuntimeSnapshot['activities'][number], override?: string): string {
-  const reason = activity.status === 'failed' ? activity.detail.split('\n')[0]?.replace(/^Failure reason: /, '').trim() : '';
-  if (reason) return reason;
-  const running = ['running', 'waiting_input', 'paused'].includes(activity.status);
+function activityTitle(activity: RuntimeSnapshot['activities'][number], override?: string, openCard = false): string {
   const mainTitle = activity.taskTitle?.trim();
+  if (activity.status === 'failed') {
+    if (openCard) return mainTitle || activity.summary?.title || activity.title;
+    const reason = activity.detail.split('\n')[0]?.replace(/^Failure reason:\s*/i, '').trim() ?? '';
+    if (mainTitle && reason) return `${mainTitle} · ${reason}`;
+    return reason || mainTitle || activity.summary?.title || activity.title;
+  }
+  const running = ['running', 'waiting_input', 'paused'].includes(activity.status);
   const subTitle = running ? override : undefined;
   if (mainTitle && subTitle && subTitle !== mainTitle) return `${mainTitle} · ${subTitle}`;
   return mainTitle || subTitle || activity.summary?.title || activity.title;
@@ -101,6 +106,19 @@ const projections = new WeakMap<RuntimeSnapshot, Map<string, StageProjection>>()
 const lastProjections = new Map<string, {snapshot: RuntimeSnapshot; projection: StageProjection}>();
 const MAX_LAST_PROJECTIONS = 16;
 
+interface OutageGroupMember {
+  readonly activity: ActorActivity;
+  readonly attempt?: number;
+  readonly max?: number;
+  readonly reason?: string;
+  readonly waitSeconds?: number;
+}
+interface OutageGroup {
+  readonly id: string;
+  readonly provider: string;
+  readonly members: readonly OutageGroupMember[];
+}
+
 interface StageProjection {
   readonly messages: readonly Message[];
   readonly candidates: readonly Message[];
@@ -110,7 +128,13 @@ interface StageProjection {
   readonly grouped: ReadonlyMap<string, readonly Message[]>;
   readonly thinking: ReadonlyMap<string, ThinkingRequest>;
   readonly pairs: ReturnType<typeof pairSendMessages>;
-  readonly attempts: ReadonlyMap<string, string>;
+  readonly retryNotices: ReadonlyMap<string, Message>;
+  readonly droppedPartials: ReadonlyMap<string, readonly Message[]>;
+  readonly absorbedFailures: ReadonlySet<string>;
+  readonly outputRuns: ReadonlyMap<string, readonly Message[]>;
+  readonly outputAbsorbed: ReadonlySet<string>;
+  readonly groupedOutages: readonly OutageGroup[];
+  readonly groupedOutageActivities: ReadonlySet<string>;
   readonly groupAt: ReadonlyMap<string, ToolGroup>;
   readonly absorbed: ReadonlySet<string>;
   readonly editRuns: ReadonlyMap<string, EditRun>;
@@ -118,13 +142,12 @@ interface StageProjection {
   readonly planRuns: ReadonlyMap<string, PlanRun>;
   readonly planAbsorbed: ReadonlySet<string>;
 }
-const RETRY_NOTICE = /^\[Network\] Connection interrupted\. Retrying/;
+const RETRY_NOTICE = /^\[Network\] (?:Connection interrupted|Service unavailable)(?: \([^)]*\))?(?:\.| ·) Retrying/i;
 /**
- * A retry notice belongs to the attempt it announced: the k-th notice of an activity pairs with its k-th interrupted request attempt, and the pair is drawn as one row
- * (`Thinking · interrupted after 2m 35s · reconnecting (1/3)`, then `· reconnected` once a later attempt exists, `· gave up` when the activity ended without one).
- * Returns the notices that pair (hidden as separate lines) and the suffix of each interrupted row. The events stay in system history untouched.
+ * Pairs retry notices with the interrupted request attempts they announced, and marks terminal retry failures
+ * whose unified `[Network]` row replaces the separate `failure()` card. Unpaired notices stay visible as their own lines.
  */
-function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<string, RuntimeSnapshot['activities'][number]>) {
+function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<string, RuntimeSnapshot['activities'][number]>, view: string) {
   const attempts = new Map<string, Message[]>(), notices = new Map<string, Message[]>();
   for (const message of messages) {
     if (!message.activityId) continue;
@@ -133,20 +156,21 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
     const list = target.get(message.activityId) ?? [];
     list.push(message); target.set(message.activityId, list);
   }
-  const attached = new Set<string>(), labels = new Map<string, string>();
+  const attached = new Set<string>(), retryNotices = new Map<string, Message>(), absorbedFailures = new Set<string>();
   for (const [activityId, list] of attempts) {
-    const status = activities.get(activityId)?.status, ended = status === 'completed' || status === 'failed' || status === 'cancelled';
+    const activity = activities.get(activityId);
     let dropped = 0;
-    for (const [index, attempt] of list.entries()) {
+    for (const attempt of list) {
       if (!attempt.step?.interrupted) continue;
       const notice = notices.get(activityId)?.[dropped++];
-      if (notice) attached.add(notice.id);
-      const counter = notice ? /\((\d+\/\d+)\)/.exec(notice.text)?.[1] : undefined;
-      const label = index < list.length - 1 ? 'reconnected' : ended ? (status === 'cancelled' ? 'stopped' : 'gave up') : notice ? 'reconnecting' + (counter ? ` (${counter})` : '') : '';
-      if (label) labels.set(attempt.id, label);
+      if (notice) {attached.add(notice.id); retryNotices.set(attempt.id, notice);}
+    }
+    if (activity && activity.status === 'failed' && !isOutageWake(activity) &&
+        (activity.kind !== 'actor' || !isDirector(view)) && list.at(-1)?.step?.interrupted) {
+      absorbedFailures.add(activityId);
     }
   }
-  return {attached, labels};
+  return {attached, retryNotices, absorbedFailures, attempts};
 }
 function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: string): StageProjection {
   const sessionMessages = snapshot.messages.filter(message => message.sessionId === sessionId);
@@ -154,10 +178,67 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const visible = sessionMessages.filter(message => (isDirector(view) || message.ownerId === view) &&
     isTimelineMessage(message) && isVisibleToolMessage(message) && !hiddenFromView(message, view) && !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor'));
   const sessionActivities = new Map(sessionActivityList.map(item => [item.activityId, item]));
-  const {attached, labels: attempts} = retryAttachments(visible, sessionActivities);
+  const droppedPartials = new Map<string, Message[]>();
+  for (const message of visible) {
+    if (!message.droppedByAttempt) continue;
+    const list = droppedPartials.get(message.droppedByAttempt) ?? [];
+    list.push(message); droppedPartials.set(message.droppedByAttempt, list);
+  }
+  const {attached, retryNotices, absorbedFailures, attempts: attemptsByActivity} = retryAttachments(visible, sessionActivities, view);
+  // Fold `[Output]` retry notices per activity and suppress duplicate `TEXT_TOOL_CALL_NOTE` system notices when a notice message carries the same text.
+  const outputRuns = new Map<string, Message[]>();
+  const outputAbsorbed = new Set<string>();
+  const textToolNoticeActivities = new Set<string>();
+  for (const message of visible) {
+    if (message.activityId && message.role === 'notice' && message.text === TEXT_TOOL_CALL_NOTE) textToolNoticeActivities.add(message.activityId);
+  }
+  const outputByActivity = new Map<string, Message[]>();
+  for (const message of visible) {
+    if (!message.activityId || message.role !== 'system' || message.systemEventKind !== 'task_notice') continue;
+    if (message.text === TEXT_TOOL_CALL_NOTE && textToolNoticeActivities.has(message.activityId)) {outputAbsorbed.add(message.id); continue;}
+    if (!message.text.startsWith('[Output] ')) continue;
+    const list = outputByActivity.get(message.activityId) ?? [];
+    list.push(message); outputByActivity.set(message.activityId, list);
+  }
+  for (const list of outputByActivity.values()) {
+    const anchor = list[0]!;
+    outputRuns.set(anchor.id, list);
+    for (const extra of list.slice(1)) outputAbsorbed.add(extra.id);
+  }
+  // Multi-actor concurrent outage grouping in the Director view: 2+ activities retrying on the same provider share one live outage row.
+  const groupedOutages: OutageGroup[] = [];
+  const groupedOutageActivities = new Set<string>();
+  if (isDirector(view)) {
+    const byProvider = new Map<string, OutageGroupMember[]>();
+    for (const activity of sessionActivityList) {
+      if (activity.status !== 'running' || activity.phase !== 'retry') continue;
+      const lastDropped = attemptsByActivity.get(activity.activityId)?.findLast(m => m.step?.interrupted);
+      const meta = lastDropped?.step?.retry;
+      const paired = lastDropped ? retryNotices.get(lastDropped.id) : undefined;
+      const parsed = parseRetryDetail(paired?.text || activity.detail || '');
+      const waitFromDetail = /^\[Network\] Waiting for ([^·\n]+)/.exec(activity.detail)?.[1]?.trim();
+      const provider = meta?.provider?.trim() || waitFromDetail || 'provider';
+      const member: OutageGroupMember = {
+        activity,
+        ...(meta?.attempt !== undefined ? {attempt: meta.attempt} : parsed.attempt !== undefined ? {attempt: parsed.attempt} : {}),
+        ...(meta?.max !== undefined ? {max: meta.max} : parsed.max !== undefined ? {max: parsed.max} : {}),
+        ...(meta?.reason ? {reason: meta.reason} : parsed.reason ? {reason: parsed.reason} : {}),
+        ...(meta?.waitMs !== undefined ? {waitSeconds: Math.max(1, Math.ceil(meta.waitMs / 1000))} : parsed.waitSeconds !== undefined ? {waitSeconds: parsed.waitSeconds} : {}),
+      };
+      const bucket = byProvider.get(provider) ?? [];
+      bucket.push(member); byProvider.set(provider, bucket);
+    }
+    for (const [provider, members] of byProvider) {
+      if (members.length < 2) continue;
+      groupedOutages.push({id: 'outage-group-' + provider, provider, members});
+      for (const member of members) groupedOutageActivities.add(member.activity.activityId);
+    }
+  }
   // Provider-outage wait lines are live state: gone once the outage ended (the ledger and events.json keep them).
   const waits = hiddenOutageNotices(sessionMessages);
-  const candidates = attached.size || waits.size ? visible.filter(message => !attached.has(message.id) && !waits.has(message.id)) : visible;
+  const candidates = attached.size || waits.size || droppedPartials.size || outputAbsorbed.size
+    ? visible.filter(message => !attached.has(message.id) && !waits.has(message.id) && !message.droppedByAttempt && !outputAbsorbed.has(message.id))
+    : visible;
   // Empty assistant messages are never drawn; a message that is only the model's `⏵` line is (as a step heading).
   const messages = candidates.filter(message => !(message.role === 'assistant' && !message.kind && !message.text.trim()));
   const activities = sessionActivities;
@@ -217,7 +298,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     }
     flushRun();
   }
-  return {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, attempts, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, retryNotices, droppedPartials, absorbedFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -232,7 +313,8 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
     if (a === b) continue;
     if (changed.length >= 8) return undefined;
     if (a.id !== b.id || a.sessionId !== b.sessionId || a.ownerId !== b.ownerId || a.role !== b.role || a.kind !== b.kind ||
-        a.activityId !== b.activityId || a.step !== b.step || a.inputKind !== b.inputKind || a.systemPresentation !== b.systemPresentation) return undefined;
+        a.activityId !== b.activityId || a.step !== b.step || a.inputKind !== b.inputKind || a.systemPresentation !== b.systemPresentation ||
+        a.droppedByAttempt !== b.droppedByAttempt) return undefined;
     if (a.role !== 'assistant') return undefined;
     if (Boolean(a.text.trim()) !== Boolean(b.text.trim())) return undefined;
     changed.push({oldMsg: a, newMsg: b});
@@ -350,7 +432,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
-  const {messages, staged, activities, actorGroups, grouped, thinking, pairs, attempts, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed} = messageProjection(snapshot, sessionId, view);
+  const {messages, staged, activities, actorGroups, grouped, thinking, pairs, retryNotices, droppedPartials, absorbedFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed} = messageProjection(snapshot, sessionId, view);
   const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision();
   const thinkingDisplay = uiSettings().thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
@@ -414,6 +496,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const author = message.role === 'assistant' ? message.ownerId : inputKind(message) === 'collaboration' && message.source ? message.source.toLowerCase() : DIRECTOR_ID;
     const accent = isUser || isSystem ? rail : ownerColor(author, roles);
     const systemError = isTimelineError(message);
+    const outputRun = outputRuns.get(message.id);
+    const isOutageWait = message.role === 'system' && /^\[Network\] Waiting for /i.test(message.text);
     const frameKey = (frame ? frame.innerWidth + ':' + (frame.bg ?? '') : '') + '|' + (frame?.surfaceColor ?? viewColor);
     // A running, stoppable tool draws its `■ Stop` state (stopping, focused, hovered) into the row.
     const stoppable = isCancellableStep(message.step);
@@ -424,9 +508,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const run = planRetries ? undefined : (runArg ?? editRuns.get(message.id)?.messages);
     const runKey = planRetries
       ? 'plan:' + planRetries.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|')
-      : run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|') : null;
+      : run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|')
+      : outputRun ? 'output:' + outputRun.length + ':' + (activity?.status ?? '') + ':' + (outputRun.at(-1)?.text ?? '') : null;
     const synopsisId = synopsisFoldId(message.id);
-    const key = JSON.stringify([themeRevision(), imageRevision(), userLabelRevision(), width, frameKey, rail, accent, Boolean((message.kind || systemError) && open(message.id)), hovered === message.id, nestedKey(message), pairs.get(message.id) ?? null, stoppable ? stop : null, runKey,
+    const key = JSON.stringify([themeRevision(), imageRevision(), userLabelRevision(), width, frameKey, rail, accent, Boolean((message.kind || systemError || outputRun) && open(message.id)), hovered === message.id, nestedKey(message), pairs.get(message.id) ?? null, stoppable ? stop : null, runKey,
       message.role === 'assistant' && open(synopsisId), hovered === synopsisId]);
     let layouts = messageLayouts.get(message);
     if (!layouts) {layouts = new Map(); messageLayouts.set(message, layouts);}
@@ -435,12 +520,53 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const chunk = createBuilder(width, hovered, roles, viewColor);
       if (systemError) {
         const innerWidth = Math.max(1, (frame?.innerWidth ?? chunk.contentWidth) - 4);
-        const kind = clipLine('Error', innerWidth);
-        const summary = (message.systemTitle || message.text).split(/\r?\n/).find(line => line.trim())?.trim() || 'Request failed';
-        chunk.pushOrdinaryCard({id: message.id, kind,
-          title: clipLine(summary, Math.max(0, innerWidth - stringWidth(kind) - 3)), bodyLines: [],
-          open: open(message.id), railColor: rail, toneColor: palette.error, ...(frame ? {parentFrame: frame} : {}),
-          renderBody(inner) {chunk.pushProse(message.id, message.text, rail, 'body', inner, undefined, palette.error);}});
+        const lines = message.text.trim().split(/\r?\n/).filter(line => line.trim());
+        const firstLine = lines[0]?.trim() || 'Request failed';
+        const title = message.systemTitle?.trim() || 'Error';
+        const hasOwnTitle = title.toLowerCase() !== 'error' && title !== firstLine;
+        const headerKind = clipLine(title, innerWidth);
+        const summaryRoom = Math.max(0, innerWidth - stringWidth(headerKind) - 3);
+        const clipped = clipLine(firstLine, summaryRoom);
+        const fixed = lines.length <= 1 && clipped === firstLine && (!hasOwnTitle || message.text.trim() === firstLine);
+        const isCardOpen = !fixed && open(message.id);
+        chunk.pushOrdinaryCard({
+          id: message.id, kind: 'Tool',
+          title: headerKind,
+          summarySegments: [{text: clipped, color: palette.error}],
+          expandedSummarySegments: hasOwnTitle ? [{text: 'Error', color: palette.error}] : [],
+          markColor: palette.error,
+          bodyLines: [], open: isCardOpen, fixed, railColor: rail,
+          ...(frame ? {parentFrame: frame} : {}),
+          renderBody(inner) {chunk.pushProse(message.id, message.text.trim(), rail, 'body', inner, undefined, palette.error);},
+        });
+      } else if (outputRun && outputRun.length > 0) {
+        const last = outputRun.at(-1)!;
+        const count = outputRun.length;
+        const stillRetrying = activity?.status === 'running' && /Retrying/i.test(last.text);
+        const failedOutput = /still hit the output limit/i.test(last.text) || activity?.status === 'failed';
+        const cleanOutput = (raw: string) => raw.replace(/^\[Output\]\s*/i, '').replace(/\.{3}$/, '').trim();
+        const isCardOpen = open(message.id);
+        const retryWord = count === 1 ? '1 retry' : `${count} retries`;
+        const lead = isCardOpen ? '▾ ' : stillRetrying ? '↻ ' : failedOutput ? '▮ ' : '▸ ';
+        const color = stillRetrying ? palette.warning : failedOutput ? palette.error : palette.muted;
+        const headerText = isCardOpen
+          ? (stillRetrying ? `${lead}[Output] Recovering output` : failedOutput ? `${lead}[Output] Output limit · Error` : `${lead}[Output] Recovered · ${retryWord}`)
+          : (stillRetrying ? `${lead}[Output] ${cleanOutput(last.text)}` : failedOutput ? `${lead}[Output] Output limit reached after ${retryWord}` : `${lead}[Output] Recovered after ${retryWord}`);
+        chunk.pushOrdinaryCard({
+          id: message.id, ownerId: message.ownerId, kind: 'Tool', title: headerText,
+          titleSegments: [{text: headerText, color, selectionKey: message.id + ':title', selectionOffset: 0}],
+          expandable: true, bodyLines: [], open: isCardOpen, railColor: rail,
+          ...(frame ? {parentFrame: frame} : {}),
+          renderBody(inner) {
+            outputRun.forEach((entry, index) => {
+              const lineColor = failedOutput && index === outputRun.length - 1 ? palette.error : palette.muted;
+              chunk.pushProse(`${message.id}-out-${index}`, `${index + 1}. ${cleanOutput(entry.text)}`, rail, 'body', inner, undefined, lineColor);
+            });
+          },
+        });
+      } else if (isOutageWait) {
+        const clean = message.text.trim();
+        chunk.pushProse(message.id, '↻ ' + clean, palette.warning, 'body', frame, undefined, palette.warning);
       } else if (planRetries && planRetries.length > 0) {
         renderPlanRun({builder: chunk, message, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, message, planRetries);
       } else if (run && run.length > 1) {
@@ -492,15 +618,34 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   const failure = (activityId: string) => {
     const activity = activities.get(activityId);
-    if (!activity || !['failed', 'cancelled'].includes(activity.status) || isOutageWake(activity)) return;
-    builder.pushBlank(palette.muted);
-    const kind = statuses[activity.status] ?? activity.status;
-    const room = Math.max(1, builder.contentWidth - 4 - stringWidth(kind) - 3);
-    const title = clipLine(activityTitle(activity), room);
-    // The first detail line is the title; the body shows the diagnostic lines (provider, model, HTTP status, excerpt) and repeats the title only when it was clipped.
-    const [first = '', ...rest] = activity.detail.split('\n');
-    const bodyLines = [...title === first.replace(/^Failure reason: /, '').trim() ? [] : [first], ...rest].filter(line => line.trim());
-    builder.pushOrdinaryCard({id: activityId, kind, title, bodyLines, open: open(activityId), railColor: palette.muted, toneColor: palette.muted});
+    if (!activity || !['failed', 'cancelled'].includes(activity.status) || isOutageWake(activity) || absorbedFailures.has(activityId)) return;
+    builder.pushBlank(activity.status === 'failed' ? palette.error : palette.muted);
+    if (activity.status === 'cancelled') {
+      const detail = activity.detail.trim();
+      const label = /director/i.test(detail) ? 'Stopped by Director' : 'Stopped by user';
+      const extra = detail && !/^(?:Stopped|Cancelled)(?:\s+by\s+.*)?\.?$/i.test(detail) ? [detail] : [];
+      builder.pushOrdinaryCard({id: activityId, kind: 'Tool', title: label, markColor: palette.muted, bodyLines: extra, open: extra.length > 0 && open(activityId), fixed: extra.length === 0, railColor: palette.muted});
+      return;
+    }
+    const rawLines = activity.detail.split('\n').map(line => line.trim()).filter(Boolean);
+    const firstClean = (rawLines[0] ?? '').replace(/^Failure reason:\s*/i, '').trim() || 'Request failed';
+    const rest = rawLines.slice(1);
+    const stageKind = activity.stage && !/^(?:Failed|Error)$/i.test(activity.stage.trim()) ? activity.stage.trim() : 'Request failed';
+    const room = Math.max(1, builder.contentWidth - 4 - stringWidth(stageKind) - 3);
+    const clipped = clipLine(firstClean, room);
+    const fixed = rest.length === 0 && clipped === firstClean;
+    const isCardOpen = !fixed && open(activityId);
+    builder.pushOrdinaryCard({
+      id: activityId, kind: 'Tool', title: stageKind,
+      summarySegments: [{text: clipped, color: palette.error}],
+      expandedSummarySegments: [{text: 'Error', color: palette.error}],
+      markColor: palette.error,
+      bodyLines: [], open: isCardOpen, fixed, railColor: palette.error,
+      renderBody(inner) {
+        builder.pushProse(activityId + '-err-0', firstClean, palette.error, 'body', inner, undefined, palette.error);
+        if (rest.length) builder.pushProse(activityId + '-err-rest', rest.join('\n'), palette.error, 'body', inner, undefined, palette.muted);
+      },
+    });
   };
   const interaction = (request: Interaction, parent?: Frame) => {
     renderedRequests.add(request.requestId);
@@ -606,6 +751,146 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     return undefined;
   };
+  const formatDuration = (ms: number): string => {
+    const total = Math.round(ms / 1000);
+    return total < 60 ? total + 's' : Math.floor(total / 60) + 'm ' + String(total % 60).padStart(2, '0') + 's';
+  };
+  const renderOutageGroup = (group: OutageGroup) => {
+    const id = group.id;
+    const isCardOpen = folds[id] ?? false;
+    const providerLabel = group.provider === 'provider' ? 'Provider' : group.provider;
+    const names = group.members.map(member => {
+      const label = roles[member.activity.ownerId]?.name ?? member.activity.ownerId;
+      const counter = member.attempt !== undefined ? ` ${member.attempt}${member.max !== undefined ? '/' + member.max : ''}` : '';
+      return label + counter;
+    });
+    const listed = names.length <= 3 ? names.join(', ') : names.slice(0, 3).join(', ') + ` +${names.length - 3}`;
+    const waits = group.members.flatMap(member => member.waitSeconds !== undefined ? [member.waitSeconds] : []);
+    const waitText = waits.length ? ` · retry in ${Math.max(...waits)}s` : '';
+    const foldedText = `↻ [Network] ${providerLabel} unreachable · ${group.members.length} actors reconnecting (${listed})${waitText}`;
+    const expandedText = `▾ [Network] ${providerLabel} unreachable · ${group.members.length} actors reconnecting`;
+    const header = isCardOpen ? expandedText : foldedText;
+    builder.pushBlank(palette.warning);
+    builder.pushOrdinaryCard({
+      id, ownerId: DIRECTOR_ID, kind: 'Tool', title: header,
+      titleSegments: [{text: header, color: palette.warning, selectionKey: id + ':title', selectionOffset: 0}],
+      expandable: true, bodyLines: [], open: isCardOpen, railColor: palette.warning,
+      renderBody(inner) {
+        group.members.forEach((member, index) => {
+          const name = roles[member.activity.ownerId]?.name ?? member.activity.ownerId;
+          const counter = member.attempt !== undefined ? `retry ${member.attempt}${member.max !== undefined ? '/' + member.max : ''}` : 'reconnecting';
+          const parts = [name, counter, ...(member.reason ? [member.reason] : []), ...(member.waitSeconds !== undefined ? [`retry in ${member.waitSeconds}s`] : [])];
+          builder.pushProse(`${id}-m-${index}`, parts.join(' · '), palette.warning, 'body', inner, undefined, palette.muted);
+        });
+      },
+    });
+  };
+  /** One live/collapsed row for a contiguous burst of interrupted attempts belonging to one activity. */
+  const retryBurstRow = (target: RowBuilder, burst: readonly ThinkingEntry[], hasLater: boolean, frame?: FrameWrap, ownerId?: string) => {
+    const first = burst[0]!, last = burst.at(-1)!, id = first.item.id;
+    const activityId = first.item.activityId;
+    const activity = activityId ? activities.get(activityId) : undefined;
+    const status = activity?.status;
+    const ended = status === 'completed' || status === 'failed' || status === 'cancelled';
+    const lastNotice = retryNotices.get(last.item.id);
+    const isLive = !hasLater && !ended && (activity?.phase === 'retry' || Boolean(lastNotice));
+    if (isLive && !frame && activityId && groupedOutageActivities.has(activityId)) return;
+    const now = Date.now();
+    const totalMs = burst.reduce((sum, entry) => sum + stepElapsed(entry.request.step, now), 0);
+    const meta = last.request.step.retry;
+    const parsed = lastNotice ? parseRetryDetail(lastNotice.text) : activity?.phase === 'retry' && activity.detail ? parseRetryDetail(activity.detail) : undefined;
+    const attemptNum = meta?.attempt ?? parsed?.attempt ?? burst.length;
+    const maxNum = meta?.max ?? parsed?.max;
+    const reason = meta?.reason ?? parsed?.reason;
+    const waitSec = meta?.waitMs !== undefined ? Math.max(1, Math.ceil(meta.waitMs / 1000)) : parsed?.waitSeconds;
+    const count = burst.length;
+    const retryWord = count === 1 ? '1 retry' : `${count} retries`;
+    const isOpen = folds[id] ?? false;
+    const dur = formatDuration(totalMs);
+    const topFinalFailure = !isLive && !hasLater && status === 'failed' && !frame;
+    const insideCardFailure = !isLive && !hasLater && status === 'failed' && Boolean(frame);
+
+    // A retry that succeeded (or was stopped by user, handled by the activity stop row) leaves nothing in the timeline; the ledger keeps everything.
+    if (!isLive && !topFinalFailure && !insideCardFailure) return;
+
+    let headerText: string;
+    let titleSegments: readonly SceneSegment[];
+    let rail = viewColor;
+    if (isLive) {
+      const counter = maxNum !== undefined ? ` (${attemptNum}/${maxNum})` : attemptNum ? ` (${attemptNum})` : '';
+      headerText = isOpen
+        ? `▾ [Network] Reconnecting${counter}`
+        : `↻ [Network] Reconnecting${counter}${reason ? ' · ' + reason : ''}${waitSec ? ` · retry in ${waitSec}s` : ''}`;
+      titleSegments = [{text: headerText, color: palette.warning, selectionKey: id + ':title', selectionOffset: 0}];
+      rail = palette.warning;
+    } else if (topFinalFailure) {
+      const detailLines = activity?.detail.split('\n').map(line => line.trim()).filter(Boolean) ?? [];
+      const firstDetail = detailLines[0]?.replace(/^\[Network\]\s*/i, '').replace(/^Failure reason:\s*/i, '').trim() ?? '';
+      // Extract stable provider/model title from step.retry metadata or the diagnostic line (`provider · model · HTTP ...`), ignoring transport codes and attempt counts.
+      const isMetaToken = (part: string) => /^(?:HTTP\b|request\s+\S+|\d+\s+attempts?$|UND_ERR_|ERR_|E[A-Z0-9_]{3,})/i.test(part);
+      const diagParts = (detailLines[1]?.split(' · ').map(part => part.trim()) ?? []).filter(part => part && !isMetaToken(part));
+      const parsedProvider = diagParts.length >= 2 ? diagParts[0] : undefined;
+      const parsedModel = diagParts.length >= 2 ? diagParts[1] : undefined;
+      const provider = meta?.provider || parsedProvider;
+      const model = meta?.model || parsedModel;
+      const stableTitle = provider && model ? `[Network] ${provider} / ${model}` : provider ? `[Network] ${provider}` : '[Network] Request failed';
+      const shortReason = (reason || firstDetail || 'Connection failed').replace(/\.$/, '');
+      headerText = isOpen
+        ? `▾ ${stableTitle} · Error · ${dur}`
+        : `▮ ${stableTitle} · ${shortReason} after ${retryWord} · ${dur}`;
+      titleSegments = isOpen
+        ? [
+          {text: `▾ ${stableTitle}`, color: palette.fg, selectionKey: id + ':title', selectionOffset: 0},
+          {text: ' · ', color: palette.muted, separator: true},
+          {text: 'Error', color: palette.error},
+          {text: ' · ', color: palette.muted, separator: true},
+          {text: dur, color: palette.muted},
+        ]
+        : [
+          {text: `▮ ${stableTitle}`, color: palette.error, selectionKey: id + ':title', selectionOffset: 0},
+          {text: ' · ', color: palette.muted, separator: true},
+          {text: `${shortReason} after ${retryWord}`, color: palette.error},
+          {text: ' · ', color: palette.muted, separator: true},
+          {text: dur, color: palette.muted},
+        ];
+      rail = palette.error;
+    } else {
+      const attemptWord = count === 1 ? '1 failed attempt' : `${count} failed attempts`;
+      headerText = `${isOpen ? '▾ ' : '▸ '}[Network] ${attemptWord} · ${dur}`;
+      titleSegments = [{text: headerText, color: palette.muted, italic: true, selectionKey: id + ':title', selectionOffset: 0}];
+    }
+
+    target.pushOrdinaryCard({
+      id, ownerId: ownerId ?? DIRECTOR_ID, kind: 'Tool', title: headerText, expandable: true, bodyLines: [], open: isOpen,
+      railColor: rail, ...(frame ? {parentFrame: frame} : {}), titleSegments,
+      renderBody(inner) {
+        if (topFinalFailure && activity?.detail.trim()) {
+          const detailLines = activity.detail.split('\n').map(line => line.trim()).filter(Boolean);
+          if (detailLines[0]) target.pushProse(id + '-detail-0', detailLines[0].replace(/^Failure reason:\s*/i, ''), rail, 'body', inner, undefined, palette.error);
+          if (detailLines.length > 1) target.pushProse(id + '-detail-rest', detailLines.slice(1).join('\n'), rail, 'body', inner, undefined, palette.muted);
+        }
+        burst.forEach((entry, index) => {
+          const m = entry.request.step.retry;
+          const paired = retryNotices.get(entry.item.id);
+          const p = paired ? parseRetryDetail(paired.text) : undefined;
+          const r = m?.reason ?? p?.reason ?? 'connection interrupted';
+          const attemptDur = formatDuration(stepElapsed(entry.request.step, now));
+          target.pushProse(`${id}-a-${index}`, `${index + 1}. ${attemptDur} · ${r}`, rail, 'body', inner, undefined, palette.muted);
+          const partials = droppedPartials.get(entry.item.id);
+          if (partials?.length) {
+            const combined = partials.map(item => item.text).join('').trim();
+            const chars = m?.partialChars ?? combined.length;
+            const snippet = combined.replace(/\s+/g, ' ').slice(0, 72);
+            const preview = snippet ? `: "${snippet}${combined.length > 72 ? '…' : ''}"` : '';
+            target.pushProse(`${id}-p-${index}`, `   discarded ${chars} chars partial reply${preview}`, rail, 'body', inner, undefined, faintColor());
+          }
+        });
+        if (topFinalFailure) {
+          target.pushProse(id + '-next', 'Send a message to retry, or switch models with /model.', rail, 'body', inner, undefined, palette.muted);
+        }
+      },
+    });
+  };
   /** One expandable row for all the thinking of a round or card: `Thought 6 times · 1m 18s · 1,032 tokens`. */
   const pushThinking = (target: RowBuilder, items: readonly Message[], frame?: FrameWrap, ownerId?: string) => {
     const requests = items.flatMap((item): ThinkingEntry[] => {
@@ -614,8 +899,23 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const live = request.step.state === 'running';
       return live || item.text.trim() || request.tokens > 0 || request.step.note || request.step.interrupted ? [{item, request}] : [];
     });
-    // An attempt the connection dropped on keeps its own finished row, in place and before the rest; the live (or finished) request row comes last.
-    for (const entry of requests) if (entry.request.step.interrupted) thinkingRow(target, [entry], frame, ownerId);
+    // Group contiguous interrupted attempts per activity into one live/collapsed retry row; non-interrupted thinking comes last.
+    const bursts: {entries: ThinkingEntry[]; endIndex: number}[] = [];
+    for (let i = 0; i < requests.length; i++) {
+      const entry = requests[i]!;
+      if (!entry.request.step.interrupted) continue;
+      const last = bursts.at(-1);
+      if (last && last.endIndex === i - 1 && last.entries[0]!.item.activityId === entry.item.activityId) {
+        last.entries.push(entry); last.endIndex = i;
+      } else {
+        bursts.push({entries: [entry], endIndex: i});
+      }
+    }
+    for (const burst of bursts) {
+      const aid = burst.entries[0]!.item.activityId;
+      const hasLater = requests.slice(burst.endIndex + 1).some(entry => entry.item.activityId === aid);
+      retryBurstRow(target, burst.entries, hasLater, frame, ownerId);
+    }
     const rest = requests.filter(entry => !entry.request.step.interrupted);
     if (rest.length) thinkingRow(target, rest, frame, ownerId);
   };
@@ -629,15 +929,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const isOpen = live ? folds[id] ?? false : open(id);
     const bodyCap = uiSettings().thinkingDisplay === 'preview' ? PREVIEW_THOUGHT_LINES : TOOL_BODY_LINES;
     const lead = isOpen ? '▾ ' : '▸ ';
-    const duration = (ms: number) => { const total = Math.round(ms / 1000); return total < 60 ? total + 's' : Math.floor(total / 60) + 'm ' + String(total % 60).padStart(2, '0') + 's'; };
     const tokenText = tokens > 0 ? tokens.toLocaleString('en-US') + ' tokens' : '';
     const count = requests.length;
-    // An attempt the connection dropped on never reads as a live or completed thought: it says it was interrupted, after how long, and what its retry did.
-    const dropped = requests[0]!.request.step.interrupted ? requests[0]! : undefined;
-    const retry = dropped ? attempts.get(dropped.item.id) : undefined;
-    const label = dropped ? 'Thinking · interrupted after ' + duration(stepElapsed(dropped.request.step, now)) + (retry ? ' · ' + retry : '')
-      : live ? 'Thinking' : count === 1 ? 'Thought for ' + duration(totalMs) : `Thought ${count} times · ${duration(totalMs)}`;
-    const text = lead + label + (!live && !dropped && tokenText ? ' · ' + tokenText : '');
+    const label = live ? 'Thinking' : count === 1 ? 'Thought for ' + formatDuration(totalMs) : `Thought ${count} times · ${formatDuration(totalMs)}`;
+    const text = lead + label + (!live && tokenText ? ' · ' + tokenText : '');
     const runningStep = live ? (() => {
       const running = requests.filter(entry => entry.request.step.state === 'running').map(entry => entry.request.step);
       const since = Math.min(...running.map(step => step.runningSince ?? now));
@@ -696,7 +991,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const {override, live} = cardState(activity, !openCard);
     const pendingList = requests.get(activity.activityId) ?? [];
     const needsGoal = openCard || open(activity.activityId + '-task-detail');
-    return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
+    return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override, openCard), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
       messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking,
       thinking, originalPrompt: needsGoal ? actorGoal(activity) : '', detailed: true, renderMessage: body, renderInteraction: interaction};
@@ -705,14 +1000,20 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (!round) return;
     const r: Round = round; round = null;
     const state = describeRound(r);
-    const hasLiveThinking = r.thinking.some(m => thinking.get(m.id)?.step.state === 'running');
+    const hasLiveThinking = r.thinking.some(m => {
+      const req = thinking.get(m.id);
+      if (req?.step.state === 'running') return true;
+      const act = m.activityId ? activities.get(m.activityId) : undefined;
+      return Boolean(req?.step.interrupted && (act?.phase === 'retry' || act?.status === 'running'));
+    });
     const canCache = !state && !hasLiveThinking;
     if (canCache) {
       const role = roles[r.who];
       const thinkingSig = r.thinking.map(m => {
         const req = thinking.get(m.id);
         const id = m.id;
-        return `${id}:${m.text.length}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${req?.step.note ?? ''}:${attempts.get(id) ?? ''}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
+        const act = m.activityId ? activities.get(m.activityId) : undefined;
+        return `${id}:${m.text.length}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${req?.step.note ?? ''}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
       }).join('|');
       const key = `${rev}|${width}|${viewColor}|${r.who}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${thinkingDisplay}|${thinkingSig}`;
       let layouts = roundHeaderLayouts.get(r.firstMessage);
@@ -757,9 +1058,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const placeNote = (activity: (typeof notes)[number]) => {
     flushRound();
     builder.pushBlank();
-    appendAnamnesisCard(builder, {id: activity.activityId, title: activity.stage,
+    const isCardOpen = open(activity.activityId);
+    const isFailed = activity.status === 'failed';
+    const baseStage = isFailed ? activity.stage.replace(/\s+failed$/i, '').trim() || activity.stage : activity.stage;
+    const firstDetail = isFailed ? activity.detail.split('\n')[0]?.trim() ?? '' : '';
+    const title = isFailed && !isCardOpen && firstDetail ? `${baseStage} · ${firstDetail}` : baseStage;
+    appendAnamnesisCard(builder, {id: activity.activityId, title,
       status: statuses[activity.status] ?? activity.status, bodyLines: [activity.detail],
-      open: open(activity.activityId), railColor: viewColor});
+      open: isCardOpen, railColor: viewColor, ...(isFailed ? {toneColor: palette.error} : {})});
   };
   for (const message of messages) {
     while (notesPlaced < notes.length && message.time !== undefined && notes[notesPlaced]!.createdAt !== undefined && notes[notesPlaced]!.createdAt! <= message.time) placeNote(notes[notesPlaced++]!);
@@ -865,9 +1171,11 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       } else {
         const {override, live} = cardState(activity, false);
         const pendingList = requests.get(activity.activityId) ?? [];
-        getToolUI('Actor').renderActivity?.({builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
-          active: animated(activity), open: open(activity.activityId), isOpen: open, stop: activeStop(activity.activityId),
+        const isOpenOwn = open(activity.activityId);
+        getToolUI('Actor').renderActivity?.({builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override, isOpenOwn), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
+          active: animated(activity), open: isOpenOwn, isOpen: open, stop: activeStop(activity.activityId),
           messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking, thinking, originalPrompt: actorGoal(activity),
+          ...(absorbedFailures.has(activity.activityId) ? {omitError: true} : {}),
           detailed: false, renderMessage: body, renderInteraction: interaction});
       }
     }
@@ -926,6 +1234,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   finalRound = true;
   flushRound();
   finalRound = false;
+  for (const group of groupedOutages) renderOutageGroup(group);
   for (const request of pending.filter(item => !renderedRequests.has(item.requestId))) interaction(request);
   while (notesPlaced < notes.length) placeNote(notes[notesPlaced++]!);
   for (const activity of snapshot.activities.filter(item => item.sessionId === sessionId && (isDirector(view) || item.ownerId === view))) {
