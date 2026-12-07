@@ -345,7 +345,7 @@ test('the sample contains every required region, from the real timeline where it
     ['Director speaker header and reply', /◈ Logox|Logox · /],
     ['Director reply sentence', /The retry loop never resets attempts, so the second login fails\./],
     ['running companion card: name, main title, subtitle', /Techne · Fix retry loop · Patching[^·]*· Edit\(src\/sample\/retry\.ts\)/],
-    ['running companion card: clock', /14\.0s/],
+    ['running companion card: clock', /14s/],
     ['collapsed tool row', /▮ Glob\(src\/sample\/\*\*\/\*\.ts\) · 3 files/],
     ['expanded tool card', /▾ Edit\(src\/sample\/login\.ts\) · added 3 · removed 2/],
     ['diff gutter and lines', /\d +[−] {1,3}while \(!ok\) \{[\s\S]*\d +\+ {1,3}while \(!ok && attempts < MAX_ATTEMPTS\)/],

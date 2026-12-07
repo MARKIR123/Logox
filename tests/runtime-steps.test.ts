@@ -250,7 +250,7 @@ test('live Thinking row shows Writing <Tool>(<file>) with chars and counts only 
   const running = store.message('s', 'logox', 'assistant', '', {activityId: 'run', kind: 'thinking', step: {title: 'Thinking', state: 'running', elapsedMs: 0, runningSince: Date.now() - 42_000}});
   const text = () => buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null).map(row => row.text).join('\n');
   assert.match(text(), /Thinking/);
-  assert.match(text(), / 4[2-5]\.\ds/, 'clock counts the running request only');
+  assert.match(text(), / 4[2-5]s/, 'clock counts the running request only');
   assert.doesNotMatch(text(), /13m|78\d\.\ds|79\d\.\ds/);
   const step = store.getSnapshot().messages.find(message => message.id === running)!.step!;
   store.updateMessage(running, {step: {...step, drafting: {tool: 'Edit', target: 'C:\\art\\pelican-art.svg', chars: 14_231}}});
