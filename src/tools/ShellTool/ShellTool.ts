@@ -81,7 +81,7 @@ export async function executeShell(
     return {text: opening + '\n\n' + SHELL_CUT_SHORT_LINE + '\n' + error.stdout + stderr, isError: true};
   }
 
-  if (result.background) return {text: autoBackgroundedText(result.background, Math.round(autoBackgroundMs / 1000), result.stdout + (result.stderr ? '\nStderr:\n' + result.stderr : '')), isError: false};
+  if (result.background) return {text: autoBackgroundedText(result.background, Math.round(autoBackgroundMs / 1000), result.stdout + (result.stderr ? '\nStderr:\n' + result.stderr : '')), isError: false, backgroundStarted: true};
   return {
     text: 'Exit code: ' + result.code + '\n' + result.stdout + (result.stderr ? '\nStderr:\n' + result.stderr : ''),
     isError: result.code !== 0,

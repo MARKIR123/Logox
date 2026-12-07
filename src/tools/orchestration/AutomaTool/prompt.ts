@@ -1,9 +1,9 @@
 export const AUTOMA_TOOL_NAME = 'Automa';
 export const FINISH_TOOL_NAME = 'Finish';
 
-export const AUTOMA_DESCRIPTION = `Run stateless workers in parallel. Each worker starts from your brief, the project rules and the shared context; it never sees your conversation. Its raw output never enters your context: you get one result per job. You own the decomposition and the acceptance.
+export const AUTOMA_DESCRIPTION = `Dispatch stateless workers. Each worker starts from your brief, the project rules and the shared context. You get one result per job and own its acceptance.
 
-Use it for independent slices that each take more than a few calls: searches across many files, the same change applied to several files, a long test or build you only need judged. Do one slice yourself instead: a single worker is a lossy handoff, not parallelism. Dispatch all independent slices in one call, keep working while they run, and read the results when they arrive.
+Dispatch independent slices together for parallelism. A single job can isolate context when you only need distilled findings from about four or more calls or more than 15 KB of raw output, such as a broad search, call-chain trace, log or test-failure triage, dependency reading, or a post-edit test or rendered-page check. Handle shorter or tightly coupled steps yourself. Worker reads do not unlock your edits, so ask for path:start-end evidence and Read only the spans you will Edit.
 
 Minimal call: {"jobs":[{"brief":"List every caller of parseConfig under src/ as path:line, and say which pass a second argument.","scope":"exact"}]}
 
@@ -14,7 +14,7 @@ Minimal call: {"jobs":[{"brief":"List every caller of parseConfig under src/ as 
 - Jobs without \`writes\` run on a fast read model; jobs with \`writes\` run on a stronger code model. Give a read-only job \`writes\` only if it must edit.
 - \`after\` orders jobs: a job starts when the jobs it names (by id \`T1\`…, \`#n\` or title) are done, and receives their results. Jobs without \`after\` run in parallel; a job whose prerequisite does not finish is skipped. Ordered jobs may write the same files.
 - \`mode: "background"\` returns at once and delivers each result as a message when it is ready, so you can act on the first findings while the rest run. Use it when early results let you move on; use the default when you need all results together. \`{"wait": ["T3"]}\` waits for specific background jobs.
-- \`fork: true\` runs the job as a copy of yourself that starts with your full context instead of a brief: use it for a part that needs your understanding, not for searches or mechanical edits. It costs far more than a worker; at most a few run at once.
+- \`fork: true\` gives a slice that needs your full context a copy of this conversation. It costs more than a worker and only a few run at once.
 - \`vision: true\` when the job must look at images (screenshots, mockups, image files); the job then runs on a model that can see images.
 - Workers read whatever you can read and run commands; every call is judged by your permission rules and can never exceed them.
 - Every finished worker can be continued with \`continue: "<id from the result>"\` and a new \`brief\`; it keeps its context. \`release\` ends workers you no longer need; all of them end with your task.

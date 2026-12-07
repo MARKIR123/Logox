@@ -67,7 +67,7 @@ import {Semaphore} from '../kernel/semaphore.js';
 import {isReadOnlyTool} from './catalog.js';
 import {grantTools, isExclusiveCommand, pathDenial, planDispatch, type JobGrant} from './orchestration/AutomaTool/grant.js';
 import {DEFAULT_AUTOMA_PROFILE, type AutomaProfile} from './orchestration/AutomaTool/preset.js';
-import {getActorScratchpadDir, getScratchpadDir} from '../kernel/scratchpad.js';
+import {getActorScratchpadDir, getScratchpadDir, isScratchpadPath} from '../kernel/scratchpad.js';
 import type {ModelTurn} from '../runtime/messages.js';
 import {AUTOMA_DESCRIPTION, AUTOMA_TOOL_NAME, BACKGROUND_RECEIPT_SENTENCE, BACKGROUND_UNAVAILABLE, FORK_NOT_HERE, FORK_NO_CONTEXT, FORK_REFUSAL, FORK_REFUSED_TOOLS, WAIT_ALONE, backgroundDeliverySummary, backgroundReceiptLine, forksUncachedLine, waitUnknown} from './orchestration/AutomaTool/prompt.js';
 import {forkBase} from './orchestration/AutomaTool/fork.js';
@@ -427,7 +427,7 @@ export class Tools {
     const after = before ? await workspaceState(root).catch(() => undefined) : undefined;
     const changed = before && after ? changedBetween(before, after).filter(path => (this.toolWrites.get(process.platform === 'win32' ? path.toLowerCase() : path) ?? 0) < started) : [];
     await this.snapshots.views.shellWrote(changed.map(path => join(root, path)), owner, context.sessionId, watched);
-    if (!changed.length) return result;
+    if (!changed.length) return before && after && !result.backgroundStarted ? {...result, observedOnly: true} : result;
     const recorded = this.shellChanges.get(context.activityId) ?? new Set<string>();
     for (const path of changed) recorded.add(path);
     this.shellChanges.set(context.activityId, recorded);
@@ -1015,13 +1015,16 @@ export class Tools {
       }
       if (name === 'Write' || name === 'Edit') {
         const owner = context.via?.workerId ?? context.ownerId;
-        const file = await this.withOverreachNote(path, context, () => name === 'Write'
+        const write = await this.withOverreachNote(path, context, () => name === 'Write'
           ? executeWrite(schemas.Write.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), context.sessionId)
           : executeEdit(schemas.Edit.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, context.sessionId));
-        if (file.isError || fileRun === undefined) return file;
+        if (write.isError) return write;
+        const workspaceWrite = inside(root, path) && !isScratchpadPath(path, getScratchpadDir(this.cwd, context.sessionId)) ? {workspaceWrite: true as const} : {};
+        const file = {...write, ...workspaceWrite};
+        if (fileRun === undefined) return file;
         // Re-enter the normal Shell path after the edit lock is released. The step id still owns permission UI, process stop and the log.
         const shell = await this.execute({id: call.id, name: 'Shell', arguments: JSON.stringify({command: fileRun})}, context);
-        return {...shell, text: file.text + WRITE_EDIT_RUN_RESULT + shell.text};
+        return {...shell, ...workspaceWrite, text: file.text + WRITE_EDIT_RUN_RESULT + shell.text};
       }
       if (name === 'Glob') {
         return await executeGlob(schemas.Glob.parse(parsed), path, originalPath, context.signal);

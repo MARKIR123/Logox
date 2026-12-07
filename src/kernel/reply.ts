@@ -121,8 +121,6 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
         options.onRepeatLimit?.(LOOP_STOP_ERROR);
         throw new Error(LOOP_STOP_ERROR);
       }
-      // The Automa suggestion is a request-only note.
-      if (result.automaNote) await ready.appendUpdate(createRuntimeContextMessage('reminder', result.automaNote, {slot: 'automa'}));
       // Once per recovered turn: the call ran, and the model is told how it should have been written.
       if (turn.recovered) await ready.appendUpdate(createRuntimeContextMessage('reminder', TEXT_CALL_RECOVERED_NOTE, {slot: 'text-call'}));
       if (truncated) await recoverOutput('truncated_tools', thinkingId);

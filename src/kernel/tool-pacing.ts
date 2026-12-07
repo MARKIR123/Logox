@@ -1,23 +1,47 @@
-import {AUTOMA_STREAK_NOTE} from '../prompts/runtime/recovery.js';
-import type {ToolCall} from '../runtime/messages.js';
-import {isReadOnlyTool} from '../tools/catalog.js';
-import type {ToolResult} from '../tools/tools.js';
+import {estimateText} from '../context/budget.js';
+import type {AutomaContextSignal} from '../runtime/contracts.js';
 
-/** Consecutive read-only calls before the single Automa reminder of a run. */
-export const AUTOMA_STREAK = 6;
+const TIERED_PRICE_RATIO = 0.35;
+const LOW_VOLUME = 12_000;
+const HIGH_VOLUME = 28_000;
+const LARGE_CONTEXT = 120_000;
 
+export interface AutomaContextPolicy {
+  readonly mode: AutomaContextSignal['mode'];
+  readonly dispatcherModel: string;
+  readonly readModel: string;
+  readonly dispatcherPrice: number | undefined;
+  readonly readPrice: number | undefined;
+}
 
-/** Watches one agent run's tool calls: a model that never thinks of Automa gets one reminder at the moment it would help. */
+/** The volume actually added by non-mutating results in one actor activity. */
 export class ToolPacing {
-  private streak = 0;
-  private reminded = false;
+  private tokens = 0;
+  private batches = 0;
+  private countedBatch = false;
+  constructor(private signalled = false) {}
 
-  /** Returns a request-only note for the model's next request, if any. A waiting Director never gets one. */
-  observe(call: ToolCall, result: ToolResult, state: {readonly directorWaiting: boolean; readonly automaOffered: boolean}): string | undefined {
-    if (!isReadOnlyTool(call.name)) { this.streak = 0; return; }
-    if (result.isError || state.directorWaiting) return;
-    if (++this.streak < AUTOMA_STREAK || this.reminded || !state.automaOffered) return;
-    this.reminded = true;
-    return AUTOMA_STREAK_NOTE;
+  beginBatch(): void {this.countedBatch = false;}
+
+  reset(): void {
+    this.tokens = 0;
+    this.batches = 0;
+    this.countedBatch = false;
+  }
+
+  observe(text: string, policy: AutomaContextPolicy, requestTokens: () => number): AutomaContextSignal | undefined {
+    if (this.signalled || !text) return undefined;
+    this.tokens += estimateText(text);
+    if (!this.countedBatch) this.batches++;
+    this.countedBatch = true;
+    if (this.batches < 2 || this.tokens < LOW_VOLUME) return undefined;
+
+    const contextTokens = requestTokens();
+    const tiered = policy.dispatcherPrice !== undefined && policy.readPrice !== undefined && policy.readPrice <= TIERED_PRICE_RATIO * policy.dispatcherPrice;
+    const threshold = tiered || contextTokens > LARGE_CONTEXT ? LOW_VOLUME : HIGH_VOLUME;
+    if (this.tokens < threshold) return undefined;
+    this.signalled = true;
+    return {mode: policy.mode, tokens: this.tokens, batches: this.batches, threshold, tier: tiered ? 'tiered' : 'untiered',
+      contextTokens, dispatcherModel: policy.dispatcherModel, readModel: policy.readModel};
   }
 }

@@ -50,7 +50,11 @@ what you concluded or changed, the files involved, what you verified, and what r
 export const SYNOPSIS_CLOSING_TOOL_RESULT = 'The round is closing, so this call was not executed.';
 
 /** Request-only note sent once per run after a long streak of read-only results. */
+/** Kept for filtering echoes of reminders stored by earlier versions. */
 export const AUTOMA_STREAK_NOTE = 'That is several read-only calls in a row. If more are coming and you only need the conclusion, hand the rest to `Automa` so the raw output stays out of your context. If you must understand this material yourself, carry on.';
+
+const AUTOMA_CONTEXT_NOTE = 'Non-mutating tool output has added about {N}k tokens to your context since your last edit. If the remaining tracing, triage or verification only needs conclusions, hand it to Automa with one question and ask for the decisive evidence as path:start-end.';
+export function automaContextNote(tokens: number): string {return AUTOMA_CONTEXT_NOTE.replace('{N}', String(Math.round(tokens / 1000)));}
 
 /** Request-only note, once per streak, when the same call returned the same result several times in a row. */
 export function repeatedCallNote(tool: string, count: number): string {

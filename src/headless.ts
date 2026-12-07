@@ -301,7 +301,11 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   for (const activity of activities) (actorStats[activity.ownerId] ??= {tasks: 0, toolCalls: 0}).tasks++;
   for (const message of toolMessages) (actorStats[message.ownerId] ??= {tasks: 0, toolCalls: 0}).toolCalls++;
   const jobs = snapshot.messages.filter(message => message.activityId && ids.has(message.activityId)).flatMap(message => message.step?.swarm?.jobs ?? []);
+  const dispatches = toolMessages.map(message => message.step?.swarm?.jobs.filter(job => job.kind !== 'fork') ?? []).filter(jobs => jobs.length);
+  const workerJobs = dispatches.flat();
   const used = records().filter(item => !baselineUsage.has(item.record.id));
+  const dispatcherInputTokensByActor = Object.fromEntries(Object.keys(actorStats).map(owner => [owner, 0]));
+  for (const {owner, record} of used) if (record.category === 'task') dispatcherInputTokensByActor[owner] = (dispatcherInputTokensByActor[owner] ?? 0) + record.input;
   const group = (key: (item: typeof used[number]) => string) => {
     const groups = new Map<string, UsageRecord[]>();
     for (const item of used) groups.set(key(item), [...groups.get(key(item)) ?? [], item.record]);
@@ -336,7 +340,12 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
       team: teamEvents({snapshot, sessionId: session, deliveries: app.ensemble.deliveries.snapshot()}).filter(event => event.at >= started),
       automa: {jobs: jobs.length, done: jobs.filter(job => job.state === 'done').length, blocked: jobs.filter(job => job.state === 'blocked').length, failed: jobs.filter(job => job.state === 'failed').length,
         ...(jobs.some(job => job.state === 'skipped') ? {skipped: jobs.filter(job => job.state === 'skipped').length} : {})},
-      usage: {...totalsOf(used.map(item => item.record), config), byActor: group(item => item.owner), byCategory: group(item => item.record.category)},
+      usage: {...totalsOf(used.map(item => item.record), config), byActor: group(item => item.owner), byCategory: group(item => item.record.category),
+        automa: {dispatches: dispatches.length, jobs: workerJobs.length,
+          jobsByRoute: {read: workerJobs.filter(job => job.route === 'read').length, code: workerJobs.filter(job => job.route === 'code').length,
+            vision: workerJobs.filter(job => job.route === 'vision').length},
+          worker: totalsOf(used.filter(item => item.record.category === 'automa').map(item => item.record), config),
+          dispatcherInputTokensByActor}},
       changedFiles, errors},
   };
 }

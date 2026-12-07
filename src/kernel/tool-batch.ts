@@ -2,7 +2,8 @@ import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
 import type {ModelMessage, ModelRequest, ModelTurn, Provider, ToolCall} from '../runtime/messages.js';
 import {modelKey} from '../context/cost.js';
-import type {Step} from '../runtime/contracts.js';
+import type {AutomaContextSignal, Step} from '../runtime/contracts.js';
+import {estimateRequest} from '../context/budget.js';
 import {validateToolCall, formatToolValidationError, canonicalToolName, type ToolResult} from '../tools/tools.js';
 import {extractDiscoveredToolNames, resolveToolLoad} from '../tools/discovery.js';
 import {loadToolsSchema} from '../tools/protocol/LoadToolsTool/LoadToolsTool.js';
@@ -14,7 +15,7 @@ import {sendMessageSchema} from '../tools/coordination/SendMessageTool/SendMessa
 import {AUTOMA_TOOL_NAME} from '../tools/orchestration/AutomaTool/prompt.js';
 import {settleToolResults} from './scratchpad.js';
 import {TOOL_CANCELLED_TEXT, DIRECTOR_INTERRUPTED_TOOL_TEXT, USER_INTERRUPTED_TOOL_TEXT} from '../prompts/runtime/interruption.js';
-import {LOOP_STOP_ERROR} from '../prompts/runtime/recovery.js';
+import {automaContextNote, LOOP_STOP_ERROR} from '../prompts/runtime/recovery.js';
 import {readUnchangedStub} from '../prompts/runtime/file-changes.js';
 import {earlierIdenticalRead, readDigest} from './read-reuse.js';
 import type {Prepared, ReadyRequest} from './request.js';
@@ -38,9 +39,8 @@ export interface ToolBatch {
   readonly provider: Provider;
 }
 
-/** What the loop needs after the batch: the Automa reminder to deliver and whether the batch was answered with the restriction text. */
+/** Whether the batch stopped a loop or was answered with the restriction text. */
 export interface ToolBatchResult {
-  readonly automaNote: string | undefined;
   readonly repeatLimit: boolean;
   readonly refused: boolean;
 }
@@ -137,7 +137,11 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   // The same conditions `execute` below answers with an error before running anything; marks the stored result for the request projection.
   const neverRan = (call: ToolCall) => truncated || !!refusal || schemaErrors.has(call.id) || voidBatch;
   const completed = new Set<string>();
-  let automaNote: string | undefined, repeatLimit = false;
+  let repeatLimit = false;
+  run.pacing.beginBatch();
+  const signalPolicy = !refusal && !truncated && !run.context.via && ready.definitions.some(tool => tool.name === AUTOMA_TOOL_NAME)
+    ? options.automaContextPolicy?.(run.context) : undefined;
+  let requestTokens = turn.usage?.input || undefined;
   run.repeat.beginReply();
   const toolIds = new Map(calls.map(call => [call.id, steps.tool(call,
     instruction.pool?.find(item => item.definition.name === (canonicalToolName(call.name) ?? call.name))?.metadata.terminalVisibility)]));
@@ -207,12 +211,8 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
               steps.finish(id, context.signal.aborted ? 'cancelled' : 'completed', call.name + '\n' + result.text);
               return result;
             }
-            const note = run.pacing.observe(call, result, {
-              directorWaiting: run.directorWaiting(),
-              automaOffered: instruction.tools.some(tool => tool.name === AUTOMA_TOOL_NAME)});
             steps.finish(id, context.signal.aborted ? 'cancelled' : result.isError ? 'failed' : 'completed', call.name + '\n' + result.text,
               result.isError ? result.disposition ?? 'error' : undefined, result.planOutline);
-            if (note) automaNote = note;
             return result;
           } catch (error) {
             const rawErr: ToolResult = {text: context.signal.aborted ? 'Tool cancelled.' : String(error), isError: true};
@@ -238,6 +238,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           const step = steps.get(toolIds.get(call.id)!);
           // Observe undecorated results in model order so notes cannot become part of a signature.
           let text = output.text;
+          let signal: AutomaContextSignal | undefined;
           if (!neverRan(call)) {
             const unchanged = run.repeat.readNote(call, result);
             // The same range, word for word, is still in the request the model last saw: point at it instead of sending it again.
@@ -250,6 +251,14 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
             if (looping) text += '\n\n' + looping;
             if (failed) text += '\n\n' + failed;
             if (options.onRepeatLimit && run.repeat.atStopLimit) repeatLimit = true;
+            if (result.workspaceWrite) run.pacing.reset();
+            else if (signalPolicy && !run.context.signal.aborted && !run.directorWaiting()) {
+              const name = canonicalToolName(call.name);
+              const eligible = !result.isError && (name === 'Read' || name === 'Glob' || name === 'Grep') ||
+                result.observedOnly && (name === 'Shell' || call.name === 'mcp');
+              if (eligible) signal = run.pacing.observe(text, signalPolicy, () => requestTokens ??= estimateRequest(request));
+              if (signal?.mode === 'on') text += '\n\n' + automaContextNote(signal.tokens);
+            }
           }
           const toolMessage: ModelMessage = {
             role: 'tool', callId: call.id, name: call.name,
@@ -259,7 +268,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
             ...(output.images ? {images: output.images} : {}),
             ...(neverRan(call) ? {unexecuted: true as const} : {}),
           };
-          await run.persist(toolMessage, step);
+          await run.persist(toolMessage, signal ? {...step, automaContextSignal: signal} : step);
           const fingerprint = !truncated && !schemaErrors.size ? toolProgressFingerprint(call, result) : undefined;
           if (fingerprint) await run.observeProgress(fingerprint);
           completed.add(call.id);
@@ -275,5 +284,5 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
         ...(repeatLimit ? {unexecuted: true as const} : {})}, step);
     }
   }
-  return {automaNote, repeatLimit, refused: !!refusal && !truncated};
+  return {repeatLimit, refused: !!refusal && !truncated};
 }

@@ -12,6 +12,12 @@ export interface ToolResult {
   images?: ImageBlock[] | undefined;
   /** Workspace files a foreground Shell command changed (`ShellTool/workspace-diff.ts`), workspace-relative with `/`. */
   changedFiles?: readonly string[] | undefined;
+  /** Workspace Write/Edit completed, even if its follow-up Shell command fails. */
+  workspaceWrite?: true | undefined;
+  /** A foreground Shell command with no audited changes or an MCP read. */
+  observedOnly?: true | undefined;
+  /** A Shell command was promoted before it exited, so its audit is partial. */
+  backgroundStarted?: true | undefined;
   /** Full plan outline after a Plan mutation, carried for the timeline card while the model keeps the compact result text. */
   planOutline?: string | undefined;
 }

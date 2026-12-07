@@ -70,6 +70,18 @@ test('MCP preserves image blocks alongside text', async () => {
   } finally {await mcp.close(); await f.cleanup();}
 });
 
+test('MCP marks catalog reads and annotated read-only output as observations', async () => {
+  const f = await fixture('read-only');
+  const mcp = new Mcp(f.cwd, {fixture: f.config}, async () => true);
+  try {
+    const catalog = await mcp.execute({id: 'list', name: 'mcp', arguments: JSON.stringify({server: 'fixture', action: 'list'})}, context());
+    assert.equal(catalog.observedOnly, true);
+    assert.equal((await mcp.execute(invoke({value: 2}), context())).observedOnly, true);
+    const unknown = await mcp.execute({id: 'call', name: 'mcp', arguments: JSON.stringify({server: 'fixture', action: 'call', tool: 'choice', arguments: {value: 'yes'}})}, context());
+    assert.equal(unknown.observedOnly, undefined);
+  } finally {await mcp.close(); await f.cleanup();}
+});
+
 test('MCP accepts screenshot responses over one MiB without discarding the image', async () => {
   const f = await fixture('large-image');
   const mcp = new Mcp(f.cwd, {fixture: f.config}, async () => true);

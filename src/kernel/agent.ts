@@ -16,7 +16,7 @@ import {Steps} from '../runtime/steps.js';
 import type {TaskModels} from '../actors/task-models.js';
 import {ActorRecovery} from '../actors/recovery.js';
 import {ExecutionRecoveryError, executionRecoveryInstruction, type ExecutionRecoveryKind} from './execution-recovery.js';
-import {ToolPacing} from './tool-pacing.js';
+import {ToolPacing, type AutomaContextPolicy} from './tool-pacing.js';
 import {RepeatGuard} from './repeat-guard.js';
 import {PeerWait} from './peer-wait.js';
 import {asksFor} from '../runtime/asks.js';
@@ -75,6 +75,7 @@ export interface AgentOptions {
   requestDumpDir?(context: Parameters<ActorExecutor<string>>[1]): string | undefined;
   /** File that receives the always-on request fingerprint lines of one actor (`kernel.request_fingerprints`); undefined when off. */
   requestFingerprintFile?(context: Parameters<ActorExecutor<string>>[1]): string | undefined;
+  automaContextPolicy?(context: Parameters<ActorExecutor<string>>[1]): AutomaContextPolicy | undefined;
   supportsVision?: boolean | (() => boolean);
   context?: ContextManager;
   resources?: Resources;
@@ -153,8 +154,9 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
         activity.sessionId === run.context.sessionId && activity.kind === 'actor' && ['queued', 'running', 'waiting_input'].includes(activity.status));
       const wait = new PeerWait({store: options.store, sessionId: context.sessionId, activityId: context.activityId, ownerId: context.ownerId,
         signal: context.signal, hasPendingInbox: () => run.context.hasPendingInbox?.() ?? false, background: options.tools.background});
+      const pacing = new ToolPacing(context.history.some(entry => entry.activityId === context.activityId && entry.step?.automaContextSignal));
       const run: AgentRun = {
-        options, messages, steps, state, asks, wait, taskModel, approvalHandled, concurrency, pacing: new ToolPacing(), repeat: new RepeatGuard(options.cwd),
+        options, messages, steps, state, asks, wait, taskModel, approvalHandled, concurrency, pacing, repeat: new RepeatGuard(options.cwd),
         context: {...context, ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
           reviewMessages: () => [...userRequests, ...messages.filter(message => message.role === 'assistant')]},
         persist: async (message, step, includeExcludedUsage) => {
@@ -180,6 +182,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           }
           state.newInput();
           run.repeat.reset();
+          if (run.context.inboundUserOrDirector?.()) run.pacing.reset();
           return true;
         },
         owesReply: () => state.mayRemindOwed && asks.owed(run.context.sessionId, run.context.ownerId).length > 0,

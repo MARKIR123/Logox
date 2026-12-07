@@ -3,7 +3,7 @@ import {appendFileSync} from 'node:fs';
 
 const [log, mode = 'normal'] = process.argv.slice(2);
 appendFileSync(log, JSON.stringify({pid: process.pid}) + '\n');
-const tools = [{name: 'echo', description: '合成回声', inputSchema: {
+const tools = [{name: 'echo', description: '合成回声', ...(mode === 'read-only' ? {annotations: {readOnlyHint: true}} : {}), inputSchema: {
   type: 'object', additionalProperties: false, required: ['value'], properties: {
     value: {type: 'integer', minimum: 1}, mode: {enum: ['normal', 'wait', 'bad', 'error']},
     email: {type: 'string', format: 'email'},

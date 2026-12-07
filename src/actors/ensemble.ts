@@ -75,6 +75,8 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   reportBriefCheck?(status: Step['briefCheck']): void;
   wait?(reason: string): () => void;
   drainInbox?(): readonly ModelMessage[] | Promise<readonly ModelMessage[]>;
+  /** Whether the last inbox drain delivered new human or Director input. */
+  inboundUserOrDirector?(): boolean;
   humanInputs?(): readonly string[];
   hasPendingInbox?(): boolean;
   inboundRecovery?(): TaskOrigin['recovery'];
@@ -609,11 +611,13 @@ export class EnsembleRuntime<Id extends string> {
       signal.throwIfAborted();
       const authorization = [...origin.authorization ?? [], ...entries.filter(entry => entry.role === 'user' && inputKind(entry) === 'human').map(entry => entry.text),
         ...(origin.inputKind === 'human' ? [prompt] : [])].slice(-8);
+      let inboundUserOrDirector = false;
       const drain = async () => {
         const inbox = this.inboxes.get(activityId);
         if (inbox) await Promise.all([...inbox.pending]);
         signal.throwIfAborted();
         const received = await this.deliveries.drain(ownerId, activityId);
+        inboundUserOrDirector = received.userOrDirector;
         authorization.push(...received.humanInputs);
         if (authorization.length > 8) authorization.splice(0, authorization.length - 8);
         return received.messages;
@@ -621,6 +625,7 @@ export class EnsembleRuntime<Id extends string> {
       context = {
         ...identity, ...origin, source, history: entries, signal, ...(promptImages ? {promptImages} : {}),
         drainInbox: drain,
+        inboundUserOrDirector: () => inboundUserOrDirector,
         humanInputs: () => authorization,
         hasPendingInbox: () => this.deliveries.pending(ownerId, activityId).some(item => !item.deferredUntilHuman),
         inboundRecovery: () => this.deliveries.recoveryFor(activityId, origin.rootActivityId ?? activityId, origin.recovery),

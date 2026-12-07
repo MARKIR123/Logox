@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {composeBaseSystemPrompt} from '../src/prompts/boundary.js';
 import {createAgent} from '../src/kernel/agent.js';
-import {AUTOMA_STREAK, ToolPacing} from '../src/kernel/tool-pacing.js';
+import {ToolPacing, type AutomaContextPolicy} from '../src/kernel/tool-pacing.js';
+import {automaConfigSchema} from '../src/config/config.js';
 import {EnsembleRuntime} from '../src/actors/ensemble.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
@@ -89,27 +90,39 @@ test('with no companion running, repeated calls and an empty reply keep their ol
   } finally { await f.cleanup(); }
 });
 
-test('a long read-only streak reminds about Automa once, only when it is offered and not while waiting', () => {
-  const read = (index: number) => ({id: String(index), name: 'Read', arguments: JSON.stringify({file_path: index + '.ts'})});
-  const ok = {text: 'x', isError: false};
-  const working = {directorWaiting: false, automaOffered: true};
+const priced: AutomaContextPolicy = {mode: 'shadow', dispatcherModel: 'fixture/full', readModel: 'fixture/light', dispatcherPrice: 100, readPrice: 35};
+const chunk = (tokens: number) => 'x'.repeat(4 * tokens);
+
+test('Automa volume needs separate batches, resets volume and fires once per activity', () => {
   const pacing = new ToolPacing();
-  const notes = Array.from({length: AUTOMA_STREAK * 3}, (_, index) => pacing.observe(read(index), ok, working)).map(note => note ? 1 : 0);
-  assert.equal(notes.indexOf(1), AUTOMA_STREAK - 1);
-  assert.equal(notes.filter(Boolean).length, 1);
-  const broken = new ToolPacing();
-  for (let index = 0; index < AUTOMA_STREAK * 2; index++) {
-    assert.equal(broken.observe(read(index), ok, working), undefined);
-    if (index % (AUTOMA_STREAK - 2) === 0) broken.observe({id: 'e', name: 'Edit', arguments: '{}'}, ok, working);
-  }
-  const absent = new ToolPacing();
-  for (let index = 0; index < AUTOMA_STREAK * 2; index++) assert.equal(absent.observe(read(index), ok, {directorWaiting: false, automaOffered: false}), undefined);
+  const log = (tokens: number) => pacing.observe(chunk(tokens), priced, () => 1_000);
+  assert.equal(log(8_000), undefined);
+  assert.equal(log(8_000), undefined, 'multiple results from one batch do not qualify');
+  pacing.reset();
+  assert.equal(log(6_000), undefined);
+  pacing.beginBatch();
+  assert.deepEqual(log(6_000), {mode: 'shadow', tokens: 12_000, batches: 2, threshold: 12_000, tier: 'tiered',
+    contextTokens: 1_000, dispatcherModel: priced.dispatcherModel, readModel: priced.readModel});
+  pacing.reset();
+  assert.equal(log(20_000), undefined);
+  pacing.beginBatch();
+  assert.equal(log(20_000), undefined, 'a reset does not give the activity a second note');
+  assert.equal(new ToolPacing(true).observe(chunk(30_000), priced, () => 10), undefined, 'a resumed activity keeps its crossing');
 });
 
-test('a waiting Director is never reminded about Automa, and errors do not count', () => {
-  const read = (index: number) => ({id: String(index), name: 'Read', arguments: JSON.stringify({file_path: index + '.ts'})});
-  const waiting = new ToolPacing();
-  for (let index = 0; index < AUTOMA_STREAK * 2; index++) assert.equal(waiting.observe(read(index), {text: 'x', isError: false}, {directorWaiting: true, automaOffered: true}), undefined);
-  const failing = new ToolPacing();
-  for (let index = 0; index < AUTOMA_STREAK * 2; index++) assert.equal(failing.observe(read(index), {text: 'x', isError: true}, {directorWaiting: false, automaOffered: true}), undefined);
+test('unknown and near-equal prices use the untiered volume threshold', () => {
+  for (const [readPrice, context, threshold] of [[undefined, 120_000, 28_000], [36, 120_000, 28_000], [36, 120_001, 12_000]] as const) {
+    const pacing = new ToolPacing(), policy = {...priced, readPrice};
+    assert.equal(pacing.observe(chunk(threshold - 1), policy, () => context), undefined);
+    pacing.beginBatch();
+    const outcome = pacing.observe(chunk(1), policy, () => context);
+    assert.equal(outcome?.threshold, threshold);
+    assert.equal(outcome.tier, 'untiered');
+  }
+});
+
+test('Automa context signal defaults to shadow and accepts only the three declared modes', () => {
+  assert.equal(automaConfigSchema.parse({}).context_signal, 'shadow');
+  for (const mode of ['off', 'shadow', 'on']) assert.equal(automaConfigSchema.parse({context_signal: mode}).context_signal, mode);
+  assert.equal(automaConfigSchema.safeParse({context_signal: true}).success, false);
 });

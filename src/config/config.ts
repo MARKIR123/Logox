@@ -74,6 +74,7 @@ export const themeSchema = z.object({
 export type ThemeConfig = z.infer<typeof themeSchema>;
 /** `[automa]`: how wide one dispatch may be and how many workers run at once. `max_parallel` is the older key, still the default concurrency of a dispatch. */
 export const automaConfigSchema = z.object({
+  context_signal: z.enum(['off', 'shadow', 'on']).default('shadow'),
   /** Jobs of one dispatch that run at once when the call and the style set no `parallel`. */
   max_parallel: z.number().int().min(1).max(32).default(4),
   /** Most jobs one Automa call may carry. */
@@ -112,7 +113,7 @@ const schema = z.object({
     reasoning_soft_cap: z.number().int().nonnegative().optional(),
     timeout: z.number().positive().default(600),
   }).default({thinking_effort: 'auto', name: 'openai', model: '', temperature: 0.2, timeout: 600}),
-  automa: automaConfigSchema.default({max_parallel: 4, max_per_dispatch: 16, max_running: 24, max_forks_running: 3}),
+  automa: automaConfigSchema.prefault({}),
   /**
    * Anamnesis, the memory keeper: `recap` writes a note for the returning user, `dream` keeps memory and learned skills. Both run only as a harvest of an actor's
    * prompt cache just before it expires; the switches gate the parts of that harvest. `recap_idle_minutes` and `dream_idle_minutes` of earlier versions

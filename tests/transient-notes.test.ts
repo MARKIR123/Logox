@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {composeBaseSystemPrompt} from '../src/prompts/boundary.js';
 import {createAgent} from '../src/kernel/agent.js';
-import {AUTOMA_STREAK} from '../src/kernel/tool-pacing.js';
-import {AUTOMA_STREAK_NOTE} from '../src/prompts/runtime/recovery.js';
+import {automaContextNote} from '../src/prompts/runtime/recovery.js';
+import {estimateText} from '../src/context/budget.js';
+import {PermissionEngine} from '../src/permissions/engine.js';
+import {cleanScratchpadDir, getActorScratchpadDir} from '../src/kernel/scratchpad.js';
 import {EnsembleRuntime} from '../src/actors/ensemble.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {createRuntimeContextMessage, withoutAnsweredTransient} from '../src/runtime/context-updates.js';
@@ -20,25 +22,40 @@ const glob = (id: string, pattern = '*'): ModelTurn => ({message: {role: 'assist
 const reply = (text: string, calls: NonNullable<ModelTurn['message']['toolCalls']> = []): ModelTurn => ({message: {role: 'assistant', text, ...(calls.length ? {toolCalls: calls} : {})}, stop: calls.length ? 'tools' : 'complete'});
 const closed = '\n\n' + synopsisBlock({title: 'Done', summary: 'Round outcome.'});
 
-async function run(turns: ModelTurn[], opts: {companion?: boolean; appendOnly?: boolean} = {}) {
+async function run(turns: ModelTurn[] | ((cwd: string) => ModelTurn[]), opts: {
+  companion?: boolean; appendOnly?: boolean; mode?: 'shadow' | 'on'; noAutoma?: boolean; evidence?: boolean;
+  extraInput?: 'human' | 'director' | 'peer';
+} = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-transient-'));
+  if (opts.evidence) {
+    await writeFile(join(cwd, 'large.txt'), '界'.repeat(50_000));
+    for (const file of ['a', 'b', 'c', 'd']) await writeFile(join(cwd, file + '.txt'), '界'.repeat(6_050));
+  }
+  const scripted = typeof turns === 'function' ? turns(cwd) : turns;
   const store = new RuntimeStore();
   if (opts.companion) store.activities.create({sessionId: 's', activityId: 'peer', ownerId: 'techne', kind: 'actor', title: 'Rig', status: 'running', stage: 'x', detail: ''});
   const requests: ModelRequest[] = [];
   const provider: Provider = {...opts.appendOnly ? {capabilities: {toolDiscovery: 'none', runtimeInstructions: 'meta-user', caching: 'anthropic', appendOnlyHistory: true}} : {},
     async respond(request, delta) {
       requests.push(structuredClone(request));
-      const value = turns[requests.length - 1] ?? reply('Done.' + closed);
+      if (requests.length === 1 && opts.extraInput) {
+        const source = opts.extraInput === 'director' ? 'logox' : opts.extraInput === 'peer' ? 'techne' : 'direct';
+        assert.ok(await ensemble.injectTaskMessage('logox', 'A new instruction.', source, undefined, 'queue', opts.extraInput === 'human' ? {inputKind: 'human'} : {}));
+      }
+      const value = scripted[requests.length - 1] ?? reply('Done.' + closed);
       if (value.message.text) delta({kind: 'text', text: value.message.text});
       return value;
     }};
   const journal = new Journal(join(cwd, 'sessions'));
-  const execute = createAgent({cwd, store, tools: new Tools(cwd), provider: () => provider, iterations: 0, retries: 0,
-    requestBase: async () => ({...composeBaseSystemPrompt({cwd, ownerId: 'logox', builtinPrompt: 'Test'}), tools: toolDefinitions})});
+  const execute = createAgent({cwd, store, tools: new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd}), provider: () => provider, iterations: 0, retries: 0,
+    automaContextPolicy: () => opts.mode ? {mode: opts.mode, dispatcherModel: 'test/full', readModel: 'test/read', dispatcherPrice: 10, readPrice: 1} : undefined,
+    requestBase: async () => ({...composeBaseSystemPrompt({cwd, ownerId: 'logox', builtinPrompt: 'Test'}),
+      tools: opts.noAutoma ? toolDefinitions.filter(tool => tool.name !== 'Automa') : toolDefinitions})});
   const ensemble = new EnsembleRuntime<string>('s', store, journal, execute, {handoff: async () => {}});
   const task = ensemble.dispatch('logox', 'Go', 'direct');
   await task.done;
-  return {requests, journal, activity: store.activities.get('s', task.activityId), cleanup: async () => { await ensemble.close(); await rm(cwd, {recursive: true, force: true}); }};
+  return {requests, journal, activity: store.activities.get('s', task.activityId),
+    cleanup: async () => { await ensemble.close(); await cleanScratchpadDir(cwd, 's'); await rm(cwd, {recursive: true, force: true}); }};
 }
 const notes = (request: ModelRequest, needle = '') => request.messages.filter(message => message.role === 'context' && message.kind === 'reminder' && message.text.includes(needle));
 const toolTexts = (request: ModelRequest) => request.messages.filter(message => message.role === 'tool').map(message => message.text);
@@ -70,26 +87,64 @@ test('on an append-only protocol recovery notes stay in history', async () => {
   } finally { await f.cleanup(); }
 });
 
-test('the Automa reminder is a request-only context note after the results, once per run, never while the Director waits', async () => {
-  const streak = Array.from({length: AUTOMA_STREAK + 3}, (_, index) => glob('r' + index, 'p' + index));
-  const free = await run([...streak, reply('Done.' + closed)], {companion: false});
+const tool = (id: string, name: string, args: object): ModelTurn => reply('', [{id, name, arguments: JSON.stringify(args)}]);
+const read = (id: string, file: string): ModelTurn => tool(id, 'Read', {file_path: file + '.txt'});
+const signalText = /Non-mutating tool output has added/;
+
+for (const mode of ['shadow', 'on'] as const) test(`Automa ${mode} measures offloaded and deduplicated output and saves one crossing`, async () => {
+  const f = await run([read('large', 'large'), read('a', 'a'), read('again', 'a'), read('b', 'b'), read('c', 'c'), read('d', 'd')],
+    {mode, evidence: true});
   try {
-    assert.equal(free.activity?.status, 'completed', free.activity?.detail);
-    const first = free.requests.findIndex(request => notes(request, AUTOMA_STREAK_NOTE).length > 0);
-    assert.equal(first, AUTOMA_STREAK, 'the request that follows the sixth read-only result');
-    assert.equal(notes(free.requests[first]!, AUTOMA_STREAK_NOTE).length, 1);
-    assert.ok(!AUTOMA_STREAK_NOTE.startsWith('[Runtime]'));
-    for (const request of free.requests) assert.ok(!toolTexts(request).some(text => text.includes('read-only calls in a row')), 'never a tool-result suffix');
-    for (const request of free.requests.slice(first + 1)) assert.equal(notes(request, AUTOMA_STREAK_NOTE).length, 0, 'once per run, not replayed');
-    const raw = await free.journal.loadRaw('s', 'logox');
-    assert.equal(raw.filter(entry => entry.role === 'context' && entry.text === AUTOMA_STREAK_NOTE).length, 1);
-    assert.ok(prefixOf(free.requests[first + 1]!, free.requests[first + 2]!));
-    assert.ok(prefixOf(free.requests[first + 2]!, free.requests[first + 3]!));
-  } finally { await free.cleanup(); }
-  const waiting = await run([...streak, reply('Done.' + closed)], {companion: true});
-  try {
-    for (const request of waiting.requests) assert.equal(notes(request, AUTOMA_STREAK_NOTE).length, 0, 'a waiting Director is never reminded');
-  } finally { await waiting.cleanup(); }
+    const raw = (await f.journal.loadRaw('s', 'logox')).filter(entry => entry.role === 'tool');
+    assert.equal(f.activity?.status, 'completed', f.activity?.detail);
+    assert.match(raw[0]!.text, /^<persisted-output>/);
+    assert.match(raw[2]!.text, /^Unchanged since your last read/);
+    const hits = raw.filter(entry => entry.step?.automaContextSignal);
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0]!.step?.callId, 'b');
+    const signal = hits[0]!.step!.automaContextSignal!;
+    const suffix = '\n\n' + automaContextNote(signal.tokens);
+    const bodies = raw.slice(0, 4).map(entry => mode === 'on' ? entry.text.replace(suffix, '') : entry.text);
+    assert.equal(signal.tokens, bodies.reduce((sum, text) => sum + estimateText(text), 0));
+    assert.equal(signal.batches, 4);
+    assert.equal(hits[0]!.text.endsWith(suffix), mode === 'on');
+    assert.equal(toolTexts(f.requests.at(-1)!).filter(text => signalText.test(text)).length, mode === 'on' ? 1 : 0);
+    assert.ok(prefixOf(f.requests[4]!, f.requests[5]!));
+    assert.ok(f.requests.every(request => !notes(request, 'read-only calls in a row').length));
+  } finally {await f.cleanup();}
+});
+
+test('Automa volume resets for workspace writes and is kept for scratchpad writes', async () => {
+  for (const scratch of [false, true]) {
+    const f = await run(cwd => [read('a', 'a'), tool('w', 'Write', {file_path: scratch ? join(getActorScratchpadDir(cwd, 's', 'logox'), 'probe.txt') : 'code.txt', content: 'x'}),
+      read('b', 'b'), read('c', 'c')], {mode: 'shadow', evidence: true});
+    try {
+      const raw = await f.journal.loadRaw('s', 'logox');
+      assert.equal(raw.find(entry => entry.step?.callId === 'w')?.step?.state, 'completed');
+      assert.equal(raw.find(entry => entry.step?.automaContextSignal)?.step?.callId, scratch ? 'b' : 'c');
+    } finally {await f.cleanup();}
+  }
+});
+
+test('Automa volume is silent when disabled, unavailable or the Director is waiting', async () => {
+  for (const opts of [{}, {mode: 'on', noAutoma: true}, {mode: 'on', companion: true}] as const) {
+    const f = await run([read('a', 'a'), read('b', 'b'), read('c', 'c')], {...opts, evidence: true});
+    try {
+      assert.ok(!(await f.journal.loadRaw('s', 'logox')).some(entry => entry.step?.automaContextSignal));
+      assert.ok(!toolTexts(f.requests.at(-1)!).some(text => signalText.test(text)));
+    } finally {await f.cleanup();}
+  }
+});
+
+test('Automa volume starts over for user and Director messages, and carries through peer reports', async () => {
+  for (const extraInput of ['human', 'director', 'peer'] as const) {
+    const f = await run([read('a', 'a'), read('b', 'b'), read('c', 'c')], {mode: 'shadow', evidence: true, extraInput});
+    try {
+      const raw = await f.journal.loadRaw('s', 'logox');
+      assert.ok(f.requests[1]?.messages.some(message => message.role === 'user' && message.text.includes('A new instruction.')));
+      assert.equal(raw.find(entry => entry.step?.automaContextSignal)?.step?.callId, extraInput === 'peer' ? 'b' : 'c');
+    } finally {await f.cleanup();}
+  }
 });
 
 test('the projection drops only answered transient notes and compaction does not bring them back', () => {

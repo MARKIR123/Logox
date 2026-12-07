@@ -243,7 +243,7 @@ export {AUTOMA_RETAINED_INPUT_LIMIT};
 const LARGE_CONTEXT_NOTE = "this worker's context is large; a fresh job with a short brief is cheaper.";
 const CALLS_SHOWN_PER_JOB = 20;
 const DIFF_COUNT_LIMIT = 512 * 1024;
-export const TRUST_LINE = "Trust: summary and evidence are the worker's own; Changed and Ran are measured by the runtime.";
+export const TRUST_LINE = 'Trust: The runtime measures Changed and Ran. Act on cited evidence. Read the spans you must Edit or the evidence behind conflicting claims.';
 /** The heading of the section that carries the results of the jobs a job follows. */
 const PRIOR_RESULTS_HEADING = 'Results of the jobs this one follows:';
 
@@ -435,6 +435,7 @@ export function executeAutomaDispatch(options: DispatchOptions): Promise<ToolRes
  */
 export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
   const {jobs, signal} = options;
+  const dispatchId = randomUUID();
   const needs = jobs.map(planned => planned.needs ?? []), workerNeeds = jobs.map(planned => planned.needsWorkers ?? []);
   const dependents: number[][] = jobs.map(() => []);
   needs.forEach((list, index) => list.forEach(prerequisite => dependents[prerequisite]!.push(index)));
@@ -443,7 +444,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
   const states: AutomaJobState[] = jobs.map((planned, index) => ({id: planned.id, ...(planned.job.name ? {name: planned.job.name} : {}), title: planned.job.title, state: followed[index]!.length ? 'waiting' : 'queued', elapsedMs: 0, calls: [],
     ...(planned.job.node ? {node: planned.job.node} : {}), ...(planned.fork ? {kind: 'fork' as const} : {}),
     ...(followed[index]!.length ? {after: followed[index]!} : {}), ...(options.background ? {delivered: false} : {})}));
-  const publish = () => options.onProgress?.({name: options.swarmName, jobs: states.map(state => ({...state, calls: [...state.calls]})), ...(options.background ? {background: true} : {}), ...(options.continueAct ? {continueAct: true} : {})});
+  const publish = () => options.onProgress?.({name: options.swarmName, dispatchId, jobs: states.map(state => ({...state, calls: [...state.calls]})), ...(options.background ? {background: true} : {}), ...(options.continueAct ? {continueAct: true} : {})});
   const finished: boolean[] = jobs.map(() => false);
   /** Results of finished workers this job follows, read before anything starts. */
   const external: {id: string; status: string; block: string | undefined}[][] = jobs.map(() => []);
@@ -456,7 +457,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     const path = options.journalPath;
     journalReady ??= mkdir(dirname(path), {recursive: true});
     return journalReady.then(() => appendFile(path, JSON.stringify({time: Date.now(), parentActivityId: options.activityId, principal: options.principal,
-      jobIndex, event, ...data}) + '\n')).catch(() => {});
+      dispatchId, jobIndex, event, ...(jobs[jobIndex]?.fork ? {kind: 'fork'} : {}), ...data}) + '\n')).catch(() => {});
   };
 
   const receipts: string[] = new Array(jobs.length).fill('');
@@ -758,13 +759,14 @@ export async function markInterruptedJobs(journalPath: string): Promise<number> 
     if (!line.trim()) continue;
     try {
       const entry = JSON.parse(line) as Record<string, unknown>;
-      const job = JSON.stringify([entry.parentActivityId, entry.jobIndex]);
+      const job = JSON.stringify([entry.parentActivityId, entry.dispatchId, entry.jobIndex]);
       if (entry.event === 'start') open.set(job, entry);
       else if (entry.event === 'end' || entry.event === 'interrupted') open.delete(job);
     } catch {}
   }
   for (const entry of open.values()) {
-    await appendFile(journalPath, JSON.stringify({time: Date.now(), parentActivityId: entry.parentActivityId, principal: entry.principal, jobIndex: entry.jobIndex, event: 'interrupted', state: 'interrupted'}) + '\n').catch(() => {});
+    await appendFile(journalPath, JSON.stringify({time: Date.now(), parentActivityId: entry.parentActivityId, principal: entry.principal, jobIndex: entry.jobIndex,
+      dispatchId: entry.dispatchId, kind: entry.kind, event: 'interrupted', state: 'interrupted'}) + '\n').catch(() => {});
   }
   return open.size;
 }

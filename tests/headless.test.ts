@@ -64,7 +64,7 @@ test('json output carries status, final text, actor counts and usage, and the se
 
 test('the CLI waits for a dispatched companion and an Automa job and reports both in json', {timeout: 90000}, async () => {
   const dir = await root('[provider]\nname = "alpha"\nmodel = "session-model"\n\n[providers.alpha]\nbase_url = "http://127.0.0.1:7777/v1"\n\n' +
-    '[models."alpha/session-model"]\ncontext_window = 64000\n\n[models."alpha/my-worker"]\ncontext_window = 64000\n\n[kernel]\nmax_retries = 0\n');
+    '[models."alpha/session-model"]\ncontext_window = 64000\n\n[models."alpha/session-model".prices]\ninput = 2\noutput = 4\ncache_read = 0.2\n\n[kernel]\nmax_retries = 0\n');
   try {
     await writeFile(join(dir, 'notes.txt'), 'the answer is 42\n');
     let workerRequests = 0;
@@ -73,14 +73,15 @@ test('the CLI waits for a dispatched companion and an Automa job and reports bot
       const first = workerRequests++ === 0;
       const delta = {tool_calls: [{index: 0, id: 'w' + workerRequests, type: 'function', function: first ? {name: 'Read', arguments: JSON.stringify({file_path: 'notes.txt'})}
         : {name: 'Finish', arguments: JSON.stringify({status: 'done', summary: 'the answer is 42', evidence: ['notes.txt:1']})}}]};
-      return new Response(sse({choices: [{index: 0, delta, finish_reason: 'tool_calls'}]}) + sse({choices: [], usage: {prompt_tokens: 100, completion_tokens: 7}}) + 'data: [DONE]\n\n',
+      return new Response(sse({choices: [{index: 0, delta, finish_reason: 'tool_calls'}]}) + sse({choices: [], usage: {prompt_tokens: 100, completion_tokens: 7,
+        prompt_tokens_details: {cached_tokens: 10}}}) + 'data: [DONE]\n\n',
         {status: 200, headers: {'content-type': 'text/event-stream'}});
     };
     const provider: Provider = {async respond(request) {
-      if (firstUser(request).includes('child work')) {await new Promise(resolve => setTimeout(resolve, 300)); return reply('child done');}
+      if (firstUser(request).includes('child work')) {await new Promise(resolve => setTimeout(resolve, 300)); return reply('child done', {input: 50, output: 4});}
       const text = request.messages.map(message => message.text).join('\n');
-      if (text.includes('child done')) return reply('Everything is finished.');
-      if (answered(request)) return reply('Dispatched; waiting for the reports.');
+      if (text.includes('child done')) return reply('Everything is finished.', {input: 300, output: 10});
+      if (answered(request)) return reply('Dispatched; waiting for the reports.', {input: 200, output: 8});
       return calls({name: 'Actor', arguments: {tasks: [{ownerId: 'kalon', prompt: 'child work', title: 'Child'}]}},
         {name: 'Automa', arguments: {jobs: [{title: 'Find the answer', name: 'answer-scout', brief: 'Find the answer in notes.txt', scope: 'exact'}]}});
     }};
@@ -93,6 +94,14 @@ test('the CLI waits for a dispatched companion and an Automa job and reports bot
     assert.ok(report.actors.logox.tasks >= 2, 'the Director ran again when the report arrived');
     assert.equal(report.automa.jobs, 1, JSON.stringify(report.automa));
     assert.equal(report.automa.done + report.automa.blocked + report.automa.failed, 1, 'the job had ended before the run did');
+    assert.equal(report.usage.automa.dispatches, 1);
+    assert.equal(report.usage.automa.jobs, 1);
+    assert.deepEqual(report.usage.automa.jobsByRoute, {read: 1, code: 0, vision: 0});
+    assert.deepEqual(report.usage.automa.worker, {inputTokens: 200, outputTokens: 14, cacheReadTokens: 20, cacheWriteTokens: 0, costUsd: 0.00042});
+    assert.deepEqual(report.usage.automa.worker, report.usage.byCategory.automa);
+    assert.equal(report.usage.automa.dispatcherInputTokensByActor.kalon, 50);
+    assert.ok(report.usage.automa.dispatcherInputTokensByActor.logox >= 300);
+    assert.equal(report.usage.byActor.logox.inputTokens - report.usage.automa.worker.inputTokens, report.usage.automa.dispatcherInputTokensByActor.logox);
     // The delegation record of the run: the companion and the worker, each with how it ended.
     const child = report.delegations.find((item: {owner: string}) => item.owner === 'kalon');
     assert.deepEqual({kind: child.kind, title: child.title, status: child.status, stopReason: child.stopReason, blockedBy: child.blockedBy}, {kind: 'actor', title: 'Child', status: 'completed', stopReason: 'completed', blockedBy: []});

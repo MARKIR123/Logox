@@ -21,6 +21,7 @@ import {agentRequestBase, type AgentAssembly, type createAgent} from '../kernel/
 import {CacheKeeper, type KeepAliveReason, type KeepAliveWho} from '../kernel/cache-keepalive.js';
 import type {HarvestTiming} from '../kernel/harvest-timing.js';
 import {getActorScratchpadDir, ensureActorScratchpadDir} from '../kernel/scratchpad.js';
+import type {AutomaContextPolicy} from '../kernel/tool-pacing.js';
 import type {PermissionEngine} from '../permissions/engine.js';
 import {certainToWake, openWork} from '../actors/facts.js';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
@@ -34,7 +35,7 @@ import {SKIPPED_PERMISSIONS_DESCRIPTION, permissionModes} from '../runtime/permi
 import type {RuntimeStore} from '../runtime/store.js';
 import {storedMessage, type Journal} from '../store/journal.js';
 import {markInterruptedJobs} from '../tools/orchestration/AutomaTool/AutomaTool.js';
-import {autoAutomaModel, chooseAutomaModel} from '../tools/orchestration/AutomaTool/preset.js';
+import {autoAutomaModel, chooseAutomaModel, DEFAULT_AUTOMA_PROFILE} from '../tools/orchestration/AutomaTool/preset.js';
 import type {PlanBoard} from '../store/plans.js';
 import type {ToolRegistry} from '../tools/registry.js';
 import {AUTOMA_MODEL_KEY, AUTOMA_READ_KEY, AUTOMA_VISION_KEY} from '../tools/tool-models.js';
@@ -70,13 +71,26 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   void markInterruptedJobs(automaJournal(session));
   // A gateway that mirrors another vendor's catalog (`[catalogs.<provider>]`) gets that catalog's tier and vision defaults.
   for (const store of new Set([tools.marks, modelPool.marks])) store.configure({catalogs: config.catalogs});
+  const chooseWorker = (route: 'read' | 'code', preferred: string | undefined) => {
+    const session = registry.selection(), pool = modelPool.snapshot();
+    return chooseAutomaModel({dedicated: tools.modelStorage.get(route === 'code' ? AUTOMA_MODEL_KEY : AUTOMA_READ_KEY), preferred, session, pool,
+      expand: name => modelPool.resolveShorthand(name, session.provider),
+      auto: () => autoAutomaModel({route, session, pool, tier: (provider, model) => tools.marks.marks(provider, model).tier, price: (provider, model) => tools.marks.price(provider, model)})});
+  };
+  const automaContextPolicy = (context: Parameters<ReturnType<typeof createAgent>>[1]): AutomaContextPolicy | undefined => {
+    const mode = config.automa.context_signal;
+    if (mode === 'off') return undefined;
+    const dispatcher = taskModels.selection(context);
+    const profile = actorServices.definition(context).automa ?? DEFAULT_AUTOMA_PROFILE;
+    const read = chooseWorker('read', profile.styles[profile.default_style]?.model ?? profile.model);
+    return {mode, dispatcherModel: dispatcher.provider + '/' + dispatcher.model, readModel: read.provider + '/' + read.model,
+      dispatcherPrice: tools.marks.price(dispatcher.provider, dispatcher.model), readPrice: tools.marks.price(read.provider, read.model)};
+  };
   tools.setAutomaEnvironment({
     resolveModel: (preferred, vision, writes, effort) => {
-      const session = registry.selection(), pool = modelPool.snapshot(), route = writes ? 'code' as const : 'read' as const;
+      const route = writes ? 'code' as const : 'read' as const;
       // Two routes, decided by the grant: a job with `writes` runs on the code model, any other on the read model; an unbound key resolves to its automatic default.
-      const chosen = chooseAutomaModel({dedicated: tools.modelStorage.get(writes ? AUTOMA_MODEL_KEY : AUTOMA_READ_KEY), preferred, session, pool,
-        expand: name => modelPool.resolveShorthand(name, session.provider),
-        auto: () => autoAutomaModel({route, session, pool, tier: (provider, model) => tools.marks.marks(provider, model).tier, price: (provider, model) => tools.marks.price(provider, model)})});
+      const chosen = chooseWorker(route, preferred);
       // The one switch besides the route: a job that must look at images leaves a model that cannot see them for the vision fallback (when it can).
       const fallback = vision && !tools.marks.vision(chosen.provider, chosen.model) ? tools.modelStorage.get(AUTOMA_VISION_KEY) : undefined;
       const switched = Boolean(fallback && tools.marks.vision(fallback.provider, fallback.model));
@@ -178,5 +192,5 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       ['queued', 'running', 'paused', 'waiting_input'].includes(item.status));
   };
   harvest.attach({settled, touchedAt: who => keepAlive.touchedAt(who)});
-  return {requestBase, keepAlive};
+  return {requestBase, keepAlive, automaContextPolicy};
 }

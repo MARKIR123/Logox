@@ -66,14 +66,22 @@ test('a foreground Shell command reports the files it changed, notes files anoth
     const result = await tools.execute(call('Shell', {command: node("require('fs').writeFileSync('art.svg','<svg/>');require('fs').writeFileSync('page.html','<p>')")}), context('techne'));
     assert.equal(result.isError, false, result.text);
     assert.deepEqual(result.changedFiles, ['art.svg', 'page.html']);
+    assert.equal(result.observedOnly, undefined);
     assert.match(result.text, /^Files changed: art\.svg, page\.html$/m);
     assert.match(result.text, /Note: art\.svg belongs to Kalon's active assignment "Draw"/);
     assert.deepEqual(tools.shellChangedPaths(['techne-act']), ['art.svg', 'page.html']);
     const quiet = await tools.execute(call('Shell', {command: node("console.log('read only')")}, 'q'), context('techne'));
     assert.equal(quiet.changedFiles, undefined);
+    assert.equal(quiet.observedOnly, true);
     assert.doesNotMatch(quiet.text, /Files changed/);
     const background = await tools.execute(call('Shell', {command: node("require('fs').writeFileSync('bg.txt','x')"), run_in_background: true}, 'bg'), context('techne'));
+    const job = /\bjob-\d+\b/.exec(background.text)?.[0];
+    assert.ok(job, background.text);
+    const ended = await tools.execute(call('ShellJob', {id: job, wait: '10s'}, 'wait-bg'), context('techne'));
+    assert.equal(ended.isError, false, ended.text);
+    assert.match(ended.text, /exited with code 0/i);
     assert.equal(background.changedFiles, undefined, 'a background command has no end to compare against');
+    assert.equal(background.observedOnly, undefined);
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 

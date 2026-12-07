@@ -252,7 +252,7 @@ test('shared verification checks the change once and closes when the request is 
   const directorExec = profile('logox', 'execution.md');
   assert.match(directorExec, /See the Whole Board Before Moving.*Verify current state and root causes before acting/);
   assert.match(directorExec, /Completion in Clarity.*Clean up temporary probes and summarize the exact changes and remaining work/);
-  assert.match(directorExec, /Send runners to gather focused acceptance evidence.*Use the companion's existing verification/);
+  assert.match(directorExec, /Send runners on exploration when you only need conclusions.*acceptance evidence beyond the companion's existing verification/);
 });
 
 test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell covers command chaining without duplicating it', () => {

@@ -22,7 +22,7 @@ const mcpParametersSchema = z.strictObject({
   arguments: z.record(z.string(), z.any()).optional().describe('Arguments dictionary for the tool (when action is "call")'),
 });
 const remoteToolSchema = z.object({name: z.string().min(1).max(256), description: z.string().max(10_000).optional(),
-  inputSchema: z.record(z.string(), z.json())});
+  inputSchema: z.record(z.string(), z.json()), annotations: z.object({readOnlyHint: z.boolean().optional()}).optional()});
 type RemoteTool = z.infer<typeof remoteToolSchema> & {validator?: ValidateFunction};
 const listSchema = z.object({tools: z.array(remoteToolSchema).max(256), nextCursor: z.string().max(1024).optional()});
 const imageSchema = z.object({data: z.string().min(1), mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])});
@@ -150,7 +150,7 @@ export class Mcp {
         // Refresh on every explicit list so server changes are never hidden behind the cache.
         const latest = await this.list(args.server, client, context.signal);
         return {text: JSON.stringify(latest.map(tool => ({name: tool.name, description: tool.description?.slice(0, 500) ?? '',
-          parameters: tool.inputSchema.properties ?? {}, required: tool.inputSchema.required ?? []}))).slice(0, 64_000), isError: false};
+          parameters: tool.inputSchema.properties ?? {}, required: tool.inputSchema.required ?? []}))).slice(0, 64_000), isError: false, observedOnly: true};
       }
       const tools = client.status() === 'connected' ? this.catalogs.get(args.server) ?? await this.list(args.server, client, context.signal)
         : await this.list(args.server, client, context.signal);
@@ -187,7 +187,7 @@ export class Mcp {
         : block.type === 'image' ? '[Image: ' + block.mimeType + ']' : '[' + block.type + ' content]').join('\n')) +
         (result.structuredContent ? '\n' + JSON.stringify(result.structuredContent) : '');
       return {text: text.length > 64_000 ? text.slice(0, 64_000) + '\n[MCP output truncated]' : text,
-        isError: result.isError ?? false, ...(images.length ? {images} : {})};
+        isError: result.isError ?? false, ...(images.length ? {images} : {}), ...(tool.annotations?.readOnlyHint ? {observedOnly: true as const} : {})};
     } catch (error) {
       return {text: error instanceof z.ZodError ? MCP_INVALID_TEXT + ': ' + zodCause(error) : error instanceof Error ? error.message : 'MCP execution failed', isError: true};
     }

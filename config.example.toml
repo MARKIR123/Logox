@@ -24,6 +24,7 @@ low_watermark_ratio = 0.5
 # summary_model = "your-model-id"
 
 [automa]
+context_signal = "shadow" # off, shadow (record only), or on (also add one tool-result note).
 max_per_dispatch = 16 # Most jobs one Automa call may carry (1-32).
 max_parallel = 4 # Jobs of one dispatch that run at once (1-32); a call or a worker style may set its own.
 max_running = 24 # Workers running at once across the whole session (1-64); the rest queue.
