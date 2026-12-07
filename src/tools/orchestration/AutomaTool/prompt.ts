@@ -1,7 +1,7 @@
 export const AUTOMA_TOOL_NAME = 'Automa';
 export const FINISH_TOOL_NAME = 'Finish';
 
-export const AUTOMA_DESCRIPTION = `Dispatch stateless workers. Each worker starts from your brief, the project rules and the shared context. You get one result per job and own its acceptance.
+export const AUTOMA_DESCRIPTION = `Run stateless workers in parallel. Each starts from your brief, project rules and shared context. Workers never see your conversation, and their raw output never enters your context. You get one result per job and own the decomposition and acceptance.
 
 Dispatch independent slices together for parallelism. A single job can isolate context when you only need distilled findings from about four or more calls or more than 15 KB of raw output, such as a broad search, call-chain trace, log or test-failure triage, dependency reading, or a post-edit test or rendered-page check. Handle shorter or tightly coupled steps yourself. Worker reads do not unlock your edits, so ask for path:start-end evidence and Read only the spans you will Edit.
 
