@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import pngjs from 'pngjs';
 import {createTestApplication as createApplication} from './runtime-fixture.js';
 import {loadConfig} from '../src/config/config.js';
 import {ActorRecovery} from '../src/actors/recovery.js';
@@ -32,8 +33,7 @@ test('多模态视觉能力：read 读取 PNG 等图片返回 Base64 内容块�
   const directory = await mkdtemp(join(tmpdir(), 'logox-vision-test-'));
   try {
     const tools = new Tools(directory);
-    // 写入一个极简合法 PNG 头部
-    const pngBuffer = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+    const pngBuffer = pngjs.PNG.sync.write(new pngjs.PNG({width: 1, height: 1, fill: true}));
     await writeFile(join(directory, 'pelican.png'), pngBuffer);
 
     const context = {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {crc32, deflateSync} from 'node:zlib';
 import {executeRead} from '../src/tools/ReadTool/ReadTool.js';
 import {composeActorSystemPrompt} from '../src/prompts/boundary.js';
 import {ToolRegistry} from '../src/tools/registry.js';
@@ -49,6 +50,34 @@ test('Read default pagination retains line numbering and exposes the remaining r
     assert.doesNotMatch(first.text, /2001: evidence-2001/);
     const last = await executeRead({file_path: path, offset: 2001}, path);
     assert.equal(last.text, '2001: evidence-2001');
+  });
+});
+
+test('Read rejects a PNG with intact chunks and missing pixels, and attaches a complete replacement unchanged', async () => {
+  await fileFixture(async fixturePath => {
+    const path = fixturePath + '.png';
+    const chunk = (kind: string, data: Buffer) => {
+      const length = Buffer.alloc(4), checksum = Buffer.alloc(4);
+      const contents = Buffer.concat([Buffer.from(kind), data]);
+      length.writeUInt32BE(data.length);
+      checksum.writeUInt32BE(crc32(contents));
+      return Buffer.concat([length, contents, checksum]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(2, 0);
+    header.writeUInt32BE(2, 4);
+    header[8] = 8;
+    header[9] = 2;
+    const png = (scanlines: Buffer) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'),
+      chunk('IHDR', header), chunk('IDAT', deflateSync(scanlines)), chunk('IEND', Buffer.alloc(0))]);
+
+    await writeFile(path, png(Buffer.alloc(8)));  // Two filter bytes and the first RGB row.
+    await assert.rejects(executeRead({file_path: path}, path), /Invalid or incomplete PNG image/);
+
+    const complete = png(Buffer.alloc(14));
+    await writeFile(path, complete);
+    const result = await executeRead({file_path: path}, path);
+    assert.deepEqual(result.images, [{data: complete.toString('base64'), mimeType: 'image/png', path}]);
   });
 });
 

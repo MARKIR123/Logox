@@ -4,6 +4,7 @@ import {pathArg, type ToolResult} from '../types.js';
 import {bytesOrMissing, type Snapshots} from '../snapshots.js';
 import {normalizeAliases} from '../aliases.js';
 import {decodeText} from '../file-encoding.js';
+import {hasCompletePngData} from './png-data.js';
 
 const readArgs = z.strictObject({
   file_path: pathArg.describe('The absolute path to the file to read'),
@@ -40,6 +41,9 @@ export async function executeRead(args: ReadArgs, canonicalPath: string, snapsho
   if (mime) {
     snapshots?.observe(canonicalPath, bytes, ownerId, sessionId, null);
     if (bytes.length > 10 * 1024 * 1024) throw new Error('Image exceeds 10 MiB limit');
+    if (ext === '.png' && !await hasCompletePngData(bytes)) {
+      throw new Error('Invalid or incomplete PNG image: ' + args.file_path + '. Regenerate the image before reading it again.');
+    }
     return {
       text: `[Image file: ${args.file_path}, size: ${bytes.length} bytes, format: ${mime}. Visual content presented to model.]`,
       isError: false,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import pngjs from 'pngjs';
 import {automaSchema, normalizeAutomaInput, type AutomaProvider} from '../src/tools/orchestration/AutomaTool/AutomaTool.js';
 import {AUTOMA_DESCRIPTION} from '../src/tools/orchestration/AutomaTool/prompt.js';
 import type {AutomaProfile} from '../src/tools/orchestration/AutomaTool/preset.js';
@@ -14,7 +15,7 @@ import {loadConfig} from '../src/config/config.js';
 import {createTestApplication as createApplication} from './runtime-fixture.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
 
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+const PNG = pngjs.PNG.sync.write(new pngjs.PNG({width: 1, height: 1, fill: true}));
 const profile: AutomaProfile = {name: 'work crew', default_style: 'scout', styles: {scout: {}}};
 const principal = (): ActorContext => ({sessionId: 's', activityId: 'act', ownerId: 'techne', history: [], signal: new AbortController().signal,
   report() {}, say() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};}, async permission() {throw new Error('Unexpected approval');}});
