@@ -18,7 +18,7 @@ import {getToolUI, isVisibleToolMessage} from '../../tools/ui-registry.js';
 import {hiddenFromView, pairSendMessages} from '../../tools/coordination/SendMessageTool/pairing.js';
 import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
-import {bucketRungLength, buildScrollerIndex, type ScrollerActor, type ScrollerEvent, type ScrollerIndex, type ScrollerRound} from './scroller.js';
+import {type ScrollerIndex, type ScrollerRound} from './scroller.js';
 import {inputKind} from '../../runtime/provenance.js';
 import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
 import {estimateText} from '../../context/budget.js';
@@ -118,8 +118,6 @@ interface StagePrefixCheckpoint {
   readonly prefixActivities: ReadonlyMap<string, ActorActivity>;
   readonly hoverIds: ReadonlySet<string>;
   readonly settledRounds: readonly ScrollerRound[];
-  readonly settledMaxDuration: number;
-  readonly settledEvents: readonly ScrollerEvent[];
 }
 const scrollerIndices = new WeakMap<readonly SceneRow[], ScrollerIndex>();
 /** Returns the O(rounds) scroller index built alongside `buildStageRows()` for `rows`, if available. */
@@ -761,31 +759,17 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     endRawIdx: number;
     readonly headerMessageId: string;
     readonly prompt: string;
+    synopsis?: string;
     startAt: number;
     endAt: number;
+    footerDurationMs?: number;
+    finishedAt?: number;
     stepElapsedMs: number;
     readonly activityIds: Set<string>;
-    readonly actors: Map<string, ScrollerActor>;
-    readonly failures: Set<string>;
-    failed: boolean;
-  }
-  interface TailEvent {
-    readonly kind: 'prompt' | 'delivery' | 'failure';
-    readonly rawIdx: number;
-    readonly roundIndex: number;
-    readonly color: string;
-    readonly label?: string;
   }
   const settledRounds = activeCheckpoint?.settledRounds ?? [];
-  const settledMaxDuration = activeCheckpoint?.settledMaxDuration ?? 0;
-  const settledEvents = activeCheckpoint?.settledEvents ?? [];
   const tailRounds: TailRound[] = [];
-  const tailEvents: TailEvent[] = [];
   let activeTailRound: TailRound | undefined;
-  const shortFailureReason = (raw: string): string => {
-    const first = raw.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? '';
-    return clipLine(first.replace(/^Failure reason:\s*/i, '').trim(), 48);
-  };
   const openTailRound = (startRawIdx: number, headerMessageId: string, prompt: string, startAt = 0): TailRound => {
     if (activeTailRound) activeTailRound.endRawIdx = Math.max(activeTailRound.startRawIdx, startRawIdx - 1);
     const created: TailRound = {
@@ -798,9 +782,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       endAt: 0,
       stepElapsedMs: 0,
       activityIds: new Set(),
-      actors: new Map(),
-      failures: new Set(),
-      failed: false,
     };
     tailRounds.push(created);
     activeTailRound = created;
@@ -811,16 +792,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     target.activityIds.add(act.activityId);
     if (act.startedAt && act.startedAt > 0) target.startAt = target.startAt > 0 ? Math.min(target.startAt, act.startedAt) : act.startedAt;
     if (act.finishedAt && act.finishedAt > 0) target.endAt = Math.max(target.endAt, act.finishedAt);
-    if (act.kind === 'actor') {
-      const name = roles[act.ownerId]?.name ?? act.ownerId;
-      if (!target.actors.has(act.ownerId)) target.actors.set(act.ownerId, {id: act.ownerId, name, color: ownerColor(act.ownerId, roles)});
-    }
-    if (act.status === 'failed') {
-      target.failed = true;
-      const reason = shortFailureReason(act.detail) || act.stage || 'Failed';
-      const label = act.kind === 'actor' ? `${roles[act.ownerId]?.name ?? act.ownerId}: ${reason}` : reason;
-      target.failures.add(label);
-    }
     if (isDirector(view) && actorsByRoot.size > 0) {
       const siblings = actorsByRoot.get(act.rootActivityId ?? act.activityId);
       if (siblings) for (const sib of siblings) touchRoundActivity(target, sib);
@@ -830,13 +801,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const activity = activities.get(activityId);
     if (!activity || !['failed', 'cancelled'].includes(activity.status) || isOutageWake(activity) || absorbedFailures.has(activityId)) return;
     builder.pushBlank(activity.status === 'failed' ? palette.error : palette.muted);
-    if (activity.status === 'failed' && activeTailRound) {
-      const reason = shortFailureReason(activity.detail) || activity.stage || 'Request failed';
-      const label = activity.kind === 'actor' ? `${roles[activity.ownerId]?.name ?? activity.ownerId}: ${reason}` : reason;
-      activeTailRound.failed = true;
-      activeTailRound.failures.add(label);
-      tailEvents.push({kind: 'failure', rawIdx: builder.rows.length, roundIndex: activeTailRound.index, color: palette.error, label});
-    }
     if (activity.status === 'cancelled') {
       const detail = activity.detail.trim();
       const label = /director/i.test(detail) ? 'Stopped by Director' : 'Stopped by user';
@@ -1271,6 +1235,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       : roundActivities.every(act => act.status === 'failed') ? 'failed'
       : roundActivities.some(act => act.status === 'cancelled') ? 'cancelled' : 'completed';
     emittedFooters.add(footerKey);
+    if (activeTailRound) {
+      activeTailRound.footerDurationMs = Math.max(0, endAt - startAt);
+      activeTailRound.finishedAt = endAt;
+    }
     pushRoundFooter(r.id, r.who, outcome, startAt, endAt, r.firstMessage);
   };
   const flushRound = () => {
@@ -1353,7 +1321,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     readonly emittedFootersSize: number;
     readonly notesPlaced: number;
     readonly tailRoundsCount: number;
-    readonly tailEventsCount: number;
   } | undefined;
   const startIdx = activeCheckpoint?.splitIdx ?? 0;
   for (let msgIndex = startIdx; msgIndex < messages.length; msgIndex++) {
@@ -1422,12 +1389,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const cardRawIdx = builder.rows.length;
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       for (const task of tasks) touchRoundActivity(roundTarget, task);
-      const actorName = roles[primary.ownerId]?.name ?? primary.ownerId;
-      const actorClr = ownerColor(primary.ownerId, roles);
-      tailEvents.push({kind: 'delivery', rawIdx: cardRawIdx, roundIndex: roundTarget.index, color: actorClr, label: actorName});
-      if (tasks.some(task => task.status === 'failed')) {
-        tailEvents.push({kind: 'failure', rawIdx: cardRawIdx, roundIndex: roundTarget.index, color: palette.error, label: actorName});
-      }
       const isOpenCard = open(anchor);
       const otherTasks = tasks.filter(task => task !== primary).map(task => {
         const waiting = task.status === 'queued' || task.status === 'paused';
@@ -1467,13 +1428,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     if (actor && activity && !seen.has(activity.activityId)) {
       seen.add(activity.activityId);
-      if (!isDirector(view) && activity.status === 'failed') {
-        const failRawIdx = builder.rows.length;
-        const roundTarget = activeTailRound ?? openTailRound(failRawIdx, message.id, '', activity.startedAt ?? message.time ?? 0);
-        touchRoundActivity(roundTarget, activity);
-        const reason = shortFailureReason(activity.detail) || activity.stage || 'Failed';
-        tailEvents.push({kind: 'failure', rawIdx: failRawIdx, roundIndex: roundTarget.index, color: palette.error, label: reason});
-      }
       if (!isDirector(view) && activity.status === 'completed') {
         // In an actor's own thread, completed tasks skip the self-referencing outer Actor card and show the conversation body directly.
       } else {
@@ -1535,7 +1489,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
             emittedFootersSize: emittedFooters.size,
             notesPlaced,
             tailRoundsCount: tailRounds.length,
-            tailEventsCount: tailEvents.length,
           };
         }
         lastUserTime = message.time;
@@ -1549,7 +1502,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           safeText(stripNarration(message.text)).replace(/\s+/g, ' ').trim(),
           message.time ?? 0,
         );
-        tailEvents.push({kind: 'prompt', rawIdx: userRawIdx, roundIndex: created.index, color: palette.accent});
         if (activity) touchRoundActivity(created, activity);
       } else if (activeTailRound && activity) {
         touchRoundActivity(activeTailRound, activity);
@@ -1581,21 +1533,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (roundTarget) {
         if (activity) touchRoundActivity(roundTarget, activity);
         if (message.step) roundTarget.stepElapsedMs += stepElapsed(message.step, Date.now());
-        if (isTimelineError(message)) {
-          const label = message.systemTitle?.trim() || shortFailureReason(message.text) || 'Error';
-          roundTarget.failed = true;
-          roundTarget.failures.add(label);
-          tailEvents.push({kind: 'failure', rawIdx: msgRawIdx, roundIndex: roundTarget.index, color: palette.error, label});
-        } else if (message.kind === 'tool' && message.step?.state === 'failed' && message.step.disposition !== 'skipped') {
-          const toolName = messageToolCall(message)?.name ?? message.step.title ?? 'Tool';
-          const reason = shortFailureReason(message.text);
-          const label = reason && !reason.toLowerCase().startsWith(toolName.toLowerCase()) ? `${toolName}: ${reason}` : (reason || toolName);
-          roundTarget.failed = true;
-          roundTarget.failures.add(label);
-          tailEvents.push({kind: 'failure', rawIdx: msgRawIdx, roundIndex: roundTarget.index, color: palette.error, label});
-        } else if (!isDirector(view) && message.role === 'assistant' && !message.kind && stripNarration(message.text).trim()) {
-          const actorName = roles[message.ownerId]?.name ?? message.ownerId;
-          tailEvents.push({kind: 'delivery', rawIdx: msgRawIdx, roundIndex: roundTarget.index, color: ownerColor(message.ownerId, roles), label: actorName});
+        if (message.role === 'assistant' && !message.kind && (!actor || !isDirector(view))) {
+          const parsedSyn = parseSynopsis(stripNarration(message.text)).synopsis;
+          if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
         }
       }
       body(message);
@@ -1615,6 +1555,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (['failed', 'cancelled'].includes(activity.status) && !isOutageWake(activity) && activity.finishedAt && !emittedFooters.has(activity.activityId)) {
         const startAt = lastUserTime && lastUserTime > 0 ? lastUserTime : activity.startedAt ?? activity.finishedAt;
         emittedFooters.add(activity.activityId);
+        if (activeTailRound) {
+          activeTailRound.footerDurationMs = Math.max(0, activity.finishedAt - startAt);
+          activeTailRound.finishedAt = activity.finishedAt;
+        }
         pushRoundFooter(activity.activityId, activity.ownerId, activity.status as 'failed' | 'cancelled', startAt, activity.finishedAt);
       }
     }
@@ -1650,48 +1594,28 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     return Math.max(0, Math.min(Math.max(0, result.length - 1), prefixBase + rawIdx + extra - lead));
   };
-  const finalizedTailRounds: Omit<ScrollerRound, 'rungLength'>[] = tailRounds.map((r, idx) => {
+  const finalizedTailRounds: ScrollerRound[] = tailRounds.map((r, idx) => {
     const startRow = mapRawIdx(r.startRawIdx);
     const endRow = idx === tailRounds.length - 1
       ? Math.max(startRow, result.length - 1)
       : Math.max(startRow, mapRawIdx(r.endRawIdx));
-    const durationMs = r.endAt > r.startAt && r.startAt > 0 ? r.endAt - r.startAt : r.stepElapsedMs;
-    const rawFailures = [...r.failures];
-    const failures = rawFailures.filter(item => !rawFailures.some(other => other !== item && other.endsWith(': ' + item)));
+    const durationMs = r.footerDurationMs ?? (r.endAt > r.startAt && r.startAt > 0 ? r.endAt - r.startAt : r.stepElapsedMs);
+    const finishedAt = r.finishedAt ?? (r.endAt > 0 ? r.endAt : undefined);
     return {
       index: r.index,
       startRow,
       endRow,
       headerMessageId: r.headerMessageId,
       prompt: r.prompt,
+      ...(r.synopsis ? {synopsis: r.synopsis} : {}),
       durationMs,
-      actors: [...r.actors.values()],
-      failures,
-      failed: r.failed,
+      ...(finishedAt ? {finishedAt} : {}),
     };
   });
-  let maxDuration = settledMaxDuration;
-  for (let i = 0; i < finalizedTailRounds.length; i++) {
-    const dur = finalizedTailRounds[i]!.durationMs;
-    if (dur > maxDuration) maxDuration = dur;
-  }
-  const finalizedTailEvents: ScrollerEvent[] = tailEvents.map(ev => ({
-    kind: ev.kind,
-    row: mapRawIdx(ev.rawIdx),
-    roundIndex: ev.roundIndex,
-    color: ev.color,
-    ...(ev.label ? {label: ev.label} : {}),
-  }));
-  const allScrollerEvents = settledEvents.length ? settledEvents.concat(finalizedTailEvents) : finalizedTailEvents;
-  let scrollerIndex: ScrollerIndex;
-  if (settledRounds.length > 0 && maxDuration === settledMaxDuration) {
-    // Fast path: settled rung lengths stay valid, so reuse immutable prefix rounds without cloning them.
-    const tailWithRungs: ScrollerRound[] = finalizedTailRounds.map(r => ({...r, rungLength: bucketRungLength(r.durationMs, maxDuration)}));
-    scrollerIndex = {totalRows: result.length, rounds: settledRounds.concat(tailWithRungs), events: allScrollerEvents};
-  } else {
-    const allRawRounds = settledRounds.length ? settledRounds.concat(finalizedTailRounds as ScrollerRound[]) : finalizedTailRounds;
-    scrollerIndex = buildScrollerIndex(allRawRounds, allScrollerEvents, result.length);
-  }
+  const scrollerIndex: ScrollerIndex = {
+    totalRows: result.length,
+    rounds: settledRounds.length ? settledRounds.concat(finalizedTailRounds) : finalizedTailRounds,
+  };
   scrollerIndices.set(result, scrollerIndex);
   let nextCheckpoint: StagePrefixCheckpoint | undefined = activeCheckpoint;
   if (latestBoundary) {
@@ -1713,8 +1637,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }
       const cpRows = result.slice(0, prefixEnd);
       const cpRounds = scrollerIndex.rounds.slice(0, settledRounds.length + latestBoundary.tailRoundsCount);
-      let cpMaxDur = 0;
-      for (let i = 0; i < cpRounds.length; i++) if (cpRounds[i]!.durationMs > cpMaxDur) cpMaxDur = cpRounds[i]!.durationMs;
       nextCheckpoint = {
         splitIdx: latestBoundary.splitIdx,
         rows: cpRows,
@@ -1726,8 +1648,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           ? collectHoverIds(cpRows.slice(activeCheckpoint.rows.length), new Set(activeCheckpoint.hoverIds))
           : collectHoverIds(cpRows),
         settledRounds: cpRounds,
-        settledMaxDuration: cpMaxDur,
-        settledEvents: allScrollerEvents.slice(0, settledEvents.length + latestBoundary.tailEventsCount),
       };
     }
   }

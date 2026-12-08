@@ -5,7 +5,7 @@ import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import type {ActorId} from '../../actors/ensemble.js';
 import {findLatestActorRowIndex} from '../timeline/actor-location.js';
 import {actionAt, hoveredCardAt, type SceneRow} from '../timeline/scene.js';
-import {SCROLLER_GAP, SCROLLER_RESERVE, scrollerHitAt, thumbYToStart, trackYToStart} from '../timeline/scroller.js';
+import {SCROLLER_GAP, scrollerHitAt, scrollerPreviewAt, thumbYToStart, trackYToStart} from '../timeline/scroller.js';
 import {clickTimeline} from '../timeline/timeline-click.js';
 import {contentPoint} from '../timeline/selection.js';
 import {viewport} from '../timeline/viewport.js';
@@ -158,7 +158,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       if (event.action === 'press' && event.button === 0) setComposerBlurred(true);
       return;
     }
-    const overScroller = scrollerReserve > 0 && scrollerHeight > 0 && timelineHeight > 0 && !gesture.current && !inputDrag.current && !statusSelectionRef.current?.active &&
+    const scrollerActive = scrollerReserve > 0 && scrollerHeight > 0 && timelineHeight > 0 && !gesture.current && !inputDrag.current && !statusSelectionRef.current?.active;
+    const overScroller = scrollerActive &&
       event.y >= 0 && event.y < scrollerHeight && event.x >= scrollerX + SCROLLER_GAP && event.x < scrollerX + scrollerReserve;
     if (overScroller) {
       if (event.action === 'wheel_up' || event.action === 'wheel_down') {
@@ -179,8 +180,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         setComposerBlurred(true);
         if (focus === 'plan') setFocus('input');
         const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
-        const expanded = scrollerReserve >= SCROLLER_RESERVE && scrollerHoverRef.current.hovered;
-        const hit = scrollerHitAt(scrollerIndex(messageRows), current.start, scrollerHeight, event.y, expanded, timelineHeight);
+        const hit = scrollerHitAt(scrollerIndex(messageRows), current.start, scrollerHeight, event.y, timelineHeight);
         scrollerHoverRef.current = {hovered: true, y: event.y};
         scrollerDragRef.current = {
           startY: event.y,
@@ -193,6 +193,46 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         return;
       }
       if (event.action === 'drag' || event.action === 'release') return;
+    } else if (scrollerActive && scrollerHoverRef.current.hovered && scrollerHoverRef.current.y !== null) {
+      // Keep the preview card open while moving across the 1-col gap or hovering the card; clicking anywhere on the card jumps to that round.
+      const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
+      const preview = scrollerPreviewAt({
+        index: scrollerIndex(messageRows),
+        start: current.start,
+        height: scrollerHeight,
+        viewportHeight: timelineHeight,
+        scrollerX,
+        hoverY: scrollerHoverRef.current.y,
+      });
+      if (preview) {
+        const {overlay, round} = preview;
+        const inCardY = event.y >= overlay.y && event.y < overlay.y + overlay.lines.length;
+        const inCard = inCardY && event.x >= overlay.x && event.x < overlay.x + overlay.width;
+        const inBridge = inCardY && event.x >= overlay.x + overlay.width && event.x < scrollerX + SCROLLER_GAP;
+        if (inCard) {
+          if (event.action === 'wheel_up' || event.action === 'wheel_down') {
+            scroll(event.action === 'wheel_up' ? -3 : 3);
+            return;
+          }
+          if (event.action === 'move') {
+            if (hoveredFoldIdRef.current !== null) {hoveredFoldIdRef.current = null; setHoveredFoldId(null);}
+            return;
+          }
+          if (event.action === 'press' && event.button === 0) {
+            stopEdgeScroll();
+            clearSelection();
+            setComposerBlurred(true);
+            if (focus === 'plan') setFocus('input');
+            scrollerHoverRef.current = {hovered: false, y: null};
+            if (round.headerMessageId) setAnchor({messageId: round.headerMessageId, line: 0, screenOffset: 0});
+            else scrollToStart(round.startRow);
+            return;
+          }
+          if (event.action === 'drag' || event.action === 'release') return;
+        }
+        if (inBridge && event.action === 'move') return;
+      }
+      if (event.action === 'move') clearScrollerHover();
     } else if (event.action === 'move') {
       clearScrollerHover();
     }
