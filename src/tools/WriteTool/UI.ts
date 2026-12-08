@@ -31,7 +31,7 @@ export function writeView(args: Record<string, unknown>, width?: number): ToolVi
   const label = `${count} line${count === 1 ? '' : 's'}`;
   return {
     ...(count || record?.existed === false ? {summary: [summaryPiece(record && !record.existed ? (count ? `new file · ${label}` : 'new file') : label)]} : {}),
-    body: {lines: codeLines(rows, 1, path), empty: 'Empty file'},
+    body: {lines: () => codeLines(rows, 1, path), empty: 'Empty file'},
   };
 }
 

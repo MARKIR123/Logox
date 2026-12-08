@@ -38,6 +38,25 @@ function editPatch(path: string, oldText: string, newText: string): {hunks: Retu
   return {hunks: patch.hunks, offset};
 }
 
+function editStats(args: Record<string, unknown>): DiffStats {
+  const path = String(args.file_path ?? args.path ?? '');
+  const oldText = typeof args.old_string === 'string' ? args.old_string : typeof args.old_text === 'string' ? args.old_text : '';
+  const newText = typeof args.new_string === 'string' ? args.new_string : typeof args.new_text === 'string' ? args.new_text : '';
+  if (oldText === newText) return {added: 0, removed: 0};
+  const name = path || 'file';
+  const patch = structuredPatch(name, name, oldText, newText, '', '', {context: 0});
+  let added = 0, removed = 0;
+  for (const hunk of patch.hunks) {
+    for (const raw of hunk.lines) {
+      if (raw.startsWith('\\')) continue;
+      const sigil = raw[0]!;
+      if (sigil === '-') removed++;
+      else if (sigil === '+') added++;
+    }
+  }
+  return {added, removed};
+}
+
 function editDiff(args: Record<string, unknown>, width?: number): {lines: ToolLine[]; stats: DiffStats} {
   const path = String(args.file_path ?? args.path ?? '');
   const oldText = typeof args.old_string === 'string' ? args.old_string : typeof args.old_text === 'string' ? args.old_text : '';
@@ -46,12 +65,12 @@ function editDiff(args: Record<string, unknown>, width?: number): {lines: ToolLi
   return diffLines(hunks, offset, width);
 }
 
-/** Edit card view: numbered diff hunks separated by `⋯`, `added 3 · removed 1`. */
+/** Edit card view: numbered diff hunks separated by `⋯`, `added 3 · removed 1`. Body diff and disk context lookup are deferred until expanded. */
 export function editView(args: Record<string, unknown>, width?: number): ToolView {
-  const {lines, stats} = editDiff(args, width);
+  const stats = editStats(args);
   return {
     summary: diffSummary(stats),
-    body: {lines, empty: 'No changes'},
+    body: {lines: () => editDiff(args, width).lines, empty: 'No changes'},
   };
 }
 
@@ -89,30 +108,41 @@ export function renderEditRun(context: Omit<ToolRenderContext, 'call'>, run: rea
   const merged: Message = {...first, step, ...(failedAt >= 0 ? {text: run[failedAt]!.text} : {})};
   const args = calls.map(item => item ? callArgs(item) : {});
   renderToolCard({...context, message: merged, call}, {title: cardTitle({...context, message: first, call}, call) + ` ×${run.length}`, handlesFailure: true, view: () => {
-    const lines: ToolLine[] = [];
     const stats = {added: 0, removed: 0};
-    run.forEach((item, index) => {
-      if (item.step?.state === 'failed' || item.step?.state === 'cancelled' || item.step?.disposition) return;
-      const part = calls[index]!.name.toLowerCase() === 'write' ? writeDiff(args[index]!, context.builder.width) : editDiff(args[index]!, context.builder.width);
-      if (!part || !part.lines.length) return;
-      if (lines.length) lines.push({separator: true, segments: [{text: '    ⋯', color: faintColor()}]});
-      lines.push(...part.lines); stats.added += part.stats.added; stats.removed += part.stats.removed;
-    });
+    for (let index = 0; index < run.length; index++) {
+      const item = run[index]!;
+      if (item.step?.state === 'failed' || item.step?.state === 'cancelled' || item.step?.disposition) continue;
+      const partStats = calls[index]!.name.toLowerCase() === 'write'
+        ? writeDiff(args[index]!, context.builder.width)?.stats
+        : editStats(args[index]!);
+      if (!partStats || (!partStats.added && !partStats.removed)) continue;
+      stats.added += partStats.added; stats.removed += partStats.removed;
+    }
     const failedStep = failedAt >= 0 ? run[failedAt]!.step : undefined;
     const failure = failedAt >= 0 ? failureView(resultText(run[failedAt]!), {state: failedStep?.state, disposition: failedStep?.disposition}) : undefined;
     const diff = diffSummary(stats);
     const join = (head: readonly import('../../tui/timeline/scene.js').SceneSegment[] | undefined) =>
       [...(head ?? []), ...(head?.length && diff.length ? [{text: ' · ', color: palette.muted, separator: true as const}] : []), ...diff];
-    const failureLines = failure?.body?.lines ? (typeof failure.body.lines === 'function' ? failure.body.lines(context.builder.width) : failure.body.lines)
-      : failedAt >= 0 ? [{prose: resultText(run[failedAt]!).trim(), color: failure?.markColor ?? palette.error}] : [];
-    const bodyLines: ToolLine[] = [...(lines.length && failureLines.length ? [...failureLines, {separator: true, segments: [{text: '    ⋯', color: faintColor()}]}, ...lines] : lines.length ? lines : failureLines)];
+    const buildBodyLines = (): readonly ToolLine[] => {
+      const lines: ToolLine[] = [];
+      run.forEach((item, index) => {
+        if (item.step?.state === 'failed' || item.step?.state === 'cancelled' || item.step?.disposition) return;
+        const part = calls[index]!.name.toLowerCase() === 'write' ? writeDiff(args[index]!, context.builder.width) : editDiff(args[index]!, context.builder.width);
+        if (!part || !part.lines.length) return;
+        if (lines.length) lines.push({separator: true, segments: [{text: '    ⋯', color: faintColor()}]});
+        lines.push(...part.lines);
+      });
+      const failureLines = failure?.body?.lines ? (typeof failure.body.lines === 'function' ? failure.body.lines(context.builder.width) : failure.body.lines)
+        : failedAt >= 0 ? [{prose: resultText(run[failedAt]!).trim(), color: failure?.markColor ?? palette.error}] : [];
+      return [...(lines.length && failureLines.length ? [...failureLines, {separator: true, segments: [{text: '    ⋯', color: faintColor()}]}, ...lines] : lines.length ? lines : failureLines)];
+    };
     const expandedHead = failure ? (failure.expandedSummary ?? [{text: failedStep?.state === 'cancelled' ? 'Stopped' : failedStep?.disposition === 'denied' ? 'Denied' : 'Error', color: failure.markColor ?? palette.error}]) : undefined;
     return {
       summary: join(failure?.summary),
       ...(expandedHead ? {expandedSummary: join(expandedHead)} : {}),
       ...(failure?.markColor ? {markColor: failure.markColor} : {}),
       ...(failure?.quietFault ? {quietFault: true} : {}),
-      body: {lines: bodyLines, empty: 'No changes'},
+      body: {lines: buildBodyLines, empty: 'No changes'},
     };
   }});
 }

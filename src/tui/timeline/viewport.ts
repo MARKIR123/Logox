@@ -1,10 +1,9 @@
 import wrapAnsi from 'wrap-ansi';
-import stringWidth from 'string-width';
 import type {Message} from '../../runtime/contracts.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {ownerColor, ownerHeader} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
-import {safeText} from '../terminal/text.js';
+import {displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import type {SourceCell} from './markdown.js';
 import {railColumns, visibleText, type ContentCell} from './selection.js';
 import {isVisibleToolMessage} from '../../tools/ui-registry.js';

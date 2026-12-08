@@ -1,5 +1,4 @@
 import {performance} from 'node:perf_hooks';
-import stringWidth from 'string-width';
 import {perf} from '../../runtime/perf.js';
 import type {SceneRow, SceneSegment} from '../timeline/scene.js';
 import {palette} from '../appearance/theme.js';
@@ -9,7 +8,7 @@ import {decorateRow, presentedSegments, railCell} from '../timeline/row-presenta
 import {glowStep, type GlowState} from '../timeline/timeline-overlay.js';
 import {subscribeTerminalFocus, terminalFocus} from './focus.js';
 import {rowSelectionBounds, type Row, type SelectionRange} from '../timeline/viewport.js';
-import {formatClock} from './text.js';
+import {displayWidth as stringWidth, formatClock} from './text.js';
 import {IMAGE_DEBUG, debugLog, imageGraphics, type EncodeSpec} from './image-graphics.js';
 
 /** A picture drawn as Sixel pixels over cells: `x`, `y` are screen cells, `id` names the picture, `spec` what to encode. */

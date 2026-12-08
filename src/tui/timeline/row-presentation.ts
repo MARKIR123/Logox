@@ -1,4 +1,4 @@
-import stringWidth from 'string-width';
+import {displayWidth as stringWidth} from '../terminal/text.js';
 import type {Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import {stepIcon, thinkingDuration, stepStatus, subtitleClock, swarmElapsed} from '../appearance/animation.js';

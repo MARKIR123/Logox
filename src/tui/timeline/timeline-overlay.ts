@@ -3,11 +3,10 @@
 // top that pins the message that started the exchange being read, shown while that message is above the viewport).
 // Both are built from the viewport after the fact: the overlay rows replace rows of the visible slice, carry `hits` and a `hover` id
 // for the mouse router, and a `glow` the terminal plane eases on hover. Selection, copy and scrolling keep reading the real rows.
-import stringWidth from 'string-width';
 import type {MutableRefObject} from 'react';
 import {canvasBg, mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
-import {safeText} from '../terminal/text.js';
+import {displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {railCell, rowSegments} from './row-presentation.js';
 import type {SceneAction, SceneRow, SceneSegment} from './scene.js';
 import {viewport, type Anchor, type Row} from './viewport.js';

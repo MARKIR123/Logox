@@ -1,4 +1,4 @@
-import stringWidth from 'string-width';
+import {displayWidth as stringWidth} from '../terminal/text.js';
 import type {MarkdownLine, MarkdownStyle, SourceCell} from './markdown.js';
 
 export interface TableInputLine {readonly raw: string; readonly offset: number}

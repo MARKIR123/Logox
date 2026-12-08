@@ -1,8 +1,7 @@
-import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
 import {formatElapsed} from '../appearance/animation.js';
 import type {ActivityVerbs} from '../appearance/actor-style.js';
-import {clipLine} from '../terminal/text.js';
+import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import type {Message, Step} from '../../runtime/contracts.js';
 import type {ToolGroup, ToolGroupCategory} from './tool-groups.js';
 import {insetFrame, patchRow, type createBuilder, type FrameWrap, type SceneRow, type SceneSegment} from './scene.js';

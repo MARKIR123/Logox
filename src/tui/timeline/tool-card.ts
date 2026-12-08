@@ -1,9 +1,8 @@
-import stringWidth from 'string-width';
 import type {Message, Step} from '../../runtime/contracts.js';
 import type {ToolFrame, ToolRenderContext} from '../../tools/ui-types.js';
 import {palette} from '../appearance/theme.js';
 import {faintColor} from '../appearance/colors.js';
-import {clipLine} from '../terminal/text.js';
+import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import type {ToolCall} from '../../runtime/messages.js';
 import {baseCardTitle} from '../../tools/ui-format.js';
 import {patchRow, type createBuilder, type SceneAction, type SceneSegment} from './scene.js';

@@ -1,5 +1,4 @@
-import stringWidth from 'string-width';
-import {safeText} from '../terminal/text.js';
+import {displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {layoutTable, type TableInputLine} from './markdown-table.js';
 
 export interface MarkdownStyle {readonly bold?: boolean; readonly italic?: boolean; readonly code?: boolean; readonly muted?: boolean}
@@ -16,18 +15,8 @@ export interface MarkdownLine {
   readonly noSelect?: boolean;
 }
 const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
-const glyphWidths = new Map<string, number>();
 function glyphWidth(glyph: string): number {
-  if (glyph.length === 1) {
-    const code = glyph.charCodeAt(0);
-    if (code >= 0x20 && code <= 0x7e) return 1;
-  }
-  const known = glyphWidths.get(glyph);
-  if (known !== undefined) return known;
-  const width = stringWidth(glyph);
-  if (glyphWidths.size >= 4096) glyphWidths.clear();
-  glyphWidths.set(glyph, width);
-  return width;
+  return stringWidth(glyph);
 }
 
 // Only complete inline delimiters are interpreted. An unfinished streaming tail stays readable.

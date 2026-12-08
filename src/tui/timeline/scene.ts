@@ -1,11 +1,10 @@
 import {isDirector} from '../../runtime/director-id.js';
 import type {Step} from '../../runtime/contracts.js';
 import wrapAnsi from 'wrap-ansi';
-import stringWidth from 'string-width';
 import {expandedTint, faintColor, quietRail, windowAccent} from '../appearance/colors.js';
 import {clipSegments} from './tool-card.js';
 import {palette} from '../appearance/theme.js';
-import {clipLine, safeText} from '../terminal/text.js';
+import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {userLabel} from '../../config/user-profile.js';
 import {ownerColor, ownerHeader, ownerStyle, type ActorStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {cast} from '../../actors/ensemble.js';
@@ -228,7 +227,6 @@ export function insetRailFrame(parent: FrameWrap, railColor: string, bg?: string
 }
 
 const segmenter = new Intl.Segmenter('zh', {granularity: 'grapheme'});
-const glyphWidths = new Map<string, number>();
 function isPrintableAscii(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
@@ -237,20 +235,9 @@ function isPrintableAscii(text: string): boolean {
   return true;
 }
 function glyphWidth(glyph: string): number {
-  if (glyph.length === 1) {
-    const code = glyph.charCodeAt(0);
-    if (code >= 0x20 && code <= 0x7e) return 1;
-  }
-  const known = glyphWidths.get(glyph);
-  if (known !== undefined) return known;
-  const width = stringWidth(glyph);
-  if (glyphWidths.size >= 4096) glyphWidths.clear();
-  glyphWidths.set(glyph, width);
-  return width;
+  return stringWidth(glyph);
 }
 function textWidth(text: string): number {
-  if (!text) return 0;
-  if (isPrintableAscii(text)) return text.length;
   return stringWidth(text);
 }
 
@@ -259,26 +246,34 @@ function wrapSegments(segments: readonly SceneSegment[], width: number): SceneSe
   const lines: SceneSegment[][] = [[]];
   let used = 0;
   const pushMerged = (line: SceneSegment[], segment: SceneSegment, text: string, selectionOffset: number) => {
-    const last = line.at(-1);
+    const last = line.length > 0 ? line[line.length - 1] : undefined;
     if (last && last.color === segment.color && last.bg === segment.bg && last.bold === segment.bold && last.italic === segment.italic && last.underline === segment.underline && last.separator === segment.separator && last.selectionKey === segment.selectionKey) {
-      line[line.length - 1] = {...last, text: last.text + text};
+      (last as {text: string}).text += text;
     } else line.push({...segment, text, selectionOffset});
   };
   for (const segment of segments) {
     const clean = safeText(segment.text);
     if (!clean) continue;
     let offset = segment.selectionOffset ?? 0;
-    if (isPrintableAscii(clean)) {
-      let pos = 0;
-      while (pos < clean.length) {
-        if (used >= width && used > 0) {lines.push([]); used = 0;}
-        const room = Math.max(1, width - used);
-        const take = Math.min(room, clean.length - pos);
-        pushMerged(lines.at(-1)!, segment, clean.slice(pos, pos + take), offset + pos);
-        used += take;
-        pos += take;
+    if (!clean.includes('\n')) {
+      const segWidth = stringWidth(clean);
+      if (used + segWidth <= width) {
+        pushMerged(lines[lines.length - 1]!, segment, clean, offset);
+        used += segWidth;
+        continue;
       }
-      continue;
+      if (isPrintableAscii(clean)) {
+        let pos = 0;
+        while (pos < clean.length) {
+          if (used >= width && used > 0) {lines.push([]); used = 0;}
+          const room = Math.max(1, width - used);
+          const take = Math.min(room, clean.length - pos);
+          pushMerged(lines[lines.length - 1]!, segment, clean.slice(pos, pos + take), offset + pos);
+          used += take;
+          pos += take;
+        }
+        continue;
+      }
     }
     for (const {segment: part} of segmenter.segment(clean)) {
       if (part === '\n') {
@@ -290,7 +285,7 @@ function wrapSegments(segments: readonly SceneSegment[], width: number): SceneSe
       if (used > 0 && used + partWidth > width) {
         lines.push([]); used = 0;
       }
-      pushMerged(lines.at(-1)!, segment, part, offset);
+      pushMerged(lines[lines.length - 1]!, segment, part, offset);
       offset += part.length;
       used += partWidth;
     }

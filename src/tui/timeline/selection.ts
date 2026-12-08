@@ -1,4 +1,4 @@
-import stringWidth from 'string-width';
+import {displayWidth as stringWidth} from '../terminal/text.js';
 import {type Row, type SelectionRange} from './viewport.js';
 
 export interface ContentCell {readonly column: number; readonly width: number; readonly key: string; readonly offset: number}
