@@ -9,7 +9,7 @@ import {
   SCROLLER_TRACK_GLYPH, buildPreviewCard, buildScrollerIndex, createPlaneScroller, currentRoundIndex,
   lensLayout, lensThumbRange, nodesByRow, openScrollerLens, paintScroller, reflowSynopsis, restingLayout,
   restingThumbColor, restingTrackColor, roundMetaLine, rowToTrackY, scrollerHitAt, scrollerNeedsLens,
-  scrollerPreviewAt, scrollerReserveWidth, stepScrollerLens, thumbRange, thumbYToStart,
+  scrollerPreviewAt, scrollerReserveWidth, stepScrollerLens, thumbRange, thumbYToStart, wheelScrollerLens,
   type ScrollerRound,
 } from '../src/tui/timeline/scroller.js';
 import {formatElapsed, formatFinishTime, roundFooterText} from '../src/tui/appearance/animation.js';
@@ -794,58 +794,68 @@ test('dense hover magnifier lens: 7 one-round rows, constant height, only hovere
   assert.match(segText(paintedMid.overlay!.lines[0]!), new RegExp(`Round ${midLens.focusRound + 1}`), 'preview card matches focused round');
 
   // Stepping one row at a time from y=10 to y=19:
-  // - y=11, 12, 13 are still inside the lens (rows 7..13, including its bottom row 13), so the lens does NOT move and focus steps +1 round per row (33, 34, 35).
-  // - Going PAST the bottom edge (y=14..19) slides the lens 1 row and 1 round per row so focus advances strictly +1 round per row with zero skipped rounds!
+  // - Inside the lens (y=11, 12, 13 — including its bottom row 13): lens stays put and focus steps strictly +1 round per row (33, 34, 35).
+  // - Past the bottom edge (y=14..19): lens slides 1 row per step and distributes remaining rounds proportionally so motion is monotonic and y=19 reaches Round 60 (index 59)!
   let cur = midLens;
-  const visitedDown: number[] = [cur.focusRound];
+  const downRounds: number[] = [cur.focusRound];
   for (let y = 11; y <= 19; y++) {
     const next = stepScrollerLens(cur, index, height, y)!;
     assert.equal(next.focusY, y);
-    assert.equal(next.focusRound, cur.focusRound + 1, `stepping y=${y - 1}->${y} advances strictly +1 round (no skip)`);
     if (y <= 13) {
       assert.equal(next.lensTop, midLens.lensTop, `y=${y} is still inside lens 7..13 so lensTop stays put`);
       assert.equal(next.lensFirstRound, midLens.lensFirstRound, `y=${y} is still inside lens so lensFirstRound stays put`);
+      assert.equal(next.focusRound, cur.focusRound + 1, `inside lens y=${y - 1}->${y} steps strictly +1 round`);
     } else {
       assert.equal(next.lensTop, midLens.lensTop + (y - 13), `y=${y} past bottom edge slides lensTop by +1`);
-      assert.equal(next.lensFirstRound, midLens.lensFirstRound + (y - 13), `y=${y} past bottom edge slides lensFirstRound by +1`);
+      assert.ok(next.focusRound > cur.focusRound, `past bottom edge y=${y - 1}->${y} advances monotonically (${cur.focusRound} -> ${next.focusRound})`);
     }
     cur = next;
-    visitedDown.push(cur.focusRound);
+    downRounds.push(cur.focusRound);
   }
-  assert.deepEqual(
-    visitedDown,
-    Array.from({length: 10}, (_, k) => midLens.focusRound + k),
-    'y=10..19 visits 10 consecutive rounds with zero skipped rounds',
-  );
+  assert.equal(cur.focusRound, count - 1, 'stepping y=10..19 reaches the last round (Round 60) at y=19');
   const step3 = stepScrollerLens(stepScrollerLens(stepScrollerLens(midLens, index, height, 11), index, height, 12), index, height, 13)!;
   const step4 = stepScrollerLens(step3, index, height, 14)!;
   assert.equal(step3.focusRound, midLens.focusRound + 3, 'moving 3 rows down to y=13 focuses exactly +3 rounds (Round 35)');
-  assert.equal(step4.focusRound, midLens.focusRound + 4, 'moving past bottom edge to y=14 slides lens and focuses +4 rounds (Round 36)');
+  assert.ok(step4.lensTop === midLens.lensTop + 1 && step4.focusRound > step3.focusRound, 'moving past bottom edge to y=14 slides lens down and advances focus');
 
-  // Stepping upward from y=10 to y=0: stays inside lens through y=7 (top row), then slides 1 row / 1 round per row with zero skips.
+  // Stepping upward one row at a time from y=10 to y=0:
+  // - Inside the lens (y=9, 8, 7 — including its top row 7): lens stays put and focus steps strictly -1 round per row.
+  // - Past the top edge (y=6..0): lens slides proportionally so motion is monotonic and y=0 reaches Round 1 (index 0)!
   let curUp = midLens;
   for (let y = 9; y >= 0; y--) {
     const next = stepScrollerLens(curUp, index, height, y)!;
-    assert.equal(next.focusRound, curUp.focusRound - 1, `stepping up y=${y + 1}->${y} moves strictly -1 round (no skip)`);
-    if (y >= 7) assert.equal(next.lensTop, midLens.lensTop, `y=${y} still inside lens so lens stays put`);
-    else assert.equal(next.lensTop, y, `y=${y} past top edge slides lensTop to ${y}`);
+    assert.equal(next.focusY, y);
+    if (y >= 7) {
+      assert.equal(next.lensTop, midLens.lensTop, `y=${y} still inside lens so lens stays put`);
+      assert.equal(next.focusRound, curUp.focusRound - 1, `inside lens y=${y + 1}->${y} steps strictly -1 round`);
+    } else {
+      assert.equal(next.lensTop, y, `y=${y} past top edge slides lensTop to ${y}`);
+      assert.ok(next.focusRound < curUp.focusRound, `past top edge y=${y + 1}->${y} moves monotonically toward Round 1`);
+    }
     curUp = next;
   }
+  assert.equal(curUp.focusRound, 0, 'stepping y=10..0 reaches the first round (Round 1) at y=0');
 
-  // Every round 0..59 is reachable by entering along the track (y = 0..19) and stepping inside the lens.
-  const reachable = new Set<number>();
-  for (let y = 0; y < height; y++) {
-    const entry = openScrollerLens(index, height, y)!;
-    for (let k = 0; k < entry.lensSize; k++) {
-      const roundIdx = entry.lensFirstRound + k;
-      reachable.add(roundIdx);
-      const hit = scrollerHitAt(index, 0, height, entry.lensTop + k, height, entry);
-      assert.equal(hit.round?.index, roundIdx);
-    }
+  // Mouse wheel stepping reaches EVERY single round 1..60 strictly one by one (both directions).
+  let wheelCur = openScrollerLens(index, height, 0)!;
+  assert.equal(wheelCur.focusRound, 0);
+  const wheelForward: number[] = [wheelCur.focusRound];
+  for (let i = 1; i < count; i++) {
+    wheelCur = wheelScrollerLens(wheelCur, index, height, wheelCur.focusY, 1)!;
+    assert.equal(wheelCur.focusRound, i, `wheel down notch ${i} lands strictly on round ${i + 1}`);
+    assert.equal(wheelCur.lensFirstRound + (wheelCur.focusY - wheelCur.lensTop), i, 'wheel lens coordinates stay consistent');
+    wheelForward.push(wheelCur.focusRound);
   }
-  assert.equal(openScrollerLens(index, height, 0)!.focusRound, 0, 'entering at top row focuses Round 0');
-  assert.equal(openScrollerLens(index, height, height - 1)!.focusRound, count - 1, 'entering at bottom row focuses Round 59');
-  assert.equal(reachable.size, count, 'every single round 0..59 is reachable across the track');
+  assert.equal(wheelForward.length, count);
+  assert.equal(wheelCur.focusRound, count - 1);
+  // Wheel back up from Round 60 to Round 1 one by one.
+  for (let i = count - 2; i >= 0; i--) {
+    wheelCur = wheelScrollerLens(wheelCur, index, height, wheelCur.focusY, -1)!;
+    assert.equal(wheelCur.focusRound, i, `wheel up notch lands strictly on round ${i + 1}`);
+  }
+  assert.equal(wheelCur.focusRound, 0);
+  // Wheel on sparse sessions (no lens) returns undefined so normal timeline scroll applies.
+  assert.equal(wheelScrollerLens(undefined, buildDenseRounds(8, 12), 24, 5, 1), undefined);
 
   // Viewport segment recomputed in lens coordinates:
   const onFocusThumb = lensThumbRange(index, index.rounds[midLens.focusRound]!.startRow, height, 10, midLens);
@@ -898,8 +908,15 @@ test('dense 60-round session in the app: resting density rule, hover lens, card 
     assert.ok(nextMatch, 'preview card stays open moving inside lens');
     assert.equal(Number(nextMatch![1]), midRoundNum + 1, 'moving 1 row inside lens moves focus strictly +1 round');
 
+    // Mouse wheel down while hovering dense scroller steps focus strictly +1 round per notch!
+    await ui.mouse(65, trackX, midY + 1);
+    await ui.settle(120);
+    const wheelMatch = ui.output.lines.join('\n').match(/╭─ Round (\d+) ─+╮/);
+    assert.ok(wheelMatch, 'preview card updates on wheel notch');
+    assert.equal(Number(wheelMatch![1]), midRoundNum + 2, 'wheel down notch steps dense focus strictly +1 round');
+
     // Click anywhere on the preview card -> jumps timeline directly to that focused round!
-    const targetRoundNum = Number(nextMatch![1]);
+    const targetRoundNum = Number(wheelMatch![1]);
     const cardTopRow = ui.output.lines.findIndex(line => line.includes(`╭─ Round ${targetRoundNum}`));
     const cardLeftCol = ui.output.lines[cardTopRow]!.indexOf(`╭─ Round ${targetRoundNum}`);
     await ui.mouse(35, cardLeftCol + 4, cardTopRow + 1);

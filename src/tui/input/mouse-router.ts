@@ -5,7 +5,7 @@ import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import type {ActorId} from '../../actors/ensemble.js';
 import {findLatestActorRowIndex} from '../timeline/actor-location.js';
 import {actionAt, hoveredCardAt, type SceneRow} from '../timeline/scene.js';
-import {SCROLLER_GAP, scrollerHitAt, scrollerPreviewAt, stepScrollerLens, thumbYToStart, trackYToStart} from '../timeline/scroller.js';
+import {SCROLLER_GAP, scrollerHitAt, scrollerPreviewAt, stepScrollerLens, thumbYToStart, trackYToStart, wheelScrollerLens} from '../timeline/scroller.js';
 import {clickTimeline} from '../timeline/timeline-click.js';
 import {contentPoint} from '../timeline/selection.js';
 import {viewport} from '../timeline/viewport.js';
@@ -183,6 +183,25 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       event.y >= 0 && event.y < scrollerHeight && event.x >= scrollerX + SCROLLER_GAP && event.x < scrollerX + scrollerReserve;
     if (overScroller) {
       if (event.action === 'wheel_up' || event.action === 'wheel_down') {
+        const delta: -1 | 1 = event.action === 'wheel_up' ? -1 : 1;
+        const prev = scrollerHoverRef.current;
+        const nextLens = wheelScrollerLens(prev.lens, scrollerIndex(messageRows), scrollerHeight, event.y, delta);
+        if (nextLens) {
+          const slid = Boolean(
+            prev.lens &&
+            (prev.lens.lensTop !== nextLens.lensTop || prev.lens.lensFirstRound !== nextLens.lensFirstRound),
+          );
+          const prevLens = slid ? prev.lens : prev.prevLens;
+          scrollerHoverRef.current = {
+            hovered: true,
+            y: nextLens.focusY,
+            lens: nextLens,
+            ...(prevLens ? {prevLens} : {}),
+            lastLens: nextLens,
+          };
+          presentReading();
+          return;
+        }
         scroll(event.action === 'wheel_up' ? -3 : 3);
         return;
       }
@@ -200,8 +219,11 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         setComposerBlurred(true);
         if (focus === 'plan') setFocus('input');
         const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
-        updateScrollerHover(event.y);
-        const hit = scrollerHitAt(scrollerIndex(messageRows), current.start, scrollerHeight, event.y, timelineHeight, scrollerHoverRef.current.lens);
+        if (!scrollerHoverRef.current.hovered || scrollerHoverRef.current.y !== event.y) {
+          updateScrollerHover(event.y);
+        }
+        const hitY = scrollerHoverRef.current.lens?.focusY ?? event.y;
+        const hit = scrollerHitAt(scrollerIndex(messageRows), current.start, scrollerHeight, hitY, timelineHeight, scrollerHoverRef.current.lens);
         scrollerDragRef.current = {
           startY: event.y,
           onThumb: hit.onThumb,

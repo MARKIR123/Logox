@@ -419,8 +419,9 @@ export function openScrollerLens(index: ScrollerIndex, height: number, hoverY: n
  * Advance the magnifier lens as the pointer moves to `hoverY`:
  * - Inside the lens (`lensTop <= y <= lensTop + lensSize - 1`, including both edge rows), the lens stays put
  *   and focus steps strictly 1 round per row.
- * - Going PAST a lens edge (`y >= lensTop + lensSize` or `y < lensTop`) slides the lens 1 row and 1 round per
- *   row so focus advances strictly 1 round per row with zero skipped rounds.
+ * - Going PAST a lens edge (`y >= lensTop + lensSize` or `y < lensTop`) slides the lens 1 row per step and
+ *   advances focus by `max(1, proportional)` rounds per row (distributing remaining rounds over remaining rows
+ *   so the bottom row always reaches the last round and the top row always reaches the first round, monotonically).
  * - Steps 1 row at a time from `prev.focusY` to `hoverY` so coalesced mouse jumps stay path-consistent.
  */
 export function stepScrollerLens(
@@ -452,9 +453,14 @@ export function stepScrollerLens(
         focusY = nextY;
         focusRound = clampInt(lensFirstRound + (focusY - lensTop), 0, n - 1);
       } else {
-        // Past the bottom edge: slide the lens 1 row down and 1 round forward (strictly +1 round per row).
+        // Past the bottom edge: slide lens 1 row down and distribute remaining rounds over remaining rows
+        // (dynamic remaining ratio accumulates rounding remainders cleanly so bottom row hits n - 1 monotonically).
+        const remRows = Math.max(1, (height - 1) - focusY);
+        const remRounds = Math.max(0, (n - 1) - focusRound);
+        const step = remRounds === 0 ? 0 : Math.max(1, Math.min(remRounds, Math.round(remRounds / remRows)));
+        const nextFocus = Math.min(n - 1, focusRound + step);
         lensTop = clampInt(nextY - (lensSize - 1), 0, height - lensSize);
-        lensFirstRound = clampInt(lensFirstRound + 1, 0, n - lensSize);
+        lensFirstRound = clampInt(nextFocus - (nextY - lensTop), 0, n - lensSize);
         focusY = nextY;
         focusRound = clampInt(lensFirstRound + (focusY - lensTop), 0, n - 1);
       }
@@ -464,9 +470,14 @@ export function stepScrollerLens(
         focusY = nextY;
         focusRound = clampInt(lensFirstRound + (focusY - lensTop), 0, n - 1);
       } else {
-        // Past the top edge: slide the lens 1 row up and 1 round back (strictly -1 round per row).
+        // Past the top edge: slide lens 1 row up and distribute remaining rounds over remaining rows
+        // so row 0 always reaches round 0 monotonically.
+        const remRows = Math.max(1, focusY);
+        const remRounds = Math.max(0, focusRound);
+        const step = remRounds === 0 ? 0 : Math.max(1, Math.min(remRounds, Math.round(remRounds / remRows)));
+        const nextFocus = Math.max(0, focusRound - step);
         lensTop = clampInt(nextY, 0, height - lensSize);
-        lensFirstRound = clampInt(lensFirstRound - 1, 0, n - lensSize);
+        lensFirstRound = clampInt(nextFocus - (nextY - lensTop), 0, n - lensSize);
         focusY = nextY;
         focusRound = clampInt(lensFirstRound + (focusY - lensTop), 0, n - 1);
       }
@@ -474,6 +485,52 @@ export function stepScrollerLens(
   }
 
   return {lensTop, lensSize, lensFirstRound, focusY, focusRound, height, roundCount: n};
+}
+
+/**
+ * Step the magnifier focus by strictly 1 round per mouse-wheel notch (`delta`: -1 up, +1 down), sliding the lens
+ * under the pointer as needed so every round `0..N-1` is reachable one by one even in very long sessions.
+ * Returns `undefined` when rounds are not merged (caller keeps normal timeline wheel scrolling).
+ */
+export function wheelScrollerLens(
+  prev: ScrollerLens | undefined,
+  index: ScrollerIndex,
+  height: number,
+  hoverY: number,
+  delta: -1 | 1,
+): ScrollerLens | undefined {
+  const n = index.rounds.length;
+  if (height <= 0 || n <= 0 || !restingLayout(index, height, -1).merged) return undefined;
+  const base = prev && prev.height === height && prev.roundCount === n
+    ? prev
+    : openScrollerLens(index, height, hoverY);
+  if (!base) return undefined;
+  const nextFocus = clampInt(base.focusRound + delta, 0, n - 1);
+  if (nextFocus === base.focusRound) return base;
+
+  const {lensSize} = base;
+  const maxFirst = Math.max(0, n - lensSize);
+  const desiredFirst = nextFocus - (base.focusY - base.lensTop);
+  if (desiredFirst >= 0 && desiredFirst <= maxFirst) {
+    return {
+      ...base,
+      lensFirstRound: desiredFirst,
+      focusRound: nextFocus,
+    };
+  }
+  const lensFirstRound = clampInt(desiredFirst, 0, maxFirst);
+  const offset = nextFocus - lensFirstRound;
+  const lensTop = clampInt(base.focusY - offset, 0, height - lensSize);
+  const focusY = clampInt(lensTop + offset, 0, height - 1);
+  return {
+    lensTop,
+    lensSize,
+    lensFirstRound,
+    focusY,
+    focusRound: nextFocus,
+    height,
+    roundCount: n,
+  };
 }
 
 /** Pack a compressed outside-lens slice of rounds `[fromIdx..toIdx]` into rows `[rangeStart..rangeEnd]` with >= 1 `│` between dots. */
