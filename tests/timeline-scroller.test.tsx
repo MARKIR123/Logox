@@ -19,6 +19,7 @@ import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {applyThemePreset, listThemes, loadThemePresets} from '../src/config/theme-presets.js';
 import {applyUiSettings, uiSettings} from '../src/config/ui-settings.js';
 import {contrastRatio, GRAPHIC_CONTRAST, TEXT_CONTRAST} from '../src/config/theme-legibility.js';
+import {canvasBg} from '../src/tui/appearance/colors.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {displayWidth as stringWidth} from '../src/tui/terminal/text.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -131,7 +132,7 @@ function mountApp(store: RuntimeStore, {columns = 100, rows = 24, sessionId = 's
   return {output, settle, key, mouse, async close() {instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy();}};
 }
 
-test('resting state is one continuous │/┤ line: faint grey track, darker accent-tinted grey-blue viewport segment, zero gaps/error/full-accent', () => {
+test('resting state uses │ track and • round dots: faint grey track, darker accent-tinted grey-blue viewport segment, zero ticks/error/full-accent', () => {
   const rounds: ScrollerRound[] = [
     {index: 0, startRow: 0, endRow: 24, headerMessageId: 'r0-who', prompt: 'First', durationMs: 10_000, finishedAt: 1_700_000_010_000},
     {index: 1, startRow: 25, endRow: 49, headerMessageId: 'r1-who', prompt: 'Second', durationMs: 20_000, finishedAt: 1_700_000_040_000},
@@ -141,8 +142,8 @@ test('resting state is one continuous │/┤ line: faint grey track, darker acc
   const nodes = nodesByRow(index, 21, 0);
   assert.equal(nodes.size, 3, 'one node per round');
   assert.equal(SCROLLER_TRACK_GLYPH, '│');
-  assert.equal(SCROLLER_NODE_GLYPH, '┤');
-  assert.equal(stringWidth(SCROLLER_NODE_GLYPH), 1, 'node glyph is 1 cell wide');
+  assert.equal(SCROLLER_NODE_GLYPH, '•');
+  assert.equal(stringWidth(SCROLLER_NODE_GLYPH), 1, 'dot node glyph is 1 cell wide in displayWidth');
 
   assert.equal(SCROLLER_GAP, 1);
   assert.equal(SCROLLER_RESERVE, 4);
@@ -154,8 +155,8 @@ test('resting state is one continuous │/┤ line: faint grey track, darker acc
     assert.equal([...txt].length, 4, 'resting scroller fills exact 4-col reservation');
     assert.equal(txt.slice(0, 3), '   ', 'cols 0..2 stay blank at rest (including 1-col gap)');
     const glyph = txt[3]!;
-    assert.ok(glyph === SCROLLER_TRACK_GLYPH || glyph === SCROLLER_NODE_GLYPH, `row ${y}: resting glyph must be │ or ┤ (got ${JSON.stringify(glyph)})`);
-    assert.doesNotMatch(txt, /[╷╵▕┃×✕●·•]/, 'no broken caps, blocks, dots with gaps, or error marks at rest');
+    assert.ok(glyph === SCROLLER_TRACK_GLYPH || glyph === SCROLLER_NODE_GLYPH, `row ${y}: resting glyph must be │ or • (got ${JSON.stringify(glyph)})`);
+    assert.doesNotMatch(txt, /[╷╵▕┃×✕●·┤]/, 'no ruler ticks, broken caps, blocks, or error marks at rest');
     for (const seg of line) {
       assert.notEqual(seg.color, palette.accent, 'no full accent colour at rest');
       assert.notEqual(seg.color, palette.error, 'no error colour at rest');
@@ -164,7 +165,8 @@ test('resting state is one continuous │/┤ line: faint grey track, darker acc
   }
   const thumb = thumbRange(0, 100, 21);
   assert.equal(thumb.size, 4);
-  assert.equal(segText(painted.lines[0]!), '   ┤', 'round 0 node on line');
+  assert.equal(segText(painted.lines[0]!), '   •', 'round 0 dot node on line');
+  assert.equal(painted.lines[0]![1]?.color, restingThumbColor(), 'dot node inside viewport segment uses grey-blue thumb tint');
   assert.equal(segText(painted.lines[1]!), '   │', 'viewport segment uses same │ glyph');
   assert.equal(painted.lines[1]![1]?.color, restingThumbColor(), 'viewport segment uses named accent-tinted grey-blue token');
   assert.equal(painted.lines[4]![1]?.color, restingTrackColor(), 'track uses faint grey token');
@@ -172,12 +174,13 @@ test('resting state is one continuous │/┤ line: faint grey track, darker acc
     contrastRatio(restingThumbColor(), palette.bg) > contrastRatio(restingTrackColor(), palette.bg),
     'viewport segment is more prominent than the faint track',
   );
-  assert.equal(segText(painted.lines[5]!), '   ┤', 'round 1 node');
-  assert.equal(segText(painted.lines[10]!), '   ┤', 'round 2 node');
+  assert.equal(segText(painted.lines[5]!), '   •', 'round 1 dot node');
+  assert.equal(painted.lines[5]![1]?.color, palette.muted, 'dot node outside viewport segment uses muted grey');
+  assert.equal(segText(painted.lines[10]!), '   •', 'round 2 dot node');
   assert.equal(segText(painted.lines[20]!), '   │', 'bottom row stays continuous │');
 });
 
-test('hover state: ONLY the hovered node turns into bright accent ━━; all other nodes stay ┤ in place; viewport segment becomes heavy accent ┃', () => {
+test('hover state: ONLY the hovered node turns into bright accent ━━; all other nodes stay • in place; viewport segment becomes heavy accent ┃', () => {
   const store = buildMultiRoundStore();
   const rows = buildStageRows(store.getSnapshot(), 'scroll-s', 'logox', 90, {}, null);
   const index = stageScrollerIndex(rows)!;
@@ -203,13 +206,13 @@ test('hover state: ONLY the hovered node turns into bright accent ━━; all ot
       assert.notEqual(seg.color, palette.error, 'zero error red colour on hover even for a round with failed tools');
     }
   }
-  // ONLY the hovered node extends into a fixed 2-cell bright accent horizontal line `━━`; all other nodes stay `┤` and do not move!
+  // ONLY the hovered node extends into a fixed 2-cell bright accent horizontal line `━━`; all other nodes stay `•` and do not move!
   assert.equal(SCROLLER_NODE_LEN, 2);
   assert.equal(segText(expanded.lines[yR1]!), '  ━━', 'hovered round node turns into bright bold 2-cell horizontal line');
   assert.equal(expanded.lines[yR1]!.at(-1)?.color, palette.accent, 'hovered round node uses accent colour');
   assert.equal(expanded.lines[yR1]!.at(-1)?.bold, true, 'hovered round node is bold');
-  assert.equal(segText(expanded.lines[yR2]!), '   ┤', 'non-hovered round 2 node stays ┤ and does not move');
-  assert.equal(segText(expanded.lines[yR3]!), '   ┤', 'non-hovered round 3 node (despite failure) stays ┤ and does not move');
+  assert.equal(segText(expanded.lines[yR2]!), '   •', 'non-hovered round 2 node stays • and does not move');
+  assert.equal(segText(expanded.lines[yR3]!), '   •', 'non-hovered round 3 node (despite failure) stays • and does not move');
   assert.notEqual(expanded.lines[yR3]!.at(-1)?.color, palette.error, 'failed round is not branded error red');
 
   // Viewport segment turns into heavy accent ┃ while hovered.
@@ -252,6 +255,16 @@ test('preview card: horizontal rule between 1-line prompt and CJK-reflowed synop
 
   const card = buildPreviewCard(longRound, {scrollerX: 93, hoverY: 10, height: 24, now: sameDayRef});
   assert.ok(card, 'preview card produced');
+  const expectedBg = canvasBg();
+  assert.equal(card!.lines[0]![0]?.color, palette.borderMuted, 'preview card uses muted rounded border');
+  assert.equal(card!.lines.at(-1)![0]?.color, palette.borderMuted, 'bottom border uses muted rounded border');
+  for (const row of card!.lines) {
+    assert.equal(stringWidth(segText(row)), card!.width, 'every preview card row clears full card width with spaces so timeline text never shows through');
+    for (const seg of row) {
+      assert.equal(seg.bg, expectedBg, 'preview card cell carries page background (canvasBg), not palette.surface');
+      assert.notEqual(seg.bg, palette.surface, 'preview card never uses palette.surface fill');
+    }
+  }
   const plain = card!.lines.map(segText);
   assert.match(plain[0]!, /^╭─ Round 3 ─+╮$/);
   // Structure: top border + 1 prompt line + 1 muted horizontal rule + 4 synopsis lines + 1 meta line + bottom border = 9 lines.
@@ -338,6 +351,19 @@ test('hover expand repaints only scroller columns on TerminalPlane, and scrollin
   assert.ok(hoverOut.includes(`;${contentWidth + 1}H`), 'scroller columns painted');
   assert.ok(!hoverOut.includes(';1H'), 'history rows at column 1 were NOT repainted on hover expand');
 
+  // Hovering a round node opens the preview card on TerminalPlane with page background (never palette.surface) and clears its full rectangle.
+  const nodeRowY = Array.from({length: height}, (_, y) => y).find(y => scrollerHitAt(index, 0, height, y).round !== undefined) ?? 0;
+  writes.length = 0;
+  plane.present(frameAt(0, true, nodeRowY));
+  plane.flush();
+  const cardOut = writes.join('');
+  const hexToAnsiBg = (hex: string) => {
+    const v = Number.parseInt(hex.slice(1), 16);
+    return `\x1b[48;2;${v >> 16};${(v >> 8) & 255};${v & 255}m`;
+  };
+  assert.ok(cardOut.includes('Round 1'), 'preview card painted on TerminalPlane when hovering round node');
+  assert.ok(!cardOut.includes(hexToAnsiBg(palette.surface)), 'preview card never emits palette.surface background escape');
+
   // Scrolling down by 2 rows uses hardware region scroll and updates scroller columns.
   writes.length = 0;
   plane.present(frameAt(2, false, null));
@@ -357,7 +383,7 @@ test('in the app: hidden when content fits; visible when overflowing; hovering n
   try {
     await shortUi.settle(180);
     const scrollerCol = shortUi.output.lines.slice(0, 16).map(line => line[96] ?? ' ').join('');
-    assert.doesNotMatch(scrollerCol, /[│┤┃]/, 'scroller hidden when content fits');
+    assert.doesNotMatch(scrollerCol, /[│•┃]/, 'scroller hidden when content fits');
   } finally {
     await shortUi.close();
   }
@@ -370,8 +396,8 @@ test('in the app: hidden when content fits; visible when overflowing; hovering n
     const trackX = scrollerX + SCROLLER_RESERVE - 1; // col 96
     const timelineRowsCount = 18;
     const trackCol = () => ui.output.lines.slice(0, timelineRowsCount).map(line => line[trackX] ?? ' ').join('');
-    assert.match(trackCol(), /^[│┤]+$/, 'resting track is strictly continuous │ and ┤ on every row');
-    assert.ok(trackCol().includes('┤'), 'resting track shows round nodes');
+    assert.match(trackCol(), /^[│•]+$/, 'resting track is strictly │ and • on every row');
+    assert.ok(trackCol().includes('•'), 'resting track shows round dot nodes');
     const gapCol = ui.output.lines.slice(0, timelineRowsCount).map(line => line[scrollerX] ?? ' ').join('');
     assert.equal(gapCol.trim(), '', '1-col blank gap at col 93 stays empty at rest');
     const beforeContent = ui.output.lines.slice(0, 16).map(line => line.slice(0, scrollerX));
@@ -386,11 +412,18 @@ test('in the app: hidden when content fits; visible when overflowing; hovering n
     const expandedGapCol = ui.output.lines.slice(0, timelineRowsCount).map(line => line[scrollerX] ?? ' ').join('');
     assert.equal(expandedGapCol.trim(), '', '1-col blank gap at col 93 stays empty when expanded');
 
-    // Move across the 1-col gap onto the preview card: card stays open!
+    // Move across the 1-col gap onto the preview card: card stays open, and card interior clears underlying timeline text!
     const cardTopRow = ui.output.lines.findIndex(line => line.includes('╭─ Round 1'));
     assert.ok(cardTopRow >= 0, 'located preview card top border on screen');
     const cardLeftCol = ui.output.lines[cardTopRow]!.indexOf('╭─ Round 1');
     assert.ok(cardLeftCol >= 2, 'located preview card x coordinate');
+    const cardBottomRow = ui.output.lines.findIndex((line, rowIdx) => rowIdx > cardTopRow && line.slice(cardLeftCol).startsWith('╰─'));
+    assert.ok(cardBottomRow > cardTopRow, 'located preview card bottom border on screen');
+    const cardWidth = ui.output.lines[cardTopRow]!.indexOf('╮', cardLeftCol) - cardLeftCol + 1;
+    for (let y = cardTopRow + 1; y < cardBottomRow; y++) {
+      const slice = ui.output.lines[y]!.slice(cardLeftCol, cardLeftCol + cardWidth);
+      assert.ok(slice.startsWith('│ ') && slice.endsWith(' │'), `card row y=${y} owns its full rectangle cleanly (${JSON.stringify(slice)})`);
+    }
     await ui.mouse(35, scrollerX, cardTopRow + 1);
     await ui.settle(120);
     assert.match(ui.output.lines.join('\n'), /Round 1/, 'crossing 1-col gap keeps preview card open');
@@ -446,7 +479,7 @@ test('actor window scroller indexes Director assignments as rounds', () => {
   assert.ok(preview?.overlay, 'actor window node produces preview card');
 });
 
-test('resting scroller uses only continuous │/┤ with legible tinted grey-blue viewport segment (zero full-accent/error/bold) across all shipped themes', () => {
+test('resting scroller uses only │/• with legible tinted grey-blue viewport segment (zero full-accent/error/bold) and background-less card across all shipped themes', () => {
   const original = {...palette};
   const store = buildMultiRoundStore('theme-quiet');
   const rows = buildStageRows(store.getSnapshot(), 'theme-quiet', 'logox', 90, {}, null);
@@ -463,7 +496,7 @@ test('resting scroller uses only continuous │/┤ with legible tinted grey-blu
         for (const line of resting.lines) {
           const txt = segText(line);
           const rightGlyph = txt[txt.length - 1]!;
-          assert.ok(rightGlyph === SCROLLER_TRACK_GLYPH || rightGlyph === SCROLLER_NODE_GLYPH, `${theme.name} (w=${width}): resting glyph must be │ or ┤ (got ${JSON.stringify(rightGlyph)})`);
+          assert.ok(rightGlyph === SCROLLER_TRACK_GLYPH || rightGlyph === SCROLLER_NODE_GLYPH, `${theme.name} (w=${width}): resting glyph must be │ or • (got ${JSON.stringify(rightGlyph)})`);
           assert.equal(txt.slice(0, -1).trim(), '', `${theme.name} (w=${width}): columns left of track stay blank at rest`);
           for (const seg of line) {
             if (!seg.text.trim()) continue;
@@ -474,9 +507,20 @@ test('resting scroller uses only continuous │/┤ with legible tinted grey-blu
           }
         }
       }
+      const card = buildPreviewCard(index.rounds[0]!, {scrollerX: 90, hoverY: 0, height: 22});
+      assert.ok(card, `${theme.name}: preview card renders`);
+      const pageBg = canvasBg();
+      assert.equal(card!.lines[0]![0]?.color, tokens.borderMuted, `${theme.name}: preview card border is muted`);
+      for (const row of card!.lines) {
+        for (const seg of row) {
+          assert.equal(seg.bg, pageBg, `${theme.name}: preview card cell uses page background, not surface`);
+          assert.notEqual(seg.bg, tokens.surface, `${theme.name}: preview card never fills with surface`);
+        }
+      }
       if (validated.includes(theme.name)) {
-        assert.ok(contrastRatio(tokens.fg, tokens.surface) >= TEXT_CONTRAST, `${theme.name}: preview prompt/synopsis text`);
-        assert.ok(contrastRatio(tokens.muted, tokens.surface) >= TEXT_CONTRAST, `${theme.name}: preview meta/rule text`);
+        assert.ok(contrastRatio(tokens.fg, tokens.bg) >= TEXT_CONTRAST, `${theme.name}: preview prompt/synopsis text on page bg`);
+        assert.ok(contrastRatio(tokens.muted, tokens.bg) >= TEXT_CONTRAST, `${theme.name}: preview meta/rule text on page bg`);
+        assert.ok(contrastRatio(tokens.borderMuted, tokens.bg) >= GRAPHIC_CONTRAST, `${theme.name}: muted card border on page bg`);
         assert.ok(contrastRatio(track, tokens.bg) >= GRAPHIC_CONTRAST, `${theme.name}: resting track vs bg`);
         assert.ok(contrastRatio(thumb, tokens.bg) >= GRAPHIC_CONTRAST, `${theme.name}: resting tinted thumb vs bg`);
         assert.ok(contrastRatio(thumb, tokens.bg) > contrastRatio(track, tokens.bg), `${theme.name}: resting thumb more prominent than faint track`);
@@ -602,9 +646,9 @@ test('scroller runs to the bottom of the timeline with theater on, never paints 
     assert.ok(composerHairlineY >= 20, 'composer hairline present on 36-row screen');
     const spriteRows = ui.output.lines.flatMap((line, y) => /[▀▄]/.test(line) ? [y] : []);
     assert.ok(spriteRows.length > 0, 'theater perch sprites rendered on 36-row screen');
-    // Every single timeline row from 0 through composerHairlineY - 1 has │ or ┤ at trackX (runs to bottom of timeline even with theater on!).
+    // Every single timeline row from 0 through composerHairlineY - 1 has │ or • at trackX (runs to bottom of timeline even with theater on!).
     const fullTrack = ui.output.lines.slice(0, composerHairlineY).map(line => line[trackX] ?? ' ').join('');
-    assert.match(fullTrack, /^[│┤]+$/, 'scroller runs continuously to the bottom of the timeline even when theater perch is on');
+    assert.match(fullTrack, /^[│•]+$/, 'scroller runs continuously to the bottom of the timeline even when theater perch is on');
     // Composer hairline and composer/footer rows never contain scroller glyphs.
     for (let y = composerHairlineY; y < ui.output.lines.length; y++) {
       const ch = ui.output.lines[y]?.[trackX] ?? ' ';

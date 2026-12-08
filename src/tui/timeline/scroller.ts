@@ -2,16 +2,19 @@
 // - Always keeps a 1-column blank gap between timeline content and the scroller (`SCROLLER_GAP = 1`).
 // - Draws across the full timeline viewport height (`0..timelineHeight-1`, never composer rows), whether theater perch is on or off.
 // - Resting (1 col drawn at the right edge of 4 reserved cols: 1 gap + 3 scroller cols):
-//   ONE continuous thin vertical line (`│`) with zero gaps/caps (`╷`/`╵`): track is light/faint grey
-//   (`restingTrackColor()`), viewport segment is the same `│` glyph in a darker muted grey-blue tinted toward
-//   accent (`restingThumbColor()`), and ONE node per round (`┤`, U+2524, continuous vertical stem in Consolas
-//   and Cascadia Mono) sitting on the line. No full accent, no error marks, no bold at rest.
+//   thin vertical line (`│`) with zero end caps (`╷`/`╵`): track is light/faint grey (`restingTrackColor()`),
+//   viewport segment is the same `│` glyph in a darker muted grey-blue tinted toward accent
+//   (`restingThumbColor()`), and ONE round dot node (`•`, U+2022, 1 cell wide in Consolas and Cascadia Mono)
+//   per round on the line (`palette.muted` on track; `restingThumbColor()` inside viewport segment). No full
+//   accent, no error marks, no bold at rest, and no `┤`.
 // - Hovered (expands smoothly via 150ms hover fade, keeping the 1-col blank gap intact):
-//   the viewport segment turns into the heavy accent line (`┃`), ONLY the node under the mouse turns into a
-//   short fixed-length 2-cell bright accent horizontal line (`━━`), all other nodes stay `┤` in place, and no
-//   error marks are shown.
-// - Preview card (overlay plane to the left of the scroller when hovering a node; stays open while pointer
-//   moves across the 1-col gap onto it, and clicking anywhere on the card jumps to that round):
+//   the viewport segment turns into the heavy accent line (`┃`), ONLY the node under the mouse turns in place
+//   into a short fixed-length 2-cell bright accent horizontal line (`━━`), all other nodes stay `•` in place,
+//   and no error marks are shown.
+// - Preview card (overlay plane to the left of the scroller when hovering a node; uses the page/timeline
+//   background via `canvasBg()`, never `palette.surface`, with a muted rounded border; clears its interior to
+//   spaces so underlying timeline text never shows through; stays open while pointer moves across the 1-col
+//   gap onto it, and clicking anywhere on the card jumps to that round):
 //     1. User's prompt (1 line, clipped with `…`);
 //     2. Muted horizontal rule (`─` across inner width) + model's folded `<synopsis>` reflowed to card width
 //        (CJK-aware paragraph reflow) and clipped to 4 lines with `…` (rule + block omitted when absent);
@@ -19,7 +22,7 @@
 // - Hidden (giving back all reserved columns) when content fits in the viewport; narrow (< 60 cols) reserves 2
 //   columns (1 blank gap + 1 track column) and stays in 1-column mode.
 import {formatElapsed, formatFinishTime} from '../appearance/animation.js';
-import {mixHex} from '../appearance/colors.js';
+import {canvasBg, mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {lerpColor} from '../panels/hover-fade.js';
 import type {PlaneScroller, ScrollerOverlay, SideSegment} from '../terminal/terminal-plane.js';
@@ -41,8 +44,8 @@ export const SCROLLER_NARROW_RESERVE = SCROLLER_GAP + 1;
 export const SCROLLER_NARROW_THRESHOLD = 60;
 /** Continuous vertical line glyph used at rest (track and viewport segment). */
 export const SCROLLER_TRACK_GLYPH = '│';
-/** Continuous-stem round node glyph (`┤`, U+2524, width 1 in both Consolas and Cascadia Mono) so the vertical line never breaks. */
-export const SCROLLER_NODE_GLYPH = '┤';
+/** Round dot node glyph (`•`, U+2022, width 1 in both Consolas and Cascadia Mono and in `displayWidth`). */
+export const SCROLLER_NODE_GLYPH = '•';
 
 /** Resting track colour: faint/light grey. */
 export function restingTrackColor(): string {
@@ -436,40 +439,43 @@ export function buildPreviewCard(
   const fittedSynopsis = synopsisLines.length > 0 && contentWidth < innerWidth
     ? reflowSynopsis(round.synopsis!, contentWidth, maxSynopsisBudget)
     : synopsisLines;
-  const bg = palette.surface;
-  const borderColor = palette.accent;
+  // No surface fill: card cells carry the page/timeline background (`canvasBg()`), never `palette.surface`,
+  // while still writing explicit spaces across the whole card rectangle so timeline text underneath never shows through.
+  const bg = canvasBg();
+  const bgOpt = bg ? {bg} : {};
+  const borderColor = palette.borderMuted;
   const titleColor = palette.accent;
 
   const padRow = (segs: readonly SideSegment[]): SideSegment[] => {
     const used = segs.reduce((sum, s) => sum + stringWidth(s.text), 0);
     const pad = Math.max(0, contentWidth - used);
     return [
-      {text: '│ ', color: borderColor, bg},
-      ...segs.map(s => ({...s, bg: s.bg ?? bg})),
-      ...(pad > 0 ? [{text: ' '.repeat(pad), bg}] : []),
-      {text: ' │', color: borderColor, bg},
+      {text: '│ ', color: borderColor, ...bgOpt},
+      ...segs.map(s => ({...bgOpt, ...s})),
+      ...(pad > 0 ? [{text: ' '.repeat(pad), ...bgOpt}] : []),
+      {text: ' │', color: borderColor, ...bgOpt},
     ];
   };
 
   const titleDashes = Math.max(0, cardWidth - 3 - stringWidth(titleTag));
   const lines: SideSegment[][] = [
     [
-      {text: '╭─', color: borderColor, bg},
-      {text: titleTag, color: titleColor, bg, bold: true},
-      {text: '─'.repeat(titleDashes) + '╮', color: borderColor, bg},
+      {text: '╭─', color: borderColor, ...bgOpt},
+      {text: titleTag, color: titleColor, ...bgOpt, bold: true},
+      {text: '─'.repeat(titleDashes) + '╮', color: borderColor, ...bgOpt},
     ],
-    padRow([{text: clipEllipsis(promptLine, contentWidth), color: palette.fg, bg, bold: true}]),
+    padRow([{text: clipEllipsis(promptLine, contentWidth), color: palette.fg, ...bgOpt, bold: true}]),
   ];
   if (fittedSynopsis.length > 0) {
-    lines.push(padRow([{text: '─'.repeat(contentWidth), color: palette.muted, bg}]));
+    lines.push(padRow([{text: '─'.repeat(contentWidth), color: palette.muted, ...bgOpt}]));
     for (const sl of fittedSynopsis) {
-      lines.push(padRow([{text: clipEllipsis(sl, contentWidth), color: palette.fg, bg}]));
+      lines.push(padRow([{text: clipEllipsis(sl, contentWidth), color: palette.fg, ...bgOpt}]));
     }
   }
   if (metaText) {
-    lines.push(padRow([{text: clipEllipsis(metaText, contentWidth), color: palette.muted, bg}]));
+    lines.push(padRow([{text: clipEllipsis(metaText, contentWidth), color: palette.muted, ...bgOpt}]));
   }
-  lines.push([{text: '╰' + '─'.repeat(Math.max(0, cardWidth - 2)) + '╯', color: borderColor, bg}]);
+  lines.push([{text: '╰' + '─'.repeat(Math.max(0, cardWidth - 2)) + '╯', color: borderColor, ...bgOpt}]);
 
   if (lines.length > height) return undefined;
 
@@ -520,8 +526,8 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
     const isNodeHovered = Boolean(node && hoverY === y);
 
     if (canExpand && clampedLevel > 0 && isNodeHovered) {
-      // Hover state: ONLY the node under the mouse turns into a fixed 2-cell bright accent horizontal line;
-      // all other nodes stay dots/ticks in place and never move. Column 0 stays blank (`SCROLLER_GAP`).
+      // Hover state: ONLY the node under the mouse turns in place into a fixed 2-cell bright accent horizontal line;
+      // all other nodes stay `•` in place and never move. Column 0 stays blank (`SCROLLER_GAP`).
       const targetColor = palette.accent;
       const fadedLeft = lerpColor(palette.bg, targetColor, clampedLevel);
       const len = Math.min(SCROLLER_NODE_LEN, Math.max(1, width - SCROLLER_GAP));
