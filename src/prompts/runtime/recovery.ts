@@ -101,9 +101,9 @@ export const THINKING_GUARD_NOTICE_TEMPLATE =
 export const THINKING_GUARD_INTERRUPT_TEMPLATE =
   'Thinking was stopped after about {TOKENS} tokens ({SECONDS}s) with no tool call. Make one tool call now: write your current best attempt, run a check, or measure the uncertain case directly. Do not replay or re-verify the full derivation in thought first.';
 
-/** Stage 3 (Downgrade): last resort; thinking effort was lowered for the rest of this round. */
+/** Stage 3 (Downgrade): last resort; thinking effort is lowered until the model acts or receives new instructions. */
 export const THINKING_GUARD_DOWNGRADE_TEMPLATE =
-  'Thinking was stopped again after about {TOKENS} tokens ({SECONDS}s) with no tool call. Thinking effort has been lowered from {FROM} to {TO} for the rest of this round to break the reasoning loop. Make one tool call now: write your current best attempt, run a check, or inspect one target.';
+  'Thinking was stopped again after about {TOKENS} tokens ({SECONDS}s) with no tool call. Thinking effort has been lowered from {FROM} to {TO} until a tool batch runs or new input arrives from the user or Director. Make one tool call now: write your current best attempt, run a check, or inspect one target.';
 
 /** Quiet timeline notices for the TUI (reuse existing task_notice styling; no new chrome). */
 export const THINKING_GUARD_TIMELINE_NOTICE_TEMPLATE =
@@ -111,9 +111,9 @@ export const THINKING_GUARD_TIMELINE_NOTICE_TEMPLATE =
 export const THINKING_GUARD_TIMELINE_INTERRUPT_TEMPLATE =
   '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s) with no tool call. Prompted for a tool call.';
 export const THINKING_GUARD_TIMELINE_DOWNGRADE_TEMPLATE =
-  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s). Lowered thinking effort from {FROM} to {TO} for this round.';
+  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s). Lowered thinking effort from {FROM} to {TO} until a tool batch runs or new input arrives from the user or Director.';
 export const THINKING_GUARD_TIMELINE_DOWNGRADE_SKIPPED_TEMPLATE =
-  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s) with no tool call. No lower thinking effort is available.';
+  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s) with no tool call. No lower reasoning level is available. Thinking effort is unchanged.';
 export const THINKING_GUARD_TIMELINE_EXHAUSTED_TEMPLATE =
   '[Thinking] Reasoning continued past the limit (~{TOKENS} tokens, {SECONDS}s) after recovery.';
 

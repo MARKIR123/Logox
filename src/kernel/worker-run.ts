@@ -311,7 +311,8 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
         await run.onThinkingGuard?.(guardNotice.event);
         noteGuard(guardNotice.event, guardNotice.reminder);
       }
-      guard.resetStreak();
+      if (results.some(result => !result.unexecuted && result.disposition !== 'denied' && result.disposition !== 'skipped')) guard.resetRound();
+      else guard.resetStreak();
     }
     if (turn.recovered) note(TEXT_CALL_RECOVERED_NOTE, 'text-call');
   }

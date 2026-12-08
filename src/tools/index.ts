@@ -670,7 +670,12 @@ export class Tools {
         ...(context.stopReason ? {stopCause: context.stopReason} : {}),
         ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
         readOnly: call => isReadOnlyTool(call.name),
-        executeTool: ({workerId, grant, fork: forked}, call) => this.execute(call, {...principal, signal, via: {label: forked ? `${name}'s fork` : `${name}'s ${profile.name}`, workerId, grant, ...(forked ? {fork: true} : {})}}),
+        executeTool: async ({workerId, grant, fork: forked}, call) => {
+          let started = false;
+          const result = await this.execute(call, {...principal, signal, startTool: () => {started = true;},
+            via: {label: forked ? `${name}'s fork` : `${name}'s ${profile.name}`, workerId, grant, ...(forked ? {fork: true} : {})}});
+          return result.isError && !started ? {...result, unexecuted: true} : result;
+        },
         trackWrites: (workerId, listener) => this.snapshots.trackWrites(workerId, listener, sessionId),
         journalPath: environment.journalPath?.(sessionId),
         ...(reportSwarm ? {onProgress: reportSwarm} : {}),

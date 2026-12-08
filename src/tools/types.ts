@@ -8,6 +8,8 @@ export interface ToolResult {
   text: string;
   isError: boolean;
   disposition?: 'denied' | 'error' | 'skipped' | 'timeout' | undefined;
+  /** The worker's call failed before the tool started. */
+  unexecuted?: true | undefined;
   discoveredTools?: readonly string[] | undefined;
   images?: ImageBlock[] | undefined;
   /** Workspace files a foreground Shell command changed (`ShellTool/workspace-diff.ts`), workspace-relative with `/`. */

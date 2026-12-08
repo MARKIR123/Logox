@@ -54,7 +54,7 @@ export const MARKERS: readonly Marker[] = tolerant([
   {source: 'src/prompts/runtime/recovery.ts:THINKING_GUARD_INTERRUPT_TEMPLATE', hint: 'Thinking was stopped after about',
     pattern: /Thinking was stopped after about [\d,]+ tokens \(\d+s\) with no tool call\. Make one tool call now: write your current best attempt, run a check, or measure the uncertain case directly\. Do not replay or re-verify the full derivation in thought first\./g},
   {source: 'src/prompts/runtime/recovery.ts:THINKING_GUARD_DOWNGRADE_TEMPLATE', hint: 'Thinking was stopped again after about',
-    pattern: /Thinking was stopped again after about [\d,]+ tokens \(\d+s\) with no tool call\. Thinking effort has been lowered from [a-z]+ to [a-z]+ for the rest of this round to break the reasoning loop\. Make one tool call now: write your current best attempt, run a check, or inspect one target\./g},
+    pattern: /Thinking was stopped again after about [\d,]+ tokens \(\d+s\) with no tool call\. Thinking effort has been lowered from [a-z]+ to [a-z]+ (?:until a tool batch runs or new input arrives from the user or Director|for the rest of this round to break the reasoning loop)\. Make one tool call now: write your current best attempt, run a check, or inspect one target\./g},
 ]);
 
 /** Fixed runtime sentences with no distinctive prefix (left as they are so cached history keeps its bytes); each is matched as exact text. */

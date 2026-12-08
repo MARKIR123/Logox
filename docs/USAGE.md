@@ -130,10 +130,10 @@ name = "local"
 
 - `max_tokens`（可写在 `[provider]`、`[providers.<name>]` 或 `[models."p/m"]`，可选）是显式输出上限，设置时始终优先（仍受模型输出能力和剩余窗口约束）；未设置时，开启思考且能力已知的模型默认按 `min(maxOutput, 65536)`，不开启思考或能力未知的模型保持 `16384`（或更小的模型能力）。
 - `reasoning_soft_cap` 支持同样的配置位置，优先级依次为模型、当前 `[provider]`、命名服务商。默认 `32000`，填 `0` 可关闭。模型还没输出正文或工具调用时，Logox 按流式思考内容估算 token，超过上限就中止这次请求，并尝试降低思考等级后继续。估算按每 4 个 ASCII 字符或每个非 ASCII 字符计 1 token。时间线保留中止前的思考，用量优先采用服务商返回的数字，缺失时按估算值记录。
-- `[kernel.thinking_guard]` 为分阶段长思考保护（默认开启，适用于所有角色与 Automa 工作者），按未调用工具期间累计的思考 token 和墙钟时间分三级处理：
-  1. **提醒（Notice）**：默认 `notice_tokens = 12000`、`notice_seconds = 0`（按当前思考等级缩放：`off`/`low` 0.5x、`medium` 0.75x、`auto`/`high` 1x、`max` 1.25x），不打断流，在当前回复结束后附带一条客观的提醒，请模型尽快行动。
+- `[kernel.thinking_guard]` 为分阶段长思考保护（默认开启，适用于所有角色与 Automa 工作者）。在工具批次执行之间累计思考 token 和时间。`off`、`low`、`medium`、`high` 和 `auto` 直接使用配置阈值，`max` 使用配置值的 1.25 倍。
+  1. **提醒（Notice）**：默认 `notice_tokens = 12000`、`notice_seconds = 0`。流正常结束后附带一条提醒，请模型尽快行动。
   2. **打断（Interrupt）**：默认 `interrupt_tokens = 24000`、`interrupt_seconds = 0`，在模型尚未输出正文或工具调用时中止流，保留已有思考记录但不回放，提示模型立即发起一次工具调用。
-  3. **降级（Downgrade）**：默认 `downgrade_tokens = 36000`、`downgrade_seconds = 0`，作为最后手段，在当前回合剩余请求中下调一级思考等级（如 `high` → `low`，下一回合或收到新人类消息时恢复；若模型不支持更低思考等级则跳过）。单项阈值设为 `0` 可关闭该维度；时间维度默认关闭，因为思考耗时取决于服务商的输出速度，而不是模型想了多少，时间仍会记录并写进提醒，需要时可自行开启。`enabled = false` 可整体关闭。触发记录会保存在账本步骤的 `thinkingGuard` 字段，并在时间线中以安静的系统提示显示。
+  3. **降级（Downgrade）**：默认 `downgrade_tokens = 36000`、`downgrade_seconds = 0`。再次打断时尝试下调到仍启用思考的较低档位，例如 `high` → `low`。实际执行下一批工具或收到用户或 Director 的新消息后恢复原档位。已处于最低可用思考档位时，保留档位并记录 `downgrade_skipped`。单项阈值设为 `0` 可关闭该触发条件。`*_seconds` 默认关闭，思考耗时仍会记录并写进提醒。`enabled = false` 可整体关闭。触发记录保存在账本步骤的 `thinkingGuard` 字段，并显示在时间线。
 - `provider.timeout` 默认 600 秒，表示连续没有有效模型进展的期限，不是整个任务的最长时间。正文、思考和工具参数都会刷新期限，空心跳不会。
 - `kernel.max_iterations = 0`（默认）不限制模型往返次数；设为正数时，达到额度会询问是否继续。取消随时可用。
 - 模型窗口来自配置、目录或能力推断，未知能力需显式配置。以服务实际窗口为准。

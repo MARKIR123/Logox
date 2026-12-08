@@ -6,7 +6,6 @@ import {join} from 'node:path';
 import {DEFAULT_THINKING_GUARD, loadConfig} from '../src/config/config.js';
 import {stripMarkers} from '../src/kernel/echo-guard.js';
 import {
-  EFFORT_THRESHOLD_SCALE,
   ThinkingGuard,
   resolveThinkingGuardThresholds,
 } from '../src/kernel/thinking-guard.js';
@@ -47,7 +46,7 @@ test('thinking-guard prompt templates are static English snapshots stripped by e
   );
   assert.equal(
     THINKING_GUARD_DOWNGRADE_TEMPLATE,
-    'Thinking was stopped again after about {TOKENS} tokens ({SECONDS}s) with no tool call. Thinking effort has been lowered from {FROM} to {TO} for the rest of this round to break the reasoning loop. Make one tool call now: write your current best attempt, run a check, or inspect one target.',
+    'Thinking was stopped again after about {TOKENS} tokens ({SECONDS}s) with no tool call. Thinking effort has been lowered from {FROM} to {TO} until a tool batch runs or new input arrives from the user or Director. Make one tool call now: write your current best attempt, run a check, or inspect one target.',
   );
   for (const template of [
     THINKING_GUARD_NOTICE_TEMPLATE,
@@ -63,10 +62,12 @@ test('thinking-guard prompt templates are static English snapshots stripped by e
     assert.doesNotMatch(template, /\b(?:exam|grader|grade|penalty|punish|lazy|scold)\b/i, 'no scolding or grader language');
   }
 
+  const downgrade = thinkingGuardDowngrade(36_500, 182_000, 'high', 'low');
   for (const sample of [
     thinkingGuardNotice(12_345, 65_000),
     thinkingGuardInterrupt(24_000, 121_000),
-    thinkingGuardDowngrade(36_500, 182_000, 'high', 'low'),
+    downgrade,
+    downgrade.replace('until a tool batch runs or new input arrives from the user or Director', 'for the rest of this round to break the reasoning loop'),
   ]) {
     const stripped = stripMarkers(sample);
     assert.equal(stripped.pure, true, 'echo-guard strips: ' + sample);
@@ -89,15 +90,18 @@ test('config [kernel.thinking_guard] defaults, overrides, and effort-based thres
     assert.equal(custom.kernel.thinking_guard.interrupt_tokens, 2000);
     assert.equal(custom.kernel.thinking_guard.downgrade_tokens, DEFAULT_THINKING_GUARD.downgrade_tokens);
 
-    const high = resolveThinkingGuardThresholds(DEFAULT_THINKING_GUARD, 'high');
-    const low = resolveThinkingGuardThresholds(DEFAULT_THINKING_GUARD, 'low');
-    const medium = resolveThinkingGuardThresholds(DEFAULT_THINKING_GUARD, 'medium');
+    for (const effort of ['off', 'low', 'medium', 'high', 'auto'] as const) {
+      const thresholds = resolveThinkingGuardThresholds(DEFAULT_THINKING_GUARD, effort);
+      assert.deepEqual([thresholds.noticeTokens, thresholds.interruptTokens, thresholds.downgradeTokens], [12_000, 24_000, 36_000], effort);
+      const overrides = resolveThinkingGuardThresholds(custom.kernel.thinking_guard, effort);
+      assert.deepEqual([overrides.noticeTokens, overrides.interruptTokens], [1000, 2000], effort);
+    }
     const max = resolveThinkingGuardThresholds(DEFAULT_THINKING_GUARD, 'max');
-    assert.equal(high.noticeTokens, 12_000);
-    assert.equal(low.noticeTokens, Math.round(12_000 * EFFORT_THRESHOLD_SCALE.low));
-    assert.equal(medium.interruptTokens, Math.round(24_000 * EFFORT_THRESHOLD_SCALE.medium));
+    assert.deepEqual([max.noticeTokens, max.interruptTokens, max.downgradeTokens], [15_000, 30_000, 45_000]);
     assert.equal(max.downgradeMs, 0); // time triggers are off by default
-    assert.equal(resolveThinkingGuardThresholds({...DEFAULT_THINKING_GUARD, downgrade_seconds: 180}, 'max').downgradeMs, Math.round(180_000 * EFFORT_THRESHOLD_SCALE.max));
+    const timed = {...DEFAULT_THINKING_GUARD, downgrade_seconds: 180};
+    assert.equal(resolveThinkingGuardThresholds(timed, 'low').downgradeMs, 180_000);
+    assert.equal(resolveThinkingGuardThresholds(timed, 'max').downgradeMs, 225_000);
 
     const off = resolveThinkingGuardThresholds({...DEFAULT_THINKING_GUARD, enabled: false}, 'high');
     assert.equal(off.enabled, false);
@@ -107,7 +111,7 @@ test('config [kernel.thinking_guard] defaults, overrides, and effort-based thres
   }
 });
 
-test('ThinkingGuard unit: escalates through stages, uses round effort override, resets streak vs round, and honours wall clock', () => {
+test('ThinkingGuard escalates, keeps the configured threshold after a downgrade, and honours wall clock triggers', () => {
   let now = 10_000;
   const guard = new ThinkingGuard({
     enabled: true,
@@ -159,15 +163,17 @@ test('ThinkingGuard unit: escalates through stages, uses round effort override, 
   assert.equal(s3.event.toEffort, 'low');
   assert.equal(guard.effortOverride, 'low');
 
-  // Post-Stage-3: active effort uses roundEffortOverride ('low', 0.5x scale -> interrupt at 10 tokens, not 20!)
+  // The low override leaves the configured 20-token interrupt threshold intact.
   let aborted4 = false;
   const t4 = guard.beginTurn({effort: 'high', levels: deepseekLevels, onAbort: () => {aborted4 = true;}});
   t4.onReasoningDelta(reasoningOfTokens(10));
-  assert.equal(aborted4, true, 'roundEffortOverride (low) scales post-downgrade threshold to 10 tokens');
+  assert.equal(aborted4, false);
+  t4.onReasoningDelta(reasoningOfTokens(10));
+  assert.equal(aborted4, true);
   const s4 = t4.commitAbort();
   assert.equal(s4?.kind, 'exhausted');
 
-  // resetStreak clears cumulative counters while preserving roundEffortOverride; resetRound clears both
+  // A counter-only reset preserves the temporary effort.
   guard.resetStreak();
   assert.equal(guard.cumulativeTokens, 0);
   assert.equal(guard.cumulativeMs, 0);
@@ -264,7 +270,7 @@ test('Stage 1 Notice delivers factual reminder after tool call and resets cumula
   }
 });
 
-test('Stage 2 Interrupt -> Stage 3 Downgrade persists across tool calls and restores on next round', {timeout: 20_000}, async () => {
+test('Stage 3 keeps lowered effort through a refused batch and restores it after the first executed batch', {timeout: 20_000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-tg-escalate-'));
   let now = 100_000;
   const config = await loadConfig(cwd, {
@@ -308,15 +314,16 @@ test('Stage 2 Interrupt -> Stage 3 Downgrade persists across tool calls and rest
           signal.throwIfAborted();
         }
         if (turn === 3) {
-          // Model snapped out of spiral and calls a tool at lowered effort
+          return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'invalid', name: 'Glob', arguments: '{}'}]}};
+        }
+        if (turn === 4) {
           return {
             stop: 'tools',
             message: {role: 'assistant', text: '', toolCalls: [{id: 'g1', name: 'glob', arguments: JSON.stringify({pattern: '*.none'})}]},
             usage: {input: 200, output: 20},
           };
         }
-        if (turn === 4) {
-          // Still inside Round 1 after tool call -> effort stays downgraded to 'low'
+        if (turn === 5) {
           return {stop: 'complete', message: {role: 'assistant', text: 'Round 1 finished.'}, usage: {input: 250, output: 15}};
         }
         // Round 2 (new human message / new activity) -> effort restored!
@@ -325,11 +332,11 @@ test('Stage 2 Interrupt -> Stage 3 Downgrade persists across tool calls and rest
     },
   });
   try {
-    const r1 = app.ensemble.dispatch('techne', 'Solve regex-chess', 'direct');
+    const r1 = app.ensemble.dispatch('techne', 'Inspect the project', 'direct');
     await r1.done;
     assert.equal(app.store.activities.get('tg-escalate', r1.activityId)?.status, 'completed');
     assert.deepEqual(abortedFlags, [true, true]);
-    assert.equal(seen.length, 4);
+    assert.equal(seen.length, 5);
 
     // Turn 2: Stage 2 reminder present, partial reasoning NOT replayed, effort still default (undefined), system/tools unchanged
     assert.equal(seen[1]!.system, seen[0]!.system);
@@ -341,17 +348,19 @@ test('Stage 2 Interrupt -> Stage 3 Downgrade persists across tool calls and rest
 
     // Turn 3: Stage 3 downgraded effort high -> low and told the model why
     assert.equal(seen[2]!.thinkingEffort, 'low');
-    assert.match(JSON.stringify(seen[2]!.messages), /Thinking effort has been lowered from high to low for the rest of this round/);
+    assert.match(JSON.stringify(seen[2]!.messages), /Thinking effort has been lowered from high to low until a tool batch runs/);
     assert.doesNotMatch(JSON.stringify(seen[2]!.messages), /zzzzzzzz/);
 
-    // Turn 4 (after tool call in the same round): effort remains 'low'
     assert.equal(seen[3]!.thinkingEffort, 'low');
+    assert.ok(seen[3]!.messages.some(message => message.role === 'tool' && message.callId === 'invalid' && message.unexecuted));
+    assert.equal(seen[4]!.thinkingEffort, undefined, 'the executed Glob restores configured effort within the same round');
+    assert.ok(seen[4]!.messages.some(message => message.role === 'tool' && message.callId === 'g1' && !message.unexecuted));
 
     // Round 2 (new round): effort restored back to default (undefined)
     const r2 = app.ensemble.dispatch('techne', 'Start a new round', 'direct');
     await r2.done;
-    assert.equal(seen.length, 5);
-    assert.equal(seen[4]!.thinkingEffort, undefined, 'effort restored on next round');
+    assert.equal(seen.length, 6);
+    assert.equal(seen[5]!.thinkingEffort, undefined);
 
     // Ledger recorded both Stage 2 and Stage 3 events + quiet timeline notices
     const entries = await app.journal.load('tg-escalate', 'techne');
@@ -413,11 +422,7 @@ test('mid-round human steer restores Stage 3 effort downgrade immediately', {tim
         if (seen.length === 3) {
           onTurn3Start();
           await turn3Release;
-          return {
-            stop: 'tools',
-            message: {role: 'assistant', text: '', toolCalls: [{id: 'g1', name: 'glob', arguments: JSON.stringify({pattern: '*.none'})}]},
-            usage: {input: 150, output: 20},
-          };
+          return {stop: 'complete', message: {role: 'assistant', text: ''}, usage: {input: 150, output: 20}};
         }
         return {stop: 'complete', message: {role: 'assistant', text: 'Steered and finished.'}, usage: {input: 200, output: 15}};
       },
@@ -434,6 +439,7 @@ test('mid-round human steer restores Stage 3 effort downgrade immediately', {tim
     await task.done;
     assert.equal(seen.length, 4);
     assert.equal(seen[3]!.thinkingEffort, undefined, 'human steer restored thinking effort immediately');
+    assert.match(JSON.stringify(seen[3]!.messages), /Change direction now/);
   } finally {
     await app.close();
     await rm(cwd, {recursive: true, force: true});
@@ -496,7 +502,7 @@ test('provider without effort levels skips Stage 3 downgrade without sending uns
     assert.equal(guardSteps[1]!.action, 'downgrade_skipped');
 
     const notices = app.store.getSnapshot().messages.filter(m => m.systemEventKind === 'task_notice').map(m => m.text);
-    assert.ok(notices.some(text => /No lower thinking effort is available/.test(text)), JSON.stringify(notices));
+    assert.ok(notices.some(text => /No lower reasoning level is available/.test(text)), JSON.stringify(notices));
   } finally {
     await app.close();
     await rm(cwd, {recursive: true, force: true});
@@ -559,21 +565,21 @@ test('appendOnlyHistory provider keeps thinking-guard reminder notes strictly ap
       assert.deepEqual(seen[i]!.messages.slice(0, prev.length), prev, `turn ${i + 1} messages strictly extend turn ${i}`);
     }
     assert.equal(seen[2]!.thinkingEffort, 'medium', 'Claude steps high -> medium');
-    assert.equal(seen[3]!.thinkingEffort, 'medium');
+    assert.equal(seen[3]!.thinkingEffort, undefined, 'the tool batch restores the configured effort without rewriting history');
   } finally {
     await app.close();
     await rm(cwd, {recursive: true, force: true});
   }
 });
 
-test('headless run executes staged thinking guard and reports stage counts in JSON output', {timeout: 25_000}, async () => {
+for (const effort of ['high', 'low'] as const) test(`headless at ${effort} keeps thinking after an executed tool batch in the same round`, {timeout: 25_000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-tg-headless-'));
   await mkdir(join(cwd, '.logox'), {recursive: true});
   await writeFile(join(cwd, '.logox', 'config.toml'), [
     '[provider]',
     'name = "deepseek"',
     'model = "deepseek-flash"',
-    'thinking_effort = "high"',
+    `thinking_effort = "${effort}"`,
     '[kernel]',
     'max_retries = 0',
     '[kernel.thinking_guard]',
@@ -600,6 +606,8 @@ test('headless run executes staged thinking guard and reports stage counts in JS
       provider: {
         async respond(request, emit, signal): Promise<ModelTurn> {
           calls++;
+          assert.notEqual(request.thinkingEffort, 'off');
+          assert.notEqual(request.thinking, false);
           if (calls === 1) {
             emit({kind: 'reasoning', text: reasoningOfTokens(22)});
             signal.throwIfAborted();
@@ -608,11 +616,19 @@ test('headless run executes staged thinking guard and reports stage counts in JS
             emit({kind: 'reasoning', text: reasoningOfTokens(10)});
             signal.throwIfAborted();
           }
-          assert.equal(request.thinkingEffort, 'low');
+          if (calls === 3) {
+            assert.equal(request.thinkingEffort, effort === 'high' ? 'low' : undefined);
+            return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'glob', name: 'Glob', arguments: '{"pattern":"*.none"}'}]}};
+          }
+          assert.equal(calls, 4);
+          assert.equal(request.thinkingEffort, undefined, 'configured effort restored after the tool batch');
+          assert.ok(request.messages.some(message => message.role === 'tool' && message.callId === 'glob' && !message.unexecuted));
+          emit({kind: 'reasoning', text: reasoningOfTokens(7)});
+          signal.throwIfAborted();
           return {
             stop: 'complete',
             message: {role: 'assistant', text: 'Solved cleanly.\n<synopsis title="Solved">Recovered via guard.</synopsis>'},
-            usage: {input: 150, output: 20},
+            usage: {input: 150, output: 20, reasoning: 7},
           };
         },
       },
@@ -621,11 +637,13 @@ test('headless run executes staged thinking guard and reports stage counts in JS
     const report = JSON.parse(stdout) as {
       status: string;
       final: string;
+      usage: {reasoningTokens?: number};
       thinkingGuard?: {notice: number; interrupt: number; downgrade: number; downgradeSkipped: number};
     };
     assert.equal(report.status, 'completed');
     assert.equal(report.final, 'Solved cleanly.');
-    assert.deepEqual(report.thinkingGuard, {notice: 0, interrupt: 1, downgrade: 1, downgradeSkipped: 0});
+    assert.equal(report.usage.reasoningTokens, 39);
+    assert.deepEqual(report.thinkingGuard, {notice: 0, interrupt: 1, downgrade: Number(effort === 'high'), downgradeSkipped: Number(effort === 'low')});
   } finally {
     await rm(cwd, {recursive: true, force: true});
   }
@@ -644,7 +662,7 @@ test('Automa workers run staged thinking guard, log events to automa.jsonl, down
     downgrade_seconds: 0,
   };
   try {
-    // 1. Full dispatch via executeAutomaDispatch: Stage 2 -> Stage 3 -> tool call -> Finish
+    // 1. A rejected worker call keeps the override until the following call runs.
     const seen: ModelRequest[] = [];
     const result = await executeAutomaDispatch({
       jobs: [{
@@ -679,6 +697,12 @@ test('Automa workers run staged thinking guard, log events to automa.jsonl, down
               signal.throwIfAborted();
             }
             if (seen.length === 3) {
+              return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'invalid', name: 'Glob', arguments: '{}'}]}};
+            }
+            if (seen.length === 4) {
+              return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'g1', name: 'Glob', arguments: '{"pattern":"*.none"}'}]}};
+            }
+            if (seen.length === 5) {
               return {
                 stop: 'tools',
                 message: {role: 'assistant', text: '', toolCalls: [{id: 'f1', name: 'Finish', arguments: JSON.stringify({status: 'done', summary: 'Worker recovered.'})}]},
@@ -689,16 +713,21 @@ test('Automa workers run staged thinking guard, log events to automa.jsonl, down
           },
         },
       }),
-      executeTool: async () => ({text: 'ok', isError: false}),
+      executeTool: async (_worker, call) => call.arguments === '{}'
+        ? {text: 'pattern is missing', isError: true, unexecuted: true}
+        : {text: 'ok', isError: false},
       trackWrites: () => () => {},
     });
     assert.equal(result.isError, false, result.text);
     assert.match(result.text, /Worker recovered\./);
-    assert.equal(seen.length, 3);
+    assert.equal(seen.length, 5);
     assert.equal(seen[1]!.thinkingEffort, undefined);
     assert.match(JSON.stringify(seen[1]!.messages), /Thinking was stopped after about 22 tokens/);
     assert.equal(seen[2]!.thinkingEffort, 'low');
     assert.match(JSON.stringify(seen[2]!.messages), /Thinking effort has been lowered from high to low/);
+    assert.equal(seen[3]!.thinkingEffort, 'low', 'worker keeps lowered effort after invalid arguments');
+    assert.equal(seen[4]!.thinkingEffort, undefined, 'worker restores effort after executing Glob');
+    assert.ok(seen[4]!.messages.some(message => message.role === 'tool' && message.callId === 'g1' && !message.isError));
 
     const journalLines = (await readFile(journalPath, 'utf8')).trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
     const tgEvents = journalLines.filter(l => l.event === 'thinking_guard').map(l => l.guard as ThinkingGuardEvent);

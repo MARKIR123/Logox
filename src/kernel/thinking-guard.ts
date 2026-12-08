@@ -10,11 +10,11 @@ import {
 import type {ThinkingGuardEvent} from '../runtime/contracts.js';
 import type {ModelTurn} from '../runtime/messages.js';
 
-/** Scales the baseline (`high` / `auto`) thinking-guard thresholds by the active thinking effort. */
+/** The configured thresholds apply at every effort, with extra room for max. */
 export const EFFORT_THRESHOLD_SCALE: Readonly<Record<ThinkingEffort, number>> = {
-  off: 0.5,
-  low: 0.5,
-  medium: 0.75,
+  off: 1,
+  low: 1,
+  medium: 1,
   auto: 1,
   high: 1,
   max: 1.25,
@@ -117,7 +117,7 @@ interface CompletedTurnSnapshot {
  * Per-round (or per-worker) staged guard for runaway thinking without acting:
  * - Stage 1 (Notice): non-interrupting factual reminder after extended reasoning (delivered after the turn completes).
  * - Stage 2 (Interrupt): mid-stream abort once cumulative reasoning crosses the second threshold without a tool call.
- * - Stage 3 (Downgrade): last resort; lowers thinking effort for the remaining requests of this round (restored on next round/human message; skipped when the model has no lower level).
+ * - Stage 3 (Downgrade): temporarily selects a lower reasoning level. Restores the default after an executed tool batch or new human/Director input.
  */
 export class ThinkingGuard {
   private streakTokens = 0;
@@ -127,7 +127,7 @@ export class ThinkingGuard {
   private interruptTokensAt = 0;
   private interruptMsAt = 0;
   private downgradeHandledInStreak = false;
-  private roundEffortOverride: ThinkingEffort | undefined;
+  private temporaryEffort: ThinkingEffort | undefined;
   private lastCompleted: CompletedTurnSnapshot | undefined;
   private eventSeq = 0;
 
@@ -136,14 +136,14 @@ export class ThinkingGuard {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** Round-scoped effort override set by Stage 3; persists across tool calls until the round ends or a human message arrives. */
-  get effortOverride(): ThinkingEffort | undefined {return this.roundEffortOverride;}
+  /** Effort override set by Stage 3 until the next executed tool batch or new human/Director input. */
+  get effortOverride(): ThinkingEffort | undefined {return this.temporaryEffort;}
   get cumulativeTokens(): number {return this.streakTokens;}
   get cumulativeMs(): number {return this.streakMs;}
   /** Monotonic sequence id for persisted `reminder` context metadata so consecutive guard notes are never deduplicated on append-only protocols. */
   nextSeq(): number {return ++this.eventSeq;}
 
-  /** Resets the cumulative non-acting thinking streak (after an executed tool batch or non-human delivery). Keeps any round-scoped effort downgrade. */
+  /** Resets cumulative thinking while keeping any Stage 3 effort downgrade. */
   resetStreak(): void {
     this.streakTokens = 0;
     this.streakMs = 0;
@@ -155,10 +155,10 @@ export class ThinkingGuard {
     this.lastCompleted = undefined;
   }
 
-  /** Resets both cumulative thinking and any Stage 3 effort downgrade (new human/Director input or new round). */
+  /** Resets cumulative thinking and restores effort after an executed tool batch, new human/Director input, or model fallback. */
   resetRound(): void {
     this.resetStreak();
-    this.roundEffortOverride = undefined;
+    this.temporaryEffort = undefined;
   }
 
   private effectiveDowngradeThresholds(thresholds: ThinkingGuardThresholds): {tokens: number; ms: number} {
@@ -186,8 +186,8 @@ export class ThinkingGuard {
     this.downgradeHandledInStreak = true;
     const fromEffort = effort ?? 'auto';
     const nextEffort = lowerThinkingEffort(fromEffort, levels);
-    if (nextEffort !== undefined) {
-      this.roundEffortOverride = nextEffort;
+    if (nextEffort !== undefined && nextEffort !== 'off') {
+      this.temporaryEffort = nextEffort;
       const event: ThinkingGuardEvent = {
         stage: 3, action: 'downgrade', trigger, tokens, ms, thresholdTokens, thresholdMs,
         fromEffort, toEffort: nextEffort,
@@ -203,7 +203,7 @@ export class ThinkingGuard {
   /** Starts tracking one model turn (streaming deltas, wall clock, and mid-stream Stage 2/3 abort). */
   beginTurn(options: BeginThinkingTurnOptions = {}): ThinkingTurnTracker {
     this.lastCompleted = undefined;
-    const activeEffort = this.roundEffortOverride ?? options.effort;
+    const activeEffort = this.temporaryEffort ?? options.effort;
     const thresholds = options.enabled === false
       ? {enabled: false, noticeTokens: 0, noticeMs: 0, interruptTokens: 0, interruptMs: 0, downgradeTokens: 0, downgradeMs: 0}
       : resolveThinkingGuardThresholds(this.config, activeEffort);

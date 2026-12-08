@@ -143,7 +143,8 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
       }
       if (!truncated && !result.refused) {
         if (guardNotice?.kind === 'event') await appendGuardReminder(guardNotice.event, guardNotice.reminder);
-        run.thinkingGuard.resetStreak();
+        if (result.executed) run.thinkingGuard.resetRound();
+        else run.thinkingGuard.resetStreak();
       }
       // Once per recovered turn: the call ran, and the model is told how it should have been written.
       if (turn.recovered) await ready.appendUpdate(createRuntimeContextMessage('reminder', TEXT_CALL_RECOVERED_NOTE, {slot: 'text-call'}));
