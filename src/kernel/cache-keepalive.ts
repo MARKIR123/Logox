@@ -57,6 +57,7 @@ export interface CacheKeeperOptions {
   pricing: Parameters<typeof costOf>[1];
   /** Records the usage of one warm-up (category `keepalive`). */
   charge(who: KeepAliveWho, usage: NonNullable<ModelTurn['usage']>, model: string): void;
+  countRequest?(who: KeepAliveWho): void;
   /** Takes the last slot of a human wait for a harvest of the Director. */
   harvest?: KeepAliveHarvest | undefined;
 }
@@ -222,6 +223,7 @@ export class CacheKeeper {
     const startedAt = now;
     let turn: ModelTurn;
     try {
+      this.options.countRequest?.(who);
       turn = await target.provider.respond({...target.request, maxTokens: 1, stream: false, purpose: 'keepalive'}, () => {},
         AbortSignal.any([controller.signal, AbortSignal.timeout(WARM_TIMEOUT_MS)]));
     } catch {return this.stop(who, entry);}

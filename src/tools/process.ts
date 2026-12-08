@@ -1,14 +1,15 @@
-import {spawn, type ChildProcess} from 'node:child_process';
+import {spawn, type ChildProcess, type SpawnOptions} from 'node:child_process';
 import {appendFileSync, closeSync, mkdirSync, openSync, readSync, fstatSync, writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {chunkDecoder} from './stream-decoding.js';
+import {FileProcessOutput} from './process-output.js';
 
 export interface ProcessResult {code: number; stdout: string; stderr: string; /** Set when the command ran past `autoBackground.afterMs` and was moved to the background: the process is still running as this job. */ background?: BackgroundJob}
 
 /** Moves a foreground command that is still running after `afterMs` to the background in place (`runProcess()` resolves with `background` set). */
 export interface AutoBackground {
   readonly afterMs: number;
-  adopt(child: ChildProcess, output: string): BackgroundJob;
+  adopt(child: ChildProcess, output: string, files?: FileProcessOutput): BackgroundJob;
 }
 
 /** Kill reason recorded when the user presses `■ Stop` on a running command. */
@@ -81,19 +82,22 @@ export function runProcess(
   maxOutput = 64_000,
   onLine?: (line: string) => boolean,
   extraEnv?: Record<string, string>,
-  metadata?: {activityId?: string; toolId?: string; sessionId?: string},
+  metadata?: JobMetadata,
   autoBackground?: AutoBackground,
 ): Promise<ProcessResult> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const env = extraEnv ? {...process.env, ...extraEnv} : process.env;
-    const child: ChildProcess = spawn(command, [...args], {
+    const files = !onLine && metadata?.detachedOutput && metadata.logFile && autoBackground && autoBackground.afterMs <= timeoutMs
+      ? new FileProcessOutput(metadata.logFile) : undefined;
+    const start = (stdio: SpawnOptions['stdio']) => spawn(command, [...args], {
       cwd,
       env,
       windowsHide: true,
       detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio,
     });
+    const child = files ? files.spawn(start) : start(['ignore', 'pipe', 'pipe']);
 
     let stdout = '', stderr = '', lineBuffer = '', stopped: Error | undefined, limited = false;
     let settled = false;
@@ -119,6 +123,7 @@ export function runProcess(
     let forceTimer: ReturnType<typeof setTimeout> | undefined;
 
     const withOutput = (reason: Error) => {
+      drain();
       if (reason instanceof ProcessStoppedError) {reason.stdout = stdout; reason.stderr = stderr;}
       return reason;
     };
@@ -184,6 +189,9 @@ export function runProcess(
       }
     };
     const onStderr = (chunk: Buffer | string) => {stderr = bounded(stderr, decodeErr(chunk));};
+    const receive = (chunk: Buffer, stream: 'stdout' | 'stderr') => (stream === 'stdout' ? onStdout : onStderr)(chunk);
+    const drain = () => files?.drain(receive);
+    const unfollow = files?.follow(receive);
     child.stdout?.on('data', onStdout);
     child.stderr?.on('data', onStderr);
 
@@ -194,9 +202,10 @@ export function runProcess(
       if (!autoBackground || settled || stopped || !child.pid) return;
       settled = true;
       cleanup();
+      drain();
       child.stdout?.off('data', onStdout); child.stderr?.off('data', onStderr);
       unregister?.();
-      resolve({code: 0, stdout, stderr, background: autoBackground.adopt(child, stdout + (stderr ? '\n' + stderr : ''))});
+      resolve({code: 0, stdout, stderr, background: autoBackground.adopt(child, stdout + (stderr ? '\n' + stderr : ''), files)});
     };
     const timer = setTimeout(() => {if (promoteAt !== undefined) promote(); else stop(new Error(`Command timed out after ${timeoutMs}ms`));}, timeoutMs);
     const promoteTimer = promoteAt !== undefined ? setTimeout(promote, promoteAt) : undefined;
@@ -206,6 +215,7 @@ export function runProcess(
       clearTimeout(timer);
       if (promoteTimer) clearTimeout(promoteTimer);
       if (forceTimer) clearTimeout(forceTimer);
+      unfollow?.();
       signal.removeEventListener('abort', abort);
     };
 
@@ -221,7 +231,7 @@ export function runProcess(
       settled = true;
       cleanup();
       if (stopped) reject(withOutput(stopped));
-      else resolve({code: limited ? 0 : code ?? -1, stdout, stderr});
+      else {drain(); resolve({code: limited ? 0 : code ?? -1, stdout, stderr});}
     });
 
     if (signal.aborted) abort();
@@ -275,13 +285,15 @@ export interface BackgroundJob {
   /** The file holding the job's whole output (its last `LOG_KEEP_BYTES` once it grew past `LOG_MAX_BYTES`). */
   readonly logPath: string | undefined;
   readonly child: ChildProcess;
+  release?(): void;
+  refreshOutput?(): void;
 }
 
 /** What a job tells the runtime: it ended, or it looks stuck at an interactive prompt. */
 export interface BackgroundJobEvent {readonly kind: 'exit' | 'stall'; readonly job: BackgroundJob}
 export type BackgroundJobListener = (event: BackgroundJobEvent) => void;
 
-export interface JobMetadata {activityId?: string; toolId?: string; sessionId?: string; ownerId?: string; /** Where the job's whole output is written. */ logFile?: string}
+export interface JobMetadata {activityId?: string; toolId?: string; sessionId?: string; ownerId?: string; /** Where the job's whole output is written. */ logFile?: string; detachedOutput?: true}
 
 const BACKGROUND_OUTPUT_LIMIT = 32_000;
 const BACKGROUND_TAIL_LIMIT = 16_000;
@@ -387,7 +399,7 @@ function appendLog(log: {logPath: string | undefined; logBytes: number}, data: s
 }
 
 /** Registers a running child as a background job: output collection, the log file, exit and stall detection. */
-function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobMetadata | undefined, initial: string, autoBackgrounded: boolean): BackgroundJob {
+function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobMetadata | undefined, initial: string, autoBackgrounded: boolean, files?: FileProcessOutput): BackgroundJob {
   const logPath = metadata?.logFile;
   if (logPath) try {mkdirSync(dirname(logPath), {recursive: true}); writeFileSync(logPath, '');} catch {}
   const now = Date.now();
@@ -407,12 +419,16 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
   if (initial) collect(initial);
   const decodeOut = chunkDecoder(), decodeErr = chunkDecoder();
   child.stdout?.on('data', (chunk: Buffer | string) => collect(decodeOut(chunk))); child.stderr?.on('data', (chunk: Buffer | string) => collect(decodeErr(chunk)));
+  const receive = (chunk: Buffer, stream: 'stdout' | 'stderr') => collect((stream === 'stdout' ? decodeOut : decodeErr)(chunk));
+  const unfollow = files?.follow(receive);
+  if (files) job.refreshOutput = () => files.drain(receive);
   let stallTimer: ReturnType<typeof setInterval> | undefined;
   let finished = false;
   const finish = (code: number | null) => {
     if (finished) return;
     finished = true;
     if (stallTimer) clearInterval(stallTimer);
+    unfollow?.(); job.refreshOutput?.();
     job.exitCode = code; job.endedAt = Date.now();
     setTimeout(() => {if (backgroundJobs.get(scopeKey(job.sessionId, job.id)) === job) {backgroundJobs.delete(scopeKey(job.sessionId, job.id)); changed();}}, backgroundTuning.forgetMs).unref?.();
     if (!job.notified) {job.notified = true; emit('exit', job);}
@@ -427,13 +443,20 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     job.stalled = true; emit('stall', job);
   }, backgroundTuning.stallCheckMs);
   stallTimer.unref?.();
+  if (child.exitCode !== null || child.signalCode !== null) queueMicrotask(() => finish(child.exitCode));
+  if (files) job.release = () => {
+    job.suppressed = true;
+    finished = true;
+    if (stallTimer) clearInterval(stallTimer);
+    unfollow?.(); job.refreshOutput?.(); child.unref();
+  };
   changed();
   return job;
 }
 
 /** The hook `runProcess()` uses to move a long foreground command into the background in place. */
 export function autoBackgroundJob(command: string, metadata: JobMetadata | undefined, afterMs: number): AutoBackground {
-  return {afterMs, adopt: (child, output) => adoptBackgroundJob(child, command, metadata, output, true)};
+  return {afterMs, adopt: (child, output, files) => adoptBackgroundJob(child, command, metadata, output, true, files)};
 }
 
 export function startBackgroundProcess(
@@ -444,14 +467,17 @@ export function startBackgroundProcess(
   settleMs = BACKGROUND_SETTLE_MS,
 ): Promise<BackgroundJob> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, [...args], {cwd, env: process.env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe']});
+    const files = metadata?.detachedOutput && metadata.logFile ? new FileProcessOutput(metadata.logFile) : undefined;
+    const start = (stdio: SpawnOptions['stdio']) =>
+      spawn(command, [...args], {cwd, env: process.env, windowsHide: true, detached: process.platform !== 'win32', stdio});
+    const child = files ? files.spawn(start) : start(['ignore', 'pipe', 'pipe']);
     let started = false;
     child.once('error', error => {if (!started) reject(error);});
     if (!child.pid) return;
     started = true;
-    const job = adoptBackgroundJob(child, args[args.length - 1] ?? command, metadata, '', false);
+    const job = adoptBackgroundJob(child, args[args.length - 1] ?? command, metadata, '', false, files);
     // Initial output: wait briefly for startup lines or an early exit, then hand control back.
-    const timer = setTimeout(() => resolve(job), settleMs);
+    const timer = setTimeout(() => {job.refreshOutput?.(); resolve(job);}, settleMs);
     timer.unref?.();
     child.once('close', () => {clearTimeout(timer); resolve(job);});
   });
@@ -461,6 +487,7 @@ export function startBackgroundProcess(
 export function takeBackgroundOutput(id: string, sessionId?: string): {job: BackgroundJob; output: string; dropped: boolean} | undefined {
   const job = findBackgroundJob(id, sessionId);
   if (!job) return undefined;
+  job.refreshOutput?.();
   const output = job.unread, dropped = job.dropped;
   job.unread = ''; job.dropped = false;
   return {job, output, dropped};
@@ -493,4 +520,13 @@ export function killBackgroundJobs(activityId?: string, sessionId?: string): num
     if (stopJob(job)) count++;
   }
   return count;
+}
+
+/** Assigns surviving file-backed jobs to the operating system when a headless run completes. */
+export function releaseBackgroundJobs(sessionId: string): void {
+  for (const job of listBackgroundJobs(sessionId)) if (job.exitCode === undefined && !job.stopped && job.release) {
+    job.release();
+    backgroundJobs.delete(scopeKey(sessionId, job.id));
+    changed();
+  }
 }

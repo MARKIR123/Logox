@@ -13,7 +13,7 @@ import type {Config} from '../config/config.js';
 import {minimalThinkingEffort} from '../config/model-preferences.js';
 import {turnUsageOf} from '../context/cost.js';
 import {sessionLanguage} from '../context/language.js';
-import {EnvironmentState, environmentVersion, formatEnvironment} from '../context/environment.js';
+import {EnvironmentState, environmentVersion} from '../context/environment.js';
 import type {ContextManager} from '../context/manager.js';
 import type {ProjectExtensions} from '../extensions/runtime.js';
 import {mcpRegistrations} from '../extensions/runtime.js';
@@ -112,6 +112,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     guidelines: () => resources.promptSections().guidelines,
     retries: () => config.kernel.max_retries,
     journalPath: automaJournal,
+    countRequest: (context, category) => contexts.meter(context).recordRequest(category),
     charge: (context, amount, model, category) => {void configureMeter(context.ownerId).then(() => contexts.meter(context).chargeUsage(amount, model, category ?? 'automa'));},
     priceUsage: (amount, model) => turnUsageOf(amount, model, config),
     // Results of background jobs reach the dispatcher as peer messages do.
@@ -141,6 +142,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   // The Director's harvest takes the keeper's last slot of a human wait (or its own timer when nothing is warmed).
   const keepAlive = new CacheKeeper({
     enabled: () => config.kernel.cache_keepalive, pricing: config, awayMs: () => config.kernel.away_keepalive_minutes * 60_000, certain, harvest,
+    countRequest: who => contexts.meter(who).recordRequest('keepalive'),
     charge: (who, amount, model) => {void configureMeter(who.ownerId).then(() => contexts.meter(who).chargeUsage(amount, model, 'keepalive'));},
   });
   const requestBase = async (context: Parameters<ReturnType<typeof createAgent>>[1],
@@ -164,7 +166,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       ...(language ? {language} : {}), ...(state.userName ? {userName: state.userName} : {})}, history);
     const base = await agentRequestBase(cwd, context.ownerId, mcpRegistrations(extensions.mcp),
       resources, {prompt: role.prompt, execution: role.execution, collaboration: role.collaboration,
-        compression: role.compression, visibility: policy}, true, actorScratchpad, formatEnvironment(effective.baseline), toolRegistry, {...assembly, history}, memoryPrompt());
+        compression: role.compression, visibility: policy}, true, undefined, undefined, toolRegistry, {...assembly, history}, memoryPrompt());
     const contextUpdates: RuntimeContextMessage[] = [...effective.updates, ...base.contextUpdates ?? []];
     const restriction = context.recovery?.exhausted && !context.recovery.key.startsWith('execution:') ? REVOCATION_RESTRICTION : '';
     const pending = directorReports.get(context.activityId);

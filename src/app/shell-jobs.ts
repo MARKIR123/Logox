@@ -2,7 +2,7 @@
 // their plain-data view. The jobs themselves live in `src/tools/process.ts`; they outlive the activity that started them.
 import {readFile} from 'node:fs/promises';
 import {DIRECTOR_ID} from '../runtime/director-id.js';
-import {listBackgroundJobs, onBackgroundJobEvent, onBackgroundJobsChanged, stopBackgroundJob, type BackgroundJob, type BackgroundJobEvent} from '../tools/process.js';
+import {listBackgroundJobs, onBackgroundJobEvent, onBackgroundJobsChanged, releaseBackgroundJobs, stopBackgroundJob, type BackgroundJob, type BackgroundJobEvent} from '../tools/process.js';
 import {jobEndedNotice, jobStalledNotice, lastLines, type JobNoticeFacts} from '../tools/ShellJobTool/prompt.js';
 
 export type ShellJobState = 'running' | 'exited' | 'failed' | 'stopped';
@@ -48,6 +48,8 @@ export interface ShellJobs {
   running(): number;
   /** Number of exit or stall notices still on their way to an actor or the Director (a headless run does not settle before they are queued). */
   undelivered(): number;
+  /** A completed headless run leaves its file-backed jobs running. */
+  release(): void;
   /** Stops listening and stops nothing: the session's jobs are killed by the ensemble's close. */
   dispose(): void;
 }
@@ -94,6 +96,7 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
     },
     running: () => listBackgroundJobs(deps.sessionId).filter(job => job.exitCode === undefined && !job.stopped).length,
     undelivered: () => inflight,
+    release: () => releaseBackgroundJobs(deps.sessionId),
     dispose: stopListening,
   };
 }

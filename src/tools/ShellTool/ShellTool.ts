@@ -4,25 +4,17 @@ import type {ToolResult} from '../types.js';
 import {ProcessStoppedError, autoBackgroundJob, runProcess, startBackgroundProcess, type JobMetadata, type StopSource} from '../process.js';
 import {SHELL_CUT_SHORT_LINE, SHELL_STOPPED_BY_USER, autoBackgroundedText, backgroundStartedText, shellStoppedByDirector} from './prompt.js';
 
-export const shellSchema = z.preprocess(
-  // Legacy callers used seconds; values <= 600 are treated as seconds and converted to milliseconds.
-  value => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    const result = {...(value as Record<string, unknown>)};
-    if (typeof result.timeout === 'number' && result.timeout <= 600) result.timeout = Math.round(result.timeout * 1000);
-    return result;
-  },
-  z.strictObject({
-    command: z.string().min(1).describe('The command to execute'),
-    description: z.string().optional().describe('Clear, concise description of what this command does in active voice (5-10 words)'),
-    timeout: z.number().int().min(1).max(600_000).optional().describe('Optional timeout. For legacy compatibility, positive values up to 600 are interpreted as seconds; values above 600 are milliseconds, up to 600000. Omission uses 120000 milliseconds. A command still running after the auto-background threshold (120 s by default) moves to the background instead of being killed, even with a longer timeout; background jobs have no timeout. Ignored with run_in_background.'),
-    run_in_background: z.boolean().optional().describe('Start the command detached and return immediately with its job id and initial output, for servers and watchers. Read later output or stop it with ShellJob.'),
-  }),
-);
+const DEFAULT_TIMEOUT_SECONDS = 120;
+const MAX_TIMEOUT_SECONDS = 600;
+export const shellSchema = z.strictObject({
+  command: z.string().min(1).describe('Command to execute'),
+  description: z.string().optional().describe('Active-voice summary (5–10 words)'),
+  timeout: z.number().min(0.001).max(MAX_TIMEOUT_SECONDS).optional()
+    .describe('Foreground timeout in seconds (default 120, maximum 600). Ignored with run_in_background.'),
+  run_in_background: z.boolean().optional().describe('Start detached and return a ShellJob id'),
+});
 
 export type ShellArgs = z.infer<typeof shellSchema>;
-
-const DEFAULT_TIMEOUT_MS = 120_000;
 
 /** Bash where installed (models write bash: `<<<`, `&>`, `<(…)`, `[[ ]]`, `set -o pipefail`), else POSIX sh. Probed once per process. */
 let probedShell: string | undefined;
@@ -49,7 +41,7 @@ export async function executeShell(
 ): Promise<ToolResult> {
   const command = args.command;
 
-  const timeoutMs = args.timeout ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.round((args.timeout ?? DEFAULT_TIMEOUT_SECONDS) * 1000);
   const executable = process.platform === 'win32' ? 'powershell.exe' : unixShell();
   const shellArgs = process.platform === 'win32' ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command];
 

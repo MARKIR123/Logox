@@ -26,7 +26,7 @@ test('run_in_background returns at once with an id and initial output, ShellJob 
   const cwd = await mkdtemp(join(tmpdir(), 'logox-bg-'));
   try {
     const started = Date.now();
-    const result = await executeShell(shellSchema.parse({command: await script(cwd, 'tick.js', "console.log('ready'); setInterval(() => console.log('tick'), 100);"), run_in_background: true, timeout: 1000}), cwd, new AbortController().signal, {activityId: 'act-bg', toolId: 'call-bg'});
+    const result = await executeShell(shellSchema.parse({command: await script(cwd, 'tick.js', "console.log('ready'); setInterval(() => console.log('tick'), 100);"), run_in_background: true, timeout: 1}), cwd, new AbortController().signal, {activityId: 'act-bg', toolId: 'call-bg'});
     assert.ok(Date.now() - started < 5000, 'returned without waiting for the process');
     assert.equal(result.isError, false);
     const id = /Background job (job-\d+) \(pid (\d+)\)/.exec(result.text);

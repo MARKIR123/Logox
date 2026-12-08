@@ -28,7 +28,9 @@ export function priceFor(config: PriceConfig, key: string): Price | undefined {
 export function turnUsageOf(usage: NonNullable<ModelTurn['usage']>, identity: string, config?: PriceConfig): TurnUsage | undefined {
   if (!Number.isFinite(usage.input + usage.output) || usage.input < 0 || usage.output < 0) return undefined;
   const key = modelKey(identity), at = key.indexOf('/');
+  const reasoning = usage.reasoning;
   const entry = {input: usage.input, output: usage.output, cacheRead: usage.cacheRead ?? 0, cacheWrite: usage.cacheWrite ?? 0, ...(usage.cacheWrite1h ? {cacheWrite1h: usage.cacheWrite1h} : {}),
+    ...(reasoning !== undefined && Number.isFinite(reasoning) && reasoning >= 0 ? {reasoning} : {}),
     provider: at < 0 ? '' : key.slice(0, at), model: at < 0 ? key : key.slice(at + 1)};
   const cost = config && entry.cacheRead + entry.cacheWrite <= entry.input
     ? costOf([{id: 'turn', category: 'task', input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, ...(entry.cacheWrite1h ? {cacheWrite1h: entry.cacheWrite1h} : {}), model: key}], config) : undefined;

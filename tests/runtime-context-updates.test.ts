@@ -13,16 +13,41 @@ import {createTestApplication as createApplication} from './runtime-fixture.js';
 import {loadConfig} from '../src/config/config.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
 
-test('portable provider codecs omit the already-rendered baseline and explicitly label host context', () => {
+test('portable provider codecs send the environment baseline and explicitly label host context', () => {
   const history = [createRuntimeContextMessage('environment-baseline', 'BASELINE_ONLY', environment),
     createRuntimeContextMessage('environment-change', 'Permission: creative', {...environment, permission: 'creative'})];
   for (const encode of [anthropicMessages, openaiMessages, responsesInput]) {
     const encoded = JSON.stringify(encode(history));
-    assert.ok(!encoded.includes('BASELINE_ONLY'));
+    assert.match(encoded, /Application context: environment-baseline.*BASELINE_ONLY/);
     assert.match(encoded, /Application context: environment-change/);
     assert.match(encoded, /not a human request or new authorization/);
     assert.ok(!encoded.includes('"role":"context"'));
   }
+});
+
+test('fresh sessions in one workspace send the same system and tool definitions and their own environment', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-context-prefix-'));
+  const requests: ModelRequest[] = [];
+  const provider: Provider = {async respond(request) {
+    requests.push(structuredClone(request));
+    return {stop: 'complete', message: {role: 'assistant', text: 'Delivered.'}};
+  }};
+  try {
+    const config = await loadConfig(cwd, {provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
+    for (const sessionId of ['prefix-one', 'prefix-two']) {
+      const app = await createApplication({cwd, sessionId, config, provider, env: {}, authPath: join(cwd, 'auth.json'), resourceOptions: {home: cwd, boundary: cwd}});
+      try {await app.ensemble.dispatch('logox', 'Explain.', 'direct', {inputKind: 'human'}).done;}
+      finally {await app.close();}
+    }
+    assert.equal(requests.length, 2);
+    const [first, second] = requests as [ModelRequest, ModelRequest];
+    assert.equal(first.system, second.system);
+    assert.equal(JSON.stringify(first.tools), JSON.stringify(second.tools));
+    const baselines = requests.map(request => request.messages.find(message => message.role === 'context' && message.kind === 'environment-baseline')?.text);
+    assert.match(baselines[0] ?? '', /prefix-one/);
+    assert.match(baselines[1] ?? '', /prefix-two/);
+    assert.doesNotMatch(first.system, /prefix-one|prefix-two|logox-scratchpad/);
+  } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
 test('a retry re-reads permission state, commits its delta once and preserves prior request bytes', async () => {
@@ -44,6 +69,7 @@ test('a retry re-reads permission state, commits its delta once and preserves pr
     await task.done;
     assert.equal(app.store.activities.get('s', task.activityId)?.status, 'completed');
     assert.equal(requests.length, 2);
+    assert.equal(app.contexts.meter({sessionId: 's', ownerId: 'logox'}).requestCounts().get('task'), 2);
     assert.equal(requests[1]!.system, requests[0]!.system);
     assert.deepEqual(requests[1]!.messages.slice(0, requests[0]!.messages.length), requests[0]!.messages);
     assert.match(requests[1]!.messages.findLast(message => message.role === 'context' && message.kind === 'environment-change')?.text ?? '', /creative/);

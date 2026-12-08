@@ -154,4 +154,4 @@ categories:
 - Fast run: `node --test dist/tests/tools-*.test.js dist/tests/tool-*.test.js dist/tests/automa-*.test.js dist/tests/git-status-tool.test.js dist/tests/tiered-tools-integration.test.js dist/tests/*disclosure*.test.js`
 - Not covered offline: live Playwright browser runs (`tests/playwright-browser.test.ts` is skipped without installed browsers); live provider behavior for native tool search.
 - `BashOutput` and `KillShell` are unavailable. Use `ShellJob` for background jobs.
-- `Shell.timeout` still infers units: values up to 600 are seconds, larger are milliseconds. Removing this needs a caller migration, not a description edit.
+- `Shell.timeout` takes seconds, including fractional seconds down to 0.001. The default is 120 and the maximum is 600. Enforced by `tests/tool-parameter-alignment.test.ts` and `tests/shell-background-jobs.test.ts`.

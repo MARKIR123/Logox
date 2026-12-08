@@ -6,17 +6,17 @@ import type {PlanApply} from '../../../store/plans.js';
 import {dropEmpty, isDict, isEmptyValue, onlyFields, type Dict} from '../../filler.js';
 
 const leaf = z.strictObject({
-  title: z.string().trim().min(1).max(160).describe('Short title'),
+  title: z.string().trim().min(1).max(160),
   owner: z.string().trim().min(1).optional().describe('Actor id, or "automa"; defaults to you'),
-  after: z.array(z.string().trim().min(1)).max(8).optional().describe('Node ids (positional: "1", "1.2") or sibling titles in this call that must be accepted first'),
-  acceptance: z.array(z.string().trim().min(1).max(400)).max(12).optional().describe('Checks that define done'),
+  after: z.array(z.string().trim().min(1)).max(8).optional().describe('Prerequisites to accept first'),
+  acceptance: z.array(z.string().trim().min(1).max(400)).max(12).optional(),
 });
-const child = leaf.extend({nodes: z.array(leaf).max(12).optional().describe('Sub-nodes (third level)')});
-const node = leaf.extend({nodes: z.array(child).max(12).optional().describe('Sub-nodes (second level)')});
+const child = leaf.extend({nodes: z.array(leaf).max(12).optional()});
+const node = leaf.extend({nodes: z.array(child).max(12).optional()});
 
 const fields = {
   title: z.string().trim().min(1).max(160).optional().describe('create: the plan title; update: the new node title'),
-  nodes: z.array(node).max(20).optional().describe('create: top-level nodes (positional ids 1, 2, ... and 1.1, 1.2 for sub-nodes); add: nodes to add under parent'),
+  nodes: z.array(node).max(20).optional().describe('Top-level nodes for create, new nodes under parent for add'),
   parent: z.string().trim().min(1).optional().describe('add: node id to add under; omit for top level (Director)'),
   id: z.string().trim().min(1).optional().describe('update, remove, accept, reopen, abandon: the node id'),
   owner: z.string().trim().min(1).optional().describe('update: the new owner'),

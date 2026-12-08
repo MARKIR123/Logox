@@ -61,7 +61,8 @@ test('命令和模型错误保存为系统历史，环境变化合并为下一�
     await waitForSnapshot(app.store, snapshot => ['completed', 'failed', 'waiting_input'].includes(snapshot.activities.at(-1)?.status ?? ''));
     assert.equal(app.store.getSnapshot().activities.at(-1)?.status, 'completed', JSON.stringify(app.store.getSnapshot().activities));
     await new Promise<void>(resolve => setImmediate(resolve));
-    assert.match(seen[0]!.system, /Task model: .+\/final/);
+    const baseline = seen[0]!.messages.find(message => message.role === 'context' && message.kind === 'environment-baseline');
+    assert.match(baseline?.text ?? '', /Task model: .+\/final/);
     assert.ok(seen[0]!.messages.every(message => !/未知命令|当前模型：|Unknown command|Current model:/.test(message.text)));
     await app.submit('/model next'); await app.submit('/model latest');
     await app.submit('/permissions mode creative');

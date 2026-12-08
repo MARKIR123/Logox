@@ -73,6 +73,7 @@ export interface WorkerRun<T> {
   readonly concurrency?: number | undefined;
   /** Runs one business call (permissions, locks and grants live behind it). */
   executeCall(call: ToolCall): Promise<ToolResult>;
+  onRequest?(): void;
   /** As soon as a turn arrives, before cancellation is checked: the tokens were spent either way. */
   onUsage?(turn: ModelTurn): void;
   /** After each model turn is appended to the history. */
@@ -100,6 +101,7 @@ function safeId(value: string): string {
 async function respondWithRetries(run: WorkerRun<unknown>, request: ModelRequest): Promise<ModelTurn> {
   for (let attempt = 0;; attempt++) {
     run.signal.throwIfAborted();
+    run.onRequest?.();
     try {return await run.provider.respond(request, () => {}, run.signal);}
     catch (error) {
       if (run.signal.aborted || attempt >= run.retries || (error as {retryable?: unknown}).retryable !== true) throw error;

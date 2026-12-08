@@ -35,7 +35,7 @@ export function diagnoseShell(args: Record<string, unknown>, rawError: string): 
 
   // The runner's own timeout (`process.ts`), not the word "timeout" in the command's output.
   if (/^Command timed out after \d+ms/.test(rawError)) {
-    return `Hint: the command hit its timeout. Do not rerun it unchanged: check whether it waits for input, give it a longer timeout, or run it with run_in_background.`;
+    return `Hint: the command hit its timeout. Do not rerun it unchanged: check whether it waits for input, give it a longer timeout in seconds (maximum 600), or run it with run_in_background.`;
   }
 
   // Git hook rejection

@@ -106,15 +106,14 @@ const LIVE = new Set(['queued', 'running', 'waiting_input']);
 /** The work must look settled and the store must not have changed for this long before the run ends (a report handoff wakes the Director a moment after a companion ends). */
 const STABLE_MS = 150;
 const POLL_MS = 50;
-/** A background Shell job of the run is waited for through this many Director turn ends (see `holdForJobs`). */
-const JOB_WAIT_TURNS = 3;
 /** After a cancel the work gets this long to wind down before the application is closed anyway. */
 const CANCEL_GRACE_MS = 60_000;
 
-interface Totals {inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null}
-function totalsOf(records: readonly UsageRecord[], config: Config): Totals {
+interface Totals {requests: number; inputTokens: number; outputTokens: number; reasoningTokens?: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null}
+function totalsOf(records: readonly UsageRecord[], config: Config, requests: number): Totals {
   const cost = costOf(records, config);
-  return {inputTokens: records.reduce((sum, record) => sum + record.input, 0), outputTokens: records.reduce((sum, record) => sum + record.output, 0),
+  return {requests, inputTokens: records.reduce((sum, record) => sum + record.input, 0), outputTokens: records.reduce((sum, record) => sum + record.output, 0),
+    ...(records.some(record => record.reasoning !== undefined) ? {reasoningTokens: records.reduce((sum, record) => sum + (record.reasoning ?? 0), 0)} : {}),
     cacheReadTokens: records.reduce((sum, record) => sum + record.cacheRead, 0), cacheWriteTokens: records.reduce((sum, record) => sum + record.cacheWrite, 0),
     costUsd: cost && cost.currency === 'USD' ? Number(cost.amount.toFixed(6)) : null};
 }
@@ -163,7 +162,10 @@ export async function runHeadless(argv: readonly string[], io: HeadlessIo): Prom
   let outcome: Awaited<ReturnType<typeof drive>> | undefined;
   try {outcome = await drive(app, task, args, config, io, () => repeatFailure);}
   catch (error) {io.stderr('[Error] ' + (error instanceof Error ? error.message : String(error)) + '\n');}
-  finally {await app.close();}
+  finally {
+    if (outcome?.report.status === 'completed' && !outcome.setupError) app.shellJobs.release();
+    await app.close();
+  }
   return outcome ? emit(outcome, args, io) : HEADLESS_EXIT.failed;
 }
 
@@ -174,17 +176,22 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   // This run only: the mode is held by the engine in memory and never written (`setMode` is what saves). Notifications and bells are a terminal matter.
   if (args.permissionMode) app.permissions.mode = args.permissionMode;
   if (args.skipPermissions) app.permissions.skipChecks = true;
+  app.tools.enableDetachedShellOutput(session);
   applyUiSettings({notify: 'off'});
   const baselineActivities = new Set(store.getSnapshot().activities.map(activity => activity.activityId));
   const ledger = await app.journal.load(session, DIRECTOR_ID);
   const baselineLength = ledger.length;
   const records = () => [...app.contexts.sessionMeters(session)].flatMap(([owner, meter]) => meter.usageRecords().map(record => ({owner, record})));
+  const requests = () => [...app.contexts.sessionMeters(session)].flatMap(([owner, meter]) =>
+    [...meter.requestCounts()].map(([category, count]) => ({owner, category, count})));
   if (baselineLength > 0) {
     // A resumed session restores its usage into the meters in the background; the baseline is taken once their count stops growing.
     let previous = -1;
     for (let waited = 0; waited < 1500; waited += 25) {const count = records().length; if (count === previous) break; previous = count; await sleep(25);}
   }
   const baselineUsage = new Set(records().map(item => item.record.id));
+  const requestKey = (item: {owner: string; category: string}) => JSON.stringify([item.owner, item.category]);
+  const baselineRequests = new Map(requests().map(item => [requestKey(item), item.count]));
   const runActivities = () => store.getSnapshot().activities.filter(activity => activity.sessionId === session && !baselineActivities.has(activity.activityId) && activity.kind !== 'anamnesis');
   const nameOf = (id: string) => app.actors.find(id)?.name ?? id;
 
@@ -242,20 +249,6 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   // Background Automa jobs are part of the dispatcher's open work: the run does not settle before they ended and reached it.
   const settledNow = () => !runActivities().some(activity => LIVE.has(activity.status)) && !app.ensemble.isBusy() && !app.tools.background.open(session) &&
     !app.getInputQueue().queued.length && !app.getInputQueue().steering.length;
-  // Shell background jobs: their exit notice wakes the Director in the TUI, so a run whose turn ended while one is still running waits for it.
-  // The rule: every Director turn that ends with a job of this run still running counts once for that job; the run waits (the job's exit notice, a
-  // stall notice or a report wakes the Director, which then continues) until the job is gone or has seen `JOB_WAIT_TURNS` such turn ends. A server the
-  // agent kept on purpose therefore costs at most a few wake-ups and never hangs the run (the `--timeout` bounds it anyway).
-  const directorTurns = () => runActivities().filter(activity => activity.ownerId === DIRECTOR_ID).length;
-  const turnEnds = new Map<string, number>();
-  let counted = -1;
-  const holdForJobs = (): boolean => {
-    if (app.shellJobs.undelivered() > 0) return true;
-    const running = app.shellJobs.list().filter(job => job.state === 'running' && job.startedAt >= started);
-    const turns = directorTurns();
-    if (running.length && turns !== counted) {counted = turns; for (const job of running) turnEnds.set(job.id, (turnEnds.get(job.id) ?? 0) + 1);}
-    return running.some(job => (turnEnds.get(job.id) ?? 0) < JOB_WAIT_TURNS);
-  };
   try {
     try {await app.submit(task);}
     catch (error) {errors.push(error instanceof Error ? error.message : String(error)); cancelling = true;}
@@ -268,7 +261,11 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
       if (settledNow()) {
         const revision = store.getSnapshot().revision;
         await sleep(STABLE_MS);
-        if (settledNow() && store.getSnapshot().revision === revision && (cancelling || !holdForJobs())) break;
+        // A ShellJob wait holds its own activity open. Once the work settles, only notices already on their way can wake it.
+        if (settledNow() && store.getSnapshot().revision === revision && (cancelling || app.shellJobs.undelivered() === 0)) {
+          app.shellJobs.dispose();
+          break;
+        }
         continue;
       }
       await sleep(POLL_MS);
@@ -303,13 +300,15 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   const jobs = snapshot.messages.filter(message => message.activityId && ids.has(message.activityId)).flatMap(message => message.step?.swarm?.jobs ?? []);
   const dispatches = toolMessages.map(message => message.step?.swarm?.jobs.filter(job => job.kind !== 'fork') ?? []).filter(jobs => jobs.length);
   const workerJobs = dispatches.flat();
-  const used = records().filter(item => !baselineUsage.has(item.record.id));
+  const used = records().filter(item => !baselineUsage.has(item.record.id)).map(item => ({...item, category: item.record.category}));
+  const attempted = requests().map(item => ({...item, count: item.count - (baselineRequests.get(requestKey(item)) ?? 0)})).filter(item => item.count > 0);
+  const count = (items: readonly (typeof attempted)[number][]) => items.reduce((sum, item) => sum + item.count, 0);
   const dispatcherInputTokensByActor = Object.fromEntries(Object.keys(actorStats).map(owner => [owner, 0]));
   for (const {owner, record} of used) if (record.category === 'task') dispatcherInputTokensByActor[owner] = (dispatcherInputTokensByActor[owner] ?? 0) + record.input;
-  const group = (key: (item: typeof used[number]) => string) => {
-    const groups = new Map<string, UsageRecord[]>();
-    for (const item of used) groups.set(key(item), [...groups.get(key(item)) ?? [], item.record]);
-    return Object.fromEntries([...groups].map(([name, list]) => [name, totalsOf(list, config)]));
+  const group = (key: 'owner' | 'category') => {
+    const names = new Set([...used.map(item => item[key]), ...attempted.map(item => item[key])]);
+    return Object.fromEntries([...names].map(name => [name, totalsOf(used.filter(item => item[key] === name).map(item => item.record),
+      config, count(attempted.filter(item => item[key] === name)))]));
   };
   // The delegation record of this run (the same projection the Programme page reads): every companion activity and Automa job, with how it ended.
   const owners = [...new Set(activities.map(activity => activity.ownerId))];
@@ -340,11 +339,11 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
       team: teamEvents({snapshot, sessionId: session, deliveries: app.ensemble.deliveries.snapshot()}).filter(event => event.at >= started),
       automa: {jobs: jobs.length, done: jobs.filter(job => job.state === 'done').length, blocked: jobs.filter(job => job.state === 'blocked').length, failed: jobs.filter(job => job.state === 'failed').length,
         ...(jobs.some(job => job.state === 'skipped') ? {skipped: jobs.filter(job => job.state === 'skipped').length} : {})},
-      usage: {...totalsOf(used.map(item => item.record), config), byActor: group(item => item.owner), byCategory: group(item => item.record.category),
+      usage: {...totalsOf(used.map(item => item.record), config, count(attempted)), byActor: group('owner'), byCategory: group('category'),
         automa: {dispatches: dispatches.length, jobs: workerJobs.length,
           jobsByRoute: {read: workerJobs.filter(job => job.route === 'read').length, code: workerJobs.filter(job => job.route === 'code').length,
             vision: workerJobs.filter(job => job.route === 'vision').length},
-          worker: totalsOf(used.filter(item => item.record.category === 'automa').map(item => item.record), config),
+          worker: totalsOf(used.filter(item => item.category === 'automa').map(item => item.record), config, count(attempted.filter(item => item.category === 'automa'))),
           dispatcherInputTokensByActor}},
       changedFiles, errors},
   };

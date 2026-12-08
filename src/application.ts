@@ -428,6 +428,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const stopNotifier = store.subscribe(() => {roundNotifier.observe(store.getSnapshot());});
   const stopPermissions = tools.configurePermissions(session, {
     reviewer: () => {const selected = registry.selection(); return {provider: options.provider ?? registry.provider(), model: JSON.stringify([selected.provider, selected.model])};},
+    countRequest: context => contexts.meter(context).recordRequest('approval'),
     charge: async (context, amount, model) => {await sessionStatus.configureMeter(context.ownerId); contexts.meter(context).chargeUsage(amount, model, 'approval');},
     changed: () => {if (pages.pageIsOpen()) pages.refreshCurrentPage();},
   });

@@ -42,25 +42,25 @@ export const AUTOMA_SCOPES = ['exact', 'bounded', 'open'] as const;
 export type AutomaScope = typeof AUTOMA_SCOPES[number];
 
 const automaJobSchema = z.strictObject({
-  brief: z.string().trim().min(1).describe('What the worker must do and report. Stands alone: it never sees your conversation. When continuing a finished worker, only the next step'),
+  brief: z.string().trim().min(1).describe('Self-contained task and expected result; only the next step when continuing'),
   title: z.string().trim().min(1).max(80).optional().describe('Short label for the stage; omit to use the start of the brief'),
-  name: z.string().trim().min(1).max(64).optional().describe('Optional short handle for a worker you may continue or refer to later: lowercase kebab-case, at most 24 characters (scout, api-tests). Unique among your workers; later calls may use it instead of the id'),
-  scope: z.enum(AUTOMA_SCOPES).describe('How open the problem is, not how much work it is: exact, bounded or open'),
-  acceptance: z.array(z.string().min(1).max(300)).min(1).max(8).optional().describe('The checks that define done; the worker meets them and the result shows them'),
-  writes: z.array(z.string().min(1)).min(1).max(64).optional().describe('Workspace paths or globs the job may edit. Omit for read-only work: reading, searching, commands and scratch scripts need no grant'),
+  name: z.string().trim().min(1).max(64).optional().describe('Unique lowercase kebab-case handle, at most 24 characters'),
+  scope: z.enum(AUTOMA_SCOPES),
+  acceptance: z.array(z.string().min(1).max(300)).min(1).max(8).optional().describe('Checks that define done'),
+  writes: z.array(z.string().min(1)).min(1).max(64).optional().describe('Workspace paths or globs the job may edit'),
   keep: z.boolean().optional().describe('No longer needed and ignored: every finished worker can be continued'),
-  continue: z.string().min(1).optional().describe('Rare: id a result returned for a finished worker of this task, to give it a next step. Omit for a new job'),
-  vision: z.boolean().optional().describe('Rare: true when the job must look at images (screenshots, mockups, image files). Omit otherwise'),
-  after: z.array(z.string().min(1).max(80)).min(1).max(8).optional().describe('Jobs this one follows, by id (T1), "#n" position or exact title, or a finished worker by its id. It starts when they are all done and receives their results'),
+  continue: z.string().min(1).optional().describe('Finished worker id from this task'),
+  vision: z.boolean().optional().describe('True when the job needs to inspect images'),
+  after: z.array(z.string().min(1).max(80)).min(1).max(8).optional().describe('Prerequisite jobs by id, #n position or exact title'),
   node: z.string().min(1).max(40).optional().describe('Rare: the plan node (see Plan) this job carries out; the node\'s status then follows the job'),
-  fork: z.boolean().optional().describe('Rare: true runs the job as a copy of yourself with your full context; the brief then only says which part. Costs far more than a worker'),
+  fork: z.boolean().optional().describe('True to run as a copy of yourself with your full context'),
 });
 
 export const AUTOMA_MODES = ['wait', 'background'] as const;
 
 export const automaArgs = z.strictObject({
-  context: z.string().min(1).max(8000).optional().describe('Shared background for every job: goal, conventions, interfaces, what is out of scope'),
-  jobs: z.array(automaJobSchema).min(1).max(32).optional().describe('Jobs of this call: independent ones run in parallel; one per question or file set. Order some with `after`'),
+  context: z.string().min(1).max(8000).optional().describe('Shared background and scope for all jobs'),
+  jobs: z.array(automaJobSchema).min(1).max(32).optional().describe('One job per independent question or file set'),
   style: z.string().min(1).optional().describe('Rare: a worker style from your profile. Omit: the runtime picks yours'),
   parallel: z.number().int().min(1).max(32).optional().describe('Omit unless you need fewer at once'),
   release: z.array(z.string().min(1)).min(1).max(32).optional().describe('Rare: ids of finished workers to end now; they also end with your task'),
@@ -305,6 +305,7 @@ export interface DispatchOptions {
   /** Called when jobs end, with their result blocks: one job, or a job that did not end `done` together with the jobs it kept from starting. */
   onResults?(results: readonly JobOutcome[]): void;
   /** `category` is `fork` for a fork's turn, absent for a worker's. */
+  countRequest?(category: 'automa' | 'fork'): void;
   charge?(usage: ModelTurn['usage'], model: string, category?: 'fork'): void;
   /** Ledger form of a worker turn's usage (tokens, model, provider, priced cost); stored on the turn's `message` event. */
   priceUsage?(usage: NonNullable<ModelTurn['usage']>, model: string): TurnUsage | undefined;
@@ -643,6 +644,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
           }
           return result;
         },
+        onRequest: () => options.countRequest?.(isFork ? 'fork' : 'automa'),
         onUsage: turn => {
           if (index === 0) openStart();
           options.charge?.(turn.usage, resolved.model, ...(isFork ? ['fork' as const] : []));

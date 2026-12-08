@@ -27,6 +27,6 @@ export function encodeOpenAIToolSearchResult(callId: string, names: readonly str
     tools: definitions.filter(tool => selected.has(tool.name)).map(({deferLoading: _, ...tool}) => encodeOpenAIFunction(tool))};
 }
 export function encodeRuntimeContext(message: RuntimeContextMessage, capabilities: ProviderCapabilities): readonly Record<string, unknown>[] {
-  if (message.kind === 'environment-baseline' || message.kind === 'capability-change' && message.data?.baseline === true) return [];
+  if (message.kind === 'capability-change' && message.data?.baseline === true) return [];
   return [{role: capabilities.runtimeInstructions === 'meta-user' ? 'user' : capabilities.runtimeInstructions, content: runtimeContextText(message)}];
 }

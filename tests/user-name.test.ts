@@ -139,7 +139,8 @@ test('/name sets, shows and resets the name; the next model request carries it',
     const deadline = Date.now() + 10000;
     while (!requests.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
     assert.ok(requests.length, 'the provider received a request');
-    assert.match(requests[0]!.system, /User's preferred name: Ada Lovelace \(address the user by it\)/);
+    const baseline = requests[0]!.messages.find(message => message.role === 'context' && message.kind === 'environment-baseline');
+    assert.match(baseline?.text ?? '', /User's preferred name: Ada Lovelace \(address the user by it\)/);
     await assert.rejects(app.submit('/name ​'), /Usage/);
     assert.equal(userLabel(), 'Ada Lovelace', 'an unusable name leaves the current one');
     await app.submit('/name --reset');

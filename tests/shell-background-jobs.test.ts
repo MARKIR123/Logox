@@ -289,7 +289,7 @@ test('sleep is never auto-backgrounded, 0 disables it, and a shorter timeout sti
     assert.ok(!isSleep('sleeper.sh') && !isSleep('python train.py') && !isSleep('echo sleep'));
     const metadata = {sessionId: session, activityId: 'a1', ownerId: 'techne'};
     const sleepCommand = process.platform === 'win32' ? 'Start-Sleep -Seconds 5' : 'sleep 5';
-    await assert.rejects(executeShell(shellSchema.parse({command: sleepCommand, timeout: 700}), f.cwd, new AbortController().signal, metadata, 200), /timed out/);
+    await assert.rejects(executeShell(shellSchema.parse({command: sleepCommand, timeout: 0.7}), f.cwd, new AbortController().signal, metadata, 200), /timed out/);
     assert.equal(listBackgroundJobs(session).length, 0, 'no job was created');
 
     const slow = await f.script("setTimeout(() => {console.log('end'); process.exit(0);}, 1200);");
@@ -297,7 +297,7 @@ test('sleep is never auto-backgrounded, 0 disables it, and a shorter timeout sti
     assert.match(plain.text, /Exit code: 0/);
     assert.equal(listBackgroundJobs(session).length, 0, '0 never backgrounds');
 
-    await assert.rejects(executeShell(shellSchema.parse({command: await f.script('setInterval(() => {}, 1000);'), timeout: 700}), f.cwd, new AbortController().signal, metadata, 5000), /timed out/);
+    await assert.rejects(executeShell(shellSchema.parse({command: await f.script('setInterval(() => {}, 1000);'), timeout: 0.7}), f.cwd, new AbortController().signal, metadata, 5000), /timed out/);
     assert.equal(listBackgroundJobs(session).length, 0, 'a timeout below the threshold kills the command as before');
   } finally {await f.cleanup(session);}
 });

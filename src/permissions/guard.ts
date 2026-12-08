@@ -16,6 +16,7 @@ export interface PermissionRecord {
 }
 export interface GuardOptions {
   reviewer?(): {provider: Provider; model: string};
+  countRequest?(context: ActorContext): void;
   charge?(context: ActorContext, usage: ModelTurn['usage'], model: string): Promise<void>;
   changed?(): void;
 }
@@ -79,6 +80,7 @@ export class PermissionGuard {
     const users = history.filter(message => message.role === 'user').slice(-8).map(message => message.text.slice(-4000));
     const calls = history.flatMap(message => message.role === 'assistant' ? message.toolCalls ?? [] : []).slice(-8).map(call => ({name: call.name, arguments: call.arguments.slice(0, 1000)}));
     this.calls++;
+    this.options.countRequest?.(context);
     let turn: ModelTurn;
     const reviewSignal = AbortSignal.any([context.signal, AbortSignal.timeout(30000)]);
     const resume = context.wait?.('Waiting for approval');

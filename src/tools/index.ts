@@ -1,4 +1,5 @@
 import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {randomUUID} from 'node:crypto';
 import type {ThinkingEffort} from '../config/model-preferences.js';
 import type {Activity} from '../runtime/contracts.js';
 import {isDirector} from '../runtime/director-id.js';
@@ -308,6 +309,7 @@ export interface AutomaEnvironment {
   /** Provider retries per worker request (the kernel's `max_retries`). */
   retries?(): number;
   journalPath?(sessionId: string): string;
+  countRequest?(context: ActorContext, category: 'automa' | 'fork'): void;
   charge?(context: ActorContext, usage: ModelTurn['usage'], model: string, category?: 'fork'): void;
   priceUsage?(usage: NonNullable<ModelTurn['usage']>, model: string): TurnUsage | undefined;
   /**
@@ -369,6 +371,9 @@ export class Tools {
   private readonly toolWrites = new Map<string, number>();
   /** Workspace files foreground Shell commands changed, per activity (headless `changedFiles`). */
   private readonly shellChanges = new Map<string, Set<string>>();
+  private readonly detachedShellOutput = new Set<string>();
+  /** Headless sessions can hand off a service on successful exit, leaving its output on disk. */
+  enableDetachedShellOutput(sessionId: string): void {this.detachedShellOutput.add(sessionId);}
   /** Workspace-relative paths foreground Shell commands of these activities changed. */
   shellChangedPaths(activityIds: readonly string[]): string[] {
     return [...new Set(activityIds.flatMap(id => [...this.shellChanges.get(id) ?? []]))].sort();
@@ -670,6 +675,7 @@ export class Tools {
         journalPath: environment.journalPath?.(sessionId),
         ...(reportSwarm ? {onProgress: reportSwarm} : {}),
         ...(environment.priceUsage ? {priceUsage: environment.priceUsage} : {}),
+        countRequest: category => environment.countRequest?.(context, category),
         ...(environment.charge ? {charge: (usage: ModelTurn['usage'], model: string, category?: 'fork') => environment.charge!(context, usage, model, category)} : {}),
       };
       if (!background) {
@@ -758,6 +764,7 @@ export class Tools {
         },
         onEnd: end => {verdict = end;},
         ...(environment.priceUsage ? {priceUsage: environment.priceUsage} : {}),
+        countRequest: category => environment.countRequest?.(context, category),
         ...(environment.charge ? {charge: (usage: ModelTurn['usage'], model: string) => environment.charge!(context, usage, model)} : {}),
       });
     } catch (error) {
@@ -1034,8 +1041,11 @@ export class Tools {
       }
       if (name === 'Shell') {
         const args = schemas.Shell.parse(parsed);
+        const detachedOutput = !context.via && this.detachedShellOutput.has(context.sessionId);
+        const logId = call.id.replace(/[^\w.-]/g, '_').slice(-48) + (detachedOutput ? '-' + randomUUID() : '');
         const run = () => executeShell(args, this.cwd, context.signal, {activityId: context.activityId, toolId: call.id, sessionId: context.sessionId, ownerId: context.ownerId,
-          logFile: join(getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), 'shell-' + call.id.replace(/[^\w.-]/g, '_').slice(-48) + '.log')},
+          ...(detachedOutput ? {detachedOutput: true as const} : {}),
+          logFile: join(getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), 'shell-' + logId + '.log')},
           context.via ? 0 : this.shellAutoBackgroundMs?.() ?? 0);
         const exec = () => context.via && isExclusiveCommand(context.via.grant, args.command) ? this.snapshots.withLock('automa-exclusive-command', run) : run();
         if (!args.run_in_background) return await this.withShellAudit(context, call.id, exec);

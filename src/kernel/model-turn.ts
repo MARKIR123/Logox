@@ -93,6 +93,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       usedProvider = taskModel?.provider() ?? options.provider();
       options.keepAlive?.wake(run.context);
       requestedAt = Date.now();
+      options.context?.meter(run.context).recordRequest('task');
       const answered = await usedProvider.respond(request, delta => {
         if (signal.aborted) return;
         if (delta.kind !== 'reasoning') beganAnswer = true;

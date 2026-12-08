@@ -209,7 +209,7 @@ test('shared verification checks the change once and closes when the request is 
   assert.match(SHARED_EXECUTION_RULES, /representative screenshots at normal size.*When the request is met, report the result and remaining risks, then finish/);
   assert.match(SHARED_EXECUTION_RULES, /claim completion only with evidence.*verified, inferred or did not run.*measured figures only, and fetch missing output/);
   assert.match(SHARED_EXECUTION_RULES, /Survey first: list the working directory and inspect the supplied inputs/);
-  assert.match(SHARED_EXECUTION_RULES, /runnable version of the requested deliverable in its intended place/);
+  assert.ok(SHARED_EXECUTION_RULES.includes('- Build early, then refine in place: put a runnable version of the requested deliverable at its intended path and improve that file. Scratch copies are for experiments; promote each verified improvement into place before you continue. Work that exists only in scratch files, notes or reasoning has not been delivered. Thinking aims at the next concrete action. Keep code, data and long derivations in files.'));
   assert.match(SHARED_EXECUTION_RULES, /Thinking aims at the next concrete action/);
   const standardUse = '- When the request names a tool, library or model, start with its standard documented use on the real input. ' +
     'Customize (extra prompts, tiling or data-specific tuning) only if requested or if a measured problem with the standard result requires it. ' +
@@ -260,10 +260,9 @@ test('shared verification checks the change once and closes when the request is 
 });
 
 test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell covers command chaining without duplicating it', () => {
-  assert.match(SHARED_EXECUTION_RULES, /Batch independent tool calls: you can call several tools in one response\./);
-  assert.match(SHARED_EXECUTION_RULES, /Send independent calls \(reads, searches, screenshots, checks, status commands\) together in the same response and wait only when a call depends on an earlier result\./);
-  assert.match(SHARED_EXECUTION_RULES, /Prefer one check that answers several questions \(one screenshot, or one script or evaluate call measuring several things at once\) over one call per question\./);
-  assert.equal(SHARED_EXECUTION_RULES.split('Batch independent tool calls:').length - 1, 1);
+  assert.match(SHARED_EXECUTION_RULES, /Batch independent tool calls in the same response\. Send every needed call whose arguments you already know, even across tools\./);
+  assert.match(SHARED_EXECUTION_RULES, /Wait for a result only when it determines the next call\. Prefer one check that answers several questions/);
+  assert.equal(SHARED_EXECUTION_RULES.split('Batch independent tool calls').length - 1, 1);
 
   const otherLayers = [
     collaborationFor('logox'),
@@ -271,10 +270,10 @@ test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell cov
     ACTOR_DESCRIPTION,
     ...['logox', 'techne', 'kalon', 'aletheia'].flatMap(id => ['persona.md', 'execution.md', 'collaboration.md'].map(f => profile(id, f))),
   ].join('\n');
-  assert.doesNotMatch(otherLayers, /Batch independent tool calls:|one call per question/);
+  assert.doesNotMatch(otherLayers, /Batch independent tool calls|one call per question/);
 
-  assert.ok(SHELL_DESCRIPTION.includes('Send independent commands as separate calls in one response; chain dependent steps in one command so a failure stops the rest (sh: `a && b`; Windows PowerShell 5.1 has no &&: `a; if ($?) { b }`)'));
-  assert.doesNotMatch(SHELL_DESCRIPTION, /Batch independent tool calls:|one call per question/);
+  assert.ok(SHELL_DESCRIPTION.includes('Chain dependent steps so failure stops the rest (`a && b` in sh, `a; if ($?) { b }` in PowerShell 5.1)'));
+  assert.doesNotMatch(SHELL_DESCRIPTION, /Batch independent tool calls|independent commands|one call per question/);
 });
 
 test('Director proportional acceptance-check rule lives once in logox/collaboration.md alongside positional Plan id guidance', () => {

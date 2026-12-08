@@ -99,9 +99,9 @@ test('Grep 三种 output_mode、glob、大小写与 head_limit', async () => {
   }
 });
 
-test('Shell timeout 采用毫秒语义，并兼容历史秒值', () => {
-  assert.deepEqual(schemas.Shell.parse({command: 'x', timeout: 10_000}), {command: 'x', timeout: 10_000});
-  assert.deepEqual(schemas.Shell.parse({command: 'x', timeout: 10}), {command: 'x', timeout: 10_000});
+test('Shell timeout 统一使用秒，允许小数且拒绝超过上限的值', () => {
+  for (const timeout of [0.001, 0.7, 10, 600]) assert.equal(schemas.Shell.parse({command: 'x', timeout}).timeout, timeout);
+  for (const timeout of [0.0009, 601, 900, 900_000]) assert.equal(schemas.Shell.safeParse({command: 'x', timeout}).success, false);
   assert.deepEqual(schemas.Shell.parse({command: 'x'}), {command: 'x'});
 });
 

@@ -677,6 +677,7 @@ export class ContextManager {
     const room = Math.floor(Math.min(SUMMARY_TOKENS + 512, model.maxOutput ?? Infinity, model.window - estimateRequest(request) - fork.safety));
     if (room < 1024) return undefined;
     try {
+      this.meter(identity).recordRequest('summary');
       const turn = await provider.respond({...request, maxTokens: room}, () => {}, signal);
       this.meter(identity).chargeUsage(turn.usage);
       const text = turn.message.text.trim();
@@ -711,6 +712,7 @@ export class ContextManager {
         tools: [], thinking: false};
       const input = estimateRequest(request), available = model.window - input - 128;
       if (available <= 0) throw new Error('Summary input exceeds the model window');
+      this.meter(identity).recordRequest('summary');
       const turn = await provider.respond({...request, maxTokens: Math.floor(Math.min(SUMMARY_TOKENS + 512, model.maxOutput ?? Infinity, available))}, () => {}, signal);
       this.meter(identity).chargeUsage(turn.usage);
       const next = turn.message.text.trim();

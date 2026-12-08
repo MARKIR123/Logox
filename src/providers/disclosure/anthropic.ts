@@ -9,6 +9,6 @@ export function encodeAnthropicTools(tools: readonly ToolDefinition[], caching: 
     ...(caching && index === lastEager ? {cache_control: cacheControl(retention)} : {})}));
 }
 export function encodeAnthropicContext(message: RuntimeContextMessage): readonly Record<string, unknown>[] {
-  if (message.kind === 'environment-baseline' || message.kind === 'capability-change' && message.data?.baseline === true) return [];
+  if (message.kind === 'capability-change' && message.data?.baseline === true) return [];
   return [{type: 'text', text: runtimeContextText(message)}];
 }

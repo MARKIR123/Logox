@@ -67,17 +67,18 @@ test('the CLI waits for a dispatched companion and an Automa job and reports bot
     '[models."alpha/session-model"]\ncontext_window = 64000\n\n[models."alpha/session-model".prices]\ninput = 2\noutput = 4\ncache_read = 0.2\n\n[kernel]\nmax_retries = 0\n');
   try {
     await writeFile(join(dir, 'notes.txt'), 'the answer is 42\n');
-    let workerRequests = 0;
+    let workerRequests = 0, actorRequests = 0;
     const sse = (chunk: unknown) => 'data: ' + JSON.stringify(chunk) + '\n\n';
     const fetcher: typeof fetch = async () => {
       const first = workerRequests++ === 0;
       const delta = {tool_calls: [{index: 0, id: 'w' + workerRequests, type: 'function', function: first ? {name: 'Read', arguments: JSON.stringify({file_path: 'notes.txt'})}
         : {name: 'Finish', arguments: JSON.stringify({status: 'done', summary: 'the answer is 42', evidence: ['notes.txt:1']})}}]};
       return new Response(sse({choices: [{index: 0, delta, finish_reason: 'tool_calls'}]}) + sse({choices: [], usage: {prompt_tokens: 100, completion_tokens: 7,
-        prompt_tokens_details: {cached_tokens: 10}}}) + 'data: [DONE]\n\n',
+        prompt_tokens_details: {cached_tokens: 10}, completion_tokens_details: {reasoning_tokens: 2}}}) + 'data: [DONE]\n\n',
         {status: 200, headers: {'content-type': 'text/event-stream'}});
     };
     const provider: Provider = {async respond(request) {
+      actorRequests++;
       if (firstUser(request).includes('child work')) {await new Promise(resolve => setTimeout(resolve, 300)); return reply('child done', {input: 50, output: 4});}
       const text = request.messages.map(message => message.text).join('\n');
       if (text.includes('child done')) return reply('Everything is finished.', {input: 300, output: 10});
@@ -97,8 +98,13 @@ test('the CLI waits for a dispatched companion and an Automa job and reports bot
     assert.equal(report.usage.automa.dispatches, 1);
     assert.equal(report.usage.automa.jobs, 1);
     assert.deepEqual(report.usage.automa.jobsByRoute, {read: 1, code: 0, vision: 0});
-    assert.deepEqual(report.usage.automa.worker, {inputTokens: 200, outputTokens: 14, cacheReadTokens: 20, cacheWriteTokens: 0, costUsd: 0.00042});
+    assert.deepEqual(report.usage.automa.worker, {requests: 2, inputTokens: 200, outputTokens: 14, reasoningTokens: 4, cacheReadTokens: 20, cacheWriteTokens: 0, costUsd: 0.00042});
     assert.deepEqual(report.usage.automa.worker, report.usage.byCategory.automa);
+    assert.equal(report.usage.requests, actorRequests + workerRequests, 'includes assistant tool calls without usage');
+    assert.equal(report.usage.byCategory.task.requests, actorRequests);
+    assert.equal(report.usage.byActor.logox.requests + report.usage.byActor.kalon.requests, report.usage.requests);
+    assert.equal(report.usage.byActor.logox.reasoningTokens, report.usage.reasoningTokens);
+    assert.equal(report.usage.byActor.kalon.reasoningTokens, undefined);
     assert.equal(report.usage.automa.dispatcherInputTokensByActor.kalon, 50);
     assert.ok(report.usage.automa.dispatcherInputTokensByActor.logox >= 300);
     assert.equal(report.usage.byActor.logox.inputTokens - report.usage.automa.worker.inputTokens, report.usage.automa.dispatcherInputTokensByActor.logox);
@@ -238,68 +244,88 @@ test('argument detection and help text', () => {
   assert.match(HEADLESS_HELP, /--timeout <minutes>/);
 });
 
-test('node dist/src/cli.js -p runs end to end against a local OpenAI-compatible endpoint', {timeout: 90000}, async () => {
+test('the CLI exits after the final response and a promoted service can still write output', {timeout: 90000}, async () => {
   const dir = await root();
+  let requests = 0;
+  let shellReceipt = '';
   const server = createServer((request, response) => {
-    request.resume();
+    request.setEncoding('utf8');
+    let input = '';
+    request.on('data', chunk => {input += chunk;});
     request.on('end', () => {
+      const first = requests++ === 0;
+      if (!first) shellReceipt = (JSON.parse(input).messages as {role: string; content?: string}[])
+        .find(message => message.role === 'tool')?.content ?? '';
+      const delta = first ? {tool_calls: [{index: 0, id: 'service', type: 'function', function: {name: 'Shell', arguments: '{"command":"node service.cjs"}'}}]}
+        : {content: 'Service started.'};
       response.writeHead(200, {'content-type': 'text/event-stream'});
-      response.end('data: ' + JSON.stringify({choices: [{index: 0, delta: {content: 'Smoke reply.'}, finish_reason: 'stop'}]}) + '\n\n' +
+      response.end('data: ' + JSON.stringify({choices: [{index: 0, delta, finish_reason: first ? 'tool_calls' : 'stop'}]}) + '\n\n' +
         'data: ' + JSON.stringify({choices: [], usage: {prompt_tokens: 12, completion_tokens: 3}}) + '\n\ndata: [DONE]\n\n');
     });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     await seedActorProfiles(dir);
+    await writeFile(join(dir, 'service.cjs'), `
+      const {existsSync, writeFileSync} = require('node:fs');
+      const deadline = Date.now() + 15000;
+      const wait = setInterval(() => {
+        if (existsSync('after-cli')) {
+          console.log('service still running');
+          writeFileSync('service-proof', 'service still running');
+          clearInterval(wait);
+        } else if (Date.now() > deadline) clearInterval(wait);
+      }, 25);
+    `);
     const port = (server.address() as {port: number}).port;
-    await writeFile(join(dir, '.logox', 'config.toml'), `[provider]\nname = "local"\nmodel = "fixture"\ncontext_window = 131072\n\n[providers.local]\nbase_url = "http://127.0.0.1:${port}/v1"\n\n[kernel]\nmax_retries = 0\n`);
+    await writeFile(join(dir, '.logox', 'config.toml'), `[provider]\nname = "local"\nmodel = "fixture"\ncontext_window = 131072\n\n[providers.local]\nbase_url = "http://127.0.0.1:${port}/v1"\n\n[kernel]\nmax_retries = 0\nshell_auto_background_seconds = 0.25\n`);
     const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
     const result = await new Promise<{code: number | null; out: string; err: string}>(resolve => {
-      const child = spawn(process.execPath, [cli, '-p', 'say hi', '--output', 'json'], {cwd: dir, env: {...process.env, HOME: dir, USERPROFILE: dir}});
+      const child = spawn(process.execPath, [cli, '-p', 'start a service', '--output', 'json', '--dangerously-skip-permissions', '--timeout', '0.15'],
+        {cwd: dir, env: {...process.env, HOME: dir, USERPROFILE: dir}});
       let out = '', err = '';
       child.stdout.on('data', chunk => {out += chunk;}); child.stderr.on('data', chunk => {err += chunk;});
       child.on('close', code => resolve({code, out, err}));
     });
     assert.equal(result.code, 0, result.err + result.out);
     const report = JSON.parse(result.out);
-    assert.equal(report.status, 'completed'); assert.equal(report.final, 'Smoke reply.');
-  } finally {server.closeAllConnections(); server.close(); await rm(dir, {recursive: true, force: true});}
+    assert.equal(report.status, 'completed'); assert.equal(report.final, 'Service started.');
+    assert.equal(report.actors.logox.toolCalls, 1);
+    assert.equal(report.usage.requests, requests);
+    assert.match(shellReceipt, /moved to background job job-\d+/);
+    const log = /Full output is written to (.+)\./.exec(shellReceipt)?.[1];
+    assert.ok(log, shellReceipt);
+    await writeFile(join(dir, 'after-cli'), 'exited');
+    const proof = join(dir, 'service-proof');
+    for (let elapsed = 0; elapsed < 3000 && !await exists(proof); elapsed += 25) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(await readFile(proof, 'utf8'), 'service still running');
+    assert.match(await readFile(log + '.stdout', 'utf8'), /service still running/);
+  } finally {server.closeAllConnections(); server.close(); await rm(dir, {recursive: true, force: true, maxRetries: 20, retryDelay: 100});}
 });
 
-// A turn that ends while a Shell background job runs is not the end of the run: the job's exit notice wakes the Director, as in the TUI.
 const jobCommand = (script: string) => `node -e "${script}"`;
-function jobProvider(command: string, seen: ModelRequest[] = []): Provider {
-  return {respond: async request => {
-    seen.push(request);
-    const text = JSON.stringify(request.messages);
-    if (text.includes('[Background job')) return reply('Job finished, everything is verified.');
-    if (answered(request)) return reply('The job is still running. I will continue as soon as it completes.');
-    return calls({name: 'Shell', arguments: {command, run_in_background: true, description: 'long job'}});
-  }};
-}
 
-test('a turn that ends with a running background job waits for its notice, delivers it and lets the agent continue', {timeout: 60000}, async () => {
+test('the Director can explicitly wait for the result of a Shell background job', {timeout: 60000}, async () => {
   const dir = await root();
   try {
-    const seen: ModelRequest[] = [], h = harness(dir, jobProvider(jobCommand("setTimeout(()=>console.log('JOBDONE'),1500)"), seen));
-    assert.equal(await runHeadless(['-p', 'run the job', '--output', 'json', '--dangerously-skip-permissions'], h.io), 0);
+    const h = harness(dir, {respond: async request => {
+      const completion = request.messages.find(message => message.role === 'tool' && message.name === 'ShellJob');
+      if (completion) {
+        assert.match(completion.text, /JOBDONE/);
+        return reply('Job finished, everything is verified.');
+      }
+      const receipt = request.messages.find(message => message.role === 'tool' && message.name === 'Shell');
+      if (!receipt) return calls({name: 'Shell', arguments: {command: jobCommand("setTimeout(()=>console.log('JOBDONE'),1500)"), run_in_background: true}});
+      const id = /Background job (job-\d+)/.exec(receipt.text)?.[1];
+      assert.ok(id, receipt.text);
+      return calls({name: 'ShellJob', arguments: {id, wait: 'none'}});
+    }});
+    assert.equal(await runHeadless(['-p', 'run the job', '--output', 'json', '--dangerously-skip-permissions'], h.io), 0, h.stderr() + h.stdout());
     const report = JSON.parse(h.stdout());
     assert.equal(report.status, 'completed');
     assert.equal(report.final, 'Job finished, everything is verified.');
-    assert.ok(seen.some(request => JSON.stringify(request.messages).includes('JOBDONE')), 'the model saw the notice with the job output');
+    assert.equal(report.actors.logox.toolCalls, 2);
   } finally {await rm(dir, {recursive: true, force: true});}
-});
-
-test('a background job that never ends keeps the run waiting until --timeout, which still applies', {timeout: 60000}, async () => {
-  const dir = await root();
-  try {
-    const h = harness(dir, jobProvider(jobCommand("setInterval(()=>{},1000)")));
-    // No notice ever arrives, so the Director ends its turn once and nothing wakes it: the run must still be bounded by --timeout.
-    assert.equal(await runHeadless(['-p', 'start the server', '--output', 'json', '--dangerously-skip-permissions', '--timeout', '0.1'], h.io), 2);
-    const report = JSON.parse(h.stdout());
-    assert.equal(report.status, 'timeout');
-    assert.ok(report.durationMs < 30000);
-  } finally {await rm(dir, {recursive: true, force: true, maxRetries: 20, retryDelay: 250});}
 });
 
 test('--timeout interrupts an active ShellJob wait none', {timeout: 60000}, async () => {

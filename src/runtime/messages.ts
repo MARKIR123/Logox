@@ -36,6 +36,7 @@ export type ModelMessage = z.infer<typeof modelMessageSchema>;
  */
 export const turnUsageSchema = z.strictObject({
   input: z.number().finite().nonnegative(), output: z.number().finite().nonnegative(),
+  reasoning: z.number().finite().nonnegative().optional(),
   cacheRead: z.number().finite().nonnegative(), cacheWrite: z.number().finite().nonnegative(),
   cacheWrite1h: z.number().finite().nonnegative().optional(),
   estimated: z.literal(true).optional(),
@@ -94,7 +95,7 @@ export interface ModelTurn {
   /** Locally interrupted after streamed reasoning reached the configured limit. */
   softCutoff?: true;
   /** `cacheWrite1h` is the part of `cacheWrite` stored with the 1-hour lifetime, when the provider reports it. */
-  usage?: {input: number; output: number; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number | undefined; estimated?: true | undefined};
+  usage?: {input: number; output: number; reasoning?: number | undefined; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number | undefined; estimated?: true | undefined};
 }
 /** `tool` reports a tool call whose arguments are still streaming: `chars` is the accumulated argument length so far, `target` its file path once that has arrived. */
 export type Delta = {kind: 'text' | 'reasoning'; text: string} | {kind: 'tool'; name: string; chars: number; target?: string};

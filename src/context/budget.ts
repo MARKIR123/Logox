@@ -29,7 +29,7 @@ export function truncateToTokens(text: string, budget: number): string {
 export const IMAGE_TOKENS = 1200;
 export function estimateMessage(message: ModelMessage): number {
   if (message.role === 'context') {
-    if (message.kind === 'environment-baseline' || message.kind === 'capability-change' && message.data?.baseline === true) return 0;
+    if (message.kind === 'capability-change' && message.data?.baseline === true) return 0;
     return estimateText(runtimeContextText(message)) + 8;
   }
   const images = 'images' in message ? message.images : undefined;
@@ -55,6 +55,7 @@ export function watermarks(model: ModelCapacity, policy: BudgetPolicy) {
 }
 export const usageRecordSchema = z.strictObject({id: z.string().min(1), model: z.string(), category: z.enum(['task', 'summary', 'approval', 'automa', 'fork', 'keepalive', 'anamnesis', 'harvest']),
   input: z.number().finite().nonnegative(), output: z.number().finite().nonnegative(),
+  reasoning: z.number().finite().nonnegative().optional(),
   estimated: z.literal(true).optional(),
   cacheRead: z.number().finite().nonnegative(), cacheWrite: z.number().finite().nonnegative(),
   /** Part of `cacheWrite` stored with the 1-hour lifetime (billed at 2x instead of 1.25x). */
@@ -67,6 +68,7 @@ export class TokenMeter {
   private anchor: {identity: string; prefix: ModelRequest; tokens: number} | undefined;
   readonly spent = {input: 0, output: 0, cacheRead: 0, cacheWrite: 0};
   private records: UsageRecord[] = [];
+  private readonly requests = new Map<UsageRecord['category'], number>();
   private summaryModel: () => string = () => 'unknown';
   private onCharge: (record: UsageRecord) => void = () => {};
   configureUsage(summaryModel: () => string, onCharge: (record: UsageRecord) => void, restored: readonly UsageRecord[] = []): void {
@@ -75,6 +77,9 @@ export class TokenMeter {
     for (const record of restored) {this.records.push({...record}); this.add(record);}
   }
   usageRecords(): readonly UsageRecord[] {return this.records.map(record => ({...record}));}
+  /** Requests attempted in this process, including replies that report no usage. */
+  recordRequest(category: UsageRecord['category']): void {this.requests.set(category, (this.requests.get(category) ?? 0) + 1);}
+  requestCounts(): ReadonlyMap<UsageRecord['category'], number> {return new Map(this.requests);}
   private add(usage: Pick<UsageRecord, 'input' | 'output' | 'cacheRead' | 'cacheWrite'>): void {
     this.spent.input += usage.input; this.spent.output += usage.output;
     this.spent.cacheRead += usage.cacheRead; this.spent.cacheWrite += usage.cacheWrite;
@@ -100,7 +105,9 @@ export class TokenMeter {
     if (![cacheRead, cacheWrite].every(value => Number.isFinite(value) && value >= 0) || cacheRead + cacheWrite > usage.input) return;
     const oneHour = usage.cacheWrite1h ?? 0;
     if (!Number.isFinite(oneHour) || oneHour < 0 || oneHour > cacheWrite) return;
+    const reasoning = usage.reasoning;
     const record = {id: randomUUID(), model, category, input: usage.input, output: usage.output, cacheRead, cacheWrite,
+      ...(reasoning !== undefined && Number.isFinite(reasoning) && reasoning >= 0 ? {reasoning} : {}),
       ...(usage.estimated ? {estimated: true as const} : {}), ...(oneHour > 0 ? {cacheWrite1h: oneHour} : {})};
     this.records.push(record); this.add(record); this.onCharge({...record});
   }

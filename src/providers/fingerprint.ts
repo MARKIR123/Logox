@@ -41,7 +41,7 @@ export function messageLabel(message: ModelMessage): string {
 export function blockSizes(message: ModelMessage, replaysThinking: boolean): BlockSizes {
   const sizes: BlockSizes = {user: 0, assistantText: 0, thinking: 0, toolArgs: 0, context: 0, toolResult: 0, images: 0};
   if (message.role === 'context') {
-    if (!(message.kind === 'environment-baseline' || message.kind === 'capability-change' && message.data?.baseline === true)) sizes.context = estimateText(runtimeContextText(message));
+    if (!(message.kind === 'capability-change' && message.data?.baseline === true)) sizes.context = estimateText(runtimeContextText(message));
     return sizes;
   }
   sizes.images = 'images' in message ? message.images?.length ?? 0 : 0;

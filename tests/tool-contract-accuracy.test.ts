@@ -91,7 +91,7 @@ test('memory focus keeps an authored heading without adding a duplicate section 
   assert.match(plain, /## Role Memory Focus\nPreserve proof\./);
 });
 
-test('model-facing contracts describe supported question counts and existing timeout compatibility', () => {
+test('model-facing contracts describe supported question counts and Shell timeout seconds', () => {
   const registry = new ToolRegistry('/fixture', '/fixture');
   const pool = registry.getToolsForActor('logox');
   const questions = pool.find(tool => tool.name === 'AskUserQuestion')!;
@@ -100,10 +100,8 @@ test('model-facing contracts describe supported question counts and existing tim
   assert.equal(schemas.AskUserQuestion.parse({questions: Array(4).fill(question)}).questions.length, 4);
   assert.equal(schemas.AskUserQuestion.safeParse({questions: Array(5).fill(question)}).success, false);
   const shell = pool.find(tool => tool.name === 'Shell')!.parameters as {properties: {timeout: {description: string}}};
-  assert.match(shell.properties.timeout.description, /600.*seconds/);
-  for (const [timeout, parsed] of [[100, 100_000], [600, 600_000], [601, 601]]) {
-    assert.equal(schemas.Shell.parse({command: 'fixture', timeout}).timeout, parsed);
-  }
+  assert.match(shell.properties.timeout.description, /seconds \(default 120, maximum 600\)/);
+  assert.equal(schemas.Shell.safeParse({command: 'fixture', timeout: 900}).success, false);
   const web = pool.find(tool => tool.name === 'WebFetch')!.parameters as {properties: {prompt: {description?: string}}};
   assert.match(web.properties.prompt.description ?? '', /header only/);
 });

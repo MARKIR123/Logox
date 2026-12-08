@@ -167,7 +167,7 @@ name = "local"
 
 ### 后台命令
 
-服务器、监视器这类长期命令可以用 `Shell` 的 `run_in_background: true` 启动。启动后会返回任务 ID（如 `job-1`）、PID 和初始输出。前台命令超过 `[kernel] shell_auto_background_seconds`（默认 120 秒）时也会自动转入后台，`sleep` 和 `Start-Sleep` 仍按超时设置执行。后台命令归会话管理，启动它的任务完成后仍可继续运行，关闭会话时会结束。Automa 工作者只执行前台命令。
+`Shell` 的 `timeout` 以秒为单位，可以填小数，默认 120 秒，上限 600 秒。后台命令没有超时限制。服务器、监视器这类长期命令可以用 `run_in_background: true` 启动，返回任务 ID（如 `job-1`）、PID 和初始输出。前台命令超过 `[kernel] shell_auto_background_seconds`（默认 120 秒）时也会自动转入后台，`sleep` 和 `Start-Sleep` 仍按超时设置执行。后台命令在启动它的任务完成后仍可运行，关闭交互会话时会结束。Automa 工作者只执行前台命令。
 
 `ShellJob({id})` 读取自上次读取以来的新输出，最多保留 32 KB。`ShellJob({id, stop: true})` 结束整个进程树。剩余工作需要等命令结果时，直接用 `ShellJob({id, wait: "none"})` 等待，或者用 `wait: "90s"` 等指定时长。`wait: true` 等待 10 分钟，指定时长最多 60 分钟。等待与 `stop: true` 分开调用。
 
@@ -721,7 +721,7 @@ logox -p "整理 README" --verbose --timeout 30 2> progress.log
 - **新会话**：不带 `--session` 和 `--resume` 时 headless 总是新建会话（界面模式会重开项目里最近的会话），所以同一项目里连续的两次运行互不污染。会话 ID 在启动时写到 stderr（`Session <id>`），`--output json` 时也是；会话照常保存在 `~/.logox/projects/<键>/`，`scripts/score-session.mjs`、`scripts/cache-report.mjs`、`scripts/automa-outcomes.mjs` 可以直接分析。
 - **何时结束**：Director 的这一轮已收尾，并且会话里没有任何角色的活动或 Automa 任务处于排队、运行或等待状态（连续约 150 ms 没有变化）。派给同伴或 Automa 的工作会等到汇报回来、Director 处理完才算完。
 - **没人能回答的交互**：需要询问用户的权限请求由权限引擎照常裁决，凡是会弹审批的一律拒绝，理由是 `Headless run: nobody can approve this. Use --permission-mode auto or creative to let it proceed.`；`AskUserQuestion` 等提问一律回答 `No user is available in this headless run. Decide yourself from the task and the code, and state your assumption.`；需要登录时立即失败（退出码 3，`No usable model: run logox interactively and /login first.`）。
-- **后台任务**：Director 结束一轮时，如果本次启动的后台 Shell 任务还在跑，程序会继续等它的退出通知并唤醒 Director。对每个仍在运行的任务，Director 每结束一轮计一次，满 3 次后便可结束运行。`ShellJob` 正在等待时仍算作运行中的工具。`--timeout` 和 Ctrl+C 会取消等待并结束运行。运行结束时会话的后台任务连同其进程组被终止。用 `setsid`/`nohup` 脱离进程组的守护进程可以继续运行。
+- **后台任务**：Director 完成且待处理通知全部送达后，`logox -p` 可以退出，仍在运行的后台 Shell 任务会继续运行。退出后的标准输出和错误输出会写入原日志旁的 `.stdout` 和 `.stderr` 文件。需要命令结果才能交付时，可以用 `ShellJob` 等待，等待期间程序继续运行。运行失败、超时或取消时，会话仍会终止它的后台任务。
 - **不往项目里预写文件**：headless 启动时不会创建 `.logox/bulletin.md`，只有角色主动写入时才会出现。
 - **Ctrl+C**（SIGINT）：取消、等待收尾、输出状态 `cancelled` 并以 2 退出；第二次 Ctrl+C 不再等待。
 
@@ -742,15 +742,15 @@ logox -p "整理 README" --verbose --timeout 30 2> progress.log
    "durationMs": 31200, "costUsd": 0.12, "blockedBy": [], "result": {"summary": "Built the parser; tests pass.", "notVerified": []}},
   {"id": "T1", "owner": "techne", "kind": "automa", "parentId": "a3f…", "title": "Find the callers", "status": "done", "stopReason": "completed",
    "durationMs": 4200, "costUsd": null, "route": "read", "model": "provider/reader", "blockedBy": [], "result": {"summary": "three callers", "notVerified": []}}],
- "usage": {"inputTokens": 91000, "outputTokens": 4200, "cacheReadTokens": 70000, "cacheWriteTokens": 12000, "costUsd": 0.41,
-   "byActor": {"logox": {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "costUsd": 0}},
-   "byCategory": {"task": {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "costUsd": 0}}},
+ "usage": {"requests": 8, "inputTokens": 91000, "outputTokens": 4200, "reasoningTokens": 1200, "cacheReadTokens": 70000, "cacheWriteTokens": 12000, "costUsd": 0.41,
+   "byActor": {"logox": {"requests": 8, "inputTokens": 91000, "outputTokens": 4200, "reasoningTokens": 1200, "cacheReadTokens": 70000, "cacheWriteTokens": 12000, "costUsd": 0.41}},
+   "byCategory": {"task": {"requests": 8, "inputTokens": 91000, "outputTokens": 4200, "reasoningTokens": 1200, "cacheReadTokens": 70000, "cacheWriteTokens": 12000, "costUsd": 0.41}}},
  "changedFiles": ["src/add.ts", "tests/add.test.ts"], "errors": []}
 ```
 
 `delegations` 列出本次运行里的每一次委派（与节目单读同一份投影）：角色任务（`kind` 为 `actor`，`id` 是活动 id）和 Automa 工人（`kind` 为 `automa`，`id` 是 `T1` 这样的工人 id，`parentId` 是派遣它的活动）。`status` 是活动状态或工人状态，`stopReason` 取上文“结束原因”表里的值（没结束时为 `null`），`durationMs` 未知时为 `null`，`costUsd` 来自账本里已定价的 USD 轮次（工人和没有价格的记录为 `null`），`blockedBy` 是还没结束的 `after` 依赖，`result` 在结束后有 `summary` 与 `notVerified`，否则为 `null`；工人另有 `route` 和 `model`。没有委派时是 `[]`。
 
-`status` 为 `completed`、`failed`、`cancelled`（SIGINT）或 `timeout`。`actors` 里每个角色的 `tasks` 是本次运行里它启动的任务数，`toolCalls` 是它的工具调用数。`usage` 只统计本次运行新增的记录（`inputTokens` 含缓存读写，与 `/usage` 一致，Automa 与摘要、审批调用计入派发者或所属角色）；价格未知或不是 USD 时 `costUsd` 为 `null`。`changedFiles` 是 Write、Edit 和前台 Shell 命令（含 Automa 工人）改动的文件，相对当前目录；后台命令（`run_in_background`、`ShellJob`）的改动不在其中。
+`status` 为 `completed`、`failed`、`cancelled`（SIGINT）或 `timeout`。`actors` 里每个角色的 `tasks` 是本次运行里它启动的任务数，`toolCalls` 是它的工具调用数。`usage.requests` 统计本次运行调用模型的次数，包含重试、Automa 和没有返回用量的请求。模型提供方报告思考用量时，`reasoningTokens` 显示其中已报告的总数。`inputTokens` 含缓存读写，与 `/usage` 一致。Automa、摘要和审批请求计入派发者或所属角色。价格未知或币种不是 USD 时 `costUsd` 为 `null`。`changedFiles` 是 Write、Edit 和前台 Shell 命令（含 Automa 工人）改动的文件，相对当前目录，后台命令的改动不在其中。
 
 ## 数据位置与构建
 

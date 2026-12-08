@@ -289,7 +289,8 @@ test('OpenAI Responses API 强制保持流式，且非流式 JSON 解析异常�
   const requests: {url: string; body: any}[] = [];
   const fetcher: typeof fetch = async (url, init) => {
     requests.push({url: String(url), body: JSON.parse(String(init?.body))});
-    return new Response('data: {"type":"response.output_text.delta","delta":"ok"}\n\ndata: [DONE]\n\n', {
+    return new Response('data: {"type":"response.output_text.delta","delta":"ok"}\n\n' +
+      'data: {"type":"response.incomplete","response":{"status":"incomplete","usage":{"input_tokens":8,"output_tokens":5,"output_tokens_details":{"reasoning_tokens":3}}}}\n\ndata: [DONE]\n\n', {
       headers: {'content-type': 'text/event-stream'},
     });
   };
@@ -304,7 +305,9 @@ test('OpenAI Responses API 强制保持流式，且非流式 JSON 解析异常�
   }, fetcher);
 
   // Even with stream: false requested (non-streaming fallback), Responses API stays stream: true
-  await responsesProvider.respond({system: '', messages: [], tools: [], stream: false}, () => {}, new AbortController().signal);
+  const partial = await responsesProvider.respond({system: '', messages: [], tools: [], stream: false}, () => {}, new AbortController().signal);
+  assert.equal(partial.stop, 'length');
+  assert.deepEqual(partial.usage, {input: 8, output: 5, reasoning: 3});
   assert.equal(requests.length, 1);
   assert.equal(requests[0]!.url, 'https://api.openai.com/v1/responses');
   assert.equal(requests[0]!.body.stream, true, 'Responses API 请求始终保持 stream: true');

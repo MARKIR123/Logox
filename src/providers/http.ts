@@ -20,7 +20,7 @@ function decodeSearchCall(item: Record<string, unknown>): ToolCall | undefined {
 type WireMessage = Exclude<ModelMessage, {role: 'context'}>;
 function portableMessages(messages: readonly ModelMessage[]): WireMessage[] {
   return messages.flatMap<WireMessage>(message => message.role !== 'context' ? [message] :
-    message.kind === 'environment-baseline' || message.kind === 'capability-change' && message.data?.baseline === true ? [] : [{role: 'user', text: runtimeContextText(message)}]);
+    message.kind === 'capability-change' && message.data?.baseline === true ? [] : [{role: 'user', text: runtimeContextText(message)}]);
 }
 
 export type ProviderErrorCategory = 'model_missing' | 'authentication' | 'quota' | 'temporary' | 'capacity' | 'protocol';
@@ -244,7 +244,13 @@ const usageSchema = z.object({
   cache_creation: z.object({ephemeral_1h_input_tokens: z.number().optional()}).passthrough().optional(),
   input_tokens_details: z.object({cached_tokens: z.number().optional()}).optional(),
   prompt_tokens_details: z.object({cached_tokens: z.number().optional()}).optional(),
+  completion_tokens_details: z.object({reasoning_tokens: z.number().optional()}).nullish(),
+  output_tokens_details: z.object({reasoning_tokens: z.number().optional()}).nullish(),
 });
+function reportedReasoning(usage: z.infer<typeof usageSchema> | undefined): {reasoning?: number} {
+  const reasoning = usage?.output_tokens_details?.reasoning_tokens ?? usage?.completion_tokens_details?.reasoning_tokens;
+  return reasoning !== undefined && reasoning >= 0 ? {reasoning} : {};
+}
 const deltaSchema = z.object({
   type: z.string().optional(), text: z.string().optional(), thinking: z.string().optional(),
   signature: z.string().optional(), partial_json: z.string().optional(), stop_reason: z.string().nullable().optional(),
@@ -731,7 +737,8 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
             const u = parsed.usage as Record<string, number>;
             usage = {input: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), output: u.output_tokens ?? 0,
               ...(u.cache_read_input_tokens !== undefined ? {cacheRead: u.cache_read_input_tokens} : {}),
-              ...(u.cache_creation_input_tokens !== undefined ? {cacheWrite: u.cache_creation_input_tokens} : {}), ...oneHourWrites(parsed.usage)};
+              ...(u.cache_creation_input_tokens !== undefined ? {cacheWrite: u.cache_creation_input_tokens} : {}), ...oneHourWrites(parsed.usage),
+              ...reportedReasoning(usageSchema.safeParse(parsed.usage).data)};
           }
         } else if (isResponsesApi) {
           const output = Array.isArray(parsed.output) ? parsed.output : [];
@@ -754,7 +761,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
           const parsedUsage = usageSchema.safeParse(parsed.usage);
           if (parsedUsage.success) {
             const value = parsedUsage.data;
-            usage = {input: value.input_tokens ?? 0, output: value.output_tokens ?? 0,
+            usage = {input: value.input_tokens ?? 0, output: value.output_tokens ?? 0, ...reportedReasoning(value),
               ...(value.input_tokens_details?.cached_tokens !== undefined ? {cacheRead: value.input_tokens_details.cached_tokens} : {})};
           }
         } else {
@@ -781,10 +788,8 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
           stop = (finishReason === 'tool_calls' || finishReason === 'function_call' || calls.size > 0) ? 'tools'
             : (finishReason === 'length' || finishReason === 'max_tokens') ? 'length'
             : ['stop', 'end_turn', 'stop_sequence', 'eos', 'done'].includes(finishReason ?? '') ? 'complete' : 'other';
-          if (parsed.usage && typeof parsed.usage === 'object') {
-            const u = parsed.usage as Record<string, number>;
-            usage = {input: u.prompt_tokens ?? 0, output: u.completion_tokens ?? 0};
-          }
+          const u = usageSchema.safeParse(parsed.usage).data;
+          if (u) usage = {input: u.prompt_tokens ?? 0, output: u.completion_tokens ?? 0, ...reportedReasoning(u)};
         }
       } else {
         try {
@@ -840,14 +845,13 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
                 if (typeof event.item.arguments === 'string') call.arguments = event.item.arguments;
                 calls.set(idx, call);
               }
-            } else if (event.type === 'response.incomplete') {
-              stop = 'length';
-            } else if (event.type === 'response.completed') {
-              stop = event.response?.status === 'incomplete' ? 'length' : calls.size > 0 ? 'tools' : 'complete';
+            } else if (event.type === 'response.incomplete' || event.type === 'response.completed') {
+              stop = event.type === 'response.incomplete' || event.response?.status === 'incomplete' ? 'length' : calls.size > 0 ? 'tools' : 'complete';
               if (event.response?.usage) {
                 usage = {
                   input: event.response.usage.input_tokens ?? 0,
                   output: event.response.usage.output_tokens ?? 0,
+                  ...reportedReasoning(event.response.usage),
                   ...(event.response.usage.input_tokens_details?.cached_tokens !== undefined ? {cacheRead: event.response.usage.input_tokens_details.cached_tokens} : {}),
                 };
               }
@@ -884,7 +888,10 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
               const reason = delta?.stop_reason;
               stop = reason === 'tool_use' ? 'tools' : reason === 'max_tokens' ? 'length'
                 : ['end_turn', 'stop_sequence'].includes(reason ?? '') ? 'complete' : 'other';
-              if (usage && typeof event.usage?.output_tokens === 'number') usage.output = event.usage.output_tokens;
+              if (usage && event.usage) {
+                if (typeof event.usage.output_tokens === 'number') usage.output = event.usage.output_tokens;
+                Object.assign(usage, reportedReasoning(event.usage));
+              }
             }
           } else {
             if (event.error) throw providerFailure(200, {error: event.error});
@@ -908,7 +915,8 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
             }
             if (event.usage) {
               const cached = event.usage.prompt_tokens_details?.cached_tokens ?? event.usage.prompt_cache_hit_tokens ?? event.usage.cached_tokens;
-              usage = {input: event.usage.prompt_tokens ?? 0, output: event.usage.completion_tokens ?? 0, ...(cached !== undefined ? {cacheRead: cached} : {})};
+              usage = {input: event.usage.prompt_tokens ?? 0, output: event.usage.completion_tokens ?? 0,
+                ...reportedReasoning(event.usage), ...(cached !== undefined ? {cacheRead: cached} : {})};
             }
           }
         }
