@@ -417,10 +417,10 @@ export function openScrollerLens(index: ScrollerIndex, height: number, hoverY: n
 
 /**
  * Advance the magnifier lens as the pointer moves to `hoverY`:
- * - Inside the lens (`lensTop < y < lensTop + lensSize - 1`, or at an already-clamped end), the lens stays put
+ * - Inside the lens (`lensTop <= y <= lensTop + lensSize - 1`, including both edge rows), the lens stays put
  *   and focus steps strictly 1 round per row.
- * - Reaching a lens edge slides the lens smoothly toward the remaining rounds over the remaining rows so the
- *   user can scrub continuously from top to bottom without jumps.
+ * - Going PAST a lens edge (`y >= lensTop + lensSize` or `y < lensTop`) slides the lens 1 row and 1 round per
+ *   row so focus advances strictly 1 round per row with zero skipped rounds.
  * - Steps 1 row at a time from `prev.focusY` to `hoverY` so coalesced mouse jumps stay path-consistent.
  */
 export function stepScrollerLens(
@@ -447,36 +447,26 @@ export function stepScrollerLens(
   while (focusY !== targetY) {
     const nextY = focusY + dir;
     if (dir === 1) {
-      if (nextY < lensTop + lensSize - 1 || lensFirstRound >= n - lensSize) {
+      if (nextY <= lensTop + lensSize - 1) {
+        // Still inside the lens (including its bottom row): lens stays still, focus advances +1 round.
         focusY = nextY;
         focusRound = clampInt(lensFirstRound + (focusY - lensTop), 0, n - 1);
       } else {
-        const remRows = Math.max(1, (height - 1) - focusY);
-        const remRounds = Math.max(0, (n - 1) - focusRound);
-        const step = Math.max(1, Math.round(remRounds / remRows));
-        const nextFocus = Math.min(n - 1, focusRound + step);
-        const lookahead = lensSize > 2 ? 1 : 0;
-        const nextLensTop = clampInt(nextY - (lensSize - 1 - lookahead), 0, height - lensSize);
-        const nextFirst = clampInt(nextFocus - (nextY - nextLensTop), 0, n - lensSize);
-        lensTop = nextLensTop;
-        lensFirstRound = nextFirst;
+        // Past the bottom edge: slide the lens 1 row down and 1 round forward (strictly +1 round per row).
+        lensTop = clampInt(nextY - (lensSize - 1), 0, height - lensSize);
+        lensFirstRound = clampInt(lensFirstRound + 1, 0, n - lensSize);
         focusY = nextY;
         focusRound = clampInt(lensFirstRound + (focusY - lensTop), 0, n - 1);
       }
     } else {
-      if (nextY > lensTop || lensFirstRound <= 0) {
+      if (nextY >= lensTop) {
+        // Still inside the lens (including its top row): lens stays still, focus steps -1 round.
         focusY = nextY;
         focusRound = clampInt(lensFirstRound + (focusY - lensTop), 0, n - 1);
       } else {
-        const remRows = Math.max(1, focusY);
-        const remRounds = Math.max(0, focusRound);
-        const step = Math.max(1, Math.round(remRounds / remRows));
-        const nextFocus = Math.max(0, focusRound - step);
-        const lookahead = lensSize > 2 ? 1 : 0;
-        const nextLensTop = clampInt(nextY - lookahead, 0, height - lensSize);
-        const nextFirst = clampInt(nextFocus - (nextY - nextLensTop), 0, n - lensSize);
-        lensTop = nextLensTop;
-        lensFirstRound = nextFirst;
+        // Past the top edge: slide the lens 1 row up and 1 round back (strictly -1 round per row).
+        lensTop = clampInt(nextY, 0, height - lensSize);
+        lensFirstRound = clampInt(lensFirstRound - 1, 0, n - lensSize);
         focusY = nextY;
         focusRound = clampInt(lensFirstRound + (focusY - lensTop), 0, n - 1);
       }

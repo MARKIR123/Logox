@@ -793,44 +793,59 @@ test('dense hover magnifier lens: 7 one-round rows, constant height, only hovere
   assert.ok(paintedMid.overlay, 'preview card opens for focused round');
   assert.match(segText(paintedMid.overlay!.lines[0]!), new RegExp(`Round ${midLens.focusRound + 1}`), 'preview card matches focused round');
 
-  // Moving strictly inside lens (10 -> 11 -> 12): lens stays still, focus advances strictly +1 round per row!
-  const step1 = stepScrollerLens(midLens, index, height, 11)!;
-  assert.equal(step1.lensTop, midLens.lensTop, 'lens does not move inside interior');
-  assert.equal(step1.lensFirstRound, midLens.lensFirstRound);
-  assert.equal(step1.focusRound, midLens.focusRound + 1);
-  const step2 = stepScrollerLens(step1, index, height, 12)!;
-  assert.equal(step2.lensTop, midLens.lensTop);
-  assert.equal(step2.focusRound, midLens.focusRound + 2);
+  // Stepping one row at a time from y=10 to y=19:
+  // - y=11, 12, 13 are still inside the lens (rows 7..13, including its bottom row 13), so the lens does NOT move and focus steps +1 round per row (33, 34, 35).
+  // - Going PAST the bottom edge (y=14..19) slides the lens 1 row and 1 round per row so focus advances strictly +1 round per row with zero skipped rounds!
+  let cur = midLens;
+  const visitedDown: number[] = [cur.focusRound];
+  for (let y = 11; y <= 19; y++) {
+    const next = stepScrollerLens(cur, index, height, y)!;
+    assert.equal(next.focusY, y);
+    assert.equal(next.focusRound, cur.focusRound + 1, `stepping y=${y - 1}->${y} advances strictly +1 round (no skip)`);
+    if (y <= 13) {
+      assert.equal(next.lensTop, midLens.lensTop, `y=${y} is still inside lens 7..13 so lensTop stays put`);
+      assert.equal(next.lensFirstRound, midLens.lensFirstRound, `y=${y} is still inside lens so lensFirstRound stays put`);
+    } else {
+      assert.equal(next.lensTop, midLens.lensTop + (y - 13), `y=${y} past bottom edge slides lensTop by +1`);
+      assert.equal(next.lensFirstRound, midLens.lensFirstRound + (y - 13), `y=${y} past bottom edge slides lensFirstRound by +1`);
+    }
+    cur = next;
+    visitedDown.push(cur.focusRound);
+  }
+  assert.deepEqual(
+    visitedDown,
+    Array.from({length: 10}, (_, k) => midLens.focusRound + k),
+    'y=10..19 visits 10 consecutive rounds with zero skipped rounds',
+  );
+  const step3 = stepScrollerLens(stepScrollerLens(stepScrollerLens(midLens, index, height, 11), index, height, 12), index, height, 13)!;
+  const step4 = stepScrollerLens(step3, index, height, 14)!;
+  assert.equal(step3.focusRound, midLens.focusRound + 3, 'moving 3 rows down to y=13 focuses exactly +3 rounds (Round 35)');
+  assert.equal(step4.focusRound, midLens.focusRound + 4, 'moving past bottom edge to y=14 slides lens and focuses +4 rounds (Round 36)');
 
-  // Moving to the bottom edge (12 -> 13, 3 rows below middle): lens slides smoothly down!
-  const step3 = stepScrollerLens(step2, index, height, 13)!;
-  assert.ok(step3.lensTop > midLens.lensTop, 'lens slides down when pointer reaches bottom edge');
-  assert.ok(step3.lensFirstRound > midLens.lensFirstRound, 'lens window advances to later rounds');
-  assert.equal(step3.focusY, 13);
-  assert.equal(step3.focusRound, step3.lensFirstRound + (13 - step3.lensTop));
+  // Stepping upward from y=10 to y=0: stays inside lens through y=7 (top row), then slides 1 row / 1 round per row with zero skips.
+  let curUp = midLens;
+  for (let y = 9; y >= 0; y--) {
+    const next = stepScrollerLens(curUp, index, height, y)!;
+    assert.equal(next.focusRound, curUp.focusRound - 1, `stepping up y=${y + 1}->${y} moves strictly -1 round (no skip)`);
+    if (y >= 7) assert.equal(next.lensTop, midLens.lensTop, `y=${y} still inside lens so lens stays put`);
+    else assert.equal(next.lensTop, y, `y=${y} past top edge slides lensTop to ${y}`);
+    curUp = next;
+  }
 
-  // Scrubbing top to bottom (y = 0..19) reaches Round 0 at top, Round 59 at bottom, and exposes EVERY round 0..59 inside the lens!
+  // Every round 0..59 is reachable by entering along the track (y = 0..19) and stepping inside the lens.
   const reachable = new Set<number>();
-  let cur = openScrollerLens(index, height, 0)!;
-  assert.equal(cur.focusRound, 0, 'top row focuses Round 0');
   for (let y = 0; y < height; y++) {
-    cur = stepScrollerLens(cur, index, height, y)!;
-    assert.equal(cur.focusY, y);
-    for (let k = 0; k < cur.lensSize; k++) {
-      const roundIdx = cur.lensFirstRound + k;
+    const entry = openScrollerLens(index, height, y)!;
+    for (let k = 0; k < entry.lensSize; k++) {
+      const roundIdx = entry.lensFirstRound + k;
       reachable.add(roundIdx);
-      // Verify that moving inside the lens to row `cur.lensTop + k` focuses this exact round.
-      const subY = cur.lensTop + k;
-      const hit = scrollerHitAt(index, 0, height, subY, height, cur);
+      const hit = scrollerHitAt(index, 0, height, entry.lensTop + k, height, entry);
       assert.equal(hit.round?.index, roundIdx);
     }
   }
-  assert.equal(cur.focusRound, count - 1, 'bottom row reaches the last round (Round 59)');
-  assert.equal(reachable.size, count, 'every single round 0..59 is reachable during a top-to-bottom scrub');
-
-  // Scrub back up to y = 0 -> returns cleanly to Round 0.
-  for (let y = height - 1; y >= 0; y--) cur = stepScrollerLens(cur, index, height, y)!;
-  assert.equal(cur.focusRound, 0, 'scrubbing back to top returns cleanly to Round 0');
+  assert.equal(openScrollerLens(index, height, 0)!.focusRound, 0, 'entering at top row focuses Round 0');
+  assert.equal(openScrollerLens(index, height, height - 1)!.focusRound, count - 1, 'entering at bottom row focuses Round 59');
+  assert.equal(reachable.size, count, 'every single round 0..59 is reachable across the track');
 
   // Viewport segment recomputed in lens coordinates:
   const onFocusThumb = lensThumbRange(index, index.rounds[midLens.focusRound]!.startRow, height, 10, midLens);
@@ -840,7 +855,7 @@ test('dense hover magnifier lens: 7 one-round rows, constant height, only hovere
 
   // Open/close and slide morph frames keep exact height and width.
   const opening = paintScroller({index, start: 0, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 0.5, hoverY: 10, lens: midLens});
-  const sliding = paintScroller({index, start: 0, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 1, hoverY: 13, lens: step3, prevLens: midLens, slideLevel: 0.5});
+  const sliding = paintScroller({index, start: 0, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 1, hoverY: 14, lens: step4, prevLens: step3, slideLevel: 0.5});
   const closing = paintScroller({index, start: 0, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 0.5, hoverY: null, lastLens: midLens});
   for (const frame of [opening, sliding, closing]) {
     assert.equal(frame.lines.length, height);
