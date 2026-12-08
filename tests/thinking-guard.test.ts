@@ -96,7 +96,8 @@ test('config [kernel.thinking_guard] defaults, overrides, and effort-based thres
     assert.equal(high.noticeTokens, 12_000);
     assert.equal(low.noticeTokens, Math.round(12_000 * EFFORT_THRESHOLD_SCALE.low));
     assert.equal(medium.interruptTokens, Math.round(24_000 * EFFORT_THRESHOLD_SCALE.medium));
-    assert.equal(max.downgradeMs, Math.round(180_000 * EFFORT_THRESHOLD_SCALE.max));
+    assert.equal(max.downgradeMs, 0); // time triggers are off by default
+    assert.equal(resolveThinkingGuardThresholds({...DEFAULT_THINKING_GUARD, downgrade_seconds: 180}, 'max').downgradeMs, Math.round(180_000 * EFFORT_THRESHOLD_SCALE.max));
 
     const off = resolveThinkingGuardThresholds({...DEFAULT_THINKING_GUARD, enabled: false}, 'high');
     assert.equal(off.enabled, false);

@@ -45,11 +45,11 @@ request_fingerprints = true # Record one small hash-and-size line per model requ
 # [kernel.thinking_guard]
 # enabled = true
 # notice_tokens = 12000
-# notice_seconds = 60
+# notice_seconds = 0      # time triggers are off by default (time is still measured and reported)
 # interrupt_tokens = 24000
-# interrupt_seconds = 120
+# interrupt_seconds = 0
 # downgrade_tokens = 36000
-# downgrade_seconds = 180
+# downgrade_seconds = 0
 
 [permissions]
 mode = "auto" # auto (default), default, or creative; not an OS sandbox.
