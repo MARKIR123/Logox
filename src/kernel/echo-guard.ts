@@ -1,6 +1,6 @@
 import type {ModelMessage} from '../runtime/messages.js';
 import {UNEXECUTED_CALL_TEXT} from '../runtime/messages.js';
-import {AUTOMA_STREAK_NOTE, ECHO_REMINDER, EMPTY_REPLY_REMINDER, SYNOPSIS_CLOSING_TOOL_RESULT, SYNOPSIS_FOLLOW_UP, TEXT_CALL_RECOVERED_NOTE, THINKING_CUTOFF_REMINDER} from '../prompts/runtime/recovery.js';
+import {AUTOMA_STREAK_NOTE, ECHO_REMINDER, EMPTY_REPLY_REMINDER, SYNOPSIS_CLOSING_TOOL_RESULT, SYNOPSIS_FOLLOW_UP, TEXT_CALL_RECOVERED_NOTE, REASONING_CUTOFF_REMINDER} from '../prompts/runtime/recovery.js';
 import {DIRECTOR_INTERRUPTED_TOOL_TEXT, USER_INTERRUPTED_TOOL_TEXT, USER_STEER_NOTICE} from '../prompts/runtime/interruption.js';
 import {TOOLS_RESTRICTED_RESULT} from '../prompts/runtime/environment.js';
 import {HEADLESS_ANSWER, HEADLESS_DENIAL} from '../prompts/runtime/headless.js';
@@ -49,12 +49,6 @@ export const MARKERS: readonly Marker[] = tolerant([
     pattern: new RegExp('^Dispatched to [^\\n]* \\(Batch [^)\\n]*\\):' + REST, 'gm')},
   {source: 'src/tools/orchestration/ActorTool/prompt.ts:BRIEF_CHECK_*, briefCheckBlocked', hint: 'Brief check',
     pattern: new RegExp('^Brief check(?::| found gaps;)' + REST, 'gm')},
-  {source: 'src/prompts/runtime/recovery.ts:THINKING_GUARD_NOTICE_TEMPLATE', hint: 'You have spent about',
-    pattern: /You have spent about [\d,]+ tokens \(\d+s\) thinking\. Keep the next step short and act with a tool call as soon as you have a workable move, or give your answer if you are ready\./g},
-  {source: 'src/prompts/runtime/recovery.ts:THINKING_GUARD_INTERRUPT_TEMPLATE', hint: 'Thinking was stopped after about',
-    pattern: /Thinking was stopped after about [\d,]+ tokens \(\d+s\) with no tool call\. Make one tool call now: write your current best attempt, run a check, or measure the uncertain case directly\. Do not replay or re-verify the full derivation in thought first\./g},
-  {source: 'src/prompts/runtime/recovery.ts:THINKING_GUARD_DOWNGRADE_TEMPLATE', hint: 'Thinking was stopped again after about',
-    pattern: /Thinking was stopped again after about [\d,]+ tokens \(\d+s\) with no tool call\. Thinking effort has been lowered from [a-z]+ to [a-z]+ (?:until a tool batch runs or new input arrives from the user or Director|for the rest of this round to break the reasoning loop)\. Make one tool call now: write your current best attempt, run a check, or inspect one target\./g},
 ]);
 
 /** Fixed runtime sentences with no distinctive prefix (left as they are so cached history keeps its bytes); each is matched as exact text. */
@@ -67,7 +61,7 @@ export const FIXED_MARKER_TEXTS: readonly {readonly source: string; readonly tex
   {source: 'src/prompts/runtime/headless.ts:HEADLESS_DENIAL', text: HEADLESS_DENIAL},
   {source: 'src/prompts/runtime/headless.ts:HEADLESS_ANSWER', text: HEADLESS_ANSWER},
   {source: 'src/prompts/runtime/recovery.ts:EMPTY_REPLY_REMINDER', text: EMPTY_REPLY_REMINDER},
-  {source: 'src/prompts/runtime/recovery.ts:THINKING_CUTOFF_REMINDER', text: THINKING_CUTOFF_REMINDER},
+  {source: 'src/prompts/runtime/recovery.ts:REASONING_CUTOFF_REMINDER', text: REASONING_CUTOFF_REMINDER},
   {source: 'src/prompts/runtime/recovery.ts:SYNOPSIS_CLOSING_TOOL_RESULT', text: SYNOPSIS_CLOSING_TOOL_RESULT},
   {source: 'src/prompts/runtime/recovery.ts:AUTOMA_STREAK_NOTE', text: AUTOMA_STREAK_NOTE},
   {source: 'src/prompts/runtime/recovery.ts:TEXT_CALL_RECOVERED_NOTE', text: TEXT_CALL_RECOVERED_NOTE},

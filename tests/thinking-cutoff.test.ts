@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {
@@ -13,7 +13,6 @@ import {
   modelSettings,
   resolveMaxTokens,
 } from '../src/config/config.js';
-import {lowerThinkingEffort} from '../src/config/model-preferences.js';
 import {ProviderRegistry} from '../src/providers/registry.js';
 import {AuthStorage} from '../src/providers/auth.js';
 import {ModelPool} from '../src/providers/model-pool.js';
@@ -21,8 +20,9 @@ import {createProvider} from '../src/providers/http.js';
 import {flushFingerprints} from '../src/providers/fingerprint.js';
 import {classifyTurn, type TurnFacts} from '../src/kernel/turn-outcome.js';
 import {stripMarkers} from '../src/kernel/echo-guard.js';
-import {EMPTY_REPLY_REMINDER, THINKING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
+import {CUT_REASONING_LABEL, EMPTY_REPLY_REMINDER, REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
 import type {ModelRequest, ModelTurn} from '../src/runtime/messages.js';
+import {Journal} from '../src/store/journal.js';
 import {createTestApplication, projectData} from './runtime-fixture.js';
 
 test('default max_tokens scales with known capacity for thinking models and keeps explicit settings and small capacities', async () => {
@@ -114,26 +114,6 @@ test('Anthropic budget thinking keeps budget_tokens strictly below maxTokens and
   }
 });
 
-test('lowerThinkingEffort steps down one declared level across all protocols', () => {
-  const deepseek = ['auto', 'off', 'low', 'high', 'max'] as const;
-  assert.equal(lowerThinkingEffort('max', deepseek), 'high');
-  assert.equal(lowerThinkingEffort('high', deepseek), 'low');
-  assert.equal(lowerThinkingEffort('low', deepseek), 'off');
-  assert.equal(lowerThinkingEffort('off', deepseek), undefined);
-  assert.equal(lowerThinkingEffort('auto', deepseek), 'low');
-
-  const claude = ['auto', 'off', 'low', 'medium', 'high', 'max'] as const;
-  assert.equal(lowerThinkingEffort('max', claude), 'high');
-  assert.equal(lowerThinkingEffort('high', claude), 'medium');
-  assert.equal(lowerThinkingEffort('medium', claude), 'low');
-  assert.equal(lowerThinkingEffort('low', claude), 'off');
-
-  assert.equal(lowerThinkingEffort('high', ['auto', 'off', 'high']), 'off');
-  assert.equal(lowerThinkingEffort('auto', ['auto', 'off', 'high']), 'off');
-  assert.equal(lowerThinkingEffort('auto', ['auto']), undefined);
-  assert.equal(lowerThinkingEffort('low', ['auto', 'low', 'high']), undefined);
-});
-
 test('classifyTurn distinguishes output-limit cutoffs (stop length or output == cap) from below-cap empty replies', () => {
   const base: TurnFacts = {closing: false, peerPending: false, directorWaiting: false, offered: [{name: 'Read'}], maxTokens: 16384};
   assert.deepEqual(classifyTurn({stop: 'length', message: {text: ''}}, base), {kind: 'no_delivery', cutoff: true});
@@ -143,21 +123,19 @@ test('classifyTurn distinguishes output-limit cutoffs (stop length or output == 
   assert.deepEqual(classifyTurn({stop: 'complete', message: {text: ''}}, base), {kind: 'no_delivery'});
 });
 
-test('THINKING_CUTOFF_REMINDER is a single static English constant stripped by echo-guard', () => {
-  assert.match(THINKING_CUTOFF_REMINDER, /cut off.*thinking/i);
-  assert.match(THINKING_CUTOFF_REMINDER, /re-derive/i);
-  assert.match(THINKING_CUTOFF_REMINDER, /smallest concrete step/i);
-  assert.match(THINKING_CUTOFF_REMINDER, /skeleton|script/i);
-  const stripped = stripMarkers(THINKING_CUTOFF_REMINDER);
+test('REASONING_CUTOFF_REMINDER is a single static English constant stripped by echo-guard', () => {
+  assert.equal(REASONING_CUTOFF_REMINDER, 'Thinking limit hit. Resume directly — no apology, no recap of what you were doing. Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.');
+  const stripped = stripMarkers(REASONING_CUTOFF_REMINDER);
   assert.equal(stripped.pure, true);
   assert.equal(stripped.text, '');
 });
 
-test('reasoning_soft_cap resolves model over active provider over named provider with a 32000 default', async () => {
+test('reasoning_soft_cap resolves model over active provider over named provider with a 64000 default', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-soft-cap-config-'));
   try {
     const defaultConfig = await loadConfig(cwd, {provider: {name: 'deepseek', model: 'deepseek-flash'}}, {}, cwd, cwd);
-    assert.equal(modelSettings(defaultConfig).reasoningSoftCap, DEFAULT_REASONING_SOFT_CAP);
+    assert.equal(DEFAULT_REASONING_SOFT_CAP, 64_000);
+    assert.equal(modelSettings(defaultConfig).reasoningSoftCap, 64_000);
     const config = await loadConfig(cwd, {
       provider: {name: 'deepseek', model: 'deepseek-flash', reasoning_soft_cap: 20},
       providers: {deepseek: {base_url: 'https://api.deepseek.com/v1', reasoning_soft_cap: 30}},
@@ -167,6 +145,20 @@ test('reasoning_soft_cap resolves model over active provider over named provider
     assert.equal(modelSettings({...config, models: {}}).reasoningSoftCap, 20);
     const {reasoning_soft_cap: _, ...provider} = config.provider;
     assert.equal(modelSettings({...config, provider, models: {}}).reasoningSoftCap, 30);
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
+
+test('old thinking-guard steps load without retaining the retired metadata', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-reasoning-old-ledger-'));
+  try {
+    const journal = new Journal(cwd);
+    const raw = {version: 1, sessionId: 's', ownerId: 'techne', activityId: 'a', role: 'assistant', text: '',
+      message: {role: 'assistant', text: '', reasoning: 'Old reasoning'},
+      step: {title: 'Thinking', state: 'completed', elapsedMs: 20, thinkingGuard: {stage: 3, action: 'downgrade'}}};
+    await writeFile(journal.path('s', 'techne'), JSON.stringify(raw) + '\n');
+    const [entry] = await journal.load('s', 'techne');
+    assert.deepEqual(entry?.message, raw.message);
+    assert.deepEqual(entry?.step, {title: 'Thinking', state: 'completed', elapsedMs: 20});
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
@@ -184,7 +176,7 @@ for (const mode of ['cutoff', 'disabled', 'after-text'] as const) {
           if (mode === 'after-text') emit({kind: 'text', text: 'Done.'});
           emit({kind: 'reasoning', text: 'abcdefghijkl'});
           assert.equal(signal.aborted, false);
-          emit({kind: 'reasoning', text: 'mnopqrstuvwxy'});
+          emit({kind: 'reasoning', text: 'mnopqrstuvwx'});
           streamAborted = signal.aborted;
           signal.throwIfAborted();
         }
@@ -197,24 +189,96 @@ for (const mode of ['cutoff', 'disabled', 'after-text'] as const) {
       assert.equal(streamAborted, mode === 'cutoff');
       assert.equal(seen.length, mode === 'cutoff' ? 2 : 1);
       if (mode !== 'cutoff') return;
-      assert.equal(seen[1]!.system, seen[0]!.system);
-      assert.deepEqual(seen[1]!.tools, seen[0]!.tools);
-      assert.equal(seen[1]!.maxTokens, seen[0]!.maxTokens);
-      assert.equal(seen[1]!.thinkingEffort, 'low');
-      assert.match(JSON.stringify(seen[1]!.messages), /cut off.*thinking/i);
-      assert.doesNotMatch(JSON.stringify(seen[1]!.messages), /abcdefghijkl/);
+      const added = seen[1]!.messages.slice(seen[0]!.messages.length);
+      assert.deepEqual(added, [{role: 'assistant', text: '', reasoning: 'abcdefghijklmnopqrstuvwx', reasoningCutoff: true}]);
+      assert.deepEqual({...seen[1], messages: seen[1]!.messages.slice(0, -1)}, seen[0]);
       const entries = await app.journal.load('soft-cap', 'techne');
-      const cutoff = entries.find(entry => entry.message?.role === 'assistant' && entry.message.contextExcluded);
+      const cutoff = entries.find(entry => entry.message?.role === 'assistant' && entry.message.reasoningCutoff);
       assert.equal(cutoff?.usage?.estimated, true);
-      assert.equal(cutoff?.usage?.output, 7);
+      assert.equal(cutoff?.usage?.output, 6);
+      assert.equal(cutoff?.usage?.reasoning, 6);
       assert.ok(cutoff.usage.input > 0);
-      assert.ok(app.contexts.meter({sessionId: 'soft-cap', ownerId: 'techne'}).usageRecords().some(usage => usage.estimated && usage.output === 7));
-      assert.ok(app.store.getSnapshot().messages.some(message => message.kind === 'thinking' && message.text.includes('abcdefghijkl') && message.step?.note?.includes('soft limit')));
+      assert.ok(app.contexts.meter({sessionId: 'soft-cap', ownerId: 'techne'}).usageRecords().some(usage => usage.estimated && usage.output === 6));
+      assert.ok(app.store.getSnapshot().messages.some(message => message.kind === 'thinking' && message.text.includes('abcdefghijkl') && message.step?.note === '[Thinking] Cap reached. Retrying.'));
     } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
   });
 }
 
-test('default-cap (65536) thinking cutoff skips cap raise, lowers effort with reminder, succeeds, and restores defaults', {timeout: 15000}, async () => {
+test('consecutive cuts extend the request and a normal tool reply resets the retry sequence', {timeout: 30_000}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-reasoning-resume-'));
+  const config = await loadConfig(cwd, {provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'low', reasoning_soft_cap: 6},
+    permissions: {mode: 'creative'}}, {}, cwd, cwd);
+  const seen: ModelRequest[] = [];
+  const app = await createTestApplication({cwd, config, sessionId: 'reasoning-resume', env: {}, resourceOptions: {home: cwd, boundary: cwd},
+    provider: {async respond(request, emit, signal) {
+      seen.push(structuredClone(request));
+      if ([1, 2, 4, 5].includes(seen.length)) {
+        emit({kind: 'reasoning', text: String(seen.length).repeat(24)});
+        assert.equal(signal.aborted, true);
+        signal.throwIfAborted();
+      }
+      if (seen.length === 3) return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'g1', name: 'Glob', arguments: '{"pattern":"*.none"}'}]}};
+      return {stop: 'complete', message: {role: 'assistant', text: 'Done.'}};
+    }}});
+  try {
+    const task = app.ensemble.dispatch('techne', 'Inspect the project');
+    await task.done;
+    assert.equal(app.store.activities.get('reasoning-resume', task.activityId)?.status, 'completed');
+    assert.equal(seen.length, 6);
+    for (const start of [0, 3]) {
+      const [initial, retry, reminded] = seen.slice(start, start + 3) as [ModelRequest, ModelRequest, ModelRequest];
+      assert.deepEqual({...retry, messages: retry.messages.slice(0, -1)}, initial);
+      assert.deepEqual({...reminded, messages: reminded.messages.slice(0, -2)}, retry);
+      assert.deepEqual(retry.messages.at(-1), {role: 'assistant', text: '', reasoning: String(start + 1).repeat(24), reasoningCutoff: true});
+      assert.deepEqual(reminded.messages.at(-2), {role: 'assistant', text: '', reasoning: String(start + 2).repeat(24), reasoningCutoff: true});
+      assert.equal(reminded.messages.at(-1)?.text, REASONING_CUTOFF_REMINDER);
+    }
+    assert.ok(seen[3]!.messages.some(message => message.role === 'assistant' && message.reasoningCutoff));
+    assert.ok(seen.every(request => request.thinkingEffort === undefined && request.thinking === undefined));
+    assert.equal((await app.journal.load('reasoning-resume', 'techne')).filter(entry => entry.message?.role === 'assistant' && entry.message.reasoningCutoff).length, 4);
+  } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
+});
+
+test('provider wire replays the interrupted thinking as native DeepSeek reasoning or tagged assistant text', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-reasoning-wire-'));
+  try {
+    const config = await loadConfig(cwd, {provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'low'}}, {}, cwd, cwd);
+    const settings = modelSettings(config);
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetcher: typeof fetch = async (_url, options) => {
+      bodies.push(JSON.parse(String(options?.body)));
+      return new Response('{}', {status: 400});
+    };
+    const partial = 'A partial calculation.';
+    const request: ModelRequest = {system: 'System prompt', messages: [
+      {role: 'user', text: 'Start.'},
+      {role: 'assistant', text: '', reasoning: partial, reasoningCutoff: true},
+      {role: 'context', kind: 'reminder', text: 'Continue.', data: {slot: 'reasoning-continue'}},
+    ], tools: [{name: 'Read', description: 'Read a file', parameters: {type: 'object'}}]};
+    const routes = [
+      {settings: {...settings, baseUrl: 'https://api.deepseek.com'}, request},
+      {settings: {...settings, baseUrl: 'https://api.deepseek.com'}, request: {...request, tools: []}},
+      {settings: {...settings, baseUrl: 'https://api.anthropic.com/v1', kind: 'anthropic' as const, thinkingProtocol: 'anthropic-budget' as const}, request},
+      {settings: {...settings, baseUrl: 'https://api.openai.com/v1', api: 'responses' as const, thinkingProtocol: 'reasoning-effort' as const}, request},
+    ];
+    for (const route of routes) {
+      await assert.rejects(createProvider(route.settings, fetcher).respond(route.request, () => {}, new AbortController().signal));
+    }
+    assert.equal(bodies.length, 4);
+    const native = bodies[0]!.messages as Array<Record<string, unknown>>;
+    assert.deepEqual(native.at(-2), {role: 'assistant', content: '', reasoning_content: partial});
+    assert.deepEqual(native.at(-1), {role: 'user', content: 'Continue.'});
+    const fallback = CUT_REASONING_LABEL + '\n' + partial;
+    assert.equal((bodies[1]!.messages as Array<{content: string}>).at(-2)?.content, fallback);
+    for (const item of [bodies[2]!.messages, bodies[3]!.input]) {
+      const input = JSON.stringify(item);
+      assert.ok(input.includes(JSON.stringify(fallback).slice(1, -1)));
+      assert.doesNotMatch(input, /"type":"thinking"|"encrypted_content"|"reasoning_content"/);
+    }
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
+
+test('default-cap (65536) thinking cutoff keeps the cap and effort and retries with a reminder', {timeout: 15000}, async () => {
   assert.equal(ESCALATED_MAX_TOKENS, DEFAULT_REASONING_MAX_TOKENS);
   const cwd = await mkdtemp(join(tmpdir(), 'logox-cutoff-default-cap-'));
   const config = await loadConfig(cwd, {
@@ -244,7 +308,7 @@ test('default-cap (65536) thinking cutoff skips cap raise, lowers effort with re
     const handle = app.ensemble.dispatch('techne', 'Build the feature');
     await handle.done;
     const activity = app.store.activities.get('cutoff-default-cap', handle.activityId);
-    assert.equal(activity?.status, 'completed', 'task succeeds without failing after lowered-effort recovery');
+    assert.equal(activity?.status, 'completed', 'task succeeds after the reminder');
     assert.equal(seen.length, 3);
 
     // Attempt 1: default reasoning cap (65536), no override, no reminder
@@ -252,11 +316,11 @@ test('default-cap (65536) thinking cutoff skips cap raise, lowers effort with re
     assert.equal(seen[0]!.maxTokensOverride, undefined);
     assert.equal(seen[0]!.thinkingEffort, undefined);
 
-    // Attempt 2: already at 65536 ceiling -> skips cap raise, keeps 65536, lowers effort high -> low + cutoff reminder
+    // Attempt 2: already at 65536 ceiling -> skips cap raise, keeps the cap and effort and appends a reminder
     assert.equal(seen[1]!.maxTokens, 65536);
     assert.equal(seen[1]!.maxTokensOverride, undefined);
-    assert.equal(seen[1]!.thinkingEffort, 'low');
-    assert.ok(JSON.stringify(seen[1]!.messages).includes(THINKING_CUTOFF_REMINDER));
+    assert.equal(seen[1]!.thinkingEffort, undefined);
+    assert.ok(JSON.stringify(seen[1]!.messages).includes(REASONING_CUTOFF_REMINDER));
 
     // Attempt 3 (after recovery succeeded): back to normal cap and normal effort
     assert.equal(seen[2]!.maxTokens, 65536);
@@ -265,14 +329,14 @@ test('default-cap (65536) thinking cutoff skips cap raise, lowers effort with re
 
     const notices = app.store.getSnapshot().messages.filter(m => m.role === 'notice' || m.systemEventKind === 'task_notice').map(m => m.text);
     assert.ok(!notices.some(text => /cap raised/i.test(text)), 'default-cap cutoff does not raise cap above 65536');
-    assert.ok(notices.some(text => /\[Output\].*thinking effort lowered to low/.test(text)), 'effort reduction notice emitted: ' + JSON.stringify(notices));
+    assert.ok(notices.some(text => /shorter-step reminder/.test(text)), JSON.stringify(notices));
   } finally {
     await app.close();
     await rm(cwd, {recursive: true, force: true});
   }
 });
 
-test('explicit lower max_tokens (16384) cutoff escalates cap to 65536, then lowers effort with note, succeeds, and restores explicit cap', {timeout: 15000}, async () => {
+test('explicit lower max_tokens (16384) cutoff raises the cap, retries with a reminder, then restores the configured cap', {timeout: 15000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-cutoff-escalate-'));
   const config = await loadConfig(cwd, {
     provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'high', max_tokens: 16384},
@@ -318,13 +382,13 @@ test('explicit lower max_tokens (16384) cutoff escalates cap to 65536, then lowe
     assert.equal(seen[1]!.maxTokens, 65536);
     assert.equal(seen[1]!.maxTokensOverride, true);
     assert.equal(seen[1]!.thinkingEffort, undefined);
-    assert.ok(!JSON.stringify(seen[1]!.messages).includes(THINKING_CUTOFF_REMINDER));
+    assert.ok(!JSON.stringify(seen[1]!.messages).includes(REASONING_CUTOFF_REMINDER));
 
-    // Attempt 3 (Step b): escalated cap (65536) kept, effort lowered high -> low (DeepSeek has no medium), cutoff reminder present
+    // Attempt 3 (Step b): escalated cap and configured effort with an appended reminder
     assert.equal(seen[2]!.maxTokens, 65536);
     assert.equal(seen[2]!.maxTokensOverride, true);
-    assert.equal(seen[2]!.thinkingEffort, 'low');
-    assert.ok(JSON.stringify(seen[2]!.messages).includes(THINKING_CUTOFF_REMINDER));
+    assert.equal(seen[2]!.thinkingEffort, undefined);
+    assert.ok(JSON.stringify(seen[2]!.messages).includes(REASONING_CUTOFF_REMINDER));
 
     // Attempt 4 (after recovery succeeded): back to explicit cap (16384) and normal effort
     assert.equal(seen[3]!.maxTokens, 16384);
@@ -334,14 +398,14 @@ test('explicit lower max_tokens (16384) cutoff escalates cap to 65536, then lowe
     // Concise English [Output] notices were emitted for both steps
     const notices = app.store.getSnapshot().messages.filter(m => m.role === 'notice' || m.systemEventKind === 'task_notice').map(m => m.text);
     assert.ok(notices.some(text => /\[Output\].*16384.*65536/.test(text)), 'cap escalation notice emitted: ' + JSON.stringify(notices));
-    assert.ok(notices.some(text => /\[Output\].*thinking effort lowered to low/.test(text)), 'effort reduction notice emitted: ' + JSON.stringify(notices));
+    assert.ok(notices.some(text => /shorter-step reminder/.test(text)), JSON.stringify(notices));
   } finally {
     await app.close();
     await rm(cwd, {recursive: true, force: true});
   }
 });
 
-test('cutoff when already at model capacity skips cap raise and lowers effort to off when off is the only lower level', {timeout: 15000}, async () => {
+test('output cutoff at model capacity preserves the configured thinking effort', {timeout: 15000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-cutoff-at-cap-'));
   const config = await loadConfig(cwd, {
     provider: {name: 'local', model: 'only-high', thinking_effort: 'high'},
@@ -358,7 +422,7 @@ test('cutoff when already at model capacity skips cap raise and lowers effort to
       async respond(request): Promise<ModelTurn> {
         seen.push(request);
         if (seen.length === 1) return {stop: 'length', message: {role: 'assistant', text: '', reasoning: 'too much thought'}, usage: {input: 500, output: 64000}};
-        return {stop: 'complete', message: {role: 'assistant', text: 'Done with thinking off.'}, usage: {input: 550, output: 40}};
+        return {stop: 'complete', message: {role: 'assistant', text: 'Done after the reminder.'}, usage: {input: 550, output: 40}};
       },
     },
   });
@@ -369,16 +433,16 @@ test('cutoff when already at model capacity skips cap raise and lowers effort to
     assert.equal(seen.length, 2);
     assert.equal(seen[0]!.maxTokens, 64000);
     assert.equal(seen[1]!.maxTokens, 64000);
-    assert.equal(seen[1]!.thinkingEffort, 'off');
-    assert.equal(seen[1]!.thinking, false);
-    assert.ok(JSON.stringify(seen[1]!.messages).includes(THINKING_CUTOFF_REMINDER));
+    assert.equal(seen[1]!.thinkingEffort, undefined);
+    assert.equal(seen[1]!.thinking, undefined);
+    assert.ok(JSON.stringify(seen[1]!.messages).includes(REASONING_CUTOFF_REMINDER));
   } finally {
     await app.close();
     await rm(cwd, {recursive: true, force: true});
   }
 });
 
-test('cutoff fails only after both cap escalation and lowered-effort retry are cut off', {timeout: 15000}, async () => {
+test('cutoff fails only after both cap escalation and the reminder retry are cut off', {timeout: 15000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-cutoff-fail-'));
   const config = await loadConfig(cwd, {
     provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'high', max_tokens: 16384},
@@ -400,10 +464,10 @@ test('cutoff fails only after both cap escalation and lowered-effort retry are c
     const handle = app.ensemble.dispatch('logox', 'Solve it');
     await handle.done;
     assert.equal(app.store.activities.get('cutoff-fail', handle.activityId)?.status, 'failed');
-    assert.equal(seen.length, 3, 'original + cap escalation + lowered effort, then fail');
+    assert.equal(seen.length, 3, 'original, cap escalation, then reminder');
     assert.equal(seen[0]!.maxTokens, 16384);
     assert.equal(seen[1]!.maxTokens, 65536);
-    assert.equal(seen[2]!.thinkingEffort, 'low');
+    assert.equal(seen[2]!.thinkingEffort, undefined);
   } finally {
     await app.close();
     await rm(cwd, {recursive: true, force: true});
@@ -440,14 +504,14 @@ test('thinking-only reply below the cap keeps the existing one-reminder EMPTY_RE
     assert.equal(seen[1]!.thinkingEffort, undefined);
     const secondMessages = JSON.stringify(seen[1]!.messages);
     assert.ok(secondMessages.includes(EMPTY_REPLY_REMINDER));
-    assert.ok(!secondMessages.includes(THINKING_CUTOFF_REMINDER));
+    assert.ok(!secondMessages.includes(REASONING_CUTOFF_REMINDER));
   } finally {
     await app.close();
     await rm(cwd, {recursive: true, force: true});
   }
 });
 
-test('HTTP wire requests and fingerprints honestly record escalated max_tokens, lowered effort, and usage', {timeout: 15000}, async () => {
+test('HTTP wire requests and fingerprints honestly record escalated max_tokens, unchanged effort, and usage', {timeout: 15000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-cutoff-wire-'));
   const wireBodies: Record<string, unknown>[] = [];
   const server = createServer((req, res) => {
@@ -499,7 +563,7 @@ test('HTTP wire requests and fingerprints honestly record escalated max_tokens, 
     assert.equal(wireBodies[1]!.max_tokens, 65536);
     assert.equal(wireBodies[1]!.reasoning_effort, 'high');
     assert.equal(wireBodies[2]!.max_tokens, 65536);
-    assert.equal(wireBodies[2]!.reasoning_effort, 'low');
+    assert.equal(wireBodies[2]!.reasoning_effort, 'high');
 
     // Fingerprints record all 3 requests and results with honest caps, thinking levels, and usage
     const fpPath = join(await projectData(cwd, cwd), 'state', 'sessions', 'cutoff-wire', 'requests', 'techne.fingerprints.jsonl');
@@ -509,7 +573,7 @@ test('HTTP wire requests and fingerprints honestly record escalated max_tokens, 
     assert.equal(reqs.length, 3);
     assert.equal(results.length, 3);
     assert.deepEqual(reqs.map(r => (r.fields as Record<string, unknown>).maxTokens), [16384, 65536, 65536]);
-    assert.deepEqual(reqs.map(r => (r.fields as Record<string, unknown>).thinking), ['deepseek:high', 'deepseek:high', 'deepseek:low']);
+    assert.deepEqual(reqs.map(r => (r.fields as Record<string, unknown>).thinking), ['deepseek:high', 'deepseek:high', 'deepseek:high']);
     assert.deepEqual(results.map(r => (r.usage as Record<string, unknown>).output), [16384, 65536, 45]);
   } finally {
     await app.close();

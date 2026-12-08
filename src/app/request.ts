@@ -63,6 +63,7 @@ export interface RequestAssemblyDeps {
   memoryPrompt(): string;
   /** Puts a message into a running task's inbox the way a peer message arrives (`EnsembleRuntime.injectTaskMessage()`, queued); false when the task cannot receive it now. */
   deliverToTask(ownerId: string, activityId: string, text: string, summary: string): Promise<boolean>;
+  reasoningRetryNotice(ownerId: string, activityId: string, text: string): void;
 }
 
 export function createRequestAssembly(deps: RequestAssemblyDeps) {
@@ -140,7 +141,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
         : effort ?? used.effort;
       const candidate = registry.candidate(used.provider, used.model, requestedEffort);
       return {provider: candidate.provider(), model: used.provider + '/' + used.model,
-        vision: tools.marks.vision(used.provider, used.model), route: switched ? 'vision' as const : route, thinking: candidate.thinking()};
+        vision: tools.marks.vision(used.provider, used.model), route: switched ? 'vision' as const : route};
     },
     profile: ownerId => actors.find(ownerId)?.automa,
     actorName: ownerId => actors.find(ownerId)?.name,
@@ -152,7 +153,11 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     workerDir: sessionId => join(stateDir, 'sessions', sessionId, 'subagents', 'automa'),
     guidelines: () => resources.promptSections().guidelines,
     retries: () => config.kernel.max_retries,
-    thinkingGuard: () => config.kernel.thinking_guard,
+    reasoningSoftCap: model => {
+      const slash = model.indexOf('/');
+      return slash < 0 ? undefined : registry.configuredSettings(model.slice(0, slash), model.slice(slash + 1)).reasoningSoftCap;
+    },
+    onReasoningRetry: (context, text) => deps.reasoningRetryNotice(context.ownerId, context.activityId, text),
     journalPath: automaJournal,
     countRequest: (context, category) => contexts.meter(context).recordRequest(category),
     charge: (context, amount, model, category) => {void configureMeter(context.ownerId).then(() => contexts.meter(context).chargeUsage(amount, model, category ?? 'automa'));},
@@ -237,7 +242,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       ['queued', 'running', 'paused', 'waiting_input'].includes(item.status));
   };
   harvest.attach({settled, touchedAt: who => keepAlive.touchedAt(who)});
-  return {requestBase, keepAlive, automaContextPolicy};
+  return {requestBase, keepAlive, automaContextPolicy, automaJournal};
 }
 
 /** Fit an extraction request on small read models, preferring passages that mention the question's terms. */

@@ -300,13 +300,15 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   // The delegation record of this run (the same projection the Programme page reads): every companion activity and Automa job, with how it ended.
   const owners = [...new Set(activities.map(activity => activity.ownerId))];
   const ledgers = (await Promise.all(owners.map(owner => app.journal.load(session, owner).catch(() => [])))).flat().filter(entry => entry.activityId && ids.has(entry.activityId));
-  const guardEvents = ledgers.flatMap(entry => entry.step?.thinkingGuard ? [entry.step.thinkingGuard] : []);
-  const thinkingGuard = guardEvents.length ? {
-    notice: guardEvents.filter(event => event.action === 'notice').length,
-    interrupt: guardEvents.filter(event => event.action === 'interrupt').length,
-    downgrade: guardEvents.filter(event => event.action === 'downgrade').length,
-    downgradeSkipped: guardEvents.filter(event => event.action === 'downgrade_skipped').length,
-  } : undefined;
+  const workerLedger = await readFile(app.automaJournalPath, 'utf8').catch(() => '');
+  const workerCutoffs = workerLedger.split('\n').filter(line => {
+    if (!line.includes('"reasoningCutoff":true')) return false;
+    try {
+      const entry = JSON.parse(line);
+      return entry.event === 'message' && entry.message?.reasoningCutoff === true && ids.has(entry.parentActivityId);
+    } catch {return false;}
+  }).length;
+  const reasoningCutoffs = ledgers.filter(entry => entry.message?.role === 'assistant' && entry.message.reasoningCutoff).length + workerCutoffs;
   const costs = activityCosts(ledgers);
   const delegations = projectDelegations({snapshot, sessionId: session, deliveries: app.ensemble.deliveries.snapshot()})
     .filter(node => node.kind === 'automa' ? node.parentId !== undefined && ids.has(node.parentId) : node.kind === 'actor' && ids.has(node.id))
@@ -339,7 +341,7 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
             vision: workerJobs.filter(job => job.route === 'vision').length},
           worker: totalsOf(used.filter(item => item.category === 'automa').map(item => item.record), config, count(attempted.filter(item => item.category === 'automa'))),
           dispatcherInputTokensByActor}},
-      ...(thinkingGuard ? {thinkingGuard} : {}),
+      reasoningCutoffs,
       changedFiles, errors},
   };
 }

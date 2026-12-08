@@ -14,27 +14,7 @@ import {modelTable, thinkingHint} from '../providers/model-table.js';
 export const DEFAULT_MAX_TOKENS = 16384;
 /** Default output cap when `max_tokens` is unset for thinking models with a higher known capacity. */
 export const DEFAULT_REASONING_MAX_TOKENS = 65536;
-export const DEFAULT_REASONING_SOFT_CAP = 32_000;
-/** Default thresholds for the staged runaway-thinking guard (`[kernel.thinking_guard]`, scaled by active thinking effort; 0 disables an individual metric). Wall time is always measured and reported, but triggers are token-only by default: elapsed time depends on provider speed, not on how much the model thinks. */
-export const DEFAULT_THINKING_GUARD = {
-  enabled: true,
-  notice_tokens: 12_000,
-  notice_seconds: 0,
-  interrupt_tokens: 24_000,
-  interrupt_seconds: 0,
-  downgrade_tokens: 36_000,
-  downgrade_seconds: 0,
-} as const;
-export const thinkingGuardConfigSchema = z.object({
-  enabled: z.boolean().default(DEFAULT_THINKING_GUARD.enabled),
-  notice_tokens: z.number().int().nonnegative().default(DEFAULT_THINKING_GUARD.notice_tokens),
-  notice_seconds: z.number().nonnegative().default(DEFAULT_THINKING_GUARD.notice_seconds),
-  interrupt_tokens: z.number().int().nonnegative().default(DEFAULT_THINKING_GUARD.interrupt_tokens),
-  interrupt_seconds: z.number().nonnegative().default(DEFAULT_THINKING_GUARD.interrupt_seconds),
-  downgrade_tokens: z.number().int().nonnegative().default(DEFAULT_THINKING_GUARD.downgrade_tokens),
-  downgrade_seconds: z.number().nonnegative().default(DEFAULT_THINKING_GUARD.downgrade_seconds),
-});
-export type ThinkingGuardConfig = z.infer<typeof thinkingGuardConfigSchema>;
+export const DEFAULT_REASONING_SOFT_CAP = 64_000;
 /** Upper bound when escalating `max_tokens` after a reply is cut off at a smaller output limit while thinking (same as `DEFAULT_REASONING_MAX_TOKENS`). */
 export const ESCALATED_MAX_TOKENS = DEFAULT_REASONING_MAX_TOKENS;
 
@@ -164,8 +144,7 @@ const schema = z.object({
     /** Record one small hash-and-size line per model request (`<session>/requests/<actor>.fingerprints.jsonl`) so cache misses can be explained afterwards. Never message text. */
     request_fingerprints: z.boolean().default(true),
     /** Staged guard for runaway thinking without acting (Stage 1 Notice, Stage 2 Interrupt, Stage 3 Downgrade). */
-    thinking_guard: thinkingGuardConfigSchema.prefault({}),
-  }).default({max_iterations: 0, max_retries: 3, cache_keepalive: true, away_keepalive_minutes: 60, shell_auto_background_seconds: 120, check_after_minutes: 20, request_fingerprints: true, thinking_guard: {...DEFAULT_THINKING_GUARD}}),
+  }).default({max_iterations: 0, max_retries: 3, cache_keepalive: true, away_keepalive_minutes: 60, shell_auto_background_seconds: 120, check_after_minutes: 20, request_fingerprints: true}),
   providers: z.record(z.string(), z.object({
     tool_discovery: toolDiscoverySchema.optional(),
     prompt_cache_key: z.boolean().optional(),

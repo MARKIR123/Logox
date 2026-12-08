@@ -212,24 +212,10 @@ const automaContextSignalSchema = z.strictObject({mode: z.enum(['shadow', 'on'])
   batches: z.number().int().min(2), threshold: z.number().int().positive(), tier: z.enum(['tiered', 'untiered']),
   contextTokens: z.number().nonnegative(), dispatcherModel: z.string(), readModel: z.string()});
 export type AutomaContextSignal = z.infer<typeof automaContextSignalSchema>;
-export const thinkingGuardEventSchema = z.strictObject({
-  stage: z.union([z.literal(1), z.literal(2), z.literal(3)]),
-  action: z.enum(['notice', 'interrupt', 'downgrade', 'downgrade_skipped']),
-  trigger: z.enum(['tokens', 'time', 'both']),
-  tokens: z.number().int().nonnegative(),
-  ms: z.number().int().nonnegative(),
-  thresholdTokens: z.number().int().nonnegative(),
-  thresholdMs: z.number().int().nonnegative(),
-  fromEffort: effortSchema.optional(),
-  toEffort: effortSchema.optional(),
-});
-export type ThinkingGuardEvent = z.infer<typeof thinkingGuardEventSchema>;
 export const stepSchema = z.strictObject({title: z.string(), callId: z.string().optional(), call: toolCallSchema.optional(),
   swarm: automaSwarmSchema.optional(),
   /** Observation saved with the crossing tool result, outside model history. */
   automaContextSignal: automaContextSignalSchema.optional(),
-  /** Staged runaway-thinking guard intervention saved on the thinking step, outside model history. */
-  thinkingGuard: thinkingGuardEventSchema.optional(),
   /** Live only: the tool call this request is still streaming arguments for. Never kept on a finished step. */
   drafting: z.strictObject({tool: z.string(), target: z.string().optional(), chars: z.number().nonnegative()}).optional(),
   /** Live only: the brief check running before an Actor dispatch starts. Never kept on a finished step. */

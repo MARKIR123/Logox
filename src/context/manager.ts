@@ -70,7 +70,7 @@ const SUMMARY_TOKENS = 4000;
 export const SUPERSEDE_SUFFIX_TOKENS = 8000;
 interface Fork {readonly base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>; readonly prefix: readonly ModelMessage[]; readonly model: ModelCapacity; readonly safety: number}
 function withoutThinking(value: ModelMessage): ModelMessage {
-  if (value.role !== 'assistant' || !value.reasoning && !value.signature) return value;
+  if (value.role !== 'assistant' || value.reasoningCutoff || !value.reasoning && !value.signature) return value;
   const {reasoning: _reasoning, signature: _signature, ...rest} = value;
   return rest;
 }
@@ -325,7 +325,7 @@ export class ContextManager {
     const protectedPairs = new Set((policy.keep_recent_tools ? pairs.slice(-policy.keep_recent_tools) : []).map(pair => pair.resultIndex));
     const pairByCall = new Map(pairs.map(pair => [pair.call.id, pair]));
     const projected = (candidate: ContextState, end = entries.length): ModelMessage[] => {
-      // After a compaction, earlier thinking is never sent again: its signature bound the history that was replaced.
+      // Compaction drops thinking bound to the old prefix. Interrupted reasoning stays available for replay.
       const raw = entries.map((entry, index) => {
         const value = candidate.thinkingCut !== undefined && index < candidate.thinkingCut ? withoutThinking(message(entry)) : message(entry);
         return candidate.imageCut !== undefined && index < candidate.imageCut ? imagesAsText(value) : value;

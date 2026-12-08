@@ -70,9 +70,8 @@ export interface ToolBatch {
   readonly provider: Provider;
 }
 
-/** Whether the batch ran a tool, stopped a loop, or was answered with the restriction text. */
+/** Whether the batch stopped a loop or was answered with the restriction text. */
 export interface ToolBatchResult {
-  readonly executed: boolean;
   readonly repeatLimit: boolean;
   readonly refused: boolean;
 }
@@ -172,8 +171,6 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   // The same conditions `execute` below answers with an error before running anything; marks the stored result for the request projection.
   const neverRan = (call: ToolCall) => truncated || !!refusal || schemaErrors.has(call.id) || voidBatch;
   const completed = new Set<string>();
-  const started = new Set<string>();
-  let executed = false;
   let repeatLimit = false;
   run.pacing.beginBatch();
   const signalPolicy = !refusal && !truncated && !run.context.via && ready.definitions.some(tool => tool.name === AUTOMA_TOOL_NAME)
@@ -206,7 +203,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
       const waiting = async <T>(reason: string, operation: () => Promise<T>): Promise<T> => {
         const resume = steps.wait(id, reason); try {return await operation();} finally {resume();}
       };
-      const toolContext = {...context, parentTurn, startTool: () => {started.add(call.id); steps.start(id);}, wait: (reason: string) => steps.wait(id, reason),
+      const toolContext = {...context, parentTurn, startTool: () => steps.start(id), wait: (reason: string) => steps.wait(id, reason),
         reportSwarm: (swarm: NonNullable<Step['swarm']>) => steps.swarm(id, swarm),
         reportBriefCheck: (status: Step['briefCheck']) => steps.briefCheck(id, status),
         permission: (input: Parameters<typeof context.permission>[0]) => waiting('Awaiting permission', () => context.permission(input)),
@@ -285,7 +282,6 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           let text = output.text;
           let signal: AutomaContextSignal | undefined;
           if (!neverRan(call)) {
-            if (!result.isError || started.has(call.id) && result.disposition !== 'denied' && result.disposition !== 'skipped') executed = true;
             const unchanged = run.repeat.readNote(call, result);
             // The same range, word for word, is still in the request the model last saw: point at it instead of sending it again.
             const earlier = unchanged && !result.isError && !result.images?.length && output.text === result.text
@@ -330,5 +326,5 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
         ...(repeatLimit ? {unexecuted: true as const} : {})}, step);
     }
   }
-  return {executed, repeatLimit, refused: !!refusal && !truncated};
+  return {repeatLimit, refused: !!refusal && !truncated};
 }

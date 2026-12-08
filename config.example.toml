@@ -7,7 +7,7 @@ model = ""
 temperature = 0.2
 thinking_effort = "auto"
 # max_tokens = 16384 # Optional explicit output cap (also under [providers.<name>] and [models."provider/model"]). Unset scales with model capacity (up to 65536 for thinking models, 16384 otherwise).
-# reasoning_soft_cap = 32000 # Estimated tokens of streamed reasoning before an answer or tool call. 0 disables. Supports the same sections as max_tokens.
+# reasoning_soft_cap = 64000 # Estimated reasoning tokens per reply before text or tools. 0 disables. Same sections as max_tokens.
 timeout = 600 # Seconds without meaningful model progress.
 # cache_retention = "long" # short or long; also under [providers.<name>] and [models."provider/model"]. Anthropic: 1h cache. OpenAI: only sent when set here.
 # cache_ttl_seconds = 1800 # Seconds a gateway keeps a prompt cache entry (same places). When set it always wins. Unset: Anthropic uses the lifetime of cache_retention, everything else is unknown and treated as never expired.
@@ -40,16 +40,6 @@ max_iterations = 0 # Unlimited round trips; cancellation still applies.
 max_retries = 3
 cache_keepalive = true # Keep an idle actor's short prompt cache warm while it is certain to wake again.
 request_fingerprints = true # Record one small hash-and-size line per model request (no message text) so cache misses can be explained; see scripts/cache-report.mjs.
-
-# Staged runaway-thinking guard (configured thresholds apply at off/low/medium/high/auto; max uses 1.25x; 0 disables an individual metric).
-# [kernel.thinking_guard]
-# enabled = true
-# notice_tokens = 12000
-# notice_seconds = 0      # time triggers are off by default (time is still measured and reported)
-# interrupt_tokens = 24000
-# interrupt_seconds = 0
-# downgrade_tokens = 36000
-# downgrade_seconds = 0
 
 [permissions]
 mode = "auto" # auto (default), default, or creative; not an OS sandbox.

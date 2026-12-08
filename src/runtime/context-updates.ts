@@ -26,6 +26,7 @@ export function createRuntimeContextMessage(kind: Exclude<RuntimeContextMessage[
 }
 
 export function runtimeContextText(message: RuntimeContextMessage): string {
+  if (message.kind === 'reminder' && message.data?.slot === 'reasoning-continue') return message.text;
   return '[Application context: ' + message.kind + '; not a human request or new authorization]\n' + message.text;
 }
 

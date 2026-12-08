@@ -131,10 +131,8 @@ export async function prepareRequest(run: AgentRun, buildInstruction: (assembly:
       ? {role: 'assistant' as const, text: message.text, ...(message.toolCalls ? {toolCalls: message.toolCalls} : {})} : message)} : {...projected, supportsVision: sendsImages, messages: sendable};
   const dumpDir = options.requestDumpDir?.(context);
   const fingerprintFile = options.requestFingerprintFile?.(context);
-  const effectiveEffort = state.cutoffEffort ?? run.thinkingGuard.effortOverride;
   const cutoffFields = {
     ...(state.cutoffMaxTokens !== undefined ? {maxTokensOverride: true as const, ...(!prepared ? {maxTokens: state.cutoffMaxTokens} : {})} : {}),
-    ...(effectiveEffort !== undefined ? {thinkingEffort: effectiveEffort, ...(effectiveEffort === 'off' ? {thinking: false as const} : {})} : {}),
   };
   request = {...request, ...cutoffFields, cacheKey: promptCacheKey(context.sessionId, context.ownerId),
     cacheRetention: {role: roleCacheRetention(context.ownerId), ...(instruction.cacheRetention ? {actor: instruction.cacheRetention} : {})}, ...(dumpDir ? {dumpDir} : {}),

@@ -81,8 +81,6 @@ export interface ApplicationOptions {
   provider?: Provider;
   /** Test hook: Director wake delays while a provider is down (default 30 s, 2 min, 5 min). */
   outageDelaysMs?: readonly number[];
-  /** Test hook: injectable wall clock for deterministic thinking-guard tests. */
-  clock?: () => number;
   fetcher?: typeof fetch;
   authPath?: string;
   env?: NodeJS.ProcessEnv;
@@ -335,9 +333,10 @@ export async function createSessionApplication(options: SessionApplicationOption
     postNotice: input => {notices.board.postNotice(input);},
     dismissNotice: id => {notices.board.dismiss(id);},
     sessionNotices: () => notices.board.getSnapshot()});
-  const {requestBase, keepAlive, automaContextPolicy} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
+  const {requestBase, keepAlive, automaContextPolicy, automaJournal} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, profileReady, directorReports, harvest: anamnesis.lifecycle.harvest,
     configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPrompt,
+    reasoningRetryNotice: (ownerId, activityId, text) => {notice(text, 'task_notice', ownerId, activityId);},
     deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'automa', summary, 'queue', {activityId})});
   // The footer's cache widget reads when each cache was last refreshed and how it is kept alive; a keeper change refreshes the footer.
   sessionStatus.options.cache = ownerId => {
@@ -353,8 +352,6 @@ export async function createSessionApplication(options: SessionApplicationOption
     ...(config.kernel.request_fingerprints ? {requestFingerprintFile: (context: {sessionId: string; ownerId: string}) => join(stateDir, 'sessions', context.sessionId, 'requests', context.ownerId + '.fingerprints.jsonl')} : {}),
     ...(dumpRequests ? {requestDumpDir: (context: {sessionId: string; ownerId: string}) => join(stateDir, 'sessions', context.sessionId, 'requests', context.ownerId)} : {}),
     iterations: config.kernel.max_iterations, retries: config.kernel.max_retries, readonlyConcurrency: config.permissions.readonly_concurrency,
-    thinkingGuard: config.kernel.thinking_guard,
-    ...(options.clock ? {clock: options.clock} : {}),
     ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
     supportsVision: () => true,
     retryProvider: async (context, error, diagnostic, attempt, maxRetries) => {
@@ -485,7 +482,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     sessionCommand: options.sessionCommand, requireIdle});
   return {
     sendPendingNow: input.sendPendingNow, discardPending: input.discardPending,
-    sessionId: session, store, ensemble, journal, tools, plans, permissions, authentication, surfaces, contexts, extensions, resources, actors, taskModels, statusbar,
+    sessionId: session, store, ensemble, journal, automaJournalPath: automaJournal(session), tools, plans, permissions, authentication, surfaces, contexts, extensions, resources, actors, taskModels, statusbar,
     /** The read notices the footer keeps until dismissed: `notices.postNotice({kind: 'read', tone, parts})` (see `runtime/notices.ts:NoticeBoard`). */
     notices: notices.board,
     /** Anamnesis: `runNow`, `memories`, `forget`, `anamnesisModel`, `setAnamnesisModel`, `settings`, `setAuto` (see `app/anamnesis.ts`). */

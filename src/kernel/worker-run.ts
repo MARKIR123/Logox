@@ -1,19 +1,15 @@
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {normalizeMessages, type ModelMessage, type ModelRequest, type ModelTurn, type Provider, type ToolCall, type ToolDefinition} from '../runtime/messages.js';
-import type {ThinkingGuardEvent} from '../runtime/contracts.js';
-import type {ThinkingGuardConfig} from '../config/config.js';
-import type {ThinkingEffort} from '../config/model-preferences.js';
-import {estimateRequest} from '../context/budget.js';
 import {createRuntimeContextMessage, withoutAnsweredTransient} from '../runtime/context-updates.js';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import {omitImages} from '../providers/vision-fallback.js';
-import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, TEXT_CALL_RECOVERED_NOTE, executionRecoveryInstruction, thinkingGuardTimelineNote} from '../prompts/runtime/recovery.js';
+import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, TEXT_CALL_RECOVERED_NOTE, executionRecoveryInstruction, REASONING_CUTOFF_ERROR} from '../prompts/runtime/recovery.js';
 import {refineTurn} from './turn-refine.js';
 import type {ToolResult} from '../tools/types.js';
 import {settleToolResults} from './scratchpad.js';
 import {LOOP_STREAK, RepeatGuard} from './repeat-guard.js';
-import {ThinkingGuard, thinkingGuardNoticeText, thinkingGuardReminder, type ThinkingTurnTracker} from './thinking-guard.js';
+import {reasoningRetry, respondWithReasoningCap} from './reasoning-cap.js';
 import {retryDelay} from './model-turn.js';
 
 /**
@@ -72,14 +68,8 @@ export interface WorkerRun<T> {
   readonly finalTurnReminder?: string | undefined;
   /** Optional output/reasoning token budget per model request (`ModelRequest.maxTokens`). */
   readonly maxTokens?: number | undefined;
-  /** Staged runaway-thinking guard config (`[kernel.thinking_guard]`). */
-  readonly thinkingGuard?: ThinkingGuardConfig | undefined;
-  /** Active thinking effort and supported levels of this worker's model, for Stage 3 effort downgrade. */
-  readonly thinking?: {readonly effort?: ThinkingEffort | undefined; readonly levels?: readonly ThinkingEffort[] | undefined} | undefined;
-  /** Injectable wall clock for deterministic thinking-guard tests. */
-  readonly clock?: (() => number) | undefined;
-  /** Called whenever the staged thinking guard records an intervention (for worker journals/analytics). */
-  onThinkingGuard?(event: ThinkingGuardEvent): void | Promise<void>;
+  readonly reasoningSoftCap?: number | undefined;
+  onReasoningRetry?(notice: string): void;
   readonly terminal: WorkerTerminal<T>;
   /** Calls that only observe may run side by side, `concurrency` at a time (`permissions.readonly_concurrency`); absent: strictly in order. */
   readOnly?(call: ToolCall): boolean;
@@ -89,7 +79,7 @@ export interface WorkerRun<T> {
   onRequest?(): void;
   /** As soon as a turn arrives, before cancellation is checked: the tokens were spent either way. */
   onUsage?(turn: ModelTurn): void;
-  /** After each model turn is appended to the history. */
+  /** Records every response, including discarded cutoffs. */
   onTurn?(turn: ModelTurn): void | Promise<void>;
   /** After a call's result was settled (offloaded, imaged) and stored; `text` is what the model sees. */
   onResult?(call: ToolCall, result: ToolResult, text: string): void | Promise<void>;
@@ -114,49 +104,13 @@ function safeId(value: string): string {
 async function respondWithRetries(
   run: WorkerRun<unknown>,
   request: ModelRequest,
-  guard: ThinkingGuard,
-): Promise<{readonly turn: ModelTurn; readonly aborted: boolean; readonly tracker?: ThinkingTurnTracker}> {
+): Promise<ModelTurn> {
   for (let attempt = 0;; attempt++) {
     run.signal.throwIfAborted();
     run.onRequest?.();
-    const localAbort = new AbortController();
-    const signal = AbortSignal.any([run.signal, localAbort.signal]);
-    let streamedReasoning = '';
-    const tracker = guard.beginTurn({
-      effort: request.thinkingEffort ?? run.thinking?.effort,
-      levels: run.thinking?.levels,
-      onAbort: () => {localAbort.abort();},
-    });
     try {
-      const answered = await run.provider.respond(request, delta => {
-        if (signal.aborted) return;
-        if (delta.kind === 'reasoning') {
-          streamedReasoning += delta.text;
-          tracker.onReasoningDelta(delta.text);
-        } else {
-          tracker.onAnswerStart();
-        }
-      }, signal).catch(error => {
-        if (!localAbort.signal.aborted || run.signal.aborted) throw error;
-        return undefined;
-      });
-      tracker.dispose();
-      run.signal.throwIfAborted();
-      if (localAbort.signal.aborted && tracker.aborted) {
-        const outcome = tracker.commitAbort();
-        const turnTokens = tracker.turnTokens;
-        const turn: ModelTurn = {
-          message: {role: 'assistant', text: '', reasoning: streamedReasoning, contextExcluded: true},
-          stop: 'length',
-          ...(outcome?.kind === 'event' ? {thinkingGuard: outcome.event} : {}),
-          ...(outcome?.kind === 'exhausted' ? {thinkingGuardExhausted: {tokens: outcome.tokens, ms: outcome.ms}} : {}),
-          usage: answered?.usage ?? {input: estimateRequest(request), output: turnTokens, reasoning: turnTokens, estimated: true},
-        };
-        return {turn, aborted: true};
-      }
-      return {turn: answered!, aborted: false, tracker};
+      return await respondWithReasoningCap(run.provider, request, () => {}, run.signal, run.reasoningSoftCap);
     } catch (error) {
-      tracker.dispose();
       if (run.signal.aborted || attempt >= run.retries || (error as {retryable?: unknown}).retryable !== true) throw error;
       await delay(retryDelay(error, attempt).ms, undefined, {signal: run.signal});
     }
@@ -167,11 +121,8 @@ async function respondWithRetries(
 export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
   const {messages, terminal} = run;
   const repeat = new RepeatGuard(run.cwd);
-  const guard = new ThinkingGuard(run.thinkingGuard, run.clock);
-  const note = (text: string, slot: string, extra?: Record<string, unknown>) =>
-    messages.push(createRuntimeContextMessage('reminder', text, {slot, activityId: run.workerId, ...extra}));
-  const noteGuard = (event: ThinkingGuardEvent, reminder: string) =>
-    note(reminder, 'thinking-guard', {stage: event.stage, action: event.action, tokens: event.tokens, ms: event.ms, seq: guard.nextSeq()});
+  const note = (text: string, slot: string) =>
+    messages.push(createRuntimeContextMessage('reminder', text, {slot, activityId: run.workerId}));
   let imagesOmitted = false, silent = 0, echoes = 0, truncatedBefore = false, refusals = 0;
   for (let turnNumber = 1;; turnNumber++) {
     run.signal.throwIfAborted();
@@ -182,22 +133,26 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
     const blind = run.vision === false ? omitImages(projected, run.model, 'worker') : undefined;
     if (blind?.omitted) imagesOmitted = true;
     const offeredTools = finalTurn ? run.tools.filter(tool => tool.name === terminal.name) : run.tools;
-    const effortOverride = guard.effortOverride;
-    const effortFields = effortOverride !== undefined
-      ? {thinkingEffort: effortOverride, ...(effortOverride === 'off' ? {thinking: false as const} : {})}
-      : {};
-    const request: ModelRequest = run.fork ? {...run.fork.frame, ...effortFields, messages: [...run.fork.prefix, ...blind?.messages ?? projected]}
+    let request: ModelRequest = run.fork ? {...run.fork.frame, messages: [...run.fork.prefix, ...blind?.messages ?? projected]}
       : {system: run.system, messages: blind?.messages ?? projected,
         tools: offeredTools.map(tool => {const {$schema: _schema, ...parameters} = tool.parameters; return {...tool, parameters};}),
         ...(run.maxTokens !== undefined ? {maxTokens: run.maxTokens} : {}),
-        ...effortFields,
         supportsVision: run.vision !== false, cacheKey: run.cacheKey, cacheRetention: {role: 'short'}};
-    const {turn: answered, aborted, tracker} = await respondWithRetries(run, request, guard);
-    run.onUsage?.(answered);
-    // The same step as an actor's turn: a call written as text becomes a real one, repeated runtime text leaves the reply.
-    const turn = aborted ? answered : refineTurn(answered, request);
-    if (!aborted) tracker?.recordCompleted(turn);
-    run.signal.throwIfAborted();
+    let answered: ModelTurn;
+    for (let cuts = 0;;) {
+      answered = await respondWithRetries(run, request);
+      run.onUsage?.(answered);
+      run.signal.throwIfAborted();
+      if (!answered.softCutoff) break;
+      messages.push(answered.message);
+      await run.onTurn?.(answered);
+      const retry = reasoningRetry(request, answered.message, ++cuts, run.workerId, capabilities.reasoningContinuationPrompt);
+      if (!retry) return {kind: 'stalled', lastText: REASONING_CUTOFF_ERROR, imagesOmitted};
+      if (retry.note) messages.push(retry.note);
+      run.onReasoningRetry?.(retry.notice);
+      request = retry.request;
+    }
+    const turn = refineTurn(answered, request);
     // A call id is unique in the history: a missing or repeated one (models reuse "call_1") is replaced, as actors' calls are.
     const seen = new Set(messages.flatMap(message => message.role === 'assistant' ? (message.toolCalls ?? []).map(call => call.id) : []));
     for (const call of turn.message.toolCalls ?? []) {
@@ -206,31 +161,11 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
     }
     messages.push(turn.message);
     await run.onTurn?.(turn);
-    if (turn.thinkingGuardExhausted) {
-      return {kind: 'stalled', lastText: thinkingGuardTimelineNote('exhausted', turn.thinkingGuardExhausted.tokens, turn.thinkingGuardExhausted.ms), imagesOmitted};
-    }
-    if (turn.thinkingGuard) {
-      await run.onThinkingGuard?.(turn.thinkingGuard);
-      if (finalTurn) return {kind: 'stalled', lastText: thinkingGuardNoticeText(turn.thinkingGuard), imagesOmitted};
-      noteGuard(turn.thinkingGuard, thinkingGuardReminder(turn.thinkingGuard));
-      continue;
-    }
     const calls = turn.message.toolCalls ?? [];
     if (!calls.length) {
       // A complete plain reply is the result.
       if (terminal.plain && turn.stop !== 'length' && !turn.echo && turn.message.text.trim()) return {kind: 'finished', value: terminal.plain(turn.message.text.trim()), imagesOmitted, plain: true};
       if (finalTurn) return {kind: 'stalled', lastText: turn.message.text.trim(), imagesOmitted};
-      const guardOutcome = guard.evaluateCompletedTurn({canInterrupt: true});
-      if (guardOutcome?.kind === 'exhausted') {
-        messages[messages.length - 1] = {...turn.message, contextExcluded: true};
-        return {kind: 'stalled', lastText: guardOutcome.timelineNote, imagesOmitted};
-      }
-      if (guardOutcome?.kind === 'event') {
-        if (guardOutcome.event.stage >= 2) messages[messages.length - 1] = {...turn.message, contextExcluded: true};
-        await run.onThinkingGuard?.(guardOutcome.event);
-        noteGuard(guardOutcome.event, guardOutcome.reminder);
-        continue;
-      }
       // A turn with neither a tool call nor a usable reply leaves the job open; only a streak of them is a stall.
       echoes = turn.echo ? echoes + 1 : 0;
       if (++silent >= LOOP_STREAK) return {kind: 'stalled', lastText: echoes >= LOOP_STREAK ? ECHO_STOP_ERROR : turn.message.text.trim(), imagesOmitted};
@@ -239,7 +174,6 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
     }
     silent = 0; echoes = 0;
     const truncated = turn.stop === 'length';
-    const guardNotice = !truncated ? guard.evaluateCompletedTurn({canInterrupt: false}) : undefined;
     const closing = truncated ? undefined : calls.find(call => call.name === terminal.name);
     const business = calls.filter(call => call !== closing);
     const results: ToolResult[] = [];
@@ -306,14 +240,6 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
       return {kind: 'stalled', lastText: turn.message.text.trim(), imagesOmitted};
     }
     if (!closing || business.length) refusals = 0;
-    if (!truncated) {
-      if (guardNotice?.kind === 'event') {
-        await run.onThinkingGuard?.(guardNotice.event);
-        noteGuard(guardNotice.event, guardNotice.reminder);
-      }
-      if (results.some(result => !result.unexecuted && result.disposition !== 'denied' && result.disposition !== 'skipped')) guard.resetRound();
-      else guard.resetStreak();
-    }
     if (turn.recovered) note(TEXT_CALL_RECOVERED_NOTE, 'text-call');
   }
 }

@@ -26,5 +26,8 @@ export function resolveProviderCapabilities(settings: ModelSettings): ProviderCa
   const routed = settings.providerKind !== undefined && settings.providerKind !== settings.kind;
   const caching = settings.kind === 'anthropic' ? official || routed || declared === 'anthropic' ? 'anthropic' : 'none'
     : (settings.promptCacheKey ?? settings.baseUrl.replace(/\/$/, '') === 'https://api.openai.com/v1') ? 'openai-key' : 'none';
-  return {toolDiscovery, runtimeInstructions: 'meta-user', ...(settings.kind === 'anthropic' ? {appendOnlyHistory: true} : {}), caching};
+  const chatThinking = settings.thinkingProtocol === 'deepseek' && settings.api !== 'responses' &&
+    toolDiscovery !== 'openai-responses' && !isAccountRoute(settings);
+  return {toolDiscovery, runtimeInstructions: 'meta-user', ...(settings.kind === 'anthropic' ? {appendOnlyHistory: true} : {}),
+    ...(settings.kind === 'anthropic' || chatThinking ? {reasoningContinuationPrompt: true as const} : {}), caching};
 }

@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {basename, join} from 'node:path';
 import {seedActorProfiles} from '../src/actors/profiles.js';
 import {HEADLESS_ANSWER, HEADLESS_DENIAL, HEADLESS_HELP, HEADLESS_NO_MODEL, isHeadlessArgv, runHeadless, type HeadlessIo} from '../src/headless.js';
+import {CUT_REASONING_LABEL, REASONING_CUTOFF_ERROR, REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
 import {finalizingProvider} from './runtime-fixture.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
 
@@ -51,6 +52,7 @@ test('json output carries status, final text, actor counts and usage, and the se
     assert.equal(await runHeadless(['--print', 'greet', '--output', 'json'], h.io), 0);
     const report = JSON.parse(h.stdout());
     assert.equal(report.version, 1); assert.equal(report.status, 'completed'); assert.equal(report.final, 'Hello there.');
+    assert.equal(report.reasoningCutoffs, 0);
     assert.equal(h.stderr().trim().replace(/^Session /, ''), report.sessionId);
     assert.deepEqual(report.actors.logox.tasks, 1); assert.equal(report.actors.logox.toolCalls, 0);
     assert.deepEqual(report.automa, {jobs: 0, done: 0, blocked: 0, failed: 0});
@@ -59,6 +61,64 @@ test('json output carries status, final text, actor counts and usage, and the se
     assert.ok(report.usage.inputTokens >= 10 && report.usage.outputTokens >= 5, JSON.stringify(report.usage));
     assert.ok(report.usage.byActor.logox.inputTokens >= 10); assert.ok(report.usage.byCategory.task.outputTokens >= 5);
     for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'costUsd']) assert.ok(key in report.usage, key);
+  } finally {await rm(dir, {recursive: true, force: true});}
+});
+
+test('the Director retains all reasoning cuts and headless fails after the third', {timeout: 30_000}, async () => {
+  const dir = await root(CONFIG.replace('[provider]', '[provider]\nreasoning_soft_cap = 6'));
+  try {
+    const seen: ModelRequest[] = [];
+    const h = harness(dir, {async respond(request, emit, signal) {
+      seen.push(structuredClone(request));
+      emit({kind: 'reasoning', text: String(seen.length).repeat(24)});
+      assert.equal(signal.aborted, true);
+      signal.throwIfAborted();
+      return reply('Unexpected completion.');
+    }});
+    assert.equal(await runHeadless(['-p', 'Inspect the project', '--output', 'json'], h.io), 1, h.stdout());
+    const report = JSON.parse(h.stdout());
+    assert.equal(report.status, 'failed');
+    assert.equal(report.final, '');
+    assert.equal(report.reasoningCutoffs, 3);
+    assert.ok(report.errors.some((error: string) => error.includes(REASONING_CUTOFF_ERROR)));
+    assert.equal(seen.length, 3);
+    assert.equal(seen[1]!.messages.at(-1)?.role, 'assistant');
+    assert.equal(seen[2]!.messages.at(-1)?.text, REASONING_CUTOFF_REMINDER);
+    assert.deepEqual(seen[2]!.messages.flatMap(message =>
+      message.role === 'assistant' && message.reasoningCutoff ? [message.reasoning] : []), ['1'.repeat(24), '2'.repeat(24)]);
+  } finally {await rm(dir, {recursive: true, force: true});}
+});
+
+for (const cutCount of [2, 3] as const) test(`Automa replays reasoning and records ${cutCount} cuts in headless mode`, {timeout: 30_000}, async () => {
+  const dir = await root('[provider]\nname = "alpha"\nmodel = "worker-model"\nreasoning_soft_cap = 0\n\n' +
+    '[providers.alpha]\nbase_url = "http://127.0.0.1:7777/v1"\n\n' +
+    '[models."alpha/worker-model"]\ncontext_window = 64000\nreasoning_soft_cap = 6\n\n[kernel]\nmax_retries = 0\n');
+  try {
+    const seen: Array<{messages: Array<{role: string; content: string}>; reasoning_effort?: string}> = [];
+    const fetcher: typeof fetch = async (_url, init) => {
+      seen.push(JSON.parse(String(init?.body)));
+      const cut = seen.length <= cutCount;
+      const delta = cut ? {reasoning_content: String(seen.length).repeat(24)}
+        : {tool_calls: [{index: 0, id: 'finished', type: 'function', function: {name: 'Finish', arguments: '{"status":"done","summary":"Checked."}'}}]};
+      return new Response('data: ' + JSON.stringify({choices: [{index: 0, delta, finish_reason: cut ? null : 'tool_calls'}]}) +
+        '\n\ndata: [DONE]\n\n', {headers: {'content-type': 'text/event-stream'}});
+    };
+    const h = harness(dir, {async respond(request) {
+      return answered(request) ? reply('Checked.') : calls({name: 'Automa', arguments: {jobs: [{brief: 'Check the workspace'}]}});
+    }}, {fetcher});
+    assert.equal(await runHeadless(['-p', 'Check the workspace', '--output', 'json', '--permission-mode', 'creative'], h.io), 0, h.stderr());
+    const report = JSON.parse(h.stdout());
+    assert.equal(report.reasoningCutoffs, cutCount);
+    assert.equal(report.automa.done, Number(cutCount === 2));
+    assert.equal(report.automa.failed, Number(cutCount === 3));
+    if (cutCount === 3) assert.ok(JSON.stringify(report.delegations).includes(REASONING_CUTOFF_ERROR));
+    assert.equal(seen.length, 3);
+    assert.deepEqual(seen[1]!.messages.slice(0, -1), seen[0]!.messages);
+    assert.deepEqual(seen[2]!.messages.slice(0, -2), seen[1]!.messages);
+    assert.equal(seen[1]!.messages.at(-1)?.content, CUT_REASONING_LABEL + '\n' + '1'.repeat(24));
+    assert.equal(seen[2]!.messages.at(-2)?.content, CUT_REASONING_LABEL + '\n' + '2'.repeat(24));
+    assert.ok(seen[2]!.messages.at(-1)?.content.includes(REASONING_CUTOFF_REMINDER));
+    assert.ok(seen.every(request => request.reasoning_effort === seen[0]!.reasoning_effort));
   } finally {await rm(dir, {recursive: true, force: true});}
 });
 

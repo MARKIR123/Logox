@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createTestApplication as createApplication} from './runtime-fixture.js';
 import {loadConfig} from '../src/config/config.js';
-import {THINKING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
+import {REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 
@@ -36,8 +36,8 @@ test('Director stops after repeated reasoning-only turns while preserving usage 
     const handle = f.app.ensemble.dispatch('logox', '核对这个任务'); await handle.done;
     assert.equal(f.requests.length, 3);
     assert.equal(f.app.store.activities.get('task-flow', handle.activityId)?.status, 'failed');
-    assert.equal(f.requests[1]!.messages.findLast(message => message.role === 'context' && message.kind === 'reminder')?.text, THINKING_CUTOFF_REMINDER);
-    assert.equal(f.requests[2]!.messages.findLast(message => message.role === 'context' && message.kind === 'reminder')?.text, THINKING_CUTOFF_REMINDER);
+    assert.equal(f.requests[1]!.messages.findLast(message => message.role === 'context' && message.kind === 'reminder')?.text, REASONING_CUTOFF_REMINDER);
+    assert.equal(f.requests[2]!.messages.findLast(message => message.role === 'context' && message.kind === 'reminder')?.text, REASONING_CUTOFF_REMINDER);
     for (const request of f.requests) assert.ok(request.messages.every(message => message.role !== 'assistant' || message.text.trim() || message.toolCalls?.length));
     const history = await f.app.journal.load('task-flow', 'logox');
     const reasoning = history.filter(entry => entry.message?.role === 'assistant' && entry.message.reasoning);

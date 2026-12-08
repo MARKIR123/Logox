@@ -18,13 +18,12 @@ import {ActorRecovery} from '../actors/recovery.js';
 import {ExecutionRecoveryError, executionRecoveryInstruction, type ExecutionRecoveryKind} from './execution-recovery.js';
 import {ToolPacing, type AutomaContextPolicy} from './tool-pacing.js';
 import {RepeatGuard} from './repeat-guard.js';
-import {ThinkingGuard} from './thinking-guard.js';
+import {reasoningRetry} from './reasoning-cap.js';
 import {PeerWait} from './peer-wait.js';
 import {asksFor} from '../runtime/asks.js';
 import {roundEffect} from '../runtime/round-scope.js';
-import {ESCALATED_MAX_TOKENS, type ThinkingGuardConfig} from '../config/config.js';
-import {lowerThinkingEffort} from '../config/model-preferences.js';
-import {TEXT_TOOL_CALL_NOTE, THINKING_CUTOFF_REMINDER, askOwedAtClose} from '../prompts/runtime/recovery.js';
+import {ESCALATED_MAX_TOKENS} from '../config/config.js';
+import {REASONING_CUTOFF_ERROR, TEXT_TOOL_CALL_NOTE, REASONING_CUTOFF_REMINDER, askOwedAtClose} from '../prompts/runtime/recovery.js';
 import {storedMessage} from '../store/journal.js';
 import type {RuntimeContextMessage} from '../runtime/context-updates.js';
 import {composeBaseSystemPrompt} from '../prompts/index.js';
@@ -32,7 +31,7 @@ import type {CacheKeeper} from './cache-keepalive.js';
 import {isDirector} from './director.js';
 import {RoundState} from './round-state.js';
 import {classifyTurn} from './turn-outcome.js';
-import {prepareRequest, type RequestInstruction} from './request.js';
+import {prepareRequest, type ReadyRequest, type RequestInstruction} from './request.js';
 import {requestTurn} from './model-turn.js';
 import {presentTurn, settleReply} from './reply.js';
 import type {AgentRun} from './run.js';
@@ -62,10 +61,6 @@ export interface AgentOptions {
   requestBase?(context: Parameters<ActorExecutor<string>>[1], assembly: AgentAssembly): Promise<Omit<AgentRequestBase, 'pool'> & {pool?: readonly ResolvedTool[]}>;
   iterations: number;
   retries: number;
-  /** Staged runaway-thinking guard thresholds (`[kernel.thinking_guard]`). */
-  thinkingGuard?: ThinkingGuardConfig;
-  /** Injectable wall clock for deterministic thinking-guard tests. */
-  clock?: () => number;
   /** Only headless runners supply a callback for stopping an unattended tool loop. */
   onRepeatLimit?(reason: string): void;
   retryProvider?(context: Parameters<ActorExecutor<string>>[1], error: ProviderError, diagnostic?: string, attempt?: number, maxRetries?: number): Promise<boolean>;
@@ -162,7 +157,6 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
       const pacing = new ToolPacing(context.history.some(entry => entry.activityId === context.activityId && entry.step?.automaContextSignal));
       const run: AgentRun = {
         options, messages, steps, state, asks, wait, taskModel, approvalHandled, concurrency, pacing, repeat: new RepeatGuard(options.cwd),
-        thinkingGuard: new ThinkingGuard(options.thinkingGuard, options.clock),
         context: {...context, ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
           reviewMessages: () => [...userRequests, ...messages.filter(message => message.role === 'assistant')]},
         persist: async (message, step, includeExcludedUsage) => {
@@ -188,12 +182,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           }
           state.newInput();
           run.repeat.reset();
-          if (run.context.inboundUserOrDirector?.()) {
-            run.pacing.reset();
-            run.thinkingGuard.resetRound();
-          } else {
-            run.thinkingGuard.resetStreak();
-          }
+          if (run.context.inboundUserOrDirector?.()) run.pacing.reset();
           return true;
         },
         owesReply: () => state.mayRemindOwed && asks.owed(run.context.sessionId, run.context.ownerId).length > 0,
@@ -235,8 +224,12 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           const safety = model ? Math.max(16, Math.min(128, Math.floor(model.window / 32))) : 0;
           const windowRoom = model ? Math.floor(model.window - inputTokens - safety) : Infinity;
           const targetCap = capacityCeiling !== undefined ? Math.min(capacityCeiling, windowRoom) : undefined;
+          if (targetCap === undefined || currentCap === undefined) {
+            await run.recoverOutput('no_delivery', thinkingId, REASONING_CUTOFF_REMINDER);
+            return;
+          }
           // Step (a): retry once with the output cap raised toward the model capacity (bounded) if not already there.
-          if (!turn.softCutoff && !state.cutoffCapTried && targetCap !== undefined && currentCap !== undefined && targetCap > currentCap) {
+          if (!state.cutoffCapTried && targetCap !== undefined && currentCap !== undefined && targetCap > currentCap) {
             const note = `[Output] Reply hit the ${currentCap}-token limit while thinking. Retrying with cap raised to ${targetCap}...`;
             options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
             options.executionNotice?.(context, note);
@@ -244,62 +237,65 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
             state.cutoffRaiseCap(targetCap);
             return;
           }
-          // Step (b): if cut off again (or already at capacity), retry once with thinking effort lowered one level plus a short note.
-          const thinking = taskModel?.thinking();
-          const currentEffort = state.cutoffEffort ?? run.thinkingGuard.effortOverride ?? thinking?.effort;
-          const nextEffort = currentEffort ? lowerThinkingEffort(currentEffort, thinking?.levels) : undefined;
-          if (!state.cutoffEffortTried && nextEffort !== undefined) {
-            const again = state.cutoffCapTried ? ' again' : '';
-            const note = turn.softCutoff ? `[Output] Reasoning reached the soft limit. Retrying with thinking effort lowered to ${nextEffort}...`
-              : `[Output] Reply hit the output limit while thinking${again}. Retrying with thinking effort lowered to ${nextEffort}...`;
+          if (!state.cutoffNoteTried) {
+            const note = '[Output] Reply hit the output limit while thinking. Retrying with a shorter-step reminder...';
             options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
             options.executionNotice?.(context, note);
             context.report('Adjusting', note);
-            state.cutoffLowerEffort(nextEffort, THINKING_CUTOFF_REMINDER);
+            state.cutoffSendNote(REASONING_CUTOFF_REMINDER);
             return;
           }
-          // Step (b) when cap was escalated but no lower thinking level exists: still send the cutoff reminder once before failing.
-          if ((turn.softCutoff || state.cutoffCapTried) && !state.cutoffNoteTried) {
-            const note = turn.softCutoff ? '[Output] Reasoning reached the soft limit. Retrying with a shorter-step reminder...'
-              : '[Output] Reply hit the output limit while thinking again. Retrying with a shorter-step reminder...';
-            options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
-            options.executionNotice?.(context, note);
-            context.report('Adjusting', note);
-            state.cutoffSendNote(THINKING_CUTOFF_REMINDER);
-            return;
-          }
-          // Step (c): fail after cutoff recovery was already attempted and cut off again.
-          if (state.cutoffAttempted) {
-            const note = '[Output] Reply still hit the output limit while thinking after recovery.';
-            options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
-            options.executionNotice?.(context, note);
-            throw new ExecutionRecoveryError('no_delivery', isDirector(context.ownerId) ? 'stop' : 'handoff');
-          }
-          // Neither cap escalation nor effort reduction applied (unknown capacity and no thinking levels): fall back to standard recovery with the cutoff reminder.
-          await run.recoverOutput('no_delivery', thinkingId, THINKING_CUTOFF_REMINDER);
+          const note = '[Output] Reply still hit the output limit while thinking after recovery.';
+          options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
+          options.executionNotice?.(context, note);
+          throw new ExecutionRecoveryError('no_delivery', isDirector(context.ownerId) ? 'stop' : 'handoff');
         },
       };
       const buildInstruction = (assembly: AgentAssembly): Promise<RequestInstruction> => options.requestBase ? options.requestBase(run.context, assembly)
         : agentRequestBase(options.cwd, run.context.ownerId, options.extraRegistrations ?? options.extraTools, options.resources,
           undefined, true, undefined, undefined, undefined, assembly);
 
+      let pendingRetry: ReadyRequest | undefined;
+      let reasoningCuts = 0;
       for (;;) {
         run.context.signal.throwIfAborted();
-        await run.drainInbox();
-        const waitNotices = wait.take();
-        if (waitNotices.length) {
-          state.waitEnded();
+        let ready = pendingRetry;
+        pendingRetry = undefined;
+        if (!ready) {
+          await run.drainInbox();
+          const waitNotices = wait.take();
+          if (waitNotices.length) state.waitEnded();
+          const next = await prepareRequest(run, buildInstruction, waitNotices);
+          if (next.kind === 'rebuild') continue;
+          ready = next;
         }
-        const ready = await prepareRequest(run, buildInstruction, waitNotices);
-        if (ready.kind === 'rebuild') continue;
         state.requestSent();
         run.context.report(state.recoveringKind ? state.recoveringKind === 'no_delivery' ? 'Adjusting' : 'Resuming' : 'Model processing',
           state.recoveringKind ? state.recovery : 'Round trip ' + state.iteration);
         const got = await requestTurn(run, ready);
-        if (got.kind === 'rebuild') continue;
+        if (got.kind === 'rebuild') {reasoningCuts = 0; continue;}
         if (got.kind === 'finished') {outcome = 'completed'; return;}
         const {turn, thinkingStep} = presentTurn(run, ready, got);
         const {request, thinkingId} = got;
+        if (turn.softCutoff) {
+          if (ready.prepared) options.context?.observe(run.context, request, turn, ready.prepared.model);
+          const retry = reasoningRetry(request, turn.message, ++reasoningCuts, run.context.activityId, ready.assembly.capabilities.reasoningContinuationPrompt);
+          const step = {...thinkingStep, note: retry?.notice ?? REASONING_CUTOFF_ERROR};
+          options.store.updateMessage(thinkingId, {step});
+          await run.persist(turn.message, step, true);
+          if (!retry) {
+            if (!state.closing) throw new ExecutionRecoveryError('no_delivery', isDirector(run.context.ownerId) ? 'stop' : 'handoff', REASONING_CUTOFF_ERROR);
+            if (await run.holdClose() || await run.drainInbox(true)) {reasoningCuts = 0; continue;}
+            outcome = 'completed';
+            return;
+          }
+          if (retry.note) await run.persist(retry.note);
+          options.executionNotice?.(run.context, retry.notice);
+          run.context.report('Adjusting', retry.notice);
+          pendingRetry = {...ready, request: retry.request};
+          continue;
+        }
+        reasoningCuts = 0;
         const {prepared} = ready;
         const kind = classifyTurn(turn, {closing: state.closing, peerPending: wait.pending || run.owesReply(), directorWaiting: directorWaiting(), offered: ready.definitions, maxTokens: request.maxTokens});
         if (kind.kind !== 'closing_with_calls' && kind.kind !== 'tools' && prepared && !run.context.signal.aborted) {

@@ -11,7 +11,6 @@ import type {PeerWait} from './peer-wait.js';
 import type {ReadyRequest} from './request.js';
 import type {RoundState} from './round-state.js';
 import type {RepeatGuard} from './repeat-guard.js';
-import type {ThinkingGuard} from './thinking-guard.js';
 import type {ToolPacing} from './tool-pacing.js';
 
 export type RunContext = Parameters<ActorExecutor<string>>[1];
@@ -27,7 +26,6 @@ export interface AgentRun {
   readonly wait: PeerWait;
   readonly pacing: ToolPacing;
   readonly repeat: RepeatGuard;
-  readonly thinkingGuard: ThinkingGuard;
   readonly taskModel: Awaited<ReturnType<TaskModels['begin']>> | undefined;
   readonly approvalHandled: ReadonlySet<string>;
   readonly concurrency: number;
@@ -37,7 +35,7 @@ export interface AgentRun {
   holdClose(): Promise<boolean>;
   /** An output problem (empty, truncated, text call): asks the recovery policy, notes the step and either arms a retry or throws. */
   recoverOutput(kind: ExecutionRecoveryKind, thinkingId: string, noteOverride?: string): Promise<void>;
-  /** A reply cut off at the output limit while thinking with no text or tool calls: escalates cap, then lowers effort with a note, then fails. */
+  /** A reply cut off at the output limit while thinking with no text or tool calls: can raise the cap, then retries with a note. */
   recoverCutoff(thinkingId: string, request: ModelRequest, turn: ModelTurn, ready: ReadyRequest): Promise<void>;
   persist(message: ModelMessage, step?: Step, includeExcludedUsage?: boolean): Promise<void>;
   /** Takes queued input into history; true when something arrived (the request must be rebuilt). */

@@ -12,6 +12,7 @@ export const modelMessageSchema = z.discriminatedUnion('role', [
   z.object({role: z.literal('user'), text: z.string(), images: z.array(imageBlockSchema).optional()}),
   z.object({role: z.literal('assistant'), text: z.string(), reasoning: z.string().optional(),
     contextExcluded: z.literal(true).optional(),
+    reasoningCutoff: z.literal(true).optional(),
     toolsExcluded: z.literal(true).optional(),
     memoryOnly: z.literal(true).optional(),
     /** The text is a tool call the provider returned as plain text: it executed nothing and is never a delivery (kept in history so the model can reissue it). */
@@ -52,6 +53,8 @@ export interface ProviderCapabilities {
   caching: 'none' | 'anthropic' | 'automatic' | 'openai-key';
   /** The API binds replayed thinking to the exact earlier messages, so nothing sent before may be removed. */
   appendOnlyHistory?: boolean;
+  /** Use a new user turn after interrupted reasoning instead of an assistant prefill. */
+  reasoningContinuationPrompt?: true;
 }
 export interface ModelRequest {
   system: string;
@@ -62,7 +65,7 @@ export interface ModelRequest {
   /** Allows `maxTokens` on this single request to exceed the default cap up to the model's known output capacity (used by cutoff escalation). */
   maxTokensOverride?: true;
   thinking?: false;
-  /** Single-request thinking effort override (used by thinking-cutoff recovery). Unset uses the model's configured effort. */
+  /** Explicit request thinking effort. Unset uses the model's configured effort. */
   thinkingEffort?: ThinkingEffort;
   supportsVision?: boolean;
   stream?: boolean;
@@ -94,20 +97,6 @@ export interface ModelTurn {
   echo?: true;
   /** Locally interrupted after streamed reasoning reached the configured limit. */
   softCutoff?: true;
-  /** Staged thinking-guard intervention that interrupted this turn (`src/kernel/thinking-guard.ts`). In-memory only; recorded on `Step.thinkingGuard`. */
-  thinkingGuard?: {
-    readonly stage: 1 | 2 | 3;
-    readonly action: 'notice' | 'interrupt' | 'downgrade' | 'downgrade_skipped';
-    readonly trigger: 'tokens' | 'time' | 'both';
-    readonly tokens: number;
-    readonly ms: number;
-    readonly thresholdTokens: number;
-    readonly thresholdMs: number;
-    readonly fromEffort?: ThinkingEffort | undefined;
-    readonly toEffort?: ThinkingEffort | undefined;
-  } | undefined;
-  /** Set when the thinking guard aborted a turn that continued spiraling even after Stage 3 recovery was already applied. */
-  thinkingGuardExhausted?: {readonly tokens: number; readonly ms: number} | undefined;
   /** `cacheWrite1h` is the part of `cacheWrite` stored with the 1-hour lifetime, when the provider reports it. */
   usage?: {input: number; output: number; reasoning?: number | undefined; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number | undefined; estimated?: true | undefined};
 }
@@ -188,7 +177,7 @@ export function normalizeMessages(messages: readonly ModelMessage[]): ModelMessa
     }
     closeBatch();
     // Records left by an interrupted thinking phase stay readable in the UI but must not be replayed as empty assistant messages.
-    if (message.role === 'assistant' && !message.text && !message.toolCalls?.length) continue;
+    if (message.role === 'assistant' && !message.text && !message.toolCalls?.length && !(message.reasoningCutoff && message.reasoning)) continue;
     output.push(message);
     if (message.role === 'assistant') for (const call of message.toolCalls ?? []) {excludedCalls.delete(call.id); pending.set(call.id, call);}
   }

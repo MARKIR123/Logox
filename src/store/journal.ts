@@ -17,11 +17,14 @@ import {runtimeRoundSummary, synopsisRoundMemory, type RoundMemory} from '../con
 import {parseSynopsis} from '../context/synopsis.js';
 import {atomicWrite} from '../tools/snapshots.js';
 
+// Retired step metadata is accepted on read so existing sessions still load.
+const journalStepSchema = stepSchema.extend({thinkingGuard: z.unknown().optional()})
+  .transform(({thinkingGuard: _retired, ...step}) => step);
 const entrySchema = z.strictObject({
   version: z.literal(1), sessionId: z.string(), ownerId: z.string(),
   role: z.enum(['user', 'assistant', 'tool', 'context']), text: z.string(),
   time: z.number().optional(), message: modelMessageSchema.optional(), activityId: z.string().optional(), source: z.string().optional(),
-  inputKind: inputKindSchema.optional(), step: stepSchema.optional(), deliveryIds: z.array(z.string()).optional(),
+  inputKind: inputKindSchema.optional(), step: journalStepSchema.optional(), deliveryIds: z.array(z.string()).optional(),
   usage: turnUsageSchema.optional(),
   /** On an activity's first user entry: the activity id that opened the round this activity continues (a Director round that stayed open) or joins (a companion aside absorbed into its last round). Absent when the activity starts its own round. */
   roundId: z.string().optional(),

@@ -1,8 +1,7 @@
 import type {ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
 import {extractNarration} from '../runtime/narration.js';
-import type {Step, ThinkingGuardEvent} from '../runtime/contracts.js';
-import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, SYNOPSIS_CLOSING_TOOL_RESULT, TEXT_CALL_RECOVERED_NOTE, TEXT_TOOL_CALL_NOTE, thinkingGuardTimelineNote} from '../prompts/runtime/recovery.js';
-import {thinkingGuardNoticeText, thinkingGuardReminder} from './thinking-guard.js';
+import type {Step} from '../runtime/contracts.js';
+import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, SYNOPSIS_CLOSING_TOOL_RESULT, TEXT_CALL_RECOVERED_NOTE, TEXT_TOOL_CALL_NOTE} from '../prompts/runtime/recovery.js';
 import {LOOP_STREAK} from './repeat-guard.js';
 import {isTextToolCall} from './turn-outcome.js';
 import type {ModelTurnResult} from './model-turn.js';
@@ -24,7 +23,7 @@ export function presentTurn(run: AgentRun, ready: ReadyRequest, got: Extract<Mod
   // The timeline message keeps the raw `⏵` line while the reply streams (the activity reads it as that reply's own status line); the ledger text never does.
   let storedText = turn.message.text;
   state.turnMetered(prepared ? options.context?.turnUsage(turn, prepared.model) : undefined);
-  const locallyAborted = Boolean(turn.softCutoff || turn.thinkingGuard || turn.thinkingGuardExhausted);
+  const locallyAborted = turn.softCutoff === true;
   if (prepared && usedProvider && !locallyAborted) void options.keepAlive?.arm(run.context, {request, provider: usedProvider, model: prepared.model.identity, startedAt: requestedAt, usage: turn.usage, reply: turn.message});
   const extracted = extractNarration(turn.message.text);
   if (extracted) {
@@ -41,7 +40,7 @@ export function presentTurn(run: AgentRun, ready: ReadyRequest, got: Extract<Mod
     void run.context.saveProgress?.(next);
     options.store.activities.update(run.context.sessionId, run.context.activityId, {progress: next});
   }
-  if (state.closing) {
+  if (state.closing && !turn.softCutoff) {
     turn = {...turn, message: {...turn.message, memoryOnly: true as const}};
     // The follow-up's synopsis folds under the answer like one written in place; anything else it repeated is never shown.
     const {synopsis} = parseSynopsis(turn.message.text);
@@ -90,26 +89,11 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
     run.context.signal.throwIfAborted();
     return 'done';
   };
-  const recordGuardStep = (event: ThinkingGuardEvent, timelineNote: string) => {
-    options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: timelineNote, thinkingGuard: event}});
-    options.executionNotice?.(run.context, timelineNote);
-  };
-  const appendGuardReminder = (event: ThinkingGuardEvent, reminder: string) =>
-    ready.appendUpdate(createRuntimeContextMessage('reminder', reminder, {
-      slot: 'thinking-guard',
-      stage: event.stage,
-      action: event.action,
-      tokens: event.tokens,
-      ms: event.ms,
-      seq: run.thinkingGuard.nextSeq(),
-    }));
   if (kind.kind !== 'echo') state.echoEnded();
   if (kind.kind !== 'no_delivery' || !kind.cutoff) state.cutoffEnded();
   switch (kind.kind) {
     case 'echo': {
       // Nothing was delivered: the turn is kept (usage, reasoning), its text is already empty, and the model is told once per turn what it did.
-      const guardNotice = run.thinkingGuard.evaluateCompletedTurn({canInterrupt: false});
-      if (guardNotice?.kind === 'event') recordGuardStep(guardNotice.event, guardNotice.timelineNote);
       await persist(turn.message, steps.get(thinkingId));
       if (state.echoed() >= LOOP_STREAK) {
         if (await drainInbox(true)) return 'again';
@@ -117,7 +101,6 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
         throw new Error(ECHO_STOP_ERROR);
       }
       await ready.appendUpdate(createRuntimeContextMessage('reminder', ECHO_REMINDER, {slot: 'echo'}));
-      if (guardNotice?.kind === 'event') await appendGuardReminder(guardNotice.event, guardNotice.reminder);
       return 'again';
     }
     case 'closing_with_calls': {
@@ -132,19 +115,12 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
     }
     case 'tools': {
       const {truncated} = kind;
-      const guardNotice = !truncated ? run.thinkingGuard.evaluateCompletedTurn({canInterrupt: false}) : undefined;
-      if (guardNotice?.kind === 'event') recordGuardStep(guardNotice.event, guardNotice.timelineNote);
       const result = await runToolBatch(run, {ready, prepared, request, turn, thinkingId, truncated, provider: usedProvider});
       if (result.repeatLimit) {
         if (await drainInbox(true)) return 'again';
         run.context.signal.throwIfAborted();
         options.onRepeatLimit?.(LOOP_STOP_ERROR);
         throw new Error(LOOP_STOP_ERROR);
-      }
-      if (!truncated && !result.refused) {
-        if (guardNotice?.kind === 'event') await appendGuardReminder(guardNotice.event, guardNotice.reminder);
-        if (result.executed) run.thinkingGuard.resetRound();
-        else run.thinkingGuard.resetStreak();
       }
       // Once per recovered turn: the call ran, and the model is told how it should have been written.
       if (turn.recovered) await ready.appendUpdate(createRuntimeContextMessage('reminder', TEXT_CALL_RECOVERED_NOTE, {slot: 'text-call'}));
@@ -160,11 +136,8 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
     }
     case 'text_tool_call': {
       // The raw text stays in the ledger for audit and in history so the model can reissue the call; it never becomes the report.
-      const guardNotice = run.thinkingGuard.evaluateCompletedTurn({canInterrupt: false});
-      if (guardNotice?.kind === 'event') recordGuardStep(guardNotice.event, guardNotice.timelineNote);
       try {await recoverOutput('text_tool_call', thinkingId);}
       finally {await persist({...turn.message, textToolCall: true as const}, steps.get(thinkingId));}
-      if (guardNotice?.kind === 'event') await appendGuardReminder(guardNotice.event, guardNotice.reminder);
       return 'again';
     }
     case 'closing_reply':
@@ -183,49 +156,15 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
       run.context.signal.throwIfAborted();
       return 'done';
     case 'no_delivery': {
-      if (turn.thinkingGuardExhausted) {
-        const timelineNote = thinkingGuardTimelineNote('exhausted', turn.thinkingGuardExhausted.tokens, turn.thinkingGuardExhausted.ms);
-        options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: timelineNote}});
-        options.executionNotice?.(run.context, timelineNote);
-        await persist(turn.message, steps.get(thinkingId), true);
-        throw new ExecutionRecoveryError('no_delivery', closeDisposition(run.context.ownerId));
-      }
-      if (turn.thinkingGuard) {
-        const event = turn.thinkingGuard;
-        const timelineNote = thinkingGuardNoticeText(event);
-        recordGuardStep(event, timelineNote);
-        run.context.report('Adjusting', timelineNote);
-        await persist(turn.message, steps.get(thinkingId), true);
-        await appendGuardReminder(event, thinkingGuardReminder(event));
-        return 'again';
-      }
-      const guardOutcome = !turn.softCutoff ? run.thinkingGuard.evaluateCompletedTurn({canInterrupt: true}) : undefined;
-      if (guardOutcome?.kind === 'exhausted') {
-        options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: guardOutcome.timelineNote}});
-        options.executionNotice?.(run.context, guardOutcome.timelineNote);
-        await persist({...turn.message, contextExcluded: true}, steps.get(thinkingId), true);
-        throw new ExecutionRecoveryError('no_delivery', closeDisposition(run.context.ownerId));
-      }
-      if (guardOutcome?.kind === 'event') {
-        recordGuardStep(guardOutcome.event, guardOutcome.timelineNote);
-        run.context.report('Adjusting', guardOutcome.timelineNote);
-        const excluded = guardOutcome.event.stage >= 2;
-        await persist(excluded ? {...turn.message, contextExcluded: true} : turn.message, steps.get(thinkingId), excluded);
-        await appendGuardReminder(guardOutcome.event, guardOutcome.reminder);
-        return 'again';
-      }
       try {
         if (kind.cutoff) await run.recoverCutoff(thinkingId, request, turn, ready);
         else await recoverOutput('no_delivery', thinkingId);
-      } finally {await persist(turn.message, steps.get(thinkingId), turn.softCutoff);}
+      } finally {await persist(turn.message, steps.get(thinkingId));}
       return 'again';
     }
     case 'truncated_text': {
-      const guardNotice = run.thinkingGuard.evaluateCompletedTurn({canInterrupt: false});
-      if (guardNotice?.kind === 'event') recordGuardStep(guardNotice.event, guardNotice.timelineNote);
       try {await recoverOutput(kind.kind, thinkingId);}
       finally {await persist(turn.message, steps.get(thinkingId));}
-      if (guardNotice?.kind === 'event') await appendGuardReminder(guardNotice.event, guardNotice.reminder);
       return 'again';
     }
     case 'delivered': {

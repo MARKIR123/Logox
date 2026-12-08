@@ -293,8 +293,8 @@ export interface AutomaEnvironment {
   guidelines?(context: ActorContext): readonly {path: string; text: string}[] | Promise<readonly {path: string; text: string}[]>;
   /** Provider retries per worker request (the kernel's `max_retries`). */
   retries?(): number;
-  /** Staged runaway-thinking guard config (`[kernel.thinking_guard]`). */
-  thinkingGuard?(): import('../config/config.js').ThinkingGuardConfig;
+  reasoningSoftCap?(model: string): number | undefined;
+  onReasoningRetry?(context: ActorContext, notice: string): void;
   journalPath?(sessionId: string): string;
   countRequest?(context: ActorContext, category: 'automa' | 'fork'): void;
   charge?(context: ActorContext, usage: ModelTurn['usage'], model: string, category?: 'fork'): void;
@@ -664,18 +664,14 @@ export class Tools {
         resolveModel: environment.resolveModel,
         webSearch: await this.web.get(sessionId)?.available(context) ?? true,
         ...(environment.retries ? {retries: environment.retries()} : {}),
-        ...(environment.thinkingGuard ? {thinkingGuard: environment.thinkingGuard()} : {}),
+        ...(environment.reasoningSoftCap ? {reasoningSoftCap: environment.reasoningSoftCap} : {}),
+        onReasoningRetry: notice => environment.onReasoningRetry?.(context, notice),
         ...(context.onRepeatLimit ? {onRepeatLimit: context.onRepeatLimit} : {}),
         workers: this.shelf, slots, promptHash: workerPromptHash(rules),
         ...(context.stopReason ? {stopCause: context.stopReason} : {}),
         ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
         readOnly: call => isReadOnlyTool(call.name),
-        executeTool: async ({workerId, grant, fork: forked}, call) => {
-          let started = false;
-          const result = await this.execute(call, {...principal, signal, startTool: () => {started = true;},
-            via: {label: forked ? `${name}'s fork` : `${name}'s ${profile.name}`, workerId, grant, ...(forked ? {fork: true} : {})}});
-          return result.isError && !started ? {...result, unexecuted: true} : result;
-        },
+        executeTool: ({workerId, grant, fork: forked}, call) => this.execute(call, {...principal, signal, via: {label: forked ? `${name}'s fork` : `${name}'s ${profile.name}`, workerId, grant, ...(forked ? {fork: true} : {})}}),
         trackWrites: (workerId, listener) => this.snapshots.trackWrites(workerId, listener, sessionId),
         journalPath: environment.journalPath?.(sessionId),
         ...(reportSwarm ? {onProgress: reportSwarm} : {}),
@@ -752,7 +748,8 @@ export class Tools {
         parallel: 1, swarmName: 'Brief check', signal: checkController.signal, cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId,
         resolveModel: (preferred, vision) => environment.resolveModel(preferred, vision, true, 'low'),
         ...(environment.retries ? {retries: environment.retries()} : {}),
-        ...(environment.thinkingGuard ? {thinkingGuard: environment.thinkingGuard()} : {}),
+        ...(environment.reasoningSoftCap ? {reasoningSoftCap: environment.reasoningSoftCap} : {}),
+        onReasoningRetry: notice => environment.onReasoningRetry?.(context, notice),
         maxTurns: BRIEF_CHECK_MAX_TURNS,
         finalTurnReminder: BRIEF_CHECK_TURN_CAP_REMINDER,
         maxTokens: BRIEF_CHECK_MAX_TOKENS,

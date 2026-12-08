@@ -1,5 +1,4 @@
 import type {ModelMessage, TurnUsage} from '../runtime/messages.js';
-import type {ThinkingEffort} from '../config/model-preferences.js';
 import type {ExecutionRecoveryKind} from './execution-recovery.js';
 
 /** Times a finishing actor is told to answer before it may finish anyway; the asker is then told it ended without replying. */
@@ -28,10 +27,7 @@ export class RoundState {
   /** Single-step escalating recovery state for replies cut off at the output limit while thinking. */
   private cutoffCap: number | undefined;
   private cutoffCapEscalated = false;
-  private cutoffEffortOverride: ThinkingEffort | undefined;
-  private cutoffEffortLowered = false;
   private cutoffReminderSent = false;
-  private cutoffRetried = false;
   private readonly owedSightings = new Map<string, number>();
   private usage: TurnUsage | undefined;
   /** Signatures minted by a model that has since been replaced. */
@@ -42,11 +38,8 @@ export class RoundState {
   get recovery(): string {return this.note;}
   get recoveringKind(): ExecutionRecoveryKind | undefined {return this.noteKind;}
   get cutoffMaxTokens(): number | undefined {return this.cutoffCap;}
-  get cutoffEffort(): ThinkingEffort | undefined {return this.cutoffEffortOverride;}
   get cutoffCapTried(): boolean {return this.cutoffCapEscalated;}
-  get cutoffEffortTried(): boolean {return this.cutoffEffortLowered;}
   get cutoffNoteTried(): boolean {return this.cutoffReminderSent;}
-  get cutoffAttempted(): boolean {return this.cutoffRetried;}
   /** Whether a finishing actor may still be told to answer what it owes. */
   get mayRemindOwed(): boolean {return this.ownedReminders < ASK_CLOSE_REMINDERS;}
 
@@ -82,23 +75,12 @@ export class RoundState {
   cutoffRaiseCap(maxTokens: number): void {
     this.cutoffCap = maxTokens;
     this.cutoffCapEscalated = true;
-    this.cutoffRetried = true;
     this.note = '';
     this.noteKind = undefined;
   }
-  /** Cutoff recovery step (b): retry once with thinking effort lowered one level plus a short cutoff note. */
-  cutoffLowerEffort(effort: ThinkingEffort, note: string): void {
-    this.cutoffEffortOverride = effort;
-    this.cutoffEffortLowered = true;
-    this.cutoffReminderSent = true;
-    this.cutoffRetried = true;
-    this.note = note;
-    this.noteKind = 'no_delivery';
-  }
-  /** Cutoff recovery step (b) when cap was raised but no lower thinking level exists: send the cutoff note once. */
+  /** Retries once with an appended note after an output-limit cutoff. */
   cutoffSendNote(note: string): void {
     this.cutoffReminderSent = true;
-    this.cutoffRetried = true;
     this.note = note;
     this.noteKind = 'no_delivery';
   }
@@ -106,10 +88,7 @@ export class RoundState {
   cutoffEnded(): void {
     this.cutoffCap = undefined;
     this.cutoffCapEscalated = false;
-    this.cutoffEffortOverride = undefined;
-    this.cutoffEffortLowered = false;
     this.cutoffReminderSent = false;
-    this.cutoffRetried = false;
   }
 
   /** The reply needs a fresh request with this note. `render` receives whether an earlier recovery already happened in this run. */

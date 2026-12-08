@@ -38,7 +38,6 @@ export const ECHO_STOP_ERROR = 'The model kept repeating runtime text instead of
 /** Sent once per run when the model returns only thinking or an empty reply, before the runtime counts it as a failure. */
 export const EMPTY_REPLY_REMINDER = 'Your previous reply was empty. Continue the task: call a tool or give your answer.';
 /** Request-only note when a reply hit the output limit while thinking and produced no text or tool calls. */
-export const THINKING_CUTOFF_REMINDER = 'Your previous reply was cut off at the output limit while thinking and delivered no text or tool calls. Do not re-derive the plan or reason everything out in thought; take the smallest concrete step now (for example, write a runnable skeleton or run a script for computation) and emit a tool call or reply immediately.';
 
 /** Request-only note for the single closing follow-up: the reply that closed the round was delivered without a synopsis (`src/context/synopsis.ts`). */
 export const SYNOPSIS_FOLLOW_UP = `# Round closure
@@ -88,70 +87,9 @@ export function executionRecoveryInstruction(kind: ExecutionRecoveryKind, ownerI
   return next;
 }
 
-// === Thinking guard (staged runaway-thinking recovery) ===
-
-const formatGuardTokens = (tokens: number): string => Math.max(0, Math.round(tokens)).toLocaleString('en-US');
-const formatGuardSeconds = (ms: number): string => String(Math.max(0, Math.round(ms / 1000)));
-
-/** Stage 1 (Notice): factual, calm reminder after extended reasoning without interrupting the stream. */
-export const THINKING_GUARD_NOTICE_TEMPLATE =
-  'You have spent about {TOKENS} tokens ({SECONDS}s) thinking. Keep the next step short and act with a tool call as soon as you have a workable move, or give your answer if you are ready.';
-
-/** Stage 2 (Interrupt): stream was aborted while reasoning; makes a tool call the immediate next move. */
-export const THINKING_GUARD_INTERRUPT_TEMPLATE =
-  'Thinking was stopped after about {TOKENS} tokens ({SECONDS}s) with no tool call. Make one tool call now: write your current best attempt, run a check, or measure the uncertain case directly. Do not replay or re-verify the full derivation in thought first.';
-
-/** Stage 3 (Downgrade): last resort; thinking effort is lowered until the model acts or receives new instructions. */
-export const THINKING_GUARD_DOWNGRADE_TEMPLATE =
-  'Thinking was stopped again after about {TOKENS} tokens ({SECONDS}s) with no tool call. Thinking effort has been lowered from {FROM} to {TO} until a tool batch runs or new input arrives from the user or Director. Make one tool call now: write your current best attempt, run a check, or inspect one target.';
-
-/** Quiet timeline notices for the TUI (reuse existing task_notice styling; no new chrome). */
-export const THINKING_GUARD_TIMELINE_NOTICE_TEMPLATE =
-  '[Thinking] Extended reasoning (~{TOKENS} tokens, {SECONDS}s). Sent a brief nudge to act.';
-export const THINKING_GUARD_TIMELINE_INTERRUPT_TEMPLATE =
-  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s) with no tool call. Prompted for a tool call.';
-export const THINKING_GUARD_TIMELINE_DOWNGRADE_TEMPLATE =
-  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s). Lowered thinking effort from {FROM} to {TO} until a tool batch runs or new input arrives from the user or Director.';
-export const THINKING_GUARD_TIMELINE_DOWNGRADE_SKIPPED_TEMPLATE =
-  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s) with no tool call. No lower reasoning level is available. Thinking effort is unchanged.';
-export const THINKING_GUARD_TIMELINE_EXHAUSTED_TEMPLATE =
-  '[Thinking] Reasoning continued past the limit (~{TOKENS} tokens, {SECONDS}s) after recovery.';
-
-export function thinkingGuardNotice(tokens: number, ms: number): string {
-  return THINKING_GUARD_NOTICE_TEMPLATE
-    .replace('{TOKENS}', formatGuardTokens(tokens))
-    .replace('{SECONDS}', formatGuardSeconds(ms));
-}
-
-export function thinkingGuardInterrupt(tokens: number, ms: number): string {
-  return THINKING_GUARD_INTERRUPT_TEMPLATE
-    .replace('{TOKENS}', formatGuardTokens(tokens))
-    .replace('{SECONDS}', formatGuardSeconds(ms));
-}
-
-export function thinkingGuardDowngrade(tokens: number, ms: number, fromEffort: string, toEffort: string): string {
-  return THINKING_GUARD_DOWNGRADE_TEMPLATE
-    .replace('{TOKENS}', formatGuardTokens(tokens))
-    .replace('{SECONDS}', formatGuardSeconds(ms))
-    .replace('{FROM}', fromEffort)
-    .replace('{TO}', toEffort);
-}
-
-export function thinkingGuardTimelineNote(
-  action: 'notice' | 'interrupt' | 'downgrade' | 'downgrade_skipped' | 'exhausted',
-  tokens: number,
-  ms: number,
-  fromEffort?: string,
-  toEffort?: string,
-): string {
-  const template = action === 'notice' ? THINKING_GUARD_TIMELINE_NOTICE_TEMPLATE
-    : action === 'interrupt' ? THINKING_GUARD_TIMELINE_INTERRUPT_TEMPLATE
-    : action === 'downgrade' ? THINKING_GUARD_TIMELINE_DOWNGRADE_TEMPLATE
-    : action === 'downgrade_skipped' ? THINKING_GUARD_TIMELINE_DOWNGRADE_SKIPPED_TEMPLATE
-    : THINKING_GUARD_TIMELINE_EXHAUSTED_TEMPLATE;
-  return template
-    .replace('{TOKENS}', formatGuardTokens(tokens))
-    .replace('{SECONDS}', formatGuardSeconds(ms))
-    .replace('{FROM}', fromEffort ?? 'current')
-    .replace('{TO}', toEffort ?? 'lower');
-}
+export const REASONING_CUTOFF_REMINDER = 'Thinking limit hit. Resume directly — no apology, no recap of what you were doing. Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.';
+export const REASONING_CUTOFF_CONTINUE = 'Continue.';
+export const CUT_REASONING_LABEL = '[Interrupted reasoning]';
+export const REASONING_CUTOFF_RETRY = '[Thinking] Cap reached. Retrying.';
+export const REASONING_CUTOFF_RETRY_WITH_NOTE = '[Thinking] Cap reached again. Retrying with a reminder.';
+export const REASONING_CUTOFF_ERROR = 'Reasoning cap reached three times without a tool call or answer.';
