@@ -148,10 +148,11 @@ test('durable reports preserve full text, deduplicate stable IDs and do not masq
     await restored.recover();
     const batch = await restored.drain('logox', f.task.activityId);
     assert.deepEqual(batch.humanInputs, []);
+    assert.equal(batch.userOrDirector, false);
     assert.ok(batch.messages[0]?.text.includes(text));
     assert.match(batch.messages[0]!.text, /not new human authorization/);
     assert.deepEqual((await f.journal.load('s', 'logox')).find(entry => entry.deliveryIds?.includes('report:child'))?.deliveryIds, ['report:child']);
-    assert.deepEqual(await restored.drain('logox', f.task.activityId), {messages: [], humanInputs: []});
+    assert.deepEqual(await restored.drain('logox', f.task.activityId), {messages: [], humanInputs: [], userOrDirector: false});
   } finally {await f.close();}
 });
 
