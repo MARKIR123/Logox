@@ -6,23 +6,30 @@
 import {performance} from 'node:perf_hooks';
 const tProcessStart = performance.now();
 
+import {existsSync} from 'node:fs';
+import {enableCompileCache} from 'node:module';
 import {PassThrough, Writable} from 'node:stream';
-import {createElement} from 'react';
 
+try {enableCompileCache?.();} catch {}
+if (!process.env.NODE_ENV) process.env.NODE_ENV = 'production';
+const useBundle = existsSync(new URL('../../dist/bundle/cli.js', import.meta.url));
 const tImports0 = performance.now();
 const [
+  reactMod,
   {loadConfig},
   {createApplication},
   {applyTheme},
   {renderTerminal},
   {ApplicationStage},
 ] = await Promise.all([
-  import('../../dist/src/config/config.js'),
-  import('../../dist/src/application.js'),
-  import('../../dist/src/tui/appearance/theme.js'),
-  import('../../dist/src/tui/terminal/terminal.js'),
-  import('../../dist/src/tui/application.js'),
+  import(useBundle ? '../../dist/bundle/react-entry.js' : 'react'),
+  import(useBundle ? '../../dist/bundle/config-entry.js' : '../../dist/src/config/config.js'),
+  import(useBundle ? '../../dist/bundle/app-entry.js' : '../../dist/src/application.js'),
+  import(useBundle ? '../../dist/bundle/theme-entry.js' : '../../dist/src/tui/appearance/theme.js'),
+  import(useBundle ? '../../dist/bundle/terminal-entry.js' : '../../dist/src/tui/terminal/terminal.js'),
+  import(useBundle ? '../../dist/bundle/tui-entry.js' : '../../dist/src/tui/application.js'),
 ]);
+const createElement = reactMod.createElement ?? reactMod.default?.createElement;
 const tImportsDone = performance.now();
 
 const cwd = process.env.LOGOX_PERF_CWD;

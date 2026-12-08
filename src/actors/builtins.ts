@@ -1,11 +1,17 @@
 import {isDirector} from '../runtime/director-id.js';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {immutable} from '../runtime/contracts.js';
 import {parseActorProfile, type ActorDefinition} from './definitions.js';
 
 /** Personas and summary contracts are taken verbatim from profiles/<id>/; each role is self-contained with no shared sections appended. */
+const profileUrl = (id: string, name: string) => {
+  const local = new URL('./profiles/' + id + '/' + name, import.meta.url);
+  if (existsSync(local)) return local;
+  const bundled = new URL('../src/actors/profiles/' + id + '/' + name, import.meta.url);
+  return existsSync(bundled) ? bundled : local;
+};
 const profile = (id: string, name: string) => new TextDecoder('utf-8', {fatal: true})
-  .decode(readFileSync(new URL('./profiles/' + id + '/' + name, import.meta.url))).trim();
+  .decode(readFileSync(profileUrl(id, name))).trim();
 function optionalProfile(id: string, name: string): string | undefined {
   try {return profile(id, name) || undefined;}
   catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error;}

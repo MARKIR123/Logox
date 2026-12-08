@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {z} from 'zod';
 
 /** Public semantic contract. RGB values belong exclusively to palette/profile data. */
@@ -33,8 +33,14 @@ export function isThemeColorKey(key: string): boolean {
   return colorKeys.has(key);
 }
 
+const defaultThemeUrl = (() => {
+  const local = new URL('./themes/logox-dark.json', import.meta.url);
+  if (existsSync(local)) return local;
+  const bundled = new URL('../src/config/themes/logox-dark.json', import.meta.url);
+  return existsSync(bundled) ? bundled : local;
+})();
 const root = z.strictObject({colors: z.record(z.string(), themeColorValueSchema)})
-  .parse(JSON.parse(readFileSync(new URL('./themes/logox-dark.json', import.meta.url), 'utf8')));
+  .parse(JSON.parse(readFileSync(defaultThemeUrl, 'utf8')));
 for (const key of Object.keys(root.colors)) {
   if (!colorKeys.has(key)) throw new Error('Unknown default theme color: ' + key);
 }

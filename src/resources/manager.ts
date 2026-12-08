@@ -51,8 +51,12 @@ const key = (path: string) => process.platform === 'win32' ? path.toLowerCase() 
 const forbidden = forbiddenPath;
 /** The folder the shipped skills are read from: the built copy beside this module, else the source tree. */
 export function builtinSkillsRoot(): string {
-  const dist = resolve(dirname(fileURLToPath(import.meta.url)), 'builtin-skills');
-  return existsSync(dist) ? dist : resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'resources', 'builtin-skills');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const dist = resolve(here, 'builtin-skills');
+  if (existsSync(dist)) return dist;
+  const bundled = resolve(here, '..', 'src', 'resources', 'builtin-skills');
+  if (existsSync(bundled)) return bundled;
+  return resolve(here, '..', '..', 'src', 'resources', 'builtin-skills');
 }
 export async function ensureUserSkillsSeeded(userSkillsDir: string, builtinSkillsDir: string, seedMissing = true): Promise<void> {
   try {

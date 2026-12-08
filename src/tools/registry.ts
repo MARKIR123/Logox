@@ -1,3 +1,4 @@
+import {existsSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
@@ -9,12 +10,19 @@ import {canonicalToolName} from './types.js';
 import {builtinToolRegistrations, type ToolRegistration, type ResolvedTool} from './catalog.js';
 import {readToolCategories} from './taxonomy.js';
 
+function defaultToolsDirectory(): string {
+  const local = fileURLToPath(new URL('./', import.meta.url));
+  if (existsSync(join(local, 'AGENTS.md'))) return local;
+  const bundled = fileURLToPath(new URL('../src/tools/', import.meta.url));
+  return existsSync(join(bundled, 'AGENTS.md')) ? bundled : local;
+}
+
 export class ToolRegistry {
   private readonly registrations = new Map<string, ResolvedTool>();
   private readonly userOverrides = new Map<string, UserToolConfig>();
   private readonly categories: ReadonlyMap<string, string>;
   constructor(readonly projectDir = process.cwd(), readonly userHomeDir = homedir(),
-    toolsDirectory = fileURLToPath(new URL('./', import.meta.url))) {
+    toolsDirectory = defaultToolsDirectory()) {
     this.categories = readToolCategories(toolsDirectory);
     for (const item of builtinToolRegistrations()) this.register(item.metadata, item.definition);
   }

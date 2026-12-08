@@ -1,3 +1,4 @@
+import {existsSync} from 'node:fs';
 import {cp, mkdir, readdir, rm, stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
@@ -7,7 +8,10 @@ import {fileURLToPath} from 'node:url';
 export const BUILTIN_ACTOR_IDS = ['logox', 'techne', 'kalon', 'aletheia'] as const;
 
 function packagedProfilesDir(): string {
-  return fileURLToPath(new URL('./profiles/', import.meta.url));
+  const local = fileURLToPath(new URL('./profiles/', import.meta.url));
+  if (existsSync(local)) return local;
+  const bundled = fileURLToPath(new URL('../src/actors/profiles/', import.meta.url));
+  return existsSync(bundled) ? bundled : local;
 }
 
 async function exists(path: string): Promise<boolean> {

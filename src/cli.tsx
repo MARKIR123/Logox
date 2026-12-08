@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import {readFileSync} from 'node:fs';
+import {enableCompileCache} from 'node:module';
 import {parseArgs} from 'node:util';
 import {HEADLESS_HELP, isHeadlessArgv} from './headless-cli.js';
+
+try {enableCompileCache?.();} catch {}
 
 function readPackageVersion(): string {
   try {

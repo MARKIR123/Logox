@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {stripVTControlCharacters} from 'node:util';
 import stringWidth from 'string-width';
 import {z} from 'zod';
@@ -17,8 +17,14 @@ export interface WidgetRegion {readonly id: StatusbarId; readonly startX: number
 export interface StatusbarLayout {readonly parts: StatusbarPart[]; readonly regions: WidgetRegion[]; readonly width: number}
 const schemeSchema = z.partialRecord(z.enum(themeColorKeys), hexColorSchema);
 // Load shipped data once, never perform I/O while planning a status line.
+const statusbarPalettesUrl = (() => {
+  const local = new URL('../../config/statusbar-palettes.json', import.meta.url);
+  if (existsSync(local)) return local;
+  const bundled = new URL('../src/config/statusbar-palettes.json', import.meta.url);
+  return existsSync(bundled) ? bundled : local;
+})();
 const schemes = z.strictObject({gruvbox: schemeSchema, dracula: schemeSchema})
-  .parse(JSON.parse(readFileSync(new URL('../../config/statusbar-palettes.json', import.meta.url), 'utf8')));
+  .parse(JSON.parse(readFileSync(statusbarPalettesUrl, 'utf8')));
 const graphemes = new Intl.Segmenter('en', {granularity: 'grapheme'});
 
 function safeText(value: string): string {

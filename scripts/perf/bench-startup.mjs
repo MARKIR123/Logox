@@ -1,12 +1,13 @@
 // Startup & module-load benchmarks (spawned in fresh Node processes with isolated temp homes).
 import {spawn} from 'node:child_process';
-import {readdirSync} from 'node:fs';
+import {existsSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {pathToFileURL} from 'node:url';
 import {REPO_ROOT, createIsolatedEnv, startMockOpenAiServer, summarize} from './utils.mjs';
 
-const CLI_PATH = join(REPO_ROOT, 'dist', 'src', 'cli.js');
+const BUNDLE_CLI = join(REPO_ROOT, 'dist', 'bundle', 'cli.js');
+const CLI_PATH = existsSync(BUNDLE_CLI) ? BUNDLE_CLI : join(REPO_ROOT, 'dist', 'src', 'cli.js');
 const TUI_CHILD_PATH = join(REPO_ROOT, 'scripts', 'perf', 'tui-cold-child.mjs');
 const IMPORT_TIMER_URL = pathToFileURL(join(REPO_ROOT, 'scripts', 'perf', 'import-timer.mjs')).href;
 

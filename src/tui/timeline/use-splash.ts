@@ -9,8 +9,17 @@ import {splashLines, taglineFor} from '../appearance/emblem.js';
 import {palette} from '../appearance/theme.js';
 import {safeText} from '../terminal/text.js';
 
-/** The package version for the splash; dist/src/tui/timeline/use-splash.js sits four levels below package.json. */
-const APP_VERSION = (() => { try { return (createRequire(import.meta.url)('../../../../package.json') as {version?: string}).version; } catch { return undefined; } })();
+/** The package version for the splash; resolves both from dist/src/tui/timeline/ (4 levels) and dist/bundle/ (2 levels). */
+const APP_VERSION = (() => {
+  const req = createRequire(import.meta.url);
+  for (const rel of ['../../../../package.json', '../../package.json']) {
+    try {
+      const version = (req(rel) as {version?: string}).version;
+      if (typeof version === 'string') return version;
+    } catch {}
+  }
+  return undefined;
+})();
 
 export function useSplash({welcome, width, timelineHeight, roles, themeVersion}: {welcome: Message | undefined; width: number; timelineHeight: number; roles: ActorStyles; themeVersion: number}) {
   return useMemo(() => {

@@ -23,13 +23,14 @@
     "ink"
   ],
   "bin": {
-    "logox": "./dist/src/cli.js",
-    "logox-ts": "./dist/src/cli.js"
+    "logox": "./dist/bundle/cli.js",
+    "logox-ts": "./dist/bundle/cli.js"
   },
   "publishConfig": {
     "access": "public"
   },
   "files": [
+    "dist/bundle",
     "dist/src",
     "scripts/install-actor-profiles.mjs",
     "config.example.toml",
@@ -59,6 +60,7 @@
     "@types/node": "24.19.2",
     "@types/pngjs": "6.0.5",
     "@types/react": "19.3.0",
+    "esbuild": "^0.28.2",
     "typescript": "7.0.2"
   },
   "scripts": {
@@ -66,13 +68,13 @@
     "postinstall": "node scripts/install-actor-profiles.mjs",
     "browser:install": "playwright-mcp install-browser chromium",
     "check": "npm run check:docs && tsc --noEmit",
-    "start": "node dist/src/cli.js",
+    "start": "node dist/bundle/cli.js",
     "test": "npm run check:docs && npm run build && node --test --test-concurrency=4 dist/tests/*.test.js",
-    "build": "tsc && node scripts/copy-actor-profiles.mjs",
-    "demo": "npm run build && node dist/src/cli.js --demo",
+    "build": "tsc && node scripts/copy-actor-profiles.mjs && node scripts/bundle.mjs",
+    "demo": "npm run build && node dist/bundle/cli.js --demo",
     "demo:actor-bar": "npm run build && node scripts/demo-actor-bar.mjs",
     "demo:pipeline": "npm run build && node scripts/demo-pipeline-tree.mjs",
-    "doctor": "npm run build && node dist/src/cli.js --doctor",
+    "doctor": "npm run build && node dist/bundle/cli.js --doctor",
     "sync:profiles": "node scripts/sync-actor-profiles.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "perf": "node scripts/perf/run.mjs",

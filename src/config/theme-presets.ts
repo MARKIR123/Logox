@@ -35,7 +35,12 @@ export function themeIssues(): readonly ThemeIssue[] {
   return issues;
 }
 
-const builtinDir = () => fileURLToPath(new URL('./themes/', import.meta.url));
+const builtinDir = () => {
+  const local = fileURLToPath(new URL('./themes/', import.meta.url));
+  if (existsSync(local)) return local;
+  const bundled = fileURLToPath(new URL('../src/config/themes/', import.meta.url));
+  return existsSync(bundled) ? bundled : local;
+};
 
 let registry: Map<string, ThemeFile> | undefined;
 
