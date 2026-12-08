@@ -5,6 +5,7 @@
 //   npm run perf -- --quick                # fewer iterations for fast local iteration
 //   npm run perf -- --suite startup        # startup | render | interaction | restore | all
 //   npm run perf -- --json                 # emit JSON only
+//   npm run perf -- --check                # fail with exit code 1 if any threshold regresses
 import {existsSync} from 'node:fs';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
@@ -17,10 +18,29 @@ import {runRestoreMemoryBench} from './bench-restore-memory.mjs';
 const args = process.argv.slice(2);
 const quick = args.includes('--quick');
 const jsonOnly = args.includes('--json');
+const checkMode = args.includes('--check');
 const suiteIdx = args.indexOf('--suite');
 const suite = suiteIdx >= 0 ? (args[suiteIdx + 1] ?? 'all') : 'all';
 const outIdx = args.indexOf('--out');
 const outFile = outIdx >= 0 ? args[outIdx + 1] : undefined;
+
+// Generous regression ceilings (p50) to catch multi-x regressions without flaking under normal load.
+const THRESHOLDS = {
+  'startup:cli-version': {max: 350, unit: 'ms'},
+  'startup:cli-help': {max: 350, unit: 'ms'},
+  'startup:cli-check-config': {max: 600, unit: 'ms'},
+  'startup:tui-first-paint': {max: 1200, unit: 'ms'},
+  'startup:headless-first-request': {max: 1400, unit: 'ms'},
+  'render:frame-5000-cold': {max: 400, unit: 'ms'},
+  'render:frame-5000-warm': {max: 5, unit: 'ms'},
+  'render:stream-flush-frame': {max: 6, unit: 'ms'},
+  'interact:keystroke-react-commit-5k': {max: 8, unit: 'ms'},
+  'interact:open-settings': {max: 60, unit: 'ms'},
+  'restore:10k-createApp': {max: 2500, unit: 'ms'},
+  'restore:10k-to-first-frame': {max: 4500, unit: 'ms'},
+  'restore:10k-stream-flush': {max: 50, unit: 'ms'},
+  'idle:cpu-theater-off': {max: 1.0, unit: '%'},
+};
 
 if (!existsSync(join(REPO_ROOT, 'dist', 'src', 'cli.js'))) {
   process.stderr.write('dist/src/cli.js not found. Run `npm run build` first.\n');
@@ -87,4 +107,24 @@ if (jsonOnly) {
     console.log(`  - default theater (${d.idleDefaultTheater.theater}): ${d.idleDefaultTheater.cpuPct}% CPU (${d.idleDefaultTheater.cpuMs}ms / ${d.idleDefaultTheater.windowMs}ms), writes=${d.idleDefaultTheater.stdoutWrites}, commits=${d.idleDefaultTheater.reactCommits}, historyFrames=${d.idleDefaultTheater.historyFrames}`);
     console.log(`  - theater=off: ${d.idleTheaterOff.cpuPct}% CPU (${d.idleTheaterOff.cpuMs}ms / ${d.idleTheaterOff.windowMs}ms), writes=${d.idleTheaterOff.stdoutWrites}, commits=${d.idleTheaterOff.reactCommits}, historyFrames=${d.idleTheaterOff.historyFrames}`);
   }
+}
+
+if (checkMode) {
+  const failures = [];
+  for (const [name, limit] of Object.entries(THRESHOLDS)) {
+    const measured = report.metrics[name];
+    if (!measured) continue;
+    if (measured.p50 > limit.max) {
+      failures.push(`${name}: p50=${measured.p50} ${limit.unit} > ${limit.max} ${limit.unit}`);
+    }
+  }
+  const audit = report.suites.startup?.importAudit;
+  if (audit && audit.eagerDistSharePct > 5) {
+    failures.push(`startup:eagerDistSharePct: ${audit.eagerDistSharePct}% > 5%`);
+  }
+  if (failures.length > 0) {
+    process.stderr.write('\n[perf] REGRESSION CHECK FAILED:\n' + failures.map(line => '  - ' + line).join('\n') + '\n');
+    process.exit(1);
+  }
+  if (!jsonOnly) console.log('\n[perf] Regression check PASSED.');
 }
