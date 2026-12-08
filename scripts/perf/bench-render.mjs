@@ -291,6 +291,9 @@ export async function runRenderBench({quick = false} = {}) {
     }
     applyTheme({preset: 'logox-dark'});
 
+    // 7. Dense 500-round scroller hover + scrub across track (fisheye magnifier)
+    const denseScrubSamples = await measureDenseScrollerScrub(quick);
+
     return {
       metrics: {
         'render:frame-50-cold': stage50.coldBuild,
@@ -307,6 +310,7 @@ export async function runRenderBench({quick = false} = {}) {
         'render:scroll-wheel-5k': summarize(wheelSamples),
         'render:scroll-scroller-5k': summarize(scrollerScrollSamples),
         'render:scroller-hover-expand-5k': summarize(scrollerHoverSamples),
+        'render:scroller-dense-500-scrub': summarize(denseScrubSamples),
         'render:scroll-page-5k': summarize(pageSamples),
         'render:resize-5k': summarize(resizeSamples),
         'render:sidebar-open-5k': summarize(sidebarSamples),
@@ -330,6 +334,82 @@ export async function runRenderBench({quick = false} = {}) {
     imageGraphics.dispose();
     applyUiSettings(defaultUiSettings);
     applyTheme({preset: 'logox-dark'});
+  }
+}
+
+async function measureDenseScrollerScrub(quick) {
+  const store = new RuntimeStore();
+  const sessionId = 'bench-dense-500';
+  let t = Date.now() - 500 * 30_000;
+  store.batch(() => {
+    for (let i = 0; i < 500; i++) {
+      const start = t;
+      const end = start + 18_000;
+      const dirId = `d500-${i + 1}`;
+      store.activities.create({
+        sessionId, activityId: dirId, ownerId: 'logox', kind: 'director',
+        title: `Round ${i + 1}`, status: 'completed', stage: 'Completed', detail: 'Done',
+        inputKind: 'human', startedAt: start, finishedAt: end,
+      });
+      store.message(sessionId, 'logox', 'user', `Dense bench prompt #${i + 1}: check fisheye magnifier scrub latency.`, {activityId: dirId, inputKind: 'human', time: start});
+      store.message(sessionId, 'logox', 'assistant', `Completed step ${i + 1}.\n\n<synopsis title="Round ${i + 1}">\nSummary for dense bench round ${i + 1}.\n</synopsis>`, {activityId: dirId, time: end - 100});
+      t = end + 12_000;
+    }
+  });
+
+  const input = new MockInput();
+  const output = new MockOutput(COLS, ROWS);
+  const instance = renderTerminal(
+    createElement(App, {
+      stage: true,
+      sessionId,
+      store,
+      getStatus: mockStatus(sessionId),
+      onCancel() {},
+      async onClose() {},
+      async onSubmit() {},
+    }),
+    {
+      stdout: output,
+      stdin: input,
+      stderr: output,
+      interactive: true,
+      alternateScreen: true,
+      incrementalRendering: true,
+      maxFps: 60,
+      patchConsole: false,
+      exitOnCtrlC: false,
+    },
+  );
+
+  try {
+    await delay(120);
+    await instance.waitUntilRenderFlush();
+    const scrollerCol = COLS - 3;
+    const maxY = 28;
+    const steps = quick ? 16 : 36;
+    const samples = [];
+    for (let i = 0; i < steps; i++) {
+      const targetY = i < maxY ? 1 + i : Math.max(1, maxY - (i - maxY));
+      let painted = false;
+      const done = new Promise(r => {
+        output.onWrite = () => { if (!painted) { painted = true; r(performance.now()); } };
+      });
+      const t0 = performance.now();
+      input.write(`\x1b[<35;${scrollerCol};${targetY}M`);
+      const tPainted = await Promise.race([done, delay(250).then(() => performance.now())]);
+      output.onWrite = null;
+      samples.push(tPainted - t0);
+      await delay(15);
+    }
+    input.write('\x1b[<35;10;10M');
+    await delay(30);
+    return samples;
+  } finally {
+    instance.unmount();
+    await instance.waitUntilExit();
+    input.destroy();
+    output.destroy();
   }
 }
 

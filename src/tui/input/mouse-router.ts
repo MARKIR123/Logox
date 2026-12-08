@@ -5,7 +5,7 @@ import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import type {ActorId} from '../../actors/ensemble.js';
 import {findLatestActorRowIndex} from '../timeline/actor-location.js';
 import {actionAt, hoveredCardAt, type SceneRow} from '../timeline/scene.js';
-import {SCROLLER_GAP, scrollerHitAt, scrollerPreviewAt, thumbYToStart, trackYToStart} from '../timeline/scroller.js';
+import {SCROLLER_GAP, scrollerHitAt, scrollerPreviewAt, stepScrollerLens, thumbYToStart, trackYToStart} from '../timeline/scroller.js';
 import {clickTimeline} from '../timeline/timeline-click.js';
 import {contentPoint} from '../timeline/selection.js';
 import {viewport} from '../timeline/viewport.js';
@@ -58,10 +58,28 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     const scrollerHeight = ctx.plane && ctx.plane.scrollerHeight > 0 ? ctx.plane.scrollerHeight : fallbackScrollerHeight;
   const readingHeight = timelineHeight + theater.rows;
   const clearScrollerHover = () => {
-    if (scrollerHoverRef.current.hovered || scrollerHoverRef.current.y !== null) {
-      scrollerHoverRef.current = {hovered: false, y: null};
+    const prev = scrollerHoverRef.current;
+    if (prev.hovered || prev.y !== null) {
+      const lastLens = prev.lens ?? prev.lastLens;
+      scrollerHoverRef.current = {hovered: false, y: null, ...(lastLens ? {lastLens} : {})};
       presentReading();
     }
+  };
+  const updateScrollerHover = (y: number) => {
+    const prev = scrollerHoverRef.current;
+    const nextLens = stepScrollerLens(prev.lens, scrollerIndex(messageRows), scrollerHeight, y);
+    const slid = Boolean(
+      prev.lens && nextLens &&
+      (prev.lens.lensTop !== nextLens.lensTop || prev.lens.lensFirstRound !== nextLens.lensFirstRound),
+    );
+    const prevLens = slid ? prev.lens : prev.prevLens;
+    scrollerHoverRef.current = {
+      hovered: true,
+      y,
+      ...(nextLens ? {lens: nextLens} : {}),
+      ...(prevLens && nextLens ? {prevLens} : {}),
+      ...(nextLens ? {lastLens: nextLens} : {}),
+    };
   };
   const scrollToStart = (targetStart: number) => {
     const maxStart = Math.max(0, messageRows.length - timelineHeight);
@@ -171,7 +189,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       if (event.action === 'move') {
         if (hoveredFoldIdRef.current !== null) {hoveredFoldIdRef.current = null; setHoveredFoldId(null);}
         if (!scrollerHoverRef.current.hovered || scrollerHoverRef.current.y !== event.y) {
-          scrollerHoverRef.current = {hovered: true, y: event.y};
+          updateScrollerHover(event.y);
           presentReading();
         }
         return;
@@ -182,8 +200,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         setComposerBlurred(true);
         if (focus === 'plan') setFocus('input');
         const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
-        const hit = scrollerHitAt(scrollerIndex(messageRows), current.start, scrollerHeight, event.y, timelineHeight);
-        scrollerHoverRef.current = {hovered: true, y: event.y};
+        updateScrollerHover(event.y);
+        const hit = scrollerHitAt(scrollerIndex(messageRows), current.start, scrollerHeight, event.y, timelineHeight, scrollerHoverRef.current.lens);
         scrollerDragRef.current = {
           startY: event.y,
           onThumb: hit.onThumb,
@@ -205,6 +223,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         viewportHeight: timelineHeight,
         scrollerX,
         hoverY: scrollerHoverRef.current.y,
+        lens: scrollerHoverRef.current.lens,
       });
       if (preview) {
         const {overlay, round} = preview;

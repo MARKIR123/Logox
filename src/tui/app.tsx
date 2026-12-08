@@ -22,7 +22,7 @@ import {PENDING_VISIBLE_MAX, pendingRowLayout} from './input/input-delivery.js';
 import {CommandMenu, commandMenuLayout} from './commands/command-menu.js';
 import type {PortfolioActivities} from '../demo/portfolio.js';
 import {buildStageRows, stageFoldOpen, stageScrollerIndex} from './timeline/stage.js';
-import {createPlaneScroller, scrollerIndexFromRows, scrollerReserveWidth, type ScrollerIndex, type ScrollerRound} from './timeline/scroller.js';
+import {createPlaneScroller, scrollerIndexFromRows, scrollerReserveWidth, type ScrollerHoverState, type ScrollerIndex, type ScrollerRound} from './timeline/scroller.js';
 import {projectPortfolioScene} from '../demo/scene-state.js';
 import {buildDemoSceneRows, INITIAL_DEMO_DRAFT, initialDemoSceneState, type DemoSceneUi} from '../demo/scene.js';
 import {cast, type ActorId} from '../actors/ensemble.js';
@@ -217,7 +217,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const [hoveredFoldId, setHoveredFoldId] = useState<string | null>(null);
   const hoveredFoldIdRef = useRef<string | null>(null);
   const scrollerVisibleMapRef = useRef(new Map<string, boolean>());
-  const scrollerHoverRef = useRef<{hovered: boolean; y: number | null}>({hovered: false, y: null});
+  const scrollerHoverRef = useRef<ScrollerHoverState>({hovered: false, y: null});
   const scrollerDragRef = useRef<{startY: number; onThumb: boolean; thumbOffset: number; dragged: boolean; targetRound?: ScrollerRound} | null>(null);
   const scrollerIndex = useCallback((rows: readonly Row[]): ScrollerIndex =>
     stageScrollerIndex(rows as readonly SceneRow[]) ?? scrollerIndexFromRows(rows), []);

@@ -15,7 +15,7 @@ import type {ActivePillItem} from '../status/actor-pills.js';
 import type {NoticeTone} from '../status/notification-line.js';
 import type {statusbarLayout} from '../status/statusbar.js';
 import type {SceneAction, SceneRow} from '../timeline/scene.js';
-import type {ScrollerIndex, ScrollerRound} from '../timeline/scroller.js';
+import type {ScrollerHoverState, ScrollerIndex, ScrollerRound} from '../timeline/scroller.js';
 import type {ContentSelection, selectionInViewport} from '../timeline/selection.js';
 import type {Anchor, Row, viewport} from '../timeline/viewport.js';
 import type {TerminalPlane} from '../terminal/terminal-plane.js';
@@ -209,7 +209,7 @@ export interface ShellContext {
   scrollerReserve: number;
   scrollerX: number;
   scrollerHeight: number;
-  scrollerHoverRef: Ref<{hovered: boolean; y: number | null}>;
+  scrollerHoverRef: Ref<ScrollerHoverState>;
   scrollerDragRef: Ref<{startY: number; onThumb: boolean; thumbOffset: number; dragged: boolean; targetRound?: ScrollerRound} | null>;
   scrollerIndex(rows: readonly Row[]): ScrollerIndex;
   /** Scrolls the timeline to an actor's latest card (an actor pill click, a sidebar owner name). */

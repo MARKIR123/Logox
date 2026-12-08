@@ -7,7 +7,7 @@ import type {CommandSurface} from '../../runtime/command-surface.js';
 import type {StatusbarSnapshot} from '../../config/statusbar-preferences.js';
 import type {PlaneBand, PlanePerch, PlaneScroller, PlaneSide, TerminalPlane} from '../terminal/terminal-plane.js';
 import {decorateRow} from './row-presentation.js';
-import {createPlaneScroller, type ScrollerIndex} from './scroller.js';
+import {createPlaneScroller, type ScrollerHoverState, type ScrollerIndex} from './scroller.js';
 import {selectionRange, selectionInViewport, type ContentSelection} from './selection.js';
 import {extractSelection, normalizeSelection, viewport, type Anchor, type Row} from './viewport.js';
 import {timelineView} from './timeline-overlay.js';
@@ -43,8 +43,8 @@ export interface ReadingInput {
   scrollerWidth?: number;
   /** Vertical extent of the scroller in rows (<= timelineHeight; stops above any active theater perch). */
   scrollerHeight?: number;
-  /** Live pointer hover state on the scroller (ref so hover moves repaint the plane with zero React commits). */
-  scrollerHoverRef?: MutableRefObject<{hovered: boolean; y: number | null}>;
+  /** Live pointer hover + magnifier lens state on the scroller (ref so hover moves repaint the plane with zero React commits). */
+  scrollerHoverRef?: MutableRefObject<ScrollerHoverState>;
   /** O(rounds) scroller index resolver for the current rows. */
   scrollerIndex?: (rows: readonly Row[]) => ScrollerIndex;
 }
@@ -71,6 +71,9 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       width: scrollerWidth,
       hovered: hover.hovered && hoverY !== null,
       hoverY,
+      lens: hover.lens,
+      prevLens: hover.prevLens,
+      lastLens: hover.lastLens,
     });
   };
   const lastPresentedRef = useRef<{

@@ -5,10 +5,11 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
 import {
-  SCROLLER_GAP, SCROLLER_NARROW_RESERVE, SCROLLER_NODE_GLYPH, SCROLLER_NODE_LEN, SCROLLER_RESERVE,
+  SCROLLER_GAP, SCROLLER_LENS_ROWS, SCROLLER_NARROW_RESERVE, SCROLLER_NODE_GLYPH, SCROLLER_NODE_LEN, SCROLLER_RESERVE,
   SCROLLER_TRACK_GLYPH, buildPreviewCard, buildScrollerIndex, createPlaneScroller, currentRoundIndex,
-  nodesByRow, paintScroller, reflowSynopsis, restingThumbColor, restingTrackColor, roundMetaLine,
-  rowToTrackY, scrollerHitAt, scrollerPreviewAt, scrollerReserveWidth, thumbRange, thumbYToStart,
+  lensLayout, lensThumbRange, nodesByRow, openScrollerLens, paintScroller, reflowSynopsis, restingLayout,
+  restingThumbColor, restingTrackColor, roundMetaLine, rowToTrackY, scrollerHitAt, scrollerNeedsLens,
+  scrollerPreviewAt, scrollerReserveWidth, stepScrollerLens, thumbRange, thumbYToStart,
   type ScrollerRound,
 } from '../src/tui/timeline/scroller.js';
 import {formatElapsed, formatFinishTime, roundFooterText} from '../src/tui/appearance/animation.js';
@@ -657,5 +658,244 @@ test('scroller runs to the bottom of the timeline with theater on, never paints 
   } finally {
     await ui.close();
     applyUiSettings(prevUi);
+  }
+});
+
+function buildDenseRounds(count: number, rowsPerRound = 10): ReturnType<typeof buildScrollerIndex> {
+  const base = new Date(2026, 11, 8, 12, 0, 0).getTime();
+  const rounds: ScrollerRound[] = [];
+  for (let i = 0; i < count; i++) {
+    rounds.push({
+      index: i,
+      startRow: i * rowsPerRound,
+      endRow: (i + 1) * rowsPerRound - 1,
+      headerMessageId: `dense-r${i + 1}-who`,
+      prompt: `Dense round ${i + 1} prompt checking magnifier scrub accuracy.`,
+      synopsis: `Summary for dense round ${i + 1}.`,
+      durationMs: 15_000 + (i % 7) * 5_000,
+      finishedAt: base + i * 30_000,
+    });
+  }
+  return buildScrollerIndex(rounds, count * rowsPerRound);
+}
+
+function buildDenseStore(count: number, sessionId = 'dense-60') {
+  const store = new RuntimeStore();
+  const todayBase = new Date();
+  todayBase.setHours(9, 0, 0, 0);
+  let t = todayBase.getTime();
+  store.batch(() => {
+    for (let i = 0; i < count; i++) {
+      const start = t;
+      const end = start + 20_000;
+      const dirId = `d-${i + 1}`;
+      store.activities.create({
+        sessionId, activityId: dirId, ownerId: 'logox', kind: 'director',
+        title: `Dense Round ${i + 1}`, status: 'completed', stage: 'Completed', detail: 'Done',
+        inputKind: 'human', startedAt: start, finishedAt: end,
+      });
+      store.message(sessionId, 'logox', 'user', `UniqueDensePrompt#${i + 1}: inspect dense timeline round ${i + 1}.`, {activityId: dirId, inputKind: 'human', time: start});
+      store.message(sessionId, 'logox', 'assistant', `Answer for round ${i + 1}.\n\n<synopsis title="Round ${i + 1}">\nWrapped summary for round ${i + 1}.\n</synopsis>`, {activityId: dirId, time: end - 100});
+      t = end + 5_000;
+    }
+  });
+  return store;
+}
+
+test('dense resting density rule: no two adjacent dot rows, exact merge counts, and no lens when rounds already fit', () => {
+  // Few rounds fit with gaps -> zero merging, no lens.
+  const sparse = buildDenseRounds(8, 12);
+  const sparseRest = restingLayout(sparse, 24, 0);
+  assert.equal(sparseRest.merged, false, '8 rounds on 24 rows need no merging');
+  assert.equal(scrollerNeedsLens(sparse, 24), false);
+  assert.equal(openScrollerLens(sparse, 24, 10), undefined, 'no lens opens when rounds fit with gaps');
+
+  // Dense sessions: 60 on 20 rows, 200 on 30 rows, 500 on 28 rows.
+  for (const [count, height] of [[60, 20], [200, 30], [500, 28]] as const) {
+    const index = buildDenseRounds(count);
+    const rest = restingLayout(index, height, 0);
+    assert.equal(rest.merged, true, `${count} rounds on ${height} rows trigger density merging`);
+    assert.equal(scrollerNeedsLens(index, height), true);
+
+    const ys = [...rest.nodes.keys()].sort((a, b) => a - b);
+    assert.ok(ys.length >= 2 && ys.length <= Math.ceil(height / 2), `${count}/${height}: at most ceil(height/2) dots`);
+    for (let i = 1; i < ys.length; i++) {
+      assert.ok(ys[i]! - ys[i - 1]! >= 2, `${count}/${height}: at least one │ between dots (${ys[i - 1]} vs ${ys[i]})`);
+    }
+
+    // Every round accounted for in contiguous stretches.
+    let covered = 0;
+    let expectedStart = 0;
+    for (const y of ys) {
+      const node = rest.nodes.get(y)!;
+      assert.equal(node.startIndex, expectedStart, `${count}/${height}: contiguous merge start`);
+      assert.equal(node.mergedCount, node.endIndex - node.startIndex + 1);
+      covered += node.mergedCount;
+      expectedStart = node.endIndex + 1;
+    }
+    assert.equal(covered, count, `${count}/${height}: merge counts sum to total rounds`);
+
+    const painted = paintScroller({index, start: 0, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 0, hoverY: null});
+    const trackChars = painted.lines.map(line => segText(line).at(-1)!).join('');
+    assert.equal(trackChars.length, height);
+    assert.match(trackChars, /^[│•]+$/, 'resting dense track uses strictly │ and •');
+    assert.ok(!trackChars.includes('••'), `${count}/${height}: resting track never has two adjacent • rows (${trackChars})`);
+  }
+});
+
+test('dense hover magnifier lens: 7 one-round rows, constant height, only hovered node is ━━, full scrub reaches every round, viewport segment in lens coords', () => {
+  const height = 20;
+  const count = 60;
+  const index = buildDenseRounds(count);
+
+  // Open lens at middle (y = 10).
+  const midLens = openScrollerLens(index, height, 10)!;
+  assert.ok(midLens, 'lens opens for dense session');
+  assert.equal(midLens.lensSize, SCROLLER_LENS_ROWS);
+  assert.equal(SCROLLER_LENS_ROWS, 7);
+  assert.equal(midLens.lensTop, 7, '7-row lens centered around y=10 spans rows 7..13');
+  assert.equal(midLens.focusY, 10);
+
+  const midNodes = lensLayout(index, midLens, 0);
+  for (let k = 0; k < 7; k++) {
+    const lensY: number = midLens.lensTop + k;
+    const node = midNodes.get(lensY);
+    assert.ok(node, `lens row ${lensY} has a round node`);
+    assert.equal(node!.mergedCount, 1, `lens row ${lensY} holds strictly 1 round`);
+    assert.equal(node!.round.index, midLens.lensFirstRound + k, `lens row ${lensY} holds consecutive round`);
+  }
+  // Outside the lens: compressed dots keep >= 1 `│` between them.
+  const aboveYs = [...midNodes.keys()].filter(y => y < midLens.lensTop).sort((a, b) => a - b);
+  const belowYs = [...midNodes.keys()].filter(y => y >= midLens.lensTop + 7).sort((a, b) => a - b);
+  for (let i = 1; i < aboveYs.length; i++) assert.ok(aboveYs[i]! - aboveYs[i - 1]! >= 2, 'above-lens compressed dots keep >= 1 │ gap');
+  for (let i = 1; i < belowYs.length; i++) assert.ok(belowYs[i]! - belowYs[i - 1]! >= 2, 'below-lens compressed dots keep >= 1 │ gap');
+
+  // Painted frame: constant height 20, ONLY row 10 is `━━` (accent, bold); every other node stays plain `•`.
+  const paintedMid = paintScroller({index, start: index.rounds[midLens.focusRound]!.startRow, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 1, hoverY: 10, lens: midLens});
+  assert.equal(paintedMid.lines.length, height, 'total scroller height stays constant');
+  let barRows = 0;
+  for (let y = 0; y < height; y++) {
+    const txt = segText(paintedMid.lines[y]!);
+    assert.equal([...txt].length, SCROLLER_RESERVE);
+    if (y === 10) {
+      assert.equal(txt, '  ━━', 'ONLY hovered row becomes ━━');
+      assert.equal(paintedMid.lines[y]!.at(-1)?.color, palette.accent);
+      assert.equal(paintedMid.lines[y]!.at(-1)?.bold, true);
+      barRows++;
+    } else if (midNodes.has(y)) {
+      assert.equal(txt, '   •', `non-hovered node at y=${y} stays plain •`);
+      assert.notEqual(paintedMid.lines[y]!.at(-1)?.bold, true);
+    } else {
+      assert.match(txt, /^   [│┃]$/, `non-node row y=${y} is │ or ┃`);
+    }
+  }
+  assert.equal(barRows, 1, 'strictly one focused node turns into ━━');
+  assert.ok(paintedMid.overlay, 'preview card opens for focused round');
+  assert.match(segText(paintedMid.overlay!.lines[0]!), new RegExp(`Round ${midLens.focusRound + 1}`), 'preview card matches focused round');
+
+  // Moving strictly inside lens (10 -> 11 -> 12): lens stays still, focus advances strictly +1 round per row!
+  const step1 = stepScrollerLens(midLens, index, height, 11)!;
+  assert.equal(step1.lensTop, midLens.lensTop, 'lens does not move inside interior');
+  assert.equal(step1.lensFirstRound, midLens.lensFirstRound);
+  assert.equal(step1.focusRound, midLens.focusRound + 1);
+  const step2 = stepScrollerLens(step1, index, height, 12)!;
+  assert.equal(step2.lensTop, midLens.lensTop);
+  assert.equal(step2.focusRound, midLens.focusRound + 2);
+
+  // Moving to the bottom edge (12 -> 13, 3 rows below middle): lens slides smoothly down!
+  const step3 = stepScrollerLens(step2, index, height, 13)!;
+  assert.ok(step3.lensTop > midLens.lensTop, 'lens slides down when pointer reaches bottom edge');
+  assert.ok(step3.lensFirstRound > midLens.lensFirstRound, 'lens window advances to later rounds');
+  assert.equal(step3.focusY, 13);
+  assert.equal(step3.focusRound, step3.lensFirstRound + (13 - step3.lensTop));
+
+  // Scrubbing top to bottom (y = 0..19) reaches Round 0 at top, Round 59 at bottom, and exposes EVERY round 0..59 inside the lens!
+  const reachable = new Set<number>();
+  let cur = openScrollerLens(index, height, 0)!;
+  assert.equal(cur.focusRound, 0, 'top row focuses Round 0');
+  for (let y = 0; y < height; y++) {
+    cur = stepScrollerLens(cur, index, height, y)!;
+    assert.equal(cur.focusY, y);
+    for (let k = 0; k < cur.lensSize; k++) {
+      const roundIdx = cur.lensFirstRound + k;
+      reachable.add(roundIdx);
+      // Verify that moving inside the lens to row `cur.lensTop + k` focuses this exact round.
+      const subY = cur.lensTop + k;
+      const hit = scrollerHitAt(index, 0, height, subY, height, cur);
+      assert.equal(hit.round?.index, roundIdx);
+    }
+  }
+  assert.equal(cur.focusRound, count - 1, 'bottom row reaches the last round (Round 59)');
+  assert.equal(reachable.size, count, 'every single round 0..59 is reachable during a top-to-bottom scrub');
+
+  // Scrub back up to y = 0 -> returns cleanly to Round 0.
+  for (let y = height - 1; y >= 0; y--) cur = stepScrollerLens(cur, index, height, y)!;
+  assert.equal(cur.focusRound, 0, 'scrubbing back to top returns cleanly to Round 0');
+
+  // Viewport segment recomputed in lens coordinates:
+  const onFocusThumb = lensThumbRange(index, index.rounds[midLens.focusRound]!.startRow, height, 10, midLens);
+  assert.equal(onFocusThumb.top, 10, 'viewport on focused round maps to focused lens row');
+  const onTopThumb = lensThumbRange(index, 0, height, 10, midLens);
+  assert.ok(onTopThumb.top < midLens.lensTop, 'viewport at top of session maps above the mid-screen lens');
+
+  // Open/close and slide morph frames keep exact height and width.
+  const opening = paintScroller({index, start: 0, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 0.5, hoverY: 10, lens: midLens});
+  const sliding = paintScroller({index, start: 0, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 1, hoverY: 13, lens: step3, prevLens: midLens, slideLevel: 0.5});
+  const closing = paintScroller({index, start: 0, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 0.5, hoverY: null, lastLens: midLens});
+  for (const frame of [opening, sliding, closing]) {
+    assert.equal(frame.lines.length, height);
+    for (const line of frame.lines) assert.equal([...segText(line)].length, SCROLLER_RESERVE);
+  }
+});
+
+test('dense 60-round session in the app: resting density rule, hover lens, card follows focus, click jumps to focused round', async () => {
+  const store = buildDenseStore(60, 'app-dense-60');
+  const ui = mountApp(store, {columns: 100, rows: 26, sessionId: 'app-dense-60'});
+  try {
+    await ui.settle(250);
+    const scrollerX = 93;
+    const trackX = scrollerX + SCROLLER_RESERVE - 1; // col 96
+    const composerHairlineY = ui.output.lines.findIndex(line => /^─+/.test(line));
+    const timelineRowsCount = composerHairlineY > 0 ? composerHairlineY : 20;
+    const trackCol = () => ui.output.lines.slice(0, timelineRowsCount).map(line => line[trackX] ?? ' ').join('');
+
+    // At rest: no two adjacent dots, strictly │ and •.
+    const restingTrack = trackCol();
+    assert.match(restingTrack, /^[│•]+$/, 'dense resting track is strictly │ and •');
+    assert.ok(!restingTrack.includes('••'), `dense resting track never has adjacent dots (${restingTrack})`);
+
+    // Hover middle row -> 7-row lens opens with strictly one ━━ and preview card for focused round.
+    const midY = Math.floor(timelineRowsCount / 2);
+    await ui.mouse(35, trackX, midY);
+    await ui.settle(220);
+    const screenMid = ui.output.lines.join('\n');
+    const midMatch = screenMid.match(/╭─ Round (\d+) ─+╮/);
+    assert.ok(midMatch, 'preview card opens when hovering dense scroller');
+    const midRoundNum = Number(midMatch![1]);
+    assert.ok(midRoundNum > 10 && midRoundNum < 50, `mid-row hover focuses a middle round (got Round ${midRoundNum})`);
+    const barRows = ui.output.lines.slice(0, timelineRowsCount).filter(line => line.slice(scrollerX, scrollerX + SCROLLER_RESERVE) === '  ━━');
+    assert.equal(barRows.length, 1, 'only the hovered round becomes ━━ inside the lens');
+
+    // Move 1 row down inside the lens -> card advances strictly +1 round!
+    await ui.mouse(35, trackX, midY + 1);
+    await ui.settle(160);
+    const nextMatch = ui.output.lines.join('\n').match(/╭─ Round (\d+) ─+╮/);
+    assert.ok(nextMatch, 'preview card stays open moving inside lens');
+    assert.equal(Number(nextMatch![1]), midRoundNum + 1, 'moving 1 row inside lens moves focus strictly +1 round');
+
+    // Click anywhere on the preview card -> jumps timeline directly to that focused round!
+    const targetRoundNum = Number(nextMatch![1]);
+    const cardTopRow = ui.output.lines.findIndex(line => line.includes(`╭─ Round ${targetRoundNum}`));
+    const cardLeftCol = ui.output.lines[cardTopRow]!.indexOf(`╭─ Round ${targetRoundNum}`);
+    await ui.mouse(35, cardLeftCol + 4, cardTopRow + 1);
+    await ui.mouse(0, cardLeftCol + 4, cardTopRow + 1);
+    await ui.mouse(0, cardLeftCol + 4, cardTopRow + 1, true);
+    await waitFor(
+      async () => ui.output.lines.slice(0, 6).join('\n'),
+      text => text.includes(`UniqueDensePrompt#${targetRoundNum}:`),
+      {timeoutMs: 4000, label: `clicking dense preview card jumps to Round ${targetRoundNum}`},
+    );
+  } finally {
+    await ui.close();
   }
 });

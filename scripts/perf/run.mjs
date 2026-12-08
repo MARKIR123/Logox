@@ -36,6 +36,7 @@ const THRESHOLDS = {
   'render:stream-flush-frame': {max: 6, unit: 'ms'},
   'render:scroll-scroller-5k': {max: 12, unit: 'ms'},
   'render:scroller-hover-expand-5k': {max: 12, unit: 'ms'},
+  'render:scroller-dense-500-scrub': {max: 12, unit: 'ms'},
   'interact:keystroke-react-commit-5k': {max: 8, unit: 'ms'},
   'interact:open-settings': {max: 60, unit: 'ms'},
   'restore:10k-createApp': {max: 2500, unit: 'ms'},

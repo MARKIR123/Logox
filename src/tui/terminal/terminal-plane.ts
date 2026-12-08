@@ -66,7 +66,9 @@ export interface PlaneScroller {
   readonly hovered: boolean;
   /** Changes when hover/position moves so the plane flushes immediately on pointer motion without bypassing frame pacing during streaming. */
   readonly hoverKey?: string | undefined;
-  readonly paint: (level: number, height?: number) => {
+  /** Changes whenever a dense-session magnifier lens slides so the plane eases nodes over `FADE_MS` (~150 ms). */
+  readonly lensKey?: string | undefined;
+  readonly paint: (level: number, height?: number, slideLevel?: number) => {
     readonly lines: readonly (readonly SideSegment[])[];
     readonly overlay?: ScrollerOverlay | undefined;
   };
@@ -199,6 +201,8 @@ export class TerminalPlane {
   private previousScrollerOverlay: {readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly lines: readonly string[]} | undefined;
   private displayedScrollerHeight = 0;
   private scrollerState: GlowState | undefined;
+  private scrollerSlideState: GlowState | undefined;
+  private lastScrollerLensKey: string | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private queued = false;
   private animationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -642,7 +646,21 @@ export class TerminalPlane {
     const scrollerStep = glowStep(this.scrollerState, Boolean(scroller?.hovered && scrollerHeight > 0), this.clock, frame.motion !== false);
     this.scrollerState = scrollerStep.state;
     if (scrollerStep.busy) this.glowBusy = true;
-    const scrollerPainted = scroller && scrollerHeight > 0 ? scroller.paint(scrollerStep.level, scrollerHeight) : undefined;
+    let slideLevel = 1;
+    const nextLensKey = scroller?.hovered && scrollerHeight > 0 ? scroller.lensKey : undefined;
+    if (nextLensKey && this.lastScrollerLensKey && nextLensKey !== this.lastScrollerLensKey) {
+      this.scrollerSlideState = {from: 0, to: 0, since: this.clock};
+    }
+    this.lastScrollerLensKey = nextLensKey;
+    if (nextLensKey && this.scrollerSlideState) {
+      const slideStep = glowStep(this.scrollerSlideState, true, this.clock, frame.motion !== false);
+      this.scrollerSlideState = slideStep.busy ? slideStep.state : undefined;
+      slideLevel = slideStep.level;
+      if (slideStep.busy) this.glowBusy = true;
+    } else if (!nextLensKey) {
+      this.scrollerSlideState = undefined;
+    }
+    const scrollerPainted = scroller && scrollerHeight > 0 ? scroller.paint(scrollerStep.level, scrollerHeight, slideLevel) : undefined;
     const scrollerLines = scroller && scrollerHeight > 0 ? Array.from({length: scrollerHeight}, (_, index) => encodeSide(scrollerPainted?.lines[index], this.clock)) : [];
     const scrollerOverlay = scrollerHeight > 0 ? scrollerPainted?.overlay : undefined;
     const scrollerOverlayLines = scrollerOverlay ? scrollerOverlay.lines.map(line => encodeSide(line, this.clock)) : undefined;
