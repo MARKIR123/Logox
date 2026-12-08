@@ -71,6 +71,8 @@ export async function replaySession(deps: ReplayDeps) {
     catch {notice(`Could not load round summary for ${owner}; preserving raw messages.`);}
     return entries;
   }))).flat().sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+  const checkpointById = new Map(checkpoints.map(task => [task.activityId, task]));
+  const savedModelById = new Map(savedModels.map(item => [item.activityId, item]));
   const activityBounds = new Map<string, {first: number; last: number}>();
   for (const entry of restored) {
     if (!entry.activityId || !entry.time) continue;
@@ -78,81 +80,83 @@ export async function replaySession(deps: ReplayDeps) {
     if (!prev) activityBounds.set(entry.activityId, {first: entry.time, last: entry.time});
     else {if (entry.time < prev.first) prev.first = entry.time; if (entry.time > prev.last) prev.last = entry.time;}
   }
-  for (const entry of restored) {
-    if (entry.role === 'context') continue;
-    const origin = {...(entry.activityId ? {activityId: entry.activityId} : {}), ...(entry.source ? {source: entry.source} : {}),
-      inputKind: inputKind(entry), time: entry.time ?? 0};
-    const activityId = entry.activityId;
-    if (activityId && !store.activities.get(session, activityId)) {
-      const round = savedRounds.get(activityId), checkpoint = checkpoints.find(task => task.activityId === activityId);
-      const savedModel = savedModels.find(item => item.activityId === activityId);
-      const status = round?.status ?? checkpoint?.status ?? 'completed';
-      const bounds = activityBounds.get(activityId);
-      const startedAt = bounds?.first ?? (checkpoint?.time || undefined);
-      const finishedAt = ['completed', 'failed', 'cancelled'].includes(status) ? (bounds?.last ?? (checkpoint?.time || undefined)) : undefined;
-      store.activities.create({sessionId: session, activityId, ownerId: entry.ownerId, kind: isDirector(entry.ownerId) ? 'director' : 'actor',
-        title: checkpoint?.taskTitle ?? (entry.text.slice(0, 80) || entry.ownerId), status,
-        stage: round ? ({completed: 'Completed', failed: 'Failed', cancelled: 'Interrupted'}[round.status] ?? 'Completed')
-          : checkpoint ? checkpoint.status === 'completed' ? 'Completed' : checkpoint.status === 'failed' ? 'Failed' : 'Interrupted' : 'History',
-        detail: checkpoint?.error ? 'Failure reason: ' + checkpoint.error + '\n' + (round?.summary.report ?? '')
-          : round?.summary.report ?? (checkpoint ? 'Loaded checkpoint from a previous session' : 'Historical session record'),
-        inputKind: inputKind(checkpoint ?? entry),
-        ...(startedAt ? {startedAt} : {}),
-        ...(finishedAt ? {finishedAt} : {}),
-        ...(checkpoint?.taskTitle ? {taskTitle: checkpoint.taskTitle} : {}),
-        ...(round ? {summary: round.summary} : {}),
-        ...(checkpoint?.stopReason ? {stopReason: checkpoint.stopReason} : {}),
-        ...(checkpoint?.rootActivityId ? {rootActivityId: checkpoint.rootActivityId} : {}),
-        ...(checkpoint?.parentActivityId ? {parentActivityId: checkpoint.parentActivityId} : {}),
-        ...(checkpoint?.batchId ? {batchId: checkpoint.batchId} : {}),
-        ...(checkpoint?.after?.length ? {after: checkpoint.after} : {}),
-        ...(checkpoint?.resumeTaskId ? {resumeTaskId: checkpoint.resumeTaskId} : {}),
-        ...(checkpoint?.progress ? {progress: checkpoint.progress} : {}),
-        ...(checkpoint?.recovery ? {recovery: checkpoint.recovery} : {}),
-        ...(savedModel ? {taskModel: {initial: savedModel.initial, actual: savedModel.actual, inherited: savedModel.inherited,
-          switched: savedModel.switched, phase: savedModel.phase}} : {})});
+  store.batch(() => {
+    for (const entry of restored) {
+      if (entry.role === 'context') continue;
+      const origin = {...(entry.activityId ? {activityId: entry.activityId} : {}), ...(entry.source ? {source: entry.source} : {}),
+        inputKind: inputKind(entry), time: entry.time ?? 0};
+      const activityId = entry.activityId;
+      if (activityId && !store.activities.get(session, activityId)) {
+        const round = savedRounds.get(activityId), checkpoint = checkpointById.get(activityId);
+        const savedModel = savedModelById.get(activityId);
+        const status = round?.status ?? checkpoint?.status ?? 'completed';
+        const bounds = activityBounds.get(activityId);
+        const startedAt = bounds?.first ?? (checkpoint?.time || undefined);
+        const finishedAt = ['completed', 'failed', 'cancelled'].includes(status) ? (bounds?.last ?? (checkpoint?.time || undefined)) : undefined;
+        store.activities.create({sessionId: session, activityId, ownerId: entry.ownerId, kind: isDirector(entry.ownerId) ? 'director' : 'actor',
+          title: checkpoint?.taskTitle ?? (entry.text.slice(0, 80) || entry.ownerId), status,
+          stage: round ? ({completed: 'Completed', failed: 'Failed', cancelled: 'Interrupted'}[round.status] ?? 'Completed')
+            : checkpoint ? checkpoint.status === 'completed' ? 'Completed' : checkpoint.status === 'failed' ? 'Failed' : 'Interrupted' : 'History',
+          detail: checkpoint?.error ? 'Failure reason: ' + checkpoint.error + '\n' + (round?.summary.report ?? '')
+            : round?.summary.report ?? (checkpoint ? 'Loaded checkpoint from a previous session' : 'Historical session record'),
+          inputKind: inputKind(checkpoint ?? entry),
+          ...(startedAt ? {startedAt} : {}),
+          ...(finishedAt ? {finishedAt} : {}),
+          ...(checkpoint?.taskTitle ? {taskTitle: checkpoint.taskTitle} : {}),
+          ...(round ? {summary: round.summary} : {}),
+          ...(checkpoint?.stopReason ? {stopReason: checkpoint.stopReason} : {}),
+          ...(checkpoint?.rootActivityId ? {rootActivityId: checkpoint.rootActivityId} : {}),
+          ...(checkpoint?.parentActivityId ? {parentActivityId: checkpoint.parentActivityId} : {}),
+          ...(checkpoint?.batchId ? {batchId: checkpoint.batchId} : {}),
+          ...(checkpoint?.after?.length ? {after: checkpoint.after} : {}),
+          ...(checkpoint?.resumeTaskId ? {resumeTaskId: checkpoint.resumeTaskId} : {}),
+          ...(checkpoint?.progress ? {progress: checkpoint.progress} : {}),
+          ...(checkpoint?.recovery ? {recovery: checkpoint.recovery} : {}),
+          ...(savedModel ? {taskModel: {initial: savedModel.initial, actual: savedModel.actual, inherited: savedModel.inherited,
+            switched: savedModel.switched, phase: savedModel.phase}} : {})});
+      }
+      if (entry.message?.role === 'assistant' && entry.message.memoryOnly) {
+        // A closing follow-up is never shown, except the synopsis it brought, which folds under the answer as it did live.
+        const {synopsis} = parseSynopsis(entry.message.text);
+        if (synopsis) store.message(session, entry.ownerId, 'assistant', synopsisBlock(synopsis), origin);
+        continue;
+      }
+      if (entry.message?.role === 'assistant' && entry.message.textToolCall) {
+        if (entry.message.reasoning) store.message(session, entry.ownerId, 'assistant', entry.message.reasoning, {...origin, kind: 'thinking'});
+        store.message(session, entry.ownerId, 'notice', TEXT_TOOL_CALL_NOTE, origin);
+        continue;
+      }
+      // Nothing runs after a restart: a step the ledger left open is closed here, whatever tool it belonged to. A tool record that
+      // carries its result finished the way the result says; one without a result was interrupted.
+      const step = entry.step ? settleStep(entry.step, entry.message?.role === 'tool' ? entry.message.isError ? 'failed' : 'completed' : 'cancelled', entry.step.runningSince ?? 0) : undefined;
+      if (entry.message?.role === 'assistant' && (entry.message.reasoning || step)) {
+        store.message(session, entry.ownerId, 'assistant', entry.message.reasoning ?? '', {...origin, kind: 'thinking', ...(step ? {step} : {})});
+      }
+      // The ledger text carries no `⏵` line; its `stage` field does. The restored message wears the line again, exactly like the live one, so the timeline shows the heading
+      // (a reply that was only that line kept its words as text and needs none).
+      const stage = entry.message?.role === 'assistant' && !entry.message.textToolCall ? entry.message.stage?.trim() : undefined;
+      const shown = stage && entry.text.trim() !== stage ? '⏵ ' + stage + (entry.text.trim() ? '\n' + entry.text : '') : entry.text;
+      if (shown) store.message(session, entry.ownerId, entry.role === 'tool' ? 'notice' : entry.role, entry.message?.role === 'tool' ? entry.message.name + '\n' + entry.text : entry.source === 'steered' && entry.role === 'user' ? steeredText(entry.text) : shown,
+        {...origin, ...(entry.role === 'tool' ? {kind: 'tool' as const, ...(step ? {step} : {})} : {})});
     }
-    if (entry.message?.role === 'assistant' && entry.message.memoryOnly) {
-      // A closing follow-up is never shown, except the synopsis it brought, which folds under the answer as it did live.
-      const {synopsis} = parseSynopsis(entry.message.text);
-      if (synopsis) store.message(session, entry.ownerId, 'assistant', synopsisBlock(synopsis), origin);
-      continue;
+    for (const task of checkpoints) {
+      if (store.activities.get(session, task.activityId) || restoring.has(task.activityId)) continue;
+      store.activities.create({sessionId: session, activityId: task.activityId, ownerId: task.ownerId,
+        kind: isDirector(task.ownerId) ? 'director' : 'actor', title: task.taskTitle ?? task.prompt.slice(0, 80),
+        status: task.status, stage: task.status === 'cancelled' ? 'Interrupted' : 'Checkpoint loaded',
+        detail: task.error ? 'Failure reason: ' + task.error : 'Loaded checkpoint from a previous session',
+        inputKind: inputKind(task),
+        ...(task.time ? {startedAt: task.time} : {}),
+        ...(['completed', 'failed', 'cancelled'].includes(task.status) && task.time ? {finishedAt: task.time} : {}),
+        ...(task.taskTitle ? {taskTitle: task.taskTitle} : {}),
+        ...(task.parentActivityId ? {parentActivityId: task.parentActivityId} : {}), ...(task.batchId ? {batchId: task.batchId} : {}),
+        ...(task.progress ? {progress: task.progress} : {}), ...(task.recovery ? {recovery: task.recovery} : {}),
+        ...(task.resumeTaskId ? {resumeTaskId: task.resumeTaskId} : {}),
+        ...(task.rootActivityId ? {rootActivityId: task.rootActivityId} : {})});
+      store.message(session, task.ownerId, 'user', task.prompt, {activityId: task.activityId, source: task.source,
+        inputKind: inputKind(task), time: task.time});
     }
-    if (entry.message?.role === 'assistant' && entry.message.textToolCall) {
-      if (entry.message.reasoning) store.message(session, entry.ownerId, 'assistant', entry.message.reasoning, {...origin, kind: 'thinking'});
-      store.message(session, entry.ownerId, 'notice', TEXT_TOOL_CALL_NOTE, origin);
-      continue;
-    }
-    // Nothing runs after a restart: a step the ledger left open is closed here, whatever tool it belonged to. A tool record that
-    // carries its result finished the way the result says; one without a result was interrupted.
-    const step = entry.step ? settleStep(entry.step, entry.message?.role === 'tool' ? entry.message.isError ? 'failed' : 'completed' : 'cancelled', entry.step.runningSince ?? 0) : undefined;
-    if (entry.message?.role === 'assistant' && (entry.message.reasoning || step)) {
-      store.message(session, entry.ownerId, 'assistant', entry.message.reasoning ?? '', {...origin, kind: 'thinking', ...(step ? {step} : {})});
-    }
-    // The ledger text carries no `⏵` line; its `stage` field does. The restored message wears the line again, exactly like the live one, so the timeline shows the heading
-    // (a reply that was only that line kept its words as text and needs none).
-    const stage = entry.message?.role === 'assistant' && !entry.message.textToolCall ? entry.message.stage?.trim() : undefined;
-    const shown = stage && entry.text.trim() !== stage ? '⏵ ' + stage + (entry.text.trim() ? '\n' + entry.text : '') : entry.text;
-    if (shown) store.message(session, entry.ownerId, entry.role === 'tool' ? 'notice' : entry.role, entry.message?.role === 'tool' ? entry.message.name + '\n' + entry.text : entry.source === 'steered' && entry.role === 'user' ? steeredText(entry.text) : shown,
-      {...origin, ...(entry.role === 'tool' ? {kind: 'tool' as const, ...(step ? {step} : {})} : {})});
-  }
-  for (const task of checkpoints) {
-    if (store.activities.get(session, task.activityId) || restoring.has(task.activityId)) continue;
-    store.activities.create({sessionId: session, activityId: task.activityId, ownerId: task.ownerId,
-      kind: isDirector(task.ownerId) ? 'director' : 'actor', title: task.taskTitle ?? task.prompt.slice(0, 80),
-      status: task.status, stage: task.status === 'cancelled' ? 'Interrupted' : 'Checkpoint loaded',
-      detail: task.error ? 'Failure reason: ' + task.error : 'Loaded checkpoint from a previous session',
-      inputKind: inputKind(task),
-      ...(task.time ? {startedAt: task.time} : {}),
-      ...(['completed', 'failed', 'cancelled'].includes(task.status) && task.time ? {finishedAt: task.time} : {}),
-      ...(task.taskTitle ? {taskTitle: task.taskTitle} : {}),
-      ...(task.parentActivityId ? {parentActivityId: task.parentActivityId} : {}), ...(task.batchId ? {batchId: task.batchId} : {}),
-      ...(task.progress ? {progress: task.progress} : {}), ...(task.recovery ? {recovery: task.recovery} : {}),
-      ...(task.resumeTaskId ? {resumeTaskId: task.resumeTaskId} : {}),
-      ...(task.rootActivityId ? {rootActivityId: task.rootActivityId} : {})});
-    store.message(session, task.ownerId, 'user', task.prompt, {activityId: task.activityId, source: task.source,
-      inputKind: inputKind(task), time: task.time});
-  }
+  });
   // A resumed session starts from folded ledgers: every owner gets one ensemble record with its next request if work is still open for it.
   for (const owner of owners) actorServices.recordDueFor(owner);
   const dependencies = restartDependencies(plan.restore, checkpoints);

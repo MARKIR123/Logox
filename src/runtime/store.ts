@@ -18,6 +18,8 @@ export class RuntimeStore {
   private snapshot: RuntimeSnapshot = immutable({revision: 0, pending: [], activities: [], interactions: [], messages: []});
   private publishTimer: ReturnType<typeof setTimeout> | undefined;
   private _structureRevision = 0;
+  private batchDepth = 0;
+  private batchDirty = false;
 
   readonly activities = new Activities(() => this.publish(), (sessionId, activityId, status) => this.settleActivitySteps(sessionId, activityId, status));
   readonly interactions = new Interactions(() => this.publish());
@@ -38,6 +40,20 @@ export class RuntimeStore {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   };
+
+  /** Runs bulk mutations (such as session replay) and publishes one snapshot when the outermost batch exits. */
+  batch<T>(fn: () => T): T {
+    this.batchDepth++;
+    try {
+      return fn();
+    } finally {
+      this.batchDepth--;
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.publish();
+      }
+    }
+  }
 
   flush(): void {
     const hadTimer = this.publishTimer !== undefined;
@@ -173,18 +189,23 @@ export class RuntimeStore {
     return true;
   }
   private publish(): void {
+    if (this.batchDepth > 0) {
+      this.batchDirty = true;
+      return;
+    }
     if (this.publishTimer) {
       clearTimeout(this.publishTimer);
       this.publishTimer = undefined;
     }
     this.applyPendingAppends();
     this._structureRevision++;
-    this.snapshot = immutable({
+    // Every element in messages, activities, interactions, and pending is already deep-frozen via immutable() on insertion.
+    this.snapshot = Object.freeze({
       revision: this.snapshot.revision + 1,
       pending: this.pending,
-      activities: [...this.activities.list()],
-      interactions: [...this.interactions.list()],
-      messages: [...this.messages],
+      activities: Object.freeze([...this.activities.list()]),
+      interactions: Object.freeze([...this.interactions.list()]),
+      messages: Object.freeze([...this.messages]),
     });
     for (const listener of this.listeners) listener();
   }

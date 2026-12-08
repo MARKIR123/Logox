@@ -128,9 +128,19 @@ export class SessionManager {
   async hasContent(id: string): Promise<boolean> {if (await this.trash.isDeleted(id)) return false; return this.submitted(id, await this.journals());}
   async recent(): Promise<string | undefined> {
     const id = (await readOptional(join(this.directory, 'last-session')))?.trim();
+    if (id && !await this.trash.isDeleted(id)) {
+      try {
+        await this.info(id);
+      } catch {
+        return id;
+      }
+      // Fast path: if this session already has saved task checkpoints (or a corrupt task record), it is confirmed submitted without scanning every other ledger on disk.
+      const journal = new Journal(join(this.directory, 'sessions'));
+      try {if ((await journal.tasks(id)).length) return id;}
+      catch {return id;}
+    }
     const {sessions} = await this.list();
     if (id && !await this.trash.isDeleted(id)) {
-      try {await this.info(id);} catch {return id;}
       if (sessions.some(info => info.id === id) || await this.hasContent(id)) return id;
     }
     return sessions[0]?.id;

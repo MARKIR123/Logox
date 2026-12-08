@@ -10,7 +10,11 @@ export class SystemHistory {
   private tail: Promise<void> = Promise.resolve();
   constructor(private readonly sessionId: string, private readonly store: RuntimeStore,
     private readonly journal: Journal, private readonly isPersistent: () => boolean) {}
-  async restore(): Promise<void> {for (const event of await this.journal.systemEvents(this.sessionId)) this.store.system(event, true);}
+  async restore(): Promise<void> {
+    const events = await this.journal.systemEvents(this.sessionId);
+    if (!events.length) return;
+    this.store.batch(() => {for (const event of events) this.store.system(event, true);});
+  }
   emit(text: string, kind: SystemEvent['kind'] = 'command_result', ownerId = DIRECTOR_ID, activityId?: string, persist = true,
     options?: {presentation?: SystemPresentation; title?: string; diagnostic?: string}): void {
     const event: SystemEvent = {version: 1, id: randomUUID(), sessionId: this.sessionId, ownerId, kind, text,

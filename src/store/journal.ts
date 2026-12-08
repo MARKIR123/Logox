@@ -1,5 +1,5 @@
 import {isDirector} from '../runtime/director-id.js';
-import {appendFile, mkdir, readFile} from 'node:fs/promises';
+import {appendFile, mkdir, readFile, stat} from 'node:fs/promises';
 import {stripNarration} from '../runtime/narration.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
@@ -77,6 +77,7 @@ export interface HistoryStore {
 }
 export class Journal implements HistoryStore {
   private readonly lineMaps = new Map<string, number[]>();
+  private readonly validatedFiles = new Map<string, {size: number; mtimeMs: number}>();
   private checkpointTail: Promise<void> = Promise.resolve();
   private systemTail: Promise<void> = Promise.resolve();
   constructor(private readonly directory: string) {}
@@ -316,8 +317,25 @@ export class Journal implements HistoryStore {
   async append(raw: HistoryEntry): Promise<void> {
     const entry = entrySchema.parse({...raw, time: raw.time ?? Date.now()});
     await mkdir(this.directory, {recursive: true});
-    await this.loadRaw(entry.sessionId, entry.ownerId);
-    await appendFile(this.path(entry.sessionId, entry.ownerId), JSON.stringify(entry) + '\n', 'utf8');
+    const file = this.path(entry.sessionId, entry.ownerId);
+    const cached = this.validatedFiles.get(file);
+    let needsValidation = true;
+    try {
+      const info = await stat(file);
+      if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) needsValidation = false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') needsValidation = false;
+      else throw error;
+    }
+    if (needsValidation) await this.loadRaw(entry.sessionId, entry.ownerId);
+    const line = JSON.stringify(entry) + '\n';
+    await appendFile(file, line, 'utf8');
+    try {
+      const after = await stat(file);
+      this.validatedFiles.set(file, {size: after.size, mtimeMs: after.mtimeMs});
+    } catch {
+      this.validatedFiles.delete(file);
+    }
     try {
       const directorOwned = isDirector(entry.ownerId);
       const treeDir = directorOwned
@@ -327,7 +345,7 @@ export class Journal implements HistoryStore {
       const treeFile = directorOwned
         ? join(treeDir, 'director.jsonl')
         : join(treeDir, `${entry.ownerId}.jsonl`);
-      await appendFile(treeFile, JSON.stringify(entry) + '\n', 'utf8');
+      await appendFile(treeFile, line, 'utf8');
     } catch {}
   }
   private async read(file: string): Promise<string | undefined> {
