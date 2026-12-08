@@ -16,8 +16,6 @@ function readPackageVersion(): string {
 }
 
 async function main(): Promise<void> {
-  // Default to React production builds in CLI runs unless the caller explicitly chose NODE_ENV.
-  if (!process.env.NODE_ENV) process.env.NODE_ENV = 'production';
   try {
     process.loadEnvFile?.();
   } catch (error) {
