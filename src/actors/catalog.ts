@@ -12,18 +12,25 @@ import {refreshShippedCompression} from './compression-migration.js';
 export interface ActorIssue {readonly path: string; readonly reason: string}
 export interface ActorSnapshot {readonly definitions: readonly ActorDefinition[]; readonly issues: readonly ActorIssue[]; readonly revision: number}
 export interface ActorCatalogOptions {home?: string}
-export async function assertActorPath(path: string): Promise<void> {
+export async function assertActorPath(path: string, checked?: Set<string>): Promise<void> {
   let current = resolve(path);
   if (current.split(/[\\/]/).some(part => part.toLowerCase() === 'legacy')) throw new Error('legacy paths are not loaded');
+  const newlyVerified: string[] = [];
   for (;;) {
-    try {if ((await lstat(current)).isSymbolicLink()) throw new Error('Actor paths must not be symbolic links');}
-    catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;}
+    if (checked?.has(current)) break;
+    try {
+      if ((await lstat(current)).isSymbolicLink()) throw new Error('Actor paths must not be symbolic links');
+      newlyVerified.push(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
     const parent = dirname(current); if (parent === current) break; current = parent;
   }
+  if (checked) for (const dir of newlyVerified) checked.add(dir);
 }
-async function readOptionalProfile(path: string): Promise<Buffer | undefined> {
+async function readOptionalProfile(path: string, checked?: Set<string>): Promise<Buffer | undefined> {
   try {
-    await assertActorPath(path);
+    await assertActorPath(path, checked);
     const stat = await lstat(path);
     if (!stat.isFile() || stat.size > 64 * 1024) throw new Error('Invalid profile file or exceeds 64 KiB: ' + path);
     return await readFile(path);
@@ -52,29 +59,30 @@ export class ActorCatalog {
       join(home, '.logox', 'actors'),
       join(this.cwd, '.logox', 'actors'),
     ];
-    for (const directory of [...new Set(directories)]) {
+    const checkedPaths = new Set<string>();
+    const loadDirectory = async (directory: string): Promise<Array<{actor?: ActorDefinition; issue?: ActorIssue}>> => {
       try {
-        await assertActorPath(directory);
+        await assertActorPath(directory, checkedPaths);
         const entries = await readdir(directory, {withFileTypes: true});
         if (entries.length > 256) throw new Error('Actor directory has more than 256 entries');
-        for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+        const sorted = entries.sort((a, b) => a.name.localeCompare(b.name));
+        return await Promise.all(sorted.map(async (entry): Promise<{actor?: ActorDefinition; issue?: ActorIssue}> => {
           if (entry.isFile() && entry.name.endsWith('.md')) {
             const path = join(directory, entry.name);
             try {
-              await assertActorPath(path);
+              await assertActorPath(path, checkedPaths);
               const stat = await lstat(path);
               if (!stat.isFile() || stat.size > 64 * 1024) throw new Error('Not a regular file or exceeds 64 KiB');
               const actor = parseActor(new TextDecoder('utf-8', {fatal: true}).decode(await readFile(path)));
               if (basename(path, '.md') !== actor.id) throw new Error('File name must match the actor id');
-              definitions.set(actor.id, definitions.has(actor.id) ? mergeActorPromptLayer(definitions.get(actor.id)!, actor) : actor);
-            } catch (error) {issues.push({path, reason: error instanceof Error ? error.message : 'Load failed'});}
-            continue;
+              return {actor};
+            } catch (error) {return {issue: {path, reason: error instanceof Error ? error.message : 'Load failed'}};}
           }
           if (entry.isDirectory()) {
-            if (entry.name.startsWith('.')) continue;
+            if (entry.name.startsWith('.')) return {};
             const actorDir = join(directory, entry.name);
             try {
-              await assertActorPath(actorDir);
+              await assertActorPath(actorDir, checkedPaths);
               let configPath = join(actorDir, 'config.yaml');
               let configRaw: Buffer | undefined;
               try {
@@ -84,23 +92,25 @@ export class ActorCatalog {
                   configPath = join(actorDir, 'config.yml');
                   try {configRaw = await readFile(configPath);}
                   catch (e2) {
-                    if ((e2 as NodeJS.ErrnoException).code === 'ENOENT') continue;
+                    if ((e2 as NodeJS.ErrnoException).code === 'ENOENT') return {};
                     throw e2;
                   }
                 } else throw e;
               }
-              await assertActorPath(configPath);
-              if ((await lstat(configPath)).size > 64 * 1024) throw new Error('config.yaml exceeds 64 KiB');
+              await assertActorPath(configPath, checkedPaths);
               const personaPath = join(actorDir, 'persona.md');
-              await assertActorPath(personaPath);
-              const personaStat = await lstat(personaPath);
+              const compressionPath = join(actorDir, 'compression.md');
+              const [configStat, , personaStat, compressionRaw, executionRaw, collaborationRaw] = await Promise.all([
+                lstat(configPath),
+                assertActorPath(personaPath, checkedPaths),
+                lstat(personaPath),
+                readOptionalProfile(compressionPath, checkedPaths),
+                readOptionalProfile(join(actorDir, 'execution.md'), checkedPaths),
+                readOptionalProfile(join(actorDir, 'collaboration.md'), checkedPaths),
+              ]);
+              if (configStat.size > 64 * 1024) throw new Error('config.yaml exceeds 64 KiB');
               if (!personaStat.isFile() || personaStat.size > 64 * 1024) throw new Error('persona.md is missing or exceeds 64 KiB');
               const personaRaw = await readFile(personaPath);
-              const compressionPath = join(actorDir, 'compression.md');
-              const [compressionRaw, executionRaw, collaborationRaw] = await Promise.all([
-                readOptionalProfile(compressionPath), readOptionalProfile(join(actorDir, 'execution.md')),
-                readOptionalProfile(join(actorDir, 'collaboration.md')),
-              ]);
               const decoder = new TextDecoder('utf-8', {fatal: true});
               const config = decoder.decode(configRaw);
               const persona = decoder.decode(personaRaw);
@@ -110,19 +120,33 @@ export class ActorCatalog {
               let actor = parseActorProfile({config, persona, compression, execution, collaboration});
               if (entry.name !== actor.id) throw new Error('Directory name must match the actor id');
               if (compression !== undefined) {
-                await refreshShippedCompression(compressionPath, actor.id, compression);
-                await assertActorPath(compressionPath);
-                try {compression = decoder.decode(await readFile(compressionPath));}
-                catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; compression = undefined;}
-                actor = parseActorProfile({config, persona, compression, execution, collaboration});
+                const outcome = await refreshShippedCompression(compressionPath, actor.id, compression);
+                if (outcome === 'updated') {
+                  await assertActorPath(compressionPath);
+                  try {compression = decoder.decode(await readFile(compressionPath));}
+                  catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; compression = undefined;}
+                  actor = parseActorProfile({config, persona, compression, execution, collaboration});
+                }
               }
-              definitions.set(actor.id, definitions.has(actor.id) ? mergeActorPromptLayer(definitions.get(actor.id)!, actor) : actor);
+              return {actor};
             } catch (error) {
-              issues.push({path: actorDir, reason: error instanceof Error ? error.message : 'Load failed'});
+              return {issue: {path: actorDir, reason: error instanceof Error ? error.message : 'Load failed'}};
             }
           }
-        }
-      } catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') issues.push({path: directory, reason: error instanceof Error ? error.message : 'Scan failed'});}
+          return {};
+        }));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return [{issue: {path: directory, reason: error instanceof Error ? error.message : 'Scan failed'}}];
+        return [];
+      }
+    };
+    const uniqueDirs = [...new Set(directories)];
+    const dirResults = await Promise.all(uniqueDirs.map(loadDirectory));
+    for (const results of dirResults) {
+      for (const item of results) {
+        if (item.issue) issues.push(item.issue);
+        else if (item.actor) definitions.set(item.actor.id, definitions.has(item.actor.id) ? mergeActorPromptLayer(definitions.get(item.actor.id)!, item.actor) : item.actor);
+      }
     }
     const userModels = this.modelStorage.loadSync();
     for (const [id, model] of Object.entries(userModels)) {

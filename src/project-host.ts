@@ -90,17 +90,11 @@ export class ProjectHost {
       const migration = await migrateOpenAiAccount({auth, customStorage, home, project: cwd, dataDir: dataMigration.dataDir}).catch(() => undefined);
       const config = options.config ?? await loadConfig(cwd, {}, options.env ?? process.env, options.resourceOptions?.home, options.resourceOptions?.boundary);
       const providers = registry = new ProviderRegistry(config, options.env ?? process.env, options.fetcher, auth, customStorage);
-      await providers.syncCustom();
-      if (migration?.status === 'migrated' && providers.selection().provider === 'openai') providers.select('openai-auth', config.provider.model);
       const journal = new Journal(join(manager.directory, 'sessions'));
       const actors = new ActorCatalog(cwd, options.resourceOptions?.home ? {home} : {});
-      // Both are project files; load them even when the first session starts before a profile exists.
-      await (options.resourceOptions?.home && resolve(home) !== resolve(homedir()) ? seedActorProfiles(home) : assertActorProfiles(home));
-      await actors.load();
       const preferences = new StateFile(join(manager.directory, 'model-preferences.json'), preferenceSchema);
       const permissions = new PermissionEngine(cwd, config.permissions.mode, join(dataMigration.dataDir, 'permissions.json'),
         join(home, '.logox', 'user-permissions.json'), join(home, '.logox', 'permission-mode.json'));
-      await permissions.load();
       const notices: string[] = [...dataMigration.notices];
       if (migration?.notice) notices.push(migration.notice);
       const ledger = usage = new UsageLedger(join(manager.directory, 'usage'), text => host?.noticeSink(text) ?? notices.push(text));
@@ -123,11 +117,20 @@ export class ProjectHost {
       projectExtensions.resources.usage = skills => skillUsage.entriesFor(skills);
       const statusbar = new StatusbarPreferences(options.statusbarPath ?? join(home, '.logox', 'statusbar.json'));
       let statusbarIssue: string | undefined;
-      try {await statusbar.load();} catch (error) {statusbarIssue = error instanceof Error ? error.message : 'Could not read statusbar preferences; using default layout.';}
       // User-wide preferences are read once for the project; each session copies the profile name into its own state.
       const ui = loadUiPreferences(home, config);
       const profile = loadUserName(home).catch(() => undefined);
-      if (!options.extensions) await projectExtensions.initialize();
+      await Promise.all([
+        providers.syncCustom().then(() => {
+          if (migration?.status === 'migrated' && providers.selection().provider === 'openai') providers.select('openai-auth', config.provider.model);
+        }),
+        // Both are project files; load them even when the first session starts before a profile exists.
+        (options.resourceOptions?.home && resolve(home) !== resolve(homedir()) ? seedActorProfiles(home) : assertActorProfiles(home))
+          .then(() => actors.load()),
+        permissions.load(),
+        statusbar.load().catch(error => {statusbarIssue = error instanceof Error ? error.message : 'Could not read statusbar preferences; using default layout.';}),
+        options.extensions ? Promise.resolve() : projectExtensions.initialize(),
+      ]);
       host = new ProjectHost(options, factory, cwd, manager, dataMigration.dataDir, config, providers, journal, actors, preferences, permissions, ledger,
         projectExtensions, tools, statusbar, ui, profile, statusbarIssue ? [...notices, statusbarIssue] : notices, options.extensions === undefined, skillUsage);
       return host;

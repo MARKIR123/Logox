@@ -159,8 +159,6 @@ export async function createSessionApplication(options: SessionApplicationOption
       throw error;
     }
   };
-  await systems.restore();
-  if (!options.statusbar) try {await statusbar.load();} catch (error) {notice(error instanceof Error ? error.message : 'Could not read statusbar preferences; using default layout.', 'command_error');}
   const scratchpad = getScratchpadDir(cwd, session);
   void ensureScratchpadDir(cwd, session);
   permissions.setScratchpadDir(scratchpad, session);
@@ -170,7 +168,15 @@ export async function createSessionApplication(options: SessionApplicationOption
   setUserLabel(undefined);
   const profileReady = (options.profile ?? loadUserName(homeDir)).then(name => {state.userName = name; setUserLabel(name);});
   const toolRegistry = new ToolRegistry(cwd, homeDir);
-  await toolRegistry.reloadUserConfigs();
+  let statusbarLoadError: string | undefined;
+  await Promise.all([
+    systems.restore(),
+    toolRegistry.reloadUserConfigs(),
+    options.statusbar ? Promise.resolve() : statusbar.load().catch(error => {
+      statusbarLoadError = error instanceof Error ? error.message : 'Could not read statusbar preferences; using default layout.';
+    }),
+  ]);
+  if (statusbarLoadError) notice(statusbarLoadError, 'command_error');
   tools.setRegistry(toolRegistry, session);
   tools.setActivityProbe(() => store.getSnapshot().activities, session);
   const modelPool = new ModelPool(registry, join(homeDir, '.logox', 'models-store.json'));

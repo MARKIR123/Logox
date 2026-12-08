@@ -25,38 +25,41 @@ async function exists(path: string): Promise<boolean> {
 }
 
 async function assertProfile(directory: string): Promise<void> {
-  for (const file of ['config.yaml', 'persona.md']) {
-    if (!await exists(join(directory, file))) throw new Error('Missing actor profile file: ' + join(directory, file));
-  }
+  const results = await Promise.all(['config.yaml', 'persona.md'].map(async file => ({file, ok: await exists(join(directory, file))})));
+  const missing = results.find(item => !item.ok);
+  if (missing) throw new Error('Missing actor profile file: ' + join(directory, missing.file));
 }
 
 /** Copies shipped profiles into a user directory, never overwriting existing files. */
 export async function seedActorProfiles(home = homedir(), options: {force?: boolean} = {}): Promise<string[]> {
   const source = packagedProfilesDir();
   const target = join(home, '.logox', 'actors');
-  const installed: string[] = [];
-  for (const id of BUILTIN_ACTOR_IDS) {
-    const from = join(source, id), to = join(target, id);
-    if (!options.force && await exists(to)) continue;
-    if (options.force) await rm(to, {recursive: true, force: true});
-    await mkdir(target, {recursive: true});
-    await cp(from, to, {recursive: true});
-    installed.push(id);
-  }
-  return installed;
+  const checks = await Promise.all(BUILTIN_ACTOR_IDS.map(async id => {
+    const to = join(target, id);
+    return {id, from: join(source, id), to, skip: !options.force && await exists(to)};
+  }));
+  const toInstall = checks.filter(item => !item.skip);
+  if (!toInstall.length) return [];
+  await mkdir(target, {recursive: true});
+  await Promise.all(toInstall.map(async item => {
+    if (options.force) await rm(item.to, {recursive: true, force: true});
+    await cp(item.from, item.to, {recursive: true});
+  }));
+  return toInstall.map(item => item.id);
 }
 
 /** Throws with an actionable message when the installed profile set is incomplete. */
 export async function assertActorProfiles(home = homedir()): Promise<void> {
   const target = join(home, '.logox', 'actors');
-  const missing: string[] = [];
-  for (const id of BUILTIN_ACTOR_IDS) {
+  const results = await Promise.all(BUILTIN_ACTOR_IDS.map(async id => {
     try {
       await assertProfile(join(target, id));
+      return undefined;
     } catch {
-      missing.push(id);
+      return id;
     }
-  }
+  }));
+  const missing = results.filter((id): id is (typeof BUILTIN_ACTOR_IDS)[number] => id !== undefined);
   if (missing.length) {
     throw new Error('LOGOX actor profiles are missing or incomplete in ' + target + ' (missing: ' + missing.join(', ') +
       '). Run `logox --install-profiles` after installing the package.');
