@@ -21,6 +21,9 @@ async function main(): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  // React production builds unless the caller chose NODE_ENV. Every React module must load after this line: this file holds no JSX, so no
+  // static `react/jsx-runtime` import pulls the development build in first (mixed builds leave the TUI without stdin and it exits at once).
+  if (!process.env.NODE_ENV) process.env.NODE_ENV = 'production';
 
   if (isHeadlessArgv(process.argv.slice(2))) {
     const {runHeadless} = await import('./headless.js');
@@ -114,7 +117,8 @@ async function main(): Promise<void> {
   }
   if (!process.stdout.isTTY || !process.stdin.isTTY) throw new Error('Interactive terminal required. Please run Logox inside Windows Terminal, iTerm2, Alacritty, or Ghostty.');
   if (values.session !== undefined && !values.session.trim()) throw new Error('--session requires a valid session ID');
-  const [{loadConfig}, {applyTheme}, {renderTerminal}, {win32InputModeWanted}] = await Promise.all([
+  const [{default: React}, {loadConfig}, {applyTheme}, {renderTerminal}, {win32InputModeWanted}] = await Promise.all([
+    import('react'),
     import('./config/config.js'),
     import('./tui/appearance/theme.js'),
     import('./tui/terminal/terminal.js'),
@@ -136,8 +140,9 @@ async function main(): Promise<void> {
   const registerInterrupt = (handler: () => void) => {interrupts.add(handler); return () => {interrupts.delete(handler);};};
   const {App} = demo ? (uiModules as typeof import('./tui/app.js')) : {App: undefined!};
   const {ApplicationStage} = demo ? {ApplicationStage: undefined!} : (uiModules as typeof import('./tui/application.js'));
-  const instance = renderTerminal(demo ? <App store={demo.store} sessionId={values.session ?? 'demo'} demoScene scenario={demo.scenario}
-    onSubmit={demo.submit} onDraft={demo.noteDraft} onCancel={demo.cancel} onClose={demo.close} registerInterrupt={registerInterrupt}/> : <ApplicationStage application={application!} registerInterrupt={registerInterrupt}/>, {
+  const {createElement} = React; // the CommonJS default export: a bundled dynamic import exposes no named exports
+  const instance = renderTerminal(demo ? createElement(App, {store: demo.store, sessionId: values.session ?? 'demo', demoScene: true, scenario: demo.scenario,
+    onSubmit: demo.submit, onDraft: demo.noteDraft, onCancel: demo.cancel, onClose: demo.close, registerInterrupt}) : createElement(ApplicationStage, {application: application!, registerInterrupt}), {
     alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false,
     // Shift+Enter needs a terminal that reports modifiers on Enter: the kitty protocol where the terminal answers its query, win32 input records on Windows (`useTerminalInput`).
     ...(win32InputModeWanted() ? {} : {kittyKeyboard: {mode: 'auto' as const, flags: ['disambiguateEscapeCodes' as const]}}),
