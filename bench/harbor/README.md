@@ -32,7 +32,7 @@ python3 bench/harbor/follow.py
 python3 bench/harbor/audit.py ~/logox-bench/jobs/tb21/
 ```
 
-环境变量：`LOGOX_RECORD=1`（给 `harbor run` 加 `--record`，见下）、`DEEPSEEK_API_KEY`（未设置时从 `~/.bashrc` 读取）、`LOGOX_MODEL`（默认 `deepseek/deepseek-flash`）、`LOGOX_THINKING`（默认 `auto`，即开启思考、强度用服务端默认值）、`LOGOX_BENCH_DIR`（默认 `~/logox-bench`）。
+环境变量：`LOGOX_RECORD=1`（给 `harbor run` 加 `--record`，见下）、`DEEPSEEK_API_KEY`（未设置时从 `~/.bashrc` 读取）、`LOGOX_MODEL`（默认 `deepseek/deepseek-flash`）、`LOGOX_THINKING`（默认 `low`，与 Harness Leaderboard 的 low 档对齐；`auto` 在 DeepSeek 上等于服务端默认的 high）、`LOGOX_BENCH_DIR`（默认 `~/logox-bench`）。
 
 ## 约定
 

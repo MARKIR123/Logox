@@ -86,7 +86,7 @@ exec /opt/logox/bin/node /opt/logox/lib/node_modules/@kurios/logox/dist/src/cli.
 
 
 class Logox(BaseInstalledAgent):
-    def __init__(self, *args, bundle: str | None = None, thinking: str = "auto",
+    def __init__(self, *args, bundle: str | None = None, thinking: str = "low",
                  permission_mode: str = "creative", skip_permissions: bool | str = True,
                  apt_repair: bool | str = True, **kwargs):
         super().__init__(*args, **kwargs)

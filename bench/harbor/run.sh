@@ -4,7 +4,7 @@
 #   bash bench/harbor/run.sh -d terminal-bench/terminal-bench-2-1 -l 5 -n 2 --job-name tb21
 # --job-name is required. LOGOX_RECORD=1 adds harbor's --record (workspace file changes; needs python3 in the task image).
 # Environment: DEEPSEEK_API_KEY (read from ~/.bashrc when unset), LOGOX_MODEL (default deepseek/deepseek-flash),
-# LOGOX_THINKING (default auto: thinking on, provider-default effort), LOGOX_BENCH_DIR (default ~/logox-bench).
+# LOGOX_THINKING (default low: the cheaper effort level the Harness Leaderboard also reports), LOGOX_BENCH_DIR (default ~/logox-bench).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${LOGOX_BENCH_DIR:-$HOME/logox-bench}
@@ -22,7 +22,7 @@ for arg in "$@"; do
 done
 [ -n "$JOB_NAME" ] || { echo "run.sh requires --job-name <name> (the run manifest is written to the job directory)" >&2; exit 1; }
 MODEL=${LOGOX_MODEL:-deepseek/deepseek-flash}
-THINKING=${LOGOX_THINKING:-auto}
+THINKING=${LOGOX_THINKING:-low}
 ARGS=(-a logox_agent:Logox -m "$MODEL"
   --ak "bundle=$WORK/logox-bundle.tar.gz" --ak "thinking=$THINKING"
   --skip-credential-checks -o "$WORK/jobs" -y "$@")
