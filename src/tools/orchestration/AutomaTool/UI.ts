@@ -5,7 +5,7 @@ import {stepElapsed} from '../../../runtime/steps.js';
 import type {ToolRenderContext, ToolUI} from '../../ui-types.js';
 import {palette} from '../../../tui/appearance/theme.js';
 import {SWARM_TIME_WIDTH, swarmElapsed} from '../../../tui/appearance/animation.js';
-import {clipLine} from '../../../tui/terminal/text.js';
+import {clipLine, patchRow} from '../../../tui/terminal/text.js';
 import {insetFrame, type SceneRow, type SceneSegment} from '../../../tui/timeline/scene.js';
 import {connect, seconds} from '../../../tui/timeline/group-row.js';
 import {messageToolCall, renderDefaultTool} from '../../../tui/timeline/tool-ui.js';
@@ -151,8 +151,8 @@ function renderSwarm(context: ToolRenderContext): void {
         for (let at = from; at < builder.rows.length; at++) {
           const row = builder.rows[at]!;
           const endCol = row.gutterCols + stringWidth(row.text.trimEnd());
-          builder.rows[at] = {...row, animation: {step: live, thinking: false, actorColor: palette.automa, frames: AUTOMA_ANIMATION_FRAMES},
-            hits: [{startCol: row.gutterCols, endCol, action: {kind: 'toggle_fold', foldId: message.id}}], hover: {foldId: message.id, startCol: row.gutterCols, endCol}} as SceneRow;
+          builder.rows[at] = patchRow(row, {animation: {step: live, thinking: false, actorColor: palette.automa, frames: AUTOMA_ANIMATION_FRAMES},
+            hits: [{startCol: row.gutterCols, endCol, action: {kind: 'toggle_fold', foldId: message.id}}], hover: {foldId: message.id, startCol: row.gutterCols, endCol}});
         }
         connect(builder.rows, from, indented.leftSegments.length - 1);
       });

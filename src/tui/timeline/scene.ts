@@ -4,7 +4,8 @@ import wrapAnsi from 'wrap-ansi';
 import {expandedTint, faintColor, quietRail, windowAccent} from '../appearance/colors.js';
 import {clipSegments} from './tool-card.js';
 import {palette} from '../appearance/theme.js';
-import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
+import {clipLine, displayWidth as stringWidth, patchRow, safeText} from '../terminal/text.js';
+export {patchRow};
 import {userLabel} from '../../config/user-profile.js';
 import {ownerColor, ownerHeader, ownerStyle, type ActorStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {cast} from '../../actors/ensemble.js';
@@ -432,14 +433,6 @@ class MarkdownSceneRow {
     );
     return Object.assign(copy, this, patch) as unknown as SceneRow;
   }
-}
-
-/** Copies a SceneRow with patched fields without triggering lazy prototype getters (`selectionCells`, `sourceCells`). */
-export function patchRow<T extends SceneRow>(row: T, patch: Partial<SceneRow>): T {
-  if (row instanceof FramedSceneRow || row instanceof MarkdownSceneRow) {
-    return row.withPatch(patch) as T;
-  }
-  return {...row, ...patch};
 }
 
 /** `surfaceColor` is the owner of the surface being drawn (Logox on the timeline, the actor in its own window); hover highlights use it. */
@@ -979,7 +972,7 @@ export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; titl
           const added = builder.rows[rowStart];
           if (added) {
             const textCols = stringWidth(added.text);
-            builder.rows[rowStart] = {...added, hits: [{startCol: added.gutterCols, endCol: added.gutterCols + textCols, action: linkAction}]};
+            builder.rows[rowStart] = patchRow(added, {hits: [{startCol: added.gutterCols, endCol: added.gutterCols + textCols, action: linkAction}]});
           }
           continue;
         }

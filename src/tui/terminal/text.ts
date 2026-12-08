@@ -64,3 +64,10 @@ export function clipLine(text: string, width: number): string {
   }
   return result;
 }
+
+/** Copies a row with patched fields without triggering lazy prototype getters (delegates to `.withPatch` when present). */
+export function patchRow<T extends object>(row: T, patch: Partial<T>): T {
+  const patchable = row as {withPatch?: (p: Partial<T>) => T};
+  if (typeof patchable.withPatch === 'function') return patchable.withPatch(patch);
+  return {...row, ...patch};
+}
