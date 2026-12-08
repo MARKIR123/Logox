@@ -16,6 +16,7 @@ import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import {settleStep} from '../runtime/contracts.js';
 import {inputKind} from '../runtime/provenance.js';
 import type {RuntimeStore} from '../runtime/store.js';
+import type {SystemEvent} from '../runtime/system-events.js';
 import type {Journal} from '../store/journal.js';
 import type {Notice} from './state.js';
 import {parseSynopsis, synopsisBlock} from '../context/synopsis.js';
@@ -50,6 +51,8 @@ export async function recoverCheckpoints(deps: RecoverDeps): Promise<RecoveredSe
 export interface ReplayDeps extends RecoveredSession {
   session: string; journal: Journal; store: RuntimeStore; ensemble: DynamicEnsemble; actors: ActorCatalog; actorServices: ActorServices;
   notice: Notice;
+  /** Preloaded `events.json` entries (if omitted, loaded from `journal.systemEvents(session)` and merged chronologically). */
+  systemEvents?: readonly SystemEvent[];
 }
 
 export async function replaySession(deps: ReplayDeps) {
@@ -65,23 +68,66 @@ export async function replaySession(deps: ReplayDeps) {
   }
   for (const task of plan.restore) task.status = 'paused';
   const restoring = new Set(plan.restore.map(task => task.activityId));
-  const restored = (await Promise.all(owners.map(async owner => {
-    const entries = await journal.load(session, owner);
-    try {for (const round of await journal.rounds(session, owner, entries)) savedRounds.set(round.activityId, round);}
-    catch {notice(`Could not load round summary for ${owner}; preserving raw messages.`);}
-    return entries;
-  }))).flat().sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+  const [ownerEntries, persistedEvents] = await Promise.all([
+    Promise.all(owners.map(async owner => {
+      const entries = await journal.load(session, owner);
+      try {for (const round of await journal.rounds(session, owner, entries)) savedRounds.set(round.activityId, round);}
+      catch {notice(`Could not load round summary for ${owner}; preserving raw messages.`);}
+      return entries;
+    })),
+    deps.systemEvents !== undefined ? Promise.resolve(deps.systemEvents) : journal.systemEvents(session),
+  ]);
+  const restored = ownerEntries.flat().sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
   const checkpointById = new Map(checkpoints.map(task => [task.activityId, task]));
   const savedModelById = new Map(savedModels.map(item => [item.activityId, item]));
   const activityBounds = new Map<string, {first: number; last: number}>();
+  const ledgerActivityIds = new Set<string>();
   for (const entry of restored) {
+    if (entry.role !== 'context' && entry.activityId) ledgerActivityIds.add(entry.activityId);
     if (!entry.activityId || !entry.time) continue;
     const prev = activityBounds.get(entry.activityId);
     if (!prev) activityBounds.set(entry.activityId, {first: entry.time, last: entry.time});
     else {if (entry.time < prev.first) prev.first = entry.time; if (entry.time > prev.last) prev.last = entry.time;}
   }
+  // Merge ledger records, checkpoint-only tasks, and persisted system events (`events.json`) into one chronological
+  // sequence so a mid-task actor system notice never lands ahead of earlier rounds and hoists its actor card to the top.
+  type RestoreItem =
+    | {readonly kind: 'ledger'; readonly time: number; readonly entry: (typeof restored)[number]}
+    | {readonly kind: 'checkpoint'; readonly time: number; readonly task: (typeof checkpoints)[number]}
+    | {readonly kind: 'system'; readonly time: number; readonly event: SystemEvent};
+  const timeline: RestoreItem[] = [
+    ...restored.map(entry => ({kind: 'ledger' as const, time: entry.time ?? 0, entry})),
+    ...checkpoints
+      .filter(task => !ledgerActivityIds.has(task.activityId) && !restoring.has(task.activityId))
+      .map(task => ({kind: 'checkpoint' as const, time: task.time ?? 0, task})),
+    ...persistedEvents.map(event => ({kind: 'system' as const, time: event.time ?? 0, event})),
+  ].sort((a, b) => a.time - b.time);
   store.batch(() => {
-    for (const entry of restored) {
+    for (const item of timeline) {
+      if (item.kind === 'system') {
+        store.system(item.event, true);
+        continue;
+      }
+      if (item.kind === 'checkpoint') {
+        const task = item.task;
+        if (store.activities.get(session, task.activityId) || restoring.has(task.activityId)) continue;
+        store.activities.create({sessionId: session, activityId: task.activityId, ownerId: task.ownerId,
+          kind: isDirector(task.ownerId) ? 'director' : 'actor', title: task.taskTitle ?? task.prompt.slice(0, 80),
+          status: task.status, stage: task.status === 'cancelled' ? 'Interrupted' : 'Checkpoint loaded',
+          detail: task.error ? 'Failure reason: ' + task.error : 'Loaded checkpoint from a previous session',
+          inputKind: inputKind(task),
+          ...(task.time ? {startedAt: task.time} : {}),
+          ...(['completed', 'failed', 'cancelled'].includes(task.status) && task.time ? {finishedAt: task.time} : {}),
+          ...(task.taskTitle ? {taskTitle: task.taskTitle} : {}),
+          ...(task.parentActivityId ? {parentActivityId: task.parentActivityId} : {}), ...(task.batchId ? {batchId: task.batchId} : {}),
+          ...(task.progress ? {progress: task.progress} : {}), ...(task.recovery ? {recovery: task.recovery} : {}),
+          ...(task.resumeTaskId ? {resumeTaskId: task.resumeTaskId} : {}),
+          ...(task.rootActivityId ? {rootActivityId: task.rootActivityId} : {})});
+        store.message(session, task.ownerId, 'user', task.prompt, {activityId: task.activityId, source: task.source,
+          inputKind: inputKind(task), time: task.time});
+        continue;
+      }
+      const entry = item.entry;
       if (entry.role === 'context') continue;
       const origin = {...(entry.activityId ? {activityId: entry.activityId} : {}), ...(entry.source ? {source: entry.source} : {}),
         inputKind: inputKind(entry), time: entry.time ?? 0};
@@ -138,23 +184,6 @@ export async function replaySession(deps: ReplayDeps) {
       const shown = stage && entry.text.trim() !== stage ? '⏵ ' + stage + (entry.text.trim() ? '\n' + entry.text : '') : entry.text;
       if (shown) store.message(session, entry.ownerId, entry.role === 'tool' ? 'notice' : entry.role, entry.message?.role === 'tool' ? entry.message.name + '\n' + entry.text : entry.source === 'steered' && entry.role === 'user' ? steeredText(entry.text) : shown,
         {...origin, ...(entry.role === 'tool' ? {kind: 'tool' as const, ...(step ? {step} : {})} : {})});
-    }
-    for (const task of checkpoints) {
-      if (store.activities.get(session, task.activityId) || restoring.has(task.activityId)) continue;
-      store.activities.create({sessionId: session, activityId: task.activityId, ownerId: task.ownerId,
-        kind: isDirector(task.ownerId) ? 'director' : 'actor', title: task.taskTitle ?? task.prompt.slice(0, 80),
-        status: task.status, stage: task.status === 'cancelled' ? 'Interrupted' : 'Checkpoint loaded',
-        detail: task.error ? 'Failure reason: ' + task.error : 'Loaded checkpoint from a previous session',
-        inputKind: inputKind(task),
-        ...(task.time ? {startedAt: task.time} : {}),
-        ...(['completed', 'failed', 'cancelled'].includes(task.status) && task.time ? {finishedAt: task.time} : {}),
-        ...(task.taskTitle ? {taskTitle: task.taskTitle} : {}),
-        ...(task.parentActivityId ? {parentActivityId: task.parentActivityId} : {}), ...(task.batchId ? {batchId: task.batchId} : {}),
-        ...(task.progress ? {progress: task.progress} : {}), ...(task.recovery ? {recovery: task.recovery} : {}),
-        ...(task.resumeTaskId ? {resumeTaskId: task.resumeTaskId} : {}),
-        ...(task.rootActivityId ? {rootActivityId: task.rootActivityId} : {})});
-      store.message(session, task.ownerId, 'user', task.prompt, {activityId: task.activityId, source: task.source,
-        inputKind: inputKind(task), time: task.time});
     }
   });
   // A resumed session starts from folded ledgers: every owner gets one ensemble record with its next request if work is still open for it.

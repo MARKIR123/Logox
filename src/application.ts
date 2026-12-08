@@ -169,14 +169,15 @@ export async function createSessionApplication(options: SessionApplicationOption
   const profileReady = (options.profile ?? loadUserName(homeDir)).then(name => {state.userName = name; setUserLabel(name);});
   const toolRegistry = new ToolRegistry(cwd, homeDir);
   let statusbarLoadError: string | undefined;
-  await Promise.all([
-    systems.restore(),
+  // Read persisted `events.json` in parallel with startup I/O, but defer replaying it into `store` until `replaySession()`
+  // merges it chronologically with the ledgers (otherwise mid-task actor notices prepend ahead of the user's first prompt).
+  const [systemEvents] = await Promise.all([
+    journal.systemEvents(session),
     toolRegistry.reloadUserConfigs(),
     options.statusbar ? Promise.resolve() : statusbar.load().catch(error => {
       statusbarLoadError = error instanceof Error ? error.message : 'Could not read statusbar preferences; using default layout.';
     }),
   ]);
-  if (statusbarLoadError) notice(statusbarLoadError, 'command_error');
   tools.setRegistry(toolRegistry, session);
   tools.setActivityProbe(() => store.getSnapshot().activities, session);
   const modelPool = new ModelPool(registry, join(homeDir, '.logox', 'models-store.json'));
@@ -448,7 +449,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   surfaces.subscribe(() => {
     if (!surfaces.getSnapshot()) state.activeCommandPage = '';
   });
-  const replayed = await replaySession({session, journal, store, ensemble, actors, actorServices, notice, ...recovered});
+  const replayed = await replaySession({session, journal, store, ensemble, actors, actorServices, notice, systemEvents, ...recovered});
   const notices = await createNotices({session, journal, notice});
   // A skill restored twice is one the person keeps needing: suggest pinning it (read notice; the same skill replaces its own notice).
   if (resources.curator) resources.curator.onRestored = ({skill, pinSuggested}) => {
@@ -461,6 +462,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     ? `${welcomeSelection.provider}/${welcomeSelection.model} · Type /help for assistance`
     : 'Welcome to Logox Ensemble! No model configured yet.\n\nQuick setup:\n  • Run /login to connect providers (DeepSeek, OpenAI, Anthropic, or local)\n  • Or add your API key to .env in your project\n  • Type /doctor to diagnose environment readiness';
   systems.emit(welcomeTitle + '\n' + welcomeBody, 'task_notice', DIRECTOR_ID, undefined, false, {presentation: 'welcome'});
+  if (statusbarLoadError) notice(statusbarLoadError, 'command_error');
   for (const issue of resources.snapshot().issues) notice('Resource failed to load: ' + issue.path + ' · ' + issue.reason, 'command_error');
   const terminal = new Set(checkpoints.filter(task => ['failed', 'cancelled'].includes(task.status)).map(task => task.activityId));
   const stopSystemUpdates = store.subscribe(() => {
