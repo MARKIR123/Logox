@@ -155,10 +155,13 @@ export function rowSelectionBounds(row: Row, rowIndex: number, selection: Select
   const {start, end} = normalizeSelection(selection);
   if (start.x === end.x && start.y === end.y) return null;
   if (rowIndex < start.y || rowIndex > end.y) return null;
+  const outerRail = railColumns(row);
+  // Selection lives strictly in the content column: neither the outer rail nor nested timeline rails/indents are selectable or copied.
+  const contentOffset = Math.max(0, row.gutterCols - outerRail);
   const rawStart = rowIndex === start.y ? start.x : 0;
   const rawEnd = rowIndex === end.y ? end.x + 1 : Infinity;
-  const startCol = Math.max(0, rawStart - railColumns(row));
-  const endCol = Math.max(0, rawEnd - railColumns(row));
+  const startCol = Math.max(contentOffset, rawStart - outerRail);
+  const endCol = Math.max(contentOffset, rawEnd - outerRail);
   return endCol > startCol ? [startCol, endCol] : null;
 }
 
@@ -178,11 +181,7 @@ export function extractSelection(rows: readonly Row[], selection: SelectionRange
     const bounds = rowSelectionBounds(row, y, selection);
     if (!bounds) continue;
     const inset = Math.max(0, row.gutterCols - railColumns(row));
-    let selected = sliceRowText(visibleText(row), bounds[0], Math.min(bounds[1], inset + stringWidth(row.text))).selected;
-    if (prevSoftWrap && prevRowIndex === y - 1) {
-      const inset = Math.max(0, row.gutterCols - railColumns(row));
-      if (bounds[0] === 0 && inset) selected = sliceRowText(selected, inset, Infinity).selected;
-    }
+    const selected = sliceRowText(visibleText(row), bounds[0], Math.min(bounds[1], inset + stringWidth(row.text))).selected;
     if (!hasPiece) {
       result = selected;
       hasPiece = true;

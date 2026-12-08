@@ -15,6 +15,8 @@ const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 const cellsCache = new WeakMap<Row, readonly ContentCell[]>();
 
 export function railColumns(row: Row): number {return row.gutterCols > 0 ? 2 : 0;}
+/** Total non-copyable gutter width (outer rail plus every nested timeline rail and card indent). */
+export function contentColumns(row: Row): number {return Math.max(0, row.gutterCols);}
 export function visibleText(row: Row): string {return row.displayText ?? row.text;}
 
 export function cells(row: Row): readonly ContentCell[] {

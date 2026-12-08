@@ -83,7 +83,7 @@ test('窄屏保留完整任务与状态；嵌套正文复制只过滤左侧轨�
     const descriptionRows = rows.filter(row => row.messageId === 'main-aletheia-reads-body-0');
     assert.ok(descriptionRows.every(row => row.gutterCols >= 4));
     const copied = extractSelection(descriptionRows, {anchor: {x: 0, y: 0}, focus: {x: width, y: descriptionRows.length - 1}});
-    assert.equal(copied, ' '.repeat(descriptionRows[0]!.gutterCols - 2) + 'src/pages/index.tsx:18             hero title, tag group and button share one weight; focus is scattered');
+    assert.equal(copied, 'src/pages/index.tsx:18             hero title, tag group and button share one weight; focus is scattered');
     const status = rows.filter(row => row.messageId.startsWith('dispatch-1')).map(row => row.text).join('');
     assert.ok(status.includes('Task received'));
   }

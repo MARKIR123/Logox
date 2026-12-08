@@ -172,7 +172,8 @@ function appendQuestionInteraction(builder: RowBuilder, state: DemoSceneState, r
 }
 
 export function buildDemoSceneRows(state: DemoSceneState, width: number, hoveredFoldId: string | null = null): readonly SceneRow[] {
-  const builder = createBuilder(width, hoveredFoldId);
+  const surface = state.view === 'logox' ? palette.accent : demoRoles[state.view].color;
+  const builder = createBuilder(width, hoveredFoldId, undefined, surface);
   if (state.view !== 'logox') {
     return buildActorHistoryRows(builder, state, state.view);
   }
@@ -396,7 +397,7 @@ function buildActorHistoryRows(
 
   if (owner === 'kalon') {
     builder.pushTurnHeader('kalon-prev-dir-turn', 'logox', `→ ${role.name}`, 'Previous round · 10:02');
-    builder.pushProse('kalon-prev-dir', 'Start with a read-only check of the homepage colors and information hierarchy to see where the template feel comes from.', palette.accent, 'body');
+    builder.pushProse('kalon-prev-dir', 'Start with a read-only check of the homepage colors and information hierarchy to see where the template feel comes from.', actorRail, 'body');
     builder.pushBlank();
 
     builder.pushTurnHeader('kalon-prev-turn', 'kalon', 'Aesthete', '10:03');
@@ -435,11 +436,11 @@ function buildActorHistoryRows(
     builder.pushBlank();
 
     builder.pushTurnHeader('kalon-curr-dir-turn', 'logox', `→ ${role.name}`, 'Current round');
-    builder.pushProse('kalon-curr-dir', "Techne is restructuring based on Aletheia's coordinates. For this round, please finish typography, color and whitespace once his skeleton is settled.", palette.accent, 'body');
+    builder.pushProse('kalon-curr-dir', "Techne is restructuring based on Aletheia's coordinates. For this round, please finish typography, color and whitespace once his skeleton is settled.", actorRail, 'body');
     builder.pushBlank();
   } else if (owner === 'aletheia') {
     builder.pushTurnHeader('aletheia-dir-turn', 'logox', `→ ${role.name}`, 'Current round');
-    builder.pushProse('aletheia-dir', 'Pin down the hierarchy problems, duplicated content and mobile whitespace on the homepage, with line-accurate coordinates.', palette.accent, 'body');
+    builder.pushProse('aletheia-dir', 'Pin down the hierarchy problems, duplicated content and mobile whitespace on the homepage, with line-accurate coordinates.', actorRail, 'body');
     builder.pushBlank();
 
     builder.pushTurnHeader('aletheia-work-turn', 'aletheia', 'Scout', 'Current round');
@@ -471,7 +472,7 @@ function buildActorHistoryRows(
     builder.pushBlank();
   } else {
     builder.pushTurnHeader('techne-dir-turn', 'logox', `→ ${role.name}`, 'Current round');
-    builder.pushProse('techne-dir', "Adjust the hero skeleton using Aletheia's exact coordinates, keeping the user's existing project content.", palette.accent, 'body');
+    builder.pushProse('techne-dir', "Adjust the hero skeleton using Aletheia's exact coordinates, keeping the user's existing project content.", actorRail, 'body');
     builder.pushBlank();
 
     builder.pushTurnHeader('techne-work-turn', 'techne', 'Requests edit permission from the user', 'Current round');

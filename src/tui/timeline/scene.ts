@@ -78,10 +78,26 @@ export interface SceneRow extends Row {
   readonly controls?: readonly {readonly startCol: number; readonly endCol: number; readonly action: SceneAction; readonly disabled?: boolean}[];
 }
 
-function railColorFor(who: string, roles: ActorStyles = cast): string {
-  if (who === 'user') return palette.user;
-  if (who === 'system') return palette.system;
-  return windowAccent(who, ownerColor(who, roles));
+/** Semantic rail tone at the root timeline level (depth 0). Inside any nested inline timeline or framed card, the root rail always stays the host timeline's surface colour. */
+export type RailTone = 'surface' | 'user' | 'system' | 'error' | 'warning' | 'muted';
+
+/** Single rail-colour rule: root semantic tones apply only at depth 0; every actor/Director row and every nested row keeps the hosting timeline's surface owner colour. */
+export function resolveRailColor(surfaceColor: string, tone: RailTone = 'surface', nested = false): string {
+  if (nested) return surfaceColor;
+  switch (tone) {
+    case 'user': return palette.user;
+    case 'system': return palette.system;
+    case 'error': return palette.error;
+    case 'warning': return palette.warning;
+    case 'muted': return palette.muted;
+    default: return surfaceColor;
+  }
+}
+
+/** Resolve the surface owner colour of a timeline (Director window, actor window, or inline actor/Anamnesis card). */
+export function timelineOwnerColor(ownerId: string, roles: ActorStyles = cast): string {
+  if (ownerId === 'anamnesis') return palette.anamnesis;
+  return windowAccent(ownerId, ownerColor(ownerId, roles));
 }
 
 function whoName(who: string, roles: ActorStyles = cast): string {
@@ -123,8 +139,10 @@ export interface FrameWrap {
   readonly bg?: string;
   /** Color of the surface owner (the actor whose card hosts these rows, Logox on the timeline); row hover highlights and tints use it. */
   readonly surfaceColor?: string;
-  /** Number of tinted (open) cards the frame sits in; the next open card tints at `depth + 1` so it differs from its parent. */
+  /** Number of tinted (open) cards / inline timelines the frame sits in; the next open card tints at `depth + 1` so it differs from its parent. */
   readonly depth?: number;
+  /** True once inside a nested inline timeline (an actor or Anamnesis card). */
+  readonly nested?: boolean;
 }
 
 /** The speaker header activity: the current stage or a temporary wait state, as quiet text after a separator. */
@@ -138,7 +156,10 @@ export interface RowBuilder {
   width: number;
   baseGutterCols: number;
   contentWidth: number;
+  surfaceColor: string;
   hoveredFoldId: string | null;
+  /** Open a nested inline timeline (an actor or Anamnesis card) at `depth + 1`: produces the level's fixed 2-col non-copyable gutter once in the owner's colour. */
+  inlineTimeline(ownerId: string, parent?: FrameWrap, bg?: string): FrameWrap;
   pushBlank(railColor?: string, frame?: FrameWrap, action?: SceneAction): void;
   pushTurnHeader(id: string, who: string, origin?: string, clock?: string, activity?: TurnActivity, userTurn?: boolean): void;
   pushProse(id: string, text: string, railColor: string, tone?: 'body' | 'direction', frame?: FrameWrap, action?: SceneAction, color?: string): void;
@@ -209,21 +230,7 @@ export function insetFrame(parent: FrameWrap, bg: string | undefined, left = 2, 
     ...(bg ? {bg} : {}),
     ...(parent.surfaceColor ? {surfaceColor: parent.surfaceColor} : {}),
     ...(parent.depth ? {depth: parent.depth} : {}),
-  };
-}
-
-export function insetRailFrame(parent: FrameWrap, railColor: string, bg?: string): FrameWrap {
-  const left = 2;
-  const frameBg = bg ?? parent.bg;
-  return {
-    leftSegments: [...parent.leftSegments, {text: '│ ', color: quietRail(railColor), ...(frameBg ? {bg: frameBg} : {})}],
-    rightSegments: parent.rightSegments,
-    leftCols: parent.leftCols + left,
-    rightCols: parent.rightCols,
-    innerWidth: Math.max(1, parent.innerWidth - left),
-    ...(frameBg ? {bg: frameBg} : {}),
-    ...(parent.surfaceColor ? {surfaceColor: parent.surfaceColor} : {}),
-    ...(parent.depth ? {depth: parent.depth} : {}),
+    ...(parent.nested ? {nested: true} : {}),
   };
 }
 
@@ -308,14 +315,20 @@ const framedCellsCache = new WeakMap<FramedCellSpec, readonly ContentCell[]>();
 function computeFramedSelectionCells(spec: FramedCellSpec): readonly ContentCell[] {
   const cached = framedCellsCache.get(spec);
   if (cached) return cached;
-  const {id, lineIndex, leftCount, innerCount, segments} = spec;
+  const {id, leftCount, innerCount, segments} = spec;
   const selectionCells: ContentCell[] = [];
   let column = 0;
   let offset = spec.baseOffset;
-  for (let partIndex = 0; partIndex < segments.length; partIndex++) {
+  // Gutter segments (0..leftCount-1) advance the display column but produce no selectable cells;
+  // trailing padding and right frame margins (leftCount + innerCount..) are also excluded.
+  for (let partIndex = 0; partIndex < leftCount; partIndex++) {
+    column += textWidth(segments[partIndex]!.text);
+  }
+  const contentEnd = leftCount + innerCount;
+  for (let partIndex = leftCount; partIndex < contentEnd; partIndex++) {
     const segment = segments[partIndex]!;
     let fieldOffset = segment.selectionOffset ?? offset;
-    const key = segment.selectionKey ?? (partIndex >= leftCount && partIndex < leftCount + innerCount ? id : id + ':frame:' + lineIndex);
+    const key = segment.selectionKey ?? id;
     const text = segment.text;
     if (isPrintableAscii(text)) {
       for (let i = 0; i < text.length; i++) {
@@ -328,7 +341,7 @@ function computeFramedSelectionCells(spec: FramedCellSpec): readonly ContentCell
         column += w; fieldOffset += glyph.length;
       }
     }
-    if (partIndex >= leftCount && partIndex < leftCount + innerCount) offset += text.length;
+    offset += text.length;
   }
   framedCellsCache.set(spec, selectionCells);
   return selectionCells;
@@ -435,18 +448,42 @@ class MarkdownSceneRow {
   }
 }
 
-/** `surfaceColor` is the owner of the surface being drawn (Logox on the timeline, the actor in its own window); hover highlights use it. */
+/** `surfaceColor` is the owner of the surface being drawn (Logox on the timeline, the actor in its own window); rail ownership and hover highlights use it. */
 export function createBuilder(width: number, hoveredFoldId: string | null, roles: ActorStyles = cast, surfaceColor: string = palette.accent): RowBuilder {
   const rows: SceneRow[] = [];
   const baseGutterCols = width >= 6 ? 2 : 0;
   const contentWidth = Math.max(1, width - baseGutterCols);
   const topFrame = (): FrameWrap => ({leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: contentWidth, surfaceColor});
+  // One rail-colour rule: any row inside a nested inline timeline or framed card keeps the hosting timeline's surface colour on the outer rail.
+  const effectiveRail = (railColor: string, frame?: FrameWrap): string => {
+    if (frame && (frame.nested || frame.leftCols > 0 || (frame.depth ?? 0) > 0)) return surfaceColor;
+    return railColor || surfaceColor;
+  };
+  const inlineTimeline: RowBuilder['inlineTimeline'] = (ownerId, parent, bg) => {
+    const base = parent ?? topFrame();
+    const ownerClr = timelineOwnerColor(ownerId, roles);
+    const frameBg = bg ?? base.bg;
+    const left = Math.min(2, Math.max(0, base.innerWidth - 1));
+    const gutterText = left >= 2 ? '│ ' : left === 1 ? '│' : '';
+    return {
+      leftSegments: gutterText ? [...base.leftSegments, {text: gutterText, color: quietRail(ownerClr), ...(frameBg ? {bg: frameBg} : {})}] : base.leftSegments,
+      rightSegments: base.rightSegments,
+      leftCols: base.leftCols + left,
+      rightCols: base.rightCols,
+      innerWidth: Math.max(1, base.innerWidth - left),
+      ...(frameBg ? {bg: frameBg} : {}),
+      surfaceColor: ownerClr,
+      depth: base.depth ?? 1,
+      nested: true,
+    };
+  };
 
   const pushBlank = (railColor = '', frame?: FrameWrap, action?: SceneAction) => {
     const f = frame ?? topFrame();
+    const rail = railColor || frame ? effectiveRail(railColor, frame) : '';
     rows.push({
-      messageId: 'spacer-' + rows.length, line: 0, text: '', railColor,
-      gutterCols: railColor ? baseGutterCols + f.leftCols : 0,
+      messageId: 'spacer-' + rows.length, line: 0, text: '', railColor: rail,
+      gutterCols: rail ? baseGutterCols + f.leftCols : 0,
       softWrap: false, noSelect: true, tone: 'spacer',
       ...(f.bg ? {bg: f.bg} : {}),
       ...(f.bg || f.leftCols || f.rightCols ? {segments: [
@@ -457,6 +494,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
   };
 
   const pushFramedLine: RowBuilder['pushFramedLine'] = (id, railColor, innerSegments, frame, action, lineBg) => {
+    const rail = effectiveRail(railColor, frame);
     const bg = lineBg ?? frame.bg;
     const wrapped = wrapSegments(innerSegments, frame.innerWidth);
     const leftSegs = frame.leftSegments;
@@ -495,14 +533,18 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const displayText = leftText + text + padStr + rightText;
       const spec: FramedCellSpec = {id, lineIndex: index, leftCount, innerCount, baseOffset, segments};
       rows.push(new FramedSceneRow(
-        id, index, text, displayText, railColor, gutterCols, index < wrapped.length - 1, segments, spec, bg, action,
+        id, index, text, displayText, rail, gutterCols, index < wrapped.length - 1, segments, spec, bg, action,
       ) as unknown as SceneRow);
     }
   };
 
   const pushTurnHeader: RowBuilder['pushTurnHeader'] = (id, who, origin = '', clock = '', activity, userTurn = false) => {
-    const railColor = railColorFor(who, roles);
-    const pieces: SceneSegment[] = [{text: whoName(who, roles), color: railColor, bold: true, selectionKey: id + ':name', selectionOffset: 0}];
+    const isHuman = who === 'user';
+    const isSystem = who === 'system';
+    // The rail belongs to the hosting timeline surface (except human/system turns); the speaker name keeps its own semantic identity.
+    const railColor = resolveRailColor(surfaceColor, isHuman ? 'user' : isSystem ? 'system' : 'surface', false);
+    const nameColor = isHuman ? palette.user : isSystem ? palette.system : timelineOwnerColor(who, roles);
+    const pieces: SceneSegment[] = [{text: whoName(who, roles), color: nameColor, bold: true, selectionKey: id + ':name', selectionOffset: 0}];
     if (origin) pieces.push({text: ' · ' + origin, color: palette.muted, selectionKey: id + ':origin'});
     if (activity?.label) {
       // `Name · <stage>`: quiet text, no spinner and no clock (folded actor cards and running rows animate). The stage is clipped to the room left on the header row.
@@ -523,6 +565,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
 
   const pushProse: RowBuilder['pushProse'] = (id, text, railColor, tone = 'body', frame, action, color) => {
     const f = frame ?? topFrame();
+    const rail = effectiveRail(railColor, frame);
     let line = 0;
     let sourceStart = 0;
     const body = text.trim() ? trimTrailingBlankLines(safeText(text)) : safeText(text); // a trailing newline in tool output or notices is not a row; an explicit empty line stays one
@@ -539,7 +582,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         const padTail = needSuffix ? Math.max(0, f.innerWidth - stringWidth(value)) : 0;
         const padStr = padTail > 0 ? ' '.repeat(padTail) : '';
         rows.push({
-          messageId: id, line: line++, text: value, displayText: leftText + value + (needSuffix ? padStr + rightText : ''), railColor, gutterCols,
+          messageId: id, line: line++, text: value, displayText: leftText + value + (needSuffix ? padStr + rightText : ''), railColor: rail, gutterCols,
           softWrap: index < wrapped.length - 1, noSelect: false, tone,
           sourceStart, sourceEnd: sourceStart + value.length,
           ...(color ? {color} : {}),
@@ -558,6 +601,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
 
   const pushMarkdown: RowBuilder['pushMarkdown'] = (id, text, railColor, frame, accent = railColor) => {
     const f = frame ?? topFrame();
+    const rail = effectiveRail(railColor, frame);
     text = trimTrailingBlankLines(text.replace(/^(?:[ \t]*\r?\n)+/, '')); // leading and trailing blank lines are never content
     if (!text.trim()) return;
     const leftText = f.leftCols ? f.leftSegments.map(s => s.text).join('') : '';
@@ -586,7 +630,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         for (let i = 0; i < f.rightSegments.length; i++) segments[k++] = f.rightSegments[i]!;
       }
       rows.push(new MarkdownSceneRow(
-        id, line, value.text, leftText + value.text + (needPad ? padStr + rightText : ''), railColor, gutterCols,
+        id, line, value.text, leftText + value.text + (needPad ? padStr + rightText : ''), rail, gutterCols,
         value.softWrap, Boolean(value.noSelect), text, value.start, value.end, segments, value,
         value.sourceBlock, f.bg, prefixSegments, suffixSegments,
       ) as unknown as SceneRow);
@@ -787,7 +831,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     }
   };
 
-  return {rows, width, baseGutterCols, contentWidth, hoveredFoldId, pushBlank, pushTurnHeader, pushProse, pushMarkdown, pushStageLine, pushFramedLine, pushCardCap, pushCardHeader, pushOrdinaryCard};
+  return {rows, width, baseGutterCols, contentWidth, surfaceColor, hoveredFoldId, inlineTimeline, pushBlank, pushTurnHeader, pushProse, pushMarkdown, pushStageLine, pushFramedLine, pushCardCap, pushCardHeader, pushOrdinaryCard};
 }
 
 function markHover(rows: SceneRow[], start: number, foldId: string, startCol: number, endCol: number) {
@@ -839,7 +883,9 @@ export function appendActorCard(
     task: string;
     status: string;
     open: boolean;
-    railColor: string;
+    railColor?: string;
+    /** Optional hosting frame when nesting an actor card inside another inline timeline (depth 2+). */
+    parentFrame?: FrameWrap;
     active?: boolean;
     /** The card only folds and unfolds (its owner has no window to switch to). */
     foldOnly?: boolean;
@@ -847,22 +893,31 @@ export function appendActorCard(
     subtitle?: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined};
     stop?: {readonly disabled: boolean; readonly focused: boolean; readonly hovered: boolean};
     activityId?: string;
-    /** `frame` is inset two columns under the symbol; `outer` starts right after the surface rail, where the inner `│` rail of an open card runs. */
+    /** `frame` is the nested inline timeline frame (depth + 1, with its non-copyable 2-col owner gutter produced by the component). */
     renderBody(frame: FrameWrap, actorColor: string, bodyAction: SceneAction, outer: FrameWrap): void;
-    renderQueue?(outer: FrameWrap): void;
+    renderQueue?(inlineFrame: FrameWrap): void;
   },
 ) {
   const roles: ActorStyles = opts.roles ?? cast;
   const role: ActorStyle = ownerStyle(opts.owner, roles) ?? {symbol: '◇', name: opts.owner, title: opts.owner, color: palette.accent};
+  const ownerClr = timelineOwnerColor(opts.owner, roles);
   const shortStatus = opts.status.split(' · ')[0]!.replace('Awaiting approval', 'Approval?').replace('Awaiting answer', 'Answer?');
   const firstRow = builder.rows.length;
   const isHovered = builder.hoveredFoldId === opts.id;
   const bright = opts.open || isHovered;
-  const cardBg = opts.open ? expandedTint(role.color) : undefined;
-  const outerFrame: FrameWrap = {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: role.color};
-  // The card starts right after the surface rail: the actor symbol sits in the first content column and the inner `│` rail of an open card runs under it.
-  const headFrame: FrameWrap = cardBg ? {...outerFrame, bg: cardBg, depth: 1} : outerFrame;
-  const frame: FrameWrap = {...insetFrame(outerFrame, cardBg), ...(cardBg ? {depth: 1} : {})};
+  const baseFrame: FrameWrap = opts.parentFrame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
+  const cardDepth = (baseFrame.depth ?? 0) + 1;
+  const cardBg = opts.open ? expandedTint(ownerClr, cardDepth) : baseFrame.bg;
+  // The card starts right after the hosting rail: the actor symbol sits in the first content column and its nested inline timeline runs beneath it.
+  const headFrame: FrameWrap = {
+    ...baseFrame,
+    ...(cardBg ? {bg: cardBg} : {}),
+    surfaceColor: ownerClr,
+    depth: cardDepth,
+  };
+  const inlineFrame = builder.inlineTimeline(opts.owner, headFrame, cardBg);
+  // The hosting timeline owns the outer rail colour.
+  const hostRail = builder.surfaceColor;
   // A card whose owner has no window of its own (Anamnesis) only folds; a double click has nowhere to go.
   const action: SceneAction = opts.foldOnly ? {kind: 'toggle_fold', foldId: opts.id} : {kind: 'actor_summary', foldId: opts.id, owner: opts.owner, ...(opts.activityId ? {value: opts.activityId} : {})};
   const statusText = shortStatus + (opts.stop ? opts.stop.disabled ? ' · Stopping…' : ' · ■ Stop' : '') + ' ' + (opts.open ? '▾' : '▸');
@@ -870,18 +925,18 @@ export function appendActorCard(
   builder.pushCardHeader(
     opts.id,
     [
-      {text: role.symbol, color: role.color, bold: true, selectionKey: opts.id + ':icon'},
-      {text: ' ' + role.name, color: role.color, bold: true, selectionKey: opts.id + ':name'},
+      {text: role.symbol, color: ownerClr, bold: true, selectionKey: opts.id + ':icon'},
+      {text: ' ' + role.name, color: ownerClr, bold: true, selectionKey: opts.id + ':name'},
     ],
     live.title,
     statusText,
     headFrame,
-    opts.railColor,
+    hostRail,
     action,
-    statusColor(shortStatus, role.color),
-    bright ? role.color : palette.fg,
+    statusColor(shortStatus, ownerClr),
+    bright ? ownerClr : palette.fg,
     false,
-    live.clock ? [{text: live.clock, color: bright ? role.color : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
+    live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
   );
   if (opts.stop) {
     const label = opts.stop.disabled ? 'Stopping…' : '■ Stop';
@@ -889,7 +944,7 @@ export function appendActorCard(
       const row = builder.rows[index]!, at = row.text.lastIndexOf(label);
       if (at < 0) continue;
       const startCol = row.gutterCols + stringWidth(row.text.slice(0, at));
-      const tint = opts.stop.focused || opts.stop.hovered ? role.color : palette.muted;
+      const tint = opts.stop.focused || opts.stop.hovered ? ownerClr : palette.muted;
       const segments = row.segments?.flatMap(segment => {
         // The status is a dedicated segment; only its stop label uses focus color.
         if (!segment.text.includes(label)) return [segment];
@@ -902,23 +957,25 @@ export function appendActorCard(
     }
   }
   if (opts.open) {
-    opts.renderBody(frame, role.color, action, headFrame);
+    opts.renderBody(inlineFrame, ownerClr, action, headFrame);
   }
   const queueStart = builder.rows.length;
-  opts.renderQueue?.(headFrame);
+  opts.renderQueue?.(inlineFrame);
+  const hitStart = builder.baseGutterCols + baseFrame.leftCols;
+  const hitEnd = builder.width - baseFrame.rightCols;
   for (let index = firstRow; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
     const isCardOuter = row.messageId === opts.id || row.messageId === opts.id + '-top' || row.messageId === opts.id + '-bottom';
     // The card's own header (name, title, status, arrow, stop) highlights in the actor's color, not the hosting surface's.
     const isHeader = isCardOuter || row.messageId === opts.id + '-status' || row.messageId === opts.id + '-task';
-    const ownHits = row.hits ?? (row.action && row.action !== action ? [{startCol: row.gutterCols, endCol: builder.width, action: row.action}] : []);
+    const ownHits = row.hits ?? (row.action && row.action !== action ? [{startCol: row.gutterCols, endCol: hitEnd, action: row.action}] : []);
     builder.rows[index] = patchRow(row, {
-      ...(isHeader ? {hoverColor: role.color} : {}),
-      hits: [...ownHits, {startCol: builder.baseGutterCols, endCol: builder.width, action}],
+      ...(isHeader ? {hoverColor: ownerClr} : {}),
+      hits: [...ownHits, {startCol: hitStart, endCol: hitEnd, action}],
       animation: {
         ...row.animation,
         ...(isCardOuter && cardBg ? {actorBg: cardBg} : {}),
-        actorColor: role.color,
+        actorColor: ownerClr,
         active: isCardOuter ? (opts.active ?? false) : (row.animation?.active ?? false),
         ...(isHeader && live.clock && opts.subtitle?.clockStart !== undefined ? {clockStart: opts.subtitle.clockStart} : {}),
         open: opts.open,
@@ -927,15 +984,14 @@ export function appendActorCard(
     });
   }
   if (!opts.open) for (let index = firstRow; index < queueStart; index++) {
-    builder.rows[index] = patchRow(builder.rows[index]!, {hover: {foldId: opts.id, startCol: builder.baseGutterCols, endCol: builder.width}});
+    builder.rows[index] = patchRow(builder.rows[index]!, {hover: {foldId: opts.id, startCol: hitStart, endCol: hitEnd}});
   }
 }
 
-/** An Anamnesis (dream/harvest) card: the same actor card as any other actor, with the theme's `anamnesis` colour as its identity. Harvest memory and skill bullets link straight to `/anamnesis` on the matching tab and item. */
-export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; title: string; status: string; bodyLines: readonly string[]; open: boolean; railColor: string; toneColor?: string}) {
-  appendActorCard(builder, {id: opts.id, owner: 'anamnesis', task: opts.title, status: opts.status, open: opts.open, railColor: opts.railColor, foldOnly: true,
-    renderBody(_frame, actorColor, action, outer) {
-      const tree = insetRailFrame(outer, actorColor);
+/** An Anamnesis (dream/harvest) card: the same inline timeline as any actor card, with `palette.anamnesis` as its surface owner colour. Harvest memory and skill bullets link straight to `/anamnesis` on the matching tab and item. */
+export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; title: string; status: string; bodyLines: readonly string[]; open: boolean; railColor?: string; toneColor?: string}) {
+  appendActorCard(builder, {id: opts.id, owner: 'anamnesis', task: opts.title, status: opts.status, open: opts.open, foldOnly: true,
+    renderBody(tree, _actorColor, action) {
       const raw = opts.bodyLines.filter(line => line.trim()).join('\n');
       if (!raw) return;
       let section: 'project-memory' | 'user-memory' | 'skills' | undefined;
@@ -943,7 +999,7 @@ export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; titl
       let blockIndex = 0;
       const flushProse = () => {
         if (!proseBuf.length) return;
-        builder.pushProse(opts.id + '-body-' + blockIndex++, proseBuf.join('\n'), actorColor, 'body', tree, action, opts.toneColor);
+        builder.pushProse(opts.id + '-body-' + blockIndex++, proseBuf.join('\n'), builder.surfaceColor, 'body', tree, action, opts.toneColor);
         proseBuf = [];
       };
       for (const line of raw.split(/\r?\n/)) {
@@ -964,7 +1020,7 @@ export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; titl
           const rowStart = builder.rows.length;
           builder.pushFramedLine(
             opts.id + '-link-' + blockIndex++,
-            actorColor,
+            builder.surfaceColor,
             [{text: '• ', color: palette.muted}, {text: name, color: palette.link, underline: true}, ...(rest ? [{text: rest, color: palette.fg}] : [])],
             tree,
             linkAction,

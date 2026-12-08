@@ -8,7 +8,7 @@ import {type ActorStyles} from '../../../tui/appearance/actor-style.js';
 import type {ToolFrame} from '../../ui-types.js';
 import {ownerColor} from '../../../tui/appearance/actor-style.js';
 import {palette} from '../../../tui/appearance/theme.js';
-import {appendActorCard, type createBuilder, type SceneSegment, insetRailFrame} from '../../../tui/timeline/scene.js';
+import {appendActorCard, type createBuilder, type SceneSegment} from '../../../tui/timeline/scene.js';
 import {stepElapsed} from '../../../runtime/steps.js';
 import type {ToolCall} from '../../../runtime/messages.js';
 import type {ToolUI} from '../../ui-types.js';
@@ -60,21 +60,20 @@ function parseIncomingCollaboration(message: Message, roles: ActorStyles) {
 
 export function renderActivity(context: ActorActivityContext): void {
   const {builder, activity, roles} = context;
-  const color = context.railColor ?? ownerColor(activity.ownerId, roles);
+  const color = builder.surfaceColor;
   const roleColor = ownerColor(activity.ownerId, roles);
   appendActorCard(builder, {id: context.cardId ?? activity.activityId, ...(context.cardId && context.cardId !== activity.activityId ? {activityId: activity.activityId} : {}), owner: activity.ownerId, roles,
-    task: context.title, ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open, railColor: color,
+    task: context.title, ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
     ...(['queued', 'running', 'waiting_input', 'paused'].includes(activity.status) ? {stop: context.stop} : {}),
-    renderBody(_frame, _color, _action, outer) {
-      renderDetails(context, insetRailFrame(outer, roleColor), color, roleColor);
+    renderBody(inlineFrame) {
+      renderDetails(context, inlineFrame, color, roleColor);
     },
-    renderQueue(outer) {
+    renderQueue(inlineFrame) {
       if (!context.otherTasks?.length) return;
-      const frame = insetRailFrame(outer, roleColor);
       for (const {detail, label} of context.otherTasks) {
         const id = detail.activity.activityId + '-task-detail';
         builder.pushOrdinaryCard({id, kind: 'Task', title: label, status: detail.status, bodyLines: [], expandable: true,
-          railColor: color, parentFrame: frame, open: context.isOpen?.(id) ?? false,
+          railColor: color, parentFrame: inlineFrame, open: context.isOpen?.(id) ?? false,
           renderBody(inner) {renderDetails(detail, inner, color, roleColor);}});
       }
     }});
@@ -171,7 +170,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
         railColor: color,
         parentFrame: actorTreeFrame,
         renderBody(inner) {
-          if (cleanBody) builder.pushMarkdown(message.id + '-body', cleanBody, senderColor, inner, senderColor);
+          if (cleanBody) builder.pushMarkdown(message.id + '-body', cleanBody, color, inner, senderColor);
         },
       });
     } else {
@@ -195,9 +194,9 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       const [first = '', ...rest] = detail.split('\n');
       const cleanFirst = first.replace(/^Failure reason:\s*/i, '').trim();
       const body = [cleanFirst, ...rest].filter(line => line.trim()).join('\n');
-      if (body) builder.pushProse(activity.activityId + '-error', body, palette.error, 'body', actorTreeFrame, undefined, palette.error);
+      if (body) builder.pushProse(activity.activityId + '-error', body, color, 'body', actorTreeFrame, undefined, palette.error);
     } else if (activity.status === 'cancelled' && detail && !/^(?:Stopped|Cancelled)(?:\s+by\s+.*)?\.?$/i.test(detail)) {
-      builder.pushProse(activity.activityId + '-error', detail, palette.muted, 'body', actorTreeFrame, undefined, palette.muted);
+      builder.pushProse(activity.activityId + '-error', detail, color, 'body', actorTreeFrame, undefined, palette.muted);
     }
   }
 }

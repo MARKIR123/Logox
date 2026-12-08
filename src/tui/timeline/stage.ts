@@ -10,7 +10,7 @@ import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWi
 import {palette} from '../appearance/theme.js';
 import {formatElapsed, roundFooterText} from '../appearance/animation.js';
 import {cast} from '../../actors/ensemble.js';
-import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, patchRow, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
+import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, patchRow, resolveRailColor, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
 import {expanderId, isCancellableStep, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
 import {expandedTint, faintColor, windowAccent} from '../appearance/colors.js';
 import wrapAnsi from 'wrap-ansi';
@@ -611,10 +611,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const open = (id: string) => hasAnyPending
     ? stageFoldOpen(snapshot, id, folds)
     : folds[id] !== undefined ? folds[id]! : thinkingDisplay !== 'folded' && thinking.has(id);
-  // The rail belongs to the surface, not the subagent: everything shown in the
-  // Director's timeline is orchestrated by the Director, so it carries the
-  // Director accent. An actor's own window keeps that actor's color.
-  const railFor = (ownerId: string) => ownerId === 'anamnesis' ? palette.anamnesis : viewColor;
   // Tool-owned nested folds (swarm jobs) change a message layout without changing the message.
   const nestedKey = (message: Message): string => {
     // A tool body's `… N more lines` expander is a fold of its own (`<id>-more`) that also changes the layout.
@@ -630,8 +626,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (thinking.has(message.id)) return;
     const isUser = message.role === 'user' && inputKind(message) !== 'director' && inputKind(message) !== 'collaboration';
     const isSystem = message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system'));
-    const actorColor = railFor(message.ownerId);
-    const rail = isUser ? palette.user : isSystem ? palette.system : actorColor;
+    const rail = resolveRailColor(viewColor, isUser ? 'user' : isSystem ? 'system' : 'surface', Boolean(frame?.nested || frame?.leftCols));
     // Text accents follow who wrote the text, not the surface: an actor's report keeps its colour in the Director window; briefs keep their author's.
     const author = message.role === 'assistant' ? message.ownerId : inputKind(message) === 'collaboration' && message.source ? message.source.toLowerCase() : DIRECTOR_ID;
     const accent = isUser || isSystem ? rail : ownerColor(author, roles);
@@ -873,7 +868,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     renderedRequests.add(request.requestId);
     // The focused question is rendered in the dedicated panel above the composer.
     if (request.requestId === controls.focusedQuestionId) return;
-    const rail = railFor(request.ownerId);
+    const rail = resolveRailColor(viewColor, 'surface', Boolean(parent?.nested || parent?.leftCols));
     const draft = responses[request.requestId] ?? {questionIndex: 0, selected: 0, text: '', error: ''};
     if (request.kind === 'question') {
       getToolUI('AskUserQuestion').interaction?.render({builder, request, draft, answers: {},
@@ -1218,7 +1213,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const emittedFooters = new Set<string>(activeCheckpoint?.emittedFooters);
   const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number, cacheKeyMsg?: Message) => {
     const tone = status === 'failed' ? palette.error : palette.muted;
-    const rail = railFor(who);
+    const rail = resolveRailColor(viewColor, 'surface', false);
     if (cacheKeyMsg) {
       const fKey = `${rev}|${width}|${viewColor}|${rail}|${tone}|${id}|${status}|${startAt}|${endAt}`;
       let layouts = roundFooterLayouts.get(cacheKeyMsg);
@@ -1388,7 +1383,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if ((!actor || !isDirector(view)) && (absorbed.has(message.id) || groupAt.has(message.id))) {
       const group = groupAt.get(message.id);
       if (group) {
-        const rail = railFor(message.ownerId);
+        const rail = resolveRailColor(viewColor, 'surface', false);
         const groupOpen = open(group.id);
         if (!group.running && !groupOpen) {
           const anchorMsg = group.messages[0]!;
@@ -1522,7 +1517,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           open: open(message.id),
           railColor: viewColor,
           renderBody(inner) {
-            if (cleanBody) builder.pushMarkdown(message.id + '-body', cleanBody, senderColor, inner, senderColor);
+            if (cleanBody) builder.pushMarkdown(message.id + '-body', cleanBody, viewColor, inner, senderColor);
           },
         });
         continue;
