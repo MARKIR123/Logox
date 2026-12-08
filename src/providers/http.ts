@@ -1,5 +1,4 @@
 import {PROMPT_CACHE_BOUNDARY} from '../prompts/boundary.js';
-import {CUT_REASONING_LABEL} from '../prompts/runtime/recovery.js';
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
 import type {ModelSettings} from '../config/config.js';
@@ -401,8 +400,9 @@ export function openaiMessages(input: readonly ModelMessage[], requiresReasoning
       }
       return {role: 'user', content: message.text};
     }
+    const reasoning = replayReasoning || message.reasoningCutoff ? message.reasoning : undefined;
     return {role: 'assistant', content: message.reasoningCutoff ? message.text : message.text || null,
-      ...(requiresReasoningContent || replayReasoning && message.reasoning ? {reasoning_content: replayReasoning ? message.reasoning ?? '' : ''} : {}),
+      ...(requiresReasoningContent || reasoning ? {reasoning_content: reasoning ?? ''} : {}),
       ...(message.toolCalls?.length ? {tool_calls: message.toolCalls.map(call => ({
         id: call.id, type: 'function', function: {name: call.name, arguments: call.arguments},
       }))} : {})};
@@ -597,13 +597,11 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
     const plainSystem = systemText(request.system);
     const isStream = oauthResponses ? true : request.stream !== false;
     const chosenModel = settings.model;
-    // The official DeepSeek Chat endpoint replays reasoning-only history when tools are present.
-    const nativeCutReasoning = !native && !isResponsesApi && protocol === 'deepseek' && effort !== 'off' &&
-      tools.length > 0 && /^https:\/\/api\.deepseek\.com(?:\/|$)/.test(settings.baseUrl);
-    const messages = nativeCutReasoning ? request.messages : request.messages.map(message =>
-      message.role === 'assistant' && message.reasoningCutoff && message.reasoning
-        ? {...message, text: CUT_REASONING_LABEL + '\n' + message.reasoning, reasoning: undefined, signature: undefined}
-        : message);
+    // Only compatible Chat routes carry a cut reasoning fragment on the wire.
+    const replayCutReasoning = capabilities.reasoningCutoffRecovery !== 'remind';
+    const messages = replayCutReasoning ? request.messages : request.messages.filter(message =>
+      !(message.role === 'assistant' && message.reasoningCutoff) &&
+      !(message.role === 'context' && message.kind === 'reminder' && message.data?.slot === 'reasoning-continue'));
     // Routes requests of one session and actor to the same cache; sent only where the provider is known to accept it.
     const cacheKey = !native && capabilities.caching === 'openai-key' && request.cacheKey ? {prompt_cache_key: request.cacheKey} : {};
     // Account route only. The open-source `@oh-my-pi/pi-ai` ChatGPT transport documents that the backend derives prompt-cache affinity from
@@ -660,7 +658,8 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
               : openaiMessages([message], settings.thinkingControl, supportsVision, replayChat);
             const blocks = fingerprintBlocks(messages,
               [native ? 'a' : isResponsesApi ? 'r' : 'c', supportsVision, replayChat, settings.thinkingControl === true, native || discovery ? shortHash(toolsJson) : ''].join('|'),
-              encode, message => native ? message.role === 'assistant' && !!message.signature : !isResponsesApi && replayChat);
+              encode, message => native ? message.role === 'assistant' && !!message.signature
+                : !isResponsesApi && (replayChat || message.role === 'assistant' && !!message.reasoningCutoff));
             const system = native && caching ? (wire.system as unknown[]).map(block => JSON.stringify(block))
               : [JSON.stringify(isResponsesApi ? wire.instructions : native ? wire.system : (wire.messages as unknown[])[0])];
             const budget = (thinking.thinking as {budget_tokens?: unknown} | undefined)?.budget_tokens;

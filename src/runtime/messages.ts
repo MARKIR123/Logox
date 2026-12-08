@@ -53,8 +53,8 @@ export interface ProviderCapabilities {
   caching: 'none' | 'anthropic' | 'automatic' | 'openai-key';
   /** The API binds replayed thinking to the exact earlier messages, so nothing sent before may be removed. */
   appendOnlyHistory?: boolean;
-  /** Use a new user turn after interrupted reasoning instead of an assistant prefill. */
-  reasoningContinuationPrompt?: true;
+  /** First retry after a reasoning cutoff: add a user turn to continue, or omit the fragment and add a reminder. */
+  reasoningCutoffRecovery?: 'continue' | 'remind';
 }
 export interface ModelRequest {
   system: string;

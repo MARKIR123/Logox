@@ -89,7 +89,7 @@ export function executionRecoveryInstruction(kind: ExecutionRecoveryKind, ownerI
 
 export const REASONING_CUTOFF_REMINDER = 'Thinking limit hit. Resume directly — no apology, no recap of what you were doing. Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.';
 export const REASONING_CUTOFF_CONTINUE = 'Continue.';
-export const CUT_REASONING_LABEL = '[Interrupted reasoning]';
 export const REASONING_CUTOFF_RETRY = '[Thinking] Cap reached. Retrying.';
+export const REASONING_CUTOFF_RETRY_WITH_FIRST_NOTE = '[Thinking] Cap reached. Retrying with a reminder.';
 export const REASONING_CUTOFF_RETRY_WITH_NOTE = '[Thinking] Cap reached again. Retrying with a reminder.';
 export const REASONING_CUTOFF_ERROR = 'Reasoning cap reached three times without a tool call or answer.';

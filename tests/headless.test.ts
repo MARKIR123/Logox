@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {basename, join} from 'node:path';
 import {seedActorProfiles} from '../src/actors/profiles.js';
 import {HEADLESS_ANSWER, HEADLESS_DENIAL, HEADLESS_HELP, HEADLESS_NO_MODEL, isHeadlessArgv, runHeadless, type HeadlessIo} from '../src/headless.js';
-import {CUT_REASONING_LABEL, REASONING_CUTOFF_ERROR, REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
+import {REASONING_CUTOFF_ERROR, REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
 import {finalizingProvider} from './runtime-fixture.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
 
@@ -115,8 +115,8 @@ for (const cutCount of [2, 3] as const) test(`Automa replays reasoning and recor
     assert.equal(seen.length, 3);
     assert.deepEqual(seen[1]!.messages.slice(0, -1), seen[0]!.messages);
     assert.deepEqual(seen[2]!.messages.slice(0, -2), seen[1]!.messages);
-    assert.equal(seen[1]!.messages.at(-1)?.content, CUT_REASONING_LABEL + '\n' + '1'.repeat(24));
-    assert.equal(seen[2]!.messages.at(-2)?.content, CUT_REASONING_LABEL + '\n' + '2'.repeat(24));
+    assert.deepEqual(seen[1]!.messages.at(-1), {role: 'assistant', content: '', reasoning_content: '1'.repeat(24)});
+    assert.deepEqual(seen[2]!.messages.at(-2), {role: 'assistant', content: '', reasoning_content: '2'.repeat(24)});
     assert.ok(seen[2]!.messages.at(-1)?.content.includes(REASONING_CUTOFF_REMINDER));
     assert.ok(seen.every(request => request.reasoning_effort === seen[0]!.reasoning_effort));
   } finally {await rm(dir, {recursive: true, force: true});}

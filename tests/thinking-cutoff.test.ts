@@ -20,7 +20,8 @@ import {createProvider} from '../src/providers/http.js';
 import {flushFingerprints} from '../src/providers/fingerprint.js';
 import {classifyTurn, type TurnFacts} from '../src/kernel/turn-outcome.js';
 import {stripMarkers} from '../src/kernel/echo-guard.js';
-import {CUT_REASONING_LABEL, EMPTY_REPLY_REMINDER, REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
+import {reasoningRetry} from '../src/kernel/reasoning-cap.js';
+import {EMPTY_REPLY_REMINDER, REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
 import type {ModelRequest, ModelTurn} from '../src/runtime/messages.js';
 import {Journal} from '../src/store/journal.js';
 import {createTestApplication, projectData} from './runtime-fixture.js';
@@ -239,7 +240,7 @@ test('consecutive cuts extend the request and a normal tool reply resets the ret
   } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
 });
 
-test('provider wire replays the interrupted thinking as native DeepSeek reasoning or tagged assistant text', async () => {
+test('reasoning cutoff retries replay compatible Chat fragments and immediately remind on other routes', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-reasoning-wire-'));
   try {
     const config = await loadConfig(cwd, {provider: {name: 'deepseek', model: 'deepseek-flash', thinking_effort: 'low'}}, {}, cwd, cwd);
@@ -249,31 +250,63 @@ test('provider wire replays the interrupted thinking as native DeepSeek reasonin
       bodies.push(JSON.parse(String(options?.body)));
       return new Response('{}', {status: 400});
     };
-    const partial = 'A partial calculation.';
-    const request: ModelRequest = {system: 'System prompt', messages: [
+    const partial = {role: 'assistant', text: '', reasoning: 'A partial calculation.', reasoningCutoff: true} as const;
+    const secondPartial = {...partial, reasoning: 'A second partial calculation.'};
+    const initial: ModelRequest = {system: 'System prompt', messages: [
       {role: 'user', text: 'Start.'},
-      {role: 'assistant', text: '', reasoning: partial, reasoningCutoff: true},
-      {role: 'context', kind: 'reminder', text: 'Continue.', data: {slot: 'reasoning-continue'}},
+      {role: 'assistant', text: 'Earlier answer.', reasoning: 'Completed reasoning.', signature: 'signed-block'},
+      {role: 'user', text: 'Next.'},
     ], tools: [{name: 'Read', description: 'Read a file', parameters: {type: 'object'}}]};
+    const reminder = {role: 'context', kind: 'reminder', text: REASONING_CUTOFF_REMINDER, data: {slot: 'reasoning-cutoff'}} as const;
+    const qwen = modelSettings(await loadConfig(cwd, {provider: {name: 'qwen', model: 'qwen3-max',
+      base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1'}}, {}, cwd, cwd));
+    const compatible = [
+      {...settings, baseUrl: 'https://api.deepseek.com'},
+      {...settings, baseUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k2-thinking',
+        thinkingProtocol: 'reasoning-effort' as const, thinkingControl: false},
+      qwen,
+    ];
+    for (const route of compatible) for (const tools of [[], initial.tools]) {
+      const provider = createProvider(route, fetcher);
+      const recovery = provider.capabilities?.reasoningCutoffRecovery;
+      assert.equal(recovery, route.thinkingProtocol === 'deepseek' ? 'continue' : undefined);
+      const retry = reasoningRetry({...initial, tools}, partial, 1, 'test', recovery)!;
+      const second = reasoningRetry(retry.request, secondPartial, 2, 'test', recovery)!;
+      assert.equal(retry.note?.text, recovery === 'continue' ? 'Continue.' : undefined);
+      assert.equal(second.note?.text, REASONING_CUTOFF_REMINDER);
+      assert.equal(reasoningRetry(second.request, secondPartial, 3, 'test', recovery), undefined);
+      await assert.rejects(provider.respond(retry.request, () => {}, new AbortController().signal));
+      const sent = bodies.at(-1)!.messages as Array<Record<string, unknown>>;
+      assert.deepEqual(sent.at(recovery === 'continue' ? -2 : -1), {role: 'assistant', content: '', reasoning_content: partial.reasoning});
+      if (recovery === 'continue') assert.deepEqual(sent.at(-1), {role: 'user', content: 'Continue.'});
+      if (route.thinkingProtocol === 'reasoning-effort') {
+        assert.deepEqual(sent.find(message => message.content === 'Earlier answer.'), {role: 'assistant', content: 'Earlier answer.'});
+      }
+      await assert.rejects(provider.respond(second.request, () => {}, new AbortController().signal));
+      const secondSent = bodies.at(-1)!.messages as Array<Record<string, unknown>>;
+      assert.deepEqual(secondSent.at(-2), {role: 'assistant', content: '', reasoning_content: secondPartial.reasoning});
+      assert.ok(String(secondSent.at(-1)?.content).endsWith(REASONING_CUTOFF_REMINDER));
+    }
     const routes = [
-      {settings: {...settings, baseUrl: 'https://api.deepseek.com'}, request},
-      {settings: {...settings, baseUrl: 'https://api.deepseek.com'}, request: {...request, tools: []}},
-      {settings: {...settings, baseUrl: 'https://api.anthropic.com/v1', kind: 'anthropic' as const, thinkingProtocol: 'anthropic-budget' as const}, request},
-      {settings: {...settings, baseUrl: 'https://api.openai.com/v1', api: 'responses' as const, thinkingProtocol: 'reasoning-effort' as const}, request},
+      {...settings, baseUrl: 'https://api.anthropic.com/v1', kind: 'anthropic' as const, thinkingProtocol: 'anthropic-budget' as const},
+      {...settings, baseUrl: 'https://api.openai.com/v1', api: 'responses' as const, thinkingProtocol: 'reasoning-effort' as const},
+      {...settings, baseUrl: 'https://api.openai.com/v1', thinkingProtocol: 'reasoning-effort' as const},
     ];
     for (const route of routes) {
-      await assert.rejects(createProvider(route.settings, fetcher).respond(route.request, () => {}, new AbortController().signal));
-    }
-    assert.equal(bodies.length, 4);
-    const native = bodies[0]!.messages as Array<Record<string, unknown>>;
-    assert.deepEqual(native.at(-2), {role: 'assistant', content: '', reasoning_content: partial});
-    assert.deepEqual(native.at(-1), {role: 'user', content: 'Continue.'});
-    const fallback = CUT_REASONING_LABEL + '\n' + partial;
-    assert.equal((bodies[1]!.messages as Array<{content: string}>).at(-2)?.content, fallback);
-    for (const item of [bodies[2]!.messages, bodies[3]!.input]) {
-      const input = JSON.stringify(item);
-      assert.ok(input.includes(JSON.stringify(fallback).slice(1, -1)));
-      assert.doesNotMatch(input, /"type":"thinking"|"encrypted_content"|"reasoning_content"/);
+      const provider = createProvider(route, fetcher);
+      const recovery = provider.capabilities?.reasoningCutoffRecovery;
+      assert.equal(recovery, 'remind');
+      const retry = reasoningRetry(initial, partial, 1, 'test', recovery)!;
+      const second = reasoningRetry(retry.request, secondPartial, 2, 'test', recovery)!;
+      assert.equal(retry.note?.text, REASONING_CUTOFF_REMINDER);
+      assert.equal(second.note, undefined);
+      assert.equal(reasoningRetry(second.request, secondPartial, 3, 'test', recovery), undefined);
+      for (const next of [retry.request, second.request, {...initial, messages: [...initial.messages, reminder]}])
+        await assert.rejects(provider.respond(next, () => {}, new AbortController().signal));
+      const [firstBody, secondBody, expected] = bodies.slice(-3);
+      assert.deepEqual(firstBody, expected);
+      assert.deepEqual(secondBody, expected);
+      if (route.kind === 'anthropic') assert.match(JSON.stringify(secondBody), /"signature":"signed-block"/);
     }
   } finally {await rm(cwd, {recursive: true, force: true});}
 });

@@ -279,7 +279,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
         const {request, thinkingId} = got;
         if (turn.softCutoff) {
           if (ready.prepared) options.context?.observe(run.context, request, turn, ready.prepared.model);
-          const retry = reasoningRetry(request, turn.message, ++reasoningCuts, run.context.activityId, ready.assembly.capabilities.reasoningContinuationPrompt);
+          const retry = reasoningRetry(request, turn.message, ++reasoningCuts, run.context.activityId, ready.assembly.capabilities.reasoningCutoffRecovery);
           const step = {...thinkingStep, note: retry?.notice ?? REASONING_CUTOFF_ERROR};
           options.store.updateMessage(thinkingId, {step});
           await run.persist(turn.message, step, true);

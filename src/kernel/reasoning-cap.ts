@@ -1,8 +1,8 @@
 import {DEFAULT_REASONING_SOFT_CAP} from '../config/config.js';
 import {estimateRequest, textTokenWeight} from '../context/budget.js';
-import {REASONING_CUTOFF_CONTINUE, REASONING_CUTOFF_REMINDER, REASONING_CUTOFF_RETRY, REASONING_CUTOFF_RETRY_WITH_NOTE} from '../prompts/runtime/recovery.js';
+import {REASONING_CUTOFF_CONTINUE, REASONING_CUTOFF_REMINDER, REASONING_CUTOFF_RETRY, REASONING_CUTOFF_RETRY_WITH_FIRST_NOTE, REASONING_CUTOFF_RETRY_WITH_NOTE} from '../prompts/runtime/recovery.js';
 import {createRuntimeContextMessage} from '../runtime/context-updates.js';
-import type {Delta, ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
+import type {Delta, ModelRequest, ModelTurn, Provider, ProviderCapabilities} from '../runtime/messages.js';
 
 /** Caps each reply's streamed reasoning before the model answers or starts a tool call. */
 export async function respondWithReasoningCap(provider: Pick<Provider, 'respond'>, request: ModelRequest, emit: (delta: Delta) => void,
@@ -37,10 +37,14 @@ export async function respondWithReasoningCap(provider: Pick<Provider, 'respond'
 }
 
 /** The original request is only extended, so a cut can continue without rebuilding its prompt. */
-export function reasoningRetry(request: ModelRequest, partial: ModelTurn['message'], cuts: number, activityId: string, needsUserTurn?: true) {
+export function reasoningRetry(request: ModelRequest, partial: ModelTurn['message'], cuts: number, activityId: string,
+  recovery?: ProviderCapabilities['reasoningCutoffRecovery']) {
   if (cuts > 2) return undefined;
-  const text = cuts === 2 ? REASONING_CUTOFF_REMINDER : needsUserTurn ? REASONING_CUTOFF_CONTINUE : undefined;
-  const note = text ? createRuntimeContextMessage('reminder', text, {slot: cuts === 1 ? 'reasoning-continue' : 'reasoning-cutoff', activityId}) : undefined;
-  return {request: {...request, messages: [...request.messages, partial, ...(note ? [note] : [])]}, note,
-    notice: cuts === 1 ? REASONING_CUTOFF_RETRY : REASONING_CUTOFF_RETRY_WITH_NOTE};
+  const remindOnFirst = recovery === 'remind';
+  const remindNow = cuts === (remindOnFirst ? 1 : 2);
+  const continueNow = cuts === 1 && recovery === 'continue';
+  const note = remindNow ? createRuntimeContextMessage('reminder', REASONING_CUTOFF_REMINDER, {slot: 'reasoning-cutoff', activityId})
+    : continueNow ? createRuntimeContextMessage('reminder', REASONING_CUTOFF_CONTINUE, {slot: 'reasoning-continue', activityId}) : undefined;
+  const notice = cuts === 2 ? REASONING_CUTOFF_RETRY_WITH_NOTE : remindOnFirst ? REASONING_CUTOFF_RETRY_WITH_FIRST_NOTE : REASONING_CUTOFF_RETRY;
+  return {request: {...request, messages: [...request.messages, partial, ...(note ? [note] : [])]}, note, notice};
 }

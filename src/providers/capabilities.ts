@@ -13,10 +13,12 @@ export function resolveProviderCapabilities(settings: ModelSettings): ProviderCa
   const declared = settings.toolDiscovery ?? 'auto';
   if (declared === 'anthropic' && settings.kind !== 'anthropic') throw new Error('Anthropic tool discovery requires the Anthropic message protocol.');
   if (declared === 'openai-responses' && settings.kind !== 'openai_compat') throw new Error('OpenAI Responses discovery requires the OpenAI protocol.');
-  const official = settings.baseUrl.replace(/\/$/, '') === 'https://api.anthropic.com/v1';
+  const baseUrl = settings.baseUrl.replace(/\/$/, '');
+  const official = baseUrl === 'https://api.anthropic.com/v1';
+  const officialOpenAI = baseUrl === 'https://api.openai.com/v1';
   // API-key auto mode must not change Chat routing to obtain discovery.
   // https://developers.openai.com/api/docs/guides/tools-tool-search: gpt-5.4+ on Responses.
-  const responses = settings.baseUrl.replace(/\/$/, '') === 'https://api.openai.com/v1' &&
+  const responses = officialOpenAI &&
     (settings.key.startsWith('eyJ') || settings.key.startsWith('oauth-')) && settings.model === 'gpt-5.4';
   const toolDiscovery = declared === 'auto' ? official && settings.kind === 'anthropic' && anthropicModels.has(settings.model) ? 'anthropic'
     : responses && settings.kind === 'openai_compat' ? 'openai-responses' : 'none' : declared;
@@ -25,9 +27,9 @@ export function resolveProviderCapabilities(settings: ModelSettings): ProviderCa
   // A model routed to the Messages protocol inside an OpenAI-style provider (`model_kinds`) points at a gateway that forwards `cache_control` (checked live against the antigravity proxy, including ttl 1h).
   const routed = settings.providerKind !== undefined && settings.providerKind !== settings.kind;
   const caching = settings.kind === 'anthropic' ? official || routed || declared === 'anthropic' ? 'anthropic' : 'none'
-    : (settings.promptCacheKey ?? settings.baseUrl.replace(/\/$/, '') === 'https://api.openai.com/v1') ? 'openai-key' : 'none';
-  const chatThinking = settings.thinkingProtocol === 'deepseek' && settings.api !== 'responses' &&
-    toolDiscovery !== 'openai-responses' && !isAccountRoute(settings);
+    : (settings.promptCacheKey ?? officialOpenAI) ? 'openai-key' : 'none';
+  const replaysCutReasoning = settings.kind === 'openai_compat' && !officialOpenAI && settings.api !== 'responses' && toolDiscovery !== 'openai-responses';
+  const reasoningCutoffRecovery = !replaysCutReasoning ? 'remind' : settings.thinkingProtocol === 'deepseek' ? 'continue' : undefined;
   return {toolDiscovery, runtimeInstructions: 'meta-user', ...(settings.kind === 'anthropic' ? {appendOnlyHistory: true} : {}),
-    ...(settings.kind === 'anthropic' || chatThinking ? {reasoningContinuationPrompt: true as const} : {}), caching};
+    ...(reasoningCutoffRecovery ? {reasoningCutoffRecovery} : {}), caching};
 }

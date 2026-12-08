@@ -146,7 +146,7 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
       if (!answered.softCutoff) break;
       messages.push(answered.message);
       await run.onTurn?.(answered);
-      const retry = reasoningRetry(request, answered.message, ++cuts, run.workerId, capabilities.reasoningContinuationPrompt);
+      const retry = reasoningRetry(request, answered.message, ++cuts, run.workerId, capabilities.reasoningCutoffRecovery);
       if (!retry) return {kind: 'stalled', lastText: REASONING_CUTOFF_ERROR, imagesOmitted};
       if (retry.note) messages.push(retry.note);
       run.onReasoningRetry?.(retry.notice);
