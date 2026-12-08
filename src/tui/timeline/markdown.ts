@@ -132,11 +132,18 @@ class LazyMarkdownLine implements MarkdownLine {
 
 function wrapPieces(source: string, pieces: readonly Piece[], width: number, offset: number, sourceEnd: number): MarkdownLine[] {
   const spec: WrapCellSpec = {source, pieces, width, offset, sourceEnd};
+  if (pieces.length === 1) {
+    const piece = pieces[0]!;
+    const text = piece.text;
+    if (!text.includes('\t') && stringWidth(text) <= width) {
+      return [new LazyMarkdownLine(text, [piece], offset, sourceEnd, false, spec, 0)];
+    }
+  }
   const rows: MarkdownLine[] = [];
   let linePieces: (MarkdownStyle & {text: string})[] = [], used = 0;
   let start = offset, end = offset;
   const appendPiece = (piece: Piece, text: string) => {
-    const last = linePieces.at(-1);
+    const last = linePieces.length > 0 ? linePieces[linePieces.length - 1] : undefined;
     if (last && last.bold === piece.bold && last.italic === piece.italic && last.code === piece.code && last.muted === piece.muted) last.text += text;
     else linePieces.push({...piece, text});
   };
@@ -146,31 +153,34 @@ function wrapPieces(source: string, pieces: readonly Piece[], width: number, off
     linePieces = []; used = 0; start = end;
   };
   for (const piece of pieces) {
-    if (isPlainAsciiNoTab(piece.text)) {
-      const text = piece.text;
-      const len = text.length;
-      if (used + len <= width) {
+    const text = piece.text;
+    if (!text.includes('\t')) {
+      const pieceW = stringWidth(text);
+      if (used + pieceW <= width) {
         appendPiece(piece, text);
-        used += len;
+        used += pieceW;
         end = piece.end;
         continue;
       }
-      const contentIndex = source.slice(piece.start, piece.end).indexOf(text);
-      let pos = 0;
-      while (pos < len) {
-        if (used >= width) flush(true);
-        const room = width - used;
-        const take = Math.min(room, len - pos);
-        const chunk = take === len ? text : text.slice(pos, pos + take);
-        appendPiece(piece, chunk);
-        used += take;
-        pos += take;
-        end = pos === len ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + pos : end;
+      if (isPlainAsciiNoTab(text)) {
+        const len = text.length;
+        const contentIndex = source.slice(piece.start, piece.end).indexOf(text);
+        let pos = 0;
+        while (pos < len) {
+          if (used >= width) flush(true);
+          const room = width - used;
+          const take = Math.min(room, len - pos);
+          const chunk = take === len ? text : text.slice(pos, pos + take);
+          appendPiece(piece, chunk);
+          used += take;
+          pos += take;
+          end = pos === len ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + pos : end;
+        }
+        continue;
       }
-      continue;
     }
-    const contentIndex = source.slice(piece.start, piece.end).indexOf(piece.text);
-    const parts = [...graphemes.segment(piece.text)];
+    const contentIndex = source.slice(piece.start, piece.end).indexOf(text);
+    const parts = [...graphemes.segment(text)];
     for (const [index, part] of parts.entries()) {
       const displayed = part.segment === '\t' ? ' '.repeat(Math.min(width, 4)) : part.segment;
       const cellWidth = glyphWidth(displayed);

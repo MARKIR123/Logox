@@ -533,20 +533,27 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     let line = 0;
     let sourceStart = 0;
     const body = text.trim() ? trimTrailingBlankLines(safeText(text)) : safeText(text); // a trailing newline in tool output or notices is not a row; an explicit empty line stays one
+    const leftText = f.leftCols ? f.leftSegments.map(s => s.text).join('') : '';
+    const rightText = f.rightCols ? f.rightSegments.map(s => s.text).join('') : '';
+    const needSuffix = Boolean(f.bg || f.rightCols);
+    const gutterCols = baseGutterCols + f.leftCols;
     for (const paragraph of body.split('\n')) {
-      const wrapped = wrapAnsi(paragraph, f.innerWidth, {hard: true, trim: false}).split('\n');
+      const wrapped = !paragraph.includes('\x1b') && stringWidth(paragraph) <= f.innerWidth
+        ? [paragraph]
+        : wrapAnsi(paragraph, f.innerWidth, {hard: true, trim: false}).split('\n');
       for (let index = 0; index < wrapped.length; index++) {
         const value = wrapped[index]!;
-        const padTail = Math.max(0, f.innerWidth - stringWidth(value));
+        const padTail = needSuffix ? Math.max(0, f.innerWidth - stringWidth(value)) : 0;
+        const padStr = padTail > 0 ? ' '.repeat(padTail) : '';
         rows.push({
-          messageId: id, line: line++, text: value, displayText: f.leftSegments.map(s => s.text).join('') + value + (f.bg || f.rightCols ? ' '.repeat(padTail) + f.rightSegments.map(s => s.text).join('') : ''), railColor, gutterCols: baseGutterCols + f.leftCols,
+          messageId: id, line: line++, text: value, displayText: leftText + value + (needSuffix ? padStr + rightText : ''), railColor, gutterCols,
           softWrap: index < wrapped.length - 1, noSelect: false, tone,
           sourceStart, sourceEnd: sourceStart + value.length,
           ...(color ? {color} : {}),
           ...(f.bg ? {bg: f.bg} : {}),
           ...(f.leftCols ? {prefixSegments: f.leftSegments} : {}),
-          ...(f.bg || f.rightCols ? {suffixSegments: [
-            {text: ' '.repeat(padTail), ...(f.bg ? {bg: f.bg} : {})}, ...f.rightSegments,
+          ...(needSuffix ? {suffixSegments: [
+            {text: padStr, ...(f.bg ? {bg: f.bg} : {})}, ...f.rightSegments,
           ]} : {}),
           ...(action ? {action} : {}),
         });
@@ -680,6 +687,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const separator = (text: string, key: string): SceneSegment => ({text, color: isHovered ? highlightColor : palette.muted, ...italicProp, separator: true, selectionKey: key, selectionOffset: 0});
       // Every ` · ` inside a title becomes its own muted segment so the separator never takes the color of its neighbours.
       const splitSeparators = (s: SceneSegment): SceneSegment[] => {
+        if (!s.text.includes(SEPARATOR)) return [s];
         const parts = s.text.split(SEPARATOR);
         let consumed = 0;
         return parts.flatMap((text, index): SceneSegment[] => {

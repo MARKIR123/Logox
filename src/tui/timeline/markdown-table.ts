@@ -31,6 +31,46 @@ function cells(line: TableInputLine): Cell[] | undefined {
   return result;
 }
 
+class LazyTableRow implements MarkdownLine {
+  readonly text: string;
+  readonly pieces: readonly (MarkdownStyle & {readonly text: string})[];
+  readonly start: number;
+  readonly end: number;
+  readonly softWrap = false;
+  readonly sourceBlock: {readonly start: number; readonly end: number};
+  readonly #parts: readonly {readonly line: MarkdownLine; readonly colOffset: number}[];
+  #cachedCells: readonly SourceCell[] | undefined;
+  constructor(
+    text: string,
+    pieces: readonly (MarkdownStyle & {readonly text: string})[],
+    start: number,
+    end: number,
+    sourceBlock: {readonly start: number; readonly end: number},
+    parts: readonly {readonly line: MarkdownLine; readonly colOffset: number}[],
+  ) {
+    this.text = text;
+    this.pieces = pieces;
+    this.start = start;
+    this.end = end;
+    this.sourceBlock = sourceBlock;
+    this.#parts = parts;
+  }
+  get cells(): readonly SourceCell[] {
+    if (this.#cachedCells) return this.#cachedCells;
+    const mapped: SourceCell[] = [];
+    for (const part of this.#parts) {
+      for (const cell of part.line.cells) {
+        mapped.push({...cell, column: cell.column + part.colOffset});
+      }
+    }
+    this.#cachedCells = mapped;
+    return mapped;
+  }
+  toJSON() {
+    return {text: this.text, pieces: this.pieces, cells: this.cells, start: this.start, end: this.end, softWrap: this.softWrap, sourceBlock: this.sourceBlock};
+  }
+}
+
 export function layoutTable(input: readonly TableInputLine[], index: number, width: number, render: RenderCell):
   {readonly rows: readonly MarkdownLine[]; readonly consumed: number} | undefined {
   const headerLine = input[index], separator = input[index + 1];
@@ -87,23 +127,34 @@ export function layoutTable(input: readonly TableInputLine[], index: number, wid
       const height = Math.max(1, ...wrapped.map(lines => lines.length));
       for (let y = 0; y < height; y++) {
         const pieces: (MarkdownStyle & {text: string})[] = [{text: '│ ', muted: true}];
-        const mapped: SourceCell[] = [];
+        const cellParts: {readonly line: MarkdownLine; readonly colOffset: number}[] = [];
         let used = 2;
+        let minStart = Infinity, maxEnd = -Infinity;
         for (let col = 0; col < columnCount; col++) {
           const line = wrapped[col]![y];
           const length = stringWidth(line?.text ?? ''), pad = Math.max(0, widths[col]! - length);
           const rule = rules[col]!.text;
           const before = rule.endsWith(':') ? rule.startsWith(':') ? Math.floor(pad / 2) : pad : 0;
           pieces.push({text: ' '.repeat(before)});
-          if (line) {pieces.push(...line.pieces); mapped.push(...line.cells.map(cell => ({...cell, column: cell.column + used + before})));}
+          if (line) {
+            pieces.push(...line.pieces);
+            cellParts.push({line, colOffset: used + before});
+            if (line.text.length > 0 && line.end > line.start) {
+              if (line.start < minStart) minStart = line.start;
+              if (line.end > maxEnd) maxEnd = line.end;
+            }
+          }
           pieces.push({text: ' '.repeat(pad - before)}, {text: col === columnCount - 1 ? ' │' : ' │ ', muted: true});
           used += widths[col]! + 3;
         }
-        const actual = mapped.filter(cell => cell.end > cell.start);
-        rows.push({text: pieces.map(piece => piece.text).join(''), pieces, cells: mapped,
-          start: actual.length ? Math.min(...actual.map(cell => cell.start)) : sourceBlock.start,
-          end: actual.length ? Math.max(...actual.map(cell => cell.end)) : sourceBlock.end,
-          softWrap: false, sourceBlock});
+        let text = '';
+        for (let i = 0; i < pieces.length; i++) text += pieces[i]!.text;
+        rows.push(new LazyTableRow(
+          text, pieces,
+          minStart < Infinity ? minStart : sourceBlock.start,
+          maxEnd > -Infinity ? maxEnd : sourceBlock.end,
+          sourceBlock, cellParts,
+        ));
       }
     }
     if (record.header) addRule('header');

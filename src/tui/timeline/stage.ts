@@ -100,11 +100,74 @@ const verbIdOf = (verbs: object | undefined): number => {
 };
 const actorCardLayouts = new WeakMap<ActorActivity, Map<string, readonly SceneRow[]>>();
 const roundHeaderLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
+const roundFooterLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
+const userHeaderLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
 // Like Claude Code's Messages grouping useMemo, semantic projection depends on
 // immutable messages/activity state, never on viewport, hover or fold state.
 const projections = new WeakMap<RuntimeSnapshot, Map<string, StageProjection>>();
 const lastProjections = new Map<string, {snapshot: RuntimeSnapshot; projection: StageProjection}>();
 const MAX_LAST_PROJECTIONS = 16;
+
+interface StagePrefixCheckpoint {
+  readonly splitIdx: number;
+  readonly rows: readonly SceneRow[];
+  readonly seen: readonly string[];
+  readonly emittedFooters: readonly string[];
+  readonly notesPlaced: number;
+  readonly prefixActivities: ReadonlyMap<string, ActorActivity>;
+  readonly hoverIds: ReadonlySet<string>;
+}
+interface StageCacheEntry {
+  readonly snapshot: RuntimeSnapshot;
+  readonly projection: StageProjection;
+  readonly width: number;
+  readonly rev: string;
+  readonly thinkingDisplay: string;
+  readonly roles: ActorStyles;
+  readonly folds: Readonly<Record<string, boolean>>;
+  readonly hovered: string | null;
+  readonly hasLive: boolean;
+  readonly pendingCount: number;
+  readonly groupedOutageCount: number;
+  readonly notesCount: number;
+  readonly controlsEmpty: boolean;
+  readonly rows: readonly SceneRow[];
+  readonly hoverIds: ReadonlySet<string>;
+  readonly checkpoint?: StagePrefixCheckpoint;
+}
+
+function collectHoverIds(rows: readonly SceneRow[], into = new Set<string>()): Set<string> {
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.hover) into.add(row.hover.foldId);
+    if (row.action?.foldId) into.add(row.action.foldId);
+    if (row.tone !== 'spacer') into.add(row.messageId);
+  }
+  return into;
+}
+
+function hoverUnchanged(prevHovered: string | null, nextHovered: string | null, hoverIds: ReadonlySet<string>): boolean {
+  if (prevHovered === nextHovered) return true;
+  return (prevHovered === null || !hoverIds.has(prevHovered)) && (nextHovered === null || !hoverIds.has(nextHovered));
+}
+const stageCache = new Map<string, StageCacheEntry[]>();
+const MAX_STAGE_CACHE_KEYS = 8;
+const MAX_STAGE_CACHE_ENTRIES = 4;
+
+function shallowEqualBoolMap(a: Readonly<Record<string, boolean>>, b: Readonly<Record<string, boolean>>): boolean {
+  if (a === b) return true;
+  const keysA = Object.keys(a), keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i]!;
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+function isControlsEmpty(controls: StageControls): boolean {
+  return !controls.focusedStop && !controls.hoveredStop && !controls.focusedQuestionId && !controls.activeShortcutsId && (!controls.stopping || controls.stopping.size === 0);
+}
 
 interface OutageGroupMember {
   readonly activity: ActorActivity;
@@ -125,6 +188,8 @@ interface StageProjection {
   readonly staged: ReadonlyMap<string, readonly Message[]>;
   readonly activities: ReadonlyMap<string, ActorActivity>;
   readonly actorGroups: ReadonlyMap<string, readonly ActorActivity[]>;
+  readonly actorsByRoot: ReadonlyMap<string, readonly ActorActivity[]>;
+  readonly anamnesisNotes: readonly ActorActivity[];
   readonly grouped: ReadonlyMap<string, readonly Message[]>;
   readonly thinking: ReadonlyMap<string, ThinkingRequest>;
   readonly pairs: ReturnType<typeof pairSendMessages>;
@@ -141,6 +206,7 @@ interface StageProjection {
   readonly editAbsorbed: ReadonlySet<string>;
   readonly planRuns: ReadonlyMap<string, PlanRun>;
   readonly planAbsorbed: ReadonlySet<string>;
+  readonly patchedFrom?: {readonly base: StageProjection; readonly minChangedIndex: number};
 }
 const RETRY_NOTICE = /^\[Network\] (?:Connection interrupted|Service unavailable)(?: \([^)]*\))?(?:\.| ·) Retrying/i;
 /**
@@ -243,11 +309,19 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const messages = candidates.filter(message => !(message.role === 'assistant' && !message.kind && !message.text.trim()));
   const activities = sessionActivities;
   const actorGroups = new Map<string, ActorActivity[]>();
+  const actorsByRoot = new Map<string, ActorActivity[]>();
+  const anamnesisNotes: ActorActivity[] = [];
   if (isDirector(view)) for (const activity of activities.values()) {
+    if (activity.kind === 'anamnesis') {anamnesisNotes.push(activity); continue;}
     if (activity.kind !== 'actor') continue;
     const key = actorGroupKey(activity), group = actorGroups.get(key);
     if (group) group.push(activity); else actorGroups.set(key, [activity]);
+    if (activity.rootActivityId) {
+      const rootList = actorsByRoot.get(activity.rootActivityId);
+      if (rootList) rootList.push(activity); else actorsByRoot.set(activity.rootActivityId, [activity]);
+    }
   }
+  if (anamnesisNotes.length > 1) anamnesisNotes.sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity));
   const grouped = new Map<string, Message[]>();
   for (const message of messages) if (message.activityId) {
     const group = grouped.get(message.activityId) ?? [];
@@ -298,7 +372,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     }
     flushRun();
   }
-  return {messages, candidates, staged, activities, actorGroups, grouped, thinking, pairs, retryNotices, droppedPartials, absorbedFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, anamnesisNotes, grouped, thinking, pairs, retryNotices, droppedPartials, absorbedFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -323,18 +397,20 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
   const relevant = changed.filter(({newMsg}) => newMsg.sessionId === sessionId && (isDirector(view) || newMsg.ownerId === view));
   if (!relevant.length) return prev.projection;
   const replacements = new Map(relevant.map(({oldMsg, newMsg}) => [oldMsg.id, newMsg]));
-  const replaceList = (list: readonly Message[]): Message[] => {
+  let minChangedIndex = Infinity;
+  const replaceList = (list: readonly Message[], trackMin = false): Message[] => {
     let copy: Message[] | undefined;
     for (let i = 0; i < list.length; i++) {
       const replacement = replacements.get(list[i]!.id);
       if (replacement) {
+        if (trackMin && i < minChangedIndex) minChangedIndex = i;
         copy ??= [...list];
         copy[i] = replacement;
       }
     }
     return copy ?? (list as Message[]);
   };
-  const messages = replaceList(prev.projection.messages);
+  const messages = replaceList(prev.projection.messages, true);
   const candidates = replaceList(prev.projection.candidates);
   let grouped: Map<string, readonly Message[]> | undefined;
   let staged: Map<string, readonly Message[]> | undefined;
@@ -373,6 +449,7 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
     grouped: grouped ?? prev.projection.grouped,
     staged: staged ?? prev.projection.staged,
     thinking: thinking ?? prev.projection.thinking,
+    patchedFrom: {base: prev.projection, minChangedIndex},
   };
 }
 function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: string): StageProjection {
@@ -432,11 +509,65 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
-  const {messages, staged, activities, actorGroups, grouped, thinking, pairs, retryNotices, droppedPartials, absorbedFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed} = messageProjection(snapshot, sessionId, view);
-  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision();
-  const thinkingDisplay = uiSettings().thinkingDisplay;
+  const projection = messageProjection(snapshot, sessionId, view);
+  const {messages, staged, activities, actorGroups, actorsByRoot, anamnesisNotes: notes, grouped, thinking, pairs, retryNotices, droppedPartials, absorbedFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed} = projection;
+  const ui = uiSettings();
+  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout;
+  const thinkingDisplay = ui.thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
   const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
+  const controlsEmpty = isControlsEmpty(controls);
+  const stageCacheKey = sessionId + '\0' + view;
+  const cachedEntries = stageCache.get(stageCacheKey);
+  let activeCheckpoint: StagePrefixCheckpoint | undefined;
+  if (cachedEntries) {
+    if (pending.length === 0 && controlsEmpty) {
+      for (let i = cachedEntries.length - 1; i >= 0; i--) {
+        const entry = cachedEntries[i]!;
+        if (!entry.hasLive && entry.snapshot === snapshot && entry.width === width && entry.rev === rev &&
+            entry.thinkingDisplay === thinkingDisplay && entry.roles === roles &&
+            hoverUnchanged(entry.hovered, hovered, entry.hoverIds) &&
+            entry.pendingCount === 0 && entry.controlsEmpty && shallowEqualBoolMap(entry.folds, folds)) {
+          if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: entry.rows.length});
+          return entry.rows;
+        }
+      }
+      if (groupedOutages.length === 0) {
+        for (let i = cachedEntries.length - 1; i >= 0; i--) {
+          const entry = cachedEntries[i]!;
+          const cp = entry.checkpoint;
+          if (!cp || cp.splitIdx <= 0 || entry.width !== width || entry.rev !== rev ||
+              entry.thinkingDisplay !== thinkingDisplay || entry.roles !== roles ||
+              !hoverUnchanged(entry.hovered, hovered, cp.hoverIds) ||
+              entry.pendingCount !== 0 || entry.groupedOutageCount !== 0 || entry.notesCount !== notes.length ||
+              !entry.controlsEmpty || !shallowEqualBoolMap(entry.folds, folds)) continue;
+          if (projection.patchedFrom?.base === entry.projection && projection.patchedFrom.minChangedIndex >= cp.splitIdx) {
+            activeCheckpoint = cp;
+            break;
+          }
+          if (messages.length >= cp.splitIdx && (pairs === entry.projection.pairs || (pairs.size === 0 && entry.projection.pairs.size === 0))) {
+            let ok = true;
+            for (let m = 0; m < cp.splitIdx; m++) {
+              if (messages[m] !== entry.projection.messages[m]) {ok = false; break;}
+            }
+            if (ok) {
+              for (let n = 0; n < cp.notesPlaced; n++) {
+                if (notes[n] !== entry.projection.anamnesisNotes[n]) {ok = false; break;}
+              }
+            }
+            if (ok) {
+              for (const [aid, act] of cp.prefixActivities) {
+                if (activities.get(aid) !== act) {ok = false; break;}
+                const curRoot = actorsByRoot.get(aid), prevRoot = entry.projection.actorsByRoot.get(aid);
+                if ((curRoot?.length ?? 0) !== (prevRoot?.length ?? 0)) {ok = false; break;}
+              }
+            }
+            if (ok) {activeCheckpoint = cp; break;}
+          }
+        }
+      }
+    }
+  }
   const pendingPermissions = pending.filter(request => request.kind === 'permission');
   const renderedRequests = new Set<string>();
   const requests = new Map<string, Interaction[]>();
@@ -466,7 +597,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (temporary?.clockStart !== undefined && folded && activity.status === 'running') return {override: undefined, live: {activity: temporary.label, clockStart: temporary.clockStart}};
     return {override: temporary?.label, live: activityLive(activity, staged.get(activity.activityId), temporary?.label, folded)};
   };
-  const seen = new Set<string>();
+  const seen = new Set<string>(activeCheckpoint?.seen);
   type Frame = Parameters<typeof insetFrame>[0];
   const open = (id: string) => hasAnyPending
     ? stageFoldOpen(snapshot, id, folds)
@@ -511,8 +642,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       : run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|')
       : outputRun ? 'output:' + outputRun.length + ':' + (activity?.status ?? '') + ':' + (outputRun.at(-1)?.text ?? '') : null;
     const synopsisId = synopsisFoldId(message.id);
-    const key = JSON.stringify([themeRevision(), imageRevision(), userLabelRevision(), width, frameKey, rail, accent, Boolean((message.kind || systemError || outputRun) && open(message.id)), hovered === message.id, nestedKey(message), pairs.get(message.id) ?? null, stoppable ? stop : null, runKey,
-      message.role === 'assistant' && open(synopsisId), hovered === synopsisId]);
+    const isCardOpen = Boolean((message.kind || systemError || outputRun) && open(message.id));
+    const pair = pairs.get(message.id);
+    const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}` : '';
+    const stopKey = stoppable ? `${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}` : '';
+    const synOpen = message.role === 'assistant' && open(synopsisId);
+    const key = `${rev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}`;
     let layouts = messageLayouts.get(message);
     if (!layouts) {layouts = new Map(); messageLayouts.set(message, layouts);}
     let rows = layouts.get(key);
@@ -993,10 +1128,26 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking,
       thinking, originalPrompt: needsGoal ? actorGoal(activity) : '', detailed: true, renderMessage: body, renderInteraction: interaction};
   };
-  const emittedFooters = new Set<string>();
-  const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number) => {
+  const emittedFooters = new Set<string>(activeCheckpoint?.emittedFooters);
+  const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number, cacheKeyMsg?: Message) => {
     const tone = status === 'failed' ? palette.error : palette.muted;
-    builder.pushProse(id + '-footer', roundFooterText(status, Math.max(0, endAt - startAt), endAt), railFor(who), 'body', undefined, undefined, tone);
+    const rail = railFor(who);
+    if (cacheKeyMsg) {
+      const fKey = `${rev}|${width}|${viewColor}|${rail}|${tone}|${id}|${status}|${startAt}|${endAt}`;
+      let layouts = roundFooterLayouts.get(cacheKeyMsg);
+      if (!layouts) {layouts = new Map(); roundFooterLayouts.set(cacheKeyMsg, layouts);}
+      let rows = layouts.get(fKey);
+      if (!rows) {
+        const chunk = createBuilder(width, hovered, roles, viewColor);
+        chunk.pushProse(id + '-footer', roundFooterText(status, Math.max(0, endAt - startAt), endAt), rail, 'body', undefined, undefined, tone);
+        rows = chunk.rows;
+        if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
+        layouts.set(fKey, rows);
+      }
+      for (const row of rows) builder.rows.push(row);
+      return;
+    }
+    builder.pushProse(id + '-footer', roundFooterText(status, Math.max(0, endAt - startAt), endAt), rail, 'body', undefined, undefined, tone);
   };
   const emitRoundFooter = (r: Round) => {
     const roundActivities: ActorActivity[] = [];
@@ -1010,10 +1161,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     for (const a of r.actors.values()) addAct(a);
     if (!roundActivities.length) return;
     // Include any sibling companion activities sharing the same root so the footer waits for and covers their work too.
-    const roots = new Set(roundActivities.map(a => a.rootActivityId ?? a.activityId));
-    if (isDirector(view) && isDirector(r.who)) {
-      for (const act of activities.values()) {
-        if (act.kind === 'actor' && act.rootActivityId && roots.has(act.rootActivityId)) addAct(act);
+    if (isDirector(view) && isDirector(r.who) && actorsByRoot.size > 0) {
+      const roots = new Set<string>();
+      for (const a of roundActivities) roots.add(a.rootActivityId ?? a.activityId);
+      for (const root of roots) {
+        const siblings = actorsByRoot.get(root);
+        if (siblings) for (const act of siblings) addAct(act);
       }
     }
     if (roundActivities.some(act => !['completed', 'failed', 'cancelled'].includes(act.status))) return;
@@ -1036,7 +1189,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       : roundActivities.every(act => act.status === 'failed') ? 'failed'
       : roundActivities.some(act => act.status === 'cancelled') ? 'cancelled' : 'completed';
     emittedFooters.add(footerKey);
-    pushRoundFooter(r.id, r.who, outcome, startAt, endAt);
+    pushRoundFooter(r.id, r.who, outcome, startAt, endAt, r.firstMessage);
   };
   const flushRound = () => {
     if (!round) return;
@@ -1095,10 +1248,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (last.action?.owner) return !card;
     return !last.action;
   };
-  // An Anamnesis card sits where it began among the messages (by `createdAt`, on the same wall clock as `message.time`); one without a time goes last.
-  const notes = isDirector(view) ? snapshot.activities.filter(item => item.sessionId === sessionId && item.kind === 'anamnesis')
-    .sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity)) : [];
-  let notesPlaced = 0;
+  let notesPlaced = activeCheckpoint?.notesPlaced ?? 0;
   const placeNote = (activity: (typeof notes)[number]) => {
     flushRound();
     builder.pushBlank();
@@ -1111,9 +1261,23 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       status: statuses[activity.status] ?? activity.status, bodyLines: [activity.detail],
       open: isCardOpen, railColor: viewColor, ...(isFailed ? {toneColor: palette.error} : {})});
   };
-  for (const message of messages) {
+  let hasLive = liveActivities.length > 0 || pending.length > 0;
+  let prefixSettled = true;
+  let latestBoundary: {
+    readonly splitIdx: number;
+    readonly rowsLen: number;
+    readonly slotsLen: number;
+    readonly seenSize: number;
+    readonly emittedFootersSize: number;
+    readonly notesPlaced: number;
+  } | undefined;
+  const startIdx = activeCheckpoint?.splitIdx ?? 0;
+  for (let msgIndex = startIdx; msgIndex < messages.length; msgIndex++) {
+    const message = messages[msgIndex]!;
+    if (message.step?.state === 'running') {hasLive = true; prefixSettled = false;}
     while (notesPlaced < notes.length && message.time !== undefined && notes[notesPlaced]!.createdAt !== undefined && notes[notesPlaced]!.createdAt! <= message.time) placeNote(notes[notesPlaced++]!);
     const activity = message.activityId ? activities.get(message.activityId) : undefined;
+    if (activity && !['completed', 'failed', 'cancelled'].includes(activity.status)) prefixSettled = false;
     const actor = activity?.kind === 'actor';
     if (isDirector(view) && actor && activity && seen.has(activity.activityId)) continue;
     const source = message.role === 'user' ? inputKind(message) : undefined;
@@ -1260,11 +1424,37 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }
       // A steered message arrived inside a running round: it stays a row of that round instead of closing it.
       const steered = source === 'human' && message.source === 'steered';
-      if (!steered) {flushRound(); lastUserTime = message.time;}
+      if (!steered) {
+        flushRound();
+        if (prefixSettled && msgIndex > startIdx && pending.length === 0 && groupedOutages.length === 0 && controlsEmpty) {
+          latestBoundary = {
+            splitIdx: msgIndex,
+            rowsLen: builder.rows.length,
+            slotsLen: headerSlots.length,
+            seenSize: seen.size,
+            emittedFootersSize: emittedFooters.size,
+            notesPlaced,
+          };
+        }
+        lastUserTime = message.time;
+      }
       builder.pushBlank();
       const queued = source === 'human' && activity && ['queued', 'paused'].includes(activity.status);
-      builder.pushTurnHeader(message.id + '-who', source === 'director' ? message.source ?? message.ownerId : 'user',
-        steered ? 'steered' : queued ? 'Queued' : source === 'director' ? 'Assignment' : message.source, undefined, undefined, true);
+      const whoUser = source === 'director' ? message.source ?? message.ownerId : 'user';
+      const originUser = steered ? 'steered' : queued ? 'Queued' : source === 'director' ? 'Assignment' : message.source;
+      const roleUser = roles[whoUser];
+      const uKey = `${rev}|${width}|${viewColor}|${whoUser}|${originUser ?? ''}|${roleUser?.name ?? ''}|${roleUser?.symbol ?? ''}|${roleUser?.color ?? ''}`;
+      let uLayouts = userHeaderLayouts.get(message);
+      if (!uLayouts) {uLayouts = new Map(); userHeaderLayouts.set(message, uLayouts);}
+      let uRows = uLayouts.get(uKey);
+      if (!uRows) {
+        const chunk = createBuilder(width, hovered, roles, viewColor);
+        chunk.pushTurnHeader(message.id + '-who', whoUser, originUser, undefined, undefined, true);
+        uRows = chunk.rows;
+        if (uLayouts.size >= 4) uLayouts.delete(uLayouts.keys().next().value!);
+        uLayouts.set(uKey, uRows);
+      }
+      for (const row of uRows) builder.rows.push(row);
       body(message);
     } else {
       if (systemLike) {
@@ -1281,7 +1471,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   for (const group of groupedOutages) renderOutageGroup(group);
   for (const request of pending.filter(item => !renderedRequests.has(item.requestId))) interaction(request);
   while (notesPlaced < notes.length) placeNote(notes[notesPlaced++]!);
-  for (const activity of snapshot.activities.filter(item => item.sessionId === sessionId && (isDirector(view) || item.ownerId === view))) {
+  for (const activity of activities.values()) {
+    if (!isDirector(view) && activity.ownerId !== view) continue;
     if (activity.kind !== 'anamnesis' && !grouped.has(activity.activityId) && activity.ownerId === view) {
       failure(activity.activityId);
       if (['failed', 'cancelled'].includes(activity.status) && !isOutageWake(activity) && activity.finishedAt && !emittedFooters.has(activity.activityId)) {
@@ -1304,10 +1495,67 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   } else {
     assembled = builder.rows;
   }
-  // The timeline never opens with spacer rows (a gap only separates content).
+  let result: SceneRow[];
   let lead = 0;
-  while (lead < assembled.length && assembled[lead]!.tone === 'spacer') lead++;
-  const result = lead ? assembled.slice(lead) : assembled;
+  if (activeCheckpoint) {
+    result = activeCheckpoint.rows.concat(assembled);
+  } else {
+    // The timeline never opens with spacer rows (a gap only separates content).
+    while (lead < assembled.length && assembled[lead]!.tone === 'spacer') lead++;
+    result = lead ? assembled.slice(lead) : assembled;
+  }
+  let nextCheckpoint: StagePrefixCheckpoint | undefined = activeCheckpoint;
+  if (latestBoundary) {
+    let prefixSlotRows = 0;
+    for (let s = 0; s < latestBoundary.slotsLen; s++) prefixSlotRows += headerSlots[s]!.rows.length;
+    const prefixEnd = (activeCheckpoint ? activeCheckpoint.rows.length : 0) + latestBoundary.rowsLen + prefixSlotRows - lead;
+    if (prefixEnd > 0 && prefixEnd <= result.length) {
+      const prefixActivities = new Map<string, ActorActivity>(activeCheckpoint?.prefixActivities);
+      for (let m = startIdx; m < latestBoundary.splitIdx; m++) {
+        const aid = messages[m]!.activityId;
+        if (!aid) continue;
+        const act = activities.get(aid);
+        if (act) {
+          prefixActivities.set(aid, act);
+          const root = act.rootActivityId ?? act.activityId;
+          const siblings = actorsByRoot.get(root);
+          if (siblings) for (const sib of siblings) prefixActivities.set(sib.activityId, sib);
+        }
+      }
+      const cpRows = result.slice(0, prefixEnd);
+      nextCheckpoint = {
+        splitIdx: latestBoundary.splitIdx,
+        rows: cpRows,
+        seen: [...seen].slice(0, latestBoundary.seenSize),
+        emittedFooters: [...emittedFooters].slice(0, latestBoundary.emittedFootersSize),
+        notesPlaced: latestBoundary.notesPlaced,
+        prefixActivities,
+        hoverIds: activeCheckpoint
+          ? collectHoverIds(cpRows.slice(activeCheckpoint.rows.length), new Set(activeCheckpoint.hoverIds))
+          : collectHoverIds(cpRows),
+      };
+    }
+  }
+  if (pending.length === 0 && controlsEmpty) {
+    let entries = stageCache.get(stageCacheKey);
+    if (!entries) {
+      if (stageCache.size >= MAX_STAGE_CACHE_KEYS) stageCache.delete(stageCache.keys().next().value!);
+      entries = [];
+      stageCache.set(stageCacheKey, entries);
+    }
+    const existingIdx = entries.findIndex(item => item.width === width);
+    if (existingIdx >= 0) entries.splice(existingIdx, 1);
+    else if (entries.length >= MAX_STAGE_CACHE_ENTRIES) entries.shift();
+    const hoverIds = nextCheckpoint
+      ? collectHoverIds(result.slice(nextCheckpoint.rows.length), new Set(nextCheckpoint.hoverIds))
+      : collectHoverIds(result);
+    entries.push({
+      snapshot, projection, width, rev, thinkingDisplay, roles,
+      folds: {...folds}, hovered, hasLive, pendingCount: pending.length,
+      groupedOutageCount: groupedOutages.length, notesCount: notes.length,
+      controlsEmpty, rows: result, hoverIds, ...(nextCheckpoint ? {checkpoint: nextCheckpoint} : {}),
+    });
+  }
   if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: result.length});
   return result;
 }
