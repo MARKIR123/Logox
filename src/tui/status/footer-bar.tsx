@@ -1,7 +1,8 @@
 // The two-row footer: row 1 (status parts or notice text, right-docked actor pills, demo key hints) and row 2 (the
 // notification line). Presentation only; `App` owns the layout plan, hover state and the strings.
+import {memo} from 'react';
 import {Box, Text} from 'ink';
-import stringWidth from 'string-width';
+import {displayWidth as stringWidth} from '../terminal/text.js';
 import {palette} from '../appearance/theme.js';
 import {mixHex} from '../appearance/colors.js';
 import type {NoteSegment} from './notification-line.js';
@@ -27,7 +28,7 @@ export interface FooterBarProps {
   note: readonly NoteSegment[];
 }
 
-export function FooterBar({height, width, hasStatus: getStatus, noticeInline, demoScene, notice, statusLeft, statusLeftColor, statusText: footerStatusText,
+export const FooterBar = memo(function FooterBar({height, width, hasStatus: getStatus, noticeInline, demoScene, notice, statusLeft, statusLeftColor, statusText: footerStatusText,
   layout: footerLayout, pills: activePills, pillsWidth, hoveredPill, keys: renderedFooterKeys, note: footerNote}: FooterBarProps) {
   const footerStatusParts = footerLayout.parts;
   return <Box height={height} flexShrink={0} flexDirection="column">
@@ -46,4 +47,4 @@ export function FooterBar({height, width, hasStatus: getStatus, noticeInline, de
       {height > 1 && <Box height={1} flexShrink={0}><Text wrap="truncate">{footerNote.map((segment, index) =>
         <Text key={index} {...(segment.color ? {color: segment.color} : {})} {...(segment.bold ? {bold: true} : {})} {...(segment.italic ? {italic: true} : {})} {...(segment.underline ? {underline: true} : {})}>{segment.text}</Text>)}</Text></Box>}
     </Box>;
-}
+});

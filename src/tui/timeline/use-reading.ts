@@ -47,7 +47,23 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
   rowsRef.current = messageRows;
   const covered = () => composerExpanded || planOverlay || surface?.kind === 'page' || surface?.kind === 'settings' || surface?.kind === 'ensemble' || surface?.kind === 'anamnesis' || surface?.kind === 'notices' || surface?.kind === 'theme' || surface?.kind === 'result' || surface?.kind === 'image' || welcome && !welcomeRows;
   const welcomePlane = welcomeRows ? {rows: welcomeRows, selection: null, side: undefined} : {};
+  const lastPresentedRef = useRef<{
+    plane: TerminalPlane;
+    covered: boolean;
+    view: ReturnType<typeof viewport>;
+    width: number;
+    height: number;
+    selection: ReturnType<typeof selectionInViewport>;
+    motion: boolean;
+    hoveredFoldId: string | null;
+    side: PlaneSide | undefined;
+    band: PlaneBand | undefined;
+    perch: PlanePerch | undefined;
+    focused: boolean;
+    welcomeRows: readonly Row[] | undefined;
+  } | null>(null);
   const presentRows = (rows: readonly Row[], streaming = false) => {
+    lastPresentedRef.current = null;
     const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView);
     if (plane && covered()) {plane.hide(); return current;}
     if (plane) plane.present({
@@ -75,14 +91,29 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
   // Transfer the rectangle before Ink's resetAfterCommit paints the surrounding UI.
   useInsertionEffect(() => {
     if (!plane) return;
-    if (covered()) plane.hide();
+    const isCovered = Boolean(covered());
+    const motion = layout?.motion ?? true;
+    const hovered = hoveredFoldIdRef.current;
+    const prev = lastPresentedRef.current;
+    if (prev && prev.plane === plane && prev.covered === isCovered &&
+        (isCovered || (prev.view === view && prev.width === width && prev.height === timelineHeight &&
+          prev.selection === selection && prev.motion === motion && prev.hoveredFoldId === hovered &&
+          prev.side === side && prev.band === band && prev.perch === perch &&
+          prev.focused === focused && prev.welcomeRows === welcomeRows))) {
+      return;
+    }
+    lastPresentedRef.current = {
+      plane, covered: isCovered, view, width, height: timelineHeight,
+      selection, motion, hoveredFoldId: hovered, side, band, perch, focused, welcomeRows,
+    };
+    if (isCovered) plane.hide();
     else plane.present({
       ...view,
       width,
       height: timelineHeight,
       selection,
-      motion: layout?.motion ?? true,
-      hoveredFoldId: hoveredFoldIdRef.current,
+      motion,
+      hoveredFoldId: hovered,
       side,
       band,
       perch,

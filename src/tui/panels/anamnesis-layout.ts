@@ -4,7 +4,6 @@
  * full-text detail view on open, external edit (`e`), delete/archive with inline confirmation (`d`), and promote/demote (`p`).
  * Drawing and mouse hit-testing come from this one plan.
  */
-import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
 import type {
   AnamnesisControlId, AnamnesisData, AnamnesisMemoryFilter, AnamnesisMemoryItem,
@@ -13,7 +12,7 @@ import type {
 import {palette} from '../appearance/theme.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
-import {clipLine, safeText} from '../terminal/text.js';
+import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {CARD_HEIGHT, roundedCard, roundedGroupCard, type GroupCardRow} from './card-frame.js';
 import type {Seg} from './settings-layout.js';
 

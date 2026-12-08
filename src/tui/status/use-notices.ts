@@ -19,9 +19,12 @@ export function useNotices({store, sessionId, currentView, snapshot}: {store: Ru
   };
   useEffect(() => () => {if (noticeTimer.current) clearTimeout(noticeTimer.current);}, []);
   // Baseline every record already present at mount or session change. Replays and window switches never re-toast history.
-  const observedSystems = useRef({store, sessionId, view: currentView, checkedLength: snapshot.messages.length, lastId: snapshot.messages.at(-1)?.id ?? '', ids: new Set(snapshot.messages.map(message => message.id))});
+  const observedSystems = useRef<{store: RuntimeStore; sessionId: string; view: string; checkedLength: number; lastId: string; ids: Set<string>} | null>(null);
+  if (observedSystems.current === null) {
+    observedSystems.current = {store, sessionId, view: currentView, checkedLength: snapshot.messages.length, lastId: snapshot.messages.at(-1)?.id ?? '', ids: new Set(snapshot.messages.map(message => message.id))};
+  }
   useEffect(() => {
-    const previous = observedSystems.current;
+    const previous = observedSystems.current!;
     if (previous.store !== store || previous.sessionId !== sessionId) {
       observedSystems.current = {store, sessionId, view: currentView, checkedLength: snapshot.messages.length, lastId: snapshot.messages.at(-1)?.id ?? '', ids: new Set(snapshot.messages.map(message => message.id))};
       if (noticeTimer.current) clearTimeout(noticeTimer.current);

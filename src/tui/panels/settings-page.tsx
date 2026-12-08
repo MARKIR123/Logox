@@ -5,17 +5,12 @@ import type {StatusbarAppearance} from '../../config/statusbar-preferences.js';
 import {palette} from '../appearance/theme.js';
 import {PanelFrame, footerParts, hitFooter, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {inRegion, useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
-import {changedDrafts, settingsLayout, stepValue, type DraftValue, type Seg, type SettingsCommand, type SettingsView} from './settings-layout.js';
+import {changedDrafts, encodeSegs, settingsLayout, stepValue, type DraftValue, type SettingsCommand, type SettingsView} from './settings-layout.js';
 import {TabbedPage} from './tabbed-page.js';
 import {ThemePage} from './theme-page.js';
 
 const TEXT_LIMIT = 64;
 const initialView: SettingsView = {drafts: {}, query: '', searching: false, selected: 0, scroll: 0, editing: undefined, confirming: false, saving: false, error: '', notice: ''};
-
-function Line({segs}: {segs: readonly Seg[]}) {
-  return <Box height={1} flexShrink={0} overflow="hidden"><Text wrap="truncate">{segs.map((seg, index) =>
-    <Text key={index} color={seg.color} bold={seg.bold === true} italic={seg.italic === true} {...(seg.bg ? {backgroundColor: seg.bg} : {})}>{seg.text}</Text>)}</Text></Box>;
-}
 
 /**
  * /settings: data-driven rows grouped on one page, values on the right, a description for the selected row, a search box and sub-pages.
@@ -181,10 +176,11 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
     {...(sub.confirm ? {confirm: sub.confirm} : {})} {...(onSubSave ? {onSave: onSubSave} : {})} {...(onSubAction ? {onAction: onSubAction} : {})}/>;
 
   const frame = panelRows(height);
+  const bodyText = plan.rows.slice(0, frame.bodyHeight).map(encodeSegs).join('\n');
   return <PanelFrame title="Settings" width={width} height={height} footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor} bleed
-    header={<Text wrap="truncate">{plan.header.map((seg, index) => <Text key={index} color={seg.color} bold={seg.bold === true}>{seg.text}</Text>)}</Text>}>
+    header={<Text wrap="truncate">{encodeSegs(plan.header)}</Text>}>
     <Box flexDirection="column" height={frame.bodyHeight} flexShrink={0} overflow="hidden">
-      {plan.rows.map((segs, index) => <Line key={index} segs={segs}/>)}
+      <Text wrap="truncate">{bodyText}</Text>
     </Box>
   </PanelFrame>;
 }

@@ -1,7 +1,6 @@
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import {useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {Box, Text, useApp, useCursor, usePaste, useStdin, useStdout, useWindowSize, type DOMElement} from 'ink';
-import stringWidth from 'string-width';
 import {TerminalPlaneContext} from './terminal/terminal.js';
 import {RuntimeStore} from '../runtime/store.js';
 import {emptyCommandContext, type CommandContext} from '../commands.js';
@@ -32,7 +31,7 @@ import {ownerColor, type ActorStyle, type ActorStyles} from './appearance/actor-
 import {uiSettings, uiSettingsRevision} from '../config/ui-settings.js';
 import {palette} from './appearance/theme.js';
 import {canvasBg, mixHex, windowAccent} from './appearance/colors.js';
-import {clipLine, safeText} from './terminal/text.js';
+import {clipLine, displayWidth as stringWidth, safeText} from './terminal/text.js';
 import {draftSelection, emptyDraft, inputViewport, insert, layoutInput, selectedText, type Draft} from './input/editor.js';
 import type {SceneRow, SceneAction, SceneSegment} from './timeline/scene.js';
 import {timelineRows, viewport, type Anchor, type Row} from './timeline/viewport.js';
@@ -160,12 +159,23 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const themeRev = useSyncExternalStore(subscribeTheme, themeRevision);
   const themeVersion = themeRev * 1000 + userLabelRevision() + uiSettingsRevision() * 1e9 + imageVersion * 1e12;
   const definitions = getActors?.();
+  const rolesCache = useRef<{key: string; activities: typeof snapshot.activities; themeVersion: number; roles: ActorStyles} | null>(null);
   const roles = useMemo<ActorStyles>(() => {
     if (!definitions) return cast;
-    const roles: Record<string, ActorStyle> = Object.fromEntries(definitions.map(role => [role.id, role]));
-    for (const activity of snapshot.activities) if (activity.kind === 'actor' && !roles[activity.ownerId])
-      roles[activity.ownerId] = {symbol: '◇', name: activity.ownerId, title: 'Past role', color: palette.accent};
-    return roles;
+    let key = '';
+    for (let i = 0; i < definitions.length; i++) {
+      const d = definitions[i]!;
+      key += `${d.id}\0${d.symbol}\0${d.name}\0${d.title ?? ''}\0${d.color ?? ''}\n`;
+    }
+    const prev = rolesCache.current;
+    if (prev && prev.key === key && prev.activities === snapshot.activities && prev.themeVersion === themeVersion) {
+      return prev.roles;
+    }
+    const next: Record<string, ActorStyle> = Object.fromEntries(definitions.map(role => [role.id, role]));
+    for (const activity of snapshot.activities) if (activity.kind === 'actor' && !next[activity.ownerId])
+      next[activity.ownerId] = {symbol: '◇', name: activity.ownerId, title: 'Past role', color: palette.accent};
+    rolesCache.current = {key, activities: snapshot.activities, themeVersion, roles: next};
+    return next;
   }, [definitions, snapshot.activities, themeVersion]);
   const loginState = useSyncExternalStore(authentication?.subscribe ?? noLoginSubscription, authentication?.getSnapshot ?? noLoginSnapshot);
   const loginFolded = loginState?.phase === 'wizard' && Boolean(loginState.collapsed);
@@ -284,18 +294,18 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   switchViewRef.current = switchView; knownRoles.current = roles;
   useEffect(() => surfaces?.subscribeWindow(ownerId => {if (Object.hasOwn(knownRoles.current, ownerId)) switchViewRef.current(ownerId);}), [surfaces]);
 
-  const pending = snapshot.interactions.filter(request =>
+  const pending = useMemo(() => snapshot.interactions.filter(request =>
     request.sessionId === sessionId &&
     request.status === 'pending' &&
     (isDirector(currentView) || request.ownerId === currentView)
-  );
+  ), [snapshot.interactions, sessionId, currentView]);
   const request = pending.find(item => item.requestId === selectedRequestId) ?? pending[0];
   const inlineRequest = stage && request || demoScene && request && (request.activityId === scenario?.techne || request.activityId === scenario?.kalon);
   const response = request ? responses[request.requestId] ?? initialResponse(request) : undefined;
-  const activities = snapshot.activities.filter(activity =>
+  const activities = useMemo(() => snapshot.activities.filter(activity =>
     activity.sessionId === sessionId && activity.kind !== 'anamnesis' &&
     (isDirector(currentView) || activity.ownerId === currentView)
-  );
+  ), [snapshot.activities, sessionId, currentView]);
   const activity = activities.find(item => item.activityId === selectedActivityId) ??
     activities.find(item => item.status === 'waiting_input') ??
     activities.findLast(item => ['running', 'queued', 'paused'].includes(item.status)) ??
@@ -306,9 +316,10 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     (isDirector(currentView) || message.ownerId === currentView)
   ), [snapshot.messages, sessionId, currentView]);
 
-  const welcome = !demoScene && !activities.length && !pending.length && !visibleMessages.some(message =>
+  const welcome = useMemo(() => !demoScene && !activities.length && !pending.length && !visibleMessages.some(message =>
     message.role !== 'system' || !message.systemPresentation || message.systemPresentation === 'timeline'
-  ) ? visibleMessages.findLast(message => message.role === 'system' && message.systemPresentation === 'welcome') : undefined;
+  ) ? visibleMessages.findLast(message => message.role === 'system' && message.systemPresentation === 'welcome') : undefined,
+  [demoScene, activities.length, pending.length, visibleMessages]);
   // The sidebar (the team stage): docked beside the timeline (the timeline is then `timelineWidth` wide) or, in a narrow terminal, an overlay opened on request.
   const locateRef = useRef<(ownerId: string) => void>(() => {});
   // The team event stream the stage replays: projected once per structural store revision, the same array while the events do not change.
@@ -349,7 +360,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     if (direct) return direct.activityId;
     return snapshot.messages.findLast(message => message.id === id || message.step?.groupId === id)?.activityId ?? '';
   };
-  const liveWindowTasks = activities.filter(item => item.ownerId === currentView && ['running', 'waiting_input'].includes(item.status));
+  const liveWindowTasks = useMemo(() => activities.filter(item => item.ownerId === currentView && ['running', 'waiting_input'].includes(item.status)), [activities, currentView]);
   const selectedSteerTask = selectedActivityId ? activities.find(item => item.activityId === selectedActivityId)
     : liveWindowTasks.length === 1 ? liveWindowTasks[0] : undefined;
   const steerTarget = selectedSteerTask && ['running', 'waiting_input'].includes(selectedSteerTask.status) ? selectedSteerTask : undefined;
@@ -391,7 +402,8 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const inputLayout = layoutInput(activeDraft, inputColumns);
   const inputMaxHeight = Math.max(1, Math.min(5, screenRows - footerHeight - hairlineHeight - 1));
   const inputHeight = editableComposer ? Math.min(inputMaxHeight, inputLayout.lines.length) : 1;
-  const pendingAll = stage && !demoScene ? snapshot.pending.filter(item => item.sessionId === sessionId && (item.ownerId === currentView || item.windowId === currentView)) : [];
+  const pendingAll = useMemo(() => stage && !demoScene ? snapshot.pending.filter(item => item.sessionId === sessionId && (item.ownerId === currentView || item.windowId === currentView)) : [],
+    [stage, demoScene, snapshot.pending, sessionId, currentView]);
   const pendingHeight = pendingAll.length && !closing && !loginState && !surface
     ? Math.min(PENDING_VISIBLE_MAX, pendingAll.length, Math.max(0, screenRows - inputHeight - hairlineHeight - footerHeight - 2)) : 0;
   /** The newest rows sit nearest the composer. */
@@ -408,8 +420,9 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const choiceSummary = choiceSummaryText({demoScene, inlineRequest, request, response, scene, approvalPosition});
 
   const query = completionQuery(draft, currentView);
-  const suggestions = stage && !composerExpanded && !loginState && !surface && focus === 'input' && !editingCustom && !(completion.query === query && completion.dismissed)
-    ? commandSuggestions(draft, getCommandContext?.() ?? emptyCommandContext) : [];
+  const mayComplete = stage && !composerExpanded && !loginState && !surface && focus === 'input' && !editingCustom &&
+    (draft.text.startsWith('/') || draft.text.includes('@')) && !/[\r\n]/.test(draft.text) && !(completion.query === query && completion.dismissed);
+  const suggestions = mayComplete ? commandSuggestions(draft, getCommandContext?.() ?? emptyCommandContext) : [];
   const suggestionIndex = completion.query === query ? Math.min(completion.selected, Math.max(0, suggestions.length - 1)) : 0;
   const {count: menuCount, height: menuHeight, showCounts: menuShowCounts} = commandMenuLayout(suggestions.length,
     Math.max(0, screenRows - inputHeight - pendingHeight - hairlineHeight - footerHeight - (screenRows >= 8 ? 1 : 0)));
@@ -459,9 +472,11 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     setting: theaterSetting, graphics: theaterGraphics, size: theaterSize, shadow: theaterShadow, ruleColor: () => composerRulePaint.current});
   const timelineHeight = readingHeight - theater.rows;
   useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, theaterGraphics, theaterSize, timelineWidth, currentView, sessionId]);
-  const footerNote = footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
+  const footerNote = useMemo(() => footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
     width, footerHeight, own, queuedHere, menuHeight, closing, persistent: demoScene ? [] : persistentList, hoveredNotice,
-    ...(theater.top !== undefined && hoveredStageActor ? {theaterHover: {id: hoveredStageActor.id, fact: facts.actors[hoveredStageActor.id]}} : {})});
+    ...(theater.top !== undefined && hoveredStageActor ? {theaterHover: {id: hoveredStageActor.id, fact: facts.actors[hoveredStageActor.id]}} : {})}),
+  [hoveredPill, activePills, jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
+    width, footerHeight, own, queuedHere, menuHeight, closing, demoScene, persistentList, hoveredNotice, theater.top, hoveredStageActor, facts]);
   const timelineWelcome = theater.full && theater.rows ? undefined : welcome;
   const splash = useSplash({welcome: timelineWelcome, width: timelineWidth, timelineHeight, roles, themeVersion});
   const welcomeUnderPerch = Boolean(timelineWelcome && theater.perch);
@@ -477,8 +492,9 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   }, [welcomeUnderPerch, timelineWelcome, splash, welcomeLines, timelineWidth, timelineHeight, themeVersion]);
   // The sidebar's lines for this frame: a column of the plane beside the timeline when docked, the overlay's lines otherwise.
   const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight);
-  const view = timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView);
-  const selection = selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start);
+  const view = useMemo(() => timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView),
+    [messageRows, timelineHeight, timelineWidth, anchor, currentView]);
+  const selection = contentSelection.current ? selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start) : null;
   const pendingY = inputY - (hairlineHeight ? 1 : 0) - pendingHeight;
   const pendingAt = (point: {x: number; y: number}) => {
     const index = point.y - pendingY;

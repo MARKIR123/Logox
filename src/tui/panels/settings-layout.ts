@@ -1,9 +1,8 @@
-import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
 import type {SettingsItem, SettingsPageLink} from '../../runtime/command-surface.js';
 import {palette} from '../appearance/theme.js';
 import {faintColor} from '../appearance/colors.js';
-import {clipLine} from '../terminal/text.js';
+import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
 
@@ -17,6 +16,33 @@ export interface SettingsEntry {
   readonly value?: string;
 }
 export interface Seg {readonly text: string; readonly color: string; readonly bold?: boolean; readonly italic?: boolean; readonly underline?: boolean; readonly bg?: string}
+
+const ANSI_RESET = '\x1b[0m';
+const fgCache = new Map<string, string>();
+const bgCache = new Map<string, string>();
+function ansiColor(color: string | undefined, bg = false): string {
+  if (!color || color.length !== 7 || color.charCodeAt(0) !== 0x23) return '';
+  const cache = bg ? bgCache : fgCache;
+  let code = cache.get(color);
+  if (code !== undefined) return code;
+  const value = Number.parseInt(color.slice(1), 16);
+  code = Number.isNaN(value) ? '' : `\x1b[${bg ? 48 : 38};2;${value >> 16};${(value >> 8) & 255};${value & 255}m`;
+  if (cache.size >= 256) cache.clear();
+  cache.set(color, code);
+  return code;
+}
+
+/** Pre-encodes one styled panel row into a single ANSI string so Ink renders one Text node instead of per-segment fibers. */
+export function encodeSegs(segs: readonly Seg[]): string {
+  let out = '';
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i]!;
+    if (!seg.text) continue;
+    const prefix = ansiColor(seg.color) + ansiColor(seg.bg, true) + (seg.bold ? '\x1b[1m' : '') + (seg.italic ? '\x1b[3m' : '') + (seg.underline ? '\x1b[4m' : '');
+    out += prefix ? prefix + seg.text + ANSI_RESET : seg.text;
+  }
+  return out;
+}
 export type SettingsCommand =
   | {readonly kind: 'move'; readonly delta: number}
   | {readonly kind: 'select'; readonly index: number}

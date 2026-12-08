@@ -5,12 +5,7 @@ import {palette} from '../appearance/theme.js';
 import {PanelFrame, footerParts, hitFooter, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {inRegion, useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {anamnesisLayout, initialAnamnesisState, stepAnamnesis, type AnamnesisCommand, type AnamnesisEffect, type AnamnesisViewState} from './anamnesis-layout.js';
-import type {Seg} from './settings-layout.js';
-
-function Line({segs}: {segs: readonly Seg[]}) {
-  return <Box height={1} flexShrink={0} overflow="hidden"><Text wrap="truncate">{segs.map((seg, index) =>
-    <Text key={index} color={seg.color} bold={seg.bold === true} italic={seg.italic === true} underline={seg.underline === true} {...(seg.bg ? {backgroundColor: seg.bg} : {})}>{seg.text}</Text>)}</Text></Box>;
-}
+import {encodeSegs} from './settings-layout.js';
 
 const WHEEL_DETAIL_LINES = 3;
 
@@ -97,11 +92,13 @@ export function AnamnesisPage({data, width, height, y = 0, error = '', notice = 
   });
 
   const frame = panelRows(height);
+  const bodyRowsHeight = Math.max(0, frame.bodyHeight - 2);
+  const bodyText = plan.rows.slice(0, bodyRowsHeight).map(encodeSegs).join('\n');
   return <PanelFrame title="Anamnesis" width={width} height={height} footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor} bleed>
-    <Line segs={plan.tabs}/>
+    <Box height={1} flexShrink={0} overflow="hidden"><Text wrap="truncate">{encodeSegs(plan.tabs)}</Text></Box>
     <Box height={1} flexShrink={0}/>
-    <Box flexDirection="column" height={Math.max(0, frame.bodyHeight - 2)} flexShrink={0} overflow="hidden">
-      {plan.rows.map((segs, index) => <Line key={index} segs={segs}/>)}
+    <Box flexDirection="column" height={bodyRowsHeight} flexShrink={0} overflow="hidden">
+      <Text wrap="truncate">{bodyText}</Text>
     </Box>
   </PanelFrame>;
 }
