@@ -170,7 +170,7 @@ export async function runRenderBench({quick = false} = {}) {
     await delay(50);
     await instance.waitUntilRenderFlush();
 
-    // 2. Scroll by wheel (50 wheel-up ticks)
+    // 2. Scroll by wheel (50 wheel-up ticks) with scroller visible
     const wheelSamples = [];
     const wheelCount = quick ? 20 : 40;
     for (let i = 0; i < wheelCount; i++) {
@@ -185,6 +185,45 @@ export async function runRenderBench({quick = false} = {}) {
       wheelSamples.push(tPainted - t0);
       await delay(20);
     }
+
+    // 2b. Scroll over the side scroller (scroller visible at COLS - 3 = 137, 1-based)
+    const scrollerCol = COLS - 3;
+    const scrollerScrollSamples = [];
+    const scrollerScrollCount = quick ? 16 : 30;
+    for (let i = 0; i < scrollerScrollCount; i++) {
+      let painted = false;
+      const done = new Promise(r => {
+        output.onWrite = () => { if (!painted) { painted = true; r(performance.now()); } };
+      });
+      const t0 = performance.now();
+      input.write(`\x1b[<${i % 2 === 0 ? 64 : 65};${scrollerCol};10M`);
+      const tPainted = await Promise.race([done, delay(250).then(() => performance.now())]);
+      output.onWrite = null;
+      scrollerScrollSamples.push(tPainted - t0);
+      await delay(20);
+    }
+
+    // 2c. Scroller hover expand + preview card toggle on 5k timeline
+    const scrollerHoverSamples = [];
+    const scrollerHoverCount = quick ? 12 : 24;
+    for (let i = 0; i < scrollerHoverCount; i++) {
+      let painted = false;
+      const done = new Promise(r => {
+        output.onWrite = () => { if (!painted) { painted = true; r(performance.now()); } };
+      });
+      const entering = i % 2 === 0;
+      const targetX = entering ? scrollerCol : 10;
+      const targetY = entering ? 1 + ((i * 3) % 24) : 10;
+      const t0 = performance.now();
+      input.write(`\x1b[<35;${targetX};${targetY}M`);
+      const tPainted = await Promise.race([done, delay(250).then(() => performance.now())]);
+      output.onWrite = null;
+      scrollerHoverSamples.push(tPainted - t0);
+      await delay(20);
+    }
+    // Leave scroller cleanly before subsequent benchmarks
+    input.write('\x1b[<35;10;10M');
+    await delay(40);
 
     // 3. Scroll by page (PgUp / PgDn)
     // Blur composer by clicking timeline first so PageUp/PageDown scrolls cleanly
@@ -266,6 +305,8 @@ export async function runRenderBench({quick = false} = {}) {
         'render:stream-append-call': summarize(deltaAppendSamples),
         'render:stream-flush-frame': summarize(deltaFlushSamples),
         'render:scroll-wheel-5k': summarize(wheelSamples),
+        'render:scroll-scroller-5k': summarize(scrollerScrollSamples),
+        'render:scroller-hover-expand-5k': summarize(scrollerHoverSamples),
         'render:scroll-page-5k': summarize(pageSamples),
         'render:resize-5k': summarize(resizeSamples),
         'render:sidebar-open-5k': summarize(sidebarSamples),

@@ -3,7 +3,7 @@
 // A plan sidebar docked beside the timeline is painted by the plane; without a plane it is drawn here, one line per row.
 import {Box, Text} from 'ink';
 import type {Message} from '../../runtime/contracts.js';
-import type {PlaneSide, TerminalPlane} from '../terminal/terminal-plane.js';
+import type {PlaneScroller, PlaneSide, TerminalPlane} from '../terminal/terminal-plane.js';
 import {splashLines} from '../appearance/emblem.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine} from '../terminal/text.js';
@@ -21,16 +21,19 @@ export interface TimelinePaneProps {
   plane: TerminalPlane | null;
   view: ReturnType<typeof viewport>;
   selection: ReturnType<typeof selectionInViewport>;
-  /** The width of the timeline itself (the screen's width less a docked sidebar). */
+  /** The width of the timeline content (excluding scroller and docked sidebar). */
   width: number;
   timelineHeight: number;
   stageHeight?: number;
   side?: PlaneSide | undefined;
+  scroller?: PlaneScroller | undefined;
 }
 
-export function TimelinePane({splash, welcome, welcomeLines, plane, view, selection, width, timelineHeight, stageHeight = 0, side}: TimelinePaneProps) {
+export function TimelinePane({splash, welcome, welcomeLines, plane, view, selection, width, timelineHeight, stageHeight = 0, side, scroller}: TimelinePaneProps) {
   const drawn = !plane && !splash && !welcome;
-  const count = drawn ? (side ? timelineHeight : view.rows.length) : 0;
+  const count = drawn ? (side || scroller ? timelineHeight : view.rows.length) : 0;
+  const scrollerLines = drawn && scroller ? scroller.paint(0).lines : undefined;
+  const bodyWidth = scroller ? scroller.x : side ? side.x : undefined;
   return <><Box height={timelineHeight} flexShrink={0} flexDirection="column" overflow="hidden">
       {splash ? splash.slice(0, timelineHeight).map((line, index) => <Box key={index} height={1} flexShrink={0} overflow="hidden">
         <Text wrap="truncate">{line.length ? line.map((segment, i) => <Text key={i} {...(segment.color ? {color: segment.color} : {})}
@@ -45,7 +48,8 @@ export function TimelinePane({splash, welcome, welcomeLines, plane, view, select
           <Text wrap="truncate">{presentedSegments(row, index, selection).map((seg, i) =>
             <Text key={i} color={seg.color ?? palette.fg} {...(seg.bg ?? row.bg ? {backgroundColor: seg.bg ?? row.bg} : {})} bold={Boolean(seg.bold)} italic={Boolean(seg.italic)} underline={Boolean(seg.underline)}>{seg.text}</Text>)}</Text></> : null;
         return <Box key={index} height={1} flexShrink={0} overflow="hidden">
-          {side ? <Box width={side.x} flexShrink={0} overflow="hidden">{body}</Box> : body}
+          {bodyWidth !== undefined ? <Box width={bodyWidth} flexShrink={0} overflow="hidden">{body}</Box> : body}
+          {scroller && scrollerLines ? <Box width={scroller.width} flexShrink={0} overflow="hidden"><SideLine line={scrollerLines[index]}/></Box> : null}
           {side ? <Box width={side.width} flexShrink={0} overflow="hidden"><SideLine line={side.lines[index]}/></Box> : null}
         </Box>;
       })}

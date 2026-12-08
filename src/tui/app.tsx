@@ -21,7 +21,8 @@ import {useContentHeight} from './terminal/metrics.js';
 import {PENDING_VISIBLE_MAX, pendingRowLayout} from './input/input-delivery.js';
 import {CommandMenu, commandMenuLayout} from './commands/command-menu.js';
 import type {PortfolioActivities} from '../demo/portfolio.js';
-import {buildStageRows, stageFoldOpen} from './timeline/stage.js';
+import {buildStageRows, stageFoldOpen, stageScrollerIndex} from './timeline/stage.js';
+import {createPlaneScroller, scrollerIndexFromRows, scrollerReserveWidth, type ScrollerIndex, type ScrollerRound} from './timeline/scroller.js';
 import {projectPortfolioScene} from '../demo/scene-state.js';
 import {buildDemoSceneRows, INITIAL_DEMO_DRAFT, initialDemoSceneState, type DemoSceneUi} from '../demo/scene.js';
 import {cast, type ActorId} from '../actors/ensemble.js';
@@ -215,6 +216,11 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   });
   const [hoveredFoldId, setHoveredFoldId] = useState<string | null>(null);
   const hoveredFoldIdRef = useRef<string | null>(null);
+  const scrollerVisibleMapRef = useRef(new Map<string, boolean>());
+  const scrollerHoverRef = useRef<{hovered: boolean; y: number | null}>({hovered: false, y: null});
+  const scrollerDragRef = useRef<{startY: number; onThumb: boolean; thumbOffset: number; dragged: boolean; targetRound?: ScrollerRound} | null>(null);
+  const scrollerIndex = useCallback((rows: readonly Row[]): ScrollerIndex =>
+    stageScrollerIndex(rows as readonly SceneRow[]) ?? scrollerIndexFromRows(rows), []);
   const [hoveredPill, setHoveredPill] = useState<string | null>(null);
   const [hoveredStageActor, setHoveredStageActor] = useState<StageHover | null>(null);
   const hoveredPillRef = useRef<string | null>(null);
@@ -285,6 +291,8 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     clearSelection();
     setHoveredFoldId(null);
     hoveredFoldIdRef.current = null;
+    scrollerHoverRef.current = {hovered: false, y: null};
+    scrollerDragRef.current = null;
     hoveredStopRef.current = '';
     setHoveredStop(''); setFocus('input');
   };
@@ -328,10 +336,10 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     team: () => teamStream.get({snapshot, sessionId}), closes: () => directorCloses(snapshot, sessionId),
     changes: () => fileChanges(snapshot.messages, sessionId), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus,
     setFocus, flash});
-  const timelineWidth = planSidebar.timelineWidth;
+  const paneWidth = planSidebar.timelineWidth;
   const welcomeLines = useMemo(() => welcome
-    ? layoutInput({text: safeText((welcome.systemTitle ? welcome.systemTitle + '\n' : '') + welcome.text).replace(/\t/g, '  '), cursor: 0}, timelineWidth).lines
-    : [], [welcome, timelineWidth]);
+    ? layoutInput({text: safeText((welcome.systemTitle ? welcome.systemTitle + '\n' : '') + welcome.text).replace(/\t/g, '  '), cursor: 0}, paneWidth).lines
+    : [], [welcome, paneWidth]);
 
   const dockQuestion = !loginState && !surface && !demoScene && request?.kind === 'question' &&
     (!stage || stageFoldOpen(snapshot, request.requestId, sceneUi.folds));
@@ -343,23 +351,6 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     focusedQuestionId: dockQuestion ? request.requestId : '',
     activeShortcutsId: focus === 'question' && approvalExplicit && request?.kind === 'permission' ? request.requestId : '',
   }), [stopping, focus, focusedStop, hoveredStop, dockQuestion, request, approvalExplicit]);
-
-  const messageRows: readonly Row[] = useMemo(() => {
-    if (demoScene) return buildDemoSceneRows(scene, timelineWidth, hoveredFoldId);
-    if (stage) return buildStageRows(liveSnapshot, sessionId, currentView, timelineWidth, sceneUi.folds, hoveredFoldId, responses, roles, stageControls);
-    return timelineRows(visibleMessages, timelineWidth);
-  }, [themeVersion, demoScene, stage, responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, timelineWidth, hoveredFoldId, roles, stageControls]);
-
-  const foldIds = useMemo(() => [...new Set(messageRows.flatMap(row => (row as SceneRow).action?.foldId ? [(row as SceneRow).action!.foldId!] : []))], [messageRows]);
-  const foldActivityId = (id: string | undefined) => {
-    if (!id) return '';
-    const target = (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
-    if (target) return target;
-    id = id.replace(/-(more|image|task-detail)$/, ''); // a body expander or nested task belongs to its activity
-    const direct = activities.find(item => item.activityId === id);
-    if (direct) return direct.activityId;
-    return snapshot.messages.findLast(message => message.id === id || message.step?.groupId === id)?.activityId ?? '';
-  };
   const liveWindowTasks = useMemo(() => activities.filter(item => item.ownerId === currentView && ['running', 'waiting_input'].includes(item.status)), [activities, currentView]);
   const selectedSteerTask = selectedActivityId ? activities.find(item => item.activityId === selectedActivityId)
     : liveWindowTasks.length === 1 ? liveWindowTasks[0] : undefined;
@@ -468,28 +459,67 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   [snapshot, structureRev, sessionId, teamStream, roles, theaterEnabled, theaterSetting]);
   const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
   const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
-    cols: timelineWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
+    cols: paneWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
     setting: theaterSetting, graphics: theaterGraphics, size: theaterSize, shadow: theaterShadow, ruleColor: () => composerRulePaint.current});
   const timelineHeight = readingHeight - theater.rows;
-  useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, theaterGraphics, theaterSize, timelineWidth, currentView, sessionId]);
+  useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, theaterGraphics, theaterSize, paneWidth, currentView, sessionId]);
+  const {messageRows, scrollerReserve, contentWidth: timelineWidth} = useMemo(() => {
+    const canShow = !welcome && timelineHeight >= 3 && paneWidth >= 20;
+    const key = sessionId + '\0' + currentView;
+    const buildAt = (w: number): readonly Row[] => {
+      if (demoScene) return buildDemoSceneRows(scene, w, hoveredFoldId);
+      if (stage) return buildStageRows(liveSnapshot, sessionId, currentView, w, sceneUi.folds, hoveredFoldId, responses, roles, stageControls);
+      return timelineRows(visibleMessages, w);
+    };
+    if (!canShow) {
+      scrollerVisibleMapRef.current.set(key, false);
+      return {messageRows: buildAt(paneWidth), scrollerReserve: 0, contentWidth: paneWidth};
+    }
+    const knownVisible = scrollerVisibleMapRef.current.get(key);
+    // Avoid a redundant double cold build on large restored sessions: if raw message count already exceeds viewport height, start with scroller reserved.
+    const prevVisible = knownVisible ?? (visibleMessages.length > timelineHeight);
+    const prevReserve = scrollerReserveWidth(paneWidth, prevVisible);
+    const firstWidth = Math.max(1, paneWidth - prevReserve);
+    let built = buildAt(firstWidth);
+    const overflows = built.length > timelineHeight;
+    if (overflows !== prevVisible) {
+      const nextReserve = scrollerReserveWidth(paneWidth, overflows);
+      const nextWidth = Math.max(1, paneWidth - nextReserve);
+      scrollerVisibleMapRef.current.set(key, overflows);
+      if (nextWidth !== firstWidth) built = buildAt(nextWidth);
+      return {messageRows: built, scrollerReserve: nextReserve, contentWidth: nextWidth};
+    }
+    scrollerVisibleMapRef.current.set(key, overflows);
+    return {messageRows: built, scrollerReserve: prevReserve, contentWidth: firstWidth};
+  }, [themeVersion, demoScene, stage, responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, paneWidth, timelineHeight, welcome, hoveredFoldId, roles, stageControls]);
+  const foldIds = useMemo(() => [...new Set(messageRows.flatMap(row => (row as SceneRow).action?.foldId ? [(row as SceneRow).action!.foldId!] : []))], [messageRows]);
+  const foldActivityId = (id: string | undefined) => {
+    if (!id) return '';
+    const target = (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
+    if (target) return target;
+    id = id.replace(/-(more|image|task-detail)$/, ''); // a body expander or nested task belongs to its activity
+    const direct = activities.find(item => item.activityId === id);
+    if (direct) return direct.activityId;
+    return snapshot.messages.findLast(message => message.id === id || message.step?.groupId === id)?.activityId ?? '';
+  };
   const footerNote = useMemo(() => footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
     width, footerHeight, own, queuedHere, menuHeight, closing, persistent: demoScene ? [] : persistentList, hoveredNotice,
     ...(theater.top !== undefined && hoveredStageActor ? {theaterHover: {id: hoveredStageActor.id, fact: facts.actors[hoveredStageActor.id]}} : {})}),
   [hoveredPill, activePills, jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
     width, footerHeight, own, queuedHere, menuHeight, closing, demoScene, persistentList, hoveredNotice, theater.top, hoveredStageActor, facts]);
   const timelineWelcome = theater.full && theater.rows ? undefined : welcome;
-  const splash = useSplash({welcome: timelineWelcome, width: timelineWidth, timelineHeight, roles, themeVersion});
+  const splash = useSplash({welcome: timelineWelcome, width: paneWidth, timelineHeight, roles, themeVersion});
   const welcomeUnderPerch = Boolean(timelineWelcome && theater.perch);
   const welcomeRows = useMemo(() => {
     if (!welcomeUnderPerch || !timelineWelcome) return undefined;
     const lines: readonly (readonly SceneSegment[])[] = splash ?? welcomeLines.map((line, index) => [
-      {text: clipLine(line.text, timelineWidth) || ' ', color: timelineWelcome.systemTitle && index === 0 ? palette.accent : palette.muted},
+      {text: clipLine(line.text, paneWidth) || ' ', color: timelineWelcome.systemTitle && index === 0 ? palette.accent : palette.muted},
     ]);
     return lines.slice(0, timelineHeight).map((segments, line): SceneRow => ({
       line, messageId: timelineWelcome.id, text: segments.map(segment => segment.text).join(''), segments,
       railColor: palette.muted, gutterCols: 0, noSelect: true, softWrap: false, tone: 'body',
     }));
-  }, [welcomeUnderPerch, timelineWelcome, splash, welcomeLines, timelineWidth, timelineHeight, themeVersion]);
+  }, [welcomeUnderPerch, timelineWelcome, splash, welcomeLines, paneWidth, timelineHeight, themeVersion]);
   // The sidebar's lines for this frame: a column of the plane beside the timeline when docked, the overlay's lines otherwise.
   const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight);
   const view = useMemo(() => timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView),
@@ -595,7 +625,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const composerActive = region === 'composer';
   const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
-    band: theater.band, perch: theater.perch, welcomeRows, planOverlay});
+    band: theater.band, perch: theater.perch, welcomeRows, planOverlay, scrollerWidth: scrollerReserve, scrollerHoverRef, scrollerIndex});
 
   const submitWithTheater: AppProps['onSubmit'] = (text, source, delivery) => {
     theater.reactToCommand(source ?? currentView, text);
@@ -605,6 +635,10 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     onSendPending, onDiscardPending, setComposerMode, setNotice, flash, draftRevisions, historyFor, setDrafts, setAnchor, setDraft, setCompletion, completion,
     editingCustom, setCustomDraft, setScene, focus, setFocus, request, response, changeResponse, deferApproval, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId});
 
+  useEffect(() => {
+    scrollerHoverRef.current = {hovered: false, y: null};
+    scrollerDragRef.current = null;
+  }, [width, screenRows, currentView, sessionId]);
   useEffect(() => {
     hoveredFoldIdRef.current = null;
     hoveredStopRef.current = '';
@@ -649,6 +683,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     setHoveredPill, hoveredWidgetRef, setHoveredWidget, notices: persistentList, noticeBoard, noticeRow: footerNote.notice, hoveredNoticeRef, setHoveredNotice,
     jumpLater: action => {jumpAfterSwitch.current = action;}, footerHeight, footerStatusY, footerLayout, footerStatusText, noticeInline, activePills,
     surfaces, composerMode, setCursorPosition, subscribeMouse, windowColor, planSidebar, timelineWidth,
+    scrollerReserve, scrollerX: timelineWidth, scrollerHoverRef, scrollerDragRef, scrollerIndex,
     locateActor: ownerId => {if (!locateActor(shell, ownerId)) flash(`${roles[ownerId]?.name ?? ownerId} has no card in the timeline yet.`, 3000, 'info');},
   };
   locateRef.current = shell.locateActor;
@@ -696,9 +731,12 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const bg = canvasBg();
   const overlay = overlayPage(shell);
   if (overlay) return <Box flexDirection="column" width={width} height={screenRows} overflow="hidden" backgroundColor={bg}>{overlay}</Box>;
+  const fallbackScroller = !plane && !timelineWelcome && scrollerReserve > 0 && timelineHeight > 0
+    ? createPlaneScroller({index: scrollerIndex(messageRows), start: view.start, height: timelineHeight, scrollerX: timelineWidth, width: scrollerReserve, hovered: false, hoverY: null})
+    : undefined;
   return <Box flexDirection="column" width={width} height={screenRows} overflow="hidden" backgroundColor={bg}>
     <TimelinePane splash={welcomeUnderPerch ? undefined : splash} welcome={welcomeUnderPerch ? undefined : timelineWelcome} welcomeLines={welcomeLines}
-      plane={plane} view={view} selection={selection} width={timelineWidth} timelineHeight={timelineHeight} stageHeight={theater.rows} side={sidebarPanel?.side}/>
+      plane={plane} view={view} selection={selection} width={timelineWidth} timelineHeight={timelineHeight} stageHeight={theater.rows} side={sidebarPanel?.side} scroller={fallbackScroller}/>
     {loginState?.phase === 'wizard' && authentication && <MouseHost subscribe={subscribeMouse} color={windowColor}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onCursor={setCursorPosition} onClose={close} notice={notice}/></MouseHost>}
     {surface?.kind === 'picker' && surfaces ? <MouseHost subscribe={subscribeMouse} color={windowColor}><Picker key={surface.id} title={surface.title} description={surface.description}
       items={surface.items} current={surface.current} status={surface.status} error={surface.error} width={width} height={pickerHeight} y={timelineHeight}

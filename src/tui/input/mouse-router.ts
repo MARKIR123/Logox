@@ -5,6 +5,7 @@ import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import type {ActorId} from '../../actors/ensemble.js';
 import {findLatestActorRowIndex} from '../timeline/actor-location.js';
 import {actionAt, hoveredCardAt, type SceneRow} from '../timeline/scene.js';
+import {SCROLLER_RESERVE, scrollerHitAt, thumbYToStart, trackYToStart} from '../timeline/scroller.js';
 import {clickTimeline} from '../timeline/timeline-click.js';
 import {contentPoint} from '../timeline/selection.js';
 import {viewport} from '../timeline/viewport.js';
@@ -51,8 +52,20 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       messageRows, mouseListeners, noticeInline, onSubmit, pendingAt, presentReading, promptWidth, questionHeight, readingRows, roles,
       screenRows, sendPending, setAnchor, setComposerMode, setEditingCustom, setExpandHovered, setExpanded, setFocus, setHoveredFoldId,
       setHoveredPill, setHoveredStop, setHoveredWidget, setHoveredNotice, hoveredNoticeRef, noticeRow, setNotice, setPendingHover, stage, statusSelectionRef, stdout, stopEdgeScroll,
-      surface, switchView, takePendingBack, timelineHeight, theater, setHoveredStageActor, width, planSidebar, setComposerBlurred} = ctx;
+      surface, switchView, takePendingBack, timelineHeight, theater, setHoveredStageActor, width, planSidebar, setComposerBlurred,
+      scrollerReserve, scrollerX, scrollerHoverRef, scrollerDragRef, scrollerIndex} = ctx;
   const readingHeight = timelineHeight + theater.rows;
+  const clearScrollerHover = () => {
+    if (scrollerHoverRef.current.hovered || scrollerHoverRef.current.y !== null) {
+      scrollerHoverRef.current = {hovered: false, y: null};
+      presentReading();
+    }
+  };
+  const scrollToStart = (targetStart: number) => {
+    const maxStart = Math.max(0, messageRows.length - timelineHeight);
+    const clamped = Math.max(0, Math.min(maxStart, targetStart));
+    setAnchor(clamped >= maxStart ? null : {messageId: '__top__', line: clamped});
+  };
   const updateDrag = (x: number, y: number) => {
     const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
     const selected = contentSelection.current;
@@ -95,7 +108,41 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       return;
     }
     for (const listener of mouseListeners.current) listener(event);
-    if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; return;}
+    if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; scrollerDragRef.current = null; return;}
+    // Active scroller thumb/track drag captures pointer until release, even outside the scroller columns.
+    if (scrollerDragRef.current) {
+      const drag = scrollerDragRef.current;
+      if (event.action === 'wheel_up' || event.action === 'wheel_down') {
+        scroll(event.action === 'wheel_up' ? -3 : 3);
+        return;
+      }
+      if (event.action === 'drag' || event.action === 'move') {
+        if (event.y !== drag.startY) drag.dragged = true;
+        if (drag.dragged && timelineHeight > 0) {
+          const clampedY = Math.max(0, Math.min(timelineHeight - 1, event.y));
+          scrollerHoverRef.current = {hovered: true, y: clampedY};
+          const targetStart = drag.onThumb
+            ? thumbYToStart(clampedY - drag.thumbOffset, messageRows.length, timelineHeight)
+            : trackYToStart(clampedY, messageRows.length, timelineHeight);
+          scrollToStart(targetStart);
+        }
+        return;
+      }
+      if (event.action === 'release') {
+        scrollerDragRef.current = null;
+        if (!drag.dragged) {
+          if (drag.targetRound) {
+            const r = drag.targetRound;
+            if (r.headerMessageId) setAnchor({messageId: r.headerMessageId, line: 0, screenOffset: 0});
+            else scrollToStart(r.startRow);
+          } else {
+            scrollToStart(trackYToStart(drag.startY, messageRows.length, timelineHeight));
+          }
+        }
+        return;
+      }
+      return;
+    }
     const theaterHit = theater.hit(event.x, event.y);
     if (event.action === 'move' || event.action === 'drag') {
       const next = theaterHit?.kind === 'actor' ? {id: theaterHit.id} : null;
@@ -104,9 +151,50 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     if (theater.full && theater.rows && !theaterHit && event.action === 'press' && event.button === 0) theater.setFull(false);
     // The plan sidebar (docked, or the overlay of a narrow terminal) takes every event inside it; a timeline or composer gesture in progress keeps its drags.
     if (planSidebar.handleMouse(event, Boolean(gesture.current || inputDrag.current || statusSelectionRef.current?.active))) {
-      if (event.action === 'move' && hoveredFoldIdRef.current !== null) {hoveredFoldIdRef.current = null; presentReading(); setHoveredFoldId(null);}
+      if (event.action === 'move') {
+        clearScrollerHover();
+        if (hoveredFoldIdRef.current !== null) {hoveredFoldIdRef.current = null; presentReading(); setHoveredFoldId(null);}
+      }
       if (event.action === 'press' && event.button === 0) setComposerBlurred(true);
       return;
+    }
+    const overScroller = scrollerReserve > 0 && timelineHeight > 0 && !gesture.current && !inputDrag.current && !statusSelectionRef.current?.active &&
+      event.y >= 0 && event.y < timelineHeight && event.x >= scrollerX && event.x < scrollerX + scrollerReserve;
+    if (overScroller) {
+      if (event.action === 'wheel_up' || event.action === 'wheel_down') {
+        scroll(event.action === 'wheel_up' ? -3 : 3);
+        return;
+      }
+      if (event.action === 'move') {
+        if (hoveredFoldIdRef.current !== null) {hoveredFoldIdRef.current = null; setHoveredFoldId(null);}
+        if (!scrollerHoverRef.current.hovered || scrollerHoverRef.current.y !== event.y) {
+          scrollerHoverRef.current = {hovered: true, y: event.y};
+          presentReading();
+        }
+        return;
+      }
+      if (event.action === 'press' && event.button === 0) {
+        stopEdgeScroll();
+        clearSelection();
+        setComposerBlurred(true);
+        if (focus === 'plan') setFocus('input');
+        const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
+        const expanded = scrollerReserve >= SCROLLER_RESERVE && scrollerHoverRef.current.hovered;
+        const hit = scrollerHitAt(scrollerIndex(messageRows), current.start, timelineHeight, event.y, expanded);
+        scrollerHoverRef.current = {hovered: true, y: event.y};
+        scrollerDragRef.current = {
+          startY: event.y,
+          onThumb: hit.onThumb,
+          thumbOffset: hit.thumbOffset,
+          dragged: false,
+          ...(hit.round ? {targetRound: hit.round} : {}),
+        };
+        presentReading();
+        return;
+      }
+      if (event.action === 'drag' || event.action === 'release') return;
+    } else if (event.action === 'move') {
+      clearScrollerHover();
     }
     if (inputDrag.current && (event.action === 'drag' || event.action === 'release')) {
       const drag = inputDrag.current;

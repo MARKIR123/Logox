@@ -15,6 +15,7 @@ import type {ActivePillItem} from '../status/actor-pills.js';
 import type {NoticeTone} from '../status/notification-line.js';
 import type {statusbarLayout} from '../status/statusbar.js';
 import type {SceneAction, SceneRow} from '../timeline/scene.js';
+import type {ScrollerIndex, ScrollerRound} from '../timeline/scroller.js';
 import type {ContentSelection, selectionInViewport} from '../timeline/selection.js';
 import type {Anchor, Row, viewport} from '../timeline/viewport.js';
 import type {TerminalPlane} from '../terminal/terminal-plane.js';
@@ -204,6 +205,12 @@ export interface ShellContext {
   // The plan sidebar (docked or overlay), its footer chip and the timeline width it leaves.
   planSidebar: TeamSidebar;
   timelineWidth: number;
+  /** Right-edge side scroller geometry, hover/drag refs and O(rounds) index resolver. */
+  scrollerReserve: number;
+  scrollerX: number;
+  scrollerHoverRef: Ref<{hovered: boolean; y: number | null}>;
+  scrollerDragRef: Ref<{startY: number; onThumb: boolean; thumbOffset: number; dragged: boolean; targetRound?: ScrollerRound} | null>;
+  scrollerIndex(rows: readonly Row[]): ScrollerIndex;
   /** Scrolls the timeline to an actor's latest card (an actor pill click, a sidebar owner name). */
   locateActor(ownerId: string): void;
 }

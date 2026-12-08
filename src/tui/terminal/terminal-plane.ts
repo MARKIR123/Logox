@@ -53,7 +53,23 @@ export interface PlanePerch {
     readonly cells: readonly PerchCell[]; readonly sprites: readonly Placed[]; readonly busy: boolean;
   };
 }
-export interface PlaneFrame {readonly rows: readonly Row[]; readonly start: number; readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly band?: PlaneBand | undefined; readonly perch?: PlanePerch | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean; /** True when this frame carries a streaming text update (throttles non-essential theater ticks). */ readonly streaming?: boolean}
+/** A floating overlay box (the scroller preview card) painted over history rows in absolute screen coordinates. */
+export interface ScrollerOverlay {
+  readonly x: number; readonly y: number; readonly width: number;
+  readonly lines: readonly (readonly SideSegment[])[];
+}
+/** Right-edge timeline side scroller: paints only its own columns and optional overlay preview card, and fades on hover inside the plane. */
+export interface PlaneScroller {
+  readonly x: number; readonly width: number;
+  readonly hovered: boolean;
+  /** Changes when hover/position moves so the plane flushes immediately on pointer motion without bypassing frame pacing during streaming. */
+  readonly hoverKey?: string | undefined;
+  readonly paint: (level: number) => {
+    readonly lines: readonly (readonly SideSegment[])[];
+    readonly overlay?: ScrollerOverlay | undefined;
+  };
+}
+export interface PlaneFrame {readonly rows: readonly Row[]; readonly start: number; readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly scroller?: PlaneScroller | undefined; readonly band?: PlaneBand | undefined; readonly perch?: PlanePerch | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean; /** True when this frame carries a streaming text update (throttles non-essential theater ticks). */ readonly streaming?: boolean}
 export interface PlaneMetrics {readonly renderTime: number; readonly scrolled: number; readonly paintedRows: number}
 const reset = '\x1b[0m';
 function rgb(color: string | undefined, background = false): string {
@@ -171,6 +187,9 @@ export class TerminalPlane {
   private previous: PlaneFrame | undefined;
   private previousLines: readonly string[] = [];
   private previousSide: readonly string[] = [];
+  private previousScroller: readonly string[] = [];
+  private previousScrollerOverlay: {readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly lines: readonly string[]} | undefined;
+  private scrollerState: GlowState | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private queued = false;
   private animationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -232,8 +251,8 @@ export class TerminalPlane {
   present(frame: PlaneFrame): void {
     if (frame.streaming) this.lastStreamAt = performance.now();
     else this.lastPerchAt = -Infinity;
-    if (this.frame && (this.frame.width !== frame.width || this.frame.height !== frame.height || this.frame.side?.x !== frame.side?.x || this.frame.side?.width !== frame.side?.width)) this.erase();
-    const hoverChanged = this.frame?.hoveredFoldId !== frame.hoveredFoldId || this.frame?.focus !== frame.focus;
+    if (this.frame && (this.frame.width !== frame.width || this.frame.height !== frame.height || this.frame.side?.x !== frame.side?.x || this.frame.side?.width !== frame.side?.width || this.frame.scroller?.x !== frame.scroller?.x || this.frame.scroller?.width !== frame.scroller?.width)) this.erase();
+    const hoverChanged = this.frame?.hoveredFoldId !== frame.hoveredFoldId || this.frame?.focus !== frame.focus || this.frame?.scroller?.hovered !== frame.scroller?.hovered || this.frame?.scroller?.hoverKey !== frame.scroller?.hoverKey;
     // The first content after an empty history (a new approval, the first message) must not wait for frame pacing.
     const firstContent = this.displayedRows.length === 0 && frame.rows.length > 0;
     this.frame = frame;
@@ -271,7 +290,7 @@ export class TerminalPlane {
   }
   /** A cleared or repainted screen no longer shows any picture: the next frame draws them again. */
   invalidate(): void {
-    this.previous = undefined; this.previousLines = []; this.previousSide = []; this.shown = []; this.overlayShown = null;
+    this.previous = undefined; this.previousLines = []; this.previousSide = []; this.previousScroller = []; this.previousScrollerOverlay = undefined; this.shown = []; this.overlayShown = null;
     this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchReadyCache = [];
     this.lastPerchRef = undefined; this.lastPerchAt = -Infinity; this.lastPerchBusy = false; this.perchPendingEncode = false; this.perchInkDirty = false;
   }
@@ -505,8 +524,16 @@ export class TerminalPlane {
     this.sideBusy = Boolean(live?.busy);
     const sideSource = live?.lines ?? side?.lines ?? [];
     const sideLines = side ? Array.from({length: this.height}, (_, index) => encodeSide(sideSource[index], this.clock)) : [];
+    const scroller = frame.scroller;
+    const scrollerStep = glowStep(this.scrollerState, Boolean(scroller?.hovered), this.clock, frame.motion !== false);
+    this.scrollerState = scrollerStep.state;
+    if (scrollerStep.busy) this.glowBusy = true;
+    const scrollerPainted = scroller?.paint(scrollerStep.level);
+    const scrollerLines = scroller ? Array.from({length: frame.height}, (_, index) => encodeSide(scrollerPainted?.lines[index], this.clock)) : [];
+    const scrollerOverlay = scrollerPainted?.overlay;
+    const scrollerOverlayLines = scrollerOverlay ? scrollerOverlay.lines.map(line => encodeSide(line, this.clock)) : undefined;
     const previous = this.previous;
-    const same = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width);
+    const same = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width);
     let shifted = [...this.previousLines], scrolled = 0;
     const delta = previous ? frame.start - previous.start : 0;
     if (same && delta && Math.abs(delta) < frame.height) {
@@ -615,6 +642,18 @@ export class TerminalPlane {
       for (const spot of perchSprites) spriteRows(spot).forEach(y => forced.add(y));
       this.perchInkDirty = false;
     }
+    const prevOverlay = this.previousScrollerOverlay;
+    const overlaySame = Boolean(
+      prevOverlay && scrollerOverlay && scrollerOverlayLines &&
+      prevOverlay.x === scrollerOverlay.x && prevOverlay.y === scrollerOverlay.y &&
+      prevOverlay.width === scrollerOverlay.width && prevOverlay.height === scrollerOverlayLines.length &&
+      prevOverlay.lines.every((line, idx) => line === scrollerOverlayLines[idx]),
+    );
+    if (prevOverlay && (scrolled !== 0 || !same || !overlaySame)) {
+      for (let r = prevOverlay.y; r < prevOverlay.y + prevOverlay.height; r++) {
+        if (r >= 0 && r < frame.height) damage(r);
+      }
+    }
     const repainted = new Set<number>();
     const chunks: string[] = [];
     const oldBand = previous?.band, band = frame.band;
@@ -628,26 +667,44 @@ export class TerminalPlane {
       // A newly exposed blank row has already been cleared by SU/SD.
       const historyDirty = i < lines.length && (!(same && lines[i] === shifted[i]) || forced.has(i));
       if (historyDirty) repainted.add(i);
-      // The scroll moves the side column with the rows, so every side line is painted again after one; otherwise only a changed side line is.
+      // The scroll moves the side and scroller columns with the rows, so every line in them is painted again after one; otherwise only changed lines are.
+      const scrollerDirty = scroller !== undefined && i < scrollerLines.length && (scrolled !== 0 || !same || scrollerLines[i] !== this.previousScroller[i]);
       const sideDirty = side !== undefined && (scrolled !== 0 || !same || sideLines[i] !== this.previousSide[i]);
-      // Paint the canvas fill explicitly. Beside a sidebar, padding also protects its cells from EL.
+      // Paint the canvas fill explicitly. Beside a scroller or sidebar, padding also protects their cells from EL.
       if (historyDirty) {
-        if (side || fillBg) {
+        if (side || scroller || fillBg) {
           const used = stringWidth(lines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
-          const pad = Math.max(0, (side?.x ?? frame.width) - used);
+          const pad = Math.max(0, (scroller?.x ?? side?.x ?? frame.width) - used);
           chunks.push(`\x1b[${i + 1};1H${reset}${lines[i]}${reset}${clearBg}${' '.repeat(pad)}${reset}`);
         } else {
           chunks.push(`\x1b[${i + 1};1H${reset}${clearBg}\x1b[2K${lines[i]}${reset}`);
         }
+      }
+      if (scrollerDirty && scroller) {
+        const scrollerUsed = stringWidth(scrollerLines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
+        const scrollerPad = Math.max(0, scroller.width - scrollerUsed);
+        chunks.push(`\x1b[${i + 1};${scroller.x + 1}H${reset}${scrollerLines[i]}${scrollerPad ? clearBg + ' '.repeat(scrollerPad) : ''}${reset}`);
       }
       if (sideDirty && side) {
         const sideUsed = stringWidth(sideLines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
         const sidePad = Math.max(0, side.width - sideUsed);
         chunks.push(`\x1b[${i + 1};${side.x + 1}H${reset}${sideLines[i]}${sidePad ? clearBg + ' '.repeat(sidePad) : ''}${reset}`);
       }
-      if (historyDirty || sideDirty) paintedRows++;
+      if (historyDirty || scrollerDirty || sideDirty) paintedRows++;
     }
-    this.previous = frame; this.previousLines = lines; this.previousSide = sideLines;
+    if (scrollerOverlay && scrollerOverlayLines) {
+      for (let j = 0; j < scrollerOverlayLines.length; j++) {
+        const y = scrollerOverlay.y + j;
+        if (y < 0 || y >= frame.height) continue;
+        if (repainted.has(y) || !overlaySame || scrolled !== 0 || !same) {
+          chunks.push(`\x1b[${y + 1};${scrollerOverlay.x + 1}H${reset}${scrollerOverlayLines[j]}${reset}`);
+        }
+      }
+    }
+    this.previous = frame; this.previousLines = lines; this.previousSide = sideLines; this.previousScroller = scrollerLines;
+    this.previousScrollerOverlay = scrollerOverlay && scrollerOverlayLines
+      ? {x: scrollerOverlay.x, y: scrollerOverlay.y, width: scrollerOverlay.width, height: scrollerOverlayLines.length, lines: scrollerOverlayLines}
+      : undefined;
     const kept = this.shown.filter(spot => !stale.includes(spot) && ![...repainted].some(row => row >= spot.y && row < spot.y + spot.rows));
     // A scrolling timeline keeps its half blocks; pixels are drawn once the frame has been still for a moment.
     if (scrolled !== 0 || (previous && previous.start !== frame.start)) this.thumbSettleAt = performance.now() + SETTLE_MS;
