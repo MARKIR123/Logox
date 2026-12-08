@@ -6,7 +6,7 @@ import {mkdtemp, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Tools, validateToolCall, canonicalToolName, toolDefinitions} from '../src/tools/tools.js';
-import {htmlToMarkdown, executeWebFetch} from '../src/tools/WebFetchTool/WebFetchTool.js';
+import {htmlToMarkdown} from '../src/tools/WebFetchTool/utils.js';
 import type {ActorContext} from '../src/actors/ensemble.js';
 
 function mockContext(cwd: string, sessionId = 'test-session'): ActorContext {
@@ -34,6 +34,7 @@ test('工具规范对齐 Claude Code：全部采用 PascalCase 大驼峰命名�
   assert.ok(names.includes('Shell'));
   assert.ok(names.includes('AskUserQuestion'));
   assert.ok(names.includes('WebFetch'));
+  assert.ok(names.includes('WebSearch'));
 
   // 验证别名映射
   assert.equal(canonicalToolName('read'), 'Read');
@@ -90,7 +91,7 @@ test('WebFetch：网页清洗为纯净语义 Markdown，过滤脚本、样式与
   assert.ok(md.includes('**bold text**'), '必须转换为 Markdown 加粗');
   assert.ok(md.includes('[API Reference](https://example.com/api)'), '必须转换为 Markdown 链接');
   assert.ok(md.includes('```\nconst a = 1;\n```'), '必须转换为 Markdown 代码块');
-  assert.ok(md.includes('- Item 1'), '必须转换为 Markdown 列表');
+  assert.match(md, /^-\s+Item 1/m, '必须转换为 Markdown 列表');
   assert.ok(md.includes('©'), '必须转义 HTML 实体');
 });
 
@@ -114,12 +115,12 @@ test('WebFetch 实际 HTTP 获取与执行', async () => {
       id: 'fetch-1',
       name: 'WebFetch',
       arguments: JSON.stringify({url, prompt: 'Check Action Hooks'}),
-    }, context);
+    }, {...context, humanInputs: () => [`Read ${url}`]});
 
     assert.equal(result.isError, false);
     assert.match(result.text, /## React 19 Hooks/);
     assert.match(result.text, /Use Action Hooks for transitions/);
-    assert.match(result.text, /Context goal: Check Action Hooks/);
+    assert.match(result.text, /Saved full text: .*tool-results/);
 
     await rm(cwd, {recursive: true, force: true});
   } finally {

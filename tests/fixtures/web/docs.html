@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><title>Connection documentation</title></head>
+<body>
+  <nav><a href="/docs">Site-wide menu</a> <a href="/examples">Examples</a> <a href="/contribute">Contribute</a></nav>
+  <aside aria-hidden="true">Account navigation</aside>
+  <main><article class="documentation">
+    <h1>Connection options</h1>
+    <p>The client starts a single connection and reuses it for separate commands. Each command receives its own signal. A network interruption cancels the commands still attached to that connection.</p>
+    <p>The pending queue controls how long a command can wait before it starts. Read the <a href="api">API reference</a> for the full parameter definitions and examples of cleanup.</p>
+    <pre><code class="language-js">const client = connect();</code></pre>
+    <table><thead><tr><th>Option</th><th>Meaning</th></tr></thead><tbody><tr><td>queue</td><td>Maximum queue size</td></tr></tbody></table>
+    <p><img alt="Example diagram" src="data:image/png;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAA" /></p>
+  </article></main>
+  <footer>Related promotions and documentation links</footer>
+</body>
+</html>

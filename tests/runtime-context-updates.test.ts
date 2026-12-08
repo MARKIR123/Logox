@@ -46,6 +46,8 @@ test('fresh sessions in one workspace send the same system and tool definitions 
     const baselines = requests.map(request => request.messages.find(message => message.role === 'context' && message.kind === 'environment-baseline')?.text);
     assert.match(baselines[0] ?? '', /prefix-one/);
     assert.match(baselines[1] ?? '', /prefix-two/);
+    assert.match(baselines[0] ?? '', /Current date \(UTC\): \d{4}-\d{2}-\d{2}/);
+    assert.doesNotMatch(first.system, /Current date \(UTC\)/);
     assert.doesNotMatch(first.system, /prefix-one|prefix-two|logox-scratchpad/);
   } finally {await rm(cwd, {recursive: true, force: true});}
 });

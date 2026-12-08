@@ -43,7 +43,7 @@ export function webFetchView(url: string, result: string): ToolView {
   const headerTitle = /\|\s*Title:\s*(.*?)(?=\s*\|\s*Context goal:|$)/.exec(meta)?.[1]?.trim();
   const text = (header ? preview.slice(header[0].length) : preview).replace(/\.\.\.\s*<\/persisted-output>\s*$/, '').trim();
   const emptyPage = /^\[Fetched .*Document body is empty\]$/.test(text) || !text;
-  const body = emptyPage ? '' : plainText(text).trim();
+  const body = emptyPage ? '' : (/^Saved full text: /m.test(text) ? text : plainText(text)).trim();
   const heading = /^#{1,3}\s+(.+)$/m.exec(body)?.[1]?.trim();
   const title = headerTitle || heading || '';
   const size = persisted ? formatByteSize(Math.round(Number(persisted[1]) * 1024)) : body ? formatByteSize(Buffer.byteLength(body)) : '';

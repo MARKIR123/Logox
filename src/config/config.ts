@@ -85,6 +85,8 @@ export const automaConfigSchema = z.object({
   max_forks_running: z.number().int().min(1).max(8).default(3),
 });
 const modelKindsSchema =z.record(z.string().min(1), z.enum(['openai_compat', 'anthropic']));
+export const DEFAULT_WEB_CONFIG = {backend: 'auto', keyless: true, exa_key_env: 'EXA_API_KEY'} as const;
+
 const schema = z.object({
   theme: themeSchema,
   permissions: z.object({mode: z.enum(['default', 'auto', 'creative']).default('auto'), readonly_concurrency: z.number().int().min(1).max(8).default(4)}).default({mode: 'auto', readonly_concurrency: 4}),
@@ -123,6 +125,11 @@ const schema = z.object({
     recap: z.boolean().default(true),
     dream: z.boolean().default(true),
   }).default({recap: true, dream: true}),
+  web: z.strictObject({
+    backend: z.enum(['auto', 'native', 'exa', 'exa-free', 'duckduckgo']).default(DEFAULT_WEB_CONFIG.backend),
+    keyless: z.boolean().default(DEFAULT_WEB_CONFIG.keyless),
+    exa_key_env: z.string().trim().min(1).default(DEFAULT_WEB_CONFIG.exa_key_env),
+  }).default(DEFAULT_WEB_CONFIG),
   kernel: z.object({
     max_iterations: z.number().int().nonnegative().default(0),
     max_retries: z.number().int().nonnegative().max(10).default(3),

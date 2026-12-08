@@ -114,7 +114,7 @@ test('Automa is open to every actor and loads eagerly, with no defaulted model-f
 
 test('A worker is always offered the same tools, Shell included; the grant only carries writes', () => {
   const names = (grant: Parameters<typeof automaToolDefinitions>[0]) => automaToolDefinitions(grant).map(tool => tool.name);
-  const all = ['Read', 'Glob', 'Grep', 'WebFetch', 'Edit', 'Write', 'Shell', 'Finish'];
+  const all = ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'Shell', 'Finish'];
   assert.deepEqual(names({writes: [], exclusive: []}), all);
   assert.deepEqual(names({writes: ['a'], exclusive: ['npm test']}), all);
 });
@@ -175,7 +175,7 @@ test('Workers never reach orchestration tools or questions, and workspace writes
     const results = toolResults(requests);
     assert.equal(results.length, 6);
     assert.ok(results.every(item => item.isError), JSON.stringify(results));
-    assert.deepEqual(requests.at(-1)!.tools, ['Read', 'Glob', 'Grep', 'WebFetch', 'Edit', 'Write', 'Shell', 'Finish']);
+    assert.deepEqual(requests.at(-1)!.tools, ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'Shell', 'Finish']);
     assert.equal(await readFile(join(cwd, 'plain.txt'), 'utf8'), 'hello\n');
   } finally {await done();}
 });
@@ -794,7 +794,7 @@ test('Models write the minimum: tasks, bare strings, task for brief, no title, a
     assert.equal(junk.isError, false, junk.text);
     assert.match(junk.text, /Summary: c/);
     assert.doesNotMatch(junk.text, /ignored/);
-    assert.deepEqual(requests.at(-1)!.tools, ['Read', 'Glob', 'Grep', 'WebFetch', 'Edit', 'Write', 'Shell', 'Finish']);
+    assert.deepEqual(requests.at(-1)!.tools, ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'Shell', 'Finish']);
     // Writes pick the write style; an unknown style falls back with a note instead of failing.
     const picked = await tools.execute(dispatch({style: 'nope', jobs: [{brief: 'Delta edit', writes: ['a.txt']}]}), principal());
     assert.equal(picked.isError, false, picked.text);

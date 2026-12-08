@@ -21,7 +21,7 @@ export interface JobGrant {
   readonly confineToRoot?: boolean;
 }
 
-const TOOLS = ['Read', 'Glob', 'Grep', 'WebFetch', 'Edit', 'Write', 'Shell'] as const;
+const TOOLS = ['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'Edit', 'Write', 'Shell'] as const;
 
 export function grantTools(grant: JobGrant): readonly string[] {
   return grant.tools ?? TOOLS;

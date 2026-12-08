@@ -18,6 +18,7 @@ import type {ActorContext} from '../actors/ensemble.js';
 import type {ToolCall, ToolDefinition, TurnUsage} from '../runtime/messages.js';
 import {Snapshots, bytesOrMissing} from './snapshots.js';
 import {projectDataDir} from '../config/project-data.js';
+import {DEFAULT_WEB_CONFIG} from '../config/config.js';
 
 import type {ToolRegistry} from './registry.js';
 import {pathArg, toolAliases, canonicalToolName, type ToolResult, type CanonicalToolName} from './types.js';
@@ -42,6 +43,10 @@ import {askUserQuestionSchema, executeAskUserQuestion} from './AskUserQuestionTo
 import {ASK_USER_QUESTION_DESCRIPTION} from './AskUserQuestionTool/prompt.js';
 import {webFetchSchema, executeWebFetch} from './WebFetchTool/WebFetchTool.js';
 import {WEB_FETCH_DESCRIPTION} from './WebFetchTool/prompt.js';
+import {explicitlyRequestedOrigin, WebFetchClient, webUrl} from './WebFetchTool/http.js';
+import {executeWebSearch, type WebSearchOptions} from './WebSearchTool/backends.js';
+import {webSearchSchema} from './WebSearchTool/WebSearchTool.js';
+import {WEB_SEARCH_DESCRIPTION} from './WebSearchTool/prompt.js';
 import {actorSchema, type ActorArgs, type TaskSpec} from './orchestration/ActorTool/ActorTool.js';
 import {ACTOR_DESCRIPTION, ACTOR_TOOL_NAME, BRIEF_CHECK_SYSTEM_PROMPT, BRIEF_CHECK_TURN_CAP_REMINDER, briefCheckOutsideRoot} from './orchestration/ActorTool/prompt.js';
 import {BRIEF_CHECK_MAX_TOKENS, BRIEF_CHECK_MAX_TURNS, BRIEF_CHECK_TIMEOUT_MS, inspectBriefCheckWorkspace, renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from './orchestration/ActorTool/brief-check.js';
@@ -142,6 +147,7 @@ export const schemas = {
   ShellJob: shellJobSchema,
   AskUserQuestion: askUserQuestionSchema,
   WebFetch: webFetchSchema,
+  WebSearch: webSearchSchema,
   Actor: actorSchema,
   CraftActor: craftActorSchema,
   ReadActor: readActorSchema,
@@ -166,6 +172,7 @@ export const descriptions: Record<ToolName, string> = {
   ShellJob: SHELL_JOB_DESCRIPTION,
   AskUserQuestion: ASK_USER_QUESTION_DESCRIPTION,
   WebFetch: WEB_FETCH_DESCRIPTION,
+  WebSearch: WEB_SEARCH_DESCRIPTION,
   Actor: ACTOR_DESCRIPTION,
   CraftActor: CRAFT_ACTOR_DESCRIPTION,
   ReadActor: READ_ACTOR_DESCRIPTION,
@@ -177,7 +184,7 @@ export const descriptions: Record<ToolName, string> = {
 };
 
 export const toolDefinitions: readonly ToolDefinition[] = (
-  ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Shell', 'ShellJob', 'AskUserQuestion', 'WebFetch', 'Automa'] as const
+  ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Shell', 'ShellJob', 'AskUserQuestion', 'WebFetch', 'WebSearch', 'Automa'] as const
 ).map(name => ({
   name,
   description: descriptions[name],
@@ -331,6 +338,12 @@ async function fileVersion(path: string): Promise<string> {
 /** Static denial text for the model; the user's note, when given, is appended verbatim as their stated reason. */
 const DENIED = 'Operation denied. Please respect this decision and pursue alternative approaches without repeating the same action.';
 const deniedText = (note?: string) => note ? DENIED + ' The user said why: "' + note + '"' : DENIED;
+interface WebEnvironment {
+  available(context: ActorContext): Promise<boolean>;
+  search(context: ActorContext): Promise<WebSearchOptions>;
+  humanInput(context: ActorContext): string | undefined;
+  extract(context: ActorContext, input: {question: string; content: string; url: string}): Promise<string | undefined>;
+}
 export class Tools {
   readonly snapshots: Snapshots;
   readonly modelStorage: ToolModelStorage;
@@ -358,6 +371,12 @@ export class Tools {
   /** The skills an actor sees and their use counts, for the `Skill` tool; set by the project host. */
   skills: SkillLibrary | undefined;
   private registry: ToolRegistry | undefined;
+  private readonly webFetch = new WebFetchClient();
+  private readonly web = new Map<string, WebEnvironment>();
+
+  setWebEnvironment(sessionId: string, environment: WebEnvironment): void {
+    this.web.set(sessionId, environment);
+  }
   private readonly registries = new Map<string, ToolRegistry>();
   /** Without a session the registry is the legacy, project-wide one; concurrent sessions must bind their own. */
   setRegistry(registry: ToolRegistry, sessionId?: string): void {
@@ -493,6 +512,7 @@ export class Tools {
   /** Releases everything a closed session registered here; other sessions keep their guards, probes, workers and environments. */
   async releaseSession(sessionId: string): Promise<void> {
     this.guards.delete(sessionId); this.registries.delete(sessionId); this.activitiesBySession.delete(sessionId);
+    this.web.delete(sessionId);
     this.automas.delete(sessionId); this.slots.delete(sessionId);
     for (const key of [...this.forkSlots.keys()]) if ((JSON.parse(key) as [string, string])[0] === sessionId) this.forkSlots.delete(key);
     this.background.cancelSession(sessionId);
@@ -664,6 +684,7 @@ export class Tools {
         jobs, parallel, swarmName: profile.name, signal, ...(args.continueAct && isDirector(ownerId) ? {continueAct: true} : {}),
         cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId, released,
         resolveModel: environment.resolveModel,
+        webSearch: await this.web.get(sessionId)?.available(context) ?? true,
         ...(environment.retries ? {retries: environment.retries()} : {}),
         ...(context.onRepeatLimit ? {onRepeatLimit: context.onRepeatLimit} : {}),
         workers: this.shelf, slots, promptHash: workerPromptHash(rules),
@@ -899,7 +920,21 @@ export class Tools {
           return {text: 'Operation denied. Please respect this decision and pursue alternative approaches without repeating the same action.', isError: true, disposition: 'denied'};
         }
         context.startTool?.();
-        return executeWebFetch(args, context.signal, {cwd: this.cwd, sessionId: context.sessionId, callId: call.id});
+        const web = this.web.get(context.sessionId), url = webUrl(args.url);
+        const humanInput = web?.humanInput(context) ?? context.humanInputs?.().join('\n');
+        const privateOrigin = explicitlyRequestedOrigin(humanInput, url) ? url.origin : undefined;
+        return await executeWebFetch(args, context.signal, {cwd: this.cwd, sessionId: context.sessionId, ownerId: context.via?.workerId ?? context.ownerId,
+          client: this.webFetch, privateOrigin, ...(web ? {extract: input => web.extract(context, input)} : {})});
+      }
+
+      if (name === 'WebSearch') {
+        const args = schemas.WebSearch.parse(parsed);
+        if (!await this.permissionGuard(context).authorize({tool: 'web_search', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context)) {
+          return {text: 'Search denied by permission rules.', isError: true, disposition: 'denied'};
+        }
+        const web = this.web.get(context.sessionId);
+        context.startTool?.();
+        return await executeWebSearch(args, await web?.search(context) ?? {config: DEFAULT_WEB_CONFIG, fetcher: fetch}, context.signal);
       }
 
       if (name === 'Automa') {

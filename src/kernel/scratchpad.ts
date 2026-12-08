@@ -141,17 +141,19 @@ export function persistedIndex(text: string, file: string, source?: OutputSource
     '</persisted-output>'].join('\n');
 }
 
-/**
- * Persists large tool results (> `limit`, default 32KB) to disk and returns an index in their place (see `persistedIndex`).
- * Text that already is such an index is returned unchanged.
- */
+export async function persistToolOutput(text: string, cwd: string, sessionId?: string, ownerId?: string, callId?: string): Promise<string> {
+  const dir = sessionId ? join(ownerId ? getActorScratchpadDir(cwd, sessionId, ownerId) : getScratchpadDir(cwd, sessionId), 'tool-results') : join(getScratchpadDir(cwd, 'unscoped'), 'tool-results');
+  await mkdir(dir, {recursive: true});
+  const file = join(dir, `${callId || randomUUID()}.txt`);
+  await writeFile(file, text, 'utf8');
+  return file;
+}
+
+/** Persists large tool results to disk and returns an index in their place (see `persistedIndex`). */
 export async function maybePersistLargeOutput(text: string, cwd: string, callId: string, sessionId?: string, ownerId?: string, limit = TOOL_OUTPUT_LIMIT, source?: OutputSource): Promise<string> {
   if (text.length <= limit || text.includes('<persisted-output>')) return text;
   try {
-    const dir = sessionId ? join(ownerId ? getActorScratchpadDir(cwd, sessionId, ownerId) : getScratchpadDir(cwd, sessionId), 'tool-results') : join(getScratchpadDir(cwd, 'unscoped'), 'tool-results');
-    await mkdir(dir, {recursive: true});
-    const file = join(dir, `${callId || randomUUID()}.txt`);
-    await writeFile(file, text, 'utf8');
+    const file = await persistToolOutput(text, cwd, sessionId, ownerId, callId);
     return persistedIndex(text, file, source);
   } catch {
     return text;

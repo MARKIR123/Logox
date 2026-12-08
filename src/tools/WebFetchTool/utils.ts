@@ -1,75 +1,51 @@
-/**
- * Strips noise and converts HTML elements into semantic Markdown.
- */
-export function htmlToMarkdown(html: string): string {
-  let text = html;
+import {Readability} from '@mozilla/readability';
+import {parseHTML} from 'linkedom';
+import TurndownService from 'turndown';
+import {gfm} from '@joplin/turndown-plugin-gfm';
 
-  // 1. Remove script, style, svg, noscript, nav, footer, header tags and their contents
-  text = text.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
-  text = text.replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '');
-  text = text.replace(/<svg\b[^<]*(?:(?!<\/svg>)<[^<]*)*<\/svg>/gi, '');
-  text = text.replace(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, '');
-  text = text.replace(/<nav\b[^<]*(?:(?!<\/nav>)<[^<]*)*<\/nav>/gi, '');
-  text = text.replace(/<footer\b[^<]*(?:(?!<\/footer>)<[^<]*)*<\/footer>/gi, '');
-  text = text.replace(/<!--[\s\S]*?-->/g, '');
+const INVISIBLE = 'script,style,noscript,template,iframe,svg,img,picture,video,source,object,embed,nav,footer,[hidden],[aria-hidden="true"]';
+const WALL_TEXT = /verify (?:that )?you (?:are|['’]re) human|enable javascript|checking your browser|client challenge|just a moment|access denied|security verification/i;
 
-  // 2. Headings
-  text = text.replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n');
-  text = text.replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n');
-  text = text.replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n');
-  text = text.replace(/<h4[^>]*>([\s\S]*?)<\/h4>/gi, '\n#### $1\n');
-  text = text.replace(/<h5[^>]*>([\s\S]*?)<\/h5>/gi, '\n##### $1\n');
-  text = text.replace(/<h6[^>]*>([\s\S]*?)<\/h6>/gi, '\n###### $1\n');
-
-  // 3. Code blocks and preformatted text
-  text = text.replace(/<pre[^>]*><code[^>]*>([\s\S]*?)<\/code><\/pre>/gi, '\n```\n$1\n```\n');
-  text = text.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, '\n```\n$1\n```\n');
-  text = text.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '`$1`');
-
-  // 4. Links and images
-  text = text.replace(/<a\b[^>]*href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, content) => {
-    const cleanContent = content.replace(/<[^>]+>/g, '').trim();
-    return cleanContent ? `[${cleanContent}](${href})` : '';
-  });
-  text = text.replace(/<img\b[^>]*alt=["']([^"']*)["'][^>]*src=["']([^"']*)["'][^>]*>/gi, '![$1]($2)');
-
-  // 5. Lists
-  text = text.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '\n- $1');
-  text = text.replace(/<\/(ul|ol)>/gi, '\n');
-
-  // 6. Paragraphs and breaks
-  text = text.replace(/<br\s*\/?>/gi, '\n');
-  text = text.replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, '\n\n$1\n\n');
-  text = text.replace(/<div[^>]*>([\s\S]*?)<\/div>/gi, '\n$1\n');
-
-  // 7. Text formatting (with word boundaries to avoid matching <body>)
-  text = text.replace(/<(b|strong)\b[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**');
-  text = text.replace(/<(i|em)\b[^>]*>([\s\S]*?)<\/\1>/gi, '*$2*');
-
-  // 8. Strip remaining HTML tags
-  text = text.replace(/<[^>]+>/g, '');
-
-  // 9. Decode HTML entities
-  const entities: Record<string, string> = {
-    '&nbsp;': ' ',
-    '&amp;': '&',
-    '&lt;': '<',
-    '&gt;': '>',
-    '&quot;': '"',
-    '&#39;': "'",
-    '&apos;': "'",
-    '&copy;': '©',
-    '&mdash;': '—',
-    '&ndash;': '–',
-  };
-  text = text.replace(/&(?:nbsp|amp|lt|gt|quot|#39|apos|copy|mdash|ndash);/g, match => entities[match] ?? match);
-  text = text.replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)));
-
-  // 10. Clean up whitespace
-  return text
-    .split('\n')
-    .map(line => line.trimEnd())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+function parseDocument(html: string): Document {
+  const source = /<!doctype\s+html|<html[\s>]/i.test(html) ? html : `<html><head></head><body>${html}</body></html>`;
+  return parseHTML(source).document;
 }
+
+export function readablePage(html: string, url?: string): {text: string; title: string} {
+  const document = parseDocument(html);
+  const title = (document.title ?? '').replace(/[\s|\]]+/g, ' ').trim().slice(0, 160);
+  const app = document.querySelector('#root, #__next, #app');
+  const hasChallenge = Boolean(document.querySelector('#challenge-form, #cf-challenge-running, #challenge-running, script[src*="/cdn-cgi/challenge-platform/"]'));
+  for (const node of document.querySelectorAll(INVISIBLE)) node.remove();
+  for (const node of document.querySelectorAll('[style]')) {
+    if (/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i.test(node.getAttribute('style') ?? '')) node.remove();
+  }
+  const visible = (document.body?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  if (hasChallenge || visible.length < 1600 && WALL_TEXT.test(title + ' ' + visible) || app && !app.textContent?.trim() && visible.length < 160) {
+    throw new Error('Page could not be read: the site returned a challenge or requires JavaScript');
+  }
+  for (const link of document.querySelectorAll('a[href]')) {
+    const href = link.getAttribute('href') ?? '';
+    if (href.startsWith('#')) {link.removeAttribute('href'); continue;}
+    try {
+      const target = new URL(href, url);
+      if (!['http:', 'https:', 'mailto:'].includes(target.protocol)) link.removeAttribute('href');
+      else link.setAttribute('href', target.href);
+    } catch {if (/^\w+:/i.test(href)) link.removeAttribute('href');}
+  }
+  // Keep the cleaned document for fallback. Readability mutates its input.
+  let article: ReturnType<Readability['parse']> = null;
+  try {article = new Readability(document.cloneNode(true) as Document, {charThreshold: 200}).parse();}
+  catch {/* Text conversion still works when the page cannot be classified as an article. */}
+  const body = (article?.length ?? 0) >= 200 ? article?.content : document.body?.innerHTML ?? '';
+  const turnDown = new TurndownService({headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-'}).use(gfm);
+  let text = turnDown.turndown(body ?? '').trim();
+  const sourceHeading = document.querySelector('main h1, article h1') ?? document.querySelector('body h1');
+  if (sourceHeading && text) {
+    const heading = turnDown.turndown(sourceHeading.outerHTML).trim();
+    if (heading && !text.split('\n').includes(heading)) text = heading + '\n\n' + text;
+  }
+  return {text, title};
+}
+
+export function htmlToMarkdown(html: string): string {return readablePage(html).text;}

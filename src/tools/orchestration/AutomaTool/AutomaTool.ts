@@ -21,6 +21,8 @@ import {grepSchema} from '../../GrepTool/GrepTool.js';
 import {GREP_DESCRIPTION} from '../../GrepTool/prompt.js';
 import {webFetchSchema} from '../../WebFetchTool/WebFetchTool.js';
 import {WEB_FETCH_DESCRIPTION} from '../../WebFetchTool/prompt.js';
+import {webSearchSchema} from '../../WebSearchTool/WebSearchTool.js';
+import {WEB_SEARCH_DESCRIPTION} from '../../WebSearchTool/prompt.js';
 import {writeSchema} from '../../WriteTool/WriteTool.js';
 import {WRITE_DESCRIPTION} from '../../WriteTool/prompt.js';
 import {editSchema} from '../../EditTool/EditTool.js';
@@ -227,6 +229,7 @@ const toolDefinitions: Readonly<Record<string, ToolDefinition>> = {
   Glob: {name: 'Glob', description: GLOB_DESCRIPTION, parameters: z.toJSONSchema(globSchema)},
   Grep: {name: 'Grep', description: GREP_DESCRIPTION, parameters: z.toJSONSchema(grepSchema)},
   WebFetch: {name: 'WebFetch', description: WEB_FETCH_DESCRIPTION, parameters: z.toJSONSchema(webFetchSchema)},
+  WebSearch: {name: 'WebSearch', description: WEB_SEARCH_DESCRIPTION, parameters: z.toJSONSchema(webSearchSchema, {io: 'input'})},
   Edit: {name: 'Edit', description: EDIT_DESCRIPTION, parameters: z.toJSONSchema(editSchema)},
   Write: {name: 'Write', description: WRITE_DESCRIPTION, parameters: z.toJSONSchema(writeSchema)},
   Shell: {name: 'Shell', description: SHELL_DESCRIPTION, parameters: z.toJSONSchema(shellSchema)},
@@ -234,8 +237,8 @@ const toolDefinitions: Readonly<Record<string, ToolDefinition>> = {
 const finishDefinition: ToolDefinition = {name: FINISH_TOOL_NAME, description: FINISH_DESCRIPTION, parameters: z.toJSONSchema(finishSchema)};
 
 /** The tools of a worker: the granted business tools, then `Finish` (the only tool it alone has). */
-export function automaToolDefinitions(grant: JobGrant): readonly ToolDefinition[] {
-  return [...grantTools(grant).map(name => toolDefinitions[name]!), finishDefinition];
+export function automaToolDefinitions(grant: JobGrant, webSearch = true): readonly ToolDefinition[] {
+  return [...grantTools(grant).filter(name => webSearch || name !== 'WebSearch').map(name => toolDefinitions[name]!), finishDefinition];
 }
 
 const DEFAULT_PROVIDER_RETRIES = 3;
@@ -267,6 +270,7 @@ export interface DispatchOptions {
   readonly principal: string;
   readonly activityId: string;
   readonly released?: readonly string[];
+  readonly webSearch?: boolean;
   /** Provider retries per request (the kernel's `max_retries`). */
   readonly retries?: number;
   /** Optional turn cap for the worker (used by the brief check). */
@@ -611,7 +615,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
       const finishDeclared = forkBase?.frame.tools.some(tool => tool.name === FINISH_TOOL_NAME) ?? true;
       let plainEnd = false;
       const end = await runWorker<FinishArgs>({
-        provider: resolved.provider, model: resolved.model, vision: resolved.vision, system: planned.system, tools: forkBase ? forkBase.frame.tools : automaToolDefinitions(grant), messages, signal,
+        provider: resolved.provider, model: resolved.model, vision: resolved.vision, system: planned.system, tools: forkBase ? forkBase.frame.tools : automaToolDefinitions(grant, options.webSearch), messages, signal,
         ...(forkBase ? {fork: {frame: forkBase.frame, prefix: forkBase.prefix}} : {}),
         cwd: options.cwd, sessionId: options.sessionId, workerId, cacheKey: forkBase?.frame.cacheKey ?? promptCacheKey(options.sessionId, 'automa:' + options.activityId), retries: options.retries ?? DEFAULT_PROVIDER_RETRIES,
         ...(options.maxTurns !== undefined ? {maxTurns: options.maxTurns} : {}),

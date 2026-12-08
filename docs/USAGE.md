@@ -153,7 +153,7 @@ name = "local"
 
 同一个工具连续用相同参数得到相同结果时，第 3、5、8 次会在结果里给出逐步加强的提示。`logox -p` 会在第 12 次结束运行并报告失败，交互会话仍由用户控制。相同错误在三轮工具回复里重复出现时，结果也会提示模型检查原因。Shell 只对相同命令累计失败次数。
 
-模型默认直接可用 `Read`、`Write`、`Edit`、`Glob`、`Grep`、`Shell`、`ShellJob`、`AskUserQuestion`、`WebFetch`，其余工具在需要时通过 `LoadTools` 加载。加载只是让模型看到工具契约，不会执行工具，也不授予权限。
+模型默认直接可用 `Read`、`Write`、`Edit`、`Glob`、`Grep`、`Shell`、`ShellJob`、`AskUserQuestion`、`WebFetch`，有可用的搜索后端时也会提供 `WebSearch`。其余工具在需要时通过 `LoadTools` 加载。加载只是让模型看到工具契约，不会执行工具，也不授予权限。
 
 `Write` 拒绝整体改写已有的大文件（超过 20 KB 或 400 行）：被拒绝的内容会先保存到调用者自己的 scratchpad（`rejected-writes/` 目录），拒绝信息里给出保存路径，并建议改用 `Edit`；确实需要整体替换时再传 `overwrite: true`。
 
@@ -164,6 +164,25 @@ name = "local"
 文件变更提示面向本轮读过的文件，报告其他角色、用户或外部进程造成的变更。当前角色的 Write、Edit 以及 Shell 调用返回前能归属到它的变更不会触发提示。写入时仍会检查未读到的变更，避免覆盖新内容。
 
 `Read`、`Edit`、`Write` 能处理 UTF-8（有无 BOM 均可）、带 BOM 的 UTF-16 LE/BE 和 GBK/GB18030 文本：编辑后按文件原来的编码、BOM 和换行风格写回，`Write` 覆盖已有文件时同样沿用其编码，新文件一律为 UTF-8；含 NUL 字节的二进制文件仍然拒绝。Write 和 Edit 通过同目录的临时文件加 `fsync` 再重命名来写盘，沿用原文件的权限位（Windows 除外）；目标被占用导致重命名一直失败时改为原地写入；目标是符号链接时拒绝写入。
+
+### 搜索与读取网页
+
+`WebSearch` 按查询返回标题、网址、日期和简短摘要。一次默认最多 8 条结果，可用 `count` 调整到 1–20。`allowed_domains` 限定域名及其子域，`blocked_domains` 排除域名及其子域。搜索后端提供简短答案时，答案会显示在结果前。指定域名筛选时以筛选后的来源列表为准。
+
+默认先尝试当前模型提供方的原生搜索（DeepSeek Search API、Anthropic Messages、OpenAI Responses、Gemini Google Search grounding），然后尝试有密钥的 Exa，再尝试免密 Exa MCP 和 DuckDuckGo Lite。查询会发送给尝试的服务，搜索使用与模型相同的代理设置。原生搜索可能由提供方单独计费。可以在 `~/.logox/config.toml` 中配置。
+
+```toml
+[web]
+backend = "auto"       # auto、native、exa、exa-free 或 duckduckgo
+keyless = true         # 设为 false 后仅使用已配置凭证的后端
+exa_key_env = "EXA_API_KEY"
+```
+
+指定 `auto` 以外的后端时，失败会直接返回该后端的错误。密钥放在环境变量里。一般的工具批准与拒绝规则仍适用。
+
+`WebFetch` 直接读取 Markdown 或纯文本，把 HTML 正文转换成 Markdown。每次都会保存完整提取文本、来源和标题行号，结果中提供文件路径。长页默认只返回开头和标题大纲。给长页传入 `prompt` 时，Automa 的读取模型会根据页面内容回答并引用相关原文，调用失败时返回预览。需要核对原文时对保存的文件使用 `Read` 或 `Grep`。
+
+网页请求最多 15 秒，响应上限 5 MiB。公开网页的提取结果在进程内缓存 15 分钟。同主机重定向最多跟随 10 次，跨主机会返回新网址，供决定是否另行请求。`WebFetch` 校验 DNS 后直连该地址。私网、环回和链路本地地址需要用户在当前任务中明确给出目标 URL。检查本地开发服务也可以使用 Shell 或 Playwright。验证页和需要 JavaScript 的应用会返回无法读取的原因。
 
 ### 后台命令
 

@@ -7,7 +7,7 @@ export type {ExecutionEnvironment} from '../runtime/context-updates.js';
 const labels: Record<keyof ExecutionEnvironment, string> = {
   model: 'Task model', effort: 'Thinking effort', permission: 'Permission and action boundary', directory: 'Working directory',
   scratchpad: 'Scratchpad directory', rules: 'Rules version', services: 'Service connections', language: 'Conversation language',
-  userName: "User's preferred name",
+  userName: "User's preferred name", date: 'Current date (UTC)',
 };
 export function formatEnvironment(value: ExecutionEnvironment, keys = Object.keys(labels) as Array<keyof ExecutionEnvironment>): string {
   const explicit = keys.length !== Object.keys(labels).length;

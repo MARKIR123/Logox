@@ -14,6 +14,7 @@ import {type ThinkingEffort, isOpenAiReasoningModel} from '../config/model-prefe
 import {AuthStorage} from './auth.js';
 import {CustomProviderStorage, type CustomProviderRecord} from './custom-storage.js';
 import {createHttpTransport} from './transport.js';
+import {nativeSearchKind} from './web-search.js';
 import {refreshOpenAIToken} from './oauth.js';
 import {RequestGate, type RequestGateOptions} from './request-gate.js';
 
@@ -238,6 +239,14 @@ export class ProviderRegistry {
   }
   /** Settings as configured for one provider/model, without credentials or network access. */
   configuredSettings(name: string, model?: string): ModelSettings {return modelSettings(this.configFor(name, model), this.env);}
+  webSearchKey(): string | undefined {return this.env[this.config.web.exa_key_env]?.trim();}
+  async webSearchSettings(name: string, model: string) {
+    const settings = this.configuredSettings(name, model);
+    const kind = nativeSearchKind(settings);
+    if (!kind) return undefined;
+    const {key} = await this.settingsFor(name, false);
+    return key ? {kind, settings: {...settings, key}} : undefined;
+  }
   async settings(requireAuth = true): Promise<ModelSettings> {return this.settingsFor(this.config.provider.name, requireAuth);}
   private async settingsFor(name: string, requireAuth: boolean): Promise<ModelSettings> {
     const config = this.configFor(name), settings = modelSettings(config, this.env), provider = config.provider;

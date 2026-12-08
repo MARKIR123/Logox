@@ -14,6 +14,14 @@ import {toolFixture, rowText} from './tool-fixture.js';
 const texts = (rows: readonly SceneRow[]) => rows.map(rowText);
 const joined = (rows: readonly SceneRow[]) => texts(rows).join('\n');
 
+test('WebSearch owns the query card and renders the numbered source', () => {
+  const {rows} = toolFixture('WebSearch', {query: 'Python asyncio'}, '[1] Official guide\nhttps://docs.python.org/3/\nTask documentation');
+  const card = joined(rows());
+  assert.match(card, /WebSearch\(Python asyncio\)/);
+  assert.match(card, /\[1\] Official guide/);
+  assert.match(card, /https:\/\/docs\.python\.org\/3\//);
+});
+
 // ---------------------------------------------------------------- WebFetch
 test('WebFetch: domain title, underlined URL with bold domain, page title with facts, rendered excerpt and no raw HTML', () => {
   const result = '[Fetched from: https://example.com/docs/a | HTTP 200 | Title: Example Docs]\n\n# Example Docs\n\nSome **bold** text and a [link](https://x.dev/y).\n\n<div class="x">raw <b>markup</b></div>\n\n- one\n- two';

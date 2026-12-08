@@ -103,5 +103,5 @@ test('model-facing contracts describe supported question counts and Shell timeou
   assert.match(shell.properties.timeout.description, /seconds \(default 120, maximum 600\)/);
   assert.equal(schemas.Shell.safeParse({command: 'fixture', timeout: 900}).success, false);
   const web = pool.find(tool => tool.name === 'WebFetch')!.parameters as {properties: {prompt: {description?: string}}};
-  assert.match(web.properties.prompt.description ?? '', /header only/);
+  assert.match(web.properties.prompt.description ?? '', /answer from the page when it exceeds the preview limit/);
 });

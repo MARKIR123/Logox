@@ -328,7 +328,7 @@ export class PermissionEngine {
     if (danger) return {decision: this.mode === 'creative' ? 'deny' : 'ask', reason: danger};
     if (decided('allow')) return {decision: 'allow', reason: 'Matched an allow rule'};
     if (this.mode === 'creative') return {decision: 'allow', reason: 'creative: allowed by default after danger filtering'};
-    const read = target.effect === 'read' || ['read', 'glob', 'grep', 'ask_user', 'askuserquestion', 'webfetch', 'web_fetch'].includes(toolLower) || impact?.kind === 'safe';
+    const read = target.effect === 'read' || ['read', 'glob', 'grep', 'ask_user', 'askuserquestion', 'webfetch', 'web_fetch', 'websearch', 'web_search'].includes(toolLower) || impact?.kind === 'safe';
     if (!target.risky && read) return {decision: 'allow', reason: 'Ordinary read-only operation'};
     if (this.mode === 'auto') {
       // Only genuinely risky work reaches the review model; ordinary development proceeds.

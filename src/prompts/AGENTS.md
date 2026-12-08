@@ -46,7 +46,7 @@
 - **One source per shared contract**: `ROUND_SYNOPSIS_CONTRACT`, `TASK_REPORT_CONTRACT` and `HISTORY_MEMO_INSTRUCTION` are each defined once. Enforced by `tests/prompt-architecture.test.ts`.
 - **The `round_memory` section is `charter.ts:ROUND_SYNOPSIS_CONTRACT`**: the final reply ends with a `<synopsis>` block; the closing follow-up that asks for a missing one is `runtime/recovery.ts:SYNOPSIS_FOLLOW_UP`, and `collaboration/reporting.ts:TASK_REPORT_CONTRACT` ends the report with it. No prompt names the retired `_FinishRound`. Enforced by `tests/prompts.test.ts`, `tests/synopsis-flow.test.ts`.
 - **Personas do not repeat tool names or collaboration workflow**: Enforced by `tests/prompts.test.ts`, `tests/prompt-composition.test.ts`.
-- **Runtime facts stay in typed history**: both the initial environment baseline (including the actor scratchpad path) and later changes are sent after the system and tool prefix. Enforced by `tests/prompts.test.ts`, `tests/runtime-context-updates.test.ts`.
+- **Runtime facts stay in typed history**: both the initial environment baseline (including the actor scratchpad path and the UTC calendar date) and later changes are sent after the system and tool prefix. Enforced by `tests/prompts.test.ts`, `tests/runtime-context-updates.test.ts`.
 - **Report mode follows Director dispatch provenance**, not text claiming it. Enforced by `tests/synopsis-flow.test.ts`.
 - **Tools & Skills is a discovery location only**: native parameter schemas are not system prose, and guidelines never mix into skill discovery. Enforced by `tests/prompt-composition.test.ts`, `tests/prompt-disclosure-integration.test.ts`.
 - **Prompt text and tool descriptions are English**; user guideline contents stay user-authored. *Unenforced*.

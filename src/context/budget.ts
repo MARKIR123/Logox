@@ -53,7 +53,7 @@ export function watermarks(model: ModelCapacity, policy: BudgetPolicy) {
   const low = Math.min(Math.floor(model.window * policy.low_watermark_ratio), policy.target_budget_tokens ?? Infinity, high - 1);
   return {high, low, safety: Math.max(16, Math.min(128, Math.floor(model.window / 32)))};
 }
-export const usageRecordSchema = z.strictObject({id: z.string().min(1), model: z.string(), category: z.enum(['task', 'summary', 'approval', 'automa', 'fork', 'keepalive', 'anamnesis', 'harvest']),
+export const usageRecordSchema = z.strictObject({id: z.string().min(1), model: z.string(), category: z.enum(['task', 'summary', 'approval', 'automa', 'fork', 'keepalive', 'anamnesis', 'harvest', 'web']),
   input: z.number().finite().nonnegative(), output: z.number().finite().nonnegative(),
   reasoning: z.number().finite().nonnegative().optional(),
   estimated: z.literal(true).optional(),

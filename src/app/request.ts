@@ -12,6 +12,7 @@ import type {TaskModels} from '../actors/task-models.js';
 import type {Config} from '../config/config.js';
 import {minimalThinkingEffort} from '../config/model-preferences.js';
 import {turnUsageOf} from '../context/cost.js';
+import {estimateText} from '../context/budget.js';
 import {sessionLanguage} from '../context/language.js';
 import {EnvironmentState, environmentVersion} from '../context/environment.js';
 import type {ContextManager} from '../context/manager.js';
@@ -40,6 +41,8 @@ import type {PlanBoard} from '../store/plans.js';
 import type {ToolRegistry} from '../tools/registry.js';
 import {AUTOMA_MODEL_KEY, AUTOMA_READ_KEY, AUTOMA_VISION_KEY} from '../tools/tool-models.js';
 import type {Tools} from '../tools/tools.js';
+import {webSearchBackends, type WebSearchOptions} from '../tools/WebSearchTool/backends.js';
+import {WEB_FETCH_EXTRACT_INSTRUCTIONS} from '../tools/WebFetchTool/prompt.js';
 import type {SessionState} from './state.js';
 
 export interface RequestAssemblyDeps {
@@ -77,6 +80,43 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       expand: name => modelPool.resolveShorthand(name, session.provider),
       auto: () => autoAutomaModel({route, session, pool, tier: (provider, model) => tools.marks.marks(provider, model).tier, price: (provider, model) => tools.marks.price(provider, model)})});
   };
+  type RequestContext = Parameters<ReturnType<typeof createAgent>>[1];
+  const searchOptions = async (context: RequestContext, resolveNative = true): Promise<WebSearchOptions> => {
+    const selected = taskModels.selection(context), identity = selected.provider + '/' + selected.model;
+    const native = resolveNative && ['auto', 'native'].includes(config.web.backend)
+      ? await registry.webSearchSettings(selected.provider, selected.model).catch(() => undefined) : undefined;
+    return {config: config.web, fetcher: registry.fetcher, exaKey: registry.webSearchKey(), native,
+      onRequest: () => contexts.meter(context).recordRequest('web'), onUsage: usage => contexts.meter(context).chargeUsage(usage, identity, 'web')};
+  };
+  const webSearchAvailable = async (context: RequestContext): Promise<boolean> => {
+    if (webSearchBackends(await searchOptions(context, false)).length > 0) return true;
+    return webSearchBackends(await searchOptions(context)).length > 0;
+  };
+  tools.setWebEnvironment(session, {
+    available: webSearchAvailable,
+    search: searchOptions,
+    humanInput(context) {
+      const root = context.rootActivityId ?? context.activityId;
+      const humanMessages = store.getSnapshot().messages.filter(message => message.sessionId === context.sessionId && message.role === 'user' &&
+        message.inputKind === 'human' && (message.activityId === context.activityId || message.activityId === root));
+      return [...humanMessages.map(message => message.text), ...context.humanInputs?.() ?? []].join('\n');
+    },
+    async extract(context, input) {
+      const route = chooseWorker('read', undefined);
+      const capacity = registry.capacity(route.provider, route.model);
+      const limit = Math.min(40_000, capacity.window - estimateText(input.question) - 2048);
+      if (limit < 1500) return undefined;
+      const model = registry.candidate(route.provider, route.model, 'off').provider();
+      const meter = contexts.meter(context);
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]);
+      const request = {system: WEB_FETCH_EXTRACT_INSTRUCTIONS, tools: [], thinking: false as const, maxTokens: 768,
+        messages: [{role: 'user' as const, text: JSON.stringify({question: input.question, source: input.url, passages: pagePassages(input.content, input.question, limit)})}]};
+      meter.recordRequest('web');
+      const turn = await model.respond(request, () => {}, signal);
+      meter.chargeUsage(turn.usage, route.provider + '/' + route.model, 'web');
+      return turn.stop === 'complete' && !turn.message.toolCalls?.length ? turn.message.text : undefined;
+    },
+  });
   const automaContextPolicy = (context: Parameters<ReturnType<typeof createAgent>>[1]): AutomaContextPolicy | undefined => {
     const mode = config.automa.context_signal;
     if (mode === 'off') return undefined;
@@ -161,12 +201,13 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     const effective = environment.plan({model: model.provider + '/' + model.model,
       effort: thinking.levels.length > 1 ? thinking.effort : 'unsupported', permission: permissions.skipChecks ? SKIPPED_PERMISSIONS_DESCRIPTION
         : permissions.mode + ' · ' + permissionModes[permissions.mode].description + '\nExplicit rules (still adjudicated per call): ' + permissionRules,
-      directory: cwd, scratchpad: actorScratchpad,
+      directory: cwd, scratchpad: actorScratchpad, date: new Date().toISOString().slice(0, 10),
       rules: environmentVersion(resources.prompt(policy).context), services: extensions.mcp.status().map(service => service.name + ':' + service.state).sort(),
       ...(language ? {language} : {}), ...(state.userName ? {userName: state.userName} : {})}, history);
     const base = await agentRequestBase(cwd, context.ownerId, mcpRegistrations(extensions.mcp),
       resources, {prompt: role.prompt, execution: role.execution, collaboration: role.collaboration,
-        compression: role.compression, visibility: policy}, true, undefined, undefined, toolRegistry, {...assembly, history}, memoryPrompt());
+        compression: role.compression, visibility: policy}, true, undefined, undefined, toolRegistry,
+      {...assembly, history, ...(!await webSearchAvailable(context) ? {unavailableTools: ['WebSearch']} : {})}, memoryPrompt());
     const contextUpdates: RuntimeContextMessage[] = [...effective.updates, ...base.contextUpdates ?? []];
     const restriction = context.recovery?.exhausted && !context.recovery.key.startsWith('execution:') ? REVOCATION_RESTRICTION : '';
     const pending = directorReports.get(context.activityId);
@@ -195,4 +236,24 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   };
   harvest.attach({settled, touchedAt: who => keepAlive.touchedAt(who)});
   return {requestBase, keepAlive, automaContextPolicy};
+}
+
+/** Fit an extraction request on small read models, preferring passages that mention the question's terms. */
+function pagePassages(content: string, question: string, limit: number): readonly string[] {
+  if (estimateText(JSON.stringify(content)) <= limit) return [content];
+  const terms = [...new Set(question.toLowerCase().match(/[\p{L}\p{N}_-]{3,}/gu) ?? [])];
+  const chunks = [];
+  for (let start = 0; start < content.length;) {
+    const boundary = content.lastIndexOf('\n', start + 5000);
+    const end = boundary > start + 2500 ? boundary + 1 : Math.min(start + 5000, content.length);
+    const text = content.slice(start, end), lower = text.toLowerCase();
+    chunks.push({start, text, score: terms.filter(term => lower.includes(term)).length});
+    start = end;
+  }
+  const included: typeof chunks = [];
+  for (const chunk of chunks.sort((a, b) => b.score - a.score || a.start - b.start)) {
+    const cost = estimateText(JSON.stringify(chunk.text)) + 4;
+    if (cost <= limit) {included.push(chunk); limit -= cost;}
+  }
+  return included.sort((a, b) => a.start - b.start).map(chunk => chunk.text);
 }

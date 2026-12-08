@@ -39,7 +39,7 @@ import type {AgentRun} from './run.js';
 export {UserCancelledError, promptCacheKey} from './request.js';
 export {interruptedToolText} from './tool-batch.js';
 
-export interface AgentAssembly {capabilities: ProviderCapabilities; history: readonly ModelMessage[]}
+export interface AgentAssembly {capabilities: ProviderCapabilities; history: readonly ModelMessage[]; unavailableTools?: readonly string[]}
 export interface AgentRequestBase {
   toolDiscovery?: NonNullable<ModelRequest['toolDiscovery']>;
   system: string;
@@ -94,7 +94,7 @@ export async function agentRequestBase(cwd: string, ownerId: string, extraTools:
     if (!metadata) throw new Error('Extension metadata is required: ' + item.name);
     return {metadata, definition: item};
   });
-  const pool = registry.resolveForActor(ownerId, extras);
+  const pool = registry.resolveForActor(ownerId, extras).filter(tool => !assembly.unavailableTools?.includes(tool.definition.name));
   const protocol = resolveExposureProtocol(pool, assembly.capabilities.toolDiscovery);
   const catalog = planToolCatalog(registry, pool, protocol, assembly.history);
   const effective = resources ?? new Resources(cwd);
