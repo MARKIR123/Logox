@@ -283,9 +283,10 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     anchors.current[currentView] = next;
     presentReading();
   };
+  const presentReadingRef = useRef<() => void>(() => {});
   const resetAnchor = (view: string) => {
     anchors.current[view] = null;
-    presentReading();
+    presentReadingRef.current();
   };
   const switchView = (target: string) => {
     if (demoScene) setScene(prev => ({...prev, view: target as ActorId}));
@@ -630,6 +631,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
     band: theater.band, perch: theater.perch, welcomeRows, planOverlay, scrollerWidth: scrollerReserve, scrollerHoverRef, scrollerIndex});
+  presentReadingRef.current = presentReading;
 
   const submitWithTheater: AppProps['onSubmit'] = (text, source, delivery) => {
     theater.reactToCommand(source ?? currentView, text);

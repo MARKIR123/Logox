@@ -305,7 +305,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       try {
         await operation;
       } catch (error) {await active.recordError(error, source); throw error;}
-      if (delivery.mode === 'queue' && text && !text.startsWith('/') && persistence.get(active)!.saved) {
+      if (delivery.mode === 'queue' && text && !text.startsWith('/') && !/^@[a-z][a-z0-9_-]*$/.test(text) && persistence.get(active)!.saved) {
         // Initial registration completed before dispatch; a title update failure must not turn an accepted task into a failed submission.
         try {await manager.touch(active.sessionId, text);}
         catch (error) {await active.recordError(error, source);}

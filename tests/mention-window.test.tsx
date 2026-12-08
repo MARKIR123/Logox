@@ -28,10 +28,12 @@ const gate = () => {let resolve!: () => void; const promise = new Promise<void>(
 const done = (text = 'Done.'): ModelTurn => ({message: {role: 'assistant', text}, stop: 'complete'});
 const label = (): ModelTurn => ({message: {role: 'assistant', text: '', toolCalls: [{id: 'c1', name: 'Read', arguments: '{"file_path":"missing.txt"}'}]}, stop: 'tools'});
 
-async function createRig(respond: (request: ModelRequest) => Promise<ModelTurn> = async () => done(), columns = 120, rows = 28) {
+async function createRig(respond: (request: ModelRequest) => Promise<ModelTurn> = async () => done(), columns = 120, rows = 28,
+  wrapSubmit?: (submit: Awaited<ReturnType<typeof createTestApplication>>['submit']) => Awaited<ReturnType<typeof createTestApplication>>['submit']) {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-mention-window-'));
   const config = await loadConfig(cwd, {provider: {model: 'fixture', context_window: 131072}, permissions: {mode: 'creative'}}, {}, cwd, cwd);
   const app = await createTestApplication({cwd, config, sessionId: 's', provider: {respond}, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json')});
+  const onSubmit = wrapSubmit ? wrapSubmit(app.submit) : app.submit;
   const input = new Input(), output = new TerminalScreen();
   output.columns = columns; output.rows = rows;
   let instance!: ReturnType<typeof renderTerminal>;
@@ -39,7 +41,7 @@ async function createRig(respond: (request: ModelRequest) => Promise<ModelTurn> 
     instance = renderTerminal(
       <App stage store={app.store} plans={app.plans} sessionId={app.sessionId} surfaces={app.surfaces}
         getCommandContext={app.commandContext} getActors={() => app.actors.list()} getStatus={app.status}
-        statusbar={app.statusbar} onSubmit={app.submit} onSendPending={app.sendPendingNow}
+        statusbar={app.statusbar} onSubmit={onSubmit} onSendPending={app.sendPendingNow}
         onDiscardPending={app.discardPending} onCancel={app.cancel} onClose={app.close}/>,
       {stdin: input, stdout: output, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100},
     );
@@ -189,6 +191,50 @@ test('@kalon <text> while Kalon is busy switches to Kalon and puts the message i
     assert.ok(requests[1]?.messages.some(m => m.text.includes('make it darker') && m.text.includes('while you were working')));
     assert.ok(requests.some(req => req.messages.some(m => m.role === 'user' && m.text === 'second queued note')), 'remaining pending message delivered after round ended');
   } finally {release.resolve(); await rig.close();}
+});
+
+test('a follow-up submit in the switched window is not dropped while the originating @-mention submit is still settling', {timeout: 15000}, async () => {
+  const started = gate(), release = gate(), settleFirst = gate();
+  const rig = await createRig(
+    async () => {started.resolve(); await release.promise; return done();},
+    120,
+    28,
+    submit => async (text, source, delivery) => {
+      await submit(text, source, delivery);
+      if (text === '@kalon make it darker') await settleFirst.promise;
+    },
+  );
+  try {
+    await rig.app.submit('@kalon first pass');
+    await started.promise;
+    await act(async () => {rig.app.surfaces.requestWindow('logox');});
+    await rig.flush();
+    await waitFor(rig.statusLine, line => line.includes('Logox'), {label: 'in Logox window'});
+
+    // Submit `@kalon make it darker` from Logox; its post-dispatch tail (simulating slow session metadata touch) stays open.
+    await rig.type('@kalon make it darker');
+    await rig.key('\r');
+    await waitFor(rig.statusLine, line => line.includes('Kalon'), {label: 'switched to Kalon window'});
+    await waitFor(() => rig.app.store.getSnapshot().pending.length, n => n === 1, {label: 'first pending item created'});
+
+    // Immediately type and submit a second message in Kalon while Logox's onSubmit is still unresolved.
+    await rig.type('second queued note');
+    await rig.key('\r');
+    await waitFor(() => rig.app.store.getSnapshot().pending.length, n => n === 2, {label: 'second pending item created before first submit settles'});
+    assert.deepEqual(rig.app.store.getSnapshot().pending.map(item => item.text), ['make it darker', 'second queued note']);
+    await waitFor(() => rig.composerLine().trimEnd(), line => /^❯\s*⛶?$/.test(line), {label: 'Kalon composer cleared'});
+
+    // Letting the originating Logox submit finish clears Logox's draft without disturbing Kalon's pending list.
+    await act(async () => {settleFirst.resolve(); await delay(20);});
+    await rig.flush();
+    assert.deepEqual(rig.app.store.getSnapshot().pending.map(item => item.text), ['make it darker', 'second queued note']);
+    await rig.key('\x1b');
+    await waitFor(rig.statusLine, line => line.includes('Logox'), {label: 'back in Logox window'});
+    assert.match(rig.composerLine().trimEnd(), /^❯\s*⛶?$/, 'Logox draft cleared after settling');
+
+    release.resolve();
+    await act(async () => {await rig.idle(3);});
+  } finally {settleFirst.resolve(); release.resolve(); await rig.close();}
 });
 
 test('@logox and @logox <text> switch back to Director window and send there identically to Director input', {timeout: 15000}, async () => {

@@ -52,23 +52,24 @@ export interface ComposerDeps {
 export function useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit, onDraft, onSendPending, onDiscardPending, setComposerMode, setNotice, flash,
   draftRevisions, historyFor, setDrafts, resetAnchor, setDraft, setCompletion, completion, editingCustom, setCustomDraft, setScene, focus, setFocus, request, response,
   changeResponse, deferApproval, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId}: ComposerDeps) {
-  const submitting = useRef(false);
+  const submitting = useRef(new Set<string>());
   const sendSceneInput = (text = draft.text, delivery: SubmitDelivery = {mode: 'queue'}) => {
-    if (!text.trim() || submitting.current) return;
-    submitting.current = true;
+    const origin = currentView;
+    if (!text.trim() || submitting.current.has(origin)) return;
+    submitting.current.add(origin);
     setComposerMode(null);
     setNotice('');
-    const source = delivery.mode === 'steer' ? activities.find(item => item.activityId === delivery.activityId)?.ownerId ?? currentView : currentView;
+    const source = delivery.mode === 'steer' ? activities.find(item => item.activityId === delivery.activityId)?.ownerId ?? origin : origin;
     const payload = delivery.mode === 'queue' && !stage && !demoScene && !isDirector(source) && !/^[@/]/.test(text) ? `@${source} ${text}` : text;
-    const revision = draftRevisions.current.get(currentView) ?? 0;
-    const history = historyFor(currentView);
+    const revision = draftRevisions.current.get(origin) ?? 0;
+    const history = historyFor(origin);
     void onSubmit(payload, source, delivery).then(() => {
       history.record(text);
-      setDrafts(prev => ({...prev, [currentView]: prev[currentView]?.text === text && (draftRevisions.current.get(currentView) ?? 0) === revision ? emptyDraft : prev[currentView] ?? emptyDraft}));
+      setDrafts(prev => ({...prev, [origin]: prev[origin]?.text === text && (draftRevisions.current.get(origin) ?? 0) === revision ? emptyDraft : prev[origin] ?? emptyDraft}));
       const trimmed = text.trim();
       const mention = !demoScene ? /^@([a-z][a-z0-9_-]*)(?:\s+([\s\S]+))?$/.exec(trimmed) : null;
-      if (!trimmed.startsWith('/') && (!mention || mention[2])) resetAnchor(mention ? mention[1]! : currentView);
-    }, error => {flash(error instanceof Error ? error.message : String(error), 3500, 'error');}).finally(() => {submitting.current = false;});
+      if (!trimmed.startsWith('/') && (!mention || mention[2])) resetAnchor(mention ? mention[1]! : origin);
+    }, error => {flash(error instanceof Error ? error.message : String(error), 3500, 'error');}).finally(() => {submitting.current.delete(origin);});
   };
 
   const complete = (suggestion: CommandSuggestion, execute: boolean) => {
