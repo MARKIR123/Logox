@@ -53,7 +53,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       screenRows, sendPending, setAnchor, setComposerMode, setEditingCustom, setExpandHovered, setExpanded, setFocus, setHoveredFoldId,
       setHoveredPill, setHoveredStop, setHoveredWidget, setHoveredNotice, hoveredNoticeRef, noticeRow, setNotice, setPendingHover, stage, statusSelectionRef, stdout, stopEdgeScroll,
       surface, switchView, takePendingBack, timelineHeight, theater, setHoveredStageActor, width, planSidebar, setComposerBlurred,
-      scrollerReserve, scrollerX, scrollerHoverRef, scrollerDragRef, scrollerIndex} = ctx;
+      scrollerReserve, scrollerX, scrollerHeight, scrollerHoverRef, scrollerDragRef, scrollerIndex} = ctx;
   const readingHeight = timelineHeight + theater.rows;
   const clearScrollerHover = () => {
     if (scrollerHoverRef.current.hovered || scrollerHoverRef.current.y !== null) {
@@ -118,12 +118,12 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       }
       if (event.action === 'drag' || event.action === 'move') {
         if (event.y !== drag.startY) drag.dragged = true;
-        if (drag.dragged && timelineHeight > 0) {
-          const clampedY = Math.max(0, Math.min(timelineHeight - 1, event.y));
+        if (drag.dragged && scrollerHeight > 0 && timelineHeight > 0) {
+          const clampedY = Math.max(0, Math.min(scrollerHeight - 1, event.y));
           scrollerHoverRef.current = {hovered: true, y: clampedY};
           const targetStart = drag.onThumb
-            ? thumbYToStart(clampedY - drag.thumbOffset, messageRows.length, timelineHeight)
-            : trackYToStart(clampedY, messageRows.length, timelineHeight);
+            ? thumbYToStart(clampedY - drag.thumbOffset, messageRows.length, scrollerHeight, timelineHeight)
+            : trackYToStart(clampedY, messageRows.length, scrollerHeight, timelineHeight);
           scrollToStart(targetStart);
         }
         return;
@@ -136,7 +136,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
             if (r.headerMessageId) setAnchor({messageId: r.headerMessageId, line: 0, screenOffset: 0});
             else scrollToStart(r.startRow);
           } else {
-            scrollToStart(trackYToStart(drag.startY, messageRows.length, timelineHeight));
+            scrollToStart(trackYToStart(drag.startY, messageRows.length, scrollerHeight, timelineHeight));
           }
         }
         return;
@@ -158,8 +158,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       if (event.action === 'press' && event.button === 0) setComposerBlurred(true);
       return;
     }
-    const overScroller = scrollerReserve > 0 && timelineHeight > 0 && !gesture.current && !inputDrag.current && !statusSelectionRef.current?.active &&
-      event.y >= 0 && event.y < timelineHeight && event.x >= scrollerX + SCROLLER_GAP && event.x < scrollerX + scrollerReserve;
+    const overScroller = scrollerReserve > 0 && scrollerHeight > 0 && timelineHeight > 0 && !gesture.current && !inputDrag.current && !statusSelectionRef.current?.active &&
+      event.y >= 0 && event.y < scrollerHeight && event.x >= scrollerX + SCROLLER_GAP && event.x < scrollerX + scrollerReserve;
     if (overScroller) {
       if (event.action === 'wheel_up' || event.action === 'wheel_down') {
         scroll(event.action === 'wheel_up' ? -3 : 3);
@@ -180,7 +180,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         if (focus === 'plan') setFocus('input');
         const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
         const expanded = scrollerReserve >= SCROLLER_RESERVE && scrollerHoverRef.current.hovered;
-        const hit = scrollerHitAt(scrollerIndex(messageRows), current.start, timelineHeight, event.y, expanded);
+        const hit = scrollerHitAt(scrollerIndex(messageRows), current.start, scrollerHeight, event.y, expanded, timelineHeight);
         scrollerHoverRef.current = {hovered: true, y: event.y};
         scrollerDragRef.current = {
           startY: event.y,

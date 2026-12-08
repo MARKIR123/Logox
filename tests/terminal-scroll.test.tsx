@@ -54,7 +54,7 @@ test('独立滚动画布：实际屏幕正确，纯滚轮不更新 React，输�
     onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/></Profiler>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, maxFps: 30, patchConsole: false, exitOnCtrlC: false});
   const settle = async () => {await delay(65); await instance.waitUntilRenderFlush();};
-  const topText = () => output.lines[0]!.replace(/^[▎│] /, '').replace(/\s*◨$/, '').replace(/\s*[╷│╵┃●✕]$/, '');
+  const topText = () => output.lines[0]!.replace(/^[▎│] /, '').replace(/\s*◨$/, '').replace(/\s*[╷│╵▕·×]$/, '');
   try {
     await settle(); input.write('保留草稿'); await settle();
     const footer = output.lines.slice(61);

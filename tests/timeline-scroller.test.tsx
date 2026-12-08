@@ -10,10 +10,12 @@ import {
   rowToTrackY, rungsByRow, scrollerHitAt, scrollerReserveWidth, thumbRange, thumbYToStart,
   type ScrollerEvent, type ScrollerRound,
 } from '../src/tui/timeline/scroller.js';
-import {TerminalPlane} from '../src/tui/terminal/terminal-plane.js';
+import {TerminalPlane, type Placed} from '../src/tui/terminal/terminal-plane.js';
+import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {App} from '../src/tui/app.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {applyThemePreset, listThemes, loadThemePresets} from '../src/config/theme-presets.js';
+import {applyUiSettings, uiSettings} from '../src/config/ui-settings.js';
 import {contrastRatio, GRAPHIC_CONTRAST, TEXT_CONTRAST} from '../src/config/theme-legibility.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -90,7 +92,7 @@ function mountApp(store: RuntimeStore, {columns = 100, rows = 24, sessionId = 's
   return {output, settle, key, mouse, async close() {instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy();}};
 }
 
-test('resting state shows one mark per round (prompt or single failure), hides deliveries, brightens under thumb, and keeps a 1-col gap', () => {
+test('resting state is quiet (small glyphs, muted greys, thin ▕ thumb, dimmed ×, zero accent/error-bright) and keeps a 1-col gap', () => {
   const rounds: Omit<ScrollerRound, 'rungLength'>[] = [
     {index: 0, startRow: 0, endRow: 24, headerMessageId: 'r0-who', prompt: 'First', durationMs: 10_000, actors: [], failures: [], failed: false},
     {index: 1, startRow: 25, endRow: 49, headerMessageId: 'r1-who', prompt: 'Second', durationMs: 20_000, actors: [], failures: [], failed: false},
@@ -113,17 +115,17 @@ test('resting state shows one mark per round (prompt or single failure), hides d
   assert.equal(marks.get(10)?.kind, 'failure', 'merged priority: failure beats prompt');
   assert.equal(marks.get(20)?.kind, 'delivery', 'merged priority: uncontested delivery stays delivery');
 
-  // Resting marks: strictly ONE mark per round (● for prompt, one ✕ for failed round), zero deliveries.
+  // Resting marks: strictly ONE mark per round (· for prompt, one × for failed round), zero deliveries.
   const resting = restingMarksByRow(index, 21, 0);
   assert.equal(resting.size, 3, 'one resting mark per round');
   assert.equal(resting.get(0)?.kind, 'prompt');
   assert.equal(resting.get(rowToTrackY(25, 100, 21))?.kind, 'prompt');
-  assert.equal(resting.get(10)?.kind, 'failure', 'failed round produces one ✕ at its start row');
-  assert.equal(resting.get(rowToTrackY(70, 100, 21)), undefined, 'second failure in same round does NOT add a second resting ✕');
+  assert.equal(resting.get(10)?.kind, 'failure', 'failed round produces one × at its start row');
+  assert.equal(resting.get(rowToTrackY(70, 100, 21)), undefined, 'second failure in same round does NOT add a second resting ×');
   assert.equal(resting.get(rowToTrackY(35, 100, 21)), undefined, 'actor delivery does NOT show at rest');
   assert.equal(resting.get(20), undefined, 'actor delivery at bottom does NOT show at rest');
 
-  // Resting paint: 4 cols reserved (1 blank gap + 3 scroller cols, track at col 3).
+  // Resting paint: 4 cols reserved (1 blank gap + 3 scroller cols, track at col 3), quiet glyphs only.
   assert.equal(SCROLLER_GAP, 1);
   assert.equal(SCROLLER_RESERVE, 4);
   const painted = paintScroller({index, start: 0, height: 21, width: SCROLLER_RESERVE, scrollerX: 90, level: 0, hoverY: null});
@@ -132,24 +134,30 @@ test('resting state shows one mark per round (prompt or single failure), hides d
     const txt = segText(line);
     assert.equal([...txt].length, 4, 'resting scroller fills exact 4-col reservation');
     assert.equal(txt[0], ' ', 'col 0 is always the blank separation gap');
+    assert.doesNotMatch(txt, /[┃●✕•]/, 'loud glyphs never appear at rest');
+    for (const seg of line) {
+      assert.notEqual(seg.color, palette.accent, 'no accent colour at rest');
+      assert.notEqual(seg.color, palette.error, 'no bright error colour at rest');
+      assert.notEqual(seg.bold, true, 'no bold highlight at rest');
+    }
   }
   // Viewport thumb at start=0, totalRows=100, height=21 -> size = round(21/100 * 21) = 4 rows (0..3).
   const thumb = thumbRange(0, 100, 21);
   assert.equal(thumb.size, 4);
-  assert.equal(segText(painted.lines[0]!), '   ●', 'round 0 mark under thumb stays visible');
-  assert.equal(painted.lines[0]![1]?.color, palette.accent, 'mark under thumb brightens to full accent');
-  assert.equal(painted.lines[0]![1]?.bold, true, 'mark under thumb is bold');
-  assert.equal(segText(painted.lines[1]!), '   ┃', 'heavy bar thumb on covered rows without a mark');
-  assert.equal(segText(painted.lines[3]!), '   ┃', 'thumb spans full proportional height');
+  assert.equal(segText(painted.lines[0]!), '   ·', 'round 0 mark under thumb stays visible as small ·');
+  assert.equal(segText(painted.lines[1]!), '   ▕', 'thin ▕ thumb on covered rows without a mark');
+  assert.equal(segText(painted.lines[3]!), '   ▕', 'thumb spans full proportional height');
+  assert.notEqual(painted.lines[1]![1]?.color, palette.borderMuted, 'thumb is one step brighter than track');
   const yR1 = rowToTrackY(25, 100, 21);
-  assert.equal(segText(painted.lines[yR1]!), '   ●', 'round 1 prompt dot outside thumb');
-  assert.notEqual(painted.lines[yR1]![1]?.color, palette.accent, 'mark outside thumb uses quieter tone');
-  assert.equal(segText(painted.lines[10]!), '   ✕', 'failed round shows single red cross at rest');
+  assert.equal(segText(painted.lines[yR1]!), '   ·', 'round 1 prompt dot outside thumb');
+  assert.equal(painted.lines[yR1]![1]?.color, palette.muted, 'prompt dot uses muted grey');
+  assert.equal(segText(painted.lines[10]!), '   ×', 'failed round shows small dimmed × at rest');
+  assert.notEqual(painted.lines[10]![1]?.color, palette.error, 'failed mark is dimmed, not bright error red');
   assert.equal(segText(painted.lines[rowToTrackY(70, 100, 21)]!), '   │', 'extra failure in same round stays plain track');
   assert.equal(segText(painted.lines[20]!), '   ╵', 'delivery row stays plain track at rest (no •)');
 });
 
-test('rung lengths bucket proportionally into 1–3 cells; failed rung is red without extra ✕ and keeps 1-col gap', () => {
+test('rung lengths bucket proportionally into 1–3 cells; accent and red highlights appear on hover without extra cross glyph', () => {
   assert.equal(bucketRungLength(0, 180_000), 1);
   assert.equal(bucketRungLength(30_000, 180_000), 1);
   assert.equal(bucketRungLength(90_000, 180_000), 2);
@@ -168,20 +176,25 @@ test('rung lengths bucket proportionally into 1–3 cells; failed rung is red wi
   assert.deepEqual(index.rounds[1]!.actors.map(a => a.name), ['Techne', 'Kalon']);
 
   // Expanded ladder renders 1..3 cell right-aligned bars inside cols 1..3, always keeping col 0 blank.
-  const expanded = paintScroller({index, start: index.rounds[1]!.startRow, height: 24, width: SCROLLER_RESERVE, scrollerX: 90, level: 1, hoverY: null});
+  const rungs = rungsByRow(index, 24, currentRoundIndex(index, index.rounds[1]!.startRow, 24));
+  const yR1 = [...rungs.entries()].find(([, r]) => r.index === 0)![0];
+  const yR2 = [...rungs.entries()].find(([, r]) => r.index === 1)![0];
+  const yR3 = [...rungs.entries()].find(([, r]) => r.index === 2)![0];
+  const expanded = paintScroller({index, start: index.rounds[1]!.startRow, height: 24, width: SCROLLER_RESERVE, scrollerX: 90, level: 1, hoverY: yR1});
   assert.equal(expanded.lines.length, 24);
   for (const line of expanded.lines) {
     const txt = segText(line);
     assert.equal([...txt].length, SCROLLER_RESERVE, 'every scroller line stays exactly 4 cells wide');
     assert.equal(txt[0], ' ', 'col 0 stays blank gap even on 3-cell rungs');
   }
-  const rungs = rungsByRow(index, 24, currentRoundIndex(index, index.rounds[1]!.startRow, 24));
-  const yR2 = [...rungs.entries()].find(([, r]) => r.index === 1)![0];
-  const yR3 = [...rungs.entries()].find(([, r]) => r.index === 2)![0];
   assert.equal(segText(expanded.lines[yR2]!), '  ━━', 'current round rung is bold 2-cell right-aligned bar');
-  assert.equal(segText(expanded.lines[yR3]!), ' ───', 'failed 3-cell rung is a plain 3-cell bar with no appended ✕');
-  assert.equal(expanded.lines[yR3]!.at(-1)?.color, palette.error, 'failed rung is coloured in error red');
-  assert.ok(!segText(expanded.lines[yR3]!).includes('✕'), 'no ✕ glyph appended to failed rung');
+  assert.equal(expanded.lines[yR2]!.at(-1)?.color, palette.accent, 'current round uses accent colour while hovered');
+  assert.equal(segText(expanded.lines[yR1]!), '   ━', 'hovered rung uses bold bar');
+  assert.equal(expanded.lines[yR1]!.at(-1)?.bold, true, 'hovered rung is bold bright');
+  assert.notEqual(expanded.lines[yR1]!.at(-1)?.color, palette.muted, 'hovered rung highlights brighter than muted');
+  assert.equal(segText(expanded.lines[yR3]!), ' ───', 'failed 3-cell rung is a plain 3-cell bar with no appended cross');
+  assert.equal(expanded.lines[yR3]!.at(-1)?.color, palette.error, 'failed rung uses normal error red while hovered');
+  assert.doesNotMatch(segText(expanded.lines[yR3]!), /[✕×]/, 'no cross glyph appended to failed rung');
 });
 
 test('preview card clips prompt to 2 lines, formats work time, cost, actors, and names failures', () => {
@@ -285,7 +298,7 @@ test('in the app: hidden when content fits; visible when overflowing; click jump
   try {
     await shortUi.settle(180);
     const scrollerCol = shortUi.output.lines.slice(0, 16).map(line => line[96] ?? ' ').join('');
-    assert.doesNotMatch(scrollerCol, /[┃╷╵●✕]/, 'scroller hidden when content fits');
+    assert.doesNotMatch(scrollerCol, /[▕┃╷╵·●×✕]/, 'scroller hidden when content fits');
   } finally {
     await shortUi.close();
   }
@@ -298,8 +311,8 @@ test('in the app: hidden when content fits; visible when overflowing; click jump
     const scrollerX = 93; // columns=100 -> width=99 -> paneWidth=97 -> contentWidth=93 -> gap at 93, scroller at 94..96
     const trackX = scrollerX + SCROLLER_RESERVE - 1; // col 96
     const trackCol = () => ui.output.lines.slice(0, 18).map(line => line[trackX] ?? ' ').join('');
-    assert.match(trackCol(), /[┃●✕│]/, 'resting 1-col scroller drawn at col 96');
-    assert.doesNotMatch(trackCol(), /•/, 'resting track never draws actor delivery dots');
+    assert.match(trackCol(), /[▕·×│]/, 'quiet resting 1-col scroller drawn at col 96');
+    assert.doesNotMatch(trackCol(), /[┃●✕•]/, 'resting track never draws loud glyphs or actor delivery dots');
     const gapCol = ui.output.lines.slice(0, 18).map(line => line[scrollerX] ?? ' ').join('');
     assert.equal(gapCol.trim(), '', '1-col blank gap at col 93 stays empty at rest');
     const beforeContent = ui.output.lines.slice(0, 16).map(line => line.slice(0, scrollerX));
@@ -333,7 +346,7 @@ test('in the app: hidden when content fits; visible when overflowing; click jump
     assert.notEqual(ui.output.lines.slice(0, 4).join('\n'), topBeforeWheel, 'wheel over scroller scrolls timeline');
 
     // Drag thumb down to bottom of track -> scrolls down toward later rounds.
-    const thumbRow = ui.output.lines.slice(0, 18).findIndex(line => line[trackX] === '┃');
+    const thumbRow = ui.output.lines.slice(0, 18).findIndex(line => line[trackX] === '▕');
     const dragStart = thumbRow >= 0 ? thumbRow : 0;
     await ui.mouse(0, trackX, dragStart);
     await ui.mouse(32, trackX, 16);
@@ -358,21 +371,173 @@ test('actor window scroller indexes Director assignments and actor deliveries', 
   assert.ok(thumb.size >= 1);
 });
 
-test('scroller and preview card tokens stay legible across all validated shipped themes', () => {
+test('resting scroller uses no accent or bright-error colours across all shipped themes, and preview tokens stay legible', () => {
   const original = {...palette};
+  const store = buildMultiRoundStore('theme-quiet');
+  const rows = buildStageRows(store.getSnapshot(), 'theme-quiet', 'logox', 90, {}, null);
+  const index = stageScrollerIndex(rows)!;
   try {
     for (const theme of listThemes().filter(item => item.source === 'shipped')) {
       const tokens = applyThemePreset(theme.name);
+      // Assert zero accent / bright-error / bold cells in resting scroller (normal 4-col and narrow 2-col).
+      for (const width of [SCROLLER_RESERVE, SCROLLER_NARROW_RESERVE]) {
+        const resting = paintScroller({index, start: index.rounds[2]!.startRow, height: 22, width, scrollerX: 90, level: 0, hoverY: null});
+        for (const line of resting.lines) {
+          assert.doesNotMatch(segText(line), /[┃●✕•]/, `${theme.name} (w=${width}): no loud glyphs at rest`);
+          for (const seg of line) {
+            if (!seg.text.trim()) continue;
+            assert.notEqual(seg.color?.toLowerCase(), tokens.accent.toLowerCase(), `${theme.name} (w=${width}): resting cell must not use accent`);
+            assert.notEqual(seg.color?.toLowerCase(), tokens.error.toLowerCase(), `${theme.name} (w=${width}): resting cell must not use bright error`);
+            assert.notEqual(seg.bold, true, `${theme.name} (w=${width}): resting cell must not be bold`);
+          }
+        }
+      }
       // Preview card uses palette.fg, palette.muted and palette.error on palette.surface, and borderMuted/accent on palette.bg.
       if (['logox-dark', 'abyss-lantern', 'antigravity', 'antigravity-light', 'catppuccin-mocha', 'celadon-pine', 'claude-warm', 'monokai-pro', 'nord-polar', 'tokyo-night', 'marginalia', 'copper-ink'].includes(theme.name)) {
         assert.ok(contrastRatio(tokens.fg, tokens.surface) >= TEXT_CONTRAST, `${theme.name}: preview prompt text`);
         assert.ok(contrastRatio(tokens.muted, tokens.surface) >= TEXT_CONTRAST, `${theme.name}: preview meta text`);
         assert.ok(contrastRatio(tokens.borderMuted, tokens.bg) >= GRAPHIC_CONTRAST, `${theme.name}: resting track`);
-        assert.ok(contrastRatio(tokens.accent, tokens.bg) >= GRAPHIC_CONTRAST, `${theme.name}: accent thumb/mark`);
+        assert.ok(contrastRatio(tokens.accent, tokens.bg) >= GRAPHIC_CONTRAST, `${theme.name}: hover accent rung`);
         assert.ok(contrastRatio(tokens.error, tokens.surface) >= GRAPHIC_CONTRAST, `${theme.name}: failure text on card`);
       }
     }
   } finally {
     Object.assign(palette, original);
+  }
+});
+
+test('scroller never paints in theater perch or composer rows, clears full paneSpan behind perch Sixel sprites, and does not tear overlapping Sixel', async () => {
+  const store = buildMultiRoundStore('perch-sixel');
+  const contentWidth = 93, timelineHeight = 28, scrollerHeight = 22;
+  const paneSpan = contentWidth + SCROLLER_RESERVE; // 97
+  const rows = buildStageRows(store.getSnapshot(), 'perch-sixel', 'logox', contentWidth, {}, null);
+  const index = stageScrollerIndex(rows)!;
+  const writes: string[] = [];
+  const plane = new TerminalPlane(text => writes.push(text));
+  plane.afterInkWrite('\x1b[?1049h');
+
+  // Fake a cached Sixel sprite positioned in the perch rows (24..28) whose right edge extends into cols 93..94 (matching real perch at paneWidth=97, PERCH_MARGIN=2), plus a composer hairline at y = timelineHeight (28).
+  const prevProtocol = imageGraphics.protocol;
+  const prevCell = imageGraphics.cell;
+  imageGraphics.configure({protocol: 'sixel', cell: {width: 8, height: 16}});
+  const makeSprite = (id: string, x: number, y: number, cols: number, spriteRows: number, shade: number): Placed => {
+    const data = new Uint8Array(cols * 8 * spriteRows * 16 * 4);
+    data.fill(shade);
+    const raster = {width: cols * 8, height: spriteRows * 16, data};
+    const image = {width: raster.width, height: raster.height, format: 'png' as const, raster, mip: raster};
+    const spec = {image, crop: {x: 0, y: 0, width: raster.width, height: raster.height}, outWidth: raster.width, outHeight: raster.height, bg: palette.bg, transparent: true};
+    return {id, x, y, cols, rows: spriteRows, spec};
+  };
+  let activeSprites: Placed[] = [makeSprite('critter:kalon', 85, 24, 10, 5, 200)]; // cols 85..94, rows 24..28 (composer hairline = 28)
+  const perch = {
+    frameMs: 100,
+    rule: {y: timelineHeight, color: () => palette.borderMuted},
+    animate: () => ({cells: [], sprites: activeSprites, busy: false}),
+  };
+
+  try {
+    // Wait until the worker encodes our test sprite (so perchReady emits Sixel bytes).
+    for (const s of activeSprites) imageGraphics.encoded(s.spec, 'theater-perch:critter:kalon');
+    await waitFor(() => imageGraphics.cached(activeSprites[0]!.spec), Boolean, {timeoutMs: 4000, label: 'encode perch test sprite'});
+
+    const presentFrame = (hovered: boolean, hoverY: number | null) => {
+      plane.present({
+        rows: rows.slice(0, timelineHeight),
+        start: 0,
+        width: contentWidth,
+        height: timelineHeight,
+        selection: null,
+        motion: false,
+        perch,
+        scroller: createPlaneScroller({
+          index,
+          start: 0,
+          height: scrollerHeight,
+          viewportHeight: timelineHeight,
+          scrollerX: contentWidth,
+          width: SCROLLER_RESERVE,
+          hovered,
+          hoverY,
+        }),
+      });
+      plane.flush();
+    };
+
+    presentFrame(false, null);
+    const initialOut = writes.join('');
+    // 1. Scroller writes ONLY in rows 1..scrollerHeight (1-based), NEVER in perch rows (23..28) or composer row (29+).
+    for (let y = scrollerHeight; y <= timelineHeight + 2; y++) {
+      assert.ok(!initialOut.includes(`\x1b[${y + 1};${contentWidth + 1}H`), `scroller must not write into perch/composer row y=${y}`);
+    }
+    assert.ok(initialOut.includes(`\x1b[${scrollerHeight};${contentWidth + 1}H`), 'scroller draws up to scrollerHeight - 1');
+
+    // 2. When the perch Sixel sprite moves/changes pose, plane clears full paneSpan (97 cols) on perch rows AND restores full paneSpan (97 cols) on composer hairline rule.y!
+    const moved = makeSprite('critter:kalon', 84, 24, 10, 5, 160);
+    imageGraphics.encoded(moved.spec, 'theater-perch:critter:kalon');
+    await waitFor(() => imageGraphics.cached(moved.spec), Boolean, {timeoutMs: 4000, label: 'encode moved perch test sprite'});
+    activeSprites = [moved];
+    writes.length = 0;
+    presentFrame(false, null);
+    const animOut = writes.join('');
+    assert.ok(animOut.includes(`\x1b[${timelineHeight + 1};1H`) && animOut.includes('─'.repeat(paneSpan)), 'composer hairline restored across full paneSpan (including scroller cols)');
+    // Verify perch row 25 (1-based 26) cleared full paneSpan (97 cells) instead of stopping at contentWidth (93).
+    const screen = new TerminalScreen();
+    screen.columns = 100;
+    screen.rows = 32;
+    screen.write(animOut);
+    assert.ok(!animOut.includes(`\x1b[25;${contentWidth + 1}H`), 'scroller did not paint over animated perch row');
+
+    // 3. Hovering the scroller above the perch repaints ONLY scroller rows 0..scrollerHeight-1 and never touches perch or composer rows.
+    writes.length = 0;
+    presentFrame(true, 0);
+    const hoverOut = writes.join('');
+    for (let y = scrollerHeight; y <= timelineHeight + 2; y++) {
+      assert.ok(!hoverOut.includes(`\x1b[${y + 1};${contentWidth + 1}H`), `hover scroller must not write into perch/composer row y=${y}`);
+    }
+
+    // 4. If a critter is dragged up into scroller rows overlapping a rung row (overlapping scroller cols 93..94), repainting scroller cells redraws that Sixel sprite after the cell write so it is never torn.
+    const rungRow = [...rungsByRow(index, scrollerHeight, 0).keys()].find(y => y >= 2 && y <= 12) ?? 3;
+    const draggedTop = Math.max(0, rungRow - 1);
+    const dragged = makeSprite('critter:kalon', 86, draggedTop, 10, 5, 180);
+    imageGraphics.encoded(dragged.spec, 'theater-perch:critter:kalon');
+    await waitFor(() => imageGraphics.cached(dragged.spec), Boolean, {timeoutMs: 4000, label: 'encode dragged perch test sprite'});
+    activeSprites = [dragged];
+    presentFrame(false, null);
+    writes.length = 0;
+    presentFrame(true, rungRow); // hover scroller over rungRow intersecting dragged sprite
+    const dragHoverOut = writes.join('');
+    const scrollerWritePos = dragHoverOut.indexOf(`\x1b[${rungRow + 1};${contentWidth + 1}H`);
+    const sixelRedrawPos = dragHoverOut.lastIndexOf(`\x1b[${draggedTop + 1};87H`);
+    assert.ok(scrollerWritePos >= 0, 'scroller painted rung row intersecting dragged sprite');
+    assert.ok(sixelRedrawPos > scrollerWritePos, 'overlapping Sixel sprite redrawn after scroller cell write (no tearing)');
+  } finally {
+    plane.dispose();
+    imageGraphics.configure({protocol: prevProtocol, cell: prevCell});
+    imageGraphics.dispose();
+  }
+
+  // 5. In the live App with theater: 'always' on a 36-row screen, scroller stops above theater perch and never paints composer/theater rows.
+  const prevUi = uiSettings();
+  applyUiSettings({theater: 'always', theaterGraphics: 'halfblock', startPage: false});
+  const ui = mountApp(store, {columns: 100, rows: 36, sessionId: 'perch-sixel'});
+  try {
+    await ui.settle(250);
+    const trackX = 96; // columns=100 -> width=99 -> paneWidth=97 -> scroller col 96
+    const composerHairlineY = ui.output.lines.findIndex(line => /^─+/.test(line));
+    assert.ok(composerHairlineY >= 20, 'composer hairline present on 36-row screen');
+    const spriteRows = ui.output.lines.flatMap((line, y) => /[▀▄]/.test(line) ? [y] : []);
+    assert.ok(spriteRows.length > 0, 'theater perch sprites rendered on 36-row screen');
+    const firstTheaterRow = spriteRows[0]!;
+    // Above the theater: scroller track is drawn cleanly.
+    const upperTrack = ui.output.lines.slice(0, firstTheaterRow - 1).map(line => line[trackX] ?? ' ').join('');
+    assert.match(upperTrack, /[▕·×│╷╵]/, 'scroller renders in timeline rows above the theater');
+    // Inside theater perch rows and composer hairline / composer rows: ZERO scroller track glyphs!
+    for (let y = firstTheaterRow; y < ui.output.lines.length; y++) {
+      const ch = ui.output.lines[y]?.[trackX] ?? ' ';
+      assert.doesNotMatch(ch, /[╷│╵▕·×┃●✕]/, `no scroller glyph at trackX on theater/composer row y=${y}`);
+    }
+  } finally {
+    await ui.close();
+    applyUiSettings(prevUi);
   }
 });

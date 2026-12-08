@@ -58,9 +58,11 @@ export interface ScrollerOverlay {
   readonly x: number; readonly y: number; readonly width: number;
   readonly lines: readonly (readonly SideSegment[])[];
 }
-/** Right-edge timeline side scroller: paints only its own columns and optional overlay preview card, and fades on hover inside the plane. */
+/** Right-edge timeline side scroller: paints only its own columns (rows `0..height-1`) and optional overlay preview card, and fades on hover inside the plane. */
 export interface PlaneScroller {
   readonly x: number; readonly width: number;
+  /** Vertical extent (rows `0..height-1`), clamped to `<= frame.height` so the scroller never paints into theater perch or composer rows. */
+  readonly height?: number | undefined;
   readonly hovered: boolean;
   /** Changes when hover/position moves so the plane flushes immediately on pointer motion without bypassing frame pacing during streaming. */
   readonly hoverKey?: string | undefined;
@@ -155,6 +157,12 @@ function intersects(a: Placed, b: Placed): boolean {
 }
 function covers(spot: Placed, x: number, y: number): boolean {
   return x >= spot.x && x < spot.x + spot.cols && y >= spot.y && y < spot.y + spot.rows;
+}
+function cellSpanIntersects(spot: Placed, x: number, width: number, y: number): boolean {
+  return width > 0 && y >= spot.y && y < spot.y + spot.rows && spot.x < x + width && x < spot.x + spot.cols;
+}
+function rectIntersects(spot: Placed, rect: {readonly x: number; readonly y: number; readonly width: number; readonly height: number}): boolean {
+  return spot.x < rect.x + rect.width && rect.x < spot.x + spot.cols && spot.y < rect.y + rect.height && rect.y < spot.y + spot.rows;
 }
 function samePixels(a: Placed, b: Placed): boolean {
   return a.x === b.x && a.y === b.y && a.cols === b.cols && a.rows === b.rows && imageGraphics.keyOf(a.spec) === imageGraphics.keyOf(b.spec);
@@ -388,8 +396,9 @@ export class TerminalPlane {
       const rows = Array.from({length: side ? this.height : this.frame.height}, (_, i) => `\x1b[${i + 1};1H\x1b[2K`).join('');
       const band = side ? undefined : this.previous?.band;
       const rule = this.previous?.perch?.rule;
+      const prevSpan = this.previous?.scroller ? Math.max(this.previous.width, this.previous.scroller.x + this.previous.scroller.width) : this.previous?.width ?? 0;
       const restore = rule && (this.perchSprites.some(spot => rule.y >= spot.y && rule.y < spot.y + spot.rows) ||
-        [...this.perchCells.values()].some(cell => cell.y === rule.y)) ? paintPerchRule(rule, this.previous!.width, fillBg) : '';
+        [...this.perchCells.values()].some(cell => cell.y === rule.y)) ? paintPerchRule(rule, prevSpan, fillBg) : '';
       this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + restore + reset + '\x1b8\x1b[?2026l');
     }
     this.invalidate();
@@ -525,15 +534,21 @@ export class TerminalPlane {
     const sideSource = live?.lines ?? side?.lines ?? [];
     const sideLines = side ? Array.from({length: this.height}, (_, index) => encodeSide(sideSource[index], this.clock)) : [];
     const scroller = frame.scroller;
-    const scrollerStep = glowStep(this.scrollerState, Boolean(scroller?.hovered), this.clock, frame.motion !== false);
+    const scrollerHeight = scroller ? Math.max(0, Math.min(frame.height, scroller.height ?? frame.height)) : 0;
+    const paneSpan = scroller ? Math.max(frame.width, scroller.x + scroller.width) : frame.width;
+    const scrollerStep = glowStep(this.scrollerState, Boolean(scroller?.hovered && scrollerHeight > 0), this.clock, frame.motion !== false);
     this.scrollerState = scrollerStep.state;
     if (scrollerStep.busy) this.glowBusy = true;
-    const scrollerPainted = scroller?.paint(scrollerStep.level);
-    const scrollerLines = scroller ? Array.from({length: frame.height}, (_, index) => encodeSide(scrollerPainted?.lines[index], this.clock)) : [];
-    const scrollerOverlay = scrollerPainted?.overlay;
+    const scrollerPainted = scroller && scrollerHeight > 0 ? scroller.paint(scrollerStep.level) : undefined;
+    const scrollerLines = scroller && scrollerHeight > 0 ? Array.from({length: scrollerHeight}, (_, index) => encodeSide(scrollerPainted?.lines[index], this.clock)) : [];
+    const scrollerOverlay = scrollerHeight > 0 ? scrollerPainted?.overlay : undefined;
     const scrollerOverlayLines = scrollerOverlay ? scrollerOverlay.lines.map(line => encodeSide(line, this.clock)) : undefined;
+    const overlayRect = scrollerOverlay && scrollerOverlayLines
+      ? {x: scrollerOverlay.x, y: scrollerOverlay.y, width: scrollerOverlay.width, height: scrollerOverlayLines.length}
+      : undefined;
     const previous = this.previous;
-    const same = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width);
+    const prevScrollerHeight = previous?.scroller ? Math.max(0, Math.min(previous.height, previous.scroller.height ?? previous.height)) : 0;
+    const same = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width && prevScrollerHeight === scrollerHeight);
     let shifted = [...this.previousLines], scrolled = 0;
     const delta = previous ? frame.start - previous.start : 0;
     if (same && delta && Math.abs(delta) < frame.height) {
@@ -654,6 +669,14 @@ export class TerminalPlane {
         if (r >= 0 && r < frame.height) damage(r);
       }
     }
+    // If an active scroller preview card covers any previously shown Sixel thumbnail, blank its rows first so pixels never peek around or tear.
+    if (overlayRect && !overlaySame) {
+      for (const spot of this.shown) {
+        if (rectIntersects(spot, overlayRect)) {
+          for (let r = spot.y; r < spot.y + spot.rows; r++) if (r >= 0 && r < frame.height) damage(r);
+        }
+      }
+    }
     const repainted = new Set<number>();
     const chunks: string[] = [];
     const oldBand = previous?.band, band = frame.band;
@@ -667,14 +690,16 @@ export class TerminalPlane {
       // A newly exposed blank row has already been cleared by SU/SD.
       const historyDirty = i < lines.length && (!(same && lines[i] === shifted[i]) || forced.has(i));
       if (historyDirty) repainted.add(i);
-      // The scroll moves the side and scroller columns with the rows, so every line in them is painted again after one; otherwise only changed lines are.
-      const scrollerDirty = scroller !== undefined && i < scrollerLines.length && (scrolled !== 0 || !same || scrollerLines[i] !== this.previousScroller[i]);
+      const rowHasScroller = scroller !== undefined && i < scrollerHeight;
+      // The scroll moves the side and scroller columns with the rows, so every line in them is painted again after one; otherwise only changed lines (or damaged Sixel/overlay rows) are.
+      const scrollerDirty = rowHasScroller && (scrolled !== 0 || !same || forced.has(i) || scrollerLines[i] !== this.previousScroller[i]);
       const sideDirty = side !== undefined && (scrolled !== 0 || !same || sideLines[i] !== this.previousSide[i]);
-      // Paint the canvas fill explicitly. Beside a scroller or sidebar, padding also protects their cells from EL.
+      // Paint the canvas fill explicitly. On rows where the scroller draws, pad up to `scroller.x`; on rows below `scrollerHeight` (e.g., theater perch rows), pad across full `paneSpan` so moving Sixel sprites in columns `scroller.x..paneSpan-1` are completely erased.
       if (historyDirty) {
         if (side || scroller || fillBg) {
           const used = stringWidth(lines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
-          const pad = Math.max(0, (scroller?.x ?? side?.x ?? frame.width) - used);
+          const clearTo = rowHasScroller ? scroller!.x : (side?.x ?? paneSpan);
+          const pad = Math.max(0, clearTo - used);
           chunks.push(`\x1b[${i + 1};1H${reset}${lines[i]}${reset}${clearBg}${' '.repeat(pad)}${reset}`);
         } else {
           chunks.push(`\x1b[${i + 1};1H${reset}${clearBg}\x1b[2K${lines[i]}${reset}`);
@@ -684,6 +709,11 @@ export class TerminalPlane {
         const scrollerUsed = stringWidth(scrollerLines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
         const scrollerPad = Math.max(0, scroller.width - scrollerUsed);
         chunks.push(`\x1b[${i + 1};${scroller.x + 1}H${reset}${scrollerLines[i]}${scrollerPad ? clearBg + ' '.repeat(scrollerPad) : ''}${reset}`);
+        // If any Sixel sprite (e.g. a dragged critter or timeline thumbnail) overlaps these scroller cells on row `i`, mark the row repainted so the sprite redraws cleanly without vertical tearing.
+        if (perchReady.some(({spot}) => cellSpanIntersects(spot, scroller.x, scroller.width, i)) ||
+            this.shown.some(spot => cellSpanIntersects(spot, scroller.x, scroller.width, i))) {
+          repainted.add(i);
+        }
       }
       if (sideDirty && side) {
         const sideUsed = stringWidth(sideLines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
@@ -695,7 +725,7 @@ export class TerminalPlane {
     if (scrollerOverlay && scrollerOverlayLines) {
       for (let j = 0; j < scrollerOverlayLines.length; j++) {
         const y = scrollerOverlay.y + j;
-        if (y < 0 || y >= frame.height) continue;
+        if (y < 0 || y >= scrollerHeight) continue;
         if (repainted.has(y) || !overlaySame || scrolled !== 0 || !same) {
           chunks.push(`\x1b[${y + 1};${scrollerOverlay.x + 1}H${reset}${scrollerOverlayLines[j]}${reset}`);
         }
@@ -705,11 +735,16 @@ export class TerminalPlane {
     this.previousScrollerOverlay = scrollerOverlay && scrollerOverlayLines
       ? {x: scrollerOverlay.x, y: scrollerOverlay.y, width: scrollerOverlay.width, height: scrollerOverlayLines.length, lines: scrollerOverlayLines}
       : undefined;
-    const kept = this.shown.filter(spot => !stale.includes(spot) && ![...repainted].some(row => row >= spot.y && row < spot.y + spot.rows));
+    const kept = this.shown.filter(spot =>
+      !stale.includes(spot) &&
+      (!overlayRect || !rectIntersects(spot, overlayRect)) &&
+      ![...repainted].some(row => row >= spot.y && row < spot.y + spot.rows),
+    );
     // A scrolling timeline keeps its half blocks; pixels are drawn once the frame has been still for a moment.
     if (scrolled !== 0 || (previous && previous.start !== frame.start)) this.thumbSettleAt = performance.now() + SETTLE_MS;
     const waiting = performance.now() < this.thumbSettleAt;
     for (const want of wanted) {
+      if (overlayRect && rectIntersects(want, overlayRect)) continue;
       if (kept.some(spot => sameSpot(spot, want))) continue;
       if (waiting) {
         if (!this.thumbTimer) {this.thumbTimer = setTimeout(() => {this.thumbTimer = undefined; this.flush();}, this.thumbSettleAt - performance.now() + 1); this.thumbTimer.unref?.();}
@@ -726,7 +761,7 @@ export class TerminalPlane {
     if (band) this.paintBand(band, frame.motion !== false, chunks);
     const rule = frame.perch?.rule ?? previous?.perch?.rule;
     if (rule && rule.y === frame.height && forced.has(rule.y)) {
-      chunks.push(paintPerchRule(rule, frame.width, fillBg));
+      chunks.push(paintPerchRule(rule, paneSpan, fillBg));
       repainted.add(rule.y);
     }
     for (const [key, cell] of perchCells) {

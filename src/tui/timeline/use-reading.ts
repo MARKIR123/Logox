@@ -39,8 +39,10 @@ export interface ReadingInput {
   planOverlay?: boolean;
   /** The timeline is the focused region (see `input/focus-regions.ts`). */
   focused?: boolean;
-  /** Reserved right-edge scroller width (0 hidden, 1 narrow, 3 normal). */
+  /** Reserved right-edge scroller width (0 hidden, 2 narrow, 4 normal). */
   scrollerWidth?: number;
+  /** Vertical extent of the scroller in rows (<= timelineHeight; stops above any active theater perch). */
+  scrollerHeight?: number;
   /** Live pointer hover state on the scroller (ref so hover moves repaint the plane with zero React commits). */
   scrollerHoverRef?: MutableRefObject<{hovered: boolean; y: number | null}>;
   /** O(rounds) scroller index resolver for the current rows. */
@@ -49,23 +51,26 @@ export interface ReadingInput {
 
 export function useReading({plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface, welcome, width, layout, contentSelection,
   hoveredFoldIdRef, view, baselines, selection, setAnchor, side, band, perch, welcomeRows, planOverlay = false, focused = false,
-  scrollerWidth = 0, scrollerHoverRef, scrollerIndex}: ReadingInput) {
+  scrollerWidth = 0, scrollerHeight = timelineHeight, scrollerHoverRef, scrollerIndex}: ReadingInput) {
   const [, refreshReading] = useState(0);
   const rowsRef = useRef<readonly Row[]>(messageRows);
   rowsRef.current = messageRows;
   const covered = () => composerExpanded || planOverlay || surface?.kind === 'page' || surface?.kind === 'settings' || surface?.kind === 'ensemble' || surface?.kind === 'anamnesis' || surface?.kind === 'notices' || surface?.kind === 'theme' || surface?.kind === 'result' || surface?.kind === 'image' || welcome && !welcomeRows;
   const welcomePlane = welcomeRows ? {rows: welcomeRows, selection: null, side: undefined, scroller: undefined} : {};
   const makeScroller = (rows: readonly Row[], start: number): PlaneScroller | undefined => {
-    if (scrollerWidth <= 0 || timelineHeight <= 0 || welcomeRows || !scrollerIndex) return undefined;
+    const effectiveHeight = Math.max(0, Math.min(timelineHeight, scrollerHeight));
+    if (scrollerWidth <= 0 || effectiveHeight <= 0 || welcomeRows || !scrollerIndex) return undefined;
     const hover = scrollerHoverRef?.current ?? {hovered: false, y: null};
+    const hoverY = hover.y !== null && hover.y >= 0 && hover.y < effectiveHeight ? hover.y : null;
     return createPlaneScroller({
       index: scrollerIndex(rows),
       start,
-      height: timelineHeight,
+      height: effectiveHeight,
+      viewportHeight: timelineHeight,
       scrollerX: width,
       width: scrollerWidth,
-      hovered: hover.hovered,
-      hoverY: hover.y,
+      hovered: hover.hovered && hoverY !== null,
+      hoverY,
     });
   };
   const lastPresentedRef = useRef<{
@@ -79,6 +84,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     hoveredFoldId: string | null;
     side: PlaneSide | undefined;
     scrollerWidth: number;
+    scrollerHeight: number;
     scrollerHoverKey: string | undefined;
     band: PlaneBand | undefined;
     perch: PlanePerch | undefined;
@@ -124,14 +130,14 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     if (prev && prev.plane === plane && prev.covered === isCovered &&
         (isCovered || (prev.view === view && prev.width === width && prev.height === timelineHeight &&
           prev.selection === selection && prev.motion === motion && prev.hoveredFoldId === hovered &&
-          prev.side === side && prev.scrollerWidth === scrollerWidth && prev.scrollerHoverKey === scrollerHoverKey &&
+          prev.side === side && prev.scrollerWidth === scrollerWidth && prev.scrollerHeight === scrollerHeight && prev.scrollerHoverKey === scrollerHoverKey &&
           prev.band === band && prev.perch === perch &&
           prev.focused === focused && prev.welcomeRows === welcomeRows))) {
       return;
     }
     lastPresentedRef.current = {
       plane, covered: isCovered, view, width, height: timelineHeight,
-      selection, motion, hoveredFoldId: hovered, side, scrollerWidth, scrollerHoverKey, band, perch, focused, welcomeRows,
+      selection, motion, hoveredFoldId: hovered, side, scrollerWidth, scrollerHeight, scrollerHoverKey, band, perch, focused, welcomeRows,
     };
     if (isCovered) plane.hide();
     else plane.present({

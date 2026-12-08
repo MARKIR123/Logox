@@ -1,13 +1,16 @@
 // Right-edge timeline side scroller (design "D"):
 // - Always keeps a 1-column blank gap between timeline content and the scroller (`SCROLLER_GAP = 1`).
-// - Resting (1 col drawn at the right edge of 4 reserved cols: 1 gap + 3 scroller cols): faint track (`╷ │ ╵`),
-//   accent viewport thumb (`┃`, length proportional to viewport/content, min 1 cell), and ONE mark per round
-//   (`●` prompt dot, replaced by `✕` in error red when the round failed; marks under the thumb or on the current
-//   round brighten; actor deliveries stay off the resting track).
-// - Hovered (expands smoothly into the 3 scroller columns via hover fade, keeping the 1-col blank gap intact):
-//   right-aligned round ladder with 1–3 cell horizontal bars proportional to each round's work time (`━` bold
-//   for current/hovered round, `─` for others; failed rounds are red rungs with no extra cross glyph; actor
-//   delivery dots `•` in actor colour appear on non-rung rows).
+// - Draws strictly inside timeline viewport rows above any active theater perch (never in theater or composer rows).
+// - Quiet resting state (1 col drawn at the right edge of 4 reserved cols: 1 gap + 3 scroller cols, muted greys only):
+//   faint track (`╷ │ ╵` in `palette.borderMuted`), thin viewport thumb (`▕`, one muted-grey step brighter than track,
+//   length proportional to viewport/content, min 1 cell), and ONE small mark per round (`·` in muted grey, replaced by
+//   `×` in a dimmed error tone when the round failed; zero accent or bright-error colours at rest; actor deliveries stay
+//   off the resting track).
+// - Hovered (expands smoothly into the 3 scroller columns via hover fade, keeping the 1-col blank gap intact; accent and
+//   highlight colours appear ONLY while hovered): right-aligned round ladder with 1–3 cell horizontal bars proportional
+//   to each round's work time (`━` bold in accent for current round, bright highlight for hovered rung, normal error red
+//   for failed rungs with no extra cross glyph, `─` muted for others; actor delivery dots `•` in actor colour on non-rung
+//   rows).
 // - Preview card (overlay plane next to the scroller on mark/rung hover): user prompt clipped to 2 lines, muted
 //   summary line (`3m 12s · $0.42 · Techne, Kalon`), and named failures in error red.
 // - Hidden (giving back all reserved columns) when content fits in the viewport; narrow (< 60 cols) reserves 2
@@ -107,7 +110,10 @@ export interface ScrollerHit {
 export interface ScrollerPaintInput {
   readonly index: ScrollerIndex;
   readonly start: number;
+  /** Vertical extent of the scroller track in rows (`0..height-1`, stopping above any active theater perch). */
   readonly height: number;
+  /** Timeline viewport height in rows for scroll/thumb proportionality (defaults to `height`). */
+  readonly viewportHeight?: number | undefined;
   /** Width of the scroller reservation (2 in narrow mode, 4 in normal mode: 1 blank gap + 1 or 3 scroller cols). */
   readonly width: number;
   /** X coordinate of the scroller column on screen (equals timeline content width). */
@@ -206,30 +212,33 @@ export function rowToTrackY(row: number, totalRows: number, height: number): num
   return Math.round((clamped / (totalRows - 1)) * (height - 1));
 }
 
-/** Viewport thumb span `[top, bottom]` (inclusive) on the scroller track. */
-export function thumbRange(start: number, totalRows: number, height: number): ScrollerThumb {
+/** Viewport thumb span `[top, bottom]` (inclusive) on the scroller track (`height` rows, representing `viewportHeight` rows of `totalRows`). */
+export function thumbRange(start: number, totalRows: number, height: number, viewportHeight = height): ScrollerThumb {
   if (height <= 0 || totalRows <= 0) return {top: 0, bottom: 0, size: 0};
-  if (totalRows <= height) return {top: 0, bottom: height - 1, size: height};
-  const size = Math.max(1, Math.min(height, Math.round((height / totalRows) * height)));
-  const maxStart = Math.max(1, totalRows - height);
+  const vp = Math.max(1, viewportHeight);
+  if (totalRows <= vp) return {top: 0, bottom: height - 1, size: height};
+  const size = Math.max(1, Math.min(height, Math.round((vp / totalRows) * height)));
+  const maxStart = Math.max(1, totalRows - vp);
   const maxTop = Math.max(0, height - size);
   const top = Math.round((Math.max(0, Math.min(maxStart, start)) / maxStart) * maxTop);
   return {top, bottom: top + size - 1, size};
 }
 
 /** Map a dragged thumb top Y back to a viewport `start` row index. */
-export function thumbYToStart(targetTop: number, totalRows: number, height: number): number {
-  const maxStart = Math.max(0, totalRows - height);
+export function thumbYToStart(targetTop: number, totalRows: number, height: number, viewportHeight = height): number {
+  const vp = Math.max(1, viewportHeight);
+  const maxStart = Math.max(0, totalRows - vp);
   if (maxStart <= 0) return 0;
-  const {size} = thumbRange(0, totalRows, height);
+  const {size} = thumbRange(0, totalRows, height, vp);
   const maxTop = Math.max(1, height - size);
   const clamped = Math.max(0, Math.min(maxTop, targetTop));
   return Math.round((clamped / maxTop) * maxStart);
 }
 
 /** Map a direct track click Y (0..height-1) to a proportional viewport `start` row index. */
-export function trackYToStart(y: number, totalRows: number, height: number): number {
-  const maxStart = Math.max(0, totalRows - height);
+export function trackYToStart(y: number, totalRows: number, height: number, viewportHeight = height): number {
+  const vp = Math.max(1, viewportHeight);
+  const maxStart = Math.max(0, totalRows - vp);
   if (maxStart <= 0 || height <= 1) return 0;
   const clamped = Math.max(0, Math.min(height - 1, y));
   return Math.round((clamped / (height - 1)) * maxStart);
@@ -360,11 +369,12 @@ export function scrollerHitAt(
   height: number,
   y: number,
   expanded: boolean,
+  viewportHeight = height,
 ): ScrollerHit {
-  const thumb = thumbRange(viewStart, index.totalRows, height);
+  const thumb = thumbRange(viewStart, index.totalRows, height, viewportHeight);
   const onThumb = y >= thumb.top && y <= thumb.bottom;
   const thumbOffset = onThumb ? y - thumb.top : 0;
-  const current = currentRoundIndex(index, viewStart, height);
+  const current = currentRoundIndex(index, viewStart, viewportHeight);
   const restingMarks = restingMarksByRow(index, height, current);
   const rungs = rungsByRow(index, height, current);
   const deliveries = expanded ? deliveryMarksByRow(index, height, current) : undefined;
@@ -522,20 +532,26 @@ export function buildPreviewCard(
 
 /** Paint the scroller columns (1 blank gap + 1 col narrow, or 1 blank gap + 3 cols normal) and optional hover preview card. */
 export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
-  const {index, start, height, width, scrollerX, level, hoverY} = input;
+  const {index, start, height, viewportHeight = height, width, scrollerX, level, hoverY} = input;
   if (height <= 0 || width <= 0) return {lines: []};
 
   const canExpand = width >= SCROLLER_RESERVE;
   const clampedLevel = canExpand ? Math.max(0, Math.min(1, level)) : 0;
   const expanded = clampedLevel > 0 && canExpand;
-  const thumb = thumbRange(start, index.totalRows, height);
-  const current = currentRoundIndex(index, start, height);
+  const thumb = thumbRange(start, index.totalRows, height, viewportHeight);
+  const current = currentRoundIndex(index, start, viewportHeight);
   const restingMarks = restingMarksByRow(index, height, current);
   const rungs = expanded ? rungsByRow(index, height, current) : undefined;
   const deliveries = expanded ? deliveryMarksByRow(index, height, current) : undefined;
-  const quietPromptColor = mixHex(palette.accent, palette.muted, 0.45);
-  const quietErrorColor = mixHex(palette.error, palette.muted, 0.35);
-  const quietThumbColor = mixHex(palette.accent, palette.borderMuted, 0.55);
+  // Quiet resting palette (zero accent or bright-error colours at rest):
+  const restingThumbColor = mixHex(palette.muted, palette.borderMuted, 0.55);
+  const restingMarkColor = palette.muted;
+  const restingThumbMarkColor = mixHex(palette.fg, palette.muted, 0.25);
+  const dimmedErrorColor = mixHex(palette.error, palette.muted, 0.4);
+  const dimmedThumbErrorColor = mixHex(palette.error, palette.muted, 0.55);
+  // Hover-only highlight palette (appears only while pointer hovers the scroller):
+  const hoveredRungColor = mixHex(palette.fg, palette.accent, 0.35);
+  const hoveredThumbColor = mixHex(palette.accent, palette.borderMuted, 0.5);
 
   const lines: SideSegment[][] = new Array(height);
   for (let y = 0; y < height; y++) {
@@ -547,7 +563,13 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
       const isCurrent = rung.index === current;
       const isHovered = hoverY === y;
       const lit = isCurrent || isHovered;
-      const targetColor = rung.failed ? palette.error : lit ? palette.accent : palette.muted;
+      const targetColor = rung.failed
+        ? palette.error
+        : isHovered
+          ? hoveredRungColor
+          : isCurrent
+            ? palette.accent
+            : palette.muted;
       const fadedLeft = lerpColor(palette.bg, targetColor, clampedLevel);
       const len = rung.rungLength;
       const pad = Math.max(SCROLLER_GAP, width - len);
@@ -562,31 +584,34 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
       continue;
     }
 
-    // Resting 1-column track (col `width - 1`, cols `0..width-2` always blank — including the 1-col gap).
+    // 1-column track at col `width - 1` (cols `0..width-2` always blank — including the 1-col gap).
     const mark = expanded ? deliveries?.get(y) : restingMarks.get(y);
+    const rowHovered = hoverY === y;
     let glyph: string;
     let color: string;
     let bold = false;
     if (mark) {
-      const bright = inThumb || mark.roundIndex === current || hoverY === y;
       if (mark.kind === 'failure') {
-        glyph = '✕';
-        color = bright ? palette.error : quietErrorColor;
-        bold = bright;
+        // Quiet small `×` in dimmed error tone at rest; bright error only when pointer directly hovers this row in narrow mode.
+        glyph = '×';
+        color = rowHovered ? palette.error : inThumb ? dimmedThumbErrorColor : dimmedErrorColor;
+        bold = rowHovered;
       } else if (mark.kind === 'prompt') {
-        glyph = '●';
-        color = bright ? palette.accent : quietPromptColor;
-        bold = bright;
+        // Quiet small `·` in muted grey at rest; accent only when pointer directly hovers this row in narrow mode.
+        glyph = '·';
+        color = rowHovered ? palette.accent : inThumb ? restingThumbMarkColor : restingMarkColor;
+        bold = rowHovered;
       } else {
         // Actor delivery dot (hover ladder only, never drawn at rest).
         glyph = '•';
         color = mark.color || palette.accent;
-        bold = bright;
+        bold = rowHovered;
       }
     } else if (inThumb) {
-      glyph = '┃';
-      color = expanded ? quietThumbColor : palette.accent;
-      bold = !expanded && hoverY === y;
+      // Thin right-aligned thumb `▕`, one muted-grey step brighter than track at rest; subtle accent while hovered.
+      glyph = '▕';
+      color = expanded || rowHovered ? hoveredThumbColor : restingThumbColor;
+      bold = false;
     } else {
       glyph = y === 0 ? '╷' : y === height - 1 ? '╵' : '│';
       color = palette.borderMuted;
@@ -600,7 +625,7 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
 
   let overlay: ScrollerOverlay | undefined;
   if (hoverY !== null && hoverY >= 0 && hoverY < height) {
-    const hit = scrollerHitAt(index, start, height, hoverY, expanded);
+    const hit = scrollerHitAt(index, start, height, hoverY, expanded, viewportHeight);
     if (hit.round) {
       overlay = buildPreviewCard(hit.round, {
         scrollerX,
@@ -619,22 +644,25 @@ export function createPlaneScroller(opts: {
   readonly index: ScrollerIndex;
   readonly start: number;
   readonly height: number;
+  readonly viewportHeight?: number | undefined;
   readonly scrollerX: number;
   readonly width: number;
   readonly hovered: boolean;
   readonly hoverY: number | null;
 }): PlaneScroller {
-  const {index, start, height, scrollerX, width, hovered, hoverY} = opts;
+  const {index, start, height, viewportHeight = height, scrollerX, width, hovered, hoverY} = opts;
   const hoverKey = hovered ? `1:${hoverY ?? -1}` : '0';
   return {
     x: scrollerX,
     width,
+    height,
     hovered: hovered && width >= SCROLLER_RESERVE,
     hoverKey,
     paint: (level: number) => paintScroller({
       index,
       start,
       height,
+      viewportHeight,
       width,
       scrollerX,
       level,

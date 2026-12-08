@@ -208,6 +208,7 @@ export interface ShellContext {
   /** Right-edge side scroller geometry, hover/drag refs and O(rounds) index resolver. */
   scrollerReserve: number;
   scrollerX: number;
+  scrollerHeight: number;
   scrollerHoverRef: Ref<{hovered: boolean; y: number | null}>;
   scrollerDragRef: Ref<{startY: number; onThumb: boolean; thumbOffset: number; dragged: boolean; targetRound?: ScrollerRound} | null>;
   scrollerIndex(rows: readonly Row[]): ScrollerIndex;
