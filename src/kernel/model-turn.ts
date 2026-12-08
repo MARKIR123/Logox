@@ -98,10 +98,18 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
     let streamedText = '';
     let streamNarrationExtracted = false;
     const cap = taskModel?.reasoningSoftCap() ?? DEFAULT_REASONING_SOFT_CAP;
-    const cutoff = cap > 0 ? new AbortController() : undefined;
-    const signal = cutoff ? AbortSignal.any([run.context.signal, cutoff.signal]) : run.context.signal;
+    const thinking = taskModel?.thinking();
+    const localAbort = new AbortController();
+    const signal = AbortSignal.any([run.context.signal, localAbort.signal]);
+    let softCapTripped = false;
     let reasoningWeight = 0;
     let beganAnswer = false;
+    const guardTracker = run.thinkingGuard.beginTurn({
+      effort: request.thinkingEffort ?? thinking?.effort,
+      levels: thinking?.levels,
+      enabled: !state.closing,
+      onAbort: () => {localAbort.abort();},
+    });
     try {
       usedProvider = taskModel?.provider() ?? options.provider();
       options.keepAlive?.wake(run.context);
@@ -109,7 +117,10 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       options.context?.meter(run.context).recordRequest('task');
       const answered = await usedProvider.respond(request, delta => {
         if (signal.aborted) return;
-        if (delta.kind !== 'reasoning') beganAnswer = true;
+        if (delta.kind !== 'reasoning') {
+          beganAnswer = true;
+          guardTracker.onAnswerStart();
+        }
         if (delta.kind === 'tool') return draft(delta);
         emitted = true;
         const kind = delta.kind;
@@ -138,30 +149,48 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         }
         const chunkStart = perf.active ? performance.now() : 0;
         options.store.appendMessage(id, delta.text);
-        if (cutoff && kind === 'reasoning' && !beganAnswer) {
-          reasoningWeight += textTokenWeight(delta.text);
-          if (reasoningWeight > cap) cutoff.abort();
+        if (kind === 'reasoning' && !beganAnswer) {
+          guardTracker.onReasoningDelta(delta.text);
+          if (cap > 0 && !guardTracker.aborted) {
+            reasoningWeight += textTokenWeight(delta.text);
+            if (reasoningWeight > cap) {softCapTripped = true; localAbort.abort();}
+          }
         }
         if (perf.active) {
           const chunkEnd = performance.now();
           perf.recordStreamChunk(run.context.ownerId + ':' + kind, chunkEnd - chunkStart, delta.text.length, chunkEnd);
         }
       }, signal).catch(error => {
-        if (!cutoff?.signal.aborted || run.context.signal.aborted) throw error;
+        if (!localAbort.signal.aborted || run.context.signal.aborted) throw error;
         return undefined;
       });
+      guardTracker.dispose();
       run.context.signal.throwIfAborted();
       endDraft('completed');
-      if (cutoff?.signal.aborted) {
+      if (localAbort.signal.aborted) {
         options.store.flush();
         const reasoning = options.store.getSnapshot().messages.find(message => message.id === thinkingId)?.text ?? '';
-        const turn: ModelTurn = {message: {role: 'assistant', text: '', reasoning, contextExcluded: true}, stop: 'length', softCutoff: true,
-          usage: answered?.usage ?? {input: estimateRequest(request), output: Math.ceil(reasoningWeight), estimated: true}};
+        let turn: ModelTurn;
+        if (guardTracker.aborted) {
+          const outcome = guardTracker.commitAbort();
+          const turnTokens = guardTracker.turnTokens;
+          turn = {
+            message: {role: 'assistant', text: '', reasoning, contextExcluded: true},
+            stop: 'length',
+            ...(outcome?.kind === 'event' ? {thinkingGuard: outcome.event} : {}),
+            ...(outcome?.kind === 'exhausted' ? {thinkingGuardExhausted: {tokens: outcome.tokens, ms: outcome.ms}} : {}),
+            usage: answered?.usage ?? {input: estimateRequest(request), output: turnTokens, reasoning: turnTokens, estimated: true},
+          };
+        } else {
+          turn = {message: {role: 'assistant', text: '', reasoning, contextExcluded: true}, stop: 'length', ...(softCapTripped ? {softCutoff: true as const} : {}),
+            usage: answered?.usage ?? {input: estimateRequest(request), output: Math.ceil(reasoningWeight), estimated: true}};
+        }
         state.providerAnswered();
         return {kind: 'turn', turn, request, thinkingId, textId, usedProvider, requestedAt};
       }
       // Calls written as text become real calls and repeated runtime text leaves the reply, before anything is shown as the reply or delivered.
       const turn = refineTurn(answered!, request);
+      guardTracker.recordCompleted(turn);
       if (turn !== answered) {
         if (textId) options.store.updateMessage(textId, {text: turn.message.text});
         if (turn.recovered) options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: TEXT_CALL_RECOVERED_STEP_NOTE}});
@@ -175,6 +204,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       state.providerAnswered();
       return {kind: 'turn', turn, request, thinkingId, textId, usedProvider, requestedAt};
     } catch (error) {
+      guardTracker.dispose();
       endDraft(run.context.signal.aborted ? 'cancelled' : 'failed');
       options.store.flush();
       if (error instanceof ProviderError && error.diagnostic?.issue === 'too_many_images' && options.context && !run.context.signal.aborted && state.imageRetry()) {
@@ -249,6 +279,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         return {kind: 'finished'};
       }
       if (await taskModel?.fallback(error)) {
+        run.thinkingGuard.resetRound();
         state.foreignModelSignatures(messages.flatMap(message => message.role === 'assistant' && message.signature ? [message.signature] : []));
         options.context?.meter(run.context).invalidate();
         state.taskModelChanged('The task model changed. Continue from preserved results without replaying completed operations.');

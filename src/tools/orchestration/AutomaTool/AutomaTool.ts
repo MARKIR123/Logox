@@ -4,6 +4,7 @@ import {dirname, relative} from 'node:path';
 import {diffLines} from 'diff';
 import {z} from 'zod';
 import type {ThinkingEffort} from '../../../config/model-preferences.js';
+import type {ThinkingGuardConfig} from '../../../config/config.js';
 import type {AutomaSwarm, AutomaJobState} from '../../../runtime/contracts.js';
 import {definitionChangeNote, definitionChanges, definitionFingerprint} from '../../../runtime/definition-fingerprint.js';
 import {stopReasonFor, type StopReasonCode} from '../../../runtime/stop-reason.js';
@@ -252,7 +253,13 @@ const PRIOR_RESULTS_HEADING = 'Results of the jobs this one follows:';
 
 export type AutomaProvider = WorkerProvider;
 /** `model` is `<provider>/<model>`; `vision` is whether it can see images (absent counts as yes). */
-export interface ResolvedAutomaModel {readonly provider: AutomaProvider; readonly model: string; readonly vision?: boolean; readonly route?: AutomaRoute}
+export interface ResolvedAutomaModel {
+  readonly provider: AutomaProvider;
+  readonly model: string;
+  readonly vision?: boolean;
+  readonly route?: AutomaRoute;
+  readonly thinking?: {readonly effort?: ThinkingEffort | undefined; readonly levels?: readonly ThinkingEffort[] | undefined} | undefined;
+}
 
 export interface WrittenFile {readonly path: string; readonly before: Buffer | null; readonly after: Buffer}
 
@@ -280,6 +287,10 @@ export interface DispatchOptions {
   readonly finalTurnReminder?: string | undefined;
   /** Optional output/reasoning token cap per model request (`ModelRequest.maxTokens`). */
   readonly maxTokens?: number | undefined;
+  /** Staged runaway-thinking guard config (`[kernel.thinking_guard]`). */
+  readonly thinkingGuard?: ThinkingGuardConfig | undefined;
+  /** Injectable wall clock for deterministic thinking-guard tests. */
+  readonly clock?: (() => number) | undefined;
   resolveModel(preferred: string | undefined, vision?: boolean, writes?: boolean, effort?: ThinkingEffort): ResolvedAutomaModel;
   /** Where finished workers wait for a continue. */
   readonly workers: WorkerShelf;
@@ -622,6 +633,10 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
         ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
         ...(options.finalTurnReminder !== undefined ? {finalTurnReminder: options.finalTurnReminder} : {}),
         ...(options.maxTokens !== undefined ? {maxTokens: options.maxTokens} : {}),
+        ...(options.thinkingGuard !== undefined ? {thinkingGuard: options.thinkingGuard} : {}),
+        ...(resolved.thinking ? {thinking: resolved.thinking} : {}),
+        ...(options.clock ? {clock: options.clock} : {}),
+        onThinkingGuard: detail => journal(index, 'thinking_guard', {guard: detail}),
         terminal: {name: FINISH_TOOL_NAME, reminder: AUTOMA_NO_TOOL_REMINDER, alone: AUTOMA_FINISH_ALONE, accepted: AUTOMA_FINISH_ACCEPTED, settle: call => parseFinish(call.arguments),
           // A plain reply is a worker's answer: kept far longer than a Finish summary, so the answer is not cut.
           plain: (reply: string): FinishArgs => {plainEnd = isFork && !finishDeclared; return {status: 'done', summary: reply.length > PLAIN_RESULT_CHARS ? reply.slice(0, PLAIN_RESULT_CHARS - 1).trimEnd() + '…' : reply};}},

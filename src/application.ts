@@ -81,6 +81,8 @@ export interface ApplicationOptions {
   provider?: Provider;
   /** Test hook: Director wake delays while a provider is down (default 30 s, 2 min, 5 min). */
   outageDelaysMs?: readonly number[];
+  /** Test hook: injectable wall clock for deterministic thinking-guard tests. */
+  clock?: () => number;
   fetcher?: typeof fetch;
   authPath?: string;
   env?: NodeJS.ProcessEnv;
@@ -351,6 +353,8 @@ export async function createSessionApplication(options: SessionApplicationOption
     ...(config.kernel.request_fingerprints ? {requestFingerprintFile: (context: {sessionId: string; ownerId: string}) => join(stateDir, 'sessions', context.sessionId, 'requests', context.ownerId + '.fingerprints.jsonl')} : {}),
     ...(dumpRequests ? {requestDumpDir: (context: {sessionId: string; ownerId: string}) => join(stateDir, 'sessions', context.sessionId, 'requests', context.ownerId)} : {}),
     iterations: config.kernel.max_iterations, retries: config.kernel.max_retries, readonlyConcurrency: config.permissions.readonly_concurrency,
+    thinkingGuard: config.kernel.thinking_guard,
+    ...(options.clock ? {clock: options.clock} : {}),
     ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
     supportsVision: () => true,
     retryProvider: async (context, error, diagnostic, attempt, maxRetries) => {

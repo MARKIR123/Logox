@@ -41,6 +41,16 @@ max_retries = 3
 cache_keepalive = true # Keep an idle actor's short prompt cache warm while it is certain to wake again.
 request_fingerprints = true # Record one small hash-and-size line per model request (no message text) so cache misses can be explained; see scripts/cache-report.mjs.
 
+# Staged runaway-thinking guard (thresholds scale by active thinking effort: off/low 0.5x, medium 0.75x, auto/high 1x, max 1.25x; 0 disables an individual metric).
+# [kernel.thinking_guard]
+# enabled = true
+# notice_tokens = 12000
+# notice_seconds = 60
+# interrupt_tokens = 24000
+# interrupt_seconds = 120
+# downgrade_tokens = 36000
+# downgrade_seconds = 180
+
 [permissions]
 mode = "auto" # auto (default), default, or creative; not an OS sandbox.
 readonly_concurrency = 4

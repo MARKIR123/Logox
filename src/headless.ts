@@ -54,6 +54,7 @@ export interface HeadlessIo {
   resourceOptions?: ResourceOptions;
   authPath?: string;
   outageDelaysMs?: readonly number[];
+  clock?: () => number;
 }
 
 interface HeadlessArgs {
@@ -143,7 +144,7 @@ export async function runHeadless(argv: readonly string[], io: HeadlessIo): Prom
       onRepeatLimit: reason => {repeatFailure = reason;},
       ...(args.session ? {sessionId: args.session} : args.resume ? {resume: true} : {sessionId: randomUUID()}),
       ...(io.provider ? {provider: io.provider} : {}), ...(io.fetcher ? {fetcher: io.fetcher} : {}), ...(io.resourceOptions ? {resourceOptions: io.resourceOptions} : {}),
-      ...(io.authPath ? {authPath: io.authPath} : {}), ...(io.outageDelaysMs ? {outageDelaysMs: io.outageDelaysMs} : {})});
+      ...(io.authPath ? {authPath: io.authPath} : {}), ...(io.outageDelaysMs ? {outageDelaysMs: io.outageDelaysMs} : {}), ...(io.clock ? {clock: io.clock} : {})});
   } catch (error) {return setup(error instanceof Error ? error.message : String(error));}
   let outcome: Awaited<ReturnType<typeof drive>> | undefined;
   try {outcome = await drive(app, task, args, config, io, () => repeatFailure);}
@@ -299,6 +300,13 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   // The delegation record of this run (the same projection the Programme page reads): every companion activity and Automa job, with how it ended.
   const owners = [...new Set(activities.map(activity => activity.ownerId))];
   const ledgers = (await Promise.all(owners.map(owner => app.journal.load(session, owner).catch(() => [])))).flat().filter(entry => entry.activityId && ids.has(entry.activityId));
+  const guardEvents = ledgers.flatMap(entry => entry.step?.thinkingGuard ? [entry.step.thinkingGuard] : []);
+  const thinkingGuard = guardEvents.length ? {
+    notice: guardEvents.filter(event => event.action === 'notice').length,
+    interrupt: guardEvents.filter(event => event.action === 'interrupt').length,
+    downgrade: guardEvents.filter(event => event.action === 'downgrade').length,
+    downgradeSkipped: guardEvents.filter(event => event.action === 'downgrade_skipped').length,
+  } : undefined;
   const costs = activityCosts(ledgers);
   const delegations = projectDelegations({snapshot, sessionId: session, deliveries: app.ensemble.deliveries.snapshot()})
     .filter(node => node.kind === 'automa' ? node.parentId !== undefined && ids.has(node.parentId) : node.kind === 'actor' && ids.has(node.id))
@@ -331,6 +339,7 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
             vision: workerJobs.filter(job => job.route === 'vision').length},
           worker: totalsOf(used.filter(item => item.category === 'automa').map(item => item.record), config, count(attempted.filter(item => item.category === 'automa'))),
           dispatcherInputTokensByActor}},
+      ...(thinkingGuard ? {thinkingGuard} : {}),
       changedFiles, errors},
   };
 }

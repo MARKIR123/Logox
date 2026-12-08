@@ -18,10 +18,11 @@ import {ActorRecovery} from '../actors/recovery.js';
 import {ExecutionRecoveryError, executionRecoveryInstruction, type ExecutionRecoveryKind} from './execution-recovery.js';
 import {ToolPacing, type AutomaContextPolicy} from './tool-pacing.js';
 import {RepeatGuard} from './repeat-guard.js';
+import {ThinkingGuard} from './thinking-guard.js';
 import {PeerWait} from './peer-wait.js';
 import {asksFor} from '../runtime/asks.js';
 import {roundEffect} from '../runtime/round-scope.js';
-import {ESCALATED_MAX_TOKENS} from '../config/config.js';
+import {ESCALATED_MAX_TOKENS, type ThinkingGuardConfig} from '../config/config.js';
 import {lowerThinkingEffort} from '../config/model-preferences.js';
 import {TEXT_TOOL_CALL_NOTE, THINKING_CUTOFF_REMINDER, askOwedAtClose} from '../prompts/runtime/recovery.js';
 import {storedMessage} from '../store/journal.js';
@@ -61,6 +62,10 @@ export interface AgentOptions {
   requestBase?(context: Parameters<ActorExecutor<string>>[1], assembly: AgentAssembly): Promise<Omit<AgentRequestBase, 'pool'> & {pool?: readonly ResolvedTool[]}>;
   iterations: number;
   retries: number;
+  /** Staged runaway-thinking guard thresholds (`[kernel.thinking_guard]`). */
+  thinkingGuard?: ThinkingGuardConfig;
+  /** Injectable wall clock for deterministic thinking-guard tests. */
+  clock?: () => number;
   /** Only headless runners supply a callback for stopping an unattended tool loop. */
   onRepeatLimit?(reason: string): void;
   retryProvider?(context: Parameters<ActorExecutor<string>>[1], error: ProviderError, diagnostic?: string, attempt?: number, maxRetries?: number): Promise<boolean>;
@@ -157,6 +162,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
       const pacing = new ToolPacing(context.history.some(entry => entry.activityId === context.activityId && entry.step?.automaContextSignal));
       const run: AgentRun = {
         options, messages, steps, state, asks, wait, taskModel, approvalHandled, concurrency, pacing, repeat: new RepeatGuard(options.cwd),
+        thinkingGuard: new ThinkingGuard(options.thinkingGuard, options.clock),
         context: {...context, ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
           reviewMessages: () => [...userRequests, ...messages.filter(message => message.role === 'assistant')]},
         persist: async (message, step, includeExcludedUsage) => {
@@ -182,7 +188,12 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           }
           state.newInput();
           run.repeat.reset();
-          if (run.context.inboundUserOrDirector?.()) run.pacing.reset();
+          if (run.context.inboundUserOrDirector?.()) {
+            run.pacing.reset();
+            run.thinkingGuard.resetRound();
+          } else {
+            run.thinkingGuard.resetStreak();
+          }
           return true;
         },
         owesReply: () => state.mayRemindOwed && asks.owed(run.context.sessionId, run.context.ownerId).length > 0,
@@ -235,7 +246,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           }
           // Step (b): if cut off again (or already at capacity), retry once with thinking effort lowered one level plus a short note.
           const thinking = taskModel?.thinking();
-          const currentEffort = state.cutoffEffort ?? thinking?.effort;
+          const currentEffort = state.cutoffEffort ?? run.thinkingGuard.effortOverride ?? thinking?.effort;
           const nextEffort = currentEffort ? lowerThinkingEffort(currentEffort, thinking?.levels) : undefined;
           if (!state.cutoffEffortTried && nextEffort !== undefined) {
             const again = state.cutoffCapTried ? ' again' : '';

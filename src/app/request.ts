@@ -138,8 +138,9 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       const requestedEffort = effort === 'low'
         ? minimalThinkingEffort(registry.configuredSettings(used.provider, used.model).thinkingLevels) ?? 'low'
         : effort ?? used.effort;
-      return {provider: registry.candidate(used.provider, used.model, requestedEffort).provider(), model: used.provider + '/' + used.model,
-        vision: tools.marks.vision(used.provider, used.model), route: switched ? 'vision' as const : route};
+      const candidate = registry.candidate(used.provider, used.model, requestedEffort);
+      return {provider: candidate.provider(), model: used.provider + '/' + used.model,
+        vision: tools.marks.vision(used.provider, used.model), route: switched ? 'vision' as const : route, thinking: candidate.thinking()};
     },
     profile: ownerId => actors.find(ownerId)?.automa,
     actorName: ownerId => actors.find(ownerId)?.name,
@@ -151,6 +152,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     workerDir: sessionId => join(stateDir, 'sessions', sessionId, 'subagents', 'automa'),
     guidelines: () => resources.promptSections().guidelines,
     retries: () => config.kernel.max_retries,
+    thinkingGuard: () => config.kernel.thinking_guard,
     journalPath: automaJournal,
     countRequest: (context, category) => contexts.meter(context).recordRequest(category),
     charge: (context, amount, model, category) => {void configureMeter(context.ownerId).then(() => contexts.meter(context).chargeUsage(amount, model, category ?? 'automa'));},

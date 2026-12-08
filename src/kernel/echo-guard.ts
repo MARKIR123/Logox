@@ -49,6 +49,12 @@ export const MARKERS: readonly Marker[] = tolerant([
     pattern: new RegExp('^Dispatched to [^\\n]* \\(Batch [^)\\n]*\\):' + REST, 'gm')},
   {source: 'src/tools/orchestration/ActorTool/prompt.ts:BRIEF_CHECK_*, briefCheckBlocked', hint: 'Brief check',
     pattern: new RegExp('^Brief check(?::| found gaps;)' + REST, 'gm')},
+  {source: 'src/prompts/runtime/recovery.ts:THINKING_GUARD_NOTICE_TEMPLATE', hint: 'You have spent about',
+    pattern: /You have spent about [\d,]+ tokens \(\d+s\) thinking\. Keep the next step short and act with a tool call as soon as you have a workable move, or give your answer if you are ready\./g},
+  {source: 'src/prompts/runtime/recovery.ts:THINKING_GUARD_INTERRUPT_TEMPLATE', hint: 'Thinking was stopped after about',
+    pattern: /Thinking was stopped after about [\d,]+ tokens \(\d+s\) with no tool call\. Make one tool call now: write your current best attempt, run a check, or measure the uncertain case directly\. Do not replay or re-verify the full derivation in thought first\./g},
+  {source: 'src/prompts/runtime/recovery.ts:THINKING_GUARD_DOWNGRADE_TEMPLATE', hint: 'Thinking was stopped again after about',
+    pattern: /Thinking was stopped again after about [\d,]+ tokens \(\d+s\) with no tool call\. Thinking effort has been lowered from [a-z]+ to [a-z]+ for the rest of this round to break the reasoning loop\. Make one tool call now: write your current best attempt, run a check, or inspect one target\./g},
 ]);
 
 /** Fixed runtime sentences with no distinctive prefix (left as they are so cached history keeps its bytes); each is matched as exact text. */

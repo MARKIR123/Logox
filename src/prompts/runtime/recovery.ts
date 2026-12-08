@@ -87,3 +87,71 @@ export function executionRecoveryInstruction(kind: ExecutionRecoveryKind, ownerI
       : TRUNCATED_TEXT_INSTRUCTION;
   return next;
 }
+
+// === Thinking guard (staged runaway-thinking recovery) ===
+
+const formatGuardTokens = (tokens: number): string => Math.max(0, Math.round(tokens)).toLocaleString('en-US');
+const formatGuardSeconds = (ms: number): string => String(Math.max(0, Math.round(ms / 1000)));
+
+/** Stage 1 (Notice): factual, calm reminder after extended reasoning without interrupting the stream. */
+export const THINKING_GUARD_NOTICE_TEMPLATE =
+  'You have spent about {TOKENS} tokens ({SECONDS}s) thinking. Keep the next step short and act with a tool call as soon as you have a workable move, or give your answer if you are ready.';
+
+/** Stage 2 (Interrupt): stream was aborted while reasoning; makes a tool call the immediate next move. */
+export const THINKING_GUARD_INTERRUPT_TEMPLATE =
+  'Thinking was stopped after about {TOKENS} tokens ({SECONDS}s) with no tool call. Make one tool call now: write your current best attempt, run a check, or measure the uncertain case directly. Do not replay or re-verify the full derivation in thought first.';
+
+/** Stage 3 (Downgrade): last resort; thinking effort was lowered for the rest of this round. */
+export const THINKING_GUARD_DOWNGRADE_TEMPLATE =
+  'Thinking was stopped again after about {TOKENS} tokens ({SECONDS}s) with no tool call. Thinking effort has been lowered from {FROM} to {TO} for the rest of this round to break the reasoning loop. Make one tool call now: write your current best attempt, run a check, or inspect one target.';
+
+/** Quiet timeline notices for the TUI (reuse existing task_notice styling; no new chrome). */
+export const THINKING_GUARD_TIMELINE_NOTICE_TEMPLATE =
+  '[Thinking] Extended reasoning (~{TOKENS} tokens, {SECONDS}s). Sent a brief nudge to act.';
+export const THINKING_GUARD_TIMELINE_INTERRUPT_TEMPLATE =
+  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s) with no tool call. Prompted for a tool call.';
+export const THINKING_GUARD_TIMELINE_DOWNGRADE_TEMPLATE =
+  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s). Lowered thinking effort from {FROM} to {TO} for this round.';
+export const THINKING_GUARD_TIMELINE_DOWNGRADE_SKIPPED_TEMPLATE =
+  '[Thinking] Interrupted reasoning after ~{TOKENS} tokens ({SECONDS}s) with no tool call. No lower thinking effort is available.';
+export const THINKING_GUARD_TIMELINE_EXHAUSTED_TEMPLATE =
+  '[Thinking] Reasoning continued past the limit (~{TOKENS} tokens, {SECONDS}s) after recovery.';
+
+export function thinkingGuardNotice(tokens: number, ms: number): string {
+  return THINKING_GUARD_NOTICE_TEMPLATE
+    .replace('{TOKENS}', formatGuardTokens(tokens))
+    .replace('{SECONDS}', formatGuardSeconds(ms));
+}
+
+export function thinkingGuardInterrupt(tokens: number, ms: number): string {
+  return THINKING_GUARD_INTERRUPT_TEMPLATE
+    .replace('{TOKENS}', formatGuardTokens(tokens))
+    .replace('{SECONDS}', formatGuardSeconds(ms));
+}
+
+export function thinkingGuardDowngrade(tokens: number, ms: number, fromEffort: string, toEffort: string): string {
+  return THINKING_GUARD_DOWNGRADE_TEMPLATE
+    .replace('{TOKENS}', formatGuardTokens(tokens))
+    .replace('{SECONDS}', formatGuardSeconds(ms))
+    .replace('{FROM}', fromEffort)
+    .replace('{TO}', toEffort);
+}
+
+export function thinkingGuardTimelineNote(
+  action: 'notice' | 'interrupt' | 'downgrade' | 'downgrade_skipped' | 'exhausted',
+  tokens: number,
+  ms: number,
+  fromEffort?: string,
+  toEffort?: string,
+): string {
+  const template = action === 'notice' ? THINKING_GUARD_TIMELINE_NOTICE_TEMPLATE
+    : action === 'interrupt' ? THINKING_GUARD_TIMELINE_INTERRUPT_TEMPLATE
+    : action === 'downgrade' ? THINKING_GUARD_TIMELINE_DOWNGRADE_TEMPLATE
+    : action === 'downgrade_skipped' ? THINKING_GUARD_TIMELINE_DOWNGRADE_SKIPPED_TEMPLATE
+    : THINKING_GUARD_TIMELINE_EXHAUSTED_TEMPLATE;
+  return template
+    .replace('{TOKENS}', formatGuardTokens(tokens))
+    .replace('{SECONDS}', formatGuardSeconds(ms))
+    .replace('{FROM}', fromEffort ?? 'current')
+    .replace('{TO}', toEffort ?? 'lower');
+}

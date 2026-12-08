@@ -11,6 +11,7 @@ import type {PeerWait} from './peer-wait.js';
 import type {ReadyRequest} from './request.js';
 import type {RoundState} from './round-state.js';
 import type {RepeatGuard} from './repeat-guard.js';
+import type {ThinkingGuard} from './thinking-guard.js';
 import type {ToolPacing} from './tool-pacing.js';
 
 export type RunContext = Parameters<ActorExecutor<string>>[1];
@@ -26,6 +27,7 @@ export interface AgentRun {
   readonly wait: PeerWait;
   readonly pacing: ToolPacing;
   readonly repeat: RepeatGuard;
+  readonly thinkingGuard: ThinkingGuard;
   readonly taskModel: Awaited<ReturnType<TaskModels['begin']>> | undefined;
   readonly approvalHandled: ReadonlySet<string>;
   readonly concurrency: number;

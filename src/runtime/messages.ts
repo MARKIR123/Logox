@@ -94,6 +94,20 @@ export interface ModelTurn {
   echo?: true;
   /** Locally interrupted after streamed reasoning reached the configured limit. */
   softCutoff?: true;
+  /** Staged thinking-guard intervention that interrupted this turn (`src/kernel/thinking-guard.ts`). In-memory only; recorded on `Step.thinkingGuard`. */
+  thinkingGuard?: {
+    readonly stage: 1 | 2 | 3;
+    readonly action: 'notice' | 'interrupt' | 'downgrade' | 'downgrade_skipped';
+    readonly trigger: 'tokens' | 'time' | 'both';
+    readonly tokens: number;
+    readonly ms: number;
+    readonly thresholdTokens: number;
+    readonly thresholdMs: number;
+    readonly fromEffort?: ThinkingEffort | undefined;
+    readonly toEffort?: ThinkingEffort | undefined;
+  } | undefined;
+  /** Set when the thinking guard aborted a turn that continued spiraling even after Stage 3 recovery was already applied. */
+  thinkingGuardExhausted?: {readonly tokens: number; readonly ms: number} | undefined;
   /** `cacheWrite1h` is the part of `cacheWrite` stored with the 1-hour lifetime, when the provider reports it. */
   usage?: {input: number; output: number; reasoning?: number | undefined; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number | undefined; estimated?: true | undefined};
 }
