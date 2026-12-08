@@ -5,9 +5,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
 import {
-  SCROLLER_NARROW_RESERVE, SCROLLER_RESERVE, bucketRungLength, buildPreviewCard, buildScrollerIndex,
-  createPlaneScroller, currentRoundIndex, mergedMarksByRow, paintScroller, roundMetaLine, rowToTrackY,
-  rungsByRow, scrollerHitAt, scrollerReserveWidth, thumbRange, thumbYToStart,
+  SCROLLER_GAP, SCROLLER_NARROW_RESERVE, SCROLLER_RESERVE, bucketRungLength, buildPreviewCard, buildScrollerIndex,
+  createPlaneScroller, currentRoundIndex, mergedMarksByRow, paintScroller, restingMarksByRow, roundMetaLine,
+  rowToTrackY, rungsByRow, scrollerHitAt, scrollerReserveWidth, thumbRange, thumbYToStart,
   type ScrollerEvent, type ScrollerRound,
 } from '../src/tui/timeline/scroller.js';
 import {TerminalPlane} from '../src/tui/terminal/terminal-plane.js';
@@ -90,38 +90,66 @@ function mountApp(store: RuntimeStore, {columns = 100, rows = 24, sessionId = 's
   return {output, settle, key, mouse, async close() {instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy();}};
 }
 
-test('marks sit at proportional positions and merge by priority (failure > prompt > delivery)', () => {
+test('resting state shows one mark per round (prompt or single failure), hides deliveries, brightens under thumb, and keeps a 1-col gap', () => {
   const rounds: Omit<ScrollerRound, 'rungLength'>[] = [
-    {index: 0, startRow: 0, endRow: 49, headerMessageId: 'r0-who', prompt: 'First', durationMs: 10_000, actors: [], failures: [], failed: false},
-    {index: 1, startRow: 50, endRow: 99, headerMessageId: 'r1-who', prompt: 'Second', durationMs: 30_000, actors: [], failures: ['Techne: boom'], failed: true},
+    {index: 0, startRow: 0, endRow: 24, headerMessageId: 'r0-who', prompt: 'First', durationMs: 10_000, actors: [], failures: [], failed: false},
+    {index: 1, startRow: 25, endRow: 49, headerMessageId: 'r1-who', prompt: 'Second', durationMs: 20_000, actors: [], failures: [], failed: false},
+    {index: 2, startRow: 50, endRow: 99, headerMessageId: 'r2-who', prompt: 'Third', durationMs: 30_000, actors: [], failures: ['Techne: boom', 'Kalon: fail'], failed: true},
   ];
   const events: ScrollerEvent[] = [
-    {kind: 'delivery', row: 50, roundIndex: 1, color: palette.success, label: 'Techne'},
-    {kind: 'prompt', row: 50, roundIndex: 1, color: palette.accent},
-    {kind: 'failure', row: 50, roundIndex: 1, color: palette.error, label: 'Techne: boom'},
-    {kind: 'delivery', row: 25, roundIndex: 0, color: palette.warning, label: 'Kalon'},
-    {kind: 'prompt', row: 25, roundIndex: 0, color: palette.accent},
-    {kind: 'delivery', row: 99, roundIndex: 1, color: palette.success, label: 'Techne'},
+    {kind: 'prompt', row: 0, roundIndex: 0, color: palette.accent},
+    {kind: 'prompt', row: 25, roundIndex: 1, color: palette.accent},
+    {kind: 'delivery', row: 35, roundIndex: 1, color: palette.warning, label: 'Kalon'},
+    {kind: 'prompt', row: 50, roundIndex: 2, color: palette.accent},
+    {kind: 'failure', row: 50, roundIndex: 2, color: palette.error, label: 'Techne: boom'},
+    {kind: 'failure', row: 70, roundIndex: 2, color: palette.error, label: 'Kalon: fail'},
+    {kind: 'delivery', row: 99, roundIndex: 2, color: palette.success, label: 'Techne'},
   ];
   const index = buildScrollerIndex(rounds, events, 100);
-  const marks = mergedMarksByRow(index, 21, 1);
+  const marks = mergedMarksByRow(index, 21, 2);
   assert.equal(rowToTrackY(0, 100, 21), 0);
   assert.equal(rowToTrackY(50, 100, 21), 10);
   assert.equal(rowToTrackY(99, 100, 21), 20);
-  assert.equal(marks.get(rowToTrackY(50, 100, 21))?.kind, 'failure', 'failure beats prompt and delivery');
-  assert.equal(marks.get(rowToTrackY(25, 100, 21))?.kind, 'prompt', 'prompt beats delivery');
-  assert.equal(marks.get(rowToTrackY(99, 100, 21))?.kind, 'delivery', 'uncontested delivery stays delivery');
+  assert.equal(marks.get(10)?.kind, 'failure', 'merged priority: failure beats prompt');
+  assert.equal(marks.get(20)?.kind, 'delivery', 'merged priority: uncontested delivery stays delivery');
 
-  // Resting paint: 3 cols wide, col 0..1 blank, col 2 carries glyphs ✕ / ● / • / ┃ / ╷│╵.
+  // Resting marks: strictly ONE mark per round (● for prompt, one ✕ for failed round), zero deliveries.
+  const resting = restingMarksByRow(index, 21, 0);
+  assert.equal(resting.size, 3, 'one resting mark per round');
+  assert.equal(resting.get(0)?.kind, 'prompt');
+  assert.equal(resting.get(rowToTrackY(25, 100, 21))?.kind, 'prompt');
+  assert.equal(resting.get(10)?.kind, 'failure', 'failed round produces one ✕ at its start row');
+  assert.equal(resting.get(rowToTrackY(70, 100, 21)), undefined, 'second failure in same round does NOT add a second resting ✕');
+  assert.equal(resting.get(rowToTrackY(35, 100, 21)), undefined, 'actor delivery does NOT show at rest');
+  assert.equal(resting.get(20), undefined, 'actor delivery at bottom does NOT show at rest');
+
+  // Resting paint: 4 cols reserved (1 blank gap + 3 scroller cols, track at col 3).
+  assert.equal(SCROLLER_GAP, 1);
+  assert.equal(SCROLLER_RESERVE, 4);
   const painted = paintScroller({index, start: 0, height: 21, width: SCROLLER_RESERVE, scrollerX: 90, level: 0, hoverY: null});
   assert.equal(painted.lines.length, 21);
-  assert.equal(segText(painted.lines[10]!), '  ✕');
-  assert.equal(segText(painted.lines[rowToTrackY(25, 100, 21)]!), '  ●');
-  assert.equal(segText(painted.lines[20]!), '  •');
-  assert.equal(segText(painted.lines[0]!), '  ┃', 'top of track covered by viewport thumb');
+  for (const line of painted.lines) {
+    const txt = segText(line);
+    assert.equal([...txt].length, 4, 'resting scroller fills exact 4-col reservation');
+    assert.equal(txt[0], ' ', 'col 0 is always the blank separation gap');
+  }
+  // Viewport thumb at start=0, totalRows=100, height=21 -> size = round(21/100 * 21) = 4 rows (0..3).
+  const thumb = thumbRange(0, 100, 21);
+  assert.equal(thumb.size, 4);
+  assert.equal(segText(painted.lines[0]!), '   ●', 'round 0 mark under thumb stays visible');
+  assert.equal(painted.lines[0]![1]?.color, palette.accent, 'mark under thumb brightens to full accent');
+  assert.equal(painted.lines[0]![1]?.bold, true, 'mark under thumb is bold');
+  assert.equal(segText(painted.lines[1]!), '   ┃', 'heavy bar thumb on covered rows without a mark');
+  assert.equal(segText(painted.lines[3]!), '   ┃', 'thumb spans full proportional height');
+  const yR1 = rowToTrackY(25, 100, 21);
+  assert.equal(segText(painted.lines[yR1]!), '   ●', 'round 1 prompt dot outside thumb');
+  assert.notEqual(painted.lines[yR1]![1]?.color, palette.accent, 'mark outside thumb uses quieter tone');
+  assert.equal(segText(painted.lines[10]!), '   ✕', 'failed round shows single red cross at rest');
+  assert.equal(segText(painted.lines[rowToTrackY(70, 100, 21)]!), '   │', 'extra failure in same round stays plain track');
+  assert.equal(segText(painted.lines[20]!), '   ╵', 'delivery row stays plain track at rest (no •)');
 });
 
-test('rung lengths bucket proportionally into 1–3 cells from round work time', () => {
+test('rung lengths bucket proportionally into 1–3 cells; failed rung is red without extra ✕ and keeps 1-col gap', () => {
   assert.equal(bucketRungLength(0, 180_000), 1);
   assert.equal(bucketRungLength(30_000, 180_000), 1);
   assert.equal(bucketRungLength(90_000, 180_000), 2);
@@ -139,17 +167,21 @@ test('rung lengths bucket proportionally into 1–3 cells from round work time',
   assert.ok(index.rounds[2]!.failures.length > 0);
   assert.deepEqual(index.rounds[1]!.actors.map(a => a.name), ['Techne', 'Kalon']);
 
-  // Expanded ladder renders 1..3 cell horizontal bars without changing width (always 3 cells).
-  const expanded = paintScroller({index, start: index.rounds[1]!.startRow, height: 24, width: 3, scrollerX: 90, level: 1, hoverY: null});
+  // Expanded ladder renders 1..3 cell right-aligned bars inside cols 1..3, always keeping col 0 blank.
+  const expanded = paintScroller({index, start: index.rounds[1]!.startRow, height: 24, width: SCROLLER_RESERVE, scrollerX: 90, level: 1, hoverY: null});
   assert.equal(expanded.lines.length, 24);
   for (const line of expanded.lines) {
-    assert.equal([...segText(line)].length, 3, 'every scroller line stays exactly 3 cells wide');
+    const txt = segText(line);
+    assert.equal([...txt].length, SCROLLER_RESERVE, 'every scroller line stays exactly 4 cells wide');
+    assert.equal(txt[0], ' ', 'col 0 stays blank gap even on 3-cell rungs');
   }
   const rungs = rungsByRow(index, 24, currentRoundIndex(index, index.rounds[1]!.startRow, 24));
   const yR2 = [...rungs.entries()].find(([, r]) => r.index === 1)![0];
   const yR3 = [...rungs.entries()].find(([, r]) => r.index === 2)![0];
-  assert.equal(segText(expanded.lines[yR2]!), ' ━━', 'current round rung is bold 2-cell accent bar');
-  assert.equal(segText(expanded.lines[yR3]!), '──✕', 'failed 3-cell rung shows error glyph at length 3');
+  assert.equal(segText(expanded.lines[yR2]!), '  ━━', 'current round rung is bold 2-cell right-aligned bar');
+  assert.equal(segText(expanded.lines[yR3]!), ' ───', 'failed 3-cell rung is a plain 3-cell bar with no appended ✕');
+  assert.equal(expanded.lines[yR3]!.at(-1)?.color, palette.error, 'failed rung is coloured in error red');
+  assert.ok(!segText(expanded.lines[yR3]!).includes('✕'), 'no ✕ glyph appended to failed rung');
 });
 
 test('preview card clips prompt to 2 lines, formats work time, cost, actors, and names failures', () => {
@@ -181,27 +213,33 @@ test('preview card clips prompt to 2 lines, formats work time, cost, actors, and
   assert.ok(card!.x + card!.width <= 94, 'card sits immediately to the left of the scroller');
 });
 
-test('width reservation: hidden when content fits, narrow (< 60) reserves 1 and stays resting-only, normal reserves 3', () => {
+test('width reservation: hidden when content fits, narrow (< 60) reserves 2 (gap+track) and stays resting-only, normal reserves 4 (gap+ladder)', () => {
   assert.equal(scrollerReserveWidth(100, false), 0);
   assert.equal(scrollerReserveWidth(50, false), 0);
   assert.equal(scrollerReserveWidth(59, true), SCROLLER_NARROW_RESERVE);
+  assert.equal(SCROLLER_NARROW_RESERVE, 2);
   assert.equal(scrollerReserveWidth(60, true), SCROLLER_RESERVE);
+  assert.equal(SCROLLER_RESERVE, 4);
   assert.equal(scrollerReserveWidth(100, true), SCROLLER_RESERVE);
 
   const store = buildMultiRoundStore();
   const rows = buildStageRows(store.getSnapshot(), 'scroll-s', 'logox', 50, {}, null);
   const index = stageScrollerIndex(rows)!;
-  // Even if level=1 is passed in narrow mode (width=1), it never expands beyond 1 column.
-  const narrow = paintScroller({index, start: 0, height: 20, width: 1, scrollerX: 50, level: 1, hoverY: 0});
-  for (const line of narrow.lines) assert.equal([...segText(line)].length, 1);
+  // Even if level=1 is passed in narrow mode (width=2: 1 gap + 1 track), it never expands into a ladder.
+  const narrow = paintScroller({index, start: 0, height: 20, width: SCROLLER_NARROW_RESERVE, scrollerX: 50, level: 1, hoverY: 0});
+  for (const line of narrow.lines) {
+    const txt = segText(line);
+    assert.equal([...txt].length, SCROLLER_NARROW_RESERVE);
+    assert.equal(txt[0], ' ', 'narrow mode still keeps 1-col blank gap');
+  }
   assert.ok(narrow.overlay, 'narrow mode still shows preview card on hovered mark when room allows');
 });
 
 test('hover expand repaints only scroller columns on TerminalPlane, and scrolling preserves hardware scroll', () => {
   const store = buildMultiRoundStore();
-  const rows = buildStageRows(store.getSnapshot(), 'scroll-s', 'logox', 94, {}, null);
+  const rows = buildStageRows(store.getSnapshot(), 'scroll-s', 'logox', 93, {}, null);
   const index = stageScrollerIndex(rows)!;
-  const height = 20, contentWidth = 94;
+  const height = 20, contentWidth = 93;
   const writes: string[] = [];
   const plane = new TerminalPlane(text => writes.push(text));
   plane.afterInkWrite('\x1b[?1049h');
@@ -212,7 +250,7 @@ test('hover expand repaints only scroller columns on TerminalPlane, and scrollin
     height,
     selection: null,
     motion: false,
-    scroller: createPlaneScroller({index, start, height, scrollerX: contentWidth, width: 3, hovered, hoverY}),
+    scroller: createPlaneScroller({index, start, height, scrollerX: contentWidth, width: SCROLLER_RESERVE, hovered, hoverY}),
   });
 
   plane.present(frameAt(0, false, null));
@@ -252,22 +290,28 @@ test('in the app: hidden when content fits; visible when overflowing; click jump
     await shortUi.close();
   }
 
-  // 2. Long 8-round conversation -> scroller visible at right edge of timeline (cols 94..96 at width=99, toggle gutter=2 -> paneWidth=97, contentWidth=94).
+  // 2. Long 8-round conversation -> scroller visible at right edge of timeline (cols 93..96 at width=99, toggle gutter=2 -> paneWidth=97, contentWidth=93, col 93 blank gap, cols 94..96 scroller).
   const store = buildMultiRoundStore('app-scroll');
   const ui = mountApp(store, {columns: 100, rows: 24, sessionId: 'app-scroll'});
   try {
     await ui.settle(200);
-    const scrollerX = 94; // columns=100 -> width=99 -> paneWidth=97 -> contentWidth=94 -> scroller at 94..96
-    const trackCol = () => ui.output.lines.slice(0, 18).map(line => line[scrollerX + 2] ?? ' ').join('');
-    assert.match(trackCol(), /[┃●✕•│]/, 'resting 1-col scroller drawn at col 96');
+    const scrollerX = 93; // columns=100 -> width=99 -> paneWidth=97 -> contentWidth=93 -> gap at 93, scroller at 94..96
+    const trackX = scrollerX + SCROLLER_RESERVE - 1; // col 96
+    const trackCol = () => ui.output.lines.slice(0, 18).map(line => line[trackX] ?? ' ').join('');
+    assert.match(trackCol(), /[┃●✕│]/, 'resting 1-col scroller drawn at col 96');
+    assert.doesNotMatch(trackCol(), /•/, 'resting track never draws actor delivery dots');
+    const gapCol = ui.output.lines.slice(0, 18).map(line => line[scrollerX] ?? ' ').join('');
+    assert.equal(gapCol.trim(), '', '1-col blank gap at col 93 stays empty at rest');
     const beforeContent = ui.output.lines.slice(0, 16).map(line => line.slice(0, scrollerX));
 
     // Hover over scroller top row (round 1 prompt): expands ladder AND shows preview card without re-wrapping timeline text!
-    await ui.mouse(35, scrollerX + 2, 0);
+    await ui.mouse(35, trackX, 0);
     await ui.settle(250);
     const screenText = ui.output.lines.join('\n');
     assert.match(screenText, /Round 1/, 'preview card appears on hover over round 1 mark');
     assert.match(screenText, /Audit the startup profiler/, 'preview card shows user prompt');
+    const expandedGapCol = ui.output.lines.slice(0, 18).map(line => line[scrollerX] ?? ' ').join('');
+    assert.equal(expandedGapCol.trim(), '', '1-col blank gap at col 93 stays empty when expanded');
 
     // Leave scroller -> preview card disappears and timeline text below is byte-identical (wrap width never changed).
     await ui.mouse(35, 10, 5);
@@ -276,24 +320,24 @@ test('in the app: hidden when content fits; visible when overflowing; click jump
     assert.deepEqual(afterContent, beforeContent, 'hover expand never changes wrap width or moves timeline text');
 
     // Click row 0 on scroller -> jumps so Round 1's first row is at top of viewport!
-    await ui.mouse(35, scrollerX + 2, 0);
-    await ui.mouse(0, scrollerX + 2, 0);
-    await ui.mouse(0, scrollerX + 2, 0, true);
+    await ui.mouse(35, trackX, 0);
+    await ui.mouse(0, trackX, 0);
+    await ui.mouse(0, trackX, 0, true);
     await waitFor(async () => ui.output.lines.slice(0, 4).join('\n'), text => /Audit the startup profiler/.test(text), {timeoutMs: 4000, label: 'click on round 1 mark jumps to round 1'});
 
     // Wheel down over scroller -> scrolls timeline down.
     const topBeforeWheel = ui.output.lines.slice(0, 4).join('\n');
-    await ui.mouse(65, scrollerX + 2, 5);
-    await ui.mouse(65, scrollerX + 2, 5);
+    await ui.mouse(65, trackX, 5);
+    await ui.mouse(65, trackX, 5);
     await ui.settle(120);
     assert.notEqual(ui.output.lines.slice(0, 4).join('\n'), topBeforeWheel, 'wheel over scroller scrolls timeline');
 
     // Drag thumb down to bottom of track -> scrolls down toward later rounds.
-    const thumbRow = ui.output.lines.slice(0, 18).findIndex(line => line[scrollerX + 2] === '┃');
+    const thumbRow = ui.output.lines.slice(0, 18).findIndex(line => line[trackX] === '┃');
     const dragStart = thumbRow >= 0 ? thumbRow : 0;
-    await ui.mouse(0, scrollerX + 2, dragStart);
-    await ui.mouse(32, scrollerX + 2, 16);
-    await ui.mouse(0, scrollerX + 2, 16, true);
+    await ui.mouse(0, trackX, dragStart);
+    await ui.mouse(32, trackX, 16);
+    await ui.mouse(0, trackX, 16, true);
     await waitFor(async () => ui.output.lines.slice(0, 16).join('\n'), text => /Round [678]/.test(text), {timeoutMs: 4000, label: 'dragging thumb scrolls to later rounds'});
   } finally {
     await ui.close();

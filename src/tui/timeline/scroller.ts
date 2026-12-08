@@ -1,13 +1,17 @@
 // Right-edge timeline side scroller (design "D"):
-// - Resting (1 col drawn at the right edge of 3 reserved columns): faint track (`╷ │ ╵`), accent viewport thumb (`┃`),
-//   and proportional event marks (`●` user prompt, `•` actor delivery in actor colour, `✕` failure in error red;
-//   current round mark bright; collision priority: failure > prompt > delivery).
-// - Hovered (expands smoothly into the 3 reserved columns via hover fade, never moving timeline text):
-//   round ladder with 1–3 cell horizontal bars proportional to each round's work time; current/hovered round bold accent,
-//   others muted, failed rounds marked in error red.
+// - Always keeps a 1-column blank gap between timeline content and the scroller (`SCROLLER_GAP = 1`).
+// - Resting (1 col drawn at the right edge of 4 reserved cols: 1 gap + 3 scroller cols): faint track (`╷ │ ╵`),
+//   accent viewport thumb (`┃`, length proportional to viewport/content, min 1 cell), and ONE mark per round
+//   (`●` prompt dot, replaced by `✕` in error red when the round failed; marks under the thumb or on the current
+//   round brighten; actor deliveries stay off the resting track).
+// - Hovered (expands smoothly into the 3 scroller columns via hover fade, keeping the 1-col blank gap intact):
+//   right-aligned round ladder with 1–3 cell horizontal bars proportional to each round's work time (`━` bold
+//   for current/hovered round, `─` for others; failed rounds are red rungs with no extra cross glyph; actor
+//   delivery dots `•` in actor colour appear on non-rung rows).
 // - Preview card (overlay plane next to the scroller on mark/rung hover): user prompt clipped to 2 lines, muted
 //   summary line (`3m 12s · $0.42 · Techne, Kalon`), and named failures in error red.
-// - Hidden (giving back all reserved columns) when content fits in the viewport; narrow (< 60 cols) keeps 1-col resting mode only.
+// - Hidden (giving back all reserved columns) when content fits in the viewport; narrow (< 60 cols) reserves 2
+//   columns (1 blank gap + 1 resting track column) and stays in resting mode only.
 import {formatElapsed} from '../appearance/animation.js';
 import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
@@ -17,10 +21,14 @@ import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.
 import type {SceneRow} from './scene.js';
 import type {Row} from './viewport.js';
 
-/** Columns reserved on normal terminals (>= 60 cols): 1 drawn at rest, 2 blank, all 3 used on hover expand. */
-export const SCROLLER_RESERVE = 3;
-/** Columns reserved on narrow terminals (< 60 cols): resting 1-column mode only. */
-export const SCROLLER_NARROW_RESERVE = 1;
+/** Blank separation column always kept between timeline content and the scroller so rungs/marks never touch content. */
+export const SCROLLER_GAP = 1;
+/** Width of the scroller ladder itself (excluding the 1-col blank gap). */
+export const SCROLLER_LADDER_COLS = 3;
+/** Columns reserved on normal terminals (>= 60 cols): 1 blank gap + 3 scroller columns (1 drawn at rest, 3 on hover). */
+export const SCROLLER_RESERVE = SCROLLER_GAP + SCROLLER_LADDER_COLS;
+/** Columns reserved on narrow terminals (< 60 cols): 1 blank gap + 1 resting track column only. */
+export const SCROLLER_NARROW_RESERVE = SCROLLER_GAP + 1;
 /** Timeline width threshold below which the scroller stays in 1-column resting mode. */
 export const SCROLLER_NARROW_THRESHOLD = 60;
 
@@ -100,7 +108,7 @@ export interface ScrollerPaintInput {
   readonly index: ScrollerIndex;
   readonly start: number;
   readonly height: number;
-  /** Width of the scroller reservation (1 in narrow mode, 3 in normal mode). */
+  /** Width of the scroller reservation (2 in narrow mode, 4 in normal mode: 1 blank gap + 1 or 3 scroller cols). */
   readonly width: number;
   /** X coordinate of the scroller column on screen (equals timeline content width). */
   readonly scrollerX: number;
@@ -115,7 +123,7 @@ export interface ScrollerPaintResult {
   readonly overlay?: ScrollerOverlay | undefined;
 }
 
-/** Permanent column reservation: 0 when hidden (content fits), 1 when narrow (< 60 cols), 3 otherwise. */
+/** Permanent column reservation: 0 when hidden (content fits), 2 when narrow (< 60 cols: 1 gap + 1 track), 4 otherwise (1 gap + 3 ladder). */
 export function scrollerReserveWidth(timelineWidth: number, visible: boolean): number {
   if (!visible || timelineWidth < 12) return 0;
   return timelineWidth < SCROLLER_NARROW_THRESHOLD ? SCROLLER_NARROW_RESERVE : SCROLLER_RESERVE;
@@ -242,7 +250,40 @@ export function currentRoundIndex(index: ScrollerIndex, viewStart: number, heigh
 }
 
 /**
- * Merge events colliding on the same track row `y`.
+ * Resting-track marks: ONE mark per round at its proportional `startRow` position — prompt dot (`●`),
+ * replaced by a single red cross (`✕`) when the round failed. Actor deliveries stay off the resting track.
+ * Colliding rounds merge by priority: failed round (`✕`) > prompt (`●`), preferring the current round on ties.
+ */
+export function restingMarksByRow(index: ScrollerIndex, height: number, currentRound: number): Map<number, ScrollerEvent> {
+  const map = new Map<number, ScrollerEvent>();
+  if (height <= 0 || index.totalRows <= 0) return map;
+  for (let i = 0; i < index.rounds.length; i++) {
+    const round = index.rounds[i]!;
+    const y = rowToTrackY(round.startRow, index.totalRows, height);
+    const kind: ScrollerMarkKind = round.failed ? 'failure' : 'prompt';
+    const event: ScrollerEvent = {
+      kind,
+      row: round.startRow,
+      roundIndex: round.index,
+      color: round.failed ? palette.error : palette.accent,
+    };
+    const existing = map.get(y);
+    if (!existing) {map.set(y, event); continue;}
+    const pNew = MARK_PRIORITY[kind];
+    const pOld = MARK_PRIORITY[existing.kind];
+    if (pNew > pOld) {
+      map.set(y, event);
+    } else if (pNew === pOld) {
+      const newCur = round.index === currentRound;
+      const oldCur = existing.roundIndex === currentRound;
+      if (newCur || !oldCur) map.set(y, event);
+    }
+  }
+  return map;
+}
+
+/**
+ * Merge all events colliding on the same track row `y` (used for hover-ladder delivery markers and general priority checks).
  * Priority: failure (`✕`) > prompt (`●`) > delivery (`•`).
  * Within equal priority, prefers the current round, then the later event.
  */
@@ -266,6 +307,22 @@ export function mergedMarksByRow(index: ScrollerIndex, height: number, currentRo
       const oldCur = existing.roundIndex === currentRound;
       if (newCur && !oldCur) map.set(y, event);
       else if (newCur === oldCur) map.set(y, event);
+    }
+  }
+  return map;
+}
+
+/** Actor delivery marks on track rows (shown on non-rung rows in the expanded hover ladder). */
+function deliveryMarksByRow(index: ScrollerIndex, height: number, currentRound: number): Map<number, ScrollerEvent> {
+  const map = new Map<number, ScrollerEvent>();
+  if (height <= 0 || index.totalRows <= 0) return map;
+  for (let i = 0; i < index.events.length; i++) {
+    const event = index.events[i]!;
+    if (event.kind !== 'delivery') continue;
+    const y = rowToTrackY(event.row, index.totalRows, height);
+    const existing = map.get(y);
+    if (!existing || event.roundIndex === currentRound || existing.roundIndex !== currentRound) {
+      map.set(y, event);
     }
   }
   return map;
@@ -308,10 +365,11 @@ export function scrollerHitAt(
   const onThumb = y >= thumb.top && y <= thumb.bottom;
   const thumbOffset = onThumb ? y - thumb.top : 0;
   const current = currentRoundIndex(index, viewStart, height);
-  const marks = mergedMarksByRow(index, height, current);
+  const restingMarks = restingMarksByRow(index, height, current);
   const rungs = rungsByRow(index, height, current);
+  const deliveries = expanded ? deliveryMarksByRow(index, height, current) : undefined;
   const rung = expanded ? rungs.get(y) : undefined;
-  const mark = marks.get(y);
+  const mark = restingMarks.get(y) ?? deliveries?.get(y);
   const round = rung ?? (mark !== undefined ? index.rounds[mark.roundIndex] : undefined);
   return {
     y,
@@ -462,67 +520,68 @@ export function buildPreviewCard(
   return {x, y, width: cardWidth, lines};
 }
 
-/** Paint the scroller column (1 col in narrow mode, 3 cols in normal mode) and optional hover preview card. */
+/** Paint the scroller columns (1 blank gap + 1 col narrow, or 1 blank gap + 3 cols normal) and optional hover preview card. */
 export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
   const {index, start, height, width, scrollerX, level, hoverY} = input;
   if (height <= 0 || width <= 0) return {lines: []};
 
-  const clampedLevel = width < SCROLLER_RESERVE ? 0 : Math.max(0, Math.min(1, level));
-  const expanded = clampedLevel > 0 && width >= SCROLLER_RESERVE;
+  const canExpand = width >= SCROLLER_RESERVE;
+  const clampedLevel = canExpand ? Math.max(0, Math.min(1, level)) : 0;
+  const expanded = clampedLevel > 0 && canExpand;
   const thumb = thumbRange(start, index.totalRows, height);
   const current = currentRoundIndex(index, start, height);
-  const marks = mergedMarksByRow(index, height, current);
+  const restingMarks = restingMarksByRow(index, height, current);
   const rungs = expanded ? rungsByRow(index, height, current) : undefined;
+  const deliveries = expanded ? deliveryMarksByRow(index, height, current) : undefined;
   const quietPromptColor = mixHex(palette.accent, palette.muted, 0.45);
+  const quietErrorColor = mixHex(palette.error, palette.muted, 0.35);
   const quietThumbColor = mixHex(palette.accent, palette.borderMuted, 0.55);
 
   const lines: SideSegment[][] = new Array(height);
   for (let y = 0; y < height; y++) {
     const inThumb = y >= thumb.top && y <= thumb.bottom;
-    const mark = marks.get(y);
     const rung = rungs?.get(y);
 
     if (expanded && rung) {
+      // Right-aligned inside the 3 scroller columns, always keeping column 0 blank (`width - len >= SCROLLER_GAP`).
       const isCurrent = rung.index === current;
       const isHovered = hoverY === y;
       const lit = isCurrent || isHovered;
       const targetColor = rung.failed ? palette.error : lit ? palette.accent : palette.muted;
       const fadedLeft = lerpColor(palette.bg, targetColor, clampedLevel);
       const len = rung.rungLength;
-      const pad = width - len;
+      const pad = Math.max(SCROLLER_GAP, width - len);
       const barGlyph = lit ? '━' : '─';
-      const fullBar = rung.failed
-        ? (len > 1 ? barGlyph.repeat(len - 1) + '✕' : '✕')
-        : barGlyph.repeat(len);
+      const fullBar = barGlyph.repeat(len);
       const leftPart = fullBar.slice(0, Math.max(0, len - 1));
       const rightChar = fullBar.slice(-1);
-      const segs: SideSegment[] = [];
-      if (pad > 0) segs.push({text: ' '.repeat(pad)});
+      const segs: SideSegment[] = [{text: ' '.repeat(pad)}];
       if (leftPart) segs.push({text: leftPart, color: fadedLeft, ...(lit ? {bold: true} : {})});
       segs.push({text: rightChar, color: targetColor, ...(lit ? {bold: true} : {})});
       lines[y] = segs;
       continue;
     }
 
-    // Resting 1-column track (or spine row without a rung when expanded).
+    // Resting 1-column track (col `width - 1`, cols `0..width-2` always blank — including the 1-col gap).
+    const mark = expanded ? deliveries?.get(y) : restingMarks.get(y);
     let glyph: string;
     let color: string;
     let bold = false;
-    if (mark && (!expanded || mark.kind === 'delivery' || mark.kind === 'failure')) {
-      const isCurrent = mark.roundIndex === current;
-      const isHovered = hoverY === y;
+    if (mark) {
+      const bright = inThumb || mark.roundIndex === current || hoverY === y;
       if (mark.kind === 'failure') {
         glyph = '✕';
-        color = palette.error;
-        bold = isCurrent || isHovered || inThumb;
+        color = bright ? palette.error : quietErrorColor;
+        bold = bright;
       } else if (mark.kind === 'prompt') {
         glyph = '●';
-        color = isCurrent || isHovered ? palette.accent : quietPromptColor;
-        bold = isCurrent || isHovered;
+        color = bright ? palette.accent : quietPromptColor;
+        bold = bright;
       } else {
+        // Actor delivery dot (hover ladder only, never drawn at rest).
         glyph = '•';
         color = mark.color || palette.accent;
-        bold = isCurrent || isHovered;
+        bold = bright;
       }
     } else if (inThumb) {
       glyph = '┃';

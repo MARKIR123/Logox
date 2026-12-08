@@ -5,7 +5,7 @@ import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import type {ActorId} from '../../actors/ensemble.js';
 import {findLatestActorRowIndex} from '../timeline/actor-location.js';
 import {actionAt, hoveredCardAt, type SceneRow} from '../timeline/scene.js';
-import {SCROLLER_RESERVE, scrollerHitAt, thumbYToStart, trackYToStart} from '../timeline/scroller.js';
+import {SCROLLER_GAP, SCROLLER_RESERVE, scrollerHitAt, thumbYToStart, trackYToStart} from '../timeline/scroller.js';
 import {clickTimeline} from '../timeline/timeline-click.js';
 import {contentPoint} from '../timeline/selection.js';
 import {viewport} from '../timeline/viewport.js';
@@ -159,7 +159,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       return;
     }
     const overScroller = scrollerReserve > 0 && timelineHeight > 0 && !gesture.current && !inputDrag.current && !statusSelectionRef.current?.active &&
-      event.y >= 0 && event.y < timelineHeight && event.x >= scrollerX && event.x < scrollerX + scrollerReserve;
+      event.y >= 0 && event.y < timelineHeight && event.x >= scrollerX + SCROLLER_GAP && event.x < scrollerX + scrollerReserve;
     if (overScroller) {
       if (event.action === 'wheel_up' || event.action === 'wheel_down') {
         scroll(event.action === 'wheel_up' ? -3 : 3);
