@@ -114,7 +114,7 @@ test('Parking: by size at once, by idle time with the injected clock; continue r
     const fresh = await restarted.execute(dispatch({jobs: [job('new work')]}), principal());
     assert.match(fresh.text, /id="T3"/, 'ids never repeat one a parked file still carries');
     const gone = await restarted.execute(dispatch({jobs: [{title: 'x', brief: 'y', continue: 'T9'}]}), principal());
-    assert.equal(gone.text, 'Worker T9 is closed or unknown; dispatch a new job.');
+    assert.match(gone.text, /Worker T9 is closed or unknown.*omit jobs\[\]\.continue/);
   } finally {await done();}
 });
 
@@ -138,7 +138,7 @@ test('Closing: a settled task ends its idle and parked workers and deletes their
     assert.equal(await exists(file('T1')), false, 'the settled task closed it');
     assert.equal(await exists(join(root, 's', 'act')), false, 'and removed the task folder');
     const closed = await tools.execute(dispatch({jobs: [{title: 'x', brief: 'y', continue: 'T1'}]}), principal());
-    assert.equal(closed.text, 'Worker T1 is closed or unknown; dispatch a new job.');
+    assert.match(closed.text, /Worker T1 is closed or unknown.*omit jobs\[\]\.continue/);
   } finally {await done();}
 });
 

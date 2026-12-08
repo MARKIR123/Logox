@@ -22,7 +22,7 @@ export function executeCancelActor(
 ): ToolResult {
   if (!isDirector(context.caller) && context.caller !== 'director') {
     return {
-      text: 'Permission denied: Only Director Logox has authority to cancel actor execution.',
+      text: 'Permission denied: Only Director Logox can cancel actor execution. Use SendMessage to inform Logox which activity should stop and why.',
       isError: true,
       disposition: 'denied',
     };
@@ -33,7 +33,7 @@ export function executeCancelActor(
   if (scope === 'tool') {
     const outcome = context.cancelTool(actor, tool_id, reason);
     return {
-      text: outcome.message,
+      text: outcome.success ? outcome.message : outcome.message + ' Use ListActors to confirm the actor and current activity. Use tool_id only when you have the active tool call ID.',
       isError: !outcome.success,
     };
   }
@@ -41,13 +41,13 @@ export function executeCancelActor(
   if (scope === 'activity') {
     const outcome = context.cancelActivity(actor, reason, activity_id);
     return {
-      text: outcome.message,
+      text: outcome.success ? outcome.message : outcome.message + ' Use ListActors to find the actor and pass its live activity ID as activity_id.',
       isError: !outcome.success,
     };
   }
 
   return {
-    text: `Unsupported cancellation scope: ${scope}`,
+    text: `Unsupported cancellation scope: ${scope}. Set scope to "tool" or "activity".`,
     isError: true,
   };
 }

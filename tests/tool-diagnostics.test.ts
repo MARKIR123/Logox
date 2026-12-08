@@ -108,10 +108,8 @@ test('SendMessage diagnostics: unknown target returns two-part context and ListA
     {isError: true, text: 'Unknown recipient: nobody'}
   );
   assert.equal(result.isError, true);
-  assert.equal(
-    result.text,
-    'Cannot deliver message to "nobody". Valid recipient actors are: "techne", "aletheia", "kalon", "logox", or "all". Use ListActors to inspect active companions.'
-  );
+  assert.match(result.text, /"nobody".*ListActors.*actor ID in to/);
+  assert.match(result.text, /to: "all".*action: "inform"/);
 });
 
 test('successful tool results pass through byte-identical with zero overhead', () => {
@@ -149,13 +147,13 @@ test('MCP diagnostics: missing required property is named', () => {
   assert.match(result.text, /missing required properties: url/);
 });
 
-test('MCP diagnostics: browser_close errors say the browser is already closed', () => {
+test('MCP diagnostics: distinguish an empty browser from an unverified close error', () => {
   const first = diagnoseToolError(mcpCall('browser_close'), {isError: true, text: 'Invalid MCP parameters or response content'});
-  assert.match(first.text, /The browser is already closed; do not retry close\.$/);
+  assert.match(first.text, /browser_tabs.*confirm.*before retrying browser_close/);
   const second = diagnoseToolError(mcpCall('browser_close'), {isError: true, text: 'No open tabs. Navigate to a URL to create one.'});
   assert.match(second.text, /do not retry close\.$/);
   const other = diagnoseToolError(mcpCall('browser_click'), {isError: true, text: 'No open tabs. Navigate to a URL to create one.'});
-  assert.match(other.text, /already closed/);
+  assert.match(other.text, /browser_navigate.*open a page/);
 });
 
 test('MCP diagnostics: direct mcp__ names reuse the same rules and unrelated errors pass through', () => {
@@ -163,9 +161,16 @@ test('MCP diagnostics: direct mcp__ names reuse the same rules and unrelated err
     {isError: true, text: 'Error: Access to "file:" protocol is blocked'});
   assert.match(direct.text, /Serve the folder over HTTP/);
   const close = diagnoseToolError({id: 'd', name: 'mcp__playwright__browser_close', arguments: '{}'}, {isError: true, text: 'boom'});
-  assert.match(close.text, /do not retry close/);
+  assert.match(close.text, /browser_tabs/);
   const unrelated = diagnoseToolError(mcpCall('browser_click'), {isError: true, text: 'Timeout 5000ms exceeded'});
   assert.equal(unrelated.text, 'Timeout 5000ms exceeded');
+});
+
+test('Playwright diagnostics name the next call for stale elements and a disconnected session', () => {
+  const stale = diagnoseToolError(mcpCall('browser_click'), {isError: true, text: '### Error\nError: Element ref e12 not found'});
+  assert.match(stale.text, /Element ref e12 not found.*browser_snapshot.*exact element reference/s);
+  const disconnected = diagnoseToolError(mcpCall('browser_click'), {isError: true, text: '### Error\nError: Target page, context or browser has been closed'});
+  assert.match(disconnected.text, /browser_tabs.*"list".*browser_navigate/s);
 });
 
 test('Shell ENOENT output stays the command output itself: the script already names the missing path', () => {

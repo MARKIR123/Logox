@@ -23,7 +23,7 @@ export async function executeGlob(
   signal?: AbortSignal
 ): Promise<ToolResult> {
   if (isAbsolute(args.pattern) || args.pattern.split(/[\\/]/).includes('..')) {
-    throw new Error('pattern must be relative to target directory');
+    throw new Error('pattern must be relative to target directory. Put the directory in path and pass a relative pattern such as "**/*.ts".');
   }
   const results: string[] = [];
   const includeRuntime = runtimePath(originalPath) || runtimePath(canonicalPath) || runtimePath(args.pattern);

@@ -51,6 +51,6 @@ export function restartDependencies(restore: readonly TaskCheckpoint[], all: rea
 }
 /** The dispatch origin a checkpoint was written with (everything except its identity, prompt and outcome). */
 export function checkpointOrigin(task: TaskCheckpoint): TaskOrigin {
-  const {activityId: _id, ownerId: _owner, prompt: _prompt, source: _source, status: _status, time: _time, progress: _progress, handoff: _handoff, error: _error, stopReason: _stop, diagnostic: _diagnostic, ...origin} = task;
+  const {activityId: _id, ownerId: _owner, prompt: _prompt, source: _source, status: _status, time: _time, stoppedAt: _stoppedAt, progress: _progress, handoff: _handoff, error: _error, stopReason: _stop, diagnostic: _diagnostic, ...origin} = task;
   return origin;
 }

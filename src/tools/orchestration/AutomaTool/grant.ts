@@ -169,7 +169,7 @@ export function planDispatch(input: {
   const continuing = new Set<string>();
   for (const job of input.jobs) {
     if (!job.continue) continue;
-    if (!live.has(job.continue)) return refuse(`Worker ${job.continue} is closed or unknown; dispatch a new job.`);
+    if (!live.has(job.continue)) return refuse(`Worker ${job.continue} is closed or unknown; dispatch a new job. Supply a brief and omit jobs[].continue, or use a live worker ID from your last receipt.`);
     if (job.fork === true && !input.retained.find(item => item.id === job.continue)?.fork) return refuse(`Worker ${job.continue} is a worker, not a fork. Fix: omit \`fork\` to continue it, or dispatch a new job with \`fork: true\`.`);
     if (continuing.has(job.continue)) return refuse(`Worker ${job.continue} is continued by two jobs of this call; continue it once, with one brief.`);
     continuing.add(job.continue);

@@ -5,7 +5,7 @@
 export const PLAN_ACCEPT_NEEDS_EVIDENCE = 'Accepting needs evidence: link the work or pass evidence.';
 export const PLAN_CONTEXT_HEADING = 'Plan context:';
 export const PLAN_NO_PLAN = 'There is no active plan. Fix: create one with {"op":"create","title":"...","nodes":[{"title":"...","owner":"techne"}]}.';
-export const PLAN_UNAVAILABLE = 'Plans are not available in this setup.';
+export const PLAN_UNAVAILABLE = 'Plans are not available in this setup. Continue with the current task and report progress in your reply.';
 export const PLAN_EMPTY_CALL = 'There is no plan yet. Create one with {"op":"create","title":"...","nodes":[{"title":"...","owner":"techne"}]} when the request has more than one piece of work.';
 export const PLAN_ONLY_DIRECTOR_CREATES = 'Only the Director creates a plan. Fix: ask the Director (SendMessage) or split the node you own into sub-steps with add.';
 export const PLAN_ONLY_DIRECTOR_WHOLE = 'Only the Director changes the whole plan. Fix: ask the Director (SendMessage).';

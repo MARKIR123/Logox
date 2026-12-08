@@ -115,11 +115,17 @@ export class ActorManagement {
     }, undefined, undefined, marks?.pickerMarks());
   }
   async craftActor(content: string, approve: (review: ActorWriteReview) => Promise<boolean>, signal: AbortSignal): Promise<CraftResult> {
-    const actor = parseActor(content), path = this.catalog.projectPath(actor.id), previous = await this.previous(actor.id);
+    let actor: ReturnType<typeof parseActor>;
+    try {actor = parseActor(content);} catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`Actor profile was refused. ${detail} Correct frontmatter or the prompt body in content before calling CraftActor again. No profile was written.`, {cause: error});
+    }
+    const path = this.catalog.projectPath(actor.id), previous = await this.previous(actor.id);
     const accepted = await approve(immutable({path, content, previous, operation: 'craft_actor'})); signal.throwIfAborted();
     if (!accepted) return {status: 'denied', path, revision: this.catalog.snapshot().revision};
     await this.catalog.writeProject(actor.id, content, previous);
-    const state = await this.catalog.reload(); if (state.issues.length) throw new Error('File saved, but hot reload failed: ' + state.issues.map(item => item.reason).join('; '));
+    const state = await this.catalog.reload();
+    if (state.issues.length) throw new Error(`File saved at ${path}, but hot reload failed: ${state.issues.map(item => item.reason).join('; ')}. Use Read to inspect the saved profile and correct the reported fields before calling CraftActor again.`);
     return {status: 'saved', path, revision: state.revision};
   }
 }

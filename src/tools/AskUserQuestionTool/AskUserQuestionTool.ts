@@ -67,7 +67,8 @@ export async function executeAskUserQuestion(
   }));
   const outcome = await context.ask({kind: 'question', title: args.questions[0]?.header || 'Question', questions});
   return {
-    text: JSON.stringify(outcome),
+    text: JSON.stringify(outcome.status === 'answered' ? outcome : {...outcome,
+      next: 'Continue work that does not require an answer. If the answer is required, explain the pending decision to the user.'}),
     isError: outcome.status !== 'answered',
   };
 }

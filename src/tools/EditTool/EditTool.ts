@@ -43,7 +43,7 @@ export async function executeEdit(
 
     const before = await bytesOrMissing(canonicalPath);
     if (!before) throw new Error('File not found: ' + canonicalPath);
-    if (before.length > 32 * 1024 * 1024) throw new Error('File exceeds 32 MiB');
+    if (before.length > 32 * 1024 * 1024) throw new Error('File exceeds 32 MiB. Use Grep to locate a small region and use an approved editing tool that supports larger files.');
 
     const decoded = decodeText(before);
     // A legacy encoding is only rewritten when it round-trips byte for byte, so an edit never changes text outside the match.
@@ -69,7 +69,7 @@ export async function executeEdit(
       if (found?.kind === 'ambiguous') {
         throw new Error(`No match found for old_string exactly; ${found.count} places match after ${found.note}. Add surrounding context so it is unique, or re-read the file`);
       }
-      if (!found) throw new Error('No match found for old_string; please re-read file');
+      if (!found) throw new Error(`No match found for old_string in ${JSON.stringify(canonicalPath)}. Use Grep with path and a distinctive fragment, then Read the matching lines. Copy the exact current text, including indentation, into old_string.`);
       spans.push(...found.spans);
       replacement = found.replacement;
       note = ' (matched after ' + found.note + ')';

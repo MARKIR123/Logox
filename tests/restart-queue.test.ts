@@ -129,7 +129,7 @@ test('resuming the batch without resuming the interrupted blocker cancels the de
   } finally {await rm(root, {recursive: true, force: true});}
 });
 
-test('a user stop is never resumable, and neither is any other cancellation', {timeout: 10000}, async () => {
+test('legacy cancellations without a verified stop time cannot be resumed', {timeout: 10000}, async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-test-restart-'));
   try {
     const l = await lifetime(root, async () => {});
@@ -146,7 +146,9 @@ test('a user stop is never resumable, and neither is any other cancellation', {t
           results.push(result.isError ? result.text : 'dispatched');
         }
       });
-      assert.match(results[0]!, /stopped by the user/); assert.match(results[1]!, /Only failed or restart-interrupted/); assert.equal(results[2], 'dispatched');
+      assert.match(results[0]!, /stopped by the user.*no verified stop time/);
+      assert.match(results[1]!, /stopped by the Director.*no verified stop time/);
+      assert.equal(results[2], 'dispatched');
     } finally {await l.close();}
   } finally {await rm(root, {recursive: true, force: true});}
 });

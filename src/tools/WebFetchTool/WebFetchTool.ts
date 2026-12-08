@@ -25,7 +25,17 @@ export interface WebFetchOptions {
 const defaultClient = new WebFetchClient();
 
 export async function executeWebFetch(args: WebFetchArgs, signal?: AbortSignal, options: WebFetchOptions = {}): Promise<ToolResult> {
-  const page = await (options.client ?? defaultClient).fetch(args.url, signal, options.privateOrigin);
+  const page = await (options.client ?? defaultClient).fetch(args.url, signal, options.privateOrigin).catch(error => {
+    signal?.throwIfAborted();
+    if (error instanceof Error) {
+      if (error.name === 'TimeoutError') throw new Error('WebFetch timed out. Try a smaller page from the same site or use WebSearch to find another source.', {cause: error});
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || error.message === 'fetch failed') {
+        throw new Error(`WebFetch request failed (${code ?? error.message}). Check the hostname in url, or use WebSearch for another source.`, {cause: error});
+      }
+    }
+    throw error;
+  });
   const documentHeader = `${EXTERNAL_WEB_DATA}\nSource URL: ${page.url}\n\n`;
   const headings = headingOutline(page.text, 4);
   const outline = headings.map(heading => `- L${heading.start}–L${heading.end} ${heading.title}`);

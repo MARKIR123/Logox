@@ -564,14 +564,14 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     const idle = planned.job.continue ? await options.workers.find(options.sessionId, options.principal, options.activityId, planned.job.continue) : undefined;
     if (planned.job.continue && !idle) {
       releaseSlot?.(); releaseFork?.();
-      await finish(index, 'failed', started, '', {summary: `Worker ${planned.job.continue} is closed or unknown; dispatch a new job.`});
+      await finish(index, 'failed', started, '', {summary: `Worker ${planned.job.continue} is closed or unknown. Dispatch a new job with a brief and omit jobs[].continue.`});
       return;
     }
     // A fork continues from the request frame it started with, which lives in this process only.
     const forkBase = isFork ? idle ? idle.fork : options.fork?.base : undefined;
     if (isFork && !forkBase) {
       releaseSlot?.(); releaseFork?.();
-      await finish(index, 'failed', started, '', {summary: idle ? `Fork ${planned.job.continue} was parked before a restart and cannot be continued; dispatch a new job.` : 'No request of the dispatcher is available to fork from; dispatch a worker with a brief.'});
+      await finish(index, 'failed', started, '', {summary: idle ? `Fork ${planned.job.continue} was parked before a restart and cannot be continued. Dispatch a new job with a brief and omit jobs[].continue.` : 'No request of the dispatcher is available to fork from. Dispatch a worker with a brief and omit jobs[].fork.'});
       return;
     }
     if (idle) options.workers.hold(idle);

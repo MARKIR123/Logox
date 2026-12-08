@@ -127,7 +127,7 @@ async function executeJsGrep(
   };
 
   const pathStat = await stat(canonicalPath).catch(() => null);
-  if (!pathStat) return {text: 'Path not found: ' + canonicalPath, isError: true};
+  if (!pathStat) return {text: 'Path not found: ' + canonicalPath + '. Use Glob to locate it, then pass the existing file or directory in path.', isError: true};
   if (pathStat.isFile()) await searchFile(canonicalPath);
   else await walk(canonicalPath);
 
@@ -217,7 +217,7 @@ export async function executeGrep(
           return true;
         }
       );
-      if (result.code !== 0 && result.code !== 1) throw new Error(result.stderr || 'rg search failed');
+      if (result.code !== 0 && result.code !== 1) throw new Error(result.stderr || `rg search failed (exit ${result.code}). Check path with Glob and retry with a narrower pattern.`);
       return {
         text: (output.join('\n') || 'No matches found.') + (reached ? '\n(Display limit reached, search stopped)' : ''),
         isError: false,
@@ -233,7 +233,7 @@ export async function executeGrep(
       30_000,
       64_000
     );
-    if (result.code !== 0 && result.code !== 1) throw new Error(result.stderr || 'rg search failed');
+    if (result.code !== 0 && result.code !== 1) throw new Error(result.stderr || `rg search failed (exit ${result.code}). Check path with Glob and retry with a narrower pattern.`);
     const items: string[] = [];
     for (const line of result.stdout.split(/\r?\n/)) {
       if (!line.trim()) continue;

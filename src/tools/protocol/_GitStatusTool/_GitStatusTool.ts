@@ -16,7 +16,7 @@ export async function executeGitStatus(args: GitStatusArgs, cwd: string): Promis
   try {
     const branchRes = await execFile('git', ['branch', '--show-current'], {cwd, timeout: 5000}).catch(() => null);
     if (!branchRes) {
-      return {text: 'Not a git repository (or git command unavailable)', isError: false};
+      return {text: 'Not a git repository (or git command unavailable). Use Shell with git --version and git rev-parse --show-toplevel to distinguish these cases.', isError: false};
     }
 
     const branchName = branchRes.stdout.trim() || 'detached';
@@ -25,7 +25,7 @@ export async function executeGitStatus(args: GitStatusArgs, cwd: string): Promis
       statusArgs.push('--', args.path);
     }
 
-    const {stdout: statusOut} = await execFile('git', statusArgs, {cwd, timeout: 5000}).catch(() => ({stdout: ''}));
+    const {stdout: statusOut} = await execFile('git', statusArgs, {cwd, timeout: 5000});
     const lines = statusOut.trim().split('\n').filter(Boolean);
 
     if (lines.length === 0) {
@@ -48,7 +48,7 @@ export async function executeGitStatus(args: GitStatusArgs, cwd: string): Promis
     };
   } catch (error) {
     return {
-      text: `Failed to inspect git status: ${error instanceof Error ? error.message : String(error)}`,
+      text: `Failed to inspect git status: ${error instanceof Error ? error.message : String(error)}. Use Shell with git status --short to inspect the repository error.`,
       isError: true,
     };
   }

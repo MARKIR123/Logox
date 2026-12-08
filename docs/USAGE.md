@@ -380,6 +380,8 @@ Logox 向角色正式派工后，各角色的结果通过持久化的优先队�
 
 **限额与排队的说明**：Automa 一次派遣里有作业因为会话的 `max_running` 已满而排队时，结果开头多一行 `Queued <n> of <m> jobs: the session runs at most <max_running> workers at once.`（每次派遣只一行）。Logox 派工时某个角色还在做上一个任务，派工回执里每个排队的任务一行 `Queued: <标题> (<活动 id>) waits behind <角色>'s running task "<标题>" (<活动 id>); it starts when that ends.`。
 
+**继续角色任务**：`resumeBatch` 恢复仍暂停的整批任务。批次已结束时，Actor 会列出可用 `resumeTask` 逐个续接的任务 ID。一次续接失败或取消后，可以用原任务或这次续接的 ID 继续。已有续接在排队、运行或已完成时，Actor 会返回它的 ID。用户主动停止后，可以在后续消息里明确要求继续，Logox 会核对这条消息是否晚于停止记录。
+
 **恢复时的定义检查**：任务开始时会记下角色定义的指纹（档案文本的哈希和绑定的模型）；Automa 工人则记下系统提示（合约加项目规则）、授权和模型。用 `resumeTask` 恢复角色任务，或用 `continue` 续跑工人时，运行时拿它与当前定义比较；不同就照常恢复，但在被恢复任务的第一条消息和回执里各加一行 `Note: <名字>'s definition changed since this work started (prompt, model, grant); it continues under the current definition.`，括号里只列出变了的部分。没有存下指纹的旧记录不做比较。
 
 ### Automa：角色的并行工人

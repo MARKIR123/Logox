@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {ActorContext} from '../src/actors/ensemble.js';
 import {Tools, schemas, toolDefinitions} from '../src/tools/tools.js';
+import {validateToolCall} from '../src/tools/index.js';
 import {resolveRgPath} from '../src/tools/GrepTool/rg-path.js';
 import {getInteractionUI} from '../src/tools/ui-registry.js';
 import type {Interaction} from '../src/runtime/contracts.js';
@@ -33,6 +34,20 @@ function schemaOf(name: string) {
     required?: string[];
   };
 }
+
+test('invalid arguments give the model concrete fields, JSON syntax, and Shell timeout units', () => {
+  const error = (name: string, args: string) => {
+    const result = validateToolCall({id: 'invalid', name, arguments: args});
+    assert.equal(result.valid, false);
+    if (result.valid) assert.fail('Expected validation to refuse this call');
+    return result.error;
+  };
+  assert.match(error('Write', '{"file_path":"output.txt"}'), /content is missing.*Supply content as string/);
+  assert.match(error('Read', '{"file_path":"input.txt",}'), /complete JSON object.*no trailing comma/);
+  assert.match(error('Read', '{"file_path":"input.txt","offset":"10","unused":true}'), /offset.*wrong type.*number.*"unused".*Remove/s);
+  assert.match(error('Shell', '{"command":"npm test","timeout":600000}'), /timeout.*seconds.*600.*run_in_background.*ShellJob/);
+  assert.match(error('ShellJob', '{"id":"job-1","wait":90}'), /wait.*true.*"none".*"90s"/);
+});
 
 test('模型可见参数对齐 Claude Code，且不再暴露旧字段', () => {
   assert.deepEqual(schemaOf('Read').required, ['file_path']);

@@ -44,13 +44,13 @@ export function dispatchGraph<T extends GraphTask>(tasks: readonly T[], external
     const inCall: string[] = [], outside: string[] = [];
     for (const ref of task.after ?? []) {
       const target = byKey.get(ref);
-      if (target === index) throw new Error('A task cannot run after itself: ' + ref);
+      if (target === index) throw new Error(`A task cannot run after itself: ${ref}. Remove that value from its after list.`);
       if (target !== undefined) {if (!inCall.includes(keys[target]!)) inCall.push(keys[target]!); continue;}
       const state = external(ref);
       if (state === 'open') {if (!outside.includes(ref)) outside.push(ref); continue;}
       if (state === 'ended') continue;
       if (isActor(ref)) throw new Error(`\`after\` takes task ids, not actor names: "${ref}". Give the task to wait for an \`id\` and name that id, or use the activity id from an earlier receipt.`);
-      throw new Error('Unknown `after` reference (not a task id of this call or an activity id): ' + ref);
+      throw new Error(`Unknown \`after\` reference ${JSON.stringify(ref)}. Use a task's id or #position in this call, or an earlier activity ID from an Actor receipt.`);
     }
     return {inCall, outside};
   });
@@ -58,7 +58,7 @@ export function dispatchGraph<T extends GraphTask>(tasks: readonly T[], external
   const visiting = new Set<number>(), done = new Set<number>();
   const visit = (index: number) => {
     if (done.has(index)) return;
-    if (visiting.has(index)) throw new Error('Circular `after` dependency involving ' + keys[index]);
+    if (visiting.has(index)) throw new Error(`Circular \`after\` dependency involving ${keys[index]}. Remove an after link in the cycle so the first task can start.`);
     visiting.add(index);
     for (const key of edges[index]!.inCall) visit(byKey.get(key)!);
     visiting.delete(index); done.add(index);

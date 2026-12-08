@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {argumentFixes, invalidToolJson} from '../../tool-errors.js';
 
 /** The worker's structured exit. `parseFinish()` reads it leniently; the schema states the shape models are asked for. */
 export const finishSchema = z.strictObject({
@@ -36,9 +37,9 @@ function lenient(args: Record<string, unknown>): Record<string, unknown> {
 /** The parsed call, or the refusal text the worker reads (every issue with its field, then the instruction to retry). */
 export function parseFinish(raw: string): {readonly ok: true; readonly value: FinishArgs} | {readonly ok: false; readonly text: string} {
   let args: unknown;
-  try {args = JSON.parse(raw);} catch {return {ok: false, text: 'Finish refused: the arguments are not valid JSON. Send Finish again with complete arguments.'};}
+  try {args = JSON.parse(raw);} catch {return {ok: false, text: 'Finish refused: ' + invalidToolJson('Finish')};}
   if (args && typeof args === 'object' && !Array.isArray(args)) args = lenient(args as Record<string, unknown>);
   const parsed = finishSchema.safeParse(args);
   if (parsed.success) return {ok: true, value: parsed.data};
-  return {ok: false, text: 'Finish refused: ' + parsed.error.issues.map(issue => (issue.path.length ? issue.path.join('.') + ': ' : '') + issue.message).join('; ') + '. Fix the call and send Finish again.'};
+  return {ok: false, text: 'Finish refused: ' + argumentFixes('Finish', parsed.error.issues, args) + ' Send Finish again with those fields corrected.'};
 }

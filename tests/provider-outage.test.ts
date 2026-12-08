@@ -201,7 +201,7 @@ test('human input ends the outage wait immediately and takes the exhausted-recov
   } finally {await f.close();}
 });
 
-test('resumeTask works from a new root for a failure that was handed to the Director, but never after a user stop', {timeout: 8000}, async () => {
+test('resumeTask from a new root resumes a handed-off failure and refuses unverified or earlier human permission', {timeout: 8000}, async () => {
   const started = gate(), release = gate(); let director!: ActorContext;
   const f = await fixture(async (_prompt, context) => {
     if (context.ownerId === 'logox') {director = context; started.resolve(); await release.promise;} else context.say('Continued.');
@@ -214,9 +214,13 @@ test('resumeTask works from a new root for a failure that was handed to the Dire
     }
     for (const id of ['delivered', 'stopped']) await f.deliveries.enqueue({id: 'failure-' + id, ownerId: 'logox', source: 'techne', sourceActivityId: id,
       rootActivityId: 'earlier-root', kind: 'failure', inputKind: 'actor', text: 'Actor techne failed.', origin: {rootActivityId: 'earlier-root', recovery: {key: 'x', attempt: 1}}});
+    await f.journal.checkpoint('s', {activityId: 'later-stop', ownerId: 'techne', rootActivityId: 'earlier-root',
+      inputKind: 'director', source: 'logox', prompt: 'Stopped after the current human request', status: 'cancelled',
+      time: 1, stoppedAt: Date.now(), stopReason: 'cancelled_by_user'});
     const resume = (id: string) => f.services.execute({id: 'r-' + id, name: 'Actor', arguments: JSON.stringify({tasks: [{ownerId: 'techne', resumeTask: id, prompt: 'Continue'}]})}, director);
     assert.equal((await resume('unknown')).isError, true, 'a failure nobody handed over is still another root goal');
     assert.equal((await resume('stopped')).isError, true);
+    assert.match((await resume('later-stop')).text, /stopped by the user.*later human request/);
     const resumed = await resume('delivered');
     assert.equal(resumed.isError, false, resumed.text);
     release.resolve(); await human.done;

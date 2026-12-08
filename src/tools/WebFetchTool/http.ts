@@ -22,8 +22,8 @@ interface FetchNetwork {
 
 export function webUrl(raw: string): URL {
   const url = new URL(raw);
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Only HTTP and HTTPS URLs are supported');
-  if (url.username || url.password) throw new Error('A web URL cannot include credentials');
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Only HTTP and HTTPS URLs are supported. Set url to the HTTP or HTTPS page address, or use Read for a local file.');
+  if (url.username || url.password) throw new Error('A web URL cannot include credentials. Remove the username and password and use a public page or an approved tool for authenticated access.');
   url.hash = '';
   return url;
 }
@@ -90,7 +90,8 @@ export class WebFetchClient {
       const addresses = family ? [{address: host, family}] : await lookupUntil(this.transport, host, combined);
       combined.throwIfAborted();
       const isPrivate = addresses.some(address => !isPublicAddress(address.address));
-      if (!addresses.length || current.origin !== privateOrigin && isPrivate) {
+      if (!addresses.length) throw new Error('WebFetch found no address for the hostname. Check url or use WebSearch to find the site.');
+      if (current.origin !== privateOrigin && isPrivate) {
         throw new Error('Page could not be read: WebFetch requires an explicitly requested URL for local or private addresses. Use Shell or Playwright for local checks.');
       }
       if (isPrivate) cacheable = false;
@@ -98,19 +99,19 @@ export class WebFetchClient {
         if (REDIRECTS.has(response.status)) {
           await response.body?.cancel();
           const location = response.headers.get('location');
-          if (!location) throw new Error('Page could not be read: redirect without a location');
+          if (!location) throw new Error('Page could not be read: redirect without a location. Use WebSearch to find the current page address.');
           const target = webUrl(new URL(location, current).href);
           if (target.hostname !== current.hostname) throw new Error('Page redirected to another host. Review the new URL before requesting it: ' + target.href);
           return {target};
         }
         if (BLOCKED_STATUSES.has(response.status) || response.headers.get('cf-mitigated')?.toLowerCase() === 'challenge') {
           await response.body?.cancel();
-          throw new Error(`Page could not be read: HTTP ${response.status}, site blocked the request or requires verification`);
+          throw new Error(`Page could not be read: HTTP ${response.status}, site blocked the request or requires verification. Use a publicly accessible version or find another source with WebSearch.`);
         }
         const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
         if (response.ok && type && !type.startsWith('text/') && !['application/xhtml+xml', 'application/markdown', 'application/json', 'application/xml'].includes(type)) {
           await response.body?.cancel();
-          throw new Error('Page could not be read: unsupported content type ' + type);
+          throw new Error(`Page could not be read: unsupported content type ${type}. Use a page with a readable HTML, text, JSON, or XML version.`);
         }
         const raw = await replyBody(response, RESPONSE_BYTES);
         const html = type === 'text/html' || type === 'application/xhtml+xml' || !type && /<(?:!doctype\s+html|html\b)/i.test(raw.slice(0, 500));
@@ -124,7 +125,7 @@ export class WebFetchClient {
       aliases.push(key);
       current = step.target;
     }
-    throw new Error(`Page could not be read: more than ${REDIRECT_LIMIT} redirects from ${start.href}`);
+    throw new Error(`Page could not be read: more than ${REDIRECT_LIMIT} redirects from ${start.href}. Use WebSearch to find the canonical page address.`);
   }
 
   private forget(key: string) {

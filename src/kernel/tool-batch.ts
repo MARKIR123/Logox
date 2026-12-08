@@ -8,6 +8,7 @@ import {validateToolCall, formatToolValidationError, canonicalToolName, type Too
 import {extractDiscoveredToolNames, resolveToolLoad} from '../tools/discovery.js';
 import {loadToolsSchema} from '../tools/protocol/LoadToolsTool/LoadToolsTool.js';
 import {diagnoseToolError} from '../tools/diagnostics.js';
+import {invalidToolJson, PERMISSION_DENIED, toolArgumentsObject, toolUnavailable} from '../tools/tool-errors.js';
 import {toolProgressFingerprint} from './execution-recovery.js';
 import {isReadOnlyTool} from '../tools/catalog.js';
 import {normalizeToolInput} from '../tools/normalize.js';
@@ -101,7 +102,7 @@ async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly
     const eligible = current.pool?.some(item => item.definition.name.toLowerCase() === (canonical ?? call.name).toLowerCase()) ?? true;
     const callableNow = current.tools.some(tool => tool.name.toLowerCase() === (canonical ?? call.name).toLowerCase());
     if (!eligible || !callableNow) {
-      schemaErrors.set(call.id, {text: 'Tool is no longer available for this actor: ' + call.name});
+      schemaErrors.set(call.id, {text: toolUnavailable(call.name, current.tools.map(tool => tool.name), eligible)});
       continue;
     }
     const toolMatch = ready.base.tools.find(tool =>
@@ -109,7 +110,7 @@ async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly
       (canonical && canonicalToolName(tool.name) === canonical)
     );
     if (!toolMatch) {
-      schemaErrors.set(call.id, {text: 'Unknown tool: ' + call.name + '. Available tools: ' + ready.base.tools.map(t => t.name).join(', ')});
+      schemaErrors.set(call.id, {text: toolUnavailable(call.name, ready.base.tools.map(tool => tool.name))});
       continue;
     }
     const extra = options.extraTools?.find(tool =>
@@ -117,14 +118,17 @@ async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly
       (canonical && canonicalToolName(tool.name) === canonical)
     );
     try {
-      const args = normalizeToolInput(canonical ?? call.name, JSON.parse(call.arguments));
       if (extra) {
+        let decoded: unknown;
+        try {decoded = JSON.parse(call.arguments);} catch {schemaErrors.set(call.id, {text: invalidToolJson(call.name)}); continue;}
+        if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+          schemaErrors.set(call.id, {text: toolArgumentsObject(decoded)}); continue;
+        }
+        const args = normalizeToolInput(canonical ?? call.name, decoded);
         const check = z.fromJSONSchema(extra.parameters).safeParse(args);
         if (!check.success) {
-          const plain = formatToolValidationError(canonical ?? call.name, check.error.issues, args);
-          schemaErrors.set(call.id, plain
-            ? {text: plain, plain: true}
-            : {text: check.error.issues.map(i => `${i.path.join('.') || 'arguments'}: ${i.message}`).join('; ') + ' (argument validation failed)'});
+          const text = formatToolValidationError(canonical ?? call.name, check.error.issues, args) ?? check.error.message;
+          schemaErrors.set(call.id, {text, ...(canonical === 'Plan' ? {plain: true} : {})});
           continue;
         }
       } else {
@@ -183,9 +187,10 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
       const invalid = schemaErrors.get(call.id);
       if (invalid) {
         if (invalid.plain) return {text: invalid.text, isError: true, disposition: 'error'};
-        return {text: 'Parameter validation failed for tool `' + call.name + '`: ' + invalid.text + (voidBatch
-          ? '. To prevent partial side effects, the whole batch was not executed. Fix the arguments and reissue.'
-          : '. The other read-only calls in this batch ran; fix the arguments and reissue only this call.'), isError: true, disposition: 'error'};
+        const detail = invalid.text.startsWith('Parameter validation failed') ? invalid.text : 'Parameter validation failed for tool `' + call.name + '`: ' + invalid.text;
+        return {text: detail.replace(/\.*$/, '') + (voidBatch
+          ? '. To prevent partial side effects, the whole batch was not executed. Submit the corrected call and any other still-needed calls.'
+          : '. The other read-only calls in this batch ran. Fix the arguments and reissue only this call.'), isError: true, disposition: 'error'};
       }
       if (voidBatch) {
         const culprit = voidBatchCulprit(calls, schemaErrors);
@@ -206,7 +211,8 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
         ask: (input: Parameters<typeof context.ask>[0]) => waiting('Awaiting answer', () => context.ask(input))};
       if (canonical === 'LoadTools') {
         const result = resolveToolLoad(loadToolsSchema.parse(JSON.parse(call.arguments)), instruction.pool ?? [], extractDiscoveredToolNames(run.messages));
-        return {text: JSON.stringify(result), isError: false, discoveredTools: [...result.loaded, ...result.alreadyLoaded]};
+        const receipt = result.unavailable.length ? {...result, next: 'Use an offered tool or pass exact names from the current tool catalog in names.'} : result;
+        return {text: JSON.stringify(receipt), isError: false, discoveredTools: [...result.loaded, ...result.alreadyLoaded]};
       }
       const matchedExtra = options.extraTools?.find(tool =>
         tool.name.toLowerCase() === call.name.toLowerCase() ||
@@ -214,7 +220,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
       );
       if (matchedExtra && options.executeExtra) {
         if (!run.approvalHandled.has(call.name) && !run.approvalHandled.has(matchedExtra.name)) {
-          if (!await options.tools.authorizeExtension(call, toolContext)) return {text: 'Extension tool action was not permitted; find another approach.', isError: true, disposition: 'denied'};
+          if (!await options.tools.authorizeExtension(call, toolContext)) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
           toolContext.startTool();
         }
         return options.executeExtra(call, toolContext);

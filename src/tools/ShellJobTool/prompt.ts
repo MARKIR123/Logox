@@ -16,7 +16,7 @@ export function lastLines(output: string, count = 40, maxChars = 6000): string {
 }
 
 export function shellJobUnknownText(id: string): string {
-  return `No background job "${id}". It may have been forgotten some time after it ended, or the id is wrong; start a new one with Shell run_in_background if you still need it.`;
+  return `No background job "${id}" is tracked in this session. Copy id from the Shell receipt or use Read on its saved log if the job has ended. Start a new job with run_in_background: true only if the work still needs to run.`;
 }
 
 /** Longest command text a job notification quotes. */

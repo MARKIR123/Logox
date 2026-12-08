@@ -22,7 +22,7 @@ export function readablePage(html: string, url?: string): {text: string; title: 
   }
   const visible = (document.body?.textContent ?? '').replace(/\s+/g, ' ').trim();
   if (hasChallenge || visible.length < 1600 && WALL_TEXT.test(title + ' ' + visible) || app && !app.textContent?.trim() && visible.length < 160) {
-    throw new Error('Page could not be read: the site returned a challenge or requires JavaScript');
+    throw new Error('Page could not be read: the site returned a challenge or requires JavaScript. Use a publicly readable copy or find another source with WebSearch.');
   }
   for (const link of document.querySelectorAll('a[href]')) {
     const href = link.getAttribute('href') ?? '';

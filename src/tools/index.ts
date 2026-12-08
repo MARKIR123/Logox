@@ -19,6 +19,7 @@ import type {ToolCall, ToolDefinition, TurnUsage} from '../runtime/messages.js';
 import {Snapshots, bytesOrMissing} from './snapshots.js';
 import {projectDataDir} from '../config/project-data.js';
 import {DEFAULT_WEB_CONFIG} from '../config/config.js';
+import {argumentFixes, invalidToolJson, permissionDenied, toolArgumentsObject, toolUnavailable} from './tool-errors.js';
 
 import type {ToolRegistry} from './registry.js';
 import {pathArg, toolAliases, canonicalToolName, type ToolResult, type CanonicalToolName} from './types.js';
@@ -193,7 +194,7 @@ export const toolDefinitions: readonly ToolDefinition[] = (
 
 export function formatToolValidationError(tool: string, issues: readonly z.ZodIssue[], input?: unknown): string | undefined {
   if ((canonicalToolName(tool) ?? tool) === 'Plan') return formatPlanValidationError(issues, input);
-  return undefined;
+  return argumentFixes(canonicalToolName(tool) ?? tool, issues, input);
 }
 
 export function validateToolCall(call: ToolCall): {valid: true; data: unknown} | {valid: false; error: string; plain?: true} {
@@ -204,11 +205,11 @@ export function validateToolCall(call: ToolCall): {valid: true; data: unknown} |
   let args: unknown;
   try {
     args = JSON.parse(call.arguments);
-  } catch (e) {
-    return {valid: false, error: `Invalid JSON in tool arguments: ${e instanceof Error ? e.message : String(e)}`};
+  } catch {
+    return {valid: false, error: invalidToolJson(call.name)};
   }
-  if (!args || typeof args !== 'object') {
-    return {valid: false, error: `Tool arguments must be a JSON object, received ${typeof args}`};
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    return {valid: false, error: toolArgumentsObject(args)};
   }
   if ('archived_arguments' in args && typeof (args as any).archived_arguments === 'string') {
     const archivePath = (args as any).archived_arguments;
@@ -225,34 +226,11 @@ export function validateToolCall(call: ToolCall): {valid: true; data: unknown} |
   const normalized = toolName === 'Automa' ? normalizeAutomaInput(args) : normalizeToolInput(toolName, args);
   const result = schemas[toolName].safeParse(normalized);
   if (result.success) return {valid: true, data: result.data};
-  const plain = formatToolValidationError(toolName, result.error.issues, normalized);
-  if (plain) return {valid: false, error: plain, plain: true};
-
-  const missingParams = result.error.issues
-    .filter((issue: z.ZodIssue) => issue.code === 'invalid_type' && (issue.message.includes('required') || (issue as unknown as {received?: string}).received === 'undefined'))
-    .map((issue: z.ZodIssue) => issue.path.join('.') || 'root');
-
-  const unrecognizedKeys = result.error.issues
-    .filter((issue: z.ZodIssue) => issue.code === 'unrecognized_keys')
-    .flatMap((issue: z.ZodIssue) => (issue as unknown as {keys: string[]}).keys);
-
-  const issuesList = result.error.issues.map((issue: z.ZodIssue) => {
-    const field = issue.path.join('.') || 'parameter';
-    return `${field}: ${issue.message}`;
-  });
-
-  const parts: string[] = [];
-  if (missingParams.length > 0) {
-    parts.push(`The required parameter(s) ${missingParams.map((p: string) => `\`${p}\``).join(', ')} is missing`);
-  }
-  if (unrecognizedKeys.length > 0) {
-    parts.push(`Unexpected parameter(s) ${unrecognizedKeys.map((k: string) => `\`${k}\``).join(', ')} provided`);
-  }
-  parts.push(`Details: ${issuesList.join('; ')}`);
-
+  const fix = formatToolValidationError(toolName, result.error.issues, normalized);
+  if (toolName === 'Plan' && fix) return {valid: false, error: fix, plain: true};
   return {
     valid: false,
-    error: `Parameter validation failed for tool \`${call.name}\`: ${parts.join('. ')}.`,
+    error: `Parameter validation failed for tool \`${call.name}\`: ${fix}`,
   };
 }
 
@@ -336,8 +314,6 @@ async function fileVersion(path: string): Promise<string> {
 }
 
 /** Static denial text for the model; the user's note, when given, is appended verbatim as their stated reason. */
-const DENIED = 'Operation denied. Please respect this decision and pursue alternative approaches without repeating the same action.';
-const deniedText = (note?: string) => note ? DENIED + ' The user said why: "' + note + '"' : DENIED;
 interface WebEnvironment {
   available(context: ActorContext): Promise<boolean>;
   search(context: ActorContext): Promise<WebSearchOptions>;
@@ -582,7 +558,7 @@ export class Tools {
   /** The single Automa entry: every worker tool call re-enters `execute()` under the principal's identity. */
   private async runAutoma(args: AutomaArgs, context: ActorContext, inputNotes: readonly string[] = [], call?: ToolCall): Promise<ToolResult> {
     const environment = this.automaFor(context.sessionId);
-    if (!environment) return {text: 'Automa requires a model provider, and none is configured.', isError: true};
+    if (!environment) return {text: 'Automa requires a model provider, and none is configured. Continue with the available tools or ask the user to configure a model.', isError: true};
     const refuse = (text: string): ToolResult => ({text, isError: true, disposition: 'denied'});
     if (args.wait) return args.jobs?.length || args.release?.length ? refuse(WAIT_ALONE) : this.waitForBackground(args.wait, context);
     // Awaited before the one-dispatch check: from that check to `starting.add()` nothing may yield, or two calls of one actor would both pass.
@@ -880,6 +856,7 @@ export class Tools {
   }
 
   async execute(call: ToolCall, context: ActorContext): Promise<ToolResult> {
+    let normalizedInput: unknown;
     try {
       context.signal.throwIfAborted();
       const canonical = canonicalToolName(call.name);
@@ -891,15 +868,17 @@ export class Tools {
         // A fork sends its dispatcher's whole tool list (extension tools included); the ones only the dispatcher's kernel runs are answered, not thrown.
         return {text: `Tool \`${call.name}\` is not available to a fork. Available: ${grantTools(context.via.grant).join(', ')}.`, isError: true, disposition: 'denied'};
       }
-      if (!canonical || !Object.hasOwn(schemas, canonical)) throw new Error('Unknown tool: ' + call.name);
+      if (!canonical || !Object.hasOwn(schemas, canonical)) throw new Error('Unknown tool: ' + call.name + '. Use a tool from the current tool list.');
       const registry = this.registryFor(context.sessionId);
       if (registry && !registry.getToolsForActor(context.ownerId).some(tool => tool.name === canonical)) {
-        return {text: 'Tool is unavailable for this actor: ' + canonical, isError: true, disposition: 'denied'};
+        return {text: toolUnavailable(canonical, registry.getToolsForActor(context.ownerId).filter(tool => tool.name !== canonical).map(tool => tool.name)), isError: true, disposition: 'denied'};
       }
       const name = canonical as ToolName;
-      const raw: unknown = JSON.parse(call.arguments);
+      let raw: unknown;
+      try {raw = JSON.parse(call.arguments);} catch {throw new Error(invalidToolJson(name));}
       const automaNotes: string[] = [];
-      const parsed = schemas[name].parse(name === 'Automa' ? normalizeAutomaInput(raw, automaNotes) : normalizeToolInput(name, raw));
+      normalizedInput = name === 'Automa' ? normalizeAutomaInput(raw, automaNotes) : normalizeToolInput(name, raw);
+      const parsed = schemas[name].parse(normalizedInput);
 
       if (context.via) {
         const denial = await this.workerDenial(name, parsed, context);
@@ -908,16 +887,18 @@ export class Tools {
 
       if (name === 'AskUserQuestion') {
         const args = schemas.AskUserQuestion.parse(parsed);
-        if (!await this.permissionGuard(context).authorize({tool: 'ask_user', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context)) {
-          return {text: 'Question denied by permission rules.', isError: true, disposition: 'denied'};
+        const access = await this.permissionGuard(context).authorizeDetailed({tool: 'ask_user', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
+        if (!access.allowed) {
+          return {text: permissionDenied(access.note, access.reason), isError: true, disposition: 'denied'};
         }
         return executeAskUserQuestion(args, context);
       }
 
       if (name === 'WebFetch') {
         const args = schemas.WebFetch.parse(parsed);
-        if (!await this.permissionGuard(context).authorize({tool: 'web_fetch', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context)) {
-          return {text: 'Operation denied. Please respect this decision and pursue alternative approaches without repeating the same action.', isError: true, disposition: 'denied'};
+        const access = await this.permissionGuard(context).authorizeDetailed({tool: 'web_fetch', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
+        if (!access.allowed) {
+          return {text: permissionDenied(access.note, access.reason), isError: true, disposition: 'denied'};
         }
         context.startTool?.();
         const web = this.web.get(context.sessionId), url = webUrl(args.url);
@@ -929,8 +910,9 @@ export class Tools {
 
       if (name === 'WebSearch') {
         const args = schemas.WebSearch.parse(parsed);
-        if (!await this.permissionGuard(context).authorize({tool: 'web_search', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context)) {
-          return {text: 'Search denied by permission rules.', isError: true, disposition: 'denied'};
+        const access = await this.permissionGuard(context).authorizeDetailed({tool: 'web_search', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
+        if (!access.allowed) {
+          return {text: permissionDenied(access.note, access.reason), isError: true, disposition: 'denied'};
         }
         const web = this.web.get(context.sessionId);
         context.startTool?.();
@@ -939,8 +921,9 @@ export class Tools {
 
       if (name === 'Automa') {
         const args = schemas.Automa.parse(normalizeAutomaInput(parsed));
-        if (!await this.permissionGuard(context).authorize({tool: 'automa', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context)) {
-          return {text: 'Operation denied. Please respect this decision and pursue alternative approaches without repeating the same action.', isError: true, disposition: 'denied'};
+        const access = await this.permissionGuard(context).authorizeDetailed({tool: 'automa', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
+        if (!access.allowed) {
+          return {text: permissionDenied(access.note, access.reason), isError: true, disposition: 'denied'};
         }
         context.startTool?.();
         return await this.runAutoma(args, context, automaNotes, call);
@@ -1036,7 +1019,7 @@ export class Tools {
       let policy: string;
       do {
         const verdict = await guard.authorizeDetailed(target, permissionArgs, context);
-        if (!verdict.allowed) return {text: deniedText(verdict.note), isError: true, disposition: 'denied'};
+        if (!verdict.allowed) return {text: permissionDenied(verdict.note, verdict.reason), isError: true, disposition: 'denied'};
         policy = guard.policy(context.sessionId);
         context.signal.throwIfAborted();
         for (const item of shellPaths) {
@@ -1096,7 +1079,7 @@ export class Tools {
         text: context.signal.aborted
           ? TOOL_CANCELLED_TEXT
           : error instanceof z.ZodError
-          ? 'Invalid tool arguments: ' + error.issues.map(issue => issue.path.join('.') + ' ' + issue.message).join('; ')
+          ? 'Invalid tool arguments: ' + argumentFixes(canonicalToolName(call.name) ?? call.name, error.issues, normalizedInput)
           : error instanceof Error
           ? error.message
           : String(error),

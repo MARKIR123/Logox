@@ -108,6 +108,7 @@ export class DeliveryQueue {
         const modelText = human ? steeredModelText(text) : text;
         const images = human ? await loadReferencedImages(text, this.pastedImages) : undefined;
         await this.history.append({version: 1, sessionId: this.sessionId, ownerId, activityId, source, inputKind: kind,
+          ...(human ? {time: first.time} : {}),
           role: 'user', text: modelText, message: images ? {role: 'user', text: modelText, images} : {role: 'user', text: modelText}, deliveryIds: group.map(item => item.id)});
         messages.push(inputMessage(modelText, {ownerId, source, inputKind: kind}, images));
       }

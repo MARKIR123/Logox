@@ -101,16 +101,16 @@ export class PermissionGuard {
     return (await this.authorizeDetailed(target, args, context)).allowed;
   }
   /** Like `authorize`, and also returns the note the user gave when denying, for the model. */
-  async authorizeDetailed(target: PermissionTarget, args: Arguments, context: ActorContext): Promise<{allowed: boolean; note?: string}> {
+  async authorizeDetailed(target: PermissionTarget, args: Arguments, context: ActorContext): Promise<{allowed: boolean; note?: string; reason?: string}> {
     const key = this.fingerprint(context, target, args);
     let counted = false;
-    const deny = (note?: string) => ({allowed: false, ...note ? {note} : {}});
+    const deny = (reason: string, note?: string) => ({allowed: false, reason, ...(note ? {note} : {})});
     for (;;) {
       context.signal.throwIfAborted();
       let policy = this.policy(context.sessionId);
       const evaluation = this.engine.evaluate(target, context.sessionId);
-      if (evaluation.decision === 'deny') {this.record(context, target, 'deny', 'rule', evaluation.reason); return deny();}
-      if (this.denied.has(key)) {this.record(context, target, 'deny', 'user', 'The user already denied this operation and authorization is unchanged; find another approach.'); return deny(this.denied.get(key));}
+      if (evaluation.decision === 'deny') {this.record(context, target, 'deny', 'rule', evaluation.reason); return deny(evaluation.reason);}
+      if (this.denied.has(key)) {this.record(context, target, 'deny', 'user', 'The user already denied this operation and authorization is unchanged.'); return deny('The user previously denied this action and permissions have not changed.', this.denied.get(key));}
       if (evaluation.decision === 'allow') {this.record(context, target, 'allow', 'rule', evaluation.reason); return {allowed: true};}
       if (!counted) {counted = true; this.approvals++;}
       let reason = evaluation.reason, source: PermissionRecord['source'] = 'rule';
@@ -131,11 +131,11 @@ export class PermissionGuard {
             ]}]});
           context.signal.throwIfAborted();
           if (policy !== this.policy(context.sessionId)) continue;
-          if (outcome.status !== 'answered' || outcome.response.kind !== 'question') return deny();
+          if (outcome.status !== 'answered' || outcome.response.kind !== 'question') return deny('The approval model did not return a verdict and the user did not approve a retry.');
           const answer = outcome.response.answers.retry;
-          if (answer?.type !== 'option') return deny();
+          if (answer?.type !== 'option') return deny('No approval option was selected.');
           if (answer.optionId === 'default' || answer.optionId === 'creative') await this.engine.setMode(answer.optionId);
-          else if (answer.optionId !== 'retry') return deny();
+          else if (answer.optionId !== 'retry') return deny('The requested approval option is no longer available.');
           continue;
         }
         reason = verdict.reason; source = 'model';
@@ -161,7 +161,7 @@ export class PermissionGuard {
       if (answer.decision === 'deny') {
         const note = answer.note?.replace(/\s+/g, ' ').trim() || undefined;
         this.denied.set(key, note); if (this.denied.size > 1000) this.denied.delete(this.denied.keys().next().value!);
-        this.record(context, target, 'deny', 'user', 'User denied: ' + reason + (note ? ' · "' + note + '"' : '')); return deny(note);
+        this.record(context, target, 'deny', 'user', 'User denied: ' + reason + (note ? ' · "' + note + '"' : '')); return deny('The approval request was denied.', note);
       }
       this.record(context, target, 'allow', 'user', (granted ? 'Allowed' : 'Allowed once') + ': ' + reason + granted); return {allowed: true};
     }

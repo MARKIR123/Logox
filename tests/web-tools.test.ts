@@ -277,7 +277,7 @@ test('the available WebSearch is registered and obeys the session permission rul
       await app.submit('Find official docs');
       await waitForSnapshot(app.store, snapshot => snapshot.activities.some(activity => activity.status === 'completed'));
       assert.ok(calls[0]?.tools.some(tool => tool.name === 'WebSearch'));
-      assert.match(calls[1]?.messages.find(message => message.role === 'tool')?.text ?? '', /Search denied by permission rules/);
+      assert.match(calls[1]?.messages.find(message => message.role === 'tool')?.text ?? '', /Operation denied.*approved alternative/s);
       assert.equal(networkCalls, 0);
     } finally {await app.close();}
   } finally {await cleanScratchpadDir(cwd, 's'); await rm(cwd, {recursive: true, force: true});}

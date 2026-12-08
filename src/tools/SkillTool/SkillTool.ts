@@ -64,12 +64,12 @@ async function load(name: string, actorId: string, library: SkillLibrary, used: 
   let skill = visible.find(item => item.name === wanted), restored = false;
   if (!skill && library.restore && library.archived?.(actorId).some(item => item.name === wanted)) {
     try {skill = await library.restore(wanted); restored = true;}
-    catch (error) {return {text: `Could not restore archived skill ${wanted}: ${error instanceof Error ? error.message : 'restore failed'}`, isError: true};}
+    catch (error) {return {text: `Could not restore archived skill ${wanted}: ${error instanceof Error ? error.message : 'restore failed'}. Use Skill search to find an active alternative, or tell the user the named skill could not be restored.`, isError: true};}
   }
   if (!skill) return {text: skillLoadUnknown(name, closest(name.trim(), visible)), isError: true};
   let text: string;
   try {text = await readFile(skill.path, 'utf8');}
-  catch (error) {return {text: `Could not read skill ${skill.name} (${skill.path}): ${error instanceof Error ? error.message : 'read failed'}`, isError: true};}
+  catch (error) {return {text: `Could not read skill ${skill.name} (${skill.path}): ${error instanceof Error ? error.message : 'read failed'}. Use Skill search to check its current path, or ask the user to restore access.`, isError: true};}
   try {used(skill.path);} catch {}
   return {text: `Skill ${skill.name} (${skill.path})${restored ? '\n' + 'Restored from the archive.' : ''}\n\n${stripFrontmatter(text)}`, isError: false};
 }

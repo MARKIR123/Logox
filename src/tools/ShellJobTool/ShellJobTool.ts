@@ -16,7 +16,7 @@ export const shellJobSchema = z.strictObject({
   id: z.string().min(1).describe('The job id returned by Shell, such as "job-1"'),
   stop: z.boolean().optional().describe('Kill the job and its child processes, then return the output it still held'),
   wait: z.union([z.literal(true), z.string().trim().refine(value => value === 'none' || durationMs(value) > 0, 'Use "none" or a positive duration, e.g. "90s" or "10m"')]).optional().describe(SHELL_JOB_WAIT_DESCRIPTION),
-}).refine(args => !args.stop || args.wait === undefined, {path: ['wait'], message: 'Cannot wait and stop in the same call'});
+}).refine(args => !args.stop || args.wait === undefined, {path: ['wait'], message: 'Cannot wait and stop in the same call. Omit wait to stop, or omit stop to watch the job finish'});
 
 export type ShellJobArgs = z.infer<typeof shellJobSchema>;
 

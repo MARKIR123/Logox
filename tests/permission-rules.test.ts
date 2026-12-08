@@ -258,9 +258,13 @@ test('审批守卫：会话/项目授权按建议前缀创建规则，之后同�
     assert.deepEqual(f.engine.snapshot().map(rule => rule.scope + ':' + rule.pattern), ['session:npm ci', 'project:node']);
     assert.match(await readFile(join(f.cwd, '.logox', 'permissions.json'), 'utf8'), /"pattern": "node"/);
     const denied = await guard.authorizeDetailed(shell('make deploy-prod'), {command: 'make deploy-prod'}, a.context);
-    assert.deepEqual(denied, {allowed: false, note: '请先 跑测试'});
+    assert.equal(denied.allowed, false);
+    assert.equal(denied.note, '请先 跑测试');
+    assert.match(denied.reason ?? '', /approval request was denied/);
     const repeat = await guard.authorizeDetailed(shell('make deploy-prod'), {command: 'make deploy-prod'}, a.context);
-    assert.deepEqual(repeat, {allowed: false, note: '请先 跑测试'}, '重复操作直接带回同一说明');
+    assert.equal(repeat.allowed, false);
+    assert.equal(repeat.note, denied.note, '重复操作直接带回同一说明');
+    assert.match(repeat.reason ?? '', /previously denied.*permissions have not changed/);
     assert.equal(a.prompts.length, 3);
     const stats = guard.stats();
     assert.equal(stats.asked, 3); assert.equal(stats.approvals, 3); assert.equal(stats.reviewed, 0);

@@ -381,6 +381,102 @@ test('continuation can reference its finished batch without resuming unrelated b
   } finally {await f.close();}
 });
 
+test('a failed continuation releases its source for another dispatch', {timeout: 5000}, async () => {
+  let original = '', runs = 0;
+  const results: boolean[] = [];
+  const f = await fixture(async (prompt, context, services) => {
+    if (context.ownerId === 'kalon') {
+      if (++runs === 1) original = context.activityId;
+      if (runs < 3) throw providerTimeout();
+    } else if (prompt === 'Start') {
+      await services.execute(call([{ownerId: 'kalon', prompt: 'Original work'}]), context);
+    } else if (context.recovery?.actorTask) {
+      const result = await services.execute({id: 'resume', name: 'Actor', arguments: JSON.stringify({tasks: [
+        {ownerId: 'kalon', resumeTask: original, prompt: 'Continue the original work'},
+      ]})}, context);
+      results.push(result.isError);
+    }
+    context.say('Finished');
+  });
+  try {
+    await f.ensemble.dispatch('logox', 'Start', 'direct').done;
+    await idle(f.ensemble);
+    assert.deepEqual(results, [false, false]);
+    const tasks = (await f.journal.tasks('s')).filter(task => task.ownerId === 'kalon');
+    assert.deepEqual(tasks.map(task => task.status), ['failed', 'failed', 'completed']);
+    assert.equal(tasks[2]?.resumeTaskId, original);
+  } finally {await f.close();}
+});
+
+for (const stop of ['user', 'director_cancel'] as const) test(`a continuation stopped by ${stop} requires later human input before either activity ID can resume`, {timeout: 8000}, async () => {
+  const started = barrier();
+  let original = '', originalBatch = '', continuation = '', runs = 0;
+  const results = new Map<string, Awaited<ReturnType<ActorServices['execute']>>>();
+  const f = await fixture(async (prompt, context, services) => {
+    if (context.ownerId === 'kalon') {
+      if (++runs === 1) {
+        original = context.activityId;
+        originalBatch = context.batchId!;
+        throw providerTimeout();
+      }
+      if (runs === 2) {
+        continuation = context.activityId;
+        started.resolve();
+        await new Promise<void>(resolve => context.signal.addEventListener('abort', () => resolve(), {once: true}));
+        context.signal.throwIfAborted();
+      }
+    } else {
+      const resume = (source: string) => ({ownerId: 'kalon', resumeTask: source, prompt: 'Continue the original work'});
+      const dispatch = async (key: string, args: object) => {
+        results.set(key, await services.execute({id: key, name: 'Actor', arguments: JSON.stringify(args)}, context));
+      };
+      if (prompt === 'Start') await services.execute(call([{ownerId: 'kalon', prompt: 'Original work'}]), context);
+      else if (prompt === 'Automatic retry') {
+        await dispatch('automatic-original', {tasks: [resume(original)]});
+        await dispatch('automatic-continuation', {tasks: [resume(continuation)]});
+      } else if (prompt === 'Please resume the stopped work') {
+        await dispatch('ended-batch', {tasks: [], resumeBatch: originalBatch});
+        await dispatch('human', {tasks: [resume(continuation)]});
+      } else if (prompt === 'Check the work again') {
+        await dispatch('completed', {tasks: [resume(original)]});
+      } else if (context.recovery?.actorTask) {
+        await dispatch('first', {tasks: [resume(original)]});
+        await dispatch('queued', {tasks: [resume(original)]});
+      }
+    }
+    context.say('Finished');
+  });
+  try {
+    await f.ensemble.dispatch('logox', 'Start', 'direct').done;
+    await started.promise;
+    assert.equal(results.get('first')?.isError, false);
+    assert.match(results.get('queued')?.text ?? '', /has a queued continuation .*ReadActor/);
+    if (stop === 'user') f.services.stopActor(continuation);
+    f.ensemble.cancel(continuation, stop);
+    await idle(f.ensemble);
+    const stopped = (await f.journal.tasks('s')).find(task => task.activityId === continuation);
+    assert.equal(stopped?.stopReason, stop === 'user' ? 'cancelled_by_user' : 'cancelled_by_director');
+    assert.ok(stopped?.stoppedAt);
+    await f.ensemble.dispatch('logox', 'Automatic retry', 'techne', {inputKind: 'actor'}).done;
+    for (const key of ['automatic-original', 'automatic-continuation']) {
+      assert.equal(results.get(key)?.isError, true);
+      assert.match(results.get(key)?.text ?? '', /stopped by the (?:user|Director).*later human request.*resumeTask/);
+    }
+    // The gate compares journal timestamps, which have millisecond resolution.
+    await waitFor(Date.now, now => now > stopped.stoppedAt!);
+    const human = f.ensemble.dispatch('logox', 'Please resume the stopped work', 'direct');
+    f.services.resumeDirector(human.activityId);
+    await human.done;
+    await idle(f.ensemble);
+    assert.equal(results.get('human')?.isError, false, results.get('human')?.text);
+    assert.match(results.get('ended-batch')?.text ?? '', /ended.*kalon.*failed/s);
+    assert.ok(results.get('ended-batch')?.text.includes(original));
+    await f.ensemble.dispatch('logox', 'Check the work again', 'direct').done;
+    assert.match(results.get('completed')?.text ?? '', /has a completed continuation .*ReadActor/);
+    assert.equal(runs, 3);
+  } finally {await f.close();}
+});
+
 test('continuation rejects unrelated roots and mismatched Actors', {timeout: 5000}, async () => {
   let original = '';
   const f = await fixture(async (prompt, context, services) => {

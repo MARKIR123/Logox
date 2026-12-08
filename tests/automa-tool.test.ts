@@ -563,7 +563,7 @@ test('Continuing: every finished worker keeps an id, continue resumes with conte
     // A released id is closed: continuing it is refused with the fix, and nothing runs.
     const gone = await tools.execute(dispatch({jobs: [{title: 'Again', brief: 'More', continue: id}]}), principal());
     assert.equal(gone.isError, true, gone.text);
-    assert.equal(gone.text, `Worker ${id} is closed or unknown; dispatch a new job.`);
+    assert.match(gone.text, /is closed or unknown.*omit jobs\[\]\.continue/);
   } finally {await done();}
 });
 
@@ -586,7 +586,7 @@ test('Continuing boundaries: fixed grant, no cap, owner only, one per call, clos
     assert.match(both.text, new RegExp(`<automa-result id="${k}" `));
     const stolen = await run({jobs: [{title: 'x', brief: 'N third', continue: k}]}, principal(undefined, {ownerId: 'kalon', activityId: 'k'}));
     assert.equal(stolen.isError, true);
-    assert.equal(stolen.text, `Worker ${k} is closed or unknown; dispatch a new job.`);
+    assert.match(stolen.text, /is closed or unknown.*omit jobs\[\]\.continue/);
     const stolenRelease = await run({release: [k]}, principal(undefined, {ownerId: 'kalon', activityId: 'k'}));
     assert.equal(stolenRelease.isError, false);
     assert.match(stolenRelease.text, /Release ignored.*not a live worker/);
@@ -597,7 +597,7 @@ test('Continuing boundaries: fixed grant, no cap, owner only, one per call, clos
     assert.doesNotMatch(junk.text, /"none"|"n\/a"/);
     const junkContinue = await run({jobs: [{brief: 'N fourth', continue: 'wdeadbeef'}, {brief: 'N fifth', continue: 'new'}]});
     assert.equal(junkContinue.isError, true, junkContinue.text);
-    assert.equal(junkContinue.text, 'Worker wdeadbeef is closed or unknown; dispatch a new job.');
+    assert.match(junkContinue.text, /Worker wdeadbeef is closed or unknown.*omit jobs\[\]\.continue/);
     // A release ends it now, in the same call as new work.
     const swap = await run({release: [l], jobs: [job('M')]});
     assert.match(swap.text, /released T2/);
@@ -605,7 +605,7 @@ test('Continuing boundaries: fixed grant, no cap, owner only, one per call, clos
     // The next task of the same actor finds nothing: workers end with their task.
     const next = principal(undefined, {activityId: 'next-task'});
     const later = await run({jobs: [{title: 'x', brief: 'N sixth', continue: k}]}, next);
-    assert.equal(later.text, `Worker ${k} is closed or unknown; dispatch a new job.`);
+    assert.match(later.text, /is closed or unknown.*omit jobs\[\]\.continue/);
     assert.ok(await idOf('N', next));
   } finally {await done();}
 });

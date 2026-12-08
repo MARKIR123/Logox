@@ -39,6 +39,7 @@ const branchSchema = z.strictObject({version: z.literal(1), id: z.string().regex
   hidden: z.record(z.string(), z.array(z.number().int().nonnegative())), excludedTasks: z.array(z.string()).default([])});
 const taskSchema = z.strictObject({activityId: z.string(), ownerId: z.string(), prompt: z.string(), source: z.string(),
   status: z.enum(['queued', 'running', 'waiting_input', 'paused', 'completed', 'failed', 'cancelled']), time: z.number(),
+  stoppedAt: z.number().optional(),
   ...taskOriginSchema.shape,
   progress: taskProgressSchema.optional(),
   handoff: deliverySchema.optional(),

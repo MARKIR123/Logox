@@ -120,6 +120,8 @@ export interface TaskHandle {readonly activityId: string; readonly done: Promise
 interface Task<Id extends string> {ownerId: Id; prompt: string}
 interface QueuedTask<Id extends string> extends Task<Id> {
   activityId: string; source: string; origin: TaskOrigin; controller: AbortController;
+  receivedAt: number;
+  stoppedAt?: number;
   ready: Promise<void>; done: Promise<void>; resolve(): void; stopReason?: StopReason; stopDetail?: string;
   /** How the task ended, set once when it settles; written to the checkpoint and the activity. */
   stop?: StopReasonCode; diagnostic?: string;
@@ -201,7 +203,7 @@ export class EnsembleRuntime<Id extends string> {
     this.controllers.set(activityId, controller);
     let resolve!: () => void;
     const done = new Promise<void>(finish => {resolve = finish;});
-    const task: QueuedTask<Id> = {ownerId, prompt, activityId, source, origin, controller, resolve, done, ready: Promise.resolve()};
+    const task: QueuedTask<Id> = {ownerId, prompt, activityId, source, origin, controller, resolve, done, receivedAt: Date.now(), ready: Promise.resolve()};
     // A restored paused task remains idle while its checkpoint is flushed.
     const status = this.store.activities.get(this.sessionId, activityId)?.status;
     task.ready = this.trackWrite(prepare(task), status !== 'paused');
@@ -283,7 +285,7 @@ export class EnsembleRuntime<Id extends string> {
     const fullText = human ? message : `[Message from ${source}${summary ? ' · ' + summary : ''}]\n${message}`;
     const write = this.trackWrite((async () => {
       await this.deliveries.enqueue({ownerId: targetOwnerId, targetActivityId: active.activityId,
-        source, kind, inputKind: input, text: fullText});
+        source, kind, inputKind: input, text: fullText, time: Date.now()});
       this.store.message(this.sessionId, targetOwnerId as Id, 'user', fullText, {
         activityId: active.activityId, source, inputKind: input,
       });
@@ -337,6 +339,7 @@ export class EnsembleRuntime<Id extends string> {
     const task = this.tasks.get(activityId);
     if (!task) return false;
     if (['completed', 'failed', 'cancelled'].includes(this.store.activities.get(this.sessionId, activityId)?.status ?? '')) return false;
+    if (reason === 'user' || reason === 'director_cancel') task.stoppedAt ??= Date.now();
     task.stopReason = reason;
     if (detail) task.stopDetail = detail;
     this.store.activities.update(this.sessionId, activityId, {stopReason: reason});
@@ -427,8 +430,10 @@ export class EnsembleRuntime<Id extends string> {
       ...(origin.inputKind ? {inputKind: origin.inputKind} : {}), ...(origin.authorization ? {authorization: [...origin.authorization]} : {})};
   }
   private checkpoint(task: QueuedTask<Id>, status: 'queued' | 'paused' | 'running' | 'waiting_input' | RoundStatus, error?: string): Promise<void> {
+    const time = Date.now();
     return this.history.checkpoint?.(this.sessionId, {activityId: task.activityId, ownerId: task.ownerId, prompt: task.prompt, source: task.source,
-      ...this.identityOrigin(task.origin), ...(task.stop ?? task.stopReason ? {stopReason: (task.stop ?? task.stopReason)!} : {}), ...(task.diagnostic ? {diagnostic: task.diagnostic} : {}), status, time: Date.now(),
+      ...this.identityOrigin(task.origin), ...(task.stop ?? task.stopReason ? {stopReason: (task.stop ?? task.stopReason)!} : {}), ...(task.diagnostic ? {diagnostic: task.diagnostic} : {}), status, time,
+      ...(status === 'cancelled' && task.stoppedAt !== undefined ? {stoppedAt: task.stoppedAt} : {}),
       ...(task.progress ? {progress: task.progress} : {}),
       ...(error ? {error: error.slice(0, 2048)} : {})}) ?? Promise.resolve();
   }
@@ -607,7 +612,9 @@ export class EnsembleRuntime<Id extends string> {
       const keepLast = opensRound && !isDirector(ownerId) && !!await this.sameRootRound(ownerId, origin);
       // Human input keeps the images it references (`[image: <path>]`) on the ledger, so resume and later requests send them again.
       const promptImages = origin.inputKind === 'human' ? await loadReferencedImages(prompt, this.deliveries.pastedImages) : undefined;
-      await this.history.append({version: 1, ...identity, source, inputKind: origin.inputKind ?? 'unknown', role: 'user', text: prompt, message: promptImages ? {role: 'user', text: prompt, images: promptImages} : {role: 'user', text: prompt}, ...(joined ? {roundId: joined} : {})});
+      await this.history.append({version: 1, ...identity, source, inputKind: origin.inputKind ?? 'unknown',
+        ...(origin.inputKind === 'human' ? {time: task.receivedAt} : {}),
+        role: 'user', text: prompt, message: promptImages ? {role: 'user', text: prompt, images: promptImages} : {role: 'user', text: prompt}, ...(joined ? {roundId: joined} : {})});
       signal.throwIfAborted();
       const authorization = [...origin.authorization ?? [], ...entries.filter(entry => entry.role === 'user' && inputKind(entry) === 'human').map(entry => entry.text),
         ...(origin.inputKind === 'human' ? [prompt] : [])].slice(-8);

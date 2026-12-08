@@ -55,10 +55,10 @@ export async function executeWrite(
       if (error.code === 'ENOENT') return 0;
       throw error;
     });
-    if (size > 32 * 1024 * 1024) throw new Error('File exceeds 32 MiB, use search to narrow scope');
+    if (size > 32 * 1024 * 1024) throw new Error('File exceeds 32 MiB. Use Grep to find the section you need and use a file-specific tool for changes.');
 
     const before = await bytesOrMissing(canonicalPath);
-    if (before && before.length > 32 * 1024 * 1024) throw new Error('File exceeds 32 MiB');
+    if (before && before.length > 32 * 1024 * 1024) throw new Error('File exceeds 32 MiB. Use Grep to find the section you need and use a file-specific tool for changes.');
     const peer = snapshots.stalePeerWriter(canonicalPath, before, ownerId, sessionId);
     if (peer) {
       throw new Error(`File was modified by ${peer} since your last read. Please Read the latest file content (or use Edit for targeted changes) before overwriting.`);
@@ -72,7 +72,7 @@ export async function executeWrite(
     let encoding: TextEncoding = 'utf8', bom = false;
     if (before) try {({encoding, bom} = decodeText(before));} catch {/* binary or unknown: replaced as UTF-8 */}
     const after = encoding === 'utf8' && !bom ? Buffer.from(args.content) : encodeText(args.content, encoding, bom);
-    if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB');
+    if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB. Split the output into smaller files or use a file-specific generator.');
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);
     recordWrite(canonicalPath, args.content, before);

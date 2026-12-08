@@ -2,7 +2,26 @@ export const ACTOR_TOOL_NAME = 'Actor';
 
 export const ACTOR_DESCRIPTION =
   'Dispatch work to persistent ensemble companions (Techne, Kalon, Aletheia or custom actors). Each task takes a short `title` and a concise colleague `prompt`. `owns` lists the paths the task may change, and two tasks that may run at the same time cannot own the same path; `acceptance` lists the checks that define done, and comes back to you beside the report. Tasks without `after` run in parallel. When a task genuinely depends on another task\'s output, give that task an `id` and set `after` to it (or to the activity id of an earlier task): the runtime starts it only when that work has ended and hands it the report; you are woken once, when all of it has ended. ' +
-  '`resumeTask` continues a failed or restart-interrupted activity, or requeues a paused assignment with additional instructions. `resumeBatch` requeues the paused tasks in a batch from this session. Resume dependents only if their available inputs are enough.';
+  'Use `resumeTask` for an individual activity and `resumeBatch` for a paused batch. Resume dependents only if their available inputs are enough.';
+
+export const actorResumeCall = (ownerId: string, resumeTask: string): string =>
+  `Actor(${JSON.stringify({tasks: [{ownerId, resumeTask, prompt: 'Continue the unfinished work.'}]})})`;
+export const actorReadCall = (ownerId: string, activityId: string): string => `ReadActor(${JSON.stringify({ownerId, activityId})})`;
+export const actorResumeMissing = (id: string): string => `Activity ${id} is absent from this session's effective history. Use ListActors or ReadActor to find a current activity ID, then put it in tasks[].resumeTask.`;
+export const actorResumeMismatch = (id: string, owner: string): string => `Activity ${id} belongs to ${owner}. Use ownerId: ${JSON.stringify(owner)} with resumeTask: ${JSON.stringify(id)}.`;
+export const actorResumeState = (id: string, owner: string, status: string): string =>
+  `Activity ${id} is ${status}. ${status === 'running' || status === 'queued' ? 'Wait for its report or use' : 'Use'} ${actorReadCall(owner, id)} to inspect its history.`;
+export const actorResumeDuplicate = (id: string): string => `Activity ${id} is already named in this dispatch. Keep one resumeTask entry for this work.`;
+export const actorResumeContinuation = (source: string, id: string, owner: string, status: string): string =>
+  `Activity ${source} has a ${status} continuation ${id}. ${status === 'completed' ? 'Use' : 'Wait for its report or use'} ${actorReadCall(owner, id)}.`;
+export const actorResumeUserStop = (id: string, owner: string, director: boolean, hasStopTime: boolean): string =>
+  `Activity ${id} was stopped by ${director ? 'the Director' : 'the user'} and cannot be resumed automatically. ${hasStopTime
+    ? `Wait for a later human request to resume, then call ${actorResumeCall(owner, id)}.`
+    : `This session has no verified stop time. Use ${actorReadCall(owner, id)} for context. If the user asks to continue, use tasks[].ownerId and tasks[].prompt to dispatch the remaining work without resumeTask.`}`;
+export const actorResumeOtherRoot = (id: string, owner: string): string =>
+  `Activity ${id} belongs to another goal and was not handed off to this Director activity. Use ${actorReadCall(owner, id)} for context and ask the user to continue that goal.`;
+export const actorResumeBatchState = (id: string, state: string, next: string): string => `Batch ${id} ${state}. ${next}`;
+export const actorResumeMixedRoots = 'The requested activities belong to different root goals. Call Actor separately for each root, preserving its resumeTask IDs.';
 
 
 /** What the Director needs to know while dispatched work runs; the tool result is the one place that says it. */

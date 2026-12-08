@@ -74,21 +74,17 @@ export function diagnoseToolError(call: ToolCall, result: ToolResult): ToolResul
     }
   }
 
-  // 2. Generic Zod parameter validation enhancement
-  if (result.text.includes('Parameter validation failed')) {
-    return {
-      ...result,
-      text: `${result.text}. Check the ${call.name} tool schema and supply the required parameters with correct types.`,
-    };
-  }
-
-  // 3. Generic OS I/O error enhancement (ENOENT, EISDIR, EACCES)
+  // Generic OS I/O error enhancement.
   if (result.text.includes('ENOENT') || result.text.includes('no such file or directory')) {
     const targetPath = missingPath(args, result.text);
     return {
       ...result,
       text: `${targetPath ? `File or path "${targetPath}"` : 'A file or path named in the error'} does not exist. Call Glob to locate the actual path before retrying. Do not guess file names.`,
     };
+  }
+  if (/\b(?:EACCES|EPERM)\b/.test(result.text)) {
+    const path = missingPath(args, result.text);
+    return {...result, text: result.text.trimEnd() + `\n\nThe OS refused access${path ? ` to ${JSON.stringify(path)}` : ''}. Confirm that the path is accessible to this process, or ask the user to make it accessible.`};
   }
 
   return result;

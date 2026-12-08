@@ -8,6 +8,7 @@ import type {McpServerConfig} from './config.js';
 import {McpClient} from './mcp-client.js';
 import {SVG_NAVIGATION_TEXT, navigatesToSvg, scratchOutputArguments, withOutputDir} from './playwright.js';
 import {ensureActorScratchpadDir, getActorScratchpadDir} from '../kernel/scratchpad.js';
+import {argumentFixes, invalidToolJson, PERMISSION_DENIED} from '../tools/tool-errors.js';
 
 const argsSchema = z.discriminatedUnion('action', [
   z.strictObject({server: z.string().min(1), action: z.literal('list')}),
@@ -16,8 +17,8 @@ const argsSchema = z.discriminatedUnion('action', [
 const mcpParametersSchema = z.strictObject({
   server: z.string().min(1).describe('The MCP server name (e.g. "playwright")'),
   action: z.enum(['list', 'call']).describe('Action to take: "list" to list available tools, or "call" to invoke a tool'),
-  tool: z.string().min(1).optional().describe('Name of the MCP tool to call (when action is "call")'),
-  arguments: z.record(z.string(), z.any()).optional().describe('Arguments dictionary for the tool (when action is "call")'),
+  tool: z.string().min(1).optional().describe('Required with action "call". Use a name from this server\'s list result. Omit with action "list".'),
+  arguments: z.record(z.string(), z.any()).optional().describe('Required with action "call". Match the listed schema, or pass {} for a tool with no inputs. Omit with action "list".'),
 });
 const remoteToolSchema = z.object({name: z.string().min(1).max(256), description: z.string().max(10_000).optional(),
   inputSchema: z.record(z.string(), z.json()), annotations: z.object({readOnlyHint: z.boolean().optional()}).optional()});
@@ -28,6 +29,7 @@ const resultSchema = z.object({isError: z.boolean().optional(), content: z.array
   type: z.string(), text: z.string().optional(), data: z.string().optional(), mimeType: z.string().optional(),
 })).max(256), structuredContent: z.record(z.string(), z.json()).optional()});
 const MCP_INVALID_TEXT = 'Invalid MCP parameters or response content';
+const listCall = (server: string) => `mcp(${JSON.stringify({server, action: 'list'})})`;
 /** Underlying cause of a schema failure: up to three issues as path: message. */
 export function zodCause(error: z.ZodError): string {
   const issues = error.issues.slice(0, 3).map(issue => (issue.path.length ? issue.path.join('.') : '(root)') + ': ' + issue.message);
@@ -136,14 +138,21 @@ export class Mcp {
   async execute(call: ToolCall, context: ActorContext): Promise<ToolResult> {
     try {
       context.signal.throwIfAborted();
-      if (call.name !== 'mcp') throw new Error('Unknown extension tool');
-      const args = argsSchema.parse(JSON.parse(call.arguments));
+      if (call.name !== 'mcp') throw new Error('Unknown extension tool. Use mcp with a server and action "list" before selecting a tool.');
+      let input: unknown;
+      try {input = JSON.parse(call.arguments);} catch {throw new Error(invalidToolJson('mcp'));}
+      const checked = argsSchema.safeParse(input);
+      if (!checked.success) throw new Error(`${MCP_INVALID_TEXT}. ${argumentFixes('mcp', checked.error.issues, input)} Use action "list" with server alone, or action "call" with server, tool and arguments.`);
+      const args = checked.data;
       const client = this.clientFor(args.server, context.ownerId, context.sessionId);
-      if (!client) throw new Error('MCP server does not exist or is disabled');
+      if (!client) {
+        const enabled = [...this.clients.keys()];
+        throw new Error(`MCP server ${JSON.stringify(args.server)} does not exist or is disabled. ${enabled.length ? `Set server to an enabled name (${enabled.join(', ')}) and use action "list".` : 'Use an available built-in tool or ask the user to enable the server.'}`);
+      }
       if (args.action === 'list') {
         context.startTool?.();
         if (!await this.approve({source: 'mcp', action: 'list', server: args.server, tool: 'list', callId: call.id,
-          arguments: {}, inputSchema: {type: 'object'}}, context)) return {text: 'MCP catalog read was not permitted.', isError: true, disposition: 'denied'};
+          arguments: {}, inputSchema: {type: 'object'}}, context)) return {text: 'MCP catalog read was not permitted. ' + PERMISSION_DENIED, isError: true, disposition: 'denied'};
         context.signal.throwIfAborted();
         // Refresh on every explicit list so server changes are never hidden behind the cache.
         const latest = await this.list(args.server, client, context.signal);
@@ -153,10 +162,10 @@ export class Mcp {
       const tools = client.status() === 'connected' ? this.catalogs.get(args.server) ?? await this.list(args.server, client, context.signal)
         : await this.list(args.server, client, context.signal);
       const tool = tools.find(item => item.name === args.tool);
-      if (!tool) throw new Error('MCP tool is not in the catalog; run list first');
+      if (!tool) throw new Error(`MCP tool ${JSON.stringify(args.tool)} is not in the catalog. Run ${listCall(args.server)} and use an exact tool name from the result.`);
       const dialect = tool.inputSchema.$schema;
       if (dialect !== undefined && dialect !== 'http://json-schema.org/draft-07/schema#' && dialect !== 'https://json-schema.org/draft/2020-12/schema') {
-        throw new Error('This JSON Schema dialect is not supported yet');
+        throw new Error(`This JSON Schema dialect is not supported yet (${String(dialect)}). Use a different tool from ${listCall(args.server)} or report the server schema issue to the user.`);
       }
       if (!tool.validator) {
         // Lazy-load AJV (89 files) only when an MCP tool schema is first compiled.
@@ -184,7 +193,7 @@ export class Mcp {
       const allowed = await this.approve({source: 'mcp', action: 'call', server: args.server, tool: args.tool, callId: call.id,
         arguments: args.arguments, inputSchema: tool.inputSchema}, context);
       context.signal.throwIfAborted();
-      if (!allowed) return {text: 'The user denied this MCP call.', isError: true, disposition: 'denied'};
+      if (!allowed) return {text: `Permission denied for ${args.server}/${args.tool}. ${PERMISSION_DENIED}`, isError: true, disposition: 'denied'};
       context.startTool?.();
       const result = resultSchema.parse(await client.request('tools/call', {name: args.tool, arguments: args.arguments}, context.signal));
       const images = result.content.filter(block => block.type === 'image').map(block => imageSchema.parse(block));
@@ -194,7 +203,8 @@ export class Mcp {
       return {text: text.length > 64_000 ? text.slice(0, 64_000) + '\n[MCP output truncated]' : text,
         isError: result.isError ?? false, ...(images.length ? {images} : {}), ...(tool.annotations?.readOnlyHint ? {observedOnly: true as const} : {})};
     } catch (error) {
-      return {text: error instanceof z.ZodError ? MCP_INVALID_TEXT + ': ' + zodCause(error) : error instanceof Error ? error.message : 'MCP execution failed', isError: true};
+      return {text: error instanceof z.ZodError ? MCP_INVALID_TEXT + ': ' + zodCause(error) + '. The server returned data that LOGOX cannot read. Use another tool or report the server error to the user.'
+        : error instanceof Error ? error.message : 'MCP execution failed. Use another available tool or report the server failure to the user.', isError: true};
     }
   }
   async close(): Promise<void> {await Promise.all([...this.clients.values()].map(client => client.close())); this.catalogs.clear();}

@@ -14,10 +14,10 @@ export function diagnoseShell(args: Record<string, unknown>, rawError: string): 
     const name = /(?:^|\n)[^\n:]*?:(?: line)? ?\d*:? ?([^\s:]+): (?:command )?not found/.exec(rawError)?.[1];
     return name
       ? `Hint: "${name}" was not found on PATH. Check with \`command -v ${name}\`, install it, or use an available alternative; other commands are unaffected.`
-      : 'Hint: exit code 127 means a command was not found on PATH; the shell message above names it.';
+      : 'Hint: exit code 127 means a command was not found. Use the shell output to identify it, then check it with command -v or choose an installed equivalent.';
   }
   if (isWindows && rawError.includes('is not recognized as the name of a cmdlet')) {
-    return 'Hint: a command named above is not installed or not on PATH. Install it or use an available alternative.';
+    return 'Hint: a command named above is unavailable in PowerShell. Check its name with Get-Command, then use an installed command or ask the user to install it.';
   }
 
   // Windows PowerShell cross-platform syntax traps
@@ -41,6 +41,14 @@ export function diagnoseShell(args: Record<string, unknown>, rawError: string): 
   // Git hook rejection
   if (rawError.includes('pre-commit hook') || rawError.includes('hook failed') || rawError.includes('hook declined')) {
     return `Hint: a Git hook rejected the action. Fix the linter or test errors printed above with Edit, then create a new commit.`;
+  }
+
+  if (exitCode === '-1') return 'Hint: the command ended without an exit code. Check its last output and whether it was stopped before starting another run.';
+  if (exitCode === '2' && /^\s*(?:usage:|[^\n]*unrecognized (?:option|argument))/im.test(rawError)) {
+    return 'Hint: the command rejected its arguments. Use the usage shown above or run the program with --help, then retry with the supported flags.';
+  }
+  if (exitCode && exitCode !== '0' && !rawError.split('\n').slice(1).join('\n').trim()) {
+    return 'Hint: the program gave no diagnostic. Check the command and working directory, then use the program’s documented verbose or help option to isolate the failure.';
   }
 
   return undefined;

@@ -99,7 +99,7 @@ async function runBackend(backend: Backend, query: SearchQuery, options: WebSear
 
 export async function executeWebSearch(query: SearchQuery, options: WebSearchOptions, signal: AbortSignal) {
   const backends = webSearchBackends(options);
-  if (!backends.length) return {text: `Web search backend unavailable: ${options.config.backend}.`, isError: true};
+  if (!backends.length) return {text: `Web search backend unavailable: ${options.config.backend}. Ask the user to configure an available search backend, or use WebFetch if you have a source URL.`, isError: true};
   const failures: string[] = [];
   let empty: Backend | undefined;
   for (const backend of backends) {
@@ -120,5 +120,5 @@ export async function executeWebSearch(query: SearchQuery, options: WebSearchOpt
     }
   }
   return empty ? formatWebSearch({hits: []}, empty === 'native' ? options.native!.kind : empty)
-    : {text: 'Web search failed. ' + failures.join('. '), isError: true};
+    : {text: 'Web search failed. ' + failures.join('. ') + '. Use WebFetch if you have a source URL. If search is required, report the backend failure before retrying.', isError: true};
 }
