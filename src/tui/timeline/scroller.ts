@@ -1,17 +1,20 @@
 // Right-edge timeline side scroller:
 // - Always keeps a 1-column blank gap between timeline content and the scroller (`SCROLLER_GAP = 1`).
-// - Draws strictly inside timeline viewport rows above any active theater perch (never in theater or composer rows).
-// - Resting (1 col drawn at the right edge of 4 reserved cols: 1 gap + 3 scroller cols, muted greys only):
-//   ONE continuous thin vertical line (`│`) with zero gaps/caps (`╷`/`╵`), the viewport segment in the same `│`
-//   glyph one subtle grey step lighter, and ONE centered grey dot (`•`) per round sitting on the line. No accent,
-//   no bold, no error marks, no actor delivery dots at rest.
-// - Hovered (expands smoothly into the reserved columns via 150ms hover fade, keeping the 1-col blank gap intact):
-//   the viewport segment turns into the heavy accent line (`┃`), every round node turns into a short fixed-length
-//   2-cell horizontal line (`──` muted; hovered node `━━` bright accent), and no error marks are shown.
-// - Preview card (overlay plane to the left of the scroller when hovering a node/line; stays open while pointer
-//   moves onto it, and clicking anywhere on the card jumps to that round):
+// - Draws across the full timeline viewport height (`0..timelineHeight-1`, never composer rows), whether theater perch is on or off.
+// - Resting (1 col drawn at the right edge of 4 reserved cols: 1 gap + 3 scroller cols):
+//   ONE continuous thin vertical line (`│`) with zero gaps/caps (`╷`/`╵`): track is light/faint grey
+//   (`restingTrackColor()`), viewport segment is the same `│` glyph in a darker muted grey-blue tinted toward
+//   accent (`restingThumbColor()`), and ONE node per round (`┤`, U+2524, continuous vertical stem in Consolas
+//   and Cascadia Mono) sitting on the line. No full accent, no error marks, no bold at rest.
+// - Hovered (expands smoothly via 150ms hover fade, keeping the 1-col blank gap intact):
+//   the viewport segment turns into the heavy accent line (`┃`), ONLY the node under the mouse turns into a
+//   short fixed-length 2-cell bright accent horizontal line (`━━`), all other nodes stay `┤` in place, and no
+//   error marks are shown.
+// - Preview card (overlay plane to the left of the scroller when hovering a node; stays open while pointer
+//   moves across the 1-col gap onto it, and clicking anywhere on the card jumps to that round):
 //     1. User's prompt (1 line, clipped with `…`);
-//     2. Model's round synopsis (folded `<synopsis>` text, up to 4 lines, clipped with `…`; omitted when absent);
+//     2. Muted horizontal rule (`─` across inner width) + model's folded `<synopsis>` reflowed to card width
+//        (CJK-aware paragraph reflow) and clipped to 4 lines with `…` (rule + block omitted when absent);
 //     3. Muted round work time & finish timestamp matching the round footer (`3m 12s · 14:32`, date only when not today).
 // - Hidden (giving back all reserved columns) when content fits in the viewport; narrow (< 60 cols) reserves 2
 //   columns (1 blank gap + 1 track column) and stays in 1-column mode.
@@ -38,8 +41,23 @@ export const SCROLLER_NARROW_RESERVE = SCROLLER_GAP + 1;
 export const SCROLLER_NARROW_THRESHOLD = 60;
 /** Continuous vertical line glyph used at rest (track and viewport segment). */
 export const SCROLLER_TRACK_GLYPH = '│';
-/** Centered round node dot used at rest so the vertical line stays visually continuous. */
-export const SCROLLER_NODE_GLYPH = '•';
+/** Continuous-stem round node glyph (`┤`, U+2524, width 1 in both Consolas and Cascadia Mono) so the vertical line never breaks. */
+export const SCROLLER_NODE_GLYPH = '┤';
+
+/** Resting track colour: faint/light grey. */
+export function restingTrackColor(): string {
+  return palette.borderMuted;
+}
+
+/** Resting viewport segment colour: grey-blue tinted toward accent (clearly visible against track, quieter than hover accent). */
+export function restingThumbColor(): string {
+  return mixHex(palette.accent, palette.muted, 0.4);
+}
+
+/** Resting round node colour (muted grey on track; tinted grey-blue inside the viewport segment). */
+export function restingNodeColor(inThumb: boolean): string {
+  return inThumb ? restingThumbColor() : palette.muted;
+}
 
 const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 
@@ -243,58 +261,123 @@ export function scrollerHitAt(
   };
 }
 
-/** Wrap `text` to at most `maxLines` lines of display width `maxWidth`, clipping the last line with `…`. */
-export function clipLines(text: string, maxWidth: number, maxLines: number): string[] {
-  const clean = safeText(text).replace(/\s+/g, ' ').trim();
-  if (!clean || maxWidth <= 0 || maxLines <= 0) return [];
-  const words = clean.split(' ');
-  const lines: string[] = [];
-  let line = '';
-  let truncated = false;
-  for (let w = 0; w < words.length; w++) {
-    const word = words[w]!;
-    const candidate = line ? line + ' ' + word : word;
-    if (stringWidth(candidate) <= maxWidth) {
-      line = candidate;
-      continue;
-    }
-    if (line) {
-      if (lines.length + 1 >= maxLines) {
-        truncated = true;
-        const rest = words.slice(w).join(' ');
-        line = clipLine(line + ' ' + rest, maxWidth);
-        break;
-      }
-      lines.push(line);
-      line = '';
-    }
-    if (stringWidth(word) > maxWidth) {
-      if (lines.length + 1 >= maxLines) {
-        truncated = true;
-        line = clipLine(word + (w + 1 < words.length ? ' ' + words.slice(w + 1).join(' ') : ''), maxWidth);
-        break;
-      }
-      let chunk = '';
-      let remainder = '';
-      let cutting = false;
-      for (const {segment} of graphemes.segment(word)) {
-        if (!cutting && stringWidth(chunk + segment) <= maxWidth) chunk += segment;
-        else {cutting = true; remainder += segment;}
-      }
-      lines.push(chunk || clipLine(word, maxWidth));
-      if (remainder) {
-        words[w] = remainder;
-        w--;
-      }
+const CJK_OR_FULLWIDTH = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
+
+/** Join single hard line breaks within a paragraph (no stray space between CJK/fullwidth characters). */
+function joinParagraphLines(rawParagraph: string): string {
+  const parts = rawParagraph.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  let joined = '';
+  for (const part of parts) {
+    if (!joined) {joined = part; continue;}
+    const lastChar = [...joined].at(-1) ?? '';
+    const firstChar = [...part][0] ?? '';
+    const needSpace = !(CJK_OR_FULLWIDTH.test(lastChar) || CJK_OR_FULLWIDTH.test(firstChar));
+    joined += (needSpace ? ' ' : '') + part;
+  }
+  return joined.replace(/[ \t]+/g, ' ').trim();
+}
+
+/** Split a paragraph into CJK-aware wrap tokens (ASCII word runs stay atomic; CJK/wide graphemes break cleanly at display width). */
+function wrapTokens(paragraph: string): string[] {
+  const tokens: string[] = [];
+  let run = '';
+  const flush = () => {if (run) {tokens.push(run); run = '';}};
+  for (const {segment} of graphemes.segment(paragraph)) {
+    if (segment === ' ' || segment === '\t') {
+      flush();
+      if (tokens.length > 0 && tokens[tokens.length - 1] !== ' ') tokens.push(' ');
+    } else if (CJK_OR_FULLWIDTH.test(segment) || stringWidth(segment) > 1) {
+      flush();
+      tokens.push(segment);
     } else {
-      line = word;
+      run += segment;
     }
   }
-  if (line) lines.push(line);
+  flush();
+  return tokens;
+}
+
+/**
+ * Reflow multi-line text into paragraphs (joining single source line breaks, preserving blank-line paragraph breaks),
+ * wrap by display width with CJK awareness, and clip to at most `maxLines` lines with an ellipsis when truncated.
+ */
+export function reflowSynopsis(text: string, maxWidth: number, maxLines: number): string[] {
+  if (maxWidth <= 0 || maxLines <= 0) return [];
+  const paragraphs = safeText(text)
+    .split(/\r?\n[ \t]*\r?\n+/)
+    .map(joinParagraphLines)
+    .filter(Boolean);
+  if (!paragraphs.length) return [];
+
+  const lines: string[] = [];
+  let truncated = false;
+
+  for (let p = 0; p < paragraphs.length; p++) {
+    if (lines.length >= maxLines) {truncated = true; break;}
+    const tokens = wrapTokens(paragraphs[p]!);
+    let line = '';
+    for (let t = 0; t < tokens.length; t++) {
+      const tok = tokens[t]!;
+      if (tok === ' ' && !line) continue;
+      const candidate = line + tok;
+      if (stringWidth(candidate) <= maxWidth) {
+        line = candidate;
+        continue;
+      }
+      if (tok === ' ') {
+        if (lines.length + 1 >= maxLines) {
+          truncated = t + 1 < tokens.length || p + 1 < paragraphs.length;
+          break;
+        }
+        lines.push(line.trimEnd());
+        line = '';
+        continue;
+      }
+      if (line) {
+        if (lines.length + 1 >= maxLines) {
+          truncated = true;
+          const rest = tokens.slice(t).join('');
+          line = clipLine((line + rest).trimEnd(), maxWidth);
+          break;
+        }
+        lines.push(line.trimEnd());
+        line = '';
+      }
+      if (stringWidth(tok) > maxWidth) {
+        if (lines.length + 1 >= maxLines) {
+          truncated = true;
+          line = clipLine(tokens.slice(t).join(''), maxWidth);
+          break;
+        }
+        let chunk = '';
+        let remainder = '';
+        let cutting = false;
+        for (const {segment} of graphemes.segment(tok)) {
+          if (!cutting && stringWidth(chunk + segment) <= maxWidth) chunk += segment;
+          else {cutting = true; remainder += segment;}
+        }
+        lines.push(chunk || clipLine(tok, maxWidth));
+        if (remainder) {
+          tokens[t] = remainder;
+          t--;
+        }
+      } else {
+        line = tok;
+      }
+    }
+    if (line.trimEnd()) lines.push(line.trimEnd());
+    if (truncated) break;
+  }
+
   if (truncated && lines.length > 0 && !lines[lines.length - 1]!.endsWith('…')) {
     lines[lines.length - 1] = clipLine(lines[lines.length - 1]!, Math.max(1, maxWidth - 1)).trimEnd() + '…';
   }
   return lines.slice(0, maxLines);
+}
+
+/** Wrap `text` to at most `maxLines` lines of display width `maxWidth`, clipping the last line with `…`. */
+export function clipLines(text: string, maxWidth: number, maxLines: number): string[] {
+  return reflowSynopsis(text, maxWidth, maxLines);
 }
 
 /** Clip `text` to `width` display columns, appending `…` if truncated. */
@@ -333,10 +416,10 @@ export function buildPreviewCard(
   const promptLine = clipEllipsis(round.prompt || '(No prompt)', innerWidth);
   // 3. Muted line: work time and timestamp matching the round footer.
   const metaText = roundMetaLine(round, now);
-  // 2. Model's round synopsis: up to 4 lines, clipped with an ellipsis; omitted when absent (and trimmed to fit short heights).
-  const maxSynopsisBudget = Math.max(0, Math.min(4, height - 3 - (metaText ? 1 : 0)));
+  // 2. Model's round synopsis (preceded by a thin muted rule when present): reflowed to card width, CJK-aware, up to 4 lines.
+  const maxSynopsisBudget = Math.max(0, Math.min(4, height - 4 - (metaText ? 1 : 0)));
   const synopsisLines = round.synopsis?.trim() && maxSynopsisBudget > 0
-    ? clipLines(round.synopsis, innerWidth, maxSynopsisBudget)
+    ? reflowSynopsis(round.synopsis, innerWidth, maxSynopsisBudget)
     : [];
 
   // Size card tightly to its content (minimum 22 cols, capped at `maxCardWidth`).
@@ -349,6 +432,10 @@ export function buildPreviewCard(
   );
   const cardWidth = Math.min(maxCardWidth, Math.max(22, widest + 4));
   const contentWidth = cardWidth - 4;
+  // Re-reflow synopsis at final `contentWidth` if tighter than `innerWidth` so lines fill cleanly without extra raggedness.
+  const fittedSynopsis = synopsisLines.length > 0 && contentWidth < innerWidth
+    ? reflowSynopsis(round.synopsis!, contentWidth, maxSynopsisBudget)
+    : synopsisLines;
   const bg = palette.surface;
   const borderColor = palette.accent;
   const titleColor = palette.accent;
@@ -373,8 +460,11 @@ export function buildPreviewCard(
     ],
     padRow([{text: clipEllipsis(promptLine, contentWidth), color: palette.fg, bg, bold: true}]),
   ];
-  for (const sl of synopsisLines) {
-    lines.push(padRow([{text: clipEllipsis(sl, contentWidth), color: palette.fg, bg}]));
+  if (fittedSynopsis.length > 0) {
+    lines.push(padRow([{text: '─'.repeat(contentWidth), color: palette.muted, bg}]));
+    for (const sl of fittedSynopsis) {
+      lines.push(padRow([{text: clipEllipsis(sl, contentWidth), color: palette.fg, bg}]));
+    }
   }
   if (metaText) {
     lines.push(padRow([{text: clipEllipsis(metaText, contentWidth), color: palette.muted, bg}]));
@@ -415,36 +505,33 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
   const clampedLevel = canExpand ? Math.max(0, Math.min(1, level)) : 0;
   const isHovered = hoverY !== null && hoverY >= 0 && hoverY < height;
   const showHover = isHovered || clampedLevel > 0;
-  const expandNodes = canExpand && clampedLevel > 0;
   const thumb = thumbRange(start, index.totalRows, height, viewportHeight);
   const current = currentRoundIndex(index, start, viewportHeight);
   const nodes = nodesByRow(index, height, current);
 
-  // Quiet resting greys (zero accent, zero error, zero bold at rest):
-  const restingThumbColor = mixHex(palette.muted, palette.borderMuted, 0.55);
-  const restingNodeColor = palette.muted;
-  const restingThumbNodeColor = mixHex(palette.fg, palette.muted, 0.25);
+  // Resting colours: light/faint grey track, darker grey-blue viewport segment (zero full accent, zero error, zero bold).
+  const trackColor = restingTrackColor();
+  const thumbColor = restingThumbColor();
 
   const lines: SideSegment[][] = new Array(height);
   for (let y = 0; y < height; y++) {
     const inThumb = y >= thumb.top && y <= thumb.bottom;
     const node = nodes.get(y);
+    const isNodeHovered = Boolean(node && hoverY === y);
 
-    if (expandNodes && node) {
-      // Hover state: every round node turns into a fixed 2-cell horizontal line extending left into the reserved columns,
-      // always keeping column 0 blank (`width - len >= SCROLLER_GAP`). Hovered node is bright accent; others are muted.
-      const isNodeHovered = hoverY === y;
-      const targetColor = isNodeHovered ? palette.accent : palette.muted;
+    if (canExpand && clampedLevel > 0 && isNodeHovered) {
+      // Hover state: ONLY the node under the mouse turns into a fixed 2-cell bright accent horizontal line;
+      // all other nodes stay dots/ticks in place and never move. Column 0 stays blank (`SCROLLER_GAP`).
+      const targetColor = palette.accent;
       const fadedLeft = lerpColor(palette.bg, targetColor, clampedLevel);
       const len = Math.min(SCROLLER_NODE_LEN, Math.max(1, width - SCROLLER_GAP));
       const pad = Math.max(SCROLLER_GAP, width - len);
-      const barGlyph = isNodeHovered ? '━' : '─';
-      const fullBar = barGlyph.repeat(len);
+      const fullBar = '━'.repeat(len);
       const leftPart = fullBar.slice(0, Math.max(0, len - 1));
       const rightChar = fullBar.slice(-1);
       const segs: SideSegment[] = [{text: ' '.repeat(pad)}];
-      if (leftPart) segs.push({text: leftPart, color: fadedLeft, ...(isNodeHovered ? {bold: true} : {})});
-      segs.push({text: rightChar, color: targetColor, ...(isNodeHovered ? {bold: true} : {})});
+      if (leftPart) segs.push({text: leftPart, color: fadedLeft, bold: true});
+      segs.push({text: rightChar, color: targetColor, bold: true});
       lines[y] = segs;
       continue;
     }
@@ -454,24 +541,23 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
     let color: string;
     let bold = false;
     if (node) {
-      const isNodeHovered = hoverY === y;
       glyph = SCROLLER_NODE_GLYPH;
-      color = isNodeHovered ? palette.accent : inThumb ? restingThumbNodeColor : restingNodeColor;
+      color = isNodeHovered ? palette.accent : restingNodeColor(inThumb);
       bold = isNodeHovered;
     } else if (inThumb) {
       if (showHover) {
-        // Hover state: viewport segment becomes heavy accent `┃` (fading smoothly during hover-fade transitions).
+        // Hover state: viewport segment turns into heavy accent `┃` (fading smoothly during hover-fade transitions).
         glyph = '┃';
         const fade = canExpand ? clampedLevel : 1;
-        color = fade >= 1 ? palette.accent : lerpColor(restingThumbColor, palette.accent, fade);
+        color = fade >= 1 ? palette.accent : lerpColor(thumbColor, palette.accent, fade);
       } else {
-        // Resting state: same continuous `│` glyph, one subtle grey step lighter than the track.
+        // Resting state: same continuous `│` glyph in darker grey-blue tinted toward accent.
         glyph = SCROLLER_TRACK_GLYPH;
-        color = restingThumbColor;
+        color = thumbColor;
       }
     } else {
       glyph = SCROLLER_TRACK_GLYPH;
-      color = palette.borderMuted;
+      color = trackColor;
     }
 
     const prefix = width > 1 ? ' '.repeat(width - 1) : '';
@@ -503,15 +589,15 @@ export function createPlaneScroller(opts: {
     height,
     hovered: hovered && width >= SCROLLER_RESERVE,
     hoverKey,
-    paint: (level: number) => paintScroller({
+    paint: (level: number, effectiveHeight = height) => paintScroller({
       index,
       start,
-      height,
+      height: effectiveHeight,
       viewportHeight,
       width,
       scrollerX,
       level,
-      hoverY: hovered ? hoverY : null,
+      hoverY: hovered && hoverY !== null && hoverY < effectiveHeight ? hoverY : null,
     }),
   };
 }

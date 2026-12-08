@@ -467,8 +467,8 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     cols: paneWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
     setting: theaterSetting, graphics: theaterGraphics, size: theaterSize, shadow: theaterShadow, ruleColor: () => composerRulePaint.current});
   const timelineHeight = readingHeight - theater.rows;
-  // Stop the scroller above any active theater perch (including 1 row headroom for floating icons/nameplates) so it never draws in theater or composer rows.
-  const scrollerHeight = theater.perch && theater.top !== undefined ? Math.max(0, Math.min(timelineHeight, theater.top - 1)) : timelineHeight;
+  // Scroller runs to the bottom of the timeline viewport whether theater perch is on or off (`0` in full theater).
+  const scrollerHeight = timelineHeight;
   useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, theaterGraphics, theaterSize, paneWidth, currentView, sessionId]);
   const {messageRows, scrollerReserve, contentWidth: timelineWidth} = useMemo(() => {
     const canShow = !welcome && timelineHeight >= 3 && scrollerHeight >= 3 && paneWidth >= 20;

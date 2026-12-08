@@ -53,7 +53,9 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       screenRows, sendPending, setAnchor, setComposerMode, setEditingCustom, setExpandHovered, setExpanded, setFocus, setHoveredFoldId,
       setHoveredPill, setHoveredStop, setHoveredWidget, setHoveredNotice, hoveredNoticeRef, noticeRow, setNotice, setPendingHover, stage, statusSelectionRef, stdout, stopEdgeScroll,
       surface, switchView, takePendingBack, timelineHeight, theater, setHoveredStageActor, width, planSidebar, setComposerBlurred,
-      scrollerReserve, scrollerX, scrollerHeight, scrollerHoverRef, scrollerDragRef, scrollerIndex} = ctx;
+      scrollerReserve, scrollerX, scrollerHeight: fallbackScrollerHeight, scrollerHoverRef, scrollerDragRef, scrollerIndex} = ctx;
+    // Use the real scroller height computed by TerminalPlane directly above active perch sprites (no fixed offset).
+    const scrollerHeight = ctx.plane && ctx.plane.scrollerHeight > 0 ? ctx.plane.scrollerHeight : fallbackScrollerHeight;
   const readingHeight = timelineHeight + theater.rows;
   const clearScrollerHover = () => {
     if (scrollerHoverRef.current.hovered || scrollerHoverRef.current.y !== null) {

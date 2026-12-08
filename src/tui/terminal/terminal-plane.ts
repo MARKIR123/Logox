@@ -61,12 +61,12 @@ export interface ScrollerOverlay {
 /** Right-edge timeline side scroller: paints only its own columns (rows `0..height-1`) and optional overlay preview card, and fades on hover inside the plane. */
 export interface PlaneScroller {
   readonly x: number; readonly width: number;
-  /** Vertical extent (rows `0..height-1`), clamped to `<= frame.height` so the scroller never paints into theater perch or composer rows. */
+  /** Optional upper bound on vertical extent (rows `0..height-1`); further clamped above real perch sprite rows. */
   readonly height?: number | undefined;
   readonly hovered: boolean;
   /** Changes when hover/position moves so the plane flushes immediately on pointer motion without bypassing frame pacing during streaming. */
   readonly hoverKey?: string | undefined;
-  readonly paint: (level: number) => {
+  readonly paint: (level: number, height?: number) => {
     readonly lines: readonly (readonly SideSegment[])[];
     readonly overlay?: ScrollerOverlay | undefined;
   };
@@ -197,6 +197,7 @@ export class TerminalPlane {
   private previousSide: readonly string[] = [];
   private previousScroller: readonly string[] = [];
   private previousScrollerOverlay: {readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly lines: readonly string[]} | undefined;
+  private displayedScrollerHeight = 0;
   private scrollerState: GlowState | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private queued = false;
@@ -249,6 +250,8 @@ export class TerminalPlane {
 
   get rows(): readonly Row[] {return this.displayedRows;}
   get time(): number {return this.clock;}
+  /** Effective vertical row count the scroller currently occupies (bounded strictly inside timeline viewport rows). */
+  get scrollerHeight(): number {return this.displayedScrollerHeight;}
   /** Contiguous blank rows Ink reserved at the top, which its output transaction can skip clearing. */
   get height(): number {
     const frame = this.frame;
@@ -298,7 +301,7 @@ export class TerminalPlane {
   }
   /** A cleared or repainted screen no longer shows any picture: the next frame draws them again. */
   invalidate(): void {
-    this.previous = undefined; this.previousLines = []; this.previousSide = []; this.previousScroller = []; this.previousScrollerOverlay = undefined; this.shown = []; this.overlayShown = null;
+    this.previous = undefined; this.previousLines = []; this.previousSide = []; this.previousScroller = []; this.previousScrollerOverlay = undefined; this.displayedScrollerHeight = 0; this.shown = []; this.overlayShown = null;
     this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchReadyCache = [];
     this.lastPerchRef = undefined; this.lastPerchAt = -Infinity; this.lastPerchBusy = false; this.perchPendingEncode = false; this.perchInkDirty = false;
   }
@@ -534,24 +537,12 @@ export class TerminalPlane {
     const sideSource = live?.lines ?? side?.lines ?? [];
     const sideLines = side ? Array.from({length: this.height}, (_, index) => encodeSide(sideSource[index], this.clock)) : [];
     const scroller = frame.scroller;
-    const scrollerHeight = scroller ? Math.max(0, Math.min(frame.height, scroller.height ?? frame.height)) : 0;
     const paneSpan = scroller ? Math.max(frame.width, scroller.x + scroller.width) : frame.width;
-    const scrollerStep = glowStep(this.scrollerState, Boolean(scroller?.hovered && scrollerHeight > 0), this.clock, frame.motion !== false);
-    this.scrollerState = scrollerStep.state;
-    if (scrollerStep.busy) this.glowBusy = true;
-    const scrollerPainted = scroller && scrollerHeight > 0 ? scroller.paint(scrollerStep.level) : undefined;
-    const scrollerLines = scroller && scrollerHeight > 0 ? Array.from({length: scrollerHeight}, (_, index) => encodeSide(scrollerPainted?.lines[index], this.clock)) : [];
-    const scrollerOverlay = scrollerHeight > 0 ? scrollerPainted?.overlay : undefined;
-    const scrollerOverlayLines = scrollerOverlay ? scrollerOverlay.lines.map(line => encodeSide(line, this.clock)) : undefined;
-    const overlayRect = scrollerOverlay && scrollerOverlayLines
-      ? {x: scrollerOverlay.x, y: scrollerOverlay.y, width: scrollerOverlay.width, height: scrollerOverlayLines.length}
-      : undefined;
     const previous = this.previous;
-    const prevScrollerHeight = previous?.scroller ? Math.max(0, Math.min(previous.height, previous.scroller.height ?? previous.height)) : 0;
-    const same = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width && prevScrollerHeight === scrollerHeight);
+    const sameBase = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width);
     let shifted = [...this.previousLines], scrolled = 0;
     const delta = previous ? frame.start - previous.start : 0;
-    if (same && delta && Math.abs(delta) < frame.height) {
+    if (sameBase && delta && Math.abs(delta) < frame.height) {
       const count = frame.height - Math.abs(delta);
       let matches = 0;
       // Floating controls (the jump chip, the sticky message) stay where they are while the content moves: they never count against a scroll, and are repainted afterwards where they differ.
@@ -567,7 +558,7 @@ export class TerminalPlane {
     }
     // Sixel pictures: any that moved, scrolled or lost a repainted row are blanked by repainting their rows (cell text overwrites pixels), then drawn again.
     const wanted = imageGraphics.active ? this.placements(frame) : [];
-    const stale = scrolled !== 0 || !same ? this.shown : this.shown.filter(spot => !wanted.some(want => sameSpot(want, spot)));
+    const stale = scrolled !== 0 || !sameBase ? this.shown : this.shown.filter(spot => !wanted.some(want => sameSpot(want, spot)));
     const forced = new Set<number>();
     for (const spot of stale) for (let r = spot.y; r < spot.y + spot.rows; r++) forced.add(r);
     const perchBackgrounds = new Map<number, Array<{end: number; bg: string | undefined}>>();
@@ -591,7 +582,7 @@ export class TerminalPlane {
     const minPerchGap = frame.perch
       ? Math.max(STREAM_THEATER_MS, frame.perch.frameMs ?? 100)
       : 0;
-    const halfblockUnderlayDirty = this.perchCells.size > 0 && (scrolled !== 0 || !same || [...this.perchCells.values()].some(cell =>
+    const halfblockUnderlayDirty = this.perchCells.size > 0 && (scrolled !== 0 || !sameBase || [...this.perchCells.values()].some(cell =>
       cell.y < lines.length && (lines[cell.y] !== shifted[cell.y] || forced.has(cell.y))));
     const reusePerch = Boolean(
       streamingActive &&
@@ -642,6 +633,22 @@ export class TerminalPlane {
       this.lastPerchBusy = perchBusy;
     }
     const perchSprites = perchReady.map(({spot}) => spot);
+    // Scroller runs down to the bottom of the timeline viewport (`frame.height`, never composer rows) whether theater perch is on or off.
+    const scrollerHeight = scroller ? Math.max(0, Math.min(frame.height, scroller.height ?? frame.height)) : 0;
+    const prevScrollerHeight = this.displayedScrollerHeight;
+    this.displayedScrollerHeight = scrollerHeight;
+    const same = sameBase && prevScrollerHeight === scrollerHeight;
+    if (!same) scrolled = 0;
+    const scrollerStep = glowStep(this.scrollerState, Boolean(scroller?.hovered && scrollerHeight > 0), this.clock, frame.motion !== false);
+    this.scrollerState = scrollerStep.state;
+    if (scrollerStep.busy) this.glowBusy = true;
+    const scrollerPainted = scroller && scrollerHeight > 0 ? scroller.paint(scrollerStep.level, scrollerHeight) : undefined;
+    const scrollerLines = scroller && scrollerHeight > 0 ? Array.from({length: scrollerHeight}, (_, index) => encodeSide(scrollerPainted?.lines[index], this.clock)) : [];
+    const scrollerOverlay = scrollerHeight > 0 ? scrollerPainted?.overlay : undefined;
+    const scrollerOverlayLines = scrollerOverlay ? scrollerOverlay.lines.map(line => encodeSide(line, this.clock)) : undefined;
+    const overlayRect = scrollerOverlay && scrollerOverlayLines
+      ? {x: scrollerOverlay.x, y: scrollerOverlay.y, width: scrollerOverlay.width, height: scrollerOverlayLines.length}
+      : undefined;
     // Restoring the text first erases the opaque pixels from the old pose and any departed labels.
     // The terminal scroll operation may have carried old overlays with the text.
     const damage = (y: number) => {
