@@ -6,7 +6,7 @@ import {faintColor} from '../appearance/colors.js';
 import {clipLine} from '../terminal/text.js';
 import type {ToolCall} from '../../runtime/messages.js';
 import {baseCardTitle} from '../../tools/ui-format.js';
-import type {createBuilder, SceneAction, SceneSegment} from './scene.js';
+import {patchRow, type createBuilder, type SceneAction, type SceneSegment} from './scene.js';
 import type {ImageSlot} from '../terminal/image-graphics.js';
 
 /**
@@ -153,7 +153,7 @@ export function pushExpander(builder: ReturnType<typeof createBuilder>, id: stri
   for (let index = first; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
     const startCol = row.gutterCols, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
-    builder.rows[index] = {...row, hover: {foldId, startCol, endCol}, hits: [{startCol, endCol, action}], ...(frame.surfaceColor ? {hoverColor: frame.surfaceColor} : {})};
+    builder.rows[index] = patchRow(row, {hover: {foldId, startCol, endCol}, hits: [{startCol, endCol, action}], ...(frame.surfaceColor ? {hoverColor: frame.surfaceColor} : {})});
   }
 }
 
@@ -166,13 +166,13 @@ function pushLine(builder: ReturnType<typeof createBuilder>, id: string, accent:
   builder.pushFramedLine(id, accent, segments, frame, target?.action, line.bg);
   if (line.slot) {
     const image = line.slot(frame.bg);
-    for (let index = first; index < builder.rows.length; index++) builder.rows[index] = {...builder.rows[index]!, image};
+    for (let index = first; index < builder.rows.length; index++) builder.rows[index] = patchRow(builder.rows[index]!, {image});
   }
   if (!target) return;
   for (let index = first; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
     const startCol = row.gutterCols, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
-    builder.rows[index] = {...row, hover: {foldId: target.foldId, startCol, endCol}, hits: [{startCol, endCol, action: target.action}], ...(frame.surfaceColor ? {hoverColor: frame.surfaceColor} : {})};
+    builder.rows[index] = patchRow(row, {hover: {foldId: target.foldId, startCol, endCol}, hits: [{startCol, endCol, action: target.action}], ...(frame.surfaceColor ? {hoverColor: frame.surfaceColor} : {})});
   }
 }
 

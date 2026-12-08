@@ -11,7 +11,7 @@ import {ownerColor, ownerHeader, ownerStyle, type ActorStyle, type ActorStyles} 
 import {cast} from '../../actors/ensemble.js';
 import {type Row} from './viewport.js';
 import type {ContentCell} from './selection.js';
-import {layoutMarkdown} from './markdown.js';
+import {layoutMarkdown, type MarkdownLine, type SourceCell} from './markdown.js';
 import {stepStatus, stepIcon, thinkingDuration, swarmElapsed, subtitleClock} from '../appearance/animation.js';
 
 /** Separator between row parts; always its own muted segment. */
@@ -298,6 +298,155 @@ function wrapSegments(segments: readonly SceneSegment[], width: number): SceneSe
   return lines;
 }
 
+interface FramedCellSpec {
+  readonly id: string;
+  readonly lineIndex: number;
+  readonly leftCount: number;
+  readonly innerCount: number;
+  readonly baseOffset: number;
+  readonly segments: readonly SceneSegment[];
+}
+
+const framedCellsCache = new WeakMap<FramedCellSpec, readonly ContentCell[]>();
+
+function computeFramedSelectionCells(spec: FramedCellSpec): readonly ContentCell[] {
+  const cached = framedCellsCache.get(spec);
+  if (cached) return cached;
+  const {id, lineIndex, leftCount, innerCount, segments} = spec;
+  const selectionCells: ContentCell[] = [];
+  let column = 0;
+  let offset = spec.baseOffset;
+  for (let partIndex = 0; partIndex < segments.length; partIndex++) {
+    const segment = segments[partIndex]!;
+    let fieldOffset = segment.selectionOffset ?? offset;
+    const key = segment.selectionKey ?? (partIndex >= leftCount && partIndex < leftCount + innerCount ? id : id + ':frame:' + lineIndex);
+    const text = segment.text;
+    if (isPrintableAscii(text)) {
+      for (let i = 0; i < text.length; i++) {
+        selectionCells.push({column: column++, width: 1, key, offset: fieldOffset++});
+      }
+    } else {
+      for (const {segment: glyph} of segmenter.segment(text)) {
+        const w = Math.max(1, glyphWidth(glyph));
+        selectionCells.push({column, width: w, key, offset: fieldOffset});
+        column += w; fieldOffset += glyph.length;
+      }
+    }
+    if (partIndex >= leftCount && partIndex < leftCount + innerCount) offset += text.length;
+  }
+  framedCellsCache.set(spec, selectionCells);
+  return selectionCells;
+}
+
+class FramedSceneRow {
+  readonly messageId: string;
+  readonly line: number;
+  readonly text: string;
+  readonly displayText: string;
+  readonly railColor: string;
+  readonly gutterCols: number;
+  readonly softWrap: boolean;
+  readonly noSelect = true;
+  readonly tone = 'body' as const;
+  readonly segments: readonly SceneSegment[];
+  readonly bg?: string;
+  readonly action?: SceneAction;
+  readonly #spec: FramedCellSpec;
+  constructor(
+    messageId: string, line: number, text: string, displayText: string, railColor: string,
+    gutterCols: number, softWrap: boolean, segments: readonly SceneSegment[],
+    spec: FramedCellSpec, bg?: string, action?: SceneAction,
+  ) {
+    this.messageId = messageId;
+    this.line = line;
+    this.text = text;
+    this.displayText = displayText;
+    this.railColor = railColor;
+    this.gutterCols = gutterCols;
+    this.softWrap = softWrap;
+    this.segments = segments;
+    if (bg) this.bg = bg;
+    if (action) this.action = action;
+    this.#spec = spec;
+  }
+  get selectionCells(): readonly ContentCell[] {
+    return computeFramedSelectionCells(this.#spec);
+  }
+  withPatch(patch: Partial<SceneRow>): SceneRow {
+    const copy = new FramedSceneRow(
+      this.messageId, this.line, this.text, this.displayText, this.railColor,
+      this.gutterCols, this.softWrap, this.segments, this.#spec, this.bg, this.action,
+    );
+    return Object.assign(copy, this, patch) as unknown as SceneRow;
+  }
+}
+
+class MarkdownSceneRow {
+  readonly messageId: string;
+  readonly line: number;
+  readonly text: string;
+  readonly displayText: string;
+  readonly railColor: string;
+  readonly gutterCols: number;
+  readonly softWrap: boolean;
+  readonly noSelect: boolean;
+  readonly tone = 'body' as const;
+  readonly sourceText: string;
+  readonly sourceStart: number;
+  readonly sourceEnd: number;
+  readonly segments: readonly SceneSegment[];
+  readonly sourceBlock?: {readonly start: number; readonly end: number};
+  readonly bg?: string;
+  readonly prefixSegments?: readonly SceneSegment[];
+  readonly suffixSegments?: readonly SceneSegment[];
+  readonly #mdLine: MarkdownLine;
+  constructor(
+    messageId: string, line: number, text: string, displayText: string, railColor: string,
+    gutterCols: number, softWrap: boolean, noSelect: boolean, sourceText: string,
+    sourceStart: number, sourceEnd: number, segments: readonly SceneSegment[],
+    mdLine: MarkdownLine, sourceBlock?: {readonly start: number; readonly end: number}, bg?: string,
+    prefixSegments?: readonly SceneSegment[], suffixSegments?: readonly SceneSegment[],
+  ) {
+    this.messageId = messageId;
+    this.line = line;
+    this.text = text;
+    this.displayText = displayText;
+    this.railColor = railColor;
+    this.gutterCols = gutterCols;
+    this.softWrap = softWrap;
+    this.noSelect = noSelect;
+    this.sourceText = sourceText;
+    this.sourceStart = sourceStart;
+    this.sourceEnd = sourceEnd;
+    this.segments = segments;
+    if (sourceBlock) this.sourceBlock = sourceBlock;
+    if (bg) this.bg = bg;
+    if (prefixSegments) this.prefixSegments = prefixSegments;
+    if (suffixSegments) this.suffixSegments = suffixSegments;
+    this.#mdLine = mdLine;
+  }
+  get sourceCells(): readonly SourceCell[] {
+    return this.#mdLine.cells;
+  }
+  withPatch(patch: Partial<SceneRow>): SceneRow {
+    const copy = new MarkdownSceneRow(
+      this.messageId, this.line, this.text, this.displayText, this.railColor,
+      this.gutterCols, this.softWrap, this.noSelect, this.sourceText,
+      this.sourceStart, this.sourceEnd, this.segments, this.#mdLine,
+      this.sourceBlock, this.bg, this.prefixSegments, this.suffixSegments,
+    );
+    return Object.assign(copy, this, patch) as unknown as SceneRow;
+  }
+}
+
+/** Copies a SceneRow with patched fields without triggering lazy prototype getters (`selectionCells`, `sourceCells`). */
+export function patchRow<T extends SceneRow>(row: T, patch: Partial<SceneRow>): T {
+  if (row instanceof FramedSceneRow || row instanceof MarkdownSceneRow) {
+    return row.withPatch(patch) as T;
+  }
+  return {...row, ...patch};
+}
+
 /** `surfaceColor` is the owner of the surface being drawn (Logox on the timeline, the actor in its own window); hover highlights use it. */
 export function createBuilder(width: number, hoveredFoldId: string | null, roles: ActorStyles = cast, surfaceColor: string = palette.accent): RowBuilder {
   const rows: SceneRow[] = [];
@@ -322,41 +471,44 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
   const pushFramedLine: RowBuilder['pushFramedLine'] = (id, railColor, innerSegments, frame, action, lineBg) => {
     const bg = lineBg ?? frame.bg;
     const wrapped = wrapSegments(innerSegments, frame.innerWidth);
+    const leftSegs = frame.leftSegments;
+    const rightSegs = frame.rightSegments;
+    const leftCount = leftSegs.length;
+    const rightCount = rightSegs.length;
+    let leftText = '';
+    for (let i = 0; i < leftCount; i++) leftText += leftSegs[i]!.text;
+    let rightText = '';
+    for (let i = 0; i < rightCount; i++) rightText += rightSegs[i]!.text;
+    const gutterCols = baseGutterCols + frame.leftCols;
     let offset = 0;
     for (let index = 0; index < wrapped.length; index++) {
       const inner = wrapped[index]!;
+      const innerCount = inner.length;
       let used = 0;
-      for (const s of inner) used += textWidth(s.text);
-      const padLen = Math.max(0, frame.innerWidth - used);
-      const segments = [...frame.leftSegments,
-        ...inner.map(s => bg && !s.bg ? {...s, bg} : s),
-        {text: ' '.repeat(padLen), ...(bg ? {bg} : {})},
-        ...frame.rightSegments];
-      const selectionCells: ContentCell[] = [];
-      let column = 0;
-      for (let partIndex = 0; partIndex < segments.length; partIndex++) {
-        const segment = segments[partIndex]!;
-        let fieldOffset = segment.selectionOffset ?? offset;
-        const key = segment.selectionKey ?? (partIndex >= frame.leftSegments.length && partIndex < frame.leftSegments.length + inner.length ? id : id + ':frame:' + index);
-        const text = segment.text;
-        if (isPrintableAscii(text)) {
-          for (let i = 0; i < text.length; i++) {
-            selectionCells.push({column: column++, width: 1, key, offset: fieldOffset++});
-          }
-        } else {
-          for (const {segment: glyph} of segmenter.segment(text)) {
-            const w = Math.max(1, glyphWidth(glyph));
-            selectionCells.push({column, width: w, key, offset: fieldOffset});
-            column += w; fieldOffset += glyph.length;
-          }
-        }
-        if (partIndex >= frame.leftSegments.length && partIndex < frame.leftSegments.length + inner.length) offset += text.length;
+      let text = '';
+      const baseOffset = offset;
+      for (let i = 0; i < innerCount; i++) {
+        const t = inner[i]!.text;
+        used += textWidth(t);
+        text += t;
+        offset += t.length;
       }
-      rows.push({
-        messageId: id, line: index, text: inner.map(s => s.text).join(''), displayText: segments.map(s => s.text).join(''), selectionCells, railColor,
-        gutterCols: baseGutterCols + frame.leftCols, softWrap: index < wrapped.length - 1, noSelect: true, tone: 'body',
-        ...(bg ? {bg} : {}), segments, ...(action ? {action} : {}),
-      });
+      const padLen = Math.max(0, frame.innerWidth - used);
+      const padStr = padLen > 0 ? ' '.repeat(padLen) : '';
+      const segments: SceneSegment[] = new Array(leftCount + innerCount + 1 + rightCount);
+      let k = 0;
+      for (let i = 0; i < leftCount; i++) segments[k++] = leftSegs[i]!;
+      for (let i = 0; i < innerCount; i++) {
+        const s = inner[i]!;
+        segments[k++] = bg && !s.bg ? {...s, bg} : s;
+      }
+      segments[k++] = bg ? {text: padStr, bg} : {text: padStr};
+      for (let i = 0; i < rightCount; i++) segments[k++] = rightSegs[i]!;
+      const displayText = leftText + text + padStr + rightText;
+      const spec: FramedCellSpec = {id, lineIndex: index, leftCount, innerCount, baseOffset, segments};
+      rows.push(new FramedSceneRow(
+        id, index, text, displayText, railColor, gutterCols, index < wrapped.length - 1, segments, spec, bg, action,
+      ) as unknown as SceneRow);
     }
   };
 
@@ -378,7 +530,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     if (clock && used + stringWidth(clock) + 2 <= contentWidth) pieces.push({text: ' '.repeat(contentWidth - used - stringWidth(clock)) + clock, color: palette.muted});
     const first = rows.length;
     pushFramedLine(id, railColor, pieces, topFrame());
-    rows[first] = {...rows[first]!, railGlyph: whoGlyph(who, roles), ...(userTurn ? {turnStart: true} : {})};
+    rows[first] = patchRow(rows[first]!, {railGlyph: whoGlyph(who, roles), ...(userTurn ? {turnStart: true} : {})});
   };
 
   const pushProse: RowBuilder['pushProse'] = (id, text, railColor, tone = 'body', frame, action, color) => {
@@ -416,20 +568,33 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const leftText = f.leftCols ? f.leftSegments.map(s => s.text).join('') : '';
     const rightText = f.rightCols ? f.rightSegments.map(s => s.text).join('') : '';
     const needPad = Boolean(f.bg || f.rightCols);
-    for (const [line, value] of layoutMarkdown(text, f.innerWidth).entries()) {
+    const gutterCols = baseGutterCols + f.leftCols;
+    const prefixSegments = f.leftCols ? f.leftSegments : undefined;
+    const lines = layoutMarkdown(text, f.innerWidth);
+    for (let line = 0; line < lines.length; line++) {
+      const value = lines[line]!;
       const padStr = needPad ? ' '.repeat(Math.max(0, f.innerWidth - textWidth(value.text))) : '';
-      rows.push({messageId: id, line, text: value.text, displayText: leftText + value.text + (needPad ? padStr + rightText : ''), railColor, gutterCols: baseGutterCols + f.leftCols,
-        softWrap: value.softWrap, noSelect: Boolean(value.noSelect), tone: 'body', sourceText: text,
-        sourceStart: value.start, sourceEnd: value.end, sourceCells: value.cells,
-        ...(value.sourceBlock ? {sourceBlock: value.sourceBlock} : {}),
-        ...(f.bg ? {bg: f.bg} : {}),
-        ...(f.leftCols ? {prefixSegments: f.leftSegments} : {}),
-        ...(needPad ? {suffixSegments: [{text: padStr, ...(f.bg ? {bg: f.bg} : {})}, ...f.rightSegments]} : {}),
-        segments: [...f.leftSegments, ...value.pieces.map(piece => ({text: piece.text,
-          ...(piece.bold ? {bold: true} : {}), ...(piece.italic ? {italic: true} : {}),
-          color: piece.muted ? palette.muted : piece.code ? accent : palette.fg})),
-          ...(needPad ? [{text: padStr}, ...f.rightSegments] : [])],
-      });
+      const suffixSegments = needPad ? [f.bg ? {text: padStr, bg: f.bg} : {text: padStr}, ...f.rightSegments] : undefined;
+      const pieces = value.pieces;
+      const segments: SceneSegment[] = new Array(f.leftSegments.length + pieces.length + (needPad ? 1 + f.rightSegments.length : 0));
+      let k = 0;
+      for (let i = 0; i < f.leftSegments.length; i++) segments[k++] = f.leftSegments[i]!;
+      for (let i = 0; i < pieces.length; i++) {
+        const piece = pieces[i]!;
+        const color = piece.muted ? palette.muted : piece.code ? accent : palette.fg;
+        segments[k++] = piece.bold
+          ? (piece.italic ? {text: piece.text, bold: true, italic: true, color} : {text: piece.text, bold: true, color})
+          : (piece.italic ? {text: piece.text, italic: true, color} : {text: piece.text, color});
+      }
+      if (needPad) {
+        segments[k++] = {text: padStr};
+        for (let i = 0; i < f.rightSegments.length; i++) segments[k++] = f.rightSegments[i]!;
+      }
+      rows.push(new MarkdownSceneRow(
+        id, line, value.text, leftText + value.text + (needPad ? padStr + rightText : ''), railColor, gutterCols,
+        value.softWrap, Boolean(value.noSelect), text, value.start, value.end, segments, value,
+        value.sourceBlock, f.bg, prefixSegments, suffixSegments,
+      ) as unknown as SceneRow);
     }
   };
 
@@ -587,12 +752,12 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       pushFramedLine(opts.id, opts.railColor, pieces, frame, opts.fixed ? undefined : action);
       if (pieces.length > left.length) {
         const row = rows[firstRow]!, startCol = row.gutterCols + frame.innerWidth - stringWidth(stopLabel);
-        rows[firstRow] = {...row, controls: [{startCol, endCol: startCol + stringWidth(stopLabel), action: opts.stop!.action, disabled: opts.stop!.disabled}]};
+        rows[firstRow] = patchRow(row, {controls: [{startCol, endCol: startCol + stringWidth(stopLabel), action: opts.stop!.action, disabled: opts.stop!.disabled}]});
       }
       if (opts.step) for (let index = firstRow; index < rows.length; index++) {
         const row = rows[index]!;
         const frames = opts.ownerId && roles[opts.ownerId]?.thinkingAnimation ? roles[opts.ownerId]?.thinkingAnimation : undefined;
-        rows[index] = {...row, animation: {step: opts.step, thinking, highlighted: hoveredFoldId === opts.id, actorColor: highlightColor, frames, ...(opts.step.briefCheck ? {clockStart: opts.step.briefCheck.startedAt} : {})}};
+        rows[index] = patchRow(row, {animation: {step: opts.step, thinking, highlighted: hoveredFoldId === opts.id, actorColor: highlightColor, frames, ...(opts.step.briefCheck ? {clockStart: opts.step.briefCheck.startedAt} : {})}});
       }
       if (!opts.open && opts.renderAfterHeader) {
         subFrom = rows.length;
@@ -613,16 +778,16 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     for (let index = firstRow; index < rows.length && !opts.fixed; index++) {
       const row = rows[index]!;
       if (index >= subFrom && index < subTo) {
-        rows[index] = {...row, hits: (row.hits ?? []).map(hit => ({...hit, action})), ...(row.hover ? {hover: {...row.hover, foldId: opts.id}} : {})};
+        rows[index] = patchRow(row, {hits: (row.hits ?? []).map(hit => ({...hit, action})), ...(row.hover ? {hover: {...row.hover, foldId: opts.id}} : {})});
         continue;
       }
       // Open card: the whole tinted block is interactive (blank tint closes it; children's own hits come first). Folded: only the text extent.
       const startCol = opts.open ? baseGutterCols + pf.leftCols : row.gutterCols;
       const endCol = opts.open ? width - pf.rightCols : row.gutterCols + (index === firstRow && headerCols >= 0 ? headerCols : stringWidth(row.text.trimEnd()));
       const ownHits = row.hits ?? (row.action && row.action !== action ? [{startCol: row.gutterCols, endCol: width, action: row.action}] : []);
-      rows[index] = {...row, hits: [...ownHits, {startCol, endCol, action}],
+      rows[index] = patchRow(row, {hits: [...ownHits, {startCol, endCol, action}],
         ...(row.hoverColor ? {} : {hoverColor: highlightColor}),
-        ...(!opts.open ? {hover: {foldId: opts.id, startCol, endCol}} : {})};
+        ...(!opts.open ? {hover: {foldId: opts.id, startCol, endCol}} : {})});
     }
   };
 
@@ -631,7 +796,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
 
 function markHover(rows: SceneRow[], start: number, foldId: string, startCol: number, endCol: number) {
   for (let index = start; index < rows.length; index++) {
-    rows[index] = {...rows[index]!, hover: {foldId, startCol, endCol}};
+    rows[index] = patchRow(rows[index]!, {hover: {foldId, startCol, endCol}});
   }
 }
 
@@ -736,8 +901,8 @@ export function appendActorCard(
         return [{...segment, text: segment.text.slice(0, split)}, {...segment, text: label, color: tint, bold: Boolean(opts.stop?.focused)},
           {...segment, text: segment.text.slice(split + label.length)}];
       });
-      builder.rows[index] = {...row, ...(segments ? {segments} : {}), controls: [{startCol, endCol: startCol + stringWidth(label),
-        action: {kind: 'stop_actor', foldId: opts.activityId ?? opts.id, owner: opts.owner}, disabled: opts.stop.disabled}]};
+      builder.rows[index] = patchRow(row, {...(segments ? {segments} : {}), controls: [{startCol, endCol: startCol + stringWidth(label),
+        action: {kind: 'stop_actor', foldId: opts.activityId ?? opts.id, owner: opts.owner}, disabled: opts.stop.disabled}]});
     }
   }
   if (opts.open) {
@@ -751,8 +916,7 @@ export function appendActorCard(
     // The card's own header (name, title, status, arrow, stop) highlights in the actor's color, not the hosting surface's.
     const isHeader = isCardOuter || row.messageId === opts.id + '-status' || row.messageId === opts.id + '-task';
     const ownHits = row.hits ?? (row.action && row.action !== action ? [{startCol: row.gutterCols, endCol: builder.width, action: row.action}] : []);
-    builder.rows[index] = {
-      ...row,
+    builder.rows[index] = patchRow(row, {
       ...(isHeader ? {hoverColor: role.color} : {}),
       hits: [...ownHits, {startCol: builder.baseGutterCols, endCol: builder.width, action}],
       animation: {
@@ -764,10 +928,10 @@ export function appendActorCard(
         open: opts.open,
         frames: role.thinkingAnimation,
       },
-    };
+    });
   }
   if (!opts.open) for (let index = firstRow; index < queueStart; index++) {
-    builder.rows[index] = {...builder.rows[index]!, hover: {foldId: opts.id, startCol: builder.baseGutterCols, endCol: builder.width}};
+    builder.rows[index] = patchRow(builder.rows[index]!, {hover: {foldId: opts.id, startCol: builder.baseGutterCols, endCol: builder.width}});
   }
 }
 

@@ -10,7 +10,7 @@ import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWi
 import {palette} from '../appearance/theme.js';
 import {formatElapsed, roundFooterText} from '../appearance/animation.js';
 import {cast} from '../../actors/ensemble.js';
-import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
+import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, patchRow, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
 import {expanderId, isCancellableStep, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
 import {expandedTint, faintColor, windowAccent} from '../appearance/colors.js';
 import wrapAnsi from 'wrap-ansi';
@@ -683,8 +683,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       builder.pushFramedLine(hoverId, rail, segments(optionSegments(option, index === draft.selected, labelWidth, accent, isHovered)), frame, action, lineBg);
       for (let i = optStart; i < builder.rows.length; i++) {
         const row = builder.rows[i]!;
-        builder.rows[i] = {...row, hover: {foldId: hoverId, startCol: row.gutterCols, endCol: builder.width}, hoverColor: accent,
-          hits: [{startCol: row.gutterCols, endCol: builder.width, action}]};
+        builder.rows[i] = patchRow(row, {hover: {foldId: hoverId, startCol: row.gutterCols, endCol: builder.width}, hoverColor: accent,
+          hits: [{startCol: row.gutterCols, endCol: builder.width, action}]});
       }
       if (option.id === 'deny' && draft.noting) {
         builder.pushFramedLine(request.requestId + '-note', rail, segments([{text: '    ', color: palette.muted}, ...noteSegments(actorName, draft.text)]), frame, focusAction);
@@ -707,11 +707,11 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (row) {
         const prevStart = row.gutterCols, prevEnd = prevStart + stringWidth(prevText);
         const nextStart = prevEnd + stringWidth(countText), nextEnd = nextStart + stringWidth(nextText);
-        builder.rows[hintRowAt] = {...row, hits: [
+        builder.rows[hintRowAt] = patchRow(row, {hits: [
           {startCol: prevStart, endCol: prevEnd, action: {kind: 'cycle_approval', requestId: request.requestId, value: '-1'}},
           {startCol: nextStart, endCol: nextEnd, action: {kind: 'cycle_approval', requestId: request.requestId, value: '1'}},
           {startCol: row.gutterCols, endCol: builder.width, action: focusAction},
-        ]};
+        ]});
       }
     } else {
       builder.pushProse(request.requestId + '-confirm', approvalHint(draft.noting === true, model.options, undefined, shortcutsLive), rail, 'body', frame, focusAction, faintColor());
@@ -720,7 +720,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     // Every non-option row on a pending approval card focuses it and never folds the card or its parent actor card.
     for (let i = startRow; i < builder.rows.length; i++) {
       const row = builder.rows[i]!;
-      if (!row.hits) builder.rows[i] = {...row, action: focusAction, hits: [{startCol: row.gutterCols, endCol: builder.width, action: focusAction}]};
+      if (!row.hits) builder.rows[i] = patchRow(row, {action: focusAction, hits: [{startCol: row.gutterCols, endCol: builder.width, action: focusAction}]});
     }
   };
   // --- Speaker rounds: one header per speaker turn, with the thinking of the round folded into one row under it. ---

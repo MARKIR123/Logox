@@ -5,7 +5,7 @@ import {stepIcon, thinkingDuration, stepStatus, subtitleClock, swarmElapsed} fro
 import {briefCheckClock} from './live-status.js';
 import {mixHex, quietRail, QUIET_RAIL} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
-import type {SceneRow, SceneSegment} from './scene.js';
+import {patchRow, type SceneRow, type SceneSegment} from './scene.js';
 import {rowSelectionBounds, sliceRowText, type Row, type SelectionRange} from './viewport.js';
 
 const glyphs = new Intl.Segmenter('zh', {granularity: 'grapheme'});
@@ -123,7 +123,7 @@ export function decorateRow(raw: Row, now: number, motion = true): SceneRow {
     }
     return segment;
   });
-  const decorated = {...row, segments, displayText: segments.map(segment => segment.text).join('')};
+  const decorated = patchRow(row, {segments, displayText: segments.map(segment => segment.text).join('')});
   decoratedCache.set(raw, {animNow, motion, decorated});
   return decorated;
 }

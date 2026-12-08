@@ -5,7 +5,7 @@ import type {ActivityVerbs} from '../appearance/actor-style.js';
 import {clipLine} from '../terminal/text.js';
 import type {Message, Step} from '../../runtime/contracts.js';
 import type {ToolGroup, ToolGroupCategory} from './tool-groups.js';
-import {insetFrame, type createBuilder, type FrameWrap, type SceneRow, type SceneSegment} from './scene.js';
+import {insetFrame, patchRow, type createBuilder, type FrameWrap, type SceneRow, type SceneSegment} from './scene.js';
 
 /** A running tool row stays on screen at least this long so fast calls do not flicker. */
 export const ROW_MIN_MS = 700;
@@ -144,7 +144,7 @@ export function connect(rows: SceneRow[], index: number, insetIndex: number): vo
   const segment = row?.segments?.[insetIndex];
   if (!row?.segments || !segment || !/^ +$/.test(segment.text)) return;
   const segments = row.segments.map((item, at) => at === insetIndex ? {...item, text: '└' + ' '.repeat(segment.text.length - 1), color: palette.muted} : item);
-  rows[index] = {...row, segments, displayText: segments.map(item => item.text).join('')};
+  rows[index] = patchRow(row, {segments, displayText: segments.map(item => item.text).join('')});
 }
 
 /** Renders a tool group as one expandable card; the caller supplies how tool calls render. */

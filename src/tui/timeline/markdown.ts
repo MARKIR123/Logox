@@ -62,17 +62,126 @@ function inline(text: string, offset: number, style: MarkdownStyle = {}): Piece[
   return result;
 }
 
+function isPlainAsciiNoTab(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+interface WrapCellSpec {
+  readonly source: string;
+  readonly pieces: readonly Piece[];
+  readonly width: number;
+  readonly offset: number;
+  readonly sourceEnd: number;
+}
+const wrapCellsCache = new WeakMap<WrapCellSpec, readonly (readonly SourceCell[])[]>();
+
+function computeWrapCells(spec: WrapCellSpec): readonly (readonly SourceCell[])[] {
+  const cached = wrapCellsCache.get(spec);
+  if (cached) return cached;
+  const {source, pieces, width, offset, sourceEnd} = spec;
+  const perLine: SourceCell[][] = [];
+  let cells: SourceCell[] = [], used = 0;
+  let end = offset;
+  for (const piece of pieces) {
+    const contentIndex = source.slice(piece.start, piece.end).indexOf(piece.text);
+    if (isPlainAsciiNoTab(piece.text)) {
+      const len = piece.text.length;
+      for (let index = 0; index < len; index++) {
+        if (used && used + 1 > width) {perLine.push(cells); cells = []; used = 0;}
+        const cellStart = index === 0 ? piece.start : contentIndex >= 0 ? piece.start + contentIndex + index : end;
+        const cellEnd = index === len - 1 ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + index + 1 : cellStart;
+        cells.push({column: used, width: 1, start: cellStart, end: cellEnd});
+        used += 1; end = cellEnd;
+      }
+      continue;
+    }
+    const parts = [...graphemes.segment(piece.text)];
+    for (const [index, part] of parts.entries()) {
+      const displayed = part.segment === '\t' ? ' '.repeat(Math.min(width, 4)) : part.segment;
+      const cellWidth = glyphWidth(displayed);
+      if (used && used + cellWidth > width) {perLine.push(cells); cells = []; used = 0;}
+      const cellStart = index === 0 ? piece.start : contentIndex >= 0 ? piece.start + contentIndex + part.index : end;
+      const cellEnd = index === parts.length - 1 ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + part.index + part.segment.length : cellStart;
+      cells.push({column: used, width: cellWidth, start: cellStart, end: cellEnd});
+      used += cellWidth; end = cellEnd;
+    }
+  }
+  if (cells.length) cells[cells.length - 1] = {...cells.at(-1)!, end: sourceEnd};
+  perLine.push(cells);
+  wrapCellsCache.set(spec, perLine);
+  return perLine;
+}
+
+class LazyMarkdownLine implements MarkdownLine {
+  readonly text: string;
+  readonly pieces: readonly (MarkdownStyle & {readonly text: string})[];
+  readonly start: number;
+  readonly end: number;
+  readonly softWrap: boolean;
+  private readonly spec: WrapCellSpec;
+  private readonly lineIndex: number;
+  constructor(text: string, pieces: readonly (MarkdownStyle & {readonly text: string})[], start: number, end: number, softWrap: boolean, spec: WrapCellSpec, lineIndex: number) {
+    this.text = text;
+    this.pieces = pieces;
+    this.start = start;
+    this.end = end;
+    this.softWrap = softWrap;
+    this.spec = spec;
+    this.lineIndex = lineIndex;
+  }
+  get cells(): readonly SourceCell[] {
+    return computeWrapCells(this.spec)[this.lineIndex] ?? [];
+  }
+  toJSON() {
+    return {text: this.text, pieces: this.pieces, cells: this.cells, start: this.start, end: this.end, softWrap: this.softWrap};
+  }
+}
+
 function wrapPieces(source: string, pieces: readonly Piece[], width: number, offset: number, sourceEnd: number): MarkdownLine[] {
+  const spec: WrapCellSpec = {source, pieces, width, offset, sourceEnd};
   const rows: MarkdownLine[] = [];
-  let cells: SourceCell[] = [], linePieces: (MarkdownStyle & {text: string})[] = [], used = 0;
+  let linePieces: (MarkdownStyle & {text: string})[] = [], used = 0;
   let start = offset, end = offset;
+  const appendPiece = (piece: Piece, text: string) => {
+    const last = linePieces.at(-1);
+    if (last && last.bold === piece.bold && last.italic === piece.italic && last.code === piece.code && last.muted === piece.muted) last.text += text;
+    else linePieces.push({...piece, text});
+  };
   const flush = (softWrap: boolean) => {
-    rows.push({text: linePieces.map(piece => piece.text).join(''), pieces: linePieces, cells, start, end, softWrap});
-    cells = []; linePieces = []; used = 0; start = end;
+    const text = linePieces.length === 1 ? linePieces[0]!.text : linePieces.map(piece => piece.text).join('');
+    rows.push(new LazyMarkdownLine(text, linePieces, start, end, softWrap, spec, rows.length));
+    linePieces = []; used = 0; start = end;
   };
   for (const piece of pieces) {
-    const parts = [...graphemes.segment(piece.text)];
+    if (isPlainAsciiNoTab(piece.text)) {
+      const text = piece.text;
+      const len = text.length;
+      if (used + len <= width) {
+        appendPiece(piece, text);
+        used += len;
+        end = piece.end;
+        continue;
+      }
+      const contentIndex = source.slice(piece.start, piece.end).indexOf(text);
+      let pos = 0;
+      while (pos < len) {
+        if (used >= width) flush(true);
+        const room = width - used;
+        const take = Math.min(room, len - pos);
+        const chunk = take === len ? text : text.slice(pos, pos + take);
+        appendPiece(piece, chunk);
+        used += take;
+        pos += take;
+        end = pos === len ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + pos : end;
+      }
+      continue;
+    }
     const contentIndex = source.slice(piece.start, piece.end).indexOf(piece.text);
+    const parts = [...graphemes.segment(piece.text)];
     for (const [index, part] of parts.entries()) {
       const displayed = part.segment === '\t' ? ' '.repeat(Math.min(width, 4)) : part.segment;
       const cellWidth = glyphWidth(displayed);
@@ -80,15 +189,11 @@ function wrapPieces(source: string, pieces: readonly Piece[], width: number, off
       // Transformations (list markers, tabs, fence labels) map to the whole original token.
       const cellStart = index === 0 ? piece.start : contentIndex >= 0 ? piece.start + contentIndex + part.index : end;
       const cellEnd = index === parts.length - 1 ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + part.index + part.segment.length : cellStart;
-      const last = linePieces.at(-1);
-      if (last && last.bold === piece.bold && last.italic === piece.italic && last.code === piece.code && last.muted === piece.muted) last.text += displayed;
-      else linePieces.push({...piece, text: displayed});
-      cells.push({column: used, width: cellWidth, start: cellStart, end: cellEnd});
+      appendPiece(piece, displayed);
       used += cellWidth; end = cellEnd;
     }
   }
   end = sourceEnd;
-  if (cells.length) cells[cells.length - 1] = {...cells.at(-1)!, end};
   flush(false);
   return rows;
 }
