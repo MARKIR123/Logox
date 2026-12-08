@@ -1,17 +1,20 @@
 #!/usr/bin/env node
+import {readFileSync} from 'node:fs';
 import {parseArgs} from 'node:util';
-import {renderTerminal} from './tui/terminal/terminal.js';
-import {win32InputModeWanted} from './tui/terminal/win32-input.js';
-import {createDemo} from './demo.js';
-import {createApplication} from './application.js';
-import {loadConfig} from './config/config.js';
-import {App} from './tui/app.js';
-import {ApplicationStage} from './tui/application.js';
-import {ProviderRegistry} from './providers/registry.js';
-import {applyTheme} from './tui/appearance/theme.js';
-import {HEADLESS_HELP, isHeadlessArgv, runHeadless} from './headless.js';
+import {HEADLESS_HELP, isHeadlessArgv} from './headless-cli.js';
+
+function readPackageVersion(): string {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {version?: string};
+    return typeof pkg.version === 'string' ? pkg.version : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
 
 async function main(): Promise<void> {
+  // Default to React production builds in CLI runs unless the caller explicitly chose NODE_ENV.
+  if (!process.env.NODE_ENV) process.env.NODE_ENV = 'production';
   try {
     process.loadEnvFile?.();
   } catch (error) {
@@ -19,6 +22,7 @@ async function main(): Promise<void> {
   }
 
   if (isHeadlessArgv(process.argv.slice(2))) {
+    const {runHeadless} = await import('./headless.js');
     const code = await runHeadless(process.argv.slice(2), {cwd: process.cwd(), env: process.env, signals: process,
       stdout: text => {process.stdout.write(text);}, stderr: text => {process.stderr.write(text);},
       stdin: async () => {const chunks: Buffer[] = []; for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk)); return Buffer.concat(chunks).toString('utf8');}});
@@ -27,11 +31,16 @@ async function main(): Promise<void> {
     return;
   }
   const {values} = parseArgs({options: {
-    demo: {type: 'boolean'}, help: {type: 'boolean'}, session: {type: 'string'}, resume: {type: 'boolean'},
+    demo: {type: 'boolean'}, help: {type: 'boolean'}, version: {type: 'boolean', short: 'v'}, session: {type: 'string'}, resume: {type: 'boolean'},
     model: {type: 'string'}, provider: {type: 'string'}, 'base-url': {type: 'string'}, 'check-config': {type: 'boolean'},
     'check-provider': {type: 'boolean'}, 'list-providers': {type: 'boolean'}, 'list-models': {type: 'boolean'}, 'auth-file': {type: 'string'},
     'install-profiles': {type: 'boolean'}, doctor: {type: 'boolean'},
   }});
+
+  if (values.version) {
+    process.stdout.write(readPackageVersion() + '\n');
+    return;
+  }
 
   if (values.doctor) {
     const {runDoctorChecks, formatDoctorReport} = await import('./doctor.js');
@@ -65,6 +74,7 @@ async function main(): Promise<void> {
       '  --list-models                  List available models from active provider\n' +
       '  --auth-file <path>             Specify custom read-only credentials file\n' +
       '  --install-profiles             Install default actor profiles into ~/.logox/actors/\n' +
+      '  -v, --version                  Show version number\n' +
       '  --help                         Show this help message\n\n' +
       'Headless run (no TUI; exit 0 completed, 1 failed, 2 timeout or interrupted, 3 setup error):\n' +
       '  logox -p "<task>" [--output json] [--permission-mode auto] [--timeout <minutes>] [--verbose]\n' +
@@ -79,6 +89,10 @@ async function main(): Promise<void> {
     ...(values['auth-file'] ? {auth_file: values['auth-file']} : {}),
   }};
   if (values['check-config'] || values['check-provider'] || values['list-providers'] || values['list-models']) {
+    const [{loadConfig}, {ProviderRegistry}] = await Promise.all([
+      import('./config/config.js'),
+      import('./providers/registry.js'),
+    ]);
     const registry = new ProviderRegistry(await loadConfig(process.cwd(), overrides));
     try {
       await registry.syncCustom().catch(() => {});
@@ -99,15 +113,28 @@ async function main(): Promise<void> {
   }
   if (!process.stdout.isTTY || !process.stdin.isTTY) throw new Error('Interactive terminal required. Please run Logox inside Windows Terminal, iTerm2, Alacritty, or Ghostty.');
   if (values.session !== undefined && !values.session.trim()) throw new Error('--session requires a valid session ID');
-  const demo = values.demo ? createDemo(values.session?.trim() ?? 'demo', process.cwd()) : undefined;
+  const [{loadConfig}, {applyTheme}, {renderTerminal}, {win32InputModeWanted}] = await Promise.all([
+    import('./config/config.js'),
+    import('./tui/appearance/theme.js'),
+    import('./tui/terminal/terminal.js'),
+    import('./tui/terminal/win32-input.js'),
+  ]);
+  const [demo, loadedConfig] = await Promise.all([
+    values.demo ? import('./demo.js').then(({createDemo}) => createDemo(values.session?.trim() ?? 'demo', process.cwd())) : Promise.resolve(undefined),
+    loadConfig(process.cwd(), overrides),
+  ]);
   if (demo) await demo.ready;
-  const loadedConfig = await loadConfig(process.cwd(), overrides);
   applyTheme(loadedConfig.theme);
-  const application = demo ? undefined : await createApplication({cwd: process.cwd(), config: loadedConfig,
-    ...(values.session ? {sessionId: values.session} : {}), ...(values.resume ? {resume: true} : {})});
+  const [application, uiModules] = await Promise.all([
+    demo ? Promise.resolve(undefined) : import('./application.js').then(({createApplication}) => createApplication({cwd: process.cwd(), config: loadedConfig,
+      ...(values.session ? {sessionId: values.session} : {}), ...(values.resume ? {resume: true} : {})})),
+    demo ? import('./tui/app.js') : import('./tui/application.js'),
+  ]);
   const runtime = demo ?? application!;
   const interrupts = new Set<() => void>();
   const registerInterrupt = (handler: () => void) => {interrupts.add(handler); return () => {interrupts.delete(handler);};};
+  const {App} = demo ? (uiModules as typeof import('./tui/app.js')) : {App: undefined!};
+  const {ApplicationStage} = demo ? {ApplicationStage: undefined!} : (uiModules as typeof import('./tui/application.js'));
   const instance = renderTerminal(demo ? <App store={demo.store} sessionId={values.session ?? 'demo'} demoScene scenario={demo.scenario}
     onSubmit={demo.submit} onDraft={demo.noteDraft} onCancel={demo.cancel} onClose={demo.close} registerInterrupt={registerInterrupt}/> : <ApplicationStage application={application!} registerInterrupt={registerInterrupt}/>, {
     alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false,

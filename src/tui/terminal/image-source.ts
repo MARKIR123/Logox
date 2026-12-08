@@ -5,9 +5,12 @@
 // (`MIP_EDGE`) that thumbnails are made from.
 import {statSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
-import jpeg from 'jpeg-js';
-import pngjs from 'pngjs';
+import {createRequire} from 'node:module';
 import {shrinkTo, type Raster} from './image-raster.js';
+
+const requireCodec = createRequire(import.meta.url);
+let pngCodec: typeof import('pngjs') | undefined;
+let jpegCodec: typeof import('jpeg-js') | undefined;
 
 export const MAX_FILE_BYTES = 48 * 1024 * 1024, MAX_PIXELS = 64_000_000, RASTER_EDGE = 2048, MIP_EDGE = 192, CACHE_ENTRIES = 12, CACHE_BYTES = 160 * 1024 * 1024;
 
@@ -46,10 +49,12 @@ export function decodeImage(bytes: Buffer): DecodedImage {
   let width: number, height: number, data: Uint8Array, format: 'png' | 'jpeg';
   if (isPng(bytes)) {
     if (bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > MAX_PIXELS) throw new Error('too large to preview');
-    try {({width, height, data} = pngjs.PNG.sync.read(bytes));} catch {throw new Error('cannot decode PNG');}
+    pngCodec ??= requireCodec('pngjs') as typeof import('pngjs');
+    try {({width, height, data} = pngCodec.PNG.sync.read(bytes));} catch {throw new Error('cannot decode PNG');}
     format = 'png';
   } else if (isJpeg(bytes)) {
-    try {({width, height, data} = jpeg.decode(bytes, {useTArray: true, formatAsRGBA: true, tolerantDecoding: true, maxResolutionInMP: MAX_PIXELS / 1e6, maxMemoryUsageInMB: 768}));}
+    jpegCodec ??= requireCodec('jpeg-js') as typeof import('jpeg-js');
+    try {({width, height, data} = jpegCodec.decode(bytes, {useTArray: true, formatAsRGBA: true, tolerantDecoding: true, maxResolutionInMP: MAX_PIXELS / 1e6, maxMemoryUsageInMB: 768}));}
     catch (error) {throw new Error(/maxResolution|maxMemory/i.test(String(error)) ? 'too large to preview' : 'cannot decode JPEG');}
     format = 'jpeg';
   } else throw new Error('format not supported (PNG and JPEG only)');

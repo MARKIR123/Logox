@@ -1,7 +1,5 @@
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
-import {Ajv, type ValidateFunction} from 'ajv';
-import {Ajv2020} from 'ajv/dist/2020.js';
-import formats from 'ajv-formats';
+import type {ValidateFunction} from 'ajv';
 import {z} from 'zod';
 import type {ActorContext} from '../actors/ensemble.js';
 import type {ToolCall, ToolDefinition} from '../runtime/messages.js';
@@ -161,11 +159,18 @@ export class Mcp {
         throw new Error('This JSON Schema dialect is not supported yet');
       }
       if (!tool.validator) {
+        // Lazy-load AJV (89 files) only when an MCP tool schema is first compiled.
+        const [{Ajv}, {Ajv2020}, formatsMod] = await Promise.all([
+          import('ajv'),
+          import('ajv/dist/2020.js'),
+          import('ajv-formats'),
+        ]);
         // Register each schema's $id independently; a catalog refresh replaces the objects and their validators.
         const compiler = dialect === 'https://json-schema.org/draft/2020-12/schema'
           ? new Ajv2020({strict: false, allErrors: false, useDefaults: true})
           : new Ajv({strict: false, allErrors: false, useDefaults: true});
-        formats.default(compiler);
+        const addFormats = (formatsMod.default as unknown as ((ajv: unknown) => void) | {default: (ajv: unknown) => void});
+        (typeof addFormats === 'function' ? addFormats : addFormats.default)(compiler);
         tool.validator = compiler.compile(tool.inputSchema);
       }
       const validator = tool.validator;

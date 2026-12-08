@@ -60,6 +60,7 @@ export async function runStartupBench({runs = 5} = {}) {
 
   const iso = await createIsolatedEnv('logox-perf-startup-', configText);
   // Seed once on a separate run or measure both cold-seeded and warm-home runs
+  const versionSamples = [];
   const helpSamples = [];
   const checkConfigSamples = [];
   const listModelsSamples = [];
@@ -83,7 +84,12 @@ export async function runStartupBench({runs = 5} = {}) {
       importAudit.eagerDistSharePct = +((importAudit.distModules / Math.max(1, totalDistSrcJs)) * 100).toFixed(1);
     }
 
-    // 2. CLI --help (note: --version is not currently implemented in cli.tsx)
+    // 2. CLI --version and --help
+    for (let i = 0; i < runs; i++) {
+      const res = await runProcess([CLI_PATH, '--version'], {cwd: iso.project, env: iso.env});
+      if (res.code !== 0) throw new Error(`--version exited ${res.code}: ${res.stderr}`);
+      versionSamples.push(res.ms);
+    }
     for (let i = 0; i < runs; i++) {
       const res = await runProcess([CLI_PATH, '--help'], {cwd: iso.project, env: iso.env});
       if (res.code !== 0) throw new Error(`--help exited ${res.code}: ${res.stderr}`);
@@ -139,6 +145,7 @@ export async function runStartupBench({runs = 5} = {}) {
 
     return {
       metrics: {
+        'startup:cli-version': summarize(versionSamples),
         'startup:cli-help': summarize(helpSamples),
         'startup:cli-check-config': summarize(checkConfigSamples),
         'startup:cli-list-models': summarize(listModelsSamples),
@@ -149,7 +156,7 @@ export async function runStartupBench({runs = 5} = {}) {
       },
       tuiBreakdown: Object.fromEntries(Object.entries(tuiBreakdown).map(([k, v]) => [k, summarize(v)])),
       importAudit,
-      notes: ['--version flag is not currently implemented in src/cli.tsx; --help measures minimal CLI startup without provider I/O.'],
+      notes: [],
     };
   } finally {
     await server.close();

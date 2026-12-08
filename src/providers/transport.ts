@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import net from 'node:net';
-import {Client, Pool, EnvHttpProxyAgent, fetch as undiciFetch, type Dispatcher} from 'undici';
+import type {Dispatcher, EnvHttpProxyAgent} from 'undici';
 import {ProviderError} from './http.js';
 import {formatNetworkError} from './error-format.js';
 
@@ -15,7 +15,11 @@ function guarded<T extends Dispatcher>(dispatcher: T): T {
   if (dispatcher instanceof EventEmitter) EventEmitter.prototype.on.call(dispatcher, 'error', ignoreDispatcherError);
   return dispatcher;
 }
-const client = (origin: string | URL, options: object) => guarded(new Client(origin, options));
+type UndiciModule = typeof import('undici');
+let undiciPromise: Promise<UndiciModule> | undefined;
+function loadUndici(): Promise<UndiciModule> {
+  return undiciPromise ??= import('undici');
+}
 
 function isLocalPortListening(port: number, timeout = 100): Promise<boolean> {
   return new Promise(resolve => {
@@ -59,8 +63,9 @@ export function createHttpTransport(env: NodeJS.ProcessEnv = process.env) {
   let httpProxy = env.http_proxy || env.HTTP_PROXY || configured || '';
   let httpsProxy = env.https_proxy || env.HTTPS_PROXY || httpProxy;
 
-  function buildDispatcher(proxyUrl: string): EnvHttpProxyAgent {
-    return guarded(new EnvHttpProxyAgent({
+  function buildDispatcher(undici: UndiciModule, proxyUrl: string): EnvHttpProxyAgent {
+    const client = (origin: string | URL, options: object) => guarded(new undici.Client(origin, options));
+    return guarded(new undici.EnvHttpProxyAgent({
       httpProxy: proxyUrl,
       httpsProxy: proxyUrl,
       noProxy: env.no_proxy ?? env.NO_PROXY ?? 'localhost,127.0.0.1,::1',
@@ -75,27 +80,36 @@ export function createHttpTransport(env: NodeJS.ProcessEnv = process.env) {
       clientFactory: client,
       factory: (origin, options) => Reflect.get(options, 'connections') === 1
         ? client(origin, options)
-        : guarded(new Pool(origin, {...options, factory: client})),
+        : guarded(new undici.Pool(origin, {...options, factory: client})),
     }));
   }
 
-  let dispatcher: EnvHttpProxyAgent;
   try {
     for (const proxy of [httpProxy, httpsProxy]) {
       if (proxy && !['http:', 'https:'].includes(new URL(proxy).protocol)) throw new Error('unsupported proxy');
     }
-    dispatcher = buildDispatcher(httpProxy);
   } catch (err) {
     throw new ProviderError('[Network] Proxy configuration is invalid; check HTTP_PROXY / HTTPS_PROXY (only HTTP(S) proxies are supported).');
   }
 
-  const request = undiciFetch as unknown as (input: Parameters<typeof fetch>[0], init?: RequestInit & {dispatcher: Dispatcher}) => Promise<Response>;
+  let dispatcher: EnvHttpProxyAgent | undefined;
   let closing: Promise<void> | undefined;
+
+  async function ensureTransport(): Promise<{request: (input: Parameters<typeof fetch>[0], init?: RequestInit & {dispatcher: Dispatcher}) => Promise<Response>; dispatcher: EnvHttpProxyAgent; undici: UndiciModule}> {
+    const undici = await loadUndici();
+    if (!dispatcher) {
+      try {dispatcher = buildDispatcher(undici, httpProxy);}
+      catch {throw new ProviderError('[Network] Proxy configuration is invalid; check HTTP_PROXY / HTTPS_PROXY (only HTTP(S) proxies are supported).');}
+    }
+    const request = undici.fetch as unknown as (input: Parameters<typeof fetch>[0], init?: RequestInit & {dispatcher: Dispatcher}) => Promise<Response>;
+    return {request, dispatcher, undici};
+  }
 
   return {
     fetch: (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const {request, dispatcher: currentDispatcher, undici} = await ensureTransport();
       try {
-        return await request(input, {...init, dispatcher});
+        return await request(input, {...init, dispatcher: currentDispatcher});
       } catch (error: any) {
         // If connecting to local proxy failed with ECONNREFUSED, probe alternative local Clash ports
         const isConnRefused = error?.cause?.code === 'ECONNREFUSED';
@@ -107,7 +121,7 @@ export function createHttpTransport(env: NodeJS.ProcessEnv = process.env) {
             if (fallback) {
               httpProxy = fallback;
               httpsProxy = fallback;
-              dispatcher = buildDispatcher(fallback);
+              dispatcher = buildDispatcher(undici, fallback);
               return await request(input, {...init, dispatcher});
             }
           } catch {}
@@ -122,7 +136,7 @@ export function createHttpTransport(env: NodeJS.ProcessEnv = process.env) {
       }
     }) as typeof fetch,
     close(): Promise<void> {
-      return closing ??= dispatcher.destroy();
+      return closing ??= dispatcher ? dispatcher.destroy() : Promise.resolve();
     },
     activeProxy(): string {
       return httpProxy;
