@@ -283,6 +283,10 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     anchors.current[currentView] = next;
     presentReading();
   };
+  const resetAnchor = (view: string) => {
+    anchors.current[view] = null;
+    presentReading();
+  };
   const switchView = (target: string) => {
     if (demoScene) setScene(prev => ({...prev, view: target as ActorId}));
     else setActiveWindow(target);
@@ -632,7 +636,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     return onSubmit(text, source, delivery);
   };
   const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit: submitWithTheater, onDraft,
-    onSendPending, onDiscardPending, setComposerMode, setNotice, flash, draftRevisions, historyFor, setDrafts, setAnchor, setDraft, setCompletion, completion,
+    onSendPending, onDiscardPending, setComposerMode, setNotice, flash, draftRevisions, historyFor, setDrafts, resetAnchor, setDraft, setCompletion, completion,
     editingCustom, setCustomDraft, setScene, focus, setFocus, request, response, changeResponse, deferApproval, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId});
 
   useEffect(() => {

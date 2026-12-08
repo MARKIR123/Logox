@@ -45,7 +45,7 @@ export function footerKeyLabel({own, closing, width}: {own: boolean; closing: bo
     ? 'Closing…'
     : own
       ? 'Enter Send'
-      : 'Enter Send · Shift+Enter Newline · @role Dispatch';
+      : 'Enter Send · Shift+Enter Newline · @actor Switch';
   const footerKeys = width < 32
     ? own ? 'Esc Back · Enter Send' : 'Enter Send · ^J Newline'
     : width < 60

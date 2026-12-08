@@ -203,7 +203,7 @@ test('an actor window keeps its own pending message and Send now steers that act
     await f.app.submit('@kalon make it darker', 'logox');
     assert.equal(f.app.store.activities.list().filter(item => item.ownerId === 'kalon').length, 1);
     const [pending] = f.app.store.getSnapshot().pending;
-    assert.deepEqual([pending!.ownerId, pending!.windowId], ['kalon', 'logox']);
+    assert.deepEqual([pending!.ownerId, pending!.windowId], ['kalon', 'kalon']);
     await f.app.sendPendingNow(pending!.id);
     release.resolve(); await idle(f.app);
     assert.ok(requests[1]?.messages.some(message => message.text.includes('make it darker') && message.text.includes('while you were working')));

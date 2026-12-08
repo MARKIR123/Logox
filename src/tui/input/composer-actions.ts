@@ -29,7 +29,7 @@ export interface ComposerDeps {
   draftRevisions: MutableRef<Map<string, number>>;
   historyFor(ownerId: string): InputHistory;
   setDrafts: Setter<Record<string, Draft>>;
-  setAnchor(next: null): void;
+  resetAnchor(view: string): void;
   setDraft(fn: (current: Draft) => Draft): void;
   setCompletion: Setter<{query: string; selected: number; dismissed: boolean}>;
   completion: {query: string; selected: number; dismissed: boolean};
@@ -50,7 +50,7 @@ export interface ComposerDeps {
 }
 
 export function useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit, onDraft, onSendPending, onDiscardPending, setComposerMode, setNotice, flash,
-  draftRevisions, historyFor, setDrafts, setAnchor, setDraft, setCompletion, completion, editingCustom, setCustomDraft, setScene, focus, setFocus, request, response,
+  draftRevisions, historyFor, setDrafts, resetAnchor, setDraft, setCompletion, completion, editingCustom, setCustomDraft, setScene, focus, setFocus, request, response,
   changeResponse, deferApproval, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId}: ComposerDeps) {
   const submitting = useRef(false);
   const sendSceneInput = (text = draft.text, delivery: SubmitDelivery = {mode: 'queue'}) => {
@@ -65,11 +65,18 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
     void onSubmit(payload, source, delivery).then(() => {
       history.record(text);
       setDrafts(prev => ({...prev, [currentView]: prev[currentView]?.text === text && (draftRevisions.current.get(currentView) ?? 0) === revision ? emptyDraft : prev[currentView] ?? emptyDraft}));
-      if (!text.trim().startsWith('/')) setAnchor(null);
+      const trimmed = text.trim();
+      const mention = !demoScene ? /^@([a-z][a-z0-9_-]*)(?:\s+([\s\S]+))?$/.exec(trimmed) : null;
+      if (!trimmed.startsWith('/') && (!mention || mention[2])) resetAnchor(mention ? mention[1]! : currentView);
     }, error => {flash(error instanceof Error ? error.message : String(error), 3500, 'error');}).finally(() => {submitting.current = false;});
   };
 
   const complete = (suggestion: CommandSuggestion, execute: boolean) => {
+    if (execute && suggestion.start === 0 && suggestion.label.startsWith('@') && draft.text === suggestion.label) {
+      setCompletion({query: '', selected: 0, dismissed: false});
+      sendSceneInput(draft.text);
+      return;
+    }
     const next = applyCommandSuggestion(draft, suggestion);
     setDraft(() => next);
     onDraft?.();

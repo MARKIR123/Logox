@@ -335,15 +335,28 @@ export function createSubmit(deps: SubmitDeps) {
       await beginTask();
       await dispatchInput(source, expanded, isDirector(source) ? source : 'direct'); return;
     }
-    const mention = /^@([a-z][a-z0-9_-]*)\s+([\s\S]+)$/.exec(text);
-    if (text.startsWith('@') && (!mention || !actors.find(mention[1]!))) throw new InputRejected('Unknown actor name. Use /ensemble to view available members, then dispatch tasks with @<actor> <task>.');
-    const owner = mention ? mention[1]! : source;
-    await beginTask();
-    if (ownerIsBusy(owner)) {
-      // The target is mid-round: hold the message above the composer (not in the timeline) until the round ends or Send now steers it.
-      store.addPending({sessionId: session, ownerId: owner, windowId: source, text: mention ? mention[2]! : text});
+    const mention = /^@([a-z][a-z0-9_-]*)(?:\s+([\s\S]+))?$/.exec(text);
+    if (text.startsWith('@')) {
+      if (!mention || !actors.find(mention[1]!)) throw new InputRejected('Unknown actor name. Use /ensemble to view available members, then switch or message with @<actor> [message].');
+      const owner = mention[1]!;
+      const body = mention[2];
+      surfaces.requestWindow(owner);
+      if (!body) return;
+      await beginTask();
+      if (ownerIsBusy(owner)) {
+        // The target is mid-round: hold the message above the composer (not in the timeline) until the round ends or Send now steers it.
+        store.addPending({sessionId: session, ownerId: owner, windowId: owner, text: body});
+        return;
+      }
+      await dispatchInput(owner, body, isDirector(owner) ? owner : 'direct');
       return;
     }
-    await dispatchInput(owner, mention ? mention[2]! : text, isDirector(owner) ? source : 'direct');
+    await beginTask();
+    if (ownerIsBusy(source)) {
+      // The target is mid-round: hold the message above the composer (not in the timeline) until the round ends or Send now steers it.
+      store.addPending({sessionId: session, ownerId: source, windowId: source, text});
+      return;
+    }
+    await dispatchInput(source, text, isDirector(source) ? source : 'direct');
   };
 }

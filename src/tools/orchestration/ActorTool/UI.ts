@@ -1,4 +1,5 @@
 import {DIRECTOR_ID, isDirector} from '../../../runtime/director-id.js';
+import {userLabel} from '../../../config/user-profile.js';
 import {basename} from 'node:path';
 import type {Activity, Interaction, Message} from '../../../runtime/contracts.js';
 import {briefCheckClock, type LiveStatus} from '../../../tui/timeline/live-status.js';
@@ -87,12 +88,15 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   if (context.originalPrompt && context.originalPrompt.trim()) {
     const goalId = activity.activityId + '-goal';
     const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
-    const sender = activity.inputKind === 'collaboration' || activity.inputKind === 'collaboration_interrupt'
-      ? 'peer'
-      : DIRECTOR_ID;
+    const isHuman = activity.inputKind === 'human';
+    const sender = isHuman
+      ? 'user'
+      : activity.inputKind === 'collaboration' || activity.inputKind === 'collaboration_interrupt'
+        ? 'peer'
+        : DIRECTOR_ID;
     const senderRole = roles[sender];
-    const senderLabel = senderRole ? `${senderRole.symbol} ${senderRole.name}` : isDirector(sender) ? '◈ Logox' : sender;
-    const senderColor = senderRole ? senderRole.color : isDirector(sender) ? palette.accent : roleColor;
+    const senderLabel = isHuman ? `❯ ${userLabel()}` : senderRole ? `${senderRole.symbol} ${senderRole.name}` : isDirector(sender) ? '◈ Logox' : sender;
+    const senderColor = isHuman ? palette.user : senderRole ? senderRole.color : isDirector(sender) ? palette.accent : roleColor;
     const goalTitle = `Task from ${senderLabel}`;
 
     builder.pushOrdinaryCard({

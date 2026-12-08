@@ -202,7 +202,7 @@ export function footerHints(input: {readonly own: boolean; readonly queued: numb
   if (input.newlineEnter) return back + (input.width < 40 ? 'Ctrl+S send' : 'Enter newline · Ctrl+S send · / commands');
   if (input.queued > 0) return back + 'Enter send · Ctrl+T send queued now · / commands';
   if (input.width < 40) return input.own ? 'Esc back · Enter send' : 'Enter send · / commands';
-  return back + (input.own ? 'Enter send · / commands' : 'Enter send · Shift+Enter newline · @role dispatch · / commands');
+  return back + (input.own ? 'Enter send · / commands' : 'Enter send · Shift+Enter newline · @actor switch · / commands');
 }
 
 export const toneGlyph: Readonly<Record<NoticeTone, string>> = {success: '✓ ', warning: '▲ ', error: '✗ ', info: ''};
