@@ -28,6 +28,7 @@ import {themeRevision} from '../../config/theme-palette.js';
 import {imageRevision} from '../terminal/image-source.js';
 import {imageFoldId, pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
+import {parsePeerMessage, pushPeerMessage, type PeerMessage} from './peer-message.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
@@ -663,6 +664,13 @@ export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Read
   return snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === primaryId || request.requestId === id))
     || uiSettings().thinkingDisplay !== 'folded' && isThinkingId(snapshot, id);
 }
+/** A batched wake event (`[Event …]` header) as a peer message; `parseMessage` already drops its envelope lines. */
+function wakeEnvelope(envelope: string): PeerMessage {
+  const parsed = parseMessage(envelope);
+  return {...(parsed.from ? {from: parsed.from} : {}), ...(parsed.title ? {summary: parsed.title} : {}), broadcast: false, interrupt: false,
+    ask: envelope.includes('[Question for you'), body: parsed.body};
+}
+
 /** Uses the demo's row builder but reads only real messages and activities. */
 export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
   folds: Readonly<Record<string, boolean>>, hovered: string | null,
@@ -881,6 +889,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const parsed = parseAssignmentForDisplay(message.text, roles);
         if (parsed.body) chunk.pushMarkdown(message.id, parsed.body, rail, frame, accent);
         if (parsed.metadata) chunk.pushProse(message.id + '-meta', parsed.metadata, rail, 'body', frame, undefined, palette.muted);
+      } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !message.text.startsWith('[Event ')) {
+        // A peer message inside an actor card reads like a chat message, with the same anatomy as in the recipient's own window.
+        const peer = parsePeerMessage(message.text);
+        pushPeerMessage(chunk, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), to: peer.broadcast ? 'all' : message.ownerId,
+          tags: [...(peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []), ...(peer.interrupt ? ['interrupt'] : [])],
+          summary: peer.summary, body: peer.body, expanded: open(expanderId(message.id)), frame, roles});
       } else if (message.role === 'assistant' || (message.role === 'user' && inputKind(message) === 'collaboration')) {
         // The model's own intent line is a faint one-line heading above that reply's text and tools; the runtime's fallback label never reaches here.
         const intent = message.role === 'assistant' ? extractNarration(message.text)?.narration : undefined;
@@ -1624,35 +1638,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const envelopes = wake ? splitEvents(message.text) : [message.text];
         envelopes.forEach((envelope, index) => {
           const cardId = envelopes.length > 1 ? message.id + ':' + index : message.id;
-          const match = wake ? undefined : /^\[(?:Message|Broadcast) from ([^\]·]+?)(?: · ([^\]]+))?\]\r?\n?([\s\S]*)$/u.exec(envelope);
-          const parsed = wake ? parseMessage(envelope) : undefined;
-          const rawSender = (parsed?.from ?? match?.[1]?.trim() ?? message.source ?? 'peer').toLowerCase();
-          const role = roles[rawSender];
-          const senderLabel = role ? `${role.symbol} ${role.name}` : rawSender;
-          const summary = parsed ? parsed.title ?? '' : match?.[2]?.trim() || '';
-          const cleanBody = parsed ? parsed.body : (match ? match[3]! : envelope).trim();
-          const lines = cleanBody ? cleanBody.split(/\r?\n/).length : 0;
-          const senderColor = isInterrupt ? palette.directorIntervention : ownerColor(rawSender, roles);
-          const prefix = isInterrupt ? 'Interrupt from ' : 'Message from ';
-          const title = `${prefix}${senderLabel}${summary ? ` · ${summary}` : ''}`;
+          const peer = wake ? wakeEnvelope(envelope) : parsePeerMessage(envelope);
+          const from = (peer.from ?? message.source ?? 'peer').toLowerCase();
           if (gapBefore(true)) builder.pushBlank(viewColor);
-          builder.pushOrdinaryCard({
-            id: cardId,
-            ownerId: rawSender,
-            kind: 'Tool',
-            title,
-            titleSegments: [
-              {text: prefix, color: palette.muted, selectionKey: cardId + ':title', selectionOffset: 0},
-              {text: senderLabel, color: senderColor, bold: true, selectionKey: cardId + ':title_sender'},
-              ...(summary ? [{text: ` · ${summary}`, color: palette.fg, selectionKey: cardId + ':title_summary'}] : []),
-            ],
-            status: lines > 0 ? `${lines} line${lines === 1 ? '' : 's'}` : '',
-            bodyLines: [],
-            open: open(cardId),
-            railColor: viewColor,
-            renderBody(inner) {
-              if (cleanBody) builder.pushMarkdown(cardId + '-body', cleanBody, viewColor, inner, senderColor);
-            },
+          pushPeerMessage(builder, {
+            id: cardId, from, to: peer.broadcast ? 'all' : message.ownerId || view,
+            tags: [...(peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []), ...(isInterrupt || peer.interrupt ? ['interrupt'] : [])],
+            summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles,
           });
         });
         continue;

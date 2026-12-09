@@ -30,8 +30,8 @@ test('a batched wake in an actor window shows one peer card per event, never the
   store.message('s', 'techne', 'user', text, {activityId: 'b', inputKind: 'actor', source: 'coordination'});
   const out = plain(buildStageRows(store.getSnapshot(), 's', 'techne', 120, {}, null));
   assert.ok(!/Kurios|coordination|\[Event|activity unspecified/.test(out), out);
-  assert.match(out, /Message from .*Kalon · final: art ready/);
-  assert.match(out, /Message from .*Logox · Build unblocked/);
+  assert.match(out, /Kalon → .*Techne · final: art ready/);
+  assert.match(out, /Logox → .*Techne · Build unblocked/);
 });
 
 test('splitEvents keeps each event with its header and drops the lead-in', () => {

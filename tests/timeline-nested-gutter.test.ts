@@ -148,7 +148,7 @@ test('copy inside a nested actor card at depths 1–3 excludes all gutter glyphs
   assert.equal(d3Row.prefixSegments?.[2]?.color, quietRail(cast.aletheia!.color));
 });
 
-test('rail colour of sender cards inside an actor window equals the host owner colour on every row', () => {
+test('rail colour of a peer message in an actor window is the sender colour; the assignment keeps the host owner colour', () => {
   applyThemePreset('logox-dark');
   const store = new RuntimeStore();
   const sessionId = 'rail-owner';
@@ -183,14 +183,14 @@ test('rail colour of sender cards inside an actor window equals the host owner c
     assert.equal(row.railColor, kalonColor, 'Logox · Assignment body rail equals host owner (Kalon)');
   }
 
-  // `Message from Techne` header and expanded body rows must carry Kalon's rail colour.
+  // A peer message is drawn like a speaker's turn: header and body rows carry the SENDER's (Techne) rail colour.
+  const techneColor = cast.techne!.color;
   const msgHeader = rows.find(r => r.messageId === msgId)!;
   const msgBody = rows.filter(r => r.messageId === msgId + '-body');
-  assert.ok(msgHeader && msgBody.length > 0, 'Message from Techne header and expanded body present');
-  assert.equal(msgHeader.railColor, kalonColor, 'Message from Techne header rail equals host owner (Kalon)');
-  for (const row of msgBody) {
-    assert.equal(row.railColor, kalonColor, 'Message from Techne body rail equals host owner (Kalon)');
-  }
+  assert.ok(msgHeader && msgBody.length > 0, 'peer message header and body present');
+  assert.equal(msgHeader.railColor, techneColor, 'peer message header rail equals the sender (Techne)');
+  assert.equal(msgHeader.railGlyph, cast.techne!.symbol);
+  for (const row of msgBody) assert.equal(row.railColor, techneColor, 'peer message body rail equals the sender (Techne)');
 });
 
 test('open actor card and Anamnesis card on Director timeline keep Logox outer rail on every row (including Message from and errors)', () => {
