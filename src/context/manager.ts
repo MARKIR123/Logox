@@ -43,11 +43,19 @@ export interface ContextOptions {
   now?(): number;
   /** True while the owner waits on peer work (companions or Automa it dispatched, open `SendMessage` waits): a cliff compaction is neither requested nor applied then. */
   peerWork?(identity: Identity): boolean;
+  /** The plan segments of the session (see `PlanSegments`); absent or failing: every fold rule that depends on them keeps its plan-less behaviour. */
+  segments?(identity: Identity): PlanSegments | undefined | Promise<PlanSegments | undefined>;
   /** Working directory that relative `Read` paths resolve against when deciding which reads a later read supersedes; defaults to the process directory. */
   cwd?: string;
   /** Source of list prices for the cost stored with each turn's usage (see `cost.ts:costOf`). */
   pricing?: Parameters<typeof costOf>[1];
 }
+/**
+ * What the plan board tells the context about segments. A round's segment is the root (`rootActivityId`) of its activity; all work of a plan shares the plan's root.
+ * `planRoot`: root of the newest plan that was not abandoned (open or closed); `openRoot`: root of the open plan only; `digest(root)`: the plan digest line
+ * (`round-memory.ts:formatPlanDigest()`) of the ended plan with that root, undefined while it is open or when no plan has it.
+ */
+export interface PlanSegments {planRoot?: string | undefined; openRoot?: string | undefined; digest(root: string): string | undefined}
 export class ContextBudgetError extends Error {}
 /** Whether a cliff compaction is worth asking for now, and what it would cover (`ContextManager.cliffPlan()`). */
 export interface CliffPlan {
@@ -62,7 +70,7 @@ export interface CliffPlan {
 }
 /** Applied at the next real request only when the cache has expired; the assumed lifetime of a model whose lifetime is unknown is the 5 minutes keep-alive assumes. */
 const ASSUMED_LIFETIME_MS = 5 * 60_000;
-/** What a routine fold at the start of a round may do: `keepLast` leaves the latest closed round in full (the new task continues its root task). */
+/** What a routine fold at the start of a round may do outside the newest plan: `keepLast` leaves the latest closed round in full (the new task continues its root task). Inside the newest plan the segments decide and it is ignored. */
 export interface RoundStartFold {keepLast: boolean}
 /** Upper bound for a model-written overview or progress summary. */
 const SUMMARY_TOKENS = 4000;
@@ -196,8 +204,10 @@ export class ContextManager {
       const rounds = splitRounds(entries, await journal.rounds(identity.sessionId, identity.ownerId, entries));
       const closed = rounds.filter(round => round.closed), held = await this.pinnedStarts(identity, rounds);
       const older = closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds));
+      // Rounds of the open plan's segment are never covered: the overview stops before the first of them.
+      const openRoot = (await this.options.segments?.(identity))?.openRoot, roots = openRoot ? await this.segmentRoots(identity, entries, rounds) : undefined;
       const covered: Round[] = [];
-      for (const round of older) {if (held.has(round.start)) break; covered.push(round);}
+      for (const round of older) {if (held.has(round.start) || openRoot && roots?.get(round.start) === openRoot) break; covered.push(round);}
       const last = covered.at(-1);
       if (!last) return undefined;
       const state = await journal.loadContext(identity.sessionId, identity.ownerId, entries).catch(() => undefined);
@@ -266,6 +276,31 @@ export class ContextManager {
    */
   async roundStart(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, signal: AbortSignal, fold: RoundStartFold, appendOnly = false): Promise<void> {
     await this.prepare(identity, base, signal, false, fold, appendOnly);
+  }
+  /**
+   * The plan digest lines this fold adds: for each segment touched by `starts` whose closed rounds are now all folded and that an ended plan owns, the line goes
+   * to the segment's first round. Decided here and stored in the view (not derived when projecting), so a later change of the plan (reopened, renamed, nodes
+   * accepted) never changes bytes that were already sent.
+   */
+  private planDigests(rounds: readonly Round[], roots: ReadonlyMap<number, string | undefined>, folded: readonly number[], starts: readonly number[], known: Record<string, string> | undefined, segments: PlanSegments): Record<string, string> {
+    const result: Record<string, string> = {}, done = new Set(folded);
+    for (const root of new Set(starts.map(start => roots.get(start)))) {
+      if (!root) continue;
+      const own = rounds.filter(round => roots.get(round.start) === root);
+      const first = own[0];
+      if (!first || known?.[first.start] !== undefined || own.some(round => !round.closed || !done.has(round.start))) continue;
+      const line = segments.digest(root);
+      if (line) result[first.start] = line;
+    }
+    return result;
+  }
+  /** The segment root of every round by start index: the `rootActivityId` of its first activity's checkpoint, else the activity itself (undefined for an entry without an activity). */
+  private async segmentRoots(identity: Identity, entries: readonly HistoryEntry[], rounds: readonly Round[]): Promise<Map<number, string | undefined>> {
+    const tasks = await this.options.journal.activeTasks(identity.sessionId);
+    return new Map(rounds.map(round => {
+      const activityId = entries[round.start]?.activityId;
+      return [round.start, activityId ? tasks.find(task => task.activityId === activityId)?.rootActivityId ?? activityId : undefined] as const;
+    }));
   }
   /**
    * Stopped or failed rounds the routine folds leave alone, by start index. A round unpins once it was resumed and the resumption completed,
@@ -388,6 +423,8 @@ export class ContextManager {
         const summary = round.record?.summary ?? summarizeRound(entries.slice(round.start, round.end).map(message), 'failed');
         const memory = round.record?.memory;
         const lines = journal.sourceLines(identity.sessionId, identity.ownerId, round.start, round.end);
+        const planLine = candidate.plans?.[round.start];
+        if (planLine) output.push({role: 'assistant', text: planLine});
         const activityOrdinal = activityIds.indexOf(entries[round.start]?.activityId ?? '') + 1;
         output.push({role: 'assistant', text: formatRoundIndex({
           ordinal: round.record?.ordinal ?? (activityOrdinal || rounds.indexOf(round) + 1),
@@ -478,7 +515,13 @@ export class ContextManager {
         const now = this.options.now?.() ?? Date.now();
         const valid = fold.sourceLength <= entries.length && digest(entries.slice(0, fold.sourceLength)) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
           !(state.memo && state.memo.end >= fold.end) && !rounds.some(round => !round.closed && round.start < fold.end);
-        if (!valid || !policy.cliff_compaction || this.options.peerWork?.(identity) || now - fold.touchedAt < (lifetime ?? ASSUMED_LIFETIME_MS)) await settle('discarded', 'discarded');
+        // A staged overview never replaces a round of the open plan's segment (discarded rather than clipped: the text was written for exactly this range).
+        let coversOpenPlan = false;
+        try {
+          const openRoot = (await this.options.segments?.(identity))?.openRoot;
+          if (openRoot) {const roots = await this.segmentRoots(identity, entries, rounds); coversOpenPlan = rounds.some(round => round.start < fold.end && roots.get(round.start) === openRoot);}
+        } catch {}
+        if (!valid || coversOpenPlan || !policy.cliff_compaction || this.options.peerWork?.(identity) || now - fold.touchedAt < (lifetime ?? ASSUMED_LIFETIME_MS)) await settle('discarded', 'discarded');
         else {
           const next: ContextState = {...structuredClone(state), ...contextSnapshot(sourceMessages), thinkingCut: entries.length, memo: {end: fold.end, text: fold.text}, sourceLength: entries.length, sourceHash: digest(entries)};
           if (next.working && next.working.start < fold.end) delete next.working;
@@ -503,9 +546,21 @@ export class ContextManager {
       }
     }
     if (routine && !force) {
-      let due = !isDirector(identity.ownerId);
+      // Working in the newest plan: every closed round of an earlier segment folds, every round of this plan's segment stays, whoever the actor is and whatever the cache says.
+      // Anything else (no plan, or this round is outside the newest plan) keeps the cost rule (Logox) and the `keepLast` rule (companions).
+      let segments: PlanSegments | undefined, roots: Map<number, string | undefined> | undefined, inPlan = false;
+      try {
+        segments = await this.options.segments?.(identity);
+        if (segments?.planRoot) {
+          roots = await this.segmentRoots(identity, entries, rounds);
+          const tasks = await journal.activeTasks(identity.sessionId);
+          inPlan = !!identity.activityId && (tasks.find(task => task.activityId === identity.activityId)?.rootActivityId ?? identity.activityId) === segments.planRoot;
+        }
+      } catch {inPlan = false;}
+      let due = !isDirector(identity.ownerId) || inPlan;
       if (!due) due = await cacheCold() || before >= marks.high / 2;
-      const targets = isDirector(identity.ownerId) ? closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds)) : routine.keepLast ? [] : closed;
+      const targets = inPlan ? closed.filter(round => roots?.get(round.start) !== segments?.planRoot)
+        : isDirector(identity.ownerId) ? closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds)) : routine.keepLast ? [] : closed;
       const already = new Set(state.folded), fresh = due ? targets.filter(round => !already.has(round.start)) : [];
       if (fresh.length) {
         const held = await pinned();
@@ -513,7 +568,8 @@ export class ContextManager {
         if (starts.length) {
           // The fold already changes the request bytes after its first replaced round, so every covered read is tombstoned in the same save.
           const covered = {...state.superseded, ...unseen(state)};
-          const next = snapshot({...state, folded: [...state.folded, ...starts], ...(Object.keys(covered).length ? {superseded: covered} : {})});
+          const folded = [...state.folded, ...starts], plans = {...state.plans, ...(segments && roots ? this.planDigests(rounds, roots, folded, starts, state.plans, segments) : {})};
+          const next = snapshot({...state, folded, ...(Object.keys(covered).length ? {superseded: covered} : {}), ...(Object.keys(plans).length ? {plans} : {})});
           try {
             const reads = await this.attachFiles(view, next);
             await journal.saveContext(next);

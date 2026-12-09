@@ -110,7 +110,7 @@ export interface EnsembleOptions<Id extends string = ActorId> {
   /**
    * Runs once the activity's input is recorded and before its first model request, only for activities that open a round (a Director
    * dispatch, a human task) or, for Logox, continue one; never for a teammate-started aside. `keepLast` is true when the new task has the same
-   * root task as the actor's latest closed round.
+   * root task as the actor's latest closed round (used outside the newest plan; inside it the fold goes by plan segment).
    */
   roundStart?(context: ActorContext<Id>, info: {keepLast: boolean}): Promise<void>;
   directAnchor?(result: {sessionId: string; ownerId: Id; activityId: string; status: RoundStatus}): Promise<void>;

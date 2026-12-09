@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Journal} from '../src/store/journal.js';
 import {ContextManager, type ContextOptions} from '../src/context/manager.js';
+import {formatPlanDigest} from '../src/context/round-memory.js';
+import {estimateText} from '../src/context/budget.js';
 import {contextPolicySchema, loadConfig, modelSettings, RETIRED_CONTEXT_KEYS} from '../src/config/config.js';
 import {cacheLifetimeMs, LONG_CACHE_MS, SHORT_CACHE_MS} from '../src/providers/cache.js';
 import {builtinActors} from '../src/actors/builtins.js';
@@ -347,4 +349,124 @@ test('actor profiles that still carry the retired context keys parse', () => {
   assert.equal(parsed.id, role.id);
   for (const key of RETIRED_CONTEXT_KEYS) assert.equal(Object.hasOwn(parsed.context, key), false);
   assert.throws(() => parseActor(text.replace('keep_index_lines: 5', 'bogus_key: 5')), /Unknown context field: bogus_key/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------- plan segments
+const segmentsOf = (planRoot?: string, openRoot?: string, digests: Record<string, string> = {}) => () => ({planRoot, openRoot, digest: (root: string) => digests[root]});
+
+test('Logox in an open plan keeps every round of the plan across a cold cache and folds an earlier segment at the first round start inside it', async () => {
+  const f = await workspace();
+  try {
+    const stamp = 5_000_000;
+    for (const id of ['o1', 'o2']) {await round(f.journal, 'logox', id, 'completed', 400, stamp); await root(f.journal, 'logox', id, 'old');}
+    for (const id of ['p1', 'p2', 'p3']) {await round(f.journal, 'logox', id, 'completed', 400, stamp); await root(f.journal, 'logox', id, 'P');}
+    await open(f.journal, 'logox', 'p4'); await root(f.journal, 'logox', 'p4', 'P');
+    const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'p4'};
+    // The cache is warm and the request small: the cost rule alone would fold nothing.
+    const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P'), cacheLifetimeMs: () => 300_000, now: () => stamp + 1}));
+    await manager.roundStart(identity, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'logox'), [0, 2], 'the earlier segment folds unconditionally; the three plan rounds stay in full (more than keep_recent_rounds)');
+    const cold = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P'), cacheLifetimeMs: () => 300_000, now: () => stamp + 1e9}));
+    await cold.roundStart(identity, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'logox'), [0, 2], 'a cold cache does not fold the plan rounds');
+    assert.equal(texts((await cold.prepare(identity, base, signal)).request).filter(text => text.startsWith('work ')).length, 3);
+  } finally {await f.cleanup();}
+});
+
+test('loose rounds after a closed plan keep the cost rule: warm and small folds nothing, cold folds the closed plan like any older round', async () => {
+  const f = await workspace();
+  try {
+    const stamp = 5_000_000, lifetime = 300_000;
+    for (const id of ['p1', 'p2']) {await round(f.journal, 'logox', id, 'completed', 400, stamp); await root(f.journal, 'logox', id, 'P');}
+    for (const id of ['l1', 'l2']) {await round(f.journal, 'logox', id, 'completed', 400, stamp); await root(f.journal, 'logox', id, id);}
+    await open(f.journal, 'logox', 'l3'); await root(f.journal, 'logox', 'l3', 'l3');
+    const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'l3'};
+    let now = stamp + 1;
+    const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P', undefined), cacheLifetimeMs: () => lifetime, now: () => now}));
+    await manager.roundStart(identity, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'logox'), [], 'the closed plan is not folded while the cache is warm');
+    now = stamp + lifetime;
+    await manager.roundStart(identity, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'logox'), [0, 2], 'cold: all but keep_recent_rounds fold');
+  } finally {await f.cleanup();}
+});
+
+test('a companion folds the previous plan at its first task in a new plan and keeps all plan rounds at later tasks', async () => {
+  const f = await workspace();
+  try {
+    await round(f.journal, 'techne', 'a1'); await root(f.journal, 'techne', 'a1', 'old');
+    await open(f.journal, 'techne', 'a2'); await root(f.journal, 'techne', 'a2', 'P');
+    const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P')}));
+    await manager.roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'a2'}, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'techne'), [0], 'the old plan folds');
+    await f.journal.finishRecord(SESSION, 'techne', 'a2', 'completed');
+    await open(f.journal, 'techne', 'a3'); await root(f.journal, 'techne', 'a3', 'P');
+    await manager.roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'a3'}, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'techne'), [0], 'the second task of the same plan keeps its round of that plan');
+    // Outside the plan the companion rule is unchanged.
+    await f.journal.finishRecord(SESSION, 'techne', 'a3', 'completed');
+    await open(f.journal, 'techne', 'a4'); await root(f.journal, 'techne', 'a4', 'a4');
+    await manager.roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'a4'}, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'techne'), [0, 2, 3], 'a loose task folds every closed round');
+  } finally {await f.cleanup();}
+});
+
+test('inside a plan a stopped round of an earlier segment stays pinned', async () => {
+  const f = await workspace();
+  try {
+    await open(f.journal, 'logox', 'dir-x', 'build it');
+    await round(f.journal, 'techne', 'stopped', 'failed'); await root(f.journal, 'techne', 'stopped', 'dir-x');
+    await round(f.journal, 'techne', 'fine'); await root(f.journal, 'techne', 'fine', 'old');
+    await open(f.journal, 'techne', 'next'); await root(f.journal, 'techne', 'next', 'P');
+    await new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P')})).roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'next'}, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'techne'), [2], 'only the ordinary round folds while the Director round of the stopped one is open');
+  } finally {await f.cleanup();}
+});
+
+test('a whole ended plan segment shows one plan digest line before its index lines, and the projected prefix stays byte-stable', async () => {
+  const f = await workspace();
+  try {
+    for (const id of ['p1', 'p2']) {await round(f.journal, 'logox', id, 'completed', 400, 1); await root(f.journal, 'logox', id, 'P1');}
+    await open(f.journal, 'logox', 'q1'); await root(f.journal, 'logox', 'q1', 'P2');
+    const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'q1'};
+    const line = 'Plan p1 "Ship it" closed: 1 Build (accepted: Changed by Techne: a.ts); 2 Docs (abandoned)';
+    const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P2', 'P2', {P1: line})}));
+    await manager.roundStart(identity, base, signal, {keepLast: false});
+    const first = (await manager.prepare(identity, base, signal)).request;
+    const all = texts(first);
+    assert.equal(all.filter(text => text === line).length, 1, 'one digest line');
+    assert.ok(all.indexOf(line) < all.findIndex(text => text.startsWith('T1|')) && all.findIndex(text => text.startsWith('T1|')) < all.findIndex(text => text.startsWith('T2|')), 'before the segment index lines');
+    // The plan changes later (a different digest, the plan reopened): bytes already written never move.
+    await f.journal.finishRecord(SESSION, 'logox', 'q1', 'completed');
+    await open(f.journal, 'logox', 'q2'); await root(f.journal, 'logox', 'q2', 'P2');
+    const later = new ContextManager(options(f.journal, {segments: segmentsOf('P2', 'P2', {P1: 'Plan p1 "Other" abandoned'})}));
+    await later.roundStart({...identity, activityId: 'q2'}, base, signal, {keepLast: false});
+    const second = (await later.prepare({...identity, activityId: 'q2'}, base, signal)).request;
+    const prefix = JSON.stringify(first.messages.slice(0, first.messages.findIndex(message => message.text.startsWith('T2|')) + 1));
+    assert.equal(JSON.stringify(second.messages.slice(0, first.messages.findIndex(message => message.text.startsWith('T2|')) + 1)), prefix);
+    assert.equal(texts(second).filter(text => text.startsWith('Plan p1')).length, 1);
+  } finally {await f.cleanup();}
+});
+
+test('no digest line while the segment is only partly folded or the plan has no digest', async () => {
+  const f = await workspace();
+  try {
+    for (const id of ['p1', 'p2']) {await round(f.journal, 'logox', id, 'completed', 400, 1); await root(f.journal, 'logox', id, 'P1');}
+    await open(f.journal, 'logox', 'q1'); await root(f.journal, 'logox', 'q1', 'P2');
+    const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'q1'};
+    await new ContextManager(options(f.journal, {segments: segmentsOf('P2', 'P2', {})})).roundStart(identity, base, signal, {keepLast: false});
+    const request = (await new ContextManager(options(f.journal, {segments: segmentsOf('P2', 'P2', {P1: 'Plan p1'})})).prepare(identity, base, signal)).request;
+    assert.deepEqual(await folds(f.journal, 'logox'), [0, 2]);
+    assert.equal(texts(request).filter(text => text.startsWith('Plan p1')).length, 0, 'the line is decided at fold time');
+  } finally {await f.cleanup();}
+});
+
+test('formatPlanDigest names plan, final status and top-level nodes with at most the first evidence item, capped', () => {
+  const text = formatPlanDigest({id: 'p2', title: 'Ship', status: 'closed', nodes: [
+    {id: '1', title: 'Build', accepted: {evidence: ['Changed by Techne: a.ts', 'Ran: npm test (exit 0)']}},
+    {id: '1.1', title: 'Nested', abandoned: false},
+    {id: '2', title: 'Docs', abandoned: true}, {id: '3', title: 'Release'}]});
+  assert.equal(text, 'Plan p2 "Ship" closed: 1 Build (accepted: Changed by Techne: a.ts); 2 Docs (abandoned); 3 Release (open)');
+  const big = formatPlanDigest({id: 'p9', title: 'x', status: 'closed', nodes: Array.from({length: 40}, (_, index) => ({id: String(index + 1), title: 'node title number ' + index}))});
+  assert.ok(estimateText(big) <= 200 + 2, 'capped near 200 tokens');
 });

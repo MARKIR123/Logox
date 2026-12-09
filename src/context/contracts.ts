@@ -39,6 +39,8 @@ export const contextStateSchema = z.strictObject({
   superseded: z.record(z.string(), z.string()).optional(),
   /** Files re-attached after the fold or compaction that wrote this view (`file-restore.ts`): the lines the model was shown, fixed at that moment and replayed byte for byte until the next fold replaces them. */
   restored: z.array(restoredFileSchema).optional(),
+  /** Plan digest lines (`round-memory.ts:formatPlanDigest()`) fixed when a fold covered a whole ended plan segment: ledger index of the segment's first folded round to the line shown before its index line. Written once, so later requests replay the same bytes. */
+  plans: z.record(z.string(), z.string()).optional(),
 });
 export type ContextState = z.infer<typeof contextStateSchema>;
 /**

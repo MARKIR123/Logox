@@ -31,6 +31,7 @@ import {RoundNotifier} from './tui/terminal/notify.js';
 import {terminalFocus} from './tui/terminal/focus.js';
 import {UsageLedger} from './context/usage.js';
 import {ContextManager} from './context/manager.js';
+import {formatPlanDigest} from './context/round-memory.js';
 import {createAgent} from './kernel/agent.js';
 import {cacheLifetimeMs, roleCacheRetention} from './providers/cache.js';
 import {getScratchpadDir, ensureScratchpadDir, pastedImageDir} from './kernel/scratchpad.js';
@@ -253,6 +254,9 @@ export async function createSessionApplication(options: SessionApplicationOption
     modelPool,
   });
   const contexts = new ContextManager({journal, pricing: config, cwd,
+    // Plan segments for the routine fold and the cliff compaction: the newest plan's root, the open plan's root and the digest line of an ended plan.
+    segments: () => ({planRoot: plans.peek()?.root, openRoot: plans.openPlanRoot(),
+      digest: root => { const plan = plans.plans().find(item => item.root === root && (item.status === 'closed' || item.status === 'abandoned')); return plan && formatPlanDigest(plan); }}),
     // A cliff compaction is neither requested nor applied while the owner waits on peers: any companion activity of the session for the Director, an open ask for any actor.
     peerWork: identity => {
       const snapshot = store.getSnapshot(), asks = asksFor(store);

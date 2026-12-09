@@ -43,6 +43,22 @@ export function formatRoundIndex(input: {ordinal: number; title: string; summary
   return `T${input.ordinal}|${field(input.title)}|${field(input.summary)}|${input.start}-${input.end}`;
 }
 
+/** What a plan digest line reads from a plan; `DerivedPlan` fits. */
+export interface PlanDigestInput {
+  id: string; title: string; status: string;
+  nodes: readonly {id: string; title: string; accepted?: {evidence: readonly string[]} | undefined; abandoned?: boolean | undefined}[];
+}
+/** Estimated-token cap of one plan digest line. */
+export const PLAN_DIGEST_TOKENS = 200;
+/** One line for a whole ended plan segment shown before its round index lines: plan id, title, final status, and each top-level node with its end state and at most its first evidence item. */
+export function formatPlanDigest(plan: PlanDigestInput): string {
+  const nodes = plan.nodes.filter(node => !node.id.includes('.')).map(node => {
+    const state = node.accepted ? 'accepted' : node.abandoned ? 'abandoned' : 'open', evidence = node.accepted?.evidence[0];
+    return `${node.id} ${truncateToTokens(field(node.title), 20)} (${state}${evidence ? ': ' + truncateToTokens(field(evidence), 25) : ''})`;
+  });
+  return truncateToTokens(`Plan ${field(plan.id)} "${truncateToTokens(field(plan.title), 30)}" ${field(plan.status)}${nodes.length ? ': ' + nodes.join('; ') : ''}`, PLAN_DIGEST_TOKENS);
+}
+
 /** The bracket marker that opens a runtime-written summary: stopped by user or Director, failed, completed without a synopsis, or a teammate-started activity that was no round of its own. */
 export const ROUND_MARKERS = Object.freeze({cancelled: '[interrupted]', failed: '[failed]', completed: '[runtime]', reply: '[reply]'} as const);
 const MARKER_PHRASES = Object.freeze({

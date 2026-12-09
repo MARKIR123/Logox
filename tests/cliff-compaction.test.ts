@@ -26,12 +26,12 @@ const noModel = () => {throw new Error('The cliff compaction never asks the mode
 
 async function workspace(options: {policy?: object; peers?: () => boolean; window?: number} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'logox-cliff-'));
-  const journal = new Journal(directory), clock = {now: T0}, events: FoldEvent[] = [];
-  const manager = new ContextManager({journal, maxOutput: 256, now: () => clock.now, cacheLifetimeMs: () => LIFETIME,
+  const journal = new Journal(directory), clock = {now: T0}, events: FoldEvent[] = [], plan: {openRoot?: string | undefined} = {};
+  const manager = new ContextManager({journal, maxOutput: 256, now: () => clock.now, cacheLifetimeMs: () => LIFETIME, segments: () => ({openRoot: plan.openRoot, digest: () => undefined}),
     model: () => ({identity: 'test', window: options.window ?? 8000}), summarizer: noModel, peerWork: options.peers ?? (() => false),
     policy: () => contextPolicySchema.parse({keep_recent_rounds: 2, keep_recent_tools: 0, ...options.policy})});
   manager.foldListener = (_identity, event) => {events.push(event);};
-  return {directory, journal, manager, clock, events, cleanup: () => rm(directory, {recursive: true, force: true})};
+  return {directory, journal, manager, clock, events, plan, cleanup: () => rm(directory, {recursive: true, force: true})};
 }
 type Workspace = Awaited<ReturnType<typeof workspace>>;
 /** Five closed rounds of about 1000 tokens each, then the user's next message (an open round). */
@@ -114,6 +114,29 @@ test('a staged fold is applied at the next request only after the cache expired:
     assert.equal(saved.status, 'applied');
     assert.ok(saved.previous, 'the view before is kept so it can be restored');
     assert.equal((await f.journal.loadRaw(SESSION, OWNER)).length, 11, 'the raw ledger is untouched');
+  } finally {await f.cleanup();}
+});
+
+test('a cliff compaction never covers a round of the open plan: staging stops before it, and a staged fold that would cover one is discarded', async () => {
+  const f = await workspace();
+  try {
+    await history(f); await open(f);
+    // Rounds r1..r5 have no checkpoint, so each is its own segment; the open plan's root is r2.
+    f.plan.openRoot = 'r2';
+    const clipped = await f.manager.cliffPlan(identity, await request(f));
+    assert.ok(clipped);
+    assert.match(clipped.scope, /: 1 closed round, through round T1 /, 'the overview stops before the first round of the open plan');
+    f.plan.openRoot = 'r1';
+    assert.equal(await f.manager.cliffPlan(identity, await request(f)), undefined, 'nothing is left to cover');
+    // A fold staged while no plan was open is discarded once a plan opened over the rounds it covers.
+    f.plan.openRoot = undefined;
+    await staged(f);
+    f.plan.openRoot = 'r3';
+    f.clock.now = T0 + LIFETIME + 60_000;
+    const after = await request(f);
+    assert.ok(!texts(after).some(text => text.includes('Historical working overview')), 'the overview was not applied');
+    assert.ok(texts(after).some(text => text.startsWith('work on r3 ')), 'the rounds of the open plan stay in full');
+    assert.deepEqual(f.events, ['staged', 'discarded']);
   } finally {await f.cleanup();}
 });
 
