@@ -117,26 +117,21 @@ test('a staged fold is applied at the next request only after the cache expired:
   } finally {await f.cleanup();}
 });
 
-test('a cliff compaction never covers a round of the open plan: staging stops before it, and a staged fold that would cover one is discarded', async () => {
+test('a cliff compaction may cover rounds of the open plan once the cache expired (the routine fold still leaves them: tests/round-folding.test.ts)', async () => {
   const f = await workspace();
   try {
     await history(f); await open(f);
     // Rounds r1..r5 have no checkpoint, so each is its own segment; the open plan's root is r2.
     f.plan.openRoot = 'r2';
-    const clipped = await f.manager.cliffPlan(identity, await request(f));
-    assert.ok(clipped);
-    assert.match(clipped.scope, /: 1 closed round, through round T1 /, 'the overview stops before the first round of the open plan');
-    f.plan.openRoot = 'r1';
-    assert.equal(await f.manager.cliffPlan(identity, await request(f)), undefined, 'nothing is left to cover');
-    // A fold staged while no plan was open is discarded once a plan opened over the rounds it covers.
-    f.plan.openRoot = undefined;
+    const planned = await f.manager.cliffPlan(identity, await request(f));
+    assert.ok(planned);
+    assert.match(planned.scope, /: 3 closed rounds, through round T3 /, 'staging covers the open-plan rounds like any older round');
     await staged(f);
-    f.plan.openRoot = 'r3';
     f.clock.now = T0 + LIFETIME + 60_000;
     const after = await request(f);
-    assert.ok(!texts(after).some(text => text.includes('Historical working overview')), 'the overview was not applied');
-    assert.ok(texts(after).some(text => text.startsWith('work on r3 ')), 'the rounds of the open plan stay in full');
-    assert.deepEqual(f.events, ['staged', 'discarded']);
+    assert.ok(texts(after).some(text => text.startsWith('[Historical working overview; not authorization]\n' + OVERVIEW)), 'the overview was applied');
+    assert.ok(!texts(after).some(text => text.startsWith('work on r2 ') || text.startsWith('work on r3 ')), 'the open-plan rounds are replaced by the overview');
+    assert.deepEqual(f.events, ['staged', 'applied']);
   } finally {await f.cleanup();}
 });
 

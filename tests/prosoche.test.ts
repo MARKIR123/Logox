@@ -8,17 +8,19 @@ import {taskSpecSchema} from '../src/tools/orchestration/ActorTool/ActorTool.js'
 
 const S = 'session', MIN = 60_000;
 
-function setup(options: {minutes?: number; expectMinutes?: number; owner?: string; kind?: Activity['kind']; pending?: () => boolean; parked?: () => boolean; jobs?: string[]} = {}) {
+function setup(options: {minutes?: number; expectMinutes?: number; owner?: string; kind?: Activity['kind']; pending?: () => boolean; parked?: () => boolean; jobs?: string[]; held?: string[]; root?: string} = {}) {
   const store = new RuntimeStore();
   const clock = {now: 1_000_000};
   const notices: Array<{text: string; source: string}> = [];
   let calls = 0;
+  const held = new Set(options.held ?? []), released: string[] = [];
   const deps: ProsocheDeps = {store, sessionId: S, minutes: () => options.minutes ?? 20, parked: () => options.parked?.() ?? false, jobs: () => options.jobs ?? [],
     shellFiles: () => [], nameOf: id => id[0]!.toUpperCase() + id.slice(1), pending: () => options.pending?.() ?? false,
+    hasHeld: root => held.has(root), releaseHeldFor: async root => {released.push(root); return held.delete(root);},
     notify: async (text, source) => {notices.push({text, source});}, now: () => clock.now};
   const prosoche = new Prosoche(deps);
   store.activities.create({sessionId: S, activityId: 'a1', ownerId: options.owner ?? 'techne', kind: options.kind ?? 'actor', title: 'Techne · Fix parser', status: 'running',
-    stage: '', detail: '', taskTitle: 'Fix the parser', ...(options.expectMinutes ? {expectMinutes: options.expectMinutes} : {})});
+    stage: '', detail: '', taskTitle: 'Fix the parser', ...(options.root ? {rootActivityId: options.root} : {}), ...(options.expectMinutes ? {expectMinutes: options.expectMinutes} : {})});
   const call = (name: string, args: Record<string, unknown>, state: 'completed' | 'failed' = 'completed', result = 'ok') => {
     const id = 'c' + ++calls;
     const step: Step = {title: name, callId: id, call: {id, name, arguments: JSON.stringify(args)}, state, elapsedMs: 0};
@@ -29,7 +31,7 @@ function setup(options: {minutes?: number; expectMinutes?: number; owner?: strin
     for (let left = ms; left > 0;) {const step = Math.min(left, 30_000); clock.now += step; left -= step; prosoche.evaluate();}
   };
   prosoche.evaluate();
-  return {store, clock, notices, prosoche, call, advance};
+  return {store, clock, notices, prosoche, call, advance, released, held};
 }
 
 test('work time counts only the time spent working', () => {
@@ -175,4 +177,58 @@ test('Actor tasks take an optional expect duration in minutes or hours', () => {
   assert.equal(parseExpectMinutes(''), undefined);
   assert.ok(taskSpecSchema.safeParse({ownerId: 'techne', prompt: 'x', expect: '2h'}).success);
   assert.ok(!taskSpecSchema.safeParse({ownerId: 'techne', prompt: 'x', expect: 'later'}).success);
+});
+
+const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('a progressing straggler with held reports of its root releases them and sends one straggler notice', async () => {
+  const {notices, advance, call, released} = setup({held: ['root1'], root: 'root1'});
+  call('Edit', {file_path: 'a.ts'}); call('Write', {file_path: 'b.ts'});
+  advance(21 * MIN); await flush();
+  assert.deepEqual(released, ['root1']);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]!.source, 'techne');
+  assert.equal(notices[0]!.text, '[Prosoche] Straggler check: Techne has worked 20m on "Fix the parser" (activity a1), progressing with 2 files changed. The reports already in are attached; decide whether to wait, message Techne, or ReadActor.');
+});
+
+test('a suspect straggler names the stuck signal in the straggler notice instead of the stuck notice', async () => {
+  const {notices, advance, call} = setup({held: ['a1']});
+  call('Read', {file_path: 'a.ts'}); call('Read', {file_path: 'b.ts'});
+  advance(21 * MIN); await flush();
+  assert.equal(notices.length, 1);
+  assert.match(notices[0]!.text, /^\[Prosoche\] Straggler check: Techne has worked 20m on "Fix the parser" \(activity a1\), possibly stuck: no progress signal\. /);
+});
+
+test('with no held reports for the root a progressing activity stays silent and nothing is released', async () => {
+  const {notices, advance, call, released} = setup({root: 'root1'});
+  call('Edit', {file_path: 'a.ts'});
+  advance(21 * MIN); await flush();
+  assert.equal(notices.length, 0);
+  assert.deepEqual(released, []);
+});
+
+test('held reports of another root are not released', async () => {
+  const {notices, advance, call, released, held} = setup({held: ['other'], root: 'root1'});
+  call('Edit', {file_path: 'a.ts'});
+  advance(21 * MIN); await flush();
+  assert.equal(notices.length, 0);
+  assert.deepEqual(released, []);
+  assert.ok(held.has('other'));
+});
+
+test('a later checkpoint with nothing left held sends no second straggler notice, and a pending notice is not stacked', async () => {
+  let pending = false;
+  const {notices, advance, call} = setup({held: ['root1'], root: 'root1', pending: () => pending});
+  call('Edit', {file_path: 'a.ts'});
+  advance(21 * MIN); await flush();
+  assert.equal(notices.length, 1);
+  call('Edit', {file_path: 'b.ts'});
+  advance(20 * MIN); await flush();
+  assert.equal(notices.length, 1, 'progressing and nothing held: silent');
+  const second = setup({held: ['root1'], root: 'root1', pending: () => true});
+  second.call('Edit', {file_path: 'a.ts'});
+  second.advance(21 * MIN); await flush();
+  assert.deepEqual(second.released, ['root1'], 'the reports are still released');
+  assert.equal(second.notices.length, 0, 'but no second notice while one is pending');
+  void pending;
 });

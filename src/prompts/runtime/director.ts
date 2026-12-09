@@ -60,3 +60,9 @@ export function prosocheNotice(facts: {name: string; worked: string; title: stri
   return `[Prosoche] ${facts.name} has worked ${facts.worked} on "${facts.title}" (activity ${facts.activityId}). Since the last check: ${facts.calls} calls, ${facts.files}, ${facts.signals}. ` +
     `Recent calls: ${facts.recent}. You may let it continue (next check in ${facts.next}), steer it with SendMessage, or stop it.`;
 }
+
+/** The prosoche's notice when a checkpoint finds reports of the same root held back by a still-working companion; `state` is `progressing with N files changed` or `possibly stuck: <signals>`. The held reports are released with it. */
+export function stragglerNotice(facts: {name: string; worked: string; title: string; activityId: string; state: string}): string {
+  return `[Prosoche] Straggler check: ${facts.name} has worked ${facts.worked} on "${facts.title}" (activity ${facts.activityId}), ${facts.state}. ` +
+    `The reports already in are attached; decide whether to wait, message ${facts.name}, or ReadActor.`;
+}

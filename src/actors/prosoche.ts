@@ -2,7 +2,7 @@
 // the last check and asks the Director to take a look only when it seems stuck. It never stops, pauses or limits anything (natural loop).
 import type {Activity, Message, RuntimeSnapshot} from '../runtime/contracts.js';
 import {isDirector} from '../runtime/director-id.js';
-import {prosocheNotice} from '../prompts/runtime/director.js';
+import {prosocheNotice, stragglerNotice} from '../prompts/runtime/director.js';
 
 const MINUTE = 60_000;
 const REPEATED_ERROR = 3;
@@ -126,6 +126,10 @@ export interface ProsocheDeps {
   nameOf(ownerId: string): string;
   /** True while an earlier prosoche notice about this activity still waits for the Director. */
   pending(activityId: string): boolean;
+  /** Whether finished reports of this root wait unread (held) for the Director. */
+  hasHeld(root: string): boolean;
+  /** Releases the held reports of this root without waking the Director; true when any were released. The notice that follows wakes it once with both. */
+  releaseHeldFor(root: string): Promise<boolean>;
   notify(text: string, source: string): Promise<void>;
   now?: () => number;
   tickMs?: number;
@@ -177,10 +181,19 @@ export class Prosoche {
     const shellAll = this.deps.shellFiles(activity.activityId), shellFiles = shellAll.filter(path => !entry.shell.has(path));
     const result = checkActivity({window: calls.slice(entry.seen), before: calls.slice(0, entry.seen), shellFiles, jobs: this.deps.jobs(activity.ownerId)});
     entry.seen = calls.length; entry.shell = new Set(shellAll); entry.threshold *= 2;
+    const facts = {name: this.deps.nameOf(activity.ownerId), worked: formatMinutes(entry.clock.workMs), title: activity.taskTitle ?? activity.title, activityId: activity.activityId};
+    const files = result.files ? result.files + (result.files === 1 ? ' file' : ' files') + ' changed' : 'no files changed', root = activity.rootActivityId ?? activity.activityId;
+    // Reports of the same root held back by this activity are released with one straggler notice whatever the verdict; otherwise only a suspect activity is reported.
+    if (this.deps.hasHeld(root)) {
+      const state = result.verdict === 'progressing' ? 'progressing with ' + files : 'possibly stuck: ' + (result.signals.join('; ') || 'no signal');
+      void this.deps.releaseHeldFor(root).then(released => {
+        if (released && !this.deps.pending(activity.activityId)) return this.deps.notify(stragglerNotice({...facts, state}), activity.ownerId);
+      }).catch(() => {});
+      return;
+    }
     if (result.verdict === 'progressing' || this.deps.pending(activity.activityId)) return;
-    const text = prosocheNotice({name: this.deps.nameOf(activity.ownerId), worked: formatMinutes(entry.clock.workMs), title: activity.taskTitle ?? activity.title,
-      activityId: activity.activityId, calls: result.calls, files: result.files ? result.files + (result.files === 1 ? ' file' : ' files') + ' changed' : 'no files changed',
-      signals: result.signals.join('; ') || 'no signal', recent: result.recent.join(' | ') || 'none', next: formatMinutes(entry.threshold - entry.clock.workMs)});
+    const text = prosocheNotice({...facts, calls: result.calls, files, signals: result.signals.join('; ') || 'no signal', recent: result.recent.join(' | ') || 'none',
+      next: formatMinutes(entry.threshold - entry.clock.workMs)});
     void this.deps.notify(text, activity.ownerId).catch(() => {});
   }
 }

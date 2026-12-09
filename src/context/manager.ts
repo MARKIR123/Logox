@@ -204,10 +204,8 @@ export class ContextManager {
       const rounds = splitRounds(entries, await journal.rounds(identity.sessionId, identity.ownerId, entries));
       const closed = rounds.filter(round => round.closed), held = await this.pinnedStarts(identity, rounds);
       const older = closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds));
-      // Rounds of the open plan's segment are never covered: the overview stops before the first of them.
-      const openRoot = (await this.options.segments?.(identity))?.openRoot, roots = openRoot ? await this.segmentRoots(identity, entries, rounds) : undefined;
       const covered: Round[] = [];
-      for (const round of older) {if (held.has(round.start) || openRoot && roots?.get(round.start) === openRoot) break; covered.push(round);}
+      for (const round of older) {if (held.has(round.start)) break; covered.push(round);}
       const last = covered.at(-1);
       if (!last) return undefined;
       const state = await journal.loadContext(identity.sessionId, identity.ownerId, entries).catch(() => undefined);
@@ -515,13 +513,7 @@ export class ContextManager {
         const now = this.options.now?.() ?? Date.now();
         const valid = fold.sourceLength <= entries.length && digest(entries.slice(0, fold.sourceLength)) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
           !(state.memo && state.memo.end >= fold.end) && !rounds.some(round => !round.closed && round.start < fold.end);
-        // A staged overview never replaces a round of the open plan's segment (discarded rather than clipped: the text was written for exactly this range).
-        let coversOpenPlan = false;
-        try {
-          const openRoot = (await this.options.segments?.(identity))?.openRoot;
-          if (openRoot) {const roots = await this.segmentRoots(identity, entries, rounds); coversOpenPlan = rounds.some(round => round.start < fold.end && roots.get(round.start) === openRoot);}
-        } catch {}
-        if (!valid || coversOpenPlan || !policy.cliff_compaction || this.options.peerWork?.(identity) || now - fold.touchedAt < (lifetime ?? ASSUMED_LIFETIME_MS)) await settle('discarded', 'discarded');
+        if (!valid || !policy.cliff_compaction || this.options.peerWork?.(identity) || now - fold.touchedAt < (lifetime ?? ASSUMED_LIFETIME_MS)) await settle('discarded', 'discarded');
         else {
           const next: ContextState = {...structuredClone(state), ...contextSnapshot(sourceMessages), thinkingCut: entries.length, memo: {end: fold.end, text: fold.text}, sourceLength: entries.length, sourceHash: digest(entries)};
           if (next.working && next.working.start < fold.end) delete next.working;

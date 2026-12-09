@@ -415,6 +415,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     shellFiles: activityId => tools.shellChangedPaths([activityId]),
     nameOf: id => actors.list().find(item => item.id === id)?.name ?? id,
     pending: activityId => actorServices.noticePending(text => text.startsWith('[Prosoche]') && text.includes(`(activity ${activityId})`)),
+    hasHeld: root => actorServices.hasHeldFor(root), releaseHeldFor: root => actorServices.releaseHeldFor(root),
     notify: (text, source) => state.closed ? Promise.resolve() : actorServices.notifyDirector(text, source)});
   prosoche.start();
   const recovered = await recoverCheckpoints({session, journal, actors, actorServices, taskModels, taskModelLedger, configureMeter: sessionStatus.configureMeter});

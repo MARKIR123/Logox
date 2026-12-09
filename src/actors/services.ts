@@ -716,6 +716,14 @@ export class ActorServices {
     await this.deliveries.enqueue({ownerId: DIRECTOR_ID, source, kind: 'collaboration', inputKind: 'collaboration', text});
     this.wakeDirector();
   }
+  /** Whether finished reports of `root` are held for the Director (the prosoche's straggler check). */
+  hasHeldFor(root: string): boolean {
+    return this.deliveries.held(DIRECTOR_ID).some(item => (item.rootActivityId ?? '') === root);
+  }
+  /** Releases the held reports of `root` without waking the Director (the notice sent next wakes it once, with both); true when any were released. */
+  releaseHeldFor(root: string): Promise<boolean> {
+    return this.deliveries.release(DIRECTOR_ID, item => (item.rootActivityId ?? '') === root);
+  }
   /** Whether a notice to the Director that satisfies `match` has not been delivered yet. */
   noticePending(match: (text: string, source: string) => boolean): boolean {
     return this.deliveries.pending(DIRECTOR_ID).some(item => item.kind === 'collaboration' && match(item.text, item.source));
