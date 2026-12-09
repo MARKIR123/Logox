@@ -4,7 +4,7 @@
  * checkboxes) is the person's; ids, prerequisites, links and acceptance marks live in HTML comments that stay fixed and win over anything the visible
  * text suggests. Pure: reading and writing the file belongs to `src/store/plans.ts`.
  *
- *     # Add a theme preview page <!-- plan:p7 status:active session:<id> created:<iso> updated:<iso> -->
+ *     # Add a theme preview page <!-- plan:p7 status:active session:<id> created:<iso> updated:<iso> root:<activity id> -->
  *
  *     ## 1 Design <!-- n:1 owner:logox -->
  *     - [x] 1.1 Sample rows and palette — kalon <!-- n:1.1 owner:kalon links:act_123 accepted:logox@<iso> -->
@@ -30,7 +30,7 @@ const linkToken = (link: PlanLink) => link.automaJob ?? link.activityId ?? '';
 
 // ---------------------------------------------------------------------------------------------------------------------------------- render
 export function renderPlan(plan: Plan): string {
-  const out: string[] = [`# ${plan.title} <!-- plan:${plan.id} status:${plan.status} session:${encodeURIComponent(plan.sessionId)} created:${iso(plan.createdAt)} updated:${iso(plan.updatedAt)} -->`];
+  const out: string[] = [`# ${plan.title} <!-- plan:${plan.id} status:${plan.status} session:${encodeURIComponent(plan.sessionId)} created:${iso(plan.createdAt)} updated:${iso(plan.updatedAt)}${plan.root ? ' root:' + encodeURIComponent(plan.root) : ''} -->`];
   for (const line of (plan.note ?? '').split('\n').filter(Boolean)) out.push('- note: ' + line);
   for (const node of sortNodes(plan.nodes)) {
     const depth = depthOf(node.id);
@@ -183,7 +183,7 @@ export function parsePlan(source: string, file: string, now = Date.now()): Parse
   if (!top.get('plan')) normalized = true;
   const plan: Plan = {id, title: cleanTitle(title) || '(untitled plan)', status: status as PlanStatus, createdAt: Number.isNaN(created) ? now : created,
     updatedAt: Number.isNaN(updated) ? Number.isNaN(created) ? now : created : updated, sessionId: safeDecode(top.get('session') ?? ''), nodes: sortNodes(fixed),
-    ...(planNotes.length ? {note: planNotes.join('\n')} : {})};
+    ...(planNotes.length ? {note: planNotes.join('\n')} : {}), ...(top.get('root') ? {root: safeDecode(top.get('root')!)} : {})};
   return {plan, issues, normalized};
 }
 
@@ -223,8 +223,10 @@ export function mergePlans(base: Plan | undefined, memory: Plan, file: Plan): Pl
   }
   const alive = new Set(out.map(node => node.id));
   const nodes = sortNodes(out).map(node => node.after.some(ref => !alive.has(ref)) ? {...node, after: node.after.filter(ref => alive.has(ref))} : node);
-  const merged: Plan = {...memory, title: visible(base?.title, memory.title, file.title), status: runtime(base?.status, memory.status, file.status),
-    updatedAt: Math.max(memory.updatedAt, file.updatedAt), nodes, ...pick('note', visible(base?.note, memory.note, file.note))};
+  const {root: _root, ...bare} = memory;
+  const merged: Plan = {...bare, title: visible(base?.title, memory.title, file.title), status: runtime(base?.status, memory.status, file.status),
+    updatedAt: Math.max(memory.updatedAt, file.updatedAt), nodes, ...pick('note', visible(base?.note, memory.note, file.note)),
+    ...pick('root', runtime(base?.root, memory.root, file.root))};
   return settlePlan(merged);
 }
 function pick<K extends string, V>(key: K, value: V | undefined): {[P in K]?: V} {

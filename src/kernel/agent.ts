@@ -14,7 +14,7 @@ import type {ContextManager} from '../context/manager.js';
 import {inputKind, inputMessage, storedImages} from '../runtime/provenance.js';
 import {Steps} from '../runtime/steps.js';
 import type {TaskModels} from '../actors/task-models.js';
-import {ActorRecovery} from '../actors/recovery.js';
+import {ActorRecovery, budgetKey} from '../actors/recovery.js';
 import {ExecutionRecoveryError, executionRecoveryInstruction, type ExecutionRecoveryKind} from './execution-recovery.js';
 import {ToolPacing, type AutomaContextPolicy} from './tool-pacing.js';
 import {RepeatGuard} from './repeat-guard.js';
@@ -135,7 +135,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
     const root = context.rootActivityId ?? context.activityId;
     let localRecovery = localRecoveries.get(context.sessionId);
     if (!localRecovery) {localRecovery = new ActorRecovery(context.sessionId); localRecoveries.set(context.sessionId, localRecovery);}
-    const observeProgress = (fingerprint: string) => options.executionProgress?.(context, fingerprint) ?? localRecovery.progress(root, fingerprint);
+    const observeProgress = (fingerprint: string) => options.executionProgress?.(context, fingerprint) ?? localRecovery.progress(budgetKey(root, context.planNode), fingerprint);
     const taskModel = await options.taskModels?.begin(context);
     let outcome: 'completed' | 'failed' | 'cancelled' = 'failed';
     const asks = asksFor(options.store);
@@ -201,7 +201,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
         recoverOutput: async (kind, thinkingId, noteOverride) => {
           const context = run.context;
           context.signal.throwIfAborted();
-          const decision = await (options.recoverExecution?.(context, kind) ?? localRecovery.execution(root, kind, context.ownerId));
+          const decision = await (options.recoverExecution?.(context, kind) ?? localRecovery.execution(budgetKey(root, context.planNode), kind, context.ownerId));
           context.signal.throwIfAborted();
           const note = noteOverride ? '[Output] Reply hit the output limit while thinking. Retrying with a shorter-step reminder...'
             : kind === 'no_delivery' ? 'This turn produced only thinking; narrow the current step and deliver verifiable output first.'

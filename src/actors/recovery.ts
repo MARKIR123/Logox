@@ -19,6 +19,12 @@ const stateSchema = z.strictObject({version: z.literal(1), sessionId: z.string()
   assigned: z.array(reportSchema.extend({activityId: z.string()})).max(128).default([])});
 type RecoveryState = z.infer<typeof stateSchema>;
 
+/** The key recovery budgets are counted under: the work's root, and per plan node (`<root>#<node>`) when the activity carries one, so two nodes of one plan never share a count. Old saved state holds plain roots. */
+export const budgetKey = (root: string, planNode?: string): string => planNode ? root + '#' + planNode : root;
+/** The root a budget key belongs to. */
+const rootOf = (key: string): string => key.split('#', 1)[0]!;
+const ofRoot = (key: string, root: string): boolean => key === root || key.startsWith(root + '#');
+
 /** Main-loop continuation gate, pending handoff reports, and cross-executor failure budget; closing and restarting never re-dispatch work. */
 export class ActorRecovery {
   private state: RecoveryState;
@@ -35,8 +41,8 @@ export class ActorRecovery {
     if (saved) {
       const before = JSON.stringify(this.state);
       if (validActivities) {
-        this.state.roots = Object.fromEntries(Object.entries(this.state.roots).filter(([root]) => validActivities.has(root)));
-        this.state.execution = Object.fromEntries(Object.entries(this.state.execution).filter(([root]) => validActivities.has(root)));
+        this.state.roots = Object.fromEntries(Object.entries(this.state.roots).filter(([key]) => validActivities.has(rootOf(key))));
+        this.state.execution = Object.fromEntries(Object.entries(this.state.execution).filter(([key]) => validActivities.has(rootOf(key))));
         this.state.pending = this.state.pending.filter(result => validActivities.has(result.rootActivityId));
         this.state.assigned = this.state.assigned.filter(result => validActivities.has(result.rootActivityId));
       }
@@ -89,10 +95,10 @@ export class ActorRecovery {
     await this.persist();
     return {key: fault, attempt: counts[fault]!, ...(exhausted ? {exhausted: true} : {})};
   }
-  /** A new human message resets the failure counts of the roots whose recovery had been exhausted. */
+  /** A new human message resets the failure counts of the roots whose recovery had been exhausted, the counts of each of their plan nodes included. */
   async lift(roots: readonly (string | undefined)[]): Promise<void> {
     let changed = false;
-    for (const root of roots) if (root && this.state.roots[root]) {delete this.state.roots[root]; changed = true;}
+    for (const root of roots) if (root) for (const key of Object.keys(this.state.roots)) if (ofRoot(key, root)) {delete this.state.roots[key]; changed = true;}
     if (changed) await this.persist();
   }
   async execution(root: string, kind: ExecutionRecoveryKind, ownerId: string): Promise<ExecutionRecoveryDecision> {
@@ -131,18 +137,21 @@ export class ActorRecovery {
     await this.persist();
     return true;
   }
+  /** A human grant frees the budgets of the root and of every plan node under it. */
   async grantExecution(root: string): Promise<void> {
-    const state = this.executionState(root);
-    state.noDelivery.used = 0; state.truncation.used = 0; state.truncationReviewed = false;
-    this.executionEvent(state, 'grant', 'execution', state.noDelivery.total + state.truncation.total);
+    const states = [this.executionState(root), ...Object.entries(this.state.execution).filter(([key]) => key !== root && ofRoot(key, root)).map(([, value]) => value)];
+    for (const state of states) {
+      state.noDelivery.used = 0; state.truncation.used = 0; state.truncationReviewed = false;
+      this.executionEvent(state, 'grant', 'execution', state.noDelivery.total + state.truncation.total);
+    }
     await this.persist();
   }
   hasExecution(root: string): boolean {
-    const state = this.state.execution[root];
-    return !!state && state.noDelivery.total + state.truncation.total > 0;
+    return Object.entries(this.state.execution).some(([key, state]) => ofRoot(key, root) && state.noDelivery.total + state.truncation.total > 0);
   }
+  /** Progress seen under a root, its plan nodes included. */
   signaturesCount(root: string): number {
-    return this.state.execution[root]?.signatures.length ?? 0;
+    return Object.entries(this.state.execution).filter(([key]) => ofRoot(key, root)).reduce((sum, [, state]) => sum + state.signatures.length, 0);
   }
   private executionState(root: string): z.infer<typeof executionSchema> {
     return this.state.execution[root] ??= {noDelivery: {used: 0, total: 0}, truncation: {used: 0, total: 0}, truncationReviewed: false, signatures: [], history: []};

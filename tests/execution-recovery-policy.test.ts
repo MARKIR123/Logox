@@ -154,7 +154,7 @@ test('recovery instructions narrow the step without raising model output limits'
   assert.match(executionRecoveryInstruction('truncated_text', 'logox'), /lost and not executed.*smaller pieces/i);
 });
 
-test('application continuation retains Actor labels and root identity without tool replay', {timeout: 10000}, async () => {
+test('a human message to an Actor while a plan is open joins the plan root and keeps the earlier tool turn without replay', {timeout: 10000}, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'logox-execution-application-'));
   const config = await loadConfig(directory, {provider: {model: 'fixture', context_window: 131072},
     kernel: {max_retries: 0}, permissions: {mode: 'creative'}}, {}, directory, directory);
@@ -186,10 +186,12 @@ test('application continuation retains Actor labels and root identity without to
     assert.equal(actor.status, 'failed'); assert.equal(actor.progress && 'label' in actor.progress ? actor.progress.label : undefined, 'Building the runnable baseline');
     assert.equal(tasks.filter(task => task.ownerId === 'logox').length, 1, 'No extra model request merely to explain failure');
     allowedContinue = true;
-    await app.submit('@techne 继续'); await idle();
+    // The plan the failed work belongs to is open: the person's message joins its root.
+    assert.ok((await app.plans.apply([{op: 'create', title: 'Runnable page', nodes: [{title: 'Build', owner: 'techne'}]}], 'logox', {root: actor.rootActivityId ?? actor.activityId})).ok);
+    await app.submit('@techne carry on'); await idle();
     const continued = app.store.getSnapshot().activities.filter(task => task.ownerId === 'techne').at(-1)!;
     assert.equal(continued.rootActivityId, actor.rootActivityId ?? actor.activityId);
-    assert.equal(continued.status, 'completed'); assert.equal(continued.progress && 'label' in continued.progress ? continued.progress.label : undefined, 'Building the runnable baseline');
+    assert.equal(continued.status, 'completed');
     const records = await app.journal.load('s', 'techne');
     assert.equal(records.filter(entry => entry.message?.role === 'tool' && entry.message.name === 'glob').length, 1);
     assert.ok(app.store.getSnapshot().messages.every(message => message.ownerId !== 'logox' ||

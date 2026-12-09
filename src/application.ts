@@ -20,6 +20,7 @@ import {z} from 'zod';
 import {DynamicEnsemble} from './actors/ensemble.js';
 import {ActorCatalog} from './actors/catalog.js';
 import {ActorServices} from './actors/services.js';
+import {budgetKey} from './actors/recovery.js';
 import {roundScope, workingNames} from './runtime/round-scope.js';
 import {DeliveryQueue} from './actors/delivery-queue.js';
 import {TaskModels, TaskModelLedger} from './actors/task-models.js';
@@ -208,7 +209,8 @@ export async function createSessionApplication(options: SessionApplicationOption
   const busy = () => ensemble.isBusy() || !!state.compactTask || modelSelection.isSelecting() || !!state.reloadTask || !!state.permissionTask;
   const requireIdle = () => {if (busy()) throw new Error('Tasks are running. Please wait for completion or cancel before switching models or providers.');};
   // The plans of this session (`<project>/.logox/plans/`): read before anything asks for them, so a resumed session finds its plan.
-  const plans = createPlans({session, cwd, store, journal, actors, notice: text => notice(text, 'task_notice', DIRECTOR_ID)});
+  const plans = createPlans({session, cwd, store, journal, actors, notice: text => notice(text, 'task_notice', DIRECTOR_ID),
+    cancel: (activityId, reason) => {ensemble.cancel(activityId, 'director_cancel', reason);}});
   await plans.load();
   const actorServices = new ActorServices({sessionId: session, catalog: actors, registry, resources, journal, config, deliveries, toolRegistry, plans,
     notice: text => notice(text, 'task_notice', DIRECTOR_ID),
@@ -360,8 +362,8 @@ export async function createSessionApplication(options: SessionApplicationOption
       notice(`${head} · Retrying${counter}`, 'task_notice', context.ownerId, context.activityId, facts);
       return true;
     },
-    recoverExecution: (context, kind) => actorServices.recovery.execution(context.rootActivityId ?? context.activityId, kind, context.ownerId),
-    executionProgress: (context, fingerprint) => actorServices.recovery.progress(context.rootActivityId ?? context.activityId, fingerprint),
+    recoverExecution: (context, kind) => actorServices.recovery.execution(budgetKey(context.rootActivityId ?? context.activityId, context.planNode), kind, context.ownerId),
+    executionProgress: (context, fingerprint) => actorServices.recovery.progress(budgetKey(context.rootActivityId ?? context.activityId, context.planNode), fingerprint),
     contextUpdated: (context, update) => {if (update.kind === 'task-state' && update.data?.slot === 'ensemble') actorServices.recordStored(context.ownerId);
       // The plan update reached the model: what it said is not news again.
       if (update.kind === 'task-state' && update.data?.slot === 'plan' && typeof update.data.token === 'string') plans.commit(context.ownerId, update.data.token);
@@ -473,7 +475,7 @@ export async function createSessionApplication(options: SessionApplicationOption
         activity.status === 'failed' ? 'model_error' : 'task_notice', activity.ownerId, activity.activityId);
     }
   });
-  const input = createInput({session, state, store, ensemble, actorServices, systems, notice, beforeTask: options.beforeTask});
+  const input = createInput({session, state, store, ensemble, openPlanRoot: () => plans.openPlanRoot(), systems, notice, beforeTask: options.beforeTask});
   const submitCommand = createSubmit({session, cwd, homeDir, state, env: options.env ?? process.env, resourceOptions: options.resourceOptions, store, journal,
     surfaces, authentication, ensemble, permissions, tools, toolRegistry, actors, actorServices, plans, resources, contexts, registry, modelPool, owners,
     memory: {prompt: anamnesis.lifecycle.memoryPrompt, refresh: anamnesis.lifecycle.refreshMemory}, anamnesis: anamnesis.api, ...(options.editFile ? {editFile: options.editFile} : {}), shellJobs, profileReady, signal: commands.signal, notice, receipt, queryResult, input, modelSelection, providers, pages, buildContext,

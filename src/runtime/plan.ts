@@ -48,6 +48,8 @@ export interface Plan {
   readonly sessionId: string;
   readonly nodes: readonly PlanNode[];
   readonly note?: string;
+  /** The root (`rootActivityId`) shared by all work of this plan: set at `create` and when `add` reopens the plan; a human message while the plan is open joins it. Absent in old files. */
+  readonly root?: string;
 }
 
 export interface NewNode {title: string; owner?: string | undefined; after?: readonly string[] | undefined; acceptance?: readonly string[] | undefined; nodes?: readonly NewNode[] | undefined}
@@ -66,6 +68,8 @@ export type PlanOp =
 export interface PlanEnv {
   readonly now: number;
   readonly sessionId: string;
+  /** The acting context's root: stored on a plan it creates or reopens. */
+  readonly root?: string | undefined;
   /** The id of a new plan. */
   readonly planId?: () => string;
   /** The actor ids an owner may name (`automa` is always valid); absent: any. */
@@ -240,7 +244,8 @@ export function applyPlanOp(plan: Plan | undefined, op: PlanOp, actor: string, e
     if (!title) return refuse(text.planBadOp('create', 'a title'));
     const grown = grow([], undefined, op.nodes ?? [], actor, env);
     if (typeof grown === 'string') return refuse(grown);
-    const created: Plan = {id: env.planId?.() ?? 'p1', title, status: 'active', createdAt: env.now, updatedAt: env.now, sessionId: env.sessionId, nodes: sortNodes(grown.nodes)};
+    const created: Plan = {id: env.planId?.() ?? 'p1', title, status: 'active', createdAt: env.now, updatedAt: env.now, sessionId: env.sessionId, nodes: sortNodes(grown.nodes),
+      ...(env.root ? {root: env.root} : {})};
     return done(created, [`Created plan ${created.id} "${title}"` + (grown.added.length ? ' with ' + grown.added.map(label).join('; ') : '') + '.'], grown.added.map(node => node.id));
   }
   if (!plan) return refuse(text.PLAN_NO_PLAN);
@@ -267,7 +272,11 @@ export function applyPlanOp(plan: Plan | undefined, op: PlanOp, actor: string, e
       if (!op.nodes.length) return refuse(text.planBadOp('add', 'nodes'));
       const grown = grow(nodes, parent?.id, op.nodes, actor, env);
       if (typeof grown === 'string') return refuse(grown);
-      return done({...plan, nodes: sortNodes(grown.nodes)}, ['Added ' + grown.added.map(label).join('; ') + '.'], grown.added.map(node => node.id));
+      // An `add` on a closed plan reopens it: the work that follows belongs to the acting root (without one, the stale root is dropped).
+      const {root: staleRoot, ...rest} = plan;
+      const reopened = plan.status === 'closed';
+      const kept = reopened ? (env.root ? {root: env.root} : {}) : staleRoot ? {root: staleRoot} : {};
+      return done({...rest, ...kept, nodes: sortNodes(grown.nodes)}, ['Added ' + grown.added.map(label).join('; ') + '.'], grown.added.map(node => node.id));
     }
     case 'update': {
       const node = need(op.id, 'update');

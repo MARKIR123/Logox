@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {stripNarration} from '../runtime/narration.js';
 import {randomUUID} from 'node:crypto';
 import type {ActorContext, TaskHandle, TaskOrigin, TaskResult} from './ensemble.js';
-import {ActorRecovery, faultKey, modelUnavailable} from './recovery.js';
+import {ActorRecovery, budgetKey, faultKey, modelUnavailable} from './recovery.js';
 import {formatFailureDetail, isProviderOutage, ProviderError} from '../providers/http.js';
 import {OutageBackoff} from './outage.js';
 import type {ActorCatalog} from './catalog.js';
@@ -360,7 +360,9 @@ export class ActorServices {
           }
         }
         if (roots.size > 1) throw new Error(actorResumeMixedRoots);
-        const rootActivityId = roots.values().next().value ?? context.rootActivityId ?? context.activityId;
+        // All work of the open plan shares the plan's root (a plan without one: the dispatcher's own).
+        const planRoot = isDirector(context.ownerId) ? this.options.plans?.openPlanRoot() : undefined;
+        const rootActivityId = roots.values().next().value ?? planRoot ?? context.rootActivityId ?? context.activityId;
         const recovery = this.deliveries.recoveryFor(context.activityId, rootActivityId,
           rootActivityId === (context.rootActivityId ?? context.activityId) ? context.recovery : undefined);
         if (recovery?.exhausted) throw new Error('Recovery for the target task is exhausted; new human instructions are required.');
@@ -463,7 +465,7 @@ export class ActorServices {
         let planNote: string | undefined;
         const unplanned = isDirector(context.ownerId) && this.options.plans ? tasks.filter(task => !task.node && !task.resumeTask) : [];
         if (unplanned.length) {
-          const attached = await this.options.plans!.attach(unplanned.map(task => ({title: titleOf(task), owner: task.ownerId})), titleOf(unplanned.find(task => task.title) ?? unplanned[0]!));
+          const attached = await this.options.plans!.attach(unplanned.map(task => ({title: titleOf(task), owner: task.ownerId})), titleOf(unplanned.find(task => task.title) ?? unplanned[0]!), context.rootActivityId ?? context.activityId);
           if (attached.ok) {
             unplanned.forEach((task, index) => {task.node = attached.nodes[index];});
             planNote = AUTO_PLAN_NOTE;
@@ -561,7 +563,7 @@ export class ActorServices {
       if (canonical === 'Plan') {
         const parsedPlan = planSchema.safeParse(input);
         if (!parsedPlan.success) return {text: formatToolValidationError('Plan', parsedPlan.error.issues, input) ?? parsedPlan.error.message, isError: true};
-        return executePlan(parsedPlan.data, {caller: context.ownerId, board: this.options.plans});
+        return executePlan(parsedPlan.data, {caller: context.ownerId, root: context.rootActivityId ?? context.activityId, board: this.options.plans});
       }
       if (canonical === 'CancelActor') {
         const cancelArgs = cancelActorSchema.parse(input);
@@ -793,14 +795,16 @@ export class ActorServices {
     // Recovery state describes one failure: it follows the work only while the failure it names is the cause that ended it (never across a resume that failed differently).
     const faultCause = executionError ? 'execution:' + (executionError.kind === 'no_delivery' ? 'no_delivery' : 'truncated') : faultKey(result.error, result.stop);
     const sameFault = origin.recovery?.key === faultCause;
+    // Budgets count per plan node: the group origin is shared by the whole dispatch, the activity's own origin names its node.
+    const budget = budgetKey(rootActivityId, this.origins.get(result.activityId)?.planNode ?? origin.planNode);
     // A companion's execution failure always reaches the Director (its claim budget is the loop guard); only a Director's own 'stop' waits for a human.
     const deferred = userStopped || this.recovery.stopped() || modelUnavailable(result.error) || (executionError?.disposition === 'stop' && isDirector(result.ownerId)) ||
       !!(origin.recovery?.exhausted && sameFault && !origin.recovery.key.startsWith('execution:'));
     const inheritedRecovery = origin.recovery && (sameFault || userStopped) ? {...origin.recovery} : undefined;
     // A completed task resolves its failure and the Director's own cancel is not a fault: neither carries nor spends recovery state.
     const recovery = !failed || result.stop === 'cancelled_by_director' ? undefined : deferred ? inheritedRecovery
-      : executionError ? await this.recovery.directorClaim(rootActivityId, executionError.kind)
-      : await this.recovery.next(rootActivityId, result.error, origin.recovery, result.stop);
+      : executionError ? await this.recovery.directorClaim(budget, executionError.kind)
+      : await this.recovery.next(budget, result.error, origin.recovery, result.stop);
     const noClaim = !!executionError && !recovery && failed && result.stop !== 'cancelled_by_director';
     if (recovery) {
       const actorTask = !failed ? undefined : isDirector(result.ownerId) ? origin.recovery?.actorTask

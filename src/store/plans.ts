@@ -30,6 +30,8 @@ export interface PlanBoardOptions {
   readonly evidence?: (node: PlanNode) => Promise<readonly string[]>;
   /** Raised once per distinct problem with a plan file (an unreadable line, a deleted file, a failed write). */
   readonly notice?: (text: string) => void;
+  /** The whole plan was abandoned: its running work (everything of this root) should stop. Called after the file is written. */
+  readonly onAbandon?: (root: string) => void;
   readonly now?: () => number;
 }
 export type PlanApply =
@@ -217,8 +219,8 @@ export class PlanBoard {
    * Applies ops for `actor`, atomically, and writes the file. `accept` without evidence is given the evidence the runtime reads from the node's linked work.
    * The Director (and the person) own what they changed: it is not reported back to them later.
    */
-  apply(ops: readonly PlanOp[], actor: string): Promise<PlanApply> {
-    const run = this.chain.then(() => this.applyNow(ops, actor));
+  apply(ops: readonly PlanOp[], actor: string, options: {readonly root?: string | undefined} = {}): Promise<PlanApply> {
+    const run = this.chain.then(() => this.applyNow(ops, actor, options.root));
     this.chain = run.catch(() => {});
     return run;
   }
@@ -226,18 +228,20 @@ export class PlanBoard {
    * What a Director dispatch without a `node` hangs on: one top-level node per task (title and owner) of the open plan, which is created first (titled
    * `planTitle`) when none is open, all in one step of the chain so two dispatches never create two plans.
    */
-  attach(items: readonly {title: string; owner: string}[], planTitle: string): Promise<PlanAttach> {
+  attach(items: readonly {title: string; owner: string}[], planTitle: string, root?: string): Promise<PlanAttach> {
     const run = this.chain.then(async (): Promise<PlanAttach> => {
       this.refresh();
       const created = !this.openEntry();
       const nodes = items.map(item => ({title: item.title, owner: item.owner}));
-      const result = await this.applyNow([created ? {op: 'create', title: planTitle, nodes} : {op: 'add', nodes}], DIRECTOR_ID);
+      const result = await this.applyNow([created ? {op: 'create', title: planTitle, nodes} : {op: 'add', nodes}], DIRECTOR_ID, root);
       return result.ok ? {ok: true, planId: result.plan.id, created, nodes: result.touched} : result;
     });
     this.chain = run.catch(() => {});
     return run;
   }
-  private async applyNow(ops: readonly PlanOp[], actor: string): Promise<PlanApply> {
+  /** The root of the open plan (`active` or `done`): what a human message joins. Undefined when no plan is open or an old plan has no root. */
+  openPlanRoot(): string | undefined {return this.openEntry()?.plan.root;}
+  private async applyNow(ops: readonly PlanOp[], actor: string, root?: string): Promise<PlanApply> {
     this.refresh();
     const entry = this.currentEntry();
     const derived = entry ? this.derive(entry.plan) : undefined;
@@ -247,7 +251,7 @@ export class PlanBoard {
       if (node && this.options.evidence) evidence.set(node.id, await this.options.evidence(node).catch(() => []));
     }
     const byId = new Map((derived?.nodes ?? []).map(node => [node.id, node] as const));
-    const result = applyPlanOps(entry?.plan, ops, actor, {now: this.now(), sessionId: this.options.sessionId, planId: () => this.nextPlanId(),
+    const result = applyPlanOps(entry?.plan, ops, actor, {now: this.now(), sessionId: this.options.sessionId, planId: () => this.nextPlanId(), ...(root ? {root} : {}),
       ...(this.options.knownOwners ? {knownOwners: this.options.knownOwners()} : {}),
       status: id => byId.get(id)?.status, evidence: id => evidence.get(id), active: id => byId.get(id)?.work.filter(item => item.phase === 'running' || item.phase === 'waiting').map(item => item.id) ?? []});
     if (!result.ok) return result;
@@ -258,6 +262,7 @@ export class PlanBoard {
     await this.write(target);
     const next = this.derive(target.plan);
     this.acknowledge(actor, next, result.touched);
+    if (result.plan.status === 'abandoned' && result.plan.root && ops.some(op => op.op === 'abandon' && op.id === undefined)) this.options.onAbandon?.(result.plan.root);
     return {ok: true, lines: result.lines, plan: next, touched: result.touched};
   }
   /** The refusal (with its fix) for a dispatch that names a node the open plan does not have, else undefined. */

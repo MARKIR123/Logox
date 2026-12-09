@@ -85,7 +85,7 @@ test('steering admitted while context preparation waits is included in the next 
   } finally {releasePrepare.resolve(); await f.close();}
 });
 
-test('queuing a continuation does not reset recovery budgets in the still-running activity', {timeout: 10000}, async () => {
+test('queuing a message that joins the open plan does not reset recovery budgets in the still-running activity', {timeout: 10000}, async () => {
   const secondStarted = gate(), releaseSecond = gate(); let calls = 0;
   const f = await fixture(async () => {
     if (++calls === 1) return {stop: 'complete', message: {role: 'assistant', text: '', reasoning: 'Preparing the next step.'}};
@@ -98,8 +98,9 @@ test('queuing a continuation does not reset recovery budgets in the still-runnin
     const path = join(await projectData(f.cwd), 'state', 'actor-coordination', createHash('sha256').update('s').digest('hex') + '.json');
     const state = () => readFile(path, 'utf8').then(text => JSON.parse(text));
     assert.equal((await state()).execution[root].noDelivery.used, 1);
-    // This is the existing natural-language continuation routing fixture.
-    await f.app.submit('继续', 'logox', {mode: 'queue'});
+    // The open plan's root is this work's root: a human message joins it (and, once delivered, grants the budget again).
+    assert.ok((await f.app.plans.apply([{op: 'create', title: 'Recovery goal', nodes: [{title: 'Work', owner: 'techne'}]}], 'logox', {root})).ok);
+    await f.app.submit('carry on', 'logox', {mode: 'queue'});
     assert.equal((await state()).execution[root].noDelivery.used, 1);
     releaseSecond.resolve(); await idle(f.app);
     assert.equal((await state()).execution[root].noDelivery.used, 0);

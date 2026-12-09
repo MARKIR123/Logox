@@ -194,10 +194,10 @@ export function toPlanOp(input: z.infer<typeof planOpSchema>): PlanOp | string {
 /** What the tool needs of the board: the outline of the plan, and applying ops as an actor. */
 export interface PlanToolHost {
   describe(): string;
-  apply(ops: readonly PlanOp[], actor: string): Promise<PlanApply>;
+  apply(ops: readonly PlanOp[], actor: string, options?: {readonly root?: string | undefined}): Promise<PlanApply>;
 }
 
-export async function executePlan(args: PlanArgs, context: {caller: string; board: PlanToolHost | undefined}): Promise<ToolResult> {
+export async function executePlan(args: PlanArgs, context: {caller: string; /** The caller's root: stored on a plan the call creates or reopens. */ root?: string | undefined; board: PlanToolHost | undefined}): Promise<ToolResult> {
   const {board} = context;
   if (!board) return {text: PLAN_UNAVAILABLE, isError: true};
   const {ops, ...single} = normalizePlanInput(args) as PlanArgs;
@@ -214,7 +214,7 @@ export async function executePlan(args: PlanArgs, context: {caller: string; boar
     if (typeof parsed === 'string') return {text: (list.length > 1 ? `Op ${index + 1} (${item.op}): ` : '') + parsed, isError: true};
     planned.push(parsed);
   }
-  const result = await board.apply(planned, context.caller);
+  const result = await board.apply(planned, context.caller, {root: context.root});
   if (!result.ok) return {text: result.error, isError: true};
   const outline = renderOutline(result.plan);
   if (planned.some(op => op.op === 'create' || op.op === 'update')) return {text: outline, isError: false};

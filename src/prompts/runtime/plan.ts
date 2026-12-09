@@ -12,6 +12,8 @@ export const PLAN_ONLY_DIRECTOR_WHOLE = 'Only the Director changes the whole pla
 export const PLAN_ONLY_DIRECTOR_CLOSES = 'Only the Director closes a plan. Fix: report your result to the Director (SendMessage); it closes the plan once every node is settled.';
 export const PLAN_CLOSE_EMPTY = 'A plan with no live top-level node cannot be closed. Fix: add the work as nodes and accept them, or end the plan with {"op":"abandon"}.';
 /** Appended to the result of the call that settled the last node: the Director's cue to close (a contract; nothing enforces it). */
+/** The stop reason of companion work cancelled because its whole plan was abandoned. */
+export const PLAN_ABANDONED_STOP = 'The plan was abandoned; this work is no longer needed.';
 export const PLAN_DONE_HINT = 'Every node is settled. Close the plan with {"op":"close"} in the same reply as your final answer, or add nodes if work remains.';
 
 export const planAlreadyActive = (id: string, title: string) =>

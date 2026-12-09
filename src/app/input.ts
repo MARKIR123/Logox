@@ -1,32 +1,27 @@
 /**
- * Delivery of human input to the ensemble: starting a task, dispatching a prompt (with the "continue" resume rule), and the
+ * Delivery of human input to the ensemble: starting a task, dispatching a prompt (joining the open plan's root), and the
  * pending list of messages that wait for a busy owner. The oldest pending message of an owner is delivered once its round
  * has ended and no earlier human task waits; `Send now` steers one into the running round; discarding returns its text.
  * It owns the settle latch and nothing else; the pending list itself lives in the runtime store.
  */
 import {isDirector} from '../runtime/director-id.js';
 import type {DynamicEnsemble} from '../actors/ensemble.js';
-import type {ActorServices} from '../actors/services.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {SystemHistory} from '../store/system-history.js';
 import type {Notice, SessionState} from './state.js';
 
 export interface InputDeps {
-  session: string; state: SessionState; store: RuntimeStore; ensemble: DynamicEnsemble; actorServices: ActorServices; systems: SystemHistory;
+  session: string; state: SessionState; store: RuntimeStore; ensemble: DynamicEnsemble; /** The root of the open plan, if any (`PlanBoard.openPlanRoot()`): a human message joins it. */ openPlanRoot(): string | undefined; systems: SystemHistory;
   notice: Notice; beforeTask(): Promise<void>;
 }
 
 export function createInput(deps: InputDeps) {
-  const {session, state, store, ensemble, actorServices, systems, notice, beforeTask} = deps;
+  const {session, state, store, ensemble, openPlanRoot, systems, notice, beforeTask} = deps;
   const beginTask = async () => {await beforeTask(); await systems.flush();};
   const dispatchInput = async (owner: string, prompt: string, source: string) => {
-    const latest = [...store.getSnapshot().activities].reverse().find(activity => activity.ownerId === owner);
-    const previous = /^(?:继续|接着|续做)/u.test(prompt) && latest &&
-      actorServices.recovery.hasExecution(latest.rootActivityId ?? latest.activityId) ? latest : undefined;
-    const rootActivityId = previous?.rootActivityId ?? previous?.activityId;
-    const task = ensemble.dispatch(owner, prompt, source, {inputKind: 'human', ...(rootActivityId ? {rootActivityId, grantExecution: true} : {}),
-      ...(previous?.ownerId === owner && previous.progress ? {resumeTaskId: previous.activityId} : {})});
-    return task;
+    // A human message joins the open plan (its root, with the authority to continue); with no plan open it starts a new root.
+    const rootActivityId = openPlanRoot();
+    return ensemble.dispatch(owner, prompt, source, {inputKind: 'human', ...(rootActivityId ? {rootActivityId, grantExecution: true} : {})});
   };
   const ownerIsBusy = (owner: string) => store.getSnapshot().activities.some(item => item.sessionId === session && item.ownerId === owner && ['running', 'waiting_input'].includes(item.status));
   /** The oldest pending message of an owner is delivered once its round has ended and no earlier human task waits; the rest stay pending until then. */
