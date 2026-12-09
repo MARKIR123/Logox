@@ -180,7 +180,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       // The human is awaited when the Director's own turn has ended, no companion work is queued or running and nothing else is due to reach the Director.
       const own = snapshot.activities.find(item => item.activityId === who.activityId);
       return !(own && ['queued', 'running', 'paused'].includes(own.status)) && !work.activities.some(item => item.status !== 'waiting_input') &&
-        !deliveries.snapshot().some(item => isDirector(item.ownerId) && item.status === 'pending' && !item.deferredUntilHuman && item.rootActivityId === root) ? 'human' : false;
+        !deliveries.snapshot().some(item => isDirector(item.ownerId) && item.status === 'pending' && !item.deferredUntilHuman && !item.passive && item.rootActivityId === root) ? 'human' : false;
     }
     const asks = asksFor(store);
     return asks.isParked(who.sessionId, who.ownerId) && asks.awaited(who.activityId).some(ask => !ask.ended &&

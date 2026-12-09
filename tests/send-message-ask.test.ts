@@ -200,16 +200,16 @@ test('the Director can ask and end its round: it never parks', async () => {
 });
 
 function collaboration(over: {active?: boolean; onStage?: boolean} = {}) {
-  const injected: string[] = [], enqueued: string[] = [];
+  const injected: string[] = [], enqueued: string[] = [], posted: string[] = [];
   const cooperate = new Collaboration({sessionId: 's', journal: {collaborations: async () => [], saveCollaborations: async () => {}} as unknown as Journal,
     member: () => true, members: () => ['techne', 'kalon'],
     enqueue: (_owner, prompt) => { enqueued.push(prompt); return {activityId: 'new', done: Promise.resolve(), cancel() {}}; },
     getActiveTask: () => over.active ? {activityId: 'x'} : undefined,
     injectMessage: (_to, message) => { injected.push(message); return true; },
     hasOnStageActivity: () => over.onStage ?? false,
-    deliverToCompletedPeer: () => true});
+    post: async (_to, text) => { posted.push(text); }});
   const context = {sessionId: 's', activityId: 'me', ownerId: 'techne', signal: new AbortController().signal} as unknown as ActorContext<string>;
-  return {injected, enqueued, send: (to: string, type?: string) => cooperate.execute(call('c', 'SendMessage', {to, message: 'Art ready?', ...(type ? {type} : {})}), context)};
+  return {injected, enqueued, posted, send: (to: string, type?: string) => cooperate.execute(call('c', 'SendMessage', {to, message: 'Art ready?', ...(type ? {type} : {})}), context)};
 }
 
 test('the recipient sees it must reply; an ask to all, to yourself or to a teammate never dispatched is refused', async () => {
@@ -228,8 +228,11 @@ test('an ask wakes a completed teammate; an inform to one stays passive', async 
   assert.equal((await asked.send('kalon', 'ask')).isError, false);
   assert.equal(asked.enqueued.length, 1);
   const informed = collaboration({onStage: true});
-  assert.equal((await informed.send('kalon', 'inform')).isError, false);
+  const receipt = await informed.send('kalon', 'inform');
+  assert.equal(receipt.isError, false);
   assert.equal(informed.enqueued.length, 0);
+  assert.equal(informed.posted.length, 1, 'the inform waits in the inbox');
+  assert.match(receipt.text, /kalon is idle.*reads it when it next works.*wake: true/);
 });
 
 test('an ask is refused before delivery when the recipient is queued after the asker, including transitively', async () => {

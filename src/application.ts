@@ -222,9 +222,6 @@ export async function createSessionApplication(options: SessionApplicationOption
     canReceiveMessage: owner => ensemble.canReceiveMessage(owner),
     injectMessage: (target, msg, src, sum, mode) => ensemble.injectTaskMessage(target, msg, src, sum, mode),
     interrupt: (target, message, source, summary) => ensemble.interruptTask(target, message, source, summary),
-    recordPeerMessage: (target, activityId, text, source) => {
-      store.message(session, target, 'user', text, {activityId, source, inputKind: 'collaboration'});
-    },
     cancelTool: (actorId, toolId, reason) => ensemble.cancelTool(actorId, toolId, reason),
     cancelActor: (actorId, scope, toolId, reason, activityId) => ensemble.cancelActor(actorId, scope, toolId, reason, activityId),
     cancelActivity: (activityId, reason) => ensemble.cancel(activityId, 'director_cancel', reason),

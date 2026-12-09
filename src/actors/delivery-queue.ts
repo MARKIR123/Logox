@@ -85,11 +85,11 @@ export class DeliveryQueue {
       return item;
     });
   }
-  drain(ownerId: string, activityId: string): Promise<{messages: ModelMessage[]; humanInputs: string[]; userOrDirector: boolean}> {
+  drain(ownerId: string, activityId: string): Promise<{messages: ModelMessage[]; humanInputs: string[]; userOrDirector: boolean; notes: readonly Delivery[]}> {
     return this.run(async () => {
       const selected = [...this.pending(ownerId, activityId)].filter(item => !item.deferredUntilHuman)
         .sort((a, b) => deliveryPriority[a.kind] - deliveryPriority[b.kind]);
-      if (!selected.length) return {messages: [], humanInputs: [], userOrDirector: false};
+      if (!selected.length) return {messages: [], humanInputs: [], userOrDirector: false, notes: []};
       const entries = await this.history.load(this.sessionId, ownerId);
       const received = new Set(entries.filter(entry => entry.activityId === activityId).flatMap(entry => entry.deliveryIds ?? []));
       const fresh = selected.filter(item => !received.has(item.id));
@@ -116,7 +116,7 @@ export class DeliveryQueue {
       const deliveredAt = Math.max(Date.now(), ...this.records.map(item => (item.deliveredAt ?? 0) + 1));
       await this.save(this.records.map(item => ids.has(item.id) ? {...item, status: 'delivered', recipientActivityId: activityId, deliveredAt} : item));
       return {messages, humanInputs: selected.filter(item => item.kind === 'human_steer').map(item => item.text),
-        userOrDirector: fresh.some(item => item.kind === 'human_steer' || isDirector(item.source))};
+        userOrDirector: fresh.some(item => item.kind === 'human_steer' || isDirector(item.source)), notes: fresh.filter(item => item.passive)};
     });
   }
   settle(activityId: string, status: string): Promise<void> {

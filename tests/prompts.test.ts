@@ -181,8 +181,8 @@ test('light Director dispatch stance lives once in logox/collaboration.md and al
 
 test('peer replies use type reply, help is for decisions, and the synopsis ends the answer itself', () => {
   assert.match(collaborationFor('logox'), /Answer an ask with type "reply", never "inform"/);
-  assert.match(collaborationFor('techne'), /wakes it at once; your task report waits until your teammates' reports are in/);
-  assert.match(collaborationFor('techne'), /found something urgent that changes the plan, never for status/);
+  assert.match(collaborationFor('techne'), /`ask` to Logox wakes it at once; an `inform` waits until it next wakes; your task report waits until your teammates' reports are in/);
+  assert.match(collaborationFor('techne'), /found something urgent that changes the plan; never message it for status/);
   assert.match(ROUND_SYNOPSIS_CONTRACT, /End the reply that finishes your work with a synopsis block/);
   assert.doesNotMatch(ROUND_SYNOPSIS_CONTRACT, /_FinishRound/);
 });

@@ -94,7 +94,6 @@ export interface ActorServicesOptions {
   canReceiveMessage?(ownerId: string): boolean;
   injectMessage?(targetOwnerId: string, message: string, source: string, summary?: string, mode?: 'interrupt' | 'queue'): Promise<boolean> | boolean;
   interrupt?(targetOwnerId: string, message: string, source: string, summary?: string): boolean;
-  recordPeerMessage?(targetOwnerId: string, activityId: string, text: string, source: string): void;
   pauseBatch?(batchId: string): void;
   resumeBatch?(batchId: string): void;
   resumePaused?(activityId: string, prompt: string): boolean;
@@ -167,24 +166,9 @@ export class ActorServices {
       interrupt: (target, message, source, summary) => {
         return options.interrupt ? options.interrupt(target, message, source, summary) : false;
       },
-      deliverToCompletedPeer: async (target, message, source, summary, context) => {
-        const snapshot = options.getSnapshot?.();
-        if (!snapshot) return false;
-        const root = context.rootActivityId ?? context.activityId;
-        const completedPeer = [...snapshot.activities].reverse().find(activity =>
-          activity.ownerId === target &&
-          activity.status === 'completed' &&
-          (activity.rootActivityId === root || activity.parentActivityId === root)
-        );
-        if (!completedPeer) return false;
-        const fullText = `[Message from ${source}${summary ? ' · ' + summary : ''}]\n${message}`;
-        await options.journal.append({
-          version: 1, sessionId: options.sessionId, activityId: completedPeer.activityId,
-          ownerId: target, source, inputKind: 'collaboration', role: 'user',
-          text: fullText, message: {role: 'user', text: fullText}, time: Date.now(),
-        });
-        options.recordPeerMessage?.(target, completedPeer.activityId, fullText, source);
-        return true;
+      post: async (target, text, source, context) => {
+        await this.deliveries.enqueue({ownerId: target, source, sourceActivityId: context.activityId, rootActivityId: context.rootActivityId ?? context.activityId,
+          kind: 'collaboration', inputKind: 'collaboration', text, passive: true});
       },
       hasOnStageActivity: (target, context) => {
         const snapshot = options.getSnapshot?.();
@@ -714,7 +698,7 @@ export class ActorServices {
   private wakeDirector(): void {
     if (this.recovery.stopped() || this.wakeTask || this.backoff.waiting) return;
     if (this.options.canReceiveMessage?.(DIRECTOR_ID) ?? !!this.options.getActiveTask?.(DIRECTOR_ID)) return;
-    const pending = [...this.deliveries.pending(DIRECTOR_ID)].filter(item => !item.deferredUntilHuman)
+    const pending = [...this.deliveries.pending(DIRECTOR_ID)].filter(item => !item.deferredUntilHuman && !item.passive)
       .sort((a, b) => deliveryPriority[a.kind] - deliveryPriority[b.kind]);
     const first = pending[0];
     if (!first) return;
@@ -731,7 +715,7 @@ export class ActorServices {
       this.wakeTask = undefined;
       const completed = this.options.getSnapshot?.().activities.find(activity => activity.activityId === handle.activityId)?.status === 'completed';
       if (completed) this.backoff.reset();
-      if (completed || this.deliveries.pending(DIRECTOR_ID).some(item => !item.deferredUntilHuman && !admitted.has(item.id))) {
+      if (completed || this.deliveries.pending(DIRECTOR_ID).some(item => !item.deferredUntilHuman && !item.passive && !admitted.has(item.id))) {
         try {this.wakeDirector();} catch {this.options.notice?.('Coordination wake-up failed; pending reports remain saved.');}
       }
     });

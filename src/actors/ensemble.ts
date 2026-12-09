@@ -642,6 +642,8 @@ export class EnsembleRuntime<Id extends string> {
         if (inbox) await Promise.all([...inbox.pending]);
         signal.throwIfAborted();
         const received = await this.deliveries.drain(ownerId, activityId);
+        // Inbox notes reach the recipient's window when it reads them (the Director's view hides peer input).
+        if (!isDirector(ownerId)) for (const note of received.notes) this.store.message(this.sessionId, ownerId, 'user', note.text, {activityId, source: note.source, inputKind: 'collaboration'});
         inboundUserOrDirector = received.userOrDirector;
         authorization.push(...received.humanInputs);
         if (authorization.length > 8) authorization.splice(0, authorization.length - 8);

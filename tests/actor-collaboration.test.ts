@@ -133,30 +133,52 @@ test('收尾复用保存摘要，开轮折叠失败不影响任务完成，直�
   } finally {await rm(f.directory, {recursive: true, force: true});}
 });
 
-test('SendMessage to an already-completed peer records the message passively without waking them unless wake is true', async () => {
+test('an inform to an idle teammate waits in its inbox; wake, ask and off-stage routing follow the message type', async () => {
   const f = await fixture();
   try {
-    let enqueued = 0, passive = 0;
+    const enqueued: string[] = [], posted: {to: string; text: string}[] = [], coordinated: string[] = [];
+    let onStage = true;
     const bridge = new Collaboration({
       sessionId: 's', journal: f.journal,
       member: owner => ['logox', 'techne', 'kalon'].includes(owner),
-      deliverToCompletedPeer: (target, message) => {
-        if (target === 'kalon' && message.includes('browser free')) {passive++; return true;}
-        return false;
-      },
-      enqueue: () => {
-        enqueued++;
-        return {activityId: 'woken', done: Promise.resolve(), cancel: () => {}};
-      },
+      members: () => ['logox', 'techne', 'kalon'],
+      hasOnStageActivity: () => onStage,
+      post: async (to, text) => {posted.push({to, text});},
+      coordinate: async (_id, message) => {coordinated.push(message);},
+      enqueue: owner => {enqueued.push(owner); return {activityId: 'woken', done: Promise.resolve(), cancel: () => {}};},
     });
-    const passiveRes = await bridge.execute(call('SendMessage', {to: 'kalon', message: 'browser free'}), context({ownerId: 'techne'}));
-    assert.equal(passiveRes.isError, false);
-    assert.equal(passive, 1);
-    assert.equal(enqueued, 0, 'Completed peer should stay idle when wake is omitted');
+    const send = (args: object, owner = 'techne') => bridge.execute(call('SendMessage', args), context({ownerId: owner}));
 
-    const wakeRes = await bridge.execute(call('SendMessage', {to: 'kalon', message: 'browser free', wake: true}), context({ownerId: 'techne'}));
-    assert.equal(wakeRes.isError, false);
-    assert.equal(enqueued, 1, 'Explicit wake: true wakes the idle peer');
+    const idle = await send({to: 'kalon', message: 'browser free', summary: 'Browser'});
+    assert.equal(idle.isError, false); assert.match(idle.text, /kalon is idle.*wake: true/);
+    assert.deepEqual(posted.map(item => item.to), ['kalon']); assert.match(posted[0]!.text, /^\[Message from techne · Browser\]\nbrowser free$/);
+    assert.equal(enqueued.length, 0, 'an inform never wakes an idle teammate');
+
+    assert.equal((await send({to: 'kalon', message: 'act now', wake: true})).isError, false);
+    assert.deepEqual(enqueued, ['kalon'], 'wake: true starts a turn');
+
+    // The Director's informs are instructions and still start work.
+    assert.equal((await send({to: 'kalon', message: 'do it'}, 'logox')).isError, false);
+    assert.deepEqual(enqueued, ['kalon', 'kalon']);
+
+    // Director-bound: inform waits, ask, reply and wake reach it through coordination.
+    const fyi = await send({to: 'logox', message: 'fyi'});
+    assert.match(fyi.text, /Director's inbox without waking it/); assert.equal(posted.at(-1)!.to, 'logox');
+    for (const args of [{type: 'ask'}, {type: 'reply'}, {wake: true}]) await send({to: 'logox', message: 'decide', ...args});
+    assert.equal(coordinated.length, 3);
+
+    // A teammate with no task in this work: an inform waits in its inbox; one that needs action goes to the Director.
+    onStage = false;
+    const offStage = await send({to: 'kalon', message: 'later'});
+    assert.match(offStage.text, /no task in this work.*ask the Director/); assert.equal(posted.at(-1)!.to, 'kalon');
+    await send({to: 'kalon', message: 'now', wake: true});
+    assert.equal(coordinated.length, 4); assert.equal(enqueued.length, 2, 'peers never dispatch an off-stage teammate');
+
+    // Broadcast: idle members are stored, never woken.
+    onStage = true; posted.length = 0;
+    const broadcast = await send({to: 'all', message: 'interface frozen'});
+    assert.deepEqual(posted.map(item => item.to).sort(), ['kalon', 'logox']); assert.match(broadcast.text, /Stored for idle/);
+    assert.equal(enqueued.length, 2);
   } finally {await rm(f.directory, {recursive: true, force: true});}
 });
 

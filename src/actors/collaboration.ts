@@ -1,7 +1,7 @@
 import {isDirector} from '../runtime/director-id.js';
 import {randomUUID} from 'node:crypto';
 import {sendMessageSchema, sendMessageTool} from '../tools/coordination/SendMessageTool/SendMessageTool.js';
-import {ASK_AFTER_REFUSED, ASK_WITHDRAWN} from '../tools/coordination/SendMessageTool/prompt.js';
+import {ASK_AFTER_REFUSED, ASK_WITHDRAWN, broadcastReceipt, storedForDirector, storedForIdle, storedOffStage} from '../tools/coordination/SendMessageTool/prompt.js';
 import {askWaitsForAsker} from '../runtime/asks.js';
 import type {RuntimeSnapshot} from '../runtime/contracts.js';
 import {normalizeToolInput} from '../tools/normalize.js';
@@ -18,7 +18,8 @@ export interface CollaborationOptions {
   getActiveTask?: ((ownerId: string) => { activityId: string } | undefined) | undefined;
   injectMessage?: ((targetOwnerId: string, message: string, source: string, summary?: string, mode?: 'interrupt' | 'queue') => Promise<boolean> | boolean) | undefined;
   interrupt?: ((targetOwnerId: string, message: string, source: string, summary?: string) => boolean) | undefined;
-  deliverToCompletedPeer?: ((targetOwnerId: string, message: string, source: string, summary: string | undefined, context: ActorContext) => Promise<boolean> | boolean) | undefined;
+  /** Stores `text` in the target's durable inbox: read at its next step boundary, whatever starts that activity; it never wakes the target. */
+  post?: ((targetOwnerId: string, text: string, source: string, context: ActorContext) => Promise<void>) | undefined;
   hasOnStageActivity?: ((targetOwnerId: string, context: ActorContext) => boolean) | undefined;
   getSnapshot?: (() => RuntimeSnapshot) | undefined;
   projectDir?: string | undefined;
@@ -63,7 +64,17 @@ export class Collaboration {
         if (!isBroadcast && !isDirector(to) && !this.options.member(to)) {
           throw new Error('Unknown or unavailable collaboration target: ' + to);
         }
+        // An inform needs no answer, so an idle recipient keeps it in its inbox until it next works.
+        const passive = !sendInput.wake && !asking;
+        const label = `${context.ownerId}${sendInput.summary ? ` · ${sendInput.summary}` : ''}`;
+        const note = `[Message from ${label}]\n${sendInput.message}`;
+        const post = this.options.post;
 
+        // A reply still wakes the Director: it asked as the coordinator and waits for the answer.
+        if (!isBroadcast && isDirector(to) && !isDirector(context.ownerId) && passive && sendInput.type !== 'reply' && post) {
+          await post(to, note, context.ownerId, context);
+          return {role: 'tool' as const, callId: call.id, name: call.name, text: storedForDirector(!!this.options.getActiveTask?.(to)), isError: false};
+        }
         if (!isBroadcast && isDirector(to) && !isDirector(context.ownerId) && this.options.coordinate) {
           await this.options.coordinate(call.id, sendInput.message, sendInput.summary, context);
           return {role: 'tool' as const, callId: call.id, name: call.name,
@@ -71,29 +82,25 @@ export class Collaboration {
         }
         if (isBroadcast) {
           const targets = (this.options.members?.() ?? ['techne', 'kalon', 'aletheia']).filter(id => id !== context.ownerId);
+          const broadcast = `[Broadcast from ${label}]\n${sendInput.message}`;
+          const delivered: string[] = [], stored: string[] = [];
           for (const target of targets) {
-            if (isDirector(target) && this.options.coordinate) {
-              await this.options.coordinate(call.id + ':broadcast', sendInput.message, sendInput.summary, context);
-              continue;
-            }
-            const active = this.options.getActiveTask?.(target);
-            const injected = active && this.options.injectMessage &&
+            const running = !!this.options.getActiveTask?.(target);
+            if (isDirector(target) && passive && post) {await post(target, broadcast, context.ownerId, context); (running ? delivered : stored).push(target); continue;}
+            if (isDirector(target) && this.options.coordinate) {await this.options.coordinate(call.id + ':broadcast', sendInput.message, sendInput.summary, context); delivered.push(target); continue;}
+            const injected = running && this.options.injectMessage &&
               await this.options.injectMessage(target, sendInput.message, context.ownerId, sendInput.summary, sendInput.mode);
-            if (!injected) {
-              if (this.options.hasOnStageActivity && !this.options.hasOnStageActivity(target, context)) {
-                continue;
-              }
-              if (this.options.deliverToCompletedPeer && await this.options.deliverToCompletedPeer(target, sendInput.message, context.ownerId, sendInput.summary, context)) {
-                continue;
-              }
-              this.options.enqueue(target, `[Broadcast from ${context.ownerId}${sendInput.summary ? ` · ${sendInput.summary}` : ''}]\n${sendInput.message}`, context.ownerId, {
-                rootActivityId: context.rootActivityId ?? context.activityId,
-                parentActivityId: context.activityId,
-                inputKind: 'collaboration',
-              });
-            }
+            if (injected) {delivered.push(target); continue;}
+            if (this.options.hasOnStageActivity && !this.options.hasOnStageActivity(target, context)) continue;
+            if (passive && post) {await post(target, broadcast, context.ownerId, context); stored.push(target); continue;}
+            this.options.enqueue(target, broadcast, context.ownerId, {
+              rootActivityId: context.rootActivityId ?? context.activityId,
+              parentActivityId: context.activityId,
+              inputKind: 'collaboration',
+            });
+            delivered.push(target);
           }
-          return {role: 'tool' as const, callId: call.id, name: call.name, text: `Broadcast message sent to: ${targets.join(', ')}`, isError: false};
+          return {role: 'tool' as const, callId: call.id, name: call.name, text: broadcastReceipt(delivered, stored), isError: false};
         }
 
         // An active recipient receives the message in its running context instead of a queued card.
@@ -123,6 +130,10 @@ export class Collaboration {
         // Target is off-stage: peers cannot dispatch an off-stage actor without Director
         const isOffStage = !isDirector(context.ownerId) && this.options.hasOnStageActivity && !this.options.hasOnStageActivity(to, context);
         if (isOffStage) {
+          if (passive && post) {
+            await post(to, note, context.ownerId, context);
+            return {role: 'tool' as const, callId: call.id, name: call.name, text: storedOffStage(to), isError: false};
+          }
           if (this.options.coordinate) {
             await this.options.coordinate(call.id + ':offstage:' + to, sendInput.message, `Peer message to off-stage ${to}: ${sendInput.summary || ''}`, context);
             return {
@@ -147,7 +158,7 @@ export class Collaboration {
         const delivery = {
           owner: to,
           source: context.ownerId,
-          prompt: `[Message from ${context.ownerId}${sendInput.summary ? ` · ${sendInput.summary}` : ''}]\n${sendInput.message}`,
+          prompt: note,
         };
         records.push({
           id: channelId,
@@ -163,17 +174,10 @@ export class Collaboration {
         context.signal.throwIfAborted();
         await this.options.journal.saveCollaborations(context.sessionId, records);
         context.signal.throwIfAborted();
-        if (!sendInput.wake && !asking && !isDirector(context.ownerId) && this.options.deliverToCompletedPeer) {
-          const deliveredPassive = await this.options.deliverToCompletedPeer(to, sendInput.message, context.ownerId, sendInput.summary, context);
-          if (deliveredPassive) {
-            return {
-              role: 'tool' as const,
-              callId: call.id,
-              name: call.name,
-              text: `Delivered message to ${to} (recipient already completed their task in this round and remains idle; pass wake: true only if they must start a new turn).`,
-              isError: false,
-            };
-          }
+        // The Director's informs are instructions, so they start work; a teammate's inform waits in the idle recipient's inbox.
+        if (passive && !isDirector(context.ownerId) && post) {
+          await post(to, note, context.ownerId, context);
+          return {role: 'tool' as const, callId: call.id, name: call.name, text: storedForIdle(to), isError: false};
         }
         try {
           const taskTitle = sendInput.summary?.trim() || `Rework from ${context.ownerId}`;

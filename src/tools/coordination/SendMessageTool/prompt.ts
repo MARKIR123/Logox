@@ -7,4 +7,15 @@ export const SEND_MESSAGE_DESCRIPTION = `Send high-signal coordination data to a
 - \`reply\`: your final answer to someone's \`ask\`. A question can take several messages to settle: if you cannot answer yet, keep working, or send \`inform\` to say what you need; send \`reply\` when you have the answer, and always before you finish.
 - \`withdraw\`: close your own open questions to one recipient without waiting for a reply. Give a short reason in \`message\`. Use \`inform\` separately if they need an update.
 
-To depend on a teammate's work, \`ask\` them to tell you when it is ready, rather than watching for files: a file changing does not mean it is finished. For completed peers, \`inform\` is recorded passively unless \`wake: true\` is set for a rework pass; an \`ask\` always wakes them.`;
+To depend on a teammate's work, \`ask\` them to tell you when it is ready, rather than watching for files: a file changing does not mean it is finished. An \`inform\` to an idle recipient, the Director included, waits in its inbox until it next works; set \`wake: true\` only when it must act now. An \`ask\` always wakes.`;
+
+/** Receipts for an `inform` stored in an idle recipient's inbox: what happened, what follows, and how to change it. */
+export const storedForIdle = (to: string) =>
+  `${to} is idle: the message waits in its inbox and ${to} reads it when it next works. If ${to} must act on it now, send a short follow-up with wake: true; it then reads both.`;
+export const storedOffStage = (to: string) =>
+  `${to} has no task in this work: the message waits in its inbox and is read only if ${to} is dispatched. If ${to} must act on it, ask the Director (logox).`;
+export const storedForDirector = (running: boolean) => running
+  ? 'Delivered to the Director\'s inbox; it reads it at its next step.'
+  : 'Stored in the Director\'s inbox without waking it; it reads it at its next wake or human turn. If you need a decision now, use type "ask" or wake: true.';
+export const broadcastReceipt = (delivered: readonly string[], stored: readonly string[]) =>
+  `Broadcast delivered to: ${delivered.join(', ') || 'none'}.` + (stored.length ? ` Stored for idle ${stored.join(', ')}, read when they next work; send wake: true to one that must act now.` : '');

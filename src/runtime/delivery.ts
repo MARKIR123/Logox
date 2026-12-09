@@ -20,6 +20,8 @@ export const deliverySchema = z.strictObject({
   status: z.enum(['pending', 'delivered', 'cancelled']), recipientActivityId: z.string().optional(), deferredUntilHuman: z.boolean().optional(),
   /** A finished task's report waits here, hidden from every reader, until its root has no open work or something urgent reaches the same owner. */
   hold: z.literal('root').optional(),
+  /** An inbox note (a teammate's `inform` to an idle recipient): read at the owner's next step boundary, whatever starts that activity; it never wakes the owner. */
+  passive: z.literal(true).optional(),
   successorId: z.string().optional(), recoveryGrantActivityId: z.string().optional(),
   /** Ordinal of the drain that delivered it (milliseconds, strictly increasing per drain): items delivered together share it, a later drain has a larger one. */
   deliveredAt: z.number().optional(),
