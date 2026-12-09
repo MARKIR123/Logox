@@ -2,6 +2,7 @@ import {accessSync, constants} from 'node:fs';
 import {z} from 'zod';
 import type {ToolResult} from '../types.js';
 import {ProcessStoppedError, autoBackgroundJob, runProcess, startBackgroundProcess, type JobMetadata, type StopSource} from '../process.js';
+import {wakeProblem} from './wake.js';
 import {SHELL_CUT_SHORT_LINE, SHELL_SLEEP_REFUSED, SHELL_STOPPED_BY_USER, autoBackgroundedText, backgroundStartedText, shellStoppedByDirector} from './prompt.js';
 
 const DEFAULT_TIMEOUT_SECONDS = 120;
@@ -14,6 +15,7 @@ export const shellSchema = z.strictObject({
   timeout: z.number().min(0.001).max(MAX_TIMEOUT_SECONDS).optional()
     .describe('Foreground timeout in seconds (default 120, maximum 600). Ignored with run_in_background.'),
   run_in_background: z.boolean().optional().describe('Start detached and return a ShellJob id'),
+  wake: z.string().optional().describe('Background only: regex for rare lines that must interrupt you'),
 });
 
 export type ShellArgs = z.infer<typeof shellSchema>;
@@ -93,6 +95,9 @@ export async function executeShell(
 ): Promise<ToolResult> {
   const refused = refusedForegroundSleep(args);
   if (refused) return refused;
+  const wake = args.wake?.trim();
+  const wakeRefused = wake ? wakeProblem(wake, args.run_in_background) : undefined;
+  if (wakeRefused) return {text: wakeRefused, isError: true};
   const command = args.command;
 
   const timeoutMs = Math.round((args.timeout ?? DEFAULT_TIMEOUT_SECONDS) * 1000);
@@ -101,7 +106,7 @@ export async function executeShell(
 
   if (args.run_in_background) {
     signal.throwIfAborted();
-    const job = await startBackgroundProcess(executable, shellArgs, cwd, metadata);
+    const job = await startBackgroundProcess(executable, shellArgs, cwd, wake ? {...metadata, wake} : metadata);
     const initial = job.unread;
     job.unread = ''; job.dropped = false;
     return {text: backgroundStartedText(job, initial), isError: job.exitCode !== undefined && job.exitCode !== 0};

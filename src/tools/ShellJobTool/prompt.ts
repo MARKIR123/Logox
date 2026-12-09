@@ -43,11 +43,20 @@ export interface JobNoticeFacts {
   readonly logPath: string | undefined;
   /** `owner`: the actor that started the job, still in its task. `director`: the task that started it has ended. */
   readonly audience: 'owner' | 'director';
+  /** The job-end line about its wake watch (`ShellJobTool/prompt.ts:wakeSummaryLine()`), when it had one. */
+  readonly watch?: string | undefined;
 }
 
 const logLine = (logPath: string | undefined): string => logPath ? `Full output: ${logPath} (read it with Read).` : 'No log file was written.';
 const exitState = (code: number | null | undefined): string => code == null ? 'stopped (killed)' : `exited with code ${code}`;
 const stallAdvice = (id: string): string => `A background job cannot answer a prompt. Stop it with ShellJob({id: "${id}", stop: true}) and run it again with piped input or a non-interactive flag. If it is only slow and no prompt is pending, leave it running.`;
+
+/** The job-end line about a wake watch (undefined for a job without one). */
+export function wakeSummaryLine(summary: {readonly matches: number; readonly events: number; readonly state: string} | undefined): string | undefined {
+  if (!summary) return undefined;
+  const state = summary.state === 'exhausted' ? ' The watch was exhausted.' : summary.state === 'broad' ? ' The watch turned off: the pattern was too broad.' : '';
+  return `Wake watch: ${summary.matches} matching ${summary.matches === 1 ? 'line' : 'lines'}, ${summary.events} ${summary.events === 1 ? 'event' : 'events'} pushed.${state}`;
+}
 
 export function shellJobWaitText(job: BackgroundJob, reason: JobWaitResult): string {
   const state = reason === 'exit' ? exitState(job.exitCode) : reason === 'stall' ? 'is probably waiting for input' : `is still running (${reason})`;
@@ -58,6 +67,7 @@ export function shellJobWaitText(job: BackgroundJob, reason: JobWaitResult): str
     `Run time: ${runTime}`,
     logLine(job.logPath),
     ...(reason === 'incoming message' ? [] : ['Last output:', tail || '(no output)']),
+    ...(job.watch && reason === 'exit' ? [wakeSummaryLine(job.watch.summary())!] : []),
     ...(reason === 'stall' ? [stallAdvice(job.id)] : []),
   ].join('\n');
 }
@@ -75,7 +85,7 @@ Run time: ${jobDuration(facts.runMs)}
 ${logLine(facts.logPath)}
 Last output:
 ${facts.tail || '(no output)'}
-${closing(facts, true)}`;
+${facts.watch ? facts.watch + '\n' : ''}${closing(facts, true)}`;
 }
 
 /** The runtime notice delivered once when a running job has printed nothing for a while and its last line looks like a question. */

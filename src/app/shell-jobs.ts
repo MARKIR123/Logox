@@ -1,9 +1,9 @@
 // Background Shell jobs at the session level: routes each job's exit (and interactive-stall) notification, and gives the footer pill and the jobs page
 // their plain-data view. The jobs themselves live in `src/tools/process.ts`; they outlive the activity that started them.
 import {readFile} from 'node:fs/promises';
-import {DIRECTOR_ID} from '../runtime/director-id.js';
-import {listBackgroundJobs, onBackgroundJobEvent, onBackgroundJobsChanged, releaseBackgroundJobs, stopBackgroundJob, type BackgroundJob, type BackgroundJobEvent} from '../tools/process.js';
-import {jobEndedNotice, jobStalledNotice, lastLines, type JobNoticeFacts} from '../tools/ShellJobTool/prompt.js';
+import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
+import {listBackgroundJobs, onBackgroundJobEvent, onBackgroundJobWake, onBackgroundJobsChanged, releaseBackgroundJobs, stopBackgroundJob, type BackgroundJob, type BackgroundJobEvent, type BackgroundJobWake} from '../tools/process.js';
+import {jobEndedNotice, jobStalledNotice, lastLines, wakeSummaryLine, type JobNoticeFacts} from '../tools/ShellJobTool/prompt.js';
 
 export type ShellJobState = 'running' | 'exited' | 'failed' | 'stopped';
 export interface ShellJobView {
@@ -32,6 +32,8 @@ export interface ShellJobDeps {
   deliverToTask(ownerId: string, activityId: string, text: string, summary: string): Promise<boolean>;
   /** Delivers a runtime notice to the Director, waking it when idle. */
   notifyDirector(text: string, source: string): Promise<void>;
+  /** Keeps a wake event in a companion's inbox without waking it: it reads the event when it next works. */
+  storeFor?(ownerId: string, text: string, source: string): Promise<void>;
   /** True once the session is closing: nothing is delivered. */
   closed(): boolean;
 }
@@ -65,7 +67,7 @@ function view(job: BackgroundJob, nameOf: (ownerId: string) => string): ShellJob
 export function createShellJobs(deps: ShellJobDeps): ShellJobs {
   const factsOf = (job: BackgroundJob, audience: JobNoticeFacts['audience']): JobNoticeFacts => ({id: job.id, command: job.command,
     starter: job.ownerId ? deps.nameOf(job.ownerId) + (job.ownerId === DIRECTOR_ID ? '' : ` (${job.ownerId})`) : 'unknown', runMs: (job.endedAt ?? Date.now()) - job.startedAt,
-    exitCode: job.exitCode, tail: lastLines(job.tail), logPath: job.logPath, audience});
+    exitCode: job.exitCode, tail: lastLines(job.tail), logPath: job.logPath, audience, ...(job.watch ? {watch: wakeSummaryLine(job.watch.summary())} : {})});
   let inflight = 0;
   const route = async (event: BackgroundJobEvent): Promise<void> => {
     const {job} = event;
@@ -78,7 +80,19 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
       await deps.notifyDirector(text('director'), job.ownerId ?? DIRECTOR_ID);
     } catch {}
   };
-  const stopListening = onBackgroundJobEvent(deps.sessionId, event => {inflight++; void route(event).finally(() => {inflight--;});});
+  // A wake event interrupts: into the owner's open task (its next step, or the end of a wait), else to the idle Director (it wakes) or into an idle companion's inbox (it does not).
+  const routeWake = async ({job, text}: BackgroundJobWake): Promise<void> => {
+    if (deps.closed()) return;
+    try {
+      if (job.ownerId && job.activityId && await deps.deliverToTask(job.ownerId, job.activityId, text, `Background job ${job.id} wake match`)) return;
+      if (deps.closed()) return;
+      if (!job.ownerId || isDirector(job.ownerId)) await deps.notifyDirector(text, job.ownerId ?? DIRECTOR_ID);
+      else await deps.storeFor?.(job.ownerId, text, job.ownerId);
+    } catch {}
+  };
+  const stopExits = onBackgroundJobEvent(deps.sessionId, event => {inflight++; void route(event).finally(() => {inflight--;});});
+  const stopWakes = onBackgroundJobWake(deps.sessionId, wake => {inflight++; void routeWake(wake).finally(() => {inflight--;});});
+  const stopListening = () => {stopExits(); stopWakes();};
   return {
     list: () => listBackgroundJobs(deps.sessionId).map(job => view(job, deps.nameOf)),
     subscribe: listener => onBackgroundJobsChanged(listener),

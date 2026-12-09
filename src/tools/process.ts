@@ -3,6 +3,7 @@ import {appendFileSync, closeSync, mkdirSync, openSync, readSync, fstatSync, wri
 import {dirname} from 'node:path';
 import {chunkDecoder} from './stream-decoding.js';
 import {FileProcessOutput} from './process-output.js';
+import {WakeWatch} from './ShellTool/wake.js';
 
 export interface ProcessResult {code: number; stdout: string; stderr: string; /** Set when the command ran past `autoBackground.afterMs` and was moved to the background: the process is still running as this job. */ background?: BackgroundJob}
 
@@ -299,6 +300,8 @@ export interface BackgroundJob {
   /** The file holding the job's whole output (its last `LOG_KEEP_BYTES` once it grew past `LOG_MAX_BYTES`). */
   readonly logPath: string | undefined;
   readonly child: ChildProcess;
+  /** The wake watch the starting call declared (`Shell` `wake`); undefined for a job without one. */
+  watch: WakeWatch | undefined;
   release?(): void;
   refreshOutput?(): void;
 }
@@ -306,8 +309,11 @@ export interface BackgroundJob {
 /** What a job tells the runtime: it ended, or it looks stuck at an interactive prompt. */
 export interface BackgroundJobEvent {readonly kind: 'exit' | 'stall'; readonly job: BackgroundJob}
 export type BackgroundJobListener = (event: BackgroundJobEvent) => void;
+/** A wake-watch event: the text goes to the job's owner. */
+export interface BackgroundJobWake {readonly job: BackgroundJob; readonly text: string}
+export type BackgroundJobWakeListener = (wake: BackgroundJobWake) => void;
 
-export interface JobMetadata {activityId?: string; toolId?: string; sessionId?: string; ownerId?: string; /** Where the job's whole output is written. */ logFile?: string; detachedOutput?: true}
+export interface JobMetadata {activityId?: string; toolId?: string; sessionId?: string; ownerId?: string; /** Where the job's whole output is written. */ logFile?: string; detachedOutput?: true; /** A validated `wake` regex: only matching output lines are pushed to the owner (`ShellTool/wake.ts`). */ wake?: string}
 
 const BACKGROUND_OUTPUT_LIMIT = 32_000;
 const BACKGROUND_TAIL_LIMIT = 16_000;
@@ -318,6 +324,7 @@ export const LOG_KEEP_BYTES = 5 * 1024 * 1024;
 export const backgroundTuning = {stallMs: 45_000, stallCheckMs: 5_000, forgetMs: 10 * 60_000};
 const backgroundJobs = new Map<string, BackgroundJob>();
 const listeners = new Map<string, Set<BackgroundJobListener>>();
+const wakeListeners = new Map<string, Set<BackgroundJobWakeListener>>();
 const waiters = new Map<BackgroundJob, Set<(kind: BackgroundJobEvent['kind']) => void>>();
 const changeListeners = new Set<() => void>();
 let backgroundCounter = 0;
@@ -331,6 +338,17 @@ export function onBackgroundJobEvent(sessionId: string | undefined, listener: Ba
   const set = listeners.get(key) ?? new Set<BackgroundJobListener>();
   set.add(listener); listeners.set(key, set);
   return () => {set.delete(listener); if (!set.size) listeners.delete(key);};
+}
+/** The runtime's receiver for the wake events of a session's jobs; none registered means no delivery. */
+export function onBackgroundJobWake(sessionId: string | undefined, listener: BackgroundJobWakeListener): () => void {
+  const key = sessionId ?? '';
+  const set = wakeListeners.get(key) ?? new Set<BackgroundJobWakeListener>();
+  set.add(listener); wakeListeners.set(key, set);
+  return () => {set.delete(listener); if (!set.size) wakeListeners.delete(key);};
+}
+function emitWake(job: BackgroundJob, text: string): void {
+  if (job.suppressed || job.stopped) return;
+  for (const listener of [...wakeListeners.get(job.sessionId ?? '') ?? []]) try {listener({job, text});} catch {}
 }
 function emit(kind: BackgroundJobEvent['kind'], job: BackgroundJob): void {
   const claimed = waiters.get(job);
@@ -419,11 +437,13 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
   const now = Date.now();
   const job: BackgroundJob = {id: 'job-' + ++backgroundCounter, pid: child.pid!, command, sessionId: metadata?.sessionId, activityId: metadata?.activityId,
     ownerId: metadata?.ownerId, callId: metadata?.toolId, startedAt: now, autoBackgrounded, exitCode: undefined, endedAt: undefined, stopped: false, suppressed: false,
-    notified: false, stalled: false, unread: '', dropped: false, tail: '', lastOutputAt: now, logPath, child};
+    notified: false, stalled: false, unread: '', dropped: false, tail: '', lastOutputAt: now, logPath, child, watch: undefined};
+  if (metadata?.wake) try {job.watch = new WakeWatch(metadata.wake, {id: job.id, logPath}, text => emitWake(job, text));} catch {}
   const log = {logPath, logBytes: 0};
   backgroundJobs.set(scopeKey(job.sessionId, job.id), job);
-  const collect = (data: string) => {
+  const collect = (data: string, stream: 'stdout' | 'stderr' = 'stdout') => {
     job.lastOutputAt = Date.now();
+    job.watch?.feed(data, stream);
     job.unread += data;
     if (job.unread.length > BACKGROUND_OUTPUT_LIMIT) {job.unread = job.unread.slice(-BACKGROUND_OUTPUT_LIMIT); job.dropped = true;}
     job.tail += data;
@@ -432,8 +452,8 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
   };
   if (initial) collect(initial);
   const decodeOut = chunkDecoder(), decodeErr = chunkDecoder();
-  child.stdout?.on('data', (chunk: Buffer | string) => collect(decodeOut(chunk))); child.stderr?.on('data', (chunk: Buffer | string) => collect(decodeErr(chunk)));
-  const receive = (chunk: Buffer, stream: 'stdout' | 'stderr') => collect((stream === 'stdout' ? decodeOut : decodeErr)(chunk));
+  child.stdout?.on('data', (chunk: Buffer | string) => collect(decodeOut(chunk))); child.stderr?.on('data', (chunk: Buffer | string) => collect(decodeErr(chunk), 'stderr'));
+  const receive = (chunk: Buffer, stream: 'stdout' | 'stderr') => collect((stream === 'stdout' ? decodeOut : decodeErr)(chunk), stream);
   const unfollow = files?.follow(receive);
   if (files) job.refreshOutput = () => files.drain(receive);
   let stallTimer: ReturnType<typeof setInterval> | undefined;
@@ -443,6 +463,7 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     finished = true;
     if (stallTimer) clearInterval(stallTimer);
     unfollow?.(); job.refreshOutput?.();
+    job.watch?.end();
     job.exitCode = code; job.endedAt = Date.now();
     setTimeout(() => {if (backgroundJobs.get(scopeKey(job.sessionId, job.id)) === job) {backgroundJobs.delete(scopeKey(job.sessionId, job.id)); changed();}}, backgroundTuning.forgetMs).unref?.();
     if (!job.notified) {job.notified = true; emit('exit', job);}
@@ -462,7 +483,7 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     job.suppressed = true;
     finished = true;
     if (stallTimer) clearInterval(stallTimer);
-    unfollow?.(); job.refreshOutput?.(); child.unref();
+    unfollow?.(); job.refreshOutput?.(); job.watch?.stop(); child.unref();
   };
   changed();
   return job;
@@ -509,7 +530,7 @@ export function takeBackgroundOutput(id: string, sessionId?: string): {job: Back
 
 function stopJob(job: BackgroundJob): boolean {
   if (job.exitCode !== undefined || job.stopped) return false;
-  job.stopped = true; job.suppressed = true; killTree(job.child);
+  job.stopped = true; job.suppressed = true; job.watch?.stop(); killTree(job.child);
   changed();
   return true;
 }

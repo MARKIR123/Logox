@@ -716,6 +716,10 @@ export class ActorServices {
     await this.deliveries.enqueue({ownerId: DIRECTOR_ID, source, kind: 'collaboration', inputKind: 'collaboration', text});
     this.wakeDirector();
   }
+  /** Keeps a runtime notice in a companion's inbox (read when it next works). Wakes nobody: the runtime never starts a companion by itself. */
+  async storeFor(ownerId: string, text: string, source: string): Promise<void> {
+    await this.deliveries.enqueue({ownerId, source, kind: 'collaboration', inputKind: 'collaboration', text});
+  }
   /** Whether finished reports of `root` are held for the Director (the prosoche's straggler check). */
   hasHeldFor(root: string): boolean {
     return this.deliveries.held(DIRECTOR_ID).some(item => (item.rootActivityId ?? '') === root);

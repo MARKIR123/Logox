@@ -13,10 +13,11 @@ const failureLine = /(error|failed|failure|exception|fatal|denied)|^\s*[✗×]/i
 const locatorLine = /^\s*(?:所在位置|At (?:line|[A-Za-z]:|\S+\.ps1)|\+\s|CategoryInfo|FullyQualifiedErrorId|File "|[~^\s]+$)/i;
 
 /** Shell card view: `$ command`, the output tail (stderr and error-looking lines in the error color), red `Exit N` / `Timed out` on failure, muted `Stopped` on deliberate stop, `No output`. */
-export function shellView(command: string, result: string, step?: Pick<Step, 'state' | 'disposition'>): ToolView {
+export function shellView(command: string, result: string, step?: Pick<Step, 'state' | 'disposition'>, wake?: string): ToolView {
   const failed = step?.state === 'failed' || step?.state === 'cancelled' || Boolean(step?.disposition);
   const head: ToolLine[] = command.split(/\r?\n/).filter(line => line.trim()).slice(0, 3).map((line, index) =>
     ({segments: [{text: index === 0 ? '$ ' : '  ', color: faintColor()}, {text: line, color: palette.path}]}));
+  if (wake) head.push({segments: [{text: 'wake: ', color: faintColor()}, {text: wake, color: palette.path}]});
 
   // Refused foreground sleeps render as one quiet muted row, never a red error card.
   if (result.trim().startsWith('Sleep refused:')) {
@@ -125,7 +126,7 @@ export const UI: ToolUI = {
   render(context) {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
-    const command = String(callArgs(call).command ?? '');
-    renderToolCard(context, {title: cardTitle(context, call), handlesFailure: true, view: result => shellView(command, result, context.message.step)});
+    const args = callArgs(call), command = String(args.command ?? ''), wake = typeof args.wake === 'string' && args.wake.trim() && args.run_in_background ? args.wake.trim() : undefined;
+    renderToolCard(context, {title: cardTitle(context, call), handlesFailure: true, view: result => shellView(command, result, context.message.step, wake)});
   },
 };
