@@ -165,14 +165,14 @@ test('a task opens its detail from the Programme: a plan node shows its fields, 
   } finally {await f.close();}
 });
 
-test('earlier plans sit at the bottom of the Programme and can be re-activated (not while another plan is active); work nobody planned opens its delegation', async () => {
+test('plans of an earlier session are neither listed nor re-activatable in the Programme; work nobody planned opens its delegation', async () => {
   const f = await fixture();
   try {
     const first = await f.open();
     await seed(first);
     await first.plans.flush();
     await first.close();
-    // A new session of the same project: the first session's plan is earlier, read-only.
+    // A new session of the same project: the first session's plan is not inherited.
     const config = await loadConfig(f.cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, join(f.root, 'home'), f.root);
     const provider: Provider = {async respond() {return {message: {role: 'assistant', text: 'Understood.'}, stop: 'complete'};}};
     const app = await createApplication({cwd: f.cwd, config, provider, sessionId: 'plan-cmd-two', resourceOptions: {home: join(f.root, 'home'), boundary: f.root}, env: {}, authPath: join(f.root, 'auth.json')});
@@ -183,21 +183,12 @@ test('earlier plans sit at the bottom of the Programme and can be re-activated (
       app.store.activities.create({...base, activityId: 'child', ownerId: 'techne', kind: 'actor', title: 'Techne · Builder', taskTitle: 'Standalone', status: 'completed', rootActivityId: 'solo', parentActivityId: 'solo', inputKind: 'director', startedAt: Date.now() - 5000});
       app.surfaces.openProgramme();
       await waitFor(() => surface(app)?.kind, kind => kind === 'picker', {label: 'the programme'});
-      assert.deepEqual(picker(app).items.map(item => item.id), ['act:0', 'task:1.1', '@earlier', 'adopt:p1']);
-      const earlier = picker(app).items.filter(item => item.id === '@earlier' || item.id === 'adopt:p1');
-      assert.deepEqual([earlier[0]!.label, earlier[0]!.disabled, earlier[1]!.label.trim()], ['Earlier plans · re-activate', true, 'Theme preview']);
+      assert.deepEqual(picker(app).items.map(item => item.id), ['act:0', 'task:1.1']);
       await app.surfaces.choose(picker(app).id, 'task:1.1');
       await waitFor(() => (surface(app) as Page | null)?.title, title => title === 'Delegation · Standalone', {label: 'work nobody planned opens its delegation'});
       app.surfaces.cancel();
       await waitFor(() => surface(app)?.kind, kind => kind === 'picker', {label: 'back on the programme'});
-      const modes: string[] = [];
-      app.surfaces.subscribeSidebar(mode => modes.push(mode));
-      await app.surfaces.choose(picker(app).id, 'adopt:p1');
-      assert.equal(app.plans.peek()?.id, 'p1', 're-activated in this session');
-      assert.deepEqual(modes, ['show']);
-      app.surfaces.openProgramme();
-      await waitFor(() => surface(app)?.kind, kind => kind === 'picker', {label: 'the programme after adopting'});
-      assert.ok(!picker(app).items.some(item => item.id === 'adopt:p1'), 'the plan is this session\'s now');
+      assert.equal(app.plans.peek(), undefined, 'nothing was adopted');
     } finally {await app.close().catch(() => {});}
   } finally {await f.close();}
 });

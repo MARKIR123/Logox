@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import type {ToolResult} from '../../types.js';
-import {PLAN_UNAVAILABLE, planAddAmbiguousFields, planBadOp} from '../../../prompts/runtime/plan.js';
+import {PLAN_DONE_HINT, PLAN_UNAVAILABLE, planAddAmbiguousFields, planBadOp} from '../../../prompts/runtime/plan.js';
+import {isDirector} from '../../../runtime/director-id.js';
 import {renderOutline, type NewNode, type PlanOp} from '../../../runtime/plan.js';
 import type {PlanApply} from '../../../store/plans.js';
 import {dropEmpty, isDict, isEmptyValue, onlyFields, type Dict} from '../../filler.js';
@@ -25,8 +26,8 @@ const fields = {
   note: z.string().max(1000).optional().describe('update: a note on the node; empty clears it'),
   evidence: z.array(z.string().trim().min(1).max(400)).max(20).optional().describe('accept: what shows it is done; omit to use the record of the linked work'),
 };
-const OPS = ['create', 'add', 'update', 'remove', 'accept', 'reopen', 'abandon'] as const;
-export const planOpSchema = z.strictObject({op: z.enum(OPS).describe('create, add, update, remove, accept, reopen or abandon (the whole plan without id)'), ...fields});
+const OPS = ['create', 'add', 'update', 'remove', 'accept', 'reopen', 'abandon', 'close'] as const;
+export const planOpSchema = z.strictObject({op: z.enum(OPS).describe('create, add, update, remove, accept, reopen, abandon (the whole plan without id) or close (Director: every node settled, no work running)'), ...fields});
 export const planSchema = z.strictObject({
   op: z.enum(OPS).optional().describe('One op; omit op and ops to read the current plan'),
   ...fields,
@@ -49,6 +50,7 @@ export const PLAN_OP_FIELDS = {
   accept: ['id', 'evidence'],
   reopen: ['id'],
   abandon: ['id'],
+  close: [],
 } as const satisfies Record<typeof OPS[number], readonly string[]>;
 const NODE_FIELDS = ['title', 'owner', 'after', 'acceptance', 'nodes'] as const;
 const ADD_NODE_FIELDS = ['title', 'owner', 'after', 'acceptance'] as const;
@@ -138,8 +140,8 @@ export function formatPlanValidationError(issues: readonly z.ZodIssue[], input?:
   const last = path.at(-1);
   if (last === 'op') {
     return path[0] === 'ops'
-      ? `Every item in Plan "ops" needs a valid op (create, add, update, remove, accept, reopen, or abandon). Example: ${example}`
-      : `Plan "op" must be create, add, update, remove, accept, reopen, or abandon. Example: ${example}`;
+      ? `Every item in Plan "ops" needs a valid op (create, add, update, remove, accept, reopen, abandon, or close). Example: ${example}`
+      : `Plan "op" must be create, add, update, remove, accept, reopen, abandon, or close. Example: ${example}`;
   }
   if (last === 'title' && path.includes('nodes')) {
     return `Every Plan node needs a non-empty title string. Example: ${example}`;
@@ -185,6 +187,7 @@ export function toPlanOp(input: z.infer<typeof planOpSchema>): PlanOp | string {
     case 'accept': return input.id ? {op: 'accept', id: input.id, evidence: input.evidence} : planBadOp('accept', 'id');
     case 'reopen': return input.id ? {op: 'reopen', id: input.id} : planBadOp('reopen', 'id');
     case 'abandon': return {op: 'abandon', id: input.id};
+    case 'close': return {op: 'close'};
   }
 }
 
@@ -215,8 +218,10 @@ export async function executePlan(args: PlanArgs, context: {caller: string; boar
   if (!result.ok) return {text: result.error, isError: true};
   const outline = renderOutline(result.plan);
   if (planned.some(op => op.op === 'create' || op.op === 'update')) return {text: outline, isError: false};
+  // The last node was just settled: the Director is told once to close (a contract; nothing enforces it).
+  const settling = result.plan.status === 'done' && isDirector(context.caller) && planned.some(op => op.op === 'accept' || (op.op === 'abandon' && op.id !== undefined));
   return {
-    text: [...result.lines, `Plan ${result.plan.id} is ${result.plan.status}: ${result.plan.progress.accepted}/${result.plan.progress.total} top-level nodes accepted.`].join('\n'),
+    text: [...result.lines, `Plan ${result.plan.id} is ${result.plan.status}: ${result.plan.progress.accepted}/${result.plan.progress.total} top-level nodes accepted.`, ...(settling ? [PLAN_DONE_HINT] : [])].join('\n'),
     isError: false,
     planOutline: outline,
   };

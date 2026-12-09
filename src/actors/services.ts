@@ -55,7 +55,7 @@ import {activeEnsembleRoster, directorFacts, hasOpenWork, heldProgress, openWork
 import {ENSEMBLE_RECORD_HEADER, DIRECTOR_COORDINATION_WAKE, DIRECTOR_FAILURE,
   DIRECTOR_RECOVERY_EXHAUSTED, DIRECTOR_RECOVERY_LIFTED, DIRECTOR_EXECUTION_REVIEW, DIRECTOR_STREAM_REVIEW, DIRECTOR_USER_STOP,
   directorPausedTasks, directorResumeAdvice, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
-import {BRIEF_CHECK_ALREADY_CHECKED, BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, NO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
+import {BRIEF_CHECK_ALREADY_CHECKED, BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, AUTO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
 import {briefCheckNeeded, type BriefChecker, type BriefCheckInput, type BriefCheckOutcome} from '../tools/orchestration/ActorTool/brief-check.js';
 import {actorReadCall, actorResumeBatchState, actorResumeCall, actorResumeContinuation, actorResumeDuplicate, actorResumeMismatch,
   actorResumeMissing, actorResumeMixedRoots, actorResumeOtherRoot, actorResumeState, actorResumeUserStop} from '../tools/orchestration/ActorTool/prompt.js';
@@ -374,8 +374,6 @@ export class ActorServices {
         if (tasks.some(task => !task.resumeTask) && baseDepth >= 3) {
           throw new Error('Actor dispatch has made no new progress three times; wrap up the task using the existing results');
         }
-        // Two or more new tasks with no plan to hang them on: the receipt says so once (advice, never a refusal).
-        const planAdvice = isDirector(context.ownerId) && !!this.options.plans && tasks.filter(task => !task.resumeTask).length >= 2 && !this.options.plans.active();
         // Every task is its own activity; `after` names tasks (an `id` of this call, `#n`, or an earlier activity id). All of it is checked before anything starts.
         const known = this.options.getSnapshot?.().activities.filter(activity => activity.sessionId === this.options.sessionId) ?? [];
         const graph = dispatchGraph(tasks, ref => {
@@ -459,13 +457,24 @@ export class ActorServices {
           }
         }
         if (alreadyChecked) this.briefCheckedActivities.delete(context.activityId);
+        const titleOf = (task: TaskSpec) => task.title ?? task.prompt.split('\n', 1)[0]!.slice(0, 80);
+        // Every Director dispatch belongs to the plan: a new task without `node` becomes a top-level node of the open plan, which is created first when none is open.
+        // This runs after every refusal and the brief check, so a call that dispatches nothing leaves no plan behind. A failure here never blocks the work.
+        let planNote: string | undefined;
+        const unplanned = isDirector(context.ownerId) && this.options.plans ? tasks.filter(task => !task.node && !task.resumeTask) : [];
+        if (unplanned.length) {
+          const attached = await this.options.plans!.attach(unplanned.map(task => ({title: titleOf(task), owner: task.ownerId})), titleOf(unplanned.find(task => task.title) ?? unplanned[0]!));
+          if (attached.ok) {
+            unplanned.forEach((task, index) => {task.node = attached.nodes[index];});
+            planNote = AUTO_PLAN_NOTE;
+          }
+        }
         const origin: TaskOrigin = {parentActivityId: context.activityId, rootActivityId,
           inputKind: 'director', authorization: context.reviewMessages?.().filter(message => message.role === 'user').map(message => message.text).slice(-8) ?? context.authorization ?? [],
           ...(recovery ? {recovery} : {}), ...(continueAct && isDirector(context.ownerId) ? {continueAct: true} : {})};
         const nextDepth = baseDepth + (tasks.every(task => task.resumeTask) ? 0 : 1);
         const group = {remaining: new Set<string>(), depth: nextDepth, batchId: randomUUID(), origin, paused: false};
         const dispatched = new Map<string, string>();
-        const titleOf = (task: TaskSpec) => task.title ?? task.prompt.split('\n', 1)[0]!.slice(0, 80);
         const batch = graph.ordered.map(({key, task}) => ({key, ownerId: task.ownerId, title: titleOf(task), owns: task.owns ?? []}));
         const snapshot = this.options.getSnapshot?.();
         const receipt: DispatchedTask[] = [];
@@ -505,7 +514,7 @@ export class ActorServices {
           for (const waiting of this.restartBlockers.values()) waiting.delete(activityId);
         }
         return {
-          text: paused.size === tasks.length ? resumedPausedResult(receipt) : dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir ?? process.cwd()), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir ?? process.cwd()), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planAdvice ? [NO_PLAN_NOTE] : [])], briefLine),
+          text: paused.size === tasks.length ? resumedPausedResult(receipt) : dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir ?? process.cwd()), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir ?? process.cwd()), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planNote ? [planNote] : [])], briefLine),
           isError: false,
         };
       }

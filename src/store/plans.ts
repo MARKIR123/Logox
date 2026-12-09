@@ -1,6 +1,7 @@
 /**
  * The plan board of one session: the plan files of the project (`<project>/.logox/plans/<id>.md`, for people to read and edit), the plans of this
- * session held in memory, and what each reader has been told. Everything that changes a plan goes through `apply()` (the `Plan` tool, the `/tasks` pages, the hub)
+ * session held in memory (a session never inherits a plan of another one; their files stay on disk untouched), and what each reader has been told.
+ * The session is a sequence of plans, at most one open (`active` or `done`) at a time; the current plan is the open one, else the latest closed one. Everything that changes a plan goes through `apply()` (the `Plan` tool, the `/tasks` pages, the hub)
  * or `link()` (a dispatch carrying a node); both write the file atomically. The file is read again before each use, so a person's edit is honoured, and
  * when a runtime change meets a change made on disk the two are merged field by field (`mergePlans()`), never one over the other.
  *
@@ -34,8 +35,10 @@ export interface PlanBoardOptions {
 export type PlanApply =
   | {readonly ok: true; readonly lines: readonly string[]; readonly plan: DerivedPlan; readonly touched: readonly string[]}
   | {readonly ok: false; readonly error: string};
-/** A plan of the project, in any session, as the plan switcher lists it. */
-export interface PlanHeader {readonly id: string; readonly title: string; readonly status: Plan['status']; readonly sessionId: string; readonly updatedAt: number; readonly nodes: number; readonly current: boolean}
+/** What a dispatch without a node was attached to: the open plan (made now when `created`) and one top-level node per task, in task order. */
+export type PlanAttach =
+  | {readonly ok: true; readonly planId: string; readonly created: boolean; readonly nodes: readonly string[]}
+  | {readonly ok: false; readonly error: string};
 
 interface Entry {plan: Plan; /** The plan as last read from or written to the file. */ base: Plan; /** The file's text then; undefined while the file does not exist yet. */ text: string | undefined; readonly path: string}
 
@@ -161,70 +164,45 @@ export class PlanBoard {
     this.refresh();
     return [...this.entries.values()].map(entry => entry.plan).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)).map(plan => this.derive(plan));
   }
-  private activeEntry(): Entry | undefined {
-    return [...this.entries.values()].filter(entry => entry.plan.status === 'active').sort((a, b) => b.plan.updatedAt - a.plan.updatedAt || b.plan.id.localeCompare(a.plan.id))[0];
+  /** The plan still open: `active`, or `done` and awaiting its close. */
+  private openEntry(): Entry | undefined {
+    return [...this.entries.values()].filter(entry => entry.plan.status === 'active' || entry.plan.status === 'done').sort((a, b) => b.plan.updatedAt - a.plan.updatedAt || b.plan.id.localeCompare(a.plan.id, undefined, {numeric: true}))[0];
   }
+  /** The newest plan of the session that was not abandoned (the one `add` reopens when it is closed). */
   private latestEntry(): Entry | undefined {
-    return [...this.entries.values()].filter(entry => entry.plan.status !== 'abandoned').sort((a, b) => b.plan.updatedAt - a.plan.updatedAt || b.plan.id.localeCompare(a.plan.id))[0];
+    return [...this.entries.values()].filter(entry => entry.plan.status !== 'abandoned').sort((a, b) => b.plan.createdAt - a.plan.createdAt || b.plan.id.localeCompare(a.plan.id, undefined, {numeric: true}))[0];
   }
-  /** The current plan of the request: the session's most recently updated active plan. */
+  /** The plan an op applies to: the open one, else the latest closed one. */
+  private currentEntry(): Entry | undefined {return this.openEntry() ?? this.latestEntry();}
+  /** The open plan of the session (`active`, or `done` and awaiting its close); undefined when none is open (a closed plan is not open). */
   active(): DerivedPlan | undefined {
     this.refresh();
-    const entry = this.activeEntry();
+    const entry = this.openEntry();
     return entry ? this.derive(entry.plan) : undefined;
   }
   /**
-   * The plan the sidebar draws: the active plan, else the session's latest one that was not abandoned (a finished plan stays readable). Unlike `active()` it never
+   * The plan the sidebar draws: the open plan, else the session's latest one that was not abandoned (a closed plan stays readable, with its status). Unlike `active()` it never
    * reads the plan files, so a view may call it on every store change; derived statuses are memoised on the store revision. Edits made on disk reach it with the
    * next `refresh()` (any `Plan` call, the Programme page, or the sidebar being opened).
    */
   peek(): DerivedPlan | undefined {
-    const entry = this.activeEntry() ?? this.latestEntry();
+    const entry = this.currentEntry();
     return entry ? this.derive(entry.plan) : undefined;
   }
-  /** What `Plan` with no arguments answers: the active plan (or else the latest of the session) as an outline. */
+  /** What `Plan` with no arguments answers: the current plan (the open one, else the latest closed) as an outline. */
   describe(): string {
-    const all = this.plans();
-    const plan = all.findLast(item => item.status === 'active') ?? all.at(-1);
-    return plan ? renderOutline(plan) : PLAN_EMPTY_CALL;
+    this.refresh();
+    const entry = this.currentEntry();
+    return entry ? renderOutline(this.derive(entry.plan)) : PLAN_EMPTY_CALL;
   }
   /** A signature of everything a viewer of the plans shows (statuses included); it changes when and only when the picture does. */
   signature(): string {
     return JSON.stringify(this.plans().map(plan => [plan.id, plan.title, plan.status, plan.nodes.map(node => [node.id, node.title, node.owner, node.status, node.accepted ? 1 : 0, node.links.length, node.after.join(',')])]));
   }
-  /** Every plan file of the project, any session: the plan switcher's list. Read-only apart from `adopt()`. */
-  async projectPlans(): Promise<PlanHeader[]> {
-    let names: string[] = [];
-    try {names = (await readdir(this.dir)).filter(name => name.endsWith('.md'));} catch {return [];}
-    const headers: PlanHeader[] = [];
-    for (const name of names) {
-      let text: string;
-      try {text = await readFile(join(this.dir, name), 'utf8');} catch {continue;}
-      const parsed = parsePlan(text, name, this.now()).plan;
-      if (!parsed) continue;
-      const live = this.entries.get(parsed.id)?.plan ?? parsed;
-      headers.push({id: live.id, title: live.title, status: live.status, sessionId: live.sessionId, updatedAt: live.updatedAt, nodes: live.nodes.length, current: live.sessionId === this.options.sessionId});
-    }
-    return headers.sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
-  }
   /** A plan of this session by id with live statuses, or undefined (it never reads files or the disk). */
   mine(id: string): DerivedPlan | undefined {
     const entry = this.entries.get(id);
     return entry ? this.derive(entry.plan) : undefined;
-  }
-  /** The most recently updated plan of an earlier session that was not abandoned, read-only (no live work: explicit marks only), for the sidebar's fallback. */
-  async earlier(): Promise<DerivedPlan | undefined> {
-    const header = (await this.projectPlans()).find(item => !item.current && item.status !== 'abandoned');
-    return header ? this.view(header.id) : undefined;
-  }
-  /** One plan of the project for reading:this session's with live statuses, another session's as the file holds it (explicit marks only). */
-  async view(id: string): Promise<DerivedPlan | undefined> {
-    this.refresh();
-    const mine = this.entries.get(id);
-    if (mine) return this.derive(mine.plan);
-    const text = await readFile(join(this.dir, id + '.md'), 'utf8').catch(() => undefined);
-    const parsed = text === undefined ? undefined : parsePlan(text, id + '.md', this.now()).plan;
-    return parsed ? derivePlan(parsed, []) : undefined;
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------ changing
@@ -240,42 +218,58 @@ export class PlanBoard {
    * The Director (and the person) own what they changed: it is not reported back to them later.
    */
   apply(ops: readonly PlanOp[], actor: string): Promise<PlanApply> {
-    const run = this.chain.then(async (): Promise<PlanApply> => {
+    const run = this.chain.then(() => this.applyNow(ops, actor));
+    this.chain = run.catch(() => {});
+    return run;
+  }
+  /**
+   * What a Director dispatch without a `node` hangs on: one top-level node per task (title and owner) of the open plan, which is created first (titled
+   * `planTitle`) when none is open, all in one step of the chain so two dispatches never create two plans.
+   */
+  attach(items: readonly {title: string; owner: string}[], planTitle: string): Promise<PlanAttach> {
+    const run = this.chain.then(async (): Promise<PlanAttach> => {
       this.refresh();
-      const entry = this.activeEntry() ?? this.latestEntry();
-      const derived = entry ? this.derive(entry.plan) : undefined;
-      const evidence = new Map<string, readonly string[]>();
-      if (entry) for (const op of ops) if (op.op === 'accept' && !op.evidence?.length) {
-        const node = entry.plan.nodes.find(item => item.id === op.id);
-        if (node && this.options.evidence) evidence.set(node.id, await this.options.evidence(node).catch(() => []));
-      }
-      const byId = new Map((derived?.nodes ?? []).map(node => [node.id, node] as const));
-      const result = applyPlanOps(entry?.plan, ops, actor, {now: this.now(), sessionId: this.options.sessionId, planId: () => this.nextPlanId(),
-        ...(this.options.knownOwners ? {knownOwners: this.options.knownOwners()} : {}),
-        status: id => byId.get(id)?.status, evidence: id => evidence.get(id), active: id => byId.get(id)?.work.filter(item => item.phase === 'running' || item.phase === 'waiting').map(item => item.id) ?? []});
-      if (!result.ok) return result;
-      const target: Entry = this.entries.get(result.plan.id) ?? {plan: result.plan, base: result.plan, text: undefined, path: join(this.dir, result.plan.id + '.md')};
-      target.plan = result.plan;
-      this.entries.set(result.plan.id, target);
-      this.changed();
-      await this.write(target);
-      const next = this.derive(target.plan);
-      this.acknowledge(actor, next, result.touched);
-      return {ok: true, lines: result.lines, plan: next, touched: result.touched};
+      const created = !this.openEntry();
+      const nodes = items.map(item => ({title: item.title, owner: item.owner}));
+      const result = await this.applyNow([created ? {op: 'create', title: planTitle, nodes} : {op: 'add', nodes}], DIRECTOR_ID);
+      return result.ok ? {ok: true, planId: result.plan.id, created, nodes: result.touched} : result;
     });
     this.chain = run.catch(() => {});
     return run;
   }
-  /** The refusal (with its fix) for a dispatch that names a node the active plan does not have, else undefined. */
+  private async applyNow(ops: readonly PlanOp[], actor: string): Promise<PlanApply> {
+    this.refresh();
+    const entry = this.currentEntry();
+    const derived = entry ? this.derive(entry.plan) : undefined;
+    const evidence = new Map<string, readonly string[]>();
+    if (entry) for (const op of ops) if (op.op === 'accept' && !op.evidence?.length) {
+      const node = entry.plan.nodes.find(item => item.id === op.id);
+      if (node && this.options.evidence) evidence.set(node.id, await this.options.evidence(node).catch(() => []));
+    }
+    const byId = new Map((derived?.nodes ?? []).map(node => [node.id, node] as const));
+    const result = applyPlanOps(entry?.plan, ops, actor, {now: this.now(), sessionId: this.options.sessionId, planId: () => this.nextPlanId(),
+      ...(this.options.knownOwners ? {knownOwners: this.options.knownOwners()} : {}),
+      status: id => byId.get(id)?.status, evidence: id => evidence.get(id), active: id => byId.get(id)?.work.filter(item => item.phase === 'running' || item.phase === 'waiting').map(item => item.id) ?? []});
+    if (!result.ok) return result;
+    const target: Entry = this.entries.get(result.plan.id) ?? {plan: result.plan, base: result.plan, text: undefined, path: join(this.dir, result.plan.id + '.md')};
+    target.plan = result.plan;
+    this.entries.set(result.plan.id, target);
+    this.changed();
+    await this.write(target);
+    const next = this.derive(target.plan);
+    this.acknowledge(actor, next, result.touched);
+    return {ok: true, lines: result.lines, plan: next, touched: result.touched};
+  }
+  /** The refusal (with its fix) for a dispatch that names a node the open plan does not have, else undefined. */
   check(nodeId: string): string | undefined {
     this.refresh();
-    const entry = this.activeEntry();
+    const entry = this.openEntry();
     if (entry?.plan.nodes.some(node => node.id === nodeId)) return undefined;
     return planUnknownLinkNode(nodeId, entry ? entry.plan.nodes.map(node => node.id) : []);
   }
   /** Records the work a dispatch started for a node; the node's status follows it from then on. */
   link(nodeId: string, link: PlanLink): void {
-    const entry = this.activeEntry();
+    const entry = this.openEntry();
     const node = entry?.plan.nodes.find(item => item.id === nodeId);
     if (!entry || !node) return;
     const token = link.automaJob ?? link.activityId;
@@ -283,24 +277,6 @@ export class PlanBoard {
     entry.plan = {...entry.plan, updatedAt: this.now(), nodes: entry.plan.nodes.map(item => item.id === nodeId ? {...item, links: [...item.links, link]} : item)};
     this.changed();
     void this.write(entry);
-  }
-  /** Re-activates a plan of an earlier session in this one (it becomes this session's plan); refused while another plan is active. */
-  async adopt(id: string): Promise<{ok: true} | {ok: false; error: string}> {
-    this.refresh();
-    if (this.entries.has(id)) return {ok: true};
-    const active = this.activeEntry();
-    if (active) return {ok: false, error: `Plan ${active.plan.id} is active in this session. Abandon it first.`};
-    const path = join(this.dir, id + '.md');
-    const text = await readFile(path, 'utf8').catch(() => undefined);
-    const parsed = text === undefined ? undefined : parsePlan(text, id + '.md', this.now()).plan;
-    if (!parsed) return {ok: false, error: `No readable plan ${id} in ${this.dir}.`};
-    const plan: Plan = {...parsed, sessionId: this.options.sessionId, status: parsed.status === 'abandoned' ? 'abandoned' : 'active', updatedAt: this.now()};
-    if (plan.status === 'abandoned') return {ok: false, error: `Plan ${id} was abandoned and cannot be re-activated.`};
-    const entry: Entry = {plan, base: parsed, text, path};
-    this.entries.set(id, entry);
-    this.changed();
-    await this.write(entry);
-    return {ok: true};
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------ what readers know
@@ -345,7 +321,7 @@ export class PlanBoard {
     this.peeked.delete(actor + '\0' + token);
     for (const [planId, digest] of pending) this.seen.set(actor + '\0' + planId, digest);
   }
-  /** One node of the active plan, as derived now. */
+  /** One node of the open plan, as derived now. */
   node(id: string): DerivedNode | undefined {return this.active()?.nodes.find(node => node.id === id);}
   /** The `Plan context:` block of a dispatch on `nodeId`: its path from the root and its own subtree, nothing else. */
   contextFor(nodeId: string): string | undefined {

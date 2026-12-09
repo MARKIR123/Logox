@@ -238,7 +238,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     }
     // A plan that was active and is done or gone: the sidebar goes away and says how to bring it back.
     if (before?.status === 'active' && (!boardPlan || boardPlan.id !== before.id || boardPlan.status !== 'active') && (shown || overlay)) {
-      const done = boardPlan?.id === before.id && boardPlan.status === 'done';
+      const done = boardPlan?.id === before.id && (boardPlan.status === 'done' || boardPlan.status === 'closed');
       setShown(false); setOverlay(false);
       if (focus === 'plan') setFocus('input');
       flash(`Plan "${before.title}" ${done ? 'is done' : 'was closed'} · /team or Ctrl+B shows the team stage again`, 5000, 'info');

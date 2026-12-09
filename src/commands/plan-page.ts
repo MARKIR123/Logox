@@ -1,10 +1,10 @@
 /**
  * The plan pages behind the team stage (`/team`): the Programme page and a plan node's detail. The Programme (a click on the act header, or `p`) lists the acts of
  * the session (natural rounds of work, `src/runtime/team-acts.ts`) in order, each with its tasks (the plan's nodes made inside it and the delegations) (status glyph, title, owner, how long it took or that it runs, `after <title>` prerequisites, `⑂` for a
- * fork and `◦N` for its workers), marks the act the stage shows, and ends with the plans of earlier sessions that can be re-activated (`PlanBoard.adopt()`).
+ * fork and `◦N` for its workers) and marks the act the stage shows. A session never inherits the plans of another one: nothing here lists or re-activates them.
  * Choosing an act heading moves the stage to that act (`CommandSurfaces.requestStageAct()`), a task opens its detail (a plan node's page with acceptance,
- * evidence, prerequisites and links, or the delegation page of work nobody named in the plan; a link opens the delegation detail, Esc comes back), an earlier plan
- * becomes this session's again. Ids are never shown. Pages are a stack of the existing surfaces, so keyboard, click, hover and wheel behave as on every list.
+ * evidence, prerequisites and links, or the delegation page of work nobody named in the plan; a link opens the delegation detail, Esc comes back).
+ * Ids are never shown. Pages are a stack of the existing surfaces, so keyboard, click, hover and wheel behave as on every list.
  * Nothing here owns state: rows are projected from the store and the board (`src/store/plans.ts`) each time the page opens, with the same functions the stage
  * uses (`src/runtime/team-acts.ts`), so the page and the stage always agree.
  */
@@ -23,11 +23,11 @@ import type {CommandSurfaces, PageActions} from './surfaces.js';
 
 export const PROGRAMME_EMPTY_TEXT = 'Nothing has been planned or delegated in this session yet. The programme lists the acts once the Director plans a request or dispatches work.';
 export const PLAN_GLYPHS: Readonly<Record<NodeStatus, string>> = {pending: '○', ready: '◌', running: '●', waiting: '◐', done: '◉', accepted: '✓', failed: '✗', interrupted: '⊘', abandoned: '–'};
-const ACT = 'act:', TASK = 'task:', ADOPT = 'adopt:', EARLIER = '@earlier';
+const ACT = 'act:', TASK = 'task:';
 
 export interface PlanPageDeps {
   surfaces: CommandSurfaces;
-  board: Pick<PlanBoard, 'peek' | 'projectPlans' | 'adopt' | 'active'>;
+  board: Pick<PlanBoard, 'peek'>;
   tasks: Pick<TasksCommand, 'openDelegation'>;
   actors: {find(id: string): {name: string} | undefined};
   store: Pick<RuntimeStore, 'getSnapshot'>;
@@ -111,18 +111,12 @@ export function createPlanPages(deps: PlanPageDeps) {
   };
 
   /**
-   * The Programme page: every act with its tasks, the act the stage shows marked (`here`, else the act of the newest event), and the plans of earlier sessions to
-   * re-activate at the bottom.
+   * The Programme page: every act with its tasks, the act the stage shows marked (`here`, else the act of the newest event).
    */
   const openProgramme = async (here?: number): Promise<void> => {
     const {model} = current();
     const acts = programme(model), shown = here ?? actIndexAt(model, model.events.length - 1);
-    const earlier = (await board.projectPlans().catch(() => [])).filter(header => !header.current && header.status !== 'abandoned');
     const items: PickerItem[] = acts.flatMap(act => [actRow(act, acts.length, shown), ...act.tasks.map(taskRow)]);
-    if (earlier.length) {
-      items.push({id: EARLIER, label: 'Earlier plans · re-activate', description: board.active() ? 'Another plan is active: abandon it first' : 'Work then links to the plan again', disabled: true});
-      for (const header of earlier) items.push({id: ADOPT + header.id, label: '    ' + header.title, description: [header.nodes + ' nodes', header.status, formatAge(header.updatedAt)].join(' · ')});
-    }
     const back = async () => {await openProgramme(here);};
     await open({title: 'Programme', description: 'Enter shows an act on the stage or opens a task · Esc closes', current: '', items, emptyText: PROGRAMME_EMPTY_TEXT},
       async () => ({items}), async id => {
@@ -136,12 +130,6 @@ export function createPlanPages(deps: PlanPageDeps) {
           if (await openTask(id.slice(TASK.length), back)) return {};
           return {message: 'That task no longer exists.', kind: 'command_error' as const};
         }
-        if (id.startsWith(ADOPT)) {
-          const planId = id.slice(ADOPT.length), adopted = await board.adopt(planId);
-          if (!adopted.ok) return {message: adopted.error, kind: 'command_error' as const};
-          surfaces.requestSidebar('show', 'team');
-          return {message: 'Plan "' + (earlier.find(header => header.id === planId)?.title ?? 'earlier plan') + '" is active in this session again.', presentation: 'status' as const};
-        }
         return {};
       });
   };
@@ -151,8 +139,3 @@ export function createPlanPages(deps: PlanPageDeps) {
   return {openProgramme, openDetail, openTask};
 }
 export type PlanPages = ReturnType<typeof createPlanPages>;
-
-function formatAge(time: number): string {
-  const ago = Date.now() - time;
-  return ago < 60_000 ? 'just now' : formatDuration(ago) + ' ago';
-}

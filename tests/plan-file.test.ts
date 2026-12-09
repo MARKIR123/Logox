@@ -142,13 +142,12 @@ test('the board writes the file atomically after every change and a new board of
     assert.deepEqual(burst.issues, []);
     assert.equal(burst.plan!.nodes.filter(node => node.id.startsWith('2.')).length, 6);
     assert.deepEqual(await readdir(join(f.cwd, '.logox', 'plans')), ['p1.md']);
-    // A new board of the same session (a resume) finds the plan; another session's board does not own it but lists it.
+    // A new board of the same session (a resume) finds the plan; another session's board never inherits it and leaves its file alone.
     const resumed = f.make(); await resumed.load();
     assert.equal(resumed.active()!.id, 'p1'); assert.equal(resumed.active()!.nodes.length, 9);
     const other = new PlanBoard({cwd: f.cwd, sessionId: 'other', work: () => []}); await other.load();
-    assert.equal(other.active(), undefined);
-    assert.deepEqual((await other.projectPlans()).map(header => [header.id, header.sessionId, header.current]), [['p1', 's1', false]]);
-    assert.equal((await other.view('p1'))!.nodes.length, 9);
+    assert.equal(other.active(), undefined); assert.equal(other.peek(), undefined);
+    assert.deepEqual(await readdir(join(f.cwd, '.logox', 'plans')), ['p1.md']);
   } finally {await f.close();}
 });
 
@@ -215,24 +214,18 @@ test('a stray line is reported once as a notice; a deleted file drops the plan a
   } finally {await f.close();}
 });
 
-test('a plan of an earlier session is read-only until it is re-activated, and only while nothing else is active', async () => {
+test('a session never inherits the plan of another: it is not loaded, not listed, and its file stays as it was', async () => {
   const f = await board();
   try {
     const earlier = new PlanBoard({cwd: f.cwd, sessionId: 'old', work: () => []});
     await earlier.apply([{op: 'create', title: 'Old plan', nodes: [{title: 'Step', owner: 'logox'}]}], 'logox');
+    const before = await readFile(f.file('p1'), 'utf8');
     const now = f.make(); await now.load();
-    assert.equal(now.active(), undefined);
-    assert.equal((await now.adopt('p9')).ok, false);
-    assert.deepEqual(await now.adopt('p1'), {ok: true});
-    assert.equal(now.active()!.sessionId, 's1');
-    assert.match(await readFile(f.file('p1'), 'utf8'), /session:s1/);
-    const third = new PlanBoard({cwd: f.cwd, sessionId: 'third', work: () => []}); await third.load();
-    assert.equal(third.active(), undefined);
-    const busy = f.make(); await busy.load();
-    await busy.apply([{op: 'abandon'}], 'logox');
-    await busy.apply([{op: 'create', title: 'New', nodes: []}], 'logox');
-    const adopted = await third.adopt('p2');
-    assert.ok(adopted.ok);
-    assert.equal((await third.adopt('p1')).ok, false, 'another plan is active in that session');
+    assert.equal(now.active(), undefined); assert.equal(now.peek(), undefined); assert.deepEqual(now.plans(), []);
+    assert.equal('earlier' in now, false); assert.equal('adopt' in now, false); assert.equal('projectPlans' in now, false);
+    // Its own first plan gets a fresh id and the other session's file is untouched.
+    await now.apply([{op: 'create', title: 'New', nodes: [{title: 'Mine', owner: 'logox'}]}], 'logox');
+    assert.equal(now.active()!.id, 'p2');
+    assert.equal(await readFile(f.file('p1'), 'utf8'), before);
   } finally {await f.close();}
 });

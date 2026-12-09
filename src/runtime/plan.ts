@@ -17,7 +17,8 @@ export const AUTOMA_OWNER = 'automa';
 /** The actor name of the person's own edits (the GUI): the same rights as the Director. */
 export const PLAN_USER = 'user';
 
-export type PlanStatus = 'active' | 'done' | 'abandoned';
+/** `done`: every top-level node is settled, awaiting the Director's `close`; `closed`: the plan ended (an `add` reopens it); `abandoned`: ended without finishing. */
+export type PlanStatus = 'active' | 'done' | 'closed' | 'abandoned';
 /** `interrupted`: the work ended without a result (quota, timeout, a stop) and nothing took it up again; it is unfinished, not a failure. */
 export type NodeStatus = 'pending' | 'ready' | 'running' | 'waiting' | 'done' | 'failed' | 'interrupted' | 'accepted' | 'abandoned';
 export interface PlanLink {readonly activityId?: string; readonly automaJob?: string}
@@ -58,7 +59,8 @@ export type PlanOp =
   | {readonly op: 'remove'; readonly id: string}
   | {readonly op: 'accept'; readonly id: string; readonly evidence?: readonly string[] | undefined}
   | {readonly op: 'reopen'; readonly id: string}
-  | {readonly op: 'abandon'; readonly id?: string | undefined};
+  | {readonly op: 'abandon'; readonly id?: string | undefined}
+  | {readonly op: 'close'};
 
 /** What an op may need to know beyond the plan. */
 export interface PlanEnv {
@@ -115,18 +117,21 @@ function nextChildId(nodes: readonly PlanNode[], parent: string | undefined): st
 }
 const subtree = (nodes: readonly PlanNode[], id: string) => nodes.filter(node => node.id === id || isUnder(node.id, id));
 
-/** A plan is done when it has live top-level nodes and every one of them is accepted (explicitly or because every live node below it is). */
+/** A plan is settled when it has live top-level nodes and every one of them is accepted (explicitly or because every live node below it is). */
 function isAccepted(nodes: readonly PlanNode[], node: PlanNode): boolean {
   if (node.abandoned) return true;
   if (node.accepted) return true;
   const kids = nodes.filter(item => parentOf(item.id) === node.id);
   return kids.length > 0 && kids.every(kid => isAccepted(nodes, kid));
 }
+/** Live top-level nodes that are not accepted (explicitly or through their children). */
+const unsettledTop = (nodes: readonly PlanNode[]) => nodes.filter(node => depthOf(node.id) === 1 && !node.abandoned && !isAccepted(nodes, node));
+/** `done` follows the nodes; `closed` is the Director's act and stays while every node stays settled, and a change that leaves a node unsettled makes the plan `active` again. */
 export function settlePlan(plan: Plan): Plan {
   if (plan.status === 'abandoned') return plan;
-  const top = plan.nodes.filter(node => depthOf(node.id) === 1 && !node.abandoned);
-  const done = top.length > 0 && top.every(node => isAccepted(plan.nodes, node));
-  const status: PlanStatus = done ? 'done' : 'active';
+  const live = plan.nodes.filter(node => depthOf(node.id) === 1 && !node.abandoned);
+  const settled = live.length > 0 && unsettledTop(plan.nodes).length === 0;
+  const status: PlanStatus = !settled ? 'active' : plan.status === 'closed' ? 'closed' : 'done';
   return status === plan.status ? plan : {...plan, status};
 }
 
@@ -230,7 +235,7 @@ export function applyPlanOp(plan: Plan | undefined, op: PlanOp, actor: string, e
 
   if (op.op === 'create') {
     if (!full(actor)) return refuse(text.PLAN_ONLY_DIRECTOR_CREATES);
-    if (plan && plan.status === 'active') return refuse(text.planAlreadyActive(plan.id, plan.title));
+    if (plan && plan.status !== 'closed' && plan.status !== 'abandoned') return refuse(text.planAlreadyActive(plan.id, plan.title));
     const title = cleanTitle(op.title);
     if (!title) return refuse(text.planBadOp('create', 'a title'));
     const grown = grow([], undefined, op.nodes ?? [], actor, env);
@@ -319,6 +324,16 @@ export function applyPlanOp(plan: Plan | undefined, op: PlanOp, actor: string, e
       const {accepted: _accepted, abandoned: _abandoned, ...open} = node;
       // A node accepted through its children needs one of them reopened; the explicit marks are all there is to clear here.
       return done({...plan, nodes: nodes.map(item => item.id === node.id ? open : item)}, [`Reopened ${label(node)}.`], [node.id]);
+    }
+    case 'close': {
+      if (!full(actor)) return refuse(text.PLAN_ONLY_DIRECTOR_CLOSES);
+      if (plan.status === 'closed') return refuse(text.planAlreadyClosed(plan.id));
+      if (!nodes.some(node => depthOf(node.id) === 1 && !node.abandoned)) return refuse(text.PLAN_CLOSE_EMPTY);
+      const open = unsettledTop(nodes);
+      if (open.length) return refuse(text.planCloseUnsettled(plan.id, open.map(node => `${node.id} "${node.title}"`)));
+      const busy = sortNodes(nodes).flatMap(node => {const work = env.active?.(node.id) ?? []; return work.length ? [{id: node.id, work}] : [];});
+      if (busy.length) return refuse(text.planCloseBusy(plan.id, busy));
+      return done({...plan, status: 'closed'}, [`Closed plan ${plan.id} "${plan.title}".`], []);
     }
     case 'abandon': {
       if (op.id === undefined) {

@@ -7,7 +7,7 @@ import {actorCall, barrier, delegationFixture} from './delegation-fixture.js';
 import {projectDelegations} from '../src/runtime/delegations.js';
 import {waitFor} from './wait-for.js';
 import {PlanBoard} from '../src/store/plans.js';
-import {NO_PLAN_NOTE} from '../src/tools/orchestration/ActorTool/prompt.js';
+import {AUTO_PLAN_NOTE} from '../src/tools/orchestration/ActorTool/prompt.js';
 import {renderBriefCheckInput} from '../src/tools/orchestration/ActorTool/brief-check.js';
 import type {RuntimeStore} from '../src/runtime/store.js';
 
@@ -71,28 +71,28 @@ test('an Actor task with node links its activity: the node follows the work, the
   } finally {release.resolve(); await f.close();}
 });
 
-test('a node the plan does not have is refused with the fix, and so is any node without a plan; two tasks without a plan get the advisory line once', async () => {
+test('a node the plan does not have is refused with the fix, and so is any node without a plan; a Director dispatch without node is attached to the plan instead', async () => {
   const seen: string[] = [];
   const f = await fixture(async (prompt, context, services) => {
     if (prompt === 'start') {
       seen.push((await services.execute(actorCall([{ownerId: 'techne', prompt: 'a', node: '3'}], {briefCheck: 'skip'}), context)).text);
       seen.push((await services.execute(actorCall([{ownerId: 'techne', prompt: 'one', title: 'One'}, {ownerId: 'kalon', prompt: 'two', title: 'Two'}], {briefCheck: 'skip'}), context)).text);
       seen.push((await services.execute(actorCall([{ownerId: 'techne', prompt: 'solo', title: 'Solo'}], {briefCheck: 'skip'}), context)).text);
-      await services.execute(planCall({op: 'create', title: 'P', nodes: [{title: 'Only', owner: 'techne'}]}), context);
       seen.push((await services.execute(actorCall([{ownerId: 'techne', prompt: 'b', node: '4'}], {briefCheck: 'skip'}), context)).text);
-      seen.push((await services.execute(actorCall([{ownerId: 'techne', prompt: 'c', title: 'C'}, {ownerId: 'kalon', prompt: 'd', title: 'D'}], {briefCheck: 'skip'}), context)).text);
+      seen.push((await services.execute(planCall({op: 'create', title: 'P', nodes: [{title: 'Only', owner: 'techne'}]}), context)).text);
     }
   });
   try {
     await f.ensemble.dispatch('logox', 'start', 'direct').done;
     await f.idle();
     assert.equal(seen[0], 'Unknown plan node "3": there is no active plan. Fix: create one with Plan first, or omit node.');
-    assert.ok(seen[1]!.endsWith('\n' + NO_PLAN_NOTE), seen[1]);
-    assert.equal(seen[1]!.split(NO_PLAN_NOTE).length, 2);
-    assert.doesNotMatch(seen[2]!, /No plan yet/, 'one task is not work in several parts');
-    assert.match(seen[3]!, /^Unknown plan node "4"\. Fix: pass a node id of the active plan \(1\)/);
-    assert.doesNotMatch(seen[4]!, /No plan yet/, 'a plan exists now');
-    assert.equal(f.plans.active()!.nodes[0]!.links.length, 0, 'a refused dispatch links nothing');
+    assert.ok(seen[1]!.endsWith('\n' + AUTO_PLAN_NOTE), seen[1]);
+    assert.equal(seen[1]!.split(AUTO_PLAN_NOTE).length, 2);
+    assert.ok(seen[2]!.endsWith('\n' + AUTO_PLAN_NOTE), 'one task is attached too');
+    assert.match(seen[3]!, /^Unknown plan node "4"\. Fix: pass a node id of the active plan \(1, 2, 3\)/);
+    assert.match(seen[4]!, /already open/, 'the dispatch opened the plan');
+    assert.deepEqual(f.plans.active()!.nodes.map(node => [node.id, node.title, node.links.length]), [['1', 'One', 1], ['2', 'Two', 1], ['3', 'Solo', 1]]);
+    assert.equal(f.plans.plans().length, 1, 'a refused dispatch attaches and links nothing');
   } finally {await f.close();}
 });
 

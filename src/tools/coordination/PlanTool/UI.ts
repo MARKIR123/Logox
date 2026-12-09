@@ -75,6 +75,7 @@ function labelSteps(text: string, status: string): Block[] {
 function formatProgress(status: string, accepted: number, total: number): PlanProgress {
   const text = status === 'abandoned'
     ? 'abandoned'
+    : status === 'closed' ? 'closed'
     : (status === 'done' || (total > 0 && accepted === total)) ? 'all done' : `${accepted} of ${total} done`;
   return {text, status, accepted, total};
 }
@@ -420,6 +421,10 @@ export function planStory(
           : 'Plan · reopened';
       return {title, summary: withRetry(progressSegments())};
     }
+    if (kind === 'close') {
+      const planTitle = parsedOutline.planTitle ?? parsedResult.planTitle ?? '';
+      return {title: planTitle ? `Plan · closed "${planTitle}"` : 'Plan · closed', summary: withRetry([])};
+    }
     if (kind === 'abandon') {
       const whole = ops.some(item => !item.raw.id);
       if (whole) {
@@ -438,7 +443,7 @@ export function planStory(
 
   // Mixed ops in one call
   if (distinctOps.length > 1) {
-    const verb: Record<string, string> = {create: 'created', add: 'added', update: 'updated', remove: 'removed', accept: 'accepted', reopen: 'reopened', abandon: 'dropped'};
+    const verb: Record<string, string> = {create: 'created', add: 'added', update: 'updated', remove: 'removed', accept: 'accepted', reopen: 'reopened', abandon: 'dropped', close: 'closed'};
     const phrase = distinctOps.map(op => verb[op] ?? op).join(', ');
     return {title: `Plan · ${phrase}`, summary: withRetry(progressSegments())};
   }

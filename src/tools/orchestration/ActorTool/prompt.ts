@@ -38,8 +38,8 @@ export function dispatchedResult(tasks: readonly DispatchedTask[], batchId: stri
   return `Dispatched to ${targets} (Batch ${batchId}):\n${lines.join('\n')}\n${briefLine ? briefLine + '\n' : ''}${WAITING_CONTRACT}` + notes.map(note => '\n' + note).join('');
 }
 
-/** Advisory line of a Director dispatch of two or more tasks while no plan is active; it never blocks. */
-export const NO_PLAN_NOTE = 'No plan yet: for work in several parts, create one with Plan and link each task with node.';
+/** Receipt line when a Director dispatch hung tasks without `node` on the plan: each became a top-level node of the open plan (created first when none was open). */
+export const AUTO_PLAN_NOTE = 'Plan: tasks without node became top-level nodes of the open plan (created if none was open), each linked to its work.';
 
 /** One line of the receipt for a task whose companion is still working on an earlier task: it starts when that one ends. */
 export const queuedBehindNote = (task: DispatchedTask, ownerName: string, runningTitle: string, runningId: string): string =>

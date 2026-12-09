@@ -177,7 +177,7 @@ export function parsePlan(source: string, file: string, now = Date.now()): Parse
     issues.push(planFileReidentified(file, [...pending.keys()].sort(compareIds).join(', '), 'waited on each other in a cycle; the prerequisites were dropped'));
   }
 
-  const status = (['active', 'done', 'abandoned'] as const).find(item => item === top.get('status')) ?? 'active';
+  const status = (['active', 'done', 'closed', 'abandoned'] as const).find(item => item === top.get('status')) ?? 'active';
   const created = Date.parse(top.get('created') ?? ''), updated = Date.parse(top.get('updated') ?? '');
   const id = top.get('plan') ?? file.replace(/^.*[\\/]/, '').replace(/\.md$/, '');
   if (!top.get('plan')) normalized = true;

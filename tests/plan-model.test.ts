@@ -36,7 +36,7 @@ test('ids are assigned by the runtime in document order and never exceed three l
 
 test('one active plan at a time, titles are cleaned, unknown ids and owners are refused with the fix', () => {
   const plan = sample();
-  assert.match(refused(applyPlanOp(plan, {op: 'create', title: 'Another'}, 'logox', env())), /already active.*Fix:/);
+  assert.match(refused(applyPlanOp(plan, {op: 'create', title: 'Another'}, 'logox', env())), /already open.*Fix:.*close/);
   assert.match(refused(applyPlanOp(undefined, {op: 'add', nodes: [{title: 'x', owner: 'logox'}]}, 'logox', env())), /no active plan.*Fix:/i);
   assert.match(refused(applyPlanOp(plan, {op: 'update', id: '9'}, 'logox', env())), /Unknown node "9".*1, 1\.1/);
   assert.match(refused(applyPlanOp(plan, {op: 'add', parent: '1', nodes: [{title: 'x', owner: 'nobody'}]}, 'logox', env())), /Unknown owner "nobody"/);
@@ -45,7 +45,7 @@ test('one active plan at a time, titles are cleaned, unknown ids and owners are 
   assert.match(refused(applyPlanOp(plan, {op: 'update', id: '1.1', after: ['1.2']}, 'logox', env())), /wait for each other/);
   assert.match(refused(applyPlanOp(plan, {op: 'update', id: '1.1', after: ['1.1']}, 'logox', env())), /cannot wait for itself/);
   assert.match(refused(applyPlanOp(plan, {op: 'update', id: '1.1', after: ['7']}, 'logox', env())), /unknown node "7"/);
-  assert.match(refused(applyPlanOp(plan, {op: 'create', title: ''}, 'logox', env({}))), /already active/);
+  assert.match(refused(applyPlanOp(plan, {op: 'create', title: ''}, 'logox', env({}))), /already open/);
 });
 
 test('permission matrix: Director and user do anything; a companion works only under a node it owns', () => {

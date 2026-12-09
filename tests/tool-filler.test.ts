@@ -95,7 +95,7 @@ test('a bare update may still clear a note and a node keeps nothing the op does 
     assert.equal((await plan(board, {op: 'update', id: '1', note: ''})).isError, false);
     assert.doesNotMatch(board.describe(), /remember/);
   });
-  assert.deepEqual(Object.keys(PLAN_OP_FIELDS).sort(), ['abandon', 'accept', 'add', 'create', 'remove', 'reopen', 'update']);
+  assert.deepEqual(Object.keys(PLAN_OP_FIELDS).sort(), ['abandon', 'accept', 'add', 'close', 'create', 'remove', 'reopen', 'update']);
 });
 
 test('the helpers read [], "" and null as absent and keep what the caller names', () => {

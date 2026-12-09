@@ -6,14 +6,23 @@ export const PLAN_ACCEPT_NEEDS_EVIDENCE = 'Accepting needs evidence: link the wo
 export const PLAN_CONTEXT_HEADING = 'Plan context:';
 export const PLAN_NO_PLAN = 'There is no active plan. Fix: create one with {"op":"create","title":"...","nodes":[{"title":"...","owner":"techne"}]}.';
 export const PLAN_UNAVAILABLE = 'Plans are not available in this setup. Continue with the current task and report progress in your reply.';
-export const PLAN_EMPTY_CALL = 'There is no plan yet. Create one with {"op":"create","title":"...","nodes":[{"title":"...","owner":"techne"}]} when the request has more than one piece of work.';
+export const PLAN_EMPTY_CALL = 'There is no plan yet. Create one with {"op":"create","title":"...","nodes":[{"title":"...","owner":"techne"}]} in the reply where you start doing work.';
 export const PLAN_ONLY_DIRECTOR_CREATES = 'Only the Director creates a plan. Fix: ask the Director (SendMessage) or split the node you own into sub-steps with add.';
 export const PLAN_ONLY_DIRECTOR_WHOLE = 'Only the Director changes the whole plan. Fix: ask the Director (SendMessage).';
+export const PLAN_ONLY_DIRECTOR_CLOSES = 'Only the Director closes a plan. Fix: report your result to the Director (SendMessage); it closes the plan once every node is settled.';
+export const PLAN_CLOSE_EMPTY = 'A plan with no live top-level node cannot be closed. Fix: add the work as nodes and accept them, or end the plan with {"op":"abandon"}.';
+/** Appended to the result of the call that settled the last node: the Director's cue to close (a contract; nothing enforces it). */
+export const PLAN_DONE_HINT = 'Every node is settled. Close the plan with {"op":"close"} in the same reply as your final answer, or add nodes if work remains.';
 
 export const planAlreadyActive = (id: string, title: string) =>
-  `A plan is already active (${id} "${title}"). Fix: change it with add, update or remove, or end it first with {"op":"abandon"}.`;
+  `A plan is already open (${id} "${title}"). Fix: add nodes to it (a new request is a new node), close it with {"op":"close"} once every node is settled, or end it with {"op":"abandon"}.`;
 export const planClosed = (id: string, status: string) =>
   status === 'abandoned' ? `Plan ${id} was abandoned. Fix: create a new plan with {"op":"create",...}.` : `Plan ${id} is ${status}.`;
+export const planAlreadyClosed = (id: string) => `Plan ${id} is already closed. Fix: add nodes to reopen it, or create the next plan with {"op":"create",...}.`;
+export const planCloseUnsettled = (id: string, nodes: readonly string[]) =>
+  `Plan ${id} cannot close: unsettled top-level nodes ${nodes.slice(0, 12).join('; ')}${nodes.length > 12 ? '; ...' : ''}. Fix: accept each node on evidence or abandon it, then close.`;
+export const planCloseBusy = (id: string, busy: readonly {id: string; work: readonly string[]}[]) =>
+  `Plan ${id} cannot close: linked work is still in progress (${busy.slice(0, 12).map(item => item.id + ': ' + item.work.join(', ')).join('; ')}). Fix: wait for the reports or stop that work (CancelActor for an actor task), then close.`;
 export const planUnknownNode = (id: string, known: readonly string[]) =>
   `Unknown node "${id}". Fix: use an id of the current plan (${known.slice(0, 12).join(', ')}${known.length > 12 ? ', ...' : ''}); call Plan with no arguments to see it.`;
 export const planTooDeep = (id: string) =>
