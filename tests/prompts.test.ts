@@ -210,7 +210,7 @@ test('Least footprint is verbatim before Verify proportionally and appears once 
   const lines = SHARED_EXECUTION_RULES.split('\n');
   assert.equal(lines[lines.findIndex(line => line.startsWith('- Verify proportionally:')) - 1], rule);
 
-  const previousWording = /Keep added features, hardening and checks within the requested scope|hand irreversible changes|Do what the assignment asks and nothing more|Think Ahead, Don't Overbuild|Clean up temporary probes|Add no features the user did not ask for|Make surgical edits/;
+  const previousWording = /hand irreversible changes|Do what the assignment asks and nothing more|Clean up temporary probes|Add no features the user did not ask for|Make surgical edits/;
   for (const id of ['logox', 'techne', 'kalon', 'aletheia']) {
     const {system} = composeBaseSystemPrompt({cwd: '/workspace/project', ownerId: id, builtinPrompt: profile(id, 'persona.md'),
       execution: profile(id, 'execution.md'), collaboration: profile(id, 'collaboration.md'), memoryFocus: profile(id, 'compression.md')});
@@ -239,6 +239,7 @@ test('shared verification checks the change once and closes when the request is 
   assert.equal(SHARED_EXECUTION_RULES.split('\n').filter(line => line === standardUse).length, 1);
   assert.match(SHARED_EXECUTION_RULES, /Extend the same measurement script as you iterate/);
   assert.match(SHARED_EXECUTION_RULES, /the project root stays clean/);
+  assert.match(SHARED_EXECUTION_RULES, /Verify proportionally:.*Keep added features, hardening and checks within the requested scope\./);
   assert.match(SHARED_EXECUTION_RULES, /After two failures of the same approach, list likely causes/);
   assert.equal(SHARED_EXECUTION_RULES.split('Verify proportionally:').length - 1, 1);
 
@@ -276,6 +277,7 @@ test('shared verification checks the change once and closes when the request is 
 
   const directorExec = profile('logox', 'execution.md');
   assert.match(directorExec, /See the Whole Board Before Moving.*Verify current state and root causes before acting/);
+  assert.ok(directorExec.includes("- **Think Ahead, Don't Overbuild**: Flag expansion boundaries, but write code only for confirmed requirements. No speculative abstraction layers or empty scaffolding."));
   assert.match(directorExec, /Completion in Clarity.*Summarize the exact changes and remaining work/);
   assert.match(directorExec, /Send runners on exploration when you only need conclusions.*acceptance evidence beyond the companion's existing verification/);
 });
