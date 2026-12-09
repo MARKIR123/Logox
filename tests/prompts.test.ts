@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   composeBaseSystemPrompt,
+  PROMPT_CACHE_BOUNDARY,
   SHARED_EXECUTION_RULES,
   ROUND_SYNOPSIS_CONTRACT,
   collaborationFor,
@@ -10,6 +11,7 @@ import {readFileSync} from 'node:fs';
 import {ACTOR_DESCRIPTION, BRIEF_CHECK_SYSTEM_PROMPT} from '../src/tools/orchestration/ActorTool/prompt.js';
 import {PLAN_DESCRIPTION} from '../src/tools/coordination/PlanTool/prompt.js';
 import {SHELL_DESCRIPTION} from '../src/tools/ShellTool/prompt.js';
+import {toolDefinitions} from '../src/tools/index.js';
 import {createRuntimeContextMessage} from '../src/runtime/context-updates.js';
 import {EMPTY_REPLY_REMINDER} from '../src/prompts/runtime/recovery.js';
 
@@ -92,14 +94,14 @@ test('the status line is unambiguously the first line of each reply; personas ne
   }
 });
 
-test('brief, scope and ownership rules live in the lowest layer that can enforce them', () => {
+test('brief and ownership rules live in their role-specific layers', () => {
   assert.match(SHARED_EXECUTION_RULES, /Quote measured figures only/);
   const companion = collaborationFor('techne');
-  assert.match(companion, /Do what the assignment asks and nothing more/);
+  assert.match(companion, /A `Brief` block lists what you own and the acceptance checks/);
   assert.match(companion, /outside your `You own` list only after telling their owner/);
-  assert.doesNotMatch(collaborationFor('logox'), /Do what the assignment asks/);
+  assert.doesNotMatch(collaborationFor('logox'), /A `Brief` block lists what you own/);
   const director = profile('logox', 'collaboration.md');
-  for (const needle of ['Split by artifact', 'no file-count or build-attempt quotas', 'Add no features the user did not ask for', 'Accept on the record', 'runtime record']) {
+  for (const needle of ['Split by artifact', 'no file-count or build-attempt quotas', 'Accept on the record', 'runtime record']) {
     assert.ok(director.includes(needle), needle);
   }
   assert.match(profile('techne', 'execution.md'), /Edit, Never Rewrite/);
@@ -203,6 +205,26 @@ test('.logox work-file rule lives once in SHARED_EXECUTION_RULES and is not repe
   assert.doesNotMatch(everywhereElse, /Keep work files out of `\.logox\/`/);
 });
 
+test('Least footprint is verbatim before Verify proportionally and appears once in each fixed prefix', () => {
+  const rule = '- Least footprint: prefer the smallest reversible change that meets the request. Irreversible or out-of-scope actions (history rewrites, force-pushes, data deletion, global or user config) need a go-ahead: propose the action and ask; if no one can answer, take the reversible route. Undo side effects of your own checks unless the result needs them.';
+  const lines = SHARED_EXECUTION_RULES.split('\n');
+  assert.equal(lines[lines.findIndex(line => line.startsWith('- Verify proportionally:')) - 1], rule);
+
+  const previousWording = /Keep added features, hardening and checks within the requested scope|hand irreversible changes|Do what the assignment asks and nothing more|Think Ahead, Don't Overbuild|Clean up temporary probes|Add no features the user did not ask for|Make surgical edits/;
+  for (const id of ['logox', 'techne', 'kalon', 'aletheia']) {
+    const {system} = composeBaseSystemPrompt({cwd: '/workspace/project', ownerId: id, builtinPrompt: profile(id, 'persona.md'),
+      execution: profile(id, 'execution.md'), collaboration: profile(id, 'collaboration.md'), memoryFocus: profile(id, 'compression.md')});
+    const [prefix] = system.split(PROMPT_CACHE_BOUNDARY);
+    assert.equal(prefix!.split(rule).length - 1, 1, id);
+    assert.equal(system.split(rule).length - 1, 1, id);
+    assert.doesNotMatch(system, previousWording, id);
+  }
+  for (const {name, description} of toolDefinitions) {
+    assert.doesNotMatch(description, /Least footprint:|smallest reversible change/, name);
+    assert.doesNotMatch(description, previousWording, name);
+  }
+});
+
 test('shared verification checks the change once and closes when the request is met', () => {
   assert.match(SHARED_EXECUTION_RULES, /use the narrowest check that covers your change, and the full suite when no narrower check covers it/);
   assert.match(SHARED_EXECUTION_RULES, /Reuse passing checks, including a teammate's, while the work they cover is unchanged/);
@@ -217,7 +239,6 @@ test('shared verification checks the change once and closes when the request is 
   assert.equal(SHARED_EXECUTION_RULES.split('\n').filter(line => line === standardUse).length, 1);
   assert.match(SHARED_EXECUTION_RULES, /Extend the same measurement script as you iterate/);
   assert.match(SHARED_EXECUTION_RULES, /the project root stays clean/);
-  assert.match(SHARED_EXECUTION_RULES, /Keep added features, hardening and checks within the requested scope/);
   assert.match(SHARED_EXECUTION_RULES, /After two failures of the same approach, list likely causes/);
   assert.equal(SHARED_EXECUTION_RULES.split('Verify proportionally:').length - 1, 1);
 
@@ -255,7 +276,7 @@ test('shared verification checks the change once and closes when the request is 
 
   const directorExec = profile('logox', 'execution.md');
   assert.match(directorExec, /See the Whole Board Before Moving.*Verify current state and root causes before acting/);
-  assert.match(directorExec, /Completion in Clarity.*Clean up temporary probes and summarize the exact changes and remaining work/);
+  assert.match(directorExec, /Completion in Clarity.*Summarize the exact changes and remaining work/);
   assert.match(directorExec, /Send runners on exploration when you only need conclusions.*acceptance evidence beyond the companion's existing verification/);
 });
 
