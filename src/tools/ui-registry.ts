@@ -49,7 +49,8 @@ export function isVisibleToolMessage(message: Message, showFailures = true): boo
   if (!call) return true;
   if (message.step?.state === 'running' && message.step.briefCheck) return true;
   const silent = (message.step?.terminalVisibility ?? defaultToolRegistry.getTerminalVisibility(call.name)) === 'silent';
-  if (!silent && getToolUI(call.name).visibility !== 'hidden') return true;
+  const ui = getToolUI(call.name);
+  if (!silent && ui.visibility !== 'hidden' && (ui.drawn?.(message) ?? true)) return true;
   // Hidden and silent tools draw nothing on success; a failed call shows one quiet row so the failure is never lost.
   return showFailures && (message.step?.state === 'failed' || Boolean(message.step?.disposition));
 }

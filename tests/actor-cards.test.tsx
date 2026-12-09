@@ -152,17 +152,21 @@ test('Actor 卡片主副标题联动：运行中渲染 Main Title · SubTitle，
   const runningClosed = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {'a-title': false}, null).map(row => row.text).join('\n');
   assert.match(runningClosed, /Refactor collaboration roster · Wiring active peer snapshot/);
 
-  // Incoming queue SendMessage (inputKind: 'collaboration') renders inside the expanded recipient card as a collapsible 1-line row, and expands to Markdown on click.
+  // Incoming queue SendMessage (inputKind: 'collaboration') renders inside the expanded recipient card as a chat message (sender glyph, `Sender · summary` header, Markdown body), like in the actor's own window.
   const msgId = store.message('s', 'techne', 'user', '[Message from kalon · Shell ready]\n`index.html` and `styles.css` are on disk.', {
     activityId: 'a-title', source: 'kalon', inputKind: 'collaboration',
   });
   const runningOpen = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {'a-title': true}, null).map(row => row.text).join('\n');
-  assert.match(runningOpen, /Message from .*Kalon · Shell ready · 1 line/);
-  assert.doesNotMatch(runningOpen, /\[Message from kalon/);
-  assert.doesNotMatch(runningOpen, /index\.html and styles\.css are on disk\./);
+  assert.match(runningOpen, /Kalon · Shell ready/);
+  assert.doesNotMatch(runningOpen, /Message from|\[Message from kalon/);
+  assert.match(runningOpen, /index\.html and styles\.css are on disk\./);
+  assert.ok(buildStageRows(store.getSnapshot(), 's', 'logox', 100, {'a-title': true}, null).some(row => row.messageId === msgId), 'the header row carries the message id');
 
-  const runningExpandedMsg = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {'a-title': true, [msgId]: true}, null).map(row => row.text).join('\n');
-  assert.match(runningExpandedMsg, /index\.html and styles\.css are on disk\./);
+  // The person typing to the actor while it works speaks in the card as the user.
+  store.message('s', 'techne', 'user', 'Please also cover the roster tests.', {activityId: 'a-title', source: 'steered', inputKind: 'human'});
+  const withHuman = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {'a-title': true}, null);
+  assert.ok(withHuman.some(row => row.railGlyph === '❯'), 'a user header row with the user glyph');
+  assert.match(withHuman.map(row => row.text).join('\n'), /Please also cover the roster tests\./);
 
   store.activities.update('s', 'a-title', {
     status: 'completed',

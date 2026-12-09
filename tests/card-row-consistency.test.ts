@@ -48,9 +48,6 @@ const cases: Case[] = [
 ];
 const actorOnly: Case[] = [
   {name: 'Task from', build() {}, find: rows => rows.find(r => /Task from/.test(r.displayText ?? r.text))},
-  {name: 'Message from with summary', build({store}) {
-    store.message('s', 'kalon', 'user', '[Message from techne · Shell ready]\nindex.html is on disk.', {activityId: 'a', source: 'techne', inputKind: 'collaboration'});
-  }, find: rows => rows.find(r => /Message from/.test(r.displayText ?? r.text))},
 ];
 
 interface Cell {readonly ch: string; readonly color: string | undefined; readonly sep: boolean; readonly key: string | undefined}

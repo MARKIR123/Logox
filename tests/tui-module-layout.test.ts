@@ -17,7 +17,7 @@ const layout: Record<string, string[]> = {
   status: ['actor-pills.tsx', 'footer-bar.tsx', 'footer-model.ts', 'notice-line.ts', 'notification-line.ts', 'statusbar-editor.tsx', 'statusbar.ts', 'use-active-pills.ts', 'use-footer-clock.ts', 'use-notices.ts', 'use-persistent-notices.ts'],
   terminal: ['clipboard.ts', 'focus.ts', 'image-graphics.ts', 'image-protocol.ts', 'image-raster.ts', 'image-source.ts', 'metrics.ts', 'mouse.ts', 'notify.ts', 'sixel-worker.ts', 'sixel.ts', 'terminal-input.ts', 'terminal-plane.ts', 'terminal.tsx', 'text.ts', 'win32-input.ts'],
   theater: ['art.ts', 'critter-art.ts', 'critter-click.ts', 'critter-drag.ts', 'critter-ground.ts', 'critter-helpers.ts', 'critter-idle.ts', 'critter-plate.ts', 'critter-symbols.ts', 'critter.ts', 'director.ts', 'facts.ts', 'layout.ts', 'render-halfblock.ts', 'render-sixel.ts', 'use-theater.ts'],
-  timeline: ['activity-card.tsx', 'actor-location.ts', 'group-row.ts', 'image-thumb.ts', 'live-status.ts', 'markdown-table.ts', 'markdown.ts', 'peer-message.ts', 'row-presentation.ts', 'scroller.ts', 'tool-card.ts', 'tool-code.ts',
+  timeline: ['activity-card.tsx', 'actor-location.ts', 'group-row.ts', 'image-thumb.ts', 'live-plan.ts', 'live-status.ts', 'markdown-table.ts', 'markdown.ts', 'peer-message.ts', 'row-presentation.ts', 'scroller.ts', 'tool-card.ts', 'tool-code.ts',
     'scene.ts', 'selection.ts', 'stage.ts', 'thinking-groups.ts', 'tool-groups.ts', 'timeline-click.ts', 'timeline-overlay.ts', 'timeline-pane.tsx', 'tool-ui.ts', 'use-reading.ts', 'use-splash.ts', 'viewport.ts'],
 };
 

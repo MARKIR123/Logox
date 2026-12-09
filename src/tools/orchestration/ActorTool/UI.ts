@@ -18,6 +18,8 @@ import {stripNarration} from '../../../runtime/narration.js';
 import {parseAssignmentForDisplay} from './brief.js';
 import {groupToolMessages} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
+import {parsePeerMessage, pushPeerMessage} from '../../../tui/timeline/peer-message.js';
+import {expanderId} from '../../../tui/timeline/tool-card.js';
 import {attemptTag, type AttemptKind} from '../../../runtime/card-groups.js';
 
 export interface ActorActivityContext {
@@ -49,17 +51,6 @@ export interface ActorActivityContext {
   /** `run` (merged same-file edits) renders as one row; the first message carries the card. */
   renderMessage(message: Message, frame: ToolFrame, run?: readonly Message[]): void;
   renderInteraction(request: Interaction, frame: ToolFrame): void;
-}
-
-function parseIncomingCollaboration(message: Message, roles: ActorStyles) {
-  const match = /^\[(?:Message|Broadcast) from ([^\]·]+?)(?: · ([^\]]+))?\]\r?\n?([\s\S]*)$/u.exec(message.text);
-  const rawSender = (match?.[1]?.trim() || message.source || 'peer').toLowerCase();
-  const role = roles[rawSender];
-  const senderLabel = role ? `${role.symbol} ${role.name}` : rawSender;
-  const summary = match?.[2]?.trim() || '';
-  const cleanBody = (match ? match[3]! : message.text).trim();
-  const lines = cleanBody ? cleanBody.split(/\r?\n/).length : 0;
-  return {rawSender, senderLabel, summary, cleanBody, lines};
 }
 
 export function renderActivity(context: ActorActivityContext): void {
@@ -130,6 +121,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   const renderableItems = groupToolMessages(messages.filter(message => {
     if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') return true;
     if (message.droppedByAttempt) return false;
+    if (message.role === 'user' && message.inputKind === 'human' && message.source === 'steered') return true;
     if (message.role === 'notice' && message.text.startsWith('[Notice] ')) return false;
     if (message.role === 'user' || (message.role === 'system' && ['failed', 'cancelled'].includes(activity.status))) return false;
     if ((message.role as string) === 'context') return false;
@@ -153,38 +145,17 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       context.renderMessage(item.messages[0]!, actorTreeFrame, item.messages);
       continue;
     }
-    if (item.type === 'plan') {
-      context.renderMessage(item.message, actorTreeFrame, [...item.retries, item.message]);
-      continue;
-    }
     const message = item.message;
     if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') {
-      const isInterrupt = message.inputKind === 'collaboration_interrupt';
-      const {rawSender, senderLabel, summary, cleanBody, lines} = parseIncomingCollaboration(message, roles);
-      const senderColor = isInterrupt ? palette.directorIntervention : ownerColor(rawSender, roles);
-      const prefix = isInterrupt ? 'Interrupt from ' : 'Message from ';
-      const title = `${prefix}${senderLabel}${summary ? ` · ${summary}` : ''}`;
-      const titleSegments: SceneSegment[] = [
-        {text: prefix, color: palette.muted, selectionKey: message.id + ':title', selectionOffset: 0},
-        {text: senderLabel, color: senderColor, bold: true, selectionKey: message.id + ':title_sender'},
-        ...(summary ? [{text: ` · ${summary}`, color: palette.fg, selectionKey: message.id + ':title_summary'}] : []),
-      ];
-      const cardOpen = context.isOpen ? context.isOpen(message.id) : false;
-      builder.pushOrdinaryCard({
-        id: message.id,
-        ownerId: rawSender,
-        kind: 'Tool',
-        title,
-        titleSegments,
-        status: lines > 0 ? `${lines} line${lines === 1 ? '' : 's'}` : '',
-        bodyLines: [],
-        open: cardOpen,
-        railColor: color,
-        parentFrame: actorTreeFrame,
-        renderBody(inner) {
-          if (cleanBody) builder.pushMarkdown(message.id + '-body', cleanBody, color, inner, senderColor);
-        },
-      });
+      // A peer message reads like a chat message, exactly as in the recipient's own window (`pushPeerMessage`), inline between the tool rows.
+      const peer = parsePeerMessage(message.text);
+      pushPeerMessage(builder, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(),
+        tags: [...(peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []), ...(message.inputKind === 'collaboration_interrupt' || peer.interrupt ? ['interrupt'] : [])],
+        summary: peer.summary, body: peer.body, expanded: context.isOpen?.(expanderId(message.id)) ?? false, frame: actorTreeFrame, roles});
+    } else if (message.role === 'user') {
+      // The person typed to this actor while it worked (its own window, or `@actor` from the Director window): they speak in the card.
+      pushPeerMessage(builder, {id: message.id, from: 'user', tags: [], body: message.text.trim(), expanded: context.isOpen?.(expanderId(message.id)) ?? false,
+        frame: actorTreeFrame, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}});
     } else {
       context.renderMessage(message, actorTreeFrame);
     }

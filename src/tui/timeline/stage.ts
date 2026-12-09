@@ -34,11 +34,10 @@ import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
 import {extractNarration, stripNarration} from '../../runtime/narration.js';
-import {groupToolMessages, type EditRun, type PlanRun, type ToolGroup} from './tool-groups.js';
+import {groupToolMessages, type EditRun, type ToolGroup} from './tool-groups.js';
 import {draftingLabel, liveStatus, parseRetryDetail, reconnectLabel, type LiveStatus} from './live-status.js';
 import {TEXT_TOOL_CALL_NOTE} from '../../prompts/runtime/recovery.js';
 import {renderEditRun} from '../../tools/EditTool/UI.js';
-import {renderPlanRun} from '../../tools/coordination/PlanTool/UI.js';
 import {pushToolGroupCard} from './group-row.js';
 import {parseSynopsis, visibleWhileStreaming, type Synopsis} from '../../context/synopsis.js';
 import type {ActorActivityContext} from '../../tools/orchestration/ActorTool/UI.js';
@@ -227,8 +226,6 @@ interface StageProjection {
   readonly absorbed: ReadonlySet<string>;
   readonly editRuns: ReadonlyMap<string, EditRun>;
   readonly editAbsorbed: ReadonlySet<string>;
-  readonly planRuns: ReadonlyMap<string, PlanRun>;
-  readonly planAbsorbed: ReadonlySet<string>;
   readonly patchedFrom?: {readonly base: StageProjection; readonly minChangedIndex: number};
 }
 const RETRY_NOTICE = /^\[Network\] (?:Connection interrupted|Service unavailable)(?: \([^)]*\))?(?:\.| ·) Retrying/i;
@@ -404,8 +401,6 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const absorbed = new Set<string>();
   const editRuns = new Map<string, EditRun>(); // merged same-file edits, keyed by the first edit's message id
   const editAbsorbed = new Set<string>();
-  const planRuns = new Map<string, PlanRun>(); // folded Plan retries, keyed by the successful Plan message id
-  const planAbsorbed = new Set<string>();
   {
     let run: Message[] = [];
     const drawnCards = new Set<string>();
@@ -417,9 +412,6 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
         } else if (item.type === 'edits') {
           editRuns.set(item.messages[0]!.id, item);
           for (const member of item.messages.slice(1)) editAbsorbed.add(member.id);
-        } else if (item.type === 'plan') {
-          planRuns.set(item.message.id, item);
-          for (const retry of item.retries) planAbsorbed.add(retry.id);
         }
       }
       run = [];
@@ -541,7 +533,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       }
     }
   }
-  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -677,6 +669,20 @@ function wakeEnvelope(envelope: string): PeerMessage {
     ask: envelope.includes('[Question for you'), body: parsed.body};
 }
 
+/** What the live tool cards of the visible messages draw from (a Plan card: the plan as it stands now). Part of the cache key of every row, so a card refreshes exactly when that state changes; empty when no card is live (a short hash, since it joins every key). */
+function liveCardState(messages: readonly Message[]): string {
+  let state = '';
+  for (const message of messages) {
+    if (message.kind !== 'tool') continue;
+    const name = messageToolCall(message)?.name;
+    const key = name ? getToolUI(name).layoutKey?.(message) : undefined;
+    if (key) state += message.id + '|' + key + '|';
+  }
+  if (!state) return '';
+  let hash = 2166136261;
+  for (let i = 0; i < state.length; i++) hash = Math.imul(hash ^ state.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(36) + state.length.toString(36);
+}
 /** Uses the demo's row builder but reads only real messages and activities. */
 export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
   folds: Readonly<Record<string, boolean>>, hovered: string | null,
@@ -686,9 +692,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const projection = messageProjection(snapshot, sessionId, view);
-  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed} = projection;
+  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
-  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout;
+  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + liveCardState(messages);
   const thinkingDisplay = ui.thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
   const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
@@ -809,13 +815,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     // A running, stoppable tool draws its `■ Stop` state (stopping, focused, hovered) into the row.
     const stoppable = isCancellableStep(message.step);
     const stop = {disabled: controls.stopping?.has(message.id) ?? false, focused: controls.focusedStop === message.id, hovered: controls.hoveredStop === message.id};
-    const planRetries = runArg && runArg.length > 1 && messageToolCall(message)?.name.toLowerCase() === 'plan'
-      ? runArg.slice(0, -1)
-      : planRuns.get(message.id)?.retries;
-    const run = planRetries ? undefined : (runArg ?? editRuns.get(message.id)?.messages);
-    const runKey = planRetries
-      ? 'plan:' + planRetries.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|')
-      : run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|')
+    const run = runArg ?? editRuns.get(message.id)?.messages;
+    const runKey = run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|')
       : outputRun ? 'output:' + outputRun.length + ':' + (activity?.status ?? '') + ':' + (outputRun.at(-1)?.text ?? '') : null;
     const synopsisId = synopsisFoldId(message.id);
     const isCardOpen = Boolean((message.kind || systemError || outputRun) && open(message.id));
@@ -878,8 +879,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       } else if (isOutageWait) {
         const clean = message.text.trim();
         chunk.pushProse(message.id, '↻ ' + clean, palette.warning, 'body', frame, undefined, palette.warning);
-      } else if (planRetries && planRetries.length > 0) {
-        renderPlanRun({builder: chunk, message, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, message, planRetries);
       } else if (run && run.length > 1) {
         renderEditRun({builder: chunk, message, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, run);
       } else if (message.kind === 'tool' || (message.role as string) === 'tool') {
@@ -1558,7 +1557,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         if (message.kind === 'thinking') current.thinking.push(message);
       }
     }
-    if (editAbsorbed.has(message.id) || planAbsorbed.has(message.id)) continue;
+    if (editAbsorbed.has(message.id)) continue;
     if ((!actor || !isDirector(view)) && (absorbed.has(message.id) || groupAt.has(message.id))) {
       const group = groupAt.get(message.id);
       if (group) {

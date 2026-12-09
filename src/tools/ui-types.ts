@@ -55,6 +55,10 @@ export interface ToolInteractionAdapter {
 }
 export interface ToolUI {
   readonly visibility: 'visible' | 'hidden';
+  /** A visible tool may decline particular calls (the Plan tool draws only its `create` and `abandon`); a failed call still draws its one quiet row. */
+  drawn?(message: Message): boolean;
+  /** Live state beyond the message that its rows depend on (the plan a Plan card shows); it changes exactly when the rows would. Never set for a stable card. */
+  layoutKey?(message: Message): string | undefined;
   title(call: ToolCall): string;
   /** The runtime's fallback stage label for the activity line when the model wrote no `⏵` line (`Reading src/a.ts`). Display only: never written to the timeline, the ledger or any model-facing text. */
   stageLabel?(call: ToolCall): string | undefined;

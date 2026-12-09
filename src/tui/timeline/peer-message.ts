@@ -50,6 +50,8 @@ export interface PeerBlock {
   readonly expanded: boolean;
   readonly frame?: FrameWrap | undefined;
   readonly roles?: ActorStyles | undefined;
+  /** Replaces the actor identity of `from` (the person typing to an actor: their name, `❯` and the user colour). */
+  readonly speaker?: {readonly name: string; readonly glyph: string; readonly color: string} | undefined;
 }
 
 /**
@@ -59,8 +61,8 @@ export interface PeerBlock {
  */
 export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block: PeerBlock): void {
   const roles = block.roles ?? cast;
-  const style = ownerStyle(block.from, roles);
-  const color = ownerColor(block.from, roles);
+  const style = block.speaker ? {name: block.speaker.name, symbol: block.speaker.glyph} : ownerStyle(block.from, roles);
+  const color = block.speaker?.color ?? ownerColor(block.from, roles);
   const frame: FrameWrap = block.frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
   const pieces: SceneSegment[] = [
     {text: style?.name ?? block.from, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0},

@@ -2,18 +2,20 @@ import stringWidth from 'string-width';
 import type {Message} from '../../../runtime/contracts.js';
 import type {ToolRenderContext, ToolUI} from '../../ui-types.js';
 import {callArgs} from '../../ui-format.js';
+import {isDirector} from '../../../runtime/director-id.js';
+import {renderOutline} from '../../../runtime/plan.js';
+import {livePlan} from '../../../tui/timeline/live-plan.js';
 import {createToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
-import {expanderId, failureView, pushToolBody, renderToolCard, resultText, summaryPiece, wrapText, type ToolLine, type ToolView} from '../../../tui/timeline/tool-card.js';
+import {renderToolCard, resultText, summaryPiece, wrapText, type ToolLine, type ToolView} from '../../../tui/timeline/tool-card.js';
 import {normalizePlanInput} from './PlanTool.js';
 import type {SceneSegment} from '../../../tui/timeline/scene.js';
 import {palette} from '../../../tui/appearance/theme.js';
 import {faintColor} from '../../../tui/appearance/colors.js';
 
 /**
- * Plan card: the model reads the compact runtime answer (`PlanTool.ts:executePlan`); the person reads a single-line story when collapsed
- * (`Plan · created "<title>" · 3 steps`, `Plan · added 3 steps (A → B → C)`, `Plan · accepted 6 steps · all done`, `Plan · viewed`) and,
- * when expanded, the whole plan as it stood after that call (`step.planOutline`, falling back to the result text). Internal ids (`p2`, `1.1`)
- * never appear: they only order and indent the steps, and resolve `after` references to titles.
+ * The Plan tool's timeline presentation. The model reads the compact runtime answer (`PlanTool.ts:executePlan`); the person sees ONE card per plan, the
+ * Director's `create` call, drawn from the live plan (`planCardOutline`). Other calls draw nothing, except a refused call and `abandon` (one line each).
+ * Internal ids (`p2`, `1.1`) never appear: they only order and indent the steps, and resolve `after` references to titles.
  */
 
 interface Step {
@@ -148,30 +150,6 @@ export function planBlocks(result: string): {blocks: Block[]; progress?: string;
   return {blocks, ...(progressInfo ? {progress: progressInfo.text, progressInfo} : {}), ...(planTitle !== undefined ? {planTitle} : {})};
 }
 
-/** `after` references the call named, by the title or id they were written under. */
-function afterFromCall(args: Record<string, unknown>): {byTitle: Map<string, string[]>; byId: Map<string, string[]>} {
-  const byTitle = new Map<string, string[]>(), byId = new Map<string, string[]>();
-  const normalized = normalizePlanInput(args);
-  const record = normalized && typeof normalized === 'object' && !Array.isArray(normalized) ? normalized as Record<string, unknown> : args;
-  const refs = (value: unknown): string[] => Array.isArray(value) ? value.map(String) : [];
-  const walk = (nodes: unknown) => {
-    if (!Array.isArray(nodes)) return;
-    for (const node of nodes) {
-      if (!node || typeof node !== 'object') continue;
-      const item = node as Record<string, unknown>;
-      if (typeof item.title === 'string' && refs(item.after).length) byTitle.set(item.title.trim(), refs(item.after));
-      walk(item.nodes);
-    }
-  };
-  const ops = Array.isArray(record.ops) ? record.ops as Record<string, unknown>[] : [record];
-  for (const op of ops) {
-    if (!op || typeof op !== 'object') continue;
-    walk(op.nodes);
-    if (typeof op.id === 'string' && refs(op.after).length) byId.set(op.id, refs(op.after));
-  }
-  return {byTitle, byId};
-}
-
 /** Resolves an `after` reference (id, exact title, or unique substring) to a display title; returns undefined if unknown. */
 function resolveRefTitle(ref: string, selfId: string, titles: ReadonlyMap<string, string>): string | undefined {
   const byId = titles.get(ref);
@@ -217,83 +195,12 @@ function stepRows(step: Step, width: number, titles: ReadonlyMap<string, string>
   return out;
 }
 
-/** Strips any Markdown/Error prefix to one clean error text for folded retry rows. */
-function retryErrorText(raw: string): string {
-  const lines = raw.replace(/\s+$/, '').split('\n');
-  while (lines.length && (!lines[0]!.trim() || /^#{1,6}\s*Error\s*$/i.test(lines[0]!.trim()))) lines.shift();
-  if (lines[0]) lines[0] = lines[0].replace(/^(?:Error:\s*)+/i, '');
-  return lines.map(line => line.trim()).filter(Boolean).join(' ');
-}
-
-function retryLines(retries: readonly Message[], width: number): ToolLine[] {
-  if (!retries.length) return [];
-  const label = retries.length === 1 ? '1 retry' : `${retries.length} retries`;
-  const lines: ToolLine[] = [{segments: [{text: ''}]}, {segments: [{text: `Retried (${label}):`, color: faintColor()}]}];
-  for (const retry of retries) {
-    const text = retryErrorText(resultText(retry)) || 'Plan call failed';
-    const wrapped = wrapText(text, Math.max(12, width - 4));
-    wrapped.forEach((row, index) => {
-      lines.push({segments: index === 0
-        ? [{text: '  ✗ ', color: palette.error}, {text: row, color: palette.error}]
-        : [{text: '    '}, {text: row, color: palette.error}]});
-    });
-  }
-  return lines;
-}
-
-function retrySuffix(count: number): {readonly text: string; readonly color: string} | undefined {
-  if (count <= 0) return undefined;
-  return {text: count === 1 ? '(1 retry)' : `(${count} retries)`, color: faintColor()};
-}
-
-/** Checks whether `steps` form a single dependency chain; if so returns their titles in chain order, else undefined. */
-function dependencyChain(steps: readonly {readonly id?: string; readonly title: string; readonly after: readonly string[]}[]): string[] | undefined {
-  const n = steps.length;
-  if (n < 2) return undefined;
-  const resolveIndex = (ref: string, self: number): number | undefined => {
-    const byId = steps.findIndex((step, index) => index !== self && step.id === ref);
-    if (byId >= 0) return byId;
-    const lower = ref.toLowerCase();
-    const exact = steps.flatMap((step, index) => index !== self && step.title.toLowerCase() === lower ? [index] : []);
-    if (exact.length === 1) return exact[0]!;
-    const partial = steps.flatMap((step, index) => index !== self && step.title.toLowerCase().includes(lower) ? [index] : []);
-    return partial.length === 1 ? partial[0]! : undefined;
-  };
-  const deps = steps.map(() => new Set<number>());
-  const out = steps.map(() => [] as number[]);
-  const indeg = new Array<number>(n).fill(0);
-  for (let i = 0; i < n; i++) {
-    for (const ref of steps[i]!.after) {
-      const target = resolveIndex(ref, i);
-      if (target !== undefined && !deps[i]!.has(target)) {
-        deps[i]!.add(target);
-        out[target]!.push(i);
-        indeg[i]!++;
-      }
-    }
-  }
-  const order: number[] = [];
-  const ready: number[] = [];
-  for (let i = 0; i < n; i++) if (indeg[i] === 0) ready.push(i);
-  while (ready.length) {
-    const next = ready.shift()!;
-    order.push(next);
-    for (const child of out[next]!) {
-      indeg[child]!--;
-      if (indeg[child] === 0) ready.push(child);
-    }
-  }
-  if (order.length !== n) return undefined;
-  for (let i = 1; i < n; i++) if (!deps[order[i]!]!.has(order[i - 1]!)) return undefined;
-  return order.map(index => steps[index]!.title);
-}
-
-interface CallOpInfo {
+interface CallOp {
   readonly op: string;
   readonly raw: Record<string, unknown>;
 }
 
-function normalizedOps(args: Record<string, unknown>): CallOpInfo[] {
+function callOps(args: Record<string, unknown>): CallOp[] {
   const normalized = normalizePlanInput(args);
   if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return [];
   const record = normalized as Record<string, unknown>;
@@ -303,262 +210,88 @@ function normalizedOps(args: Record<string, unknown>): CallOpInfo[] {
       .map(item => ({op: typeof item.op === 'string' ? item.op : '', raw: item}))
       .filter(item => Boolean(item.op));
   }
-  if (typeof record.op === 'string') return [{op: record.op, raw: record}];
-  return [];
+  return typeof record.op === 'string' ? [{op: record.op, raw: record}] : [];
 }
 
-function collectCallNodes(nodes: unknown, out: {title: string; after: string[]}[] = []): {title: string; after: string[]}[] {
-  if (!Array.isArray(nodes)) return out;
-  for (const item of nodes) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    if (typeof rec.title === 'string' && rec.title.trim()) {
-      const after = Array.isArray(rec.after) ? rec.after.map(String) : [];
-      out.push({title: rec.title.trim(), after});
-    }
-    collectCallNodes(rec.nodes, out);
-  }
-  return out;
+/** The ops of a Plan message's call (empty for a read, or when the call cannot be read). */
+function messageOps(message: Message): CallOp[] {
+  const call = messageToolCall(message);
+  return call ? callOps(callArgs(call)) : [];
 }
 
-const stepWord = (n: number) => `${n} ${n === 1 ? 'step' : 'steps'}`;
-
-/** Builds the single-line header story (`title` and `summary`) for any successful Plan call. */
-export function planStory(
-  args: Record<string, unknown>,
-  result: string,
-  outlineText?: string,
-  retryCount = 0,
-): {readonly title: string; readonly summary: readonly SceneSegment[]} {
-  const parsedResult = planBlocks(result);
-  const parsedOutline = outlineText && outlineText !== result ? planBlocks(outlineText) : parsedResult;
-  const progressInfo = parsedOutline.progressInfo ?? parsedResult.progressInfo;
-  const outlineSteps = parsedOutline.blocks.flatMap(block => block.kind === 'step' ? [block.step] : []);
-  const outlineById = new Map(outlineSteps.map(step => [step.id, step] as const));
-  const resultSteps = parsedResult.blocks.flatMap(block => block.kind === 'step' ? [block.step] : []);
-  const ops = normalizedOps(args);
-  const callAfter = afterFromCall(args);
-  const retrySeg = retrySuffix(retryCount);
-
-  const withRetry = (base: SceneSegment[]): SceneSegment[] => {
-    if (!retrySeg) return base;
-    return base.length ? [...base, {text: ' ' + retrySeg.text, color: retrySeg.color}] : [retrySeg];
-  };
-  const progressSegments = (): SceneSegment[] =>
-    progressInfo ? [summaryPiece(progressInfo.text, progressInfo.text === 'all done' ? 'success' : 'muted')] : [];
-
-  const distinctOps = [...new Set(ops.map(item => item.op))];
-
-  // Single op kind (including a batch of several ops of the same kind, such as 6 `accept`s or 3 `add`s)
-  if (distinctOps.length === 1) {
-    const kind = distinctOps[0]!;
-    if (kind === 'create') {
-      const planTitle = parsedOutline.planTitle ?? parsedResult.planTitle ?? (typeof ops[0]!.raw.title === 'string' ? ops[0]!.raw.title.trim() : '');
-      const count = outlineSteps.length || resultSteps.length || collectCallNodes(ops[0]!.raw.nodes).length;
-      const title = planTitle ? `Plan · created "${planTitle}"` : 'Plan · created';
-      const summary: SceneSegment[] = count > 0 ? [summaryPiece(stepWord(count), 'muted')] : [];
-      if (progressInfo && progressInfo.accepted > 0) summary.push({text: ' · ', color: palette.muted, separator: true}, ...progressSegments());
-      return {title, summary: withRetry(summary)};
-    }
-    if (kind === 'add') {
-      const addedFromResult = parsedResult.blocks.flatMap(block => block.kind === 'step' ? [block.step] : []);
-      const added: {id?: string; title: string; after: string[]}[] = addedFromResult.length
-        ? addedFromResult.map(step => {
-          const fromOutline = outlineById.get(step.id)?.after ?? [];
-          const fromArgs = callAfter.byId.get(step.id) ?? callAfter.byTitle.get(step.title) ?? [];
-          return {id: step.id, title: step.title, after: [...new Set([...fromOutline, ...fromArgs])]};
-        })
-        : ops.flatMap(item => collectCallNodes(item.raw.nodes));
-      const chain = dependencyChain(added);
-      const list = chain ? chain.join(' → ') : added.map(step => step.title).join(', ');
-      const title = added.length === 0
-        ? 'Plan · added'
-        : `Plan · added ${stepWord(added.length)} (${list})`;
-      return {title, summary: withRetry(progressSegments())};
-    }
-    if (kind === 'accept') {
-      const acceptedTitles = resultSteps.length
-        ? resultSteps.map(step => step.title)
-        : ops.map(item => {
-          const id = typeof item.raw.id === 'string' ? item.raw.id : '';
-          return outlineById.get(id)?.title ?? '';
-        }).filter(Boolean);
-      const title = acceptedTitles.length === 1
-        ? `Plan · accepted ${acceptedTitles[0]}`
-        : acceptedTitles.length > 1
-          ? `Plan · accepted ${stepWord(acceptedTitles.length)}`
-          : 'Plan · accepted';
-      return {title, summary: withRetry(progressSegments())};
-    }
-    if (kind === 'update') {
-      const updatedTitles = ops.map(item => {
-        const id = typeof item.raw.id === 'string' ? item.raw.id : '';
-        return outlineById.get(id)?.title ?? (typeof item.raw.title === 'string' ? item.raw.title.trim() : '');
-      }).filter(Boolean);
-      const unique = [...new Set(updatedTitles)];
-      const title = unique.length === 1
-        ? `Plan · updated ${unique[0]}`
-        : unique.length > 1
-          ? `Plan · updated ${stepWord(unique.length)}`
-          : 'Plan · updated';
-      return {title, summary: withRetry(progressSegments())};
-    }
-    if (kind === 'remove') {
-      const removed = resultSteps.map(step => step.title);
-      const title = removed.length === 1
-        ? `Plan · removed ${removed[0]}`
-        : removed.length > 1
-          ? `Plan · removed ${stepWord(removed.length)}`
-          : 'Plan · removed';
-      return {title, summary: withRetry(progressSegments())};
-    }
-    if (kind === 'reopen') {
-      const reopened = resultSteps.map(step => step.title);
-      const title = reopened.length === 1
-        ? `Plan · reopened ${reopened[0]}`
-        : reopened.length > 1
-          ? `Plan · reopened ${stepWord(reopened.length)}`
-          : 'Plan · reopened';
-      return {title, summary: withRetry(progressSegments())};
-    }
-    if (kind === 'close') {
-      const planTitle = parsedOutline.planTitle ?? parsedResult.planTitle ?? '';
-      return {title: planTitle ? `Plan · closed "${planTitle}"` : 'Plan · closed', summary: withRetry([])};
-    }
-    if (kind === 'abandon') {
-      const whole = ops.some(item => !item.raw.id);
-      if (whole) {
-        const planTitle = parsedOutline.planTitle ?? parsedResult.planTitle ?? '';
-        return {title: planTitle ? `Plan · abandoned "${planTitle}"` : 'Plan · abandoned', summary: withRetry([])};
-      }
-      const dropped = resultSteps.map(step => step.title);
-      const title = dropped.length === 1
-        ? `Plan · dropped ${dropped[0]}`
-        : dropped.length > 1
-          ? `Plan · dropped ${stepWord(dropped.length)}`
-          : 'Plan · dropped';
-      return {title, summary: withRetry(progressSegments())};
-    }
-  }
-
-  // Mixed ops in one call
-  if (distinctOps.length > 1) {
-    const verb: Record<string, string> = {create: 'created', add: 'added', update: 'updated', remove: 'removed', accept: 'accepted', reopen: 'reopened', abandon: 'dropped', close: 'closed'};
-    const phrase = distinctOps.map(op => verb[op] ?? op).join(', ');
-    return {title: `Plan · ${phrase}`, summary: withRetry(progressSegments())};
-  }
-
-  return {title: 'Plan', summary: withRetry(progressSegments())};
+/** Whether a call draws in a timeline at all (a failed call always draws its one quiet row, decided by the host): the Director's `create` and any `abandon`. */
+export function planCallDrawn(message: Message): boolean {
+  const ops = messageOps(message);
+  return ops.some(item => item.op === 'abandon' || (item.op === 'create' && isDirector(message.ownerId)));
 }
 
-/** The human view of a Plan result (or full outline); `args` supplies `after` only if the text lacks it, and `retries` append below the outline. */
-export function planView(result: string, args: Record<string, unknown> = {}, retries: readonly Message[] = []): ToolView {
-  const {blocks, progress} = planBlocks(result);
-  if (!blocks.length && !retries.length) return {body: {lines: [], empty: 'No plan'}};
-  const call = afterFromCall(args);
-  const resolved = blocks.map((block): Block => {
-    if (block.kind !== 'step' || block.step.after.length) return block;
-    const refs = call.byId.get(block.step.id) ?? call.byTitle.get(block.step.title);
-    return refs ? {kind: 'step', step: {...block.step, after: refs}} : block;
-  });
+const isCreate = (message: Message): boolean => isDirector(message.ownerId) && messageOps(message).some(item => item.op === 'create');
+
+/** The id a plan outline starts with (`Plan p1 "Title" [active] 0/2 accepted`). */
+function outlinePlanId(text: string): string | undefined {
+  return /^Plan (\S+) "/m.exec(text)?.[1];
+}
+
+/** The human view of a plan outline: the plan title, its steps (companion sub-steps indented) with owner and state, acceptance, evidence and notes. */
+export function planView(outline: string): ToolView {
+  const {blocks, progress} = planBlocks(outline);
+  if (!blocks.length) return {body: {lines: [], empty: 'No plan'}};
   const titles = new Map<string, string>();
-  for (const block of resolved) if (block.kind === 'step') titles.set(block.step.id, block.step.title);
-  const lines = (width: number): ToolLine[] => [
-    ...resolved.flatMap((block): ToolLine[] => {
-      if (block.kind === 'plan') return [{segments: [{text: block.title, color: palette.fg, bold: true}]}];
-      if (block.kind === 'heading') return [{segments: [{text: block.text, color: faintColor()}]}];
-      if (block.kind === 'text') return wrapText(block.text, width).map(prose => ({segments: [{text: prose, color: palette.muted}]}));
-      return stepRows(block.step, width, titles);
-    }),
-    ...retryLines(retries, width),
-  ];
+  for (const block of blocks) if (block.kind === 'step') titles.set(block.step.id, block.step.title);
+  const lines = (width: number): ToolLine[] => blocks.flatMap((block): ToolLine[] => {
+    if (block.kind === 'plan') return [{segments: [{text: block.title, color: palette.fg, bold: true}]}];
+    if (block.kind === 'heading') return [{segments: [{text: block.text, color: faintColor()}]}];
+    if (block.kind === 'text') return wrapText(block.text, width).map(prose => ({segments: [{text: prose, color: palette.muted}]}));
+    return stepRows(block.step, width, titles);
+  });
   return {
     ...(progress ? {summary: [summaryPiece(progress, progress === 'all done' ? 'success' : 'muted')]} : {}),
     body: {lines, limit: PLAN_BODY_LIMIT},
   };
 }
 
-/** True when the call is a no-argument read of the current plan (no `op`, no `ops`, no other non-empty fields). */
-export function isPlanRead(args: Record<string, unknown>): boolean {
-  const normalized = normalizePlanInput(args);
-  if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return false;
-  const record = normalized as Record<string, unknown>;
-  return !record.op && !record.ops && Object.keys(record).length === 0;
+/** The outline the plan card draws: the plan as it stands now (read from the live board by id), else the outline the call returned. */
+export function planCardOutline(message: Message): string {
+  const recorded = message.step?.planOutline ?? resultText(message);
+  const id = outlinePlanId(recorded);
+  const live = id ? livePlan(id) : undefined;
+  return live ? renderOutline(live) : recorded;
 }
 
-function renderPlanCard(context: ToolRenderContext, retries: readonly Message[]): void {
+/**
+ * One Plan card per plan: the Director's `create` call. It draws the plan as it stands NOW (title, node tree with owners and states, plan status), not as that
+ * call left it, so every later `Plan` call (by the Director or a companion) shows up in this card and draws nothing itself. A refused call keeps one
+ * quiet row and an `abandon` one plain line.
+ */
+function renderPlanCard(context: ToolRenderContext): void {
   const call = context.call ?? messageToolCall(context.message);
   if (!call) return;
-  const args = callArgs(call);
   const step = context.message.step;
   const failed = step?.state === 'failed' || step?.state === 'cancelled' || Boolean(step?.disposition);
-  const done = step?.state === undefined || step.state === 'completed';
-
   if (failed) {
-    renderToolCard(context, {
-      title: 'Plan',
-      view: result => failureView(result, {state: step?.state, disposition: step?.disposition}),
-      handlesFailure: true,
-    });
+    renderToolCard(context, {title: 'Plan · refused', quietFailure: true});
     return;
   }
-
-  const rawResult = resultText(context.message);
-  const outlineText = step?.planOutline ?? rawResult;
-
-  if (isPlanRead(args)) {
-    const {builder, message, frame, open, accent} = context;
-    const view = done ? planView(outlineText, args, retries) : undefined;
-    const expanded = context.isOpen?.(expanderId(message.id)) ?? false;
-    const title = (open ? '▾ ' : '▸ ') + 'Plan · viewed';
-    const retrySeg = retrySuffix(retries.length);
-    const summarySegments: SceneSegment[] | undefined = open
-      ? [...(view?.summary ?? []), ...(retrySeg ? (view?.summary?.length ? [{text: ' ' + retrySeg.text, color: retrySeg.color}] : [retrySeg]) : [])]
-      : (retrySeg ? [retrySeg] : undefined);
-    builder.pushOrdinaryCard({
-      id: message.id, ownerId: message.ownerId, kind: 'Tool', title,
-      titleSegments: [{text: title, color: open ? palette.fg : palette.muted, italic: true, selectionKey: message.id + ':title', selectionOffset: 0}],
-      ...(summarySegments?.length ? {summarySegments} : {}),
-      bodyLines: [], open, expandable: true, railColor: accent,
-      ...(step ? {step} : {}),
-      ...(frame ? {parentFrame: frame} : {}),
-      renderBody: inner => {if (view?.body) pushToolBody(builder, message.id, accent, inner, view.body, expanded);},
-    });
-    return;
-  }
-
+  const done = step?.state === undefined || step.state === 'completed';
   if (!done) {
     renderToolCard(context, {title: 'Plan'});
     return;
   }
-
-  const story = planStory(args, rawResult, outlineText, retries.length);
-  const elapsedMs = retries.length && step
-    ? step.elapsedMs + retries.reduce((sum, item) => sum + (item.step?.elapsedMs ?? 0), 0)
-    : undefined;
-  const message: Message = elapsedMs !== undefined && step ? {...context.message, step: {...step, elapsedMs}} : context.message;
-  renderToolCard({...context, message, call}, {
-    title: story.title,
-    view: () => {
-      const bodyView = planView(outlineText, args, retries);
-      return {
-        ...(story.summary.length ? {summary: story.summary} : {}),
-        ...(bodyView.body ? {body: bodyView.body} : {}),
-      };
-    },
+  if (!isCreate(context.message)) {
+    renderToolCard(context, {title: 'Plan · abandoned'});
+    return;
+  }
+  const outline = planCardOutline(context.message);
+  const title = planBlocks(outline).planTitle;
+  renderToolCard({...context, call}, {
+    title: title ? `Plan · "${title}"` : 'Plan',
+    view: () => planView(outline),
   });
-}
-
-/** Renders a successful Plan call with its preceding failed retries folded into one line (`(N retries)`). */
-export function renderPlanRun(context: Omit<ToolRenderContext, 'call'>, message: Message, retries: readonly Message[]): void {
-  const call = messageToolCall(message);
-  if (!call) return;
-  renderPlanCard({...context, message, call}, retries);
 }
 
 export const UI: ToolUI = {
   ...createToolUI(['op', 'title']),
-  render(context) {
-    renderPlanCard(context, []);
-  },
+  drawn: planCallDrawn,
+  layoutKey: message => isCreate(message) ? planCardOutline(message) : undefined,
+  render: renderPlanCard,
 };

@@ -22,6 +22,7 @@ import {PENDING_VISIBLE_MAX, pendingRowLayout} from './input/input-delivery.js';
 import {CommandMenu, commandMenuLayout} from './commands/command-menu.js';
 import type {PortfolioActivities} from '../demo/portfolio.js';
 import {buildStageRows, stageFoldOpen, stageScrollerIndex} from './timeline/stage.js';
+import {setLivePlans} from './timeline/live-plan.js';
 import {createPlaneScroller, scrollerIndexFromRows, scrollerReserveWidth, type ScrollerHoverState, type ScrollerIndex, type ScrollerRound} from './timeline/scroller.js';
 import {projectPortfolioScene} from '../demo/scene-state.js';
 import {buildDemoSceneRows, INITIAL_DEMO_DRAFT, initialDemoSceneState, type DemoSceneUi} from '../demo/scene.js';
@@ -133,6 +134,7 @@ const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
 export function App({store, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
   const plane = useContext(TerminalPlaneContext);
+  setLivePlans(plans); // a Plan card in the timeline reads the plan as it stands now
   const directPlaneStream = Boolean(plane) && stage && !demoScene;
   const appSnapshotRef = useRef({store, structure: store.structureRevision, snapshot: store.getSnapshot()});
   if (appSnapshotRef.current.store !== store) {

@@ -3,17 +3,19 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {isPlanRead, planBlocks, planStory} from '../src/tools/coordination/PlanTool/UI.js';
+import {planBlocks} from '../src/tools/coordination/PlanTool/UI.js';
 import {executePlan} from '../src/tools/coordination/PlanTool/PlanTool.js';
 import {PlanBoard} from '../src/store/plans.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {setLivePlans} from '../src/tui/timeline/live-plan.js';
 import {toolFixture, rowText} from './tool-fixture.js';
 
 const CREATED = [
-  'Created plan p2 "Voxel terrarium index.html" with 1 Build the single-file voxel terrarium (techne); 2 Polish visuals and check the seasons (kalon).',
-  'Plan p2 is active: 0/2 top-level nodes accepted.',
+  'Plan p2 "Voxel terrarium index.html" [active] 0/2 accepted',
+  '  1 Build the single-file voxel terrarium [ready] techne',
+  '  2 Polish visuals and check the seasons [pending] kalon after 1',
 ].join('\n');
 const bodyText = (name: string, args: Record<string, unknown>, result: string) => {
   const {id, rows} = toolFixture(name, args, result);
@@ -22,10 +24,10 @@ const bodyText = (name: string, args: Record<string, unknown>, result: string) =
 };
 const ids = (text: string) => /\bp\d+\b|(?<![\d.])\d+\.\d+(?![\d.s])|^\s*[○●✓]\s*\d+ /m.test(text);
 
-test('Plan view: a created plan is a one-line story header and expanded full outline - no ids', () => {
+test('Plan view: a created plan is one card, titled by the plan, with the full outline when expanded - no ids', () => {
   const args = {op: 'create', title: 'Voxel terrarium index.html', nodes: [{title: 'Build the single-file voxel terrarium', owner: 'techne'}, {title: 'Polish visuals and check the seasons', owner: 'kalon', after: ['1']}]};
   const {header, body} = bodyText('Plan', args, CREATED);
-  assert.match(header, /Plan · created "Voxel terrarium index\.html" · 2 steps/);
+  assert.match(header, /Plan · "Voxel terrarium index.html"/);
   const text = body.join('\n');
   assert.match(text, /Voxel terrarium index\.html/);
   assert.match(text, /○ Build the single-file voxel terrarium · Techne/);
@@ -45,7 +47,7 @@ test('Plan view: the outline read shows status glyphs, nesting, progress, accept
     '    - acceptance: no visual regressions',
     '    - note: waits for the build',
   ].join('\n');
-  const {header, body} = bodyText('Plan', {}, outline);
+  const {header, body} = bodyText('Plan', {op: 'create', title: 'Ship it'}, outline);
   const text = body.join('\n');
   assert.match(header, /· 1 of 2 done/);
   assert.match(text, /^ *Ship it *$/m);
@@ -69,7 +71,7 @@ test('Plan view: every op reads as a sentence-free human row', () => {
     ['Abandoned plan p1 "Ship it".', 'Plan dropped: Ship it', /Plan dropped: Ship it/],
   ];
   for (const [result, heading, row] of cases) {
-    const text = bodyText('Plan', {op: 'update', id: '2'}, result + '\nPlan p1 is active: 1/2 top-level nodes accepted.').body.join('\n');
+    const text = bodyText('Plan', {op: 'create', title: 'T'}, result + '\nPlan p1 is active: 1/2 top-level nodes accepted.').body.join('\n');
     assert.ok(text.includes(heading), result + ' -> ' + text);
     assert.match(text, row);
     assert.ok(!ids(text), text);
@@ -140,7 +142,7 @@ test('Plan create and update return the full plan outline including status and a
   } finally {rmSync(dir, {recursive: true, force: true});}
 });
 
-test('Plan no-argument read renders as one compact expandable row while create and update keep the full card', () => {
+test('Only the Director\'s create draws a Plan card; reads, updates, adds and accepts draw nothing', () => {
   const outline = [
     'Plan p1 "Ship it" [active] 0/2 accepted',
     '  1 Build [ready] techne',
@@ -148,168 +150,88 @@ test('Plan no-argument read renders as one compact expandable row while create a
     '  2 Review [pending] kalon after 1',
     '    - acceptance: looks good',
   ].join('\n');
-  assert.equal(isPlanRead({}), true);
-  assert.equal(isPlanRead({op: 'create', title: 'Ship it'}), false);
-  assert.equal(isPlanRead({op: 'update', id: '1', note: 'x'}), false);
-
-  // Collapsed no-argument read: one compact expandable row `▸ Plan · viewed`, no body rows.
-  const read = toolFixture('Plan', {}, outline);
-  const foldedRead = read.rows({[read.id]: false});
-  const readHeader = foldedRead.find(row => row.messageId === read.id)!;
-  assert.ok(readHeader.action && readHeader.action.kind === 'toggle_fold', 'compact read row is expandable on click');
-  assert.match(rowText(readHeader), /▸ Plan · viewed/);
-  assert.doesNotMatch(rowText(readHeader), /0 of 2 done/);
-  assert.equal(foldedRead.filter(row => row.messageId.startsWith(read.id + '-b-')).length, 0, 'no body lines when collapsed');
-
-  // Expanded on click: shows `▾ Plan · viewed`, progress, and the full plan body.
-  const openRead = read.rows({[read.id]: true});
-  assert.match(rowText(openRead.find(row => row.messageId === read.id)!), /▾ Plan · viewed · 0 of 2 done/);
-  const openBody = openRead.filter(row => row.messageId !== read.id).map(rowText).join('\n');
-  assert.match(openBody, /○ Build · Techne/);
-  assert.match(openBody, /Done when: builds cleanly/);
-
-  // Create and update show their one-line story headers when collapsed and the full outline when expanded.
-  const createMut = toolFixture('Plan', {op: 'create', title: 'Ship it'}, outline);
-  const createHeader = rowText(createMut.rows({[createMut.id]: false}).find(row => row.messageId === createMut.id)!);
-  assert.match(createHeader, /▮ Plan · created "Ship it" · 2 steps/);
-  assert.doesNotMatch(createHeader, /viewed/);
-  const createBody = createMut.rows({[createMut.id]: true}).filter(row => row.messageId !== createMut.id).map(rowText).join('\n');
-  assert.match(createBody, /Done when: builds cleanly/);
-
-  const updateMut = toolFixture('Plan', {op: 'update', id: '1', note: 'ok'}, outline);
-  const updateHeader = rowText(updateMut.rows({[updateMut.id]: false}).find(row => row.messageId === updateMut.id)!);
-  assert.match(updateHeader, /▮ Plan · updated Build · 0 of 2 done/);
-  assert.doesNotMatch(updateHeader, /viewed/);
-  const updateBody = updateMut.rows({[updateMut.id]: true}).filter(row => row.messageId !== updateMut.id).map(rowText).join('\n');
-  assert.match(updateBody, /Done when: builds cleanly/);
+  for (const args of [{}, {op: 'update', id: '1', note: 'x'}, {op: 'add', nodes: [{title: 'More'}]}, {op: 'accept', id: '1'}, {ops: [{op: 'accept', id: '1'}, {op: 'reopen', id: '1'}]}, {op: 'close'}]) {
+    const fixture = toolFixture('Plan', args, outline);
+    assert.equal(fixture.rows().filter(row => row.messageId.startsWith(fixture.id)).length, 0, JSON.stringify(args) + ' draws nothing');
+  }
+  const create = toolFixture('Plan', {op: 'create', title: 'Ship it'}, outline);
+  const folded = create.rows({[create.id]: false});
+  const header = folded.find(row => row.messageId === create.id)!;
+  assert.ok(header.action && header.action.kind === 'toggle_fold', 'the card is expandable');
+  assert.match(rowText(header), /▮ Plan · "Ship it"/);
+  assert.equal(folded.filter(row => row.messageId.startsWith(create.id + '-b-')).length, 0, 'no body lines when collapsed');
+  const body = create.rows().filter(row => row.messageId !== create.id).map(rowText).join('\n');
+  assert.match(body, /○ Build · Techne/);
+  assert.match(body, /Done when: builds cleanly/);
 });
 
-test('Plan story: collapsed lines for create, add (chain vs parallel), accept, and full-outline expand with evidence', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'logox-plan-story-'));
+test('Plan card is live: it draws the plan as it stands now, companion steps and statuses included; later Plan calls add no rows', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'logox-plan-live-'));
   try {
     const board = new PlanBoard({cwd: dir, sessionId: 's', work: () => [], knownOwners: () => ['logox', 'kalon', 'techne', 'aletheia']});
+    setLivePlans(board);
     const store = new RuntimeStore();
     store.activities.create({sessionId: 's', activityId: 'main', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: ''});
     store.message('s', 'user', 'user', 'Build it.', {activityId: 'main', inputKind: 'human'});
     const steps = new Steps(store, {sessionId: 's', activityId: 'main', ownerId: 'logox'});
-
-    const runCall = async (callId: string, args: Record<string, unknown>) => {
+    const call = async (callId: string, args: Record<string, unknown>, caller = 'logox') => {
       const id = steps.tool({id: callId, name: 'Plan', arguments: JSON.stringify(args)});
       steps.start(id);
-      const res = await executePlan(args as never, {caller: 'logox', board});
+      const res = await executePlan(args as never, {caller, board});
       steps.finish(id, res.isError ? 'failed' : 'completed', 'Plan\n' + res.text, res.isError ? 'error' : undefined, res.planOutline);
       return {id, res};
     };
+    const rows = (folds: Record<string, boolean> = {}) => buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, null);
+    const created = await call('c1', {op: 'create', title: 'Pelican ride', nodes: [{title: 'Scene art', owner: 'kalon'}, {title: 'Motion engine', owner: 'techne', after: ['1']}]});
+    assert.equal(created.res.isError, false);
+    const before = rows({[created.id]: true}).filter(r => r.messageId !== created.id && r.messageId.startsWith(created.id + '-b-')).map(rowText).join('\n');
+    assert.match(before, /○ Scene art · Kalon/);
+    assert.match(rowText(rows().find(r => r.messageId === created.id)!), /Plan · "Pelican ride" · 0 of 2 done/);
 
-    // 1. Create 3 steps
-    const c1 = await runCall('c1', {
-      op: 'create',
-      title: 'Pelican ride',
-      nodes: [
-        {title: 'Scene art', owner: 'kalon', acceptance: ['clear silhouette', 'no clipped elements']},
-        {title: 'Motion engine', owner: 'techne', after: ['Scene'], acceptance: ['smooth pedaling']},
-        {title: 'Audit', owner: 'aletheia', after: ['Motion'], acceptance: ['no blockers']},
-      ],
-    });
-    assert.equal(c1.res.isError, false);
+    // A companion splits its node and the Director accepts: neither call draws, the one card shows both.
+    const added = await call('c2', {op: 'add', parent: '1', nodes: [{title: 'Draw wheels', owner: 'kalon'}]}, 'kalon');
+    assert.equal(added.res.isError, false);
+    const accepted = await call('c3', {op: 'accept', id: '1.1', evidence: ['wheels drawn']});
+    assert.equal(accepted.res.isError, false);
+    const view = await call('c4', {}, 'kalon');
+    const all = rows({[created.id]: true});
+    for (const later of [added, accepted, view]) assert.equal(all.filter(r => r.messageId.startsWith(later.id)).length, 0, 'later calls draw nothing');
+    const text = all.filter(r => r.messageId.startsWith(created.id + '-b-')).map(rowText).join('\n');
+    assert.match(text, /^ {2}○ Draw wheels|✓ Draw wheels · Kalon/m, 'the companion sub-step shows');
+    assert.match(text, /Accepted by Logox: wheels drawn/);
+    assert.match(rowText(rows().find(r => r.messageId === created.id)!), /Plan · "Pelican ride" · 0 of 2 done|1 of 2 done/);
 
-    // 2. Add 3 chained steps
-    const c2 = await runCall('c2', {
-      op: 'add',
-      nodes: [
-        {title: 'Rework head', owner: 'kalon', after: ['1'], acceptance: ['reads as pelican']},
-        {title: 'Speed lines', owner: 'techne', after: ['Rework head'], acceptance: ['clean wrap']},
-        {title: 'Re-check', owner: 'aletheia', after: ['Speed lines'], acceptance: ['ready to ship']},
-      ],
-    });
-    assert.equal(c2.res.isError, false);
-    assert.ok(c2.res.planOutline, 'add carries full outline for UI while keeping model text compact');
-    assert.doesNotMatch(c2.res.text, /Scene art/, 'model text stays compact');
-
-    // 3. Accept all 6 steps
-    const c3 = await runCall('c3', {
-      ops: [
-        {op: 'accept', id: '1', evidence: ['static svg clean']},
-        {op: 'accept', id: '2', evidence: ['ik smooth']},
-        {op: 'accept', id: '3', evidence: ['no severe defects']},
-        {op: 'accept', id: '4', evidence: ['pelican silhouette fixed']},
-        {op: 'accept', id: '5', evidence: ['speed lines wrap off-screen']},
-        {op: 'accept', id: '6', evidence: ['ready to ship']},
-      ],
-    });
-    assert.equal(c3.res.isError, false);
-    assert.ok(c3.res.planOutline, 'accept carries full outline for UI');
-
-    // Collapsed timeline: one line per Plan call
-    const collapsed = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null);
-    const h1 = rowText(collapsed.find(r => r.messageId === c1.id)!);
-    const h2 = rowText(collapsed.find(r => r.messageId === c2.id)!);
-    const h3 = rowText(collapsed.find(r => r.messageId === c3.id)!);
-    assert.match(h1, /▮ Plan · created "Pelican ride" · 3 steps/);
-    assert.match(h2, /▮ Plan · added 3 steps \(Rework head → Speed lines → Re-check\) · 0 of 6 done/);
-    assert.match(h3, /▮ Plan · accepted 6 steps · all done/);
-    assert.ok(!ids(h1 + '\n' + h2 + '\n' + h3), 'no internal ids in collapsed headers');
-
-    // Non-chain add uses comma-separated titles, not arrows
-    const parallelStory = planStory(
-      {op: 'add', nodes: [{title: 'Alpha', owner: 'kalon'}, {title: 'Beta', owner: 'techne'}, {title: 'Gamma', owner: 'aletheia'}]},
-      'Added 4 Alpha (kalon); 5 Beta (techne); 6 Gamma (aletheia).\nPlan p1 is active: 0/6 top-level nodes accepted.',
-    );
-    assert.equal(parallelStory.title, 'Plan · added 3 steps (Alpha, Beta, Gamma)');
-
-    // Expanded accept card shows the WHOLE plan (all 6 steps) with evidence and NO repeated "Accepted" headings
-    const openAccept = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {[c3.id]: true}, null);
-    const acceptBody = openAccept.filter(r => r.messageId.startsWith(c3.id + '-b-')).map(rowText).join('\n');
-    assert.match(acceptBody, /Pelican ride/);
-    assert.match(acceptBody, /✓ Scene art · Kalon/);
-    assert.match(acceptBody, /Done when: clear silhouette; no clipped elements/);
-    assert.match(acceptBody, /Accepted by Logox: static svg clean/);
-    assert.match(acceptBody, /✓ Re-check · Aletheia/);
-    assert.match(acceptBody, /Accepted by Logox: ready to ship/);
-    assert.doesNotMatch(acceptBody, /^ *Accepted *$/m, 'no repeated Accepted headings');
-    assert.ok(!ids(acceptBody), 'no internal ids in expanded body');
-    // Acceptance collapses multiple checks to one faint line per step
-    assert.equal(acceptBody.split('Done when:').length - 1, 6, 'one Done when line per step');
-  } finally {rmSync(dir, {recursive: true, force: true});}
+    // Close once everything is settled: the same card says so.
+    await call('c5', {ops: [{op: 'accept', id: '1', evidence: ['done']}, {op: 'accept', id: '2', evidence: ['done']}]});
+    await call('c6', {op: 'close'});
+    assert.match(rowText(rows().find(r => r.messageId === created.id)!), /closed/);
+    assert.ok(!ids(all.map(rowText).join('\n')), 'no internal ids');
+  } finally {setLivePlans(undefined); rmSync(dir, {recursive: true, force: true});}
 });
 
-test('Plan retry folding: 2 failures + success fold into one line with (2 retries); unresolved failure stays one red line', () => {
+test('a refused Plan call keeps one quiet line; abandon keeps one line; nothing else draws', () => {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'main', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: ''});
   store.message('s', 'user', 'user', 'Go.', {activityId: 'main', inputKind: 'human'});
   const steps = new Steps(store, {sessionId: 's', activityId: 'main', ownerId: 'logox'});
-
-  const f1 = steps.tool({id: 'f1', name: 'Plan', arguments: JSON.stringify({ops: [{id: '1'}]})});
-  steps.start(f1); steps.finish(f1, 'failed', 'Plan\nEvery item in Plan "ops" needs a valid op.', 'error');
-  const f2 = steps.tool({id: 'f2', name: 'Plan', arguments: JSON.stringify({op: 'add'})});
-  steps.start(f2); steps.finish(f2, 'failed', 'Plan\nPlan op "add" needs nodes. Fix: send it with that field.', 'error');
-  const outline = 'Plan p1 "Ship" [active] 0/2 accepted\n  1 One [ready] kalon\n  2 Two [pending] techne after 1';
-  const ok = steps.tool({id: 'ok', name: 'Plan', arguments: JSON.stringify({op: 'add', nodes: [{title: 'Two', owner: 'techne', after: ['1']}]})});
-  steps.start(ok); steps.finish(ok, 'completed', 'Plan\nAdded 2 Two (techne).\nPlan p1 is active: 0/2 top-level nodes accepted.', undefined, outline);
-
-  // Collapsed: only one line for the 3 calls, with `(2 retries)` and NO error text visible
-  const collapsed = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null);
-  assert.equal(collapsed.find(r => r.messageId === f1), undefined, 'first failure folded');
-  assert.equal(collapsed.find(r => r.messageId === f2), undefined, 'second failure folded');
-  const okHeader = rowText(collapsed.find(r => r.messageId === ok)!);
-  assert.match(okHeader, /Plan · added 1 step \(Two\) · 0 of 2 done \(2 retries\)/);
-  const allCollapsed = collapsed.map(rowText).join('\n');
-  assert.doesNotMatch(allCollapsed, /needs a valid op|needs nodes/);
-
-  // Expanded: shows full outline AND both retry errors
-  const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {[ok]: true}, null);
-  const expBody = expanded.filter(r => r.messageId.startsWith(ok + '-b-')).map(rowText).join('\n');
-  assert.match(expBody, /○ One · Kalon/);
-  assert.match(expBody, /○ Two · Techne · after "One"/);
-  assert.match(expBody, /Retried \(2 retries\):/);
-  assert.match(expBody, /Every item in Plan "ops" needs a valid op\./);
-  assert.match(expBody, /Plan op "add" needs nodes/);
-
-  // Unresolved failure (not followed by a success): one red line with the plain-sentence error
-  const orphan = steps.tool({id: 'f3', name: 'Plan', arguments: JSON.stringify({op: 'bogus'})});
-  steps.start(orphan); steps.finish(orphan, 'failed', 'Plan\nPlan "op" must be create, add, update, remove, accept, reopen, or abandon. Example: {"op":"create"}', 'error');
-  const afterOrphan = buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null);
-  const orphanRows = afterOrphan.filter(r => r.messageId === orphan);
-  assert.equal(orphanRows.length, 1, 'unresolved failure is one line');
-  assert.match(rowText(orphanRows[0]!), /▮ Plan · Plan "op" must be create, add, update, remove, accept, reopen, or abandon/);
+  const make = (callId: string, args: Record<string, unknown>, state: 'completed' | 'failed', text: string) => {
+    const id = steps.tool({id: callId, name: 'Plan', arguments: JSON.stringify(args)});
+    steps.start(id); steps.finish(id, state, 'Plan\n' + text, state === 'failed' ? 'error' : undefined);
+    return id;
+  };
+  const f1 = make('f1', {ops: [{id: '1'}]}, 'failed', 'Every item in Plan "ops" needs a valid op.');
+  const f2 = make('f2', {op: 'add'}, 'failed', 'Plan op "add" needs nodes. Fix: send it with that field.');
+  const ok = make('ok', {op: 'add', nodes: [{title: 'Two', owner: 'techne'}]}, 'completed', 'Added 2 Two (techne).\nPlan p1 is active: 0/2 top-level nodes accepted.');
+  const gone = make('gone', {op: 'abandon'}, 'completed', 'Abandoned plan p1 "Ship".');
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null);
+  for (const id of [f1, f2]) {
+    const mine = rows.filter(r => r.messageId === id);
+    assert.equal(mine.length, 1, 'one line per refusal (no folding into later calls)');
+    assert.match(rowText(mine[0]!), /▮ Plan · refused/);
+  }
+  assert.match(rows.filter(r => r.messageId === f1).map(rowText).join(''), /valid op/);
+  assert.equal(rows.filter(r => r.messageId === ok).length, 0, 'a successful add draws nothing');
+  const abandoned = rows.filter(r => r.messageId === gone);
+  assert.equal(abandoned.length, 1);
+  assert.match(rowText(abandoned[0]!), /Plan · abandoned/);
 });
