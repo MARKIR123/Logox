@@ -223,9 +223,10 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   terminalVisibility: z.enum(['card', 'notice', 'silent']).optional(),
   /** A request attempt the connection dropped on and the loop is retrying: it ended `failed`, its row folds into the live retry row. */
   interrupted: z.boolean().optional(),
-  /** Structured retry metadata attached to an interrupted attempt (live countdown, reason, provider, discarded partial reply size). */
+  /** Structured retry metadata attached to an interrupted attempt (live countdown, reason, provider, discarded partial reply size, wall-clock bounds). */
   retry: z.strictObject({attempt: z.number().int().positive(), max: z.number().int().nonnegative(), reason: z.string(),
-    waitMs: z.number().nonnegative().optional(), provider: z.string().optional(), model: z.string().optional(), partialChars: z.number().int().nonnegative().optional()}).optional(),
+    waitMs: z.number().nonnegative().optional(), provider: z.string().optional(), model: z.string().optional(), partialChars: z.number().int().nonnegative().optional(),
+    startedAt: z.number().optional(), endedAt: z.number().optional()}).optional(),
   stage: stepStageSchema.optional(), disposition: z.enum(['denied', 'error', 'skipped', 'timeout']).optional(), note: z.string().max(1000).optional(),
   /** Full plan outline after a Plan call, for the expanded timeline card while the model receives compact text. */
   planOutline: z.string().optional(),

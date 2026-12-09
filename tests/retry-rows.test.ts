@@ -12,6 +12,14 @@ import {composeBaseSystemPrompt} from '../src/prompts/boundary.js';
 import {createAgent} from '../src/kernel/agent.js';
 import {EnsembleRuntime} from '../src/actors/ensemble.js';
 import {Journal} from '../src/store/journal.js';
+import {replaySession} from '../src/app/restore.js';
+import {ActorCatalog} from '../src/actors/catalog.js';
+import {ActorServices} from '../src/actors/services.js';
+import {DynamicEnsemble} from '../src/actors/ensemble.js';
+import {DeliveryQueue} from '../src/actors/delivery-queue.js';
+import {ProviderRegistry} from '../src/providers/registry.js';
+import {Resources} from '../src/resources/manager.js';
+import {loadConfig} from '../src/config/config.js';
 import {Tools, toolDefinitions} from '../src/tools/index.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 
@@ -145,4 +153,103 @@ test('a streamed partial reply of a dropped attempt is kept for the UI but is ab
     const expanded = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {[attempts[0]!.id]: true}, null));
     assert.ok(expanded.some(line => line.includes('discarded') && line.includes('PARTIAL-1')), expanded.join('\n'));
   } finally {await ensemble.close(); await rm(directory, {recursive: true, force: true});}
+});
+
+test('superseded network failure leaves nothing in timeline; terminal failure renders chronologically with wall time (director and actor)', () => {
+  // 1. Superseded failure in Director round: activity a1 fails after 4 attempts, later wake a2 succeeds in same round -> no [Network] row.
+  const store = new RuntimeStore();
+  const t0 = 1_700_000_000_000;
+  store.activities.create({sessionId: 's', activityId: 'a1', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: '', startedAt: t0});
+  store.message('s', 'user', 'user', 'Build it.', {activityId: 'a1', inputKind: 'human', time: t0});
+  const s1 = new Steps(store, {sessionId: 's', activityId: 'a1', ownerId: 'logox'}, () => t0 + 1000);
+  const t1 = s1.thinking();
+  store.appendMessage(t1, 'planning');
+  s1.finish(t1, 'completed');
+  store.message('s', 'logox', 'assistant', 'Dispatched companions.', {activityId: 'a1', time: t0 + 1500});
+  const fail1 = s1.thinking();
+  s1.interrupted(fail1, {attempt: 4, max: 3, reason: 'HTTP 503 service unavailable', provider: 'workbuddy', model: 'deepseek-v4', startedAt: t0 + 2000, endedAt: t0 + 6500});
+  store.activities.update('s', 'a1', {status: 'failed', detail: 'Model service temporarily unavailable\nworkbuddy · deepseek-v4 · HTTP 503 · 4 attempts', finishedAt: t0 + 6500});
+
+  // Before a2 runs, a1's terminal failure shows AFTER Thought and AFTER earlier prose (chronological, NOT hoisted above Thought), with 4s wall time.
+  const beforeRows = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null));
+  const thoughtIdx = beforeRows.findIndex(line => line.includes('Thought for'));
+  const proseIdx = beforeRows.findIndex(line => line.includes('Dispatched companions.'));
+  const failIdx = beforeRows.findIndex(line => line.includes('[Network] workbuddy / deepseek-v4'));
+  assert.ok(thoughtIdx >= 0 && proseIdx > thoughtIdx && failIdx > proseIdx, 'terminal failure renders chronologically after thought and prose:\n' + beforeRows.join('\n'));
+  assert.match(beforeRows[failIdx]!, /HTTP 503 service unavailable after 4 retries · 4s$/, 'wall time from first attempt to final failure');
+
+  // Now a later Director wake a2 in the same round does work -> a1's failure is superseded and disappears.
+  store.activities.create({sessionId: 's', activityId: 'a2', rootActivityId: 'a1', ownerId: 'logox', kind: 'director', title: 'Wake', status: 'running', stage: 'x', detail: '', startedAt: t0 + 10_000});
+  store.message('s', 'logox', 'assistant', 'Final delivery.', {activityId: 'a2', time: t0 + 12_000});
+  store.activities.update('s', 'a2', {status: 'completed', finishedAt: t0 + 12_000});
+  const afterRows = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null));
+  assert.equal(afterRows.filter(line => line.includes('[Network]')).length, 0, 'superseded failure leaves nothing in timeline:\n' + afterRows.join('\n'));
+
+  // 2. Same superseded rule in an actor's own window.
+  const aStore = new RuntimeStore();
+  aStore.activities.create({sessionId: 's', activityId: 'k1', ownerId: 'kalon', kind: 'actor', title: 'Art', status: 'running', stage: 'x', detail: '', startedAt: t0});
+  aStore.message('s', 'kalon', 'user', 'Draw SVG.', {activityId: 'k1', inputKind: 'director', source: 'logox', time: t0});
+  const ks1 = new Steps(aStore, {sessionId: 's', activityId: 'k1', ownerId: 'kalon'}, () => t0 + 500);
+  const kt1 = ks1.thinking();
+  ks1.interrupted(kt1, {attempt: 4, max: 3, reason: 'HTTP 503 service unavailable', provider: 'workbuddy', model: 'deepseek-v4', startedAt: t0 + 500, endedAt: t0 + 5500});
+  aStore.activities.update('s', 'k1', {status: 'failed', detail: 'Model service temporarily unavailable\nworkbuddy · deepseek-v4 · HTTP 503 · 4 attempts', finishedAt: t0 + 5500});
+  const kBefore = lines(buildStageRows(aStore.getSnapshot(), 's', 'kalon', 140, {}, null));
+  assert.ok(kBefore.some(line => /HTTP 503 service unavailable after 4 retries · 5s$/.test(line)), kBefore.join('\n'));
+  aStore.activities.create({sessionId: 's', activityId: 'k2', rootActivityId: 'k1', ownerId: 'kalon', kind: 'actor', title: 'Art follow-up', status: 'completed', stage: 'Completed', detail: '', startedAt: t0 + 6000, finishedAt: t0 + 8000});
+  aStore.message('s', 'kalon', 'assistant', 'SVG done.', {activityId: 'k2', time: t0 + 8000});
+  const kAfter = lines(buildStageRows(aStore.getSnapshot(), 's', 'kalon', 140, {}, null));
+  assert.equal(kAfter.filter(line => line.includes('[Network]')).length, 0, 'superseded actor failure hidden:\n' + kAfter.join('\n'));
+});
+
+test('restore matches live for retry count, wall time, superseded failures, and hides stale actor retry notices', {timeout: 15_000}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'logox-retry-restore-'));
+  try {
+    const journal = new Journal(join(dir, 'sessions'));
+    const t0 = 1_700_000_000_000;
+    // Director activity d1: normal turn, then fails after 4 attempts (only final attempt persisted to ledger, 3 retry notices in events.json).
+    await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'd1', role: 'user', text: 'Ship it.', inputKind: 'human', time: t0});
+    await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'd1', role: 'assistant', text: 'Working on it.', message: {role: 'assistant', text: 'Working on it.', reasoning: 'thinking'}, step: {title: 'Thinking', groupId: 'g1', state: 'completed', elapsedMs: 1200}, time: t0 + 1500});
+    await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'd1', role: 'assistant', text: '', message: {role: 'assistant', text: ''}, step: {title: 'Thinking', groupId: 'g2', state: 'failed', interrupted: true, elapsedMs: 300, retry: {attempt: 4, max: 3, reason: 'HTTP 503 service unavailable', provider: 'workbuddy', model: 'deepseek-v4'}}, time: t0 + 7000});
+    await journal.checkpoint('rs', {activityId: 'd1', ownerId: 'logox', rootActivityId: 'd1', inputKind: 'human', source: 'direct', prompt: 'Ship it.', status: 'failed', time: t0, stopReason: 'error', error: 'Model service temporarily unavailable\nworkbuddy · deepseek-v4 · HTTP 503 · 4 attempts'});
+    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'logox', activityId: 'd1', time: t0 + 2000, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (1/3)', presentation: 'timeline'});
+    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'logox', activityId: 'd1', time: t0 + 3000, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (2/3)', presentation: 'timeline'});
+    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'logox', activityId: 'd1', time: t0 + 4500, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (3/3)', presentation: 'timeline'});
+    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'logox', activityId: 'd1', time: t0 + 7100, kind: 'model_error', text: 'Execution failed: Model service temporarily unavailable', presentation: 'timeline'});
+
+    // Actor activity k1: had 2 retries that SUCCEEDED (so no interrupted step in ledger, only retry notices in events.json).
+    await journal.append({version: 1, sessionId: 'rs', ownerId: 'kalon', activityId: 'k1', role: 'user', text: 'Draw it.', inputKind: 'director', source: 'logox', time: t0 + 1000});
+    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'kalon', activityId: 'k1', time: t0 + 1200, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (1/3)', presentation: 'timeline'});
+    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'kalon', activityId: 'k1', time: t0 + 1800, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (2/3)', presentation: 'timeline'});
+    await journal.append({version: 1, sessionId: 'rs', ownerId: 'kalon', activityId: 'k1', role: 'assistant', text: 'Finished drawing.', message: {role: 'assistant', text: 'Finished drawing.'}, step: {title: 'Thinking', groupId: 'kg1', state: 'completed', elapsedMs: 1100}, time: t0 + 3000});
+    await journal.checkpoint('rs', {activityId: 'k1', ownerId: 'kalon', rootActivityId: 'd1', parentActivityId: 'd1', inputKind: 'director', source: 'logox', prompt: 'Draw it.', status: 'completed', time: t0 + 1000, stopReason: 'completed'});
+
+    const config = await loadConfig(dir, {}, {}, dir, dir);
+    const actors = new ActorCatalog(dir, {home: dir}); await actors.load();
+    const rStore = new RuntimeStore();
+    const deliveries = new DeliveryQueue('rs', journal);
+    const ensemble = new DynamicEnsemble('rs', rStore, journal, async () => {}, {concurrency: 'actor', deliveries, member: o => actors.find(o), handoff: async () => {}});
+    const actorServices = new ActorServices({sessionId: 'rs', catalog: actors, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
+      resources: new Resources(dir, {home: dir, boundary: dir}), getSnapshot: () => rStore.getSnapshot(), getActiveTask: () => undefined,
+      canReceiveMessage: () => true, requireIdle() {}, approve: async () => false, enqueue: (o, p, s, or) => ensemble.dispatch(o, p, s, or),
+      pauseBatch: () => {}, resumeBatch: () => {}});
+    const checkpoints = await journal.activeTasks('rs');
+    const replay = await replaySession({session: 'rs', journal, store: rStore, ensemble, actors, actorServices, notice: () => {}, checkpoints, owners: ['logox', 'kalon'], savedModels: []});
+    await replay.heldTail(); replay.stopHeld();
+
+    // Director view: terminal failure preserves attempt count (4 retries), wall duration (5s from first notice to final fail), and chronological position.
+    const logoxLines = lines(buildStageRows(rStore.getSnapshot(), 'rs', 'logox', 140, {}, null));
+    const thoughtIdx = logoxLines.findIndex(line => line.includes('Thought for'));
+    const proseIdx = logoxLines.findIndex(line => line.includes('Working on it.'));
+    const failIdx = logoxLines.findIndex(line => line.includes('[Network] workbuddy / deepseek-v4'));
+    assert.ok(thoughtIdx >= 0 && proseIdx > thoughtIdx && failIdx > proseIdx, logoxLines.join('\n'));
+    assert.match(logoxLines[failIdx]!, /HTTP 503 service unavailable after 4 retries · 5s$/, logoxLines[failIdx]!);
+    assert.equal(logoxLines.filter(line => line.includes('Retrying')).length, 0, 'no dangling Retrying rows in director view');
+
+    // Actor window: stale Retrying notices from succeeded retry leave nothing behind.
+    const kalonLines = lines(buildStageRows(rStore.getSnapshot(), 'rs', 'kalon', 140, {}, null));
+    assert.equal(kalonLines.filter(line => line.includes('[Network]') || line.includes('Retrying')).length, 0, 'stale actor retry notices hidden:\n' + kalonLines.join('\n'));
+    assert.ok(kalonLines.some(line => line.includes('Finished drawing.')), kalonLines.join('\n'));
+
+    actorServices.close(); await ensemble.close();
+  } finally {await rm(dir, {recursive: true, force: true});}
 });

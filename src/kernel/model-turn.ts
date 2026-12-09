@@ -79,6 +79,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
     draftId = undefined; drafted = undefined;
   };
   let usedProvider: Provider | undefined, requestedAt = 0;
+  let burstStartedAt = Date.now();
   state.turnStarted();
   for (let attempt = 0;; attempt++) {
     if (attempt > 0) {
@@ -171,6 +172,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         thinkingId = steps.thinking();
         request = {...request, stream: false};
         textId = undefined; emitted = false;
+        burstStartedAt = Date.now();
         continue;
       }
       const interruption = isProviderInterruption(error);
@@ -190,7 +192,8 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
           ...(wait ? {waitMs: wait.hintedMs ?? wait.ms} : {}),
           ...(providerName ? {provider: providerName} : {}),
           ...(modelName ? {model: modelName} : {}),
-          ...(failedOutput.text.length ? {partialChars: failedOutput.text.length} : {})};
+          ...(failedOutput.text.length ? {partialChars: failedOutput.text.length} : {}),
+          startedAt: burstStartedAt};
         attemptStep = steps.interrupted(thinkingId, retryMeta); steps.endGroup('failed');
         // Partial text streamed by a dropped attempt folds into the retry row in the timeline instead of sitting as an orphan reply.
         if (textId && failedOutput.text.trim()) options.store.updateMessage(textId, {droppedByAttempt: thinkingId});
@@ -219,7 +222,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       const reasoning = snapshot.messages.find(message => message.id === thinkingId)?.text;
       // A connection that dropped on the last attempt ends it the same way as a retried one, carrying its reason for the final error row.
       const finalRetry = error instanceof ProviderError && (interruption || attempt > 0)
-        ? {attempt: attempt + 1, max: options.retries, reason, ...(providerName ? {provider: providerName} : {}), ...(modelName ? {model: modelName} : {}), ...(text.length ? {partialChars: text.length} : {})}
+        ? {attempt: attempt + 1, max: options.retries, reason, ...(providerName ? {provider: providerName} : {}), ...(modelName ? {model: modelName} : {}), ...(text.length ? {partialChars: text.length} : {}), startedAt: burstStartedAt, endedAt: Date.now()}
         : undefined;
       const step = run.context.signal.aborted ? steps.finish(thinkingId, 'cancelled') : (interruption || attempt > 0) ? steps.interrupted(thinkingId, finalRetry) : steps.finish(thinkingId, 'failed');
       if (!run.context.signal.aborted && textId && text.trim() && (interruption || attempt > 0)) options.store.updateMessage(textId, {droppedByAttempt: thinkingId});
