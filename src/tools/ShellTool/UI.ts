@@ -5,10 +5,12 @@ import {cardTitle, failureView, formatTimeoutDuration, renderToolCard, summaryPi
 import {faintColor} from '../../tui/appearance/colors.js';
 import {palette} from '../../tui/appearance/theme.js';
 import {clipLine} from '../../tui/terminal/text.js';
-import {callArgs, stageText} from '../ui-format.js';
+import {callArgs, shortenPaths, stageText} from '../ui-format.js';
 import {SHELL_CUT_SHORT_LINE, WRITE_EDIT_RUN_RESULT} from './prompt.js';
 
 const failureLine = /(error|failed|failure|exception|fatal|denied)|^\s*[✗×]/i;
+/** Shell diagnostics that only locate or restate an error (PowerShell position, caret and category lines, Python file lines): never the headline. */
+const locatorLine = /^\s*(?:所在位置|At (?:line|[A-Za-z]:|\S+\.ps1)|\+\s|CategoryInfo|FullyQualifiedErrorId|File "|[~^\s]+$)/i;
 
 /** Shell card view: `$ command`, the output tail (stderr and error-looking lines in the error color), red `Exit N` / `Timed out` on failure, muted `Stopped` on deliberate stop, `No output`. */
 export function shellView(command: string, result: string, step?: Pick<Step, 'state' | 'disposition'>): ToolView {
@@ -52,14 +54,16 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
   const output = (stopped ? cut >= 0 ? result.slice(cut + SHELL_CUT_SHORT_LINE.length) : '' : exit ? result.slice(exit[0].length) : result).replace(/^\n|\s+$/g, '');
   const rows = output ? output.split(/\r?\n/) : [];
   let stderr = false;
-  let firstErrorLine = '';
+  const errorRows: string[] = [];
   const lines: ToolLine[] = [];
   for (const row of rows) {
     if (/^Stderr:$/.test(row)) {stderr = true; continue;}
     const isErr = stderr || failureLine.test(row);
-    if (isErr && !firstErrorLine && row.trim()) firstErrorLine = row.trim();
+    if (isErr && row.trim() && !locatorLine.test(row)) errorRows.push(row.trim());
     lines.push({prose: row, color: isErr ? palette.error : palette.muted});
   }
+  // The headline is the first error row that says something: a bare token is a console-wrapped path, and a Python traceback ends with its exception.
+  const firstErrorLine = (rows.some(row => /^Traceback \(most recent call last\)/.test(row)) ? errorRows.at(-1) : errorRows.find(row => /\s/.test(row)) ?? errorRows[0]) ?? '';
   const code = exit ? Number(exit[1]) : undefined;
   if (stopped) return {
     summary: [summaryPiece('Stopped by ' + stopped[1], 'muted')],
@@ -68,7 +72,7 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
     body: {head, lines, tail: true, empty: 'No output'},
   };
   if (code !== undefined && code !== 0) {
-    const hintRaw = firstErrorLine.replace(/^(?:Error:\s*)+/i, '').trim();
+    const hintRaw = shortenPaths(firstErrorLine).replace(/^(?:Error:\s*)+/i, '').trim();
     const hint = hintRaw ? (hintRaw.length > 60 ? clipLine(hintRaw, 59).trimEnd() + '…' : hintRaw) : '';
     const exitSeg = summaryPiece('Exit ' + code, 'error');
     return {

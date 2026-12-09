@@ -121,8 +121,14 @@ export function renderEditRun(context: Omit<ToolRenderContext, 'call'>, run: rea
     const failedStep = failedAt >= 0 ? run[failedAt]!.step : undefined;
     const failure = failedAt >= 0 ? failureView(resultText(run[failedAt]!), {state: failedStep?.state, disposition: failedStep?.disposition}) : undefined;
     const diff = diffSummary(stats);
-    const join = (head: readonly import('../../tui/timeline/scene.js').SceneSegment[] | undefined) =>
-      [...(head ?? []), ...(head?.length && diff.length ? [{text: ' · ', color: palette.muted, separator: true as const}] : []), ...diff];
+    // Counts only describe the edits that applied: beside a failure they say so, so they never read as the failure's.
+    const failedCount = run.filter(item => item.step?.state === 'failed' || item.step?.state === 'cancelled' || Boolean(item.step?.disposition)).length;
+    const dot = {text: ' · ', color: palette.muted, separator: true as const};
+    const join = (head: readonly import('../../tui/timeline/scene.js').SceneSegment[] | undefined) => {
+      if (!failure || run.length < 2 || failedCount === 0) return [...(head ?? []), ...(head?.length && diff.length ? [dot] : []), ...diff];
+      const applied = diff.length ? [dot, {text: (run.length - failedCount) + ' applied: ', color: palette.muted}, ...diff] : [];
+      return [{text: failedCount + ' failed', color: failure.markColor ?? palette.error}, ...applied, ...(head?.length ? [dot, ...head] : [])];
+    };
     const buildBodyLines = (): readonly ToolLine[] => {
       const lines: ToolLine[] = [];
       run.forEach((item, index) => {

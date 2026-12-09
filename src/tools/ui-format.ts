@@ -19,6 +19,18 @@ export function relativeToCwd(path: string, cwd: string = process.cwd()): string
   return path;
 }
 
+const ABSOLUTE_PATH = /(?<![\w.~/\\-])(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|*?]*[^\s"'`<>|*?.,;:)\]]/g;
+const SCRATCHPAD_PATH = /logox-scratchpad[\\/][^\\/]+[\\/][^\\/]+[\\/][^\\/]+(?:[\\/](.*))?$/;
+
+/** Shortens the absolute paths inside free text (an error line, a hint) as titles are shortened: inside the workspace relative, inside an actor's scratchpad `scratchpad/<file>`, others as given. */
+export function shortenPaths(text: string, cwd: string = process.cwd()): string {
+  return text.replace(ABSOLUTE_PATH, path => {
+    const scratch = SCRATCHPAD_PATH.exec(path);
+    if (scratch) return 'scratchpad' + (scratch[1] ? '/' + scratch[1].replaceAll(String.fromCharCode(92), '/') : '');
+    return relativeToCwd(path, cwd);
+  });
+}
+
 export function formatToolTitle(call: ToolCall, keys: readonly string[]): string {
   try {
     const args: unknown = JSON.parse(call.arguments);

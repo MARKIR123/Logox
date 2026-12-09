@@ -4,7 +4,7 @@ import {palette} from '../appearance/theme.js';
 import {faintColor} from '../appearance/colors.js';
 import {clipLine, displayWidth as stringWidth, patchRow} from '../terminal/text.js';
 import type {ToolCall} from '../../runtime/messages.js';
-import {baseCardTitle} from '../../tools/ui-format.js';
+import {baseCardTitle, shortenPaths} from '../../tools/ui-format.js';
 import type {createBuilder, SceneAction, SceneSegment} from './scene.js';
 import type {ImageSlot} from '../terminal/image-graphics.js';
 
@@ -234,7 +234,7 @@ export function failureView(text: string, stateOrCancelled: boolean | {readonly 
   const cancelled = typeof stateOrCancelled === 'boolean' ? stateOrCancelled : stateOrCancelled.state === 'cancelled';
   const disposition = typeof stateOrCancelled === 'boolean' ? undefined : stateOrCancelled.disposition;
   // Markdown error envelopes (`### Error`, then `Error: reason`) never reach the screen: the reason is one clean line.
-  const lines = text.replace(/\s+$/, '').split('\n');
+  const lines = shortenPaths(text.replace(/\s+$/, '')).split('\n');
   while (lines.length && (!lines[0]!.trim() || /^#{1,6}\s*Error\s*$/i.test(lines[0]!.trim()))) lines.shift();
   if (lines[0]) lines[0] = lines[0].replace(/^(?:Error:\s*)+/i, '');
   const first = (lines[0] ?? '').trim();

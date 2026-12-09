@@ -93,7 +93,7 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
   assert.match(exitFolded, /Shell\(npm run build\) · Exit 1 · TS2345: Type mismatch/);
 
   const editFolded = text(folded.find(r => r.messageId === editOk)!);
-  assert.match(editFolded, /Edit\(src\/app\.ts\) ×2 · No match found for old_string/);
+  assert.match(editFolded, /Edit\(src\/app\.ts\) ×2 · 1 failed · 1 applied: added 1 · removed 1 · No match found for old_string/);
 
   const sysFolded = text(folded.find(r => r.messageId === sysId)!);
   assert.match(sysFolded, /Provider check · Model authentication or permission unavailable/);
@@ -112,7 +112,7 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
   assert.match(text(expanded.find(r => r.messageId === exitId)!), /▾ Shell\(npm run build\) · Exit 1 · 1s/);
   assert.equal(expanded.filter(r => r.text.includes('TS2345: Type mismatch')).length, 1);
 
-  assert.match(text(expanded.find(r => r.messageId === editOk)!), /▾ Edit\(src\/app\.ts\) ×2 · Error/);
+  assert.match(text(expanded.find(r => r.messageId === editOk)!), /▾ Edit\(src\/app\.ts\) ×2 · 1 failed · 1 applied: added 1 · removed 1 · Error/);
   assert.ok(expanded.some(r => r.text.includes('No match found for old_string') && r.color === palette.error), 'failed edit error visible even after edit 1 succeeded');
 
   assert.match(text(expanded.find(r => r.messageId === sysId)!), /▾ Provider check · Error/);

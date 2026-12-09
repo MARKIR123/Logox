@@ -192,7 +192,7 @@ test('a merged edit row is red with the failed edit’s reason; other files, oth
   f.call('Edit', {file_path: 'b.css', old_string: 'q', new_string: 'r'});
   const rows = f.rows(110);
   const merged = rows.find(row => row.messageId === a)!;
-  assert.match(plain(merged), /^▮ Edit\(a\.css\) ×3 · old_string not found in a\.css · added 2 · removed 2 · /);
+  assert.match(plain(merged), /^▮ Edit\(a\.css\) ×3 · 1 failed · 2 applied: added 2 · removed 2 · old_string not found in a\.css · /);
   const mark = merged.segments!.find(s => s.selectionKey === a + ':icon')!;
   assert.equal(mark.color, palette.error, 'red mark');
   const edits = rows.filter(row => /Edit\(/.test(text(row)));
