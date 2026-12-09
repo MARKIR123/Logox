@@ -99,7 +99,7 @@ test('expanded swarm shows no └ rows and nests one card per job', () => {
   assert.match(lines.find(l => HEADER.test(l))!, /▾ Drone swarm/);
   assert.ok(lines.some(l => /▸ Trace resume path in delivery-queue · running · \d/.test(l)));
   assert.ok(lines.some(l => /▸ Map the retry handlers · done · 4s/.test(l)));
-  assert.ok(lines.some(l => /▸ Check lock release · failed · <1s/.test(l)));
+  assert.ok(lines.some(l => /▸ Check lock release · failed\s*$/.test(l)));
   assert.ok(lines.some(l => /▸ Count the exports · queued/.test(l)));
   assert.ok(!lines.some(l => /http\.ts|Three handlers/.test(l)), 'collapsed jobs hide calls and receipt');
 });

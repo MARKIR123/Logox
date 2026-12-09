@@ -106,7 +106,7 @@ test('runtime dispositions control Denied and Error styling without marking succ
     const id = f.steps.tool({id: disposition, name: 'read', arguments: '{"file_path":"README.md"}'});
     f.steps.finish(id, 'failed', 'read\n原始错误可展开查看', disposition);
     const row = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true}, null).find(row => row.messageId === id)!;
-    assert.match(row.text, disposition === 'denied' ? /Denied · 原始错误可展开查看 · <1s/ : /Read\(README\.md\) · 原始错误可展开查看 · <1s/);
+    assert.match(row.text, disposition === 'denied' ? /Denied · 原始错误可展开查看\s*$/ : /Read\(README\.md\) · 原始错误可展开查看\s*$/);
     assert.ok(!/Error/.test(row.text), 'no trailing Error label');
     assert.equal(row.segments!.find(part => part.selectionKey === id + ':icon')!.color, palette.error);
     const fault = row.segments!.find(part => part.selectionKey === id + ':fault');
@@ -205,7 +205,8 @@ test('a failed round keeps one thinking row; only the activity failure owns the 
   f.steps.finish(f.second, 'failed');
   f.store.activities.update('s', 'a', {status: 'failed', detail: '最终请求连接中断'});
   const folded = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: false}, null);
-  assert.ok(folded.find(row => row.messageId === 'a')!.text.includes('最终请求连接中断'), 'the folded header shows the one-line failure');
+  const foldedHeader = folded.find(row => row.messageId === 'a')!.text;
+  assert.ok(foldedHeader.includes('Failed') && !foldedHeader.includes('最终请求连接中断'), 'folded failed card header keeps title + status only; reason belongs inside the card');
   rows = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true, [f.first]: true}, null);
   assert.equal(rows.filter(row => row.messageId === f.first).length, 1);
   assert.ok(!rows.find(row => row.messageId === 'a')!.text.includes('最终请求连接中断'), 'expanded header keeps task title and does not repeat failure');

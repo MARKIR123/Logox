@@ -28,7 +28,7 @@ test('WebFetch: domain title, underlined URL with bold domain, page title with f
   const {id, rows} = toolFixture('WebFetch', {url: 'https://example.com/docs/a'}, result);
   const all = rows();
   const header = all.find(row => row.messageId === id)!;
-  assert.match(rowText(header), /^▾ WebFetch\(example\.com\) · <1s\s*$/, 'bare domain title, no summary');
+  assert.match(rowText(header), /^▾ WebFetch\(example\.com\)\s*$/, 'bare domain title, no summary');
   const url = all.find(row => rowText(row).trim() === 'https://example.com/docs/a')!;
   assert.ok(url.segments!.filter(segment => segment.text.trim()).every(segment => segment.underline && segment.color === palette.link));
   assert.equal(url.segments!.find(segment => segment.text === 'example.com')!.bold, true, 'the domain is bold');
@@ -106,7 +106,7 @@ test('Browser: opening, inspecting, interacting, screenshotting and closing read
   const text = texts(rows).map(row => row.trim());
   const row = (pattern: RegExp) => rows.find(candidate => pattern.test(rowText(candidate).trim()))!;
   for (const expected of [/^▮ Opened https:\/\/example\.com\/app/, /^▮ Clicked "START"/, /^▮ Typed "Ada" into Name field/, /^▮ Pressed Enter/,
-    /^▮ Screenshot → \/tmp\/shot-1\.png/, /^▾ Snapshot of App/, /^▾ Console · 2 errors · <1s/, /^▾ Evaluated \(\) => document\.title/, /^▮ Waited for "Done"/, /^▮ Closed browser/]) {
+    /^▮ Screenshot → \/tmp\/shot-1\.png/, /^▾ Snapshot of App/, /^▾ Console · 2 errors\s*$/, /^▾ Evaluated \(\) => document\.title/, /^▮ Waited for "Done"/, /^▮ Closed browser/]) {
     assert.ok(text.some(line => expected.test(line)), String(expected) + '\n' + text.join('\n'));
   }
   const opened = row(/Opened/);
@@ -206,7 +206,7 @@ test('SendMessage: the replier\'s card shows the original question before its ow
   g.send('techne', {to: 'kalon', type: 'ask', message: 'Which palette?'});
   const follow = g.send('kalon', {to: 'techne', type: 'ask', message: 'Warm or cold?'});
   const followRows = g.view('kalon', {[follow]: true});
-  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /· ask · (?:<1s|\d+s)/);
+  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /· ask(?:\s*$| · \d+s)/);
   assert.deepEqual(texts(followRows).filter(row => /^\s+Q  /.test(row)).map(row => row.trim()), ['Q  Which palette?', 'Q  Warm or cold?']);
 });
 
@@ -295,7 +295,7 @@ for (const [name, args, label] of hiddenCases) {
     const hits = rows.filter(row => rowText(row).includes(label));
     assert.equal(hits.length, 1, joined(rows));
     const row = hits[0]!;
-    assert.match(rowText(row), new RegExp('^[▮▾] ' + label.replace(/[()]/g, '\\$&') + ' · Unknown actor kalon · <1s\\s*$'));
+    assert.match(rowText(row), new RegExp('^[▮▾] ' + label.replace(/[()]/g, '\\$&') + ' · Unknown actor kalon\\s*$'));
     assert.equal(row.segments!.find(segment => segment.selectionKey?.endsWith(':icon'))!.color, palette.error);
     assert.equal(row.segments!.find(segment => segment.text.startsWith('Unknown actor'))!.color, palette.error);
     assert.ok(!rowText(row).includes('Error'), 'no separate Error label');

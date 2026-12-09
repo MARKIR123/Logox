@@ -107,4 +107,18 @@ test('a manual run that finds nothing keeps its card (an automatic one leaves no
   const result = await dream.service.runNow('dream').done;
   assert.deepEqual(result, {kind: 'dream', status: 'failed', error: 'Anamnesis has no usable model (x/y). Choose one under /anamnesis.'});
   assert.deepEqual([dream.cards()[0]!.stage, dream.cards()[0]!.detail], ['Dream failed', 'Anamnesis has no usable model (x/y). Choose one under /anamnesis.']);
+
+  const bg = rig({run: async () => {throw new Error('Model service temporarily unavailable');}});
+  const bgRun = bg.service.startHarvest({
+    request: {system: '', messages: [], tools: []},
+    reply: {role: 'assistant', text: 'done'},
+    provider: {async respond() {throw new Error('unused');}},
+    model: 'test/m',
+    parts: {recap: true, memory: false},
+    owner: 'logox',
+  });
+  assert.ok(bgRun);
+  const bgResult = await bgRun!.done;
+  assert.equal(bgResult.status, 'failed');
+  assert.deepEqual(bg.cards(), [], 'automatic background failure leaves no timeline card');
 });

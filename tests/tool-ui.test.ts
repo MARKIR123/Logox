@@ -172,8 +172,8 @@ test('completed tool cards format titles with coordinates and outcomes without �
     activityId: 'a', kind: 'tool', step: {title: 'Read src/app.ts', state: 'completed', elapsedMs: 120, call: {id: '1', name: 'Read', arguments: JSON.stringify({file_path: 'src/app.ts'})}},
   });
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null);
-  // Title contains path inside parenthesis and outcome outside; timing appended with '·'
-  assert.ok(rows.some(row => row.text.includes('Read(src/app.ts) · 3 lines') && row.text.includes('<1s')));
+  // Title contains path inside parenthesis and outcome outside; sub-second duration omitted on finished rows
+  assert.ok(rows.some(row => row.text.includes('Read(src/app.ts) · 3 lines') && !row.text.includes('<1s')));
   // No ⎿ branch symbol
   assert.ok(rows.every(row => !row.text.includes('⎿')));
 });
@@ -234,7 +234,7 @@ test('formatToolCardTitle handles slices, images, and diff summaries', () => {
     'Shell(npm test) · Exit 1'
   );
 
-  // Path truncation from back to front
+  // Scratchpad paths render relative to the scratchpad root
   assert.equal(
     formatToolCardTitle({
       id: '7', name: 'Write',
@@ -243,7 +243,16 @@ test('formatToolCardTitle handles slices, images, and diff summaries', () => {
         content: Array(59).fill('code').join('\n'),
       }),
     }),
-    'Write(...\\45bca51707c7\\70115ebb..\\mkprobe.ps1) · 59 lines'
+    'Write(scratchpad/mkprobe.ps1) · 59 lines'
+  );
+  assert.equal(
+    formatToolCardTitle({
+      id: '8', name: 'Read',
+      arguments: JSON.stringify({
+        file_path: 'C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\logox-scratchpad\\45bca51707c7\\7f63f9d0-0138-47ec-9fe1-de42377c33e7\\logox\\qa\\logox\\seam-01.png',
+      }),
+    }),
+    'Read(scratchpad/qa/logox/seam-01.png) · PNG'
   );
 });
 

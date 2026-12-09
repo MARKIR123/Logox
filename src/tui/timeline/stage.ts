@@ -39,6 +39,7 @@ import {renderPlanRun} from '../../tools/coordination/PlanTool/UI.js';
 import {pushToolGroupCard} from './group-row.js';
 import {parseSynopsis, visibleWhileStreaming, type Synopsis} from '../../context/synopsis.js';
 import type {ActorActivityContext} from '../../tools/orchestration/ActorTool/UI.js';
+import {parseAssignmentForDisplay} from '../../tools/orchestration/ActorTool/brief.js';
 
 /** Opens each thought in a thinking body (Claude Code's thinking marker); continuation rows hang under the text. */
 const THOUGHT_MARK = '∴ ';
@@ -64,13 +65,10 @@ function isTimelineError(message: Message): boolean {
  * that state is the subtitle; otherwise the live subtitle (`liveStatus`: the current reply's `⏵` line and what is running) is drawn after it by the card itself.
  * A finished card shows its main title only: a status line belongs to the reply that wrote it and never outlives it.
  */
-function activityTitle(activity: RuntimeSnapshot['activities'][number], override?: string, openCard = false): string {
+function activityTitle(activity: RuntimeSnapshot['activities'][number], override?: string): string {
   const mainTitle = activity.taskTitle?.trim();
   if (activity.status === 'failed') {
-    if (openCard) return mainTitle || activity.summary?.title || activity.title;
-    const reason = activity.detail.split('\n')[0]?.replace(/^Failure reason:\s*/i, '').trim() ?? '';
-    if (mainTitle && reason) return `${mainTitle} · ${reason}`;
-    return reason || mainTitle || activity.summary?.title || activity.title;
+    return mainTitle || activity.summary?.title || activity.title;
   }
   const running = ['running', 'waiting_input', 'paused'].includes(activity.status);
   const subTitle = running ? override : undefined;
@@ -296,7 +294,9 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const sessionMessages = snapshot.messages.filter(message => message.sessionId === sessionId);
   const sessionActivityList = snapshot.activities.filter(item => item.sessionId === sessionId);
   const visible = sessionMessages.filter(message => (isDirector(view) || message.ownerId === view) &&
-    isTimelineMessage(message) && isVisibleToolMessage(message) && !hiddenFromView(message, view) && !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor'));
+    isTimelineMessage(message) && isVisibleToolMessage(message) && !hiddenFromView(message, view) &&
+    !(message.role === 'system' && message.ownerId === 'anamnesis') &&
+    !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor'));
   const sessionActivities = new Map(sessionActivityList.map(item => [item.activityId, item]));
   const droppedPartials = new Map<string, Message[]>();
   for (const message of visible) {
@@ -504,16 +504,19 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     for (const message of messages) {
       const activity = message.activityId ? activities.get(message.activityId) : undefined;
       const actor = activity?.kind === 'actor';
+      if (actor && isDirector(view)) continue;
       const source = message.role === 'user' ? inputKind(message) : undefined;
       const collaboration = source === 'collaboration' || source === 'collaboration_interrupt';
-      const humanLike = message.role === 'user' && !collaboration && !(isDirector(view) && actor);
+      const humanLike = message.role === 'user' && !collaboration;
       const steered = source === 'human' && message.source === 'steered';
-      const systemLike = !message.kind && (message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system')));
+      const activitySystem = !message.kind && (message.role === 'system' || message.role === 'notice') &&
+        Boolean(activity && ['failed', 'cancelled'].includes(activity.status));
+      const systemLike = !message.kind && !activitySystem && (message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system')));
       if ((humanLike && !steered) || systemLike) {
         flushRoundScope();
         continue;
       }
-      if (actor && isDirector(view)) continue;
+      if (activitySystem) continue;
       const who = message.ownerId || view;
       if (roundOwner !== undefined && roundOwner !== who) flushRoundScope();
       roundOwner = who;
@@ -871,7 +874,11 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         title: message.step?.title ?? 'Thinking', bodyLines: [compactParagraphs(message.text)],
         ...(message.step ? {step: message.step} : {}),
         open: open(message.id), railColor: rail, ...(frame ? {parentFrame: frame} : {})});
-      else if (message.role === 'assistant' || (message.role === 'user' && (inputKind(message) === 'director' || inputKind(message) === 'collaboration'))) {
+      else if (message.role === 'user' && inputKind(message) === 'director') {
+        const parsed = parseAssignmentForDisplay(message.text, roles);
+        if (parsed.body) chunk.pushMarkdown(message.id, parsed.body, rail, frame, accent);
+        if (parsed.metadata) chunk.pushProse(message.id + '-meta', parsed.metadata, rail, 'body', frame, undefined, palette.muted);
+      } else if (message.role === 'assistant' || (message.role === 'user' && inputKind(message) === 'collaboration')) {
         // The model's own intent line is a faint one-line heading above that reply's text and tools; the runtime's fallback label never reaches here.
         const intent = message.role === 'assistant' ? extractNarration(message.text)?.narration : undefined;
         if (intent) chunk.pushStageLine(message.id + '-stage', intent, rail, frame);
@@ -953,11 +960,18 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const failure = (activityId: string) => {
     const activity = activities.get(activityId);
     if (!activity || !['failed', 'cancelled'].includes(activity.status) || isOutageWake(activity) || absorbedFailures.has(activityId) || supersededFailures.has(activityId)) return;
-    builder.pushBlank(activity.status === 'failed' ? palette.error : palette.muted);
+    if (round !== null && builder.rows.length > round.insertAt && builder.rows.at(-1)?.tone !== 'spacer') {
+      builder.pushBlank(activity.status === 'failed' ? palette.error : palette.muted);
+    }
     if (activity.status === 'cancelled') {
       const detail = activity.detail.trim();
-      const label = /director/i.test(detail) ? 'Stopped by Director' : 'Stopped by user';
-      const extra = detail && !/^(?:Stopped|Cancelled)(?:\s+by\s+.*)?\.?$/i.test(detail) ? [detail] : [];
+      const byDirector = activity.stopReason === 'cancelled_by_director' || activity.stopReason === 'director_cancel' ||
+        (!activity.stopReason && /director/i.test(detail));
+      const label = byDirector ? 'Stopped by Director' : 'Stopped by user';
+      const hideDetail = !detail || /^(?:Stopped|Cancelled)(?:\s+by\s+.*)?\.?$/i.test(detail) ||
+        detail === 'Loaded checkpoint from a previous session' || detail === 'Historical session record' ||
+        (activity.summary?.report !== undefined && detail === activity.summary.report.trim());
+      const extra = hideDetail ? [] : [detail];
       builder.pushOrdinaryCard({id: activityId, kind: 'Tool', title: label, markColor: palette.muted, bodyLines: extra, open: extra.length > 0 && open(activityId), fixed: extra.length === 0, railColor: palette.muted});
       return;
     }
@@ -1338,7 +1352,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const {override, live} = cardState(activity, !openCard);
     const pendingList = requests.get(activity.activityId) ?? [];
     const needsGoal = openCard || open(activity.activityId + '-task-detail');
-    return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override, openCard), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
+    return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
       messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking,
       thinking, originalPrompt: needsGoal ? actorGoal(activity) : '', detailed: true, renderMessage: body, renderInteraction: interaction};
@@ -1474,9 +1488,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const isCardOpen = open(activity.activityId);
     const isFailed = activity.status === 'failed';
     const baseStage = isFailed ? activity.stage.replace(/\s+failed$/i, '').trim() || activity.stage : activity.stage;
-    const firstDetail = isFailed ? activity.detail.split('\n')[0]?.trim() ?? '' : '';
-    const title = isFailed && !isCardOpen && firstDetail ? `${baseStage} · ${firstDetail}` : baseStage;
-    appendAnamnesisCard(builder, {id: activity.activityId, title,
+    appendAnamnesisCard(builder, {id: activity.activityId, title: baseStage,
       status: statuses[activity.status] ?? activity.status, bodyLines: [activity.detail],
       open: isCardOpen, railColor: viewColor, ...(isFailed ? {toneColor: palette.error} : {})});
   };
@@ -1608,7 +1620,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const {override, live} = cardState(activity, false);
         const pendingList = requests.get(activity.activityId) ?? [];
         const isOpenOwn = open(activity.activityId);
-        getToolUI('Actor').renderActivity?.({builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override, isOpenOwn), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
+        getToolUI('Actor').renderActivity?.({builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
           active: animated(activity), open: isOpenOwn, isOpen: open, stop: activeStop(activity.activityId),
           messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking, thinking, originalPrompt: actorGoal(activity),
           ...(absorbedFailures.has(activity.activityId) ? {omitError: true} : {}),
@@ -1670,10 +1682,11 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       builder.pushBlank();
       const userRawIdx = builder.rows.length;
       if (!steered) {
+        const promptPreview = source === 'director' ? parseAssignmentForDisplay(message.text, roles).body : stripNarration(message.text);
         const created = openTailRound(
           userRawIdx,
           message.id + '-who',
-          safeText(stripNarration(message.text)).replace(/\s+/g, ' ').trim(),
+          safeText(promptPreview).replace(/\s+/g, ' ').trim(),
           message.time ?? 0,
         );
         if (activity) touchRoundActivity(created, activity);

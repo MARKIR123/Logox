@@ -123,7 +123,7 @@ function renderSwarm(context: ToolRenderContext): void {
 
   builder.pushOrdinaryCard({
     id: message.id, ownerId: message.ownerId, kind: 'Tool', title: text, titleSegments,
-    status: live ? '' : elapsed > 0 ? seconds(elapsed) : '', bodyLines: [], open, railColor: accent, expandable: true,
+    status: live ? '' : elapsed >= 1000 ? seconds(elapsed) : '', bodyLines: [], open, railColor: accent, expandable: true,
     ...(live ? {step: {state: 'running', title: text, elapsedMs: step.elapsedMs, ...(step.runningSince !== undefined ? {runningSince: step.runningSince}
       : background && jobs.some(job => job.startedAt !== undefined) ? {runningSince: Math.min(...jobs.flatMap(job => job.startedAt !== undefined ? [job.startedAt] : []))} : {})} as Step} : {}),
     ...(frame ? {parentFrame: frame} : {}),
@@ -179,7 +179,7 @@ function renderJob(context: ToolRenderContext, job: AutomaJobState, id: string, 
   builder.pushOrdinaryCard({
     id, ownerId: message.ownerId, kind: 'Tool', title: text,
     titleSegments: [{text, color, selectionKey: id + ':title', selectionOffset: 0}],
-    status: running ? '' : job.elapsedMs > 0 ? seconds(job.elapsedMs) : '', bodyLines: [], open, railColor: accent, expandable: true,
+    status: running ? '' : job.elapsedMs >= 1000 ? seconds(job.elapsedMs) : '', bodyLines: [], open, railColor: accent, expandable: true,
     ...(running ? {step: running} : {}),
     parentFrame: parent,
     renderBody(inner) {

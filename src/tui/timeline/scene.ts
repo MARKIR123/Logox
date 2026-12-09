@@ -1,5 +1,6 @@
 import {isDirector} from '../../runtime/director-id.js';
 import type {Step} from '../../runtime/contracts.js';
+import {stepElapsed} from '../../runtime/steps.js';
 import wrapAnsi from 'wrap-ansi';
 import {expandedTint, faintColor, quietRail, windowAccent} from '../appearance/colors.js';
 import {clipSegments} from './tool-card.js';
@@ -708,7 +709,11 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const thinking = opts.kind === 'Thinking';
       const terminal = opts.step && ['completed', 'failed', 'cancelled'].includes(opts.step.state);
       const title = thinking ? terminal ? 'Thought for' : 'Thinking' : opts.title;
-      const status = thinking ? (opts.step ? thinkingDuration(opts.step, Date.now()) : '') : opts.step ? (opts.step.briefCheck ? '' : stepStatus(opts.step, Date.now())) : opts.status ?? '';
+      const status = thinking
+        ? (opts.step ? thinkingDuration(opts.step, Date.now()) : '')
+        : opts.step
+          ? (opts.step.briefCheck || (terminal && stepElapsed(opts.step, Date.now()) < 1000) ? '' : stepStatus(opts.step, Date.now()))
+          : opts.status ?? '';
       const live = opts.step?.state === 'running';
       const icon = thinking && opts.step ? stepIcon(opts.step, Date.now(), false) : opts.open && !live ? '▾' : '▮';
       const collateral = opts.step?.disposition === 'skipped' || opts.step?.state === 'cancelled';

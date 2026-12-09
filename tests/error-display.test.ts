@@ -25,6 +25,8 @@ import {Resources} from '../src/resources/manager.js';
 import {loadConfig} from '../src/config/config.js';
 import {formatDuration} from '../src/commands/tasks-page.js';
 import {formatTook} from '../src/tui/panels/panel-text.js';
+import {parseAssignmentForDisplay} from '../src/tools/orchestration/ActorTool/brief.js';
+import {relativeToCwd} from '../src/tools/ui-format.js';
 
 const text = (row: SceneRow) => (row.displayText ?? row.text).replace(/\s+/g, ' ').trim();
 const allText = (rows: readonly SceneRow[]) => rows.map(text).join('\n');
@@ -98,10 +100,10 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
 
   // Expanded: each card shows fault word in header and reason ONCE in body (zero header+body duplication)
   const expanded = f.rows({[readId]: true, [denyId]: true, [timeoutId]: true, [exitId]: true, [editOk]: true, [sysId]: true});
-  assert.match(text(expanded.find(r => r.messageId === readId)!), /▾ Read\(src\/missing\.ts\) · Error · <1s/);
+  assert.match(text(expanded.find(r => r.messageId === readId)!), /▾ Read\(src\/missing\.ts\) · Error$/);
   assert.equal(expanded.filter(r => r.text.includes('File not found: src/missing.ts')).length, 1);
 
-  assert.match(text(expanded.find(r => r.messageId === denyId)!), /▾ Shell\(rm -rf dist\) · Denied · <1s/);
+  assert.match(text(expanded.find(r => r.messageId === denyId)!), /▾ Shell\(rm -rf dist\) · Denied$/);
   assert.equal(expanded.filter(r => r.text.includes('keep build cache')).length, 1);
 
   assert.match(text(expanded.find(r => r.messageId === timeoutId)!), /▾ Shell\(npm test\) · Timed out · 2m00s/);
@@ -288,7 +290,7 @@ test('user cancel is always muted Stopped by user (never red, never 0.4s Cancell
 
   const rows = f.rows({});
   const shellRow = rows.find(r => r.messageId === shellId)!;
-  assert.match(text(shellRow), /Shell\(sleep 30\) · Stopped by user · <1s$/);
+  assert.match(text(shellRow), /Shell\(sleep 30\) · Stopped by user$/);
   assert.ok(!text(shellRow).includes('Cancelled'), 'never 0.4s Cancelled');
   assert.ok(shellRow.segments!.every(s => s.color !== palette.error), 'cancelled shell is muted, never red');
 
@@ -337,10 +339,12 @@ test('actor card preserves taskTitle on failure and hides [Notice] UUIDs; Anamne
   // Folded check
   const folded = buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null);
   const actFolded = text(folded.find(r => r.messageId === 'act1')!);
-  assert.match(actFolded, /Refactor auth middleware · Model service temporarily unavailable/);
+  assert.ok(actFolded.includes('Refactor auth middleware') && actFolded.includes('Failed') && !actFolded.includes('Model service temporarily unavailable'),
+    'folded actor card header keeps title + status only: ' + actFolded);
   const anaFolded = text(folded.find(r => r.messageId === 'ana1')!);
-  assert.match(anaFolded, /Recap · Provider returned HTTP 500/);
-  assert.ok(!/Recap failed/i.test(anaFolded), 'no double Failed on Anamnesis card');
+  assert.ok(anaFolded.includes('Recap') && anaFolded.includes('Failed') && !anaFolded.includes('Provider returned HTTP 500'),
+    'folded Anamnesis card header keeps title + status only: ' + anaFolded);
+  assert.equal((anaFolded.match(/failed/gi) ?? []).length, 1, 'no double Failed on Anamnesis card: ' + anaFolded);
   const swHeader = folded.find(r => r.messageId === swId)!;
   assert.equal(swHeader.segments!.find(s => s.text === '1 failed')!.color, palette.error, 'swarm header tints failed count red');
   const outRows = folded.filter(r => r.text.includes('[Output]'));
@@ -457,4 +461,116 @@ test('round footer shows total work time (including companions) and finish time 
     assert.ok(restoredRows.some(r => r.text.includes('✻ Worked for 1m 15s · 2025-05-10 11:21')), allText(restoredRows));
     actorServices.close(); await ensemble.close();
   } finally {await rm(dir, {recursive: true, force: true});}
+});
+
+test('4b/4c/4i: anamnesis system failures stay out of timeline without splitting rounds, stop reason follows stopReason, and empty stop blocks drop blank gutter lines', async () => {
+  const store = new RuntimeStore();
+  const t0 = new Date(2026, 11, 8, 20, 40, 0).getTime();
+  const tEnd = t0 + 90_000;
+  store.activities.create({sessionId: 's', activityId: 'd1', ownerId: 'logox', kind: 'director', title: 'Main',
+    status: 'cancelled', stage: 'Interrupted', stopReason: 'cancelled_by_user',
+    detail: 'Director wake report that mentions Director in prose', startedAt: t0, finishedAt: tEnd});
+  store.message('s', 'user', 'user', 'Build the page', {activityId: 'd1', inputKind: 'human', time: t0});
+  const steps = new Steps(store, {sessionId: 's', activityId: 'd1', ownerId: 'logox'}, () => t0 + 1000);
+  const s1 = steps.tool({id: 'sh-a', name: 'Shell', arguments: JSON.stringify({command: 'echo a'})});
+  steps.start(s1); steps.finish(s1, 'completed', 'Shell\nExit code: 0\na');
+  // Persisted background anamnesis failure in the middle of the round must neither render nor split the round.
+  store.system({id: randomUUID(), sessionId: 's', ownerId: 'anamnesis', activityId: 'ana-bg', time: t0 + 2000,
+    text: 'Execution failed: Model service temporarily unavailable', presentation: 'timeline', kind: 'model_error'});
+  const s2 = steps.tool({id: 'sh-b', name: 'Shell', arguments: JSON.stringify({command: 'echo b'})});
+  steps.start(s2); steps.finish(s2, 'completed', 'Shell\nExit code: 0\nb');
+
+  // Empty/header-only cancelled block (4i)
+  store.activities.create({sessionId: 's', activityId: 'd2', ownerId: 'logox', kind: 'director', title: 'Short',
+    status: 'cancelled', stage: 'Interrupted', stopReason: 'cancelled_by_user', detail: '', startedAt: tEnd + 1000, finishedAt: tEnd + 3000});
+  store.message('s', 'user', 'user', 'Quick check', {activityId: 'd2', inputKind: 'human', time: tEnd + 1000});
+  store.message('s', 'logox', 'assistant', '', {activityId: 'd2', kind: 'thinking', time: tEnd + 1500, step: {title: 'Thinking', state: 'cancelled', elapsedMs: 0}});
+
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null);
+  const rendered = allText(rows);
+  assert.ok(!rendered.includes('Model service temporarily unavailable'), 'anamnesis failure never shows in timeline');
+  // Only two Logox headers total (d1 + d2), never a split third header for d1.
+  assert.equal(rows.filter(r => r.messageId.endsWith('-who') && r.text.includes('Logox')).length, 2, rendered);
+  // Consecutive Shell calls across the suppressed anamnesis event group into one group row, and one footer ends d1.
+  assert.equal(rows.filter(r => r.text.includes('✻ Stopped after 1m 30s')).length, 1, rendered);
+  assert.ok(!rendered.includes('Stopped by Director'), 'cancelled_by_user never mislabeled as Stopped by Director');
+  assert.ok(rendered.includes('Stopped by user'), rendered);
+  // 4i: no blank gutter row right before `▮ Stopped by user` in header-only block d2.
+  const d2StopIdx = rows.findIndex(r => r.messageId === 'd2');
+  assert.ok(d2StopIdx > 0, rendered);
+  assert.notEqual(rows[d2StopIdx - 1]!.text.trim(), '', 'no blank gutter line before stop row in header-only block');
+
+  // Director-stopped activity still renders Stopped by Director when stopReason is cancelled_by_director.
+  const dirStopped = new RuntimeStore();
+  dirStopped.activities.create({sessionId: 's', activityId: 'd-dir', ownerId: 'logox', kind: 'director', title: 'Sub',
+    status: 'cancelled', stage: 'Interrupted', stopReason: 'cancelled_by_director', detail: '', startedAt: tEnd + 4000, finishedAt: tEnd + 5000});
+  dirStopped.message('s', 'user', 'user', 'Do work', {activityId: 'd-dir', inputKind: 'human', time: tEnd + 4000});
+  const dirStoppedRows = buildStageRows(dirStopped.getSnapshot(), 's', 'logox', 120, {}, null);
+  assert.ok(allText(dirStoppedRows).includes('Stopped by Director'), allText(dirStoppedRows));
+});
+
+test('4e: Director assignments and resumed prompts hide model scaffolding and show one compact muted metadata line without mutating model text', () => {
+  const normalPrompt = [
+    'Build pelican-bike.html with smooth 60fps leg IK.',
+    '',
+    'Brief',
+    'You own (may change):',
+    '- pelican-bike.html',
+    '- tools/',
+    '',
+    'Plan context:',
+    '3 Animation engine & single-file pelican-bike.html [ready] techne  <- your task',
+    '',
+    '[Teammates on this task right now; ones dispatched later are not announced]',
+    '- kalon: Main art SVG | owns: art/pelican-bike.svg',
+    '- aletheia: QA | owns: qa/aletheia/',
+    'Use ListActors for the current state.',
+  ].join('\n');
+  const roles = {
+    logox: {id: 'logox', name: 'Logox', title: 'Director', symbol: '◈', color: palette.accent},
+    techne: {id: 'techne', name: 'Techne', title: 'Builder', symbol: '⊞', color: palette.accent},
+    kalon: {id: 'kalon', name: 'Kalon', title: 'Art', symbol: '✧', color: palette.accent},
+    aletheia: {id: 'aletheia', name: 'Aletheia', title: 'QA', symbol: '◎', color: palette.accent},
+  };
+  const parsedNormal = parseAssignmentForDisplay(normalPrompt, roles);
+  assert.equal(parsedNormal.body, 'Build pelican-bike.html with smooth 60fps leg IK.');
+  assert.equal(parsedNormal.metadata, 'owns: pelican-bike.html, tools/ · plan: Animation engine & single-file pelican-bike.html · teammates: Kalon, Aletheia');
+
+  const resumedPrompt = [
+    '[Resuming interrupted Actor task]',
+    'Original activity: 070a6fc6-e22a-453b-9af7-8464053a1565',
+    'Original goal: ' + normalPrompt,
+    'Continuation request: Continue writing the HTML engine step by step.',
+    'First check your own history summary and completed tool results, and do only the unfinished part. Keep existing output and do not re-run writes or commands that already succeeded; tool calls that were not fully generated were not executed, and approval denials still stand.',
+    '',
+    '[Teammates on this task right now; ones dispatched later are not announced]',
+    '- kalon: Main art SVG | owns: art/pelican-bike.svg',
+    'Use ListActors for the current state.',
+  ].join('\n');
+  const parsedResumed = parseAssignmentForDisplay(resumedPrompt, roles);
+  assert.equal(parsedResumed.body, 'Continue writing the HTML engine step by step.');
+  assert.equal(parsedResumed.metadata, 'owns: pelican-bike.html, tools/ · plan: Animation engine & single-file pelican-bike.html · teammates: Kalon');
+
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 't1', ownerId: 'techne', kind: 'actor', title: 'Engine', status: 'completed', stage: 'Completed', detail: ''});
+  const msgId = store.message('s', 'techne', 'user', resumedPrompt, {activityId: 't1', inputKind: 'director', source: 'logox'});
+  const actorWindow = buildStageRows(store.getSnapshot(), 's', 'techne', 140, {}, null, undefined, roles);
+  const actorText = allText(actorWindow);
+  assert.ok(actorText.includes('Continue writing the HTML engine step by step.'), actorText);
+  assert.ok(actorText.includes('owns: pelican-bike.html, tools/ · plan: Animation engine & single-file pelican-bike.html · teammates: Kalon'), actorText);
+  assert.ok(!actorText.includes('[Resuming interrupted Actor task]') && !actorText.includes('Original activity:') && !actorText.includes('First check your own history') && !actorText.includes('Use ListActors'), actorText);
+  assert.equal(actorWindow.find(r => r.messageId === msgId + '-meta')?.color, palette.muted);
+  // Underlying model prompt is completely unchanged.
+  assert.equal(store.getSnapshot().messages.find(m => m.id === msgId)?.text, resumedPrompt);
+});
+
+test('4h: scratchpad paths shorten relative to the actor scratchpad while workspace and other paths follow existing rules', () => {
+  assert.equal(relativeToCwd('C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\logox-scratchpad\\abc123\\7f63f9d0-0138-47ec-9fe1-de42377c33e7\\logox\\qa\\logox\\seam-01.png', 'G:\\proj'),
+    'scratchpad/qa/logox/seam-01.png');
+  assert.equal(relativeToCwd('/tmp/logox-scratchpad/abc123/sess-1/mkprobe.ps1', '/work/repo'),
+    'scratchpad/mkprobe.ps1');
+  assert.equal(relativeToCwd('/tmp/logox-scratchpad/abc123/sess-1/pasted/img-1.png', '/work/repo'),
+    'scratchpad/pasted/img-1.png');
+  assert.equal(relativeToCwd('/other/outside/file.ts', '/work/repo'),
+    '/other/outside/file.ts');
 });

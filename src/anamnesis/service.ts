@@ -138,6 +138,11 @@ export class Anamnesis {
         return {kind, status: 'aborted', reason: signal.reason === 'pause' ? 'pause' : 'close'};
       }
       const message = error instanceof Error ? error.message : String(error);
+      if (!manual && !/Anamnesis has no usable model/i.test(message)) {
+        // Automatic background recap/dream/harvest failures never stay as timeline cards.
+        this.store.activities.remove(this.sessionId, runId);
+        return {kind, status: 'failed', error: message};
+      }
       this.failedCard = runId;
       this.store.activities.update(this.sessionId, runId, {status: 'failed', stage: harvest ? harvestStage(harvest, HARVEST_FAILED_STAGE) : FAILED_STAGE[kind], detail: message});
       return {kind, status: 'failed', error: message};

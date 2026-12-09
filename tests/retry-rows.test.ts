@@ -169,6 +169,8 @@ test('superseded network failure leaves nothing in timeline; terminal failure re
   const fail1 = s1.thinking();
   s1.interrupted(fail1, {attempt: 4, max: 3, reason: 'HTTP 503 service unavailable', provider: 'workbuddy', model: 'deepseek-v4', startedAt: t0 + 2000, endedAt: t0 + 6500});
   store.activities.update('s', 'a1', {status: 'failed', detail: 'Model service temporarily unavailable\nworkbuddy · deepseek-v4 · HTTP 503 · 4 attempts', finishedAt: t0 + 6500});
+  store.system({id: randomUUID(), sessionId: 's', ownerId: 'logox', activityId: 'a1', time: t0 + 6600,
+    text: 'Execution failed: Model service temporarily unavailable', presentation: 'timeline', kind: 'model_error'});
 
   // Before a2 runs, a1's terminal failure shows AFTER Thought and AFTER earlier prose (chronological, NOT hoisted above Thought), with 4s wall time.
   const beforeRows = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null));

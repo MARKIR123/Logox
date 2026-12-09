@@ -15,6 +15,7 @@ import type {ToolCall} from '../../../runtime/messages.js';
 import type {ToolUI} from '../../ui-types.js';
 import {callLabel, createToolUI, hiddenToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
 import {stripNarration} from '../../../runtime/narration.js';
+import {parseAssignmentForDisplay} from './brief.js';
 import {groupToolMessages} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 
@@ -115,7 +116,9 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       railColor: color,
       parentFrame: actorTreeFrame,
       renderBody(inner) {
-        builder.pushMarkdown(goalId + '-body', context.originalPrompt, color, inner, senderColor);
+        const parsed = parseAssignmentForDisplay(context.originalPrompt, roles);
+        if (parsed.body) builder.pushMarkdown(goalId + '-body', parsed.body, color, inner, senderColor);
+        if (parsed.metadata) builder.pushProse(goalId + '-meta', parsed.metadata, color, 'body', inner, undefined, palette.muted);
       },
     });
   }

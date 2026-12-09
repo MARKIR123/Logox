@@ -3,12 +3,20 @@ import {structuredPatch} from 'diff';
 import type {ToolCall} from '../runtime/messages.js';
 import {cast} from '../actors/ensemble.js';
 
-/** Shows a path relative to the workspace when it lies inside it (forward slashes); paths outside, or already relative, stay as given. */
+const SCRATCHPAD_ACTOR_PATH = /(?:^|[\\/])logox-scratchpad[\\/][^\\/]+[\\/][^\\/]+[\\/](?!pasted[\\/]|tool-results[\\/])[^\\/]+[\\/](.+)$/i;
+const SCRATCHPAD_SESSION_PATH = /(?:^|[\\/])logox-scratchpad[\\/][^\\/]+[\\/][^\\/]+(?:[\\/](.+))?$/i;
+
+/** Shows a path relative to the workspace when it lies inside it (forward slashes), or relative to the actor's scratchpad (`scratchpad/...`); other external paths stay as given. */
 export function relativeToCwd(path: string, cwd: string = process.cwd()): string {
   if (!path || !isAbsolute(path)) return path;
   const rel = relative(cwd, path);
-  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return path;
-  return rel.replaceAll(String.fromCharCode(92), '/');
+  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return rel.replaceAll(String.fromCharCode(92), '/');
+  const scratch = SCRATCHPAD_ACTOR_PATH.exec(path) ?? SCRATCHPAD_SESSION_PATH.exec(path);
+  if (scratch) {
+    const rest = scratch[1]?.replaceAll(String.fromCharCode(92), '/').replace(/^\/+/, '');
+    return rest ? 'scratchpad/' + rest : 'scratchpad';
+  }
+  return path;
 }
 
 export function formatToolTitle(call: ToolCall, keys: readonly string[]): string {

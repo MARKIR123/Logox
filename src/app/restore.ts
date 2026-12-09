@@ -114,11 +114,12 @@ export async function replaySession(deps: ReplayDeps) {
         store.activities.create({sessionId: session, activityId: task.activityId, ownerId: task.ownerId,
           kind: isDirector(task.ownerId) ? 'director' : 'actor', title: task.taskTitle ?? task.prompt.slice(0, 80),
           status: task.status, stage: task.status === 'cancelled' ? 'Interrupted' : 'Checkpoint loaded',
-          detail: task.error ? 'Failure reason: ' + task.error : 'Loaded checkpoint from a previous session',
+          detail: task.error ? 'Failure reason: ' + task.error : task.status === 'cancelled' ? '' : 'Loaded checkpoint from a previous session',
           inputKind: inputKind(task),
           ...(task.time ? {startedAt: task.time} : {}),
           ...(['completed', 'failed', 'cancelled'].includes(task.status) && task.time ? {finishedAt: task.time} : {}),
           ...(task.taskTitle ? {taskTitle: task.taskTitle} : {}),
+          ...(task.stopReason ? {stopReason: task.stopReason} : {}),
           ...(task.parentActivityId ? {parentActivityId: task.parentActivityId} : {}), ...(task.batchId ? {batchId: task.batchId} : {}),
           ...(task.progress ? {progress: task.progress} : {}), ...(task.recovery ? {recovery: task.recovery} : {}),
           ...(task.resumeTaskId ? {resumeTaskId: task.resumeTaskId} : {}),
@@ -144,6 +145,7 @@ export async function replaySession(deps: ReplayDeps) {
           stage: round ? ({completed: 'Completed', failed: 'Failed', cancelled: 'Interrupted'}[round.status] ?? 'Completed')
             : checkpoint ? checkpoint.status === 'completed' ? 'Completed' : checkpoint.status === 'failed' ? 'Failed' : 'Interrupted' : 'History',
           detail: checkpoint?.error ? 'Failure reason: ' + checkpoint.error + '\n' + (round?.summary.report ?? '')
+            : status === 'cancelled' ? ''
             : round?.summary.report ?? (checkpoint ? 'Loaded checkpoint from a previous session' : 'Historical session record'),
           inputKind: inputKind(checkpoint ?? entry),
           ...(startedAt ? {startedAt} : {}),

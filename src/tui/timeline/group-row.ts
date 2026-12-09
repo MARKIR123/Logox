@@ -98,7 +98,7 @@ export interface ToolGroupRow {
 export function toolGroupRow(group: ToolGroup, opts: {id: string; open: boolean; width: number; verbs?: ActivityVerbs | undefined}): ToolGroupRow {
   const running = group.running;
   const lead = opts.open ? '▾ ' : '▸ ';
-  const status = running ? '' : group.elapsedMs > 0 ? seconds(group.elapsedMs) : '';
+  const status = running ? '' : group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
   const reserve = running ? SEP.length + 7 : status ? SEP.length + status.length : 0;
   const parts = order.flatMap(category => {
     const count = group.counts[category === 'run' ? 'command' : category] ?? 0;
@@ -126,7 +126,7 @@ export function toolGroupRow(group: ToolGroup, opts: {id: string; open: boolean;
 export function browserGroupRow(group: ToolGroup, opts: {id: string; open: boolean}): ToolGroupRow & {readonly summary: readonly SceneSegment[]} {
   const running = group.running;
   const count = group.counts.browse ?? group.messages.filter(message => message.kind === 'tool').length;
-  const status = running ? '' : group.elapsedMs > 0 ? seconds(group.elapsedMs) : '';
+  const status = running ? '' : group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
   const title = (opts.open ? '▾ ' : '▸ ') + 'Browser';
   const tone = running ? palette.fg : palette.muted;
   const actions = `${count} ${count === 1 ? 'action' : 'actions'}`;
