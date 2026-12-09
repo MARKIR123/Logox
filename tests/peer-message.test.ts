@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
-import {parsePeerMessage, peerLabel} from '../src/tui/timeline/peer-message.js';
+import {parsePeerMessage} from '../src/tui/timeline/peer-message.js';
 import {cast} from '../src/actors/ensemble.js';
 
 const QUESTION = '[Question for you. Answer with SendMessage type "reply" to techne once you can, and before you finish.]';
@@ -23,12 +23,6 @@ test('parsePeerMessage reads the envelope lines and leaves the text', () => {
   assert.equal(parsePeerMessage('[Message from kalon]\n[Message from techne]\nquoted').body, '[Message from techne]\nquoted');
 });
 
-test('peerLabel uses the cast: symbol and name; all and unknown ids stay as written', () => {
-  assert.equal(peerLabel('kalon'), `${cast.kalon!.symbol} ${cast.kalon!.name}`);
-  assert.equal(peerLabel('all'), 'all');
-  assert.equal(peerLabel('stranger'), 'stranger');
-});
-
 function window(text: string, extra: {source?: string; inputKind?: 'collaboration' | 'collaboration_interrupt'} = {}) {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'k', ownerId: 'kalon', kind: 'actor', title: 'Art', taskTitle: 'Art', status: 'running', stage: 'x', detail: '', inputKind: 'director'});
@@ -39,11 +33,11 @@ function window(text: string, extra: {source?: string; inputKind?: 'collaboratio
 }
 const plain = (rows: readonly {text: string; displayText?: string}[]) => rows.map(row => (row.displayText ?? row.text).trimEnd());
 
-test('an incoming message is a chat message: sender rail and glyph, `Sender → Recipient` header, Markdown body without envelope lines', () => {
+test('an incoming message is a chat message: sender rail and glyph, `Sender` header (no recipient), Markdown body without envelope lines', () => {
   const f = window(`[Message from techne · Shell ready]\n${QUESTION}\nIs the **art** ready?`);
   const rows = f.rows();
   const header = rows.find(row => row.messageId === f.id)!;
-  assert.equal((header.displayText ?? header.text).trimEnd(), `${cast.techne!.name} → ${peerLabel('kalon')} · ask · Shell ready`);
+  assert.equal((header.displayText ?? header.text).trimEnd(), `${cast.techne!.name} · ask · Shell ready`);
   assert.equal(header.railColor, cast.techne!.color);
   assert.equal(header.railGlyph, cast.techne!.symbol);
   const body = rows.filter(row => row.messageId === f.id + '-body');
@@ -56,9 +50,9 @@ test('an incoming message is a chat message: sender rail and glyph, `Sender → 
 test('a broadcast is addressed to all and tagged; an interrupt says so', () => {
   const b = window('[Broadcast from logox · Freeze]\nNo more edits to the shell.', {source: 'logox'});
   const header = b.rows().find(row => row.messageId === b.id)!;
-  assert.equal((header.displayText ?? header.text).trimEnd(), 'Logox → all · broadcast · Freeze');
+  assert.equal((header.displayText ?? header.text).trimEnd(), 'Logox · broadcast · Freeze');
   const i = window('[Message from logox · Switch]\nUse the new palette.', {source: 'logox', inputKind: 'collaboration_interrupt'});
-  assert.equal((i.rows().find(row => row.messageId === i.id)!.displayText ?? '').trimEnd(), `Logox → ${peerLabel('kalon')} · interrupt · Switch`);
+  assert.equal((i.rows().find(row => row.messageId === i.id)!.displayText ?? '').trimEnd(), 'Logox · interrupt · Switch');
 });
 
 test('a long message folds to 12 rows with `… N more lines`; the fold shows it all and `… show less` closes it again', () => {

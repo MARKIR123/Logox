@@ -38,13 +38,6 @@ export function parsePeerMessage(text: string): PeerMessage {
   };
 }
 
-/** The label a header shows for an actor id: `⊞ Techne`; `all` stays `all`; an unknown id is shown as written. */
-export function peerLabel(id: string, roles: ActorStyles = cast): string {
-  if (id === 'all') return 'all';
-  const style = ownerStyle(id, roles);
-  return style ? `${style.symbol} ${style.name}` : id || 'actor';
-}
-
 export interface PeerBlock {
   /** Message id: the header row's `messageId`; body rows use `<id>-body`. */
   readonly id: string;
@@ -61,7 +54,8 @@ export interface PeerBlock {
 }
 
 /**
- * A peer message drawn like a speaker's turn: the sender's glyph and colour on the rail, `Sender → ⊞ Recipient · tags · summary`
+ * A peer message drawn like a speaker's turn: the sender's glyph and colour on the rail, `Sender · tags · summary`
+ * (no recipient: the window it is shown in is the recipient's; a broadcast carries the `broadcast` tag)
  * as the header, then the Markdown body capped at 12 rows with the shared `… N more lines` expander (fold `<id>-more`; the header toggles it too).
  */
 export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block: PeerBlock): void {
@@ -71,8 +65,6 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const frame: FrameWrap = block.frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
   const pieces: SceneSegment[] = [
     {text: style?.name ?? block.from, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0},
-    {text: ' → ', color: palette.muted},
-    {text: peerLabel(block.to, roles), color: block.to === 'all' ? palette.muted : ownerColor(block.to, roles), bold: block.to !== 'all'},
   ];
   for (const text of [...block.tags, ...(block.summary ? [clipLine(block.summary.replace(/\s+/g, ' '), Math.max(8, frame.innerWidth - 24))] : [])]) {
     pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text, color: palette.muted});
