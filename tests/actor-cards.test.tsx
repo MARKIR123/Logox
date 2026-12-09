@@ -165,7 +165,7 @@ test('Actor 卡片主副标题联动：运行中渲染 Main Title · SubTitle，
   // The person typing to the actor while it works speaks in the card as the user.
   store.message('s', 'techne', 'user', 'Please also cover the roster tests.', {activityId: 'a-title', source: 'steered', inputKind: 'human'});
   const withHuman = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {'a-title': true}, null);
-  assert.ok(withHuman.some(row => row.railGlyph === '❯'), 'a user header row with the user glyph');
+  assert.ok(withHuman.some(row => row.railGlyph !== '❯' && (row.segments ?? []).some(segment => segment.text.startsWith('❯'))), 'the user glyph sits inside the card frame, not in the timeline gutter');
   assert.match(withHuman.map(row => row.text).join('\n'), /Please also cover the roster tests\./);
 
   store.activities.update('s', 'a-title', {

@@ -1,6 +1,7 @@
 import {cast} from '../../actors/ensemble.js';
 import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
+import {quietRail} from '../appearance/colors.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {patchRow, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
 import {expanderId, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
@@ -79,7 +80,15 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const roles = block.roles ?? cast;
   const style = block.speaker ? {name: block.speaker.name, symbol: block.speaker.glyph} : ownerStyle(block.from, roles);
   const color = block.speaker?.color ?? ownerColor(block.from, roles);
-  const frame: FrameWrap = block.frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
+  const outer: FrameWrap = block.frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
+  // Inside a card (a nested frame) the row gutter belongs to the timeline around the card, so the message draws its own rail within the frame:
+  // the sender glyph on the header row, a sender-coloured bar beside the body. At top level (the recipient's own window) the gutter rail is the message's.
+  const nested = Boolean(block.frame?.nested) && outer.innerWidth > 4;
+  const inset = (text: string, segmentColor: string): FrameWrap => ({...outer, leftSegments: [...outer.leftSegments, {text, color: segmentColor, ...(outer.bg ? {bg: outer.bg} : {})}],
+    leftCols: outer.leftCols + 2, innerWidth: outer.innerWidth - 2});
+  const glyph = style?.symbol ?? '◇';
+  const headerFrame = nested ? inset(stringWidth(glyph) >= 2 ? glyph : glyph + ' ', color) : outer;
+  const frame = nested ? inset('│ ', quietRail(color)) : outer;
   const pieces: SceneSegment[] = [
     {text: style?.name ?? block.from, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0},
   ];
@@ -87,9 +96,9 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
     pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text, color: palette.muted});
   }
   const headerAt = builder.rows.length;
-  builder.pushFramedLine(block.id, color, pieces, frame);
+  builder.pushFramedLine(block.id, color, pieces, headerFrame);
   const headerEnd = builder.rows.length;
-  builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: style?.symbol ?? '◇'});
+  if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
 
   const collapsible = pushPeerBody(builder, {id: block.id, body: block.body, expanded: block.expanded, color, frame, collapsedLines: block.collapsedLines});
   if (!collapsible) return;

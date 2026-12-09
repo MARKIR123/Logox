@@ -79,3 +79,16 @@ test('a short message has no expander and no header action', () => {
   assert.equal(rows.some(row => row.messageId === f.id + '-more'), false);
   assert.equal(rows.find(row => row.messageId === f.id)!.action, undefined);
 });
+
+test('inside a card (nested frame) a peer message draws its own rail: sender glyph before the header, a bar beside the body, the outer gutter untouched', async () => {
+  const {createBuilder} = await import('../src/tui/timeline/scene.js');
+  const {pushPeerMessage} = await import('../src/tui/timeline/peer-message.js');
+  const builder = createBuilder(80, null, cast);
+  const frame = {leftSegments: [{text: '│ ', color: '#888888'}], rightSegments: [], leftCols: 2, rightCols: 0, innerWidth: 70, nested: true};
+  pushPeerMessage(builder, {id: 'm1', from: 'techne', tags: [], summary: 'Rig contract', body: 'line one\nline two', expanded: false, frame, roles: cast});
+  const [header, ...body] = builder.rows;
+  const glyph = cast.techne!.symbol;
+  assert.equal(header!.railGlyph, undefined, 'the timeline gutter keeps the card rail');
+  assert.ok(header!.segments!.map(segment => segment.text).join('').includes(glyph + (glyph.length > 1 ? '' : '')), 'sender glyph sits inside the frame');
+  assert.ok(body.length >= 2 && body.every(row => (row.segments ?? []).some(segment => segment.text === '│ ' && segment.color !== '#888888')), 'body rows carry the sender bar');
+});
