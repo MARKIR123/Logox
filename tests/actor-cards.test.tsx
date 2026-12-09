@@ -40,23 +40,23 @@ test('Actor 完成卡片复用运行时摘要，收起显示标题、展开保�
   assert.throws(() => store.activities.update('s', 'a', {summary: {...summary, title: '不能改终态'}}), /finished activity/);
 });
 
-test('Actor 失败原因在两个窗口直接显示，完整报告仍折叠在 Director 的任务卡内，自己的窗口没有任务卡', () => {
+test('Actor 失败：Director 的任务卡只显示标题与状态，原因与报告折叠在卡内；自己的窗口没有任务卡，原因直接显示一次', () => {
   const store = task();
   const reason = '模型流连接中断：连接被关闭（UND_ERR_SOCKET）';
   store.activities.update('s', 'a', {status: 'failed', stage: '执行失败', detail: '失败原因：' + reason + '\n完整故障详情',
     summary: {title: '执行失败，需继续处理', report: '已经完成的工作报告', source: 'local'}});
-  for (const view of ['logox', 'techne']) {
-    const rows = buildStageRows(store.getSnapshot(), 's', view, 100, {a: false}, null);
-    assert.ok(rows.some(row => row.messageId === 'a' && row.text.includes('执行失败，需继续处理') && row.text.includes('Failed')));
-    assert.ok(!rows.some(row => row.messageId === 'a' && row.text.includes(reason)), 'folded header keeps title + status only');
-    assert.ok(!rows.some(row => /完整故障详情|已经完成的工作报告/.test(row.text)));
-    const opened = buildStageRows(store.getSnapshot(), 's', view, 100, {a: true}, null).map(row => row.text).join('\n');
-    assert.match(opened, new RegExp(reason.replace(/[()]/g, '\\$&')));
-    assert.match(opened, /完整故障详情/);
-    // The actor's own window has no task card, so only the Director window carries the report.
-    assert.equal(/已经完成的工作报告/.test(opened), view === 'logox');
-    assert.equal(rows.some(row => row.action?.kind === 'actor_summary'), view === 'logox');
-  }
+  const director = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {a: false}, null);
+  assert.ok(director.some(row => row.messageId === 'a' && row.text.includes('执行失败，需继续处理') && row.text.includes('Failed')));
+  assert.ok(!director.some(row => row.messageId === 'a' && row.text.includes(reason)), 'folded header keeps title + status only');
+  assert.ok(!director.some(row => /完整故障详情|已经完成的工作报告/.test(row.text)));
+  const opened = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {a: true}, null).map(row => row.text).join('\n');
+  assert.ok(opened.includes(reason));
+  assert.match(opened, /完整故障详情/);
+  assert.match(opened, /已经完成的工作报告/);
+  const own = buildStageRows(store.getSnapshot(), 's', 'techne', 100, {}, null);
+  assert.ok(!own.some(row => row.action?.kind === 'actor_summary'), 'the own window has no task card');
+  assert.equal(own.filter(row => row.text.includes(reason)).length, 1, 'the reason shows once');
+  assert.ok(!own.some(row => /已经完成的工作报告/.test(row.text)));
 });
 
 test('动态角色真实 Ink：自定义身份与卡片、独立草稿、切换和发送来源', async () => {
