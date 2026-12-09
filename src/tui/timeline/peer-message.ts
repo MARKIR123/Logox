@@ -110,6 +110,19 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
 }
 
 /**
+ * The actor's own speaker header when it resumes after an incoming block (`pushPeerMessage`): in its own window the round's turn header (`pushTurnHeader`),
+ * inside a card the nested form of a peer header (glyph in the rail slot, bold name). The caller decides when one is due.
+ */
+export function pushSpeakerHeader(builder: ReturnType<typeof createBuilder>, block: {id: string; who: string; frame?: FrameWrap | undefined; roles?: ActorStyles | undefined}): void {
+  if (!block.frame?.nested || block.frame.innerWidth <= 4) {builder.pushTurnHeader(block.id, block.who); return;}
+  const roles = block.roles ?? cast, style = ownerStyle(block.who, roles), color = ownerColor(block.who, roles), glyph = style?.symbol ?? '◇';
+  const outer = block.frame;
+  const frame: FrameWrap = {...outer, leftSegments: [...outer.leftSegments, {text: stringWidth(glyph) >= 2 ? glyph : glyph + ' ', color, ...(outer.bg ? {bg: outer.bg} : {})}],
+    leftCols: outer.leftCols + 2, innerWidth: outer.innerWidth - 2};
+  builder.pushFramedLine(block.id, color, [{text: style?.name ?? block.who, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0}], frame);
+}
+
+/**
  * The body of a peer message (`pushPeerMessage`) and of an expanded row of the pending list: Markdown capped at `collapsedLines` rows (default 12) with the shared
  * `… N more lines` expander (fold `<id>-more`). Returns whether the body is longer than the cap, so the caller can make its header toggle the fold too.
  */

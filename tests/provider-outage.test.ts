@@ -62,10 +62,10 @@ test('failure cards show the diagnostic lines when expanded and never repeat the
   store.message('s', 'logox', 'user', 'Process pending events', {activityId: 'w', inputKind: 'actor'});
   const text = (open: boolean) => buildStageRows(store.getSnapshot(), 's', 'logox', 99, {a: open, w: open}, null).map(row => row.text).join('\n');
   const closed = text(false), expanded = text(true);
-  assert.equal(closed.split('Failed').length - 1, 1, 'one failed card only; the wake is hidden');
-  assert.ok(closed.includes('Check') && !closed.includes('Model service temporarily unavailable'), 'folded actor header keeps title + status only');
+  assert.equal(closed.split('Failed').length - 1, 2, 'one failed card only (its status and its `⎿ Failed` result row); the wake is hidden');
+  assert.ok(closed.includes('Check') && !closed.includes('HTTP 503') && !closed.includes('upstream overloaded'), 'folded actor card keeps title + status and a one-line reason only');
   assert.ok(!closed.includes('HTTP 503'));
-  assert.equal(expanded.split('Model service temporarily unavailable').length - 1, 1, 'the failure reason appears once inside the expanded card');
+  assert.equal(expanded.split(/\r?\n/).filter(line => line.includes('Model service temporarily unavailable') && !line.includes('⎿')).length, 1, 'the failure reason appears once inside the expanded card body (the `⎿ Failed` row is the card result)');
   assert.match(expanded, /antigravity · gemini · HTTP 503 · 4 attempts/); assert.match(expanded, /upstream overloaded/);
   assert.equal(isOutageWake(store.getSnapshot().activities.find(item => item.activityId === 'w')!), true);
 });

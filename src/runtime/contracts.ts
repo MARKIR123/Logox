@@ -227,6 +227,8 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   retry: z.strictObject({attempt: z.number().int().positive(), max: z.number().int().nonnegative(), reason: z.string(),
     waitMs: z.number().nonnegative().optional(), provider: z.string().optional(), model: z.string().optional(), partialChars: z.number().int().nonnegative().optional(),
     startedAt: z.number().optional(), endedAt: z.number().optional()}).optional(),
+  /** The `auto` approval model decided this call (`src/permissions/guard.ts`); rule decisions and the human's answers leave it unset. Drawn as a `⎿ Auto-approved · <reason>` row under the tool row. */
+  auto: z.strictObject({decision: z.enum(['approved', 'denied']), reason: z.string().max(1000)}).optional(),
   stage: stepStageSchema.optional(), disposition: z.enum(['denied', 'error', 'skipped', 'timeout']).optional(), note: z.string().max(1000).optional(),
   /** Full plan outline after a Plan call, for the expanded timeline card while the model receives compact text. */
   planOutline: z.string().optional(),

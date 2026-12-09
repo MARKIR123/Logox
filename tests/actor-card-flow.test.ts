@@ -32,7 +32,7 @@ test('a report with no delivering message closes the card after the transcript',
 test('every row of an actor card hangs off the same col-0 rail', () => {
   const rows = card('Done.', 'model', ['⏵ Building the page\nFirst.', '⏵ Checking the page', 'Done.']);
   const own = rows.filter(row => row.messageId !== 'a');
-  const body = own.filter(row => /First.|Done./.test(row.text));
+  const body = own.filter(row => /First.|Done./.test(row.text) && !row.messageId.endsWith('-result'));
   assert.equal(body.length, 2, 'First. and Done. draw as prose');
   const headings = own.filter(row => row.messageId.endsWith('-stage'));
   assert.deepEqual(headings.map(row => row.text.trim()), ['Building the page', 'Checking the page'], 'each written status line is a heading row of the card');

@@ -1,6 +1,8 @@
 import {isDirector} from '../../../runtime/director-id.js';
 import type {Activity, Message} from '../../../runtime/contracts.js';
 import {messageToolCall} from '../../../tui/timeline/tool-ui.js';
+import {inputKind} from '../../../runtime/provenance.js';
+import {parsePeerMessage} from '../../../tui/timeline/peer-message.js';
 import {callArgs} from '../../ui-format.js';
 
 /** What a SendMessage card knows about the conversation it belongs to. */
@@ -10,6 +12,8 @@ export interface SendPairing {
   /** For an ask: the reply that closed it. */
   readonly answer?: string;
   readonly answered?: boolean;
+  /** For an answered ask: who replied and what, drawn under the ask as a corner block. `incomingId`: the asker's incoming message carrying that reply, which the asker's view then leaves out (it lives under the ask). */
+  readonly reply?: {readonly from: string; readonly text: string; readonly incomingId?: string};
   /** For an unanswered ask: its sender's activity is over and the recipient has nothing running, so no reply is coming. */
   readonly ended?: boolean;
   readonly withdrawn?: boolean;
@@ -54,6 +58,25 @@ export function hiddenFromView(message: Message, view: string): boolean {
  */
 export function pairSendMessages(messages: readonly Message[], activities: readonly Pick<Activity, 'sessionId' | 'activityId' | 'ownerId' | 'status'>[] = []): ReadonlyMap<string, SendPairing> {
   const pairs = new Map<string, SendPairing>();
+  // Incoming peer messages by recipient: a reply's delivered copy is matched to it by sender and body, once each.
+  const incoming = new Map<string, Message[]>();
+  for (const message of messages) {
+    const kind = message.role === 'user' ? inputKind(message) : undefined;
+    if (kind !== 'collaboration' && kind !== 'collaboration_interrupt') continue;
+    const list = incoming.get(message.ownerId) ?? [];
+    list.push(message); incoming.set(message.ownerId, list);
+  }
+  const claimed = new Set<string>();
+  const deliveredCopy = (asker: string, sender: string, text: string): string | undefined => {
+    const wanted = text.trim();
+    const found = incoming.get(asker)?.find(message => {
+      if (claimed.has(message.id) || message.text.startsWith('[Event ')) return false;
+      const peer = parsePeerMessage(message.text);
+      return (peer.from ?? message.source?.toLowerCase()) === sender.toLowerCase() && peer.body.trim() === wanted;
+    });
+    if (found) claimed.add(found.id);
+    return found?.id;
+  };
   const open: {id: string; activityId: string | undefined; from: string; to: string; text: string}[] = [];
   for (const message of messages) {
     if (!isSend(message) || failed(message)) continue;
@@ -70,8 +93,10 @@ export function pairSendMessages(messages: readonly Message[], activities: reado
     if (facts.type === 'reply') {
       if (owed.length) {
         pairs.set(message.id, {question: owed.at(-1)!.text});
+        const incomingId = deliveredCopy(owed[0]!.from, facts.sender, facts.text);
+        const reply = {from: facts.sender, text: facts.text, ...(incomingId ? {incomingId} : {})};
         for (const ask of owed) {
-          pairs.set(ask.id, {...pairs.get(ask.id), answered: true, answer: facts.text});
+          pairs.set(ask.id, {...pairs.get(ask.id), answered: true, answer: facts.text, reply});
           open.splice(open.indexOf(ask), 1);
         }
       }

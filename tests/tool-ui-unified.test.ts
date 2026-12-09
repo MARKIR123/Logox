@@ -191,7 +191,9 @@ test('SendMessage: an ask shows `ask · awaiting reply` and `Q`; once answered t
   rows = f.view('techne', {[ask]: true});
   header = rows.find(row => row.messageId === ask)!;
   assert.match(rowText(header), /· ask · answered/);
-  assert.deepEqual(texts(rows).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim()), ['Q  Is the art ready?', 'A  Yes, ready at assets/art.png']);
+  // The answer is no `A` row any more: it hangs under the ask as a corner block (`tests/corner-rows.test.ts`).
+  assert.deepEqual(texts(rows).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim()), ['Q  Is the art ready?']);
+  assert.ok(texts(rows).some(row => /^\s+⎿ ✧ Kalon · reply/.test(row)));
 });
 
 test('SendMessage: the replier\'s card shows the original question before its own answer; a follow-up ask is labelled `ask`', () => {

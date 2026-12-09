@@ -134,6 +134,12 @@ export class Steps {
     this.stepsCache.set(id, updated);
     this.store.updateMessage(id, {step: updated});
   }
+  /** Records that the `auto` approval model decided this call; the step keeps it through `finish` and the ledger. */
+  autoReview(id: string, auto: NonNullable<Step['auto']>): void {
+    const updated = {...this.get(id), auto};
+    this.stepsCache.set(id, updated);
+    this.store.updateMessage(id, {step: updated});
+  }
   finish(id: string, state: 'completed' | 'failed' | 'cancelled', text?: string, disposition?: Step['disposition'], planOutline?: string): Step {
     const previous = this.get(id), {runningSince: _, waiting: __, drafting: ___, interrupted: ____, briefCheck: _____, ...rest} = previous;
     const step: Step = {...rest, state, elapsedMs: stepElapsed(previous, this.now()), ...(disposition ? {disposition} : {}), ...(planOutline ? {planOutline} : {})};

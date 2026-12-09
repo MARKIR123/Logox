@@ -38,7 +38,7 @@ test('tool-owned titles retain intention and relevant arguments', async () => {
   const title = (name: string, args: unknown) => getToolUI(name).title({id: 'x', name, arguments: JSON.stringify(args)});
   assert.equal(title('Read', {path: 'src/app.ts', description: 'Inspect source'}), 'Read · Inspect source (src/app.ts)');
   assert.equal(title('Shell', {command: 'npm test'}), 'Shell npm test');
-  assert.equal(title('SendMessage', {to: 'techne', summary: 'Check cancellation'}), 'SendMessage to ⊞ Techne');
+  assert.equal(title('SendMessage', {to: 'techne', summary: 'Check cancellation'}), 'SendMessage to ⊞ Techne · Check cancellation');
   assert.equal(title('Actor', {actor: 'techne', description: 'Fix cleanup'}), 'Actor · Fix cleanup (techne)');
   assert.equal(title('Actor', {tasks: [{ownerId: 'kalon', goal: 'Polish skyline'}]}), 'Actor · kalon (Polish skyline)');
   assert.equal(title('Grep', {pattern: 'needle', path: 'src'}), 'Grep needle');
@@ -368,8 +368,8 @@ test('SendMessage card formats as SendMessage to <actor> · description · queue
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 90, {}, null);
   const row = rows.find(r => r.messageId === successId);
   assert.ok(row);
-  // Full text contains SendMessage to ✧ Kalon · Polish skyline · queued
-  assert.ok(row.text.includes('SendMessage to ✧ Kalon · inform'));
+  // The title carries the sender's summary, then the type tag.
+  assert.ok(row.text.includes('SendMessage to ✧ Kalon · Polish skyline · inform'));
   // Icon is gray for success
   assert.equal(row.segments?.find(s => s.selectionKey === successId + ':icon')?.color, '#969EB0');
   // Actor name kalon is rendered with kalon color (#e8a8dc) and bold

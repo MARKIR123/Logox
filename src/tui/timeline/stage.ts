@@ -16,6 +16,7 @@ import {expanderId, isCancellableStep, pushExpander, TOOL_BODY_LINES} from './to
 import {expandedTint, faintColor, windowAccent} from '../appearance/colors.js';
 import wrapAnsi from 'wrap-ansi';
 import {getToolUI, isVisibleToolMessage} from '../../tools/ui-registry.js';
+import {resultParts} from '../../tools/orchestration/ActorTool/UI.js';
 import {hiddenFromView, pairSendMessages} from '../../tools/coordination/SendMessageTool/pairing.js';
 import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
@@ -29,7 +30,8 @@ import {themeRevision} from '../../config/theme-palette.js';
 import {imageRevision} from '../terminal/image-source.js';
 import {imageFoldId, pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
-import {parsePeerMessage, peerTags, pushPeerMessage, REPORT_COLLAPSED_LINES, type PeerMessage} from './peer-message.js';
+import {pushCornerText} from './corner-row.js';
+import {parsePeerMessage, peerTags, pushPeerMessage, pushSpeakerHeader, REPORT_COLLAPSED_LINES, type PeerMessage} from './peer-message.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
@@ -213,6 +215,8 @@ interface StageProjection {
   readonly grouped: ReadonlyMap<string, readonly Message[]>;
   readonly thinking: ReadonlyMap<string, ThinkingRequest>;
   readonly pairs: ReturnType<typeof pairSendMessages>;
+  /** Incoming reply messages drawn under their ask card instead of as chat blocks. */
+  readonly underAsk: ReadonlySet<string>;
   readonly retryNotices: ReadonlyMap<string, Message>;
   readonly retryBurstAt: ReadonlyMap<string, RetryBurst>;
   readonly droppedPartials: ReadonlyMap<string, readonly Message[]>;
@@ -395,6 +399,12 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   }
   // Asks and their replies are matched over the whole session: a reply in one actor's window needs the question from another's.
   const pairs = pairSendMessages(sessionMessages, sessionActivityList);
+  // A reply that hangs under its ask card (`SendMessageTool/UI.ts`) is not drawn again as a peer chat block; with the ask card absent from this view it stays one.
+  const underAsk = new Set<string>();
+  {
+    const shown = new Set(messages.map(message => message.id));
+    for (const [askId, pair] of pairs) if (pair.reply?.incomingId && shown.has(askId)) underAsk.add(pair.reply.incomingId);
+  }
   // Runs of collapsible calls (Read/Grep/Glob/Shell/browser reads) fold into one group row.
   // An actor card draws once, at its activity's first message, so only that message splits a run; later ones draw nothing here.
   const groupAt = new Map<string, ToolGroup>();
@@ -533,7 +543,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       }
     }
   }
-  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -692,7 +702,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const projection = messageProjection(snapshot, sessionId, view);
-  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed} = projection;
+  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
   const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + liveCardState(messages);
   const thinkingDisplay = ui.thinkingDisplay;
@@ -821,7 +831,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const synopsisId = synopsisFoldId(message.id);
     const isCardOpen = Boolean((message.kind || systemError || outputRun) && open(message.id));
     const pair = pairs.get(message.id);
-    const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}` : '';
+    const replyId = message.id + '-reply', replyKey = pair?.reply ? `${pair.reply.from}:${open(expanderId(replyId)) ? 1 : 0}${hovered === expanderId(replyId) ? 1 : 0}` : '';
+    const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}:${replyKey}` : '';
     const stopKey = stoppable ? `${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}` : '';
     const synOpen = message.role === 'assistant' && open(synopsisId);
     const key = `${rev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}`;
@@ -887,6 +898,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         (ui.render ?? renderDefaultTool)({builder: chunk, message, ...(call ? {call} : {}),
           ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail, ownerSymbol: isDirector(message.ownerId) ? '◈' : roles[message.ownerId]?.symbol ?? '◇',
           ...(stoppable ? {stop} : {}), ...(pairs.has(message.id) ? {pairing: pairs.get(message.id)!} : {})});
+        // The `auto` approval model decided this call: one dim corner row says so under the tool row (rule and human decisions leave no mark).
+        if (message.step?.auto) pushCornerText(chunk, message.id + '-auto', [message.step.auto.decision === 'approved' ? 'Auto-approved' : 'Auto-denied', message.step.auto.reason], frame);
       } else if (message.kind) chunk.pushOrdinaryCard({id: message.id, ownerId: message.ownerId, kind: 'Thinking',
         title: message.step?.title ?? 'Thinking', bodyLines: [compactParagraphs(message.text)],
         ...(message.step ? {step: message.step} : {}),
@@ -1377,7 +1390,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const needsGoal = openCard || open(activity.activityId + '-task-detail');
     return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
-      messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking,
+      messages: (staged.get(activity.activityId) ?? []).filter(message => !underAsk.has(message.id)), pending: pendingList, renderThinking,
       thinking, originalPrompt: needsGoal ? actorGoal(activity) : '', renderMessage: body, renderInteraction: interaction};
   };
   const emittedFooters = new Set<string>(activeCheckpoint?.emittedFooters);
@@ -1488,8 +1501,20 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     headerSlots.push({insertAt: r.insertAt, rows: chunk.rows});
     emitRoundFooter(r);
   };
+  /** The actor whose speaker header is due before its next row: set when an incoming block (a peer message, the person's steered words) ends in its own window; a new round opens with its header anyway. */
+  let speakerDue: string | undefined;
+  const speaking = (message: Message, draw: () => void): void => {
+    if (!speakerDue || speakerDue !== message.ownerId) {draw(); return;}
+    const at = builder.rows.length;
+    if (gapBefore(false)) builder.pushBlank(viewColor);
+    pushSpeakerHeader(builder, {id: message.id + '-speaker', who: message.ownerId, roles});
+    const after = builder.rows.length;
+    draw();
+    if (builder.rows.length === after) builder.rows.length = at; else speakerDue = undefined;
+  };
   const ensureRound = (who: string, message: Message): Round => {
     if (round?.who === who) return round;
+    speakerDue = undefined;
     flushRound();
     builder.pushBlank(); // between rounds: no rail, no speaker owns it
     round = {who, id: message.id, firstMessage: message, insertAt: builder.rows.length, since: lastUserTime ?? message.time ?? Date.now(), thinking: [], messages: [], actors: new Map()};
@@ -1544,6 +1569,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     // A wake batch (`[Event ...]` headers) is peer or Director traffic, never the human's, whatever kind the batch was stored under.
     const wake = message.role === 'user' && (source === 'actor' || source === 'collaboration') && message.text.startsWith('[Event ');
     const collaboration = source === 'collaboration' || source === 'collaboration_interrupt' || wake;
+    if (underAsk.has(message.id) && !(isDirector(view) && actor)) {
+      if (activity && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
+      continue;
+    }
     const humanLike = message.role === 'user' && !collaboration && !(isDirector(view) && actor);
     const systemLike = !message.kind && (message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system')));
     if (!humanLike && !systemLike) {
@@ -1560,7 +1589,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (editAbsorbed.has(message.id)) continue;
     if ((!actor || !isDirector(view)) && (absorbed.has(message.id) || groupAt.has(message.id))) {
       const group = groupAt.get(message.id);
-      if (group) {
+      if (group) speaking(message, () => {
         const rail = resolveRailColor(viewColor, 'surface', false);
         const groupOpen = open(group.id);
         if (!group.running && !groupOpen) {
@@ -1582,7 +1611,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           pushToolGroupCard(builder, group, {ownerId: message.ownerId, open: groupOpen, railColor: rail, verbs: roles[message.ownerId]?.activityVerbs,
             renderChild: (child, inner) => body(child, inner)});
         }
-      }
+      });
       if (activity && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
       continue;
     }
@@ -1636,7 +1665,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const stop = primaryDetail.stop;
         const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
         const live = primaryDetail.live;
-        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}`;
+        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${['completed', 'failed', 'cancelled'].includes(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}`;
         let layouts = actorCardLayouts.get(primary);
         if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
         let rows = layouts.get(key);
@@ -1669,10 +1698,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
             summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles, ...(peer.report ? {collapsedLines: REPORT_COLLAPSED_LINES} : {}),
           });
         });
+        if (!isDirector(view)) speakerDue = view;
         continue;
       }
       // A steered message arrived inside a running round: it stays a row of that round instead of closing it.
       const steered = source === 'human' && message.source === 'steered';
+      speakerDue = steered && !isDirector(view) ? view : undefined;
       if (!steered) {
         flushRound();
         if (prefixSettled && msgIndex > startIdx && pending.length === 0 && groupedOutages.length === 0 && controlsEmpty) {
@@ -1734,7 +1765,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
         }
       }
-      body(message);
+      speaking(message, () => body(message));
     }
     if (activity && (!actor || !isDirector(view)) && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
   }

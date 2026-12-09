@@ -632,7 +632,7 @@ export class Tools {
       for (const id of released) await this.shelf.close(sessionId, id);
       if (!plan.jobs.length) return {text: [`Released ${released.join(', ') || 'nothing'}.`, note].filter(Boolean).join('\n'), isError: false};
       const name = (environment.actorName?.(ownerId) ?? ownerId.charAt(0).toUpperCase() + ownerId.slice(1));
-      const {startTool: _principalStep, reportSwarm, parentTurn: _parentTurn, ...principal} = context;
+      const {startTool: _principalStep, reportSwarm, parentTurn: _parentTurn, autoReviewed: _autoReviewed, ...principal} = context;
       const parallel = args.parallel ?? plan.parallel ?? environment.maxParallel?.() ?? AUTOMA_DEFAULT_PARALLEL;
       // The ids were previewed above; taking them is synchronous, so they are the ones the model was told.
       const fresh = this.shelf.reserve(sessionId, ownerId, plan.jobs.filter(job => !job.job.continue).length, true);
@@ -726,7 +726,7 @@ export class Tools {
     const environment = this.automaFor(context.sessionId);
     if (!environment) return {status: 'failed', reason: 'no model provider is configured'};
     const {sessionId, ownerId, activityId} = context;
-    const {startTool: _step, reportSwarm: _swarm, reportBriefCheck, ...principal} = context;
+    const {startTool: _step, reportSwarm: _swarm, reportBriefCheck, autoReviewed: _autoReviewed, ...principal} = context;
     const grant: JobGrant = {writes: [], exclusive: [], tools: BRIEF_CHECK_TOOLS, confineToRoot: true};
     const shelf = new WorkerShelf();
     const startedAt = Date.now();

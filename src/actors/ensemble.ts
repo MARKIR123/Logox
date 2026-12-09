@@ -73,6 +73,8 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   onRepeatLimit?(reason: string): void;
   startTool?(): void;
   reportSwarm?(swarm: AutomaSwarm): void;
+  /** The `auto` approval model decided the running call (set by the kernel per call; absent in a worker's context). */
+  autoReviewed?(verdict: {readonly decision: 'approved' | 'denied'; readonly reason: string}): void;
   reportBriefCheck?(status: Step['briefCheck']): void;
   wait?(reason: string): () => void;
   drainInbox?(): readonly ModelMessage[] | Promise<readonly ModelMessage[]>;

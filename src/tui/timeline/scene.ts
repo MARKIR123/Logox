@@ -903,6 +903,8 @@ export function appendActorCard(
     /** `frame` is the nested inline timeline frame (depth + 1, with its non-copyable 2-col owner gutter produced by the component). */
     renderBody(frame: FrameWrap, actorColor: string, bodyAction: SceneAction, outer: FrameWrap): void;
     renderQueue?(inlineFrame: FrameWrap): void;
+    /** The last row(s) of the card, folded or open (the `⎿ Done · …` result row of an ended actor card). */
+    renderFooter?(inlineFrame: FrameWrap): void;
   },
 ) {
   const roles: ActorStyles = opts.roles ?? cast;
@@ -968,6 +970,7 @@ export function appendActorCard(
   if (opts.open) {
     opts.renderBody(inlineFrame, ownerClr, action, headFrame);
   }
+  opts.renderFooter?.(inlineFrame);
   const queueStart = builder.rows.length;
   opts.renderQueue?.(inlineFrame);
   const hitStart = builder.baseGutterCols + baseFrame.leftCols;

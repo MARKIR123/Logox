@@ -139,7 +139,7 @@ export class PermissionGuard {
           continue;
         }
         reason = verdict.reason; source = 'model';
-        if (verdict.decision === 'allow') {this.record(context, target, 'allow', source, reason); return {allowed: true};}
+        if (verdict.decision === 'allow') {this.record(context, target, 'allow', source, reason); context.autoReviewed?.({decision: 'approved', reason}); return {allowed: true};}
       }
       const suggestion = suggestRule(target, this.engine.dangerOf(target));
       const prompt = {kind: 'permission' as const, title: (context.via ? context.via.label + ': allow ' : 'Allow ') + target.tool + '?', tool: target.tool, arguments: args, reason,
