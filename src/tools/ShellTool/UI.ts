@@ -63,7 +63,7 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
     lines.push({prose: row, color: isErr ? palette.error : palette.muted});
   }
   // The headline is the first error row that says something: a bare token is a console-wrapped path, and a Python traceback ends with its exception.
-  const firstErrorLine = (rows.some(row => /^Traceback \(most recent call last\)/.test(row)) ? errorRows.at(-1) : errorRows.find(row => /\s/.test(row)) ?? errorRows[0]) ?? '';
+  const firstErrorLine = (rows.some(row => /^(?:Traceback \(most recent call last\)|\s*File ")/.test(row)) ? errorRows.at(-1) : errorRows.find(row => /\s/.test(row)) ?? errorRows[0]) ?? '';
   const code = exit ? Number(exit[1]) : undefined;
   if (stopped) return {
     summary: [summaryPiece('Stopped by ' + stopped[1], 'muted')],

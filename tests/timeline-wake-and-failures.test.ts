@@ -108,5 +108,7 @@ test('a Shell failure header shows Exit N and the first meaningful error line, n
   const wrapped = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\nC:\\Temp\\logox-scratchpad\\h\\s\\techne\\pix\ndiff.ps1 : method call failed', 'failed');
   assert.match(wrapped.rows({[wrapped.id]: false}, null, 160).map(rowText).find(line => line.includes('Exit 1'))!, /Exit 1 · diff\.ps1 : method call failed/);
   const python = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\nTraceback (most recent call last):\n  File "<string>", line 1, in <module>\nNameError: name x is not defined', 'failed');
+  const syntax = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\n  File "<string>", line 1\n    import io,re; s=1 x\n                        ^\nSyntaxError: invalid syntax', 'failed');
+  assert.match(syntax.rows({[syntax.id]: false}, null, 160).map(rowText).find(line => line.includes('Exit 1'))!, /Exit 1 · SyntaxError: invalid syntax/);
   assert.match(python.rows({[python.id]: false}, null, 160).map(rowText).find(line => line.includes('Exit 1'))!, /Exit 1 · NameError: name x is not defined/);
 });
