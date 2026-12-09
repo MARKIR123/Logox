@@ -36,7 +36,7 @@ import {globSchema, executeGlob} from './GlobTool/GlobTool.js';
 import {GLOB_DESCRIPTION} from './GlobTool/prompt.js';
 import {grepSchema, executeGrep} from './GrepTool/GrepTool.js';
 import {GREP_DESCRIPTION} from './GrepTool/prompt.js';
-import {shellSchema, executeShell, stoppedBeforeStart} from './ShellTool/ShellTool.js';
+import {shellSchema, executeShell, refusedForegroundSleep, stoppedBeforeStart} from './ShellTool/ShellTool.js';
 import {SHELL_DESCRIPTION, WRITE_EDIT_RUN_RESULT} from './ShellTool/prompt.js';
 import {shellJobSchema, executeShellJob} from './ShellJobTool/ShellJobTool.js';
 import {SHELL_JOB_DESCRIPTION} from './ShellJobTool/prompt.js';
@@ -973,6 +973,8 @@ export class Tools {
       const preparedVersion = name === 'Write' ? await fileVersion(path) : undefined;
       const shellPaths: {original: string; canonical: string}[] = [];
       if (name === 'Shell') {
+        const refusedSleep = refusedForegroundSleep(schemas.Shell.parse(parsed));
+        if (refusedSleep) return refusedSleep;
         for (const word of shellWords(schemas.Shell.parse(parsed).command).words.slice(1)) {
           if (word.startsWith('-') || word.startsWith('$')) continue;
           const original = resolve(this.cwd, word);

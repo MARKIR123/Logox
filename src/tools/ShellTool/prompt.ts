@@ -10,6 +10,10 @@ export const SHELL_DESCRIPTION =
 
 const BACKGROUND_WAIT_ADVICE = SHELL_JOB_SERVICE_ADVICE + ' Do independent work first. Never poll or sleep to wait.';
 
+/** Single-line refusal when a foreground Shell command begins with a sleep longer than the short-script threshold. */
+export const SHELL_SLEEP_REFUSED =
+  'Sleep refused: do not sleep in Shell to wait — dispatched work, asks and background jobs wake you automatically when they finish, so end your reply; for a running process, use ShellJob wait.';
+
 /** Opening of the result when the user pressed Stop on a running command; the partial output follows it. */
 export const SHELL_STOPPED_BY_USER = 'Stopped by user.\nThe user stopped this command while it was running; partial output is below.\nDo not rerun it on your own. Continue with what you have, or ask the user if you need the full run.';
 

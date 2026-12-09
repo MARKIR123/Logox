@@ -16,6 +16,15 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
   const head: ToolLine[] = command.split(/\r?\n/).filter(line => line.trim()).slice(0, 3).map((line, index) =>
     ({segments: [{text: index === 0 ? '$ ' : '  ', color: faintColor()}, {text: line, color: palette.path}]}));
 
+  // Refused foreground sleeps render as one quiet muted row, never a red error card.
+  if (result.trim().startsWith('Sleep refused:')) {
+    return {
+      summary: [summaryPiece('Sleep refused', 'muted')],
+      markColor: palette.muted,
+      quietFault: true,
+      fixed: true,
+    };
+  }
   // Permission denials, collateral batch skips and validation errors use the shared failure anatomy directly.
   if (step?.disposition === 'denied' || step?.disposition === 'skipped') {
     return failureView(result, step);

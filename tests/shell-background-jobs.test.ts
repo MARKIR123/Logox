@@ -6,7 +6,11 @@ import {join} from 'node:path';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Ensemble} from '../src/actors/ensemble.js';
 import {Journal} from '../src/store/journal.js';
-import {executeShell, isSleep, shellSchema} from '../src/tools/ShellTool/ShellTool.js';
+import {executeShell, isSleep, leadingSleepSeconds, shellSchema} from '../src/tools/ShellTool/ShellTool.js';
+import {SHELL_SLEEP_REFUSED} from '../src/tools/ShellTool/prompt.js';
+import {Steps} from '../src/runtime/steps.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {palette} from '../src/tui/appearance/theme.js';
 import {executeShellJob, shellJobSchema} from '../src/tools/ShellJobTool/ShellJobTool.js';
 import {jobEndedNotice, jobStalledNotice, lastLines} from '../src/tools/ShellJobTool/prompt.js';
 import {backgroundTuning, killBackgroundJobs, listBackgroundJobs, looksInteractive, onBackgroundJobEvent, startBackgroundProcess, stopBackgroundJob,
@@ -301,7 +305,7 @@ test('sleep is never auto-backgrounded, 0 disables it, and a shorter timeout sti
     assert.ok(isSleep('sleep 30') && isSleep('  Start-Sleep -Seconds 5') && isSleep('& sleep 1'));
     assert.ok(!isSleep('sleeper.sh') && !isSleep('python train.py') && !isSleep('echo sleep'));
     const metadata = {sessionId: session, activityId: 'a1', ownerId: 'techne'};
-    const sleepCommand = process.platform === 'win32' ? 'Start-Sleep -Seconds 5' : 'sleep 5';
+    const sleepCommand = process.platform === 'win32' ? 'Start-Sleep -Seconds 2' : 'sleep 2';
     await assert.rejects(executeShell(shellSchema.parse({command: sleepCommand, timeout: 0.7}), f.cwd, new AbortController().signal, metadata, 200), /timed out/);
     assert.equal(listBackgroundJobs(session).length, 0, 'no job was created');
 
@@ -360,4 +364,65 @@ test('a user Stop of the activity still kills its jobs, without a notice; other 
     assert.equal(events.length, 0, 'deliberate kills send no notice');
     assert.equal(stopBackgroundJob(other.id, 's-other')?.stopped, true);
   } finally {stop(); await f.cleanup('s-user', 's-other');}
+});
+
+test('foreground sleeps over 2s are refused across forms, short sleeps and background jobs still run, and timeline shows one muted row', {timeout: 30_000}, async () => {
+  const f = await fixture();
+  const session = 's-sleep-refuse';
+  const metadata = {sessionId: session, activityId: 'a1', ownerId: 'logox'};
+  try {
+    // Leading sleep forms over 2s are refused immediately with the concise single-line guidance.
+    for (const command of [
+      'Start-Sleep -Seconds 30',
+      'Start-Sleep -Seconds 30; Get-ChildItem',
+      'Start-Sleep -s 5',
+      'Start-Sleep -Milliseconds 3500',
+      'Start-Sleep 10',
+      'sleep 30',
+      'sleep 5 && ls',
+      'sleep 1m',
+      '& sleep 2.5',
+      'timeout /t 10',
+      'timeout /T 5 /NOBREAK',
+      'timeout.exe /nobreak /t 15 && echo hi',
+    ]) {
+      const res = await executeShell(shellSchema.parse({command}), f.cwd, new AbortController().signal, metadata, 0);
+      assert.equal(res.isError, true, command);
+      assert.equal(res.disposition, 'skipped', command);
+      assert.equal(res.text, SHELL_SLEEP_REFUSED, command);
+      assert.ok(!res.text.includes('\n'), 'single concise line');
+    }
+
+    // Non-sleep commands (including Unix `timeout 30 cmd` without `/t`) are never parsed as sleep.
+    assert.equal(leadingSleepSeconds('timeout 30 echo ok'), undefined);
+    assert.equal(leadingSleepSeconds('echo Start-Sleep -Seconds 30'), undefined);
+    assert.equal(leadingSleepSeconds('sleeper.sh 30'), undefined);
+
+    // Short sleeps (<= 2s) still execute normally in the foreground.
+    const shortCmd = process.platform === 'win32' ? 'Start-Sleep -Milliseconds 100; Write-Output short-ok' : 'sleep 0.1 && echo short-ok';
+    const shortRes = await executeShell(shellSchema.parse({command: shortCmd}), f.cwd, new AbortController().signal, metadata, 0);
+    assert.equal(shortRes.isError, false, shortRes.text);
+    assert.match(shortRes.text, /short-ok/);
+
+    // A sleep inside a background job is unaffected by the foreground sleep refusal.
+    const bgCmd = process.platform === 'win32' ? 'Start-Sleep -Seconds 3; Write-Output bg-ok' : 'sleep 3 && echo bg-ok';
+    const bgRes = await executeShell(shellSchema.parse({command: bgCmd, run_in_background: true}), f.cwd, new AbortController().signal, metadata, 0);
+    assert.equal(bgRes.isError, false, bgRes.text);
+    assert.match(bgRes.text, /Background job /);
+    assert.equal(listBackgroundJobs(session).length, 1);
+
+    // Timeline renders the refused call as a single muted row, never a red error card.
+    const store = new RuntimeStore();
+    store.activities.create({sessionId: session, activityId: 'a1', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: ''});
+    store.message(session, 'user', 'user', 'Go.', {activityId: 'a1', inputKind: 'human'});
+    const steps = new Steps(store, {sessionId: session, activityId: 'a1', ownerId: 'logox'});
+    const callId = steps.tool({id: 'sl1', name: 'Shell', arguments: JSON.stringify({command: 'Start-Sleep -Seconds 30; Get-ChildItem', description: 'Wait for actors'})});
+    steps.start(callId);
+    steps.finish(callId, 'failed', 'Shell\n' + SHELL_SLEEP_REFUSED, 'skipped');
+    const rows = buildStageRows(store.getSnapshot(), session, 'logox', 140, {[callId]: true}, null);
+    const callRows = rows.filter(row => row.messageId === callId || (row.messageId.startsWith(callId + '-') && row.messageId !== callId + '-who'));
+    assert.equal(callRows.length, 1, 'single fixed row even if fold toggled');
+    assert.match((callRows[0]!.displayText ?? callRows[0]!.text), /Sleep refused/);
+    assert.ok(callRows[0]!.segments!.every(s => s.color !== palette.error), 'muted row, zero red error segments');
+  } finally {await f.cleanup(session);}
 });
