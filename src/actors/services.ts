@@ -55,7 +55,7 @@ import {activeEnsembleRoster, directorFacts, hasOpenWork, heldProgress, openWork
 import {ENSEMBLE_RECORD_HEADER, DIRECTOR_COORDINATION_WAKE, DIRECTOR_FAILURE,
   DIRECTOR_RECOVERY_EXHAUSTED, DIRECTOR_RECOVERY_LIFTED, DIRECTOR_EXECUTION_REVIEW, DIRECTOR_STREAM_REVIEW, DIRECTOR_USER_STOP,
   directorPausedTasks, directorResumeAdvice, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
-import {BRIEF_CHECK_ALREADY_CHECKED, BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, AUTO_PLAN_NOTE, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
+import {BRIEF_CHECK_ALREADY_CHECKED, BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, AUTO_PLAN_NOTE, nodesReopenedNote, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
 import {briefCheckNeeded, type BriefChecker, type BriefCheckInput, type BriefCheckOutcome} from '../tools/orchestration/ActorTool/brief-check.js';
 import {actorReadCall, actorResumeBatchState, actorResumeCall, actorResumeContinuation, actorResumeDuplicate, actorResumeMismatch,
   actorResumeMissing, actorResumeMixedRoots, actorResumeOtherRoot, actorResumeState, actorResumeUserStop} from '../tools/orchestration/ActorTool/prompt.js';
@@ -471,6 +471,20 @@ export class ActorServices {
             planNote = AUTO_PLAN_NOTE;
           }
         }
+        // A continuation stays on the node of the work it continues while that node is in the open plan: one more attempt of the same card.
+        if (this.options.plans) for (const task of tasks) if (task.resumeTask && !task.node && !paused.has(task.resumeTask)) {
+          const node = this.options.plans.nodeOfActivity(task.resumeTask);
+          if (node) task.node = node;
+        }
+        // The Director's new work on an accepted node (rework) reopens it; a companion's dispatch never does.
+        const reopened: string[] = [];
+        if (isDirector(context.ownerId) && this.options.plans) {
+          for (const id of new Set(tasks.flatMap(task => task.node && !paused.has(task.resumeTask ?? '') ? [task.node] : []))) {
+            if (!this.options.plans.node(id)?.accepted) continue;
+            const reopen = await this.options.plans.apply([{op: 'reopen', id}], DIRECTOR_ID, {root: context.rootActivityId ?? context.activityId});
+            if (reopen.ok) reopened.push(id);
+          }
+        }
         const origin: TaskOrigin = {parentActivityId: context.activityId, rootActivityId,
           inputKind: 'director', authorization: context.reviewMessages?.().filter(message => message.role === 'user').map(message => message.text).slice(-8) ?? context.authorization ?? [],
           ...(recovery ? {recovery} : {}), ...(continueAct && isDirector(context.ownerId) ? {continueAct: true} : {})};
@@ -516,7 +530,7 @@ export class ActorServices {
           for (const waiting of this.restartBlockers.values()) waiting.delete(activityId);
         }
         return {
-          text: paused.size === tasks.length ? resumedPausedResult(receipt) : dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir ?? process.cwd()), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir ?? process.cwd()), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planNote ? [planNote] : [])], briefLine),
+          text: paused.size === tasks.length ? resumedPausedResult(receipt) : dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir ?? process.cwd()), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir ?? process.cwd()), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planNote ? [planNote] : []), ...(reopened.length ? [nodesReopenedNote(reopened)] : [])], briefLine),
           isError: false,
         };
       }

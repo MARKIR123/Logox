@@ -896,6 +896,8 @@ export function appendActorCard(
     foldOnly?: boolean;
     /** The live subtitle after `task`: the model's own `⏵` line (clipped first on a narrow card), what is running now, and its live clock. */
     subtitle?: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined};
+    /** The attempt tag of a card that continues earlier work (`attempt 2 · resumed`), drawn muted after the title. */
+    tag?: string;
     stop?: {readonly disabled: boolean; readonly focused: boolean; readonly hovered: boolean};
     activityId?: string;
     /** `frame` is the nested inline timeline frame (depth + 1, with its non-copyable 2-col owner gutter produced by the component). */
@@ -926,7 +928,8 @@ export function appendActorCard(
   // A card whose owner has no window of its own (Anamnesis) only folds; a double click has nowhere to go.
   const action: SceneAction = opts.foldOnly ? {kind: 'toggle_fold', foldId: opts.id} : {kind: 'actor_summary', foldId: opts.id, owner: opts.owner, ...(opts.activityId ? {value: opts.activityId} : {})};
   const statusText = shortStatus + (opts.stop ? opts.stop.disabled ? ' · Stopping…' : ' · ■ Stop' : '') + ' ' + (opts.open ? '▾' : '▸');
-  const live = actorSubtitle(opts.task, opts.subtitle, headFrame.innerWidth - stringWidth(role.symbol + ' ' + role.name) - stringWidth(statusText) - 4);
+  const tagText = opts.tag ? ' · ' + opts.tag : '';
+  const live = actorSubtitle(opts.task, opts.subtitle, headFrame.innerWidth - stringWidth(role.symbol + ' ' + role.name) - stringWidth(statusText) - stringWidth(tagText) - 4);
   builder.pushCardHeader(
     opts.id,
     [
@@ -941,7 +944,8 @@ export function appendActorCard(
     statusColor(shortStatus, ownerClr),
     bright ? ownerClr : palette.fg,
     false,
-    live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
+    [...live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
+      ...tagText ? [{text: tagText, color: palette.muted, selectionKey: opts.id + ':attempt', selectionOffset: 0}] : []],
   );
   if (opts.stop) {
     const label = opts.stop.disabled ? 'Stopping…' : '■ Stop';

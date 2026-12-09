@@ -272,6 +272,10 @@ export class PlanBoard {
     if (entry?.plan.nodes.some(node => node.id === nodeId)) return undefined;
     return planUnknownLinkNode(nodeId, entry ? entry.plan.nodes.map(node => node.id) : []);
   }
+  /** The node of the open plan that `activityId` is linked to (a continuation looks for the node of the activity it continues), else undefined. */
+  nodeOfActivity(activityId: string): string | undefined {
+    return this.active()?.nodes.find(node => node.links.some(link => link.activityId === activityId))?.id;
+  }
   /** Records the work a dispatch started for a node; the node's status follows it from then on. */
   link(nodeId: string, link: PlanLink): void {
     const entry = this.openEntry();

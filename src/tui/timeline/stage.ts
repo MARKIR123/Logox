@@ -3,6 +3,7 @@ import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import {perf} from '../../runtime/perf.js';
 import {type Interaction, type Message, type RuntimeSnapshot, type Step} from '../../runtime/contracts.js';
 import {hiddenOutageNotices, isOutageWake} from '../../runtime/outage.js';
+import {cardGroups, continuedBelow, type CardGroup} from '../../runtime/card-groups.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
@@ -116,6 +117,8 @@ interface StagePrefixCheckpoint {
   readonly emittedFooters: readonly string[];
   readonly notesPlaced: number;
   readonly prefixActivities: ReadonlyMap<string, ActorActivity>;
+  /** How many attempts the card group of each prefix activity had (0: none); a new attempt turns an earlier drawn card into a pointer line, so the prefix is stale. */
+  readonly prefixGroups: ReadonlyMap<string, number>;
   readonly hoverIds: ReadonlySet<string>;
   readonly settledRounds: readonly ScrollerRound[];
 }
@@ -205,6 +208,8 @@ interface StageProjection {
   readonly activities: ReadonlyMap<string, ActorActivity>;
   readonly actorGroups: ReadonlyMap<string, readonly ActorActivity[]>;
   readonly actorsByRoot: ReadonlyMap<string, readonly ActorActivity[]>;
+  /** The card group of every activity that shares a card with another attempt (`src/runtime/card-groups.ts`); empty outside the Director timeline. */
+  readonly cardGroupOf: ReadonlyMap<string, CardGroup>;
   readonly anamnesisNotes: readonly ActorActivity[];
   readonly grouped: ReadonlyMap<string, readonly Message[]>;
   readonly thinking: ReadonlyMap<string, ThinkingRequest>;
@@ -377,6 +382,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       if (rootList) rootList.push(activity); else actorsByRoot.set(activity.rootActivityId, [activity]);
     }
   }
+  const cardGroupOf: ReadonlyMap<string, CardGroup> = isDirector(view) ? cardGroups([...activities.values()]) : new Map();
   if (anamnesisNotes.length > 1) anamnesisNotes.sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity));
   const grouped = new Map<string, Message[]>();
   for (const message of messages) if (message.activityId) {
@@ -535,7 +541,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       }
     }
   }
-  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, anamnesisNotes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -680,7 +686,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const projection = messageProjection(snapshot, sessionId, view);
-  const {messages, staged, activities, actorGroups, actorsByRoot, anamnesisNotes: notes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed} = projection;
+  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, grouped, thinking, pairs, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed, planRuns, planAbsorbed} = projection;
   const ui = uiSettings();
   const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout;
   const thinkingDisplay = ui.thinkingDisplay;
@@ -711,6 +717,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
               !hoverUnchanged(entry.hovered, hovered, cp.hoverIds) ||
               entry.pendingCount !== 0 || entry.groupedOutageCount !== 0 || entry.notesCount !== notes.length ||
               !entry.controlsEmpty || !shallowEqualBoolMap(entry.folds, folds)) continue;
+          if ([...cp.prefixGroups].some(([aid, size]) => (cardGroupOf.get(aid)?.attempts.length ?? 0) !== size)) continue;
           if (projection.patchedFrom?.base === entry.projection && projection.patchedFrom.minChangedIndex >= cp.splitIdx) {
             activeCheckpoint = cp;
             break;
@@ -892,7 +899,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !message.text.startsWith('[Event ')) {
         // A peer message inside an actor card reads like a chat message, with the same anatomy as in the recipient's own window.
         const peer = parsePeerMessage(message.text);
-        pushPeerMessage(chunk, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), to: peer.broadcast ? 'all' : message.ownerId,
+        pushPeerMessage(chunk, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(),
           tags: [...(peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []), ...(peer.interrupt ? ['interrupt'] : [])],
           summary: peer.summary, body: peer.body, expanded: open(expanderId(message.id)), frame, roles});
       } else if (message.role === 'assistant' || (message.role === 'user' && inputKind(message) === 'collaboration')) {
@@ -1590,10 +1597,26 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (seen.has(anchor)) continue;
       for (const task of tasks) seen.add(task.activityId);
       if (gapBefore(true)) builder.pushBlank(viewColor);
-      const primary = currentActorTask(tasks);
+      // Attempts of one plan node share one card: an earlier attempt's card is a pointer line, the full card sits at the latest attempt.
+      const liveTasks = tasks.filter(task => cardGroupOf.get(task.activityId)?.latest !== false);
+      const primary = currentActorTask(liveTasks.length ? liveTasks : tasks);
       const cardRawIdx = builder.rows.length;
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       for (const task of tasks) touchRoundActivity(roundTarget, task);
+      const group = cardGroupOf.get(primary.activityId);
+      if (!liveTasks.length) {
+        const latest = activities.get(group!.attempts.at(-1)!);
+        builder.pushProse(anchor + '-continued', continuedBelow(cardGroupOf.get(latest?.activityId ?? '')?.attempt ?? group!.attempts.length), viewColor, 'body', undefined,
+          {kind: 'jump_message', value: (latest && actorGroups.get(actorGroupKey(latest))?.[0]?.activityId) || group!.attempts.at(-1)!}, faintColor());
+        continue;
+      }
+      const attempt = group?.latest ? {n: group.attempt, kind: group.kind} : undefined;
+      const earlier = group?.latest ? group.attempts.slice(0, -1).flatMap(id => {
+        const task = activities.get(id);
+        if (!task || tasks.includes(task)) return [];
+        const detail = actorDetails(task, false);
+        return [{detail: {...detail, status: statuses[task.status] ?? detail.status}, label: `attempt ${cardGroupOf.get(id)?.attempt ?? 0} · ${task.taskTitle ?? task.title}`}];
+      }) : [];
       const isOpenCard = open(anchor);
       const otherTasks = tasks.filter(task => task !== primary).map(task => {
         const waiting = task.status === 'queued' || task.status === 'paused';
@@ -1606,7 +1629,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const detail = actorDetails(task, false);
         return {detail: {...detail, status: statuses[task.status] ?? detail.status}, label: waiting ? `Next: ${title}${owners.length ? ` (after ${owners.join(', ')})` : ''}` : title};
       });
-      const primaryDetail = actorDetails(primary, isOpenCard);
+      const primaryDetail = {...actorDetails(primary, isOpenCard), ...(attempt ? {attempt, earlier} : {})};
       const anyOtherOpen = otherTasks.some(item => open(item.detail.activity.activityId + '-task-detail'));
       const anyHoveredInside = hovered !== null && (hovered === anchor || otherTasks.some(item => hovered === item.detail.activity.activityId + '-task-detail'));
       if (!isOpenCard && !anyOtherOpen && !requests.has(primary.activityId)) {
@@ -1614,7 +1637,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const stop = primaryDetail.stop;
         const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
         const live = primaryDetail.live;
-        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}`;
+        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}`;
         let layouts = actorCardLayouts.get(primary);
         if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
         let rows = layouts.get(key);
@@ -1642,7 +1665,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           const from = (peer.from ?? message.source ?? 'peer').toLowerCase();
           if (gapBefore(true)) builder.pushBlank(viewColor);
           pushPeerMessage(builder, {
-            id: cardId, from, to: peer.broadcast ? 'all' : message.ownerId || view,
+            id: cardId, from,
             tags: [...(peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []), ...(isInterrupt || peer.interrupt ? ['interrupt'] : [])],
             summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles,
           });
@@ -1818,6 +1841,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         emittedFooters: [...emittedFooters].slice(0, latestBoundary.emittedFootersSize),
         notesPlaced: latestBoundary.notesPlaced,
         prefixActivities,
+        prefixGroups: new Map([...prefixActivities.keys()].map(aid => [aid, cardGroupOf.get(aid)?.attempts.length ?? 0] as const)),
         hoverIds: activeCheckpoint
           ? collectHoverIds(cpRows.slice(activeCheckpoint.rows.length), new Set(activeCheckpoint.hoverIds))
           : collectHoverIds(cpRows),

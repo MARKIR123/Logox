@@ -18,6 +18,7 @@ import {stripNarration} from '../../../runtime/narration.js';
 import {parseAssignmentForDisplay} from './brief.js';
 import {groupToolMessages} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
+import {attemptTag, type AttemptKind} from '../../../runtime/card-groups.js';
 
 export interface ActorActivityContext {
   builder: ReturnType<typeof createBuilder>;
@@ -39,6 +40,10 @@ export interface ActorActivityContext {
   stop: {disabled: boolean; focused: boolean; hovered: boolean};
   cardId?: string;
   otherTasks?: readonly {detail: ActorActivityContext; label: string}[];
+  /** The card continues earlier work of the same plan node: this is attempt `n` (header tag `attempt 2 · resumed`). */
+  attempt?: {readonly n: number; readonly kind: AttemptKind} | undefined;
+  /** The earlier attempts of that node, oldest first: one expandable line each at the top of the open card, the report inside. */
+  earlier?: readonly {detail: ActorActivityContext; label: string}[] | undefined;
   /** Folds all thinking of the card into one row (first row inside an open card). */
   renderThinking?: ((messages: readonly Message[], frame: ToolFrame, activityId: string, ownerId: string) => void) | undefined;
   /** `run` (merged same-file edits) renders as one row; the first message carries the card. */
@@ -62,20 +67,23 @@ export function renderActivity(context: ActorActivityContext): void {
   const color = builder.surfaceColor;
   const roleColor = ownerColor(activity.ownerId, roles);
   appendActorCard(builder, {id: context.cardId ?? activity.activityId, ...(context.cardId && context.cardId !== activity.activityId ? {activityId: activity.activityId} : {}), owner: activity.ownerId, roles,
-    task: context.title, ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
+    task: context.title, ...(context.attempt ? {tag: attemptTag(context.attempt.n, context.attempt.kind)} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
     ...(['queued', 'running', 'waiting_input', 'paused'].includes(activity.status) ? {stop: context.stop} : {}),
     renderBody(inlineFrame) {
+      pushTaskCards(context.earlier, inlineFrame);
       renderDetails(context, inlineFrame, color, roleColor);
     },
     renderQueue(inlineFrame) {
-      if (!context.otherTasks?.length) return;
-      for (const {detail, label} of context.otherTasks) {
-        const id = detail.activity.activityId + '-task-detail';
-        builder.pushOrdinaryCard({id, kind: 'Task', title: label, status: detail.status, bodyLines: [], expandable: true,
-          railColor: color, parentFrame: inlineFrame, open: context.isOpen?.(id) ?? false,
-          renderBody(inner) {renderDetails(detail, inner, color, roleColor);}});
-      }
+      pushTaskCards(context.otherTasks, inlineFrame);
     }});
+  function pushTaskCards(tasks: ActorActivityContext['otherTasks'], inlineFrame: ToolFrame): void {
+    for (const {detail, label} of tasks ?? []) {
+      const id = detail.activity.activityId + '-task-detail';
+      builder.pushOrdinaryCard({id, kind: 'Task', title: label, status: detail.status, bodyLines: [], expandable: true,
+        railColor: color, parentFrame: inlineFrame, open: context.isOpen?.(id) ?? false,
+        renderBody(inner) {renderDetails(detail, inner, color, roleColor);}});
+    }
+  }
 }
 
 function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string): void {

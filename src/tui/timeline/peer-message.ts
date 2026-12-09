@@ -41,10 +41,9 @@ export function parsePeerMessage(text: string): PeerMessage {
 export interface PeerBlock {
   /** Message id: the header row's `messageId`; body rows use `<id>-body`. */
   readonly id: string;
-  /** Sender and recipient actor ids (`all` for a broadcast). */
+  /** Sender actor id. */
   readonly from: string;
-  readonly to: string;
-  /** Dim words after the arrow: `ask`, `broadcast`, `interrupt` (joined with ` · `). */
+  /** Dim words after the sender: `ask`, `broadcast`, `interrupt` (joined with ` · `). */
   readonly tags: readonly string[];
   readonly summary?: string | undefined;
   readonly body: string;

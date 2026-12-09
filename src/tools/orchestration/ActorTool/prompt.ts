@@ -41,6 +41,9 @@ export function dispatchedResult(tasks: readonly DispatchedTask[], batchId: stri
 /** Receipt line when a Director dispatch hung tasks without `node` on the plan: each became a top-level node of the open plan (created first when none was open). */
 export const AUTO_PLAN_NOTE = 'Plan: tasks without node became top-level nodes of the open plan (created if none was open), each linked to its work.';
 
+/** Receipt line when the Director's dispatch on accepted nodes reopened them (rework). */
+export const nodesReopenedNote = (ids: readonly string[]) => `Plan: accepted node${ids.length === 1 ? '' : 's'} ${ids.join(', ')} reopened for this work.`;
+
 /** One line of the receipt for a task whose companion is still working on an earlier task: it starts when that one ends. */
 export const queuedBehindNote = (task: DispatchedTask, ownerName: string, runningTitle: string, runningId: string): string =>
   `Queued: ${task.title} (${task.activityId}) waits behind ${ownerName}'s running task "${runningTitle.replace(/\s+/g, ' ').trim().slice(0, 80)}" (${runningId}); it starts when that ends.`;

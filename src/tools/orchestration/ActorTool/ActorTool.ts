@@ -9,7 +9,7 @@ export const taskSpecSchema = z.strictObject({
   owns: z.array(z.string().trim().min(1)).max(32).optional().describe('Paths or globs (relative to the project) this task may change; other actors editing them get a coordination note'),
   acceptance: z.array(z.string().trim().min(1).max(400)).max(12).optional().describe('Checks that define done'),
   after: z.array(z.string().trim().min(1)).max(8).optional().describe('Tasks to wait for: an `id` of this call, or the activity id of an earlier task. Never an actor name'),
-  node: z.string().trim().min(1).max(40).optional().describe('Plan node id this task carries out (see Plan): the node\'s status then follows this work'),
+  node: z.string().trim().min(1).max(40).optional().describe('Plan node id this task carries out (see Plan): the node\'s status follows this work. Rework or a retry of a node\'s work passes the same node (an accepted node reopens, the card continues); a new request gets a new node'),
   expect: z.string().trim().refine(value => parseExpectMinutes(value) !== undefined, 'Use minutes or hours, e.g. "45m" or "2h"').optional().describe('Expected duration ("45m", "2h"); the runtime first checks on slow work after it'),
   resumeTask: z.string().optional().describe('Activity ID from ReadActor or a dispatch receipt. Continue failed or cancelled work, or requeue a paused assignment. A user stop requires a later human instruction to resume.'),
 });
