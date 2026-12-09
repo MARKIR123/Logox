@@ -1,11 +1,14 @@
 import type {BackgroundJob, JobWaitResult} from '../process.js';
 
 export const SHELL_JOB_TOOL_NAME = 'ShellJob';
+export const SHELL_JOB_SERVICE_ADVICE = 'Servers and services keep running. Read once with ShellJob and omit wait to confirm startup. Wait only for jobs that finish.';
 
 export const SHELL_JOB_DESCRIPTION =
-  'Read, wait for, or stop a background Shell job. A read returns its status and new output (up to 32 KB). Set stop: true to kill the entire process tree and read its remaining output. Jobs keep running after the task that started them ends. Do independent work first, then call ShellJob with wait when your remaining work depends on the job. Use wait: "none" for long jobs like training or large downloads, or a duration to get recent lines if it is still running. Never poll or sleep to wait for a job.';
+  'Read, wait for, or stop a background Shell job. Omit wait to read status and up to 32 KB of new output. Set stop: true to kill the process tree and read its remaining output. ' +
+  SHELL_JOB_SERVICE_ADVICE + ' Do independent work first. Never poll or sleep to wait.';
 
-export const SHELL_JOB_WAIT_DESCRIPTION = 'Wait for the job to end or stall, or until a message arrives for you. Use "none" for no time limit, true for 10 minutes, or a duration like "90s" or "10m" (maximum 60 minutes). A duration limit returns the last 20 lines. Cannot be used with stop: true.';
+export const SHELL_JOB_WAIT_DESCRIPTION = 'Wait for a finite job to end or stall, or until a message arrives for you. Use "unlimited" for no time limit, true for 10 minutes, or a duration like "90s" (maximum 60 minutes). A time limit returns the last 20 lines. Omit wait for servers and services. Cannot be used with stop: true.';
+export const SHELL_JOB_WAIT_INVALID = 'Omit wait to read status and output. To wait for a finite job, use true, "unlimited", or a positive duration such as "90s" or "10m".';
 
 /** The last non-empty lines of output, bounded per line and in total. */
 export function lastLines(output: string, count = 40, maxChars = 6000): string {

@@ -115,7 +115,7 @@ test('Write run uses the Shell auto-background threshold, metadata and log', {ti
   assert.equal(job.activityId, f.context.activityId);
   assert.equal(job.callId, 'Write');
   assert.ok(job.logPath && result.text.includes(job.logPath));
-  const waiting = f.execute('ShellJob', {id, wait: 'none'});
+  const waiting = f.execute('ShellJob', {id, wait: 'unlimited'});
   await writeFile(join(f.cwd, 'release'), '');
   assert.match((await waiting).text, /exited with code 0[\s\S]*complete/);
   assert.match(await readFile(job.logPath!, 'utf8'), /complete/);

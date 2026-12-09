@@ -14,6 +14,7 @@ export interface AutoBackground {
 
 /** Kill reason recorded when the user presses `■ Stop` on a running command. */
 export const USER_STOP_REASON = 'Stopped by user';
+const PROCESS_EXIT_DRAIN_MS = 100;
 /** Who ended a process on purpose; `system` covers timeouts, steering interrupts and other runtime kills. */
 export type StopSource = 'user' | 'director' | 'system';
 
@@ -121,6 +122,7 @@ export function runProcess(
     };
 
     let forceTimer: ReturnType<typeof setTimeout> | undefined;
+    let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
 
     const withOutput = (reason: Error) => {
       drain();
@@ -158,7 +160,6 @@ export function runProcess(
         sessionId: metadata.sessionId,
         kill: (msg, by) => stop(new ProcessStoppedError(msg || 'Process killed', by)),
       });
-      child.once('close', () => unregister?.());
     }
 
     const decodeOut = chunkDecoder(), decodeErr = chunkDecoder();
@@ -204,7 +205,6 @@ export function runProcess(
       cleanup();
       drain();
       child.stdout?.off('data', onStdout); child.stderr?.off('data', onStderr);
-      unregister?.();
       resolve({code: 0, stdout, stderr, background: autoBackground.adopt(child, stdout + (stderr ? '\n' + stderr : ''), files)});
     };
     const timer = setTimeout(() => {if (promoteAt !== undefined) promote(); else stop(new Error(`Command timed out after ${timeoutMs}ms`));}, timeoutMs);
@@ -215,7 +215,9 @@ export function runProcess(
       clearTimeout(timer);
       if (promoteTimer) clearTimeout(promoteTimer);
       if (forceTimer) clearTimeout(forceTimer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       unfollow?.();
+      unregister?.();
       signal.removeEventListener('abort', abort);
     };
 
@@ -226,12 +228,24 @@ export function runProcess(
       reject(error);
     });
 
-    child.once('close', code => {
+    const finish = (code: number | null) => {
       if (settled) return;
       settled = true;
       cleanup();
       if (stopped) reject(withOutput(stopped));
       else {drain(); resolve({code: limited ? 0 : code ?? -1, stdout, stderr});}
+    };
+    child.once('close', finish);
+    child.once('exit', code => {
+      if (settled || stopped) return;
+      // Background descendants can keep inherited pipes open after the shell exits.
+      clearTimeout(timer);
+      if (promoteTimer) clearTimeout(promoteTimer);
+      exitDrainTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(code);
+      }, PROCESS_EXIT_DRAIN_MS);
     });
 
     if (signal.aborted) abort();

@@ -41,7 +41,7 @@ async function startGated(cwd: string, sessionId: string, output: string, logFil
   return startBackgroundProcess(process.execPath, ['-e', script], cwd, {...(logFile ? {logFile} : {}), sessionId}, 10);
 }
 
-test('ShellJob wait none blocks until exit, returns the last 40 lines and suppresses the routed notice', {timeout: 20_000}, async () => {
+test('ShellJob unlimited wait blocks until exit, returns the last 40 lines and suppresses the routed notice', {timeout: 20_000}, async () => {
   const f = await fixture(), session = 'wait-exit', logFile = join(f.cwd, 'job.log');
   const notices: string[] = [];
   const jobs = createShellJobs({sessionId: session, nameOf: id => id, closed: () => false,
@@ -49,7 +49,7 @@ test('ShellJob wait none blocks until exit, returns the last 40 lines and suppre
   try {
     const job = await startGated(f.cwd, session, `for (let i = 1; i <= 50; i++) console.log('row ' + i);`, logFile);
     let returned = false;
-    const waiting = executeShellJob({id: job.id, wait: 'none'}, session).then(result => {returned = true; return result;});
+    const waiting = executeShellJob({id: job.id, wait: 'unlimited'}, session).then(result => {returned = true; return result;});
     await waitFor(() => job.tail, text => text.includes('row 50'), {label: 'job has printed its output'});
     assert.equal(returned, false);
     await writeFile(join(f.cwd, 'release'), '');
@@ -87,7 +87,7 @@ test('ShellJob wait returns on a pending actor message without taking it from th
   const ready = new Promise<void>(resolve => {started = resolve;});
   let result = '', drained: readonly {text: string}[] = [];
   const ensemble = new Ensemble(session, new RuntimeStore(), new Journal(directory), async (_prompt, context) => {
-    const waiting = executeShellJob({id: job.id, wait: 'none'}, session, context);
+    const waiting = executeShellJob({id: job.id, wait: 'unlimited'}, session, context);
     started();
     result = (await waiting).text;
     assert.equal(context.hasPendingInbox?.(), true);
@@ -126,7 +126,7 @@ test('ShellJob wait reports a stall once and the later exit still sends its noti
   Object.assign(backgroundTuning, {stallMs: 100, stallCheckMs: 20});
   try {
     const job = await startGated(f.cwd, session, `console.log('Continue? [y/n]');`);
-    const result = await executeShellJob({id: job.id, wait: 'none'}, session);
+    const result = await executeShellJob({id: job.id, wait: 'unlimited'}, session);
     assert.match(result.text, /probably waiting for input/);
     assert.match(result.text, /Continue\? \[y\/n\]/);
     assert.equal(events.length, 0);
@@ -136,10 +136,10 @@ test('ShellJob wait reports a stall once and the later exit still sends its noti
 });
 
 test('ShellJob rejects malformed waits and a combined stop and wait', () => {
-  for (const args of [{wait: '0s'}, {wait: '90'}, {wait: false}, {wait: 'none', stop: true}]) {
+  for (const args of [{wait: '0s'}, {wait: '90'}, {wait: 'none'}, {wait: false}, {wait: 'unlimited', stop: true}]) {
     assert.equal(shellJobSchema.safeParse({id: 'job-1', ...args}).success, false);
   }
-  for (const wait of ['none', '90s', '10m', '2h', true]) assert.equal(shellJobSchema.safeParse({id: 'job-1', wait}).success, true);
+  for (const wait of ['unlimited', '90s', '10m', '2h', true]) assert.equal(shellJobSchema.safeParse({id: 'job-1', wait}).success, true);
 });
 
 test('a background job outlives the companion activity that started it', {timeout: 20_000}, async () => {
@@ -270,7 +270,7 @@ test('a foreground command that outlives the threshold moves to the background i
     assert.equal(result.isError, false);
     const id = /moved to background job (job-\d+) \(pid (\d+)\)/.exec(result.text);
     assert.ok(id, result.text);
-    assert.match(result.text, /use ShellJob with wait: "none"/);
+    assert.match(result.text, /Read once with ShellJob and omit wait to confirm startup\. Wait only for jobs that finish\./);
     assert.match(result.text, /first/);
     assert.ok(alive(Number(id[2])));
     await waitFor(() => events.length, count => count === 1, {label: 'exit notice after auto-background'});
@@ -279,6 +279,19 @@ test('a foreground command that outlives the threshold moves to the background i
     assert.match(await readFile(logFile, 'utf8'), /first[\s\S]*last/);
     assert.match((await executeShellJob({id: id[1]!}, session)).text, /exited with code 0/);
   } finally {stop(); await f.cleanup(session);}
+});
+
+test('foreground Unix Shell returns when a background descendant still holds its output pipes', {skip: process.platform === 'win32'}, async () => {
+  const f = await fixture();
+  try {
+    for (const command of ['sleep 4 &', 'nohup sleep 4 &']) {
+      const result = await executeShell({command, timeout: 1}, f.cwd);
+      assert.deepEqual(result, {text: 'Exit code: 0\n', isError: false}, command);
+    }
+    const compound = 'cd . && nohup sleep 4 >/dev/null 2>&1 & printf ready; printf warning >&2; exit 7';
+    const result = await executeShell({command: compound, timeout: 1}, f.cwd, undefined, undefined, 400);
+    assert.deepEqual(result, {text: 'Exit code: 7\nready\nStderr:\nwarning', isError: true});
+  } finally {await f.cleanup();}
 });
 
 test('sleep is never auto-backgrounded, 0 disables it, and a shorter timeout still wins', {timeout: 30_000}, async () => {

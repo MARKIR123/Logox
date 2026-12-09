@@ -12,6 +12,7 @@ import {HEADLESS_ANSWER, HEADLESS_DENIAL, HEADLESS_HELP, HEADLESS_NO_MODEL, isHe
 import {REASONING_CUTOFF_ERROR, REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
 import {finalizingProvider} from './runtime-fixture.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
+import {waitFor} from './wait-for.js';
 
 const CONFIG = '[provider]\nmodel = "fixture"\ncontext_window = 131072\n\n[kernel]\nmax_retries = 0\n';
 const reply = (text: string, usage?: ModelTurn['usage']): ModelTurn => ({stop: 'complete', message: {role: 'assistant', text}, ...(usage ? {usage} : {})});
@@ -304,8 +305,9 @@ test('argument detection and help text', () => {
   assert.match(HEADLESS_HELP, /--timeout <minutes>/);
 });
 
-test('the CLI exits after the final response and a promoted service can still write output', {timeout: 90000}, async () => {
+for (const mode of ['explicit', 'promoted'] as const) test(`the CLI exits and an ${mode === 'explicit' ? 'explicitly started' : 'automatically promoted'} background service still responds`, {timeout: 90000}, async () => {
   const dir = await root();
+  const shellArgs = JSON.stringify({command: 'node service.cjs', ...(mode === 'explicit' ? {run_in_background: true} : {})});
   let requests = 0;
   let shellReceipt = '';
   const server = createServer((request, response) => {
@@ -316,7 +318,7 @@ test('the CLI exits after the final response and a promoted service can still wr
       const first = requests++ === 0;
       if (!first) shellReceipt = (JSON.parse(input).messages as {role: string; content?: string}[])
         .find(message => message.role === 'tool')?.content ?? '';
-      const delta = first ? {tool_calls: [{index: 0, id: 'service', type: 'function', function: {name: 'Shell', arguments: '{"command":"node service.cjs"}'}}]}
+      const delta = first ? {tool_calls: [{index: 0, id: 'service', type: 'function', function: {name: 'Shell', arguments: shellArgs}}]}
         : {content: 'Service started.'};
       response.writeHead(200, {'content-type': 'text/event-stream'});
       response.end('data: ' + JSON.stringify({choices: [{index: 0, delta, finish_reason: first ? 'tool_calls' : 'stop'}]}) + '\n\n' +
@@ -327,15 +329,16 @@ test('the CLI exits after the final response and a promoted service can still wr
   try {
     await seedActorProfiles(dir);
     await writeFile(join(dir, 'service.cjs'), `
-      const {existsSync, writeFileSync} = require('node:fs');
-      const deadline = Date.now() + 15000;
-      const wait = setInterval(() => {
-        if (existsSync('after-cli')) {
-          console.log('service still running');
-          writeFileSync('service-proof', 'service still running');
-          clearInterval(wait);
-        } else if (Date.now() > deadline) clearInterval(wait);
-      }, 25);
+      const {writeFileSync} = require('node:fs');
+      const {createServer} = require('node:http');
+      const server = createServer((_request, response) => {
+        console.log('service still running');
+        response.setHeader('Connection', 'close');
+        response.end('service still running');
+        server.close();
+      });
+      server.listen(0, '127.0.0.1', () => writeFileSync('service-port', String(server.address().port)));
+      setTimeout(() => server.close(), 15000).unref();
     `);
     const port = (server.address() as {port: number}).port;
     await writeFile(join(dir, '.logox', 'config.toml'), `[provider]\nname = "local"\nmodel = "fixture"\ncontext_window = 131072\n\n[providers.local]\nbase_url = "http://127.0.0.1:${port}/v1"\n\n[kernel]\nmax_retries = 0\nshell_auto_background_seconds = 0.25\n`);
@@ -352,14 +355,15 @@ test('the CLI exits after the final response and a promoted service can still wr
     assert.equal(report.status, 'completed'); assert.equal(report.final, 'Service started.');
     assert.equal(report.actors.logox.toolCalls, 1);
     assert.equal(report.usage.requests, requests);
-    assert.match(shellReceipt, /moved to background job job-\d+/);
+    assert.match(shellReceipt, mode === 'explicit' ? /Background job job-\d+/ : /moved to background job job-\d+/);
+    assert.match(shellReceipt, /Read once with ShellJob and omit wait to confirm startup/);
     const log = /Full output is written to (.+)\./.exec(shellReceipt)?.[1];
     assert.ok(log, shellReceipt);
-    await writeFile(join(dir, 'after-cli'), 'exited');
-    const proof = join(dir, 'service-proof');
-    for (let elapsed = 0; elapsed < 3000 && !await exists(proof); elapsed += 25) await new Promise(resolve => setTimeout(resolve, 25));
-    assert.equal(await readFile(proof, 'utf8'), 'service still running');
-    assert.match(await readFile(log + '.stdout', 'utf8'), /service still running/);
+    const servicePort = await waitFor(() => readFile(join(dir, 'service-port'), 'utf8').catch(() => ''), value => /^\d+$/.test(value), {label: 'service port'});
+    const probe = await fetch(`http://127.0.0.1:${servicePort}`, {signal: AbortSignal.timeout(3000)});
+    assert.equal(probe.status, 200);
+    assert.equal(await probe.text(), 'service still running');
+    await waitFor(() => readFile(log + '.stdout', 'utf8'), text => text.includes('service still running'), {label: 'output after CLI exit'});
   } finally {server.closeAllConnections(); server.close(); await rm(dir, {recursive: true, force: true, maxRetries: 20, retryDelay: 100});}
 });
 
@@ -378,7 +382,7 @@ test('the Director can explicitly wait for the result of a Shell background job'
       if (!receipt) return calls({name: 'Shell', arguments: {command: jobCommand("setTimeout(()=>console.log('JOBDONE'),1500)"), run_in_background: true}});
       const id = /Background job (job-\d+)/.exec(receipt.text)?.[1];
       assert.ok(id, receipt.text);
-      return calls({name: 'ShellJob', arguments: {id, wait: 'none'}});
+      return calls({name: 'ShellJob', arguments: {id, wait: 'unlimited'}});
     }});
     assert.equal(await runHeadless(['-p', 'run the job', '--output', 'json', '--dangerously-skip-permissions'], h.io), 0, h.stderr() + h.stdout());
     const report = JSON.parse(h.stdout());
@@ -388,7 +392,7 @@ test('the Director can explicitly wait for the result of a Shell background job'
   } finally {await rm(dir, {recursive: true, force: true});}
 });
 
-test('--timeout interrupts an active ShellJob wait none', {timeout: 60000}, async () => {
+test('--timeout interrupts an active unlimited ShellJob wait', {timeout: 60000}, async () => {
   const dir = await root();
   try {
     let requestedWait = false;
@@ -399,7 +403,7 @@ test('--timeout interrupts an active ShellJob wait none', {timeout: 60000}, asyn
       const id = /Background job (job-\d+)/.exec(receipt.text)?.[1];
       assert.ok(id, receipt.text);
       requestedWait = true;
-      return calls({name: 'ShellJob', arguments: {id, wait: 'none'}});
+      return calls({name: 'ShellJob', arguments: {id, wait: 'unlimited'}});
     }});
     assert.equal(await runHeadless(['-p', 'wait for the job', '--output', 'json', '--dangerously-skip-permissions', '--timeout', '0.1'], h.io), 2);
     assert.equal(requestedWait, true);

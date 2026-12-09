@@ -1,11 +1,14 @@
+import {SHELL_JOB_SERVICE_ADVICE} from '../ShellJobTool/prompt.js';
+
 export const SHELL_TOOL_NAME = 'Shell';
 export const WRITE_EDIT_RUN_DESCRIPTION = 'Run a command immediately after a successful file change using Shell rules (foreground with a 120 s auto-background threshold by default), for example to run the script you just wrote or edited.';
 export const WRITE_EDIT_RUN_RESULT = '\n\nShell result:\n';
 
 export const SHELL_DESCRIPTION =
-  'Run in the workspace using PowerShell on Windows or bash on Unix (sh if bash is missing). Save multiline or templated scripts in the scratchpad to avoid PowerShell quoting issues with backticks and ${}. Chain dependent steps so failure stops the rest (`a && b` in sh, `a; if ($?) { b }` in PowerShell 5.1). Use a bare semicolon only if failure does not matter. Returns stdout, stderr and the exit code. Nonzero, timeout and cancellation are errors. Start long runs or services with run_in_background: true. Foreground commands auto-background after 120 seconds by default, except sleep commands. Background jobs return an id, PID and initial output, survive the task, have no timeout and skip file auditing. Wait with ShellJob when work depends on a result.';
+  'Run in the workspace using PowerShell on Windows or bash on Unix (sh if bash is missing). Save multiline or templated scripts in the scratchpad to avoid PowerShell quoting issues with backticks and ${}. Chain dependent steps so failure stops the rest (`a && b` in sh, `a; if ($?) { b }` in PowerShell 5.1). Use a bare semicolon only if failure does not matter. Returns stdout, stderr and the exit code. Nonzero, timeout and cancellation are errors. Start long runs or services with run_in_background: true. Foreground commands auto-background after 120 seconds by default, except sleep commands. Background jobs return an id, PID and initial output, survive the task, have no timeout and skip file auditing. ' +
+  SHELL_JOB_SERVICE_ADVICE;
 
-const BACKGROUND_WAIT_ADVICE = 'Do independent work first. When your remaining work depends on this job, use ShellJob with wait: "none", or a duration for recent output. Never poll or sleep to wait.';
+const BACKGROUND_WAIT_ADVICE = SHELL_JOB_SERVICE_ADVICE + ' Do independent work first. Never poll or sleep to wait.';
 
 /** Opening of the result when the user pressed Stop on a running command; the partial output follows it. */
 export const SHELL_STOPPED_BY_USER = 'Stopped by user.\nThe user stopped this command while it was running; partial output is below.\nDo not rerun it on your own. Continue with what you have, or ask the user if you need the full run.';

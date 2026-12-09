@@ -71,7 +71,8 @@ test('a background command that fails reports its exit code and output through S
 
 test('the Shell contract documents background mode and ShellJob is registered', () => {
   assert.match(SHELL_DESCRIPTION, /run_in_background: true/);
-  assert.match(SHELL_DESCRIPTION, /ShellJob/);
+  assert.match(SHELL_DESCRIPTION, /Read once with ShellJob and omit wait to confirm startup\. Wait only for jobs that finish\./);
   assert.ok('ShellJob' in schemas);
   assert.match(descriptions.ShellJob, /stop: true/);
+  assert.match(descriptions.ShellJob, /Read once with ShellJob and omit wait to confirm startup\. Wait only for jobs that finish\./);
 });

@@ -188,9 +188,13 @@ exa_key_env = "EXA_API_KEY"
 
 `Shell` 的 `timeout` 以秒为单位，可以填小数，默认 120 秒，上限 600 秒。后台命令没有超时限制。服务器、监视器这类长期命令可以用 `run_in_background: true` 启动，返回任务 ID（如 `job-1`）、PID 和初始输出。前台命令超过 `[kernel] shell_auto_background_seconds`（默认 120 秒）时也会自动转入后台，`sleep` 和 `Start-Sleep` 仍按超时设置执行。后台命令在启动它的任务完成后仍可运行，关闭交互会话时会结束。Automa 工作者只执行前台命令。
 
-`ShellJob({id})` 读取自上次读取以来的新输出，最多保留 32 KB。`ShellJob({id, stop: true})` 结束整个进程树。剩余工作需要等命令结果时，直接用 `ShellJob({id, wait: "none"})` 等待，或者用 `wait: "90s"` 等指定时长。`wait: true` 等待 10 分钟，指定时长最多 60 分钟。等待与 `stop: true` 分开调用。
+服务器、监视器等会持续运行。用 `ShellJob({id})` 读取一次来确认启动状态，省略 `wait`。每次读取返回任务状态和至多 32 KB 的新增输出。`ShellJob({id, stop: true})` 结束整个进程树。
+
+等待只用于会结束的命令，例如下载或训练。`wait: "unlimited"` 没有时限，`wait: true` 等待 10 分钟，也可以指定 `wait: "90s"` 等时长，上限为 60 分钟。读取状态时省略 `wait`，原来的 `"none"` 会报错。等待与 `stop: true` 分开调用。
 
 命令退出时，等待返回退出码、运行时间、最近 40 行输出和完整日志路径。命令疑似卡在交互提示时，等待返回提示信息。这两种结果通过等待返回时，系统省去对应的通知。收到发给当前角色的消息时，等待提前返回，消息在下一轮照常送达。等到时限时会返回最近 20 行输出。取消等待会保留正在运行的命令。
+
+在 Unix 上，前台 Shell 会在 shell 退出后返回，即使 `cmd &` 启动的子进程仍占着输出管道。要持续收集后台进程的输出并用 `ShellJob` 管理它，请用 `run_in_background: true`。
 
 `tool_discovery` 可取 `auto`、`none`、`anthropic`、`openai-responses`，在 `[provider]`、`[providers.<name>]` 或 `[models."provider/model"]` 下设置，范围越具体优先级越高，默认 `auto`。`auto` 只对明确登记的官方端点和模型启用原生协议；代理、别名和兼容服务一律使用普通完整工具集。显式选择原生协议表示你确认服务兼容，Logox 不会探测远端。
 

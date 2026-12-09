@@ -1,4 +1,5 @@
 import type {ZodIssue} from 'zod';
+import {SHELL_JOB_WAIT_INVALID} from './ShellJobTool/prompt.js';
 
 export const PERMISSION_DENIED = 'Operation denied. Leave this action stopped. Use an approved alternative, or explain the blocked action to the user if it is required.';
 export const permissionDenied = (note?: string, reason?: string): string =>
@@ -28,7 +29,7 @@ export function argumentFixes(tool: string, issues: readonly ZodIssue[], input?:
     const field = issue.path.join('.') || 'arguments';
     const value = valueAt(input, issue.path);
     if (tool === 'ShellJob' && field === 'wait' && issue.code === 'invalid_union') {
-      return 'wait is invalid. Use true, "none", or a quoted duration such as "90s" or "10m".';
+      return SHELL_JOB_WAIT_INVALID;
     }
     switch (issue.code) {
       case 'invalid_type':
