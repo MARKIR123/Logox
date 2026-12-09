@@ -450,7 +450,9 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     for (const burst of bursts) {
       const aid = burst.activityId;
       const hasLaterInActivity = scopeMessages.slice(burst.endIdx + 1).some(msg => msg.activityId === aid &&
-        (msg.kind === 'tool' || (msg.role === 'assistant' && !msg.kind && Boolean(msg.text.trim())) || msg.kind === 'thinking'));
+        (msg.kind === 'tool' ||
+          (msg.kind === 'thinking' && !thinking.get(msg.id)?.step.interrupted) ||
+          (msg.role === 'assistant' && !msg.kind && Boolean(msg.text.trim()) && activities.get(aid)?.status !== 'failed')));
       const notices: Message[] = [];
       const seenNotices = new Set<string>();
       for (const entry of burst.entries) {

@@ -62,9 +62,10 @@ test('failure cards show the diagnostic lines when expanded and never repeat the
   store.message('s', 'logox', 'user', 'Process pending events', {activityId: 'w', inputKind: 'actor'});
   const text = (open: boolean) => buildStageRows(store.getSnapshot(), 's', 'logox', 99, {a: open, w: open}, null).map(row => row.text).join('\n');
   const closed = text(false), expanded = text(true);
-  assert.equal(closed.split('Model service temporarily unavailable').length - 1, 1, 'one card only; the wake is hidden');
+  assert.equal(closed.split('Failed').length - 1, 1, 'one failed card only; the wake is hidden');
+  assert.ok(closed.includes('Check') && !closed.includes('Model service temporarily unavailable'), 'folded actor header keeps title + status only');
   assert.ok(!closed.includes('HTTP 503'));
-  assert.equal(expanded.split('Model service temporarily unavailable').length - 1, 1, 'the title is not repeated as body');
+  assert.equal(expanded.split('Model service temporarily unavailable').length - 1, 1, 'the failure reason appears once inside the expanded card');
   assert.match(expanded, /antigravity · gemini · HTTP 503 · 4 attempts/); assert.match(expanded, /upstream overloaded/);
   assert.equal(isOutageWake(store.getSnapshot().activities.find(item => item.activityId === 'w')!), true);
 });
