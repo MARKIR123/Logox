@@ -107,5 +107,5 @@ export function createDemo(sessionId: string, cwd: string, home: string = homedi
     store.interactions.close();
     await Promise.all([ensemble.close(), dream.close()]);
   };
-  return {store, scenario, ready, submit, close, noteDraft: () => dream.noteDraft(), cancel: (activityId: string) => {ensemble.cancel(activityId);}};
+  return {store, scenario, ready, submit, close, noteDraft: () => dream.noteDraft(), cancel: (activityId: string, options?: {recall?: boolean}) => {ensemble.cancel(activityId, 'user', undefined, options);}};
 }

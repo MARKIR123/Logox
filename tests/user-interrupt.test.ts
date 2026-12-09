@@ -16,6 +16,7 @@ import {deliberateStopLabel, summarizeRound} from '../src/context/contracts.js';
 import {createRuntimeContextMessage} from '../src/runtime/context-updates.js';
 import {repairToolResults} from '../src/runtime/messages.js';
 import {palette} from '../src/tui/appearance/theme.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {toolFixture, rowText} from './tool-fixture.js';
 
 const node = process.execPath;
@@ -193,4 +194,71 @@ test('stopping Logox while companions keep working: the marker names them, and a
     assert.ok(marker[0]!.text.startsWith('[Interrupted by user]') && marker[0]!.text.includes('Kalon'));
     assert.equal(stopNotice('user', undefined, 'x')?.text, USER_INTERRUPT_MARKER);
   } finally {await f.cleanup();}
+});
+
+test('recalling an input with {recall: true} erases every trace from live store and restored session; non-recallable stop stays', {timeout: 20000}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-recall-'));
+  const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'test', context_window: 131072}}, {}, cwd, cwd);
+  let releasePending!: () => void;
+  let pendingEntered!: () => void;
+  const entered = new Promise<void>(resolve => {pendingEntered = resolve;});
+  let calls = 0;
+  const provider: Provider = {
+    async respond(_request, _onDelta, signal) {
+      calls++;
+      if (calls === 1) return done();
+      if (calls === 2) {
+        pendingEntered();
+        await new Promise<void>((resolve, reject) => {
+          releasePending = resolve;
+          signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), {name: 'AbortError'})), {once: true});
+        });
+        return done();
+      }
+      return writeTurn();
+    },
+  };
+  const open = (p: Provider) => createApplication({cwd, resourceOptions: {home: cwd, boundary: cwd}, sessionId: 'test', config, provider: p});
+  const first = await open(provider);
+  try {
+    await first.ensemble.dispatch('logox', 'earlier work').done;
+    const recalled = first.ensemble.dispatch('logox', 'typo prompt');
+    await entered;
+    first.cancel(recalled.activityId, {recall: true});
+    await recalled.done;
+    const liveSnap = first.store.getSnapshot();
+    assert.ok(!liveSnap.activities.some(a => a.activityId === recalled.activityId), 'live store drops recalled activity');
+    assert.ok(!liveSnap.messages.some(m => m.activityId === recalled.activityId || m.text.includes('typo prompt')), 'live store drops recalled messages');
+    assert.ok(!liveSnap.messages.some(m => m.text === 'Task stopped.'), 'live store emits no stop system event for recalled input');
+    assert.ok(liveSnap.messages.some(m => m.text === 'earlier work'), 'earlier round remains intact');
+    const liveRows = buildStageRows(liveSnap, 'test', 'logox', 120, {}, null).map(r => r.text).join('\n');
+    assert.ok(!liveRows.includes('typo prompt'), 'live timeline hides recalled prompt');
+    assert.ok(!liveRows.includes('Stopped by user'), 'live timeline has no stop row for recalled prompt');
+
+    // A normal non-recallable stop still preserves its message and stop state.
+    const normal = first.ensemble.dispatch('logox', 'keep stopped');
+    await waitForSnapshot(first.store, s => s.interactions.some(i => i.status === 'pending'));
+    first.cancel(normal.activityId);
+    await normal.done;
+    assert.equal(first.store.activities.get('test', normal.activityId)?.status, 'cancelled');
+    assert.ok(first.store.getSnapshot().messages.some(m => m.activityId === normal.activityId && m.text === 'keep stopped'));
+    await first.close();
+
+    // Restore into a fresh application and verify zero trace of the recalled activity on disk or in restored store.
+    const second = await open(scripted([]));
+    try {
+      const restored = second.store.getSnapshot();
+      assert.ok(!restored.activities.some(a => a.activityId === recalled.activityId), 'restored store has no recalled activity');
+      assert.ok(!restored.messages.some(m => m.activityId === recalled.activityId || m.text.includes('typo prompt')), 'restored store has no recalled messages');
+      assert.ok(restored.messages.some(m => m.text === 'earlier work'), 'restored store keeps earlier round');
+      assert.ok(restored.messages.some(m => m.text === 'keep stopped'), 'restored store keeps non-recalled stopped round');
+      const ledger = await second.journal.load('test', 'logox');
+      assert.ok(!ledger.some(e => e.activityId === recalled.activityId || e.text.includes('typo prompt')), 'restored ledger hides recalled entries');
+      assert.ok(ledger.some(e => e.text === 'earlier work'), 'restored ledger keeps earlier entries');
+      const tasks = await second.journal.activeTasks('test');
+      assert.ok(!tasks.some(t => t.activityId === recalled.activityId), 'tasks.json drops recalled activity');
+      const events = await second.journal.systemEvents('test');
+      assert.ok(!events.some(e => e.activityId === recalled.activityId), 'events.json drops recalled activity');
+    } finally {await second.close();}
+  } finally {releasePending?.(); await first.close().catch(() => {}); await rm(cwd, {recursive: true, force: true});}
 });

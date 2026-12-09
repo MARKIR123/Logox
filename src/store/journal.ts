@@ -74,6 +74,8 @@ export interface HistoryStore {
   /** The actor's latest closed round, when nothing but tool results follow it. */
   lastRound?(sessionId: string, ownerId: string): Promise<RoundRecord | undefined>;
   checkpoint?(sessionId: string, task: TaskCheckpoint): Promise<void>;
+  /** Hides every persisted trace of a recalled activity (branch-hides any ledger entries, removes its checkpoint and system events). */
+  excludeActivity?(sessionId: string, ownerId: string, activityId: string): Promise<void>;
   progress?(sessionId: string, ownerId: string, activityId: string): Promise<TaskProgressSnapshot | undefined>;
   activeTasks?(sessionId: string): Promise<TaskCheckpoint[]>;
   loadDeliveries?(sessionId: string): Promise<readonly Delivery[]>;
@@ -223,6 +225,48 @@ export class Journal implements HistoryStore {
     if (task) await this.checkpoint(sessionId, {...task, handoff});
   }
   async flush(): Promise<void> {await Promise.all([this.checkpointTail, this.systemTail]);}
+  excludeActivity(sessionId: string, ownerId: string, activityId: string): Promise<void> {
+    const operation = Promise.all([this.checkpointTail, this.systemTail]).then(async () => {
+      // Preserve append-only raw ledgers by hiding any entries for the recalled activity on a fresh branch,
+      // and also drop its records from the mutable tasks.json and events.json mirrors so restore has zero trace.
+      const tasksFile = this.path(sessionId, '$session') + '.tasks.json';
+      const rawTasks = await this.read(tasksFile);
+      if (rawTasks !== undefined) {
+        const tasks = z.array(taskSchema).parse(JSON.parse(rawTasks));
+        const kept = tasks.filter(item => item.activityId !== activityId);
+        if (kept.length !== tasks.length) {
+          await atomicWrite(tasksFile, Buffer.from(JSON.stringify(kept)));
+          try {
+            const treeDir = join(this.directory, sessionId);
+            await mkdir(treeDir, {recursive: true});
+            await atomicWrite(join(treeDir, 'tasks.json'), Buffer.from(JSON.stringify(kept, null, 2)));
+          } catch {}
+        }
+      }
+      const eventsFile = this.path(sessionId, '$system') + '.events.json';
+      const rawEvents = await this.read(eventsFile);
+      if (rawEvents !== undefined) {
+        const events = z.array(systemEventSchema).parse(JSON.parse(rawEvents));
+        const kept = events.filter(item => item.activityId !== activityId);
+        if (kept.length !== events.length) {
+          await atomicWrite(eventsFile, Buffer.from(JSON.stringify(kept)));
+          try {
+            const treeDir = join(this.directory, sessionId);
+            await mkdir(treeDir, {recursive: true});
+            await atomicWrite(join(treeDir, 'events.json'), Buffer.from(JSON.stringify(kept, null, 2)));
+          } catch {}
+        }
+      }
+      const rawLedger = await this.loadRaw(sessionId, ownerId).catch(() => []);
+      if (rawLedger.some(entry => entry.activityId === activityId)) {
+        await this.fork(sessionId, [ownerId], [activityId]);
+      }
+    });
+    const settled = operation.catch(() => {});
+    this.checkpointTail = settled;
+    this.systemTail = settled;
+    return operation;
+  }
   appendSystem(event: SystemEvent): Promise<void> {
     const parsed = systemEventSchema.parse(event);
     const pending = this.systemTail.then(async () => {

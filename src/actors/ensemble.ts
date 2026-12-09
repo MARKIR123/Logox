@@ -130,6 +130,8 @@ interface QueuedTask<Id extends string> extends Task<Id> {
   outcome?: {status: RoundStatus; title: string; text: string};
   /** A dependency failed or was stopped: the task is being cancelled and never runs. */
   doomed?: boolean;
+  /** The user recalled this input within the recall window before visible output: erase it completely from live and persisted views. */
+  recalled?: boolean;
   dependenciesReleased?: boolean;
   resume?: 'task' | 'batch';
 }
@@ -335,19 +337,34 @@ export class EnsembleRuntime<Id extends string> {
         : `Activity ${target.activityId} was already finalized.`,
     };
   }
-  cancel(activityId: string, reason: StopReason = 'user', detail?: string): boolean {
+  cancel(activityId: string, reason: StopReason = 'user', detail?: string, options?: {recall?: boolean}): boolean {
     const task = this.tasks.get(activityId);
     if (!task) return false;
     if (['completed', 'failed', 'cancelled'].includes(this.store.activities.get(this.sessionId, activityId)?.status ?? '')) return false;
     if (reason === 'user' || reason === 'director_cancel') task.stoppedAt ??= Date.now();
     task.stopReason = reason;
     if (detail) task.stopDetail = detail;
-    this.store.activities.update(this.sessionId, activityId, {stopReason: reason});
+    if (options?.recall) {
+      task.recalled = true;
+      this.store.purgeActivity(this.sessionId, activityId);
+    } else {
+      this.store.activities.update(this.sessionId, activityId, {stopReason: reason});
+    }
     task.controller.abort();
     const index = this.queue.indexOf(task);
     if (index >= 0) {
       this.queue.splice(index, 1);
       this.controllers.delete(activityId);
+      if (task.recalled) {
+        void this.trackWrite(task.ready.catch(() => {}).then(async () => {
+          await this.history.excludeActivity?.(this.sessionId, task.ownerId, activityId);
+        }).finally(() => {
+          this.tasks.delete(activityId);
+          this.pump();
+        })).catch(() => {});
+        task.resolve();
+        return true;
+      }
       task.stop = stopReasonFor({status: 'cancelled', cause: reason});
       this.store.activities.update(this.sessionId, activityId, {status: 'cancelled', stage: 'Interrupted', stopReason: task.stop, detail: (reason === 'user' ? undefined : detail) ?? 'Queued task cancelled'});
       void this.trackWrite(task.ready.catch(() => {}).then(async () => {
@@ -540,7 +557,8 @@ export class EnsembleRuntime<Id extends string> {
   }
   private async run(task: QueuedTask<Id>): Promise<void> {
     const {ownerId, prompt, activityId, controller, source, origin} = task;
-    if (this.store.activities.get(this.sessionId, activityId)?.status === 'cancelled') return;
+    const current = this.store.activities.get(this.sessionId, activityId);
+    if (task.recalled || !current || current.status === 'cancelled') return;
     const signal = controller.signal;
     const update = (status: 'running' | 'waiting_input' | 'completed' | 'failed' | 'cancelled', stage: string, detail = '') =>
       this.store.activities.update(this.sessionId, activityId, {status, stage, detail});
@@ -700,6 +718,15 @@ export class EnsembleRuntime<Id extends string> {
       this.store.activities.update(this.sessionId, activityId, {status: 'completed', stage: 'Completed', stopReason: 'completed', ...(summary ? {summary, title: summary.title, detail: summary.report} : {})});
       // No "completed" notice: the Director gets the report through the handoff, and the card already shows the state (an activity id means nothing to the person).
     } catch (error) {
+      if (task.recalled) {
+        const inbox = this.inboxes.get(activityId);
+        if (inbox) {inbox.sealed = true; await Promise.allSettled([...inbox.pending]);}
+        this.controllers.delete(activityId);
+        this.store.purgeActivity(this.sessionId, activityId);
+        await this.trackWrite(Promise.resolve(this.history.excludeActivity?.(this.sessionId, ownerId, activityId))).catch(() => {});
+        await settle('cancelled');
+        return;
+      }
       const isUserCancel = (error instanceof UserCancelledError) ||
         (error instanceof Error && (error.name === 'UserCancelledError' || error.message.includes('User chose to stop'))) ||
         task.stopReason === 'user';

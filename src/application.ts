@@ -466,11 +466,12 @@ export async function createSessionApplication(options: SessionApplicationOption
   if (statusbarLoadError) notice(statusbarLoadError, 'command_error');
   for (const issue of resources.snapshot().issues) notice('Resource failed to load: ' + issue.path + ' · ' + issue.reason, 'command_error');
   const terminal = new Set(checkpoints.filter(task => ['failed', 'cancelled'].includes(task.status)).map(task => task.activityId));
+  const recalledActivities = new Set<string>();
   const stopSystemUpdates = store.subscribe(() => {
     for (const activity of store.getSnapshot().activities) {
       if (!['failed', 'cancelled'].includes(activity.status) || terminal.has(activity.activityId)) continue;
       terminal.add(activity.activityId);
-      if (isOutageWake(activity)) continue;
+      if (isOutageWake(activity) || activity.kind === 'anamnesis' || recalledActivities.has(activity.activityId)) continue;
       notice(activity.status === 'failed' ? 'Execution failed: ' + activity.detail : 'Task stopped.',
         activity.status === 'failed' ? 'model_error' : 'task_notice', activity.ownerId, activity.activityId);
     }
@@ -530,12 +531,23 @@ export async function createSessionApplication(options: SessionApplicationOption
     noteDraft() {anamnesis.lifecycle.noteDraft();},
     /** Stops one running tool call (its child process) without ending the owner's step; false when the call is not cancellable or already done. */
     cancelTool(callId: string): boolean {return killActiveProcess(callId, USER_STOP_REASON, 'user', session);},
-    cancel(activityId: string) {if (state.compactTask?.activityId === activityId) state.compactTask.controller.abort(); else {
-      const director = store.activities.get(session, activityId)?.ownerId === DIRECTOR_ID;
+    cancel(activityId: string, cancelOptions?: {recall?: boolean}) {if (state.compactTask?.activityId === activityId) state.compactTask.controller.abort(); else {
+      const activity = store.activities.get(session, activityId);
+      const director = activity?.ownerId === DIRECTOR_ID;
+      const recall = Boolean(cancelOptions?.recall);
+      if (recall) {
+        recalledActivities.add(activityId);
+        terminal.add(activityId);
+        systems.discardActivity(activityId);
+      }
       if (director) actorServices.stopDirector(activityId); else actorServices.stopActor(activityId);
       // Stopping Logox leaves its companions running; the interrupt marker names them so the next message can redirect or cancel them.
       const working = director ? workingNames(roundScope(store.getSnapshot().activities, session).actors, id => actors.list().find(item => item.id === id)?.name ?? id) : [];
-      ensemble.cancel(activityId, 'user', working.length ? working.join(', ') : undefined);
+      const cancelled = ensemble.cancel(activityId, 'user', working.length ? working.join(', ') : undefined, recall ? {recall: true} : undefined);
+      if (recall && !cancelled) {
+        store.purgeActivity(session, activityId);
+        void journal.excludeActivity(session, activity?.ownerId ?? DIRECTOR_ID, activityId).catch(() => {});
+      }
       // Foreground commands die with the user reason; background Shell jobs of the stopped activity go with it.
       killActivityProcesses(activityId, USER_STOP_REASON, 'user', session); killBackgroundJobs(activityId, session);
     }},

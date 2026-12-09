@@ -29,6 +29,12 @@ export class SystemHistory {
       this.emit('System history save failed; the UI record is kept and will be retried on the next save.', 'task_notice', ownerId, undefined, false);
     });
   }
+  /** Drops any buffered, not-yet-flushed system events belonging to a recalled activity. */
+  discardActivity(activityId: string): void {
+    for (let index = this.pending.length - 1; index >= 0; index--) {
+      if (this.pending[index]?.activityId === activityId) this.pending.splice(index, 1);
+    }
+  }
   flush(): Promise<void> {
     if (!this.isPersistent()) return Promise.resolve();
     const operation = this.tail.then(async () => {

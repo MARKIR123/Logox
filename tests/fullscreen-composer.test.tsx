@@ -47,13 +47,13 @@ function addTask(store: RuntimeStore, id: string, ownerId = 'logox') {
 async function appFixture(options: Partial<AppProps> = {}, columns = 90, rows = 24) {
   const input = new FakeInput(), output = new TerminalScreen(), store = options.store ?? new RuntimeStore();
   output.columns = columns; output.rows = rows;
-  const submissions: Submission[] = [], cancelled: string[] = [];
+  const submissions: Submission[] = [], cancelled: string[] = [], cancelCalls: Array<{id: string; options: {recall?: boolean} | undefined}> = [];
   let closed = 0;
   const props: AppProps = {sessionId: 's', stage: true, getActors: actors,
     getStatus: ownerId => ({ownerId, name: ownerId === 'logox' ? 'Logox' : 'Techne', state: 'running'}),
     ...options, store,
     onSubmit: async (text, source, delivery) => {submissions.push({text, source, delivery}); await options.onSubmit?.(text, source, delivery);},
-    onCancel: id => {cancelled.push(id); options.onCancel?.(id);},
+    onCancel: (id, cancelOptions) => {cancelled.push(id); cancelCalls.push({id, options: cancelOptions}); options.onCancel?.(id, cancelOptions);},
     onClose: async () => {closed++; await options.onClose?.();},
   };
   let instance!: ReturnType<typeof renderTerminal>;
@@ -80,7 +80,7 @@ async function appFixture(options: Partial<AppProps> = {}, columns = 90, rows = 
   };
   const click = async (x: number, y: number) => {await mouse(0, x, y); await mouse(0, x, y, true);};
   return {
-    input, output, store, submissions, cancelled, flush, key, mouse, label, click,
+    input, output, store, submissions, cancelled, cancelCalls, flush, key, mouse, label, click,
     get closed() {return closed;}, text: () => output.lines.join('\n'),
     async expand() {const p = label(COMPOSER_EXPAND_LABEL); await click(p.x + 1, p.y);},
     async select(foldId: string) {
@@ -265,10 +265,17 @@ function addRecallTask(store: RuntimeStore, id: string, ageMs: number) {
 test('Esc restores the request into an empty draft within the recall window', async () => {
   assert.equal(RECALL_WINDOW_MS, 5000);
   const store = new RuntimeStore(); addRecallTask(store, 'fresh', RECALL_WINDOW_MS - 3000);
-  const f = await appFixture({store});
+  const f = await appFixture({store, onCancel: (id, opts) => {if (opts?.recall) store.purgeActivity('s', id);}});
   try {
     await f.key('\x1b');
     assert.deepEqual(f.cancelled, ['fresh']);
+    assert.deepEqual(f.cancelCalls, [{id: 'fresh', options: {recall: true}}]);
+    assert.ok(f.output.lines[f.label(COMPOSER_EXPAND_LABEL).y]!.startsWith('❯ fresh goal'));
+    assert.equal(store.getSnapshot().activities.length, 0);
+    assert.equal(store.getSnapshot().messages.length, 0);
+    // Input history keeps the recalled message even after the store purges it.
+    await f.key('\x15');
+    await f.key('\x1b[A');
     assert.ok(f.output.lines[f.label(COMPOSER_EXPAND_LABEL).y]!.startsWith('❯ fresh goal'));
   } finally {await f.close();}
 });
@@ -279,6 +286,7 @@ test('Esc stops the task but restores nothing after the recall window', async ()
   try {
     await f.key('\x1b');
     assert.deepEqual(f.cancelled, ['old']);
+    assert.deepEqual(f.cancelCalls, [{id: 'old', options: undefined}]);
     assert.ok(!f.output.lines[f.label(COMPOSER_EXPAND_LABEL).y]!.includes('old goal'));
     await f.key('\r');
     assert.deepEqual(f.submissions, []);
@@ -292,6 +300,7 @@ test('Esc restores nothing once the round has shown assistant output', async () 
   try {
     await f.key('\x1b');
     assert.deepEqual(f.cancelled, ['answered']);
+    assert.deepEqual(f.cancelCalls, [{id: 'answered', options: undefined}]);
     assert.ok(!f.output.lines[f.label(COMPOSER_EXPAND_LABEL).y]!.includes('answered goal'));
   } finally {await f.close();}
 });
@@ -302,6 +311,7 @@ test('Esc within the window leaves a non-empty draft untouched', async () => {
   try {
     await f.key('my own draft'); await f.key('\x1b'); await f.key('\r');
     assert.deepEqual(f.cancelled, ['fresh']);
+    assert.deepEqual(f.cancelCalls, [{id: 'fresh', options: undefined}]);
     assert.equal(f.submissions[0]?.text, 'my own draft');
   } finally {await f.close();}
 });

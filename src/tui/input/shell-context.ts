@@ -47,7 +47,7 @@ export interface ShellContext {
   plane: TerminalPlane | null;
   stdout: ReturnType<typeof useStdout>['stdout'];
   onSubmit(text: string, source?: string, delivery?: SubmitDelivery): Promise<void>;
-  onCancel(activityId: string): void;
+  onCancel(activityId: string, options?: {recall?: boolean}): void;
   onDraft: (() => void) | undefined;
   // Window, activity and interaction selection.
   currentView: string;
@@ -119,6 +119,7 @@ export interface ShellContext {
   confirmSceneStyle(): void;
   // Composer and command menu.
   draft: Draft;
+  latestDrafts: MutableRefObject<Record<string, Draft>>;
   activeDraft: Draft;
   editableComposer: boolean;
   edit(fn: (current: Draft) => Draft): void;

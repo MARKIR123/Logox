@@ -28,7 +28,7 @@ export function useKeyboard(ctx: ShellContext): void {
   useInput((input, key) => {
     const {query, focus, close, scroll, activeDraft, activities, activity, actorNameOf, cancelledInputs, cardCursor, changeResponse, choosePermission, clearSelection,
       closing, commitAnswer, complete, composerExpanded, confirmScenePermission, confirmSceneStyle, currentView, demoScene, detailMax,
-      draft, edit, editableComposer, editingCustom, escArmedUntil, exitDeadline, flash, focusedStop, foldActivityId, foldIds, freeAnswer,
+      draft, latestDrafts, edit, editableComposer, editingCustom, escArmedUntil, exitDeadline, flash, focusedStop, foldActivityId, foldIds, freeAnswer,
       historyFor, inlineRequest, inputColumns, inputLayout, interrupt, loginFolded, loginState, menuHeight, messageRows, moveSuggestion,
       notice, onCancel, pending, plane, questionPanel, request, response, roles, scene, selection, sendSceneInput, sessionId, setAnchor,
       setCardCursor, setCompletion, setDetailOffset, setDraft, setEditingCustom, setExpanded, setFocus, setFocusedStop, setNotice,
@@ -248,16 +248,19 @@ export function useKeyboard(ctx: ShellContext): void {
       escArmedUntil.current = 0;
       if (running) {
         // First Esc: only the Logox round. Its companions keep going; the notice says so and arms the second Esc.
-        cancelledInputs.current.add(running.activityId); onCancel(running.activityId);
-        if (others.length) escArmedUntil.current = Date.now() + ESC_STOP_WINDOW_MS;
         const original = snapshot.messages.findLast(message => message.sessionId === sessionId && message.activityId === running.activityId &&
           message.role === 'user' && inputKind(message) === 'human' && message.source !== 'steered');
         // Check the updater's draft, not the render's: typing and Esc can be batched.
         // Bumping the revision also protects it from a pending submission acknowledgment.
         const recall = original !== undefined && canRecallInput(snapshot.messages, original, Date.now());
+        const currentDraftText = (latestDrafts.current[currentView] ?? draft).text;
+        const willRecall = recall && !currentDraftText;
+        cancelledInputs.current.add(running.activityId);
+        onCancel(running.activityId, willRecall ? {recall: true} : undefined);
+        if (others.length) escArmedUntil.current = Date.now() + ESC_STOP_WINDOW_MS;
         setDraft(current => recall && !current.text ? insert(emptyDraft, original!.text) : current);
         if (others.length) flash(logoxStoppedNotice(names), ESC_STOP_WINDOW_MS, 'warning');
-        else if (recall && draft.text) flash('■ Logox stopped · your current draft was kept; use Up for earlier input', 3500, 'warning');
+        else if (recall && currentDraftText) flash('■ Logox stopped · your current draft was kept; use Up for earlier input', 3500, 'warning');
         else flash(logoxStoppedNotice([]), 2000, 'warning');
         if (recall) setCompletion({query: '', selected: 0, dismissed: true});
       } else if (others.length && armed) {

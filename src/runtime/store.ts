@@ -141,6 +141,22 @@ export class RuntimeStore {
     this.rebuildIndex();
     this.publish();
   }
+  /** Removes a recalled activity and all of its messages from the live store so the round reads as if it was never sent. */
+  purgeActivity(sessionId: string, activityId: string): void {
+    this.applyPendingAppends();
+    let changed = this.activities.purge(sessionId, activityId);
+    for (let index = this.messages.length - 1; index >= 0; index--) {
+      const msg = this.messages[index];
+      if (msg?.sessionId === sessionId && msg.activityId === activityId) {
+        this.pendingAppends.delete(msg.id);
+        this.messages.splice(index, 1);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this.rebuildIndex();
+    this.publish();
+  }
   /** A finished activity owns no running step: a clock must not outlive the work it times. */
   private settleActivitySteps(sessionId: string, activityId: string, status: 'completed' | 'failed' | 'cancelled'): void {
     this.applyPendingAppends();

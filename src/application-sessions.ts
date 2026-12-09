@@ -283,7 +283,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     commandContext: () => current.commandContext(), noteDraft: () => current.noteDraft(),
     getInputQueue: (ownerId?: string) => current.getInputQueue(ownerId),
     sendPendingNow: (id: string) => current.sendPendingNow(id), discardPending: (id: string) => current.discardPending(id),
-    cancel: (activityId: string) => current.cancel(activityId),
+    cancel: (activityId: string, options?: {recall?: boolean}) => current.cancel(activityId, options),
     cancelTool: (callId: string) => current.cancelTool(callId),
     async submit(raw: string, source = DIRECTOR_ID, delivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {
       // Serialize only the entry checks and call start; long tasks stay protected by each module's busy state.

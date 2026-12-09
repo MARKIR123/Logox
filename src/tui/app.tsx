@@ -106,7 +106,7 @@ export interface AppProps {
   onSendPending?(id: string): Promise<void> | void;
   /** Takes a pending message back and returns its text (`×`). */
   onDiscardPending?(id: string): string | undefined;
-  onCancel(activityId: string): void;
+  onCancel(activityId: string, options?: {recall?: boolean}): void;
   /** Stops one running tool call (`■ Stop` on a tool row) without ending the owner's step. */
   onCancelTool?(callId: string): void;
   onDraft?(): void;
@@ -274,9 +274,12 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const escArmedUntil = useRef(0);
   const inputDrag = useRef<{key: string; anchor: number} | null>(null);
   const draft = drafts[currentView] ?? emptyDraft;
+  const latestDrafts = useRef<Record<string, Draft>>(drafts);
+  latestDrafts.current = drafts;
   const anchor = anchors.current[currentView] ?? null;
   const setDraft = (fn: (current: Draft) => Draft) => {
     draftRevisions.current.set(currentView, (draftRevisions.current.get(currentView) ?? 0) + 1);
+    latestDrafts.current = {...latestDrafts.current, [currentView]: fn(latestDrafts.current[currentView] ?? emptyDraft)};
     setDrafts(prev => ({...prev, [currentView]: fn(prev[currentView] ?? emptyDraft)}));
   };
   const setAnchor = (next: Anchor | null) => {
@@ -682,7 +685,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
     interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, approvalExplicit, setApprovalExplicit, actorNameOf, confirmScenePermission,
-    confirmSceneStyle, draft, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY,
+    confirmSceneStyle, draft, latestDrafts, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY,
     inputHeight, promptWidth, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, setPendingHover, atExpandButton,
     setExpandHovered, menuHeight, suggestions, suggestionIndex, query, setCompletion, moveSuggestion, complete, stopActor, cancelledInputs,
     escArmedUntil, width, screenRows, timelineHeight, theater, setHoveredStageActor, activityHeight, questionHeight, messageRows, view, selection, anchors, setAnchor, scroll,
