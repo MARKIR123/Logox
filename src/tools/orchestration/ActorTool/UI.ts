@@ -42,10 +42,10 @@ export interface ActorActivityContext {
   stop: {disabled: boolean; focused: boolean; hovered: boolean};
   cardId?: string;
   otherTasks?: readonly {detail: ActorActivityContext; label: string}[];
-  /** The card continues earlier work of the same plan node: this is attempt `n` (header tag `attempt 2 · resumed`). */
-  attempt?: {readonly n: number; readonly kind: AttemptKind} | undefined;
-  /** The earlier attempts of that node, oldest first: one expandable line each at the top of the open card, the report inside. */
-  earlier?: readonly {detail: ActorActivityContext; label: string}[] | undefined;
+  /** The card continues earlier work of the same plan node: this is attempt `n` (header tag `attempt 2 · resumed`); `afterFailure`: the attempt before it failed. */
+  attempt?: {readonly n: number; readonly kind: AttemptKind; readonly afterFailure?: boolean} | undefined;
+  /** The earlier attempts of that node, oldest first: their content opens the body of the card, each later attempt introduced by its dispatch message or a `resumed` divider. */
+  earlier?: readonly {detail: ActorActivityContext; n: number; kind: AttemptKind; afterFailure: boolean}[] | undefined;
   /** Folds all thinking of the card into one row (first row inside an open card). */
   renderThinking?: ((messages: readonly Message[], frame: ToolFrame, activityId: string, ownerId: string) => void) | undefined;
   /** `run` (merged same-file edits) renders as one row; the first message carries the card. */
@@ -61,12 +61,27 @@ export function renderActivity(context: ActorActivityContext): void {
     task: context.title, ...(context.attempt ? {tag: attemptTag(context.attempt.n, context.attempt.kind)} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
     ...(['queued', 'running', 'waiting_input', 'paused'].includes(activity.status) ? {stop: context.stop} : {}),
     renderBody(inlineFrame) {
-      pushTaskCards(context.earlier, inlineFrame);
-      renderDetails(context, inlineFrame, color, roleColor);
+      for (const item of context.earlier ?? []) renderAttempt(item.detail, {n: item.n, kind: item.kind, afterFailure: item.afterFailure}, inlineFrame);
+      renderAttempt(context, context.attempt, inlineFrame);
     },
     renderQueue(inlineFrame) {
       pushTaskCards(context.otherTasks, inlineFrame);
     }});
+  /** One attempt inside the single card: a later attempt starts with its dispatch (rework: the Director's message as chat) or a quiet divider (resumed), then its own content. */
+  function renderAttempt(detail: ActorActivityContext, attempt: ActorActivityContext['attempt'], inlineFrame: ToolFrame): void {
+    const later = !!attempt && attempt.n > 1;
+    if (later && attempt.kind === 'rework') {
+      const prompt = parseAssignmentForDisplay(detail.originalPrompt, roles).body.trim();
+      if (prompt) {
+        const id = detail.activity.activityId + '-rework';
+        pushPeerMessage(builder, {id, from: DIRECTOR_ID, tags: [], body: prompt, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: inlineFrame, roles,
+          ...(roles[DIRECTOR_ID] ? {} : {speaker: {name: 'Logox', glyph: '◈', color: palette.accent}})});
+      }
+    } else if (later) {
+      builder.pushProse(detail.activity.activityId + '-resumed', attempt.afterFailure ? 'resumed after error' : 'resumed', color, 'body', inlineFrame, undefined, palette.muted);
+    }
+    renderDetails(detail, inlineFrame, color, roleColor, !later);
+  }
   function pushTaskCards(tasks: ActorActivityContext['otherTasks'], inlineFrame: ToolFrame): void {
     for (const {detail, label} of tasks ?? []) {
       const id = detail.activity.activityId + '-task-detail';
@@ -77,12 +92,12 @@ export function renderActivity(context: ActorActivityContext): void {
   }
 }
 
-function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string): void {
+function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string, showBrief = true): void {
   const {builder, activity, roles, messages} = context;
   // Pending approvals render unfolded at the very top of the actor card so they are never buried under a long tool transcript.
   for (const request of context.pending.filter(item => item.kind === 'permission')) context.renderInteraction(request, actorTreeFrame);
   if (context.renderThinking) context.renderThinking(messages.filter(m => m.kind === 'thinking'), actorTreeFrame, activity.activityId, activity.ownerId);
-  if (context.originalPrompt && context.originalPrompt.trim()) {
+  if (showBrief && context.originalPrompt && context.originalPrompt.trim()) {
     const goalId = activity.activityId + '-goal';
     const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
     const isHuman = activity.inputKind === 'human';

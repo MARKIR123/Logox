@@ -223,9 +223,9 @@ test('actor resume follows same-owner links to the complete original goal', () =
     store.message('s', 'techne', 'user', '继续', {activityId, inputKind: 'human'});
   }
   for (const view of ['logox']) {
-    const rows = buildStageRows(store.getSnapshot(), 's', view, 40, {'resume-again': true, 'resume-again-goal': true}, null);
+    const rows = buildStageRows(store.getSnapshot(), 's', view, 40, {'resume-again': true, 'original-goal': true}, null);
     assert.ok(rows.some(row => row.text.includes('Task from ◈ Logox')));
-    const goalRows = rows.filter(row => row.messageId === 'resume-again-goal-body');
+    const goalRows = rows.filter(row => row.messageId === 'original-goal-body');
     assert.equal(goalRows.map((row, index) => row.text + (index < goalRows.length - 1 && !row.softWrap ? '\n' : '')).join(''), goal);
     assert.ok(goalRows.length > 2, 'The full goal wraps without truncation');
   }

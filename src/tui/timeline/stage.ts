@@ -3,7 +3,7 @@ import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import {perf} from '../../runtime/perf.js';
 import {type Interaction, type Message, type RuntimeSnapshot, type Step} from '../../runtime/contracts.js';
 import {hiddenOutageNotices, isOutageWake} from '../../runtime/outage.js';
-import {cardGroups, continuedBelow, type CardGroup} from '../../runtime/card-groups.js';
+import {cardGroups, type CardGroup} from '../../runtime/card-groups.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
@@ -1595,26 +1595,26 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const anchor = tasks[0]!.activityId;
       if (seen.has(anchor)) continue;
       for (const task of tasks) seen.add(task.activityId);
-      if (gapBefore(true)) builder.pushBlank(viewColor);
-      // Attempts of one plan node share one card: an earlier attempt's card is a pointer line, the full card sits at the latest attempt.
+      // Attempts of one plan node share one card, drawn at the newest attempt; an earlier attempt draws nothing at its own position.
       const liveTasks = tasks.filter(task => cardGroupOf.get(task.activityId)?.latest !== false);
       const primary = currentActorTask(liveTasks.length ? liveTasks : tasks);
       const cardRawIdx = builder.rows.length;
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       for (const task of tasks) touchRoundActivity(roundTarget, task);
+      if (!liveTasks.length) continue;
+      if (gapBefore(true)) builder.pushBlank(viewColor);
       const group = cardGroupOf.get(primary.activityId);
-      if (!liveTasks.length) {
-        const latest = activities.get(group!.attempts.at(-1)!);
-        builder.pushProse(anchor + '-continued', continuedBelow(cardGroupOf.get(latest?.activityId ?? '')?.attempt ?? group!.attempts.length), viewColor, 'body', undefined,
-          {kind: 'jump_message', value: (latest && actorGroups.get(actorGroupKey(latest))?.[0]?.activityId) || group!.attempts.at(-1)!}, faintColor());
-        continue;
-      }
-      const attempt = group?.latest ? {n: group.attempt, kind: group.kind} : undefined;
+      const afterFailure = (id: string): boolean => {
+        const at = group?.attempts.indexOf(id) ?? -1;
+        return at > 0 && activities.get(group!.attempts[at - 1]!)?.status === 'failed';
+      };
+      const attempt = group?.latest ? {n: group.attempt, kind: group.kind, afterFailure: afterFailure(primary.activityId)} : undefined;
       const earlier = group?.latest ? group.attempts.slice(0, -1).flatMap(id => {
         const task = activities.get(id);
         if (!task || tasks.includes(task)) return [];
         const detail = actorDetails(task, false);
-        return [{detail: {...detail, status: statuses[task.status] ?? detail.status}, label: `attempt ${cardGroupOf.get(id)?.attempt ?? 0} · ${task.taskTitle ?? task.title}`}];
+        const g = cardGroupOf.get(id);
+        return [{detail: {...detail, status: statuses[task.status] ?? detail.status, originalPrompt: actorGoal(task), isOpen: open}, n: g?.attempt ?? 0, kind: g?.kind ?? 'first' as const, afterFailure: afterFailure(id)}];
       }) : [];
       const isOpenCard = open(anchor);
       const otherTasks = tasks.filter(task => task !== primary).map(task => {

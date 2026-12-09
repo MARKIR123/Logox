@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {attemptTag, cardGroups, continuedBelow, type CardActivity} from '../src/runtime/card-groups.js';
+import {attemptTag, cardGroups, type CardActivity} from '../src/runtime/card-groups.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
-import {actionAt} from '../src/tui/timeline/scene.js';
 
 let clock = 0;
 const act = (activityId: string, extra: Partial<CardActivity> = {}): CardActivity =>
@@ -48,10 +47,9 @@ test('attempts are ordered by creation time, not by position', () => {
   assert.equal(groups.get('late')!.latest, true);
 });
 
-test('the texts: attempt tag and the pointer line', () => {
+test('the attempt tag text', () => {
   assert.equal(attemptTag(2, 'resumed'), 'attempt 2 · resumed');
   assert.equal(attemptTag(3, 'rework'), 'attempt 3 · rework');
-  assert.equal(continuedBelow(2), '↻ continued below · attempt 2');
 });
 
 function fixture() {
@@ -64,49 +62,68 @@ function fixture() {
   return {store, task, rows: (folds: Record<string, boolean> = {}) => buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, null)};
 }
 
-test('the earlier card of a node collapses to a pointer line, the live card carries the attempt tag and lists the earlier attempt when open', () => {
+const noPointer = (rows: readonly {text: string}[]) => assert.ok(!rows.some(row => /continued below|↻/.test(row.text)), 'no pointer line anywhere');
+
+test('an error resume keeps one card at the newest position: the old position draws nothing, the card holds both attempts with a divider', () => {
   const f = fixture();
+  f.store.message('s', 'logox', 'user', 'fix the parser', {inputKind: 'human'});
   f.task('a1', 'failed', {batchId: 'b1'});
-  assert.ok(!f.rows().some(row => /continued below/.test(row.text)), 'a lone attempt is an ordinary card');
-  assert.match(f.rows().find(row => row.action?.kind === 'actor_summary')!.text, /Fix parser.*Failed/);
+  assert.equal(f.rows().filter(row => row.action?.kind === 'actor_summary').length, 1, 'a lone attempt is an ordinary card');
+  f.store.message('s', 'logox', 'assistant', 'It failed.');
   f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
   const rows = f.rows();
-  const pointer = rows.find(row => /continued below/.test(row.text))!;
-  assert.equal(pointer.text, '↻ continued below · attempt 2');
-  assert.deepEqual(actionAt(pointer, pointer.gutterCols), {kind: 'jump_message', value: 'a2'});
+  noPointer(rows);
   const headers = rows.filter(row => row.action?.kind === 'actor_summary');
-  assert.equal(headers.length, 1, 'one live card for the node');
+  assert.equal(headers.length, 1);
   assert.equal(headers[0]!.action!.foldId, 'a2');
   assert.match(headers[0]!.text, /Fix parser.*attempt 2 · resumed.*Running/);
-  assert.ok(rows.indexOf(pointer) < rows.indexOf(headers[0]!), 'the pointer sits at the earlier position');
-  assert.ok(!rows.some(row => row.messageId === 'a1-task-detail'), 'the earlier attempt is listed only inside the open card');
-  const open = f.rows({a2: true});
-  assert.match(open.find(row => row.messageId === 'a1-task-detail')!.text, /attempt 1 · Fix parser.*Failed/);
-  assert.ok(f.rows({a2: true, 'a1-task-detail': true}).some(row => /provider error/.test(row.text)), 'its failure report is inside the expanded attempt');
+  assert.ok(rows.indexOf(headers[0]!) > rows.findIndex(row => /It failed\./.test(row.text)), 'the card sits at the newest attempt, after the text that followed attempt 1');
+  const texts = f.rows({a2: true}).map(row => row.text);
+  const failedAt = texts.findIndex(text => /provider error/.test(text));
+  const dividerAt = texts.findIndex(text => /resumed after error/.test(text));
+  assert.ok(failedAt >= 0 && dividerAt > failedAt, 'attempt 1 content, then the divider');
+  assert.ok(!texts.some(text => /Brief a2/.test(text)), 'a resume shows no prompt');
 });
 
-test('a rework after completion reads `rework`; another node never collapses', () => {
+test('a plain resume reads `resumed`', () => {
   const f = fixture();
   f.task('a1', 'completed', {batchId: 'b1'});
+  f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
+  const texts = f.rows({a2: true}).map(row => row.text);
+  assert.ok(texts.some(text => /\bresumed\s*$/.test(text) && !/error/.test(text)));
+  assert.ok(!texts.some(text => /resumed after error/.test(text)));
+});
+
+test('a rework shows the Director dispatch as chat inside the single card and nothing at the old position', () => {
+  const f = fixture();
   f.task('x1', 'running', {batchId: 'b3', planNode: '2', taskTitle: 'Other node', title: 'Other node'});
+  f.task('a1', 'completed', {batchId: 'b1'});
   f.task('a2', 'running', {batchId: 'b2'});
-  const headers = f.rows().filter(row => row.action?.kind === 'actor_summary');
+  const rows = f.rows();
+  noPointer(rows);
+  const headers = rows.filter(row => row.action?.kind === 'actor_summary');
   assert.deepEqual(headers.map(row => row.action!.foldId), ['x1', 'a2']);
   assert.match(headers[1]!.text, /attempt 2 · rework/);
   assert.doesNotMatch(headers[0]!.text, /attempt/);
-  assert.equal(f.rows().filter(row => /continued below/.test(row.text)).length, 1);
+  const open = f.rows({a2: true});
+  const texts = open.map(row => row.text);
+  assert.ok(open.some(row => row.messageId === 'a2-rework'), 'the dispatch message is a chat header row in the card');
+  assert.ok(texts.some(text => /Brief a2/.test(text)), 'its body is shown unfolded');
+  assert.ok(!texts.some(text => /Brief a1/.test(text)), 'attempt 1 brief stays folded');
 });
 
-test('a continuation that arrives after the earlier card was cached turns that card into a pointer line', () => {
+test('a continuation that arrives after the earlier card was cached removes that card', () => {
   const f = fixture();
   f.store.message('s', 'logox', 'user', 'fix the parser', {inputKind: 'human'});
   f.task('a1', 'failed', {batchId: 'b1'});
   f.store.message('s', 'logox', 'assistant', 'It failed.');
   f.store.message('s', 'logox', 'user', 'try again', {inputKind: 'human'});
-  assert.ok(!f.rows().some(row => /continued below/.test(row.text)));
+  assert.equal(f.rows().filter(row => row.action?.kind === 'actor_summary').length, 1);
   f.rows(); // a second build may reuse a prefix checkpoint
   f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
   const rows = f.rows();
-  assert.equal(rows.filter(row => /continued below/.test(row.text)).length, 1);
-  assert.equal(rows.filter(row => row.action?.kind === 'actor_summary').length, 1);
+  noPointer(rows);
+  const headers = rows.filter(row => row.action?.kind === 'actor_summary');
+  assert.equal(headers.length, 1);
+  assert.equal(headers[0]!.action!.foldId, 'a2');
 });
