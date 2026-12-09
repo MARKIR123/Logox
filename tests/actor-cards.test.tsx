@@ -40,7 +40,7 @@ test('Actor 完成卡片复用运行时摘要，收起显示标题、展开保�
   assert.throws(() => store.activities.update('s', 'a', {summary: {...summary, title: '不能改终态'}}), /finished activity/);
 });
 
-test('Actor 失败卡片在两个窗口只显示标题与状态，失败原因与完整报告折叠在原任务内', () => {
+test('Actor 失败原因在两个窗口直接显示，完整报告仍折叠在 Director 的任务卡内，自己的窗口没有任务卡', () => {
   const store = task();
   const reason = '模型流连接中断：连接被关闭（UND_ERR_SOCKET）';
   store.activities.update('s', 'a', {status: 'failed', stage: '执行失败', detail: '失败原因：' + reason + '\n完整故障详情',
@@ -53,7 +53,9 @@ test('Actor 失败卡片在两个窗口只显示标题与状态，失败原因�
     const opened = buildStageRows(store.getSnapshot(), 's', view, 100, {a: true}, null).map(row => row.text).join('\n');
     assert.match(opened, new RegExp(reason.replace(/[()]/g, '\\$&')));
     assert.match(opened, /完整故障详情/);
-    assert.match(opened, /已经完成的工作报告/);
+    // The actor's own window has no task card, so only the Director window carries the report.
+    assert.equal(/已经完成的工作报告/.test(opened), view === 'logox');
+    assert.equal(rows.some(row => row.action?.kind === 'actor_summary'), view === 'logox');
   }
 });
 

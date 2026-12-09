@@ -20,6 +20,7 @@ import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {type ScrollerIndex, type ScrollerRound} from './scroller.js';
 import {inputKind} from '../../runtime/provenance.js';
+import {parseMessage, splitEvents} from '../../runtime/team-events.js';
 import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
 import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
@@ -1357,7 +1358,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
       messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking,
-      thinking, originalPrompt: needsGoal ? actorGoal(activity) : '', detailed: true, renderMessage: body, renderInteraction: interaction};
+      thinking, originalPrompt: needsGoal ? actorGoal(activity) : '', renderMessage: body, renderInteraction: interaction};
   };
   const emittedFooters = new Set<string>(activeCheckpoint?.emittedFooters);
   const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number, cacheKeyMsg?: Message) => {
@@ -1520,7 +1521,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const actor = activity?.kind === 'actor';
     if (isDirector(view) && actor && activity && seen.has(activity.activityId)) continue;
     const source = message.role === 'user' ? inputKind(message) : undefined;
-    const collaboration = source === 'collaboration' || source === 'collaboration_interrupt';
+    // A wake batch (`[Event ...]` headers) is peer or Director traffic, never the human's, whatever kind the batch was stored under.
+    const wake = message.role === 'user' && (source === 'actor' || source === 'collaboration') && message.text.startsWith('[Event ');
+    const collaboration = source === 'collaboration' || source === 'collaboration_interrupt' || wake;
     const humanLike = message.role === 'user' && !collaboration && !(isDirector(view) && actor);
     const systemLike = !message.kind && (message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system')));
     if (!humanLike && !systemLike) {
@@ -1563,7 +1566,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (activity && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
       continue;
     }
-    if (!message.kind && (message.role === 'system' || message.role === 'notice') && activity && ['failed', 'cancelled'].includes(activity.status) && !actor) {
+    if (!message.kind && (message.role === 'system' || message.role === 'notice') && activity && ['failed', 'cancelled'].includes(activity.status) && (!actor || !isDirector(view))) {
       if (grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
       continue;
     }
@@ -1614,53 +1617,43 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }
       continue;
     }
-    if (actor && activity && !seen.has(activity.activityId)) {
-      seen.add(activity.activityId);
-      if (!isDirector(view) && activity.status === 'completed') {
-        // In an actor's own thread, completed tasks skip the self-referencing outer Actor card and show the conversation body directly.
-      } else {
-        const {override, live} = cardState(activity, false);
-        const pendingList = requests.get(activity.activityId) ?? [];
-        const isOpenOwn = open(activity.activityId);
-        getToolUI('Actor').renderActivity?.({builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
-          active: animated(activity), open: isOpenOwn, isOpen: open, stop: activeStop(activity.activityId),
-          messages: staged.get(activity.activityId) ?? [], pending: pendingList, renderThinking, thinking, originalPrompt: actorGoal(activity),
-          ...(absorbedFailures.has(activity.activityId) ? {omitError: true} : {}),
-          detailed: false, renderMessage: body, renderInteraction: interaction});
-      }
-    }
-    if (actor && activity && !isDirector(view) && message.role === 'system' && ['failed', 'cancelled'].includes(activity.status)) continue;
+    // An actor's own window never wraps its tasks in an Actor card: its rounds, tool rows, failure row and footer are the task.
     if (message.role === 'user') {
       if (collaboration) {
-        const match = /^\[(?:Message|Broadcast) from ([^\]·]+?)(?: · ([^\]]+))?\]\r?\n?([\s\S]*)$/u.exec(message.text);
-        const rawSender = (match?.[1]?.trim() || message.source || 'peer').toLowerCase();
-        const role = roles[rawSender];
-        const senderLabel = role ? `${role.symbol} ${role.name}` : rawSender;
-        const summary = match?.[2]?.trim() || '';
-        const cleanBody = (match ? match[3]! : message.text).trim();
-        const lines = cleanBody ? cleanBody.split(/\r?\n/).length : 0;
         const isInterrupt = source === 'collaboration_interrupt';
-        const senderColor = isInterrupt ? palette.directorIntervention : ownerColor(rawSender, roles);
-        const prefix = isInterrupt ? 'Interrupt from ' : 'Message from ';
-        const title = `${prefix}${senderLabel}${summary ? ` · ${summary}` : ''}`;
-        if (gapBefore(true)) builder.pushBlank(viewColor);
-        builder.pushOrdinaryCard({
-          id: message.id,
-          ownerId: rawSender,
-          kind: 'Tool',
-          title,
-          titleSegments: [
-            {text: prefix, color: palette.muted, selectionKey: message.id + ':title', selectionOffset: 0},
-            {text: senderLabel, color: senderColor, bold: true, selectionKey: message.id + ':title_sender'},
-            ...(summary ? [{text: ` · ${summary}`, color: palette.fg, selectionKey: message.id + ':title_summary'}] : []),
-          ],
-          status: lines > 0 ? `${lines} line${lines === 1 ? '' : 's'}` : '',
-          bodyLines: [],
-          open: open(message.id),
-          railColor: viewColor,
-          renderBody(inner) {
-            if (cleanBody) builder.pushMarkdown(message.id + '-body', cleanBody, viewColor, inner, senderColor);
-          },
+        const envelopes = wake ? splitEvents(message.text) : [message.text];
+        envelopes.forEach((envelope, index) => {
+          const cardId = envelopes.length > 1 ? message.id + ':' + index : message.id;
+          const match = wake ? undefined : /^\[(?:Message|Broadcast) from ([^\]·]+?)(?: · ([^\]]+))?\]\r?\n?([\s\S]*)$/u.exec(envelope);
+          const parsed = wake ? parseMessage(envelope) : undefined;
+          const rawSender = (parsed?.from ?? match?.[1]?.trim() ?? message.source ?? 'peer').toLowerCase();
+          const role = roles[rawSender];
+          const senderLabel = role ? `${role.symbol} ${role.name}` : rawSender;
+          const summary = parsed ? parsed.title ?? '' : match?.[2]?.trim() || '';
+          const cleanBody = parsed ? parsed.body : (match ? match[3]! : envelope).trim();
+          const lines = cleanBody ? cleanBody.split(/\r?\n/).length : 0;
+          const senderColor = isInterrupt ? palette.directorIntervention : ownerColor(rawSender, roles);
+          const prefix = isInterrupt ? 'Interrupt from ' : 'Message from ';
+          const title = `${prefix}${senderLabel}${summary ? ` · ${summary}` : ''}`;
+          if (gapBefore(true)) builder.pushBlank(viewColor);
+          builder.pushOrdinaryCard({
+            id: cardId,
+            ownerId: rawSender,
+            kind: 'Tool',
+            title,
+            titleSegments: [
+              {text: prefix, color: palette.muted, selectionKey: cardId + ':title', selectionOffset: 0},
+              {text: senderLabel, color: senderColor, bold: true, selectionKey: cardId + ':title_sender'},
+              ...(summary ? [{text: ` · ${summary}`, color: palette.fg, selectionKey: cardId + ':title_summary'}] : []),
+            ],
+            status: lines > 0 ? `${lines} line${lines === 1 ? '' : 's'}` : '',
+            bodyLines: [],
+            open: open(cardId),
+            railColor: viewColor,
+            renderBody(inner) {
+              if (cleanBody) builder.pushMarkdown(cardId + '-body', cleanBody, viewColor, inner, senderColor);
+            },
+          });
         });
         continue;
       }
@@ -1729,7 +1722,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }
       body(message);
     }
-    if (activity && !actor && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
+    if (activity && (!actor || !isDirector(view)) && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
   }
   finalRound = true;
   flushRound();

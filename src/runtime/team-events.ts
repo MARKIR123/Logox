@@ -90,6 +90,16 @@ export function parseMessage(text: string): Parsed {
   return {...(from ? {from} : {}), ...(title ? {title} : {}), body: lines.join('\n').trim()};
 }
 
+/** A batched wake (`[Event ...]` headers, one per delivery) split into its events, each still carrying its own header for `parseMessage`. Text before the first header (the runtime's own lead-in) is dropped. */
+export function splitEvents(text: string): string[] {
+  const events: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (EVENT_LINE.test(line)) events.push(line);
+    else if (events.length) events[events.length - 1] += '\n' + line;
+  }
+  return events.map(event => event.trim());
+}
+
 interface Candidate {readonly event: Omit<TeamEvent, 'at'>; readonly at: number | undefined; readonly seq: number; readonly order: number}
 
 const jobStatus = (state: string): TeamStatus | undefined =>

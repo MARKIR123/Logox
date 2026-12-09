@@ -67,9 +67,9 @@ test('the card shows the live state, never the label of a legacy stage snapshot,
   const f = fixture();
   for (const view of ['logox', 'techne']) {
     const rows = buildStageRows(f.store.getSnapshot(), 's', view, 99, {a: true}, null);
-    assert.doesNotMatch(rows.find(row => row.messageId === 'a')!.text, /Thinking/, 'an open card (and an actor\'s own window) never repeats the live state');
+    assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /Thinking/, 'an open card (and an actor\'s own window) never repeats the live state');
     if (view === 'logox') assert.match(buildStageRows(f.store.getSnapshot(), 's', view, 99, {}, null).find(row => row.messageId === 'a')!.text, /完成鹈鹕骑车动画 · Thinking/, 'folded: a request is generating, the thinking state');
-    assert.doesNotMatch(rows.find(row => row.messageId === 'a')!.text, /正在核对骑行动作/, 'the legacy active-stage label is no longer a subtitle');
+    assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /正在核对骑行动作/, 'the legacy active-stage label is no longer a subtitle');
     assert.ok(!rows.some(row => /\d\/\d/.test(row.text)));
     assert.equal(rows.filter(row => row.messageId.endsWith('-stage')).length, 0);
     assert.equal(rows.filter(row => /^[·▸▾] Thinking|^[▸▾] Thought/.test(row.text) && row.messageId === f.first).length, 1, 'one live thinking row, no per-request rows');
@@ -125,7 +125,7 @@ test('recovery uses runtime status and terminal titles use reports without inven
   for (const stage of ['Resuming', 'Adjusting']) {
     f.store.activities.update('s', 'a', {stage});
     const rows = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {}, null);
-    assert.ok(rows.find(row => row.messageId === 'a')!.text.includes(stage));
+    assert.ok((rows.find(row => row.messageId === 'a')?.text ?? '').includes(stage));
     assert.ok(!rows.some(row => /\d\/\d/.test(row.text)));
   }
   f.steps.close('completed');
@@ -169,9 +169,9 @@ test('progress labels never draw on the card; the live state appears only while 
     steps.thinking();
     for (const view of ['logox', 'techne']) {
       const rows = buildStageRows(store.getSnapshot(), 's', view, 99, {a: true}, null);
-      assert.doesNotMatch(rows.find(row => row.messageId === 'a')!.text, /Thinking/, 'an open card shows no live state');
+      assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /Thinking/, 'an open card shows no live state');
       if (view === 'logox') assert.match(buildStageRows(store.getSnapshot(), 's', view, 99, {}, null).find(row => row.messageId === 'a')!.text, /Animation task · Thinking/);
-      assert.doesNotMatch(rows.find(row => row.messageId === 'a')!.text, /Comparing screenshots/, 'a progress label is not the subtitle');
+      assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /Comparing screenshots/, 'a progress label is not the subtitle');
       assert.ok(!rows.some(row => row.messageId.endsWith('-stage')));
       assert.ok(!rows.some(row => row.messageId === initial));
       assert.equal(steps.get(initial).stage, undefined);
@@ -209,7 +209,7 @@ test('a failed round keeps one thinking row; only the activity failure owns the 
   assert.ok(foldedHeader.includes('Failed') && !foldedHeader.includes('最终请求连接中断'), 'folded failed card header keeps title + status only; reason belongs inside the card');
   rows = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true, [f.first]: true}, null);
   assert.equal(rows.filter(row => row.messageId === f.first).length, 1);
-  assert.ok(!rows.find(row => row.messageId === 'a')!.text.includes('最终请求连接中断'), 'expanded header keeps task title and does not repeat failure');
+  assert.ok(!(rows.find(row => row.messageId === 'a')?.text ?? '').includes('最终请求连接中断'), 'expanded header keeps task title and does not repeat failure');
   const errRow = rows.find(row => row.messageId === 'a-error');
   assert.ok(errRow && errRow.text.includes('最终请求连接中断') && errRow.color === palette.error, 'expanded body shows failure once in error color');
 });
@@ -222,7 +222,7 @@ test('actor resume follows same-owner links to the complete original goal', () =
     store.activities.create({sessionId: 's', activityId, resumeTaskId, ownerId: 'techne', kind: 'actor', title: '构建匠人', status: 'running', stage: '调整中', detail: ''});
     store.message('s', 'techne', 'user', '继续', {activityId, inputKind: 'human'});
   }
-  for (const view of ['logox', 'techne']) {
+  for (const view of ['logox']) {
     const rows = buildStageRows(store.getSnapshot(), 's', view, 40, {'resume-again': true, 'resume-again-goal': true}, null);
     assert.ok(rows.some(row => row.text.includes('Task from ◈ Logox')));
     const goalRows = rows.filter(row => row.messageId === 'resume-again-goal-body');

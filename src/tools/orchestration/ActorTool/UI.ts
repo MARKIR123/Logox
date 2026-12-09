@@ -36,9 +36,6 @@ export interface ActorActivityContext {
   pending: readonly Interaction[];
   thinking: ReadonlyMap<string, ThinkingRequest>;
   originalPrompt: string;
-  /** When true, the caller already rendered the activity's terminal failure in the unified retry row. */
-  omitError?: boolean;
-  detailed: boolean;
   stop: {disabled: boolean; focused: boolean; hovered: boolean};
   cardId?: string;
   otherTasks?: readonly {detail: ActorActivityContext; label: string}[];
@@ -85,7 +82,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   const {builder, activity, roles, messages} = context;
   // Pending approvals render unfolded at the very top of the actor card so they are never buried under a long tool transcript.
   for (const request of context.pending.filter(item => item.kind === 'permission')) context.renderInteraction(request, actorTreeFrame);
-  if (context.detailed && context.renderThinking) context.renderThinking(messages.filter(m => m.kind === 'thinking'), actorTreeFrame, activity.activityId, activity.ownerId);
+  if (context.renderThinking) context.renderThinking(messages.filter(m => m.kind === 'thinking'), actorTreeFrame, activity.activityId, activity.ownerId);
   if (context.originalPrompt && context.originalPrompt.trim()) {
     const goalId = activity.activityId + '-goal';
     const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
@@ -126,7 +123,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') return true;
     if (message.droppedByAttempt) return false;
     if (message.role === 'notice' && message.text.startsWith('[Notice] ')) return false;
-    if (!context.detailed || message.role === 'user' || (message.role === 'system' && ['failed', 'cancelled'].includes(activity.status))) return false;
+    if (message.role === 'user' || (message.role === 'system' && ['failed', 'cancelled'].includes(activity.status))) return false;
     if ((message.role as string) === 'context') return false;
     return !(message.role === 'assistant' && !message.kind && (!message.text || !message.text.trim()));
   }));
@@ -184,17 +181,17 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       context.renderMessage(message, actorTreeFrame);
     }
   }
-  if (context.detailed) for (const request of context.pending.filter(item => item.kind !== 'permission')) context.renderInteraction(request, actorTreeFrame);
+  for (const request of context.pending.filter(item => item.kind !== 'permission')) context.renderInteraction(request, actorTreeFrame);
   // The delivered report closes the card. A completed round's report is its last substantive assistant message, possibly wrapped
   // (`Goal/Status/Reply:`) or clipped, so it is not repeated when that message is in the transcript and holds the whole reply body.
   const wrapped = activity.summary ? /(?:^|\n)Reply: ([\s\S]*?)(?:\n[A-Za-z]+: |$)/.exec(activity.summary.report) : null;
   const reply = (wrapped?.[1] ?? activity.summary?.report ?? '').trim();
-  const deliveredInTranscript = context.detailed && activity.status === 'completed' && !!reply &&
+  const deliveredInTranscript = activity.status === 'completed' && !!reply &&
     messages.some(m => m.role === 'assistant' && !m.kind && stripNarration(m.text).includes(reply));
   if (activity.summary && !deliveredInTranscript) {
     builder.pushMarkdown(activity.activityId + '-summary', activity.summary.report, color, actorTreeFrame, roleColor);
   }
-  if (!context.omitError && ['failed', 'cancelled'].includes(activity.status)) {
+  if (['failed', 'cancelled'].includes(activity.status)) {
     const detail = activity.detail.trim();
     if (activity.status === 'failed' && detail) {
       // An expanded actor card keeps its task title in the header and renders the full failure text once in red inside the body.
