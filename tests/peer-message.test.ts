@@ -9,15 +9,15 @@ const QUESTION = '[Question for you. Answer with SendMessage type "reply" to tec
 
 test('parsePeerMessage reads the envelope lines and leaves the text', () => {
   assert.deepEqual(parsePeerMessage('[Message from techne · Shell ready]\nindex.html is on disk.'),
-    {from: 'techne', summary: 'Shell ready', broadcast: false, ask: false, interrupt: false, body: 'index.html is on disk.'});
+    {from: 'techne', summary: 'Shell ready', broadcast: false, ask: false, interrupt: false, report: false, supplements: 0, body: 'index.html is on disk.'});
   assert.deepEqual(parsePeerMessage('[Broadcast from Logox]\r\nStop touching src/a.ts.\r\n'),
-    {from: 'logox', broadcast: true, ask: false, interrupt: false, body: 'Stop touching src/a.ts.'});
+    {from: 'logox', broadcast: true, ask: false, interrupt: false, report: false, supplements: 0, body: 'Stop touching src/a.ts.'});
   const ask = parsePeerMessage(`[Message from techne · Palette?]\n${QUESTION}\nWarm or cold?\n\nSecond paragraph.`);
   assert.equal(ask.ask, true);
   assert.equal(ask.summary, 'Palette?');
   assert.equal(ask.body, 'Warm or cold?\n\nSecond paragraph.');
   assert.equal(parsePeerMessage('[Interrupt from logox]\nStop now.').interrupt, true);
-  assert.deepEqual(parsePeerMessage('plain text, no envelope'), {broadcast: false, ask: false, interrupt: false, body: 'plain text, no envelope'});
+  assert.deepEqual(parsePeerMessage('plain text, no envelope'), {broadcast: false, ask: false, interrupt: false, report: false, supplements: 0, body: 'plain text, no envelope'});
   assert.equal(parsePeerMessage(`${QUESTION}\nBare question`).ask, true);
   // Brackets inside the text are not an envelope.
   assert.equal(parsePeerMessage('[Message from kalon]\n[Message from techne]\nquoted').body, '[Message from techne]\nquoted');

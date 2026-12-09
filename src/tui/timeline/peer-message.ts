@@ -16,11 +16,15 @@ export interface PeerMessage {
   readonly ask: boolean;
   /** The envelope read `[Interrupt from …]`. */
   readonly interrupt: boolean;
+  /** The envelope read `[Report from …]`: a released report block (`src/runtime/mailbox.ts:reportEnvelope`). */
+  readonly report: boolean;
+  /** `+N` of a report block: how many reports of the same actor and plan node it adds to the first one. */
+  readonly supplements: number;
   /** The text without its envelope lines. */
   readonly body: string;
 }
 
-const HEADER = /^\[(Message|Broadcast|Interrupt) from ([^\]·]+?)(?: · ([^\]]*))?\][ \t]*(?:\r?\n|$)/u;
+const HEADER = /^\[(Message|Broadcast|Interrupt|Report) from ([^\]·]+?)(?: · ([^\]]*))?\][ \t]*(?:\r?\n|$)/u;
 const QUESTION = /^\[Question for you\.[^\]\n]*\][ \t]*(?:\r?\n|$)/u;
 
 /** The one parser of the model-facing envelope: `[Message|Broadcast|Interrupt from <sender>[ · <summary>]]`, then an optional `[Question for you…]` line, then the text. Presentation only; the stored text never changes. */
@@ -30,13 +34,23 @@ export function parsePeerMessage(text: string): PeerMessage {
   if (header) rest = rest.slice(header[0].length);
   const question = QUESTION.exec(rest);
   if (question) rest = rest.slice(question[0].length);
-  const from = header?.[2]?.trim().toLowerCase(), summary = header?.[3]?.trim();
+  const from = header?.[2]?.trim().toLowerCase();
+  const report = header?.[1] === 'Report', plus = report ? /^\+(\d+)(?: · |$)/u.exec(header?.[3] ?? '') : null;
+  const summary = (plus ? header?.[3]?.slice(plus[0].length) : header?.[3])?.trim();
   return {
     ...(from ? {from} : {}), ...(summary ? {summary} : {}),
-    broadcast: header?.[1] === 'Broadcast', ask: Boolean(question), interrupt: header?.[1] === 'Interrupt',
+    broadcast: header?.[1] === 'Broadcast', ask: Boolean(question), interrupt: header?.[1] === 'Interrupt', report, supplements: plus ? Number(plus[1]) : 0,
     body: rest.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd(),
   };
 }
+
+/** The dim words after the sender: `report` (and `+N`), `broadcast` or `ask`, then `interrupt`. */
+export function peerTags(peer: PeerMessage, interrupt = false): string[] {
+  return [...(peer.report ? ['report', ...(peer.supplements ? ['+' + peer.supplements] : [])] : peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []),
+    ...(interrupt || peer.interrupt ? ['interrupt'] : [])];
+}
+/** A released report shows its header and this many body rows until opened. */
+export const REPORT_COLLAPSED_LINES = 3;
 
 export interface PeerBlock {
   /** Message id: the header row's `messageId`; body rows use `<id>-body`. */
@@ -48,6 +62,8 @@ export interface PeerBlock {
   readonly summary?: string | undefined;
   readonly body: string;
   readonly expanded: boolean;
+  /** Body rows shown before the `… N more lines` expander (default `TOOL_BODY_LINES`, 12). */
+  readonly collapsedLines?: number | undefined;
   readonly frame?: FrameWrap | undefined;
   readonly roles?: ActorStyles | undefined;
   /** Replaces the actor identity of `from` (the person typing to an actor: their name, `❯` and the user colour). */
@@ -75,16 +91,26 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const headerEnd = builder.rows.length;
   builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: style?.symbol ?? '◇'});
 
-  const bodyAt = builder.rows.length;
-  builder.pushMarkdown(block.id + '-body', block.body, color, block.frame, color);
-  const total = builder.rows.length - bodyAt;
-  const collapsible = total > TOOL_BODY_LINES;
-  if (collapsible && !block.expanded) builder.rows.length = bodyAt + TOOL_BODY_LINES;
+  const collapsible = pushPeerBody(builder, {id: block.id, body: block.body, expanded: block.expanded, color, frame, collapsedLines: block.collapsedLines});
   if (!collapsible) return;
   const foldId = expanderId(block.id), action: SceneAction = {kind: 'toggle_fold', foldId};
   for (let index = headerAt; index < headerEnd; index++) {
     const row = builder.rows[index]!, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
     builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}]});
   }
-  pushExpander(builder, block.id, color, frame, total - TOOL_BODY_LINES, block.expanded ? 'less' : 'lines');
+}
+
+/**
+ * The body of a peer message (`pushPeerMessage`) and of an expanded row of the pending list: Markdown capped at `collapsedLines` rows (default 12) with the shared
+ * `… N more lines` expander (fold `<id>-more`). Returns whether the body is longer than the cap, so the caller can make its header toggle the fold too.
+ */
+export function pushPeerBody(builder: ReturnType<typeof createBuilder>, block: {id: string; body: string; expanded: boolean; color: string; frame: FrameWrap; collapsedLines?: number | undefined}): boolean {
+  const cap = block.collapsedLines ?? TOOL_BODY_LINES;
+  const bodyAt = builder.rows.length;
+  builder.pushMarkdown(block.id + '-body', block.body, block.color, block.frame, block.color);
+  const total = builder.rows.length - bodyAt;
+  const collapsible = total > cap;
+  if (collapsible && !block.expanded) builder.rows.length = bodyAt + cap;
+  if (collapsible) pushExpander(builder, block.id, block.color, block.frame, total - cap, block.expanded ? 'less' : 'lines');
+  return collapsible;
 }

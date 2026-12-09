@@ -29,7 +29,7 @@ import {themeRevision} from '../../config/theme-palette.js';
 import {imageRevision} from '../terminal/image-source.js';
 import {imageFoldId, pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
-import {parsePeerMessage, pushPeerMessage, type PeerMessage} from './peer-message.js';
+import {parsePeerMessage, peerTags, pushPeerMessage, REPORT_COLLAPSED_LINES, type PeerMessage} from './peer-message.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
@@ -665,7 +665,7 @@ export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Read
 /** A batched wake event (`[Event …]` header) as a peer message; `parseMessage` already drops its envelope lines. */
 function wakeEnvelope(envelope: string): PeerMessage {
   const parsed = parseMessage(envelope);
-  return {...(parsed.from ? {from: parsed.from} : {}), ...(parsed.title ? {summary: parsed.title} : {}), broadcast: false, interrupt: false,
+  return {...(parsed.from ? {from: parsed.from} : {}), ...(parsed.title ? {summary: parsed.title} : {}), broadcast: false, interrupt: false, report: false, supplements: 0,
     ask: envelope.includes('[Question for you'), body: parsed.body};
 }
 
@@ -1665,8 +1665,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           if (gapBefore(true)) builder.pushBlank(viewColor);
           pushPeerMessage(builder, {
             id: cardId, from,
-            tags: [...(peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []), ...(isInterrupt || peer.interrupt ? ['interrupt'] : [])],
-            summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles,
+            tags: peerTags(peer, isInterrupt),
+            summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles, ...(peer.report ? {collapsedLines: REPORT_COLLAPSED_LINES} : {}),
           });
         });
         continue;

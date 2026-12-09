@@ -15,6 +15,7 @@ import type {TaskModelLedger, TaskModels} from '../actors/task-models.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import {settleStep} from '../runtime/contracts.js';
 import {inputKind} from '../runtime/provenance.js';
+import {reportBlocks, reportEnvelope} from '../runtime/mailbox.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {SystemEvent} from '../runtime/system-events.js';
 import type {Journal} from '../store/journal.js';
@@ -102,6 +103,7 @@ export async function replaySession(deps: ReplayDeps) {
       .map(task => ({kind: 'checkpoint' as const, time: task.time ?? 0, task})),
     ...persistedEvents.map(event => ({kind: 'system' as const, time: event.time ?? 0, event})),
   ].sort((a, b) => a.time - b.time);
+  const deliveries = actorServices.deliveries.snapshot();
   store.batch(() => {
     for (const item of timeline) {
       if (item.kind === 'system') {
@@ -188,6 +190,11 @@ export async function replaySession(deps: ReplayDeps) {
       const shown = stage && entry.text.trim() !== stage ? '⏵ ' + stage + (entry.text.trim() ? '\n' + entry.text : '') : entry.text;
       if (shown) store.message(session, entry.ownerId, entry.role === 'tool' ? 'notice' : entry.role, entry.message?.role === 'tool' ? entry.message.name + '\n' + entry.text : entry.source === 'steered' && entry.role === 'user' ? steeredText(entry.text) : shown,
         {...origin, ...(entry.role === 'tool' ? {kind: 'tool' as const, ...(step ? {step} : {})} : {})});
+      // The reports this entry delivered come back as the same foldable blocks the live drain drew (`ensemble.ts`).
+      if (entry.role === 'user' && isDirector(entry.ownerId) && entry.deliveryIds?.length) {
+        const group = deliveries.filter(item => item.kind === 'report' && entry.deliveryIds!.includes(item.id));
+        if (group.length) for (const block of reportBlocks(group, deliveries)) store.message(session, entry.ownerId, 'user', reportEnvelope(block), {...origin, source: block.from, inputKind: 'collaboration'});
+      }
     }
   });
   // A resumed session starts from folded ledgers: every owner gets one ensemble record with its next request if work is still open for it.

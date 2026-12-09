@@ -1,32 +1,31 @@
-// The pending-message rows directly above the composer (`Queued · Send now  ×`). Layout and hit regions come from
-// `pendingRowLayout`; `App` computes which rows are shown and which control the pointer is over.
+// The pending list directly above the composer: queued messages (`Queued · Send now  ×`), mailbox rows (`Held · Send now`) and the inline bodies of open
+// rows. Lines, hit regions and the scroll window come from `pending-list.ts`; `App` decides what is shown and how tall; this file only draws.
 import {Box, Text} from 'ink';
-import type {PendingInput} from '../../runtime/contracts.js';
-import type {ActorStyles} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
-import {pendingRowLayout} from './input-delivery.js';
+import {presentedSegments, railCell} from '../timeline/row-presentation.js';
+import type {PendingControl, PendingLine} from './pending-list.js';
 
 export interface PendingRowsProps {
-  shown: readonly PendingInput[];
+  shown: readonly PendingLine[];
   height: number;
-  width: number;
-  currentView: string;
-  roles: ActorStyles;
-  hover: {id: string; control: 'send' | 'discard'} | null;
-  windowColor: string;
+  hover: {id: string; control: PendingControl} | null;
 }
 
-export function PendingRows({shown, height, width, currentView, roles, hover: pendingHover, windowColor}: PendingRowsProps) {
+export function PendingRows({shown, height, hover}: PendingRowsProps) {
   return <Box height={height} flexShrink={0} flexDirection="column" overflow="hidden">
-      {shown.map(item => {
-        const row = pendingRowLayout(width, item.text, item.ownerId === currentView ? undefined : roles[item.ownerId]?.name ?? item.ownerId, !!item.restored);
-        const hover = (control: 'send' | 'discard') => pendingHover?.id === item.id && pendingHover.control === control;
-        return <Box key={item.id} height={1} flexShrink={0} overflow="hidden"><Text wrap="truncate">
-          <Text color={palette.muted}>{row.left + ' '.repeat(row.gap) + row.badge}</Text>
-          {row.send && <Text color={hover('send') ? windowColor : palette.fg} bold={hover('send')} underline={hover('send')}>{row.send.text}</Text>}
-          {row.send && row.discard && <Text>{'  '}</Text>}
-          {row.discard && <Text color={hover('discard') ? windowColor : palette.muted} bold={hover('discard')}>{row.discard.text}</Text>}
-        </Text></Box>;
-      })}
+      {shown.map((line, index) => <Box key={index} height={1} flexShrink={0} overflow="hidden">{line.row
+        ? <BodyLine line={line} index={index} hover={hover}/>
+        : <Text wrap="truncate">{line.segments.map((segment, i) =>
+          <Text key={i} color={segment.color} bold={Boolean(segment.bold)} underline={Boolean(segment.underline)}>{segment.text}</Text>)}</Text>}
+      </Box>)}
     </Box>;
+}
+
+function BodyLine({line, index, hover}: {line: PendingLine; index: number; hover: PendingRowsProps['hover']}) {
+  const row = line.row!, rail = railCell(row);
+  return <>
+    {row.gutterCols > 0 && <Text {...(rail.color ? {color: rail.color} : {})} bold={Boolean(rail.bold)}>{rail.text}</Text>}
+    <Text wrap="truncate">{presentedSegments(row, index, null, hover?.control === 'fold' && row.hover?.foldId === hover.id).map((seg, i) =>
+      <Text key={i} color={seg.color ?? palette.fg} {...(seg.bg ?? row.bg ? {backgroundColor: seg.bg ?? row.bg} : {})} bold={Boolean(seg.bold)} italic={Boolean(seg.italic)} underline={Boolean(seg.underline)}>{seg.text}</Text>)}</Text>
+  </>;
 }

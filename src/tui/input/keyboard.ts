@@ -63,6 +63,7 @@ export function useKeyboard(ctx: ShellContext): void {
     if (key.ctrl && input === 'b') {planSidebar.shortcut(); return;}
     if (planSidebar.keyboardOwner && planSidebar.handleKey(input, key)) return;
     if (key.ctrl && input === 't') {steerInput(); return;}
+    if (key.meta && input === 't' && !draft.text) {ctx.toggleNewestPending(); return;}
     if (editableComposer && key.ctrl && input === 'a') {edit(current => ({text: current.text, cursor: graphemes(current.text).length, anchor: 0})); return;}
     // Ctrl+V / Alt+V reads the clipboard itself: a screenshot becomes an `[Image #N]` tag that sends the image with the message, copied files
     // insert their paths. (Windows Terminal keeps Ctrl+V for its own paste, so Alt+V is the sure key there.)

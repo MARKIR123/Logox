@@ -283,6 +283,16 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     commandContext: () => current.commandContext(), noteDraft: () => current.noteDraft(),
     getInputQueue: (ownerId?: string) => current.getInputQueue(ownerId),
     sendPendingNow: (id: string) => current.sendPendingNow(id), discardPending: (id: string) => current.discardPending(id),
+    mailbox: {
+      items: (ownerId: string) => current.mailbox.items(ownerId), revision: () => snapshot.revision * 1e6 + current.mailbox.revision(),
+      send: (ownerId: string, ids?: readonly string[]) => current.mailbox.send(ownerId, ids),
+      subscribe(listener: () => void) {
+        let unsubscribeCurrent = current.mailbox.subscribe(listener);
+        const unsubscribeSession = () => {unsubscribeCurrent(); unsubscribeCurrent = current.mailbox.subscribe(listener); listener();};
+        listeners.add(unsubscribeSession);
+        return () => {listeners.delete(unsubscribeSession); unsubscribeCurrent();};
+      },
+    },
     cancel: (activityId: string, options?: {recall?: boolean}) => current.cancel(activityId, options),
     cancelTool: (callId: string) => current.cancelTool(callId),
     async submit(raw: string, source = DIRECTOR_ID, delivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {

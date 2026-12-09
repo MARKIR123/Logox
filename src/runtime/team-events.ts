@@ -16,6 +16,7 @@
 import type {Message, RuntimeSnapshot} from './contracts.js';
 import {isDirector, DIRECTOR_ID} from './director-id.js';
 import {isEnvelope, projectDelegations, withoutStatusLine, type Delegation} from './delegations.js';
+import {isReportEnvelope} from './mailbox.js';
 import {inputKind} from './provenance.js';
 import {USER_STEER_NOTICE} from '../prompts/runtime/interruption.js';
 
@@ -150,7 +151,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
   const pendingKeys = new Set<string>();
   const messageEvents: Candidate[] = [];
   messages.forEach((message: Message, seq) => {
-    if (message.role !== 'user' || message.kind !== undefined || !message.text.trim()) return;
+    if (message.role !== 'user' || message.kind !== undefined || !message.text.trim() || isReportEnvelope(message.text)) return;
     const kind = inputKind(message);
     if (kind === 'human') {
       const body = message.text.startsWith(USER_STEER_NOTICE) ? message.text.slice(USER_STEER_NOTICE.length).trim() : message.text.trim();

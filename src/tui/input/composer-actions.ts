@@ -1,3 +1,4 @@
+import type {PendingControl} from './pending-list.js';
 // What the composer does with its draft: submit it (queue or steer), complete a slash command, route an edit to the right
 // draft (custom answer, approval note, question answer or the composer itself), and the pending-message controls (Send now,
 // the `×` take-back, Ctrl+T steering). Closures over `App` state, rebuilt every render exactly as the inline versions were.
@@ -43,7 +44,7 @@ export interface ComposerDeps {
   changeResponse(update: (current: ResponseDraft) => ResponseDraft): void;
   deferApproval(requestId?: string): void;
   inlineRequest: unknown;
-  setPendingHover: Setter<{id: string; control: 'send' | 'discard'} | null>;
+  setPendingHover: Setter<{id: string; control: PendingControl} | null>;
   pendingAll: readonly PendingInput[];
   steerTarget: Activity | undefined;
   selectedActivityId: string;

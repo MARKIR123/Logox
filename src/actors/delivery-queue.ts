@@ -8,6 +8,7 @@ import {inputMessage} from '../runtime/provenance.js';
 import {loadReferencedImages} from '../context/images.js';
 import type {ModelMessage} from '../runtime/messages.js';
 import type {HistoryStore, TaskCheckpoint} from '../store/journal.js';
+import {reportBlocks, type ReportBlock} from '../runtime/mailbox.js';
 
 function withoutHold(item: Delivery): Delivery {const {hold: _, ...rest} = item; return rest;}
 
@@ -18,7 +19,12 @@ export class DeliveryQueue {
   private tail: Promise<void> = Promise.resolve();
   /** `pastedImages`: the session's pasted-image directory, where human `[Image #N]` references resolve (`src/kernel/scratchpad.ts:pastedImageDir`). */
   constructor(readonly sessionId: string, private readonly history: HistoryStore, readonly pastedImages?: string) {}
+  private readonly listeners = new Set<() => void>();
+  private changes = 0;
   snapshot(): readonly Delivery[] {return this.records;}
+  /** Moves whenever the stored records change (the mailbox rows follow it). */
+  revision(): number {return this.changes;}
+  subscribe(listener: () => void): () => void {this.listeners.add(listener); return () => {this.listeners.delete(listener);};}
   pending(ownerId: string, activityId?: string): readonly Delivery[] {
     return this.records.filter(item => item.status === 'pending' && !item.hold && item.ownerId === ownerId &&
       (!item.targetActivityId || item.targetActivityId === activityId));
@@ -27,10 +33,18 @@ export class DeliveryQueue {
   held(ownerId: string): readonly Delivery[] {
     return this.records.filter(item => item.status === 'pending' && item.hold && item.ownerId === ownerId);
   }
-  /** Clears the hold of matching deliveries; true when anything changed. */
-  release(ownerId: string, match: (item: Delivery) => boolean = () => true): Promise<boolean> {
+  /**
+   * Clears the hold of matching deliveries; true when anything changed. `wake` (the user releasing the mailbox) also turns matching passive informs into
+   * ordinary pending items, so a wake-up that ignores passive ones picks them up.
+   */
+  release(ownerId: string, match: (item: Delivery) => boolean = () => true, options: {wake?: boolean} = {}): Promise<boolean> {
     return this.run(async () => {
-      const next = this.records.map(item => item.status === 'pending' && item.hold && item.ownerId === ownerId && match(item) ? withoutHold(item) : item);
+      const next = this.records.map(item => {
+        if (item.status !== 'pending' || item.ownerId !== ownerId || !match(item)) return item;
+        if (item.hold) return withoutHold(item);
+        if (options.wake && item.passive) {const {passive: _, ...rest} = item; return rest;}
+        return item;
+      });
       if (!next.some((item, index) => item !== this.records[index])) return false;
       await this.save(next);
       return true;
@@ -60,6 +74,7 @@ export class DeliveryQueue {
       if (!this.loaded) {
         const saved = await this.history.loadDeliveries?.(this.sessionId) ?? [];
         this.records = immutable(saved.map(item => deliverySchema.parse(item))); this.loaded = true;
+        this.changes++; for (const listener of [...this.listeners]) listener();
       }
       return operation();
     });
@@ -69,6 +84,8 @@ export class DeliveryQueue {
   private async save(records: readonly Delivery[]): Promise<void> {
     await this.history.saveDeliveries?.(this.sessionId, records);
     this.records = immutable([...records]);
+    this.changes++;
+    for (const listener of [...this.listeners]) listener();
   }
   enqueue(input: DeliveryInput): Promise<Delivery> {
     return this.run(async () => {
@@ -85,11 +102,11 @@ export class DeliveryQueue {
       return item;
     });
   }
-  drain(ownerId: string, activityId: string): Promise<{messages: ModelMessage[]; humanInputs: string[]; userOrDirector: boolean; notes: readonly Delivery[]}> {
+  drain(ownerId: string, activityId: string): Promise<{messages: ModelMessage[]; humanInputs: string[]; userOrDirector: boolean; notes: readonly Delivery[]; reports: readonly ReportBlock[]}> {
     return this.run(async () => {
       const selected = [...this.pending(ownerId, activityId)].filter(item => !item.deferredUntilHuman)
         .sort((a, b) => deliveryPriority[a.kind] - deliveryPriority[b.kind]);
-      if (!selected.length) return {messages: [], humanInputs: [], userOrDirector: false, notes: []};
+      if (!selected.length) return {messages: [], humanInputs: [], userOrDirector: false, notes: [], reports: []};
       const entries = await this.history.load(this.sessionId, ownerId);
       const received = new Set(entries.filter(entry => entry.activityId === activityId).flatMap(entry => entry.deliveryIds ?? []));
       const fresh = selected.filter(item => !received.has(item.id));
@@ -116,7 +133,8 @@ export class DeliveryQueue {
       const deliveredAt = Math.max(Date.now(), ...this.records.map(item => (item.deliveredAt ?? 0) + 1));
       await this.save(this.records.map(item => ids.has(item.id) ? {...item, status: 'delivered', recipientActivityId: activityId, deliveredAt} : item));
       return {messages, humanInputs: selected.filter(item => item.kind === 'human_steer').map(item => item.text),
-        userOrDirector: fresh.some(item => item.kind === 'human_steer' || isDirector(item.source)), notes: fresh.filter(item => item.passive)};
+        userOrDirector: fresh.some(item => item.kind === 'human_steer' || isDirector(item.source)), notes: fresh.filter(item => item.passive),
+        reports: reportBlocks(fresh.filter(item => item.kind === 'report'), this.records)};
     });
   }
   settle(activityId: string, status: string): Promise<void> {

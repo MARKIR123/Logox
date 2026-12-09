@@ -1,3 +1,4 @@
+import {reportEnvelope} from '../runtime/mailbox.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {JobGrant} from '../tools/orchestration/AutomaTool/grant.js';
 import type {ParentTurn} from '../tools/orchestration/AutomaTool/fork.js';
@@ -644,6 +645,8 @@ export class EnsembleRuntime<Id extends string> {
         const received = await this.deliveries.drain(ownerId, activityId);
         // Inbox notes reach the recipient's window when it reads them (the Director's view hides peer input).
         if (!isDirector(ownerId)) for (const note of received.notes) this.store.message(this.sessionId, ownerId, 'user', note.text, {activityId, source: note.source, inputKind: 'collaboration'});
+        // Reports reach the Director's timeline as foldable blocks (a companion's own window shows no reports); a restore draws the same ones from the ledger.
+        if (isDirector(ownerId)) for (const block of received.reports) this.store.message(this.sessionId, ownerId, 'user', reportEnvelope(block), {activityId, source: block.from, inputKind: 'collaboration'});
         inboundUserOrDirector = received.userOrDirector;
         authorization.push(...received.humanInputs);
         if (authorization.length > 8) authorization.splice(0, authorization.length - 8);

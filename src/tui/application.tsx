@@ -10,5 +10,5 @@ export function ApplicationStage({application, registerInterrupt}: {application:
     authentication={application.authentication} surfaces={application.surfaces} notices={application.notices} getCommandContext={application.commandContext}
     getActors={() => application.actors.list()}
     getStatus={application.status} getQueuedCount={owner => application.getInputQueue(isDirector(owner) ? undefined : owner).queued.length} statusbar={application.statusbar} shellJobs={application.shellJobs} {...(registerInterrupt ? {registerInterrupt} : {})}
-    onSubmit={application.submit} onSendPending={application.sendPendingNow} onDiscardPending={application.discardPending} onDraft={application.noteDraft} onCancel={application.cancel} onCancelTool={application.cancelTool} onClose={application.close}/>;
+    onSubmit={application.submit} onSendPending={application.sendPendingNow} mailbox={application.mailbox} onDiscardPending={application.discardPending} onDraft={application.noteDraft} onCancel={application.cancel} onCancelTool={application.cancelTool} onClose={application.close}/>;
 }

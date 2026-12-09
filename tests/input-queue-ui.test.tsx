@@ -166,7 +166,7 @@ test('pending messages sit directly above the composer with Queued · Send now c
     await click(f, x + 2, b);
     assert.deepEqual(sent, [store.getSnapshot().pending[1]!.id]);
     await click(f, 3, b);
-    assert.equal(sent.length, 1, 'Clicking the message text does nothing');
+    assert.equal(sent.length, 1, 'Clicking the message text opens it and never sends');
   } finally {await f.close();}
 });
 

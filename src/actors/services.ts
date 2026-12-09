@@ -1,3 +1,4 @@
+import {MAILBOX_RELEASED} from '../prompts/runtime/mailbox.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import {z} from 'zod';
 import {stripNarration} from '../runtime/narration.js';
@@ -728,6 +729,21 @@ export class ActorServices {
   releaseHeldFor(root: string): Promise<boolean> {
     return this.deliveries.release(DIRECTOR_ID, item => (item.rootActivityId ?? '') === root);
   }
+  /**
+   * The user releasing mailbox items early (`Send now` / `Send all`), through the same release the runtime uses: held reports leave their hold, and an owner that is
+   * running reads them at its next step boundary. An idle Director is woken with them; an idle companion is started with them as its round's input.
+   * `ids` limits the release to those deliveries (default: the whole mailbox of the owner).
+   */
+  async releaseMailbox(ownerId: string, ids?: readonly string[]): Promise<void> {
+    const match = (item: Delivery) => !ids || ids.includes(item.id);
+    const director = isDirector(ownerId);
+    await this.deliveries.release(ownerId, match, {wake: director});
+    if (director) {this.wakeDirector(); return;}
+    const waiting = this.deliveries.pending(ownerId).filter(item => match(item) && !item.deferredUntilHuman);
+    const first = waiting[0];
+    if (!first || this.options.getActiveTask?.(ownerId)) return;
+    this.options.enqueue(ownerId, MAILBOX_RELEASED, first.source, {rootActivityId: first.rootActivityId ?? first.sourceActivityId, inputKind: 'collaboration', coordinationWake: true});
+  }
   /** Whether a notice to the Director that satisfies `match` has not been delivered yet. */
   noticePending(match: (text: string, source: string) => boolean): boolean {
     return this.deliveries.pending(DIRECTOR_ID).some(item => item.kind === 'collaboration' && match(item.text, item.source));
@@ -845,9 +861,12 @@ export class ActorServices {
       : failed && recovery?.actorTask ? directorResumeAdvice(recovery.actorTask)
       : failed ? DIRECTOR_FAILURE : '';
     const batches = paused.length ? '\n' + directorPausedTasks(paused) : '';
+    const planNode = this.origins.get(result.activityId)?.planNode ?? origin.planNode;
     await this.admitHandoff(deliverySchema.parse({id: eventId, sessionId: this.options.sessionId, status: 'pending', time: Date.now(),
       ownerId: DIRECTOR_ID, source: result.ownerId, sourceActivityId: result.activityId,
-      rootActivityId, kind: failed ? 'failure' : 'report', inputKind: 'actor', text: (instruction + batches ? instruction + batches + '\n' : '') + report,
+      rootActivityId, kind: failed ? 'failure' : 'report', inputKind: 'actor',
+      ...(!failed ? {title: result.delivery?.title ?? result.summary.title} : {}), ...(!failed && planNode ? {planNode} : {}),
+      text: (instruction + batches ? instruction + batches + '\n' : '') + report,
       deferredUntilHuman: !!(deferred || noClaim), ...(!failed && !userStopped && !deferred && !isDirector(result.ownerId) ? {hold: 'root' as const} : {}), origin: {parentActivityId: result.activityId, rootActivityId,
         dispatchDepth: group?.depth ?? this.depths.get(result.activityId) ?? origin.dispatchDepth ?? 0,
         authorization: [...origin.authorization ?? []], ...(recovery ? {recovery} : {})}}), outage);

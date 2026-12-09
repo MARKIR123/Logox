@@ -5,6 +5,7 @@
  * request assembly, input delivery, restore, command dispatch), `src/commands/` (model selection, pages, provider page,
  * command context) and `src/providers/management.ts`. Statement order below is the startup order; keep it.
  */
+import {mailboxItems, type MailboxSource} from './runtime/mailbox.js';
 import {DIRECTOR_ID, isDirector} from './runtime/director-id.js';
 import {InputRejected} from './runtime/input-rejected.js';
 import {isOutageWake, OUTAGE_ENDED_TEXT} from './runtime/outage.js';
@@ -487,6 +488,9 @@ export async function createSessionApplication(options: SessionApplicationOption
     sessionCommand: options.sessionCommand, requireIdle});
   return {
     sendPendingNow: input.sendPendingNow, discardPending: input.discardPending,
+    /** The mailbox rows of the pending list (held reports, passive informs) and the early release behind `Send now` / `Send all`. */
+    mailbox: {items: ownerId => mailboxItems(deliveries.snapshot(), ownerId), revision: () => deliveries.revision(), subscribe: listener => deliveries.subscribe(listener),
+      send: (ownerId, ids) => actorServices.releaseMailbox(ownerId, ids)} satisfies MailboxSource,
     sessionId: session, store, ensemble, journal, automaJournalPath: automaJournal(session), tools, plans, permissions, authentication, surfaces, contexts, extensions, resources, actors, taskModels, statusbar,
     /** The read notices the footer keeps until dismissed: `notices.postNotice({kind: 'read', tone, parts})` (see `runtime/notices.ts:NoticeBoard`). */
     notices: notices.board,

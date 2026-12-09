@@ -22,6 +22,8 @@ export const deliverySchema = z.strictObject({
   hold: z.literal('root').optional(),
   /** An inbox note (a teammate's `inform` to an idle recipient): read at the owner's next step boundary, whatever starts that activity; it never wakes the owner. */
   passive: z.literal(true).optional(),
+  /** What a report is about, for the mailbox row and the Director's report block: the task title and the plan node it carries out (absent on other kinds). */
+  title: z.string().optional(), planNode: z.string().optional(),
   successorId: z.string().optional(), recoveryGrantActivityId: z.string().optional(),
   /** Ordinal of the drain that delivered it (milliseconds, strictly increasing per drain): items delivered together share it, a later drain has a larger one. */
   deliveredAt: z.number().optional(),

@@ -291,6 +291,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     }
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
       if (theaterHit && theater.full) theater.setFull(false);
+      else if (ctx.scrollPending(event, event.action === 'wheel_up' ? 3 : -3)) return;
       else if (theaterHit || event.y < timelineHeight) scroll(event.action === 'wheel_up' ? -3 : 3);
       return;
     }
@@ -298,7 +299,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       const nextExpandHover = atExpandButton(event);
       setExpandHovered(previous => previous === nextExpandHover ? previous : nextExpandHover);
       const overPending = pendingAt(event);
-      const nextPending = overPending?.control ? {id: overPending.item.id, control: overPending.control} : null;
+      const nextPending = overPending?.control ? {id: overPending.id, control: overPending.control} : null;
       setPendingHover(previous => previous?.id === nextPending?.id && previous?.control === nextPending?.control ? previous : nextPending);
       const overStatus = footerHeight > 0 && event.y === footerStatusY;
       const hoveredPillItem = overStatus ? activePills.find(pill => event.x >= pill.startX && event.x < pill.endX) : undefined;
@@ -407,8 +408,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       }
       const pressedPending = pendingAt(event);
       if (pressedPending) {
-        if (pressedPending.control === 'send') sendPending(pressedPending.item.id);
-        else if (pressedPending.control === 'discard') takePendingBack(pressedPending.item.id);
+        if (pressedPending.control) ctx.pressPending({id: pressedPending.id, control: pressedPending.control});
         return;
       }
       if (atExpandButton(event)) {
