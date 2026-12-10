@@ -125,6 +125,7 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
           row.field('Thinking effort', shown.effort + (shown.effortError ? ' (' + shown.effortError + ')' : '')),
           row.field('Base URL', settings.baseUrl),
           row.field('Automa code model', automaModel ? automaModel.provider + '/' + automaModel.model + ' (dedicated)' : 'Auto (cheapest T2 of ' + settings.provider + ')'),
+          row.field('Approval model', tools.modelStorage.get('approval') ? tools.modelStorage.get('approval')!.provider + '/' + tools.modelStorage.get('approval')!.model : 'session model'),
           row.field('Automa read model', readModel ? readModel.provider + '/' + readModel.model + ' (dedicated)' : 'Auto (cheapest T1 of ' + settings.provider + ')'),
           row.blank(),
           row.rule('Execution Limits'),

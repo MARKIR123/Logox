@@ -23,6 +23,7 @@ import type {Tools} from '../tools/tools.js';
 import {AUTOMA_MODEL_KEY, AUTOMA_READ_KEY, AUTOMA_VISION_KEY} from '../tools/tool-models.js';
 import {INHERIT_CHOICE, MARKS_HINT, bindingChoices, markFields, type ChoiceModel} from './model-choices.js';
 import type {CommandSurfaces} from './surfaces.js';
+import {createApprovalPicker} from './approval-model-picker.js';
 
 export interface ModelSelectionDeps {
   registry: ProviderRegistry; preferences: StateFile<z.infer<typeof preferenceSchema>>; homeDir: string;
@@ -268,7 +269,9 @@ export function createModelSelection(deps: ModelSelectionDeps) {
         return {};
       });
   };
-  /** `/model` and `/model <actor|automa|model> ...` typed by the human; `source` is the window it came from. */
+  const approvalPicker = createApprovalPicker({tools, modelPool, registry, surfaces, signal, receipt,
+    bind: text => {const resolved = modelPool.resolveShorthand(withEffort(text).text, settings.provider); return bindingFor(resolved.provider, resolved.model, undefined);}});
+  /** `/model` and `/model <actor|automa|approval|model> ...` typed by the human; `source` is the window it came from. */
   const modelCommand = async (text: string, source: string): Promise<void> => {
     const rawArg = text === '/model' ? '' : text.slice(7).trim();
     const firstToken = rawArg.split(/\s+/)[0]?.toLowerCase();
@@ -280,6 +283,11 @@ export function createModelSelection(deps: ModelSelectionDeps) {
         return;
       }
       openModels(actors.find(DIRECTOR_ID)?.name ?? 'Logox');
+      return;
+    }
+
+    if (firstToken === 'approval') {
+      await approvalPicker.command(rawArg.slice(firstToken.length).trim(), source);
       return;
     }
 
