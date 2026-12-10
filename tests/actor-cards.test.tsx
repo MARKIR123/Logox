@@ -51,7 +51,10 @@ test('Actor 失败：Director 的任务卡只显示标题与状态，原因与�
   assert.ok(!director.some(row => /完整故障详情|已经完成的工作报告/.test(row.text)));
   const opened = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {a: true}, null).map(row => row.text).join('\n');
   assert.ok(opened.includes(reason));
-  assert.match(opened, /完整故障详情/);
+  assert.doesNotMatch(opened, /完整故障详情/, 'the rest of the reason waits behind the closing corner');
+  const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {a: true, 'a-result-fault': true}, null).map(row => row.text).join('\n');
+  assert.equal(expanded.split(reason).length, 2, 'the reason shows once');
+  assert.match(expanded, /完整故障详情/);
   assert.match(opened, /已经完成的工作报告/);
   const own = buildStageRows(store.getSnapshot(), 's', 'techne', 100, {}, null);
   assert.ok(!own.some(row => row.action?.kind === 'actor_summary'), 'the own window has no task card');

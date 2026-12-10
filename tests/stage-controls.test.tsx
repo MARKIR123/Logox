@@ -69,11 +69,11 @@ test('失败原位置折叠、系统灰色轨道、终态卡片不在新消息�
   store.message('s', 'logox', 'system', '模型切换成功');
   store.message('s', 'logox', 'user', '下一任务');
   const collapsed = buildStageRows(store.getSnapshot(), 's', 'logox', 79, {}, null);
-  assert.equal(collapsed.filter(row => row.action?.foldId === 'old').length, 1);
-  assert.ok(collapsed.findIndex(row => row.action?.foldId === 'old') < collapsed.findIndex(row => row.text === '下一任务'));
+  assert.equal(collapsed.filter(row => row.action?.foldId === 'old-fault').length, 1);
+  assert.ok(collapsed.findIndex(row => row.action?.foldId === 'old-fault') < collapsed.findIndex(row => row.text === '下一任务'));
   assert.ok(!collapsed.some(row => row.text.includes('完整故障流程')));
   const system = collapsed.find(row => row.text === '模型切换成功'); assert.equal(system?.color, palette.muted); assert.equal(system?.railColor, palette.muted);
-  const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 79, {old: true}, null);
+  const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 79, {'old-fault': true}, null);
   assert.equal(expanded.filter(row => row.text.includes('完整故障流程')).length, 1);
   for (const width of [20, 40, 79]) {
     const long = new RuntimeStore(); task(long, 'long-title', 'logox');
@@ -82,7 +82,7 @@ test('失败原位置折叠、系统灰色轨道、终态卡片不在新消息�
   }
   task(store, 'actor'); store.activities.update('s', 'actor', {status: 'failed', detail: 'Actor模型故障'});
   store.message('s', 'techne', 'system', 'Actor模型故障', {activityId: 'actor'});
-  assert.equal(buildStageRows(store.getSnapshot(), 's', 'logox', 79, {actor: true}, null).filter(row => row.text.includes('Actor模型故障') && !row.text.includes('⎿')).length, 1, 'Actor错误只显示一次');
+  assert.equal(buildStageRows(store.getSnapshot(), 's', 'logox', 79, {actor: true}, null).filter(row => row.text.includes('Actor模型故障')).length, 1, 'Actor错误只显示一次');
 });
 
 test('Ctrl+C 复制不计入退出，其它输入解除提示，原生中断与双击共用退出动作', {timeout: 7000}, async () => {

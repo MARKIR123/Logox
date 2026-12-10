@@ -225,11 +225,12 @@ test('a refused Plan call keeps one quiet line; abandon keeps one line; nothing 
   const gone = make('gone', {op: 'abandon'}, 'completed', 'Abandoned plan p1 "Ship".');
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null);
   for (const id of [f1, f2]) {
-    const mine = rows.filter(r => r.messageId === id);
-    assert.equal(mine.length, 1, 'one line per refusal (no folding into later calls)');
-    assert.match(rowText(mine[0]!), /▮ Plan · refused/);
+    const mine = rows.filter(r => r.messageId === id || r.messageId === id + '-fault');
+    assert.equal(mine.length, 2, 'the title row and its one corner per refusal (no folding into later calls)');
+    assert.match(rowText(mine[0]!), /▮ Plan\s*$/);
+    assert.match(rowText(mine[1]!), /⎿ Refused · /);
   }
-  assert.match(rows.filter(r => r.messageId === f1).map(rowText).join(''), /valid op/);
+  assert.match(rows.filter(r => r.messageId === f1 + '-fault').map(rowText).join(''), /valid op/);
   assert.equal(rows.filter(r => r.messageId === ok).length, 0, 'a successful add draws nothing');
   const abandoned = rows.filter(r => r.messageId === gone);
   assert.equal(abandoned.length, 1);

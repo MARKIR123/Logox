@@ -99,7 +99,8 @@ for (const where of ['actor', 'director'] as const) {
       if (inActorCard) {
         assert.ok(text.some(line => /^▸ \[Network\] 3 failed attempts · 6m 16s$/.test(line)), view + ': ' + text.join('\n'));
       } else {
-        assert.ok(text.some(line => /^▮ \[Network\] Request failed · Connection failed after 3 retries · 6m 16s$/.test(line)), view + ': ' + text.join('\n'));
+        assert.ok(text.some(line => /^▮ \[Network\] Request failed · 6m 16s$/.test(line)), view + ': ' + text.join('\n'));
+        assert.ok(text.some(line => /^⎿ Error · Connection failed after 3 retries/.test(line)), view + ': ' + text.join('\n'));
         assert.equal(text.filter(line => line.includes('[Network]')).length, 1, view + ': no duplicate failure card');
       }
       assert.ok(!text.some(line => /Reconnecting/.test(line)));
@@ -148,7 +149,8 @@ test('a streamed partial reply of a dropped attempt is kept for the UI but is ab
     assert.equal(attempts.length, 2);
     assert.ok(attempts.every(message => message.step!.state === 'failed' && message.step!.interrupted === true), 'both attempts end as interrupted rows');
     const text = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null));
-    assert.ok(text.some(line => /^▮ \[Network\] Request failed · stream interrupted \(UND_ERR_SOCKET\) after 2 retries/.test(line)), text.join('\n'));
+    assert.ok(text.some(line => /^▮ \[Network\] Request failed · /.test(line)), text.join('\n'));
+    assert.ok(text.some(line => /^⎿ Error · stream interrupted \(UND_ERR_SOCKET\) after 2 retries/.test(line)), text.join('\n'));
     assert.ok(!text.some(line => line.includes('PARTIAL-1')), 'dropped partial reply folds into the retry row instead of dangling in the timeline');
     const expanded = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {[attempts[0]!.id]: true}, null));
     assert.ok(expanded.some(line => line.includes('discarded') && line.includes('PARTIAL-1')), expanded.join('\n'));
@@ -178,7 +180,8 @@ test('superseded network failure leaves nothing in timeline; terminal failure re
   const proseIdx = beforeRows.findIndex(line => line.includes('Dispatched companions.'));
   const failIdx = beforeRows.findIndex(line => line.includes('[Network] workbuddy / deepseek-v4'));
   assert.ok(thoughtIdx >= 0 && proseIdx > thoughtIdx && failIdx > proseIdx, 'terminal failure renders chronologically after thought and prose:\n' + beforeRows.join('\n'));
-  assert.match(beforeRows[failIdx]!, /HTTP 503 service unavailable after 4 retries · 4s$/, 'wall time from first attempt to final failure');
+  assert.match(beforeRows[failIdx]!, /· 4s$/, 'wall time from first attempt to final failure');
+  assert.match(beforeRows[failIdx + 1]!, /^⎿ Error · HTTP 503 service unavailable after 4 retries/);
 
   // Now a later Director wake a2 in the same round does work -> a1's failure is superseded and disappears.
   store.activities.create({sessionId: 's', activityId: 'a2', rootActivityId: 'a1', ownerId: 'logox', kind: 'director', title: 'Wake', status: 'running', stage: 'x', detail: '', startedAt: t0 + 10_000});
@@ -196,7 +199,8 @@ test('superseded network failure leaves nothing in timeline; terminal failure re
   ks1.interrupted(kt1, {attempt: 4, max: 3, reason: 'HTTP 503 service unavailable', provider: 'workbuddy', model: 'deepseek-v4', startedAt: t0 + 500, endedAt: t0 + 5500});
   aStore.activities.update('s', 'k1', {status: 'failed', detail: 'Model service temporarily unavailable\nworkbuddy · deepseek-v4 · HTTP 503 · 4 attempts', finishedAt: t0 + 5500});
   const kBefore = lines(buildStageRows(aStore.getSnapshot(), 's', 'kalon', 140, {}, null));
-  assert.ok(kBefore.some(line => /HTTP 503 service unavailable after 4 retries · 5s$/.test(line)), kBefore.join('\n'));
+  assert.ok(kBefore.some(line => /\[Network\] workbuddy \/ deepseek-v4 · 5s$/.test(line)), kBefore.join('\n'));
+  assert.ok(kBefore.some(line => /^⎿ Error · HTTP 503 service unavailable after 4 retries/.test(line)), kBefore.join('\n'));
   aStore.activities.create({sessionId: 's', activityId: 'k2', rootActivityId: 'k1', ownerId: 'kalon', kind: 'actor', title: 'Art follow-up', status: 'completed', stage: 'Completed', detail: '', startedAt: t0 + 6000, finishedAt: t0 + 8000});
   aStore.message('s', 'kalon', 'assistant', 'SVG done.', {activityId: 'k2', time: t0 + 8000});
   const kAfter = lines(buildStageRows(aStore.getSnapshot(), 's', 'kalon', 140, {}, null));
@@ -244,7 +248,8 @@ test('restore matches live for retry count, wall time, superseded failures, and 
     const proseIdx = logoxLines.findIndex(line => line.includes('Working on it.'));
     const failIdx = logoxLines.findIndex(line => line.includes('[Network] workbuddy / deepseek-v4'));
     assert.ok(thoughtIdx >= 0 && proseIdx > thoughtIdx && failIdx > proseIdx, logoxLines.join('\n'));
-    assert.match(logoxLines[failIdx]!, /HTTP 503 service unavailable after 4 retries · 5s$/, logoxLines[failIdx]!);
+    assert.match(logoxLines[failIdx]!, /· 5s$/, logoxLines[failIdx]!);
+    assert.match(logoxLines[failIdx + 1]!, /^⎿ Error · HTTP 503 service unavailable after 4 retries/, logoxLines[failIdx + 1]!);
     assert.equal(logoxLines.filter(line => line.includes('Retrying')).length, 0, 'no dangling Retrying rows in director view');
 
     // Actor window: stale Retrying notices from succeeded retry leave nothing behind.

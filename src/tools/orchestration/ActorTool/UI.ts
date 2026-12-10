@@ -21,7 +21,7 @@ import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 import {parsePeerMessage, pushPeerMessage, pushSpeakerHeader} from '../../../tui/timeline/peer-message.js';
 import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
 import {expanderId} from '../../../tui/timeline/tool-card.js';
-import {pushCornerText} from '../../../tui/timeline/corner-row.js';
+import {faultFoldId, pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
 import {formatElapsed} from '../../../tui/appearance/animation.js';
 import {attemptTag, type AttemptKind} from '../../../runtime/card-groups.js';
 
@@ -64,12 +64,28 @@ export function renderActivity(context: ActorActivityContext): void {
     task: context.title, ...(context.attempt ? {tag: attemptTag(context.attempt.n, context.attempt.kind)} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
     ...(['queued', 'running', 'waiting_input', 'paused'].includes(activity.status) ? {stop: context.stop} : {}),
     renderBody(inlineFrame) {
-      for (const item of context.earlier ?? []) renderAttempt(item.detail, {n: item.n, kind: item.kind, afterFailure: item.afterFailure}, inlineFrame);
+      for (const item of context.earlier ?? []) {
+        renderAttempt(item.detail, {n: item.n, kind: item.kind, afterFailure: item.afterFailure}, inlineFrame);
+        // An earlier attempt that failed keeps its reason as the corner closing that attempt (the card's own closing corner belongs to the newest one).
+        const earlier = item.detail.activity;
+        if (earlier.status === 'failed') {
+          const id = earlier.activityId + '-result';
+          pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(earlier.detail)}, expanded: context.isOpen?.(faultFoldId(id)) ?? false,
+            bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: inlineFrame});
+        }
+      }
       renderAttempt(context, context.attempt, inlineFrame);
     },
     renderFooter(headFrame) {
+      const id = activity.activityId + '-result';
+      if (activity.status === 'failed') {
+        // The one place the failure reason is drawn: a long or multi-line reason expands from this corner.
+        pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)}, expanded: context.isOpen?.(faultFoldId(id)) ?? false,
+          bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame});
+        return;
+      }
       const parts = resultParts(context);
-      if (parts) pushCornerText(builder, activity.activityId + '-result', parts, headFrame, activity.status === 'failed' ? palette.error : palette.muted);
+      if (parts) pushCornerText(builder, id, parts, headFrame);
     },
     renderQueue(inlineFrame) {
       pushTaskCards(context.otherTasks, inlineFrame);
@@ -108,6 +124,11 @@ export function toolUses(messages: readonly Message[], ownerId: string): number 
  * The words of the card's closing `⎿` row once its activity ended: `Done · 4 tool uses · 12s`, `Failed · <reason>`, `Interrupted`; none while it runs.
  * With a merged node card the context is the newest attempt.
  */
+/** The failure text of an activity as rows: the first is the one-row reason (`Failure reason:` prefix dropped). */
+export function failureLines(detail: string): string[] {
+  return detail.split(/\r?\n/).map(line => line.replace(/^Failure reason:\s*/i, '').trim()).filter(Boolean);
+}
+
 export function resultParts(context: Pick<ActorActivityContext, 'activity' | 'messages'>): string[] | undefined {
   const {activity} = context;
   if (activity.status === 'completed') {
@@ -115,7 +136,7 @@ export function resultParts(context: Pick<ActorActivityContext, 'activity' | 'me
     return ['Done', ...(uses ? [uses === 1 ? '1 tool use' : uses + ' tool uses'] : []), ...(elapsed ? [elapsed] : [])];
   }
   if (activity.status === 'failed') {
-    const reason = activity.detail.split(/\r?\n/).map(line => line.replace(/^Failure reason:\s*/i, '').trim()).find(Boolean);
+    const reason = failureLines(activity.detail)[0];
     return ['Failed', ...(reason ? [reason] : [])];
   }
   if (activity.status === 'cancelled') return ['Interrupted'];
@@ -230,17 +251,10 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   if (activity.summary && !deliveredInTranscript) {
     builder.pushMarkdown(activity.activityId + '-summary', activity.summary.report, color, actorTreeFrame, roleColor);
   }
-  if (['failed', 'cancelled'].includes(activity.status)) {
+  // A failed activity's reason is not repeated here: it lives only in the card's closing `⎿ Failed · <reason>` corner (`renderFooter`).
+  if (activity.status === 'cancelled') {
     const detail = activity.detail.trim();
-    if (activity.status === 'failed' && detail) {
-      // An expanded actor card keeps its task title in the header and renders the full failure text once in red inside the body.
-      const [first = '', ...rest] = detail.split('\n');
-      const cleanFirst = first.replace(/^Failure reason:\s*/i, '').trim();
-      const body = [cleanFirst, ...rest].filter(line => line.trim()).join('\n');
-      if (body) builder.pushProse(activity.activityId + '-error', body, color, 'body', actorTreeFrame, undefined, palette.error);
-    } else if (activity.status === 'cancelled' && detail && !/^(?:Stopped|Cancelled)(?:\s+by\s+.*)?\.?$/i.test(detail)) {
-      builder.pushProse(activity.activityId + '-error', detail, color, 'body', actorTreeFrame, undefined, palette.muted);
-    }
+    if (detail && !/^(?:Stopped|Cancelled)(?:\s+by\s+.*)?\.?$/i.test(detail)) builder.pushProse(activity.activityId + '-error', detail, color, 'body', actorTreeFrame, undefined, palette.muted);
   }
 }
 const base = createToolUI(['actor', 'ownerId']);

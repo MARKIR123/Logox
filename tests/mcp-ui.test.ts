@@ -72,13 +72,14 @@ test('MCP failures use the shared failure view; outcomes follow execution status
   const success = render(invoke('search'), 'No failed jobs found');
   assert.doesNotMatch(success.rows[0]!.text, /Error/);
   const failure = render(invoke('click'), '### Error\nElement reference expired', {disposition: 'error'});
-  assert.ok(!failure.rows[0]!.text.includes('###'), failure.rows[0]!.text);
-  assert.ok(failure.rows[0]!.text.includes(' · Element reference expired'), failure.rows[0]!.text);
+  assert.ok(!display(failure.rows).includes('###'), display(failure.rows));
+  assert.ok(!failure.rows[0]!.text.includes('Element reference expired'), 'the title row carries no reason');
+  assert.match(failure.rows[1]!.text, /⎿ Error · Element reference expired\s*$/);
   const failed = render(invoke('click'), 'Error: Reference expired', {state: 'failed'});
-  assert.match(failed.rows[0]!.text, /· Reference expired\s*$/);
+  assert.match(failed.rows[1]!.text, /⎿ Error · Reference expired\s*$/);
   assert.doesNotMatch(failed.rows[0]!.text, /Error/);
   const denied = render(invoke('write'), 'Permission rejected', {disposition: 'denied'});
-  assert.match(denied.rows[0]!.text, /Denied · Permission rejected\s*$/);
+  assert.match(denied.rows[1]!.text, /⎿ Denied · Permission rejected\s*$/);
   assert.doesNotMatch(render(invoke('write'), '', {state: 'cancelled'}).rows[0]!.text, /Done/);
 });
 

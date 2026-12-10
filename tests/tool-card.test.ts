@@ -84,11 +84,12 @@ test('header anatomy: open ▾ with the title in fg, folded ▮ muted, elapsed t
 test('a failed call shows its reason folded, and the fault word + full text once when expanded', () => {
   const {id, rows} = toolFixture('Read', {file_path: 'missing.ts'}, 'File not found: missing.ts\nCheck the path.', 'failed');
   const folded = rows({[id]: false});
-  assert.match(rowText(folded.find(row => row.messageId === id)!), /Read\(missing\.ts\) · File not found: missing\.ts/);
-  const expanded = rows({[id]: true});
-  assert.match(rowText(expanded.find(row => row.messageId === id)!), /Read\(missing\.ts\) · Error\s*$/);
-  assert.equal(expanded.filter(row => row.text.includes('File not found: missing.ts')).length, 1, 'reason shown once in body, not repeated in header');
-  assert.ok(expanded.some(row => row.text === 'Check the path.' && row.color === palette.error));
+  assert.match(rowText(folded.find(row => row.messageId === id)!), /Read\(missing\.ts\)\s*$/);
+  assert.match(rowText(folded.find(row => row.messageId === id + '-fault')!), /⎿ Error · File not found: missing\.ts/);
+  const expanded = rows({[id + '-fault']: true});
+  assert.match(rowText(expanded.find(row => row.messageId === id + '-fault')!), /⎿ Error\s*$/);
+  assert.equal(expanded.filter(row => row.text.includes('File not found: missing.ts')).length, 1, 'reason shown once in the corner block');
+  assert.ok(expanded.some(row => row.text.trim() === 'Check the path.' && row.color === palette.error));
 });
 
 test('links, URLs and domains are underlined in the link color; the terminal encodes the underline', () => {
@@ -113,8 +114,8 @@ test('shell shows the command, then the output tail with the expander above it; 
   assert.equal(closed[more]!.text, '… 9 more lines');
   assert.ok(at('line 9') < 0 && at('line 10') > 0 && at('boom') > at('line 20'));
   assert.equal(closed.find(row => row.text === 'boom')!.color, palette.error, 'stderr in the error color');
-  assert.match(rowText(closed.find(row => row.messageId === id)!), /Shell\(npm test\) · Exit 1\s*$/);
-  assert.ok(!rowText(closed.find(row => row.messageId === id)!).includes('Error'), 'exit code replaces the Error label');
+  assert.match(rowText(closed.find(row => row.messageId === id)!), /Shell\(npm test\)\s*$/);
+  assert.match(rowText(closed.find(row => row.messageId === id + '-fault')!), /⎿ Error · Exit 1/);
   const expanded = rows({[id + '-more']: true});
   assert.ok(expanded.findIndex(row => row.text === 'line 1') < expanded.findIndex(row => row.text === 'line 20'));
   assert.equal(expanded.filter(row => row.messageId === id + '-more').length, 1, 'tail mode keeps the toggle above the tail');

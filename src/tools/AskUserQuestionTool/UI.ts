@@ -182,8 +182,7 @@ export function questionView(args: Record<string, unknown>, result: string, step
       ...(answer.note ? labelledLines(' ', answer.note, width, {color: palette.muted}) : [])];
   });
   return {
-    summary: [summaryPiece(answered ? 'answered' : 'Stopped by user')],
-    ...(answered ? {} : {expandedSummary: [summaryPiece('Stopped')], markColor: palette.muted}),
+    ...(answered ? {summary: [summaryPiece('answered')]} : {fault: {label: 'Cancelled', tone: 'muted' as const, lines: []}, markColor: palette.muted}),
     quietFault: true,
     body: {lines, empty: 'No questions'},
   };

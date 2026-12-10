@@ -112,7 +112,8 @@ test('expanding a job shows its calls and receipt, keyed by message id and job i
   const at = (re: RegExp) => lines.findIndex(l => re.test(l));
   assert.ok(at(/▾ Map the retry handlers · done/) >= 0);
   assert.ok(at(/▾ Map the retry/) < at(/✓ Grep retry/) && at(/✓ Grep retry/) < at(/✗ Read http\.ts/) && at(/✗ Read http\.ts/) < at(/Three handlers found/));
-  assert.ok(!lines.some(l => /Could not open the lock file/.test(l)), 'other jobs stay folded');
+  assert.equal(lines.filter(l => /Could not open the lock file/.test(l)).length, 1, 'other jobs stay folded; a failed one shows its reason once, in its corner');
+  assert.ok(lines.some(l => /⎿ Error · Could not open the lock file/.test(l)));
   const jobRow = rows[at(/▾ Map the retry/)]!;
   assert.equal(actionAt(jobRow, jobRow.gutterCols + 4)?.kind, 'toggle_fold');
   assert.deepEqual(actionAt(jobRow, jobRow.gutterCols + 4), {kind: 'toggle_fold', foldId: jobId});

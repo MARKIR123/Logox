@@ -65,8 +65,11 @@ test('failure cards show the diagnostic lines when expanded and never repeat the
   assert.equal(closed.split('Failed').length - 1, 2, 'one failed card only (its status and its `⎿ Failed` result row); the wake is hidden');
   assert.ok(closed.includes('Check') && !closed.includes('HTTP 503') && !closed.includes('upstream overloaded'), 'folded actor card keeps title + status and a one-line reason only');
   assert.ok(!closed.includes('HTTP 503'));
-  assert.equal(expanded.split(/\r?\n/).filter(line => line.includes('Model service temporarily unavailable') && !line.includes('⎿')).length, 1, 'the failure reason appears once inside the expanded card body (the `⎿ Failed` row is the card result)');
-  assert.match(expanded, /antigravity · gemini · HTTP 503 · 4 attempts/); assert.match(expanded, /upstream overloaded/);
+  const open = buildStageRows(store.getSnapshot(), 's', 'logox', 99, {a: true, w: true, 'a-result-fault': true}, null).map(row => row.text).join('\n');
+  assert.equal(expanded.split(/\r?\n/).filter(line => line.includes('Model service temporarily unavailable')).length, 1, 'the failure reason appears once, in the `⎿ Failed` corner only');
+  assert.ok(!expanded.includes('upstream overloaded'), 'the diagnostics wait behind the corner');
+  assert.equal(open.split(/\r?\n/).filter(line => line.includes('Model service temporarily unavailable')).length, 1);
+  assert.match(open, /antigravity · gemini · HTTP 503 · 4 attempts/); assert.match(open, /upstream overloaded/);
   assert.equal(isOutageWake(store.getSnapshot().activities.find(item => item.activityId === 'w')!), true);
 });
 

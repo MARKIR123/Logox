@@ -74,7 +74,7 @@ categories:
 
 ### Give a tool a rendered card body
 1. In `<Name>Tool/UI.ts` export a `<name>View(args, result)` returning a `ToolView` (`src/tui/timeline/tool-card.ts`): `summary` pieces only when they add information the title lacks, `body.lines` (`ToolLine` rows, built with the helpers in `src/tui/timeline/tool-code.ts` and `src/tools/GlobTool/UI.ts:pathSegments`), an `empty` line for no results, `tail: true` for output that reads from the end.
-2. Render with `renderToolCard(context, {title: cardTitle(context, call), view})`; the shared code owns the 12-line cap, the `… N more lines` expander, failures and the header. Colours come from palette tokens (`path`, `highlight`, `link`, `syntax*`).
+2. Render with `renderToolCard(context, {title: cardTitle(context, call), view})`; the shared code owns the 12-line cap, the `… N more lines` expander, failures and the header. A failure is never drawn in a tool's summary or body: return `failureView()` or set `ToolView.fault` and the shared card draws the one `⎿ Error · <reason>` corner under the title row (`src/tui/timeline/corner-row.ts:pushCornerFault`). Colours come from palette tokens (`path`, `highlight`, `link`, `syntax*`).
 3. Data the UI needs but the result text lacks comes from a bounded side record or the call arguments, never from changing what the model sees (`WriteTool/record.ts:recordWrite` keeps the previous file text for the card).
 - Tests: `tests/tool-card.test.ts`, `tests/tool-views.test.ts`
 

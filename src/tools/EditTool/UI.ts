@@ -138,14 +138,11 @@ export function renderEditRun(context: Omit<ToolRenderContext, 'call'>, run: rea
         if (lines.length) lines.push({separator: true, segments: [{text: '    ⋯', color: faintColor()}]});
         lines.push(...part.lines);
       });
-      const failureLines = failure?.body?.lines ? (typeof failure.body.lines === 'function' ? failure.body.lines(context.builder.width) : failure.body.lines)
-        : failedAt >= 0 ? [{prose: resultText(run[failedAt]!).trim(), color: failure?.markColor ?? palette.error}] : [];
-      return [...(lines.length && failureLines.length ? [...failureLines, {separator: true, segments: [{text: '    ⋯', color: faintColor()}]}, ...lines] : lines.length ? lines : failureLines)];
+      return lines;
     };
-    const expandedHead = failure ? (failure.expandedSummary ?? [{text: failedStep?.state === 'cancelled' ? 'Stopped' : failedStep?.disposition === 'denied' ? 'Denied' : 'Error', color: failure.markColor ?? palette.error}]) : undefined;
     return {
       summary: join(failure?.summary),
-      ...(expandedHead ? {expandedSummary: join(expandedHead)} : {}),
+      ...(failure?.fault ? {fault: failure.fault} : {}),
       ...(failure?.markColor ? {markColor: failure.markColor} : {}),
       ...(failure?.quietFault ? {quietFault: true} : {}),
       body: {lines: buildBodyLines, empty: 'No changes'},

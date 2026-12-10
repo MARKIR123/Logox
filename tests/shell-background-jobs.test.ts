@@ -422,8 +422,8 @@ test('foreground sleeps over 2s are refused across forms, short sleeps and backg
     steps.finish(callId, 'failed', 'Shell\n' + SHELL_SLEEP_REFUSED, 'skipped');
     const rows = buildStageRows(store.getSnapshot(), session, 'logox', 140, {[callId]: true}, null);
     const callRows = rows.filter(row => row.messageId === callId || (row.messageId.startsWith(callId + '-') && row.messageId !== callId + '-who'));
-    assert.equal(callRows.length, 1, 'single fixed row even if fold toggled');
-    assert.match((callRows[0]!.displayText ?? callRows[0]!.text), /Sleep refused/);
-    assert.ok(callRows[0]!.segments!.every(s => s.color !== palette.error), 'muted row, zero red error segments');
+    assert.equal(callRows.length, 2, 'the title row and its one muted corner, even if fold toggled');
+    assert.match((callRows[1]!.displayText ?? callRows[1]!.text), /⎿ Refused · Sleep refused/);
+    assert.ok(callRows.every(row => row.segments!.every(s => s.color !== palette.error)), 'muted rows, zero red error segments');
   } finally {await f.cleanup(session);}
 });

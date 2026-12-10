@@ -105,12 +105,13 @@ test('runtime dispositions control Denied and Error styling without marking succ
   for (const disposition of ['denied', 'error'] as const) {
     const id = f.steps.tool({id: disposition, name: 'read', arguments: '{"file_path":"README.md"}'});
     f.steps.finish(id, 'failed', 'read\n原始错误可展开查看', disposition);
-    const row = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true}, null).find(row => row.messageId === id)!;
-    assert.match(row.text, disposition === 'denied' ? /Denied · 原始错误可展开查看\s*$/ : /Read\(README\.md\) · 原始错误可展开查看\s*$/);
-    assert.ok(!/Error/.test(row.text), 'no trailing Error label');
-    assert.equal(row.segments!.find(part => part.selectionKey === id + ':icon')!.color, palette.error);
-    const fault = row.segments!.find(part => part.selectionKey === id + ':fault');
-    if (disposition === 'denied') {assert.equal(fault!.color, palette.error); assert.equal(fault!.bold, true);} else assert.ok(!fault);
+    const all = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true}, null);
+    const row = all.find(row => row.messageId === id)!, corner = all.find(row => row.messageId === id + '-fault')!;
+    assert.match(corner.text, disposition === 'denied' ? /⎿ Denied · 原始错误可展开查看\s*$/ : /⎿ Error · 原始错误可展开查看\s*$/);
+    assert.match(row.text, /Read\(README\.md\)\s*$/, 'the title row carries no reason and no fault label');
+    assert.equal(row.segments!.find(part => part.selectionKey === id + ':icon')!.color, disposition === 'denied' ? palette.muted : palette.error);
+    const word = corner.segments!.find(part => part.text === (disposition === 'denied' ? 'Denied' : 'Error'))!;
+    assert.equal(word.color, disposition === 'denied' ? palette.muted : palette.error);
     assert.ok(!row.text.includes('失败') && !row.text.includes('许可已拒绝'));
   }
   const row = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true}, null).find(row => row.messageId === f.tool)!;
@@ -210,8 +211,10 @@ test('a failed round keeps one thinking row; only the activity failure owns the 
   rows = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true, [f.first]: true}, null);
   assert.equal(rows.filter(row => row.messageId === f.first).length, 1);
   assert.ok(!(rows.find(row => row.messageId === 'a')?.text ?? '').includes('最终请求连接中断'), 'expanded header keeps task title and does not repeat failure');
-  const errRow = rows.find(row => row.messageId === 'a-error');
-  assert.ok(errRow && errRow.text.includes('最终请求连接中断') && errRow.color === palette.error, 'expanded body shows failure once in error color');
+  assert.ok(!rows.some(row => row.messageId === 'a-error'), 'no red failure body in the card');
+  const errRow = rows.find(row => row.messageId === 'a-result-fault');
+  assert.ok(errRow && errRow.text.includes('最终请求连接中断') && errRow.segments!.some(part => part.color === palette.error), 'the closing corner shows the failure once in error color');
+  assert.equal(rows.filter(row => row.text.includes('最终请求连接中断')).length, 1);
 });
 
 test('actor resume follows same-owner links to the complete original goal', () => {

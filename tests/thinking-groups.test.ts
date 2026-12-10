@@ -97,7 +97,7 @@ test('一轮的所有思考合并为标题下的一行；工具是同级卡片�
   assert.ok(rows.findIndex(row => row.text.includes('先检查')) < rows.findIndex(row => row.text.includes('再确认')));
   const inner = rows.find(row => row.messageId === tool)!;
   assert.equal(inner.segments!.find(segment => segment.selectionKey === tool + ':icon')!.color, palette.error);
-  assert.equal(inner.segments!.find(segment => segment.selectionKey === tool + ':title')!.color, palette.fg, '展开的标题用正常前景色');
+  assert.equal(inner.segments!.find(segment => segment.selectionKey === tool + ':title')!.color, palette.muted, '失败的工具是固定的一行（原因在 ⎿ 角落行），不随展开变亮');
   assert.equal(inner.segments!.find(segment => segment.selectionKey === tool + ':status')!.color, faintColor(), '耗时靠右、保持淡色；失败由图标与 Error 标签表达');
   f.advance(10000); assert.equal(f.requests().get(first)!.step.elapsedMs, 500);
   const next = f.steps.thinking();
@@ -156,11 +156,11 @@ test('工具运行中呈现角色流光动效，完成恢复浅灰，异常红�
     if (id !== tool) f.steps.finish(id, state, state === 'failed' ? 'shell\nExit code: 1\nboom' : 'shell\nStopped by user\npartial output');
     for (const open of [false, true]) {
       row = header(id, open);
-      assert.match(row.displayText!, open ? /▾\s*(read|shell)/i : /▮\s*(read|shell)/i);
+      assert.match(row.displayText!, open && state !== 'cancelled' ? /▾\s*(read|shell)/i : /▮\s*(read|shell)/i);
       assert.ok(!/[✓!×]/.test(row.displayText!));
       const icon = row.segments!.find(segment => segment.selectionKey === id + ':icon')!.color;
       assert.equal(icon, state === 'failed' ? palette.error : state === 'cancelled' ? palette.muted : open ? palette.fg : palette.muted);
-      assert.equal(row.segments!.find(segment => segment.selectionKey === id + ':title')!.color, open ? palette.fg : palette.muted, open ? '展开的标题更亮一档' : '完成恢复浅灰');
+      assert.equal(row.segments!.find(segment => segment.selectionKey === id + ':title')!.color, open && state !== 'cancelled' ? palette.fg : palette.muted, open ? '展开的标题更亮一档（取消的卡片是固定一行）' : '完成恢复浅灰');
       assert.equal(header(id, open, id).segments!.find(segment => segment.selectionKey === id + ':title')!.color, cast.techne!.color, '悬停恢复执行者主题色');
     }
   }

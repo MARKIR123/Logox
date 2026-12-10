@@ -19,10 +19,10 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
     ({segments: [{text: index === 0 ? '$ ' : '  ', color: faintColor()}, {text: line, color: palette.path}]}));
   if (wake) head.push({segments: [{text: 'wake: ', color: faintColor()}, {text: wake, color: palette.path}]});
 
-  // Refused foreground sleeps render as one quiet muted row, never a red error card.
+  // Refused foreground sleeps are a muted `Refused` corner under the title row, never a red error.
   if (result.trim().startsWith('Sleep refused:')) {
     return {
-      summary: [summaryPiece('Sleep refused', 'muted')],
+      fault: {label: 'Refused', tone: 'muted', lines: ['Sleep refused', ...result.trim().replace(/^Sleep refused:\s*/, '').split(/\r?\n/)]},
       markColor: palette.muted,
       quietFault: true,
       fixed: true,
@@ -35,13 +35,12 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
   const timeout = /^Command timed out after (\d+)\s*ms/i.exec(result.trim());
   if (timeout || step?.disposition === 'timeout') {
     const label = timeout ? `Timed out after ${formatTimeoutDuration(Number(timeout[1]))}` : 'Timed out';
-    const bodyLines = result.replace(/\s+$/, '').split(/\r?\n/).filter(line => line.trim()).map(prose => ({prose, color: palette.error}));
+    const rest = result.replace(/\s+$/, '').split(/\r?\n/).filter(line => line.trim()).slice(timeout ? 1 : 0);
     return {
-      summary: [summaryPiece(label, 'error')],
-      expandedSummary: [summaryPiece('Timed out', 'error')],
+      fault: {label: 'Error', tone: 'error', lines: [label, ...rest]},
       markColor: palette.error,
       quietFault: true,
-      body: {head, lines: bodyLines, empty: 'Timed out'},
+      body: {head, lines: []},
     };
   }
 
@@ -67,18 +66,15 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
   const firstErrorLine = (rows.some(row => /^(?:Traceback \(most recent call last\)|\s*File ")/.test(row)) ? errorRows.at(-1) : errorRows.find(row => /\s/.test(row)) ?? errorRows[0]) ?? '';
   const code = exit ? Number(exit[1]) : undefined;
   if (stopped) return {
-    summary: [summaryPiece('Stopped by ' + stopped[1], 'muted')],
-    expandedSummary: [summaryPiece('Stopped', 'muted')],
+    fault: {label: 'Cancelled', tone: 'muted', lines: []},
     quietFault: true, markColor: palette.muted,
     body: {head, lines, tail: true, empty: 'No output'},
   };
   if (code !== undefined && code !== 0) {
     const hintRaw = shortenPaths(firstErrorLine).replace(/^(?:Error:\s*)+/i, '').trim();
     const hint = hintRaw ? (hintRaw.length > 60 ? clipLine(hintRaw, 59).trimEnd() + '…' : hintRaw) : '';
-    const exitSeg = summaryPiece('Exit ' + code, 'error');
     return {
-      summary: hint ? [exitSeg, {text: ' · ', color: palette.muted, separator: true}, summaryPiece(hint, 'error')] : [exitSeg],
-      expandedSummary: [exitSeg],
+      fault: {label: 'Error', tone: 'error', lines: [hint ? `Exit ${code} · ${hint}` : `Exit ${code}`]},
       markColor: palette.error,
       quietFault: true,
       body: {head, lines, tail: true, empty: 'No output'},
@@ -100,17 +96,18 @@ export function fileRunView(preview: () => ToolView, run: string, result: string
   const file = preview();
   const output = result.slice(split + WRITE_EDIT_RUN_RESULT.length);
   const shell = shellView(run, output, step);
-  const status = shell.summary?.[0] ?? summaryPiece(/^Exit code: 0\b/.test(output) ? 'exit 0' :
-    /^Still running after /.test(output) ? 'background job' : failed ? 'run failed' : 'run completed', failed ? 'error' : 'muted');
+  const status = shell.summary?.[0] ?? (shell.fault ? undefined : summaryPiece(/^Exit code: 0\b/.test(output) ? 'exit 0' :
+    /^Still running after /.test(output) ? 'background job' : failed ? 'run failed' : 'run completed', failed ? 'error' : 'muted'));
   const expandedStatus = shell.expandedSummary?.[0] ?? status;
   const lines = (width: number): readonly ToolLine[] => {
     const getLines = (body: ToolView['body']) => typeof body?.lines === 'function' ? body.lines(width) : body?.lines ?? [];
     return [...getLines(shell.body), ...getLines(file.body)];
   };
-  const joinSummary = (lead: typeof status) => [lead, ...file.summary?.length ? [{text: ' · ', color: palette.muted, separator: true as const}] : [], ...file.summary ?? []];
+  const joinSummary = (lead: typeof status) => [...lead ? [lead] : [], ...lead && file.summary?.length ? [{text: ' · ', color: palette.muted, separator: true as const}] : [], ...file.summary ?? []];
   return {
     ...file, quietFault: true,
     ...(shell.markColor ? {markColor: shell.markColor} : {}),
+    ...(shell.fault ? {fault: shell.fault} : {}),
     summary: joinSummary(status),
     expandedSummary: joinSummary(expandedStatus),
     body: {head: shell.body?.head ?? [], lines, empty: file.body?.empty ?? 'No output'},

@@ -172,21 +172,23 @@ test('explicit global timeline errors use independent one-line folds with select
   for (const width of [8, 20, 80]) {
     const collapsed = buildStageRows(store.getSnapshot(), 's', 'logox', width, {}, null);
     for (const event of [first, second]) {
-      const headers = collapsed.filter(row => row.action?.foldId === event.id);
-      assert.equal(headers.length, 1, 'Each global event has its own one-line fold even on narrow screens.');
+      const foldId = event.id + '-fault';
+      const headers = collapsed.filter(row => row.action?.foldId === foldId);
+      assert.equal(headers.length, 1, 'Each global event has its own one-line fold (its result corner) even on narrow screens.');
       const header = headers[0]!;
-      const hit = header.hits!.find(item => item.action.foldId === event.id)!;
-      assert.deepEqual(actionAt(header, hit.startCol), {kind: 'toggle_fold', foldId: event.id});
-      assert.equal(hoveredCardAt(header, hit.startCol), event.id);
-      assert.equal(header.messageId, event.id);
+      const hit = header.hits!.find(item => item.action.foldId === foldId)!;
+      assert.deepEqual(actionAt(header, hit.startCol), {kind: 'toggle_fold', foldId});
+      assert.equal(hoveredCardAt(header, hit.startCol), foldId);
+      assert.equal(header.messageId, foldId);
     }
     assert.equal(collapsed.some(row => row.text.includes('Provider detail')), false);
   }
-  const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {[first.id]: true}, null);
-  const body = expanded.filter(row => row.messageId === first.id && row.tone === 'body' && row.action?.foldId !== first.id);
+  const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {[first.id + '-fault']: true}, null);
+  const body = expanded.filter(row => row.messageId.startsWith(first.id + '-fault-b-') && row.tone === 'body');
   const copied = extractSelection(body, {anchor: {x: 0, y: 0}, focus: {x: 200, y: body.length - 1}});
   assert.equal(copied.split('\n').map(line => line.trimStart()).join('\n'), detail);
-  assert.equal(expanded.filter(row => row.messageId === second.id).length, 1, 'Another event with identical text stays independently closed.');
+  assert.equal(expanded.filter(row => row.messageId === second.id + '-fault').length, 1, 'Another event with identical text stays independently closed.');
+  assert.equal(expanded.filter(row => row.messageId.startsWith(second.id + '-fault-b-')).length, 0);
   assert.ok(expanded.some(row => row.messageId === legacy.id && row.text === 'Legacy detail'));
   assert.ok(expanded.some(row => row.messageId === notice && row.text === 'Notice detail'));
   assert.ok(expanded.some(row => row.messageId === user && row.text === 'Error: user content'));
@@ -203,8 +205,8 @@ test('task-owned errors keep their original activity fold instead of a global er
     store.system(event);
   }
   const collapsed = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null);
-  assert.deepEqual(collapsed.filter(row => row.action?.kind === 'toggle_fold').map(row => row.action?.foldId), ['task-a', 'task-b']);
-  const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {'task-a': true}, null);
+  assert.deepEqual(collapsed.filter(row => row.action?.kind === 'toggle_fold').map(row => row.action?.foldId), ['task-a-fault', 'task-b-fault']);
+  const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {'task-a-fault': true}, null);
   assert.equal(expanded.filter(row => row.text === 'Task-specific recovery').length, 1);
 });
 

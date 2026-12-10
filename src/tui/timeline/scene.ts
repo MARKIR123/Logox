@@ -216,6 +216,8 @@ export interface RowBuilder {
     expandable?: boolean;
     /** Rows drawn under a collapsed header (for example the running tools of a group). Their hover and clicks belong to this card. */
     renderAfterHeader?(frame: FrameWrap): void;
+    /** Rows that hang directly under the header whether the card is folded or open (the `⎿` result corner of a failed call); they keep their own hover and clicks. */
+    afterHeader?(frame: FrameWrap): void;
   }): void;
 }
 
@@ -689,7 +691,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
   const pushOrdinaryCard: RowBuilder['pushOrdinaryCard'] = opts => {
     const pf = opts.parentFrame ?? topFrame();
     const firstRow = rows.length;
-    let subFrom = -1, subTo = -1;
+    let subFrom = -1, subTo = -1, ownFrom = -1, ownTo = -1;
     let headerCols = -1;
     const bright = opts.open || hoveredFoldId === opts.id;
     const simple = opts.kind === 'Thinking' || opts.kind === 'Tool' || opts.kind === 'Task';
@@ -804,6 +806,11 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         const frames = opts.ownerId && roles[opts.ownerId]?.thinkingAnimation ? roles[opts.ownerId]?.thinkingAnimation : undefined;
         rows[index] = patchRow(row, {animation: {step: opts.step, thinking, highlighted: hoveredFoldId === opts.id, actorColor: highlightColor, frames, ...(opts.step.briefCheck ? {clockStart: opts.step.briefCheck.startedAt} : {})}});
       }
+      if (opts.afterHeader) {
+        ownFrom = rows.length;
+        opts.afterHeader(frame);
+        ownTo = rows.length;
+      }
       if (!opts.open && opts.renderAfterHeader) {
         subFrom = rows.length;
         opts.renderAfterHeader(frame);
@@ -822,6 +829,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     }
     for (let index = firstRow; index < rows.length && !opts.fixed; index++) {
       const row = rows[index]!;
+      if (index >= ownFrom && index < ownTo) continue;
       if (index >= subFrom && index < subTo) {
         rows[index] = patchRow(row, {hits: (row.hits ?? []).map(hit => ({...hit, action})), ...(row.hover ? {hover: {...row.hover, foldId: opts.id}} : {})});
         continue;
@@ -996,6 +1004,8 @@ export function appendActorCard(
     });
   }
   if (!opts.open) for (let index = firstRow; index < queueStart; index++) {
+    // The closing failure corner is an expander of its own: it keeps its hover.
+    if (builder.rows[index]!.hover?.foldId.endsWith('-fault')) continue;
     builder.rows[index] = patchRow(builder.rows[index]!, {hover: {foldId: opts.id, startCol: hitStart, endCol: hitEnd}});
   }
 }

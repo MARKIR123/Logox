@@ -269,7 +269,7 @@ function renderPlanCard(context: ToolRenderContext): void {
   const step = context.message.step;
   const failed = step?.state === 'failed' || step?.state === 'cancelled' || Boolean(step?.disposition);
   if (failed) {
-    renderToolCard(context, {title: 'Plan · refused', quietFailure: true});
+    renderToolCard(context, {title: 'Plan', faultLabel: 'Refused'});
     return;
   }
   const done = step?.state === undefined || step.state === 'completed';

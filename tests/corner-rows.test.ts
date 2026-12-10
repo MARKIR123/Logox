@@ -54,7 +54,7 @@ test('actor card: a completed activity ends with `⎿ Done · N tool uses · ela
 
 test('actor card: Failed carries a short reason, a cancelled card says Interrupted', () => {
   const failed = team({finish: 'failed', detail: 'Failure reason: provider quota exhausted\nmore detail'});
-  assert.deepEqual(corner(failed.view('logox')), ['⎿ Failed · provider quota exhausted']);
+  assert.deepEqual(corner(failed.view('logox')), ['⎿ Failed · provider quota exhausted …']);
   const cancelled = team({finish: 'cancelled'});
   assert.deepEqual(corner(cancelled.view('logox', {ta: true})), ['⎿ Interrupted']);
 });

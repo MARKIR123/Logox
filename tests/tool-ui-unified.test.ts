@@ -51,7 +51,7 @@ test('WebFetch: empty pages use the shared empty state; HTML bodies are reduced 
   assert.match(html, /Plain words/);
   assert.doesNotMatch(html, /<html|<p>|evil/);
   const failed = toolFixture('WebFetch', {url: 'https://example.com/x'}, 'Failed to fetch https://example.com/x: HTTP 404 Not Found', 'failed').rows();
-  assert.match(texts(failed).find(row => row.includes('WebFetch'))!, /WebFetch\(example\.com\) · Failed to fetch .*HTTP 404/);
+  assert.match(texts(failed).find(row => row.includes('Failed to fetch'))!, /⎿ Error · Failed to fetch .*HTTP 404/);
 });
 
 // ---------------------------------------------------------------- Browser
@@ -131,7 +131,8 @@ test('Browser: a clean console is a plain mark; a failed action shows the shared
   const text = texts(rows).map(row => row.trim());
   assert.equal(text.filter(line => /^[▸▾] Browser · 1 action/.test(line)).length, 2, 'the failure splits the sequence: ' + text.join('|'));
   assert.ok(text.some(line => /^▮ Console · no errors/.test(line)), text.join('|'));
-  assert.ok(text.some(line => /^▮ Clicked "Gone" · Element not found/.test(line)));
+  assert.ok(text.some(line => /^▮ Clicked "Gone"$/.test(line)));
+  assert.ok(text.some(line => /^⎿ Error · Element not found/.test(line)));
   assert.ok(text.some(line => /^▮ Opened https:\/\/example\.com\//.test(line)), 'a lone page action after a failure is still its own card');
 });
 
@@ -274,7 +275,7 @@ test('AskUserQuestion: a cancelled card says `Stopped` when expanded with the qu
     JSON.stringify({status: 'cancelled', reason: 'Cancelled by user'}), 'failed');
   const all = rows();
   const header = all.find(row => row.messageId === id)!;
-  assert.match(rowText(header), /· Stopped/);
+  assert.match(rowText(all.find(row => row.messageId === id + '-fault')!), /⎿ Cancelled/);
   assert.equal(header.segments!.find(segment => segment.selectionKey?.endsWith(':icon'))!.color, palette.muted);
   assert.ok(!texts(all).some(row => /^\s+A  /.test(row)));
   assert.ok(texts(all).some(row => row.trim() === 'Q  Which theme?'));
@@ -297,10 +298,12 @@ for (const [name, args, label] of hiddenCases) {
     const hits = rows.filter(row => rowText(row).includes(label));
     assert.equal(hits.length, 1, joined(rows));
     const row = hits[0]!;
-    assert.match(rowText(row), new RegExp('^[▮▾] ' + label.replace(/[()]/g, '\\$&') + ' · Unknown actor kalon\\s*$'));
+    assert.match(rowText(row), new RegExp('^[▮▾] ' + label.replace(/[()]/g, '\\$&') + '\\s*$'));
     assert.equal(row.segments!.find(segment => segment.selectionKey?.endsWith(':icon'))!.color, palette.error);
-    assert.equal(row.segments!.find(segment => segment.text.startsWith('Unknown actor'))!.color, palette.error);
-    assert.ok(!rowText(row).includes('Error'), 'no separate Error label');
+    const corner = rows.find(item => item.messageId === row.messageId + '-fault')!;
+    assert.match(rowText(corner), /^\s*⎿ Error · Unknown actor kalon\s*$/);
+    assert.equal(corner.segments!.find(segment => segment.text.startsWith('Unknown actor'))!.color, palette.error);
+    assert.equal(rows.filter(item => rowText(item).includes('Unknown actor')).length, 1, 'the reason appears once');
   });
 }
 

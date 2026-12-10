@@ -10,6 +10,7 @@ import {insetFrame, type SceneRow, type SceneSegment} from '../../../tui/timelin
 import {connect, seconds} from '../../../tui/timeline/group-row.js';
 import {messageToolCall, renderDefaultTool} from '../../../tui/timeline/tool-ui.js';
 import {expanderId, pushToolBody, type ToolLine} from '../../../tui/timeline/tool-card.js';
+import {faultFoldId, pushCornerFault} from '../../../tui/timeline/corner-row.js';
 import {AUTOMA_ANIMATION_FRAMES, FORK_MARK} from './prompt.js';
 
 const SEP = ' · ';
@@ -176,12 +177,16 @@ function renderJob(context: ToolRenderContext, job: AutomaJobState, id: string, 
   const label = stateLabel(job, background);
   const text = (open ? '▾ ' : '▸ ') + tag + fit(jobLabel(job), Math.max(1, parent.innerWidth - 4 - 2 - SEP.length - label.length - 8 - tag.length)) + SEP + label;
   const color = bad ? palette.error : job.state === 'running' ? palette.fg : palette.muted;
+  const receiptLines = (job.receipt?.trim() ?? '').split(/\r?\n/).filter(line => line.trim());
   builder.pushOrdinaryCard({
     id, ownerId: message.ownerId, kind: 'Tool', title: text,
     titleSegments: [{text, color, selectionKey: id + ':title', selectionOffset: 0}],
     status: running ? '' : job.elapsedMs >= 1000 ? seconds(job.elapsedMs) : '', bodyLines: [], open, railColor: accent, expandable: true,
     ...(running ? {step: running} : {}),
     parentFrame: parent,
+    // A failed or denied worker's reason is the `⎿` corner under its row (once), not receipt text in the body.
+    ...(bad && receiptLines.length ? {afterHeader: (inner: NonNullable<ToolRenderContext['frame']>) => pushCornerFault(builder, {id, fault: {label: job.state === 'denied' ? 'Denied' : 'Error', tone: job.state === 'denied' ? 'muted' : 'error', lines: receiptLines},
+      expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: inner})} : {}),
     renderBody(inner) {
       // The shared body anatomy: call rows then the receipt, capped with the one `… N more lines` expander and the common empty state.
       const calls: ToolLine[] = job.calls.map(call => ({segments: [
@@ -189,8 +194,7 @@ function renderJob(context: ToolRenderContext, job: AutomaJobState, id: string, 
         {text: call.name + (call.title ? ' ' + call.title : ''), color: palette.muted}]}));
       const rawReceipt = job.receipt?.trim() || (job.state === 'skipped' ? job.summary?.trim() : '') || '';
       const receiptText = job.state === 'skipped' && rawReceipt ? formatSkippedReceipt(rawReceipt, jobs) : rawReceipt;
-      const receiptColor = bad ? palette.error : palette.muted;
-      const receipt: ToolLine[] = receiptText ? receiptText.trimEnd().split(/\r?\n/).map(prose => ({prose, color: receiptColor})) : [];
+      const receipt: ToolLine[] = receiptText && !bad ? receiptText.trimEnd().split(/\r?\n/).map(prose => ({prose, color: palette.muted})) : [];
       pushToolBody(builder, id, accent, inner, {lines: [...calls, ...receipt], empty: job.state === 'queued' ? 'Waiting for a free slot' : job.state === 'waiting' ? 'Waiting for ' + (job.after ?? []).join(', ') : 'No details'}, context.isOpen?.(expanderId(id)) ?? false);
     },
   });

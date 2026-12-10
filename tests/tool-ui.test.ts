@@ -416,9 +416,10 @@ test('SendMessage card turns leading square icon red on failure', () => {
   assert.ok(row);
   // Leading icon ▮ uses the default error color on failure
   assert.equal(row.segments?.find(s => s.selectionKey === failId + ':icon')?.color, '#DA8A93');
-  // The failure reason is shown once, inline; there is no trailing Error label
-  assert.ok(row.text.includes('Target actor not found'));
+  // The failure reason is shown once, in the corner under the title row; the row itself carries no reason or label
+  assert.ok(!row.text.includes('Target actor not found'));
   assert.ok(!row.text.includes('Error'));
+  assert.match(rows.find(r => r.messageId === failId + '-fault')!.text, /⎿ Error · Target actor not found/);
 });
 
 test('expanded Edit card extracts surrounding file context lines when file exists', async () => {

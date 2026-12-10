@@ -31,7 +31,7 @@ import {themeRevision} from '../../config/theme-palette.js';
 import {imageRevision} from '../terminal/image-source.js';
 import {imageFoldId, pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
-import {pushCornerText} from './corner-row.js';
+import {faultFoldId, pushCornerFault, pushCornerText} from './corner-row.js';
 import {parsePeerMessage, peerTags, pushPeerMessage, pushSpeakerHeader, REPORT_COLLAPSED_LINES, type PeerMessage} from './peer-message.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
@@ -799,11 +799,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   // Tool-owned nested folds (swarm jobs) change a message layout without changing the message.
   const nestedKey = (message: Message): string => {
     // A tool body's `… N more lines` expander is a fold of its own (`<id>-more`) that also changes the layout.
-    const more = (open(message.id + '-more') ? 'm' : '') + (hovered === message.id + '-more' ? 'h' : '') + (hovered === imageFoldId(message.id) ? 'i' : '');
+    const faultFold = faultFoldId(message.id);
+    const more = (open(message.id + '-more') ? 'm' : '') + (hovered === message.id + '-more' ? 'h' : '') + (hovered === imageFoldId(message.id) ? 'i' : '')
+      + (open(faultFold) ? 'f' : '') + (open(faultFold + '-more') ? 'F' : '') + (hovered === faultFold ? 'g' : hovered === faultFold + '-more' ? 'G' : '')
+      + (() => {const burstFold = retryBurstAt.get(message.id) && faultFoldId(retryBurstAt.get(message.id)!.id); return burstFold ? (open(burstFold) ? 'b' : '') + (open(burstFold + '-more') ? 'B' : '') + (hovered === burstFold ? 'c' : hovered === burstFold + '-more' ? 'C' : '') : '';})();
     const jobs = message.step?.swarm?.jobs;
     if (!jobs) return more;
     const prefix = message.id + '-job-';
-    return more + jobs.map((_, index) => (open(prefix + index) ? '1' : '0') + (open(prefix + index + '-more') ? 'm' : '')).join('') + '|' + (hovered?.startsWith(prefix) ? hovered : '');
+    return more + jobs.map((_, index) => (open(prefix + index) ? '1' : '0') + (open(prefix + index + '-more') ? 'm' : '') + (open(prefix + index + '-fault') ? 'f' : '') + (open(prefix + index + '-fault-more') ? 'F' : '')).join('') + '|' + (hovered?.startsWith(prefix) ? hovered : '');
   };
   const body = (message: Message, frame?: Frame, runArg?: readonly Message[]) => {
     const activity = message.activityId ? activities.get(message.activityId) : undefined;
@@ -843,25 +846,20 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (!rows) {
       const chunk = createBuilder(width, hovered, roles, viewColor);
       if (systemError) {
+        // The title row names what failed; the reason is drawn once, as the `⎿ Error` corner under it.
         const innerWidth = Math.max(1, (frame?.innerWidth ?? chunk.contentWidth) - 4);
         const lines = message.text.trim().split(/\r?\n/).filter(line => line.trim());
         const firstLine = lines[0]?.trim() || 'Request failed';
         const title = message.systemTitle?.trim() || 'Error';
         const hasOwnTitle = title.toLowerCase() !== 'error' && title !== firstLine;
-        const headerKind = clipLine(title, innerWidth);
-        const summaryRoom = Math.max(0, innerWidth - stringWidth(headerKind) - 3);
-        const clipped = clipLine(firstLine, summaryRoom);
-        const fixed = lines.length <= 1 && clipped === firstLine && (!hasOwnTitle || message.text.trim() === firstLine);
-        const isCardOpen = !fixed && open(message.id);
         chunk.pushOrdinaryCard({
           id: message.id, kind: 'Tool',
-          title: headerKind,
-          summarySegments: [{text: clipped, color: palette.error}],
-          expandedSummarySegments: hasOwnTitle ? [{text: 'Error', color: palette.error}] : [],
+          title: clipLine(hasOwnTitle ? title : message.systemEventKind === 'model_error' ? 'Model request' : 'Command', innerWidth),
           markColor: palette.error,
-          bodyLines: [], open: isCardOpen, fixed, railColor: rail,
+          bodyLines: [], open: false, fixed: true, railColor: rail,
           ...(frame ? {parentFrame: frame} : {}),
-          renderBody(inner) {chunk.pushProse(message.id, message.text.trim(), rail, 'body', inner, undefined, palette.error);},
+          afterHeader: inner => pushCornerFault(chunk, {id: message.id, fault: {label: 'Error', tone: 'error', lines: lines.length ? lines : [firstLine]},
+            expanded: open(faultFoldId(message.id)), bodyExpanded: open(faultFoldId(message.id) + '-more'), frame: inner}),
         });
       } else if (outputRun && outputRun.length > 0) {
         const last = outputRun.at(-1)!;
@@ -1016,22 +1014,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     const rawLines = activity.detail.split('\n').map(line => line.trim()).filter(Boolean);
     const firstClean = (rawLines[0] ?? '').replace(/^Failure reason:\s*/i, '').trim() || 'Request failed';
-    const rest = rawLines.slice(1);
     const stageKind = activity.stage && !/^(?:Failed|Error)$/i.test(activity.stage.trim()) ? activity.stage.trim() : 'Request failed';
-    const room = Math.max(1, builder.contentWidth - 4 - stringWidth(stageKind) - 3);
-    const clipped = clipLine(firstClean, room);
-    const fixed = rest.length === 0 && clipped === firstClean;
-    const isCardOpen = !fixed && open(activityId);
     builder.pushOrdinaryCard({
       id: activityId, kind: 'Tool', title: stageKind,
-      summarySegments: [{text: clipped, color: palette.error}],
-      expandedSummarySegments: [{text: 'Error', color: palette.error}],
       markColor: palette.error,
-      bodyLines: [], open: isCardOpen, fixed, railColor: palette.error,
-      renderBody(inner) {
-        builder.pushProse(activityId + '-err-0', firstClean, palette.error, 'body', inner, undefined, palette.error);
-        if (rest.length) builder.pushProse(activityId + '-err-rest', rest.join('\n'), palette.error, 'body', inner, undefined, palette.muted);
-      },
+      bodyLines: [], open: false, fixed: true, railColor: palette.error,
+      afterHeader: inner => pushCornerFault(builder, {id: activityId, fault: {label: 'Error', tone: 'error', lines: [firstClean, ...rawLines.slice(1)]},
+        expanded: open(faultFoldId(activityId)), bodyExpanded: open(faultFoldId(activityId) + '-more'), frame: inner}),
     });
   };
   const interaction = (request: Interaction, parent?: Frame) => {
@@ -1222,6 +1211,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
 
     let headerText: string;
     let titleSegments: readonly SceneSegment[];
+    let finalReason = '';
     let rail = viewColor;
     if (isLive) {
       const counter = maxNum !== undefined ? ` (${attemptNum}/${maxNum})` : attemptNum ? ` (${attemptNum})` : '';
@@ -1242,24 +1232,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const model = meta?.model || parsedModel;
       const stableTitle = provider && model ? `[Network] ${provider} / ${model}` : provider ? `[Network] ${provider}` : '[Network] Request failed';
       const shortReason = (reason || firstDetail || 'Connection failed').replace(/\.$/, '');
-      headerText = isOpen
-        ? `▾ ${stableTitle} · Error · ${dur}`
-        : `▮ ${stableTitle} · ${shortReason} after ${retryWord} · ${dur}`;
-      titleSegments = isOpen
-        ? [
-          {text: `▾ ${stableTitle}`, color: palette.fg, selectionKey: id + ':title', selectionOffset: 0},
-          {text: ' · ', color: palette.muted, separator: true},
-          {text: 'Error', color: palette.error},
-          {text: ' · ', color: palette.muted, separator: true},
-          {text: dur, color: palette.muted},
-        ]
-        : [
-          {text: `▮ ${stableTitle}`, color: palette.error, selectionKey: id + ':title', selectionOffset: 0},
-          {text: ' · ', color: palette.muted, separator: true},
-          {text: `${shortReason} after ${retryWord}`, color: palette.error},
-          {text: ' · ', color: palette.muted, separator: true},
-          {text: dur, color: palette.muted},
-        ];
+      // The title row names the request; the reason lives only in the `⎿ Error` corner under it.
+      finalReason = `${shortReason} after ${retryWord}`;
+      headerText = `${isOpen ? '▾' : '▮'} ${stableTitle} · ${dur}`;
+      titleSegments = [
+        {text: `${isOpen ? '▾' : '▮'} ${stableTitle}`, color: isOpen ? palette.fg : palette.error, selectionKey: id + ':title', selectionOffset: 0},
+        {text: ' · ', color: palette.muted, separator: true},
+        {text: dur, color: palette.muted},
+      ];
       rail = palette.error;
     } else {
       const attemptWord = count === 1 ? '1 failed attempt' : `${count} failed attempts`;
@@ -1270,12 +1250,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     target.pushOrdinaryCard({
       id, ownerId: ownerId ?? DIRECTOR_ID, kind: 'Tool', title: headerText, expandable: true, bodyLines: [], open: isOpen,
       railColor: rail, ...(frame ? {parentFrame: frame} : {}), titleSegments,
+      ...(topFinalFailure ? {afterHeader: (inner: FrameWrap) => {
+        // The failure reason is drawn once, as the corner under the title row; the request's diagnostics line expands from it.
+        const detailLines = activity?.detail.split('\n').map(line => line.trim()).filter(Boolean) ?? [];
+        pushCornerFault(target, {id, fault: {label: 'Error', tone: 'error', lines: [finalReason, ...detailLines.slice(1)]}, expanded: open(faultFoldId(id)), bodyExpanded: open(faultFoldId(id) + '-more'), frame: inner});
+      }} : {}),
       renderBody(inner) {
-        if (topFinalFailure && activity?.detail.trim()) {
-          const detailLines = activity.detail.split('\n').map(line => line.trim()).filter(Boolean);
-          if (detailLines[0]) target.pushProse(id + '-detail-0', detailLines[0].replace(/^Failure reason:\s*/i, ''), rail, 'body', inner, undefined, palette.error);
-          if (detailLines.length > 1) target.pushProse(id + '-detail-rest', detailLines.slice(1).join('\n'), rail, 'body', inner, undefined, palette.muted);
-        }
         if (entries.length === 1 && burst.notices.length > 0 && count > 1) {
           burst.notices.forEach((notice, index) => {
             const p = parseRetryDetail(notice.text);
@@ -1667,9 +1647,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (!isOpenCard && !anyOtherOpen && !requests.has(primary.activityId)) {
         const role = roles[primary.ownerId];
         const stop = primaryDetail.stop;
+        const resultFold = faultFoldId(primary.activityId + '-result');
         const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
         const live = primaryDetail.live;
-        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${['completed', 'failed', 'cancelled'].includes(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}`;
+        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${['completed', 'failed', 'cancelled'].includes(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(resultFold + '-more') ? 'm' : '') + (hovered === resultFold || hovered === resultFold + '-more' ? 'h' : '') : ''}`;
         let layouts = actorCardLayouts.get(primary);
         if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
         let rows = layouts.get(key);

@@ -83,8 +83,9 @@ test('a failed Edit in a run says so and labels the counts of the edits that app
   const row = out.split('\n').find(line => line.includes('Edit(art/a.svg) ×2'))!;
   assert.ok(row, out);
   assert.match(row, /1 failed · 1 applied: added \d+/);
-  assert.match(row, /Not edited: lines 332-333 of art\/a\.svg/);
   assert.ok(!row.includes(cwd), row);
+  assert.match(out, /⎿ Error · Not edited: lines 332-333 of art\/a\.svg/);
+  assert.ok(!out.includes(cwd), out);
   assert.ok(row.indexOf('failed') < row.indexOf('added'));
 });
 

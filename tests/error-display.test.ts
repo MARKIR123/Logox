@@ -77,45 +77,37 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
     text: 'Model authentication or permission unavailable. Run /login to reconnect.\nHTTP 401 from gateway', presentation: 'timeline', kind: 'command_error'});
 
   const folded = f.rows({});
+  const corner = (rows: readonly SceneRow[], id: string) => text(rows.find(r => r.messageId === id + '-fault')!);
   const readFolded = text(folded.find(r => r.messageId === readId)!);
-  assert.match(readFolded, /Read\(src\/missing\.ts\) · File not found: src\/missing\.ts/);
-  assert.ok(!/Error/.test(readFolded));
+  assert.ok(!readFolded.includes('File not found'), 'the title row carries no reason');
+  assert.match(corner(folded, readId), /^⎿ Error · File not found: src\/missing\.ts/);
 
-  const denyFolded = text(folded.find(r => r.messageId === denyId)!);
-  assert.match(denyFolded, /Denied · by user \("keep build cache"\)/);
-  assert.ok(!denyFolded.includes('Do not retry'), 'model lecture stripped from folded header');
+  assert.match(corner(folded, denyId), /^⎿ Denied · by user \("keep build cache"\)$/);
+  assert.ok(!allText(folded).includes('Do not retry'), 'model lecture never reaches the screen');
 
   const timeoutFoldedRow = folded.find(r => r.messageId === timeoutId)!;
-  assert.match(text(timeoutFoldedRow), /Shell\(npm test\) · Timed out after 2m/);
+  assert.match(text(timeoutFoldedRow), /Shell\(npm test\)/);
+  assert.match(corner(folded, timeoutId), /^⎿ Error · Timed out after 2m/);
   assert.equal(timeoutFoldedRow.segments!.find(s => s.selectionKey === timeoutId + ':icon')!.color, palette.error);
 
-  const exitFolded = text(folded.find(r => r.messageId === exitId)!);
-  assert.match(exitFolded, /Shell\(npm run build\) · Exit 1 · TS2345: Type mismatch/);
+  assert.match(corner(folded, exitId), /^⎿ Error · Exit 1 · TS2345: Type mismatch/);
 
   const editFolded = text(folded.find(r => r.messageId === editOk)!);
-  assert.match(editFolded, /Edit\(src\/app\.ts\) ×2 · 1 failed · 1 applied: added 1 · removed 1 · No match found for old_string/);
+  assert.match(editFolded, /Edit\(src\/app\.ts\) ×2 · 1 failed · 1 applied: added 1 · removed 1/);
+  assert.match(corner(folded, editOk), /^⎿ Error · No match found for old_string/);
 
-  const sysFolded = text(folded.find(r => r.messageId === sysId)!);
-  assert.match(sysFolded, /Provider check · Model authentication or permission unavailable/);
+  assert.match(text(folded.find(r => r.messageId === sysId)!), /Provider check/);
+  assert.match(corner(folded, sysId), /^⎿ Error · Model authentication or permission unavailable/);
 
-  // Expanded: each card shows fault word in header and reason ONCE in body (zero header+body duplication)
-  const expanded = f.rows({[readId]: true, [denyId]: true, [timeoutId]: true, [exitId]: true, [editOk]: true, [sysId]: true});
-  assert.match(text(expanded.find(r => r.messageId === readId)!), /▾ Read\(src\/missing\.ts\) · Error$/);
+  // Expanded: the corner keeps the label and the full reason follows once (zero duplication).
+  const expanded = f.rows({[readId + '-fault']: true, [denyId]: true, [timeoutId + '-fault']: true, [exitId + '-fault']: true, [editOk + '-fault']: true, [sysId + '-fault']: true});
   assert.equal(expanded.filter(r => r.text.includes('File not found: src/missing.ts')).length, 1);
-
-  assert.match(text(expanded.find(r => r.messageId === denyId)!), /▾ Shell\(rm -rf dist\) · Denied$/);
   assert.equal(expanded.filter(r => r.text.includes('keep build cache')).length, 1);
-
-  assert.match(text(expanded.find(r => r.messageId === timeoutId)!), /▾ Shell\(npm test\) · Timed out · 2m00s/);
-  assert.equal(expanded.filter(r => r.text.includes('Command timed out after 120000ms')).length, 1);
-
-  assert.match(text(expanded.find(r => r.messageId === exitId)!), /▾ Shell\(npm run build\) · Exit 1 · 1s/);
+  assert.equal(expanded.filter(r => r.text.includes('Command timed out') || r.text.includes('Timed out after 2m')).length, 1);
   assert.equal(expanded.filter(r => r.text.includes('TS2345: Type mismatch')).length, 1);
-
-  assert.match(text(expanded.find(r => r.messageId === editOk)!), /▾ Edit\(src\/app\.ts\) ×2 · 1 failed · 1 applied: added 1 · removed 1 · Error/);
+  assert.equal(corner(expanded, editOk), '⎿ Error');
   assert.ok(expanded.some(r => r.text.includes('No match found for old_string') && r.color === palette.error), 'failed edit error visible even after edit 1 succeeded');
-
-  assert.match(text(expanded.find(r => r.messageId === sysId)!), /▾ Provider check · Error/);
+  assert.equal(corner(expanded, sysId), '⎿ Error');
   assert.equal(expanded.filter(r => r.text.includes('Model authentication or permission unavailable')).length, 1);
   assert.equal(expanded.filter(r => r.text.includes('HTTP 401 from gateway')).length, 1);
 });
@@ -138,10 +130,10 @@ test('sibling-skipped batch calls are muted, name the culprit, and preserve comp
 
   const rows = f.rows({});
   const row = rows.find(r => r.messageId === skipId)!;
-  assert.match(text(row), /Read\(src\/a\.ts\) · Skipped · blocked by Edit\(src\/b\.ts\)/);
+  const skipCorner = rows.find(r => r.messageId === skipId + '-fault')!;
+  assert.match(text(skipCorner), /^⎿ Skipped · blocked by Edit\(src\/b\.ts\)/);
   assert.equal(row.segments!.find(s => s.selectionKey === skipId + ':icon')!.color, palette.muted, 'collateral skip is muted, never red');
-  assert.ok(row.segments!.every(s => s.color !== palette.error), 'zero error-red segments on a sibling skip');
-  assert.ok(!row.text.includes('To prevent partial side effects'), 'model lecture hidden from folded row');
+  assert.ok(row.segments!.every(s => s.color !== palette.error) && skipCorner.segments!.every(s => s.color !== palette.error), 'zero error-red segments on a sibling skip');
 });
 
 test('truncated batch results split by actual cause (output limit, incomplete JSON args, abnormal stop)', () => {
@@ -164,8 +156,8 @@ test('truncated batch results split by actual cause (output limit, incomplete JS
   const f = directorStore();
   const limitId = f.steps.tool(validCall);
   f.steps.finish(limitId, 'failed', 'Edit\n' + byLimit.text, byLimit.disposition);
-  const row = f.rows({}).find(r => r.messageId === limitId)!;
-  assert.match(text(row), /Edit\(a\.ts\) · Not run · response hit output limit/);
+  const rows = f.rows({}), row = rows.find(r => r.messageId === limitId)!;
+  assert.match(text(rows.find(r => r.messageId === limitId + '-fault')!), /^⎿ Not run · response hit output limit/);
   assert.equal(row.segments!.find(s => s.selectionKey === limitId + ':icon')!.color, palette.muted);
 });
 
@@ -226,10 +218,11 @@ test('N HTTP/stream retries show one live warning row, disappear completely on s
   const failFolded = f2.rows({});
   const failNet = failFolded.filter(r => r.text.includes('[Network]'));
   assert.equal(failNet.length, 1, allText(failFolded));
-  assert.match(text(failNet[0]!), /^▮ \[Network\] openai \/ gpt-5\.4 · stream interrupted \(ECONNRESET\) after 2 retries · 5s$/);
+  assert.match(text(failNet[0]!), /^▮ \[Network\] openai \/ gpt-5\.4 · 5s$/);
+  assert.match(text(failFolded.find(r => r.messageId === b1 + '-fault')!), /^⎿ Error · stream interrupted \(ECONNRESET\) after 2 retries/);
 
   const failOpen = f2.rows({[b1]: true});
-  assert.match(text(failOpen.find(r => r.messageId === b1)!), /^▾ \[Network\] openai \/ gpt-5\.4 · Error · 5s$/);
+  assert.match(text(failOpen.find(r => r.messageId === b1)!), /^▾ \[Network\] openai \/ gpt-5\.4 · 5s$/);
   const openAll = allText(failOpen);
   assert.match(openAll, /1\. 2s · HTTP 503 service unavailable/);
   assert.match(openAll, /2\. 3s · stream interrupted \(ECONNRESET\)/);
@@ -290,12 +283,12 @@ test('user cancel is always muted Stopped by user (never red, never 0.4s Cancell
 
   const rows = f.rows({});
   const shellRow = rows.find(r => r.messageId === shellId)!;
-  assert.match(text(shellRow), /Shell\(sleep 30\) · Stopped by user$/);
-  assert.ok(!text(shellRow).includes('Cancelled'), 'never 0.4s Cancelled');
+  assert.match(text(shellRow), /Shell\(sleep 30\)$/);
+  assert.match(text(rows.find(r => r.messageId === shellId + '-fault')!), /^⎿ Cancelled$/);
   assert.ok(shellRow.segments!.every(s => s.color !== palette.error), 'cancelled shell is muted, never red');
 
   const askRow = rows.find(r => r.messageId === askId)!;
-  assert.match(text(askRow), /Stopped by user/);
+  assert.match(text(rows.find(r => r.messageId === askId + '-fault')!), /^⎿ Cancelled$/);
   assert.ok(askRow.segments!.every(s => s.color !== palette.error));
 
   const actRow = rows.find(r => r.messageId === 'a')!;
@@ -355,7 +348,9 @@ test('actor card preserves taskTitle on failure and hides [Notice] UUIDs; Anamne
   const actOpen = text(expanded.find(r => r.messageId === 'act1')!);
   assert.ok(actOpen.includes('Refactor auth middleware') && !actOpen.includes('Model service temporarily unavailable'), 'expanded actor header keeps taskTitle only');
   assert.ok(!allText(expanded).includes('11111111-2222-3333-4444-555555555555'), '[Notice] UUID row hidden inside open actor card');
-  assert.ok(expanded.some(r => r.messageId === 'act1-error' && r.color === palette.error && r.text.includes('Model service temporarily unavailable')));
+  assert.ok(!expanded.some(r => r.messageId === 'act1-error'), 'no red failure body in the open actor card');
+  assert.equal(expanded.filter(r => r.text.includes('Model service temporarily unavailable')).length, 1, 'the reason appears once, in the closing corner');
+  assert.match(text(expanded.find(r => r.messageId === 'act1-result-fault')!), /^⎿ Failed · Model service temporarily unavailable/);
   assert.ok(expanded.some(r => r.text.includes('Skipped: blocked by J1 (Build app) (failed)')), 'skipped job resolves dependency title');
 });
 

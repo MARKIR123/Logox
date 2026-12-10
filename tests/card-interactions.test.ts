@@ -177,20 +177,19 @@ test('time follows the content inline, a running Shell shows ■ Stop at the far
 test('a failed call shows its reason once, with no trailing Error label', () => {
   let id = '';
   const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Edit', {file_path: 'a.ts', old_string: 'x', new_string: 'y'}, 'No match found for old_string; please re-read file', 'failed');});
-  const line = text(header(rows({}), id));
-  assert.match(line, /No match found for old_string; please re-read file · \d/);
-  assert.ok(!/Error/.test(line), line);
-  assert.equal(line.split('No match found').length, 2, 'the reason is not repeated in the row');
+  const all = rows({}), line = text(header(all, id));
+  assert.ok(!line.includes('No match found'), 'the title row carries no reason');
+  assert.match(text(header(all, id + '-fault')), /⎿ Error · No match found for old_string; please re-read file/);
+  assert.equal(all.filter(row => text(row).includes('No match found')).length, 1, 'the reason is not repeated');
 });
 
 test('a browser failure reads as one clean reason, never raw markdown', () => {
   let id = '';
   const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'mcp__playwright__browser_navigate', {url: 'file:///C:/p/preview.html'}, '### Error\nError: net::ERR_FILE_NOT_FOUND at file:///C:/p/preview.html', 'failed');});
   const all = rows({});
-  const line = text(all.find(row => row.messageId === id && /Opened/.test(row.text)) ?? header(all, id));
-  assert.ok(!line.includes('###'), line);
-  assert.ok(!/Error/.test(line.replace('ERR_FILE_NOT_FOUND', '')), line);
-  assert.ok(line.includes('net::ERR_FILE_NOT_FOUND'), line);
+  const line = text(header(all, id + '-fault'));
+  assert.ok(!all.some(row => text(row).includes('###')), line);
+  assert.match(line, /⎿ Error · .*net::ERR_FILE_NOT_FOUND/);
 });
 
 test('a long Shell title clips with an ellipsis inside the row instead of wrapping', () => {
@@ -200,6 +199,6 @@ test('a long Shell title clips with an ellipsis inside the row instead of wrappi
   const own = rows({}, null, 80).filter(row => row.messageId === id);
   assert.equal(own.length, 1, 'one row, no continuation line');
   assert.ok(own[0]!.text.includes('…'));
-  assert.ok(own[0]!.text.includes('Exit 1'), 'the summary and time keep their place');
+  assert.ok(text(header(rows({}, null, 80), id + '-fault')).includes('Exit 1'), 'the failure sits in the corner');
   assert.ok(stringWidth(text(own[0]!)) <= 80);
 });

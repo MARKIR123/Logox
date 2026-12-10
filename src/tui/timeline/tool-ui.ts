@@ -56,7 +56,7 @@ export function hiddenToolUI(base: ToolUI, label: (call: ToolCall) => string): T
     render(context) {
       const call = context.call ?? messageToolCall(context.message);
       if (!call) return;
-      renderToolCard(context, {title: label(call), quietFailure: true});
+      renderToolCard(context, {title: label(call)});
     },
   };
 }

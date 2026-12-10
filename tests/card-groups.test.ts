@@ -79,7 +79,7 @@ test('an error resume keeps one card at the newest position: the old position dr
   assert.match(headers[0]!.text, /Fix parser.*attempt 2 · resumed.*Running/);
   assert.ok(rows.indexOf(headers[0]!) > rows.findIndex(row => /It failed\./.test(row.text)), 'the card sits at the newest attempt, after the text that followed attempt 1');
   const texts = f.rows({a2: true}).map(row => row.text);
-  const failedAt = texts.findIndex(text => /provider error/.test(text));
+  const failedAt = texts.findIndex(text => /⎿ Failed · provider error/.test(text));
   const dividerAt = texts.findIndex(text => /resumed after error/.test(text));
   assert.ok(failedAt >= 0 && dividerAt > failedAt, 'attempt 1 content, then the divider');
   assert.ok(!texts.some(text => /Brief a2/.test(text)), 'a resume shows no prompt');
