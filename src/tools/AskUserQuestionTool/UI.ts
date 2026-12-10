@@ -96,6 +96,12 @@ export const interaction: ToolInteractionAdapter = {
     if (!question) return current;
     if (action.kind === 'defer') return {...current, deferred: true};
     const total = request.questions.length;
+    if (action.kind === 'jump') {
+      // An unanswered selection on the question being left is dropped, as with Back; answered questions restore their answer.
+      const index = Math.max(0, Math.min(total, Math.floor(action.index)));
+      if (index === total) return total > 1 ? {...current, draft: {questionIndex: total - 1, selected: total, text: '', error: '', review: true}} : current;
+      return index === draft.questionIndex && !draft.review ? current : {...current, draft: restoredDraft(request, index, answers, draft.review === true || draft.returnToReview === true)};
+    }
     if (draft.review) {
       if (action.kind === 'back') return {...current, draft: restoredDraft(request, total - 1, answers, true)};
       if (action.kind === 'select') return action.index < total ? {...current, draft: restoredDraft(request, Math.max(0, action.index), answers, true)} : {...current, draft: {...draft, selected: total, error: ''}};

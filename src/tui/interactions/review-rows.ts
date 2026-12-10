@@ -5,17 +5,20 @@ import {palette} from '../appearance/theme.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
 import type {QuestionRow} from './question-panel.js';
+import {tabHeaderRows, type QuestionTab} from './tab-bar.js';
 
 export const REVIEW_HINT = 'Enter Submit · ↑↓ Select · ← or click a line to change an answer';
 
-export function buildReviewRows({items, selected, width, height, error}: {
+export function buildReviewRows({items, selected, width, height, error, tabs}: {
   readonly items: readonly ReviewItem[]; readonly selected: number; readonly width: number; readonly height: number; readonly error?: string;
+  /** With tabs the page opens with the tab bar (Submit current) instead of its title line. */
+  readonly tabs?: readonly QuestionTab[] | undefined;
 }): {rows: QuestionRow[]; shown: number} {
   width = Math.max(1, Math.floor(width)); height = Math.max(1, Math.floor(height));
   const title = ` Review · ${items.length} questions `;
-  const rows: QuestionRow[] = [{segments: [{text: '─', color: palette.line}, {text: clipLine(title, Math.max(0, width - 1)), color: palette.accent},
+  const rows: QuestionRow[] = tabs && tabs.length > 1 && height >= 6 ? tabHeaderRows(tabs, tabs.length, width) : [{segments: [{text: '─', color: palette.line}, {text: clipLine(title, Math.max(0, width - 1)), color: palette.accent},
     {text: '─'.repeat(Math.max(0, width - 1 - stringWidth(clipLine(title, Math.max(0, width - 1))))), color: palette.line}]}];
-  const room = Math.max(1, height - 1 - 1 - (height >= 4 ? 1 : 0) - 1);
+  const room = Math.max(1, height - rows.length - 1 - (height >= 4 ? 1 : 0) - 1);
   const start = items.length <= room ? 0 : Math.max(0, Math.min(items.length - room, Math.min(selected, items.length - 1) - Math.floor(room / 2)));
   const visible = items.slice(start, start + room);
   for (const [at, item] of visible.entries()) {

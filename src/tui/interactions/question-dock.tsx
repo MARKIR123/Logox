@@ -5,7 +5,7 @@ import {Box} from 'ink';
 import type {Interaction} from '../../runtime/contracts.js';
 import {MouseHost, type MouseSubscriber} from '../terminal/mouse.js';
 import {ProductionQuestionPanel, productionQuestionView} from './production-question.js';
-import type {PanelQuestion} from './question-panel.js';
+import type {PanelQuestion, QuestionTab} from './question-panel.js';
 import {reduceResponse, type ResponseDraft} from './response-draft.js';
 import {reviewItems} from '../../tools/AskUserQuestionTool/review.js';
 
@@ -40,11 +40,17 @@ function dockQuestion(questionPanel: QuestionDockProps['panel'], response: Respo
     ...(item.hideCustomInput !== undefined ? {hideCustomInput: item.hideCustomInput} : {})};
 }
 
+/** One tab per question when the request has two or more: its header, and whether it has an answer yet. */
+function dockTabs(questionPanel: QuestionDockProps['panel'], response: ResponseDraft): readonly QuestionTab[] | undefined {
+  if (questionPanel.questions.length < 2) return undefined;
+  return questionPanel.questions.map(item => ({header: item.header, answered: response.answers[item.id] !== undefined}));
+}
+
 /** Rows the dock draws when offered `height`: the layout gives it no more, so a short question sits directly on the composer. */
 export function questionDockRows(questionPanel: QuestionDockProps['panel'], response: ResponseDraft, width: number, height: number): number {
   return productionQuestionView({question: dockQuestion(questionPanel, response), position: response.questionIndex + 1, total: questionPanel.questions.length,
     width, height, y: 0, draft: response, cursor: response.editor.cursor,
-    review: response.review ? reviewItems(questionPanel, response.answers) : undefined}).shown.length;
+    review: response.review ? reviewItems(questionPanel, response.answers) : undefined, tabs: dockTabs(questionPanel, response)}).shown.length;
 }
 
 export function QuestionDock({panel: questionPanel, response, height: questionHeight, detailStart, width, y, focused, windowColor, subscribeMouse, setFocus, changeResponse, commit}: QuestionDockProps) {
@@ -54,6 +60,8 @@ export function QuestionDock({panel: questionPanel, response, height: questionHe
           position={response.questionIndex + 1} total={questionPanel.questions.length}
           width={width} height={questionHeight} y={y}
           review={response.review ? reviewItems(questionPanel, response.answers) : undefined}
+          tabs={dockTabs(questionPanel, response)}
+          onJump={index => {setFocus('question'); changeResponse(current => reduceResponse(questionPanel, current, {kind: 'jump', index}));}}
           onSubmit={() => {setFocus('question'); commit?.();}}
           draft={response} cursor={response.editor.cursor} focused={focused}
           onSelect={index => {setFocus('question'); changeResponse(current => reduceResponse(questionPanel, current, {kind: 'select', index}));}}

@@ -5,7 +5,9 @@ import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
 import {clipLine} from '../terminal/text.js';
 import {useContentHeight} from '../terminal/metrics.js';
-import {QuestionPanel, type PanelQuestion, type QuestionSelection} from '../interactions/question-panel.js';
+import {QuestionPanel, type PanelQuestion, type QuestionSelection, type QuestionTab} from '../interactions/question-panel.js';
+import {ReviewPanel} from '../interactions/review-panel.js';
+import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
 import {readQuestionClipboard} from '../terminal/clipboard.js';
 import {runProviderPreview, type PreviewProviderChange} from './provider-wizard-preview.js';
 
@@ -24,37 +26,57 @@ export const secretSample: PanelQuestion = {header: 'Providers', question: 'Ente
 
 interface Snapshot {
   readonly key: string; readonly question: PanelQuestion; readonly position: number; readonly total: number; readonly answered: number;
-  readonly draft?: QuestionSelection; readonly canBack: boolean; readonly canForward: boolean;
+  readonly draft?: QuestionSelection; readonly canBack: boolean; readonly canForward: boolean; readonly tabs: readonly QuestionTab[];
+  /** Set while the review page of a multi-question batch shows (after the last answer, or from the Submit tab). */
+  readonly review?: readonly ReviewItem[];
+  readonly reviewError?: string;
 }
+/** What the review page shows for one answer: the picked labels, then the typed note. */
+const answerText = (selection: QuestionSelection | undefined): string | undefined =>
+  selection ? [...selection.selected, ...selection.custom?.trim() ? [selection.custom.trim()] : []].join(', ') || undefined : undefined;
 /** In-memory preview host only. It never enters RuntimeStore, journals or model context. */
 export class PreviewQuestions {
   private listeners = new Set<() => void>();
   private snapshot: Snapshot | null = null;
   private sequence = 0;
   private batch: {questions: readonly PanelQuestion[]; index: number; answers: (QuestionSelection | undefined)[];
-    drafts: (QuestionSelection | undefined)[]; resolve: (result: readonly QuestionSelection[] | null) => void} | null = null;
+    drafts: (QuestionSelection | undefined)[]; resolve: (result: readonly QuestionSelection[] | null) => void;
+    /** Multi-question batches that end on a review page (the question preview; login forms resolve on the last answer). */
+    withReview: boolean; review: boolean; error: string} | null = null;
   subscribe = (listener: () => void) => {this.listeners.add(listener); return () => {this.listeners.delete(listener);};};
   getSnapshot = () => this.snapshot;
   private refresh() {
     const batch = this.batch;
     this.snapshot = batch ? {key: `${this.sequence}:${batch.index}`, question: batch.questions[batch.index]!, position: batch.index + 1,
       total: batch.questions.length, answered: batch.answers.filter(Boolean).length,
-      ...(batch.drafts[batch.index] ? {draft: batch.drafts[batch.index]!} : {}), canBack: batch.index > 0, canForward: batch.index + 1 < batch.questions.length} : null;
+      tabs: batch.questions.map((question, index) => ({header: question.header ?? 'Question', answered: Boolean(batch.answers[index])})),
+      ...(batch.drafts[batch.index] ? {draft: batch.drafts[batch.index]!} : {}), canBack: batch.index > 0, canForward: batch.index + 1 < batch.questions.length,
+      ...(batch.review ? {review: batch.questions.map((question, index) => ({header: question.header ?? 'Question', question: question.question, answer: answerText(batch.answers[index])})),
+        ...batch.error ? {reviewError: batch.error} : {}} : {})} : null;
     for (const listener of this.listeners) listener();
   }
-  ask = (questions: readonly PanelQuestion[]): Promise<readonly QuestionSelection[] | null> => {
+  ask = (questions: readonly PanelQuestion[], options: {review?: boolean} = {}): Promise<readonly QuestionSelection[] | null> => {
     if (this.batch) throw new Error('A preview question is already active');
     if (!questions.length) return Promise.resolve([]);
     return new Promise(resolve => {
-      this.sequence++; this.batch = {questions, index: 0, answers: [], drafts: [], resolve}; this.refresh();
+      this.sequence++; this.batch = {questions, index: 0, answers: [], drafts: [], resolve, withReview: options.review === true && questions.length > 1, review: false, error: ''};
+      this.refresh();
     });
   };
   answer = (selection: QuestionSelection) => {
     const batch = this.batch; if (!batch) return;
     batch.answers[batch.index] = selection; batch.drafts[batch.index] = selection;
     const next = batch.questions.findIndex((_question, index) => !batch.answers[index]);
-    if (next < 0) {this.batch = null; this.refresh(); batch.resolve(batch.answers as QuestionSelection[]);}
-    else {batch.index = next; this.refresh();}
+    if (next >= 0) {batch.index = next; this.refresh(); return;}
+    if (batch.withReview) {batch.review = true; batch.error = ''; this.refresh(); return;}
+    this.batch = null; this.refresh(); batch.resolve(batch.answers as QuestionSelection[]);
+  };
+  /** The review page's Submit: sends when every question has an answer, else names the first one missing. */
+  submit = () => {
+    const batch = this.batch; if (!batch) return;
+    const missing = batch.questions.findIndex((_question, index) => !batch.answers[index]);
+    if (missing >= 0) {batch.error = `Answer "${batch.questions[missing]!.header ?? 'Question'}" first.`; this.refresh(); return;}
+    this.batch = null; this.refresh(); batch.resolve(batch.answers as QuestionSelection[]);
   };
   navigate = (direction: -1 | 1, draft: QuestionSelection) => {
     const batch = this.batch; if (!batch) return;
@@ -64,6 +86,13 @@ export class PreviewQuestions {
     if (committed && (committed.custom !== draft.custom || committed.selected.length !== draft.selected.length
       || committed.selected.some((label, index) => label !== draft.selected[index]))) batch.answers[batch.index] = undefined;
     batch.drafts[batch.index] = draft; batch.index = next; this.refresh();
+  };
+  /** The tab bar: go straight to a question (keeping its draft), or with the question count to the review page. */
+  jump = (index: number) => {
+    const batch = this.batch; if (!batch || index < 0 || index > batch.questions.length) return;
+    if (index === batch.questions.length) {if (batch.withReview && !batch.review) {batch.review = true; batch.error = ''; this.refresh();} return;}
+    if (index === batch.index && !batch.review) return;
+    batch.review = false; batch.index = index; this.sequence++; this.refresh();
   };
   cancel = () => {
     const batch = this.batch; if (!batch) return;
@@ -96,7 +125,7 @@ export function QuestionShowcase({mode = 'questions', clipboard = readQuestionCl
     stdout.write('\x1b[?1000h\x1b[?1006h');
     const start = async () => {
       if (mode === 'login') await runProviderPreview({ask: session.ask, commit: change => {changes.current.push(change);}});
-      else await session.ask(sampleQuestions);
+      else await session.ask(sampleQuestions, {review: true});
       if (live.current) {busyRef.current = false; setBusy(false); foldedRef.current = false; setCollapsed(false); setNotice(`Preview ended · ${changes.current.length} simulated provider changes · nothing saved`);}
     };
     void start();
@@ -126,12 +155,14 @@ export function QuestionShowcase({mode = 'questions', clipboard = readQuestionCl
       {collapsed && <Text color={palette.muted} wrap="truncate">Question parked · chat input active · Ctrl+K returns to the answer</Text>}
     </Box>
     {snapshot && <Box ref={panelRef} flexDirection="column" flexShrink={0}>
-      <QuestionPanel key={snapshot.key} question={snapshot.question} position={snapshot.position} total={snapshot.total} answered={snapshot.answered}
+      {snapshot.review ? <ReviewPanel items={snapshot.review} tabs={snapshot.tabs} width={width} height={panelBudget} y={panelY}
+        error={snapshot.reviewError} onJump={session.jump} onSubmit={session.submit} onCancel={session.cancel}/> : <QuestionPanel key={snapshot.key} question={snapshot.question} position={snapshot.position} total={snapshot.total} answered={snapshot.answered}
         width={width} height={panelBudget} y={panelY} collapsed={collapsed} onToggleFold={toggleFold}
         {...(snapshot.draft ? {initialDraft: snapshot.draft} : {})}
         onAnswer={session.answer} onCancel={session.cancel}
         onBack={snapshot.canBack ? draft => session.navigate(-1, draft) : undefined}
-        onForward={snapshot.canForward ? draft => session.navigate(1, draft) : undefined} readClipboard={clipboard}/>
+        onForward={snapshot.canForward ? draft => session.navigate(1, draft) : undefined} readClipboard={clipboard}
+        {...mode === 'login' ? {} : {tabs: snapshot.tabs, onJump: session.jump}}/>}
     </Box>}
     {mainVisible && <ChatCaret x={Math.min(width - 1, stringWidth(chatDraft))} y={rows - 2}/>}
     {mainVisible && <Box height={1} flexShrink={0}><Text color={palette.fg} wrap="truncate">{clipLine(chatDraft, width)}</Text></Box>}

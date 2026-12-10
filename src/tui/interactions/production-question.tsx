@@ -1,5 +1,5 @@
 import {Box, Text} from 'ink';
-import {buildQuestionRows, AnswerCaret, type PanelQuestion} from './question-panel.js';
+import {buildQuestionRows, AnswerCaret, type PanelQuestion, type QuestionTab} from './question-panel.js';
 import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {palette} from '../appearance/theme.js';
 import {safeText} from '../terminal/text.js';
@@ -14,19 +14,20 @@ export interface ProductionQuestionDraft {
 }
 
 type ViewInput = {readonly question: PanelQuestion; readonly position: number; readonly total: number; readonly width: number; readonly height: number;
-  readonly y: number; readonly draft: ProductionQuestionDraft; readonly cursor: number; readonly review?: readonly ReviewItem[] | undefined};
+  readonly y: number; readonly draft: ProductionQuestionDraft; readonly cursor: number; readonly review?: readonly ReviewItem[] | undefined;
+  readonly tabs?: readonly QuestionTab[] | undefined};
 
 /** The rows the docked panel draws at `height`; the dock sizes itself to their count so a short question leaves no blank rows. */
-export function productionQuestionView({question, position, total, width, height, y, draft, cursor, review}: ViewInput) {
+export function productionQuestionView({question, position, total, width, height, y, draft, cursor, review, tabs}: ViewInput) {
   // The planner's closing rule is dropped below, so it plans one row taller: every offered row stays drawable.
   const plan = height + 1;
   const multi = question.multiSelect === true;
   const options = question.options ?? [];
   const hint = position > 1 ? (multi ? '↑↓ Move · Space Toggle · Enter Submit · ← Back · Tab Input' : options.length ? '↑↓ Select · Enter Submit · ← Back · Tab Input' : 'Enter Submit · ← Back · Esc Back') : multi ? '↑↓ Move · Space Toggle · Enter Submit · Tab Input · Esc Back'
     : options.length ? '↑↓ Select · Enter Submit · Tab Input · Esc Back' : 'Enter Submit · Esc Back';
-  const view = review ? {...buildReviewRows({items: review, selected: draft.selected, width, height: plan, ...draft.error ? {error: draft.error} : {}}), caret: undefined}
+  const view = review ? {...buildReviewRows({items: review, selected: draft.selected, width, height: plan, tabs, ...draft.error ? {error: draft.error} : {}}), caret: undefined}
     : buildQuestionRows({question: {...question, inputLabel: question.secret ? 'Input' : 'My view'},
-    position, total, width, height: plan, y, focus: draft.selected,
+    position, total, width, height: plan, y, tabs, focus: draft.selected,
     // A single choice has no check list: its marker follows the selection, so it always agrees with the "Selected:" hint.
     checked: multi ? draft.checked ?? [] : draft.selected < options.length ? [draft.selected] : [],
     text: safeText(draft.text), cursor, error: draft.error, hint, foldAction: false});
@@ -37,7 +38,7 @@ export function productionQuestionView({question, position, total, width, height
 
 /** Production view over the existing runtime draft; App remains the keyboard owner. */
 export function ProductionQuestionPanel({question, position, total, width, height, y, draft, cursor, focused,
-  review, onSelect, onMove, onFocusInput, onSubmit}: {
+  review, tabs, onSelect, onMove, onFocusInput, onSubmit, onJump}: {
   readonly question: PanelQuestion;
   readonly position: number;
   readonly total: number;
@@ -53,13 +54,18 @@ export function ProductionQuestionPanel({question, position, total, width, heigh
   readonly onMove: (delta: number) => void;
   readonly onFocusInput: () => void;
   readonly onSubmit?: (() => void) | undefined;
+  /** Tabs of a multi-question request; a click on one jumps there (the question count is the review page). */
+  readonly tabs?: readonly QuestionTab[] | undefined;
+  readonly onJump?: ((index: number) => void) | undefined;
 }) {
-  const {view, shown} = productionQuestionView({question, position, total, width, height, y, draft, cursor, review});
+  const {view, shown} = productionQuestionView({question, position, total, width, height, y, draft, cursor, review, tabs});
   const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
   useMouse(event => {
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + Math.min(height, shown.length)) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {onMove(event.action === 'wheel_down' ? 1 : -1); return;}
     if (event.action !== 'press' || event.button !== 0) return;
+    const target = shown[event.y - y]?.targets?.find(item => event.x >= item.start && event.x < item.end);
+    if (target) {onJump?.(target.index); return;}
     const action = shown[event.y - y]?.action;
     if (action === 'input') onFocusInput();
     else if (action === 'submit' && review) onSubmit?.();

@@ -7,6 +7,8 @@ import {safeText, clipLine} from '../terminal/text.js';
 import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {toggleColor, toggleMarker} from '../components/toggle-marker.js';
 import {graphemes, insert, erase, move, moveToLineEdge, type Draft} from '../input/editor.js';
+import {tabHeaderRows, type QuestionTab, type RowTarget} from './tab-bar.js';
+export type {QuestionTab} from './tab-bar.js';
 
 /** A status badge right-aligned on the option's first row; each segment is drawn in the colour of its tone. */
 export interface PanelBadgeSegment {readonly text: string; readonly tone: 'success' | 'warning' | 'info' | 'dim'}
@@ -44,9 +46,14 @@ export interface QuestionPanelProps {
   readonly collapsed?: boolean;
   readonly onToggleFold: () => void;
   readonly readClipboard?: (() => Promise<string | null>) | undefined;
+  /** Tabs of a multi-question form, drawn as a tab bar; a click on one calls `onJump` with its index (the question count is Submit). */
+  readonly tabs?: readonly QuestionTab[] | undefined;
+  readonly onJump?: ((index: number) => void) | undefined;
 }
 interface Segment {text: string; color: string; bold?: boolean}
-export interface QuestionRow {segments: readonly Segment[]; action?: 'fold' | 'input' | 'submit' | number}
+export interface QuestionRow {segments: readonly Segment[]; action?: 'fold' | 'input' | 'submit' | number;
+  /** Clickable column ranges on this row (the tab bar): each jumps to a question, or to Submit. */
+  targets?: readonly RowTarget[]}
 export interface QuestionRowsInput {
   readonly question: PanelQuestion;
   readonly position: number;
@@ -64,6 +71,8 @@ export interface QuestionRowsInput {
   readonly canNavigate?: boolean;
   readonly foldAction?: boolean;
   readonly hint?: string;
+  /** One tab per question of a multi-question form; the tab bar replaces the title line when there are two or more. */
+  readonly tabs?: readonly QuestionTab[] | undefined;
 }
 
 function row(text: string, color: string, action?: QuestionRow['action']): QuestionRow {
@@ -109,6 +118,9 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
     {text: '─'.repeat(Math.max(0, width - 1 - stringWidth(clipLine(heading, Math.max(0, width - 1))))), color: palette.line},
   ], ...(input.foldAction === false ? {} : {action: 'fold' as const})};
   if (height === 1) return {rows: [row('─'.repeat(width), palette.line)], bodyMaxOffset: 0};
+  // A click on the tab bar outside every tab folds the panel, like a click on the title line.
+  const headerRows: QuestionRow[] = input.tabs && input.tabs.length > 1 && height >= 5
+    ? tabHeaderRows(input.tabs, input.position - 1, width).map((item, at) => at === 1 && input.foldAction !== false ? {...item, action: 'fold' as const} : item) : [header];
   const body = [question.question, question.detail, question.link].filter((value): value is string => !!value).flatMap(value => wrapped(value, Math.max(1, width - 2)));
   const optionRows = options.map((option, index) => {
     const active = focus === index;
@@ -144,7 +156,7 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   const optionBlock = (index: number) => descriptions
     ? [...optionRows[index]!.label, ...optionRows[index]!.detail.slice(0, detailLimit)]
     : [optionRows[index]!.label[0]!];
-  const measure = () => 2 + bodyCount + (hasInput ? 1 : 0) + (height >= 4 ? 1 : 0)
+  const measure = () => headerRows.length + 1 + bodyCount + (hasInput ? 1 : 0) + (height >= 4 ? 1 : 0)
     + Array.from({length: optionCount}, (_, index) => optionBlock(selectedStart() + index).length).reduce((sum, length) => sum + length, 0)
     + (spacing ? optionCount + (hasInput ? 1 : 0) + (height >= 4 ? 1 : 0) : 0);
   if (height >= 16 && measure() > height) {
@@ -160,7 +172,7 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   if (measure() > height) optionCount = 0;
   const bodyMaxOffset = Math.max(0, body.length - bodyCount);
   const bodyOffset = Math.max(0, Math.min(bodyMaxOffset, input.bodyOffset ?? 0));
-  const rows: QuestionRow[] = [header];
+  const rows: QuestionRow[] = [...headerRows];
   for (const line of body.slice(bodyOffset, bodyOffset + bodyCount)) rows.push(row(clipLine(' ' + line, width), palette.fg));
   const blank = () => {if (spacing) rows.push(row('', palette.muted));};
   for (let index = selectedStart(); index < selectedStart() + optionCount; index++) {blank(); rows.push(...optionBlock(index));}
@@ -197,7 +209,7 @@ function initialAnswer(question: PanelQuestion, initial?: QuestionSelection): Lo
 
 /** Standalone controller. Production hosts can call the pure planner while retaining keyboard ownership. */
 export function QuestionPanel({question, position, total, width, height, y = 0, initialDraft, onAnswer, onDraftChange,
-  onCancel, onBack, onForward, collapsed = false, onToggleFold, readClipboard}: QuestionPanelProps) {
+  onCancel, onBack, onForward, collapsed = false, onToggleFold, readClipboard, tabs, onJump}: QuestionPanelProps) {
   const [local, setLocal] = useState(() => initialAnswer(question, initialDraft));
   const current = useRef(local); current.current = local;
   const identity = useRef({question, position});
@@ -280,7 +292,7 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
     if (text && !key.ctrl && !key.meta && !/\[<\d+;/.test(text)) type(text);
   });
   const state = identity.current.question === question && identity.current.position === position ? local : initialAnswer(question, initialDraft);
-  const layout = buildQuestionRows({question, position, total, width, height, y, focus: state.focus, checked: state.checked,
+  const layout = buildQuestionRows({question, position, total, width, height, y, tabs, focus: state.focus, checked: state.checked,
     text: state.draft.text, cursor: state.draft.cursor, attached: !question.multiSelect && state.focus < options.length && state.draft.text ? options[state.focus]?.label ?? null : null,
     error: state.error, bodyOffset: state.bodyOffset, canNavigate: !!onBack || !!onForward});
   const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
@@ -291,6 +303,8 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
       return;
     }
     if (event.action !== 'press' || event.button !== 0) return;
+    const target = collapsed ? undefined : layout.rows[event.y - y]?.targets?.find(item => event.x >= item.start && event.x < item.end);
+    if (target) {onJump?.(target.index); return;}
     const action = collapsed ? 'fold' : layout.rows[event.y - y]?.action;
     if (typeof action === 'number') focusOption(action, !!question.multiSelect);
     else if (action === 'fold') {invalidate(); onToggleFold();}

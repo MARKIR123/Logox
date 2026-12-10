@@ -38,7 +38,9 @@ test('original interactive demo applies grouped spacing to every question and ke
   const screen = () => output.lines.join('\n');
   const grouped = (header: string, position: number, labels: readonly string[]) => {
     const lines = output.lines;
-    assert.ok(lines.some(line => line.startsWith('─ ' + header + ' ') && line.includes(`${position}/3`)), 'Category and progress share one header');
+    const bar = lines.findIndex(line => line.startsWith(' ← ') && ['Approach', 'Checks', 'Notes', 'Submit'].every(tab => line.includes(tab)));
+    assert.ok(bar >= 0 && lines[bar]!.includes(header) && position >= 1, 'The tab bar names every question and Submit');
+    assert.ok(/^─+$/.test(lines[bar + 1] ?? ''), 'A hairline closes the tab bar');
     assert.ok(!lines.some(line => line.includes('◈ ')), 'No duplicate category row');
     for (const label of labels) {
       const at = lines.findIndex(line => line.includes(label)); assert.ok(at > 0, label);
@@ -50,7 +52,7 @@ test('original interactive demo applies grouped spacing to every question and ke
   try {
     await instance.waitUntilRenderFlush();
     grouped('Approach', 1, ['Keep the existing interface', 'Explore an alternative']);
-    assert.match(screen(), /Question 1\/3/, 'Header keeps the full question counter');
+    assert.match(screen(), / ← ☐ Approach {3}☐ Checks {3}☐ Notes {3}✔ Submit →/, 'The tab bar names every question');
     assert.doesNotMatch(screen(), /left\b/, 'No redundant remaining-question count');
     await key('\x1b[B'); assert.match(screen(), /❯ \[■\] Explore an alternative/);
     await key('\r');
@@ -63,12 +65,14 @@ test('original interactive demo applies grouped spacing to every question and ke
     assert.match(screen(), /❯ \[■\] Keyboard and mouse/); assert.match(screen(), /My view:/);
     await act(async () => {output.resize(80, 24);}); await instance.waitUntilRenderFlush();
     grouped('Checks', 2, ['UI tests', 'Keyboard and mouse', 'Narrow terminal']);
-    assert.match(screen(), /Question 2\/3/, 'Answering advances the question number');
+    assert.match(screen(), /☒ Approach[\s\S]*Which checks should be included\?/, 'Answering ticks the tab and advances to the next question');
     assert.doesNotMatch(screen(), /left\b/, 'No remaining-question count is shown');
     await key('\r'); grouped('Notes', 3, []);
     await key('preserve drafts'); await key('\x1b[H'); await key('\x1b[D');
     assert.match(screen(), /\[■\] UI tests/); assert.match(screen(), /\[■\] Keyboard and mouse/);
     await key('\x1b[C'); assert.match(screen(), /My view: preserve drafts/);
+    await key('\r'); // the last answer opens the review page under the tab bar
+    assert.match(screen(), /☒ Approach {3}☒ Checks {3}☒ Notes {3}✔ Submit/); assert.match(screen(), /→ preserve drafts/); assert.match(screen(), /❯ Submit/);
     await key('\r'); assert.ok(output.lines.some(line => line === 'Keep this chat draft'));
   } finally {
     await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();
@@ -90,8 +94,9 @@ test('grouped demo mouse targets and native caret follow the rendered rows after
     assert.ok(beta > 0); assert.equal(output.lines[beta - 1]?.trim(), '');
     await click(beta - 1); assert.match(screen(), /❯ \[■\] UI tests/);
     await click(beta + 1); assert.match(screen(), /❯ \[■\] Keyboard and mouse/);
-    const header = output.lines.findIndex(line => line.startsWith('─ Checks'));
-    await click(header); assert.match(screen(), /Waiting for your answer/);
+    const header = output.lines.findIndex(line => line.startsWith(' ← ') && line.includes('Checks'));
+    await key(`[<0;${output.lines[header]!.length + 4};${header + 1}M`); // the bar beyond the tabs folds, like the title line did
+    assert.match(screen(), /Waiting for your answer/);
     await key('\x0b'); assert.match(screen(), /❯ \[■\] Keyboard and mouse/);
     await click(output.lines.findIndex(line => line.includes('My view:')));
     assert.match(screen(), /❯ My view:/); await key('中🙂e');
@@ -111,7 +116,7 @@ test('grouped demo mouse targets and native caret follow the rendered rows after
       }
     }
     await click(output.lines.findIndex(line => line.includes('Enter Submit')));
-    assert.ok(output.lines.some(line => line.startsWith('─ Notes ') && line.includes('3/3')));
+    assert.ok(output.lines.some(line => line.startsWith(' ← ') && line.includes('☒ Checks')) && screen().includes('Anything else we should preserve?'));
   } finally {
     await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();
     Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: false});
@@ -417,4 +422,20 @@ test('folded question permits preview chat and restores the exact answer draft o
     await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();
     Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: false});
   }
+});
+
+test('tab bar: one tab per question plus Submit, click ranges match the text, and a narrow row keeps the current tab', async () => {
+  const {tabBarRow} = await import('../src/tui/interactions/tab-bar.js');
+  const tabs = ['Role', 'Boundary', 'Voice', 'Scope'].map((header, index) => ({header, answered: index < 1}));
+  const wide = tabBarRow(tabs, 1, 90), text = wide.segments.map(segment => segment.text).join('');
+  assert.equal(text, ' ← ☒ Role   ☐ Boundary   ☐ Voice   ☐ Scope   ✔ Submit →');
+  for (const target of wide.targets.filter(item => item.end - item.start > 1)) {
+    const label = text.slice(target.start, target.end);
+    assert.equal(label.slice(2), target.index === 4 ? 'Submit' : tabs[target.index]!.header);
+  }
+  assert.deepEqual(wide.targets.filter(item => item.end - item.start === 1).map(item => item.index), [0, 2], 'the arrows step back and forward');
+  const narrow = tabBarRow(tabs, 2, 30).segments.map(segment => segment.text).join('');
+  assert.ok(stringWidth(narrow) <= 30 && narrow.includes('Voice') && narrow.includes('…'), narrow);
+  const first = tabBarRow(tabs, 0, 90);
+  assert.ok(!first.targets.some(item => item.index < 0), 'no back target on the first tab');
 });

@@ -40,7 +40,9 @@ export type ToolInteractionAction =
   | {kind: 'submit' | 'defer' | 'back'}
   | {kind: 'select'; index: number}
   | {kind: 'move'; delta: number}
-  | {kind: 'text'; text: string};
+  | {kind: 'text'; text: string}
+  /** Go straight to question `index` (the tab bar); `index` equal to the question count opens the review page. */
+  | {kind: 'jump'; index: number};
 export interface ToolInteractionTransition {
   draft: QuestionDraft;
   answers: Record<string, Answer>;

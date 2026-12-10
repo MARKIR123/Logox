@@ -96,7 +96,7 @@ test('live: review page after the last question; click a line to change, Enter o
     await send('\t'); await send('\r');
     assert.match(screen(), /Which mode\?/);
     await send('\r');
-    assert.match(screen(), /Review · 2 questions/); assert.match(screen(), /→ Only src/); assert.match(screen(), /→ Fast/); assert.match(screen(), /Submit/);
+    assert.match(screen(), / ← ☒ .*✔ Submit →/); assert.match(screen(), /→ Only src/); assert.match(screen(), /→ Fast/); assert.match(screen(), /Submit/);
     assert.equal(store.interactions.list().length, 1, 'nothing was sent yet');
     await click('2. Mode'); // reopen the second question; Enter returns to the review
     assert.match(screen(), /Which mode\?/);
@@ -105,8 +105,12 @@ test('live: review page after the last question; click a line to change, Enter o
     await send('\x1b[D'); // left steps back from the review
     assert.match(screen(), /Which mode\?/);
     await send('\r');
-    assert.match(screen(), /Review · 2 questions/);
-    await click('Submit');
+    assert.match(screen(), / ← ☒ .*✔ Submit →/);
+    await click('☒ Scope'); // a tab jumps straight to its question
+    assert.match(screen(), /Which files may change\?/);
+    await click('✔ Submit'); // and the Submit tab back to the review
+    assert.match(screen(), /→ Careful/);
+    await click('❯ Submit');
     const outcome = await ticket.result;
     assert.equal(outcome.status, 'answered');
     if (outcome.status === 'answered' && outcome.response.kind === 'question') {
