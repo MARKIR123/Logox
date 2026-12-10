@@ -44,6 +44,8 @@ test('actor card: a completed activity ends with `⎿ Done · N tool uses · ela
   for (const open of [false, true]) {
     const rows = f.view('logox', {ta: open});
     assert.deepEqual(corner(rows), ['⎿ Done · 2 tool uses · 12s'], open ? 'open' : 'folded');
+    const resultRow = rows.find(row => row.text.includes('⎿ Done'))!;
+    assert.ok(!(resultRow.segments ?? []).some(segment => segment.text.includes('│')), 'the result corner hangs from the header, outside the inline rail');
     assert.equal(rows.findLast(row => rowText(row).includes('⎿'))!.segments!.find(segment => segment.text.includes('⎿'))!.color, faintColor());
   }
   const open = f.view('logox', {ta: true}), last = texts(open).findLastIndex(text => text.includes('⎿'));

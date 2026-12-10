@@ -92,3 +92,10 @@ test('inside a card (nested frame) a peer message draws its own rail: sender gly
   assert.ok(header!.segments!.map(segment => segment.text).join('').includes(glyph + (glyph.length > 1 ? '' : '')), 'sender glyph sits inside the frame');
   assert.ok(body.length >= 2 && body.every(row => (row.segments ?? []).some(segment => segment.text === '│ ' && segment.color !== '#888888')), 'body rows carry the sender bar');
 });
+
+test('a restored message keeps its ledger `[Event …]` line; the parser drops it before the envelope', () => {
+  const peer = parsePeerMessage('[Event 66b6; collaboration; source techne; activity unspecified; root unspecified]\n[Message from techne · Rig contract]\nThe body.');
+  assert.equal(peer.from, 'techne');
+  assert.equal(peer.summary, 'Rig contract');
+  assert.equal(peer.body, 'The body.');
+});

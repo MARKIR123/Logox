@@ -26,11 +26,15 @@ export interface PeerMessage {
 }
 
 const HEADER = /^\[(Message|Broadcast|Interrupt|Report) from ([^\]·]+?)(?: · ([^\]]*))?\][ \t]*(?:\r?\n|$)/u;
+/** The ledger's provenance line (`[Event <id>; collaboration; source …]`) that a restored message still carries; never shown. */
+const EVENT = /^\[Event [^\]\n]*\][ \t]*(?:\r?\n|$)/u;
 const QUESTION = /^\[Question for you\.[^\]\n]*\][ \t]*(?:\r?\n|$)/u;
 
 /** The one parser of the model-facing envelope: `[Message|Broadcast|Interrupt from <sender>[ · <summary>]]`, then an optional `[Question for you…]` line, then the text. Presentation only; the stored text never changes. */
 export function parsePeerMessage(text: string): PeerMessage {
   let rest = text.replace(/^\s+/, '');
+  const event = EVENT.exec(rest);
+  if (event) rest = rest.slice(event[0].length);
   const header = HEADER.exec(rest);
   if (header) rest = rest.slice(header[0].length);
   const question = QUESTION.exec(rest);

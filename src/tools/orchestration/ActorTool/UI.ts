@@ -66,9 +66,9 @@ export function renderActivity(context: ActorActivityContext): void {
       for (const item of context.earlier ?? []) renderAttempt(item.detail, {n: item.n, kind: item.kind, afterFailure: item.afterFailure}, inlineFrame);
       renderAttempt(context, context.attempt, inlineFrame);
     },
-    renderFooter(inlineFrame) {
+    renderFooter(headFrame) {
       const parts = resultParts(context);
-      if (parts) pushCornerText(builder, activity.activityId + '-result', parts, inlineFrame, activity.status === 'failed' ? palette.error : palette.muted);
+      if (parts) pushCornerText(builder, activity.activityId + '-result', parts, headFrame, activity.status === 'failed' ? palette.error : palette.muted);
     },
     renderQueue(inlineFrame) {
       pushTaskCards(context.otherTasks, inlineFrame);
