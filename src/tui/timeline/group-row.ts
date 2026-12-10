@@ -3,7 +3,7 @@ import {formatElapsed} from '../appearance/animation.js';
 import type {ActivityVerbs} from '../appearance/actor-style.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import type {Message, Step} from '../../runtime/contracts.js';
-import type {ToolGroup, ToolGroupCategory} from './tool-groups.js';
+import type {RunSummary, TimelineItem, ToolGroup, ToolGroupCategory} from './tool-groups.js';
 import {insetFrame, patchRow, type createBuilder, type FrameWrap, type SceneRow, type SceneSegment} from './scene.js';
 
 /** A running tool row stays on screen at least this long so fast calls do not flicker. */
@@ -129,12 +129,60 @@ export function browserGroupRow(group: ToolGroup, opts: {id: string; open: boole
   const status = running ? '' : group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
   const title = (opts.open ? '▾ ' : '▸ ') + 'Browser';
   const tone = running ? palette.fg : palette.muted;
-  const actions = `${count} ${count === 1 ? 'action' : 'actions'}`;
+  const shots = group.shots ?? [];
+  const viewed = shots.length ? ` · viewed ${shots.length === 1 ? shots[0] : `${shots.length} screenshots`}` : '';
+  const actions = `${count} ${count === 1 ? 'action' : 'actions'}${viewed}`;
   return {
     titleSegments: [{text: title, color: tone, italic: true, selectionKey: opts.id + ':title', selectionOffset: 0}],
     summary: [{text: actions, color: palette.muted, italic: true}],
     status, ...(running ? {step: runningStep(group, title)} : {}),
   };
+}
+
+const signed = (added: number, removed: number) => `+${added} −${removed}`;
+const leafName = (path: string) => path.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) ?? path;
+
+/** The parts of a run header after `N tool calls`, most to least expendable when the row is too narrow: files, screenshots, Browser. `failed` is separate: it never drops. */
+export function runParts(summary: RunSummary, level: number): string[] {
+  const parts: string[] = [];
+  const files = level >= 3 ? [] : summary.files.slice(0, level === 0 ? 2 : 1);
+  const named = files.map(file => `${leafName(file.path)} ${signed(file.added, file.removed)}`);
+  if (named.length && summary.files.length > files.length) named.push(`+${summary.files.length - files.length} more`);
+  if (named.length) parts.push(named.join(', '));
+  if (summary.browser && level < 2) parts.push(`Browser ${summary.browser}`);
+  if (summary.shots && level < 1) parts.push(`${summary.shots} ${summary.shots === 1 ? 'screenshot' : 'screenshots'}`);
+  return parts;
+}
+
+/**
+ * Header of a run group: `▸ 14 tool calls · app.css +12 −3, index.ts +4 −0 · Browser 5 · 3 screenshots · 2 failed`, only non-zero parts, one row.
+ * A narrow row drops screenshots, then Browser, then the extra files, then the files; the call count and `failed` (error colour) always stay.
+ */
+export function runGroupRow(group: ToolGroup, opts: {id: string; open: boolean; width: number}): ToolGroupRow {
+  const summary = group.summary!;
+  const running = group.running;
+  const lead = opts.open ? '▾ ' : '▸ ';
+  const status = running ? '' : group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
+  const reserve = running ? SEP.length + 7 : status ? SEP.length + status.length : 0;
+  const room = Math.max(1, opts.width - reserve);
+  const head = `${lead}${summary.calls} tool ${summary.calls === 1 ? 'call' : 'calls'}`;
+  const failed = summary.failed ? `${summary.failed} failed` : '';
+  let parts: string[] = [];
+  for (let level = 0; level <= 3; level++) {
+    parts = runParts(summary, level);
+    if (stringWidth([head, ...parts, ...(failed ? [failed] : [])].join(SEP)) <= room) break;
+  }
+  const tone = running ? palette.fg : palette.muted;
+  const first = {text: head, color: tone, italic: true, selectionKey: opts.id + ':title', selectionOffset: 0};
+  const titleSegments: SceneSegment[] = [first];
+  let offset = head.length;
+  const add = (text: string, color: string) => {
+    titleSegments.push({text: SEP + text, color, italic: true, selectionKey: opts.id + ':title', selectionOffset: offset});
+    offset += SEP.length + text.length;
+  };
+  if (parts.length) add(parts.join(SEP), palette.muted);
+  if (failed) add(failed, palette.error);
+  return {titleSegments, status, ...(running ? {step: runningStep(group, head)} : {})};
 }
 
 /** Turns the first row of a rendered tool card into `└ ▮ ...` by swapping its left inset for the connector. */
@@ -150,17 +198,27 @@ export function connect(rows: SceneRow[], index: number, insetIndex: number): vo
 export function pushToolGroupCard(builder: ReturnType<typeof createBuilder>, group: ToolGroup, opts: {
   ownerId: string; open: boolean; railColor: string; parentFrame?: FrameWrap | undefined; verbs?: ActivityVerbs | undefined;
   renderChild(message: ToolGroup['messages'][number], frame: FrameWrap): void; now?: number;
+  /** A run group draws its rows (`group.items`) itself: nested groups need the fold state, merged edits their own renderer. */
+  isOpen?: ((id: string) => boolean) | undefined; renderEdits?: ((messages: readonly Message[], frame: FrameWrap) => void) | undefined;
 }): void {
   const parentWidth = opts.parentFrame?.innerWidth ?? builder.contentWidth;
   const browser = group.kind === 'browser' ? browserGroupRow(group, {id: group.id, open: opts.open}) : undefined;
-  const row = browser ?? toolGroupRow(group, {id: group.id, open: opts.open, width: Math.max(1, parentWidth - 4), verbs: opts.verbs});
+  const width = Math.max(1, parentWidth - 4);
+  const row = browser ?? (group.kind === 'run' ? runGroupRow(group, {id: group.id, open: opts.open, width}) : toolGroupRow(group, {id: group.id, open: opts.open, width, verbs: opts.verbs}));
   builder.pushOrdinaryCard({
     id: group.id, ownerId: opts.ownerId, kind: 'Tool', title: row.titleSegments[0]!.text, titleSegments: row.titleSegments,
     ...(browser ? {summarySegments: browser.summary} : {}),
     status: row.status, bodyLines: [], open: opts.open, railColor: opts.railColor, expandable: true,
     ...(row.step ? {step: row.step} : {}),
     ...(opts.parentFrame ? {parentFrame: opts.parentFrame} : {}),
-    renderBody(inner) { for (const message of group.messages) opts.renderChild(message, inner); },
+    renderBody(inner) {
+      if (group.kind !== 'run' || !group.items) {for (const message of group.messages) opts.renderChild(message, inner); return;}
+      for (const item of group.items) {
+        if (item.type === 'group') pushToolGroupCard(builder, item, {...opts, open: opts.isOpen?.(item.id) ?? false, parentFrame: inner});
+        else if (item.type === 'edits') {if (opts.renderEdits) opts.renderEdits(item.messages, inner); else opts.renderChild(item.messages[0]!, inner);}
+        else opts.renderChild(item.message, inner);
+      }
+    },
     renderAfterHeader(frame) {
       // Collapsed only: each running call shows as its real tool row behind a `└`; expanded groups list them as children.
       const calls = visibleRunningCalls(group, opts.now);

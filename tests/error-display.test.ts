@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {applyUiSettings} from '../src/config/ui-settings.js';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {RuntimeStore} from '../src/runtime/store.js';
@@ -41,7 +42,8 @@ function directorStore() {
   return {store, steps, rows, advance: (ms: number) => {clock += ms;}};
 }
 
-test('folded vs expanded failed cards show the reason once across ordinary, Denied, Timed out, Shell, EditRun and system errors', () => {
+test('folded vs expanded failed cards show the reason once across ordinary, Denied, Timed out, Shell, EditRun and system errors', t => {
+  applyUiSettings({toolOutput: 'verbose'}); t.after(() => applyUiSettings({toolOutput: 'concise'})); // these assert individual tool rows
   const f = directorStore();
   // 1. Ordinary multi-line tool error
   const readId = f.steps.tool({id: 'r1', name: 'Read', arguments: JSON.stringify({file_path: 'src/missing.ts'})});

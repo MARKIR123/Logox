@@ -1,7 +1,7 @@
 import {defaultGaugeCells, gaugeCellChoices, type StatusbarAppearance, type StatusbarPreferences} from './statusbar-preferences.js';
 import {sanitizeUserName} from './user-profile.js';
 import {
-  defaultUiSettings, diffLayoutChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, theaterShadowChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
+  defaultUiSettings, diffLayoutChoices, toolOutputChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, theaterShadowChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
   type UiPreferences, type UiPreferencesData,
 } from './ui-settings.js';
 
@@ -134,6 +134,9 @@ export const settingDefinitions: readonly SettingDefinition[] = [
   {key: 'diffLayout', label: 'Diff layout', group: 'conversation', kind: 'select', default: 'auto', options: diffLayoutChoices, labels: {auto: 'auto (by width)'},
     description: 'Edit diffs: unified with line numbers, compact without them, or auto (compact on narrow cards).',
     ...uiBacked('diffLayout')},
+  {key: 'toolOutput', label: 'Tool output', group: 'conversation', kind: 'select', default: 'concise', options: toolOutputChoices, labels: {concise: 'Concise', verbose: 'Verbose'},
+    description: 'Concise folds each run of tool calls between two texts into one row and merges a screenshot into its Browser row; verbose shows every tool row.',
+    ...uiBacked('toolOutput')},
   {key: 'notify', label: 'Notify when done', group: 'conversation', kind: 'select', default: 'off', options: notifyChoices, labels: {unfocused: 'when unfocused'},
     description: 'Terminal bell or notification when work that ran over 30 seconds finishes. Without focus reporting the terminal counts as unfocused.',
     ...uiBacked('notify')},

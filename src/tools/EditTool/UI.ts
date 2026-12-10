@@ -88,6 +88,26 @@ export function mergeableEditPath(message: Message): string | undefined {
   return path;
 }
 
+const changeCache = new WeakMap<Message, {path: string; added: number; removed: number} | null>();
+/** Lines an applied Edit (or a Write) added and removed, for run summaries; undefined for other calls. A Write of a new file counts every line. */
+export function editChange(message: Message): {path: string; added: number; removed: number} | undefined {
+  if (message.kind !== 'tool') return undefined;
+  const cached = changeCache.get(message);
+  if (cached !== undefined) return cached ?? undefined;
+  const call = messageToolCall(message);
+  const name = call?.name.toLowerCase();
+  if (!call || (name !== 'edit' && name !== 'write')) return undefined;
+  const args = callArgs(call);
+  const path = String(args.file_path ?? args.path ?? '');
+  if (!path || typeof args.run === 'string') {changeCache.set(message, null); return undefined;}
+  const stats = name === 'write' ? writeDiff(args)?.stats : editStats(args);
+  const content = typeof args.content === 'string' ? args.content : '';
+  const result = stats ? {path, added: stats.added, removed: stats.removed}
+    : name === 'write' ? {path, added: content ? content.replace(/\n$/, '').split(/\r?\n/).length : 0, removed: 0} : undefined; // a new file counts every line
+  if (message.step?.state === 'completed') changeCache.set(message, result ?? null);
+  return result;
+}
+
 /**
  * Consecutive edits of one file as one card: `Edit(animation.css) ×4 · added 4 · removed 4 · 0.4s`. Counts and time are summed, the mark is red when
  * any call failed (with the failed call's reason); expanded, the body is every edit's hunks in order with a `⋯` between edits, behind the one expander.

@@ -20,7 +20,7 @@
 | The `/theme` list (shipped first, then user, unavailable files with their reason) | `theme-presets.ts:themeListing()` | `theme-presets.ts:themeIssues()`, `src/tui/panels/theme-layout.ts:themeLayout` |
 | Contrast ratios and confusable colours of a theme | `theme-legibility.ts:legibilityReport()` | `theme-legibility.ts:contrastRatio()`, `theme-legibility.ts:confusablePairs()` |
 | Add or change a `/settings` row (label, description, group, kind, options, default, persistence) | `settings-definitions.ts:settingDefinitions` | `ui-settings.ts:UiPreferences`, `tests/settings-definitions.test.ts` |
-| Presentation preferences read by renderers (tool tint, per-theme background overrides, thinking display, diff layout, splash, enter key, notify) | `ui-settings.ts:uiSettings()` | `ui-settings.ts:applyUiSettings`, `~/.logox/ui-preferences.json` |
+| Presentation preferences read by renderers (tool tint, per-theme background overrides, thinking display, diff layout, tool output (`concise`/`verbose`), splash, enter key, notify) | `ui-settings.ts:uiSettings()` | `ui-settings.ts:applyUiSettings`, `~/.logox/ui-preferences.json` |
 | Preferred user name (`/name`, onboarding step, live timeline label) | `user-profile.ts:sanitizeUserName()` | `user-profile.ts:saveUserName()`, `src/context/environment.ts:formatEnvironment()` |
 | First-run onboarding flag | `onboarding-preferences.ts:shouldOfferOnboarding()` | `~/.logox/` onboarding file |
 

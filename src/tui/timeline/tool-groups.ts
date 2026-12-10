@@ -3,13 +3,13 @@ import {classifyShellCommand, shellExecutable} from '../../tools/ShellTool/class
 import {shellWords} from '../../permissions/shell.js';
 import type {ToolCall} from '../../runtime/messages.js';
 import {messageToolCall} from './tool-ui.js';
-import {mergeableEditPath} from '../../tools/EditTool/UI.js';
+import {editChange, mergeableEditPath} from '../../tools/EditTool/UI.js';
 
 export type ToolGroupCategory = 'search' | 'read' | 'list' | 'browse' | 'command';
 export interface ToolGroup {
   readonly type: 'group';
-  /** `browser`: a run of page actions (one `Browser` card); `explore`: reads, searches, listings and commands. */
-  readonly kind: 'explore' | 'browser';
+  /** `browser`: a run of page actions (one `Browser` card); `explore`: reads, searches, listings and commands; `run`: every tool row between two pieces of text (`items`). */
+  readonly kind: 'explore' | 'browser' | 'run';
   readonly id: string;
   readonly messages: readonly Message[];
   readonly counts: Readonly<Partial<Record<ToolGroupCategory, number>>>;
@@ -17,6 +17,20 @@ export interface ToolGroup {
   readonly elapsedMs: number;
   readonly running: boolean;
   readonly active?: {readonly label: string; readonly elapsedMs: number};
+  /** Screenshots (image Reads) the browser group absorbed: the file names, in order. */
+  readonly shots?: readonly string[];
+  /** `run` only: the rows as they draw inside the group (the inner merges still apply) and what the header says. */
+  readonly items?: readonly TimelineItem[];
+  readonly summary?: RunSummary;
+  /** `run` only: everything the collapsed header depends on, for layout cache keys. */
+  readonly sig?: string;
+}
+export interface RunSummary {
+  readonly calls: number;
+  readonly files: readonly {readonly path: string; readonly added: number; readonly removed: number}[];
+  readonly browser: number;
+  readonly shots: number;
+  readonly failed: number;
 }
 /** Consecutive Edit calls (and Write overwrites) of one actor on one file with nothing between them: one `Edit(a.css) ×4` row. */
 export interface EditRun {readonly type: 'edits'; readonly id: string; readonly path: string; readonly messages: readonly Message[]}
@@ -162,18 +176,28 @@ function activeLabel(message: Message): string | undefined {
   return tool ? 'Browse ' + clip(text(args.url) ? hostOf(String(args.url)) : tool.replace(/^.*browser_/, '')) : undefined;
 }
 
-function isFailed(message: Message): boolean {
+export function isFailed(message: Message): boolean {
   return Boolean(message.step?.disposition) || message.step?.state === 'failed' || message.step?.state === 'cancelled';
 }
 
 /** Invisible or empty entries that never break a run: thinking, silent tools, empty assistant text (not a `⏵` heading row). */
-function isNeutral(message: Message): boolean {
+export function isNeutral(message: Message): boolean {
   if (message.kind === 'thinking') return true;
   if (message.kind === 'tool') return message.step?.terminalVisibility === 'silent' && !isFailed(message); // a failed one draws its own row
   return message.role === 'assistant' && !message.kind && !message.text.trim(); // a reply that is only a `⏵` line draws a step heading, so it ends a run
 }
 
-function buildGroup(messages: readonly Message[], now: number, kind: ToolGroup['kind']): ToolGroup {
+const imageExtensions = /.(?:png|jpe?g|gif|webp)$/i;
+/** A Read of an image file: the screenshot an actor just took, or any picture it looked at. */
+export function imageReadPath(message: Message): string | undefined {
+  const call = messageToolCall(message);
+  if (message.kind !== 'tool' || call?.name.toLowerCase() !== 'read') return undefined;
+  const args = parseArgs(call.arguments);
+  const file = text(args.file_path) ?? text(args.path);
+  return file && imageExtensions.test(file) ? file : undefined;
+}
+
+function buildGroup(messages: readonly Message[], now: number, kind: ToolGroup['kind'], shots: readonly string[] = []): ToolGroup {
   const counts: Partial<Record<ToolGroupCategory, number>> = {};
   const targets: string[] = [];
   let elapsedMs = 0, running = false;
@@ -195,7 +219,7 @@ function buildGroup(messages: readonly Message[], now: number, kind: ToolGroup['
     }
   }
   return {type: 'group', kind, id: messages[0]!.id + '-group', messages, counts, targets, elapsedMs, running,
-    ...(active ? {active} : {})};
+    ...(active ? {active} : {}), ...(shots.length ? {shots} : {})};
 }
 
 /** Folds runs of mergeable edits (same owner, same file, nothing drawn between them) into one `edits` item; neutral rows draw nothing and do not break a run. */
@@ -220,20 +244,22 @@ function mergeEdits(items: readonly TimelineItem[]): TimelineItem[] {
   return result;
 }
 
-export function groupToolMessages(messages: readonly Message[]): TimelineItem[] {
+export function groupToolMessages(messages: readonly Message[], opts: {screenshots?: boolean} = {}): TimelineItem[] {
   const items: TimelineItem[] = [];
   const now = Date.now();
   let calls: Message[] = [];   // collapsible calls plus absorbed neutral messages, in order
   let runKind: ToolGroup['kind'] | undefined; // browser actions never mix with reads, searches and commands
   let callCount = 0;
   let pending: Message[] = []; // neutral messages after the last call, not yet known to be inside the group
+  let shots: string[] = [];    // screenshots absorbed into the current browser group
 
   const flush = () => {
     // Two calls are the smallest explore group; every browser sequence is one.
-    if (callCount >= (runKind === 'browser' ? 1 : 2)) items.push(buildGroup(calls, now, runKind ?? 'explore'));
+    if (callCount >= (runKind === 'browser' ? 1 : 2)) items.push(buildGroup(calls, now, runKind ?? 'explore', shots));
     else for (const message of calls) items.push({type: 'message', message});
     for (const message of pending) items.push({type: 'message', message});
     calls = [];
+    shots = [];
     runKind = undefined;
     callCount = 0;
     pending = [];
@@ -249,7 +275,10 @@ export function groupToolMessages(messages: readonly Message[]): TimelineItem[] 
     if (message.kind === 'tool') {
       const category = categorizeToolMessage(message);
       if (category && !isFailed(message)) {
-        const kind = category === 'browse' ? 'browser' : 'explore';
+        // The screenshot an actor just took and then Reads belongs to the Browser row it follows.
+        const shot = runKind === 'browser' && opts.screenshots !== false ? imageReadPath(message) : undefined;
+        const kind = category === 'browse' || shot ? 'browser' : 'explore';
+        if (shot) shots.push(leaf(shot));
         if (runKind && runKind !== kind) flush();
         runKind = kind;
         calls.push(...pending, message);
@@ -283,3 +312,96 @@ export function summarizeGroup(group: ToolGroup): string {
   }
   return parts.join(' · ');
 }
+
+/** The live run keeps this many of its most recent tool calls on screen; older ones fold into the run group above them. */
+export const LIVE_VISIBLE = 5;
+/** A run (or the older part of a live one) is wrapped from this many rows; one or two stay as they are. */
+export const MIN_WRAP_ROWS = 3;
+
+const terminalStates = new Set(['completed', 'failed', 'cancelled']);
+const rowsOf = (items: readonly TimelineItem[]) => items.filter(item => !(item.type === 'message' && isNeutral(item.message))).length;
+
+export function summarizeRun(messages: readonly Message[]): RunSummary {
+  const files = new Map<string, {path: string; added: number; removed: number}>();
+  let calls = 0, browser = 0, imageReads = 0, screenshotActions = 0, failed = 0;
+  for (const message of messages) {
+    if (message.kind !== 'tool') continue;
+    calls++;
+    if (isFailed(message)) {failed++; continue;}
+    const change = editChange(message);
+    if (change) {
+      const entry = files.get(change.path) ?? {path: change.path, added: 0, removed: 0};
+      entry.added += change.added; entry.removed += change.removed;
+      files.set(change.path, entry);
+    }
+    if (categorizeToolMessage(message) === 'browse') {
+      browser++;
+      const call = messageToolCall(message);
+      if (call && browserAction(call)?.action.includes('screenshot')) screenshotActions++;
+    }
+    if (imageReadPath(message)) imageReads++;
+  }
+  return {calls, files: [...files.values()], browser, shots: imageReads || screenshotActions, failed};
+}
+
+function runGroup(messages: readonly Message[], items: readonly TimelineItem[]): ToolGroup {
+  const summary = summarizeRun(messages);
+  const tools = messages.filter(message => message.kind === 'tool');
+  const sig = [summary.calls, summary.browser, summary.shots, summary.failed, rowsOf(items), ...summary.files.map(file => `${file.path}:${file.added}:${file.removed}`)].join('|');
+  return {type: 'group', kind: 'run', id: messages[0]!.id + '-run', messages, counts: {}, targets: [],
+    elapsedMs: tools.reduce((sum, message) => sum + (message.step?.elapsedMs ?? 0), 0),
+    running: tools.some(message => message.step?.state === 'running'), items, summary, sig};
+}
+
+function wrapRun(run: readonly Message[], live: boolean): TimelineItem[] {
+  const calls = run.filter(message => message.kind === 'tool');
+  if (live) {
+    // Only rows move from the visible tail into the group above it, never back: the cut sits before the Nth call from the end.
+    if (calls.length - LIVE_VISIBLE >= MIN_WRAP_ROWS) {
+      const cut = run.indexOf(calls[calls.length - LIVE_VISIBLE]!);
+      const older = run.slice(0, cut);
+      return [runGroup(older, groupToolMessages(older)), ...groupToolMessages(run.slice(cut))];
+    }
+    return groupToolMessages(run);
+  }
+  const items = groupToolMessages(run);
+  return rowsOf(items) >= MIN_WRAP_ROWS ? [runGroup(run, items)] : items;
+}
+
+/**
+ * Splits the timeline into runs, the tool calls between two pieces of text (prose, a `⏵` line, an incoming or typed message, a notice, a report;
+ * thinking and silent calls do not split), and folds each run with `groupToolMessages` inside it.
+ * A finished run becomes one collapsed `run` group; the live one (the tail run while `live`, or while a call is still running) keeps its last
+ * `LIVE_VISIBLE` calls as rows and folds the older ones into a run group above them. `ended` says something outside the list follows (an actor card): the tail run is finished.
+ */
+export function groupTimeline(messages: readonly Message[], opts: {live?: boolean; ended?: boolean; verbose?: boolean} = {}): TimelineItem[] {
+  if (opts.verbose) return groupToolMessages(messages, {screenshots: false});
+  const out: TimelineItem[] = [];
+  let run: Message[] = [];
+  let pending: Message[] = []; // neutral messages after the last call of the run
+  const close = (closed: boolean) => {
+    if (run.length) out.push(...wrapRun(run, !closed && (opts.live === true || run.some(message => message.step?.state === 'running'))));
+    for (const message of pending) out.push({type: 'message', message});
+    run = []; pending = [];
+  };
+  for (const message of messages) {
+    if ((message.role as string) === 'context') continue;
+    if (isNeutral(message)) {
+      if (run.length) pending.push(message); else out.push({type: 'message', message});
+      continue;
+    }
+    if (message.kind === 'tool') {
+      if (run.length && run[0]!.ownerId !== message.ownerId) close(true);
+      run.push(...pending, message);
+      pending = [];
+      continue;
+    }
+    close(true);
+    out.push({type: 'message', message});
+  }
+  close(opts.ended === true);
+  return out;
+}
+
+/** True while the owner's activity has not ended: the tail run of its messages is live. */
+export const activityRunning = (status: string | undefined): boolean => status !== undefined && !terminalStates.has(status);

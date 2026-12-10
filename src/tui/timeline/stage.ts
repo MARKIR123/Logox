@@ -37,7 +37,7 @@ import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
 import {extractNarration, stripNarration} from '../../runtime/narration.js';
-import {groupToolMessages, type EditRun, type ToolGroup} from './tool-groups.js';
+import {activityRunning, groupTimeline, type EditRun, type ToolGroup} from './tool-groups.js';
 import {draftingLabel, liveStatus, parseRetryDetail, reconnectLabel, type LiveStatus} from './live-status.js';
 import {TEXT_TOOL_CALL_NOTE} from '../../prompts/runtime/recovery.js';
 import {renderEditRun} from '../../tools/EditTool/UI.js';
@@ -50,7 +50,9 @@ import {parseAssignmentForDisplay} from '../../tools/orchestration/ActorTool/bri
 const THOUGHT_MARK = '∴ ';
 interface ThinkingEntry {readonly item: Message; readonly request: ThinkingRequest}
 
-export interface StageControls {readonly stopping?: ReadonlySet<string>; readonly focusedStop?: string; readonly hoveredStop?: string; readonly focusedQuestionId?: string; readonly activeShortcutsId?: string}
+export interface StageControls {readonly stopping?: ReadonlySet<string>; readonly focusedStop?: string; readonly hoveredStop?: string; readonly focusedQuestionId?: string; readonly activeShortcutsId?: string;
+  /** Overrides the `Tool output` setting for this build (the /theme sample always shows its tool rows). */
+  readonly toolOutput?: 'concise' | 'verbose'}
 
 const statuses: Record<string, string> = {
   queued: 'Queued', running: 'Running', waiting_input: 'Awaiting answer', completed: 'Completed',
@@ -299,7 +301,7 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
   for (const [activityId, list] of attempts) attemptsByActivity.set(activityId, list.map(item => item.message));
   return {attached, retryNotices, burstNoticesByAttempt, absorbedFailures, attempts: attemptsByActivity};
 }
-function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: string): StageProjection {
+function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: string, toolOutput: 'concise' | 'verbose'): StageProjection {
   const sessionMessages = snapshot.messages.filter(message => message.sessionId === sessionId);
   const sessionActivityList = snapshot.activities.filter(item => item.sessionId === sessionId);
   const visible = sessionMessages.filter(message => (isDirector(view) || message.ownerId === view) &&
@@ -415,8 +417,11 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   {
     let run: Message[] = [];
     const drawnCards = new Set<string>();
-    const flushRun = () => {
-      for (const item of groupToolMessages(run)) {
+    // A run is the tool calls between two pieces of text (`groupTimeline`); the tail run is live while its activity is, finished once a card or the end follows it.
+    const flushRun = (ended: boolean) => {
+      const last = run.at(-1);
+      const live = !ended && activityRunning(last?.activityId ? activities.get(last.activityId)?.status : undefined);
+      for (const item of groupTimeline(run, {live, ended, verbose: toolOutput === 'verbose'})) {
         if (item.type === 'group') {
           groupAt.set(item.messages[0]!.id, item);
           for (const member of item.messages.slice(1)) absorbed.add(member.id);
@@ -433,9 +438,9 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       const key = actorGroupKey(activity);
       if (drawnCards.has(key)) continue;
       drawnCards.add(key);
-      flushRun();
+      flushRun(true);
     }
-    flushRun();
+    flushRun(false);
   }
   // Compute retry bursts and superseded failures per speaker round (and per open actor card) so terminal failures render in chronological position and superseded failures leave nothing behind.
   const retryBurstAt = new Map<string, RetryBurst>();
@@ -624,14 +629,14 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
     patchedFrom: {base: prev.projection, minChangedIndex},
   };
 }
-function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: string): StageProjection {
+function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: string, toolOutput: 'concise' | 'verbose'): StageProjection {
   let views = projections.get(snapshot);
   if (!views) {views = new Map(); projections.set(snapshot, views);}
-  const key = sessionId + '\0' + view;
+  const key = sessionId + '\0' + view + '\0' + toolOutput;
   let projection = views.get(key);
   if (!projection) {
     const prev = lastProjections.get(key);
-    projection = (prev && patchProjection(prev, snapshot, sessionId, view)) ?? projectMessages(snapshot, sessionId, view);
+    projection = (prev && patchProjection(prev, snapshot, sessionId, view)) ?? projectMessages(snapshot, sessionId, view, toolOutput);
     views.set(key, projection);
     if (lastProjections.size >= MAX_LAST_PROJECTIONS && !lastProjections.has(key)) {
       lastProjections.delete(lastProjections.keys().next().value!);
@@ -702,10 +707,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
-  const projection = messageProjection(snapshot, sessionId, view);
+  const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
   const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
-  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + liveCardState(messages);
+  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(messages);
   const thinkingDisplay = ui.thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
   const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
@@ -1578,7 +1583,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const groupOpen = open(group.id);
         if (!group.running && !groupOpen) {
           const anchorMsg = group.messages[0]!;
-          const key = `${rev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${verbIdOf(roles[message.ownerId]?.activityVerbs)}`;
+          const key = `${rev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.sig ?? ''}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${verbIdOf(roles[message.ownerId]?.activityVerbs)}`;
           let layouts = toolGroupLayouts.get(anchorMsg);
           if (!layouts) {layouts = new Map(); toolGroupLayouts.set(anchorMsg, layouts);}
           let rows = layouts.get(key);
@@ -1593,7 +1598,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           for (const row of rows) builder.rows.push(row);
         } else {
           pushToolGroupCard(builder, group, {ownerId: message.ownerId, open: groupOpen, railColor: rail, verbs: roles[message.ownerId]?.activityVerbs,
-            renderChild: (child, inner) => body(child, inner)});
+            renderChild: (child, inner) => body(child, inner), isOpen: open, renderEdits: (edits, inner) => body(edits[0]!, inner, edits)});
         }
       });
       if (activity && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);

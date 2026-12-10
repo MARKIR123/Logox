@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {applyUiSettings} from '../src/config/ui-settings.js';
 import assert from 'node:assert/strict';
 import stringWidth from 'string-width';
 import {RuntimeStore} from '../src/runtime/store.js';
@@ -180,7 +181,8 @@ test('consecutive edits of one file fold into one summed row; expanded it shows 
   assert.match(cut[0]!.text, /^… \d+ more (lines|hunks)$/);
 });
 
-test('a merged edit row is red with the failed edit’s reason; other files, other rows and a status line heading break the merge', () => {
+test('a merged edit row is red with the failed edit’s reason; other files, other rows and a status line heading break the merge', t => {
+  applyUiSettings({toolOutput: 'verbose'}); t.after(() => applyUiSettings({toolOutput: 'concise'})); // these assert individual tool rows
   const f = fixture('techne');
   const a = f.call('Edit', {file_path: 'a.css', old_string: 'x', new_string: 'y'});
   f.call('Edit', {file_path: 'a.css', old_string: 'zzz', new_string: 'y'}, {fail: true, reason: 'Error: old_string not found in a.css'});

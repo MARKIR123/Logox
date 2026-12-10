@@ -567,6 +567,7 @@ playwright = false
 | Conversation | Your name | 与 `/name` 同一份存储（`user-profile.json`），保存后时间线标签立即更新 |
 | | Thinking display | `folded`（一行，默认）/ `preview`（已完成的思考默认展开，只显示 3 行，其余在 `… N more lines` 后）/ `full`（默认完整展开）。进行中的思考始终折叠；点击单张卡片仍可单独折叠或展开 |
 | | Diff layout | `auto (by width)`（卡片宽度小于 72 列时用无行号的紧凑版）/ `unified`（带行号）/ `compact`（始终无行号） |
+| | Tool output | `Concise`（默认：两段文字之间的工具调用折成一行摘要，截图并入 Browser 行）/ `Verbose`（每个工具行都显示） |
 | | Notify when done | `off` / `when unfocused` / `always`：一轮工作（从出现活动到没有活动）超过 30 秒后响铃，终端为 iTerm2、WezTerm、Ghostty 时发 OSC 9 通知。焦点来自终端的焦点上报（DECSET 1004）；终端不上报时一律视为失焦 |
 | | Enter key | `send`（默认：Enter 发送，Shift+Enter / Alt+Enter / Ctrl+J 换行）/ `newline`（Enter 换行，Ctrl+Enter 或 Ctrl+S 发送；Ctrl+Enter 只在能区分它的终端里可用，Ctrl+S 处处可用）。页脚提示随之变化 |
 | | Default thinking | 当前模型的思考档位，与 `/effort` 同一个保存路径，可选项随模型而定 |

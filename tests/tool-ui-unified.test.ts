@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {applyUiSettings} from '../src/config/ui-settings.js';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
@@ -88,7 +89,8 @@ test('Browser: consecutive page actions merge into one `Browser` card with `N ac
   assert.ok(!texts(collapsed).some(row => /Opened|Clicked/.test(row)), 'actions fold into the card');
 });
 
-test('Browser: opening, inspecting, interacting, screenshotting and closing read as plain-language rows, each with its own mark', () => {
+test('Browser: opening, inspecting, interacting, screenshotting and closing read as plain-language rows, each with its own mark', t => {
+  applyUiSettings({toolOutput: 'verbose'}); t.after(() => applyUiSettings({toolOutput: 'concise'})); // these assert individual tool rows
   const f = browserScene();
   const ids = [
     f.call('mcp', pw('browser_navigate', {url: 'https://example.com/app'}), '### Page\n- Page URL: https://example.com/app'),

@@ -10,6 +10,7 @@ export const emblemChoices = ['auto', 'small', 'large'] as const;
 export const taglineChoices = ['fixed', 'rotate'] as const;
 export const thinkingDisplayChoices = ['folded', 'preview', 'full'] as const;
 export const diffLayoutChoices = ['auto', 'unified', 'compact'] as const;
+export const toolOutputChoices = ['concise', 'verbose'] as const;
 export const notifyChoices = ['off', 'unfocused', 'always'] as const;
 export const enterKeyChoices = ['send', 'newline'] as const;
 export const theaterChoices = ['auto', 'always', 'off'] as const;
@@ -31,6 +32,7 @@ export const uiPreferencesSchema = z.object({
   tagline: z.enum(taglineChoices).default('fixed'),
   thinkingDisplay: z.enum(thinkingDisplayChoices).default('folded'),
   diffLayout: z.enum(diffLayoutChoices).default('auto'),
+  toolOutput: z.enum(toolOutputChoices).default('concise'),
   notify: z.enum(notifyChoices).default('off'),
   enterKey: z.enum(enterKeyChoices).default('send'),
   theater: z.enum(theaterChoices).default(defaultTheater),
@@ -45,9 +47,9 @@ export const uiPreferencesSchema = z.object({
 });
 export type UiPreferencesData = z.infer<typeof uiPreferencesSchema>;
 /** The render-relevant part; theme and cursor are applied by the application. */
-export type UiSettings = Pick<UiPreferencesData, 'toolTint' | 'themeBackgrounds' | 'startPage' | 'emblem' | 'tagline' | 'thinkingDisplay' | 'diffLayout' | 'notify' | 'enterKey' | 'theater' | 'theaterGraphics' | 'theaterSize' | 'theaterShadow'>;
+export type UiSettings = Pick<UiPreferencesData, 'toolTint' | 'themeBackgrounds' | 'startPage' | 'emblem' | 'tagline' | 'thinkingDisplay' | 'diffLayout' | 'toolOutput' | 'notify' | 'enterKey' | 'theater' | 'theaterGraphics' | 'theaterSize' | 'theaterShadow'>;
 export const defaultUiSettings: Readonly<UiSettings> = Object.freeze({
-  toolTint: 'standard', themeBackgrounds: Object.freeze({}), startPage: true, emblem: 'auto', tagline: 'fixed', thinkingDisplay: 'folded', diffLayout: 'auto', notify: 'off', enterKey: 'send',
+  toolTint: 'standard', themeBackgrounds: Object.freeze({}), startPage: true, emblem: 'auto', tagline: 'fixed', thinkingDisplay: 'folded', diffLayout: 'auto', toolOutput: 'concise', notify: 'off', enterKey: 'send',
   theater: defaultTheater, theaterGraphics: 'auto', theaterSize: defaultTheaterSize, theaterShadow: defaultTheaterShadow,
 });
 
@@ -114,7 +116,7 @@ export class UiPreferences {
     this.apply();
   }
   private apply(): void {
-    const {toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, notify, enterKey, theater, theaterGraphics, theaterSize, theaterShadow} = this.data;
-    applyUiSettings({toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, notify, enterKey, theater, theaterGraphics, theaterSize, theaterShadow});
+    const {toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, toolOutput, notify, enterKey, theater, theaterGraphics, theaterSize, theaterShadow} = this.data;
+    applyUiSettings({toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, toolOutput, notify, enterKey, theater, theaterGraphics, theaterSize, theaterShadow});
   }
 }

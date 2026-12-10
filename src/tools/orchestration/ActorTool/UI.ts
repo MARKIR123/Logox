@@ -1,5 +1,6 @@
 import {DIRECTOR_ID, isDirector} from '../../../runtime/director-id.js';
 import {userLabel} from '../../../config/user-profile.js';
+import {uiSettings} from '../../../config/ui-settings.js';
 import {basename} from 'node:path';
 import type {Activity, Interaction, Message} from '../../../runtime/contracts.js';
 import {briefCheckClock, type LiveStatus} from '../../../tui/timeline/live-status.js';
@@ -16,7 +17,7 @@ import type {ToolUI} from '../../ui-types.js';
 import {callLabel, createToolUI, hiddenToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
 import {stripNarration} from '../../../runtime/narration.js';
 import {parseAssignmentForDisplay} from './brief.js';
-import {groupToolMessages} from '../../../tui/timeline/tool-groups.js';
+import {activityRunning, groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 import {parsePeerMessage, pushPeerMessage, pushSpeakerHeader} from '../../../tui/timeline/peer-message.js';
 import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
@@ -184,7 +185,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       },
     });
   }
-  const renderableItems = groupToolMessages(messages.filter(message => {
+  const renderableItems = groupTimeline(messages.filter(message => {
     if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') return true;
     if (message.droppedByAttempt) return false;
     if (message.role === 'user' && message.inputKind === 'human' && message.source === 'steered') return true;
@@ -192,7 +193,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     if (message.role === 'user' || (message.role === 'system' && ['failed', 'cancelled'].includes(activity.status))) return false;
     if ((message.role as string) === 'context') return false;
     return !(message.role === 'assistant' && !message.kind && (!message.text || !message.text.trim()));
-  }));
+  }), {live: activityRunning(activity.status), verbose: uiSettings().toolOutput === 'verbose'});
 
   // After an incoming block (a peer message or the person's words) the actor's next rows open with its own speaker header; none when nothing of it follows.
   let speakerDue = false;
@@ -213,6 +214,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
         railColor: color, parentFrame: actorTreeFrame,
         verbs: roles[activity.ownerId]?.activityVerbs,
         renderChild: (m, inner) => context.renderMessage(m, inner),
+        isOpen: context.isOpen, renderEdits: (edits, inner) => context.renderMessage(edits[0]!, inner, edits),
       }));
       continue;
     }

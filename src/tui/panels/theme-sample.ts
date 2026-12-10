@@ -51,7 +51,7 @@ function sampleStore(now: number): {store: RuntimeStore; open: Record<string, bo
 /** The real timeline rows of the fake session at `width`; the running clock reads `sample.companion.seconds`. */
 export function sampleScene(width: number, now = Date.now()): readonly SceneRow[] {
   const {store, open} = sampleStore(now);
-  return buildStageRows(store.getSnapshot(), S, 'logox', width, open, null).map(row => decorateRow(row, now, false));
+  return buildStageRows(store.getSnapshot(), S, 'logox', width, open, null, {}, undefined, {toolOutput: 'verbose'}).map(row => decorateRow(row, now, false));
 }
 
 /** Clips to `width` cells and pads with `fill`, so every sample row is exactly one rectangle. */
