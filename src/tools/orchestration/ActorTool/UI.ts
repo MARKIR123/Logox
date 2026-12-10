@@ -19,7 +19,7 @@ import {stripNarration} from '../../../runtime/narration.js';
 import {parseAssignmentForDisplay} from './brief.js';
 import {activityRunning, groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
-import {incomingEnvelopes, peerTags, pushPeerMessage, pushSpeakerHeader, REPORT_COLLAPSED_LINES} from '../../../tui/timeline/peer-message.js';
+import {incomingEnvelopes, peerTags, pushPeerMessage, REPORT_COLLAPSED_LINES, speakerSequence} from '../../../tui/timeline/peer-message.js';
 import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
 import {expanderId} from '../../../tui/timeline/tool-card.js';
 import {faultFoldId, pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
@@ -171,7 +171,8 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   // The blocks that break out to the card's header level (a peer's or the person's words) and the actor's speaker header that resumes after one.
   // Inside a nested task card there is no header level to break out to, so they stay in the frame they are given.
   const incomingFrame = breakout ?? actorTreeFrame, breakoutOpts = breakout ? {breakout: true} : {};
-  let speakerDue = afterIncoming;
+  // The card's transcript is a speaker sequence of its own (`speakerSequence`): the actor holds the stage unless the card opens right after an incoming block.
+  const stage = speakerSequence(builder, {roles, frame: incomingFrame, breakout: !!breakout, onStage: afterIncoming ? null : activity.ownerId});
   // How the activity started decides how its opening input shows: a Director dispatch is the one `Task from` brief; the person's message is their chat block;
   // a peer message or runtime notice is drawn from the transcript below (its own chat block or `◌` row), never again here.
   const startedBy = activity.inputKind ?? 'director';
@@ -179,7 +180,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     const goalId = activity.activityId + '-goal';
     pushPeerMessage(builder, {id: goalId, from: 'user', tags: [], body: context.originalPrompt.trim(), expanded: context.isOpen?.(expanderId(goalId)) ?? false,
       frame: incomingFrame, ...breakoutOpts, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}});
-    speakerDue = true;
+    stage.onStage = null;
   } else if (showBrief && context.originalPrompt && context.originalPrompt.trim() && startedBy !== 'collaboration' && startedBy !== 'collaboration_interrupt') {
     const goalId = activity.activityId + '-goal';
     const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
@@ -221,15 +222,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     return !(message.role === 'assistant' && !message.kind && (!message.text || !message.text.trim()));
   }), {live: activityRunning(activity.status), verbose: uiSettings().toolOutput === 'verbose'});
 
-  // After an incoming block (a peer message or the person's words) the actor's next rows open with its own speaker header; none when nothing of it follows.
-  const speaking = (id: string, draw: () => void): void => {
-    if (!speakerDue) {draw(); return;}
-    const at = builder.rows.length;
-    pushSpeakerHeader(builder, {id: id + '-speaker', who: activity.ownerId, frame: incomingFrame, ...breakoutOpts, roles});
-    const after = builder.rows.length;
-    draw();
-    if (builder.rows.length === after) builder.rows.length = at; else speakerDue = false;
-  };
+  const speaking = (id: string, draw: () => void): void => stage.speak(activity.ownerId, id, draw);
   for (let i = 0; i < renderableItems.length; i++) {
     const item = renderableItems[i]!;
 
@@ -255,16 +248,14 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     } else if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') {
       // A peer message reads like a chat message, exactly as in the recipient's own window (`pushPeerMessage`), inline between the tool rows.
       for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
-        pushPeerMessage(builder, {id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), tags: peerTags(peer, interrupt),
+        stage.incoming(() => pushPeerMessage(builder, {id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), tags: peerTags(peer, interrupt),
           summary: peer.summary, body: peer.body, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: incomingFrame, ...breakoutOpts, roles,
-          ...(peer.report ? {collapsedLines: REPORT_COLLAPSED_LINES} : {})});
+          ...(peer.report ? {collapsedLines: REPORT_COLLAPSED_LINES} : {})}));
       }
-      speakerDue = true;
     } else if (message.role === 'user') {
       // The person typed to this actor while it worked (its own window, or `@actor` from the Director window): they speak in the card.
-      pushPeerMessage(builder, {id: message.id, from: 'user', tags: [], body: message.text.trim(), expanded: context.isOpen?.(expanderId(message.id)) ?? false,
-        frame: incomingFrame, ...breakoutOpts, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}});
-      speakerDue = true;
+      stage.incoming(() => pushPeerMessage(builder, {id: message.id, from: 'user', tags: [], body: message.text.trim(), expanded: context.isOpen?.(expanderId(message.id)) ?? false,
+        frame: incomingFrame, ...breakoutOpts, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}}));
     } else {
       speaking(message.id, () => context.renderMessage(message, actorTreeFrame));
     }

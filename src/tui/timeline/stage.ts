@@ -32,7 +32,7 @@ import {imageRevision} from '../terminal/image-source.js';
 import {imageFoldId, pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
 import {faultFoldId, pushCornerFault, pushCornerText} from './corner-row.js';
-import {parsePeerMessage, peerTags, pushPeerMessage, pushSpeakerHeader, REPORT_COLLAPSED_LINES, wakeEnvelope} from './peer-message.js';
+import {parsePeerMessage, peerTags, pushPeerMessage, speakerSequence, REPORT_COLLAPSED_LINES, wakeEnvelope} from './peer-message.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
@@ -1484,26 +1484,31 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     headerSlots.push({insertAt: r.insertAt, rows: chunk.rows});
     emitRoundFooter(r);
   };
-  /** The actor whose speaker header is due before its next row: set when an incoming block (a peer message, the person's steered words) ends in its own window; a new round opens with its header anyway. */
-  let speakerDue: string | undefined;
-  const speaking = (message: Message, draw: () => void): void => {
-    if (!speakerDue || speakerDue !== message.ownerId) {draw(); return;}
-    const at = builder.rows.length;
-    // A speaker block always stands apart, like the person's own message.
-    if (blankDue()) builder.pushBlank(viewColor);
-    pushSpeakerHeader(builder, {id: message.id + '-speaker', who: message.ownerId, roles});
-    const after = builder.rows.length;
-    draw();
-    if (builder.rows.length === after) builder.rows.length = at; else speakerDue = undefined;
-  };
+  /**
+   * The timeline is a sequence of speaker blocks; one rule places them (`speakerSequence`): when the speaker changes, a blank row, then the speaker's name, then
+   * what it says and does. `stage.onStage` is whose block the last rows belong to. A round opening (`ensureRound`) puts its speaker on stage with the round header (drawn later, with the
+   * round's thinking); an incoming block (the person's message, a peer message, a released report: each draws its own header) leaves nobody on stage; every row a
+   * speaker draws goes through `speak`, which writes the name again when that speaker is not on stage. Rows that belong to no speaker (runtime notices, failure
+   * rows) go through `place` and never change who is on stage.
+   */
+  const stage = speakerSequence(builder, {roles, blank: () => {if (blankDue()) builder.pushBlank(viewColor);}});
   const ensureRound = (who: string, message: Message): Round => {
     if (round?.who === who) return round;
-    speakerDue = undefined;
     flushRound();
     builder.pushBlank(); // between rounds: no rail, no speaker owns it
     round = {who, id: message.id, firstMessage: message, insertAt: builder.rows.length, since: lastUserTime ?? message.time ?? Date.now(), thinking: [], messages: [], actors: new Map()};
+    stage.onStage = who;
     return round;
   };
+  /** Rows of `who` (`speakerSequence`); inside its own block a blank comes before prose or a card where `gapBefore` asks for one. */
+  const speak = (who: string, id: string, draw: () => void, gap?: 'prose' | 'card'): void =>
+    stage.speak(who, id, draw, gap && (() => {if (gapBefore(gap === 'card')) builder.pushBlank(viewColor);}));
+  /** Rows of no speaker (a runtime notice): spaced like a card inside whatever block they fall in. */
+  const place = (draw: () => void): void => {
+    if (gapBefore(true)) builder.pushBlank(viewColor);
+    draw();
+  };
+  const incoming = stage.incoming;
   /** A blank row is due before a speaker block (an incoming message, a resumed speaker): anything but the start of the timeline, a round or another blank. */
   const blankDue = (): boolean => {
     const last = builder.rows.at(-1);
@@ -1565,8 +1570,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     const humanLike = message.role === 'user' && !collaboration && !(isDirector(view) && actor);
     const systemLike = !message.kind && (message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system')));
+    // The speaker of this message's rows: in the Director window an actor's work is the Director's act (its card).
+    const who = actor && isDirector(view) ? DIRECTOR_ID : message.ownerId || view;
     if (!humanLike && !systemLike && !message.notice) {
-      const who = actor && isDirector(view) ? DIRECTOR_ID : message.ownerId || view;
       const current = ensureRound(who, message);
       if (actor && activity && isDirector(view)) {
         for (const task of actorGroups.get(actorGroupKey(activity)) ?? [activity]) current.actors.set(task.activityId, task);
@@ -1579,7 +1585,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (editAbsorbed.has(message.id)) continue;
     if ((!actor || !isDirector(view)) && (absorbed.has(message.id) || groupAt.has(message.id))) {
       const group = groupAt.get(message.id);
-      if (group) speaking(message, () => {
+      if (group) speak(who, message.id, () => {
         const rail = resolveRailColor(viewColor, 'surface', false);
         const groupOpen = open(group.id);
         if (!group.running && !groupOpen) {
@@ -1621,12 +1627,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       for (const task of tasks) touchRoundActivity(roundTarget, task);
       if (!liveTasks.length) continue;
-      // A card is the Director's own act: after an incoming block (a released report) it opens with the Director's name again, like its prose and tool rows.
-      if (speakerDue === DIRECTOR_ID) {
-        if (blankDue()) builder.pushBlank(viewColor);
-        pushSpeakerHeader(builder, {id: anchor + '-speaker', who: DIRECTOR_ID, roles});
-        speakerDue = undefined;
-      } else if (gapBefore(true)) builder.pushBlank(viewColor);
+      speak(DIRECTOR_ID, anchor, () => drawActorCard(), 'card');
+      continue;
+      function drawActorCard(): void {
       const group = cardGroupOf.get(primary.activityId);
       const afterFailure = (id: string): boolean => {
         const at = group?.attempts.indexOf(id) ?? -1;
@@ -1684,14 +1687,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       } else {
         getToolUI('Actor').renderActivity?.({...primaryDetail, cardId: anchor, otherTasks});
       }
-      continue;
+      }
     }
     // An actor's own window never wraps its tasks in an Actor card: its rounds, tool rows, failure row and footer are the task.
     if (message.role === 'user') {
       // A runtime notice is its own dim row in this window, never a peer block from the actor it is about.
       if (message.notice) {
-        if (gapBefore(true)) builder.pushBlank(viewColor);
-        pushNoticeRow(builder, {id: message.id, label: message.notice.label, text: message.text, expanded: open(message.id), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)});
+        place(() => pushNoticeRow(builder, {id: message.id, label: message.notice!.label, text: message.text, expanded: open(message.id), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)}));
         continue;
       }
       if (collaboration) {
@@ -1701,20 +1703,16 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           const cardId = envelopes.length > 1 ? message.id + ':' + index : message.id;
           const peer = wake ? wakeEnvelope(envelope) : parsePeerMessage(envelope);
           const from = (peer.from ?? message.source ?? 'peer').toLowerCase();
-          if (blankDue()) builder.pushBlank(viewColor);
-          pushPeerMessage(builder, {
+          incoming(() => pushPeerMessage(builder, {
             id: cardId, from,
             tags: peerTags(peer, isInterrupt),
             summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles, ...(peer.report ? {collapsedLines: REPORT_COLLAPSED_LINES} : {}),
-          });
+          }));
         });
-        // Whoever speaks next in this window after the block (the Director too) says so again.
-        speakerDue = isDirector(view) ? DIRECTOR_ID : view;
         continue;
       }
       // A steered message arrived inside a running round: it stays a row of that round instead of closing it.
       const steered = source === 'human' && message.source === 'steered';
-      speakerDue = steered && !isDirector(view) ? view : undefined;
       if (!steered) {
         flushRound();
         if (prefixSettled && msgIndex > startIdx && pending.length === 0 && groupedOutages.length === 0 && controlsEmpty) {
@@ -1730,7 +1728,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         }
         lastUserTime = message.time;
       }
-      builder.pushBlank();
+      // A new request starts a new section (a plain blank, no rail); words steered into a running round are an incoming block inside it.
+      if (!steered) builder.pushBlank(); else if (blankDue()) builder.pushBlank(viewColor);
       const userRawIdx = builder.rows.length;
       if (!steered) {
         const promptPreview = source === 'director' ? parseAssignmentForDisplay(message.text, roles).body : stripNarration(message.text);
@@ -1761,13 +1760,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }
       for (const row of uRows) builder.rows.push(row);
       body(message);
+      stage.onStage = null;
     } else {
       if (systemLike && !isTimelineError(message)) {
         // A runtime notice is one dim row inside the round it appeared in: it never ends the round, so no footer or new header comes of it.
-        if (gapBefore(true)) builder.pushBlank(viewColor);
-        body(message);
+        place(() => body(message));
       } else {
-        if (!message.kind && !(isDirector(view) && actor) && gapBefore(false)) builder.pushBlank(viewColor);
         const msgRawIdx = builder.rows.length;
         const roundTarget = activeTailRound ?? (!systemLike ? openTailRound(msgRawIdx, message.id, '', message.time ?? 0) : undefined);
         if (roundTarget) {
@@ -1778,7 +1776,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
             if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
           }
         }
-        speaking(message, () => body(message));
+        speak(who, message.id, () => body(message), message.kind ? undefined : 'prose');
       }
     }
     if (activity && (!actor || !isDirector(view)) && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
