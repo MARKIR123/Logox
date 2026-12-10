@@ -91,7 +91,8 @@ export class Anamnesis {
     if (this.failedCard) {this.store.activities.remove(this.sessionId, this.failedCard); this.failedCard = undefined;}
     const controller = new AbortController();
     this.store.activities.create({sessionId: this.sessionId, activityId: runId, ownerId: ANAMNESIS_OWNER, kind: 'anamnesis',
-      title: 'Anamnesis', status: 'running', stage: harvest ? harvestStage(harvest, HARVEST_STAGE) : RUNNING_STAGE[kind], detail: '', createdAt: this.wall()});
+      title: 'Anamnesis', status: 'running', stage: harvest ? harvestStage(harvest, HARVEST_STAGE) : RUNNING_STAGE[kind], detail: '', createdAt: this.wall(),
+      ...(harvest?.activityId ? {harvest: {activityId: harvest.activityId, ownerId: harvest.owner ?? ANAMNESIS_OWNER, kind: harvest.parts.recap ? 'recap' as const : 'dream' as const}} : {})});
     // Deferring the driver ensures the run is registered even when it fails synchronously.
     const done = Promise.resolve().then(() => this.execute(runId, kind, manual, controller, harvest)).finally(() => {
       if (this.current?.runId === runId) this.current = undefined;

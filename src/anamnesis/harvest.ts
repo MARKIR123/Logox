@@ -27,6 +27,8 @@ export interface HarvestSource {
   /** The actor whose request this is (default the Director) and its display name. */
   readonly owner?: string;
   readonly ownerName?: string;
+  /** The activity that made that request (its card is where a companion's harvest is shown). */
+  readonly activityId?: string;
   /** What the compaction part covers; present exactly when `parts.compaction` is. */
   readonly fold?: CliffPlan;
 }

@@ -5,6 +5,9 @@ import {quietRail} from '../appearance/colors.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {patchRow, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
 import {expanderId, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
+import {parseMessage, splitEvents} from '../../runtime/team-events.js';
+import {inputKind} from '../../runtime/provenance.js';
+import type {Message} from '../../runtime/contracts.js';
 
 /** What the runtime's collaboration envelopes (`src/actors/collaboration.ts`, `src/actors/ensemble.ts`) say about an incoming peer message. */
 export interface PeerMessage {
@@ -49,6 +52,21 @@ export function parsePeerMessage(text: string): PeerMessage {
   };
 }
 
+/** A batched wake event (`[Event …]` header) as a peer message; `parseMessage` already drops its envelope lines. */
+export function wakeEnvelope(envelope: string): PeerMessage {
+  const parsed = parseMessage(envelope);
+  return {...(parsed.from ? {from: parsed.from} : {}), ...(parsed.title ? {summary: parsed.title} : {}), broadcast: false, interrupt: false, report: false, supplements: 0,
+    ask: envelope.includes('[Question for you'), body: parsed.body};
+}
+
+/** The incoming text of a message as peer messages: a wake batch (`[Event …]`) is one per event, anything else is one. The one place the envelope kinds are told apart. */
+export function incomingEnvelopes(message: Pick<Message, 'id' | 'text' | 'ownerId' | 'source' | 'inputKind'>): {id: string; peer: PeerMessage; interrupt: boolean}[] {
+  const kind = inputKind(message), wake = (kind === 'actor' || kind === 'collaboration') && message.text.startsWith('[Event ');
+  const envelopes = wake ? splitEvents(message.text) : [message.text];
+  return envelopes.map((envelope, index) => ({id: envelopes.length > 1 ? message.id + ':' + index : message.id,
+    peer: wake ? wakeEnvelope(envelope) : parsePeerMessage(envelope), interrupt: kind === 'collaboration_interrupt'}));
+}
+
 /** The dim words after the sender: `report` (and `+N`), `broadcast` or `ask`, then `interrupt`. */
 export function peerTags(peer: PeerMessage, interrupt = false): string[] {
   return [...(peer.report ? ['report', ...(peer.supplements ? ['+' + peer.supplements] : [])] : peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []),
@@ -70,6 +88,8 @@ export interface PeerBlock {
   /** Body rows shown before the `… N more lines` expander (default `TOOL_BODY_LINES`, 12). */
   readonly collapsedLines?: number | undefined;
   readonly frame?: FrameWrap | undefined;
+  /** Draw in the nested form (sender glyph beside the header, a sender-coloured `│ ` bar beside the body) on a frame that is not itself nested: the card's header frame, so the block sits at the actor's own level. */
+  readonly breakout?: boolean | undefined;
   readonly roles?: ActorStyles | undefined;
   /** Replaces the actor identity of `from` (the person typing to an actor: their name, `❯` and the user colour). */
   readonly speaker?: {readonly name: string; readonly glyph: string; readonly color: string} | undefined;
@@ -87,7 +107,7 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const outer: FrameWrap = block.frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
   // Inside a card (a nested frame) the row gutter belongs to the timeline around the card, so the message draws its own rail within the frame:
   // the sender glyph on the header row, a sender-coloured bar beside the body. At top level (the recipient's own window) the gutter rail is the message's.
-  const nested = Boolean(block.frame?.nested) && outer.innerWidth > 4;
+  const nested = Boolean(block.frame?.nested || block.breakout) && outer.innerWidth > 4;
   const inset = (text: string, segmentColor: string): FrameWrap => ({...outer, leftSegments: [...outer.leftSegments, {text, color: segmentColor, ...(outer.bg ? {bg: outer.bg} : {})}],
     leftCols: outer.leftCols + 2, innerWidth: outer.innerWidth - 2});
   const glyph = style?.symbol ?? '◇';
@@ -117,8 +137,8 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
  * The actor's own speaker header when it resumes after an incoming block (`pushPeerMessage`): in its own window the round's turn header (`pushTurnHeader`),
  * inside a card the nested form of a peer header (glyph in the rail slot, bold name). The caller decides when one is due.
  */
-export function pushSpeakerHeader(builder: ReturnType<typeof createBuilder>, block: {id: string; who: string; frame?: FrameWrap | undefined; roles?: ActorStyles | undefined}): void {
-  if (!block.frame?.nested || block.frame.innerWidth <= 4) {builder.pushTurnHeader(block.id, block.who); return;}
+export function pushSpeakerHeader(builder: ReturnType<typeof createBuilder>, block: {id: string; who: string; frame?: FrameWrap | undefined; breakout?: boolean | undefined; roles?: ActorStyles | undefined}): void {
+  if (!block.frame || !(block.frame.nested || block.breakout) || block.frame.innerWidth <= 4) {builder.pushTurnHeader(block.id, block.who); return;}
   const roles = block.roles ?? cast, style = ownerStyle(block.who, roles), color = ownerColor(block.who, roles), glyph = style?.symbol ?? '◇';
   const outer = block.frame;
   const frame: FrameWrap = {...outer, leftSegments: [...outer.leftSegments, {text: stringWidth(glyph) >= 2 ? glyph : glyph + ' ', color, ...(outer.bg ? {bg: outer.bg} : {})}],

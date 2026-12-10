@@ -19,7 +19,7 @@ import {stripNarration} from '../../../runtime/narration.js';
 import {parseAssignmentForDisplay} from './brief.js';
 import {activityRunning, groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
-import {parsePeerMessage, pushPeerMessage, pushSpeakerHeader} from '../../../tui/timeline/peer-message.js';
+import {incomingEnvelopes, peerTags, pushPeerMessage, pushSpeakerHeader, REPORT_COLLAPSED_LINES} from '../../../tui/timeline/peer-message.js';
 import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
 import {expanderId} from '../../../tui/timeline/tool-card.js';
 import {faultFoldId, pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
@@ -43,6 +43,8 @@ export interface ActorActivityContext {
   pending: readonly Interaction[];
   thinking: ReadonlyMap<string, ThinkingRequest>;
   originalPrompt: string;
+  /** Finished harvests of this actor's work (oldest first) that hang under the card as `⎿ Anamnesis · <kind> · <result>` corners; `stage` is the one-row result, `detail` the full text. */
+  anamnesis?: readonly {readonly id: string; readonly kind: string; readonly stage: string; readonly detail: string}[] | undefined;
   stop: {disabled: boolean; focused: boolean; hovered: boolean};
   cardId?: string;
   otherTasks?: readonly {detail: ActorActivityContext; label: string}[];
@@ -64,9 +66,9 @@ export function renderActivity(context: ActorActivityContext): void {
   appendActorCard(builder, {id: context.cardId ?? activity.activityId, ...(context.cardId && context.cardId !== activity.activityId ? {activityId: activity.activityId} : {}), owner: activity.ownerId, roles,
     task: context.title, ...(context.attempt ? {tag: attemptTag(context.attempt.n, context.attempt.kind)} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
     ...(['queued', 'running', 'waiting_input', 'paused'].includes(activity.status) ? {stop: context.stop} : {}),
-    renderBody(inlineFrame) {
+    renderBody(inlineFrame, _color, _action, outer) {
       for (const item of context.earlier ?? []) {
-        renderAttempt(item.detail, {n: item.n, kind: item.kind, afterFailure: item.afterFailure}, inlineFrame);
+        renderAttempt(item.detail, {n: item.n, kind: item.kind, afterFailure: item.afterFailure}, inlineFrame, outer);
         // An earlier attempt that failed keeps its reason as the corner closing that attempt (the card's own closing corner belongs to the newest one).
         const earlier = item.detail.activity;
         if (earlier.status === 'failed') {
@@ -75,36 +77,53 @@ export function renderActivity(context: ActorActivityContext): void {
             bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: inlineFrame});
         }
       }
-      renderAttempt(context, context.attempt, inlineFrame);
+      renderAttempt(context, context.attempt, inlineFrame, outer);
     },
     renderFooter(headFrame) {
       const id = activity.activityId + '-result';
-      if (activity.status === 'failed') {
-        // The one place the failure reason is drawn: a long or multi-line reason expands from this corner.
+      // Open, the result is in the header (`openResult`); folded, it is the corner right under it. The one place a failure reason is drawn: a long or multi-line reason expands from the corner.
+      if (!context.open && activity.status === 'failed') {
         pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)}, expanded: context.isOpen?.(faultFoldId(id)) ?? false,
           bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame});
-        return;
+      } else if (!context.open) {
+        const parts = resultParts(context);
+        if (parts) pushCornerText(builder, id, parts, headFrame);
       }
-      const parts = resultParts(context);
-      if (parts) pushCornerText(builder, id, parts, headFrame);
+      // A harvest of this actor's work reads as one more result of the card: `⎿ Anamnesis · dream · Saved 2 memories`, expanding to the full text.
+      for (const note of context.anamnesis ?? []) {
+        pushCornerFault(builder, {id: note.id, fault: {label: 'Anamnesis · ' + note.kind, tone: 'muted', lines: [note.stage, ...note.detail.split('\n')]},
+          expanded: context.isOpen?.(faultFoldId(note.id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(note.id))) ?? false, frame: headFrame});
+      }
     },
+    ...openResult(),
     renderQueue(inlineFrame) {
       pushTaskCards(context.otherTasks, inlineFrame);
     }});
+  /** An open ended card shows its result in the header (`Done · 97 tool uses · 16m56s`, `Failed` in the error colour); a failed reason hangs directly under the header, still expandable. */
+  function openResult(): Pick<Parameters<typeof appendActorCard>[1], 'result'> {
+    const parts = resultParts(context);
+    if (!parts) return {};
+    if (activity.status !== 'failed') return {result: {text: parts.join(' · ')}};
+    const id = activity.activityId + '-result';
+    return {result: {text: 'Failed', error: true, corner: headFrame => pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)},
+      expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame})}};
+  }
   /** One attempt inside the single card: a later attempt starts with its dispatch (rework: the Director's message as chat) or a quiet divider (resumed), then its own content. */
-  function renderAttempt(detail: ActorActivityContext, attempt: ActorActivityContext['attempt'], inlineFrame: ToolFrame): void {
+  function renderAttempt(detail: ActorActivityContext, attempt: ActorActivityContext['attempt'], inlineFrame: ToolFrame, outer: ToolFrame): void {
     const later = !!attempt && attempt.n > 1;
+    let afterIncoming = false;
     if (later && attempt.kind === 'rework') {
       const prompt = parseAssignmentForDisplay(detail.originalPrompt, roles).body.trim();
       if (prompt) {
         const id = detail.activity.activityId + '-rework';
-        pushPeerMessage(builder, {id, from: DIRECTOR_ID, tags: [], body: prompt, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: inlineFrame, roles,
+        pushPeerMessage(builder, {id, from: DIRECTOR_ID, tags: [], body: prompt, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: outer, breakout: true, roles,
           ...(roles[DIRECTOR_ID] ? {} : {speaker: {name: 'Logox', glyph: '◈', color: palette.accent}})});
+        afterIncoming = true;
       }
     } else if (later) {
       builder.pushProse(detail.activity.activityId + '-resumed', attempt.afterFailure ? 'resumed after error' : 'resumed', color, 'body', inlineFrame, undefined, palette.muted);
     }
-    renderDetails(detail, inlineFrame, color, roleColor, !later);
+    renderDetails(detail, inlineFrame, color, roleColor, !later, outer, afterIncoming);
   }
   function pushTaskCards(tasks: ActorActivityContext['otherTasks'], inlineFrame: ToolFrame): void {
     for (const {detail, label} of tasks ?? []) {
@@ -144,23 +163,30 @@ export function resultParts(context: Pick<ActorActivityContext, 'activity' | 'me
   return undefined;
 }
 
-function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string, showBrief = true): void {
+function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string, showBrief = true, breakout?: ToolFrame, afterIncoming = false): void {
   const {builder, activity, roles, messages} = context;
   // Pending approvals render unfolded at the very top of the actor card so they are never buried under a long tool transcript.
   for (const request of context.pending.filter(item => item.kind === 'permission')) context.renderInteraction(request, actorTreeFrame);
   if (context.renderThinking) context.renderThinking(messages.filter(m => m.kind === 'thinking'), actorTreeFrame, activity.activityId, activity.ownerId);
-  if (showBrief && context.originalPrompt && context.originalPrompt.trim()) {
+  // The blocks that break out to the card's header level (a peer's or the person's words) and the actor's speaker header that resumes after one.
+  // Inside a nested task card there is no header level to break out to, so they stay in the frame they are given.
+  const incomingFrame = breakout ?? actorTreeFrame, breakoutOpts = breakout ? {breakout: true} : {};
+  let speakerDue = afterIncoming;
+  // How the activity started decides how its opening input shows: a Director dispatch is the one `Task from` brief; the person's message is their chat block;
+  // a peer message or runtime notice is drawn from the transcript below (its own chat block or `◌` row), never again here.
+  const startedBy = activity.inputKind ?? 'director';
+  if (showBrief && context.originalPrompt && context.originalPrompt.trim() && startedBy === 'human') {
+    const goalId = activity.activityId + '-goal';
+    pushPeerMessage(builder, {id: goalId, from: 'user', tags: [], body: context.originalPrompt.trim(), expanded: context.isOpen?.(expanderId(goalId)) ?? false,
+      frame: incomingFrame, ...breakoutOpts, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}});
+    speakerDue = true;
+  } else if (showBrief && context.originalPrompt && context.originalPrompt.trim() && startedBy !== 'collaboration' && startedBy !== 'collaboration_interrupt') {
     const goalId = activity.activityId + '-goal';
     const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
-    const isHuman = activity.inputKind === 'human';
-    const sender = isHuman
-      ? 'user'
-      : activity.inputKind === 'collaboration' || activity.inputKind === 'collaboration_interrupt'
-        ? 'peer'
-        : DIRECTOR_ID;
+    const sender = DIRECTOR_ID;
     const senderRole = roles[sender];
-    const senderLabel = isHuman ? `❯ ${userLabel()}` : senderRole ? `${senderRole.symbol} ${senderRole.name}` : isDirector(sender) ? '◈ Logox' : sender;
-    const senderColor = isHuman ? palette.user : senderRole ? senderRole.color : isDirector(sender) ? palette.accent : roleColor;
+    const senderLabel = senderRole ? `${senderRole.symbol} ${senderRole.name}` : '◈ Logox';
+    const senderColor = senderRole ? senderRole.color : palette.accent;
     const goalTitle = `Task from ${senderLabel}`;
 
     builder.pushOrdinaryCard({
@@ -186,7 +212,8 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     });
   }
   const renderableItems = groupTimeline(messages.filter(message => {
-    if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') return true;
+    if (message.notice) return true;
+    if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration' || message.text.startsWith('[Event ') && message.role === 'user' && message.inputKind === 'actor') return true;
     if (message.droppedByAttempt) return false;
     if (message.role === 'user' && message.inputKind === 'human' && message.source === 'steered') return true;
     if (message.role === 'notice' && message.text.startsWith('[Notice] ')) return false;
@@ -196,11 +223,10 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   }), {live: activityRunning(activity.status), verbose: uiSettings().toolOutput === 'verbose'});
 
   // After an incoming block (a peer message or the person's words) the actor's next rows open with its own speaker header; none when nothing of it follows.
-  let speakerDue = false;
   const speaking = (id: string, draw: () => void): void => {
     if (!speakerDue) {draw(); return;}
     const at = builder.rows.length;
-    pushSpeakerHeader(builder, {id: id + '-speaker', who: activity.ownerId, frame: actorTreeFrame, roles});
+    pushSpeakerHeader(builder, {id: id + '-speaker', who: activity.ownerId, frame: incomingFrame, ...breakoutOpts, roles});
     const after = builder.rows.length;
     draw();
     if (builder.rows.length === after) builder.rows.length = at; else speakerDue = false;
@@ -229,15 +255,16 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
         bodyExpanded: context.isOpen?.(expanderId(message.id)) ?? false, rail: color, frame: actorTreeFrame});
     } else if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') {
       // A peer message reads like a chat message, exactly as in the recipient's own window (`pushPeerMessage`), inline between the tool rows.
-      const peer = parsePeerMessage(message.text);
-      pushPeerMessage(builder, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(),
-        tags: [...(peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []), ...(message.inputKind === 'collaboration_interrupt' || peer.interrupt ? ['interrupt'] : [])],
-        summary: peer.summary, body: peer.body, expanded: context.isOpen?.(expanderId(message.id)) ?? false, frame: actorTreeFrame, roles});
+      for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
+        pushPeerMessage(builder, {id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), tags: peerTags(peer, interrupt),
+          summary: peer.summary, body: peer.body, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: incomingFrame, ...breakoutOpts, roles,
+          ...(peer.report ? {collapsedLines: REPORT_COLLAPSED_LINES} : {})});
+      }
       speakerDue = true;
     } else if (message.role === 'user') {
       // The person typed to this actor while it worked (its own window, or `@actor` from the Director window): they speak in the card.
       pushPeerMessage(builder, {id: message.id, from: 'user', tags: [], body: message.text.trim(), expanded: context.isOpen?.(expanderId(message.id)) ?? false,
-        frame: actorTreeFrame, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}});
+        frame: incomingFrame, ...breakoutOpts, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}});
       speakerDue = true;
     } else {
       speaking(message.id, () => context.renderMessage(message, actorTreeFrame));

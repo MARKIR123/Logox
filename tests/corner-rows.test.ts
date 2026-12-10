@@ -41,22 +41,24 @@ test('actor card: a completed activity ends with `⎿ Done · N tool uses · ela
   f.call('techne', 'Read', {file_path: 'a.ts'}); f.call('techne', 'Shell', {command: 'ls'});
   assert.deepEqual(corner(f.view('logox')), [], 'a running card has no result row');
   f.end('ta', 'completed');
-  for (const open of [false, true]) {
+  const opened = texts(f.view('logox', {ta: true}));
+  assert.deepEqual(corner(f.view('logox', {ta: true})), [], 'an open card has no corner at the bottom');
+  assert.ok(opened.some(text => /Done · 2 tool uses · 12s ▾$/.test(text)), 'its result is in the header');
+  for (const open of [false]) {
     const rows = f.view('logox', {ta: open});
     assert.deepEqual(corner(rows), ['⎿ Done · 2 tool uses · 12s'], open ? 'open' : 'folded');
     const resultRow = rows.find(row => row.text.includes('⎿ Done'))!;
     assert.ok(!(resultRow.segments ?? []).some(segment => segment.text.includes('│')), 'the result corner hangs from the header, outside the inline rail');
     assert.equal(rows.findLast(row => rowText(row).includes('⎿'))!.segments!.find(segment => segment.text.includes('⎿'))!.color, faintColor());
   }
-  const open = f.view('logox', {ta: true}), last = texts(open).findLastIndex(text => text.includes('⎿'));
-  assert.ok(last > texts(open).findIndex(text => text.includes('Techne')), 'the row closes the card');
 });
 
 test('actor card: Failed carries a short reason, a cancelled card says Interrupted', () => {
   const failed = team({finish: 'failed', detail: 'Failure reason: provider quota exhausted\nmore detail'});
   assert.deepEqual(corner(failed.view('logox')), ['⎿ Failed · provider quota exhausted …']);
   const cancelled = team({finish: 'cancelled'});
-  assert.deepEqual(corner(cancelled.view('logox', {ta: true})), ['⎿ Interrupted']);
+  assert.deepEqual(corner(cancelled.view('logox')), ['⎿ Interrupted']);
+  assert.ok(texts(cancelled.view('logox', {ta: true})).some(text => /Interrupted ▾$/.test(text)), 'open: in the header');
 });
 
 // ---------------------------------------------------------------- 2. auto-mode annotation
@@ -68,7 +70,7 @@ test('tool row: the approval model\'s verdict shows as a corner row; rule and hu
   const rows = f.view('techne', {[approved]: true, [plain]: true});
   assert.deepEqual(corner(rows), ['⎿ Auto-approved · Runs the project tests the user asked for.']);
   const at = texts(rows).findIndex(text => text.includes('⎿'));
-  assert.ok(texts(rows).slice(0, at).some(text => text.includes('npm test')), 'under the tool row it belongs to');
+  assert.ok(/ExternalTool/.test(texts(rows)[at - 1]!), 'directly under the header of the tool row it belongs to');
 
   const denied = team();
   const id = denied.call('techne', 'ExternalTool', {command: 'rm -rf build'});

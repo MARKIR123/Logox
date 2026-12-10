@@ -25,15 +25,16 @@ test('Actor compaction notices (forced or watermark) retain activity ownership, 
     const notices = compacted();
     assert.ok(notices.length > 0, 'a forced compaction publishes its outcome');
     assert.ok(notices.every(message => message.activityId === activity.activityId));
-    const rows = (app: typeof f.app, open: boolean) => buildStageRows(app.store.getSnapshot(), 'actors', 'logox', 119, {[activity.activityId]: open}, null);
-    assert.ok(!rows(f.app, false).some(row => row.messageId === notices[0]!.id));
-    assert.ok(rows(f.app, true).some(row => row.messageId === notices[0]!.id));
+    // The person started this round in the actor's window: the Director timeline draws no card for it, the actor's own window shows the notice.
+    const rows = (app: typeof f.app, view: string) => buildStageRows(app.store.getSnapshot(), 'actors', view, 119, {[activity.activityId]: true}, null);
+    assert.ok(!rows(f.app, 'logox').some(row => row.messageId === notices[0]!.id));
+    assert.ok(rows(f.app, 'scout').some(row => row.messageId === notices[0]!.id));
     await f.app.close();
     const restored = await createApplication(f.options);
     try {
       assert.equal(calls, 1, 'Restore replays neither work nor compaction');
-      assert.ok(!rows(restored, false).some(row => row.messageId === notices[0]!.id));
-      assert.ok(rows(restored, true).some(row => row.messageId === notices[0]!.id));
+      assert.ok(!rows(restored, 'logox').some(row => row.messageId === notices[0]!.id));
+      assert.ok(rows(restored, 'scout').some(row => row.messageId === notices[0]!.id));
     } finally {await restored.close();}
   } finally {await f.cleanup();}
 });

@@ -247,15 +247,15 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
       return true;
     }, () => false),
   });
-  const sourceOf = (target: KeepAliveTarget, parts: HarvestParts, owner: string, fold?: CliffPlan): HarvestSource | undefined =>
-    target.reply && !target.reply.toolCalls?.length ? {request: target.request, reply: target.reply, provider: target.provider, model: target.model, parts, owner, ownerName: nameOf(owner), ...(fold ? {fold} : {})} : undefined;
+  const sourceOf = (target: KeepAliveTarget, parts: HarvestParts, owner: string, fold?: CliffPlan, activityId?: string): HarvestSource | undefined =>
+    target.reply && !target.reply.toolCalls?.length ? {request: target.request, reply: target.reply, provider: target.provider, model: target.model, parts, owner, ownerName: nameOf(owner), ...(activityId ? {activityId} : {}), ...(fold ? {fold} : {})} : undefined;
   async function startHarvest(who: KeepAliveWho, target: KeepAliveTarget): Promise<HarvestRun | undefined> {
     const current = settings();
     if (options.disabled || (!current.recap && !current.dream)) return undefined;
     const parts = await runner.harvestParts({recap: current.recap, memory: current.dream}, who.ownerId);
     // The overview of the older closed rounds rides along when the setting is on, the context is large enough and no peer work is pending (never otherwise).
     const fold = parts.recap || parts.memory ? await contexts.cliffPlan({sessionId: session, ownerId: who.ownerId}, target.request) : undefined;
-    const source = parts.recap || parts.memory ? sourceOf(target, fold ? {...parts, compaction: true} : parts, who.ownerId, fold) : undefined;
+    const source = parts.recap || parts.memory ? sourceOf(target, fold ? {...parts, compaction: true} : parts, who.ownerId, fold, who.activityId) : undefined;
     const started = source && service.startHarvest(source);
     return started ? follow(started, target.startedAt) : undefined;
   }
@@ -265,7 +265,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     /** Starts a run now; throws while tasks run. `done` settles with the outcome and never rejects. While the Director's cache is warm it forks its request, otherwise it reads the transcript. */
     runNow(kind: RunKind): {runId: string; done: Promise<RunResult>} {
       const warm = harvest.warm(session, DIRECTOR_ID);
-      const dream = kind === 'dream', source = warm && sourceOf(warm.target, {recap: kind === 'recap', memory: dream, skills: dream}, DIRECTOR_ID);
+      const dream = kind === 'dream', source = warm && sourceOf(warm.target, {recap: kind === 'recap', memory: dream, skills: dream}, DIRECTOR_ID, undefined, warm.who.activityId);
       if (!warm || !source) return service.runNow(kind);
       const started = service.runNow(kind, source);
       harvest.follow(warm.who, follow(started, warm.target.startedAt));

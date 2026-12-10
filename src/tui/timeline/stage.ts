@@ -23,7 +23,7 @@ import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {type ScrollerIndex, type ScrollerRound} from './scroller.js';
 import {inputKind} from '../../runtime/provenance.js';
-import {parseMessage, splitEvents} from '../../runtime/team-events.js';
+import {splitEvents} from '../../runtime/team-events.js';
 import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
 import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
@@ -32,7 +32,7 @@ import {imageRevision} from '../terminal/image-source.js';
 import {imageFoldId, pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
 import {faultFoldId, pushCornerFault, pushCornerText} from './corner-row.js';
-import {parsePeerMessage, peerTags, pushPeerMessage, pushSpeakerHeader, REPORT_COLLAPSED_LINES, type PeerMessage} from './peer-message.js';
+import {parsePeerMessage, peerTags, pushPeerMessage, pushSpeakerHeader, REPORT_COLLAPSED_LINES, wakeEnvelope} from './peer-message.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
@@ -215,6 +215,8 @@ interface StageProjection {
   /** The card group of every activity that shares a card with another attempt (`src/runtime/card-groups.ts`); empty outside the Director timeline. */
   readonly cardGroupOf: ReadonlyMap<string, CardGroup>;
   readonly anamnesisNotes: readonly ActorActivity[];
+  /** A companion's finished harvests by the activity they harvested: drawn as a corner under that activity's card (Director timeline only). */
+  readonly harvestCorners: ReadonlyMap<string, readonly ActorActivity[]>;
   readonly grouped: ReadonlyMap<string, readonly Message[]>;
   readonly thinking: ReadonlyMap<string, ThinkingRequest>;
   readonly pairs: ReturnType<typeof pairSendMessages>;
@@ -304,7 +306,10 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
 function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: string, toolOutput: 'concise' | 'verbose'): StageProjection {
   const sessionMessages = snapshot.messages.filter(message => message.sessionId === sessionId);
   const sessionActivityList = snapshot.activities.filter(item => item.sessionId === sessionId);
+  // A round the person started in an actor's own window (or with `@actor`) is theirs with that actor: the Director timeline draws no card for it.
+  const humanRounds = isDirector(view) ? new Set(sessionActivityList.filter(item => item.kind === 'actor' && item.inputKind === 'human').map(item => item.activityId)) : new Set<string>();
   const visible = sessionMessages.filter(message => (isDirector(view) || message.ownerId === view) &&
+    !(message.activityId && humanRounds.has(message.activityId)) &&
     isTimelineMessage(message) && isVisibleToolMessage(message) && !hiddenFromView(message, view) &&
     !(message.role === 'system' && message.ownerId === 'anamnesis') &&
     !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor'));
@@ -376,8 +381,13 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const actorGroups = new Map<string, ActorActivity[]>();
   const actorsByRoot = new Map<string, ActorActivity[]>();
   const anamnesisNotes: ActorActivity[] = [];
+  // A companion's harvest is never a block of the Director timeline: it hangs under the card of the activity it harvested (`harvestCorners`) and is a block of that companion's own window.
+  for (const activity of activities.values()) {
+    if (activity.kind !== 'anamnesis') continue;
+    const owner = activity.harvest?.ownerId;
+    if (isDirector(view) ? !owner || isDirector(owner) : owner === view) anamnesisNotes.push(activity);
+  }
   if (isDirector(view)) for (const activity of activities.values()) {
-    if (activity.kind === 'anamnesis') {anamnesisNotes.push(activity); continue;}
     if (activity.kind !== 'actor') continue;
     const key = actorGroupKey(activity), group = actorGroups.get(key);
     if (group) group.push(activity); else actorGroups.set(key, [activity]);
@@ -387,6 +397,13 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     }
   }
   const cardGroupOf: ReadonlyMap<string, CardGroup> = isDirector(view) ? cardGroups([...activities.values()]) : new Map();
+  const harvestCorners = new Map<string, ActorActivity[]>();
+  if (isDirector(view)) for (const activity of activities.values()) {
+    if (activity.kind !== 'anamnesis' || activity.status !== 'completed' || !activity.harvest || isDirector(activity.harvest.ownerId)) continue;
+    const list = harvestCorners.get(activity.harvest.activityId);
+    if (list) list.push(activity); else harvestCorners.set(activity.harvest.activityId, [activity]);
+  }
+  for (const list of harvestCorners.values()) if (list.length > 1) list.sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity));
   if (anamnesisNotes.length > 1) anamnesisNotes.sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity));
   const grouped = new Map<string, Message[]>();
   for (const message of messages) if (message.activityId) {
@@ -549,7 +566,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       }
     }
   }
-  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -678,12 +695,6 @@ export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Read
   return snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === primaryId || request.requestId === id))
     || uiSettings().thinkingDisplay !== 'folded' && isThinkingId(snapshot, id);
 }
-/** A batched wake event (`[Event …]` header) as a peer message; `parseMessage` already drops its envelope lines. */
-function wakeEnvelope(envelope: string): PeerMessage {
-  const parsed = parseMessage(envelope);
-  return {...(parsed.from ? {from: parsed.from} : {}), ...(parsed.title ? {summary: parsed.title} : {}), broadcast: false, interrupt: false, report: false, supplements: 0,
-    ask: envelope.includes('[Question for you'), body: parsed.body};
-}
 
 /** What the live tool cards of the visible messages draw from (a Plan card: the plan as it stands now). Part of the cache key of every row, so a card refreshes exactly when that state changes; empty when no card is live (a short hash, since it joins every key). */
 function liveCardState(messages: readonly Message[]): string {
@@ -708,9 +719,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
-  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed} = projection;
+  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
-  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(messages);
+  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(messages) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
   const thinkingDisplay = ui.thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
   const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
@@ -899,11 +910,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       } else if (message.kind === 'tool' || (message.role as string) === 'tool') {
         const call = messageToolCall(message);
         const ui = getToolUI(call?.name ?? '');
+        // The `auto` approval model decided this call: one dim corner row says so under the tool row (rule and human decisions leave no mark).
+        // It hangs first: the decision came before the result, so it sits above any `⎿ Error` corner of the same row.
+        const auto = message.step?.auto;
+        if (auto) chunk.leadCorner(inner => pushCornerText(chunk, message.id + '-auto', [auto.decision === 'approved' ? 'Auto-approved' : 'Auto-denied', auto.reason], inner));
         (ui.render ?? renderDefaultTool)({builder: chunk, message, ...(call ? {call} : {}),
           ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail, ownerSymbol: isDirector(message.ownerId) ? '◈' : roles[message.ownerId]?.symbol ?? '◇',
           ...(stoppable ? {stop} : {}), ...(pairs.has(message.id) ? {pairing: pairs.get(message.id)!} : {})});
-        // The `auto` approval model decided this call: one dim corner row says so under the tool row (rule and human decisions leave no mark).
-        if (message.step?.auto) pushCornerText(chunk, message.id + '-auto', [message.step.auto.decision === 'approved' ? 'Auto-approved' : 'Auto-denied', message.step.auto.reason], frame);
+        chunk.takeLeadCorner()?.(frame as FrameWrap);
       } else if (message.kind) chunk.pushOrdinaryCard({id: message.id, ownerId: message.ownerId, kind: 'Thinking',
         title: message.step?.title ?? 'Thinking', bodyLines: [compactParagraphs(message.text)],
         ...(message.step ? {step: message.step} : {}),
@@ -1646,7 +1660,15 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const detail = actorDetails(task, false);
         return {detail: {...detail, status: statuses[task.status] ?? detail.status}, label: waiting ? `Next: ${title}${owners.length ? ` (after ${owners.join(', ')})` : ''}` : title};
       });
-      const primaryDetail = {...actorDetails(primary, isOpenCard), ...(attempt ? {attempt, earlier} : {})};
+      const harvested = [...new Set([...tasks.map(task => task.activityId), ...(group?.attempts ?? [])])].flatMap(id => harvestCorners.get(id) ?? [])
+        .sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity));
+      const corners = harvested.map(note => {
+        const prefix = (roles[note.harvest!.ownerId]?.name ?? note.harvest!.ownerId) + ': ';
+        return {id: note.activityId, kind: note.harvest!.kind, stage: note.stage.startsWith(prefix) ? note.stage.slice(prefix.length) : note.stage, detail: note.detail};
+      });
+      const primaryDetail = {...actorDetails(primary, isOpenCard), ...(attempt ? {attempt, earlier} : {}), ...(corners.length ? {anamnesis: corners} : {})};
+      const cornerSig = corners.map(note => note.id + (open(faultFoldId(note.id)) ? 'o' : '') + (open(faultFoldId(note.id) + '-more') ? 'm' : '') +
+        (hovered === faultFoldId(note.id) || hovered === faultFoldId(note.id) + '-more' ? 'h' : '')).join(',');
       const anyOtherOpen = otherTasks.some(item => open(item.detail.activity.activityId + '-task-detail'));
       const anyHoveredInside = hovered !== null && (hovered === anchor || otherTasks.some(item => hovered === item.detail.activity.activityId + '-task-detail'));
       if (!isOpenCard && !anyOtherOpen && !requests.has(primary.activityId)) {
@@ -1655,7 +1677,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const resultFold = faultFoldId(primary.activityId + '-result');
         const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
         const live = primaryDetail.live;
-        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${['completed', 'failed', 'cancelled'].includes(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(resultFold + '-more') ? 'm' : '') + (hovered === resultFold || hovered === resultFold + '-more' ? 'h' : '') : ''}`;
+        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${['completed', 'failed', 'cancelled'].includes(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(resultFold + '-more') ? 'm' : '') + (hovered === resultFold || hovered === resultFold + '-more' ? 'h' : '') : ''}`;
         let layouts = actorCardLayouts.get(primary);
         if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
         let rows = layouts.get(key);
@@ -1731,7 +1753,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }
       const queued = source === 'human' && activity && ['queued', 'paused'].includes(activity.status);
       const whoUser = source === 'director' ? message.source ?? message.ownerId : 'user';
-      const originUser = steered ? 'steered' : queued ? 'Queued' : source === 'director' ? 'Assignment' : message.source;
+      const originUser = steered ? 'steered' : queued ? 'Queued' : source === 'director' ? 'Assignment' : undefined;
       const roleUser = roles[whoUser];
       const uKey = `${rev}|${width}|${viewColor}|${whoUser}|${originUser ?? ''}|${roleUser?.name ?? ''}|${roleUser?.symbol ?? ''}|${roleUser?.color ?? ''}`;
       let uLayouts = userHeaderLayouts.get(message);

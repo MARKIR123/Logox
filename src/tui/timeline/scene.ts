@@ -184,6 +184,12 @@ export interface RowBuilder {
     parentFrame?: FrameWrap,
     action?: SceneAction,
   ): void;
+  /**
+   * Corner rows drawn before the result corner of the next card: a tool row's approval decision (`⎿ Auto-approved`) happened before its result (`⎿ Error`), so it hangs first.
+   * The next `pushOrdinaryCard` draws it right under its header, ahead of its own `afterHeader`; `takeLeadCorner` returns what no card claimed.
+   */
+  leadCorner(draw: ((frame: FrameWrap) => void) | undefined): void;
+  takeLeadCorner(): ((frame: FrameWrap) => void) | undefined;
   pushCardHeader(id: string, label: readonly SceneSegment[], title: string, status: string, frame: FrameWrap, railColor: string, action: SceneAction, statusTint?: string, textTint?: string, textBold?: boolean, titleTail?: readonly SceneSegment[]): void;
   pushOrdinaryCard(opts: {
     id: string;
@@ -688,6 +694,9 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     if (title) pushFramedLine(id + '-task', railColor, [titleSegment, ...titleTail], frame, action);
   };
 
+  let lead: ((frame: FrameWrap) => void) | undefined;
+  const leadCorner: RowBuilder['leadCorner'] = draw => {lead = draw;};
+  const takeLeadCorner: RowBuilder['takeLeadCorner'] = () => {const taken = lead; lead = undefined; return taken;};
   const pushOrdinaryCard: RowBuilder['pushOrdinaryCard'] = opts => {
     const pf = opts.parentFrame ?? topFrame();
     const firstRow = rows.length;
@@ -806,9 +815,11 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         const frames = opts.ownerId && roles[opts.ownerId]?.thinkingAnimation ? roles[opts.ownerId]?.thinkingAnimation : undefined;
         rows[index] = patchRow(row, {animation: {step: opts.step, thinking, highlighted: hoveredFoldId === opts.id, actorColor: highlightColor, frames, ...(opts.step.briefCheck ? {clockStart: opts.step.briefCheck.startedAt} : {})}});
       }
-      if (opts.afterHeader) {
+      const leading = takeLeadCorner();
+      if (opts.afterHeader || leading) {
         ownFrom = rows.length;
-        opts.afterHeader(frame);
+        leading?.(frame);
+        opts.afterHeader?.(frame);
         ownTo = rows.length;
       }
       if (!opts.open && opts.renderAfterHeader) {
@@ -844,7 +855,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     }
   };
 
-  return {rows, width, baseGutterCols, contentWidth, surfaceColor, hoveredFoldId, inlineTimeline, pushBlank, pushTurnHeader, pushProse, pushMarkdown, pushStageLine, pushFramedLine, pushCardCap, pushCardHeader, pushOrdinaryCard};
+  return {rows, width, baseGutterCols, contentWidth, surfaceColor, hoveredFoldId, inlineTimeline, pushBlank, pushTurnHeader, pushProse, pushMarkdown, pushStageLine, pushFramedLine, pushCardCap, leadCorner, takeLeadCorner, pushCardHeader, pushOrdinaryCard};
 }
 
 function markHover(rows: SceneRow[], start: number, foldId: string, startCol: number, endCol: number) {
@@ -911,8 +922,11 @@ export function appendActorCard(
     /** `frame` is the nested inline timeline frame (depth + 1, with its non-copyable 2-col owner gutter produced by the component). */
     renderBody(frame: FrameWrap, actorColor: string, bodyAction: SceneAction, outer: FrameWrap): void;
     renderQueue?(inlineFrame: FrameWrap): void;
-    /** The last row(s) of the card, folded or open (the `⎿ Done · …` result row of an ended actor card). `headFrame` is the header's frame: the corner hangs from the header, outside the inline timeline's rail. */
+    /** The last row(s) of the card, folded or open (the `⎿ Done · …` result row of a folded ended actor card, the anamnesis corners). `headFrame` is the header's frame: the corner hangs from the header, outside the inline timeline's rail. */
     renderFooter?(headFrame: FrameWrap): void;
+    /** An ended card's result. Folded, `renderFooter` draws the `⎿` corner under the header; open, there is no corner at the bottom: `text` (`Done · 97 tool uses · 16m56s`) replaces the status word in the header's right side
+     *  (error colour when `error`), and `corner` (a failed reason) hangs directly under the header, above the body. */
+    result?: {readonly text: string; readonly error?: boolean; corner?(headFrame: FrameWrap): void};
   },
 ) {
   const roles: ActorStyles = opts.roles ?? cast;
@@ -937,7 +951,8 @@ export function appendActorCard(
   const hostRail = builder.surfaceColor;
   // A card whose owner has no window of its own (Anamnesis) only folds; a double click has nowhere to go.
   const action: SceneAction = opts.foldOnly ? {kind: 'toggle_fold', foldId: opts.id} : {kind: 'actor_summary', foldId: opts.id, owner: opts.owner, ...(opts.activityId ? {value: opts.activityId} : {})};
-  const statusText = shortStatus + (opts.stop ? opts.stop.disabled ? ' · Stopping…' : ' · ■ Stop' : '') + ' ' + (opts.open ? '▾' : '▸');
+  const resultText = opts.open ? opts.result : undefined;
+  const statusText = (resultText?.text ?? shortStatus) + (opts.stop ? opts.stop.disabled ? ' · Stopping…' : ' · ■ Stop' : '') + ' ' + (opts.open ? '▾' : '▸');
   const tagText = opts.tag ? ' · ' + opts.tag : '';
   const live = actorSubtitle(opts.task, opts.subtitle, headFrame.innerWidth - stringWidth(role.symbol + ' ' + role.name) - stringWidth(statusText) - stringWidth(tagText) - 4);
   builder.pushCardHeader(
@@ -951,7 +966,7 @@ export function appendActorCard(
     headFrame,
     hostRail,
     action,
-    statusColor(shortStatus, ownerClr),
+    resultText?.error ? palette.error : statusColor(shortStatus, ownerClr),
     bright ? ownerClr : palette.fg,
     false,
     [...live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
@@ -976,6 +991,7 @@ export function appendActorCard(
     }
   }
   if (opts.open) {
+    resultText?.corner?.(headFrame);
     opts.renderBody(inlineFrame, ownerClr, action, headFrame);
   }
   opts.renderFooter?.(headFrame);
