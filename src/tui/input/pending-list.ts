@@ -1,6 +1,7 @@
-// The area above the composer as pure lines: the Inbox (a titled rule, the window's mailbox rows: held reports and passive informs), a plain rule,
-// the user's own queued messages, and the preview panel that a click on any row opens. Layout, hit regions and scroll windows live here; `App` owns the
-// open preview and what a hit does (`pending-rows.tsx` only draws).
+// The area above the composer as pure lines: the Inbox (a titled rule, the window's mailbox rows: held reports and passive informs), a plain rule and
+// the user's own queued messages. A click on a row unfolds it in place (`▸` folded, `▾` open, the full body under a rail like an actor card); open rows
+// grow the list upward over the timeline, up to a cap, and the list scrolls inside. Layout, hit regions and scroll windows live here; `App` owns which
+// rows are open and what a hit does (`pending-rows.tsx` only draws).
 import stringWidth from 'string-width';
 import type {MailboxItem} from '../../runtime/mailbox.js';
 import type {Activity, Message} from '../../runtime/contracts.js';
@@ -18,8 +19,8 @@ export type PendingEntry =
   | {readonly kind: 'queued'; readonly id: string; readonly time: number; readonly ownerId: string; readonly text: string; readonly restored: boolean}
   | {readonly kind: 'mailbox'; readonly id: string; readonly time: number; readonly item: MailboxItem};
 
-/** `open` is the row's text or `▸` (it opens the preview); the `preview*` controls are the panel's footer buttons. */
-export type PendingControl = 'send' | 'discard' | 'open' | 'sendAll' | 'previewSend' | 'previewDiscard' | 'previewClose';
+/** `open` is the row's text or its arrow (it folds or unfolds the row). */
+export type PendingControl = 'send' | 'discard' | 'open' | 'sendAll';
 /** A clickable x range of a line (screen columns). `id` is the entry id (`sendAll`: the edge). */
 export interface PendingHit {readonly x0: number; readonly x1: number; readonly control: PendingControl; readonly id: string}
 export interface PendingSegment {
@@ -30,7 +31,8 @@ export interface PendingSegment {
   readonly role?: 'rule' | 'title';
 }
 export interface PendingLine {
-  readonly kind: 'edge' | 'row' | 'rule' | 'preview';
+  /** `body`: a line of an open row's full text. */
+  readonly kind: 'edge' | 'row' | 'rule' | 'body';
   /** The entry this line belongs to (`edge` and `rule`: none). */
   readonly entryId?: string;
   readonly segments: readonly PendingSegment[];
@@ -94,6 +96,8 @@ export interface PendingListInput {
   readonly status: string;
   /** Row id to the `N tool uses · elapsed` of a report (`reportSummary`). */
   readonly summaries: ReadonlyMap<string, string>;
+  /** Ids of the open rows (their full text shows under them). */
+  readonly open: ReadonlySet<string>;
 }
 
 const KIND_WIDTH = 7; // `message`
@@ -133,7 +137,7 @@ function inboxRow(entry: Extract<PendingEntry, {kind: 'mailbox'}>, columns: Inbo
   const lead = ' ' + name + '  ', kindText = kind + '  ';
   const plus = item.entries.length > 1 ? '  +' + (item.entries.length - 1) : '';
   const summary = input.summaries.get(entry.id) ?? '';
-  const SEND = 'Send now', ARROW = '▸';
+  const SEND = 'Send now', ARROW = input.open.has(entry.id) ? '▾' : '▸';
   // Controls drop out as the terminal narrows: `Send now` first, then the arrow.
   const rights = [{arrow: true, send: true}, {arrow: true, send: false}, {arrow: false, send: false}];
   const fixed = stringWidth(lead) + stringWidth(kindText) + stringWidth(plus);
@@ -166,11 +170,13 @@ const QUEUED_PREFIX = ' ❯ ';
 function queuedRow(entry: Extract<PendingEntry, {kind: 'queued'}>, input: PendingListInput): PendingLine {
   const {width, roles, hover, windowColor} = input;
   const hovered = (control: PendingControl) => hover?.id === entry.id && hover.control === control;
-  const shift = stringWidth(QUEUED_PREFIX);
+  // `❯ text … ▸ Queued · Send now  ×`: the arrow takes two columns before the controls (dropped in a narrow terminal; the text still unfolds the row).
+  const arrow = width >= 40, shift = stringWidth(QUEUED_PREFIX) + (arrow ? 2 : 0);
   const layout = pendingRowLayout(Math.max(1, width - shift), entry.text, entry.ownerId === input.currentView ? undefined : roles[entry.ownerId]?.name ?? entry.ownerId, entry.restored);
   const segments: PendingSegment[] = [
     {text: QUEUED_PREFIX, color: windowColor, bold: true, control: 'open'},
     {text: layout.left + ' '.repeat(layout.gap), color: hovered('open') ? windowColor : palette.muted, control: 'open'},
+    ...(arrow ? [{text: input.open.has(entry.id) ? '▾ ' : '▸ ', color: hovered('open') ? windowColor : palette.muted, bold: hovered('open'), control: 'open' as const}] : []),
     {text: layout.badge, color: palette.muted},
     ...(layout.send ? [{text: layout.send.text, color: hovered('send') ? windowColor : palette.fg, bold: hovered('send'), underline: hovered('send'), control: 'send' as const}] : []),
     ...(layout.send && layout.discard ? [{text: '  ', color: palette.muted}] : []),
@@ -188,27 +194,35 @@ function queuedRow(entry: Extract<PendingEntry, {kind: 'queued'}>, input: Pendin
 export interface PendingList {
   /** The Inbox rule, pinned above the scrolling lines; absent when the window's mailbox is empty. */
   readonly edge: PendingLine | undefined;
-  /** The inbox rows, a plain rule when both groups exist, then the user's queued rows (each group oldest first). */
+  /** The inbox rows, a plain rule when both groups exist, then the user's queued rows (each group oldest first); an open row's body follows it. */
   readonly lines: readonly PendingLine[];
+  /** Some row is open. */
+  readonly opened: boolean;
 }
 export function pendingList(input: PendingListInput): PendingList {
   const inbox = input.entries.filter((entry): entry is Extract<PendingEntry, {kind: 'mailbox'}> => entry.kind === 'mailbox');
   const queued = input.entries.filter((entry): entry is Extract<PendingEntry, {kind: 'queued'}> => entry.kind === 'queued');
   const nameWidth = Math.min(16, Math.max(0, ...inbox.map(entry => {const style = ownerStyle(entry.item.from, input.roles); return stringWidth((style?.symbol ?? '◇') + ' ' + (style?.name ?? entry.item.from));})));
+  const withBody = (entry: PendingEntry, row: PendingLine): PendingLine[] => input.open.has(entry.id) ? [row, ...entryBody(entry, input)] : [row];
   return {
     edge: inbox.length ? edgeLine(inbox.map(entry => entry.item), input) : undefined,
     lines: [
-      ...inbox.map(entry => inboxRow(entry, {nameWidth}, input)),
+      ...inbox.flatMap(entry => withBody(entry, inboxRow(entry, {nameWidth}, input))),
       ...(inbox.length && queued.length ? [{kind: 'rule' as const, segments: [{text: '─'.repeat(input.width), color: palette.line}], hits: []}] : []),
-      ...queued.map(entry => queuedRow(entry, input)),
+      ...queued.flatMap(entry => withBody(entry, queuedRow(entry, input))),
     ],
+    opened: input.entries.some(entry => input.open.has(entry.id)),
   };
 }
 
-/** How many lines the list takes: the newest three rows of the user's queued messages alone, with an Inbox the rule plus five lines (rows and the plain rule); never more than `room`. */
-export function pendingHeight(list: PendingList, room: number): number {
+/**
+ * How many lines the list takes. Folded: the newest three rows of the user's queued messages alone, with an Inbox the rule plus five lines; this is what the
+ * timeline gives up. With a row open the list grows over the timeline up to `cap` (two thirds of the screen). Never more than `room`.
+ */
+export function pendingHeight(list: PendingList, room: number, cap: number): number {
   const total = list.lines.length + (list.edge ? 1 : 0);
-  return Math.max(0, Math.min(total, PENDING_VISIBLE_MAX + (list.edge ? 3 : 0), room));
+  const folded = Math.min(total, PENDING_VISIBLE_MAX + (list.edge ? 3 : 0));
+  return Math.max(0, Math.min(total, list.opened ? Math.max(folded, cap) : folded, room));
 }
 
 export interface PendingWindow {
@@ -218,118 +232,79 @@ export interface PendingWindow {
   readonly scroll: number;
   readonly maxScroll: number;
 }
-/** The window of `height` lines showing the list `scroll` lines above its bottom; the edge stays pinned. */
-export function pendingWindow(list: PendingList, height: number, scroll: number): PendingWindow {
+/**
+ * The window of `height` lines showing the list `scroll` lines above its bottom; the edge stays pinned. `reveal` (a row just opened) scrolls so that row
+ * heads the window. With `bar` (the list was laid out one column narrower) an overflowing window draws a scroll thumb in the last column.
+ */
+export function pendingWindow(list: PendingList, height: number, scroll: number, options: {reveal?: string | undefined; bar?: boolean} = {}): PendingWindow {
   const room = Math.max(0, height - (list.edge ? 1 : 0));
   const maxScroll = Math.max(0, list.lines.length - room);
-  const used = Math.min(Math.max(0, scroll), maxScroll);
-  const end = list.lines.length - used;
-  return {shown: [...(list.edge && height > 0 ? [list.edge] : []), ...list.lines.slice(Math.max(0, end - room), end)], scroll: used, maxScroll};
+  const head = options.reveal ? list.lines.findIndex(line => line.kind === 'row' && line.entryId === options.reveal) : -1;
+  const wanted = head >= 0 ? list.lines.length - (head + room) : scroll;
+  const used = Math.min(Math.max(0, wanted), maxScroll);
+  const end = list.lines.length - used, start = Math.max(0, end - room);
+  let lines = list.lines.slice(start, end);
+  let edge = list.edge;
+  if (options.bar && maxScroll > 0 && room > 0) {
+    const thumb = Math.max(1, Math.round(room * room / list.lines.length));
+    const top = Math.round((start / maxScroll) * (room - thumb));
+    lines = lines.map((line, index) => ({...line, segments: [...line.segments,
+      index >= top && index < top + thumb ? {text: '┃', color: palette.muted} : {text: ' ', color: palette.muted}]}));
+    edge = edge && {...edge, segments: [...edge.segments, {text: '─', color: edge.segments[0]?.color ?? palette.line, role: 'rule'}]};
+  }
+  return {shown: [...(edge && height > 0 ? [edge] : []), ...lines], scroll: used, maxScroll};
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------- the preview panel
-const TIME = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
-
-export interface PreviewInput {
-  readonly entry: PendingEntry;
-  readonly width: number;
-  /** The most lines the panel may take (half the screen, less what the list needs). */
-  readonly maxHeight: number;
-  /** First body row shown. */
-  readonly scroll: number;
-  readonly roles: ActorStyles;
-  readonly windowColor: string;
-  readonly hover: {readonly id: string; readonly control: PendingControl} | null;
-}
-export interface PendingPreview {
-  readonly lines: readonly PendingLine[];
+export interface PendingLayout {
   readonly height: number;
-  /** The scroll actually used and the most it can be. */
-  readonly scroll: number;
-  readonly maxScroll: number;
-  /** Body rows visible at once. */
-  readonly bodyHeight: number;
+  /** The lines the folded list would take: the timeline yields only these; the rest of `height` covers it. */
+  readonly folded: number;
+  readonly window: PendingWindow;
+}
+/** The list, its height and its window; an overflowing list is laid out one column narrower for the scroll thumb. */
+export function pendingLayout(input: PendingListInput, room: number, cap: number, scroll: number, reveal?: string): PendingLayout {
+  let list = pendingList(input);
+  const height = pendingHeight(list, room, cap);
+  const folded = pendingHeight({...list, opened: false}, room, cap);
+  const bar = list.lines.length + (list.edge ? 1 : 0) > height && input.width > 12;
+  if (bar) list = pendingList({...input, width: input.width - 1});
+  return {height, folded, window: pendingWindow(list, height, scroll, {reveal, bar})};
 }
 
-/** The sender's glyph, name and colour, the kind and the title of an entry: the header words of its preview. */
-function previewHead(entry: PendingEntry, roles: ActorStyles): {who: string; color: string; rest: string} {
-  if (entry.kind === 'queued') return {who: '❯ You', color: palette.fg, rest: ' · queued · ' + (entry.text.split('\n').find(line => line.trim())?.trim() ?? '')};
-  const item = entry.item, style = ownerStyle(item.from, roles);
-  return {who: (style?.symbol ?? '◇') + ' ' + (style?.name ?? names(item.from, roles)), color: ownerColor(item.from, roles), rest: ` · ${item.kind} · ${item.title.replace(/\s+/g, ' ')}`};
-}
+// ---------------------------------------------------------------------------------------------------------------------------------- an open row's body
+const TIME = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+const BODY_LEAD = 3; // ` │ `
 
 /**
- * The panel a click on a row opens: a framed header (`<glyph> <Sender> · <kind> · <title>`), the full Markdown body (several reports of one row in time order under
- * `1/2`, `2/2` headers) scrolled to `scroll`, and a footer with `Send now`, `Discard` (the user's own message only) and `Close`.
+ * The full text of an open row under a rail in the sender's colour: the Markdown body (several reports of one row in time order under `1/2`, `2/2`
+ * labels), each line padded to the width so the list stays opaque over the timeline.
  */
-export function previewPanel(input: PreviewInput): PendingPreview {
-  const {entry, width, roles, windowColor, hover} = input;
-  const hovered = (control: PendingControl) => hover?.id === entry.id && hover.control === control;
-  const inner = Math.max(1, width - 4);
-  const color = entry.kind === 'mailbox' ? ownerColor(entry.item.from, roles) : windowColor;
+function entryBody(entry: PendingEntry, input: PendingListInput): PendingLine[] {
+  const {width, roles} = input;
+  const color = entry.kind === 'mailbox' ? ownerColor(entry.item.from, roles) : input.windowColor;
+  const inner = Math.max(1, width - BODY_LEAD - 1);
   const builder = createBuilder(inner, null, roles, color);
   const frame = {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
   const bodies = entry.kind === 'queued' ? [{time: entry.time, body: entry.text}] : entry.item.entries;
   bodies.forEach((body, index) => {
     if (bodies.length > 1) {
-      if (index) builder.pushFramedLine(`preview:${entry.id}:${index}:gap`, color, [{text: ' ', color: palette.muted}], frame);
-      builder.pushFramedLine(`preview:${entry.id}:${index}:label`, color, [{text: `${index + 1}/${bodies.length}`, color: palette.strong, bold: true}, {text: ' · ' + TIME.format(body.time), color: palette.muted}], frame);
+      if (index) builder.pushFramedLine(`inbox:${entry.id}:${index}:gap`, color, [{text: ' ', color: palette.muted}], frame);
+      builder.pushFramedLine(`inbox:${entry.id}:${index}:label`, color, [{text: `${index + 1}/${bodies.length}`, color: palette.strong, bold: true}, {text: ' · ' + TIME.format(body.time), color: palette.muted}], frame);
     }
-    builder.pushMarkdown(`preview:${entry.id}:${index}`, body.body.trim() || '(empty)', color, frame, color);
+    builder.pushMarkdown(`inbox:${entry.id}:${index}`, body.body.trim() || '(empty)', color, frame, color);
   });
-  const rows = builder.rows;
-  const height = Math.max(3, Math.min(input.maxHeight, rows.length + 2));
-  const bodyHeight = Math.max(1, height - 2);
-  const maxScroll = Math.max(0, rows.length - bodyHeight);
-  const scroll = Math.min(Math.max(0, input.scroll), maxScroll);
-  const border = (text: string, extra: Partial<PendingSegment> = {}): PendingSegment => ({text, color: windowColor, ...extra});
-
-  // Header: `╭─ ⊞ Techne · report · title ─────╮`
-  const head = previewHead(entry, roles);
-  const whoText = clipLine(head.who, Math.max(1, width - 6));
-  const restText = clipLine(head.rest, Math.max(0, width - 6 - stringWidth(whoText)));
-  const headFill = Math.max(0, width - 4 - stringWidth(whoText) - stringWidth(restText) - 1);
-  const header: PendingLine = {kind: 'preview', entryId: entry.id, hits: [], segments: [
-    border('╭─ '), {text: whoText, color: head.color, bold: true}, {text: restText, color: palette.fg}, border(' ' + '─'.repeat(headFill) + '╮'),
-  ]};
-
-  // Body rows between `│ … │`, padded to the inner width.
-  const body = rows.slice(scroll, scroll + bodyHeight).map((row, index): PendingLine => {
-    // The frame's own border stands where the timeline draws its rail: the gutter keeps the content aligned, blank.
-    const rail = row.gutterCols > 0 ? {text: ' '.repeat(Math.min(row.gutterCols, 2)), color: palette.fg} : undefined;
-    const pieces = presentedSegments(row, scroll + index, null, false);
-    const used = (rail ? stringWidth(rail.text) : 0) + pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
-    return {kind: 'preview', entryId: entry.id, hits: [], segments: [
-      border('│ '),
-      ...(rail ? [{text: rail.text, color: rail.color}] : []),
+  return builder.rows.map((row, index): PendingLine => {
+    // The rail stands where the timeline draws its own: the builder's gutter keeps the content aligned, blank.
+    const gutter = row.gutterCols > 0 ? ' '.repeat(Math.min(row.gutterCols, 2)) : '';
+    const pieces = presentedSegments(row, index, null, false);
+    const used = BODY_LEAD + stringWidth(gutter) + pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
+    return {kind: 'body', entryId: entry.id, hits: [], segments: [
+      {text: ' │ ' + gutter, color},
       ...pieces.map((piece): PendingSegment => ({text: piece.text, color: piece.color ?? palette.fg, ...(piece.bg ?? row.bg ? {bg: piece.bg ?? row.bg!} : {}),
         ...(piece.bold ? {bold: true} : {}), ...(piece.italic ? {italic: true} : {}), ...(piece.underline ? {underline: true} : {})})),
-      {text: ' '.repeat(Math.max(0, inner - used)), color: palette.fg},
-      border(' │'),
+      {text: ' '.repeat(Math.max(0, width - used)), color: palette.fg},
     ]};
   });
-
-  // Footer: `╰─ Send now  Discard  Close ───── Esc closes · ↑↓ scroll ─╯`
-  const buttons: Array<{label: string; control: PendingControl}> = [
-    {label: 'Send now', control: 'previewSend'}, ...(entry.kind === 'queued' ? [{label: 'Discard', control: 'previewDiscard' as const}] : []), {label: 'Close', control: 'previewClose'},
-  ];
-  const footerSegments: PendingSegment[] = [border('╰─ ')];
-  const footerHits: PendingHit[] = [];
-  let x = 3;
-  buttons.forEach((button, index) => {
-    if (index) {footerSegments.push({text: '  ', color: palette.muted}); x += 2;}
-    const on = hovered(button.control);
-    footerSegments.push({text: button.label, color: on ? windowColor : palette.fg, bold: true, underline: on, control: button.control});
-    footerHits.push({x0: x, x1: x + stringWidth(button.label), control: button.control, id: entry.id});
-    x += stringWidth(button.label);
-  });
-  const hint = maxScroll > 0 ? 'Esc closes · wheel or ↑↓ scrolls' : 'Esc closes';
-  const hintRoom = width - x - 1 - 3 - 2;
-  const hintText = hintRoom >= stringWidth(hint) ? hint : '';
-  const footFill = Math.max(0, width - x - 2 - (hintText ? stringWidth(hintText) + 3 : 0));
-  footerSegments.push(border(' ' + '─'.repeat(footFill) + (hintText ? ' ' : '')), ...(hintText ? [{text: hintText, color: palette.muted}, border(' ─')] : []), border('╯'));
-  const footer: PendingLine = {kind: 'preview', entryId: entry.id, hits: footerHits, segments: footerSegments};
-  return {lines: [header, ...body, footer], height: body.length + 2, scroll, maxScroll, bodyHeight};
 }
 
 /** The control under screen column `x` of `line`. */

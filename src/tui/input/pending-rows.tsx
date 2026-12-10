@@ -1,4 +1,4 @@
-// The area directly above the composer: the preview panel (when a row is open), the Inbox rule with its rows and the user's queued rows. Lines, hit regions
+// The area directly above the composer: the Inbox rule with its rows (open ones unfolded in place) and the user's queued rows. Lines, hit regions
 // and the scroll window come from `pending-list.ts`; `App` decides what is shown and how tall; this file only draws. The rules fade like the composer's
 // hairlines, and the Inbox title lights up for a moment when the first item arrives (`flash`).
 import {useEffect, useRef, useState} from 'react';

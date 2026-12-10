@@ -7,7 +7,7 @@ import {App, type AppProps} from '../src/tui/app.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import type {MailboxItem, MailboxSource} from '../src/runtime/mailbox.js';
-import {inboxArrived, inboxStatus, pendingEntries, pendingHeight, pendingList, pendingWindow} from '../src/tui/input/pending-list.js';
+import {inboxArrived, inboxStatus, pendingEntries, pendingHeight, pendingLayout, pendingList, pendingWindow} from '../src/tui/input/pending-list.js';
 import {cast} from '../src/actors/ensemble.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
@@ -65,7 +65,7 @@ test('the Inbox rule carries the title and Send all (from two items); inbox rows
     assert.match(f.output.lines[r]!, /^ \S+ Techne\s+report\s+Fix the parser\s+\+1\s+▸\s+Send now$/u);
     assert.match(f.output.lines[m]!, /^ \S+ Kalon\s+message\s+heads up\s+▸\s+Send now$/u);
     assert.doesNotMatch(f.output.lines[r]!, /×/); assert.doesNotMatch(f.output.lines[m]!, /×/);
-    assert.match(f.output.lines[q]!, /^ ❯ my queued message\s+Queued · Send now\s+×$/u, 'the user\'s row keeps its controls');
+    assert.match(f.output.lines[q]!, /^ ❯ my queued message\s+▸ Queued · Send now\s+×$/u, 'the user\'s row keeps its controls');
   } finally {await f.close();}
 });
 
@@ -76,7 +76,7 @@ test('one inbox item has no Send all; Send now and Send all release through the 
     const r = f.row('Techne  ');
     await f.click(f.output.lines[r]!.indexOf('Send now') + 2, r);
     assert.deepEqual(f.mock.sent, [['logox', ['r1', 'r1:1']]], 'Send now releases every report of the merged row');
-    assert.equal(f.row('╭─'), -1, 'Send now does not open the preview');
+    assert.equal(f.row('body of'), -1, 'Send now does not unfold the row');
     f.mock.set([item('r1'), item('m1', {kind: 'message', from: 'kalon', title: 'note'})]); await f.flush();
     const all = f.row('Send all');
     await f.click(f.output.lines[all]!.indexOf('Send all') + 1, all);
@@ -84,84 +84,86 @@ test('one inbox item has no Send all; Send now and Send all release through the 
   } finally {await f.close();}
 });
 
-test('a row click opens the preview panel with the Markdown body; Close and Esc close it; the old inline body is gone', {timeout: 10000}, async () => {
+test('a row click unfolds it in place: ▾, the Markdown body under a rail, folded again by a click or Esc', {timeout: 10000}, async () => {
   const f = await fixture([item('r1', {bodies: ['# Heading\n\n' + bullets(4)]})], 40);
   try {
-    assert.equal(f.row('╭─'), -1);
+    assert.equal(f.row('row 4'), -1);
     await f.click(8, f.row('Techne  '));
-    const top = f.row('╭─ '), bottom = f.row('╰─ ');
-    assert.ok(top >= 0 && bottom > top && /╭─ \S+ Techne · report · Fix the parser ─+╮$/u.test(f.output.lines[top]!), f.output.lines[top]);
-    assert.ok(f.row('Heading') > top && f.row('row 4') > top && f.row('row 4') < bottom, 'the body renders inside the frame');
-    assert.match(f.output.lines[bottom]!, /^╰─ Send now  Close .*Esc closes ─╯$/u);
-    assert.doesNotMatch(f.output.lines[f.row('row 1')]!, /more lines/);
-    const close = f.output.lines[bottom]!.indexOf('Close');
-    await f.click(close + 1, bottom);
-    assert.equal(f.row('╭─ '), -1, 'Close closes');
+    const r = f.row('Techne  ');
+    assert.match(f.output.lines[r]!, /▾\s+Send now$/u, 'the open row points down');
+    assert.ok(f.row('Heading') > r && f.row('row 4') > f.row('Heading'), 'the body unfolds under its row');
+    assert.match(f.output.lines[f.row('row 4')]!, /^ │ /u, 'each body line hangs on a rail');
+    assert.equal(f.row('╭─'), -1, 'no separate panel');
     await f.click(8, f.row('Techne  '));
-    assert.ok(f.row('╭─ ') >= 0);
-    await f.click(8, f.row('Techne  ') ); // the row again toggles it
-    assert.equal(f.row('╭─ '), -1);
+    assert.equal(f.row('row 4'), -1, 'a second click folds it');
+    assert.match(f.output.lines[f.row('Techne  ')]!, /▸\s+Send now$/u);
     await f.click(8, f.row('Techne  '));
     await f.key('\x1b'); await new Promise(resolve => setTimeout(resolve, 80)); await f.flush();
-    assert.equal(f.row('╭─ '), -1, 'Esc closes');
+    assert.equal(f.row('row 4'), -1, 'Esc folds every open row');
   } finally {await f.close();}
 });
 
-test('the preview of a merged row lists each report in time order under 1/2, 2/2; Send now there releases every report and closes it', {timeout: 10000}, async () => {
+test('an open merged row lists each report in time order under 1/2, 2/2; Send now on its row releases every report', {timeout: 10000}, async () => {
   const f = await fixture([item('r1', {bodies: ['first report text', 'second report text']})], 30);
   try {
     await f.click(8, f.row('Techne  '));
     const a = f.row('first report text'), b = f.row('second report text');
-    assert.ok(a > 0 && b > a, 'time order');
+    assert.ok(a > f.row('Techne  ') && b > a, 'time order');
     assert.ok(f.row('1/2 · ') >= 0 && f.row('2/2 · ') >= 0, 'each report is labelled');
-    const bottom = f.row('╰─ ');
-    await f.click(f.output.lines[bottom]!.indexOf('Send now') + 2, bottom);
+    const r = f.row('Techne  ');
+    await f.click(f.output.lines[r]!.indexOf('Send now') + 2, r);
     assert.deepEqual(f.mock.sent, [['logox', ['r1', 'r1:1']]]);
-    assert.equal(f.row('╭─ '), -1, 'the panel closes after sending');
+    f.mock.set([]); await f.flush();
+    assert.equal(f.row('first report text'), -1, 'a sent row leaves with its body');
   } finally {await f.close();}
 });
 
-test('the preview of a queued message offers Send now, Discard and Close', {timeout: 10000}, async () => {
-  const f = await fixture([], 30, ['multi word queued text']);
+test('a queued message unfolds to its full text and keeps Send now and Discard on its row', {timeout: 10000}, async () => {
+  const f = await fixture([], 30, ['first line of the queued text\nsecond line hidden when folded']);
   try {
-    await f.click(6, f.row('multi word queued text'));
-    const bottom = f.row('╰─ ');
-    assert.match(f.output.lines[bottom]!, /^╰─ Send now  Discard  Close /u);
-    assert.match(f.output.lines[f.row('╭─ ')]!, /^╭─ ❯ You · queued · multi word queued text/u);
-    await f.click(f.output.lines[bottom]!.indexOf('Send now') + 1, bottom);
+    assert.equal(f.output.lines.filter(line => line.includes('second line hidden')).length, 1, 'folded: one flattened row');
+    await f.click(6, f.row('first line of the queued text'));
+    const r = f.row('▾ Queued');
+    assert.ok(r >= 0, 'the row points down');
+    assert.ok(f.output.lines.some((line, index) => index > r && /^ │ .*second line hidden when folded/u.test(line)), 'the full text under a rail');
+    await f.click(f.output.lines[r]!.indexOf('Send now') + 1, r);
     assert.equal(f.queuedSent.length, 1);
-    assert.equal(f.row('╭─ '), -1);
   } finally {await f.close();}
 });
 
-test('the preview takes at most half the screen and scrolls with the wheel and the keys (Alt+T opens it from the keyboard)', {timeout: 10000}, async () => {
+test('open rows grow the list to two thirds of the screen at most; it scrolls inside with a thumb, the wheel and the keys; Alt+T folds and unfolds', {timeout: 10000}, async () => {
   const f = await fixture([item('r1', {bodies: [bullets(60, 'line')]})], 24);
   try {
     await f.key('\x1bt');
-    const top = f.row('╭─ '), bottom = f.row('╰─ ');
-    assert.ok(top >= 0, 'Alt+T opens the newest row');
-    assert.ok(bottom - top + 1 <= 12, 'at most half of 24 rows, got ' + (bottom - top + 1));
-    const first = () => f.output.lines.findIndex(line => /line 1 +│/.test(line));
-    assert.ok(first() > top && f.row('line 60') === -1);
-    assert.match(f.output.lines[bottom]!, /wheel or ↑↓ scrolls/);
-    await f.wheel(false, 10, top + 2); await f.wheel(false, 10, top + 2);
-    assert.equal(first(), -1, 'the wheel moved the body down');
-    await f.key('\x1b[A'); await f.key('\x1b[A'); await f.key('\x1b[A'); await f.key('\x1b[A'); await f.key('\x1b[A'); await f.key('\x1b[A');
-    assert.ok(first() > 0, 'the arrow keys scroll it back');
-    await f.key('\x1b[6~'); 
-    assert.ok(first() === -1, 'Page Down scrolls by a page');
+    const edge = f.row('─── Inbox'), composer = f.output.lines.findIndex((line, index) => index > edge && line.startsWith('❯'));
+    assert.ok(edge >= 0 && composer - edge - 1 <= 16, 'at most two thirds of 24 rows, got ' + (composer - edge - 1));
+    assert.ok(f.row('Techne  ') === edge + 1, 'the opened row heads the window');
+    assert.ok(f.output.lines.slice(edge + 1, composer).some(line => line.endsWith('┃')), 'a scroll thumb');
+    const first = () => f.row('line 1 ');
+    assert.ok(first() > edge && f.row('line 60') === -1);
+    await f.wheel(false, 10, edge + 3); await f.wheel(false, 10, edge + 3);
+    assert.equal(first(), -1, 'the wheel moves down the list');
+    for (let i = 0; i < 6; i++) await f.key('\x1b[A');
+    assert.ok(first() > 0, 'the arrow keys scroll back up');
+    await f.key('\x1b[6~');
+    assert.equal(first(), -1, 'Page Down scrolls by a page');
     await f.key('\x1bt');
-    assert.equal(f.row('╭─ '), -1, 'Alt+T closes it again');
+    assert.equal(f.row('line 3'), -1, 'Alt+T folds it again');
   } finally {await f.close();}
 });
 
-test('Enter in the open preview sends its row now', {timeout: 10000}, async () => {
-  const f = await fixture([item('r1')], 30);
+test('the open list covers the timeline: the timeline keeps its place instead of moving up, and follows the end again once folded', {timeout: 10000}, async () => {
+  const f = await fixture([item('r1', {bodies: [bullets(30, 'report')]})], 30);
   try {
-    await f.key('\x1bt');
-    assert.ok(f.row('╭─ ') >= 0);
-    await f.key('\r');
-    assert.deepEqual(f.mock.sent, [['logox', ['r1']]]);
+    f.store.message('s', 'logox', 'assistant', bullets(60, 'timeline'), {activityId: 'run'}); await f.flush();
+    const before = f.output.lines.slice(2, 4).join('\n');
+    assert.ok(f.row('timeline 60') >= 0, 'following the end');
+    await f.click(8, f.row('Techne  '));
+    assert.ok(f.row('report 1 ') >= 0);
+    assert.equal(f.output.lines.slice(2, 4).join('\n'), before, 'the top of the timeline did not move');
+    assert.equal(f.row('timeline 60'), -1, 'its bottom is covered');
+    await f.click(8, f.row('Techne  '));
+    assert.ok(f.row('timeline 60') >= 0, 'folded: the end shows again');
   } finally {await f.close();}
 });
 
@@ -213,10 +215,17 @@ test('the Inbox title lights up when a report arrives in an empty inbox and sett
 
 test('pure layout: the list takes the rule plus up to five lines; the rule stays pinned while the lines scroll', () => {
   const entries = pendingEntries([{id: 'q1', time: 1, ownerId: 'logox', text: 'queued'}], [item('a'), item('b'), item('c'), item('d'), item('e'), item('f')]);
-  const list = pendingList({entries, width: 80, currentView: 'logox', roles: cast, hover: null, windowColor: '#88aaff', status: 'x', summaries: new Map()});
+  const input = {entries, width: 80, currentView: 'logox', roles: cast, hover: null, windowColor: '#88aaff', status: 'x', summaries: new Map<string, string>(), open: new Set<string>()};
+  const list = pendingList(input);
   assert.equal(list.edge?.kind, 'edge'); assert.equal(list.lines.length, 6 + 1 + 1, 'six inbox rows, the plain rule and the queued row');
-  assert.equal(pendingHeight(list, 30), 6, 'the rule plus five lines');
-  assert.equal(pendingHeight(list, 3), 3, 'never more than the room');
+  assert.equal(pendingHeight(list, 30, 20), 6, 'folded: the rule plus five lines');
+  assert.equal(pendingHeight(list, 3, 20), 3, 'never more than the room');
+  const open = pendingList({...input, open: new Set(['a'])});
+  assert.equal(open.lines[1]!.kind, 'body', 'the open row\'s body follows it');
+  assert.equal(pendingHeight(open, 30, 20), Math.min(20, open.lines.length + 1), 'open: up to the cap');
+  const laid = pendingLayout({...input, open: new Set(['a', 'b', 'c', 'd', 'e', 'f'])}, 30, 8, 0, 'c');
+  assert.equal(laid.folded, 6, 'the timeline yields only the folded height');
+  assert.equal(laid.window.shown[1]!.entryId, 'c', 'the row just opened heads the window');
   const window = pendingWindow(list, 6, 2);
   assert.equal(window.shown.length, 6); assert.equal(window.shown[0]!.kind, 'edge'); assert.equal(window.scroll, 2);
   assert.ok(pendingWindow(list, 6, 9999).scroll <= pendingWindow(list, 6, 9999).maxScroll);

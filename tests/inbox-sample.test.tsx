@@ -51,26 +51,26 @@ test('the seeded inbox sample resumes with the plan, the held reports and the qu
       assert.match(lines[edge + 1]!, /Kalon\s+report\s+SVG rig · \d+ tool uses? · \S+\s+\+1\s+▸\s+Send now$/u);
       assert.match(lines[edge + 3]!, /Kalon\s+message\s+Palette decision\s+▸\s+Send now$/u);
       assert.match(lines[edge + 4]!, /^─+$/u);
-      assert.match(lines[edge + 5]!, /^ ❯ When the review is done, also check the page at 800px wide\.\s+Restored · Send\s+×$/u);
+      assert.match(lines[edge + 5]!, /^ ❯ When the review is done, also check the page at 800px wide\.\s+▸ Restored · Send\s+×$/u);
       assert.equal(calls.length, 0);
       const plan = app.plans.plans()[0]!;
       assert.deepEqual(plan.nodes.map(node => [node.id, node.owner, node.status]).map(([id, owner]) => [id, owner]), [['1', 'kalon'], ['2', 'techne'], ['3', 'aletheia']]);
       assert.equal(snapshot.activities.filter(activity => activity.ownerId !== 'logox').length, 4);
       // The real status words come from the restored activities (the queued review dispatch comes back paused).
       assert.equal(inboxStatus({ownerId: 'logox', items: app.mailbox.items('logox'), activities: app.store.getSnapshot().activities, roles: cast}), 'auto-sends when Aletheia finishes');
-      // Open the newest report's preview (the keyboard path) and print what the bottom area looks like.
+      // Unfold the newest row (the keyboard path) and print what the bottom area looks like.
       process.stdout.write('\n----- inbox sample: bottom area -----\n' + lines.slice(Math.max(0, edge - 4)).join('\n') + '\n');
       await act(async () => {input.write('\x1bt');}); await flush();
-      const after = output.lines, top = after.findIndex(line => line.startsWith('╭─ '));
-      assert.ok(top >= 0, 'Alt+T opens a preview');
-      process.stdout.write('----- Alt+T: the preview of the newest row (the queued message) -----\n' + after.slice(top).join('\n') + '\n');
+      const after = output.lines, open = after.findIndex(line => line.includes('▾'));
+      assert.ok(open >= 0, 'Alt+T unfolds the newest row');
+      process.stdout.write('----- Alt+T: the newest row (the queued message) unfolded -----\n' + after.slice(after.findIndex(line => line.startsWith('─── Inbox'))).join('\n') + '\n');
       await act(async () => {input.write('\x1bt');}); await flush();
       const kalonRow = output.lines.findIndex(line => /Kalon\s+report/.test(line));
       await act(async () => {input.write('\x1b[<0;12;' + (kalonRow + 1) + 'M\x1b[<0;12;' + (kalonRow + 1) + 'm');}); await flush();
-      const opened = output.lines, start = opened.findIndex(line => line.startsWith('╭─ '));
-      assert.match(opened[start]!, /^╭─ \S+ Kalon · report · SVG rig ─+╮$/u);
-      assert.ok(opened.some(line => /^│\s+1\/2 · \d\d:\d\d:\d\d\s+│$/.test(line)) && opened.some(line => /^│\s+2\/2 · \d\d:\d\d:\d\d\s+│$/.test(line)), 'the +1 row lists both reports');
-      process.stdout.write('----- click on the Kalon row (report +1): the preview panel -----\n' + opened.slice(start).join('\n') + '\n');
+      const opened = output.lines, start = opened.findIndex(line => line.startsWith('─── Inbox'));
+      assert.match(opened.find(line => /Kalon\s+report/.test(line))!, /▾/u);
+      assert.ok(opened.some(line => /^ │ \s*1\/2 · \d\d:\d\d:\d\d/.test(line)) && opened.some(line => /^ │ \s*2\/2 · \d\d:\d\d:\d\d/.test(line)), 'the +1 row lists both reports');
+      process.stdout.write('----- click on the Kalon row (report +1): unfolded in the Inbox -----\n' + opened.slice(start).join('\n') + '\n');
     } finally {
       await act(async () => {instance?.unmount();}); await instance?.waitUntilExit();
       await app.close();
