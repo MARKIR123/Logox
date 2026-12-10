@@ -96,9 +96,10 @@ export interface PeerBlock {
 }
 
 /**
- * A peer message drawn like a speaker's turn: the sender's glyph and colour on the rail, `Sender · tags · summary`
- * (no recipient: the window it is shown in is the recipient's; a broadcast carries the `broadcast` tag)
- * as the header, then the Markdown body capped at 12 rows with the shared `… N more lines` expander (fold `<id>-more`; the header toggles it too).
+ * A peer message drawn like a speaker's turn (the same anatomy as the person's own message): the sender's glyph and colour on the rail, `Sender · tags · summary`
+ * (no recipient: the window it is shown in is the recipient's; a broadcast carries the `broadcast` tag) as the header, then the Markdown body. A body longer than
+ * its cap (12 rows; a report 3) folds: the header ends in `▸`/`▾` and the whole header row toggles fold `<id>-more`, folded the `… N more lines` row toggles it too;
+ * open there is no `show less` row, and the header pins at the top while the body is read (`foldHead`).
  */
 export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block: PeerBlock): void {
   const roles = block.roles ?? cast;
@@ -119,17 +120,24 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   for (const text of [...block.tags, ...(block.summary ? [clipLine(block.summary.replace(/\s+/g, ' '), Math.max(8, frame.innerWidth - 24))] : [])]) {
     pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text, color: palette.muted});
   }
-  const headerAt = builder.rows.length;
-  builder.pushFramedLine(block.id, color, pieces, headerFrame);
-  const headerEnd = builder.rows.length;
-  if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
-
-  const collapsible = pushPeerBody(builder, {id: block.id, body: block.body, expanded: block.expanded, color, frame, collapsedLines: block.collapsedLines});
-  if (!collapsible) return;
   const foldId = expanderId(block.id), action: SceneAction = {kind: 'toggle_fold', foldId};
-  for (let index = headerAt; index < headerEnd; index++) {
-    const row = builder.rows[index]!, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
-    builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}]});
+  const headerAt = builder.rows.length;
+  // The header, then the body; a body longer than its cap redraws the header with the arrow at its far right, like a card's.
+  const draw = (arrow?: string): {end: number; collapsible: boolean} => {
+    const used = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0), room = headerFrame.innerWidth - used - 1;
+    const line = arrow && room >= 2 ? [...pieces, {text: ' '.repeat(room), color: palette.muted}, {text: arrow, color: palette.muted}] : pieces;
+    builder.pushFramedLine(block.id, color, line, headerFrame);
+    const end = builder.rows.length;
+    if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
+    return {end, collapsible: pushPeerBody(builder, {id: block.id, body: block.body, expanded: block.expanded, color, frame, collapsedLines: block.collapsedLines, less: false})};
+  };
+  if (!draw().collapsible) return;
+  builder.rows.length = headerAt;
+  const {end} = draw(block.expanded ? '▾' : '▸');
+  for (let index = headerAt; index < end; index++) {
+    const row = builder.rows[index]!;
+    builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol: builder.width}, hits: [{startCol: row.gutterCols, endCol: builder.width, action}],
+      ...(block.expanded && index === headerAt ? {foldHead: foldId} : {})});
   }
 }
 
@@ -150,13 +158,14 @@ export function pushSpeakerHeader(builder: ReturnType<typeof createBuilder>, blo
  * The body of a peer message (`pushPeerMessage`) and of an expanded row of the pending list: Markdown capped at `collapsedLines` rows (default 12) with the shared
  * `… N more lines` expander (fold `<id>-more`). Returns whether the body is longer than the cap, so the caller can make its header toggle the fold too.
  */
-export function pushPeerBody(builder: ReturnType<typeof createBuilder>, block: {id: string; body: string; expanded: boolean; color: string; frame: FrameWrap; collapsedLines?: number | undefined}): boolean {
+export function pushPeerBody(builder: ReturnType<typeof createBuilder>, block: {id: string; body: string; expanded: boolean; color: string; frame: FrameWrap; collapsedLines?: number | undefined; less?: boolean}): boolean {
   const cap = block.collapsedLines ?? TOOL_BODY_LINES;
   const bodyAt = builder.rows.length;
   builder.pushMarkdown(block.id + '-body', block.body, block.color, block.frame, block.color);
   const total = builder.rows.length - bodyAt;
   const collapsible = total > cap;
   if (collapsible && !block.expanded) builder.rows.length = bodyAt + cap;
-  if (collapsible) pushExpander(builder, block.id, block.color, block.frame, total - cap, block.expanded ? 'less' : 'lines');
+  // `less: false`: an open body ends without a `show less` row (its header folds it).
+  if (collapsible && (!block.expanded || block.less !== false)) pushExpander(builder, block.id, block.color, block.frame, total - cap, block.expanded ? 'less' : 'lines');
   return collapsible;
 }

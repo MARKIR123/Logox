@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {parsePeerMessage} from '../src/tui/timeline/peer-message.js';
+import {foldStickyIndex} from '../src/tui/timeline/timeline-overlay.js';
 import {cast} from '../src/actors/ensemble.js';
 
 const QUESTION = '[Question for you. Answer with SendMessage type "reply" to techne once you can, and before you finish.]';
@@ -55,7 +56,7 @@ test('a broadcast is addressed to all and tagged; an interrupt says so', () => {
   assert.equal((i.rows().find(row => row.messageId === i.id)!.displayText ?? '').trimEnd(), 'Logox · interrupt · Switch');
 });
 
-test('a long message folds to 12 rows with `… N more lines`; the fold shows it all and `… show less` closes it again', () => {
+test('a long message folds to 12 rows with `… N more lines` and a `▸` header; open it shows it all, ends without `show less`, and the header (`▾`) pins while it is read', () => {
   const lines = Array.from({length: 20}, (_, index) => `line ${index + 1}`).join('\n\n').replace(/\n\n/g, '\n\n');
   const f = window(`[Message from techne]\n${lines}`);
   const folded = f.rows();
@@ -66,9 +67,17 @@ test('a long message folds to 12 rows with `… N more lines`; the fold shows it
   assert.deepEqual(more.action, {kind: 'toggle_fold', foldId: f.id + '-more'});
   const header = folded.find(row => row.messageId === f.id)!;
   assert.deepEqual(header.action, {kind: 'toggle_fold', foldId: f.id + '-more'}, 'the header toggles the fold too');
+  assert.match((header.displayText ?? header.text).trimEnd(), /^Techne\s+▸$/u, 'the arrow sits at the far right');
   const open = f.rows({[f.id + '-more']: true});
   assert.equal(bodyRows(open).length > 12, true);
-  assert.match(plain(open).join('\n'), /… show less/);
+  assert.doesNotMatch(plain(open).join('\n'), /show less|more lines/);
+  const openHeader = open.find(row => row.messageId === f.id)!;
+  assert.match((openHeader.displayText ?? openHeader.text).trimEnd(), /▾$/u);
+  assert.equal((openHeader as {foldHead?: string}).foldHead, f.id + '-more');
+  const at = open.indexOf(openHeader);
+  assert.equal(foldStickyIndex(open, at + 3), at, 'reading the body pins its header');
+  assert.equal(foldStickyIndex(open, at), -1, 'not while the header is in view');
+  assert.equal(foldStickyIndex(open, open.length), -1, 'not once the body is past');
   const hovered = f.rows({}, f.id + '-more');
   assert.ok(hovered.length === folded.length);
 });
@@ -98,4 +107,22 @@ test('a restored message keeps its ledger `[Event …]` line; the parser drops i
   assert.equal(peer.from, 'techne');
   assert.equal(peer.summary, 'Rig contract');
   assert.equal(peer.body, 'The body.');
+});
+
+test('in the Director window a released report stands apart like the person\'s message and Logox says its name again after it', () => {
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'run', ownerId: 'logox', kind: 'director', title: 'run', status: 'running', stage: 'x', detail: ''});
+  store.message('s', 'logox', 'user', 'Build the pelican.', {activityId: 'run', inputKind: 'human'});
+  store.message('s', 'logox', 'assistant', 'Dispatching the team.', {activityId: 'run'});
+  const report = store.message('s', 'logox', 'user', '[Report from kalon · Static art]\n' + Array.from({length: 8}, (_, index) => `art line ${index + 1}`).join('\n\n'),
+    {activityId: 'run', inputKind: 'collaboration', source: 'kalon'});
+  store.message('s', 'logox', 'assistant', 'Kalon is done; checking the frames.', {activityId: 'run'});
+  const text = plain(buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null));
+  const head = text.findIndex(line => line.startsWith(`${cast.kalon!.name} · report · Static art`));
+  assert.ok(head > 0 && text[head - 1] === '', 'a blank row before the report');
+  assert.match(text[head]!, /▸$/u, 'a folded report ends its header in `▸`');
+  const resumed = text.findIndex((line, index) => index > head && line === cast.logox!.name);
+  assert.ok(resumed > head && text[resumed - 1] === '', 'a blank row, then Logox\'s name again');
+  assert.equal(text[resumed + 1], 'Kalon is done; checking the frames.');
+  void report;
 });

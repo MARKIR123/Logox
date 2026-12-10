@@ -1489,7 +1489,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const speaking = (message: Message, draw: () => void): void => {
     if (!speakerDue || speakerDue !== message.ownerId) {draw(); return;}
     const at = builder.rows.length;
-    if (gapBefore(false)) builder.pushBlank(viewColor);
+    // A speaker block always stands apart, like the person's own message.
+    if (blankDue()) builder.pushBlank(viewColor);
     pushSpeakerHeader(builder, {id: message.id + '-speaker', who: message.ownerId, roles});
     const after = builder.rows.length;
     draw();
@@ -1502,6 +1503,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     builder.pushBlank(); // between rounds: no rail, no speaker owns it
     round = {who, id: message.id, firstMessage: message, insertAt: builder.rows.length, since: lastUserTime ?? message.time ?? Date.now(), thinking: [], messages: [], actors: new Map()};
     return round;
+  };
+  /** A blank row is due before a speaker block (an incoming message, a resumed speaker): anything but the start of the timeline, a round or another blank. */
+  const blankDue = (): boolean => {
+    const last = builder.rows.at(-1);
+    const current: Round | null = round;
+    return Boolean(last) && last!.tone !== 'spacer' && !(current && builder.rows.length === current.insertAt);
   };
   /** Blank row between prose and a card; consecutive folded cards and tool rows stack tightly. */
   const gapBefore = (card: boolean): boolean => {
@@ -1689,14 +1696,15 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           const cardId = envelopes.length > 1 ? message.id + ':' + index : message.id;
           const peer = wake ? wakeEnvelope(envelope) : parsePeerMessage(envelope);
           const from = (peer.from ?? message.source ?? 'peer').toLowerCase();
-          if (gapBefore(true)) builder.pushBlank(viewColor);
+          if (blankDue()) builder.pushBlank(viewColor);
           pushPeerMessage(builder, {
             id: cardId, from,
             tags: peerTags(peer, isInterrupt),
             summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles, ...(peer.report ? {collapsedLines: REPORT_COLLAPSED_LINES} : {}),
           });
         });
-        if (!isDirector(view)) speakerDue = view;
+        // Whoever speaks next in this window after the block (the Director too) says so again.
+        speakerDue = isDirector(view) ? DIRECTOR_ID : view;
         continue;
       }
       // A steered message arrived inside a running round: it stays a row of that round instead of closing it.

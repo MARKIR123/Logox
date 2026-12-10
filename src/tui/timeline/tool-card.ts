@@ -296,6 +296,20 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   else if (done || (failed && options.handlesFailure)) view = options.view?.(result);
   const fault = view?.fault && options.faultLabel && view.fault.label === 'Error' ? {...view.fault, label: options.faultLabel} : view?.fault;
   const expanded = context.isOpen?.(expanderId(message.id)) ?? false;
+  // Folded, the result hangs in a corner under the header; open (like an actor card) it moves into the header, `· Error · <reason>`, and any reason line the output does
+  // not already carry opens the body.
+  const opened = Boolean(open && !view?.fixed && fault);
+  let expandedSummary = view?.expandedSummary, body = view?.body;
+  if (opened && fault) {
+    const tone = fault.tone === 'error' ? palette.error : palette.muted, sep: SceneSegment = {text: ' · ', color: palette.muted, separator: true};
+    const lines = fault.lines.map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const base = view?.expandedSummary ?? view?.summary ?? [];
+    expandedSummary = [...base, ...(base.length ? [sep] : []), {text: fault.label, color: tone, bold: true}, ...(lines[0] ? [sep, {text: lines[0], color: tone}] : [])];
+    const source = body?.lines ?? [], at = (width: number): readonly ToolLine[] => typeof source === 'function' ? source(width) : source;
+    const output = at(1000).map(line => line.prose ?? (line.segments ?? []).map(segment => segment.text).join('')).join('\n');
+    const missing = lines.slice(1).filter(line => !output.includes(line)).map((prose): ToolLine => ({prose, color: tone}));
+    if (missing.length) body = {...body, lines: typeof source === 'function' ? (width: number) => [...missing, ...source(width)] : [...missing, ...source]};
+  }
   const stoppable = isCancellableStep(step) && context.stop;
   builder.pushOrdinaryCard({
     id: message.id, ownerId: message.ownerId, kind: 'Tool', title: options.title, bodyLines: [], open: view?.fixed ? false : open, railColor: accent,
@@ -303,15 +317,15 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
       selectionKey: segment.selectionKey ?? message.id + (index ? ':title_' + index : ':title'), selectionOffset: segment.selectionOffset ?? 0}))} : {}),
     ...(view?.markColor ? {markColor: view.markColor} : {}),
     ...(view?.summary?.length ? {summarySegments: view.summary} : {}),
-    ...(view?.expandedSummary !== undefined ? {expandedSummarySegments: view.expandedSummary} : {}),
+    ...(expandedSummary !== undefined ? {expandedSummarySegments: expandedSummary} : {}),
     ...(view?.quietFault ? {faultLabel: ''} : {}),
     ...(view?.fixed ? {fixed: true} : {}),
     ...(step ? {step} : {}),
     ...(stoppable ? {stop: {...stoppable, action: {kind: 'stop_actor', foldId: message.id, owner: message.ownerId}}} : {}),
     ...(frame ? {parentFrame: frame} : {}),
-    ...(fault ? {afterHeader: inner => pushCornerFault(builder, {id: message.id, fault, expanded: context.isOpen?.(faultFoldId(message.id)) ?? false,
+    ...(fault && !opened ? {afterHeader: inner => pushCornerFault(builder, {id: message.id, fault, expanded: context.isOpen?.(faultFoldId(message.id)) ?? false,
       bodyExpanded: context.isOpen?.(expanderId(faultFoldId(message.id))) ?? false, frame: inner})} : {}),
-    renderBody: inner => {if (view?.body) pushToolBody(builder, message.id, accent, inner, view.body, expanded);},
+    renderBody: inner => {if (body) pushToolBody(builder, message.id, accent, inner, body, expanded);},
   });
 }
 
@@ -372,27 +386,32 @@ export const faultFoldId = (id: string): string => id + '-fault';
 
 /**
  * The one place a failure reason is drawn: `  ⎿ Error · <first line>` directly under the row whose result it is. A reason longer than one row (several lines, or clipped at
- * the width) makes the row toggle fold `<id>-fault`; expanded, the row keeps only the label and a corner block under it carries the full reason (12 rows, shared expander).
+ * the width) makes the corner expandable: it ends in `▸`/`▾`, hovers and toggles fold `<id>-fault`; expanded, the row keeps only the label and a corner block under it carries
+ * the full reason (12 rows, shared expander). A corner that cannot expand is plain text: no arrow, no hover. The hover takes `hoverColor`, the hover colour of the row the
+ * corner hangs under (an actor card's is the actor's colour; default the host frame's surface, a tool row's); `Error` keeps its colour and only underlines.
  */
-export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block: {id: string; fault: CornerFault; expanded: boolean; bodyExpanded: boolean; frame?: FrameWrap | undefined}): void {
+export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block: {id: string; fault: CornerFault; expanded: boolean; bodyExpanded: boolean; frame?: FrameWrap | undefined; hoverColor?: string | undefined}): void {
   const f = hostFrame(builder, block.frame), tone = block.fault.tone === 'error' ? palette.error : palette.muted;
   const lines = block.fault.lines.map(line => line.replace(/\s+$/, '')).filter(line => line.trim());
   const headline = (lines[0] ?? '').replace(/\s+/g, ' ').trim(), label = block.fault.label;
-  const room = f.innerWidth - stringWidth(lead()) - stringWidth(label) - 3;
+  const room = f.innerWidth - stringWidth(lead()) - stringWidth(label) - 3 - 3;
   const collapsible = lines.length > 1 || (headline !== '' && stringWidth(headline) > room);
   const expanded = collapsible && block.expanded, foldId = faultFoldId(block.id);
-  const pieces: SceneSegment[] = [{text: label, color: tone, bold: true}];
+  const hovered = collapsible && builder.hoveredFoldId === foldId;
+  const mark = (segment: SceneSegment): SceneSegment => hovered && segment.color === palette.error ? {...segment, underline: true} : segment;
+  const pieces: SceneSegment[] = [mark({text: label, color: tone, bold: true})];
   if (headline && !expanded) {
-    pieces.push({text: ' · ', color: palette.muted, separator: true}, {text: headline, color: tone});
-    if (collapsible && stringWidth(headline) <= room) pieces.push({text: ' …', color: faintColor()});
+    const shown = collapsible && stringWidth(headline) > room ? clipLine(headline, room) : headline;
+    pieces.push({text: ' · ', color: palette.muted, separator: true}, mark({text: shown, color: tone}));
   }
+  if (collapsible) pieces.push({text: '  ' + (expanded ? '▾' : '▸'), color: palette.muted});
   const first = builder.rows.length;
   pushCornerRow(builder, foldId, pieces, f);
   if (collapsible) {
-    const action: SceneAction = {kind: 'toggle_fold', foldId};
+    const action: SceneAction = {kind: 'toggle_fold', foldId}, hoverColor = block.hoverColor ?? f.surfaceColor;
     for (let index = first; index < builder.rows.length; index++) {
       const row = builder.rows[index]!, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
-      builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}], ...(f.surfaceColor ? {hoverColor: f.surfaceColor} : {})});
+      builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}], ...(hoverColor ? {hoverColor} : {})});
     }
   }
   if (expanded) pushToolBody(builder, foldId, f.surfaceColor ?? builder.surfaceColor, indented(f, CORNER_INDENT + 2), {lines: lines.map(prose => ({prose, color: tone}))}, block.bodyExpanded);

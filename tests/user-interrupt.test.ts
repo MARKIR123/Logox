@@ -66,7 +66,9 @@ test('the Shell card shows a user stop as a muted reason with the partial output
   assert.ok(!rowText(folded).includes('Stopped'), 'the title row carries no reason');
   const rows = card.rows();
   const header = rows.find(row => row.messageId === card.id)!;
-  const reason = rows.find(row => row.messageId === card.id + '-fault')!.segments!.find(segment => segment.text === 'Cancelled')!;
+  // Folded, the reason is the corner; open (the default), it is in the header.
+  const reason = card.rows({[card.id]: false}).find(row => row.messageId === card.id + '-fault')!.segments!.find(segment => segment.text === 'Cancelled')!;
+  assert.equal(header.segments!.find(segment => segment.text === 'Cancelled')?.color, palette.muted);
   assert.ok(reason, rowText(header));
   assert.equal(reason.color, palette.muted);
   assert.ok(!header.segments!.some(segment => segment.color === palette.error && segment.text.trim()), 'no error-coloured text in the header');

@@ -67,6 +67,8 @@ export interface SceneRow extends Row {
   readonly hover?: {readonly foldId: string; readonly startCol: number; readonly endCol: number};
   /** Marks the header of a user turn (a human message, or the Director's assignment in an actor window): the sticky header pins the latest one above the viewport. */
   readonly turnStart?: boolean;
+  /** The header of an open chat block (a released report, a peer message) whose body runs on below: while that body is in view and the header is not, the header pins at the top with its `▾` (`timeline/timeline-overlay.ts:stickyIndex`). The value is the block's fold. */
+  readonly foldHead?: string;
   /** A hover fade (`timeline/timeline-overlay.ts`): the plane eases `level` from 0 to 1 while `hover.foldId === id` is hovered and back, and asks `paint` for the row's segments at each level. */
   readonly glow?: {readonly id: string; readonly paint: (level: number) => readonly SceneSegment[]};
   readonly bg?: string;

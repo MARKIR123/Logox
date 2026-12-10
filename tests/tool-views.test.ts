@@ -142,5 +142,6 @@ test('Shell: exit badge colours, `$ command` in the path colour', () => {
   const command = ok.rows().find(row => row.text === '$ git push origin master')!;
   assert.equal(command.segments!.find(segment => segment.text === 'git push origin master')!.color, palette.path);
   const bad = toolFixture('Shell', {command: 'false'}, 'Exit code: 1\n', 'failed');
-  assert.equal(bad.rows().find(row => row.messageId === bad.id + '-fault')!.segments!.find(segment => segment.text === 'Exit 1')!.color, palette.error);
+  assert.equal(bad.rows({[bad.id]: false}).find(row => row.messageId === bad.id + '-fault')!.segments!.find(segment => segment.text === 'Exit 1')!.color, palette.error);
+  assert.equal(bad.rows({[bad.id]: true}).find(row => row.messageId === bad.id)!.segments!.find(segment => segment.text === 'Exit 1')!.color, palette.error, 'open: in the header');
 });

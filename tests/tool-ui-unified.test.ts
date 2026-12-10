@@ -277,7 +277,8 @@ test('AskUserQuestion: a cancelled card says `Stopped` when expanded with the qu
     JSON.stringify({status: 'cancelled', reason: 'Cancelled by user'}), 'failed');
   const all = rows();
   const header = all.find(row => row.messageId === id)!;
-  assert.match(rowText(all.find(row => row.messageId === id + '-fault')!), /⎿ Cancelled/);
+  assert.match(rowText(header), /· Cancelled/, 'open: the result is in the header');
+  assert.equal(all.some(row => row.messageId === id + '-fault'), false);
   assert.equal(header.segments!.find(segment => segment.selectionKey?.endsWith(':icon'))!.color, palette.muted);
   assert.ok(!texts(all).some(row => /^\s+A  /.test(row)));
   assert.ok(texts(all).some(row => row.trim() === 'Q  Which theme?'));
@@ -296,7 +297,7 @@ for (const [name, args, label] of hiddenCases) {
     const ok = toolFixture(name, args, 'fine').rows();
     assert.ok(!ok.some(row => row.messageId.startsWith('c1') || rowText(row).includes(label)), name + ' draws nothing: ' + joined(ok));
     const bad = toolFixture(name, args, 'Unknown actor kalon', 'failed');
-    const rows = bad.rows();
+    const rows = bad.rows({[bad.id]: false});
     const hits = rows.filter(row => rowText(row).includes(label));
     assert.equal(hits.length, 1, joined(rows));
     const row = hits[0]!;

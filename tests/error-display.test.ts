@@ -107,9 +107,9 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
   assert.equal(expanded.filter(r => r.text.includes('keep build cache')).length, 1);
   assert.equal(expanded.filter(r => r.text.includes('Command timed out') || r.text.includes('Timed out after 2m')).length, 1);
   assert.equal(expanded.filter(r => r.text.includes('TS2345: Type mismatch')).length, 1);
-  assert.equal(corner(expanded, editOk), '⎿ Error');
+  assert.equal(corner(expanded, editOk), '⎿ Error ▾');
   assert.ok(expanded.some(r => r.text.includes('No match found for old_string') && r.color === palette.error), 'failed edit error visible even after edit 1 succeeded');
-  assert.equal(corner(expanded, sysId), '⎿ Error');
+  assert.equal(corner(expanded, sysId), '⎿ Error ▾');
   assert.equal(expanded.filter(r => r.text.includes('Model authentication or permission unavailable')).length, 1);
   assert.equal(expanded.filter(r => r.text.includes('HTTP 401 from gateway')).length, 1);
 });

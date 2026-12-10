@@ -74,7 +74,7 @@ export function renderActivity(context: ActorActivityContext): void {
         if (earlier.status === 'failed') {
           const id = earlier.activityId + '-result';
           pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(earlier.detail)}, expanded: context.isOpen?.(faultFoldId(id)) ?? false,
-            bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: inlineFrame});
+            bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: inlineFrame, hoverColor: roleColor});
         }
       }
       renderAttempt(context, context.attempt, inlineFrame, outer);
@@ -84,7 +84,7 @@ export function renderActivity(context: ActorActivityContext): void {
       // Open, the result is in the header (`openResult`); folded, it is the corner right under it. The one place a failure reason is drawn: a long or multi-line reason expands from the corner.
       if (!context.open && activity.status === 'failed') {
         pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)}, expanded: context.isOpen?.(faultFoldId(id)) ?? false,
-          bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame});
+          bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor});
       } else if (!context.open) {
         const parts = resultParts(context);
         if (parts) pushCornerText(builder, id, parts, headFrame);
@@ -92,7 +92,7 @@ export function renderActivity(context: ActorActivityContext): void {
       // A harvest of this actor's work reads as one more result of the card: `⎿ Anamnesis · dream · Saved 2 memories`, expanding to the full text.
       for (const note of context.anamnesis ?? []) {
         pushCornerFault(builder, {id: note.id, fault: {label: 'Anamnesis · ' + note.kind, tone: 'muted', lines: [note.stage, ...note.detail.split('\n')]},
-          expanded: context.isOpen?.(faultFoldId(note.id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(note.id))) ?? false, frame: headFrame});
+          expanded: context.isOpen?.(faultFoldId(note.id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(note.id))) ?? false, frame: headFrame, hoverColor: roleColor});
       }
     },
     ...openResult(),
@@ -106,7 +106,7 @@ export function renderActivity(context: ActorActivityContext): void {
     if (activity.status !== 'failed') return {result: {text: parts.join(' · ')}};
     const id = activity.activityId + '-result';
     return {result: {text: 'Failed', error: true, corner: headFrame => pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)},
-      expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame})}};
+      expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor})}};
   }
   /** One attempt inside the single card: a later attempt starts with its dispatch (rework: the Director's message as chat) or a quiet divider (resumed), then its own content. */
   function renderAttempt(detail: ActorActivityContext, attempt: ActorActivityContext['attempt'], inlineFrame: ToolFrame, outer: ToolFrame): void {

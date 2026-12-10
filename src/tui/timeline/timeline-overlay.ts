@@ -198,6 +198,41 @@ function stickyRow(rows: readonly Row[], head: number, width: number): Row {
   } as SceneRow;
 }
 
+/**
+ * Index of the header of an open chat block (`SceneRow.foldHead`: a released report, a peer message) whose body is still in view at row `start` while the header
+ * itself is above it; else -1. The search stops at the user turn that began the exchange.
+ */
+export function foldStickyIndex(rows: readonly Row[], start: number): number {
+  if (start <= 0) return -1;
+  for (let i = Math.min(start, rows.length) - 1; i >= 0; i--) {
+    const row = rows[i] as SceneRow;
+    if (row.foldHead) {
+      const id = row.messageId;
+      let end = i;
+      while (end + 1 < rows.length && rows[end + 1]!.messageId.startsWith(id)) end++;
+      return end >= start ? i : -1;
+    }
+    if (row.turnStart) return -1;
+  }
+  return -1;
+}
+/** The pinned header of an open block: the header row itself (its `▾` folds the block) on a faint tint of the sender's colour. */
+function foldStickyRow(rows: readonly Row[], head: number, width: number): Row {
+  const header = rows[head] as SceneRow;
+  const tint = header.railColor || palette.user;
+  const bg = mixHex(tint, palette.bg, 0.12);
+  const lead = header.gutterCols > 0 ? [railCell(header)] : [];
+  const body = rowSegments(header).map(segment => ({...segment, bg}));
+  const used = widthOf(lead) + widthOf(body);
+  const segments = merge([...lead.map(segment => ({...segment, bg})), ...body, ...(used < width ? [{text: ' '.repeat(width - used), bg}] : [])]);
+  // A plain row (the header may be a framed row whose fields are computed): its fold action spans the whole width.
+  const action = header.hits?.[0]?.action ?? header.action;
+  return {messageId: header.messageId, line: 0, text: segments.map(segment => segment.text).join(''), railColor: '', gutterCols: 0, softWrap: false, noSelect: true, tone: 'body',
+    segments, ...(header.hoverColor ?? header.railColor ? {hoverColor: header.hoverColor ?? header.railColor} : {}),
+    ...(header.hover ? {hover: {foldId: header.hover.foldId, startCol: 0, endCol: width}} : {}),
+    ...(action ? {action, hits: [{startCol: 0, endCol: width, action}]} : {})} as SceneRow;
+}
+
 // ---------- composing -----------------------------------------------------------------------------------------------------------------
 
 export interface OverlayInput {
@@ -212,11 +247,13 @@ export interface OverlayInput {
 export function overlayView({rows, height, width, anchor, baseline}: OverlayInput): OverlaidView {
   const view = viewport(rows, height, anchor);
   const away = view.start < Math.max(0, rows.length - height);
-  const head = stickyIndex(rows, view.start);
+  // An open block being read pins its own header; otherwise the user message that began the exchange.
+  const fold = foldStickyIndex(rows, view.start);
+  const head = fold >= 0 ? fold : stickyIndex(rows, view.start);
   const box = away ? pillBox(width, height, baseline === undefined ? 0 : unseenCount(rows, baseline)) : undefined;
   if (head < 0 && !box) return {...view, overlay: {}};
   const shown = [...view.rows];
-  if (head >= 0 && height >= 3 && shown.length) shown[0] = stickyRow(rows, head, width);
+  if (head >= 0 && height >= 3 && shown.length) shown[0] = fold >= 0 ? foldStickyRow(rows, fold, width) : stickyRow(rows, head, width);
   if (box && shown.length > box.y) shown.splice(box.y, 1, ...pillRows(box, {...view, rows: shown}));
   return {...view, rows: shown, overlay: {...(head >= 0 && height >= 3 ? {sticky: head} : {}), ...(box ? {pill: box} : {})}};
 }

@@ -39,7 +39,7 @@ test('a multi-line failure expands from its corner (fold `<id>-fault`) and shows
   assert.ok(folded.some(line => /^⎿ Error · Boom happened/.test(line)));
   assert.ok(!folded.some(line => line.includes('second detail line')));
   const open = lines(f.rows({[f.id + '-fault']: true}));
-  assert.ok(open.includes('⎿ Error'), 'expanded: the corner keeps the label only');
+  assert.ok(open.some(line => /^⎿ Error\s+▾$/.test(line)), 'expanded: the corner keeps the label and `▾`');
   for (const part of ['Boom happened', 'second detail line', 'third detail line']) assert.equal(open.filter(line => line.includes(part)).length, 1, part);
   const toggle = f.rows().find(row => rowText(row).includes('⎿'))!;
   assert.ok(toggle.hits?.some(hit => hit.action.kind === 'toggle_fold' && hit.action.foldId === f.id + '-fault'));
@@ -55,10 +55,11 @@ test('a denied call is `⎿ Denied · reason` and a cancelled one `⎿ Cancelled
   assert.notEqual(cornerColor(cancelled.rows()), palette.error);
 });
 
-test('a non-zero Shell exit keeps its output and puts the failure in the corner', () => {
+test('a non-zero Shell exit keeps its output; the failure is in the corner folded and in the header open', () => {
   const f = call('Shell', {command: 'make'}, 'Exit code: 2\nlinker exploded', 'failed', 'error');
+  assert.ok(lines(f.rows({[f.id]: false})).some(line => /^⎿ Error · Exit 2/.test(line)));
   const open = lines(f.rows({[f.id]: true}));
-  assert.ok(open.some(line => /^⎿ Error · Exit 2/.test(line)));
+  assert.ok(open.some(line => /Shell\(make\).* · Error · Exit 2/.test(line)) && !open.some(line => line.startsWith('⎿')));
   assert.ok(open.some(line => line.includes('linker exploded')), 'the output is still the body');
 });
 
