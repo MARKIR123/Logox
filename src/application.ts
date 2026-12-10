@@ -49,6 +49,7 @@ import {Journal} from './store/journal.js';
 import type {SubmitDelivery} from './runtime/delivery.js';
 export type {SubmitDelivery} from './runtime/delivery.js';
 import type {PermissionEngine} from './permissions/engine.js';
+import {permissionJournal} from './permissions/journal.js';
 import {Tools} from './tools/tools.js';
 import {USER_STOP_REASON, killActiveProcess, killActivityProcesses, killBackgroundJobs, listBackgroundJobs} from './tools/process.js';
 import {Prosoche} from './actors/prosoche.js';
@@ -440,6 +441,8 @@ export async function createSessionApplication(options: SessionApplicationOption
     countRequest: context => contexts.meter(context).recordRequest('approval'),
     charge: async (context, amount, model) => {await sessionStatus.configureMeter(context.ownerId); contexts.meter(context).chargeUsage(amount, model, 'approval');},
     changed: () => {if (pages.pageIsOpen()) pages.refreshCurrentPage();},
+    retries: () => config.kernel.max_retries,
+    persist: permissionJournal(join(stateDir, 'sessions')),
   });
   const stopPermissionPolicy = permissions.subscribe(change => {
     // A grant of one session never re-evaluates another session's waits; project/user rules and the mode affect every session.

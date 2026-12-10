@@ -1,5 +1,8 @@
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
+import {setTimeout as delay} from 'node:timers/promises';
+import {ProviderError} from '../providers/http.js';
+import {retryDelay, retryReason} from '../kernel/model-turn.js';
 import type {ActorContext, PermissionAnswer} from '../actors/ensemble.js';
 import type {ModelMessage, ModelTurn, Provider} from '../runtime/messages.js';
 import {PermissionEngine, type PermissionTarget} from './engine.js';
@@ -36,11 +39,17 @@ export interface PermissionRecord {
   readonly owner: string; readonly tool: string; readonly action: string;
   readonly decision: 'allow' | 'deny' | 'paused'; readonly source: 'rule' | 'model' | 'user' | 'failure'; readonly reason: string;
 }
+/** One line of the session's `permissions.jsonl`. */
+export interface PersistedRecord extends PermissionRecord {readonly time: number; readonly target: string}
 export interface GuardOptions {
   reviewer?(): {provider: Provider; model: string};
   countRequest?(context: ActorContext): void;
   charge?(context: ActorContext, usage: ModelTurn['usage'], model: string): Promise<void>;
   changed?(): void;
+  /** Provider retries of one approval request, like model turns (`kernel.max_retries`); default 5. */
+  retries?(): number;
+  /** Receives every record worth diagnosing later (not plain rule allows); the application appends it to the session's `permissions.jsonl`. */
+  persist?(sessionId: string, entry: PersistedRecord): void;
 }
 /** One line naming the operation: its `description` argument when given, plus tool and target. */
 export function approvalLine(target: PermissionTarget, args: Arguments): string {
@@ -87,6 +96,8 @@ export class PermissionGuard {
     const action = (context.via ? context.via.label + ' · ' : '') + target.tool + (target.command ? ' · ' + target.command.trim().split(/\s+/)[0] + ' · #' + digest(target.command).slice(0, 8)
       : target.paths.length ? ' · ' + target.paths[0]!.slice(0, 180) : '');
     this.records.push({owner: context.ownerId, tool: target.tool, action, decision, source, reason});
+    if (!(source === 'rule' && decision === 'allow')) this.options.persist?.(context.sessionId, {time: Date.now(), owner: context.ownerId, tool: target.tool, action,
+      target: (target.command ?? target.paths[0] ?? '').replace(/s+/g, ' ').trim().slice(0, 300), decision, source, reason: reason.slice(0, 600)});
     if (this.records.length > 100) this.records.shift();
     this.options.changed?.();
   }
@@ -118,6 +129,7 @@ export class PermissionGuard {
     catch (error) {
       this.missingUsage++;
       if (reviewSignal.aborted && !context.signal.aborted) throw new Error('timeout');
+      if (error instanceof ProviderError && error.retryable) throw error;
       throw error instanceof Error && /^(timeout|invalid verdict|incomplete turn)/.test(error.message) ? error : new Error('provider error: ' + failureText(error));
     }
     finally {resume?.();}
@@ -148,15 +160,30 @@ export class PermissionGuard {
       let reason = evaluation.reason, source: PermissionRecord['source'] = 'rule';
       if (evaluation.decision === 'review') {
         let verdict: z.infer<typeof verdictSchema> | undefined, failure = 'unknown';
-        for (let attempt = 0; attempt < 2; attempt++) {
+        // Temporary provider failures (HTTP 429/5xx, stream drops, timeouts) back off like model turns, up to `max_retries`; any other failure gets one immediate second try.
+        const limit = this.options.retries?.() ?? 5;
+        for (let attempt = 0, quick = 0;; attempt++) {
           try {verdict = await this.review(context, target, args); break;}
-          catch (error) {context.signal.throwIfAborted(); failure = failureText(error); if (policy !== this.policy(context.sessionId)) break;}
+          catch (error) {
+            context.signal.throwIfAborted();
+            failure = error instanceof ProviderError ? retryReason(error) : failureText(error);
+            if (policy !== this.policy(context.sessionId)) break;
+            const temporary = error instanceof ProviderError ? error.retryable : error instanceof Error && error.message === 'timeout';
+            if (temporary ? attempt >= limit : quick++ >= 1) break;
+            if (temporary) {
+              const resume = context.wait?.('Waiting for approval');
+              try {await delay(retryDelay(error, attempt).ms, undefined, {signal: context.signal});}
+              catch (aborted) {context.signal.throwIfAborted(); throw aborted;}
+              finally {resume?.();}
+              if (policy !== this.policy(context.sessionId)) break;
+            }
+          }
         }
         if (policy !== this.policy(context.sessionId)) continue;
         if (!verdict) {
           this.record(context, target, 'paused', 'failure', 'The approval model could not reach a verdict (' + failure + '); the operation is paused.');
           const outcome = await context.ask({kind: 'question', title: 'Approval failed; action paused', questions: [{id: 'retry', header: 'Approval',
-            question: 'Approval of ' + approvalLine(target, args) + ' failed after one automatic retry (' + failure + '). Retry, or switch permission mode and reassess this operation?', options: [
+            question: 'Approval of ' + approvalLine(target, args) + ' failed after automatic retries (' + failure + '). Retry, or switch permission mode and reassess this operation?', options: [
               {id: 'retry', label: 'Retry', description: 'Ask the current session model again.'},
               {id: 'default', label: 'Switch to default', description: 'Save the mode and re-adjudicate, with human approval if needed.'},
               {id: 'creative', label: 'Switch to creative', description: 'Save the mode and re-adjudicate under the danger-filter rules.'},
