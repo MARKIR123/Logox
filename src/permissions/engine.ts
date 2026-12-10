@@ -6,6 +6,7 @@ import {withFileLock} from '../store/file-lock.js';
 import {StateFile} from '../config/model-preferences.js';
 
 import {shellWords, shellImpact, shellCommands, routineShell} from './shell.js';
+import {readOnlyShell} from './read-only.js';
 import {RUNTIME_WRITE_DANGER, riskyPath} from './paths.js';
 import {isScratchpadPath} from '../kernel/scratchpad.js';
 export {shellWords} from './shell.js';
@@ -81,8 +82,13 @@ export class PermissionEngine {
     // Compatibility for direct engine/Tools users from before sessions were isolated: un-scoped rules stay visible.
     return [...own, ...(this.sessionRules.get('') ?? [])];
   }
-  setScratchpadDir(dir: string, sessionId?: string): void {this.scratchpadDirs.set(this.sessionKey(sessionId), dir);}
-  private scratchpadDir(sessionId?: string): string | undefined {return this.scratchpadDirs.get(this.sessionKey(sessionId));}
+  /** Keyed by the explicit session id whatever session is bound: a new session registers its directory while the engine is still bound to the previous one. */
+  setScratchpadDir(dir: string, sessionId?: string): void {this.scratchpadDirs.set(sessionId ?? this.boundSessionId ?? '', dir);}
+  private scratchpadDir(sessionId?: string): string | undefined {
+    const key = sessionId ?? this.boundSessionId ?? '';
+    // Like `rulesForSession`: a direct user that registered without any session still reaches its un-scoped directory until sessions are isolated.
+    return this.scratchpadDirs.get(key) ?? (this.separateSessionScopes ? undefined : this.scratchpadDirs.get(''));
+  }
   /**
    * `userFile` is the user-global rule file (`~/.logox/user-permissions.json`); without it the user scope is unavailable, so tests never touch the real home.
    * `modeFile` (`~/.logox/permission-mode.json`) remembers the mode the user chose, shared by every project; without it a chosen mode lasts for this engine only.
@@ -333,6 +339,7 @@ export class PermissionEngine {
     if (this.mode === 'auto') {
       // Only genuinely risky work reaches the review model; ordinary development proceeds.
       if (read) return {decision: 'allow', reason: 'auto: read-only access (credentials and repositories are protected separately)'};
+      if (target.command !== undefined && readOnlyShell(target.command) && !this.risky(target, sessionId)) return {decision: 'allow', reason: 'auto: read-only shell command inside the workspace'};
       if (this.risky(target, sessionId)) return {decision: 'review', reason: 'auto: the target is outside the workspace or sensitive; an independent model must assess the actual impact'};
       if (target.effect === 'write') return {decision: 'allow', reason: 'auto: routine file edit inside the project'};
       if (target.command !== undefined && routineShell(target.command)) return {decision: 'allow', reason: 'auto: routine development command inside the project'};
