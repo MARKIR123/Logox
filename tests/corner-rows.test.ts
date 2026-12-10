@@ -205,8 +205,10 @@ test('guard: only a model verdict reaches `autoReviewed`; rule allows and human 
     assert.equal(await guard.authorize(review, {n: 1}, context), true);
     assert.deepEqual(seen, [{decision: 'approved', reason: 'Matches the request.'}]);
     assert.equal(await guard.authorize({tool: 'shell', command: 'git status', paths: [], risky: false}, {}, context), true, 'a rule allow');
-    answer = 'danger';
-    assert.equal(await guard.authorize(review, {n: 2}, context), true, 'the human approved the danger verdict');
+    assert.equal(await guard.authorize({tool: 'shell', command: 'rm -rf src', paths: [], risky: false, effect: 'unknown'}, {}, context), true, 'the human approved a static danger');
     assert.equal(seen.length, 1, 'neither a rule allow nor a human approval is annotated');
+    answer = 'danger';
+    assert.equal(await guard.authorize(review, {n: 2}, context), false, 'the approval model blocked it');
+    assert.deepEqual(seen.at(-1), {decision: 'denied', reason: 'Matches the request.'});
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
