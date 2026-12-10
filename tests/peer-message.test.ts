@@ -126,3 +126,17 @@ test('in the Director window a released report stands apart like the person\'s m
   assert.equal(text[resumed + 1], 'Kalon is done; checking the frames.');
   void report;
 });
+
+test('in the Director window an actor card right after a released report opens with Logox\'s name, never under the report', () => {
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'run', ownerId: 'logox', kind: 'director', title: 'run', status: 'running', stage: 'x', detail: ''});
+  store.message('s', 'logox', 'user', 'Build the pelican.', {activityId: 'run', inputKind: 'human'});
+  store.message('s', 'logox', 'assistant', 'Dispatching the team.', {activityId: 'run'});
+  store.message('s', 'logox', 'user', '[Report from techne · Motion layer]\nThe motion layer is done.', {activityId: 'run', inputKind: 'collaboration', source: 'techne'});
+  store.activities.create({sessionId: 's', activityId: 'al', ownerId: 'aletheia', kind: 'actor', title: 'Review', taskTitle: 'Review', status: 'running', stage: 'x', detail: '', inputKind: 'director', rootActivityId: 'run'});
+  store.message('s', 'aletheia', 'user', 'Review the frames.', {activityId: 'al', inputKind: 'director', source: 'logox'});
+  const text = plain(buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null));
+  const body = text.indexOf('The motion layer is done.'), card = text.findIndex(line => line.includes(cast.aletheia!.name) && line.includes('Review'));
+  assert.ok(body > 0 && card > body, text.join('\n'));
+  assert.deepEqual(text.slice(body + 1, card), ['', cast.logox!.name], 'a blank row and Logox\'s name between the report and the card');
+});

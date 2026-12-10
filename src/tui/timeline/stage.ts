@@ -1621,7 +1621,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       for (const task of tasks) touchRoundActivity(roundTarget, task);
       if (!liveTasks.length) continue;
-      if (gapBefore(true)) builder.pushBlank(viewColor);
+      // A card is the Director's own act: after an incoming block (a released report) it opens with the Director's name again, like its prose and tool rows.
+      if (speakerDue === DIRECTOR_ID) {
+        if (blankDue()) builder.pushBlank(viewColor);
+        pushSpeakerHeader(builder, {id: anchor + '-speaker', who: DIRECTOR_ID, roles});
+        speakerDue = undefined;
+      } else if (gapBefore(true)) builder.pushBlank(viewColor);
       const group = cardGroupOf.get(primary.activityId);
       const afterFailure = (id: string): boolean => {
         const at = group?.attempts.indexOf(id) ?? -1;
