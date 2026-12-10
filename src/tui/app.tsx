@@ -71,7 +71,7 @@ import {createAnswerActions} from './interactions/answer-actions.js';
 import {createMouseHandler, locateActor} from './input/mouse-router.js';
 import {useKeyboard} from './input/keyboard.js';
 import type {ShellContext} from './input/shell-context.js';
-import {QuestionDock} from './interactions/question-dock.js';
+import {QuestionDock, questionDockRows} from './interactions/question-dock.js';
 import {useTeamSidebar} from './panels/use-team-sidebar.js';
 import {projectDelegations} from '../runtime/delegations.js';
 import {TeamStream} from '../runtime/team-events.js';
@@ -483,7 +483,9 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const detailRef = useRef<DOMElement>(null);
   const detailContentHeight = useContentHeight(detailRef);
   const heights = {loginState, loginFolded, surface, screenRows, inputHeight, pendingHeight,
-    hairlineHeight, footerHeight, menuHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest};
+    hairlineHeight, footerHeight, menuHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest,
+    questionRows: questionPanel && response ? (height: number) => questionDockRows(questionPanel, response, width, height) : undefined,
+    requestContentHeight: detailContentHeight};
   const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight: readingHeight} = screenHeights(heights);
   const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
   const theaterEnabled = Boolean(plane) && !demoScene;

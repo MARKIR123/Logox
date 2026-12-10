@@ -41,3 +41,21 @@ test('the first content after an empty history paints at once instead of waiting
   assert.ok(writes.join('').includes('approval'));
   plane.dispose();
 });
+
+test('a short docked question or permission card takes only its rows, so no blank band sits above the composer', async () => {
+  const {screenHeights} = await import('../src/tui/input/screen-heights.js');
+  const {productionQuestionView} = await import('../src/tui/interactions/production-question.js');
+  const base = {loginState: null, loginFolded: false, surface: null, screenRows: 40, inputHeight: 1, pendingHeight: 0, hairlineHeight: 1, footerHeight: 2, menuHeight: 0,
+    demoScene: false, stage: false, activity: undefined, activityContentHeight: 0, expanded: false, inlineRequest: undefined};
+  const interaction = {kind: 'question'} as never;
+  const rows = (height: number) => productionQuestionView({question, position: 1, total: 1, width: 60, height, y: 0, draft: {selected: 0, text: '', error: ''}, cursor: 0}).shown.length;
+  const docked = screenHeights({...base, questionPanel: interaction, request: interaction, questionRows: rows});
+  assert.ok(rows(22) < 22, 'fixture is shorter than the cap');
+  assert.equal(docked.questionHeight, rows(22));
+  assert.equal(docked.timelineHeight, 40 - 4 - rows(22));
+  // A tall question still stops at the cap.
+  assert.equal(screenHeights({...base, questionPanel: interaction, request: interaction, questionRows: () => 99}).questionHeight, 22);
+  // The permission card shrinks to its measured body; before the first measure it takes the ratio.
+  assert.equal(screenHeights({...base, questionPanel: undefined, request: interaction, requestContentHeight: 7}).questionHeight, 7);
+  assert.equal(screenHeights({...base, questionPanel: undefined, request: interaction}).questionHeight, Math.floor(36 * 0.6));
+});

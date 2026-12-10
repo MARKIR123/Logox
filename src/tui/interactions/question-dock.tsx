@@ -4,7 +4,8 @@ import type {Dispatch, SetStateAction} from 'react';
 import {Box} from 'ink';
 import type {Interaction} from '../../runtime/contracts.js';
 import {MouseHost, type MouseSubscriber} from '../terminal/mouse.js';
-import {ProductionQuestionPanel} from './production-question.js';
+import {ProductionQuestionPanel, productionQuestionView} from './production-question.js';
+import type {PanelQuestion} from './question-panel.js';
 import {reduceResponse, type ResponseDraft} from './response-draft.js';
 import {reviewItems} from '../../tools/AskUserQuestionTool/review.js';
 
@@ -25,22 +26,31 @@ export interface QuestionDockProps {
   commit?: (() => void) | undefined;
 }
 
+function dockQuestion(questionPanel: QuestionDockProps['panel'], response: ResponseDraft): PanelQuestion {
+  const item = questionPanel.questions[response.questionIndex]!;
+  return {header: questionPanel.title
+    ? (item.header && item.header !== questionPanel.title ? `${questionPanel.title} · ${item.header}` : questionPanel.title)
+    : item.header,
+    question: item.question,
+    ...(item.detail !== undefined ? {detail: item.detail} : {}),
+    ...(item.link !== undefined ? {link: item.link} : {}),
+    ...(item.options ? {options: item.options.map(option => ({label: option.label, ...(option.description ? {description: option.description} : {})}))} : {}),
+    ...(item.multiSelect !== undefined ? {multiSelect: item.multiSelect} : {}),
+    ...(item.secret !== undefined ? {secret: item.secret} : {}),
+    ...(item.hideCustomInput !== undefined ? {hideCustomInput: item.hideCustomInput} : {})};
+}
+
+/** Rows the dock draws when offered `height`: the layout gives it no more, so a short question sits directly on the composer. */
+export function questionDockRows(questionPanel: QuestionDockProps['panel'], response: ResponseDraft, width: number, height: number): number {
+  return productionQuestionView({question: dockQuestion(questionPanel, response), position: response.questionIndex + 1, total: questionPanel.questions.length,
+    width, height, y: 0, draft: response, cursor: response.editor.cursor,
+    review: response.review ? reviewItems(questionPanel, response.answers) : undefined}).shown.length;
+}
+
 export function QuestionDock({panel: questionPanel, response, height: questionHeight, detailStart, width, y, focused, windowColor, subscribeMouse, setFocus, changeResponse, commit}: QuestionDockProps) {
   return <Box height={questionHeight} flexShrink={0} overflow="hidden" contentOffsetY={detailStart} flexDirection="column">
       <MouseHost subscribe={subscribeMouse} color={windowColor}>
-        <ProductionQuestionPanel question={(() => {
-          const item = questionPanel.questions[response.questionIndex]!;
-          return {header: questionPanel.title
-            ? (item.header && item.header !== questionPanel.title ? `${questionPanel.title} · ${item.header}` : questionPanel.title)
-            : item.header,
-            question: item.question,
-            ...(item.detail !== undefined ? {detail: item.detail} : {}),
-            ...(item.link !== undefined ? {link: item.link} : {}),
-            ...(item.options ? {options: item.options.map(option => ({label: option.label, ...(option.description ? {description: option.description} : {})}))} : {}),
-            ...(item.multiSelect !== undefined ? {multiSelect: item.multiSelect} : {}),
-            ...(item.secret !== undefined ? {secret: item.secret} : {}),
-            ...(item.hideCustomInput !== undefined ? {hideCustomInput: item.hideCustomInput} : {})};
-        })()}
+        <ProductionQuestionPanel question={dockQuestion(questionPanel, response)}
           position={response.questionIndex + 1} total={questionPanel.questions.length}
           width={width} height={questionHeight} y={y}
           review={response.review ? reviewItems(questionPanel, response.answers) : undefined}

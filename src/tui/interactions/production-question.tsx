@@ -13,6 +13,28 @@ export interface ProductionQuestionDraft {
   readonly error: string;
 }
 
+type ViewInput = {readonly question: PanelQuestion; readonly position: number; readonly total: number; readonly width: number; readonly height: number;
+  readonly y: number; readonly draft: ProductionQuestionDraft; readonly cursor: number; readonly review?: readonly ReviewItem[] | undefined};
+
+/** The rows the docked panel draws at `height`; the dock sizes itself to their count so a short question leaves no blank rows. */
+export function productionQuestionView({question, position, total, width, height, y, draft, cursor, review}: ViewInput) {
+  // The planner's closing rule is dropped below, so it plans one row taller: every offered row stays drawable.
+  const plan = height + 1;
+  const multi = question.multiSelect === true;
+  const options = question.options ?? [];
+  const hint = position > 1 ? (multi ? '↑↓ Move · Space Toggle · Enter Submit · ← Back · Tab Input' : options.length ? '↑↓ Select · Enter Submit · ← Back · Tab Input' : 'Enter Submit · ← Back · Esc Back') : multi ? '↑↓ Move · Space Toggle · Enter Submit · Tab Input · Esc Back'
+    : options.length ? '↑↓ Select · Enter Submit · Tab Input · Esc Back' : 'Enter Submit · Esc Back';
+  const view = review ? {...buildReviewRows({items: review, selected: draft.selected, width, height: plan, ...draft.error ? {error: draft.error} : {}}), caret: undefined}
+    : buildQuestionRows({question: {...question, inputLabel: question.secret ? 'Input' : 'My view'},
+    position, total, width, height: plan, y, focus: draft.selected,
+    // A single choice has no check list: its marker follows the selection, so it always agrees with the "Selected:" hint.
+    checked: multi ? draft.checked ?? [] : draft.selected < options.length ? [draft.selected] : [],
+    text: safeText(draft.text), cursor, error: draft.error, hint, foldAction: false});
+  // This panel is docked directly above the composer, whose own top hairline closes it: drop the planner's bottom rule so one line shows.
+  const shown = view.rows.length > 1 ? view.rows.slice(0, -1) : view.rows;
+  return {view, shown};
+}
+
 /** Production view over the existing runtime draft; App remains the keyboard owner. */
 export function ProductionQuestionPanel({question, position, total, width, height, y, draft, cursor, focused,
   review, onSelect, onMove, onFocusInput, onSubmit}: {
@@ -32,18 +54,7 @@ export function ProductionQuestionPanel({question, position, total, width, heigh
   readonly onFocusInput: () => void;
   readonly onSubmit?: (() => void) | undefined;
 }) {
-  const multi = question.multiSelect === true;
-  const options = question.options ?? [];
-  const hint = position > 1 ? (multi ? '↑↓ Move · Space Toggle · Enter Submit · ← Back · Tab Input' : options.length ? '↑↓ Select · Enter Submit · ← Back · Tab Input' : 'Enter Submit · ← Back · Esc Back') : multi ? '↑↓ Move · Space Toggle · Enter Submit · Tab Input · Esc Back'
-    : options.length ? '↑↓ Select · Enter Submit · Tab Input · Esc Back' : 'Enter Submit · Esc Back';
-  const view = review ? {...buildReviewRows({items: review, selected: draft.selected, width, height, ...draft.error ? {error: draft.error} : {}}), caret: undefined}
-    : buildQuestionRows({question: {...question, inputLabel: question.secret ? 'Input' : 'My view'},
-    position, total, width, height, y, focus: draft.selected,
-    // A single choice has no check list: its marker follows the selection, so it always agrees with the "Selected:" hint.
-    checked: multi ? draft.checked ?? [] : draft.selected < options.length ? [draft.selected] : [],
-    text: safeText(draft.text), cursor, error: draft.error, hint, foldAction: false});
-  // This panel is docked directly above the composer, whose own top hairline closes it: drop the planner's bottom rule so one line shows.
-  const shown = view.rows.length > 1 ? view.rows.slice(0, -1) : view.rows;
+  const {view, shown} = productionQuestionView({question, position, total, width, height, y, draft, cursor, review});
   const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
   useMouse(event => {
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + Math.min(height, shown.length)) return;
