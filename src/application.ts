@@ -448,8 +448,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     // A grant of one session never re-evaluates another session's waits; project/user rules and the mode affect every session.
     if (change.scope === 'session' && change.sessionId !== session) return;
     sessionStatus.bumpStatus();
-    for (const request of store.interactions.list()) if (request.status === 'pending' &&
-      (request.kind === 'permission' || request.kind === 'question' && request.title === 'Approval failed; action paused')) {
+    for (const request of store.interactions.list()) if (request.status === 'pending' && request.kind === 'permission') {
       store.interactions.cancel(request.requestId, 'Permissions changed; pending actions will be re-evaluated');
     }
     if (pages.pageIsOpen()) pages.refreshCurrentPage();

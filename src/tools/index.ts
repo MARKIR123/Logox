@@ -895,7 +895,7 @@ export class Tools {
         const args = schemas.AskUserQuestion.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'ask_user', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
         if (!access.allowed) {
-          return {text: permissionDenied(access.note, access.reason), isError: true, disposition: 'denied'};
+          return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
         }
         return executeAskUserQuestion(args, context);
       }
@@ -904,7 +904,7 @@ export class Tools {
         const args = schemas.WebFetch.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'web_fetch', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
         if (!access.allowed) {
-          return {text: permissionDenied(access.note, access.reason), isError: true, disposition: 'denied'};
+          return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
         }
         context.startTool?.();
         const web = this.web.get(context.sessionId), url = webUrl(args.url);
@@ -918,7 +918,7 @@ export class Tools {
         const args = schemas.WebSearch.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'web_search', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
         if (!access.allowed) {
-          return {text: permissionDenied(access.note, access.reason), isError: true, disposition: 'denied'};
+          return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
         }
         const web = this.web.get(context.sessionId);
         context.startTool?.();
@@ -929,7 +929,7 @@ export class Tools {
         const args = schemas.Automa.parse(normalizeAutomaInput(parsed));
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'automa', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
         if (!access.allowed) {
-          return {text: permissionDenied(access.note, access.reason), isError: true, disposition: 'denied'};
+          return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
         }
         context.startTool?.();
         return await this.runAutoma(args, context, automaNotes, call);
@@ -1027,7 +1027,7 @@ export class Tools {
       let policy: string;
       do {
         const verdict = await guard.authorizeDetailed(target, permissionArgs, context);
-        if (!verdict.allowed) return {text: permissionDenied(verdict.note, verdict.reason), isError: true, disposition: 'denied'};
+        if (!verdict.allowed) return {text: permissionDenied(verdict.note, verdict.reason, verdict.advice), isError: true, disposition: 'denied'};
         policy = guard.policy(context.sessionId);
         context.signal.throwIfAborted();
         for (const item of shellPaths) {

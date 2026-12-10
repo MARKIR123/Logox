@@ -33,6 +33,8 @@ export function parseVerdict(text: string): z.infer<typeof verdictSchema> {
   try {return verdictSchema.parse(JSON.parse(json));}
   catch (error) {throw new Error('invalid verdict: ' + (error instanceof z.ZodError ? error.issues.map(issue => issue.path.join('.') + ' ' + issue.message).join('; ') : (error as Error).message));}
 }
+/** Approval denials (blocks, outages, unconfirmable verdicts) after which an actor's next review asks the human instead (openclaude `denialTracking.ts`). */
+const DENIAL_CONSECUTIVE = 3, DENIAL_TOTAL = 20;
 const failureText = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim().slice(0, 160);
 type Arguments = Record<string, z.infer<ReturnType<typeof z.json>>>;
 export interface PermissionRecord {
@@ -51,12 +53,6 @@ export interface GuardOptions {
   /** Receives every record worth diagnosing later (not plain rule allows); the application appends it to the session's `permissions.jsonl`. */
   persist?(sessionId: string, entry: PersistedRecord): void;
 }
-/** One line naming the operation: its `description` argument when given, plus tool and target. */
-export function approvalLine(target: PermissionTarget, args: Arguments): string {
-  const description = typeof args.description === 'string' ? args.description.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
-  const where = (target.command ?? target.paths[0] ?? '').replace(/\s+/g, ' ').trim();
-  return (description ? description + ' · ' : '') + target.tool + (where ? ' · ' + (where.length > 100 ? where.slice(0, 100) + '…' : where) : '');
-}
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -74,6 +70,8 @@ If you cannot reach a valid judgment, do not fabricate an allow verdict.`;
 export class PermissionGuard {
   /** Denied operation fingerprints with the user's note, if any. */
   private readonly denied = new Map<string, string | undefined>();
+  /** Approval denials per session and actor; at the limits the next review goes to the human. */
+  private readonly tallies = new Map<string, {consecutive: number; total: number}>();
   private approvals = 0;
   private asked = 0;
   private readonly records: PermissionRecord[] = [];
@@ -100,6 +98,12 @@ export class PermissionGuard {
       target: (target.command ?? target.paths[0] ?? '').replace(/s+/g, ' ').trim().slice(0, 300), decision, source, reason: reason.slice(0, 600)});
     if (this.records.length > 100) this.records.shift();
     this.options.changed?.();
+  }
+  private settle(context: ActorContext): {consecutive: number; total: number} {
+    const key = context.sessionId + '\0' + context.ownerId;
+    let tally = this.tallies.get(key);
+    if (!tally) this.tallies.set(key, tally = {consecutive: 0, total: 0});
+    return tally;
   }
   private fingerprint(context: ActorContext, target: PermissionTarget, args: Arguments): string {
     const users = this.messages(context).filter(message => message.role === 'user');
@@ -144,11 +148,11 @@ export class PermissionGuard {
   async authorize(target: PermissionTarget, args: Arguments, context: ActorContext): Promise<boolean> {
     return (await this.authorizeDetailed(target, args, context)).allowed;
   }
-  /** Like `authorize`, and also returns the note the user gave when denying, for the model. */
-  async authorizeDetailed(target: PermissionTarget, args: Arguments, context: ActorContext): Promise<{allowed: boolean; note?: string; reason?: string}> {
+  /** Like `authorize`, and also returns the note the user gave when denying and, for an automatic denial, what the actor should do instead. */
+  async authorizeDetailed(target: PermissionTarget, args: Arguments, context: ActorContext): Promise<{allowed: boolean; note?: string; reason?: string; advice?: string}> {
     const key = this.fingerprint(context, target, args);
     let counted = false;
-    const deny = (reason: string, note?: string) => ({allowed: false, reason, ...(note ? {note} : {})});
+    const deny = (reason: string, note?: string, advice?: string) => ({allowed: false, reason, ...(note ? {note} : {}), ...(advice ? {advice} : {})});
     for (;;) {
       context.signal.throwIfAborted();
       let policy = this.policy(context.sessionId);
@@ -180,25 +184,24 @@ export class PermissionGuard {
           }
         }
         if (policy !== this.policy(context.sessionId)) continue;
-        if (!verdict) {
-          this.record(context, target, 'paused', 'failure', 'The approval model could not reach a verdict (' + failure + '); the operation is paused.');
-          const outcome = await context.ask({kind: 'question', title: 'Approval failed; action paused', questions: [{id: 'retry', header: 'Approval',
-            question: 'Approval of ' + approvalLine(target, args) + ' failed after automatic retries (' + failure + '). Retry, or switch permission mode and reassess this operation?', options: [
-              {id: 'retry', label: 'Retry', description: 'Ask the current session model again.'},
-              {id: 'default', label: 'Switch to default', description: 'Save the mode and re-adjudicate, with human approval if needed.'},
-              {id: 'creative', label: 'Switch to creative', description: 'Save the mode and re-adjudicate under the danger-filter rules.'},
-            ]}]});
-          context.signal.throwIfAborted();
-          if (policy !== this.policy(context.sessionId)) continue;
-          if (outcome.status !== 'answered' || outcome.response.kind !== 'question') return deny('The approval model did not return a verdict and the user did not approve a retry.');
-          const answer = outcome.response.answers.retry;
-          if (answer?.type !== 'option') return deny('No approval option was selected.');
-          if (answer.optionId === 'default' || answer.optionId === 'creative') await this.engine.setMode(answer.optionId);
-          else if (answer.optionId !== 'retry') return deny('The requested approval option is no longer available.');
-          continue;
+        if (verdict?.decision === 'allow') {
+          this.settle(context).consecutive = 0;
+          this.record(context, target, 'allow', 'model', verdict.reason); context.autoReviewed?.({decision: 'approved', reason: verdict.reason}); return {allowed: true};
         }
-        reason = verdict.reason; source = 'model';
-        if (verdict.decision === 'allow') {this.record(context, target, 'allow', source, reason); context.autoReviewed?.({decision: 'approved', reason}); return {allowed: true};}
+        // A block, an unreachable service and an unconfirmable verdict all fail closed; the human only hears of it once the actor's denial limits are reached.
+        const unconfirmed = /^(invalid verdict|incomplete turn)/.test(failure);
+        source = verdict ? 'model' : 'failure';
+        reason = verdict ? verdict.reason : unconfirmed ? 'The approval could not be confirmed (' + failure + ').' : 'The approval service is temporarily unavailable (' + failure + ').';
+        const tally = this.settle(context);
+        if (tally.consecutive < DENIAL_CONSECUTIVE && tally.total < DENIAL_TOTAL) {
+          tally.consecutive++; tally.total++;
+          this.record(context, target, 'deny', source, reason); context.autoReviewed?.({decision: 'denied', reason});
+          return deny(verdict ? 'Blocked by the approval model: ' + reason : reason + ' The action was not run.', undefined, verdict
+            ? 'Do not retry it unchanged. Choose a safer way to reach the goal; if it is truly required, ask the user with AskUserQuestion and explain why.'
+            : 'You may retry later or take another approach.');
+        }
+        this.record(context, target, 'paused', source, 'Approval denial limit reached (' + tally.consecutive + ' in a row, ' + tally.total + ' in total); asking the user. ' + reason);
+        reason = (verdict ? 'The approval model blocked this: ' : '') + reason + ' (' + tally.consecutive + ' automatic denials in a row, ' + tally.total + ' in total)';
       }
       const suggestion = suggestRule(target, this.engine.dangerOf(target));
       const prompt = {kind: 'permission' as const, title: (context.via ? context.via.label + ': allow ' : 'Allow ') + target.tool + '?', tool: target.tool, arguments: args, reason,
@@ -222,6 +225,7 @@ export class PermissionGuard {
         this.denied.set(key, note); if (this.denied.size > 1000) this.denied.delete(this.denied.keys().next().value!);
         this.record(context, target, 'deny', 'user', 'User denied: ' + reason + (note ? ' · "' + note + '"' : '')); return deny('The approval request was denied.', note);
       }
+      if (evaluation.decision === 'review') this.settle(context).consecutive = 0;
       this.record(context, target, 'allow', 'user', (granted ? 'Allowed' : 'Allowed once') + ': ' + reason + granted); return {allowed: true};
     }
   }

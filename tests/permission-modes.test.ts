@@ -80,17 +80,18 @@ test('真实Tools：auto静态快路零模型调用，不确定Shell独立审批
   } finally {await f.cleanup();}
 });
 
-test('auto模型危险结论请求人工；拒绝去重与参数顺序无关，用户改变授权后可再次判断', async () => {
-  const f = await fixture(); let reviews = 0;
+test('auto模型危险结论直接拒绝且不询问人工；拒绝不去重，每次重新审批', async () => {
+  const f = await fixture(); let reviews = 0, verdictNow: 'allow' | 'danger' = 'danger';
   try {
-    const guard = new PermissionGuard(f.engine, {reviewer: () => ({model: 'session', provider: {respond: async () => {reviews++; return turn('danger');}}})});
+    const guard = new PermissionGuard(f.engine, {reviewer: () => ({model: 'session', provider: {respond: async () => {reviews++; return turn(verdictNow);}}})});
     const target = {tool: 'mcp:server:deploy', paths: [], risky: false};
-    assert.equal(await guard.authorize(target, {region: 'a', project: 'b'}, f.context), false);
+    const first = await guard.authorizeDetailed(target, {region: 'a', project: 'b'}, f.context);
+    assert.equal(first.allowed, false); assert.match(first.reason!, /Blocked by the approval model/); assert.match(first.advice!, /AskUserQuestion/);
     assert.equal(await guard.authorize(target, {project: 'b', region: 'a'}, f.context), false);
-    assert.equal(reviews, 1); assert.equal(f.requests.length, 1);
-    f.messages.push({role: 'user', text: '现在明确批准上述目标'});
-    assert.equal(await guard.authorize(target, {region: 'a', project: 'b'}, {...f.context, permission: async () => true}), true);
-    assert.equal(reviews, 2); assert.equal(f.engine.snapshot().length, 0);
+    assert.equal(reviews, 2); assert.equal(f.requests.length, 0);
+    verdictNow = 'allow';
+    assert.equal(await guard.authorize(target, {region: 'a', project: 'b'}, f.context), true);
+    assert.equal(reviews, 3); assert.equal(f.engine.snapshot().length, 0); assert.equal(f.requests.length, 0);
   } finally {await f.cleanup();}
 });
 
@@ -119,17 +120,15 @@ test('恢复后的未配对工具内容不能混入审批用户授权，保留�
   } finally {await f.cleanup();}
 });
 
-test('审批错误只自动重试一次，暂停入口切creative后重新裁决并持久保存', async () => {
+test('审批错误只自动重试一次，然后拒绝而不询问，模式不变', async () => {
   const f = await fixture(); let reviews = 0, questions = 0;
   try {
     const guard = new PermissionGuard(f.engine, {reviewer: () => ({model: 'session', provider: {respond: async () => {reviews++; throw new Error('offline');}}})});
-    const context: ActorContext = {...f.context, ask: async () => {questions++; return {status: 'answered', response: {
-      kind: 'question', sessionId: 'session', activityId: 'task', ownerId: 'logox', requestId: 'r', answers: {retry: {type: 'option', optionId: 'creative'}},
-    }};}};
-    assert.equal(await guard.authorize({tool: 'unknown', paths: [], risky: false}, {}, context), true);
-    assert.equal(reviews, 2); assert.equal(questions, 1); assert.equal(f.engine.mode, 'creative');
-    assert.equal(guard.snapshot()[0]?.decision, 'paused');
-    const restored = new PermissionEngine(f.cwd, 'default', undefined, undefined, f.modeFile); await restored.load(); assert.equal(restored.mode, 'creative');
+    const context: ActorContext = {...f.context, ask: async () => {questions++; return {status: 'cancelled', reason: 'unused'};}};
+    const result = await guard.authorizeDetailed({tool: 'unknown', paths: [], risky: false}, {}, context);
+    assert.equal(result.allowed, false); assert.match(result.reason!, /temporarily unavailable.*offline/);
+    assert.equal(reviews, 2); assert.equal(questions, 0); assert.equal(f.engine.mode, 'auto');
+    assert.deepEqual(guard.snapshot().map(record => [record.decision, record.source]), [['deny', 'failure']]);
   } finally {await f.cleanup();}
 });
 
@@ -238,7 +237,7 @@ test('正式角色入口：dispatch/read/craft统一遵守deny，不排队、不
   } finally {await app.close(); await f.cleanup();}
 });
 
-test('审批等待中切creative释放旧请求并重新执行；真实应用模型故障暂停可切模式恢复', async () => {
+test('审批等待中切creative释放旧请求并重新执行；auto下真实应用的模型故障直接拒绝，不产生人工询问', async () => {
   for (const mode of ['default', 'auto'] as const) {
     const f = await fixture(mode), config = await loadConfig(f.cwd, {permissions: {mode: 'default'}, provider: {name: 'local', model: 'main'},
       providers: {local: {base_url: 'http://127.0.0.1:7777/v1'}}, models: {'local/main': {context_window: 131072}}}, {}, f.cwd, f.cwd);
@@ -251,14 +250,21 @@ test('审批等待中切creative释放旧请求并重新执行；真实应用模
     }}, resourceOptions: {home: f.cwd, boundary: f.cwd}, statusbarPath: join(f.cwd, 'statusbar.json')});
     try {
       await app.submit('写测试文件');
+      if (mode === 'auto') {
+        await waitForSnapshot(app.store, snapshot => snapshot.activities.some(activity => activity.ownerId === 'logox' && activity.status === 'completed'));
+        assert.equal(reviews, 2); assert.equal(app.store.interactions.list().length, 0);
+        const denied = (await app.journal.load(app.sessionId, 'logox')).find(entry => entry.message?.role === 'tool' && entry.message.isError);
+        assert.match(denied?.text ?? '', /approval service is temporarily unavailable.*not run/);
+        await assert.rejects(readFile(outside, 'utf8'));
+        continue;
+      }
       await waitForSnapshot(app.store, snapshot => snapshot.interactions.some(request => request.status === 'pending'));
       const pending = app.store.interactions.list().find(request => request.status === 'pending')!;
-      assert.equal(pending.kind, mode === 'default' ? 'permission' : 'question');
-      assert.equal(reviews, mode === 'auto' ? 2 : 0);
+      assert.equal(pending.kind, 'permission'); assert.equal(reviews, 0);
       await app.submit('/permissions mode creative');
       await waitForSnapshot(app.store, snapshot => snapshot.activities.some(activity => activity.ownerId === 'logox' && activity.status === 'completed'));
       assert.equal(app.store.interactions.list().find(request => request.requestId === pending.requestId)?.status, 'cancelled');
-      assert.equal(await readFile(mode === 'auto' ? outside : join(f.cwd, 'result.txt'), 'utf8'), 'once');
+      assert.equal(await readFile(join(f.cwd, 'result.txt'), 'utf8'), 'once');
     } finally {await app.close(); await rm(outside, {force: true}); await f.cleanup();}
   }
 });

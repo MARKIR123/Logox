@@ -2,8 +2,9 @@ import type {ZodIssue} from 'zod';
 import {SHELL_JOB_WAIT_INVALID} from './ShellJobTool/prompt.js';
 
 export const PERMISSION_DENIED = 'Operation denied. Leave this action stopped. Use an approved alternative, or explain the blocked action to the user if it is required.';
-export const permissionDenied = (note?: string, reason?: string): string =>
-  (reason ? 'Operation denied. ' + reason + ' Leave this action stopped. Use an approved alternative or explain the blocked action to the user.' : PERMISSION_DENIED) +
+/** `advice` (an automatic approval denial) replaces the generic "leave it stopped" tail with what to do instead. */
+export const permissionDenied = (note?: string, reason?: string, advice?: string): string =>
+  (reason ? 'Operation denied. ' + reason + ' ' + (advice ?? 'Leave this action stopped. Use an approved alternative or explain the blocked action to the user.') : PERMISSION_DENIED) +
   (note ? ' The user said why: ' + JSON.stringify(note) : '');
 
 export const invalidToolJson = (name: string): string => `Invalid JSON in tool arguments for ${name}. Send one complete JSON object with double-quoted keys and no trailing comma.`;

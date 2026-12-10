@@ -38,25 +38,23 @@ test('fenced and prose-wrapped verdicts allow the operation', async () => {
   }
 });
 
-test('the failure dialog names the operation and the last failure, and the record keeps the reason', async () => {
+test('an unusable verdict is denied without asking: the reason names the failure and the record keeps it', async () => {
   const questions: string[] = [];
   const f = await fixture(async () => reply('I cannot decide'), questions);
   try {
     const target = {tool: 'Shell', command: 'rm -rf build && npm run build', paths: [], risky: false};
-    assert.equal(await f.guard.authorize(target, {command: target.command, description: 'Rebuild the project from scratch'}, f.context), false);
-    assert.match(questions[0]!, /Rebuild the project from scratch · Shell · rm -rf build/);
-    assert.match(questions[0]!, /invalid verdict: no JSON object/);
+    const result = await f.guard.authorizeDetailed(target, {command: target.command, description: 'Rebuild the project from scratch'}, f.context);
+    assert.equal(result.allowed, false); assert.match(result.reason!, /could not be confirmed.*invalid verdict: no JSON object/);
     const record = f.guard.snapshot().at(-1)!;
-    assert.equal(record.decision, 'paused'); assert.match(record.reason, /invalid verdict/);
+    assert.equal(record.decision, 'deny'); assert.equal(record.source, 'failure'); assert.match(record.reason, /invalid verdict/);
   } finally {await f.cleanup();}
   const failing = await fixture(async () => {throw new Error('offline');}, questions);
   try {
-    await failing.guard.authorize({tool: 'unknown', paths: [], risky: false}, {}, failing.context);
-    assert.match(questions.at(-1)!, /provider error: offline/);
+    assert.match((await failing.guard.authorizeDetailed({tool: 'unknown', paths: [], risky: false}, {}, failing.context)).reason!, /provider error: offline/);
   } finally {await failing.cleanup();}
   const incomplete = await fixture(async () => ({...reply('{}'), stop: 'length'}), questions);
   try {
-    await incomplete.guard.authorize({tool: 'unknown', paths: [], risky: false}, {}, incomplete.context);
-    assert.match(questions.at(-1)!, /incomplete turn/);
+    assert.match((await incomplete.guard.authorizeDetailed({tool: 'unknown', paths: [], risky: false}, {}, incomplete.context)).reason!, /incomplete turn/);
   } finally {await incomplete.cleanup();}
+  assert.deepEqual(questions, []);
 });

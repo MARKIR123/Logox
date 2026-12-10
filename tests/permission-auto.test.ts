@@ -85,14 +85,17 @@ test('auto allows positively recognised read-only shell commands and keeps every
 const verdict = (decision: 'allow' | 'danger'): ModelTurn => ({stop: 'complete', message: {role: 'assistant', text: JSON.stringify({decision, reason: 'checked'})}, usage: {input: 1, output: 1}});
 const unavailable = (status = 503) => new ProviderError('HTTP ' + status, true, 'temporary', {status} as never);
 async function guarded(respond: () => Promise<ModelTurn>, signal = new AbortController().signal, retries = 3) {
-  const cwd = await sandbox(), questions: string[] = [], waits: string[] = [], records: PersistedRecord[] = [];
+  const cwd = await sandbox(), questions: string[] = [], waits: string[] = [], records: PersistedRecord[] = [], asked: string[] = [], annotations: unknown[] = [];
+  const state = {human: 'deny' as 'deny' | 'allow_once'};
   const engine = new PermissionEngine(cwd, 'auto', undefined, undefined, join(cwd, 'mode.json'));
   const guard = new PermissionGuard(engine, {reviewer: () => ({model: 'm', provider: {respond} as never}), retries: () => retries, persist: (_session, entry) => {records.push(entry);}});
   const context: ActorContext = {sessionId: 's', activityId: 'a', ownerId: 'logox', history: [], signal, reviewMessages: () => [{role: 'user', text: 'do it'}],
     say() {}, report() {}, record: async () => {}, permission: async () => false,
+    askPermission: async request => {asked.push(request.kind === 'permission' ? request.reason : ''); return {decision: state.human};},
+    autoReviewed: verdict => {annotations.push(verdict);},
     wait: reason => {waits.push(reason); return () => {waits.push('resumed');};},
     ask: async request => {questions.push(request.kind === 'question' ? request.questions[0]!.question : ''); return {status: 'cancelled', reason: 'fixture'};}};
-  return {guard, context, questions, waits, records, cleanup: () => rm(cwd, {recursive: true, force: true})};
+  return {guard, context, questions, waits, records, asked, annotations, cwd, get human() {return state.human;}, set human(value: 'deny' | 'allow_once') {state.human = value;}, cleanup: () => rm(cwd, {recursive: true, force: true})};
 }
 const reviewed: PermissionTarget = {tool: 'unknown', paths: [], risky: false};
 
@@ -107,19 +110,84 @@ test('retryable approval failures back off and succeed without asking the user',
   } finally {await f.cleanup();}
 });
 
-test('exhausted approval retries pause and ask; an invalid verdict asks after one quick retry', async () => {
+test('exhausted approval retries fail closed without asking; an invalid verdict is denied after one quick retry', async () => {
   let calls = 0;
   const f = await guarded(async () => {calls++; throw unavailable(429);}, undefined, 1);
   try {
-    assert.equal(await f.guard.authorize(reviewed, {}, f.context), false);
-    assert.equal(calls, 2); assert.equal(f.questions.length, 1); assert.match(f.questions[0]!, /HTTP 429/);
+    const result = await f.guard.authorizeDetailed(reviewed, {}, f.context);
+    assert.equal(result.allowed, false); assert.match(result.reason!, /temporarily unavailable.*HTTP 429/); assert.match(result.advice!, /retry later/);
+    assert.equal(calls, 2); assert.deepEqual(f.questions, []); assert.deepEqual(f.asked, []);
+    assert.deepEqual(f.records.map(record => [record.decision, record.source]), [['deny', 'failure']]);
   } finally {await f.cleanup();}
   let invalid = 0;
   const g = await guarded(async () => {invalid++; return {...verdict('allow'), message: {role: 'assistant' as const, text: 'no idea'}};});
   try {
-    assert.equal(await g.guard.authorize(reviewed, {}, g.context), false);
-    assert.equal(invalid, 2); assert.equal(g.questions.length, 1);
+    const result = await g.guard.authorizeDetailed(reviewed, {}, g.context);
+    assert.equal(result.allowed, false); assert.match(result.reason!, /could not be confirmed/);
+    assert.equal(invalid, 2); assert.deepEqual(g.questions, []); assert.deepEqual(g.asked, []);
   } finally {await g.cleanup();}
+});
+
+test('a danger verdict is denied to the actor with guidance and no question', async () => {
+  const f = await guarded(async () => verdict('danger'));
+  try {
+    const result = await f.guard.authorizeDetailed(reviewed, {}, f.context);
+    assert.equal(result.allowed, false); assert.match(result.reason!, /^Blocked by the approval model: checked/); assert.match(result.advice!, /AskUserQuestion/);
+    assert.deepEqual(f.asked, []); assert.deepEqual(f.annotations, [{decision: 'denied', reason: 'checked'}]);
+    assert.deepEqual(f.records.map(record => [record.decision, record.source]), [['deny', 'model']]);
+  } finally {await f.cleanup();}
+});
+
+test('three consecutive denials send the next review to the human; an allow resets the run; twenty in total send every later review', async () => {
+  let answer: 'danger' | 'allow' = 'danger';
+  const f = await guarded(async () => verdict(answer));
+  try {
+    for (let i = 0; i < 3; i++) assert.equal(await f.guard.authorize(reviewed, {n: i}, f.context), false);
+    assert.deepEqual(f.asked, []);
+    assert.equal(await f.guard.authorize(reviewed, {n: 3}, f.context), false);
+    assert.equal(f.asked.length, 1); assert.match(f.asked[0]!, /approval model blocked this: checked/);
+    f.human = 'allow_once';
+    assert.equal(await f.guard.authorize(reviewed, {n: 4}, f.context), true);
+    for (let i = 0; i < 3; i++) assert.equal(await f.guard.authorize(reviewed, {n: 5 + i}, f.context), false);
+    assert.equal(f.asked.length, 2);
+    answer = 'allow'; assert.equal(await f.guard.authorize(reviewed, {n: 9}, f.context), true); answer = 'danger';
+    for (let i = 0; i < 2; i++) assert.equal(await f.guard.authorize(reviewed, {n: 10 + i}, f.context), false);
+    assert.equal(f.asked.length, 2);
+    // 3 + 3 + 2 = 8 denials so far; alternate with allows so the run never reaches 3 while the total reaches 20.
+    for (let i = 0; i < 12; i++) {
+      answer = 'danger'; assert.equal(await f.guard.authorize(reviewed, {n: 100 + i}, f.context), false);
+      answer = 'allow'; assert.equal(await f.guard.authorize(reviewed, {n: 200 + i}, f.context), true);
+    }
+    assert.equal(f.asked.length, 2);
+    answer = 'danger'; f.human = 'deny';
+    assert.equal(await f.guard.authorize(reviewed, {n: 300}, f.context), false);
+    assert.equal(f.asked.length, 3);
+    assert.ok(f.records.some(record => record.decision === 'paused' && /denial limit reached/.test(record.reason)));
+  } finally {await f.cleanup();}
+});
+
+test('human denials do not count toward the limits; a fallback nobody can answer is a denial', async () => {
+  const f = await guarded(async () => verdict('danger'));
+  try {
+    f.human = 'deny';
+    for (let i = 0; i < 6; i++) await f.guard.authorize(reviewed, {n: i}, f.context);
+    assert.equal(f.asked.length, 3);
+  } finally {await f.cleanup();}
+  const g = await guarded(async () => verdict('danger'));
+  try {
+    const {askPermission: _asked, ...bare} = g.context, headless: ActorContext = {...bare, permission: async () => false};
+    for (let i = 0; i < 4; i++) assert.equal(await g.guard.authorize(reviewed, {n: i}, headless), false);
+    assert.deepEqual(g.questions, []);
+  } finally {await g.cleanup();}
+});
+
+test('static dangers still ask the human directly', async () => {
+  const f = await guarded(async () => verdict('allow'));
+  try {
+    f.human = 'allow_once';
+    assert.equal(await f.guard.authorize({tool: 'shell', effect: 'unknown', command: 'rm -rf src', paths: [], risky: false}, {}, f.context), true);
+    assert.equal(f.asked.length, 1);
+  } finally {await f.cleanup();}
 });
 
 test('aborting during the approval backoff stops promptly', async () => {
