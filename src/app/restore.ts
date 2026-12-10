@@ -212,6 +212,8 @@ export async function replaySession(deps: ReplayDeps) {
   });
   const heldBefore = await journal.loadHeld(session).catch(() => {notice('Held messages could not be restored.', 'command_error'); return [];});
   for (const task of plan.held) store.addPending({sessionId: session, ownerId: task.ownerId, windowId: task.source === 'direct' ? DIRECTOR_ID : task.source, text: task.prompt, time: task.time, restored: true});
+  // The replayed activities now say which roots still have open work: release the held reports of the others (the restart wakes nobody).
+  await actorServices.settleHeldAfterRestore();
   for (const item of heldBefore) store.addPending({...item, restored: true});
   return {
     /** Stops saving the held list. */

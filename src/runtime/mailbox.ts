@@ -11,12 +11,16 @@ export interface MailboxEntry {
   readonly id: string;
   readonly time: number;
   readonly body: string;
+  /** The activity that produced it (a report's source task), when known. */
+  readonly activityId?: string;
 }
 /** One row of the mailbox: a report (merged with its supplements) or one inform. */
 export interface MailboxItem {
   /** The first delivery's id: the row's identity for expansion and hit-testing. */
   readonly id: string;
   readonly ownerId: string;
+  /** The root activity a held report belongs to (what keeps it held while companions of that root work). */
+  readonly root?: string;
   /** The sender's actor id, lower case. */
   readonly from: string;
   readonly kind: 'report' | 'message';
@@ -54,22 +58,22 @@ const reportKey = (delivery: Delivery): string => delivery.planNode ? [delivery.
 /** What waits for `ownerId`, oldest first: held reports (merged per actor and plan node) and passive informs. */
 export function mailboxItems(deliveries: readonly Delivery[], ownerId: string): MailboxItem[] {
   const items: MailboxItem[] = [];
-  const reports = new Map<string, {from: string; entries: Delivery[]}>();
+  const reports = new Map<string, {from: string; root: string | undefined; entries: Delivery[]}>();
   for (const item of deliveries) {
     if (item.status !== 'pending' || item.ownerId !== ownerId) continue;
     if (item.hold && item.kind === 'report') {
       const key = reportKey(item), group = reports.get(key);
-      if (group) group.entries.push(item); else reports.set(key, {from: item.source.toLowerCase(), entries: [item]});
+      if (group) group.entries.push(item); else reports.set(key, {from: item.source.toLowerCase(), root: item.rootActivityId, entries: [item]});
     } else if (item.passive && !item.hold) {
       const parsed = parseInform(item.text);
       items.push({id: item.id, ownerId, from: (parsed.from ?? item.source).toLowerCase(), kind: 'message', time: item.time,
-        title: parsed.title ?? firstLine(parsed.body), entries: [{id: item.id, time: item.time, body: parsed.body}]});
+        title: parsed.title ?? firstLine(parsed.body), entries: [{id: item.id, time: item.time, body: parsed.body, ...(item.sourceActivityId ? {activityId: item.sourceActivityId} : {})}]});
     }
   }
-  for (const {from, entries} of reports.values()) {
+  for (const {from, root, entries} of reports.values()) {
     const sorted = [...entries].sort((a, b) => a.time - b.time);
-    items.push({id: sorted[0]!.id, ownerId, from, kind: 'report', title: reportTitle(sorted[0]!), time: sorted[0]!.time,
-      entries: sorted.map(entry => ({id: entry.id, time: entry.time, body: reportBody(entry)}))});
+    items.push({id: sorted[0]!.id, ownerId, ...(root ? {root} : {}), from, kind: 'report', title: reportTitle(sorted[0]!), time: sorted[0]!.time,
+      entries: sorted.map(entry => ({id: entry.id, time: entry.time, body: reportBody(entry), ...(entry.sourceActivityId ? {activityId: entry.sourceActivityId} : {})}))});
   }
   return items.sort((a, b) => a.time - b.time);
 }

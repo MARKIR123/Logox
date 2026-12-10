@@ -142,6 +142,8 @@ export interface ShellContext {
   pressPending(hit: {id: string; control: PendingControl}): void;
   scrollPending(point: {x: number; y: number}, delta: number): boolean;
   toggleNewestPending(): void;
+  /** Esc and the scroll / send keys of the open preview panel; true when it took the key. */
+  handlePreviewKey(key: {escape?: boolean; upArrow?: boolean; downArrow?: boolean; pageUp?: boolean; pageDown?: boolean; home?: boolean; end?: boolean; return?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean}): boolean;
   setPendingHover: Setter<{id: string; control: PendingControl} | null>;
   atExpandButton(point: {x: number; y: number}): boolean;
   setExpandHovered: Setter<boolean>;

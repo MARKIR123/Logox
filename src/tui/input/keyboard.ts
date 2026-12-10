@@ -62,6 +62,7 @@ export function useKeyboard(ctx: ShellContext): void {
     // Ctrl+B: the plan sidebar (show and focus; again to hide). While it has the keyboard it takes arrows, Enter, Esc and paging first.
     if (key.ctrl && input === 'b') {planSidebar.shortcut(); return;}
     if (planSidebar.keyboardOwner && planSidebar.handleKey(input, key)) return;
+    if (ctx.handlePreviewKey(key)) return;
     if (key.ctrl && input === 't') {steerInput(); return;}
     if (key.meta && input === 't' && !draft.text) {ctx.toggleNewestPending(); return;}
     if (editableComposer && key.ctrl && input === 'a') {edit(current => ({text: current.text, cursor: graphemes(current.text).length, anchor: 0})); return;}

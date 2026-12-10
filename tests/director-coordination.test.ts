@@ -294,6 +294,8 @@ test('restart: held reports of an ended root are released, those of a root with 
     f.store.activities.create({sessionId: 's', activityId: 'live-child', ownerId: 'kalon', kind: 'actor', title: 'live', status: 'queued', stage: '', detail: '', rootActivityId: 'live-root', inputKind: 'director'});
     for (const root of ['old-root', 'live-root']) await f.deliveries.enqueue({id: 'report-' + root, ownerId: 'logox', source: 'techne', rootActivityId: root, kind: 'report', inputKind: 'actor', text: 'Report ' + root, hold: 'root'});
     await f.services.recover();
+    assert.equal(f.deliveries.held('logox').length, 2, 'nothing is released before the session replays');
+    await f.services.settleHeldAfterRestore();
     assert.deepEqual(f.deliveries.pending('logox').map(item => item.id), ['report-old-root']);
     assert.deepEqual(f.deliveries.held('logox').map(item => item.id), ['report-live-root']);
   } finally {await f.close();}

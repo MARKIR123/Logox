@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {PassThrough} from 'node:stream';
+import {mkdtemp, mkdir, realpath, rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {act} from 'react';
+import {loadConfig} from '../src/config/config.js';
+import {renderTerminal} from '../src/tui/terminal/terminal.js';
+import {ApplicationStage} from '../src/tui/application.js';
+import {inboxStatus} from '../src/tui/input/pending-list.js';
+import {cast} from '../src/actors/ensemble.js';
+import {TerminalScreen} from './terminal-screen.js';
+import {createTestApplication} from './runtime-fixture.js';
+import type {Provider} from '../src/runtime/messages.js';
+
+Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
+class TerminalInput extends PassThrough {
+  isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}
+}
+
+/**
+ * The acceptance sample (`scripts/seed-inbox-sample.mjs`) opened the way `--resume` opens it: a real restored session, no provider call, the real `App`.
+ * Prints the bottom area so a person can read what the Inbox looks like.
+ */
+test('the seeded inbox sample resumes with the plan, the held reports and the queued message; nothing calls a provider', {timeout: 60000}, async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-inbox-sample-')));
+  const calls: string[] = [];
+  const provider: Provider = {async respond() {calls.push('respond'); throw new Error('the sample must not call a provider');}};
+  try {
+    const {seedInboxSample} = await import(new URL('../../scripts/seed-inbox-sample.mjs', import.meta.url).href) as {seedInboxSample(options: {dir: string; home: string; force?: boolean}): Promise<{project: string; sessionId: string; dataDir: string}>};
+    await mkdir(join(root, 'work'), {recursive: true});
+    const seeded = await seedInboxSample({dir: join(root, 'work', 'inbox-sample'), home: root});
+    await assert.rejects(seedInboxSample({dir: seeded.project, home: root}), /not empty/, 'a non-empty directory is refused without --force');
+    const config = await loadConfig(seeded.project, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, root, seeded.project);
+    const app = await createTestApplication({cwd: seeded.project, config, provider, resourceOptions: {home: root, boundary: root}, env: {}, authPath: join(root, 'auth.json'), sessionId: seeded.sessionId, resume: true});
+    const input = new TerminalInput(), output = new TerminalScreen();
+    output.columns = 110; output.rows = 36;
+    let instance!: ReturnType<typeof renderTerminal>;
+    try {
+      const snapshot = app.store.getSnapshot();
+      await act(async () => {instance = renderTerminal(<ApplicationStage application={app}/>, {stdin: input, stdout: output, stderr: output,
+        interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
+      const flush = () => act(async () => {await instance.waitUntilRenderFlush();});
+      await flush(); await flush();
+      const lines = output.lines;
+      const edge = lines.findIndex(line => line.startsWith('─── Inbox'));
+      assert.ok(edge > 0, 'the Inbox rule is on screen:\n' + lines.join('\n'));
+      assert.match(lines[edge]!, /^─── Inbox · held for Logox · auto-sends when Aletheia finishes ─+ Send all ───$/u);
+      assert.match(lines[edge + 2]!, /Techne\s+report\s+Pelican ride animation engine · \d+ tool uses? · \S+\s+▸\s+Send now$/u);
+      assert.match(lines[edge + 1]!, /Kalon\s+report\s+SVG rig · \d+ tool uses? · \S+\s+\+1\s+▸\s+Send now$/u);
+      assert.match(lines[edge + 3]!, /Kalon\s+message\s+Palette decision\s+▸\s+Send now$/u);
+      assert.match(lines[edge + 4]!, /^─+$/u);
+      assert.match(lines[edge + 5]!, /^ ❯ When the review is done, also check the page at 800px wide\.\s+Restored · Send\s+×$/u);
+      assert.equal(calls.length, 0);
+      const plan = app.plans.plans()[0]!;
+      assert.deepEqual(plan.nodes.map(node => [node.id, node.owner, node.status]).map(([id, owner]) => [id, owner]), [['1', 'kalon'], ['2', 'techne'], ['3', 'aletheia']]);
+      assert.equal(snapshot.activities.filter(activity => activity.ownerId !== 'logox').length, 4);
+      // The real status words come from the restored activities (the queued review dispatch comes back paused).
+      assert.equal(inboxStatus({ownerId: 'logox', items: app.mailbox.items('logox'), activities: app.store.getSnapshot().activities, roles: cast}), 'auto-sends when Aletheia finishes');
+      // Open the newest report's preview (the keyboard path) and print what the bottom area looks like.
+      process.stdout.write('\n----- inbox sample: bottom area -----\n' + lines.slice(Math.max(0, edge - 4)).join('\n') + '\n');
+      await act(async () => {input.write('\x1bt');}); await flush();
+      const after = output.lines, top = after.findIndex(line => line.startsWith('╭─ '));
+      assert.ok(top >= 0, 'Alt+T opens a preview');
+      process.stdout.write('----- Alt+T: the preview of the newest row (the queued message) -----\n' + after.slice(top).join('\n') + '\n');
+      await act(async () => {input.write('\x1bt');}); await flush();
+      const kalonRow = output.lines.findIndex(line => /Kalon\s+report/.test(line));
+      await act(async () => {input.write('\x1b[<0;12;' + (kalonRow + 1) + 'M\x1b[<0;12;' + (kalonRow + 1) + 'm');}); await flush();
+      const opened = output.lines, start = opened.findIndex(line => line.startsWith('╭─ '));
+      assert.match(opened[start]!, /^╭─ \S+ Kalon · report · SVG rig ─+╮$/u);
+      assert.ok(opened.some(line => /^│\s+1\/2 · \d\d:\d\d:\d\d\s+│$/.test(line)) && opened.some(line => /^│\s+2\/2 · \d\d:\d\d:\d\d\s+│$/.test(line)), 'the +1 row lists both reports');
+      process.stdout.write('----- click on the Kalon row (report +1): the preview panel -----\n' + opened.slice(start).join('\n') + '\n');
+    } finally {
+      await act(async () => {instance?.unmount();}); await instance?.waitUntilExit();
+      await app.close();
+    }
+  } finally {await rm(root, {recursive: true, force: true});}
+});

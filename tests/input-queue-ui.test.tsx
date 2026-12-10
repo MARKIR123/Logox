@@ -204,10 +204,10 @@ test('pending rows shrink the timeline by their height, clip on narrow terminals
   addPending(store, 'for techne', 'techne', 'logox'); addPending(store, 'own thread');
   const f = await fixture({store, getActors: () => [{id: 'techne', name: 'Techne', title: 'Craft', role: 'worker', symbol: '◈', color: '#88aaff'} as never]});
   try {
-    assert.match(f.output.lines[rowOf(f, 'for techne')]!, /^→ techne · for techne/i);
-    await act(async () => {f.output.resize(24, 12);}); await f.flush();
+    assert.match(f.output.lines[rowOf(f, 'for techne')]!, /^ ❯ → techne · for techne/i);
+    await act(async () => {f.output.resize(27, 12);}); await f.flush();
     const row = f.output.lines[rowOf(f, 'own thread')]!;
-    assert.ok(row.length <= 24 && /Send now/.test(row), row);
+    assert.ok(row.length <= 27 && /Send now/.test(row), row);
     await act(async () => {f.output.resize(12, 12);}); await f.flush();
     assert.ok(f.output.lines.every(line => line.length <= 12));
     assert.ok(rowOf(f, 'own') >= 0);

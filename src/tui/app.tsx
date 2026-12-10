@@ -18,7 +18,7 @@ import {calculatePillsWidth} from './status/actor-pills.js';
 import {MouseHost, type MouseSubscriber, type SgrMouseEvent} from './terminal/mouse.js';
 import {LoginDialog} from './login/login.js';
 import {useContentHeight} from './terminal/metrics.js';
-import {pendingEntries, pendingHeight as listHeight, pendingHitAt, pendingList, pendingWindow, type PendingControl} from './input/pending-list.js';
+import {inboxStatus, pendingEntries, pendingHeight as listHeight, pendingHitAt, pendingList, pendingWindow, previewPanel, reportSummary, type PendingControl} from './input/pending-list.js';
 import type {MailboxSource} from '../runtime/mailbox.js';
 import {CommandMenu, commandMenuLayout} from './commands/command-menu.js';
 import type {PortfolioActivities} from '../demo/portfolio.js';
@@ -49,7 +49,7 @@ import {userLabelRevision} from '../config/user-profile.js';
 import {useSplash} from './timeline/use-splash.js';
 import {initialResponse, interactionState, type ResponseDraft} from './interactions/response-draft.js';
 import {TimelinePane} from './timeline/timeline-pane.js';
-import {PendingRows} from './input/pending-rows.js';
+import {PendingRows, useInboxFlash} from './input/pending-rows.js';
 import {ComposerLines} from './input/composer-lines.js';
 import {ComposerRule} from './input/composer-fade.js';
 import {focusRegion} from './input/focus-regions.js';
@@ -205,7 +205,8 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const [activeWindow, setActiveWindow] = useState(DIRECTOR_ID);
   const [expandHovered, setExpandHovered] = useState(false);
   const [pendingHover, setPendingHover] = useState<{id: string; control: PendingControl} | null>(null);
-  const [pendingOpen, setPendingOpen] = useState<{rows: ReadonlySet<string>; folds: ReadonlySet<string>}>({rows: new Set(), folds: new Set()});
+  /** The open preview panel: the entry it shows and how far its body is scrolled. */
+  const [preview, setPreview] = useState<{id: string; scroll: number} | null>(null);
   const [pendingScroll, setPendingScroll] = useState(0);
   const mailboxRevision = useSyncExternalStore(mailbox?.subscribe ?? noLoginSubscription, mailbox?.revision ?? noMailboxRevision);
   const [composerMode, setComposerMode] = useState<{sessionId: string; ownerId: string; scrollOffset: number | null} | null>(null);
@@ -414,14 +415,26 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     [stage, demoScene, snapshot.pending, sessionId, currentView]);
   const mailboxHere = useMemo(() => stage && !demoScene && mailbox ? mailbox.items(currentView) : [], [stage, demoScene, mailbox, mailboxRevision, currentView]);
   const pendingEntriesAll = useMemo(() => pendingEntries(pendingAll, mailboxHere), [pendingAll, mailboxHere]);
-  const pendingLines = useMemo(() => pendingList({entries: pendingEntriesAll, width, currentView, roles, expanded: pendingOpen.rows, folds: pendingOpen.folds, hover: pendingHover, windowColor}),
-    [pendingEntriesAll, width, currentView, roles, pendingOpen, pendingHover, windowColor, themeVersion]);
+  const inboxText = useMemo(() => mailboxHere.length ? inboxStatus({ownerId: currentView, items: mailboxHere, roles,
+    activities: snapshot.activities.filter(activity => activity.sessionId === sessionId)}) : '', [mailboxHere, currentView, roles, snapshot.activities, sessionId]);
+  const inboxSummaries = useMemo(() => new Map(mailboxHere.map(item => [item.id, reportSummary(item, snapshot)] as const)), [mailboxHere, snapshot]);
+  const pendingLines = useMemo(() => pendingList({entries: pendingEntriesAll, width, currentView, roles, hover: pendingHover, windowColor, status: inboxText, summaries: inboxSummaries}),
+    [pendingEntriesAll, width, currentView, roles, pendingHover, windowColor, inboxText, inboxSummaries, themeVersion]);
   const pendingRoom = Math.max(0, screenRows - inputHeight - hairlineHeight - footerHeight - 2);
-  const pendingHeight = pendingEntriesAll.length && !closing && !loginState && !surface
-    ? listHeight(pendingLines, screenRows, pendingRoom, pendingOpen.rows.size > 0 && pendingEntriesAll.some(entry => pendingOpen.rows.has(entry.id))) : 0;
+  const pendingVisible = pendingEntriesAll.length > 0 && !closing && !loginState && !surface;
+  const listLines = pendingVisible ? listHeight(pendingLines, pendingRoom) : 0;
+  /** The preview panel of the open row (up to half the screen, less what the list takes); it closes when its row leaves the list. */
+  const previewEntry = preview ? pendingEntriesAll.find(entry => entry.id === preview.id) : undefined;
+  const previewMax = Math.max(0, Math.min(Math.floor(screenRows / 2), pendingRoom - listLines));
+  const previewData = pendingVisible && previewEntry && preview && previewMax >= 4
+    ? previewPanel({entry: previewEntry, width, maxHeight: previewMax, scroll: preview.scroll, roles, windowColor, hover: pendingHover}) : undefined;
+  const previewLines = previewData?.lines ?? [];
+  const pendingHeight = listLines + previewLines.length;
   /** The newest lines sit nearest the composer; the wheel scrolls older ones into view. */
-  const pendingView = pendingWindow(pendingLines, pendingHeight, pendingScroll);
-  const pendingShown = pendingView.shown;
+  const pendingView = pendingWindow(pendingLines, listLines, pendingScroll);
+  const pendingShown = [...previewLines, ...pendingView.shown];
+  const inboxFlash = useInboxFlash(mailboxHere.length, currentView);
+  useEffect(() => {if (preview && !previewEntry) setPreview(null);}, [preview, previewEntry]);
   const inputStarts = useRef(new Map<string, number>());
   const inputKey = currentView + ':' + (editingCustom ? 'custom' : freeAnswer ? request?.requestId : 'main');
   const inputView = inputViewport(inputLayout, inputHeight, inputStarts.current.get(inputKey) ?? 0);
@@ -556,31 +569,49 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     const hit = pendingHitAt(line, point.x);
     return line ? {id: hit?.id ?? line.entryId ?? '', control: hit?.control, entryId: line.entryId} : undefined;
   };
-  /** A click on a control of the list: `Send now` / `Send all` release (a mailbox item through the runtime's release, a queued message as before), a row or `… N more lines` opens or closes. */
+  /** A click on a control: `Send now` / `Send all` release (a mailbox item through the runtime's release, a queued message as before), a row opens its preview, the panel's buttons act on the open entry. */
   const pressPending = (hit: {id: string; control: PendingControl}) => {
     setPendingHover(null);
     const entry = pendingEntriesAll.find(item => item.id === hit.id);
     const release = (ids?: readonly string[]) => {void Promise.resolve(mailbox?.send(currentView, ids)).catch(error => flash(error instanceof Error ? error.message : String(error), 3500, 'error'));};
-    const flip = (kind: 'rows' | 'folds', id: string) => setPendingOpen(previous => {
-      const next = new Set(previous[kind]); if (!next.delete(id)) next.add(id);
-      return {...previous, [kind]: next};
-    });
-    if (hit.control === 'send' && entry) {if (entry.kind === 'queued') sendPending(entry.id); else release(entry.item.entries.map(item => item.id));}
-    else if (hit.control === 'discard') takePendingBack(hit.id);
+    const send = (target: typeof entry) => {if (target?.kind === 'queued') sendPending(target.id); else if (target) release(target.item.entries.map(item => item.id));};
+    if (hit.control === 'send' || hit.control === 'previewSend') {send(entry); if (hit.control === 'previewSend') setPreview(null);}
+    else if (hit.control === 'discard' || hit.control === 'previewDiscard') {takePendingBack(hit.id); setPreview(null);}
     else if (hit.control === 'sendAll') release();
-    else if (hit.control === 'toggle') flip('rows', hit.id);
-    else if (hit.control === 'fold') flip('folds', hit.id);
+    else if (hit.control === 'previewClose') setPreview(null);
+    else if (hit.control === 'open') setPreview(previous => previous?.id === hit.id ? null : {id: hit.id, scroll: 0});
   };
-  /** The wheel over the list scrolls it; true when the pointer was over it. */
+  /** The wheel over the panel scrolls its body, over the list scrolls the list; true when the pointer was over either. */
   const scrollPending = (point: {x: number; y: number}, delta: number): boolean => {
     if (!pendingHeight || point.y < pendingY || point.y >= pendingY + pendingHeight) return false;
+    if (previewData && point.y < pendingY + previewLines.length) {
+      setPreview(previous => previous && {...previous, scroll: Math.min(previewData.maxScroll, Math.max(0, previewData.scroll - delta))});
+      return true;
+    }
     setPendingScroll(Math.min(pendingView.maxScroll, Math.max(0, pendingView.scroll + delta)));
     return true;
   };
-  /** Alt+T: opens or closes the newest row of the list (the keyboard path next to Ctrl+T, which sends the newest queued message). */
+  /** Alt+T: opens the newest row's preview, or closes the open one (the keyboard path next to Ctrl+T, which sends the newest queued message). */
   const toggleNewestPending = () => {
+    if (preview) {setPreview(null); return;}
     const newest = pendingEntriesAll[pendingEntriesAll.length - 1];
-    if (newest) pressPending({id: newest.id, control: 'toggle'});
+    if (newest) pressPending({id: newest.id, control: 'open'});
+  };
+  /** Keys of the open preview: Esc closes; with an empty draft the arrows, paging keys and Home/End scroll it and Enter sends the row now. */
+  const handlePreviewKey = (key: {escape?: boolean; upArrow?: boolean; downArrow?: boolean; pageUp?: boolean; pageDown?: boolean; home?: boolean; end?: boolean; return?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean}): boolean => {
+    if (!previewData || !preview) return false;
+    if (key.escape) {setPreview(null); return true;}
+    if (draft.text || key.ctrl || key.meta || key.shift) return false;
+    const move = (to: number) => setPreview({id: preview.id, scroll: Math.min(previewData.maxScroll, Math.max(0, to))});
+    if (key.upArrow) move(previewData.scroll - 1);
+    else if (key.downArrow) move(previewData.scroll + 1);
+    else if (key.pageUp) move(previewData.scroll - Math.max(1, previewData.bodyHeight - 1));
+    else if (key.pageDown) move(previewData.scroll + Math.max(1, previewData.bodyHeight - 1));
+    else if (key.home) move(0);
+    else if (key.end) move(previewData.maxScroll);
+    else if (key.return) pressPending({id: preview.id, control: 'previewSend'});
+    else return false;
+    return true;
   };
   const atExpandButton = (point: {x: number; y: number}) => showExpandButton && point.y === inputY &&
     point.x >= width - expandButtonWidth && point.x < width;
@@ -724,7 +755,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
     interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, approvalExplicit, setApprovalExplicit, actorNameOf, confirmScenePermission,
     confirmSceneStyle, draft, latestDrafts, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY,
-    inputHeight, promptWidth, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, pressPending, scrollPending, toggleNewestPending, setPendingHover, atExpandButton,
+    inputHeight, promptWidth, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, pressPending, scrollPending, toggleNewestPending, handlePreviewKey, setPendingHover, atExpandButton,
     setExpandHovered, menuHeight, suggestions, suggestionIndex, query, setCompletion, moveSuggestion, complete, stopActor, cancelledInputs,
     escArmedUntil, width, screenRows, timelineHeight, theater, setHoveredStageActor, activityHeight, questionHeight, messageRows, view, selection, anchors, setAnchor, scroll,
     presentReading, readingRows, copySelection, clearSelection, stopEdgeScroll, contentSelection, gesture, edgeTimer, edgePointer, statusSelectionRef,
@@ -813,7 +844,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
         onPick={selected => setCompletion({query, selected, dismissed: false})}
         onWheelStep={moveSuggestion}/>
     </MouseHost>}
-    {pendingHeight > 0 && <PendingRows shown={pendingShown} height={pendingHeight} hover={pendingHover}/>}
+    {pendingHeight > 0 && <PendingRows shown={pendingShown} height={pendingHeight} accent={windowColor} active={composerActive} motion={layout?.motion ?? true} flash={inboxFlash}/>}
     {hairlineHeight > 0 && <ComposerRule color={composerRule} width={width} active={composerActive} motion={layout?.motion ?? true} paintedColor={composerRulePaint}/>}
     <ComposerLines editable={editableComposer} height={inputHeight} width={width} textWidth={composerTextWidth} view={inputView} selection={inputSelection}
       promptWidth={promptWidth} promptGlyph={promptGlyph} promptColor={composerPrompt} active={composerActive} motion={layout?.motion ?? true} editingCustom={editingCustom} showExpandButton={showExpandButton}

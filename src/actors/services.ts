@@ -699,7 +699,7 @@ export class ActorServices {
     await this.recovery.recover(validActivities);
     const tasks = await this.options.journal.activeTasks(this.options.sessionId);
     await this.deliveries.recover(tasks);
-    await this.releaseEndedRoots();
+    // Held reports are settled after the session replays (`settleHeldAfterRestore`): here the runtime snapshot is still empty, so every root would look finished.
     for (const task of tasks) {
       if (task.handoff && (!validActivities || !task.handoff.rootActivityId || validActivities.has(task.handoff.rootActivityId)) &&
         !this.deliveries.snapshot().some(item => item.id === task.handoff!.id)) await this.deliveries.enqueue(task.handoff);
@@ -781,13 +781,22 @@ export class ActorServices {
    * Releases the held reports of every root that has no open work left (see `facts.ts:openWork`); true when any were released.
    * `reporting` is the activity whose report is being admitted (its status may not be terminal yet); activities that already called `settled` are ended too.
    */
-  private releaseEndedRoots(reporting?: string): Promise<boolean> {
+  /**
+   * After a restart has replayed the session: releases the held reports of roots with no open work left, without waking anyone. A companion dispatch the
+   * restart paused still counts as open work here (it resumes on request), so its teammates' reports stay held with it.
+   */
+  settleHeldAfterRestore(): Promise<boolean> {
+    const snapshot = this.options.getSnapshot?.();
+    const paused = new Set(snapshot?.activities.filter(activity => activity.kind === 'actor' && activity.status === 'paused').map(activity => activity.rootActivityId ?? activity.activityId) ?? []);
+    return this.releaseEndedRoots(undefined, root => paused.has(root));
+  }
+  private releaseEndedRoots(reporting?: string, alsoOpen: (root: string) => boolean = () => false): Promise<boolean> {
     const run = this.releasing.then(async () => {
       const held = this.deliveries.held(DIRECTOR_ID);
       if (!held.length) return false;
       const snapshot = this.options.getSnapshot?.();
       const ended = new Set(this.ended); if (reporting) ended.add(reporting);
-      const open = (root: string) => !!snapshot && hasOpenWork(openWork(snapshot, root, this.deliveries.snapshot(), ended));
+      const open = (root: string) => !!snapshot && (hasOpenWork(openWork(snapshot, root, this.deliveries.snapshot(), ended)) || alsoOpen(root));
       const roots = new Set(held.map(item => item.rootActivityId ?? '')); let released = false;
       for (const root of roots) if (!open(root) && await this.deliveries.release(DIRECTOR_ID, item => (item.rootActivityId ?? '') === root)) released = true;
       return released;
