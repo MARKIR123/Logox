@@ -1,3 +1,4 @@
+import {isUnfinished, isWorking} from './activity-status.js';
 import {isDirector} from './director-id.js';
 import {randomUUID} from 'node:crypto';
 import type {RuntimeStore} from './store.js';
@@ -6,9 +7,9 @@ import type {Activity} from './contracts.js';
 /** The queued assignment that would receive the question can be reached only after the asker ends. */
 export function askWaitsForAsker(activities: readonly Activity[], sessionId: string, asker: string, recipient: string): boolean {
   const open = activities.filter(activity => activity.sessionId === sessionId &&
-    ['queued', 'paused', 'running', 'waiting_input'].includes(activity.status));
+    isUnfinished(activity.status));
   const own = open.filter(activity => activity.ownerId === recipient);
-  if (own.some(activity => activity.status === 'running' || activity.status === 'waiting_input')) return false;
+  if (own.some(activity => isWorking(activity.status))) return false;
   // Collaboration folds the message into the first queued Director assignment. Older restored activities may lack inputKind.
   const host = own.find(activity => activity.inputKind === 'director' || !activity.inputKind);
   const byId = new Map(open.map(activity => [activity.activityId, activity]));

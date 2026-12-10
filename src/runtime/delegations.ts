@@ -4,6 +4,7 @@
  * messages are the records, and this function reads them again whenever the store changes. `/tasks` (`src/commands/tasks-page.ts`) and the headless
  * report (`src/headless.ts`) both read it, so they cannot disagree. Records from older sessions lack the newer optional fields and project without them.
  */
+import {isFinished, isUnfinished} from './activity-status.js';
 import type {Activity, ActivityStatus, AutomaJobState, RuntimeSnapshot} from './contracts.js';
 import {isDirector} from './director-id.js';
 import {normalizeStopReason, type StopReasonCode} from './stop-reason.js';
@@ -64,7 +65,6 @@ export interface Delegation {
   readonly delivered?: boolean;
 }
 
-const LIVE: ReadonlySet<string> = new Set(['queued', 'running', 'waiting_input', 'paused']);
 const SETTLED_JOB: ReadonlySet<string> = new Set(['done', 'blocked', 'failed', 'cancelled', 'denied', 'interrupted', 'skipped']);
 const SUMMARY_LIMIT = 400;
 const UNFINISHED_STOPS: ReadonlySet<string> = new Set(['interrupted', 'shutdown', 'stalled', 'cancelled_by_user', 'cancelled_by_director', 'error', 'max_tokens']);
@@ -141,7 +141,10 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
     if (!parentId && rootId !== activity.activityId && byId.has(rootId)) parentId = rootId;
     if (parentId === activity.activityId) parentId = undefined;
     parents.set(activity.activityId, parentId);
-    const blockedBy = (activity.after ?? []).filter(id => id !== activity.activityId && LIVE.has(byId.get(id)?.status ?? ''));
+    const blockedBy = (activity.after ?? []).filter(id => {
+      const status = byId.get(id)?.status;
+      return id !== activity.activityId && status !== undefined && isUnfinished(status);
+    });
     const follows = (activity.after ?? []).filter(id => id !== activity.activityId && byId.has(id));
     const ask = activity.status === 'waiting_input' ? interactions.find(item => item.activityId === activity.activityId) : undefined;
     const waiting = ask ? ask.kind === 'permission' ? {kind: 'approval' as const, text: 'awaiting approval (' + ask.tool + ')'} : {kind: 'question' as const, text: 'awaiting your answer'}
@@ -150,7 +153,7 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
         : {kind: 'queued' as const, text: activity.stage.startsWith('Waiting on ') ? activity.stage.replace(/^Waiting on /, 'queued behind ') : 'queued'}
       : undefined;
     const stop = normalizeStopReason(activity.stopReason);
-    const settled = activity.status === 'completed' || activity.status === 'failed' || activity.status === 'cancelled';
+    const settled = isFinished(activity.status);
     const finalStop = settled ? stop ?? (activity.status === 'completed' ? 'completed' : activity.status === 'failed' ? 'error' : 'interrupted') : undefined;
     const recorded = activity.summary ?? (isDirector(activity.ownerId) ? continued.get(activity.activityId)?.summary : undefined);
     const startedAt = activity.startedAt, finishedAt = activity.finishedAt;

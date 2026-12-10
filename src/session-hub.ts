@@ -5,6 +5,7 @@
  * The selected tab, selected id and layout belong to the adapter. Opening or closing B never pauses, closes or cancels A,
  * and an action without a valid target fails with a code instead of falling back to another session.
  */
+import {isWorking} from './runtime/activity-status.js';
 import {randomUUID} from 'node:crypto';
 import {DIRECTOR_ID} from './runtime/director-id.js';
 import {InputRejected} from './runtime/input-rejected.js';
@@ -164,11 +165,11 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
       if (app) {
         try {
           const state = app.store.getSnapshot();
-          active = state.activities.filter(activity => activity.status === 'running' || activity.status === 'waiting_input').length;
+          active = state.activities.filter(activity => isWorking(activity.status)).length;
           queued = state.activities.filter(activity => activity.status === 'queued').length + state.pending.length;
           approvals = state.interactions.filter(item => item.status === 'pending' && item.kind === 'permission').length;
           questions = state.interactions.filter(item => item.status === 'pending' && item.kind === 'question').length;
-          retrying = state.activities.some(activity => activity.phase === 'retry' && ['running', 'waiting_input'].includes(activity.status));
+          retrying = state.activities.some(activity => activity.phase === 'retry' && isWorking(activity.status));
           busy = app.isBusy();
         } catch {}
       }

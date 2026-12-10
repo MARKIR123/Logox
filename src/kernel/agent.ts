@@ -1,3 +1,4 @@
+import {isOpen} from '../runtime/activity-status.js';
 import {Resources, type SkillVisibility} from '../resources/manager.js';
 import type {ActorExecutor} from '../actors/ensemble.js';
 import {builtinActors} from '../actors/builtins.js';
@@ -151,7 +152,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
       const userRequests: ModelMessage[] = [...new Set(humanTexts)].slice(-8).map(text => ({role: 'user', text}));
       const state = new RoundState();
       const directorWaiting = () => isDirector(run.context.ownerId) && options.store.getSnapshot().activities.some(activity =>
-        activity.sessionId === run.context.sessionId && activity.kind === 'actor' && ['queued', 'running', 'waiting_input'].includes(activity.status));
+        activity.sessionId === run.context.sessionId && activity.kind === 'actor' && isOpen(activity.status));
       const wait = new PeerWait({store: options.store, sessionId: context.sessionId, activityId: context.activityId, ownerId: context.ownerId,
         signal: context.signal, hasPendingInbox: () => run.context.hasPendingInbox?.() ?? false, background: options.tools.background});
       const pacing = new ToolPacing(context.history.some(entry => entry.activityId === context.activityId && entry.step?.automaContextSignal));

@@ -13,6 +13,7 @@
  *  - `report`: a settled companion activity handing back its result (`Delegation.result`), to whoever dispatched it.
  *  - `waiting`: work ordered `after` others (`Delegation.after`), and work waiting for an approval or an answer.
  */
+import {isQueuedOrPaused} from './activity-status.js';
 import type {Message, RuntimeSnapshot} from './contracts.js';
 import {isDirector, DIRECTOR_ID} from './director-id.js';
 import {isEnvelope, projectDelegations, withoutStatusLine, type Delegation} from './delegations.js';
@@ -203,7 +204,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
     const titles = item.activities.map(activity => oneLine(activity.taskTitle ?? activity.title, 120));
     const starts = Object.fromEntries(item.activities.flatMap<readonly [string, number | null]>(activity => activity.startedAt !== undefined && (item.at === undefined || activity.startedAt >= item.at)
       ? [[activity.activityId, activity.startedAt] as const]
-      : activity.status === 'queued' || activity.status === 'paused' ? [[activity.activityId, null] as const] : []));
+      : isQueuedOrPaused(activity.status) ? [[activity.activityId, null] as const] : []));
     add({id: 'assign:' + item.activities[0]!.activityId, from: item.from, to: [...new Set(item.activities.map(activity => activity.ownerId))], kind: 'assign',
       text: oneLine(titles.join(' ／ ')), ref: item.activities[0]!.activityId, ...(item.activities.length > 1 ? {refs: item.activities.map(activity => activity.activityId)} : {}),
       ...(Object.keys(starts).length ? {starts} : {}),

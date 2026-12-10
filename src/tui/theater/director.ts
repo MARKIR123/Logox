@@ -1,3 +1,4 @@
+import {isQueuedOrPaused, isUnfinished} from '../../runtime/activity-status.js';
 import {defaultPalette} from '../../config/theme-palette.js';
 import type {ActivityStatus} from '../../runtime/contracts.js';
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
@@ -64,7 +65,7 @@ export function cueDuration(cue: Cue): number {
 }
 
 function active(fact: ActorFact | undefined): boolean {
-  return fact?.status === 'running' || fact?.status === 'waiting_input' || fact?.status === 'queued' || fact?.status === 'paused';
+  return fact !== undefined && fact.status !== 'idle' && isUnfinished(fact.status);
 }
 
 function workPose(tool: ToolClass = 'think'): Pose {
@@ -74,7 +75,7 @@ function workPose(tool: ToolClass = 'think'): Pose {
 function restingPose(fact: ActorFact | undefined): Pose {
   if (fact?.status === 'running') return workPose(fact.tool);
   if (fact?.status === 'waiting_input') return 'wave';
-  if (fact?.status === 'queued' || fact?.status === 'paused') return 'doze';
+  if (fact && fact.status !== 'idle' && isQueuedOrPaused(fact.status)) return 'doze';
   return 'idle';
 }
 

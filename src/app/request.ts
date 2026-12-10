@@ -4,6 +4,7 @@
  * baseline and updates, and task-state slots (restriction, pending handoff and the one-off ensemble record). It owns the environment
  * state (what the model was last told about its surroundings); it reads, never writes, the preferred name.
  */
+import {isRunnable, isUnfinished} from '../runtime/activity-status.js';
 import {join} from 'node:path';
 import type {ActorCatalog} from '../actors/catalog.js';
 import type {ActorServices} from '../actors/services.js';
@@ -179,12 +180,12 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       if (certainToWake(work)) return 'peer';
       // The human is awaited when the Director's own turn has ended, no companion work is queued or running and nothing else is due to reach the Director.
       const own = snapshot.activities.find(item => item.activityId === who.activityId);
-      return !(own && ['queued', 'running', 'paused'].includes(own.status)) && !work.activities.some(item => item.status !== 'waiting_input') &&
+      return !(own && (isRunnable(own.status) || own.status === 'paused')) && !work.activities.some(item => item.status !== 'waiting_input') &&
         !deliveries.snapshot().some(item => isDirector(item.ownerId) && item.status === 'pending' && !item.deferredUntilHuman && !item.passive && item.rootActivityId === root) ? 'human' : false;
     }
     const asks = asksFor(store);
     return asks.isParked(who.sessionId, who.ownerId) && asks.awaited(who.activityId).some(ask => !ask.ended &&
-      (isDirector(ask.to) || snapshot.activities.some(item => item.sessionId === who.sessionId && item.ownerId === ask.to && ['queued', 'running'].includes(item.status)))) ? 'peer' : false;
+      (isDirector(ask.to) || snapshot.activities.some(item => item.sessionId === who.sessionId && item.ownerId === ask.to && isRunnable(item.status)))) ? 'peer' : false;
   };
   // The Director's harvest takes the keeper's last slot of a human wait (or its own timer when nothing is warmed).
   const keepAlive = new CacheKeeper({
@@ -239,7 +240,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   const settled = (who: KeepAliveWho): boolean => {
     if (isDirector(who.ownerId)) return certain(who) === 'human';
     return !certain(who) && !store.getSnapshot().activities.some(item => item.sessionId === who.sessionId && item.ownerId === who.ownerId && item.kind !== 'anamnesis' &&
-      ['queued', 'running', 'paused', 'waiting_input'].includes(item.status));
+      isUnfinished(item.status));
   };
   harvest.attach({settled, touchedAt: who => keepAlive.touchedAt(who)});
   return {requestBase, keepAlive, automaContextPolicy, automaJournal};

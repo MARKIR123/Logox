@@ -318,7 +318,6 @@ export const LIVE_VISIBLE = 5;
 /** A run (or the older part of a live one) is wrapped from this many rows; one or two stay as they are. */
 export const MIN_WRAP_ROWS = 3;
 
-const terminalStates = new Set(['completed', 'failed', 'cancelled']);
 const rowsOf = (items: readonly TimelineItem[]) => items.filter(item => !(item.type === 'message' && isNeutral(item.message))).length;
 
 export function summarizeRun(messages: readonly Message[]): RunSummary {
@@ -402,6 +401,3 @@ export function groupTimeline(messages: readonly Message[], opts: {live?: boolea
   close(opts.ended === true);
   return out;
 }
-
-/** True while the owner's activity has not ended: the tail run of its messages is live. */
-export const activityRunning = (status: string | undefined): boolean => status !== undefined && !terminalStates.has(status);

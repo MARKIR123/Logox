@@ -2,6 +2,7 @@
 // the user's own queued messages. A click on a row unfolds it in place (`▸` folded, `▾` open, the full body under a rail like an actor card); open rows
 // grow the list upward over the timeline, up to a cap, and the list scrolls inside. Layout, hit regions and scroll windows live here; `App` owns which
 // rows are open and what a hit does (`pending-rows.tsx` only draws).
+import {isUnfinished, isWorking} from '../../runtime/activity-status.js';
 import stringWidth from 'string-width';
 import type {MailboxItem} from '../../runtime/mailbox.js';
 import type {Activity, Message} from '../../runtime/contracts.js';
@@ -50,7 +51,6 @@ export function pendingEntries(queued: readonly {id: string; time: number; owner
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------- inbox facts
-const OPEN_STATES = ['queued', 'running', 'waiting_input', 'paused'];
 /**
  * Why the inbox holds what it holds, in a few words: companions of the held reports' plan still working (their reports release the batch), else the owner
  * running (it reads the items at its next step), else only informs (read when it next works), else it waits for the user.
@@ -58,13 +58,13 @@ const OPEN_STATES = ['queued', 'running', 'waiting_input', 'paused'];
 export function inboxStatus(input: {ownerId: string; items: readonly MailboxItem[]; activities: readonly Pick<Activity, 'activityId' | 'ownerId' | 'status' | 'rootActivityId'>[]; roles: ActorStyles}): string {
   const {ownerId, items, activities, roles} = input, owner = names(ownerId, roles);
   const roots = new Set(items.flatMap(item => item.kind === 'report' && item.root ? [item.root] : []));
-  const working = [...new Set(activities.filter(activity => !isDirector(activity.ownerId) && OPEN_STATES.includes(activity.status) &&
+  const working = [...new Set(activities.filter(activity => !isDirector(activity.ownerId) && isUnfinished(activity.status) &&
     roots.has(activity.rootActivityId ?? activity.activityId)).map(activity => names(activity.ownerId, roles)))];
   if (working.length) {
     const list = working.length === 1 ? working[0]! : working.slice(0, -1).join(', ') + ' and ' + working[working.length - 1]!;
     return 'auto-sends when ' + list + (working.length === 1 ? ' finishes' : ' finish');
   }
-  if (activities.some(activity => activity.ownerId === ownerId && (activity.status === 'running' || activity.status === 'waiting_input'))) return `delivered at ${owner}'s next step`;
+  if (activities.some(activity => activity.ownerId === ownerId && isWorking(activity.status))) return `delivered at ${owner}'s next step`;
   if (items.every(item => item.kind === 'message')) return `read when ${owner} next works`;
   return 'waiting for you to send';
 }

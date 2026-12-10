@@ -1,3 +1,4 @@
+import {isUnfinished} from '../../runtime/activity-status.js';
 import {useEffect, useInsertionEffect, useMemo, useRef, useState} from 'react';
 import type {UiSettings} from '../../config/ui-settings.js';
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
@@ -77,7 +78,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
   const {clicks} = layout;
   const seenActivity = useRef<{sessionId: string; active: boolean; idleSince?: number} | undefined>(undefined);
   const now = Date.now();
-  const active = Object.values(facts.actors).some(({status}) => status === 'running' || status === 'waiting_input' || status === 'queued' || status === 'paused');
+  const active = Object.values(facts.actors).some(({status}) => status !== 'idle' && isUnfinished(status));
   if (seenActivity.current?.sessionId !== sessionId) seenActivity.current = {sessionId, active};
   else if (seenActivity.current.active !== active) seenActivity.current = {sessionId, active, ...(!active && {idleSince: now})};
   const {idleSince} = seenActivity.current;

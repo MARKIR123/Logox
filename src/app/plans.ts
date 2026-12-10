@@ -3,6 +3,7 @@
  * (`src/runtime/delegations.ts`), and the evidence for an `accept` without evidence is read from the ledger of the node's finished work (changed files,
  * commands with exit codes) or from an Automa job's own `Finish` fields. Nothing is stored here.
  */
+import {isUnfinished} from '../runtime/activity-status.js';
 import {isAbsolute, relative, sep} from 'node:path';
 import type {ActorCatalog} from '../actors/catalog.js';
 import {ledgerFacts} from '../context/round-memory.js';
@@ -21,9 +22,6 @@ export interface PlansDeps {
   cancel(activityId: string, reason: string): void;
 }
 
-/** Activity states that still run or may run: abandoning a plan stops these. */
-const LIVE = new Set(['queued', 'running', 'waiting_input', 'paused']);
-
 const MAX_COMMANDS = 5, MAX_FILES = 12;
 
 export function createPlans(deps: PlansDeps): PlanBoard {
@@ -38,7 +36,7 @@ export function createPlans(deps: PlansDeps): PlanBoard {
     // Abandoning the whole plan ends the companion work that carries it out (everything on the plan's root, the Director's own activity excepted).
     onAbandon: root => {
       for (const item of store.getSnapshot().activities) {
-        if (item.sessionId === session && item.rootActivityId === root && !isDirector(item.ownerId) && LIVE.has(item.status)) deps.cancel(item.activityId, PLAN_ABANDONED_STOP);
+        if (item.sessionId === session && item.rootActivityId === root && !isDirector(item.ownerId) && isUnfinished(item.status)) deps.cancel(item.activityId, PLAN_ABANDONED_STOP);
       }
     },
     work: () => projectDelegations({snapshot: store.getSnapshot(), sessionId: session}),

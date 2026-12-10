@@ -1,3 +1,4 @@
+import {isOpen} from '../../runtime/activity-status.js';
 import type {RuntimeSnapshot} from '../../runtime/contracts.js';
 import type {UiSettings} from '../../config/ui-settings.js';
 import {formatElapsed} from '../appearance/animation.js';
@@ -10,7 +11,6 @@ export function notificationSequence(message: string, env: NodeJS.ProcessEnv = p
   const clean = message.replace(/[\x00-\x1f\x7f]/g, ' ');
   return OSC9_TERMINALS.has(env.TERM_PROGRAM ?? '') ? '\x1b]9;' + clean + '\x07' : '\x07';
 }
-const busy = new Set(['queued', 'running', 'waiting_input']);
 
 /**
  * Watches the runtime for the end of a stretch of work: it starts when any activity of the session becomes busy and ends when none is.
@@ -24,7 +24,7 @@ export class RoundNotifier {
   }) {}
   observe(snapshot: RuntimeSnapshot): boolean {
     const now = this.options.now?.() ?? Date.now();
-    const active = snapshot.activities.some(activity => activity.sessionId === this.options.sessionId && activity.kind !== 'anamnesis' && busy.has(activity.status));
+    const active = snapshot.activities.some(activity => activity.sessionId === this.options.sessionId && activity.kind !== 'anamnesis' && isOpen(activity.status));
     if (active) {this.startedAt ??= now; return false;}
     if (this.startedAt === undefined) return false;
     const elapsed = now - this.startedAt;

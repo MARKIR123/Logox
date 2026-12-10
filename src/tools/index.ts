@@ -1,3 +1,4 @@
+import {isFinished} from '../runtime/activity-status.js';
 import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {ThinkingEffort} from '../config/model-preferences.js';
@@ -505,7 +506,7 @@ export class Tools {
     if (!this.shelf.size) return;
     await this.shelf.sweep((sessionId, activityId) => {
       const activity = this.activitiesFor(sessionId)?.().find(item => item.sessionId === sessionId && item.activityId === activityId);
-      return activity !== undefined && ['completed', 'failed', 'cancelled'].includes(activity.status);
+      return activity !== undefined && isFinished(activity.status);
     });
   }
 

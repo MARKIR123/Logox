@@ -1,5 +1,6 @@
 // The right-docked actor pills: which owners are live, how long a failed actor keeps its pill, who is asking the human, and the
 // activation order that decides which pills survive a narrow footer. Effects keep their original order: failed-pill timer first.
+import {isOpen} from '../../runtime/activity-status.js';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {isDirector} from '../../runtime/director-id.js';
 import type {RuntimeSnapshot} from '../../runtime/contracts.js';
@@ -31,7 +32,7 @@ export function useShellJobs(source: ShellJobsSource | undefined) {
 
 export function useActivePills({snapshot, sessionId, roles, width, themeVersion, jobs}: {snapshot: RuntimeSnapshot; sessionId: string; roles: ActorStyles; width: number; themeVersion: number; jobs?: {readonly count: number; readonly oldestMs: number} | undefined}) {
   const activeOwners = useMemo(() => {
-    const live = snapshot.activities.filter(a => a.sessionId === sessionId && ['running', 'waiting_input', 'queued'].includes(a.status) && a.ownerId && !isDirector(a.ownerId) && a.kind !== 'anamnesis');
+    const live = snapshot.activities.filter(a => a.sessionId === sessionId && isOpen(a.status) && a.ownerId && !isDirector(a.ownerId) && a.kind !== 'anamnesis');
     return new Set(live.map(a => a.ownerId));
   }, [snapshot.activities, sessionId]);
   // A failed actor keeps its pill briefly; existing failures at mount or session change never count as new.

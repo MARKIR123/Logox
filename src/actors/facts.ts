@@ -1,3 +1,4 @@
+import {isFinished, isOpen, isWorking} from '../runtime/activity-status.js';
 import {isDirector} from '../runtime/director-id.js';
 import {currentTaskProgress, type Activity, type RuntimeSnapshot} from '../runtime/contracts.js';
 import type {Delivery} from '../runtime/delivery.js';
@@ -61,7 +62,7 @@ export function activeEnsembleRoster(
   const peers = snapshot.activities.filter(activity =>
     !isDirector(activity.ownerId) &&
     activity.ownerId !== context.ownerId &&
-    ['running', 'waiting_input', 'queued'].includes(activity.status)
+    isOpen(activity.status)
   );
   if (!peers.length) return '';
   const lines = peers.slice(0, 8).map(peer => {
@@ -82,7 +83,7 @@ export function teammatesBlock(owner: string, batch: readonly {ownerId: string; 
   const mates: [string, {title: string; owns: readonly string[]}][] = batch.filter(task => task.ownerId !== owner).map(task => [task.ownerId, {title: task.title, owns: task.owns}]);
   for (const activity of snapshot?.activities ?? []) {
     if (isDirector(activity.ownerId) || activity.ownerId === owner || waitedFor.has(activity.activityId) || activity.activityId === root ||
-      (activity.rootActivityId ?? activity.activityId) !== root || !['queued', 'running', 'waiting_input'].includes(activity.status)) continue;
+      (activity.rootActivityId ?? activity.activityId) !== root || !isOpen(activity.status)) continue;
     mates.push([activity.ownerId, {title: (activity.taskTitle ?? activity.title).trim(), owns: activity.ownedFiles ?? []}]);
   }
   if (!mates.length) return '';
@@ -97,9 +98,9 @@ export function directorFacts(snapshot: RuntimeSnapshot, context: {ownerId: stri
   const related = new Set(deliveries.filter(item => isDirector(item.ownerId) &&
     (item.status === 'pending' || item.recipientActivityId === context.activityId)).flatMap(item => item.sourceActivityId ? [item.sourceActivityId] : []));
   const tasks = snapshot.activities.filter(activity => !isDirector(activity.ownerId) && activity.inputKind === 'director' &&
-    (!['completed', 'failed', 'cancelled'].includes(activity.status) || activity.rootActivityId === root || related.has(activity.activityId)));
+    (!isFinished(activity.status) || activity.rootActivityId === root || related.has(activity.activityId)));
   if (!tasks.length && !deliveries.some(item => isDirector(item.ownerId) && item.status === 'pending' && !item.targetActivityId)) return undefined;
-  const rank = (activity: Activity) => ['running', 'waiting_input'].includes(activity.status) ? 0 : activity.status === 'queued' ? 1 : activity.status === 'paused' ? 2 : 3;
+  const rank = (activity: Activity) => isWorking(activity.status) ? 0 : activity.status === 'queued' ? 1 : activity.status === 'paused' ? 2 : 3;
   tasks.sort((a, b) => rank(a) - rank(b));
   const progress = heldProgress(snapshot, deliveries);
   return {tasks: tasks.slice(0, 8).map(activityFacts), additionalTasks: Math.max(0, tasks.length - 8), ...(progress ? {progress} : {})};
@@ -127,7 +128,7 @@ export function heldProgress(snapshot: RuntimeSnapshot, deliveries: readonly Del
 export function openWork(snapshot: RuntimeSnapshot, root: string, deliveries: readonly Delivery[] = [], exclude: string | ReadonlySet<string> = ''): {activities: Activity[]; deferred: Delivery[]} {
   return {
     activities: snapshot.activities.filter(activity => !isDirector(activity.ownerId) && activity.activityId !== root && !(typeof exclude === 'string' ? exclude === activity.activityId : exclude.has(activity.activityId)) &&
-      (activity.rootActivityId ?? activity.activityId) === root && ['queued', 'running', 'waiting_input'].includes(activity.status)),
+      (activity.rootActivityId ?? activity.activityId) === root && isOpen(activity.status)),
     deferred: deliveries.filter(item => isDirector(item.ownerId) && item.status === 'pending' && item.deferredUntilHuman && item.rootActivityId === root),
   };
 }

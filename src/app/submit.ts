@@ -5,6 +5,7 @@
  * plain prompts. Commands whose behaviour belongs to a service group delegate to it (model forms, pages, provider wizard);
  * this module only decides which one runs. It holds no state of its own: the in-flight tasks live in the session state.
  */
+import {isWorking} from '../runtime/activity-status.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {ActorCatalog} from '../actors/catalog.js';
@@ -122,7 +123,7 @@ export function createSubmit(deps: SubmitDeps) {
     if (delivery.mode === 'steer') {
       if (/^[@/]/.test(text)) throw new InputRejected('Steering cannot execute commands or actor-routing syntax. Use Queue instead.');
       const target = store.activities.get(session, delivery.activityId);
-      if (!target || !['running', 'waiting_input'].includes(target.status)) throw new InputRejected('The steering target is no longer active. The draft was not queued.');
+      if (!target || !isWorking(target.status)) throw new InputRejected('The steering target is no longer active. The draft was not queued.');
       if (target.ownerId !== source) throw new InputRejected('The steering target does not match the selected Actor window.');
       await beginTask();
       if (!await ensemble.injectTaskMessage(target.ownerId, text, 'steered', undefined, 'queue',

@@ -1,6 +1,7 @@
 // Footer strings derived from state: the left status text (a notice, the statusbar, or the demo/plain fallback), the key-hint
 // label, and the notification row (held notice, else hover detail of the widget or pill, else key hints). Pure functions of
 // their arguments; `App` supplies the values and decides what the footer shows.
+import {isRunnable} from '../../runtime/activity-status.js';
 import type {Interaction, Activity, RuntimeSnapshot} from '../../runtime/contracts.js';
 import type {StageStatus} from '../../runtime/stage-status.js';
 import type {PortfolioActivities} from '../../demo/portfolio.js';
@@ -33,7 +34,7 @@ export function statusLeftText({notice, cachedStageStatus, width, layout, demoSc
           : request?.activityId === scenario?.kalon && request
             ? '◈ Logox · Kalon awaiting answer'
             : pending.length ? '◈ Logox · ' + pending.length + ' pending'
-              : activities.some(item => item.kind !== 'anamnesis' && ['queued', 'running'].includes(item.status)) ? '◈ Logox · Working'
+              : activities.some(item => item.kind !== 'anamnesis' && isRunnable(item.status)) ? '◈ Logox · Working'
                 : scene.style && scene.runtime?.kalon === 'completed' ? '◈ Logox · Round complete · Anamnesis sorting candidates' : '◈ Logox · Stage ready'
       : `${own ? `${ownerHeader(currentView, roles)} · Own thread` : '◈ Logox'} · ${pending.length ? pending.length + ' pending' : 'Stage ready'}`;
   return statusLeft;

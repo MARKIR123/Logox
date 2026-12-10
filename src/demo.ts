@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {projectDataDir} from './config/project-data.js';
+import {isUnsuccessful} from './runtime/activity-status.js';
 import {RuntimeStore} from './runtime/store.js';
 import {Ensemble, type ActorId, type ActorExecutor} from './actors/ensemble.js';
 import {Anamnesis} from './anamnesis/service.js';
@@ -74,7 +75,7 @@ export function createDemo(sessionId: string, cwd: string, home: string = homedi
   const ready = new Promise<void>(resolve => {
     const unsubscribe = store.subscribe(() => {
       if (store.getSnapshot().interactions.some(request => request.activityId === scenario.techne) ||
-          store.getSnapshot().activities.some(activity => activity.activityId === scenario.techne && ['failed', 'cancelled'].includes(activity.status))) {
+          store.getSnapshot().activities.some(activity => activity.activityId === scenario.techne && isUnsuccessful(activity.status))) {
         unsubscribe(); resolve();
       }
     });

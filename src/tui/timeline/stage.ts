@@ -1,3 +1,4 @@
+import {isFinished, isOpen, isQueuedOrPaused, isUnfinished, isUnsuccessful, isWorking} from '../../runtime/activity-status.js';
 import {performance} from 'node:perf_hooks';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import {perf} from '../../runtime/perf.js';
@@ -37,7 +38,7 @@ import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
 import {extractNarration, stripNarration} from '../../runtime/narration.js';
-import {activityRunning, groupTimeline, type EditRun, type ToolGroup} from './tool-groups.js';
+import {groupTimeline, type EditRun, type ToolGroup} from './tool-groups.js';
 import {draftingLabel, liveStatus, parseRetryDetail, reconnectLabel, type LiveStatus} from './live-status.js';
 
 import {renderEditRun} from '../../tools/EditTool/UI.js';
@@ -59,9 +60,8 @@ const statuses: Record<string, string> = {
   failed: 'Failed', cancelled: 'Stopped', paused: 'Paused',
 };
 type ActorActivity = RuntimeSnapshot['activities'][number];
-const runningActor = (activity: ActorActivity): boolean => activity.status === 'running' || activity.status === 'waiting_input';
 const actorGroupKey = (activity: ActorActivity): string => activity.batchId ? JSON.stringify([activity.batchId, activity.ownerId]) : activity.activityId;
-const currentActorTask = (tasks: readonly ActorActivity[]): ActorActivity => tasks.find(runningActor) ??
+const currentActorTask = (tasks: readonly ActorActivity[]): ActorActivity => tasks.find(activity => isWorking(activity.status)) ??
   tasks.find(activity => activity.status === 'queued') ?? tasks.find(activity => activity.status === 'paused') ?? tasks.at(-1)!;
 function isTimelineError(message: Message): boolean {
   return message.role === 'system' && !message.activityId && message.systemPresentation === 'timeline' &&
@@ -77,7 +77,7 @@ function activityTitle(activity: RuntimeSnapshot['activities'][number], override
   if (activity.status === 'failed') {
     return mainTitle || activity.summary?.title || activity.title;
   }
-  const running = ['running', 'waiting_input', 'paused'].includes(activity.status);
+  const running = isWorking(activity.status) || activity.status === 'paused';
   const subTitle = running ? override : undefined;
   if (mainTitle && subTitle && subTitle !== mainTitle) return `${mainTitle} · ${subTitle}`;
   return mainTitle || subTitle || activity.summary?.title || activity.title;
@@ -87,7 +87,7 @@ function activityLive(activity: RuntimeSnapshot['activities'][number], activityM
   return folded && activity.status === 'running' && !override ? liveStatus(activityMessages ?? []) : undefined;
 }
 function activityStatus(activity: RuntimeSnapshot['activities'][number], pendingPermission = false): string {
-  if (pendingPermission && ['running', 'waiting_input'].includes(activity.status)) return 'Awaiting approval';
+  if (pendingPermission && isWorking(activity.status)) return 'Awaiting approval';
   if (activity.status === 'queued' && activity.stage.startsWith('Waiting on ')) return activity.stage;
   return activity.status === 'running' && ['Resuming', 'Adjusting'].includes(activity.stage)
     ? activity.stage : activity.stage === 'History' ? 'History' : statuses[activity.status] ?? activity.status;
@@ -287,7 +287,7 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
         burstNoticesByAttempt.set(owner.message.id, bucket);
       }
     } else if (actNotices.length > 0) {
-      const terminal = Boolean(activity && ['completed', 'failed', 'cancelled'].includes(activity.status));
+      const terminal = Boolean(activity && isFinished(activity.status));
       const latestWork = lastNonRetryIndex.get(activityId) ?? -1;
       for (const {message: notice, index: nIdx} of actNotices) {
         // Successful retries (later work exists) or terminal activities never leave stale `Retrying (n/m)` notices behind.
@@ -436,7 +436,8 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     // A run is the tool calls between two pieces of text (`groupTimeline`); the tail run is live while its activity is, finished once a card or the end follows it.
     const flushRun = (ended: boolean) => {
       const last = run.at(-1);
-      const live = !ended && activityRunning(last?.activityId ? activities.get(last.activityId)?.status : undefined);
+      const status = last?.activityId ? activities.get(last.activityId)?.status : undefined;
+      const live = !ended && status !== undefined && isUnfinished(status);
       for (const item of groupTimeline(run, {live, ended, verbose: toolOutput === 'verbose'})) {
         if (item.type === 'group') {
           groupAt.set(item.messages[0]!.id, item);
@@ -544,7 +545,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       const humanLike = message.role === 'user' && !collaboration;
       const steered = source === 'human' && message.source === 'steered';
       const activitySystem = !message.kind && (message.role === 'system' || message.role === 'notice') &&
-        Boolean(activity && ['failed', 'cancelled'].includes(activity.status));
+        Boolean(activity && isUnsuccessful(activity.status));
       const systemLike = !message.kind && !activitySystem && (message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system')));
       // A system or notice row sits inside the round it appeared in; only a new human message ends one.
       if (systemLike) continue;
@@ -790,7 +791,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     !['approval', 'question', 'retry'].includes(activity.phase ?? '') && !requests.has(activity.activityId) &&
     !(grouped.get(activity.activityId) ?? []).some(message => message.step?.state === 'waiting');
   /** A temporary state that replaces the stage text while it holds: pending answer/approval, provider retry, compaction. */
-  const liveActivities = [...activities.values()].filter(item => item.status === 'running' || item.status === 'waiting_input');
+  const liveActivities = [...activities.values()].filter(item => isWorking(item.status));
   const temporaryState = (ownerId: string, activityId?: string): {label: string; clockStart?: number} | undefined => {
     const asked = pending.find(request => activityId ? request.activityId === activityId : request.ownerId === ownerId);
     if (asked) return {label: asked.kind === 'permission' ? 'Awaiting approval' : 'Awaiting your answer'};
@@ -1000,7 +1001,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   const failure = (activityId: string) => {
     const activity = activities.get(activityId);
-    if (!activity || !['failed', 'cancelled'].includes(activity.status) || isOutageWake(activity) || absorbedFailures.has(activityId) || supersededFailures.has(activityId)) return;
+    if (!activity || !isUnsuccessful(activity.status) || isOutageWake(activity) || absorbedFailures.has(activityId) || supersededFailures.has(activityId)) return;
     if (round !== null && builder.rows.length > round.insertAt && builder.rows.at(-1)?.tone !== 'spacer') {
       builder.pushBlank(activity.status === 'failed' ? palette.error : palette.muted);
     }
@@ -1116,11 +1117,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const describeRound = (r: Round): TurnActivity | undefined => {
     const thinkingNow = r.messages.some(m => m.kind === 'thinking' && m.step?.state === 'running');
     const tool = r.messages.findLast(m => m.kind === 'tool' && m.step && ['running', 'waiting'].includes(m.step.state) && !hiddenSteps.includes(m.step.call?.name ?? ''));
-    const waiting = [...r.actors.values()].filter(item => ['running', 'waiting_input', 'queued'].includes(item.status));
+    const waiting = [...r.actors.values()].filter(item => isOpen(item.status));
     // The activity-level check covers the gaps between steps (context compaction, a pending model call) but only for the newest round.
     const live = thinkingNow || !!tool || waiting.length > 0 || r.messages.some(m => m.step && ['running', 'waiting'].includes(m.step.state)) ||
-      (finalRound && r.messages.some(m => m.activityId && ['running', 'waiting_input'].includes(activities.get(m.activityId)?.status ?? '') &&
-        (activities.get(m.activityId)?.kind !== 'actor' || !isDirector(view))));
+      (finalRound && r.messages.some(m => {
+        const activity = m.activityId ? activities.get(m.activityId) : undefined;
+        return activity && isWorking(activity.status) && (activity.kind !== 'actor' || !isDirector(view));
+      }));
     // The `⏵` stage is never part of a speaker header: the window's own tool rows say what it does. Only a wait state is named.
     if (!live) return undefined;
     const temporary = temporaryState(r.who);
@@ -1169,7 +1172,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const activityId = burst.activityId;
     const activity = activityId ? activities.get(activityId) : undefined;
     const status = activity?.status;
-    const ended = status === 'completed' || status === 'failed' || status === 'cancelled';
+    const ended = status !== undefined && isFinished(status);
     const lastNotice = retryNotices.get(last.item.id) ?? burst.notices.at(-1);
     const isLive = !burst.hasLater && !ended && (activity?.phase === 'retry' || Boolean(lastNotice));
     if (isLive && !frame && activityId && groupedOutageActivities.has(activityId)) return;
@@ -1417,7 +1420,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         if (siblings) for (const act of siblings) addAct(act);
       }
     }
-    if (roundActivities.some(act => !['completed', 'failed', 'cancelled'].includes(act.status))) return;
+    if (roundActivities.some(act => !isFinished(act.status))) return;
     const footerKey = roundActivities.map(act => act.activityId).sort().join(',');
     if (emittedFooters.has(footerKey)) return;
     const finishedTimes = roundActivities.map(act => act.finishedAt).filter((t): t is number => typeof t === 'number' && t > 0);
@@ -1553,11 +1556,11 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const burstHere = retryBurstAt.get(message.id);
     if (burstHere && !burstHere.hasLater) {
       const bAct = activities.get(burstHere.activityId);
-      if (bAct && !['completed', 'failed', 'cancelled'].includes(bAct.status)) {hasLive = true; prefixSettled = false;}
+      if (bAct && !isFinished(bAct.status)) {hasLive = true; prefixSettled = false;}
     }
     while (notesPlaced < notes.length && message.time !== undefined && notes[notesPlaced]!.createdAt !== undefined && notes[notesPlaced]!.createdAt! <= message.time) placeNote(notes[notesPlaced++]!);
     const activity = message.activityId ? activities.get(message.activityId) : undefined;
-    if (activity && !['completed', 'failed', 'cancelled'].includes(activity.status)) prefixSettled = false;
+    if (activity && !isFinished(activity.status)) prefixSettled = false;
     const actor = activity?.kind === 'actor';
     if (isDirector(view) && actor && activity && seen.has(activity.activityId)) continue;
     const source = message.role === 'user' ? inputKind(message) : undefined;
@@ -1611,7 +1614,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (activity && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
       continue;
     }
-    if (!message.kind && (message.role === 'system' || message.role === 'notice') && activity && ['failed', 'cancelled'].includes(activity.status) && (!actor || !isDirector(view))) {
+    if (!message.kind && (message.role === 'system' || message.role === 'notice') && activity && isUnsuccessful(activity.status) && (!actor || !isDirector(view))) {
       if (grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
       continue;
     }
@@ -1645,10 +1648,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }) : [];
       const isOpenCard = open(anchor);
       const otherTasks = tasks.filter(task => task !== primary).map(task => {
-        const waiting = task.status === 'queued' || task.status === 'paused';
+        const waiting = isQueuedOrPaused(task.status);
         const owners = [...new Set(task.after?.flatMap(id => {
           const prerequisite = activities.get(id);
-          return prerequisite && ['queued', 'paused', 'running', 'waiting_input'].includes(prerequisite.status)
+          return prerequisite && isUnfinished(prerequisite.status)
             ? [roles[prerequisite.ownerId]?.name ?? prerequisite.ownerId] : [];
         }) ?? [])];
         const title = task.taskTitle ?? task.title;
@@ -1672,7 +1675,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const resultFold = faultFoldId(primary.activityId + '-result');
         const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
         const live = primaryDetail.live;
-        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${['completed', 'failed', 'cancelled'].includes(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(resultFold + '-more') ? 'm' : '') + (hovered === resultFold || hovered === resultFold + '-more' ? 'h' : '') : ''}`;
+        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(resultFold + '-more') ? 'm' : '') + (hovered === resultFold || hovered === resultFold + '-more' ? 'h' : '') : ''}`;
         let layouts = actorCardLayouts.get(primary);
         if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
         let rows = layouts.get(key);
@@ -1743,7 +1746,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       } else if (activeTailRound && activity) {
         touchRoundActivity(activeTailRound, activity);
       }
-      const queued = source === 'human' && activity && ['queued', 'paused'].includes(activity.status);
+      const queued = source === 'human' && activity && isQueuedOrPaused(activity.status);
       const whoUser = source === 'director' ? message.source ?? message.ownerId : 'user';
       const originUser = steered ? 'steered' : queued ? 'Queued' : source === 'director' ? 'Assignment' : undefined;
       const roleUser = roles[whoUser];
@@ -1791,7 +1794,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (!isDirector(view) && activity.ownerId !== view) continue;
     if (activity.kind !== 'anamnesis' && !grouped.has(activity.activityId) && activity.ownerId === view) {
       failure(activity.activityId);
-      if (['failed', 'cancelled'].includes(activity.status) && !isOutageWake(activity) && activity.finishedAt && !emittedFooters.has(activity.activityId)) {
+      if (isUnsuccessful(activity.status) && !isOutageWake(activity) && activity.finishedAt && !emittedFooters.has(activity.activityId)) {
         const startAt = lastUserTime && lastUserTime > 0 ? lastUserTime : activity.startedAt ?? activity.finishedAt;
         emittedFooters.add(activity.activityId);
         if (activeTailRound) {

@@ -5,6 +5,7 @@
  * are closed as interrupted), applies the restart plan (paused Director batches, held human messages, interrupted work),
  * and keeps the held-message list saved from then on. It owns the held-message save chain.
  */
+import {isFinished} from '../runtime/activity-status.js';
 import {steeredText} from '../prompts/runtime/interruption.js';
 
 import type {DynamicEnsemble} from '../actors/ensemble.js';
@@ -119,7 +120,7 @@ export async function replaySession(deps: ReplayDeps) {
           detail: task.error ? 'Failure reason: ' + task.error : '',
           inputKind: inputKind(task),
           ...(task.time ? {startedAt: task.time} : {}),
-          ...(['completed', 'failed', 'cancelled'].includes(task.status) && task.time ? {finishedAt: task.time} : {}),
+          ...(isFinished(task.status) && task.time ? {finishedAt: task.time} : {}),
           ...(task.taskTitle ? {taskTitle: task.taskTitle} : {}),
           ...(task.stopReason ? {stopReason: task.stopReason} : {}),
           ...(task.parentActivityId ? {parentActivityId: task.parentActivityId} : {}), ...(task.batchId ? {batchId: task.batchId} : {}),
@@ -142,7 +143,7 @@ export async function replaySession(deps: ReplayDeps) {
         const status = round?.status ?? checkpoint?.status ?? 'completed';
         const bounds = activityBounds.get(activityId);
         const startedAt = bounds?.first ?? (checkpoint?.time || undefined);
-        const finishedAt = ['completed', 'failed', 'cancelled'].includes(status) ? (bounds?.last ?? (checkpoint?.time || undefined)) : undefined;
+        const finishedAt = isFinished(status) ? (bounds?.last ?? (checkpoint?.time || undefined)) : undefined;
         store.activities.create({sessionId: session, activityId, ownerId: entry.ownerId, kind: isDirector(entry.ownerId) ? 'director' : 'actor',
           title: checkpoint?.taskTitle ?? (entry.text.slice(0, 80) || entry.ownerId), status,
           stage: round ? ({completed: 'Completed', failed: 'Failed', cancelled: 'Interrupted'}[round.status] ?? 'Completed')

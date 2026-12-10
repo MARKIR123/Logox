@@ -1,3 +1,6 @@
+import {isRunnable} from '../../../runtime/activity-status.js';
+import type {Activity} from '../../../runtime/contracts.js';
+
 export const ACTOR_TOOL_NAME = 'Actor';
 
 export const ACTOR_DESCRIPTION =
@@ -9,8 +12,8 @@ export const actorResumeCall = (ownerId: string, resumeTask: string): string =>
 export const actorReadCall = (ownerId: string, activityId: string): string => `ReadActor(${JSON.stringify({ownerId, activityId})})`;
 export const actorResumeMissing = (id: string): string => `Activity ${id} is absent from this session's effective history. Use ListActors or ReadActor to find a current activity ID, then put it in tasks[].resumeTask.`;
 export const actorResumeMismatch = (id: string, owner: string): string => `Activity ${id} belongs to ${owner}. Use ownerId: ${JSON.stringify(owner)} with resumeTask: ${JSON.stringify(id)}.`;
-export const actorResumeState = (id: string, owner: string, status: string): string =>
-  `Activity ${id} is ${status}. ${status === 'running' || status === 'queued' ? 'Wait for its report or use' : 'Use'} ${actorReadCall(owner, id)} to inspect its history.`;
+export const actorResumeState = (id: string, owner: string, status: Activity['status'] | 'no longer present in this session'): string =>
+  `Activity ${id} is ${status}. ${status !== 'no longer present in this session' && isRunnable(status) ? 'Wait for its report or use' : 'Use'} ${actorReadCall(owner, id)} to inspect its history.`;
 export const actorResumeDuplicate = (id: string): string => `Activity ${id} is already named in this dispatch. Keep one resumeTask entry for this work.`;
 export const actorResumeContinuation = (source: string, id: string, owner: string, status: string): string =>
   `Activity ${source} has a ${status} continuation ${id}. ${status === 'completed' ? 'Use' : 'Wait for its report or use'} ${actorReadCall(owner, id)}.`;

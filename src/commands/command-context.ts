@@ -4,6 +4,7 @@
  * services it is given; it holds no state and writes nothing. The window being shown is read from the shared session
  * state (`pageOwner`) at build time.
  */
+import {isOpen} from '../runtime/activity-status.js';
 import type {TaskModels} from '../actors/task-models.js';
 import type {ApplicationCommandContext} from '../application-commands.js';
 import type {SessionState} from '../app/state.js';
@@ -102,7 +103,7 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
           row.field('Thinking effort', shown.effort + (shown.effortError ? ' (' + shown.effortError + ')' : '')),
           row.field('Permission mode', permissions.mode),
           row.field('Execution state', shown.state),
-          row.field('Active tasks', store.getSnapshot().activities.filter(a => ['queued', 'running', 'waiting_input'].includes(a.status)).length),
+          row.field('Active tasks', store.getSnapshot().activities.filter(a => isOpen(a.status)).length),
           ...(shown.git ? [row.field('Git', shown.git.branch + (shown.git.dirty ? ' · ' + shown.git.dirty + ' changed' : '') + (shown.git.ahead ? ' · ahead ' + shown.git.ahead : '') + (shown.git.behind ? ' · behind ' + shown.git.behind : ''))] : []),
           ...(automaModel ? [row.field('Automa code model', automaModel.provider + '/' + automaModel.model)] : []),
           ...(tools.modelStorage.get('automa-read') ? [row.field('Automa read model', tools.modelStorage.get('automa-read')!.provider + '/' + tools.modelStorage.get('automa-read')!.model)] : []),

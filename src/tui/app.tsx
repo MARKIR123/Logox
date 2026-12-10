@@ -1,3 +1,4 @@
+import {isRunnable, isUnfinished, isWorking} from '../runtime/activity-status.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import {useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {Box, Text, useApp, useCursor, usePaste, useStdin, useStdout, useWindowSize, type DOMElement} from 'ink';
@@ -337,7 +338,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   ), [snapshot.activities, sessionId, currentView]);
   const activity = activities.find(item => item.activityId === selectedActivityId) ??
     activities.find(item => item.status === 'waiting_input') ??
-    activities.findLast(item => ['running', 'queued', 'paused'].includes(item.status)) ??
+    activities.findLast(item => isRunnable(item.status) || item.status === 'paused') ??
     activities.at(-1);
 
   const visibleMessages = useMemo(() => snapshot.messages.filter(message =>
@@ -372,10 +373,10 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     focusedQuestionId: dockQuestion ? request.requestId : '',
     activeShortcutsId: focus === 'question' && approvalExplicit && request?.kind === 'permission' ? request.requestId : '',
   }), [stopping, focus, focusedStop, hoveredStop, dockQuestion, request, approvalExplicit]);
-  const liveWindowTasks = useMemo(() => activities.filter(item => item.ownerId === currentView && ['running', 'waiting_input'].includes(item.status)), [activities, currentView]);
+  const liveWindowTasks = useMemo(() => activities.filter(item => item.ownerId === currentView && isWorking(item.status)), [activities, currentView]);
   const selectedSteerTask = selectedActivityId ? activities.find(item => item.activityId === selectedActivityId)
     : liveWindowTasks.length === 1 ? liveWindowTasks[0] : undefined;
-  const steerTarget = selectedSteerTask && ['running', 'waiting_input'].includes(selectedSteerTask.status) ? selectedSteerTask : undefined;
+  const steerTarget = selectedSteerTask && isWorking(selectedSteerTask.status) ? selectedSteerTask : undefined;
   const own = !isDirector(currentView);
   // The footer's shared one-second clock: it re-reads the status (cache refresh times and keep-alive state change without a store update) and
   // redraws the cache countdown, and only runs while the cache widget has a countdown to show.
@@ -708,7 +709,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   useEffect(() => registerInterrupt?.(() => interruptRef.current()), [registerInterrupt]);
   const stopActor = (activityId: string) => {
     if (stoppingIds.current.has(activityId)) return;
-    const target = snapshot.activities.find(item => item.activityId === activityId && item.kind === 'actor' && ['queued', 'running', 'waiting_input', 'paused'].includes(item.status));
+    const target = snapshot.activities.find(item => item.activityId === activityId && item.kind === 'actor' && isUnfinished(item.status));
     // A tool row's `■ Stop` carries the message id: it stops that one call only.
     const tool = target ? undefined : snapshot.messages.find(item => item.id === activityId && item.step?.state === 'running' && item.step.call);
     if (!target && !tool) return;
@@ -716,7 +717,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     if (tool) onCancelTool?.(tool.step!.call!.id); else onCancel(activityId);
   };
   useEffect(() => {
-    const next = new Set([...stopping].filter(id => snapshot.activities.some(item => item.activityId === id && ['queued', 'running', 'waiting_input', 'paused'].includes(item.status)) ||
+    const next = new Set([...stopping].filter(id => snapshot.activities.some(item => item.activityId === id && isUnfinished(item.status)) ||
       snapshot.messages.some(item => item.id === id && item.step?.state === 'running')));
     if (next.size !== stopping.size) {stoppingIds.current = next; setStopping(next);}
   }, [snapshot.activities, snapshot.messages, stopping]);

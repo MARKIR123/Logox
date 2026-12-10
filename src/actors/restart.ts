@@ -1,3 +1,4 @@
+import {isQueuedOrPaused, isUnfinished, isUnsuccessful} from '../runtime/activity-status.js';
 import {isDirector} from '../runtime/director-id.js';
 import {inputKind} from '../runtime/provenance.js';
 import {normalizeStopReason} from '../runtime/stop-reason.js';
@@ -20,8 +21,8 @@ export interface RestartPlan {
 export function planRestart(tasks: readonly TaskCheckpoint[], isActor: (ownerId: string) => boolean): RestartPlan {
   const plan: RestartPlan = {restore: [], held: [], cancel: []};
   for (const task of tasks) {
-    if (!['queued', 'running', 'waiting_input', 'paused'].includes(task.status)) continue;
-    const kind = inputKind(task), waiting = task.status === 'queued' || task.status === 'paused';
+    if (!isUnfinished(task.status)) continue;
+    const kind = inputKind(task), waiting = isQueuedOrPaused(task.status);
     if (kind === 'director' && waiting && task.batchId && !isDirector(task.ownerId) && isActor(task.ownerId)) plan.restore.push(task);
     else {
       if (kind === 'human' && task.status === 'queued') plan.held.push(task);
@@ -43,7 +44,7 @@ export function restartDependencies(restore: readonly TaskCheckpoint[], all: rea
     const dependency = byId.get(id);
     if (!dependency) continue;
     if (restartStopped(dependency)) result.interrupted.set(id, dependency.ownerId);
-    else if (dependency.status === 'failed' || dependency.status === 'cancelled') {
+    else if (isUnsuccessful(dependency.status)) {
       result.ended.set(id, {ownerId: dependency.ownerId, status: dependency.status, title: dependency.taskTitle ?? '', text: dependency.error ?? ''});
     }
   }

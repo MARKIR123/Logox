@@ -20,6 +20,7 @@
 | Recover a tool call a model wrote as text, or stop the model repeating runtime text (both run on every turn, actors and workers) | `src/kernel/turn-refine.ts:refineTurn()` | `src/kernel/text-recovery.ts:recoverTextCalls()`, `src/kernel/echo-guard.ts:stripMarkers()` (`MARKERS`, `FIXED_MARKER_TEXTS`), `src/kernel/model-turn.ts:requestTurn()`, `src/kernel/reply.ts:settleReply()` (`echo` case), `src/kernel/worker-run.ts:runWorker()` |
 | Change an Automa worker's run (retries, reminders, stall rule, offload; not an actor's) | `src/kernel/worker-run.ts:runWorker()` | `src/tools/AGENTS.md`, `src/kernel/model-turn.ts:retryDelay()`, `src/kernel/scratchpad.ts:settleToolResults()` |
 | Fix step timing, Thinking groups or tool clocks | `steps.ts:Steps` | `contracts.ts:stepSchema`, `steps.ts:stepElapsed()` |
+| Classify an activity as finished, open or still working | `activity-status.ts` | `contracts.ts:activityStatusSchema` |
 | Change what a snapshot contains | `contracts.ts:RuntimeSnapshot` | `store.ts:RuntimeStore`, `contracts.ts:immutable()`, `activities.ts:Activities` |
 | Change who an input came from | `provenance.ts:inputKind()` | `contracts.ts:taskOriginSchema`, `provenance.ts:inputMessage()` |
 | What waits in an actor's inbox for the user (mailbox rows, report blocks in the Director timeline) | `mailbox.ts:mailboxItems` | `mailbox.ts:reportBlocks`, `mailbox.ts:MailboxSource`, `src/actors/services.ts:ActorServices.releaseMailbox()`, `src/tui/input/pending-list.ts:pendingList` |

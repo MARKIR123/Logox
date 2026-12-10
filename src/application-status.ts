@@ -1,3 +1,4 @@
+import {isOpen, isRunnable, isWorking} from './runtime/activity-status.js';
 import {isDirector} from './runtime/director-id.js';
 import type {ActorCatalog} from './actors/catalog.js';
 import type {TaskModels, TaskModelSelection} from './actors/task-models.js';
@@ -15,7 +16,6 @@ import {cacheLifetimeFor} from './app/cache-lifetime.js';
 
 const states = {queued: 'Queued', running: 'Running', waiting_input: 'Awaiting answer',
   completed: 'Completed', failed: 'Failed', cancelled: 'Stopped'};
-const live = ['queued', 'running', 'waiting_input'];
 function totals(records: Iterable<UsageRecord>): TokenTotals {
   let input = 0, output = 0, cached = 0;
   for (const record of records) {input += record.input - record.cacheRead; output += record.output; cached += record.cacheRead;}
@@ -37,14 +37,14 @@ function cacheLifetimeOf(registry: ProviderRegistry, actors: ActorCatalog, selec
 export function windowState(store: RuntimeStore, ownerId: string): string {
   const snapshot = store.getSnapshot();
   const own = snapshot.activities.filter(activity => activity.ownerId === ownerId && activity.kind !== 'anamnesis' && activity.status !== 'paused').reverse();
-  const active = own.find(activity => activity.status === 'running' || activity.status === 'waiting_input') ?? own.find(activity => activity.status === 'queued');
+  const active = own.find(activity => isWorking(activity.status)) ?? own.find(activity => activity.status === 'queued');
   if (active?.status === 'waiting_input') {
     const asking = snapshot.interactions.find(item => item.status === 'pending' && item.ownerId === ownerId);
     return asking?.kind === 'permission' ? 'Awaiting permission' : 'Awaiting answer';
   }
-  if (active?.status === 'running' || active?.status === 'queued') return states[active.status];
+  if (active && isRunnable(active.status)) return states[active.status];
   if (isDirector(ownerId)) {
-    const busy = new Set(snapshot.activities.filter(activity => !isDirector(activity.ownerId) && activity.kind === 'actor' && live.includes(activity.status)).map(activity => activity.ownerId));
+    const busy = new Set(snapshot.activities.filter(activity => !isDirector(activity.ownerId) && activity.kind === 'actor' && isOpen(activity.status)).map(activity => activity.ownerId));
     if (busy.size) return 'Waiting on ' + busy.size + (busy.size === 1 ? ' actor' : ' actors');
   }
   const latest = own[0]?.status;
@@ -54,7 +54,7 @@ export function stageStatus(options: StageStatusOptions, ownerId: string): Stage
   const {sessionId, cwd, store, actors, registry, taskModels, contexts, permissions, config} = options;
   const activities = store.getSnapshot().activities.filter(activity => activity.sessionId === sessionId && activity.ownerId === ownerId);
   const recent = [...activities].reverse();
-  const active = recent.find(activity => ['running', 'waiting_input'].includes(activity.status)) ??
+  const active = recent.find(activity => isWorking(activity.status)) ??
     recent.find(activity => activity.status === 'queued');
   const identity = {sessionId, ownerId};
   // Same path as the runtime: a running task reports its actual model, an idle window the model its next task would start with.

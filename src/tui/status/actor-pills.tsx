@@ -1,3 +1,4 @@
+import {isWorking} from '../../runtime/activity-status.js';
 import {isDirector} from '../../runtime/director-id.js';
 import React, {type ReactElement} from 'react';
 import {Box, Text} from 'ink';
@@ -58,7 +59,7 @@ export function shortDuration(ms: number): string {
 const rank: Readonly<Record<PillState, number>> = {question: 0, approval: 0, running: 1, queued: 2, failed: 3, jobs: 4};
 
 function pillState(activity: any, options: PillOptions, now: number): PillState | undefined {
-  if ((activity.status === 'running' || activity.status === 'waiting_input') && options.asking?.get(activity.ownerId) === 'permission') return 'approval';
+  if (isWorking(activity.status) && options.asking?.get(activity.ownerId) === 'permission') return 'approval';
   if (activity.status === 'running') return 'running';
   if (activity.status === 'waiting_input') return 'question';
   if (activity.status === 'queued') return 'queued';

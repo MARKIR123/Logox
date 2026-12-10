@@ -1,3 +1,4 @@
+import {isFinished, isQueuedOrPaused, isWorking} from '../runtime/activity-status.js';
 import {reportEnvelope} from '../runtime/mailbox.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {JobGrant} from '../tools/orchestration/AutomaTool/grant.js';
@@ -269,8 +270,11 @@ export class EnsembleRuntime<Id extends string> {
   }
 
   getActiveTask(ownerId: string): QueuedTask<Id> | undefined {
-    return [...this.tasks.values()].find(task => task.ownerId === ownerId &&
-      ['running', 'waiting_input'].includes(this.store.activities.get(this.sessionId, task.activityId)?.status ?? ''));
+    return [...this.tasks.values()].find(task => {
+      if (task.ownerId !== ownerId) return false;
+      const status = this.store.activities.get(this.sessionId, task.activityId)?.status;
+      return status !== undefined && isWorking(status);
+    });
   }
   canReceiveMessage(ownerId: string): boolean {
     const active = this.getActiveTask(ownerId);
@@ -326,8 +330,11 @@ export class EnsembleRuntime<Id extends string> {
       return this.cancelTool(actorId, toolId, reason);
     }
     const target = activityId === undefined
-      ? this.getActiveTask(actorId) ?? [...this.tasks.values()].find(task => task.ownerId === actorId &&
-        ['queued', 'paused'].includes(this.store.activities.get(this.sessionId, task.activityId)?.status ?? ''))
+      ? this.getActiveTask(actorId) ?? [...this.tasks.values()].find(task => {
+        if (task.ownerId !== actorId) return false;
+        const status = this.store.activities.get(this.sessionId, task.activityId)?.status;
+        return status !== undefined && isQueuedOrPaused(status);
+      })
       : this.tasks.get(activityId);
     if (target?.ownerId !== actorId) {
       return {success: false, message: `No matching running, queued or paused activity found for actor '${actorId}'.`};
@@ -343,7 +350,8 @@ export class EnsembleRuntime<Id extends string> {
   cancel(activityId: string, reason: StopReason = 'user', detail?: string, options?: {recall?: boolean}): boolean {
     const task = this.tasks.get(activityId);
     if (!task) return false;
-    if (['completed', 'failed', 'cancelled'].includes(this.store.activities.get(this.sessionId, activityId)?.status ?? '')) return false;
+    const status = this.store.activities.get(this.sessionId, activityId)?.status;
+    if (status !== undefined && isFinished(status)) return false;
     if (reason === 'user' || reason === 'director_cancel') task.stoppedAt ??= Date.now();
     task.stopReason = reason;
     if (detail) task.stopDetail = detail;
@@ -504,7 +512,8 @@ export class EnsembleRuntime<Id extends string> {
   }
   private fallbackOutcome(task: QueuedTask<Id>) {
     const status = this.store.activities.get(this.sessionId, task.activityId)?.status;
-    return {status: (status === 'completed' || status === 'failed' ? status : 'cancelled') as RoundStatus, title: '', text: ''};
+    const outcome: RoundStatus = status !== undefined && isFinished(status) ? status : 'cancelled';
+    return {status: outcome, title: '', text: ''};
   }
   /** Holds a task with unfinished `after` dependencies; on release prepends their reports, or cancels the task when one did not complete. Returns true while the task must stay queued. */
   private releaseDependencies(task: QueuedTask<Id>): boolean {
@@ -676,7 +685,7 @@ export class EnsembleRuntime<Id extends string> {
         saveProgress: async progress => {
           signal.throwIfAborted();
           const status = this.store.activities.get(this.sessionId, activityId)?.status;
-          if (!status || ['completed', 'failed', 'cancelled', 'queued', 'paused'].includes(status)) throw new Error('Activity is not executing; cannot update its progress label');
+          if (status === undefined || !isWorking(status)) throw new Error('Activity is not executing; cannot update its progress label');
           await this.history.checkpoint?.(this.sessionId, {activityId, ownerId, prompt, source, ...this.identityOrigin(origin),
             ...(task.stopReason ? {stopReason: task.stopReason} : {}), status, time: Date.now(), progress});
           task.progress = progress;

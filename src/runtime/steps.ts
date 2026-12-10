@@ -1,3 +1,4 @@
+import {isFinished} from './activity-status.js';
 import type {Activity, Step} from './contracts.js';
 import {randomUUID} from 'node:crypto';
 import type {ToolCall} from './messages.js';
@@ -20,7 +21,7 @@ export class Steps {
     private readonly now: () => number = Date.now, private readonly currentStage: () => Step['stage'] = () => undefined) {}
   phase(phase: NonNullable<Activity['phase']>): void {
     const activity = this.store.activities.get(this.identity.sessionId, this.identity.activityId);
-    if (activity && !['completed', 'failed', 'cancelled'].includes(activity.status)) {
+    if (activity && !isFinished(activity.status)) {
       this.store.activities.update(this.identity.sessionId, this.identity.activityId, {phase, ...(activity.retrySince !== undefined ? {retrySince: undefined} : {})});
     }
   }
@@ -31,7 +32,7 @@ export class Steps {
   reconnecting(): () => void {
     const {sessionId, activityId} = this.identity;
     const activity = this.store.activities.get(sessionId, activityId);
-    if (activity && !['completed', 'failed', 'cancelled'].includes(activity.status)) this.store.activities.update(sessionId, activityId, {phase: 'retry', retrySince: this.now()});
+    if (activity && !isFinished(activity.status)) this.store.activities.update(sessionId, activityId, {phase: 'retry', retrySince: this.now()});
     let ended = false;
     return () => {if (!ended) {ended = true; this.phase('model');}};
   }

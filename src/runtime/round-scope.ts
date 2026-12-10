@@ -1,9 +1,7 @@
+import {isUnfinished, isWorking} from './activity-status.js';
 import {DIRECTOR_ID, isDirector} from './director-id.js';
 import type {Activity, Message} from './contracts.js';
 import {inputKind, type InputKind} from './provenance.js';
-
-const OPEN = new Set(['queued', 'running', 'waiting_input', 'paused']);
-export const isOpenActivity = (activity: Pick<Activity, 'status'>): boolean => OPEN.has(activity.status);
 
 /** How long the second Esc in the Logox window keeps its second meaning ("stop the dispatched actors"). */
 export const ESC_STOP_WINDOW_MS = 2000;
@@ -23,7 +21,7 @@ export interface RoundScope {
 export function roundScope(activities: readonly Activity[], sessionId: string): RoundScope {
   const mine = activities.filter(item => item.sessionId === sessionId);
   const byId = new Map(mine.map(item => [item.activityId, item]));
-  const director = mine.findLast(item => isDirector(item.ownerId) && isOpenActivity(item) && item.status !== 'paused' && item.status !== 'queued') ??
+  const director = mine.findLast(item => isDirector(item.ownerId) && isWorking(item.status)) ??
     mine.findLast(item => isDirector(item.ownerId) && item.status === 'queued');
   const userStarted = (item: Activity): boolean => !isDirector(item.ownerId) &&
     inputKind({ownerId: item.ownerId, ...(item.inputKind ? {inputKind: item.inputKind} : {}), source: item.inputKind ? undefined : DIRECTOR_ID}) === 'human';
@@ -36,8 +34,8 @@ export function roundScope(activities: readonly Activity[], sessionId: string): 
     const root = item.rootActivityId ? byId.get(item.rootActivityId) : undefined;
     return root ? userStarted(root) : false;
   };
-  const rank = (item: Activity) => item.status === 'running' || item.status === 'waiting_input' ? 1 : 0;
-  const actors = mine.filter(item => !isDirector(item.ownerId) && item.kind === 'actor' && isOpenActivity(item) && !fromUser(item));
+  const rank = (item: Activity) => isWorking(item.status) ? 1 : 0;
+  const actors = mine.filter(item => !isDirector(item.ownerId) && item.kind === 'actor' && isUnfinished(item.status) && !fromUser(item));
   return {director, actors: [...actors].sort((a, b) => rank(a) - rank(b))};
 }
 

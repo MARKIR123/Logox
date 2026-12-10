@@ -1,3 +1,4 @@
+import {isFinished} from '../runtime/activity-status.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {ContextPolicy} from '../config/config.js';
 import type {ModelMessage, ModelRequest, ModelTurn, Provider, ToolCall, TurnUsage} from '../runtime/messages.js';
@@ -324,7 +325,7 @@ export class ContextManager {
           const director = await journal.load(identity.sessionId, DIRECTOR_ID);
           const at = director.findIndex(entry => entry.role === 'user' && entry.activityId === root);
           if (at >= 0) ended = (await journal.rounds(identity.sessionId, DIRECTOR_ID, director)).some(item => item.start <= at && at < item.end);
-          else {const status = tasks.find(task => task.activityId === root)?.status; ended = status === undefined ? undefined : ['completed', 'failed', 'cancelled'].includes(status);}
+          else {const status = tasks.find(task => task.activityId === root)?.status; ended = status === undefined ? undefined : isFinished(status);}
         }
         ended ??= rounds.some(other => other.record?.status === 'completed' && other.start > round.start);
         if (!ended) pinned.add(round.start);

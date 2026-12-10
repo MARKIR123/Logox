@@ -1,3 +1,4 @@
+import {isUnfinished, isUnsuccessful} from '../../../runtime/activity-status.js';
 import {DIRECTOR_ID, isDirector} from '../../../runtime/director-id.js';
 import {userLabel} from '../../../config/user-profile.js';
 import {uiSettings} from '../../../config/ui-settings.js';
@@ -17,7 +18,7 @@ import type {ToolUI} from '../../ui-types.js';
 import {callLabel, createToolUI, hiddenToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
 import {stripNarration} from '../../../runtime/narration.js';
 import {parseAssignmentForDisplay} from './brief.js';
-import {activityRunning, groupTimeline} from '../../../tui/timeline/tool-groups.js';
+import {groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 import {incomingEnvelopes, peerTags, pushPeerMessage, REPORT_COLLAPSED_LINES, speakerSequence} from '../../../tui/timeline/peer-message.js';
 import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
@@ -65,7 +66,7 @@ export function renderActivity(context: ActorActivityContext): void {
   const roleColor = ownerColor(activity.ownerId, roles);
   appendActorCard(builder, {id: context.cardId ?? activity.activityId, ...(context.cardId && context.cardId !== activity.activityId ? {activityId: activity.activityId} : {}), owner: activity.ownerId, roles,
     task: context.title, ...(context.attempt ? {tag: attemptTag(context.attempt.n, context.attempt.kind)} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
-    ...(['queued', 'running', 'waiting_input', 'paused'].includes(activity.status) ? {stop: context.stop} : {}),
+    ...(isUnfinished(activity.status) ? {stop: context.stop} : {}),
     renderBody(inlineFrame, _color, _action, outer) {
       for (const item of context.earlier ?? []) {
         renderAttempt(item.detail, {n: item.n, kind: item.kind, afterFailure: item.afterFailure}, inlineFrame, outer);
@@ -217,10 +218,10 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration' || message.text.startsWith('[Event ') && message.role === 'user' && message.inputKind === 'actor') return true;
     if (message.droppedByAttempt) return false;
     if (message.role === 'user' && message.inputKind === 'human' && message.source === 'steered') return true;
-    if (message.role === 'user' || (message.role === 'system' && ['failed', 'cancelled'].includes(activity.status))) return false;
+    if (message.role === 'user' || (message.role === 'system' && isUnsuccessful(activity.status))) return false;
     if ((message.role as string) === 'context') return false;
     return !(message.role === 'assistant' && !message.kind && (!message.text || !message.text.trim()));
-  }), {live: activityRunning(activity.status), verbose: uiSettings().toolOutput === 'verbose'});
+  }), {live: isUnfinished(activity.status), verbose: uiSettings().toolOutput === 'verbose'});
 
   const speaking = (id: string, draw: () => void): void => stage.speak(activity.ownerId, id, draw);
   for (let i = 0; i < renderableItems.length; i++) {

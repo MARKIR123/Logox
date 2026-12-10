@@ -5,6 +5,7 @@
  * permission request or a question, so the run answers them itself (see `HEADLESS_DENIAL`, `HEADLESS_ANSWER`).
  * `runHeadless(argv, io)` is a plain function over injectable streams, so tests drive it without spawning a process.
  */
+import {isOpen} from './runtime/activity-status.js';
 import {randomUUID} from 'node:crypto';
 import {readFile, realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
@@ -89,7 +90,6 @@ function parseHeadless(argv: readonly string[]): HeadlessArgs {
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-const LIVE = new Set(['queued', 'running', 'waiting_input']);
 /** The work must look settled and the store must not have changed for this long before the run ends (a report handoff wakes the Director a moment after a companion ends). */
 const STABLE_MS = 150;
 const POLL_MS = 50;
@@ -224,7 +224,7 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   // Cancellation is the same as Esc: the Director first, then every companion activity still alive. Repeated until nothing is left.
   const cancelled = new Set<string>();
   const cancelAll = () => {
-    const live = runActivities().filter(activity => LIVE.has(activity.status) && !cancelled.has(activity.activityId))
+    const live = runActivities().filter(activity => isOpen(activity.status) && !cancelled.has(activity.activityId))
       .sort((a, b) => Number(b.ownerId === DIRECTOR_ID) - Number(a.ownerId === DIRECTOR_ID));
     for (const activity of live) {cancelled.add(activity.activityId); try {app.cancel(activity.activityId);} catch {/* already ending */}}
   };
@@ -234,7 +234,7 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
 
   const errors: string[] = [];
   // Background Automa jobs are part of the dispatcher's open work: the run does not settle before they ended and reached it.
-  const settledNow = () => !runActivities().some(activity => LIVE.has(activity.status)) && !app.ensemble.isBusy() && !app.tools.background.open(session) &&
+  const settledNow = () => !runActivities().some(activity => isOpen(activity.status)) && !app.ensemble.isBusy() && !app.tools.background.open(session) &&
     !app.getInputQueue().queued.length && !app.getInputQueue().steering.length;
   try {
     try {await app.submit(task);}

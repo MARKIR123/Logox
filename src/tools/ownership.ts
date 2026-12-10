@@ -1,8 +1,6 @@
+import {isUnfinished} from '../runtime/activity-status.js';
 import {isAbsolute, relative, resolve, sep} from 'node:path';
 import type {Activity} from '../runtime/contracts.js';
-
-/** Statuses during which an assignment still owns its files; terminal states release them. */
-const ACTIVE = new Set<string>(['queued', 'running', 'waiting_input', 'paused']);
 
 type OwnedActivity = Pick<Activity, 'activityId' | 'ownerId' | 'status' | 'title' | 'taskTitle' | 'ownedFiles'>;
 
@@ -49,7 +47,7 @@ export function ownsPath(patterns: readonly string[], target: string, cwd: strin
 
 /** The active assignment of ANOTHER actor that owns `target`, if any. Pure over the activity list. */
 export function overreach(activities: readonly OwnedActivity[], editorOwnerId: string, target: string, cwd: string): OwnedActivity | undefined {
-  return activities.find(activity => activity.ownerId !== editorOwnerId && ACTIVE.has(activity.status) &&
+  return activities.find(activity => activity.ownerId !== editorOwnerId && isUnfinished(activity.status) &&
     activity.ownedFiles?.length && ownsPath(activity.ownedFiles, target, cwd));
 }
 
@@ -78,7 +76,7 @@ export function patternsOverlap(left: string, right: string, cwd: string): boole
 
 /** The active assignment of ANOTHER actor whose owned files could include `pattern`. */
 export function patternHolder(activities: readonly OwnedActivity[], editorOwnerId: string, pattern: string, cwd: string): OwnedActivity | undefined {
-  return activities.find(activity => activity.ownerId !== editorOwnerId && ACTIVE.has(activity.status) &&
+  return activities.find(activity => activity.ownerId !== editorOwnerId && isUnfinished(activity.status) &&
     activity.ownedFiles?.some(owned => patternsOverlap(owned, pattern, cwd)));
 }
 

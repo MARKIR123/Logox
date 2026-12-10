@@ -1,3 +1,4 @@
+import {isUnfinished} from '../runtime/activity-status.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ASK_AFTER_RELEASED, ASK_DEADLOCK_RELEASED, askRecipientEnded} from '../prompts/runtime/recovery.js';
 import {asksFor, askWaitsForAsker, type AskBoard} from '../runtime/asks.js';
@@ -6,7 +7,6 @@ import type {BackgroundBoard} from '../runtime/background-jobs.js';
 import {isDirector} from './director.js';
 
 const POLL_MS = 1000;
-const ACTIVE = new Set<string>(['queued', 'running', 'waiting_input', 'paused']);
 
 export interface PeerWaitEnvironment {
   readonly store: RuntimeStore;
@@ -53,7 +53,7 @@ export class PeerWait {
     const {store, sessionId, ownerId, activityId} = this.env;
     const activities = store.getSnapshot().activities;
     const active = activities.filter(activity => activity.sessionId === sessionId && activity.kind === 'actor' &&
-      activity.ownerId !== ownerId && ACTIVE.has(activity.status));
+      activity.ownerId !== ownerId && isUnfinished(activity.status));
     for (const ask of this.asks) {
       if (ask.ended || !isDirector(ask.to) && !active.some(activity => activity.ownerId === ask.to)) {
         this.board.close(ask.id);

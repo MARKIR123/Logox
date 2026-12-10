@@ -1,3 +1,4 @@
+import {isQueuedOrPaused, isWorking} from '../../../runtime/activity-status.js';
 import {DIRECTOR_ID} from '../../../runtime/director-id.js';
 import {z} from 'zod';
 import type {ToolResult} from '../../types.js';
@@ -36,8 +37,8 @@ export function executeListActors(_args: ListActorsArgs, context: {
     .filter(id => id !== context.caller && !(isDirector && id === DIRECTOR_ID));
   const actors: ActorStatusReport[] = ids.map(id => {
     const activities = snapshot.activities.filter(activity => activity.ownerId === id);
-    const active = activities.findLast(activity => ['running', 'waiting_input'].includes(activity.status)) ??
-      activities.find(activity => ['queued', 'paused'].includes(activity.status));
+    const active = activities.findLast(activity => isWorking(activity.status)) ??
+      activities.find(activity => isQueuedOrPaused(activity.status));
     const base = {id, name: context.roles?.[id]?.name ?? DEFAULT_NAMES[id] ?? id};
     if (!active) {
       const latest = activities.at(-1);

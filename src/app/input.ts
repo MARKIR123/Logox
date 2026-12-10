@@ -4,6 +4,7 @@
  * has ended and no earlier human task waits; `Send now` steers one into the running round; discarding returns its text.
  * It owns the settle latch and nothing else; the pending list itself lives in the runtime store.
  */
+import {isWorking} from '../runtime/activity-status.js';
 import {isDirector} from '../runtime/director-id.js';
 import type {DynamicEnsemble} from '../actors/ensemble.js';
 import type {RuntimeStore} from '../runtime/store.js';
@@ -23,7 +24,7 @@ export function createInput(deps: InputDeps) {
     const rootActivityId = openPlanRoot();
     return ensemble.dispatch(owner, prompt, source, {inputKind: 'human', ...(rootActivityId ? {rootActivityId, grantExecution: true} : {})});
   };
-  const ownerIsBusy = (owner: string) => store.getSnapshot().activities.some(item => item.sessionId === session && item.ownerId === owner && ['running', 'waiting_input'].includes(item.status));
+  const ownerIsBusy = (owner: string) => store.getSnapshot().activities.some(item => item.sessionId === session && item.ownerId === owner && isWorking(item.status));
   /** The oldest pending message of an owner is delivered once its round has ended and no earlier human task waits; the rest stay pending until then. */
   let settling = false;
   const settlePending = () => {

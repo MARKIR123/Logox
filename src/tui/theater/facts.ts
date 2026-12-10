@@ -1,5 +1,6 @@
+import {isUnfinished} from '../../runtime/activity-status.js';
 import type {Activity, Message, RuntimeSnapshot} from '../../runtime/contracts.js';
-import {isOpenActivity, roundScope} from '../../runtime/round-scope.js';
+import {roundScope} from '../../runtime/round-scope.js';
 import type {TeamEvent} from '../../runtime/team-events.js';
 import type {ActorStyles} from '../appearance/actor-style.js';
 import {liveStatus, liveStatusLine} from '../timeline/live-status.js';
@@ -35,7 +36,7 @@ export function stageFacts(snapshot: RuntimeSnapshot, sessionId: string, events:
   }
   if (director) selected.set(director.ownerId, director);
 
-  const relevant = new Set([...selected.values()].filter(isOpenActivity).map(activity => activity.activityId));
+  const relevant = new Set([...selected.values()].filter(activity => isUnfinished(activity.status)).map(activity => activity.activityId));
   const messages = new Map<string, Message[]>();
   for (const message of snapshot.messages) {
     const id = message.activityId;

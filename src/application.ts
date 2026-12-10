@@ -5,6 +5,7 @@
  * request assembly, input delivery, restore, command dispatch), `src/commands/` (model selection, pages, provider page,
  * command context) and `src/providers/management.ts`. Statement order below is the startup order; keep it.
  */
+import {isFinished, isOpen, isUnfinished, isUnsuccessful, isWorking} from './runtime/activity-status.js';
 import {mailboxItems, type MailboxSource} from './runtime/mailbox.js';
 import {DIRECTOR_ID, isDirector} from './runtime/director-id.js';
 import {InputRejected} from './runtime/input-rejected.js';
@@ -199,7 +200,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     provider: (_selection, provider) => options.provider ?? provider,
     checkpoint: async checkpoint => {
       const activity = store.activities.get(session, checkpoint.activityId);
-      if (activity && !['completed', 'failed', 'cancelled'].includes(activity.status)) store.activities.update(session, checkpoint.activityId,
+      if (activity && !isFinished(activity.status)) store.activities.update(session, checkpoint.activityId,
         {taskModel: {initial: checkpoint.initial, actual: checkpoint.actual, inherited: checkpoint.inherited, switched: checkpoint.switched, phase: checkpoint.phase}});
     },
     summaryModel: identity => {
@@ -245,7 +246,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       const configured = (isDirector(actorId) ? undefined : actors.modelStorage.get(actorId) ?? actors.find(actorId)?.defaultModel) ?? registry.selection();
       try {
         // A running task reports what it runs with; otherwise the model and effort the next task would start with (so a saved binding shows at once).
-        const running = store.getSnapshot().activities.some(activity => activity.sessionId === session && activity.ownerId === actorId && activity.taskModel && ['running', 'waiting_input', 'queued', 'paused'].includes(activity.status));
+        const running = store.getSnapshot().activities.some(activity => activity.sessionId === session && activity.ownerId === actorId && activity.taskModel && isUnfinished(activity.status));
         const sel = running ? taskModels.selection(identity) : taskModels.idleSelection(actorId);
         const th = running ? taskModels.thinking(identity) : taskModels.thinkingOf(sel);
         return {provider: sel.provider, model: sel.model, effort: th.effort, levels: th.levels};
@@ -266,7 +267,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       const own = snapshot.activities.filter(item => item.sessionId === identity.sessionId && item.ownerId === identity.ownerId);
       if (asks.isParked(identity.sessionId, identity.ownerId) || own.some(item => asks.awaited(item.activityId).some(ask => !ask.ended))) return true;
       return isDirector(identity.ownerId) && (snapshot.activities.some(item => item.sessionId === identity.sessionId && !isDirector(item.ownerId) && item.kind === 'actor' &&
-        ['queued', 'running', 'waiting_input'].includes(item.status)) || deliveries.snapshot().some(item => isDirector(item.ownerId) && item.status === 'pending'));
+        isOpen(item.status)) || deliveries.snapshot().some(item => isDirector(item.ownerId) && item.status === 'pending'));
     },
     cacheLifetimeMs: identity => {
       const selection = taskModels.selection(identity), actor = actors.find(identity.ownerId);
@@ -282,14 +283,14 @@ export async function createSessionApplication(options: SessionApplicationOption
     restored: (identity, files) => tools.noteRestoredReads(identity.sessionId, identity.ownerId, files),
     anchors: async identity => isDirector(identity.ownerId)
       ? (await journal.activeTasks(session)).filter(task => task.source === 'direct' && !isDirector(task.ownerId) &&
-          ['completed', 'failed', 'cancelled'].includes(task.status)).slice(-16).map(task => ({role: 'user',
+          isFinished(task.status)).slice(-16).map(task => ({role: 'user',
           text: `[Direct conversation] ${task.ownerId} (${task.activityId}) · ${task.status}. Use ReadActor for details if needed.`})) : [],
     report: (identity, text) => notice(text, 'task_notice', identity.ownerId, identity.activityId),
     beforeCompact: (identity, tokens) => extensions.hooks.emit('pre_compact', {session_id: identity.sessionId, owner_id: identity.ownerId, tokens}),
     // The activity phase is what the timeline reads for `Compacting context`; the next model round restores its own phase.
     compacting: (identity, active) => {
       const current = identity.activityId ? store.activities.get(identity.sessionId, identity.activityId) : undefined;
-      if (!current || !['running', 'waiting_input'].includes(current.status)) return;
+      if (!current || !isWorking(current.status)) return;
       if (active) store.activities.update(identity.sessionId, current.activityId, {phase: 'compacting'});
       else if (current.phase === 'compacting') store.activities.update(identity.sessionId, current.activityId, {phase: 'model'});
     },
@@ -479,11 +480,11 @@ export async function createSessionApplication(options: SessionApplicationOption
   systems.emit(welcomeTitle + '\n' + welcomeBody, 'task_notice', DIRECTOR_ID, undefined, false, {presentation: 'welcome'});
   if (statusbarLoadError) notice(statusbarLoadError, 'command_error');
   for (const issue of resources.snapshot().issues) notice('Resource failed to load: ' + issue.path + ' · ' + issue.reason, 'command_error');
-  const terminal = new Set(checkpoints.filter(task => ['failed', 'cancelled'].includes(task.status)).map(task => task.activityId));
+  const terminal = new Set(checkpoints.filter(task => isUnsuccessful(task.status)).map(task => task.activityId));
   const recalledActivities = new Set<string>();
   const stopSystemUpdates = store.subscribe(() => {
     for (const activity of store.getSnapshot().activities) {
-      if (!['failed', 'cancelled'].includes(activity.status) || terminal.has(activity.activityId)) continue;
+      if (!isUnsuccessful(activity.status) || terminal.has(activity.activityId)) continue;
       terminal.add(activity.activityId);
       if (isOutageWake(activity) || activity.kind === 'anamnesis' || recalledActivities.has(activity.activityId)) continue;
       notice(activity.status === 'failed' ? 'Execution failed: ' + activity.detail : 'Task stopped.',

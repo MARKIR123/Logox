@@ -1,3 +1,4 @@
+import {isFinished} from '../../../runtime/activity-status.js';
 import {isDirector} from '../../../runtime/director-id.js';
 import type {Activity, Message} from '../../../runtime/contracts.js';
 import {messageToolCall} from '../../../tui/timeline/tool-ui.js';
@@ -108,12 +109,11 @@ export function pairSendMessages(messages: readonly Message[], activities: reado
     }
   }
   // An ask nobody answered is "ended" once the asker's activity is over and the recipient has no live work left to answer it.
-  const done = (status: string) => status === 'completed' || status === 'failed' || status === 'cancelled';
   const byId = new Map(messages.map(message => [message.id, message]));
   for (const ask of open) {
     const message = byId.get(ask.id), asker = activities.find(item => item.activityId === message?.activityId && item.sessionId === message?.sessionId);
-    if (!asker || !done(asker.status)) continue;
-    if (activities.some(item => item.sessionId === asker.sessionId && item.ownerId === ask.to && !done(item.status))) continue;
+    if (!asker || !isFinished(asker.status)) continue;
+    if (activities.some(item => item.sessionId === asker.sessionId && item.ownerId === ask.to && !isFinished(item.status))) continue;
     pairs.set(ask.id, {...pairs.get(ask.id), ended: true});
   }
   return pairs;
