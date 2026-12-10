@@ -188,6 +188,29 @@ test('/model automa is a page of three rows; unbound rows show the automatic mod
   } finally {await f.close();}
 });
 
+test('/model approval binds and clears the approval model with no effort choice; the config page lists the row', async () => {
+  const f = await fixture();
+  try {
+    await act(async () => {await f.app.submit('/config');}); await f.send('');
+    await f.seeing(/Approval model:\s+session model/);
+    await f.send('\x1b');
+    await f.open('/model approval', /^Select Approval Model$/);
+    const picker = f.picker();
+    assert.equal(picker.items[0]!.label, 'Use session model');
+    assert.ok(picker.items.every(item => !item.effortLevels?.length), 'approval runs with thinking off: no effort offered');
+    assert.equal(f.app.tools.modelStorage.get('approval'), undefined, 'opening the picker binds nothing');
+    await f.app.surfaces.choose(picker.id, picker.items.find(item => item.label === 'zz-big')!.id);
+    assert.deepEqual(f.app.tools.modelStorage.get('approval'), {provider: 'openai', model: 'zz-big'});
+    await f.app.submit('/model approval session');
+    assert.equal(f.app.tools.modelStorage.get('approval'), undefined);
+    await f.app.submit('/model approval zz-fast');
+    assert.deepEqual(f.app.tools.modelStorage.get('approval'), {provider: 'openai', model: 'zz-fast'});
+    await f.open('/model approval', /^Select Approval Model$/);
+    await f.app.surfaces.choose(f.picker().id, 'inherit');
+    assert.equal(f.app.tools.modelStorage.get('approval'), undefined, 'Use session model clears the binding');
+  } finally {await f.close();}
+});
+
 type Resolver = (preferred: string | undefined, vision?: boolean, writes?: boolean) => {model: string; vision?: boolean; route?: string};
 const resolverOf = (f: Awaited<ReturnType<typeof fixture>>) => (f.app.tools as unknown as {automa: {resolveModel: Resolver}}).automa.resolveModel;
 

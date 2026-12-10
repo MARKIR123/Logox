@@ -469,6 +469,8 @@ Logox 向角色正式派工后，各角色的结果通过持久化的优先队�
 
 没有保存过模式的项目（新安装）使用 `auto`；显式保存的模式永远优先。
 
+**审批模型**：`auto` 下的审批默认由会话当前的模型承担。`/model approval` 打开选择器单独绑定一个（通常选便宜的小模型；第一项 `Use session model` 清除绑定），也可以直接写 `/model approval <model>`，`/model approval session` 清除。审批不开思考，所以不提供档位。绑定存在 `~/.logox/tool-models.json` 的 `approval` 键下（用户级，所有项目共用），用量按绑定的模型计入 `approval` 类别。绑定的服务商被移除、没有凭据或模型不存在时，本会话改用会话模型并提示一次 `[Approval] <provider>/<model> unavailable; using the session model.`。`/config` 与 `/permissions` 页的 `Approval model` 一行显示当前由谁审批（`<provider>/<model>` 或 `session model`）。
+
 ### 审批卡
 
 请求审批的卡片显示 `<角色符号> <名称> wants to run · <工具>` 与右侧的 `Awaiting approval`；Shell 以 `$ 命令` 展示，其他工具展示紧凑的路径或 URL，不显示原始 JSON。风险行 `▲ <原因>` 后面是当前模式（弱化）。选项与单键快捷键：
