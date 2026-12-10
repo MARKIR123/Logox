@@ -4,7 +4,7 @@ import {deliverySchema, deliveryPriority, type Delivery, type DeliveryInput} fro
 import {immutable, type TaskOriginData} from '../runtime/contracts.js';
 import {DIRECTOR_RESULTS_READY} from '../prompts/runtime/director.js';
 import {steeredModelText} from '../prompts/runtime/interruption.js';
-import {inputMessage} from '../runtime/provenance.js';
+import {inputMessage, type RuntimeNotice} from '../runtime/provenance.js';
 import {loadReferencedImages} from '../context/images.js';
 import type {ModelMessage} from '../runtime/messages.js';
 import type {HistoryStore, TaskCheckpoint} from '../store/journal.js';
@@ -102,18 +102,19 @@ export class DeliveryQueue {
       return item;
     });
   }
-  drain(ownerId: string, activityId: string): Promise<{messages: ModelMessage[]; humanInputs: string[]; userOrDirector: boolean; notes: readonly Delivery[]; reports: readonly ReportBlock[]}> {
+  drain(ownerId: string, activityId: string): Promise<{messages: ModelMessage[]; humanInputs: string[]; userOrDirector: boolean; notes: readonly Delivery[]; reports: readonly ReportBlock[]; notices: readonly {readonly notice: RuntimeNotice; readonly source: string; readonly text: string}[]}> {
     return this.run(async () => {
       const selected = [...this.pending(ownerId, activityId)].filter(item => !item.deferredUntilHuman)
         .sort((a, b) => deliveryPriority[a.kind] - deliveryPriority[b.kind]);
-      if (!selected.length) return {messages: [], humanInputs: [], userOrDirector: false, notes: [], reports: []};
+      if (!selected.length) return {messages: [], humanInputs: [], userOrDirector: false, notes: [], reports: [], notices: []};
       const entries = await this.history.load(this.sessionId, ownerId);
       const received = new Set(entries.filter(entry => entry.activityId === activityId).flatMap(entry => entry.deliveryIds ?? []));
       const fresh = selected.filter(item => !received.has(item.id));
-      const groups: Delivery[][] = fresh.filter(item => item.kind === 'human_steer').map(item => [item]);
-      const coordination = fresh.filter(item => item.kind !== 'human_steer');
+      // A runtime notice is its own ledger entry (one row in the timeline, live and restored), never merged with peer traffic.
+      const groups: Delivery[][] = fresh.filter(item => item.kind === 'human_steer' || item.notice).map(item => [item]);
+      const coordination = fresh.filter(item => item.kind !== 'human_steer' && !item.notice);
       if (coordination.length) groups.push(coordination);
-      const messages: ModelMessage[] = [];
+      const messages: ModelMessage[] = [], notices: {notice: RuntimeNotice; source: string; text: string}[] = [];
       for (const group of groups) {
         const first = group[0]!;
         const human = first.kind === 'human_steer';
@@ -125,16 +126,17 @@ export class DeliveryQueue {
         const modelText = human ? steeredModelText(text) : text;
         const images = human ? await loadReferencedImages(text, this.pastedImages) : undefined;
         await this.history.append({version: 1, sessionId: this.sessionId, ownerId, activityId, source, inputKind: kind,
-          ...(human ? {time: first.time} : {}),
+          ...(human ? {time: first.time} : {}), ...(first.notice ? {notice: first.notice} : {}),
           role: 'user', text: modelText, message: images ? {role: 'user', text: modelText, images} : {role: 'user', text: modelText}, deliveryIds: group.map(item => item.id)});
         messages.push(inputMessage(modelText, {ownerId, source, inputKind: kind}, images));
+        if (first.notice) notices.push({notice: first.notice, source, text: modelText});
       }
       const ids = new Set(selected.map(item => item.id));
       const deliveredAt = Math.max(Date.now(), ...this.records.map(item => (item.deliveredAt ?? 0) + 1));
       await this.save(this.records.map(item => ids.has(item.id) ? {...item, status: 'delivered', recipientActivityId: activityId, deliveredAt} : item));
       return {messages, humanInputs: selected.filter(item => item.kind === 'human_steer').map(item => item.text),
         userOrDirector: fresh.some(item => item.kind === 'human_steer' || isDirector(item.source)), notes: fresh.filter(item => item.passive),
-        reports: reportBlocks(fresh.filter(item => item.kind === 'report'), this.records)};
+        reports: reportBlocks(fresh.filter(item => item.kind === 'report'), this.records), notices};
     });
   }
   settle(activityId: string, status: string): Promise<void> {

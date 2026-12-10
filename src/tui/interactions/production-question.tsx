@@ -3,6 +3,8 @@ import {buildQuestionRows, AnswerCaret, type PanelQuestion} from './question-pan
 import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {palette} from '../appearance/theme.js';
 import {safeText} from '../terminal/text.js';
+import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
+import {buildReviewRows} from './review-rows.js';
 
 export interface ProductionQuestionDraft {
   readonly selected: number;
@@ -13,7 +15,7 @@ export interface ProductionQuestionDraft {
 
 /** Production view over the existing runtime draft; App remains the keyboard owner. */
 export function ProductionQuestionPanel({question, position, total, width, height, y, draft, cursor, focused,
-  onSelect, onMove, onFocusInput}: {
+  review, onSelect, onMove, onFocusInput, onSubmit}: {
   readonly question: PanelQuestion;
   readonly position: number;
   readonly total: number;
@@ -23,15 +25,19 @@ export function ProductionQuestionPanel({question, position, total, width, heigh
   readonly draft: ProductionQuestionDraft;
   readonly cursor: number;
   readonly focused: boolean;
+  /** The final review page of a multi-question request replaces the question: its rows, and the selected row (the last is Submit). */
+  readonly review?: readonly ReviewItem[] | undefined;
   readonly onSelect: (index: number) => void;
   readonly onMove: (delta: number) => void;
   readonly onFocusInput: () => void;
+  readonly onSubmit?: (() => void) | undefined;
 }) {
   const multi = question.multiSelect === true;
   const options = question.options ?? [];
-  const hint = multi ? '↑↓ Move · Space Toggle · Enter Submit · Tab Input · Esc Back'
+  const hint = position > 1 ? (multi ? '↑↓ Move · Space Toggle · Enter Submit · ← Back · Tab Input' : options.length ? '↑↓ Select · Enter Submit · ← Back · Tab Input' : 'Enter Submit · ← Back · Esc Back') : multi ? '↑↓ Move · Space Toggle · Enter Submit · Tab Input · Esc Back'
     : options.length ? '↑↓ Select · Enter Submit · Tab Input · Esc Back' : 'Enter Submit · Esc Back';
-  const view = buildQuestionRows({question: {...question, inputLabel: question.secret ? 'Input' : 'My view'},
+  const view = review ? {...buildReviewRows({items: review, selected: draft.selected, width, height, ...draft.error ? {error: draft.error} : {}}), caret: undefined}
+    : buildQuestionRows({question: {...question, inputLabel: question.secret ? 'Input' : 'My view'},
     position, total, width, height, y, focus: draft.selected,
     // A single choice has no check list: its marker follows the selection, so it always agrees with the "Selected:" hint.
     checked: multi ? draft.checked ?? [] : draft.selected < options.length ? [draft.selected] : [],
@@ -45,6 +51,7 @@ export function ProductionQuestionPanel({question, position, total, width, heigh
     if (event.action !== 'press' || event.button !== 0) return;
     const action = shown[event.y - y]?.action;
     if (action === 'input') onFocusInput();
+    else if (action === 'submit' && review) onSubmit?.();
     else if (typeof action === 'number') onSelect(action);
   });
   return <Box width={width} height={Math.min(height, shown.length)} flexDirection="column" flexShrink={0} overflow="hidden">

@@ -134,7 +134,7 @@ export async function replaySession(deps: ReplayDeps) {
       const entry = item.entry;
       if (entry.role === 'context') continue;
       const origin = {...(entry.activityId ? {activityId: entry.activityId} : {}), ...(entry.source ? {source: entry.source} : {}),
-        inputKind: inputKind(entry), time: entry.time ?? 0};
+        inputKind: inputKind(entry), ...(entry.notice ? {notice: entry.notice} : {}), time: entry.time ?? 0};
       const activityId = entry.activityId;
       if (activityId && !store.activities.get(session, activityId)) {
         const round = savedRounds.get(activityId), checkpoint = checkpointById.get(activityId);

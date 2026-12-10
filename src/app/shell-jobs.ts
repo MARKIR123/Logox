@@ -2,6 +2,7 @@
 // their plain-data view. The jobs themselves live in `src/tools/process.ts`; they outlive the activity that started them.
 import {readFile} from 'node:fs/promises';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
+import type {RuntimeNotice} from '../runtime/provenance.js';
 import {listBackgroundJobs, onBackgroundJobEvent, onBackgroundJobWake, onBackgroundJobsChanged, releaseBackgroundJobs, stopBackgroundJob, type BackgroundJob, type BackgroundJobEvent, type BackgroundJobWake} from '../tools/process.js';
 import {jobEndedNotice, jobStalledNotice, lastLines, wakeSummaryLine, type JobNoticeFacts} from '../tools/ShellJobTool/prompt.js';
 
@@ -24,6 +25,10 @@ export interface ShellJobView {
 }
 const VIEW_TAIL_LINES = 6;
 
+/** The one row a Shell notice draws: `Shell · job j1 exited 0` (built from the job's facts; the full text is the notice). */
+const shellLabel = (job: BackgroundJob, what: string) => `Shell · job ${job.id} ${what}`;
+const endedPhrase = (job: BackgroundJob) => job.stopped ? 'stopped' : job.exitCode === 0 ? 'exited 0' : job.exitCode === null || job.exitCode === undefined ? 'ended' : `failed (exit ${job.exitCode})`;
+
 export interface ShellJobDeps {
   readonly sessionId: string;
   /** The name an actor id is shown under. */
@@ -31,9 +36,9 @@ export interface ShellJobDeps {
   /** Puts text into the activity's running task (false when that task cannot receive it any more). */
   deliverToTask(ownerId: string, activityId: string, text: string, summary: string): Promise<boolean>;
   /** Delivers a runtime notice to the Director, waking it when idle. */
-  notifyDirector(text: string, source: string): Promise<void>;
+  notifyDirector(text: string, source: string, notice?: RuntimeNotice): Promise<void>;
   /** Keeps a wake event in a companion's inbox without waking it: it reads the event when it next works. */
-  storeFor?(ownerId: string, text: string, source: string): Promise<void>;
+  storeFor?(ownerId: string, text: string, source: string, notice?: RuntimeNotice): Promise<void>;
   /** True once the session is closing: nothing is delivered. */
   closed(): boolean;
 }
@@ -77,7 +82,7 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
     try {
       if (job.ownerId && job.activityId && await deps.deliverToTask(job.ownerId, job.activityId, text('owner'), summary)) return;
       if (deps.closed()) return;
-      await deps.notifyDirector(text('director'), job.ownerId ?? DIRECTOR_ID);
+      await deps.notifyDirector(text('director'), job.ownerId ?? DIRECTOR_ID, {kind: 'shell', label: shellLabel(job, event.kind === 'exit' ? endedPhrase(job) : 'may be waiting for input')});
     } catch {}
   };
   // A wake event interrupts: into the owner's open task (its next step, or the end of a wait), else to the idle Director (it wakes) or into an idle companion's inbox (it does not).
@@ -86,8 +91,9 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
     try {
       if (job.ownerId && job.activityId && await deps.deliverToTask(job.ownerId, job.activityId, text, `Background job ${job.id} wake match`)) return;
       if (deps.closed()) return;
-      if (!job.ownerId || isDirector(job.ownerId)) await deps.notifyDirector(text, job.ownerId ?? DIRECTOR_ID);
-      else await deps.storeFor?.(job.ownerId, text, job.ownerId);
+      const notice: RuntimeNotice = {kind: 'shell', label: shellLabel(job, 'wake match')};
+      if (!job.ownerId || isDirector(job.ownerId)) await deps.notifyDirector(text, job.ownerId ?? DIRECTOR_ID, notice);
+      else await deps.storeFor?.(job.ownerId, text, job.ownerId, notice);
     } catch {}
   };
   const stopExits = onBackgroundJobEvent(deps.sessionId, event => {inflight++; void route(event).finally(() => {inflight--;});});

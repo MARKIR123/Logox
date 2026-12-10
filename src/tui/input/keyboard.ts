@@ -326,6 +326,12 @@ export function useKeyboard(ctx: ShellContext): void {
         : reduceResponse(request, current, {kind: 'move', delta: key.upArrow ? -1 : 1}));
       return;
     }
+    // Left steps back to the previous question (or from the review page to the last one) unless it moves the caret of a typed answer.
+    if (questionPanel && focus === 'question' && response && key.leftArrow && !key.ctrl && !key.meta && !key.shift
+      && (response.review || response.questionIndex > 0 || response.returnToReview) && (!freeAnswer || activeDraft.cursor === 0)) {
+      changeResponse(current => reduceResponse(questionPanel, current, {kind: 'back'}));
+      return;
+    }
     if (questionPanel && focus === 'question' && response && input === ' ' && !key.ctrl && !key.meta
       && questionPanel.questions[response.questionIndex]?.multiSelect) {
       changeResponse(current => reduceResponse(questionPanel, current, {kind: 'select', index: current.selected}));

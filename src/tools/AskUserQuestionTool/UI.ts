@@ -1,12 +1,13 @@
 import {createElement} from 'react';
-import type {Step} from '../../runtime/contracts.js';
+import type {Answer, Interaction, Step} from '../../runtime/contracts.js';
+import {restoredDraft, reviewItems} from './review.js';
 import {QuestionCard} from './QuestionCard.js';
 import type {ToolInteractionAdapter, ToolInteractionContext, ToolInteractionTransition, ToolUI} from '../ui-types.js';
 import {createToolUI, messageToolCall} from '../../tui/timeline/tool-ui.js';
 import {failureView, labelledLines, renderToolCard, summaryPiece, type ToolLine, type ToolView} from '../../tui/timeline/tool-card.js';
 import {callArgs} from '../ui-format.js';
 import {insetFrame, type SceneAction} from '../../tui/timeline/scene.js';
-import {choiceStyle} from '../../tui/interactions/choice-style.js';
+import {choiceStyle, type QuestionDraft} from '../../tui/interactions/choice-style.js';
 import {palette} from '../../tui/appearance/theme.js';
 
 function renderQuestion(context: ToolInteractionContext): void {
@@ -19,6 +20,25 @@ function renderQuestion(context: ToolInteractionContext): void {
   const question = request.questions[draft.questionIndex];
   const multi = question?.multiSelect === true;
   builder.pushBlank(accent, frame);
+  if (draft.review) {
+    builder.pushProse(request.requestId + '-review', 'Review · ' + request.questions.length + ' questions', accent, 'body', frame);
+    const items = reviewItems(request, context.answers);
+    for (const [index, item] of items.entries()) {
+      const action: SceneAction = {kind: 'select_answer', requestId: request.requestId, value: String(index)};
+      const hovered = builder.hoveredFoldId === request.requestId + '-review-' + index;
+      builder.pushBlank(accent, frame, action);
+      builder.pushFramedLine(request.requestId + '-review-' + index, accent, [
+        {text: (index === draft.selected ? '❯ ' : '  ') + (index + 1) + '. ' + item.header + ' · ', color: index === draft.selected || hovered ? accent : palette.muted, selectionOffset: 0},
+        {text: item.answer ?? 'unanswered', color: item.answer ? palette.fg : palette.warning, bold: true, selectionOffset: 0},
+      ], frame, action);
+    }
+    builder.pushBlank(accent, frame);
+    builder.pushProse(request.requestId + '-submit', (draft.selected === items.length ? '❯ ' : '  ') + 'Submit answers', accent, 'body', frame,
+      {kind: 'confirm_answer', requestId: request.requestId}, accent);
+    if (draft.error) builder.pushProse(request.requestId + '-error', draft.error, accent, 'body', frame, undefined, palette.error);
+    builder.pushBlank(accent, frame);
+    return;
+  }
   builder.pushProse(request.requestId + '-question', (draft.questionIndex + 1) + '/' + request.questions.length + ' · ' + (question?.question ?? ''), accent, 'body', frame);
   const options = [...question?.options ?? []];
   const optionCount = options.length;
@@ -42,9 +62,21 @@ function renderQuestion(context: ToolInteractionContext): void {
   builder.pushBlank(accent, frame);
 }
 
+/**
+ * What follows an answered question: the next question (restored from its answer when it has one), or, with 2+ questions, the
+ * review page after the last one (and straight back to it when the question was reopened from there). A single question completes.
+ */
+function advance(request: Extract<Interaction, {kind: 'question'}>, draft: QuestionDraft, answers: Record<string, Answer>): ToolInteractionTransition {
+  const total = request.questions.length, last = draft.questionIndex + 1 >= total;
+  if (total > 1 && (last || draft.returnToReview)) return {answers, draft: {questionIndex: total - 1, selected: total, text: '', error: '', review: true}};
+  if (last) return {draft: {...draft, error: ''}, answers, complete: true};
+  return {answers, draft: restoredDraft(request, draft.questionIndex + 1, answers, false)};
+}
+
 export const interaction: ToolInteractionAdapter = {
   describe({request, draft}) {
     if (request.kind !== 'question') return {editing: false, hint: ''};
+    if (draft.review) return {editing: false, hint: 'Review · Enter to submit · ↑↓ Select · ← or click a line to change'};
     const question = request.questions[draft.questionIndex];
     const optionCount = question?.options?.length ?? 0;
     const customRow = !question?.hideCustomInput || optionCount === 0;
@@ -62,11 +94,26 @@ export const interaction: ToolInteractionAdapter = {
     if (request.kind !== 'question') return current;
     const question = request.questions[draft.questionIndex];
     if (!question) return current;
+    if (action.kind === 'defer') return {...current, deferred: true};
+    const total = request.questions.length;
+    if (draft.review) {
+      if (action.kind === 'back') return {...current, draft: restoredDraft(request, total - 1, answers, true)};
+      if (action.kind === 'select') return action.index < total ? {...current, draft: restoredDraft(request, Math.max(0, action.index), answers, true)} : {...current, draft: {...draft, selected: total, error: ''}};
+      if (action.kind === 'move') return {...current, draft: {...draft, selected: ((draft.selected + action.delta) % (total + 1) + total + 1) % (total + 1), error: ''}};
+      if (action.kind === 'submit') {
+        const missing = reviewItems(request, answers).findIndex(item => item.answer === undefined);
+        return missing >= 0 ? {...current, draft: {...draft, selected: missing, error: 'Answer "' + request.questions[missing]!.header + '" first.'}} : {...current, draft: {...draft, error: ''}, complete: true};
+      }
+      return current;
+    }
+    if (action.kind === 'back') {
+      if (draft.questionIndex > 0) return {...current, draft: restoredDraft(request, draft.questionIndex - 1, answers, draft.returnToReview === true)};
+      return draft.returnToReview ? {...current, draft: {questionIndex: total - 1, selected: total, text: '', error: '', review: true}} : current;
+    }
     const multi = question.multiSelect === true;
     const optionCount = question.options?.length ?? 0;
     const customRow = !question.hideCustomInput || optionCount === 0;
     const count = Math.max(1, optionCount + (customRow ? 1 : 0));
-    if (action.kind === 'defer') return {...current, deferred: true};
     if (action.kind === 'select') {
       const index = Math.max(0, Math.min(count - 1, action.index));
       if (multi && index < optionCount) {
@@ -83,26 +130,17 @@ export const interaction: ToolInteractionAdapter = {
     }
     const customSelected = customRow && draft.selected === optionCount;
     if (customSelected && draft.text.trim()) {
-      const nextAnswers = {...answers, [question.id]: {type: 'text' as const, text: draft.text}};
-      if (draft.questionIndex + 1 < request.questions.length) return {answers: nextAnswers,
-        draft: {questionIndex: draft.questionIndex + 1, selected: 0, text: '', error: '', checked: []}};
-      return {draft: {...draft, error: ''}, answers: nextAnswers, complete: true};
+      return advance(request, draft, {...answers, [question.id]: {type: 'text' as const, text: draft.text}});
     }
     if (multi) {
       const optionIds = (draft.checked ?? []).map(index => question.options?.[index]?.id).filter((id): id is string => !!id);
       if (!optionIds.length) return {...current, draft: {...draft, error: 'Select at least one option.'}};
-      const nextAnswers = {...answers, [question.id]: {type: 'options' as const, optionIds}};
-      if (draft.questionIndex + 1 < request.questions.length) return {answers: nextAnswers,
-        draft: {questionIndex: draft.questionIndex + 1, selected: 0, text: '', error: '', checked: []}};
-      return {draft: {...draft, error: ''}, answers: nextAnswers, complete: true};
+      return advance(request, draft, {...answers, [question.id]: {type: 'options' as const, optionIds}});
     }
     const option = question.options?.[draft.selected];
     const answer = option ? {type: 'option' as const, optionId: option.id} : draft.text.trim() ? {type: 'text' as const, text: draft.text} : undefined;
     if (!answer) return {...current, draft: {...draft, error: 'Enter an answer.'}};
-    const nextAnswers = {...answers, [question.id]: answer};
-    if (draft.questionIndex + 1 < request.questions.length) return {answers: nextAnswers,
-      draft: {questionIndex: draft.questionIndex + 1, selected: 0, text: '', error: ''}};
-    return {draft: {...draft, error: ''}, answers: nextAnswers, complete: true};
+    return advance(request, draft, {...answers, [question.id]: answer});
   },
 };
 interface AskedQuestion {readonly question: string; readonly options: readonly string[]}

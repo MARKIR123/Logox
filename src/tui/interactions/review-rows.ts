@@ -1,0 +1,39 @@
+// The final review page of a multi-question AskUserQuestion request: one row per question with its answer, then Submit.
+// Pure layout over `ReviewItem`s; the actions are the question index (reopen it) and `'submit'`.
+import stringWidth from 'string-width';
+import {palette} from '../appearance/theme.js';
+import {clipLine, safeText} from '../terminal/text.js';
+import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
+import type {QuestionRow} from './question-panel.js';
+
+export const REVIEW_HINT = 'Enter Submit · ↑↓ Select · ← or click a line to change an answer';
+
+export function buildReviewRows({items, selected, width, height, error}: {
+  readonly items: readonly ReviewItem[]; readonly selected: number; readonly width: number; readonly height: number; readonly error?: string;
+}): {rows: QuestionRow[]; shown: number} {
+  width = Math.max(1, Math.floor(width)); height = Math.max(1, Math.floor(height));
+  const title = ` Review · ${items.length} questions `;
+  const rows: QuestionRow[] = [{segments: [{text: '─', color: palette.line}, {text: clipLine(title, Math.max(0, width - 1)), color: palette.accent},
+    {text: '─'.repeat(Math.max(0, width - 1 - stringWidth(clipLine(title, Math.max(0, width - 1))))), color: palette.line}]}];
+  const room = Math.max(1, height - 1 - 1 - (height >= 4 ? 1 : 0) - 1);
+  const start = items.length <= room ? 0 : Math.max(0, Math.min(items.length - room, Math.min(selected, items.length - 1) - Math.floor(room / 2)));
+  const visible = items.slice(start, start + room);
+  for (const [at, item] of visible.entries()) {
+    const index = start + at, active = selected === index;
+    const marker = (active ? '❯ ' : '  ') + (index + 1) + '. ';
+    const left = safeText(item.header + (item.question ? ' · ' + item.question.replace(/\s+/g, ' ') : ''));
+    const leftWidth = Math.max(6, Math.floor((width - stringWidth(marker)) * 0.55));
+    const label = clipLine(left, leftWidth), pad = ' '.repeat(Math.max(1, leftWidth - stringWidth(label) + 1));
+    const answerRoom = Math.max(1, width - stringWidth(marker) - stringWidth(label) - pad.length - 2);
+    rows.push({segments: [
+      {text: marker + label + pad, color: active ? palette.accent : palette.muted, ...active ? {bold: true} : {}},
+      {text: '→ ', color: palette.muted},
+      {text: clipLine(safeText(item.answer ?? 'unanswered'), answerRoom), color: item.answer ? palette.fg : palette.warning, bold: true},
+    ], action: index});
+  }
+  const active = selected >= items.length;
+  rows.push({segments: [{text: (active ? '❯ ' : '  ') + 'Submit', color: active ? palette.accent : palette.fg, bold: true}], action: 'submit'});
+  if (height >= 4) rows.push({segments: [{text: clipLine(error || REVIEW_HINT, width), color: error ? palette.error : palette.muted}]});
+  rows.push({segments: [{text: '─'.repeat(width), color: palette.line}]});
+  return {rows: rows.slice(0, height), shown: visible.length};
+}

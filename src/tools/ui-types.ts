@@ -37,7 +37,7 @@ export interface ToolInteractionContext extends ToolInteractionState {
   accent: string;
 }
 export type ToolInteractionAction =
-  | {kind: 'submit' | 'defer'}
+  | {kind: 'submit' | 'defer' | 'back'}
   | {kind: 'select'; index: number}
   | {kind: 'move'; delta: number}
   | {kind: 'text'; text: string};

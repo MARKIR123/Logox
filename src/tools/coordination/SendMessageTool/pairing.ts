@@ -62,7 +62,7 @@ export function pairSendMessages(messages: readonly Message[], activities: reado
   const incoming = new Map<string, Message[]>();
   for (const message of messages) {
     const kind = message.role === 'user' ? inputKind(message) : undefined;
-    if (kind !== 'collaboration' && kind !== 'collaboration_interrupt') continue;
+    if (message.notice || kind !== 'collaboration' && kind !== 'collaboration_interrupt') continue;
     const list = incoming.get(message.ownerId) ?? [];
     list.push(message); incoming.set(message.ownerId, list);
   }

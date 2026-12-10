@@ -6,7 +6,7 @@ import {palette} from '../appearance/theme.js';
 import {ownerColor, ownerHeader, ownerSurface} from '../appearance/actor-style.js';
 import {safeText} from '../terminal/text.js';
 import type {QuestionDraft} from './choice-style.js';
-import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, riskSegments, targetSegments, type ApprovalSegment} from './approval-view.js';
+import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, purposeSegments, riskSegments, targetSegments, type ApprovalSegment} from './approval-view.js';
 
 const draw = (segments: readonly ApprovalSegment[], bg?: string) => <Text wrap="truncate-end" {...(bg ? {backgroundColor: bg} : {})}>{segments.map((segment, at) =>
   <Text key={at} color={segment.color} bold={segment.bold === true} italic={segment.italic === true}>{segment.text}</Text>)}</Text>;
@@ -34,6 +34,7 @@ export const InteractionCard = memo(function InteractionCard({request, draft, fo
         <Text wrap="truncate-end"><Text bold color={color}>{safeText(header)}</Text><Text color={mutedColor}> wants to run · </Text><Text bold color={palette.fg}>{body.model.tool}</Text></Text>
         <Text color={palette.warning}> {approvalStatus(multi)}</Text>
       </Box>,
+      <Box key="purpose" paddingLeft={2} backgroundColor={bg}>{draw(purposeSegments(body.model), bg)}</Box>,
       <Box key="target" paddingLeft={2} backgroundColor={bg}>{draw(targetSegments(body.model), bg)}</Box>,
       <Box key="risk" paddingLeft={2} backgroundColor={bg}>{draw(riskSegments(body.model), bg)}</Box>,
     ];

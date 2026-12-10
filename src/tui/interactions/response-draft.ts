@@ -3,7 +3,7 @@
 import type {Answer, Interaction} from '../../runtime/contracts.js';
 import {getInteractionUI} from '../../tools/ui-registry.js';
 import type {ToolInteractionAction} from '../../tools/ui-types.js';
-import {emptyDraft, type Draft} from '../input/editor.js';
+import {emptyDraft, graphemes, type Draft} from '../input/editor.js';
 import type {QuestionDraft} from './choice-style.js';
 
 export interface ResponseDraft extends QuestionDraft {answers: Record<string, Answer>; editor: Draft}
@@ -13,8 +13,10 @@ export function interactionState(request: Interaction, response: ResponseDraft) 
 export function reduceResponse(request: Interaction, response: ResponseDraft, action: ToolInteractionAction): ResponseDraft {
   const next = getInteractionUI(request)?.reduce(interactionState(request, response), action);
   if (!next) return response;
-  return {...response, ...next.draft, answers: next.answers,
-    editor: next.draft.questionIndex !== response.questionIndex ? emptyDraft : response.editor};
+  // The editor follows a draft whose text was restored (going back to an answered question); every flag of the review is explicit.
+  const text = next.draft.text;
+  return {...response, ...next.draft, review: next.draft.review === true, returnToReview: next.draft.returnToReview === true, answers: next.answers,
+    editor: text === response.editor.text ? response.editor : text ? {text, cursor: graphemes(text).length} : emptyDraft};
 }
 export function initialResponse(request: Interaction): ResponseDraft {
   return {questionIndex: 0, selected: 0, text: '', error: '', answers: {}, editor: emptyDraft};

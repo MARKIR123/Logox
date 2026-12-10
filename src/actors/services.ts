@@ -64,7 +64,7 @@ import {registerActiveProcess} from '../tools/process.js';
 import {checkpointOrigin, restartStopped} from './restart.js';
 import type {TaskCheckpoint} from '../store/journal.js';
 import {deliveryPriority, deliverySchema, type Delivery} from '../runtime/delivery.js';
-import {inputKind} from '../runtime/provenance.js';
+import {inputKind, type RuntimeNotice} from '../runtime/provenance.js';
 import {normalizeStopReason} from '../runtime/stop-reason.js';
 import {definitionChangeNote, definitionChanges, definitionFingerprint} from '../runtime/definition-fingerprint.js';
 import {dispatchGraph} from './dispatch-graph.js';
@@ -118,6 +118,10 @@ export interface ActorServicesOptions {
   outageDelaysMs?: readonly number[];
 }
 /** Actor configuration, one-off skill borrowing, and summary handoff; the execution queue is still owned by the Ensemble. */
+/** A runtime notice to deliver (`provenance.ts:RuntimeNotice`). */
+export type RuntimeNoticeInput = RuntimeNotice;
+const noticeFields = (input: RuntimeNoticeInput | undefined) => input ? {notice: input} : {};
+
 export class ActorServices {
   readonly management: ActorManagement;
   readonly collaboration: Collaboration;
@@ -713,13 +717,13 @@ export class ActorServices {
     return !!director && !!failed && director !== failed;
   }
   /** Delivers a runtime notice (a background job ended, for one) to the Director like a companion's message and wakes it when idle; a running Director receives it at its next step. The runtime never wakes a companion by itself. */
-  async notifyDirector(text: string, source: string): Promise<void> {
-    await this.deliveries.enqueue({ownerId: DIRECTOR_ID, source, kind: 'collaboration', inputKind: 'collaboration', text});
+  async notifyDirector(text: string, source: string, notice?: RuntimeNoticeInput): Promise<void> {
+    await this.deliveries.enqueue({ownerId: DIRECTOR_ID, source, kind: 'collaboration', inputKind: 'collaboration', text, ...noticeFields(notice)});
     this.wakeDirector();
   }
   /** Keeps a runtime notice in a companion's inbox (read when it next works). Wakes nobody: the runtime never starts a companion by itself. */
-  async storeFor(ownerId: string, text: string, source: string): Promise<void> {
-    await this.deliveries.enqueue({ownerId, source, kind: 'collaboration', inputKind: 'collaboration', text});
+  async storeFor(ownerId: string, text: string, source: string, notice?: RuntimeNoticeInput): Promise<void> {
+    await this.deliveries.enqueue({ownerId, source, kind: 'collaboration', inputKind: 'collaboration', text, ...noticeFields(notice)});
   }
   /** Whether finished reports of `root` are held for the Director (the prosoche's straggler check). */
   hasHeldFor(root: string): boolean {
@@ -745,8 +749,8 @@ export class ActorServices {
     this.options.enqueue(ownerId, MAILBOX_RELEASED, first.source, {rootActivityId: first.rootActivityId ?? first.sourceActivityId, inputKind: 'collaboration', coordinationWake: true});
   }
   /** Whether a notice to the Director that satisfies `match` has not been delivered yet. */
-  noticePending(match: (text: string, source: string) => boolean): boolean {
-    return this.deliveries.pending(DIRECTOR_ID).some(item => item.kind === 'collaboration' && match(item.text, item.source));
+  noticePending(match: (item: Delivery) => boolean): boolean {
+    return this.deliveries.pending(DIRECTOR_ID).some(item => item.kind === 'collaboration' && match(item));
   }
   private wakeDirector(): void {
     if (this.recovery.stopped() || this.wakeTask || this.backoff.waiting) return;

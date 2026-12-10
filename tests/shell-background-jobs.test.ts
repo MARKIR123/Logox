@@ -201,16 +201,17 @@ test('the exit notice goes into the starting actor\'s task while it is still ope
 test('the exit notice goes to the Director when the task has ended, once, naming the actor', {timeout: 20_000}, async () => {
   const f = await fixture();
   const session = 's-ended';
-  const sent: {text: string; source: string}[] = [], tasks: string[] = [];
+  const sent: {text: string; source: string; notice?: {kind: string; label: string} | undefined}[] = [], tasks: string[] = [];
   const jobs = createShellJobs({sessionId: session, nameOf: id => id === 'techne' ? 'Techne' : id, closed: () => false,
     deliverToTask: async (_owner, _activity, text) => {tasks.push(text); return false;},
-    notifyDirector: async (text, source) => {sent.push({text, source});}});
+    notifyDirector: async (text, source, notice) => {sent.push({text, source, notice});}});
   try {
     await start(await f.script("console.log('done'); setTimeout(() => process.exit(2), 200);"), f.cwd, {sessionId: session, activityId: 'a1', ownerId: 'techne', toolId: 'c1'});
     await waitFor(() => sent.length, count => count >= 1, {label: 'director notice'});
     await new Promise(resolve => setTimeout(resolve, 1500));
     assert.equal(sent.length, 1, 'delivered exactly once');
     assert.equal(sent[0]!.source, 'techne');
+    assert.equal(sent[0]!.notice?.kind, 'shell'); assert.match(sent[0]!.notice!.label, /^Shell · job \S+ failed \(exit [12]\)$/);
     assert.match(sent[0]!.text, /failed with exit code [12]/);
     assert.match(sent[0]!.text, /Started by: Techne \(techne\)/);
     assert.match(sent[0]!.text, /task that started it has ended/);

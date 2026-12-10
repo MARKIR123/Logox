@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp, realpath, rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {loadConfig} from '../src/config/config.js';
+import {Journal} from '../src/store/journal.js';
+import {RuntimeStore} from '../src/runtime/store.js';
+import {DeliveryQueue} from '../src/actors/delivery-queue.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {prosocheLabel} from '../src/actors/prosoche.js';
+import type {RuntimeNotice} from '../src/runtime/provenance.js';
+import {createTestApplication, projectData} from './runtime-fixture.js';
+import type {Provider} from '../src/runtime/messages.js';
+
+const provider: Provider = {async respond() {return {message: {role: 'assistant', text: 'Done'}, stop: 'complete'};}};
+const label = prosocheLabel({name: 'Techne', worked: '12m', title: 'Fix the parser'}, '14 calls · 2 files');
+const body = '[Prosoche] Techne has worked 12m on "Fix the parser" (activity a1). Since the last check: 14 calls, 2 files changed, no progress signal. Recent calls: Read src/a.ts. You may let it continue.';
+const notice: RuntimeNotice = {kind: 'prosoche', label, activityId: 'a1'};
+const envelope = '[Event e1; collaboration; source techne; activity a1; root a1]\n' + body;
+const sid = 'notice-session', act = 'dir-act';
+
+const texts = (rows: ReturnType<typeof buildStageRows>) => rows.map(row => row.text);
+const noticeRows = (rows: ReturnType<typeof buildStageRows>) => texts(rows).filter(text => /◌|Recent calls/.test(text));
+
+test('label is built from the check facts', () => {
+  assert.equal(label, 'Prosoche · Techne 12m on "Fix the parser" · 14 calls · 2 files');
+  assert.match(prosocheLabel({name: 'Techne', worked: '1h', title: 'x'.repeat(80)}, 'straggler · progressing'), /"x{47}…" · straggler/);
+});
+
+test('a delivery notice is its own ledger entry (never merged with peer traffic) and drains as a notice', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'logox-notice-q-'));
+  try {
+    const journal = new Journal(join(dir, 'journal')), queue = new DeliveryQueue(sid, journal);
+    await queue.enqueue({ownerId: 'logox', source: 'techne', kind: 'collaboration', inputKind: 'collaboration', text: body, notice});
+    await queue.enqueue({ownerId: 'logox', source: 'kalon', kind: 'collaboration', inputKind: 'collaboration', text: '[Message from Kalon]\nHello'});
+    const drained = await queue.drain('logox', act);
+    assert.deepEqual(drained.notices.map(item => [item.notice.kind, item.source]), [['prosoche', 'techne']]);
+    assert.match(drained.notices[0]!.text, /^\[Event .*source techne/);
+    const entries = (await journal.load(sid, 'logox')).filter(entry => entry.role === 'user');
+    assert.equal(entries.length, 2);
+    assert.equal(entries.filter(entry => entry.notice).length, 1);
+    assert.equal(entries.find(entry => entry.notice)!.text.includes('Kalon'), false);
+  } finally {await rm(dir, {recursive: true, force: true});}
+});
+
+test('live and restored notices draw the same dim row, never a peer block, expandable', async () => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-notice-row-')));
+  try {
+    const journal = new Journal(join(await projectData(cwd, cwd), 'state', 'sessions'));
+    await journal.checkpoint(sid, {activityId: act, ownerId: 'logox', prompt: 'Go', source: 'logox', status: 'completed', time: 1000, rootActivityId: act, inputKind: 'human', stopReason: 'completed'});
+    await journal.append({version: 1, sessionId: sid, time: 1001, ownerId: 'logox', role: 'user', activityId: act, source: 'logox', inputKind: 'human', text: 'Go', message: {role: 'user', text: 'Go'}});
+    await journal.append({version: 1, sessionId: sid, time: 1500, ownerId: 'logox', role: 'user', activityId: act, source: 'techne', inputKind: 'collaboration', notice,
+      text: envelope, message: {role: 'user', text: envelope}, deliveryIds: ['e1']});
+    await journal.append({version: 1, sessionId: sid, time: 2000, ownerId: 'logox', role: 'assistant', activityId: act, text: 'Noted.', message: {role: 'assistant', text: 'Noted.'}});
+    const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
+    const app = await createTestApplication({cwd, config, provider, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json'), sessionId: sid, resume: true});
+    try {
+      const restored = app.store.getSnapshot();
+      const restoredMessage = restored.messages.find(message => message.notice);
+      assert.ok(restoredMessage, 'the ledger entry restores with its notice field');
+      assert.deepEqual(restoredMessage.notice, notice);
+
+      // The live store as the drain fills it: same fields, same text.
+      const live = new RuntimeStore();
+      live.activities.create({sessionId: sid, activityId: act, ownerId: 'logox', kind: 'director', title: 'Go', status: 'completed', stage: '', detail: '', inputKind: 'human'});
+      live.message(sid, 'logox', 'user', 'Go', {activityId: act, source: 'logox', inputKind: 'human'});
+      const liveId = live.message(sid, 'logox', 'user', envelope, {activityId: act, source: 'techne', inputKind: 'collaboration', notice});
+      live.message(sid, 'logox', 'assistant', 'Noted.', {activityId: act});
+
+      const folded = {live: buildStageRows(live.getSnapshot(), sid, 'logox', 100, {}, null), restored: buildStageRows(restored, sid, 'logox', 100, {}, null)};
+      assert.deepEqual(noticeRows(folded.live), noticeRows(folded.restored), 'live and restored draw identically');
+      assert.match(noticeRows(folded.live)[0]!, /^\s*◌ Prosoche · Techne 12m on "Fix the parser" · 14 calls · 2 files ▸/);
+      assert.equal(noticeRows(folded.live).length, 1, 'one row while folded');
+      assert.equal(texts(folded.live).some(text => /^\W*Techne\W*$/.test(text)), false, 'no peer header naming the checked actor');
+      const row = folded.live.find(item => item.text.includes('◌'))!;
+      assert.equal(row.action?.kind, 'toggle_fold'); assert.equal(row.action?.foldId, liveId);
+
+      const open = (store: RuntimeStore | typeof restored, id: string) => buildStageRows('getSnapshot' in store ? store.getSnapshot() : store, sid, 'logox', 100, {[id]: true}, null);
+      const restoredId = restoredMessage.id;
+      const expanded = {live: open(live, liveId), restored: open(restored, restoredId)};
+      assert.deepEqual(noticeRows(expanded.live), noticeRows(expanded.restored));
+      assert.ok(noticeRows(expanded.live).length > 1 && noticeRows(expanded.live)[0]!.includes('▾'), 'opens to the full notice text');
+      assert.ok(texts(expanded.live).some(text => text.includes('Recent calls')));
+      assert.equal(texts(expanded.live).some(text => text.includes('[Event')), false, 'the provenance line never shows');
+    } finally {await app.close();}
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
+

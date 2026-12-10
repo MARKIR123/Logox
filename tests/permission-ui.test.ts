@@ -4,7 +4,7 @@ import {RuntimeStore} from '../src/runtime/store.js';
 import {answerEnvelope} from '../src/runtime/interactions.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {actionAt, hoveredCardAt} from '../src/tui/timeline/scene.js';
-import {approvalModel, approvalTarget, optionIndex} from '../src/tui/interactions/approval-view.js';
+import {approvalModel, approvalPurpose, approvalTarget, optionIndex} from '../src/tui/interactions/approval-view.js';
 import {initialPermissionsUi, permissionsView, reducePermissions, selectedRule, type PermissionsUi} from '../src/tui/panels/permissions-editor.js';
 import type {PermissionsPageData} from '../src/runtime/command-surface.js';
 import type {Interaction} from '../src/runtime/contracts.js';
@@ -150,4 +150,11 @@ test('/permissions 页：新增规则表单校验字段并产出 add_rule 动作
   assert.equal(step.action, 'add_rule:' + JSON.stringify({scope: 'user', decision: 'ask', tool: 'shell', pattern: 'npm run build'}));
   assert.equal(step.ui.form, undefined);
   assert.equal(press(page, press(page, initialPermissionsUi, 'a').ui, '', {escape: true}).ui.form, undefined);
+});
+
+test('approval purpose: the description argument leads, otherwise Tool · target', () => {
+  assert.equal(approvalPurpose('shell', {command: 'npm ci --ignore-scripts', description: 'Install dependencies without running scripts'}), 'Install dependencies without running scripts');
+  assert.equal(approvalPurpose('write', {file_path: 'src/a.ts', content: 'x'}), 'Write · src/a.ts');
+  assert.equal(approvalPurpose('mcp:fixture:echo', {description: '  Echo   a value '}), 'Echo a value');
+  assert.equal(approvalPurpose('web_fetch', {url: 'https://example.com/x'}), 'WebFetch · https://example.com/x');
 });

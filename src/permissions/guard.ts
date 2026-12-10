@@ -9,6 +9,28 @@ import type {TabRow} from '../runtime/command-surface.js';
 import {row, rowText} from '../commands/tab-rows.js';
 
 const verdictSchema = z.strictObject({decision: z.enum(['allow', 'danger']), reason: z.string().trim().min(1).max(1000)});
+/** First top-level JSON object in a reply, tolerant of ``` fences and surrounding prose (string-aware brace matching). */
+export function extractJsonObject(text: string): string | undefined {
+  const start = text.indexOf('{');
+  if (start < 0) return undefined;
+  let depth = 0, quoted = false;
+  for (let at = start; at < text.length; at++) {
+    const char = text[at]!;
+    if (quoted) {if (char === '\\') at++; else if (char === '"') quoted = false;}
+    else if (char === '"') quoted = true;
+    else if (char === '{') depth++;
+    else if (char === '}' && --depth === 0) return text.slice(start, at + 1);
+  }
+  return undefined;
+}
+/** Parses the approval model's verdict; throws `invalid verdict: …` when no valid object is found. */
+export function parseVerdict(text: string): z.infer<typeof verdictSchema> {
+  const json = extractJsonObject(text);
+  if (!json) throw new Error('invalid verdict: no JSON object in the reply');
+  try {return verdictSchema.parse(JSON.parse(json));}
+  catch (error) {throw new Error('invalid verdict: ' + (error instanceof z.ZodError ? error.issues.map(issue => issue.path.join('.') + ' ' + issue.message).join('; ') : (error as Error).message));}
+}
+const failureText = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim().slice(0, 160);
 type Arguments = Record<string, z.infer<ReturnType<typeof z.json>>>;
 export interface PermissionRecord {
   readonly owner: string; readonly tool: string; readonly action: string;
@@ -19,6 +41,12 @@ export interface GuardOptions {
   countRequest?(context: ActorContext): void;
   charge?(context: ActorContext, usage: ModelTurn['usage'], model: string): Promise<void>;
   changed?(): void;
+}
+/** One line naming the operation: its `description` argument when given, plus tool and target. */
+export function approvalLine(target: PermissionTarget, args: Arguments): string {
+  const description = typeof args.description === 'string' ? args.description.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  const where = (target.command ?? target.paths[0] ?? '').replace(/\s+/g, ' ').trim();
+  return (description ? description + ' · ' : '') + target.tool + (where ? ' · ' + (where.length > 100 ? where.slice(0, 100) + '…' : where) : '');
 }
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function canonical(value: unknown): unknown {
@@ -87,15 +115,19 @@ export class PermissionGuard {
     try {turn = await selected.provider.respond({system: reviewSystem, messages: [{role: 'user', text: JSON.stringify({
       project: this.engine.root, userRequests: users, recentCalls: calls, action: {tool: target.tool, paths: target.paths, arguments: args},
     })}], tools: [], thinking: false, maxTokens: 384}, () => {}, reviewSignal);}
-    catch (error) {this.missingUsage++; throw error;}
+    catch (error) {
+      this.missingUsage++;
+      if (reviewSignal.aborted && !context.signal.aborted) throw new Error('timeout');
+      throw error instanceof Error && /^(timeout|invalid verdict|incomplete turn)/.test(error.message) ? error : new Error('provider error: ' + failureText(error));
+    }
     finally {resume?.();}
     if (turn.usage && Number.isFinite(turn.usage.input + turn.usage.output) && turn.usage.input >= 0 && turn.usage.output >= 0) {
       this.input += turn.usage.input; this.output += turn.usage.output;
     } else this.missingUsage++;
     await this.options.charge?.(context, turn.usage, selected.model);
     reviewSignal.throwIfAborted();
-    if (turn.stop !== 'complete' || turn.message.toolCalls?.length) throw new Error('Approval model returned no complete verdict');
-    return verdictSchema.parse(JSON.parse(turn.message.text));
+    if (turn.stop !== 'complete' || turn.message.toolCalls?.length) throw new Error('incomplete turn');
+    return parseVerdict(turn.message.text);
   }
   async authorize(target: PermissionTarget, args: Arguments, context: ActorContext): Promise<boolean> {
     return (await this.authorizeDetailed(target, args, context)).allowed;
@@ -115,16 +147,16 @@ export class PermissionGuard {
       if (!counted) {counted = true; this.approvals++;}
       let reason = evaluation.reason, source: PermissionRecord['source'] = 'rule';
       if (evaluation.decision === 'review') {
-        let verdict: z.infer<typeof verdictSchema> | undefined;
+        let verdict: z.infer<typeof verdictSchema> | undefined, failure = 'unknown';
         for (let attempt = 0; attempt < 2; attempt++) {
           try {verdict = await this.review(context, target, args); break;}
-          catch {context.signal.throwIfAborted(); if (policy !== this.policy(context.sessionId)) break;}
+          catch (error) {context.signal.throwIfAborted(); failure = failureText(error); if (policy !== this.policy(context.sessionId)) break;}
         }
         if (policy !== this.policy(context.sessionId)) continue;
         if (!verdict) {
-          this.record(context, target, 'paused', 'failure', 'The approval model could not reach a verdict; the operation is paused.');
+          this.record(context, target, 'paused', 'failure', 'The approval model could not reach a verdict (' + failure + '); the operation is paused.');
           const outcome = await context.ask({kind: 'question', title: 'Approval failed; action paused', questions: [{id: 'retry', header: 'Approval',
-            question: 'No valid verdict after one automatic retry. Retry, or switch permission mode and reassess this operation?', options: [
+            question: 'Approval of ' + approvalLine(target, args) + ' failed after one automatic retry (' + failure + '). Retry, or switch permission mode and reassess this operation?', options: [
               {id: 'retry', label: 'Retry', description: 'Ask the current session model again.'},
               {id: 'default', label: 'Switch to default', description: 'Save the mode and re-adjudicate, with human approval if needed.'},
               {id: 'creative', label: 'Switch to creative', description: 'Save the mode and re-adjudicate under the danger-filter rules.'},

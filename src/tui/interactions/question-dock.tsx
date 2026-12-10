@@ -6,6 +6,7 @@ import type {Interaction} from '../../runtime/contracts.js';
 import {MouseHost, type MouseSubscriber} from '../terminal/mouse.js';
 import {ProductionQuestionPanel} from './production-question.js';
 import {reduceResponse, type ResponseDraft} from './response-draft.js';
+import {reviewItems} from '../../tools/AskUserQuestionTool/review.js';
 
 export interface QuestionDockProps {
   panel: Extract<Interaction, {kind: 'question'}>;
@@ -20,9 +21,11 @@ export interface QuestionDockProps {
   subscribeMouse: MouseSubscriber;
   setFocus: Dispatch<SetStateAction<'input' | 'question' | 'stop' | 'plan'>>;
   changeResponse(update: (current: ResponseDraft) => ResponseDraft): void;
+  /** Sends the answers (the review page's Submit). */
+  commit?: (() => void) | undefined;
 }
 
-export function QuestionDock({panel: questionPanel, response, height: questionHeight, detailStart, width, y, focused, windowColor, subscribeMouse, setFocus, changeResponse}: QuestionDockProps) {
+export function QuestionDock({panel: questionPanel, response, height: questionHeight, detailStart, width, y, focused, windowColor, subscribeMouse, setFocus, changeResponse, commit}: QuestionDockProps) {
   return <Box height={questionHeight} flexShrink={0} overflow="hidden" contentOffsetY={detailStart} flexDirection="column">
       <MouseHost subscribe={subscribeMouse} color={windowColor}>
         <ProductionQuestionPanel question={(() => {
@@ -40,6 +43,8 @@ export function QuestionDock({panel: questionPanel, response, height: questionHe
         })()}
           position={response.questionIndex + 1} total={questionPanel.questions.length}
           width={width} height={questionHeight} y={y}
+          review={response.review ? reviewItems(questionPanel, response.answers) : undefined}
+          onSubmit={() => {setFocus('question'); commit?.();}}
           draft={response} cursor={response.editor.cursor} focused={focused}
           onSelect={index => {setFocus('question'); changeResponse(current => reduceResponse(questionPanel, current, {kind: 'select', index}));}}
           onMove={delta => {setFocus('question'); changeResponse(current => reduceResponse(questionPanel, current, {kind: 'move', delta}));}}

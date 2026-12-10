@@ -8,6 +8,8 @@ export interface ApprovalOption {readonly id: ApprovalDecision; readonly key: 'y
 export interface ApprovalModel {
   readonly tool: string;
   readonly target: {readonly kind: 'shell' | 'target'; readonly text: string};
+  /** One plain line saying what the operation is for: the `description` argument, else `Tool · target`. */
+  readonly purpose: string;
   readonly risk: string;
   readonly mode?: string | undefined;
   readonly options: readonly ApprovalOption[];
@@ -37,6 +39,14 @@ export function approvalTarget(tool: string, args: Readonly<Record<string, unkno
   return {kind: 'target', text: clip(parts.join(' · '))};
 }
 
+/** The one-line purpose of a call: its `description` argument when present, else a generated `Tool · target`. */
+export function approvalPurpose(tool: string, args: Readonly<Record<string, unknown>>): string {
+  const description = args.description;
+  if (typeof description === 'string' && description.trim()) return safeText(description.replace(/\s+/g, ' ').trim().slice(0, 200));
+  const target = approvalTarget(tool, args).text.replace(/\s+/g, ' ');
+  return safeText(toolTitle(tool) + (target ? ' · ' + (target.length > 100 ? target.slice(0, 100) + '…' : target) : ''));
+}
+
 export function approvalModel(request: PermissionRequest, actorName: string): ApprovalModel {
   const options: ApprovalOption[] = [{id: 'allow_once', key: 'y', prefix: 'Allow once'}];
   if (request.suggestion) {
@@ -46,7 +56,7 @@ export function approvalModel(request: PermissionRequest, actorName: string): Ap
     }
   }
   options.push({id: 'deny', key: 'n', prefix: 'Deny ', suffix: 'and tell ' + actorName + ' why…'});
-  return {tool: toolTitle(request.tool), target: approvalTarget(request.tool, request.arguments), risk: safeText(request.reason), mode: request.mode, options};
+  return {tool: toolTitle(request.tool), target: approvalTarget(request.tool, request.arguments), purpose: approvalPurpose(request.tool, request.arguments), risk: safeText(request.reason), mode: request.mode, options};
 }
 export const optionIndex = (model: ApprovalModel, key: string) => model.options.findIndex(option => option.key === key);
 
@@ -68,9 +78,10 @@ export function riskSegments(model: ApprovalModel): ApprovalSegment[] {
   return [{text: '▲ ', color: palette.warning, bold: true}, {text: model.risk, color: palette.warning},
     ...model.mode ? [{text: '  ·  mode ' + model.mode, color: palette.muted}] : []];
 }
+export const purposeSegments = (model: ApprovalModel): ApprovalSegment[] => [{text: model.purpose, color: palette.fg, bold: true}];
 export function targetSegments(model: ApprovalModel): ApprovalSegment[] {
-  return model.target.kind === 'shell' ? [{text: '$ ', color: palette.muted}, {text: model.target.text, color: palette.path}]
-    : [{text: model.target.text, color: palette.path}];
+  return model.target.kind === 'shell' ? [{text: '$ ', color: palette.muted}, {text: model.target.text, color: palette.muted}]
+    : [{text: model.target.text, color: palette.muted}];
 }
 export const approvalStatus = (multi?: {readonly index: number; readonly total: number}) =>
   multi && multi.total > 1 ? `Awaiting approval · ${multi.index + 1}/${multi.total}` : 'Awaiting approval';

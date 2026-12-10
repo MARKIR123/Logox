@@ -63,7 +63,7 @@ export interface TeamInput {
   readonly now?: number;
 }
 export interface TeamDelivery {
-  readonly id: string; readonly kind: string; readonly status: string; readonly ownerId: string; readonly source: string; readonly text: string; readonly time: number;
+  readonly id: string; readonly kind: string; readonly status: string; readonly ownerId: string; readonly source: string; readonly text: string; readonly time: number; readonly notice?: unknown;
 }
 
 const LINE_LIMIT = 240;
@@ -151,7 +151,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
   const pendingKeys = new Set<string>();
   const messageEvents: Candidate[] = [];
   messages.forEach((message: Message, seq) => {
-    if (message.role !== 'user' || message.kind !== undefined || !message.text.trim() || isReportEnvelope(message.text)) return;
+    if (message.role !== 'user' || message.kind !== undefined || message.notice || !message.text.trim() || isReportEnvelope(message.text)) return;
     const kind = inputKind(message);
     if (kind === 'human') {
       const body = message.text.startsWith(USER_STEER_NOTICE) ? message.text.slice(USER_STEER_NOTICE.length).trim() : message.text.trim();
@@ -178,7 +178,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
   candidates.push(...merged);
   // A collaboration or help delivery that has not reached its recipient yet.
   for (const delivery of input.deliveries ?? []) {
-    if (delivery.status !== 'pending' || (delivery.kind !== 'collaboration' && delivery.kind !== 'help')) continue;
+    if (delivery.status !== 'pending' || delivery.notice || (delivery.kind !== 'collaboration' && delivery.kind !== 'help')) continue;
     const parsed = parseMessage(delivery.text);
     const from = parsed.from ?? delivery.source.toLowerCase();
     if (!parsed.body || pendingKeys.has(from + '\0' + parsed.body)) continue;

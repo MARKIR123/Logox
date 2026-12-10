@@ -420,6 +420,10 @@ test('真实舞台的多问题可逐项选择和自由输入，回答不会覆�
     assert.equal(store.interactions.list()[0]?.status, 'pending');
     assert.match(output.lines.join('\n'), /Question 2\/2/);
     await key('上下保留留白'); await key('\r');
+    assert.equal(store.interactions.list()[0]?.status, 'pending', 'the last answer opens the review page instead of sending');
+    assert.match(output.lines.join('\n'), /Review · 2 questions/);
+    assert.match(output.lines.join('\n'), /→ 中文/);
+    await key('\r');
     const outcome = await ticket.result;
     assert.equal(outcome.status, 'answered');
     if (outcome.status === 'answered' && outcome.response.kind === 'question') assert.deepEqual(outcome.response.answers,

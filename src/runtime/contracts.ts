@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {effortSchema} from '../config/model-preferences.js';
 import {toolCallSchema} from './messages.js';
-import {inputKindSchema, type InputKind} from './provenance.js';
+import {inputKindSchema, type InputKind, type RuntimeNotice} from './provenance.js';
 import type {SystemEvent, SystemPresentation} from './system-events.js';
 import {stopReasonSchema, storedStopSchema} from './stop-reason.js';
 
@@ -164,6 +164,8 @@ export interface Message {
   readonly activityId?: string;
   readonly source?: string;
   readonly inputKind?: InputKind;
+  /** Set on a runtime notice (prosoche check, Shell job): drawn as its own dim row, never as a peer message (`provenance.ts:runtimeNoticeSchema`). */
+  readonly notice?: RuntimeNotice;
   readonly step?: Step;
   readonly time?: number;
   readonly systemPresentation?: SystemPresentation;

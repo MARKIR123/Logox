@@ -37,6 +37,7 @@ Logox 使用 React/Ink 的全屏界面。正式模式需要 stdin 和 stdout 都
 - 其他 MCP 工具与未知工具：标题 `mcp · 服务 › 工具`；正文先是对齐的 `键  值` 参数行（键淡色、值正常前景，嵌套对象为单行紧凑 JSON），再是渲染后的结果（像 Markdown 时按 Markdown 渲染），同样受 12 行上限约束，空结果为 `No output`。敏感字段遮蔽只作用于显示，原始账本不变。
 - SendMessage：发送方保留工具卡，标题 `SendMessage to <符号 名字> · <summary>`（名字用目标角色色，`summary` 为发送时给的一句话标签）加类型标签 `ask · awaiting reply` / `ask · answered` / `inform` / `reply`；展开为 `Q  问题`（标签淡色）。提问被回复后，回复以角落块画在该提问卡片下方：`  ⎿ <符号 名字> · reply`，其下是回复的 Markdown 正文（最多 12 行，共用 `… N 行` 展开器；卡片折叠或展开都在）；多个提问各有自己的回复块。同一视图里，对应的那条传入回复消息不再另画成对等聊天块（它已在提问卡下）；视图里没有该提问卡时（例如 Director 时间线里角色之间的提问被隐藏）回退为聊天块。发送方自己的窗口和 Director 时间线里发送方的卡片都遵循这一规则，实时与恢复一致。回复方的卡片总是先显示原问题 Q 再显示自己的 A，不会只剩一个孤立的回答。角色之间的对话不出现在 Logox 主时间线，除非发送方或接收方是 Logox；各角色自己的窗口仍显示自己发出的消息。
 - 收到的角色消息（接收方窗口，以及 Logox 时间线里展开的角色卡片内）渲染成聊天消息而不是卡片：左侧 rail 与符号用发送方的颜色，标题只写发送方（所在窗口就是接收方，不再标明；广播靠 `broadcast` 标签区分），后接淡色标签 `ask` / `broadcast` / `interrupt` 与发送方给的摘要，正文按 Markdown 渲染，不显示 `[Message from …]`、`[Broadcast from …]`、`[Question for you…]` 这些信封行（只改呈现，账本文本不变）。正文超过 12 行时折叠并显示 `… N more lines`，点击标题或该行展开，展开后为 `… show less`。在 Logox 时间线的角色卡里，这些消息按发生顺序夹在工具行之间，与接收方自己窗口里的画法完全相同；人在角色自己的窗口（或在 Logox 窗口用 `@角色 …`）对正在工作的角色说的话也同样出现在卡里，说话人是用户（`❯` 与用户色）。卡片就是该角色当前任务的视图。
+- 运行时通知（prosoche 巡检、Shell 后台任务唤醒）是自己的一行弱化行，不是同伴来信：字形 `◌`，Logox 时间线里写作 `◌ Prosoche · <角色> <已工作时间> on "<任务>" · <N> calls · <M> files ▸`（落后者检查为 `… · straggler · progressing` / `possibly stuck`）与 `◌ Shell · job <id> exited 0` / `failed (exit N)` / `stopped` / `may be waiting for input` / `wake match`，淡色，悬停变亮。点击整行（`▸` / `▾`）展开完整通知正文（不含 `[Event …]` 溯源行），正文同样 12 行上限与共用的 `… N more lines` 展开行。通知在账本里带 `notice` 字段，实时与重启恢复画出完全相同的一行，绝不以被检查的角色为发送者画成聊天消息；角色窗口里收到的存放通知（`storeFor`）、展开的角色卡片内也是同样一行。
 - AskUserQuestion：回答之后是一份记录：摘要 `answered`（用户取消时为次要色 `Stopped by user`，展开为 `Stopped`），每个问题一行 `Q  问题`，所选答案 `A  答案` 以用户色加粗，备注用次要色。交互选择面板本身不变。
 - 隐藏工具（Actor、ListActors、ReadActor、LoadTools、_GitStatus；旧会话里的 _FinishRound 也一样）成功时什么都不画，也不会出现在工具组摘要里；失败时只有一行：红色 `▮`、次要色标题（如 `Actor(kalon)`）、` · `、红色原因，耗时紧随其后。浏览器与 MCP 的失败也走同一个失败视图：原因是一行干净文字（不显示 `### Error` 之类的 Markdown 标题）。角色卡本身不受影响。CancelActor 是不可展开的一行 `■ Stopped <符号 名字>`，用该角色的颜色。
 - Automa 的任务行使用同样的正文结构：12 行上限、同一个 `… N more lines` 展开行、同一种空状态。
@@ -111,7 +112,9 @@ Logox 使用 React/Ink 的全屏界面。正式模式需要 stdin 和 stdout 都
 | 上下选择选项 | ↑ / ↓ |
 | 多选项勾选 | Space |
 | 提交回答 | Enter |
-| 在选项上或输入光标边缘切换上一题 / 下一题 | ← / → |
+| 回到上一题（回顾页中回到最后一题；输入光标在行首时也生效） | ← |
+| 回顾页：选行 / 提交 | ↑ / ↓ / Enter（也可点击行或 `Submit`） |
+| 在选项上或输入光标边缘切换上一题 / 下一题（`/login` 等单页表单） | ← / → |
 | 滚动过长的问题正文 | Alt+↑ / Alt+↓（提问面板内）；Ctrl+↑ / Ctrl+↓（主界面） |
 | 折叠 / 展开提问面板（`/login` 等本地表单同样适用） | Ctrl+K |
 | 取消聚焦的请求 | Ctrl+X |
@@ -119,7 +122,7 @@ Logox 使用 React/Ink 的全屏界面。正式模式需要 stdin 和 stdout 都
 
 ### 审批卡与权限页
 
-- **审批卡**：头部 `<角色符号> <名称> wants to run · <工具>`，右侧 `Awaiting approval`；下面是 `$ 命令`（路径色）或紧凑目标，再一行 `▲ <原因>`（警告色）加弱化的当前模式。选项为 Allow once（`y`）、Allow `<前缀>` for this session（`s`）、Always allow `<前缀>` in this project（`a`）、Deny and tell `<名称>` why…（`n`，行内单行说明）。默认高亮第一项；`↑↓` / Enter / Esc 同前，鼠标点击选项即作答。前缀沿用静态词元前缀逻辑，不提供编辑。停靠在输入框上方且视口过矮时，标题、目标与原因固定在顶部，只滚动选项并保证选中项可见；嵌在时间线里的卡片随时间线滚动。
+- **审批卡**：头部 `<角色符号> <名称> wants to run · <工具>`，右侧 `Awaiting approval`；下面先是一行平实的用途说明（粗体前景色：工具参数里的 `description`，Shell 要求模型总是给出；没有时由工具标题生成，如 `Write · src/a.ts`），其后是 `$ 命令`（弱化色，完整换行）或紧凑目标，再一行 `▲ <原因>`（警告色）加弱化的当前模式。选项为 Allow once（`y`）、Allow `<前缀>` for this session（`s`）、Always allow `<前缀>` in this project（`a`）、Deny and tell `<名称>` why…（`n`，行内单行说明）。默认高亮第一项；`↑↓` / Enter / Esc 同前，鼠标点击选项即作答。前缀沿用静态词元前缀逻辑，不提供编辑。停靠在输入框上方且视口过矮时，标题、目标与原因固定在顶部，只滚动选项并保证选中项可见；嵌在时间线里的卡片随时间线滚动。
 - **`/permissions` 页**：第一行 `Mode  default  auto  creative`，当前草稿高亮并标 `unsaved`，下一行说明该模式的后果；`Rules · N` 按 user / project / session 分组，每行 `决定 工具 模式 命中数 · 最近命中`，决定用绿 / 琥珀 / 红；选中行 `❯`，删除时同一行出现 `Delete this rule? y / n`；`a` 在列表下方展开新增表单（Decision、Tool、Pattern、Scope），校验错误用红色 `✗` 显示在表单下；末行 `This run · N approvals · N asked you · N by review model · N tokens`。页脚按状态显示按键提示（模式 / 规则 / 表单 / 确认删除）。
 
 ### 停止、复制与退出
@@ -281,6 +284,7 @@ Pages 分组的四行分别打开状态栏编辑器、`/permissions` 页、只�
 
 - 选项：↑↓ 选择，Space 勾选多选项，Enter 提交；←/→ 在选项上或输入光标边缘切题，每题的草稿各自保留。
 - 自由回答：末行直接输入文字，可与所选选项一起提交。普通问题的这一行标为 `My view`，聚焦时显示 `❯`；登录表单中显示为中性的 `Input`。
+- 回顾页：一次请求有 2 个及以上问题时，答完最后一题不会直接提交，而是进入回顾页（上横线 `Review · N questions`）：每题一行 `❯ N. 分类 · 问题  → 所选选项标签 / 自由回答`（跳过的题显示 `→ unanswered`，警告色），末行 `Submit`。Enter 提交；↑↓ 选行；←（回顾页中，或第二题起选项上 / 输入光标在行首时）回到上一题（回顾页中回到最后一题）；点击任意一行回到该题改答案，改完 Enter 直接回到回顾页而不是逐题重走；点击 `Submit` 提交。每一行与 `Submit` 都可点击并有悬浮高亮；底部提示行与页脚提示同为 `Review · Enter to submit · ↑↓ Select · ← or click a line to change`。只有一个问题时仍直接提交。时间线里的折叠提问卡使用同样的回顾内容（点行改答案，点 `Submit` 提交）。
 - 长正文：Alt+↑ / Alt+↓ 滚动阅读。
 - Ctrl+K 折叠面板后可以继续编辑聊天草稿，再展开会恢复答题草稿。
 - Ctrl+V 或 Alt+V 在主动按键时读取剪贴板文本；终端粘贴同样可用。

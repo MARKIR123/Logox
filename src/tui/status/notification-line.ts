@@ -190,7 +190,7 @@ export function pillDetail(input: PillDetailInput, openHint = 'click to open'): 
 /** The jobs pill's hover detail: the running jobs (actor, id, run time, command), the most recent first, and what a click does. */
 export function jobsHoverDetail(jobs: readonly ShellJobView[], now: number): NoteSegment[] {
   const running = jobs.filter(job => job.state === 'running').sort((a, b) => b.startedAt - a.startedAt);
-  const shown = running.slice(0, 3).map(job => [value(job.actor + ' ' + job.id), dim(' ' + elapsed(now - job.startedAt) + ' · ' + job.command.replace(/s+/g, ' ').trim().slice(0, 48))]);
+  const shown = running.slice(0, 3).map(job => [value(job.actor + ' ' + job.id), dim(' ' + elapsed(now - job.startedAt) + ' · ' + job.command.replace(/\s+/g, ' ').trim().slice(0, 48))]);
   return join([[value('⧗ ' + running.length + (running.length === 1 ? ' background job' : ' background jobs'), palette.accent)], ...shown, ...(running.length > shown.length ? [[dim('+' + (running.length - shown.length) + ' more')]] : []), [click('click to open')]]);
 }
 

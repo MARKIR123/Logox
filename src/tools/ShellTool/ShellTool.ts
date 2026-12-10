@@ -11,7 +11,7 @@ const MAX_TIMEOUT_SECONDS = 600;
 export const FOREGROUND_SLEEP_LIMIT_SECONDS = 2;
 export const shellSchema = z.strictObject({
   command: z.string().min(1).describe('Command to execute'),
-  description: z.string().optional().describe('Active-voice summary (5–10 words)'),
+  description: z.string().optional().describe('Active-voice summary of what the command achieves (5–10 words); shown to the user when the command needs approval'),
   timeout: z.number().min(0.001).max(MAX_TIMEOUT_SECONDS).optional()
     .describe('Foreground timeout in seconds (default 120, maximum 600). Ignored with run_in_background.'),
   run_in_background: z.boolean().optional().describe('Start detached and return a ShellJob id'),

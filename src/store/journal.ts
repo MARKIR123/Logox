@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {z} from 'zod';
 import {modelMessageSchema, turnUsageSchema, type ModelMessage} from '../runtime/messages.js';
 import {taskOriginSchema, stepSchema, taskProgressSchema, type TaskProgressSnapshot} from '../runtime/contracts.js';
-import {inputKindSchema} from '../runtime/provenance.js';
+import {inputKindSchema, runtimeNoticeSchema} from '../runtime/provenance.js';
 import {deliverySchema, type Delivery} from '../runtime/delivery.js';
 import {systemEventSchema, type SystemEvent} from '../runtime/system-events.js';
 import {readNoticeSchema, type ReadNotice} from '../runtime/notices.js';
@@ -24,7 +24,7 @@ const entrySchema = z.strictObject({
   version: z.literal(1), sessionId: z.string(), ownerId: z.string(),
   role: z.enum(['user', 'assistant', 'tool', 'context']), text: z.string(),
   time: z.number().optional(), message: modelMessageSchema.optional(), activityId: z.string().optional(), source: z.string().optional(),
-  inputKind: inputKindSchema.optional(), step: journalStepSchema.optional(), deliveryIds: z.array(z.string()).optional(),
+  inputKind: inputKindSchema.optional(), notice: runtimeNoticeSchema.optional(), step: journalStepSchema.optional(), deliveryIds: z.array(z.string()).optional(),
   usage: turnUsageSchema.optional(),
   /** On an activity's first user entry: the activity id that opened the round this activity continues (a Director round that stayed open) or joins (a companion aside absorbed into its last round). Absent when the activity starts its own round. */
   roundId: z.string().optional(),

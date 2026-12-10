@@ -2,6 +2,7 @@
 // the last check and asks the Director to take a look only when it seems stuck. It never stops, pauses or limits anything (natural loop).
 import type {Activity, Message, RuntimeSnapshot} from '../runtime/contracts.js';
 import {isDirector} from '../runtime/director-id.js';
+import type {RuntimeNotice} from '../runtime/provenance.js';
 import {prosocheNotice, stragglerNotice} from '../prompts/runtime/director.js';
 
 const MINUTE = 60_000;
@@ -107,6 +108,12 @@ export function checkActivity(input: CheckInput): CheckResult {
   return {verdict, calls: window.length, files, signals, recent: window.slice(-RECENT_CALLS).map(oneLine)};
 }
 
+/** The one row a prosoche notice draws: `Prosoche · Techne 12m on "title" · 14 calls · 2 files` (`tail` is the part after the title). Built from the check's facts, never parsed back from the notice text. */
+export function prosocheLabel(facts: {name: string; worked: string; title: string}, tail: string): string {
+  const title = facts.title.replace(/\s+/g, ' ').trim();
+  return `Prosoche · ${facts.name} ${facts.worked} on "${title.length > 48 ? title.slice(0, 47) + '…' : title}" · ${tail}`;
+}
+
 export function formatMinutes(ms: number): string {
   const minutes = Math.max(1, Math.round(ms / MINUTE));
   return minutes >= 60 ? Math.floor(minutes / 60) + 'h' + (minutes % 60 ? ' ' + (minutes % 60) + 'm' : '') : minutes + 'm';
@@ -130,7 +137,7 @@ export interface ProsocheDeps {
   hasHeld(root: string): boolean;
   /** Releases the held reports of this root without waking the Director; true when any were released. The notice that follows wakes it once with both. */
   releaseHeldFor(root: string): Promise<boolean>;
-  notify(text: string, source: string): Promise<void>;
+  notify(text: string, source: string, notice: RuntimeNotice): Promise<void>;
   now?: () => number;
   tickMs?: number;
 }
@@ -187,13 +194,15 @@ export class Prosoche {
     if (this.deps.hasHeld(root)) {
       const state = result.verdict === 'progressing' ? 'progressing with ' + files : 'possibly stuck: ' + (result.signals.join('; ') || 'no signal');
       void this.deps.releaseHeldFor(root).then(released => {
-        if (released && !this.deps.pending(activity.activityId)) return this.deps.notify(stragglerNotice({...facts, state}), activity.ownerId);
+        if (released && !this.deps.pending(activity.activityId)) return this.deps.notify(stragglerNotice({...facts, state}), activity.ownerId, {kind: 'prosoche', activityId: activity.activityId,
+          label: prosocheLabel(facts, 'straggler · ' + (result.verdict === 'progressing' ? 'progressing' : 'possibly stuck'))});
       }).catch(() => {});
       return;
     }
     if (result.verdict === 'progressing' || this.deps.pending(activity.activityId)) return;
     const text = prosocheNotice({...facts, calls: result.calls, files, signals: result.signals.join('; ') || 'no signal', recent: result.recent.join(' | ') || 'none',
       next: formatMinutes(entry.threshold - entry.clock.workMs)});
-    void this.deps.notify(text, activity.ownerId).catch(() => {});
+    const label = prosocheLabel(facts, `${result.calls} ${result.calls === 1 ? 'call' : 'calls'} · ${result.files} ${result.files === 1 ? 'file' : 'files'}`);
+    void this.deps.notify(text, activity.ownerId, {kind: 'prosoche', activityId: activity.activityId, label}).catch(() => {});
   }
 }

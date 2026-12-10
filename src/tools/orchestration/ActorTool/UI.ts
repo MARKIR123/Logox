@@ -19,6 +19,7 @@ import {parseAssignmentForDisplay} from './brief.js';
 import {groupToolMessages} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 import {parsePeerMessage, pushPeerMessage, pushSpeakerHeader} from '../../../tui/timeline/peer-message.js';
+import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
 import {expanderId} from '../../../tui/timeline/tool-card.js';
 import {pushCornerText} from '../../../tui/timeline/corner-row.js';
 import {formatElapsed} from '../../../tui/appearance/animation.js';
@@ -200,7 +201,10 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       continue;
     }
     const message = item.message;
-    if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') {
+    if (message.notice) {
+      pushNoticeRow(builder, {id: message.id, label: message.notice.label, text: message.text, expanded: context.isOpen?.(message.id) ?? false,
+        bodyExpanded: context.isOpen?.(expanderId(message.id)) ?? false, rail: color, frame: actorTreeFrame});
+    } else if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') {
       // A peer message reads like a chat message, exactly as in the recipient's own window (`pushPeerMessage`), inline between the tool rows.
       const peer = parsePeerMessage(message.text);
       pushPeerMessage(builder, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(),

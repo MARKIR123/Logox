@@ -67,7 +67,7 @@ export class RuntimeStore {
     }
   }
 
-  message(sessionId: string, ownerId: string, role: Message['role'], text: string, origin: Pick<Message, 'activityId' | 'source' | 'kind' | 'time' | 'inputKind' | 'step'> = {}): string {
+  message(sessionId: string, ownerId: string, role: Message['role'], text: string, origin: Pick<Message, 'activityId' | 'source' | 'kind' | 'time' | 'inputKind' | 'step' | 'notice'> = {}): string {
     this.applyPendingAppends();
     const id = randomUUID();
     this.messageIndex.set(id, this.messages.length);

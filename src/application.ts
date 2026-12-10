@@ -408,16 +408,16 @@ export async function createSessionApplication(options: SessionApplicationOption
   // Background Shell jobs belong to the session: their exit notice goes into the starting actor's task while it is open, else to the Director.
   const shellJobs = createShellJobs({sessionId: session, nameOf: id => actors.list().find(item => item.id === id)?.name ?? id, closed: () => state.closed,
     deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'runtime', summary, 'queue', {activityId}),
-    notifyDirector: (text, source) => actorServices.notifyDirector(text, source), storeFor: (ownerId, text, source) => actorServices.storeFor(ownerId, text, source)});
+    notifyDirector: (text, source, notice) => actorServices.notifyDirector(text, source, notice), storeFor: (ownerId, text, source, notice) => actorServices.storeFor(ownerId, text, source, notice)});
   // After long work the Director is asked to look at a companion that seems stuck; nothing is ever stopped (src/actors/prosoche.ts).
   const prosoche = new Prosoche({store, sessionId: session, minutes: () => config.kernel.check_after_minutes,
     parked: ownerId => asksFor(store).isParked(session, ownerId),
     jobs: ownerId => listBackgroundJobs(session).filter(job => job.ownerId === ownerId && job.exitCode === undefined && !job.stopped).map(job => job.id),
     shellFiles: activityId => tools.shellChangedPaths([activityId]),
     nameOf: id => actors.list().find(item => item.id === id)?.name ?? id,
-    pending: activityId => actorServices.noticePending(text => text.startsWith('[Prosoche]') && text.includes(`(activity ${activityId})`)),
+    pending: activityId => actorServices.noticePending(item => item.notice?.kind === 'prosoche' && item.notice.activityId === activityId),
     hasHeld: root => actorServices.hasHeldFor(root), releaseHeldFor: root => actorServices.releaseHeldFor(root),
-    notify: (text, source) => state.closed ? Promise.resolve() : actorServices.notifyDirector(text, source)});
+    notify: (text, source, notice) => state.closed ? Promise.resolve() : actorServices.notifyDirector(text, source, notice)});
   prosoche.start();
   const recovered = await recoverCheckpoints({session, journal, actors, actorServices, taskModels, taskModelLedger, configureMeter: sessionStatus.configureMeter});
   const {checkpoints, owners} = recovered;

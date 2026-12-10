@@ -649,6 +649,8 @@ export class EnsembleRuntime<Id extends string> {
         if (!isDirector(ownerId)) for (const note of received.notes) this.store.message(this.sessionId, ownerId, 'user', note.text, {activityId, source: note.source, inputKind: 'collaboration'});
         // Reports reach the Director's timeline as foldable blocks (a companion's own window shows no reports); a restore draws the same ones from the ledger.
         if (isDirector(ownerId)) for (const block of received.reports) this.store.message(this.sessionId, ownerId, 'user', reportEnvelope(block), {activityId, source: block.from, inputKind: 'collaboration'});
+        // A runtime notice (prosoche check, Shell job) is drawn as its own dim row in the window of its recipient, the same row a restore draws from the ledger.
+        for (const item of received.notices) this.store.message(this.sessionId, ownerId, 'user', item.text, {activityId, source: item.source, inputKind: 'collaboration', notice: item.notice});
         inboundUserOrDirector = received.userOrDirector;
         authorization.push(...received.humanInputs);
         if (authorization.length > 8) authorization.splice(0, authorization.length - 8);

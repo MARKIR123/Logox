@@ -800,7 +800,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     </Box>}
     {questionPanel && response && questionHeight > 0 && <QuestionDock panel={questionPanel} response={response} height={questionHeight} detailStart={detailStart}
       width={width} y={readingHeight + activityHeight - detailStart} focused={focus === 'question'} windowColor={windowColor} subscribeMouse={subscribeMouse}
-      setFocus={setFocus} changeResponse={changeResponse}/>}
+      setFocus={setFocus} changeResponse={changeResponse} commit={commitAnswer}/>}
     {!questionPanel && !stage && (!demoScene || !inlineRequest) && request && response && questionHeight > 0 && <Box height={questionHeight} flexShrink={0} overflow="hidden" contentOffsetY={detailStart} flexDirection="column">
       <Box ref={detailRef} flexDirection="column" flexShrink={0}>
         <InteractionCard request={request} draft={response} focused={focus === 'question'} shortcuts={approvalExplicit} height={questionHeight}

@@ -104,8 +104,11 @@ test('question adapter owns selection, multi-question answers and custom input v
   next = adapter.reduce(state, {kind: 'text', text: 'Custom answer'});
   assert.equal(adapter.describe({...state, ...next}).editing, true);
   next = adapter.reduce({...state, ...next}, {kind: 'submit'});
-  assert.equal(next.complete, true);
+  // Two questions: the last answer opens the review page; Submit there completes.
+  assert.equal(next.complete, undefined); assert.equal(next.draft.review, true);
   assert.deepEqual(next.answers, {one: {type: 'option', optionId: 'yes'}, two: {type: 'text', text: 'Custom answer'}});
+  next = adapter.reduce({...state, ...next}, {kind: 'submit'});
+  assert.equal(next.complete, true);
 });
 
 test('distribution asset build preserves user profiles and skills', async () => {

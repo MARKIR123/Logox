@@ -7,7 +7,8 @@ import {cardGroups, type CardGroup} from '../../runtime/card-groups.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
-import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, riskSegments, targetSegments} from '../interactions/approval-view.js';
+import {pushNoticeRow} from './notice-row.js';
+import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, purposeSegments, riskSegments, targetSegments} from '../interactions/approval-view.js';
 import {palette} from '../appearance/theme.js';
 import {formatElapsed, roundFooterText} from '../appearance/animation.js';
 import {cast} from '../../actors/ensemble.js';
@@ -696,7 +697,7 @@ function liveCardState(messages: readonly Message[]): string {
 /** Uses the demo's row builder but reads only real messages and activities. */
 export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
   folds: Readonly<Record<string, boolean>>, hovered: string | null,
-  responses: Readonly<Record<string, QuestionDraft>> = {}, roles: ActorStyles = cast, controls: StageControls = {}): readonly SceneRow[] {
+  responses: Readonly<Record<string, QuestionDraft & {readonly answers?: Readonly<Record<string, import('../../runtime/contracts.js').Answer>>}>> = {}, roles: ActorStyles = cast, controls: StageControls = {}): readonly SceneRow[] {
   const perfStart = perf.active ? performance.now() : 0;
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
@@ -908,6 +909,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const parsed = parseAssignmentForDisplay(message.text, roles);
         if (parsed.body) chunk.pushMarkdown(message.id, parsed.body, rail, frame, accent);
         if (parsed.metadata) chunk.pushProse(message.id + '-meta', parsed.metadata, rail, 'body', frame, undefined, palette.muted);
+      } else if (message.role === 'user' && message.notice) {
+        pushNoticeRow(chunk, {id: message.id, label: message.notice.label, text: message.text, expanded: open(message.id), bodyExpanded: open(expanderId(message.id)), rail, frame});
       } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !message.text.startsWith('[Event ')) {
         // A peer message inside an actor card reads like a chat message, with the same anatomy as in the recipient's own window.
         const peer = parsePeerMessage(message.text);
@@ -1038,7 +1041,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const rail = resolveRailColor(viewColor, 'surface', Boolean(parent?.nested || parent?.leftCols));
     const draft = responses[request.requestId] ?? {questionIndex: 0, selected: 0, text: '', error: ''};
     if (request.kind === 'question') {
-      getToolUI('AskUserQuestion').interaction?.render({builder, request, draft, answers: {},
+      getToolUI('AskUserQuestion').interaction?.render({builder, request, draft, answers: responses[request.requestId]?.answers ?? {},
         ...(parent ? {frame: parent} : {}), open: open(request.requestId), accent: rail});
       return;
     }
@@ -1052,8 +1055,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const frame = insetFrame(parent ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth}, parent?.bg);
     const segments = (parts: ReturnType<typeof targetSegments>): SceneSegment[] => parts.map(part => ({text: part.text, color: part.color, ...part.bold ? {bold: true} : {}, ...part.italic ? {italic: true} : {}}));
     builder.pushBlank(rail, frame, focusAction);
-    // The command wraps in full (capped by the model); the reason and mode follow on their own line.
-    builder.pushProse(request.requestId + '-target', (model.target.kind === 'shell' ? '$ ' : '') + model.target.text, rail, 'body', frame, focusAction, palette.path);
+    // The plain purpose leads; the raw command wraps below it in full (capped by the model), then the reason and mode on their own line.
+    builder.pushProse(request.requestId + '-purpose', model.purpose, rail, 'body', frame, focusAction, palette.fg);
+    builder.pushProse(request.requestId + '-target', (model.target.kind === 'shell' ? '$ ' : '') + model.target.text, rail, 'body', frame, focusAction, palette.muted);
     builder.pushFramedLine(request.requestId + '-risk', rail, segments(riskSegments(model)), frame, focusAction);
     const labelWidth = optionLabelWidth(model);
     for (const [index, option] of model.options.entries()) {
@@ -1575,7 +1579,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     const humanLike = message.role === 'user' && !collaboration && !(isDirector(view) && actor);
     const systemLike = !message.kind && (message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system')));
-    if (!humanLike && !systemLike) {
+    if (!humanLike && !systemLike && !message.notice) {
       const who = actor && isDirector(view) ? DIRECTOR_ID : message.ownerId || view;
       const current = ensureRound(who, message);
       if (actor && activity && isDirector(view)) {
@@ -1684,6 +1688,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     // An actor's own window never wraps its tasks in an Actor card: its rounds, tool rows, failure row and footer are the task.
     if (message.role === 'user') {
+      // A runtime notice is its own dim row in this window, never a peer block from the actor it is about.
+      if (message.notice) {
+        if (gapBefore(true)) builder.pushBlank(viewColor);
+        pushNoticeRow(builder, {id: message.id, label: message.notice.label, text: message.text, expanded: open(message.id), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)});
+        continue;
+      }
       if (collaboration) {
         const isInterrupt = source === 'collaboration_interrupt';
         const envelopes = wake ? splitEvents(message.text) : [message.text];
