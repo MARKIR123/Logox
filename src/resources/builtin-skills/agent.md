@@ -15,7 +15,8 @@ skills/
 │       ├── feature-assembly.md     # End-to-end agile feature assembly & delegation
 │       ├── bugfix-rootcause.md     # Surgical root-cause diagnosis & test verification
 │       ├── codebase-refactor.md    # Architecture decoupling & safe refactoring
-│       └── deep-research.md        # Multi-source fact investigation & synthesis
+│       ├── deep-research.md        # Multi-source fact investigation & synthesis
+│       └── craft-actor.md          # Recruit a team member with the user (question pages)
 ├── kalon/                          # Kalon design, aesthetics & narrative SOPs
 │   ├── color/
 │   │   ├── morandi-palette.md      # Low-saturation elegant color harmony

@@ -37,7 +37,7 @@ async function fixture(execute: (prompt: string, context: ActorContext, services
   const ensemble = new DynamicEnsemble('s', store, journal, run, {deliveries, member: owner => catalog.find(owner),
     handoff: result => services.handoff(result), settled: (activity, status) => services.settled(activity, status)});
   services = new ActorServices({sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
-    resources: new Resources(directory, {home: directory, boundary: directory}), requireIdle() {}, outageDelaysMs: [5], approve: async () => false,
+    resources: new Resources(directory, {home: directory, boundary: directory}), requireIdle() {}, outageDelaysMs: [5],
     getSnapshot: () => store.getSnapshot(), getActiveTask: owner => ensemble.getActiveTask(owner), canReceiveMessage: owner => ensemble.canReceiveMessage(owner),
     enqueue: (owner, prompt, source, origin) => ensemble.dispatch(owner, prompt, source, origin),
     pauseBatch: id => ensemble.pauseBatch(id), resumeBatch: id => ensemble.resumeBatch(id), resumePaused: (id, prompt) => ensemble.resumePaused(id, prompt),

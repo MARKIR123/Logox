@@ -102,7 +102,7 @@ async function servicesFixture() {
   const queued: {owner: string; prompt: string; source: string; origin: TaskOrigin}[] = [];
   const registry = new ProviderRegistry(config, {});
   const services = new ActorServices({sessionId: 's', catalog, config, registry, journal: new Journal(join(directory, 'journal')),
-    resources: new Resources(directory, {home: directory, boundary: directory}), requireIdle() {}, approve: async () => false,
+    resources: new Resources(directory, {home: directory, boundary: directory}), requireIdle() {},
     enqueue(owner, prompt, source, origin = {}) {
       queued.push({owner, prompt, source, origin});
       return {activityId: 'director-' + queued.length, done: Promise.resolve(), cancel() {}};

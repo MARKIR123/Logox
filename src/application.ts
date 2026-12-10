@@ -239,8 +239,6 @@ export async function createSessionApplication(options: SessionApplicationOption
     resumeBatch: batch => ensemble.resumeBatch(batch),
     resumePaused: (activity, prompt) => ensemble.resumePaused(activity, prompt),
     coordinationPath: join(stateDir, 'actor-coordination', createHash('sha256').update(session).digest('hex') + '.json'),
-    approve: (context, review) => tools.permissionGuard(context).authorize({tool: 'craft_actor', paths: [review.path], risky: false, effect: 'write'},
-      {path: review.path, content: review.content, previous: review.previous ?? null}, context),
     authorize: (call, context) => tools.authorizeExtension(call, context, 'read'),
     modelResolver: (actorId: string) => {
       const identity = {sessionId: session, ownerId: actorId};

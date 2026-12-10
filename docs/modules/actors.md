@@ -34,6 +34,8 @@ context:
 Investigate the requested question and report concrete evidence.
 ```
 
+**让 Logox 招人**：除了手写档案，也可以让 Logox 用 `CraftActor` 招募新成员。它先按 `craft-actor` skill 判断是不是长期缺口，再用两组提问（每组一次 AskUserQuestion，逐题显示，顶部有标签栏）和你一起定下职能（Role / Boundary / Voice / Scope）和身份（Name / Color / Symbol）；最后一页是 `CraftActor` 自己弹出的确认页，展示身份、范围、路径、职责、记忆重点和人设开头，在任何权限模式下都会出现，只有选「创建」才写入并热加载，在自定义输入里写修改意见会把档案退回修改。范围选「本项目」写入 `.logox/actors/<id>.md`，选「所有项目」写入 `~/.logox/actors/<id>.md`（身份跨项目共享，项目记忆仍按项目分开）。
+
 修改后在空闲时执行 `/reload`。ID、颜色、编码和大小都要通过校验，路径不允许符号链接；遇到无效定义时保留上一份完整的有效快照，不会只加载一半。`/actors` 查看角色，`/model <actor>` 设置默认模型，绑定写入用户的 `actor-models.json`，未配置时继承会话模型，详见[任务模型](task-models.md)。
 
 角色档案可选定义 `activity_verbs`：按类别（`search`、`read`、`list`、`browse`、`run`）给出 `Gerund/Past` 词汇池，用于工具组标题；缺失的类别回退到默认词汇。`~/.logox/actors/` 中已安装的档案不会被覆盖，需执行 `npm run sync:profiles` 才会获得随版本发布的词汇池。

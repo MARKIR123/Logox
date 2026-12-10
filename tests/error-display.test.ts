@@ -434,7 +434,7 @@ test('round footer shows total work time (including companions) and finish time 
     const ensemble = new DynamicEnsemble('rs', rStore, journal, async () => {}, {concurrency: 'actor', deliveries, member: o => actors.find(o), handoff: async () => {}});
     const actorServices = new ActorServices({sessionId: 'rs', catalog: actors, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
       resources: new Resources(dir, {home: dir, boundary: dir}), getSnapshot: () => rStore.getSnapshot(), getActiveTask: () => undefined,
-      canReceiveMessage: () => true, requireIdle() {}, approve: async () => false, enqueue: (o, p, s, or) => ensemble.dispatch(o, p, s, or),
+      canReceiveMessage: () => true, requireIdle() {}, enqueue: (o, p, s, or) => ensemble.dispatch(o, p, s, or),
       pauseBatch: () => {}, resumeBatch: () => {}});
     const checkpoints = await journal.activeTasks('rs');
     const replay = await replaySession({session: 'rs', journal, store: rStore, ensemble, actors, actorServices, notice: () => {}, checkpoints, owners: ['logox'], savedModels: []});

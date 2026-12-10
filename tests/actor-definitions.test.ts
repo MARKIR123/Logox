@@ -57,18 +57,39 @@ test('角色路径拒绝链接、legacy、文件名不一致和超大文件', as
     const legacy = new ActorCatalog(join(f.root, 'legacy'), {home: f.home}); assert.ok((await legacy.reload()).issues.length);
   } finally {await f.close();}
 });
-test('塑造拒绝和取消不写，审批原文明确，审批间修改受保护', async () => {
+test('塑造拒绝和取消不写，确认页原文明确，确认间修改受保护', async () => {
   const f = await fixture(); try {
     const management = new ActorManagement(f.catalog, {modelCatalog: async () => ({models: [], issues: []})});
     const content = serializeActor(draft()), signal = new AbortController().signal;
-    assert.equal((await management.craftActor(content, async review => {assert.equal(review.path, f.catalog.projectPath('scout')); assert.equal(review.content, content); return false;}, signal)).status, 'denied');
+    const create = async () => ({kind: 'create'} as const);
+    assert.equal((await management.craftActor(content, 'project', async review => {
+      assert.equal(review.path, f.catalog.projectPath('scout')); assert.equal(review.content, content); assert.equal(review.actor.id, 'scout'); assert.equal(review.scope, 'project');
+      return {kind: 'cancel'};
+    }, signal)).status, 'denied');
+    await assert.rejects(readFile(f.catalog.projectPath('scout')));
+    const revised = await management.craftActor(content, 'project', async () => ({kind: 'revise', note: '换个名字'}), signal);
+    assert.equal(revised.status, 'revise'); assert.equal(revised.note, '换个名字');
     await assert.rejects(readFile(f.catalog.projectPath('scout')));
     const abort = new AbortController();
-    await assert.rejects(management.craftActor(content, async () => {abort.abort(); return true;}, abort.signal));
-    assert.equal((await management.craftActor(content, async () => true, signal)).status, 'saved');
+    await assert.rejects(management.craftActor(content, 'project', async () => {abort.abort(); return {kind: 'create'};}, abort.signal));
+    assert.equal((await management.craftActor(content, 'project', create, signal)).status, 'saved');
     assert.ok(f.catalog.find('scout'));
-    await assert.rejects(management.craftActor(content, async () => {await writeFile(f.catalog.projectPath('scout'), '用户编辑'); return true;}, signal), /has changed/);
+    await assert.rejects(management.craftActor(content, 'project', async () => {await writeFile(f.catalog.projectPath('scout'), '用户编辑'); return {kind: 'create'};}, signal), /has changed/);
     assert.equal(await readFile(f.catalog.projectPath('scout'), 'utf8'), '用户编辑');
+  } finally {await f.close();}
+});
+test('用户级塑造写入 ~/.logox/actors 并对其他项目可见，目录档案同名时拒绝', async () => {
+  const f = await fixture(); try {
+    const management = new ActorManagement(f.catalog, {modelCatalog: async () => ({models: [], issues: []})});
+    const content = serializeActor(draft()), signal = new AbortController().signal;
+    const saved = await management.craftActor(content, 'user', async review => {assert.equal(review.path, join(f.home, '.logox', 'actors', 'scout.md')); return {kind: 'create'};}, signal);
+    assert.equal(saved.status, 'saved'); assert.equal(saved.path, f.catalog.userPath('scout'));
+    await assert.rejects(readFile(f.catalog.projectPath('scout')));
+    const other = new ActorCatalog(join(f.root, 'other'), {home: f.home});
+    assert.equal((await other.reload()).definitions.find(actor => actor.id === 'scout')?.name, '新侦察者');
+    await mkdir(join(f.home, '.logox', 'actors', 'kalon'), {recursive: true});
+    const kalon = serializeActor({...builtinActors[3]!});
+    await assert.rejects(management.craftActor(kalon, 'user', async () => {throw new Error('must not ask');}, signal), /directory profile/);
   } finally {await f.close();}
 });
 test('模型只使用注入目录，取消 picker 不写，确认只保存角色且保留用户修改', async () => {

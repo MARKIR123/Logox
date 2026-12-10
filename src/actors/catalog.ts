@@ -12,6 +12,8 @@ import {refreshShippedCompression} from './compression-migration.js';
 export interface ActorIssue {readonly path: string; readonly reason: string}
 export interface ActorSnapshot {readonly definitions: readonly ActorDefinition[]; readonly issues: readonly ActorIssue[]; readonly revision: number}
 export interface ActorCatalogOptions {home?: string}
+/** Where a crafted profile is written: the project layer (`<project>/.logox/actors/`) or the user layer (`~/.logox/actors/`, every project). */
+export type ActorScope = 'project' | 'user';
 export async function assertActorPath(path: string, checked?: Set<string>): Promise<void> {
   let current = resolve(path);
   if (current.split(/[\\/]/).some(part => part.toLowerCase() === 'legacy')) throw new Error('legacy paths are not loaded');
@@ -51,6 +53,8 @@ export class ActorCatalog {
   list(): readonly ActorDefinition[] {return this.value.definitions;}
   find(id: string): ActorDefinition | undefined {return this.list().find(actor => actor.id === id);}
   projectPath(id: string): string {return join(resolve(this.cwd), '.logox', 'actors', actorIdSchema.parse(id) + '.md');}
+  userPath(id: string): string {return join(resolve(this.options.home ?? homedir()), '.logox', 'actors', actorIdSchema.parse(id) + '.md');}
+  pathFor(id: string, scope: ActorScope): string {return scope === 'user' ? this.userPath(id) : this.projectPath(id);}
   async load(): Promise<ActorSnapshot> {return this.reload();}
   async reload(): Promise<ActorSnapshot> {
     const definitions = new Map(builtinActors.map(actor => [actor.id, actor])), issues: ActorIssue[] = [];
@@ -160,13 +164,14 @@ export class ActorCatalog {
     return this.value;
   }
   /** expected is the original text seen at approval; overwriting after a concurrent edit is rejected. undefined allows creation only. */
-  async writeProject(id: string, content: string, expected?: string): Promise<string> {
-    const path = this.projectPath(id); await assertActorPath(path);
-    return withFileLock(path, () => this.commitProject(id, content, expected));
+  async writeProject(id: string, content: string, expected?: string): Promise<string> {return this.write(id, content, expected, 'project');}
+  async write(id: string, content: string, expected: string | undefined, scope: ActorScope): Promise<string> {
+    const path = this.pathFor(id, scope); await assertActorPath(path);
+    return withFileLock(path, () => this.commit(id, content, expected, scope));
   }
-  private async commitProject(id: string, content: string, expected?: string): Promise<string> {
+  private async commit(id: string, content: string, expected: string | undefined, scope: ActorScope): Promise<string> {
     const actor = parseActor(content); if (actor.id !== id) throw new Error('Actor id mismatch');
-    const path = this.projectPath(id); await assertActorPath(path);
+    const path = this.pathFor(id, scope); await assertActorPath(path);
     await mkdir(dirname(path), {recursive: true}); await assertActorPath(path);
     let previous: string | undefined;
     try {previous = await readFile(path, 'utf8');} catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;}

@@ -129,7 +129,7 @@ test('unavailable task models require confirmation and preserve the actual repla
     assert.equal(f.app.contexts.status({sessionId: 'actors', ownerId: 'scout'})?.window, 131072);
   } finally {await f.cleanup();}
 });
-test('actor creation requires exact-content approval and rejection writes nothing', async () => {
+test('actor creation asks on the tool confirm page and Cancel writes nothing', async () => {
   const content = serializeActor({...builtinActors[2]!, id: 'builder'});
   let calls = 0;
   const f = await fixture(async request => ++calls === 1 ? call('craft_actor', {content}) : (() => {
@@ -139,9 +139,10 @@ test('actor creation requires exact-content approval and rejection writes nothin
   try {
     await f.app.submit('塑造角色');
     await waitForSnapshot(f.app.store, state => state.interactions.some(item => item.status === 'pending'));
-    const permission = f.app.store.interactions.list().find(item => item.status === 'pending')!;
-    assert.ok(permission.kind === 'permission'); assert.equal(permission.arguments.content, content);
-    f.app.store.interactions.respond(answerEnvelope(permission, {kind: 'permission', decision: 'deny'}));
+    const confirm = f.app.store.interactions.list().find(item => item.status === 'pending')!;
+    assert.ok(confirm.kind === 'question'); assert.equal(confirm.questions[0]?.id, 'confirm');
+    assert.match(confirm.questions[0]?.detail ?? '', /builder\.md/);
+    f.app.store.interactions.respond(answerEnvelope(confirm, {kind: 'question', answers: {confirm: {type: 'option', optionId: 'cancel'}}}));
     await waitForSnapshot(f.app.store, state => state.activities.at(-1)?.status === 'completed');
     assert.equal(f.app.actors.find('builder'), undefined);
     await assert.rejects(readFile(join(f.cwd, '.logox', 'actors', 'builder.md')), {code: 'ENOENT'});

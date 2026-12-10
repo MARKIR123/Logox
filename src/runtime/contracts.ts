@@ -114,7 +114,7 @@ const identity = {sessionId: id, activityId: id, ownerId: id};
 export const interactionInputSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     ...identity, kind: z.literal('question'), title: z.string().min(1),
-    questions: z.array(questionSchema).min(1).max(3),
+    questions: z.array(questionSchema).min(1).max(4),
   }).superRefine((input, ctx) => {
     const ids = input.questions.map(question => question.id);
     if (new Set(ids).size !== ids.length) ctx.addIssue({code: 'custom', message: 'Question IDs must be unique'});

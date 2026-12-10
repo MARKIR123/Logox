@@ -9,6 +9,8 @@ import {formatFailureDetail, isProviderOutage, ProviderError} from '../providers
 import {OutageBackoff} from './outage.js';
 import type {ActorCatalog} from './catalog.js';
 import {ActorManagement} from './management.js';
+import {craftConfirmPage, craftDecision} from '../tools/orchestration/CraftActorTool/confirm.js';
+import {craftDenied, craftRevise, craftSaved} from '../tools/orchestration/CraftActorTool/prompt.js';
 import type {ActorDefinition} from './definitions.js';
 import {builtinActors} from './builtins.js';
 import {Collaboration} from './collaboration.js';
@@ -104,7 +106,6 @@ export interface ActorServicesOptions {
   getSnapshot?(): RuntimeSnapshot;
   projectDir?: string;
   coordinationPath?: string;
-  approve(context: ActorContext, review: {path: string; content: string; previous: string | undefined}): Promise<boolean>;
   requireIdle(): void;
   authorize?(call: ToolCall, context: ActorContext): Promise<boolean>;
   modelResolver?: (actorId: string) => {provider: string; model: string; effort?: string; levels?: readonly string[]} | undefined;
@@ -276,7 +277,7 @@ export class ActorServices {
         const plain = formatToolValidationError(canonical, checked.error.issues, input);
         return {text: plain ?? checked.error.message, isError: true};
       }
-      if (canonical !== 'CraftActor' && this.options.authorize && !await this.options.authorize(call, context)) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
+      if (this.options.authorize && !await this.options.authorize(call, context)) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
       if (canonical !== 'CraftActor') context.startTool?.();
       if (canonical === 'Actor') {
         if (context.recovery?.exhausted) throw new Error('The same failure has been remediated twice. Tell the user the current result and ask what to do next before dispatching more work.');
@@ -540,12 +541,13 @@ export class ActorServices {
         };
       }
       if (canonical === 'CraftActor') {
-        const {content} = craftActorSchema.parse(input);
-        const result = await this.management.craftActor(content, async review => {
-          const allowed = await this.options.approve(context, review); if (allowed) context.startTool?.(); return allowed;
+        const {content, scope} = craftActorSchema.parse(input);
+        const result = await this.management.craftActor(content, scope ?? 'project', async review => {
+          const decision = craftDecision(await context.ask(craftConfirmPage(review))); if (decision.kind === 'create') context.startTool?.(); return decision;
         }, context.signal);
-        return {text: result.status === 'saved' ? 'Saved and reloaded: ' + result.path : `Denied by user, not written: ${result.path}. Keep the existing actor and ask for new instructions if the profile change is required.`,
-          isError: result.status === 'denied', ...(result.status === 'denied' ? {disposition: 'denied' as const} : {})};
+        if (result.status === 'saved') return {text: craftSaved(result.path), isError: false};
+        if (result.status === 'revise') return {text: craftRevise(result.note ?? ''), isError: false};
+        return {text: craftDenied(result.path), isError: true, disposition: 'denied'};
       }
       if (canonical === 'ReadActor') {
         const {ownerId, activityId} = readActorSchema.parse(input);

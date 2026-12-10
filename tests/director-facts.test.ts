@@ -42,7 +42,7 @@ async function fixture() {
   const store = new RuntimeStore();
   const services = new ActorServices({sessionId: 's', catalog, config, journal: new Journal(join(directory, 'journal')),
     registry: new ProviderRegistry(config, {}), resources: new Resources(directory, {home: directory, boundary: directory}),
-    requireIdle() {}, approve: async () => false, enqueue() {throw new Error('Facts must not schedule work');}, getSnapshot: () => store.getSnapshot()});
+    requireIdle() {}, enqueue() {throw new Error('Facts must not schedule work');}, getSnapshot: () => store.getSnapshot()});
   const facts = (ctx = context()): string => {
     const project = Reflect.get(services, 'facts');
     assert.equal(typeof project, 'function', 'ActorServices must expose the same resident facts used in requests');
@@ -254,7 +254,7 @@ test('Actor dispatch with title preserves natural prompt without task-book heade
     registry: new ProviderRegistry(config, {}),
     resources: new Resources(directory, {home: directory, boundary: directory}),
     requireIdle() {},
-    approve: async () => false,
+   
     enqueue: (owner, prompt, source, origin) => {
       dispatchedHandle = ensemble.dispatch(owner as 'techne', prompt, source, origin);
       return dispatchedHandle;

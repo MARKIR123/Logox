@@ -1,7 +1,8 @@
 import {z} from 'zod';
 
 export const craftActorSchema = z.strictObject({
-  content: z.string().min(1).max(65536),
+  content: z.string().min(1).max(65536).describe('The whole profile: YAML frontmatter, then the Markdown persona body'),
+  scope: z.enum(['project', 'user']).optional().describe('project (default): this project only, .logox/actors/<id>.md; user: every project, ~/.logox/actors/<id>.md'),
 });
 
 export type CraftActorArgs = z.infer<typeof craftActorSchema>;
