@@ -50,6 +50,8 @@ import type {SubmitDelivery} from './runtime/delivery.js';
 export type {SubmitDelivery} from './runtime/delivery.js';
 import type {PermissionEngine} from './permissions/engine.js';
 import {permissionJournal} from './permissions/journal.js';
+import {createApprovalModel} from './permissions/approval-model.js';
+import {APPROVAL_MODEL_KEY} from './tools/tool-models.js';
 import {Tools} from './tools/tools.js';
 import {USER_STOP_REASON, killActiveProcess, killActivityProcesses, killBackgroundJobs, listBackgroundJobs} from './tools/process.js';
 import {Prosoche} from './actors/prosoche.js';
@@ -436,8 +438,16 @@ export async function createSessionApplication(options: SessionApplicationOption
   const roundNotifier = new RoundNotifier({sessionId: session, mode: () => uiSettings().notify, focused: terminalFocus,
     write: data => {if (interactive && process.stdout.isTTY) process.stdout.write(data);}});
   const stopNotifier = store.subscribe(() => {roundNotifier.observe(store.getSnapshot());});
+  const approvalModel = createApprovalModel({
+    binding: () => tools.modelStorage.get(APPROVAL_MODEL_KEY),
+    session: () => {const selected = registry.selection(); return {provider: options.provider ?? registry.provider(), model: JSON.stringify([selected.provider, selected.model])};},
+    providerKnown: name => registry.names().includes(name),
+    modelKnown: (provider, model) => {const listed = modelPool.snapshot().filter(item => item.provider === provider); return !listed.length || listed.some(item => item.id === model);},
+    build: (provider, model) => registry.candidate(provider, model, 'off').provider(),
+    notify: text => notice(text, 'task_notice', DIRECTOR_ID, undefined, {presentation: 'status'}),
+  });
   const stopPermissions = tools.configurePermissions(session, {
-    reviewer: () => {const selected = registry.selection(); return {provider: options.provider ?? registry.provider(), model: JSON.stringify([selected.provider, selected.model])};},
+    reviewer: approvalModel.review, approvalModel: approvalModel.label,
     countRequest: context => contexts.meter(context).recordRequest('approval'),
     charge: async (context, amount, model) => {await sessionStatus.configureMeter(context.ownerId); contexts.meter(context).chargeUsage(amount, model, 'approval');},
     changed: () => {if (pages.pageIsOpen()) pages.refreshCurrentPage();},

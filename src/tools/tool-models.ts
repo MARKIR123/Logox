@@ -14,6 +14,8 @@ import {effortSchema} from '../config/model-preferences.js';
 export const AUTOMA_MODEL_KEY = 'automa';
 export const AUTOMA_READ_KEY = 'automa-read';
 export const AUTOMA_VISION_KEY = 'automa-vision';
+/** The model that reviews risky actions in `auto` mode (thinking off); unset means the session model. */
+export const APPROVAL_MODEL_KEY = 'approval';
 export const toolIdSchema =z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 
 export const toolModelSchema = z.strictObject({

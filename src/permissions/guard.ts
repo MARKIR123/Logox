@@ -45,6 +45,8 @@ export interface PermissionRecord {
 export interface PersistedRecord extends PermissionRecord {readonly time: number; readonly target: string}
 export interface GuardOptions {
   reviewer?(): {provider: Provider; model: string};
+  /** `<provider>/<model>` of a bound approval model, or `session model`; shown on the `/permissions` page. */
+  approvalModel?(): string;
   countRequest?(context: ActorContext): void;
   charge?(context: ActorContext, usage: ModelTurn['usage'], model: string): Promise<void>;
   changed?(): void;
@@ -85,7 +87,7 @@ export class PermissionGuard {
   stats() {return {approvals: this.approvals, asked: this.asked, reviewed: this.calls, tokens: this.input + this.output};}
   snapshot(): readonly PermissionRecord[] {return this.records.map(record => ({...record}));}
   rows(): TabRow[] {
-    return [row.field('Model approval requests this run', this.calls), row.field('Approval input / output this run', this.input + ' / ' + this.output + ' token' +
+    return [row.field('Approval model', this.options.approvalModel?.() ?? 'session model'), row.field('Model approval requests this run', this.calls), row.field('Approval input / output this run', this.input + ' / ' + this.output + ' token' +
       (this.missingUsage ? '; ' + this.missingUsage + ' without usage reported' : '')), row.blank(), ...this.records.slice(-30).reverse().flatMap(record =>
       [row.text(record.owner + ' · ' + record.action + ' · ' + record.decision + ' · ' + record.source), row.muted('  ' + record.reason)])];
   }
