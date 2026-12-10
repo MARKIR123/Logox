@@ -63,7 +63,7 @@ export interface RequestAssemblyDeps {
   memoryPrompt(): string;
   /** Puts a message into a running task's inbox the way a peer message arrives (`EnsembleRuntime.injectTaskMessage()`, queued); false when the task cannot receive it now. */
   deliverToTask(ownerId: string, activityId: string, text: string, summary: string): Promise<boolean>;
-  reasoningRetryNotice(ownerId: string, activityId: string, text: string): void;
+
 }
 
 export function createRequestAssembly(deps: RequestAssemblyDeps) {
@@ -157,7 +157,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       const slash = model.indexOf('/');
       return slash < 0 ? undefined : registry.configuredSettings(model.slice(0, slash), model.slice(slash + 1)).reasoningSoftCap;
     },
-    onReasoningRetry: (context, text) => deps.reasoningRetryNotice(context.ownerId, context.activityId, text),
+
     journalPath: automaJournal,
     countRequest: (context, category) => contexts.meter(context).recordRequest(category),
     charge: (context, amount, model, category) => {void configureMeter(context.ownerId).then(() => contexts.meter(context).chargeUsage(amount, model, category ?? 'automa'));},

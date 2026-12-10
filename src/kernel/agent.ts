@@ -67,7 +67,7 @@ export interface AgentOptions {
   recoverExecution?(context: Parameters<ActorExecutor<string>>[1], kind: ExecutionRecoveryKind): Promise<'retry' | 'handoff' | 'stop'>;
   executionProgress?(context: Parameters<ActorExecutor<string>>[1], fingerprint: string): Promise<boolean>;
   contextUpdated?(context: Parameters<ActorExecutor<string>>[1], update: RuntimeContextMessage): void;
-  executionNotice?(context: Parameters<ActorExecutor<string>>[1], text: string): void;
+
   readonlyConcurrency?: number;
   /** Replays an idle actor's last request to keep its short prompt cache alive while it is certain to wake again. */
   keepAlive?: CacheKeeper;
@@ -203,13 +203,13 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           context.signal.throwIfAborted();
           const decision = await (options.recoverExecution?.(context, kind) ?? localRecovery.execution(budgetKey(root, context.planNode), kind, context.ownerId));
           context.signal.throwIfAborted();
-          const note = noteOverride ? '[Output] Reply hit the output limit while thinking. Retrying with a shorter-step reminder...'
-            : kind === 'no_delivery' ? 'This turn produced only thinking; narrow the current step and deliver verifiable output first.'
-            : kind === 'text_tool_call' ? TEXT_TOOL_CALL_NOTE
-            : kind === 'truncated_tools' ? 'Tool arguments were incomplete and this batch was not executed; switch to smaller, complete calls.' : 'Output limit reached; a cut-off tool call is lost and must be redone in smaller pieces, cut-off text resumes where it stopped.';
-          options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
-          options.executionNotice?.(context, note);
+          const note = noteOverride ? 'Reply hit the output limit while thinking; retrying with a shorter-step reminder'
+            : kind === 'no_delivery' ? 'The turn produced only thinking; asked for verifiable output first'
+            : kind === 'text_tool_call' ? 'A tool call came out as text and was not executed; asked for a real call'
+            : kind === 'truncated_tools' ? 'Tool arguments were incomplete and the batch was not executed; asked for smaller, complete calls' : 'Output limit reached; asked to redo a cut-off call in smaller pieces and resume cut-off text';
           if (decision !== 'retry') throw new ExecutionRecoveryError(kind, decision);
+          // Nothing is shown while it runs but the header state; the turn that works carries the trace (`Step.recovered`).
+          state.healing(kind === 'no_delivery' ? 'reply' : kind === 'text_tool_call' || kind === 'truncated_tools' ? 'tool call' : 'output', note);
           context.report(kind === 'no_delivery' ? 'Adjusting' : 'Resuming', note);
           state.recovering(kind, repeated => noteOverride ?? executionRecoveryInstruction(kind, context.ownerId, repeated));
         },
@@ -230,24 +230,19 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           }
           // Step (a): retry once with the output cap raised toward the model capacity (bounded) if not already there.
           if (!state.cutoffCapTried && targetCap !== undefined && currentCap !== undefined && targetCap > currentCap) {
-            const note = `[Output] Reply hit the ${currentCap}-token limit while thinking. Retrying with cap raised to ${targetCap}...`;
-            options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
-            options.executionNotice?.(context, note);
+            const note = `Reply hit the ${currentCap}-token limit while thinking; retrying with the cap raised to ${targetCap}`;
+            state.healing('output', note);
             context.report('Resuming', note);
             state.cutoffRaiseCap(targetCap);
             return;
           }
           if (!state.cutoffNoteTried) {
-            const note = '[Output] Reply hit the output limit while thinking. Retrying with a shorter-step reminder...';
-            options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
-            options.executionNotice?.(context, note);
+            const note = 'Reply hit the output limit while thinking; retrying with a shorter-step reminder';
+            state.healing('output', note);
             context.report('Adjusting', note);
             state.cutoffSendNote(REASONING_CUTOFF_REMINDER);
             return;
           }
-          const note = '[Output] Reply still hit the output limit while thinking after recovery.';
-          options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note}});
-          options.executionNotice?.(context, note);
           throw new ExecutionRecoveryError('no_delivery', isDirector(context.ownerId) ? 'stop' : 'handoff');
         },
       };
@@ -280,9 +275,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
         if (turn.softCutoff) {
           if (ready.prepared) options.context?.observe(run.context, request, turn, ready.prepared.model);
           const retry = reasoningRetry(request, turn.message, ++reasoningCuts, run.context.activityId, ready.assembly.capabilities.reasoningCutoffRecovery);
-          const step = {...thinkingStep, note: retry?.notice ?? REASONING_CUTOFF_ERROR};
-          options.store.updateMessage(thinkingId, {step});
-          await run.persist(turn.message, step, true);
+          await run.persist(turn.message, thinkingStep, true);
           if (!retry) {
             if (!state.closing) throw new ExecutionRecoveryError('no_delivery', isDirector(run.context.ownerId) ? 'stop' : 'handoff', REASONING_CUTOFF_ERROR);
             if (await run.holdClose() || await run.drainInbox(true)) {reasoningCuts = 0; continue;}
@@ -290,7 +283,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
             return;
           }
           if (retry.note) await run.persist(retry.note);
-          options.executionNotice?.(run.context, retry.notice);
+          state.healing('reply', retry.notice);
           run.context.report('Adjusting', retry.notice);
           pendingRetry = {...ready, request: retry.request};
           continue;

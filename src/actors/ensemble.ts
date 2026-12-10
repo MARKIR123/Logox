@@ -766,18 +766,6 @@ export class EnsembleRuntime<Id extends string> {
       this.controllers.delete(activityId);
       this.store.activities.update(this.sessionId, activityId, {status, stage: status === 'cancelled' ? 'Interrupted' : 'Failed', detail, stopReason: task.stop,
         ...(task.diagnostic ? {diagnostic: task.diagnostic} : {}), ...(summary ? {summary, title: summary.title} : {})});
-      if (!isDirector(ownerId) && task.stopReason !== 'director_cancel') {
-        const member = this.options.member ? this.options.member(ownerId) : Object.hasOwn(cast, ownerId) ? cast[ownerId as ActorId] : undefined;
-        const roleName = member?.name ?? ownerId;
-        const noticeText = status === 'cancelled'
-          ? `[Notice] ${roleName} (${ownerId}) activity ${activityId} was cancelled (${task.stopReason ?? 'user'}; stop: ${task.stop}).`
-          : `[Notice] ${roleName} (${ownerId}) activity ${activityId} failed (stop: ${task.stop}): ${detail.replace(/\n+/g, ' · ').slice(0, 300)}.`;
-        this.store.message(this.sessionId, DIRECTOR_ID, 'notice', noticeText, {
-          activityId,
-          source: ownerId,
-          inputKind: 'human',
-        });
-      }
     } finally {
       this.store.interactions.cancelActivity(this.sessionId, activityId);
       this.controllers.delete(activityId);

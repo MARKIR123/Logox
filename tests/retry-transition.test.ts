@@ -99,9 +99,10 @@ test('an interrupted attempt reads as muted history and the wait is the live sta
   const card = rows('logox').find(row => row.messageId === 'k')!;
   assert.match(card.text.replace(/\s+/g, ' '), /Build the thing · Reconnecting \(1\/3\)/);
   assert.equal(card.animation?.clockStart, clock, 'the card clock counts the wait');
-  // In the actor's own window the interrupted attempt shows as one live Reconnecting row and no live Thinking row.
+  // In the actor's own window the interrupted attempt draws no row: the round header carries the Reconnecting state.
   const own = rows('techne').map(row => row.text.replace(/\s+/g, ' ')).join('\n');
-  assert.match(own, /↻ \[Network\] Reconnecting \(1\/3\)/);
+  assert.match(own, /Techne · Reconnecting \(1\/3\)/);
+  assert.ok(!own.includes('[Network]'));
   assert.ok(!/Thinking\s*$/m.test(own), 'no live Thinking row while waiting');
   resume();
   assert.equal(store.activities.get('s', 'k')?.phase, 'model');

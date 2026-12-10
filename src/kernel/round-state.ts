@@ -17,6 +17,9 @@ export class RoundState {
   private note = '';
   private noteKind: ExecutionRecoveryKind | undefined;
   private recoveries = 0;
+  /** The self-heal episode in progress (`Step.recovered`): kept until a tool batch ran normally or new input ended it. */
+  private heal: {what: string; retries: number; episode: number; details: string[]} | undefined;
+  private episodes = 0;
   /** Set once the delivered text is in and the single closing follow-up (asking only for the synopsis) is the next or current request. */
   private closingFollowUp = false;
   private ownedReminders = 0;
@@ -53,7 +56,7 @@ export class RoundState {
   /** New input was taken into history: owed-reply reminders restart, a pending close is withdrawn, and the reminder about the previous step is dropped because the input supersedes it. */
   newInput(): void {
     this.ownedReminders = 0;
-    this.closingFollowUp = false; this.note = ''; this.noteKind = undefined;
+    this.closingFollowUp = false; this.note = ''; this.noteKind = undefined; this.heal = undefined;
     this.cutoffEnded();
   }
   /** A wait ended: the same reset as new input. */
@@ -91,6 +94,16 @@ export class RoundState {
     this.cutoffReminderSent = false;
   }
 
+  /** A model-facing self-heal happened: it counts as a retry (`retry`), or is a repair that needed none (a text call run as a real one). The step of the turn that works carries it. */
+  healing(what: string, detail: string, retry = true): void {
+    const current = this.heal ?? (this.heal = {what, retries: 0, episode: ++this.episodes, details: []});
+    current.what = what; if (retry) current.retries++;
+    if (current.details.length < 20) current.details.push(detail);
+  }
+  /** What the next turn's step records about the episode, if one is running. */
+  get healed(): {what: string; retries: number; episode: number; details: string[]} | undefined {
+    return this.heal ? {...this.heal, details: [...this.heal.details]} : undefined;
+  }
   /** The reply needs a fresh request with this note. `render` receives whether an earlier recovery already happened in this run. */
   recovering(kind: ExecutionRecoveryKind, render: (repeated: boolean) => string): void {
     this.note = render(this.recoveries++ > 0); this.noteKind = kind;
@@ -100,7 +113,7 @@ export class RoundState {
   /** The task model was replaced: the note changes, the recovery kind (if any) stays. */
   taskModelChanged(note: string): void {this.note = note; this.cutoffEnded();}
   /** A tool batch ran normally: the recovery note has been answered. */
-  batchRan(): void {this.note = ''; this.noteKind = undefined;}
+  batchRan(): void {this.note = ''; this.noteKind = undefined; this.heal = undefined;}
   /** Counts one tool batch; true when this was the second refused one in a row (the count restarts). */
   batchSettled(refused: boolean): boolean {
     this.refused = refused ? this.refused + 1 : 0;

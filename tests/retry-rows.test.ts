@@ -49,19 +49,18 @@ function drop(f: ReturnType<typeof fixture>, ms: number, n: number) {
   const id = f.steps.thinking(); f.store.appendMessage(id, 'reasoning ' + n);
   f.advance(ms);
   f.steps.interrupted(id); f.steps.endGroup('failed');
-  f.notice(n);
   return f.steps.reconnecting();
 }
 
 for (const where of ['actor', 'director'] as const) {
-  test(`${where}: retries fold into one live row that disappears on recovery, with no trailing notice`, () => {
+  test(`${where}: a retry draws no row, only the Reconnecting state, and leaves nothing on recovery`, () => {
     const f = fixture(where);
-    // (a) attempt 1 interrupted, backoff running -> one live warning retry row.
+    // (a) attempt 1 interrupted, backoff running -> no row: the state is the header's / the card's.
     const resume = drop(f, 155_246, 1);
     for (const view of f.views) {
       const text = lines(f.rows(view));
-      assert.ok(text.some(line => /^↻ \[Network\] Reconnecting \(1\/3\)$/.test(line)), view + ': ' + text.join('\n'));
-      assert.equal(text.filter(line => line.includes('[Network]')).length, 1, view + ': one row only, no trailing notice');
+      assert.equal(text.filter(line => line.includes('[Network]')).length, 0, view + ': no retry row at all: ' + text.join('\n'));
+      assert.ok(text.some(line => /Reconnecting/.test(line)), view + ': the header or card carries the state: ' + text.join('\n'));
       assert.ok(!text.some(line => /^[▸▾⊞ ]*Thinking$/.test(line)), view + ': no live Thinking row while waiting');
     }
     // (b) attempt 2 live after the reconnect: retry row disappears cleanly, live clock counts attempt 2 only.
@@ -77,11 +76,10 @@ for (const where of ['actor', 'director'] as const) {
       assert.equal(rows[live]!.animation!.step!.elapsedMs, 0);
       assert.equal(rows[live]!.animation!.step!.runningSince, f.now() - 116_600, 'the live clock started with attempt 2');
     }
-    // (b2) a second drop merges into the same burst -> still ONE live row reading Reconnecting (2/3).
-    f.steps.interrupted(second); f.steps.endGroup('failed'); f.notice(2); f.steps.reconnecting();
+    // (b2) a second drop is still no row.
+    f.steps.interrupted(second); f.steps.endGroup('failed'); f.steps.reconnecting();
     const text = lines(f.rows('logox'));
-    assert.equal(text.filter(line => line.includes('[Network]')).length, 1, text.join('\n'));
-    assert.ok(text.some(line => /^↻ \[Network\] Reconnecting \(2\/3\)$/.test(line)), text.join('\n'));
+    assert.equal(text.filter(line => line.includes('[Network]')).length, 0, text.join('\n'));
   });
 
   test(`${where}: a final failure after retries collapses into one final row with expanded attempt history`, () => {
@@ -107,12 +105,6 @@ for (const where of ['actor', 'director'] as const) {
     }
   });
 }
-
-test('a retry notice with no interrupted row to attach to stays a line of its own', () => {
-  const f = fixture('director');
-  f.notice(1);
-  assert.ok(lines(f.rows('logox')).some(line => line.includes(NOTICE(1))));
-});
 
 test('attempts the connection dropped never reach the model request', () => {
   const messages: ModelMessage[] = [{role: 'user', text: 'Go'}, {role: 'assistant', text: 'partial output of a dropped attempt', reasoning: 'secret', contextExcluded: true}, {role: 'user', text: 'Continue'}];

@@ -6,7 +6,7 @@
  * and keeps the held-message list saved from then on. It owns the held-message save chain.
  */
 import {steeredText} from '../prompts/runtime/interruption.js';
-import {TEXT_TOOL_CALL_NOTE} from '../prompts/runtime/recovery.js';
+
 import type {DynamicEnsemble} from '../actors/ensemble.js';
 import type {ActorCatalog} from '../actors/catalog.js';
 import {planRestart, restartDependencies, restartStopped} from '../actors/restart.js';
@@ -116,7 +116,7 @@ export async function replaySession(deps: ReplayDeps) {
         store.activities.create({sessionId: session, activityId: task.activityId, ownerId: task.ownerId,
           kind: isDirector(task.ownerId) ? 'director' : 'actor', title: task.taskTitle ?? task.prompt.slice(0, 80),
           status: task.status, stage: task.status === 'cancelled' ? 'Interrupted' : 'Checkpoint loaded',
-          detail: task.error ? 'Failure reason: ' + task.error : task.status === 'cancelled' ? '' : 'Loaded checkpoint from a previous session',
+          detail: task.error ? 'Failure reason: ' + task.error : '',
           inputKind: inputKind(task),
           ...(task.time ? {startedAt: task.time} : {}),
           ...(['completed', 'failed', 'cancelled'].includes(task.status) && task.time ? {finishedAt: task.time} : {}),
@@ -149,7 +149,7 @@ export async function replaySession(deps: ReplayDeps) {
             : checkpoint ? checkpoint.status === 'completed' ? 'Completed' : checkpoint.status === 'failed' ? 'Failed' : 'Interrupted' : 'History',
           detail: checkpoint?.error ? 'Failure reason: ' + checkpoint.error + '\n' + (round?.summary.report ?? '')
             : status === 'cancelled' ? ''
-            : round?.summary.report ?? (checkpoint ? 'Loaded checkpoint from a previous session' : 'Historical session record'),
+            : round?.summary.report ?? '',
           inputKind: inputKind(checkpoint ?? entry),
           ...(startedAt ? {startedAt} : {}),
           ...(finishedAt ? {finishedAt} : {}),
@@ -175,7 +175,6 @@ export async function replaySession(deps: ReplayDeps) {
       }
       if (entry.message?.role === 'assistant' && entry.message.textToolCall) {
         if (entry.message.reasoning) store.message(session, entry.ownerId, 'assistant', entry.message.reasoning, {...origin, kind: 'thinking'});
-        store.message(session, entry.ownerId, 'notice', TEXT_TOOL_CALL_NOTE, origin);
         continue;
       }
       // Nothing runs after a restart: a step the ledger left open is closed here, whatever tool it belonged to. A tool record that

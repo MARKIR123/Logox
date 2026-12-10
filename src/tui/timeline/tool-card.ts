@@ -242,18 +242,14 @@ export function failureView(text: string, stateOrCancelled: boolean | {readonly 
     return view({label: 'Cancelled', tone: 'muted', lines: genericStop && lines.length <= 1 ? [] : lines}, palette.muted);
   }
 
-  // 2. Collateral skip / truncated batch (muted, never red).
+  // 2. A call that never ran (muted, never red): every call of a truncated batch is `Not run · arguments incomplete`; a call a failing sibling voided is plain `Not run`.
   const blocked = /^Skipped:\s*blocked by (.+?)(?:\.\s*To prevent|\.$|$)/i.exec(first);
-  const hitLimit = /^This call was not executed:\s*the response hit the output token limit/i.test(first);
-  const abnormal = /^This call was not executed:\s*the model response did not end normally/i.test(first);
+  const truncated = /^This call was not executed:/i.test(first);
   const closingRound = /^The round is closing, so this call was not executed/i.test(first);
-  if (disposition === 'skipped' || blocked || hitLimit || abnormal || closingRound) {
-    const detail = blocked ? 'blocked by ' + blocked[1]!.trim()
-      : hitLimit ? 'response hit output limit'
-      : abnormal ? 'response ended abnormally'
-      : closingRound ? 'round closing'
-      : first.replace(/^Skipped:\s*/i, '');
-    return view({label: hitLimit || abnormal ? 'Not run' : 'Skipped', tone: 'muted', lines: [detail, ...lines.slice(1)]}, palette.muted);
+  if (truncated) return view({label: 'Not run', tone: 'muted', lines: ['arguments incomplete']}, palette.muted);
+  if (blocked) return view({label: 'Not run', tone: 'muted', lines: []}, palette.muted);
+  if (disposition === 'skipped' || closingRound) {
+    return view({label: 'Skipped', tone: 'muted', lines: [closingRound ? 'round closing' : first.replace(/^Skipped:\s*/i, ''), ...lines.slice(1)]}, palette.muted);
   }
 
   // 3. Permission / grant denial (muted: the user or a rule decided; the model-facing lecture stays out of the one-row reason).
@@ -273,12 +269,12 @@ export function failureView(text: string, stateOrCancelled: boolean | {readonly 
   }
 
   // 5. General error (red): noisy boilerplate stays out of the one-row reason.
+  const invalidArguments = /^(?:Parameter validation failed for tool `[^`]+`:|Invalid tool arguments:)/i.test(first);
   const stripped = first
     .replace(/^Parameter validation failed for tool `[^`]+`:\s*/i, '')
-    .replace(/^This call was not executed:\s*/i, '')
     .replace(/^Invalid tool arguments:\s*/i, '')
     .replace(/^Failure reason:\s*/i, '') || first;
-  const reason = /^[a-z]+\s/.test(stripped) ? stripped[0]!.toUpperCase() + stripped.slice(1) : stripped;
+  const reason = invalidArguments ? 'invalid arguments: ' + stripped : /^[a-z]+\s/.test(stripped) ? stripped[0]!.toUpperCase() + stripped.slice(1) : stripped;
   return view({label: 'Error', tone: 'error', lines: [reason, ...lines.slice(1)]}, palette.error);
 }
 

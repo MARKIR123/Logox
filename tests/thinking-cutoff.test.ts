@@ -24,7 +24,12 @@ import {reasoningRetry} from '../src/kernel/reasoning-cap.js';
 import {EMPTY_REPLY_REMINDER, REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
 import type {ModelRequest, ModelTurn} from '../src/runtime/messages.js';
 import {Journal} from '../src/store/journal.js';
+import type {Message} from '../src/runtime/contracts.js';
 import {createTestApplication, projectData} from './runtime-fixture.js';
+
+/** The details of every self-heal episode recorded on thinking steps (`Step.recovered`). */
+const healDetails = (messages: readonly Message[]): string[] =>
+  messages.flatMap(message => message.kind === 'thinking' ? message.step?.recovered?.details ?? [] : []);
 
 test('default max_tokens scales with known capacity for thinking models and keeps explicit settings and small capacities', async () => {
   assert.equal(resolveMaxTokens({hasThinking: true, maxOutput: 384000}), DEFAULT_REASONING_MAX_TOKENS);
@@ -200,7 +205,8 @@ for (const mode of ['cutoff', 'disabled', 'after-text'] as const) {
       assert.equal(cutoff?.usage?.reasoning, 6);
       assert.ok(cutoff.usage.input > 0);
       assert.ok(app.contexts.meter({sessionId: 'soft-cap', ownerId: 'techne'}).usageRecords().some(usage => usage.estimated && usage.output === 6));
-      assert.ok(app.store.getSnapshot().messages.some(message => message.kind === 'thinking' && message.text.includes('abcdefghijkl') && message.step?.note === '[Thinking] Cap reached. Retrying.'));
+      assert.ok(app.store.getSnapshot().messages.some(message => message.kind === 'thinking' && message.text.includes('abcdefghijkl')));
+      assert.ok(app.store.getSnapshot().messages.some(message => message.kind === 'thinking' && message.step?.recovered?.what === 'reply' && message.step.recovered.retries === 1));;
     } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
   });
 }
@@ -360,7 +366,7 @@ test('default-cap (65536) thinking cutoff keeps the cap and effort and retries w
     assert.equal(seen[2]!.maxTokensOverride, undefined);
     assert.equal(seen[2]!.thinkingEffort, undefined);
 
-    const notices = app.store.getSnapshot().messages.filter(m => m.role === 'notice' || m.systemEventKind === 'task_notice').map(m => m.text);
+    const notices = healDetails(app.store.getSnapshot().messages);
     assert.ok(!notices.some(text => /cap raised/i.test(text)), 'default-cap cutoff does not raise cap above 65536');
     assert.ok(notices.some(text => /shorter-step reminder/.test(text)), JSON.stringify(notices));
   } finally {
@@ -428,9 +434,9 @@ test('explicit lower max_tokens (16384) cutoff raises the cap, retries with a re
     assert.equal(seen[3]!.maxTokensOverride, undefined);
     assert.equal(seen[3]!.thinkingEffort, undefined);
 
-    // Concise English [Output] notices were emitted for both steps
-    const notices = app.store.getSnapshot().messages.filter(m => m.role === 'notice' || m.systemEventKind === 'task_notice').map(m => m.text);
-    assert.ok(notices.some(text => /\[Output\].*16384.*65536/.test(text)), 'cap escalation notice emitted: ' + JSON.stringify(notices));
+    // The self-heal episode records both steps on the step of the turn that worked (nothing is a timeline row)
+    const notices = healDetails(app.store.getSnapshot().messages);
+    assert.ok(notices.some(text => /16384.*65536/.test(text)), 'cap escalation recorded: ' + JSON.stringify(notices));
     assert.ok(notices.some(text => /shorter-step reminder/.test(text)), JSON.stringify(notices));
   } finally {
     await app.close();

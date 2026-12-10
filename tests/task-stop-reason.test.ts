@@ -114,8 +114,8 @@ test('a settled activity, its checkpoint and the Director report carry the outco
     assert.ok(texts.some(text => text.includes('(failed)\nStop reason: error')), 'the failure report says it');
     assert.ok(texts.some(text => text.includes('(failed)\nStop reason: max_tokens')));
     assert.ok(texts.some(text => text.includes('(completed)\nStop reason: completed')), 'and so does a completed report');
-    const notices = f.store.getSnapshot().messages.filter(message => message.role === 'notice').map(message => message.text);
-    assert.ok(notices.some(text => /Kalon \(kalon\) activity \S+ failed \(stop: error\)/.test(text)), notices.join('\n'));
+    const notices = f.store.getSnapshot().messages.filter(message => message.role === 'notice' && !message.kind).map(message => message.text);
+    assert.ok(!notices.some(text => text.startsWith('[Notice]')), 'the card carries the failure; no Director notice row: ' + notices.join('\n'));
   } finally {await f.close();}
 });
 

@@ -42,7 +42,6 @@ test('Director stops after repeated reasoning-only turns while preserving usage 
     const history = await f.app.journal.load('task-flow', 'logox');
     const reasoning = history.filter(entry => entry.message?.role === 'assistant' && entry.message.reasoning);
     assert.equal(reasoning.length, 3, 'The final exhausted turn retains original reasoning');
-    assert.ok(reasoning.every(entry => entry.step?.note));
     const usage = f.app.contexts.meter({sessionId: 'task-flow', ownerId: 'logox'}).usageRecords();
     assert.equal(usage.filter(record => record.category === 'task').reduce((sum, record) => sum + record.output, 0), 3 * 16384,
       'Terminal requests retain actual usage');

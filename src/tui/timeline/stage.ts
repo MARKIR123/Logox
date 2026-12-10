@@ -7,7 +7,7 @@ import {cardGroups, type CardGroup} from '../../runtime/card-groups.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
-import {pushNoticeRow} from './notice-row.js';
+import {isFailureNotice, pushNoticeRow, systemNoticeLabel} from './notice-row.js';
 import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, purposeSegments, riskSegments, targetSegments} from '../interactions/approval-view.js';
 import {palette} from '../appearance/theme.js';
 import {formatElapsed, roundFooterText} from '../appearance/animation.js';
@@ -39,7 +39,7 @@ import {userLabelRevision} from '../../config/user-profile.js';
 import {extractNarration, stripNarration} from '../../runtime/narration.js';
 import {activityRunning, groupTimeline, type EditRun, type ToolGroup} from './tool-groups.js';
 import {draftingLabel, liveStatus, parseRetryDetail, reconnectLabel, type LiveStatus} from './live-status.js';
-import {TEXT_TOOL_CALL_NOTE} from '../../prompts/runtime/recovery.js';
+
 import {renderEditRun} from '../../tools/EditTool/UI.js';
 import {pushToolGroupCard} from './group-row.js';
 import {parseSynopsis, visibleWhileStreaming, type Synopsis} from '../../context/synopsis.js';
@@ -227,8 +227,8 @@ interface StageProjection {
   readonly droppedPartials: ReadonlyMap<string, readonly Message[]>;
   readonly absorbedFailures: ReadonlySet<string>;
   readonly supersededFailures: ReadonlySet<string>;
-  readonly outputRuns: ReadonlyMap<string, readonly Message[]>;
-  readonly outputAbsorbed: ReadonlySet<string>;
+  /** The `◌ Recovered <what> after N retries` row of each closed, successful self-heal episode, by the message of the turn that worked (`Step.recovered`). */
+  readonly healRows: ReadonlyMap<string, NonNullable<Step['recovered']>>;
   readonly groupedOutages: readonly OutageGroup[];
   readonly groupedOutageActivities: ReadonlySet<string>;
   readonly groupAt: ReadonlyMap<string, ToolGroup>;
@@ -321,25 +321,24 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     list.push(message); droppedPartials.set(message.droppedByAttempt, list);
   }
   const {attached, retryNotices, burstNoticesByAttempt, absorbedFailures, attempts: attemptsByActivity} = retryAttachments(visible, sessionActivities, view);
-  // Fold `[Output]` retry notices per activity and suppress duplicate `TEXT_TOOL_CALL_NOTE` system notices when a notice message carries the same text.
-  const outputRuns = new Map<string, Message[]>();
-  const outputAbsorbed = new Set<string>();
-  const textToolNoticeActivities = new Set<string>();
-  for (const message of visible) {
-    if (message.activityId && message.role === 'notice' && message.text === TEXT_TOOL_CALL_NOTE) textToolNoticeActivities.add(message.activityId);
-  }
-  const outputByActivity = new Map<string, Message[]>();
-  for (const message of visible) {
-    if (!message.activityId || message.role !== 'system' || message.systemEventKind !== 'task_notice') continue;
-    if (message.text === TEXT_TOOL_CALL_NOTE && textToolNoticeActivities.has(message.activityId)) {outputAbsorbed.add(message.id); continue;}
-    if (!message.text.startsWith('[Output] ')) continue;
-    const list = outputByActivity.get(message.activityId) ?? [];
-    list.push(message); outputByActivity.set(message.activityId, list);
-  }
-  for (const list of outputByActivity.values()) {
-    const anchor = list[0]!;
-    outputRuns.set(anchor.id, list);
-    for (const extra of list.slice(1)) outputAbsorbed.add(extra.id);
+  // A model-facing self-heal draws nothing while it runs and nothing when it fails; once its episode is over and the work went on, one row at the turn that worked.
+  const healRows = new Map<string, NonNullable<Step['recovered']>>();
+  {
+    const turnsOf = new Map<string, Message[]>();
+    for (const message of visible) if (message.kind === 'thinking' && message.step?.groupId !== undefined && message.activityId) {
+      const list = turnsOf.get(message.activityId) ?? [];
+      list.push(message); turnsOf.set(message.activityId, list);
+    }
+    for (const [activityId, turns] of turnsOf) {
+      const status = sessionActivities.get(activityId)?.status;
+      const lastOfEpisode = new Map<number, number>();
+      turns.forEach((turn, index) => {if (turn.step?.recovered) lastOfEpisode.set(turn.step.recovered.episode, index);});
+      for (const index of lastOfEpisode.values()) {
+        const later = index < turns.length - 1;
+        if (!later && status !== 'completed') continue;
+        healRows.set(turns[index]!.id, turns[index]!.step!.recovered!);
+      }
+    }
   }
   // Multi-actor concurrent outage grouping in the Director view: 2+ activities retrying on the same provider share one live outage row.
   const groupedOutages: OutageGroup[] = [];
@@ -372,8 +371,8 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   }
   // Provider-outage wait lines are live state: gone once the outage ended (the ledger and events.json keep them).
   const waits = hiddenOutageNotices(sessionMessages);
-  const candidates = attached.size || waits.size || droppedPartials.size || outputAbsorbed.size
-    ? visible.filter(message => !attached.has(message.id) && !waits.has(message.id) && !message.droppedByAttempt && !outputAbsorbed.has(message.id))
+  const candidates = attached.size || waits.size || droppedPartials.size
+    ? visible.filter(message => !attached.has(message.id) && !waits.has(message.id) && !message.droppedByAttempt)
     : visible;
   // Empty assistant messages are never drawn; a message that is only the model's `⏵` line is (as a step heading).
   const messages = candidates.filter(message => !(message.role === 'assistant' && !message.kind && !message.text.trim()));
@@ -547,7 +546,9 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       const activitySystem = !message.kind && (message.role === 'system' || message.role === 'notice') &&
         Boolean(activity && ['failed', 'cancelled'].includes(activity.status));
       const systemLike = !message.kind && !activitySystem && (message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system')));
-      if ((humanLike && !steered) || systemLike) {
+      // A system or notice row sits inside the round it appeared in; only a new human message ends one.
+      if (systemLike) continue;
+      if (humanLike && !steered) {
         flushRoundScope();
         continue;
       }
@@ -566,7 +567,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       }
     }
   }
-  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, outputAbsorbed, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -719,7 +720,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
-  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, outputRuns, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed} = projection;
+  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
   const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(messages) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
   const thinkingDisplay = ui.thinkingDisplay;
@@ -830,6 +831,20 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (thinking.has(message.id)) {
       const burst = retryBurstAt.get(message.id);
       if (burst) retryBurstRow(builder, burst, frame, message.ownerId);
+      const healed = healRows.get(message.id);
+      if (healed) {
+        const healId = message.id + '-heal', count = healed.retries === 1 ? '1 retry' : `${healed.retries} retries`;
+        pushNoticeRow(builder, {id: healId, label: `Recovered ${healed.what}` + (healed.retries > 0 ? ` after ${count}` : ''),
+          text: (healed.details ?? []).map((detail, index) => `${index + 1}. ${detail}`).join('\n'), expanded: open(healId), bodyExpanded: open(expanderId(healId)),
+          rail: resolveRailColor(viewColor, 'surface', Boolean(frame?.nested || frame?.leftCols)), frame});
+      }
+      return;
+    }
+    // The runtime's own words (a context note, a failed save, a plan file problem) are one dim row wherever they fall; a timeline error card is the one exception.
+    if (!message.kind && (message.role === 'notice' || (message.role === 'system' && !isTimelineError(message)))) {
+      pushNoticeRow(builder, {id: message.id, label: systemNoticeLabel(message.text), text: message.text, expanded: open(message.id), bodyExpanded: open(expanderId(message.id)),
+        rail: resolveRailColor(viewColor, message.role === 'system' || !message.ownerId || message.ownerId === 'system' ? 'system' : 'surface', Boolean(frame?.nested || frame?.leftCols)), frame,
+        ...(isFailureNotice(message.text) ? {tone: 'error' as const} : {})});
       return;
     }
     const isUser = message.role === 'user' && inputKind(message) !== 'director' && inputKind(message) !== 'collaboration';
@@ -839,17 +854,15 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const author = message.role === 'assistant' ? message.ownerId : inputKind(message) === 'collaboration' && message.source ? message.source.toLowerCase() : DIRECTOR_ID;
     const accent = isUser || isSystem ? rail : ownerColor(author, roles);
     const systemError = isTimelineError(message);
-    const outputRun = outputRuns.get(message.id);
-    const isOutageWait = message.role === 'system' && /^\[Network\] Waiting for /i.test(message.text);
+
     const frameKey = (frame ? frame.innerWidth + ':' + (frame.bg ?? '') : '') + '|' + (frame?.surfaceColor ?? viewColor);
     // A running, stoppable tool draws its `■ Stop` state (stopping, focused, hovered) into the row.
     const stoppable = isCancellableStep(message.step);
     const stop = {disabled: controls.stopping?.has(message.id) ?? false, focused: controls.focusedStop === message.id, hovered: controls.hoveredStop === message.id};
     const run = runArg ?? editRuns.get(message.id)?.messages;
-    const runKey = run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|')
-      : outputRun ? 'output:' + outputRun.length + ':' + (activity?.status ?? '') + ':' + (outputRun.at(-1)?.text ?? '') : null;
+    const runKey = run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|') : null;
     const synopsisId = synopsisFoldId(message.id);
-    const isCardOpen = Boolean((message.kind || systemError || outputRun) && open(message.id));
+    const isCardOpen = Boolean((message.kind || systemError) && open(message.id));
     const pair = pairs.get(message.id);
     const replyId = message.id + '-reply', replyKey = pair?.reply ? `${pair.reply.from}:${open(expanderId(replyId)) ? 1 : 0}${hovered === expanderId(replyId) ? 1 : 0}` : '';
     const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}:${replyKey}` : '';
@@ -877,34 +890,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           afterHeader: inner => pushCornerFault(chunk, {id: message.id, fault: {label: 'Error', tone: 'error', lines: lines.length ? lines : [firstLine]},
             expanded: open(faultFoldId(message.id)), bodyExpanded: open(faultFoldId(message.id) + '-more'), frame: inner}),
         });
-      } else if (outputRun && outputRun.length > 0) {
-        const last = outputRun.at(-1)!;
-        const count = outputRun.length;
-        const stillRetrying = activity?.status === 'running' && /Retrying/i.test(last.text);
-        const failedOutput = /still hit the output limit/i.test(last.text) || activity?.status === 'failed';
-        const cleanOutput = (raw: string) => raw.replace(/^\[Output\]\s*/i, '').replace(/\.{3}$/, '').trim();
-        const isCardOpen = open(message.id);
-        const retryWord = count === 1 ? '1 retry' : `${count} retries`;
-        const lead = isCardOpen ? '▾ ' : stillRetrying ? '↻ ' : failedOutput ? '▮ ' : '▸ ';
-        const color = stillRetrying ? palette.warning : failedOutput ? palette.error : palette.muted;
-        const headerText = isCardOpen
-          ? (stillRetrying ? `${lead}[Output] Recovering output` : failedOutput ? `${lead}[Output] Output limit · Error` : `${lead}[Output] Recovered · ${retryWord}`)
-          : (stillRetrying ? `${lead}[Output] ${cleanOutput(last.text)}` : failedOutput ? `${lead}[Output] Output limit reached after ${retryWord}` : `${lead}[Output] Recovered after ${retryWord}`);
-        chunk.pushOrdinaryCard({
-          id: message.id, ownerId: message.ownerId, kind: 'Tool', title: headerText,
-          titleSegments: [{text: headerText, color, selectionKey: message.id + ':title', selectionOffset: 0}],
-          expandable: true, bodyLines: [], open: isCardOpen, railColor: rail,
-          ...(frame ? {parentFrame: frame} : {}),
-          renderBody(inner) {
-            outputRun.forEach((entry, index) => {
-              const lineColor = failedOutput && index === outputRun.length - 1 ? palette.error : palette.muted;
-              chunk.pushProse(`${message.id}-out-${index}`, `${index + 1}. ${cleanOutput(entry.text)}`, rail, 'body', inner, undefined, lineColor);
-            });
-          },
-        });
-      } else if (isOutageWait) {
-        const clean = message.text.trim();
-        chunk.pushProse(message.id, '↻ ' + clean, palette.warning, 'body', frame, undefined, palette.warning);
       } else if (run && run.length > 1) {
         renderEditRun({builder: chunk, message, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, run);
       } else if (message.kind === 'tool' || (message.role as string) === 'tool') {
@@ -1025,7 +1010,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         (!activity.stopReason && /director/i.test(detail));
       const label = byDirector ? 'Stopped by Director' : 'Stopped by user';
       const hideDetail = !detail || /^(?:Stopped|Cancelled)(?:\s+by\s+.*)?\.?$/i.test(detail) ||
-        detail === 'Loaded checkpoint from a previous session' || detail === 'Historical session record' ||
         (activity.summary?.report !== undefined && detail === activity.summary.report.trim());
       const extra = hideDetail ? [] : [detail];
       builder.pushOrdinaryCard({id: activityId, kind: 'Tool', title: label, markColor: palette.muted, bodyLines: extra, open: extra.length > 0 && open(activityId), fixed: extra.length === 0, railColor: palette.muted});
@@ -1225,8 +1209,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const topFinalFailure = !isLive && !burst.hasLater && status === 'failed' && !frame;
     const insideCardFailure = !isLive && !burst.hasLater && status === 'failed' && Boolean(frame);
 
-    // A retry that succeeded, was superseded by a later activity in the same round, or was stopped by user leaves nothing in the timeline; the ledger keeps everything.
-    if (!isLive && !topFinalFailure && !insideCardFailure) return;
+    // The live state is the header's and the card's (`Reconnecting (n/m)`), never a row; a retry that succeeded, was superseded or was stopped leaves nothing either.
+    if (isLive || (!topFinalFailure && !insideCardFailure)) return;
 
     let headerText: string;
     let titleSegments: readonly SceneSegment[];
@@ -1315,7 +1299,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const request = thinking.get(item.id);
       if (!request || request.step.interrupted) return [];
       const live = request.step.state === 'running';
-      return live || item.text.trim() || request.tokens > 0 || request.step.note ? [{item, request}] : [];
+      return live || item.text.trim() || request.tokens > 0 ? [{item, request}] : [];
     });
     if (rest.length) thinkingRow(target, rest, frame, ownerId);
   };
@@ -1352,17 +1336,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const faint = faintColor();
         // One body for all the thoughts: rows are counted across them and share the single `… N more lines` expander.
         // Each thought opens with a faint `∴ ` and wraps under a hanging indent; a blank row separates one thought from the next.
-        // A recovery note stays one selectable prose block counted as its wrapped lines.
-        const rows: {id: string; weight: number; segments?: SceneSegment[]; prose?: string; blank?: true}[] = [];
+
+        const rows: {id: string; weight: number; segments?: SceneSegment[]; blank?: true}[] = [];
         const textWidth = Math.max(1, inner.innerWidth - THOUGHT_MARK.length);
         let first = true;
         for (const [index, entry] of requests.entries()) {
-          const note = entry.request.step.note?.trim() ? compactParagraphs(entry.request.step.note) : '';
-          if (!entry.item.text.trim() && !note) continue;
+          if (!entry.item.text.trim()) continue;
           if (!first) rows.push({id: `${id}-gap${index}`, weight: 1, blank: true});
           first = false;
-          if (note) rows.push({id: entry.item.id + '-note', weight: wrapAnsi(note, inner.innerWidth, {hard: true, trim: false}).split('\n').length, prose: note});
-          if (!entry.item.text.trim()) continue;
           let lineIndex = 0;
           for (const paragraph of compactParagraphs(entry.item.text).split('\n')) for (const line of wrapAnsi(paragraph, textWidth, {hard: true, trim: false}).split('\n')) {
             rows.push({id: `${id}-t${index}-${lineIndex}`, weight: 1, segments: [
@@ -1379,7 +1360,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           if (collapsible && !expanded && shown > 0 && used + row.weight > bodyCap) break;
           used += row.weight; shown++;
           if (row.blank) target.pushBlank(viewColor, inner);
-          else if (row.prose !== undefined) target.pushProse(row.id, row.prose, viewColor, 'body', inner, undefined, palette.muted);
           else target.pushFramedLine(row.id, viewColor, row.segments ?? [], inner);
         }
         if (collapsible) pushExpander(target, id, viewColor, inner, total - used, expanded ? 'less' : 'lines');
@@ -1480,7 +1460,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const req = thinking.get(m.id);
         const id = m.id;
         const act = m.activityId ? activities.get(m.activityId) : undefined;
-        return `${id}:${m.text.length}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${req?.step.note ?? ''}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
+        return `${id}:${m.text.length}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
       }).join('|');
       const key = `${rev}|${width}|${viewColor}|${r.who}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${thinkingDisplay}|${thinkingSig}`;
       let layouts = roundHeaderLayouts.get(r.firstMessage);
@@ -1769,21 +1749,24 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       for (const row of uRows) builder.rows.push(row);
       body(message);
     } else {
-      if (systemLike) {
-        flushRound();
-        builder.pushBlank();
-      } else if (!message.kind && !(isDirector(view) && actor) && gapBefore(false)) builder.pushBlank(viewColor);
-      const msgRawIdx = builder.rows.length;
-      const roundTarget = activeTailRound ?? (!systemLike ? openTailRound(msgRawIdx, message.id, '', message.time ?? 0) : undefined);
-      if (roundTarget) {
-        if (activity) touchRoundActivity(roundTarget, activity);
-        if (message.step) roundTarget.stepElapsedMs += stepElapsed(message.step, Date.now());
-        if (message.role === 'assistant' && !message.kind && (!actor || !isDirector(view))) {
-          const parsedSyn = parseSynopsis(stripNarration(message.text)).synopsis;
-          if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
+      if (systemLike && !isTimelineError(message)) {
+        // A runtime notice is one dim row inside the round it appeared in: it never ends the round, so no footer or new header comes of it.
+        if (gapBefore(true)) builder.pushBlank(viewColor);
+        body(message);
+      } else {
+        if (!message.kind && !(isDirector(view) && actor) && gapBefore(false)) builder.pushBlank(viewColor);
+        const msgRawIdx = builder.rows.length;
+        const roundTarget = activeTailRound ?? (!systemLike ? openTailRound(msgRawIdx, message.id, '', message.time ?? 0) : undefined);
+        if (roundTarget) {
+          if (activity) touchRoundActivity(roundTarget, activity);
+          if (message.step) roundTarget.stepElapsedMs += stepElapsed(message.step, Date.now());
+          if (message.role === 'assistant' && !message.kind && (!actor || !isDirector(view))) {
+            const parsedSyn = parseSynopsis(stripNarration(message.text)).synopsis;
+            if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
+          }
         }
+        speaking(message, () => body(message));
       }
-      speaking(message, () => body(message));
     }
     if (activity && (!actor || !isDirector(view)) && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
   }

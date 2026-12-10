@@ -72,7 +72,7 @@ test('失败原位置折叠、系统灰色轨道、终态卡片不在新消息�
   assert.equal(collapsed.filter(row => row.action?.foldId === 'old-fault').length, 1);
   assert.ok(collapsed.findIndex(row => row.action?.foldId === 'old-fault') < collapsed.findIndex(row => row.text === '下一任务'));
   assert.ok(!collapsed.some(row => row.text.includes('完整故障流程')));
-  const system = collapsed.find(row => row.text === '模型切换成功'); assert.equal(system?.color, palette.muted); assert.equal(system?.railColor, palette.muted);
+  const system = collapsed.find(row => row.text.startsWith('◌ 模型切换成功')); assert.equal(system?.railColor, palette.muted);
   const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 79, {'old-fault': true}, null);
   assert.equal(expanded.filter(row => row.text.includes('完整故障流程')).length, 1);
   for (const width of [20, 40, 79]) {
@@ -192,7 +192,7 @@ test('系统提示不渲染独立“系统”标题行，保持纯净通知', ()
   const store = new RuntimeStore();
   store.message('s', 'logox', 'system', 'Permission mode switched to: auto');
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null);
-  assert.ok(rows.some(row => row.text === 'Permission mode switched to: auto'));
+  assert.ok(rows.some(row => row.text.startsWith('◌ Permission mode switched to: auto')));
   assert.ok(!rows.some(row => row.text === '系统'));
 });
 

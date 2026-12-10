@@ -159,9 +159,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   const calls = turn.message.toolCalls ?? [];
   const schemaErrors = !truncated ? await validateBatch(run, ready, calls) : new Map<string, SchemaError>();
   const voidBatch = schemaErrors.size > 0 && calls.some(call => !observationOnly(run, call));
-  if (truncated) options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: 'Tool arguments were incomplete and this batch was not executed; switch to smaller, complete calls.'}});
-  else if (schemaErrors.size) options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: 'Tool argument validation failed; ' +
-    (voidBatch ? 'the whole batch was not executed: ' : 'the other read-only calls ran: ') + [...schemaErrors.values()][0]!.text}});
+
   const reasoning = turn.message.reasoning || options.store.getSnapshot().messages.find(message => message.id === thinkingId)?.text;
   const stored: Extract<ModelMessage, {role: 'assistant'}> = truncated ? {...turn.message, toolsExcluded: true, ...(reasoning ? {reasoning} : {})} : {...turn.message, ...(reasoning ? {reasoning} : {})};
   await run.persist(stored, steps.get(thinkingId));

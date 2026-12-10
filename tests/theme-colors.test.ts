@@ -154,6 +154,6 @@ test('stage message cache refreshes body and system colors even when actor rails
   const body = second.find(row => row.text.includes('Assistant body'))!;
   assert.ok(body.segments?.some(segment => segment.text.includes('Assistant body') && segment.color === '#556677'));
   const system = second.find(row => row.text.includes('System message'))!;
-  assert.equal(system.railColor, '#778899'); assert.equal(system.color, '#778899');
+  assert.equal(system.railColor, '#778899', 'the runtime notice row keeps the system rail');
   assert.notDeepEqual(second, first);
 }));

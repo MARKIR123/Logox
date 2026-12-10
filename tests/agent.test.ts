@@ -547,7 +547,8 @@ test('a tool call that came out as plain text is not a delivery: it is recovered
     assert.equal(activity.summary?.report, 'Page is ready.');
     const shown = f.app.store.getSnapshot().messages.filter(message => message.activityId === handle.activityId);
     assert.ok(!shown.some(message => message.text.includes('call:default_api')), 'the dump never reaches the card');
-    assert.ok(shown.some(message => message.role === 'notice' && message.text === TEXT_TOOL_CALL_NOTE));
+    assert.ok(!shown.some(message => message.role === 'notice' && !message.kind), 'no note row: the self-heal trace is the structured field');
+    assert.ok(shown.some(message => message.kind === 'thinking' && message.step?.recovered?.what === 'tool call' && message.step.recovered.retries === 1), 'the turn that worked carries the episode');
   } finally {await f.cleanup();}
 });
 

@@ -211,13 +211,14 @@ export async function createSessionApplication(options: SessionApplicationOption
   const busy = () => ensemble.isBusy() || !!state.compactTask || modelSelection.isSelecting() || !!state.reloadTask || !!state.permissionTask;
   const requireIdle = () => {if (busy()) throw new Error('Tasks are running. Please wait for completion or cancel before switching models or providers.');};
   // The plans of this session (`<project>/.logox/plans/`): read before anything asks for them, so a resumed session finds its plan.
-  const plans = createPlans({session, cwd, store, journal, actors, notice: text => notice(text, 'task_notice', DIRECTOR_ID),
+  const plans = createPlans({session, cwd, store, journal, actors, notice: text => notice('[Plan] ' + text, 'task_notice', DIRECTOR_ID),
     cancel: (activityId, reason) => {ensemble.cancel(activityId, 'director_cancel', reason);}});
   await plans.load();
   const actorServices = new ActorServices({sessionId: session, catalog: actors, registry, resources, journal, config, deliveries, toolRegistry, plans,
     notice: text => notice(text, 'task_notice', DIRECTOR_ID),
     ...(options.outageDelaysMs ? {outageDelaysMs: options.outageDelaysMs} : {}),
-    outageNotice: (text, first) => notice(text, 'task_notice', DIRECTOR_ID, undefined, {presentation: first ? 'timeline' : 'status'}),
+    // The wait is process state: status line only, never a timeline row.
+    outageNotice: text => notice(text, 'task_notice', DIRECTOR_ID, undefined, {presentation: 'status'}),
     // A live-only marker (never persisted): the timeline hides the wait notices before it, and a replayed session hides them all.
     outageEnded: () => systems.emit(OUTAGE_ENDED_TEXT, 'task_notice', DIRECTOR_ID, undefined, false, {presentation: 'silent'}),
     requireIdle: () => requireIdle(),
@@ -340,7 +341,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const {requestBase, keepAlive, automaContextPolicy, automaJournal} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, profileReady, directorReports, harvest: anamnesis.lifecycle.harvest,
     configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPrompt,
-    reasoningRetryNotice: (ownerId, activityId, text) => {notice(text, 'task_notice', ownerId, activityId);},
+
     deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'automa', summary, 'queue', {activityId})});
   // The footer's cache widget reads when each cache was last refreshed and how it is kept alive; a keeper change refreshes the footer.
   sessionStatus.options.cache = ownerId => {
@@ -359,12 +360,10 @@ export async function createSessionApplication(options: SessionApplicationOption
     ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
     supportsVision: () => true,
     retryProvider: async (context, error, diagnostic, attempt, maxRetries) => {
-      const facts = diagnostic ? {diagnostic} : {};
       // In-loop retries are bounded by `kernel.max_retries` (stream drops and HTTP 429/5xx alike); `actorServices.recovery` budgets task-level handoffs only.
-      const status = error.diagnostic?.status;
-      const head = status !== undefined ? `[Network] Service unavailable (HTTP ${status})` : '[Network] Connection interrupted';
-      const counter = attempt !== undefined ? ` (${attempt}/${maxRetries ?? config.kernel.max_retries})` : '';
-      notice(`${head} · Retrying${counter}`, 'task_notice', context.ownerId, context.activityId, facts);
+      // The wait is process state: the activity's `Reconnecting (n/m)` (kernel `report`) is its only trace until the request works or the retries run out.
+      // The diagnostic is kept on a silent event (`events.json`) for audit; it is never a row.
+      if (diagnostic) notice(`[Network] Retrying (${attempt ?? '?'}/${maxRetries ?? config.kernel.max_retries})`, 'task_notice', context.ownerId, context.activityId, {presentation: 'silent', diagnostic});
       return true;
     },
     recoverExecution: (context, kind) => actorServices.recovery.execution(budgetKey(context.rootActivityId ?? context.activityId, context.planNode), kind, context.ownerId),
@@ -373,7 +372,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       // The plan update reached the model: what it said is not news again.
       if (update.kind === 'task-state' && update.data?.slot === 'plan' && typeof update.data.token === 'string') plans.commit(context.ownerId, update.data.token);
       if (update.kind === 'environment-change') notice('Execution environment updated:\n' + update.text, 'environment_change', context.ownerId, context.activityId, {presentation: 'silent'});},
-    executionNotice: (context, text) => {notice(text, 'task_notice', context.ownerId, context.activityId);},
+
     resources, extraTools, extraApprovalHandled: extraTools.map(tool => tool.name),
     executeExtra: observeExtra(extensions.hooks, async (call, context) => {
       if (call.name === 'mcp') return extensions.mcp.execute(call, context);

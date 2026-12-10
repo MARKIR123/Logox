@@ -1,7 +1,7 @@
 import type {ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
 import {extractNarration} from '../runtime/narration.js';
 import type {Step} from '../runtime/contracts.js';
-import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, SYNOPSIS_CLOSING_TOOL_RESULT, TEXT_CALL_RECOVERED_NOTE, TEXT_TOOL_CALL_NOTE} from '../prompts/runtime/recovery.js';
+import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, SYNOPSIS_CLOSING_TOOL_RESULT, TEXT_CALL_RECOVERED_NOTE} from '../prompts/runtime/recovery.js';
 import {LOOP_STREAK} from './repeat-guard.js';
 import {isTextToolCall} from './turn-outcome.js';
 import type {ModelTurnResult} from './model-turn.js';
@@ -46,16 +46,22 @@ export function presentTurn(run: AgentRun, ready: ReadyRequest, got: Extract<Mod
     const {synopsis} = parseSynopsis(turn.message.text);
     if (synopsis) options.store.message(run.context.sessionId, run.context.ownerId, 'assistant', synopsisBlock(synopsis), {activityId: run.context.activityId});
   }
-  // A call serialized as plain text executed nothing: it is not a delivery, and the card shows a short note instead of the dump.
+  // A call serialized as plain text executed nothing: it is not a delivery, and the timeline shows nothing of the dump (the self-heal trace is drawn once it worked).
   const textCall = isTextToolCall(turn, state.closing, ready.definitions);
-  if (textCall && textId) options.store.updateMessage(textId, {text: TEXT_TOOL_CALL_NOTE, role: 'notice'});
+  if (textCall && textId) options.store.updateMessage(textId, {text: ''});
   if (storedText && !textId && !state.closing) {
     if (steps.get(thinkingId).state === 'running') steps.finish(thinkingId, 'completed');
     steps.endGroup('completed'); steps.phase('text');
-    options.store.message(run.context.sessionId, run.context.ownerId, textCall ? 'notice' : 'assistant', textCall ? TEXT_TOOL_CALL_NOTE : storedText, {activityId: run.context.activityId});
+    if (!textCall) options.store.message(run.context.sessionId, run.context.ownerId, 'assistant', storedText, {activityId: run.context.activityId});
   }
   if (turn.message.reasoning && !options.store.getSnapshot().messages.find(message => message.id === thinkingId)?.text) options.store.updateMessage(thinkingId, {text: turn.message.reasoning});
-  const thinkingStep = steps.get(thinkingId).state === 'running' ? steps.finish(thinkingId, 'completed') : steps.get(thinkingId);
+  let thinkingStep = steps.get(thinkingId).state === 'running' ? steps.finish(thinkingId, 'completed') : steps.get(thinkingId);
+  // A turn that follows a self-heal carries the episode so far (cumulative); the timeline draws it once the episode is over.
+  const healed = turn.softCutoff || textCall ? undefined : state.healed;
+  if (healed) {
+    thinkingStep = {...thinkingStep, recovered: healed};
+    options.store.updateMessage(thinkingId, {step: thinkingStep});
+  }
   uniqueCallIds(turn.message.toolCalls ?? []);
   return {turn, thinkingStep};
 }

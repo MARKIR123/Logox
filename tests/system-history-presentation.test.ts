@@ -189,8 +189,11 @@ test('explicit global timeline errors use independent one-line folds with select
   assert.equal(copied.split('\n').map(line => line.trimStart()).join('\n'), detail);
   assert.equal(expanded.filter(row => row.messageId === second.id + '-fault').length, 1, 'Another event with identical text stays independently closed.');
   assert.equal(expanded.filter(row => row.messageId.startsWith(second.id + '-fault-b-')).length, 0);
-  assert.ok(expanded.some(row => row.messageId === legacy.id && row.text === 'Legacy detail'));
-  assert.ok(expanded.some(row => row.messageId === notice && row.text === 'Notice detail'));
+  // Runtime notices are one dim row whose first line is the label; the rest unfolds from it.
+  assert.ok(expanded.some(row => row.messageId === legacy.id && /^◌ Legacy failure/.test(row.text)));
+  assert.ok(expanded.some(row => row.messageId === notice && /^◌ Ordinary notice/.test(row.text)));
+  const opened = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {[legacy.id]: true}, null);
+  assert.ok(opened.some(row => row.text.includes('Legacy detail')));
   assert.ok(expanded.some(row => row.messageId === user && row.text === 'Error: user content'));
   assert.equal(store.getSnapshot().messages.find(message => message.id === first.id)!.text, detail);
 });

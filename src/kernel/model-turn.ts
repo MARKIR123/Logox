@@ -11,8 +11,8 @@ import type {AgentRun} from './run.js';
 import {refineTurn} from './turn-refine.js';
 import {respondWithReasoningCap} from './reasoning-cap.js';
 
-/** Card step note on a turn whose tool call was recovered from reply text. */
-const TEXT_CALL_RECOVERED_STEP_NOTE = 'Tool call written as text was run as a real call.';
+/** The self-heal detail of a turn whose tool call was recovered from reply text. */
+const TEXT_CALL_RECOVERED_DETAIL = 'A tool call written as text was run as a real call';
 
 /** A drafting update reaches the store when the call grew by this many characters or this many milliseconds passed (or its tool or target changed). */
 const DRAFT_CHARS_STEP = 1024, DRAFT_MS_STEP = 250;
@@ -148,7 +148,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       const turn = refineTurn(answered, request);
       if (turn !== answered) {
         if (textId) options.store.updateMessage(textId, {text: turn.message.text});
-        if (turn.recovered) options.store.updateMessage(thinkingId, {step: {...steps.get(thinkingId), note: TEXT_CALL_RECOVERED_STEP_NOTE}});
+        if (turn.recovered) run.state.healing('tool call', TEXT_CALL_RECOVERED_DETAIL, false);
         if (request.fingerprint) {
           const {file, ownerId, activityId} = request.fingerprint;
           appendFingerprint(file, () => JSON.stringify({v: FINGERPRINT_VERSION, kind: 'refined', time: Date.now(), ownerId, ...(activityId ? {activityId} : {}),

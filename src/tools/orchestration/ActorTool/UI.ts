@@ -216,7 +216,6 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration' || message.text.startsWith('[Event ') && message.role === 'user' && message.inputKind === 'actor') return true;
     if (message.droppedByAttempt) return false;
     if (message.role === 'user' && message.inputKind === 'human' && message.source === 'steered') return true;
-    if (message.role === 'notice' && message.text.startsWith('[Notice] ')) return false;
     if (message.role === 'user' || (message.role === 'system' && ['failed', 'cancelled'].includes(activity.status))) return false;
     if ((message.role as string) === 'context') return false;
     return !(message.role === 'assistant' && !message.kind && (!message.text || !message.text.trim()));

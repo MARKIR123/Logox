@@ -8,6 +8,14 @@ import {patchRow, type createBuilder, type FrameWrap, type SceneAction} from './
 import {pushPeerBody} from './peer-message.js';
 
 export const NOTICE_GLYPH = '◌';
+/** A runtime system text as a row label: `[Context] Compacted ~9k to ~3k` reads `Context · Compacted ~9k to ~3k`; first line only. */
+export function systemNoticeLabel(text: string): string {
+  const first = text.trim().split(/\r?\n/)[0]?.trim() ?? '';
+  const tagged = /^\[([A-Za-z][\w ]*)\]\s*(.*)$/u.exec(first);
+  return tagged ? (tagged[2] ? `${tagged[1]} · ${tagged[2]}` : tagged[1]!) : first;
+}
+/** Failures keep the error colour: the row names one in its own words. */
+export const isFailureNotice = (text: string): boolean => /\b(?:fail(?:ed|ure|s)?|could not|cannot|unable|invalid|error)\b/iu.test(text.split(/\r?\n/)[0] ?? '');
 /** The ledger's provenance line (`[Event <id>; …]`) that precedes the notice text; never shown. */
 const EVENT = /^\s*\[Event [^\]\n]*\][ \t]*(?:\r?\n|$)/u;
 export const noticeBody = (text: string): string => text.replace(EVENT, '').trim();
@@ -23,11 +31,13 @@ export interface NoticeRowBlock {
   readonly bodyExpanded: boolean;
   readonly rail: string;
   readonly frame?: FrameWrap | undefined;
+  /** `error`: a failure the row reports, drawn in the error colour. */
+  readonly tone?: 'error' | undefined;
 }
 
 export function pushNoticeRow(builder: ReturnType<typeof createBuilder>, block: NoticeRowBlock): void {
   const frame: FrameWrap = block.frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
-  const hovered = builder.hoveredFoldId === block.id, color = hovered ? palette.fg : faintColor();
+  const hovered = builder.hoveredFoldId === block.id, color = hovered ? palette.fg : block.tone === 'error' ? palette.error : faintColor();
   const arrow = block.expanded ? ' ▾' : ' ▸';
   const label = clipLine(block.label.replace(/\s+/g, ' '), Math.max(4, frame.innerWidth - stringWidth(NOTICE_GLYPH + ' ' + arrow)));
   const action: SceneAction = {kind: 'toggle_fold', foldId: block.id};

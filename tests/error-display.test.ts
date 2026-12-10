@@ -114,7 +114,7 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
   assert.equal(expanded.filter(r => r.text.includes('HTTP 401 from gateway')).length, 1);
 });
 
-test('sibling-skipped batch calls are muted, name the culprit, and preserve complete model-facing text', () => {
+test('sibling-skipped batch calls are muted `Not run` corners and keep the complete model-facing text', () => {
   const calls: ToolCall[] = [
     {id: 'c1', name: 'Read', arguments: JSON.stringify({file_path: 'src/a.ts'})},
     {id: 'c2', name: 'Edit', arguments: JSON.stringify({file_path: 'src/b.ts'})},
@@ -133,7 +133,7 @@ test('sibling-skipped batch calls are muted, name the culprit, and preserve comp
   const rows = f.rows({});
   const row = rows.find(r => r.messageId === skipId)!;
   const skipCorner = rows.find(r => r.messageId === skipId + '-fault')!;
-  assert.match(text(skipCorner), /^⎿ Skipped · blocked by Edit\(src\/b\.ts\)/);
+  assert.equal(text(skipCorner), '⎿ Not run');
   assert.equal(row.segments!.find(s => s.selectionKey === skipId + ':icon')!.color, palette.muted, 'collateral skip is muted, never red');
   assert.ok(row.segments!.every(s => s.color !== palette.error) && skipCorner.segments!.every(s => s.color !== palette.error), 'zero error-red segments on a sibling skip');
 });
@@ -154,24 +154,22 @@ test('truncated batch results split by actual cause (output limit, incomplete JS
   assert.equal(byAbnormal.disposition, 'skipped');
   assert.match(byAbnormal.text, /did not end normally/);
 
-  // Verify TUI renders limit/abnormal as muted `Not run`, never red
+  // Every call of a truncated batch is a muted `Not run · arguments incomplete` corner, never red
   const f = directorStore();
   const limitId = f.steps.tool(validCall);
   f.steps.finish(limitId, 'failed', 'Edit\n' + byLimit.text, byLimit.disposition);
   const rows = f.rows({}), row = rows.find(r => r.messageId === limitId)!;
-  assert.match(text(rows.find(r => r.messageId === limitId + '-fault')!), /^⎿ Not run · response hit output limit/);
+  assert.match(text(rows.find(r => r.messageId === limitId + '-fault')!), /^⎿ Not run · arguments incomplete/);
   assert.equal(row.segments!.find(s => s.selectionKey === limitId + ':icon')!.color, palette.muted);
 });
 
-test('N HTTP/stream retries show one live warning row, disappear completely on success, or stay as one stable-title red row on exhaustion', () => {
+test('N HTTP/stream retries draw no row while running (header state only), nothing on success, or stay as one stable-title red row on exhaustion', () => {
   const f = directorStore();
   // Attempt 1 fails with HTTP 429
   const a1 = f.steps.thinking();
   f.advance(2_100);
   f.steps.interrupted(a1, {attempt: 1, max: 3, reason: 'HTTP 429 rate limited', waitMs: 4000, provider: 'openai', model: 'gpt-5.4'});
   f.steps.endGroup('failed');
-  f.store.system({id: randomUUID(), sessionId: 's', ownerId: 'logox', activityId: 'a', time: Date.now(),
-    text: '[Network] Service unavailable (HTTP 429) · Retrying in 4s (1/3)', presentation: 'timeline', kind: 'task_notice'});
   const resume1 = f.steps.reconnecting();
 
   // Attempt 2 fails with stream drop + partial reply
@@ -182,16 +180,12 @@ test('N HTTP/stream retries show one live warning row, disappear completely on s
   f.store.updateMessage(partialId, {droppedByAttempt: a2});
   f.steps.interrupted(a2, {attempt: 2, max: 3, reason: 'stream interrupted (ECONNRESET)', waitMs: 8000, provider: 'openai', model: 'gpt-5.4', partialChars: 32});
   f.steps.endGroup('failed');
-  f.store.system({id: randomUUID(), sessionId: 's', ownerId: 'logox', activityId: 'a', time: Date.now(),
-    text: '[Network] Connection interrupted · Retrying (2/3)', presentation: 'timeline', kind: 'task_notice'});
   const resume2 = f.steps.reconnecting();
 
-  // Live state: ONE warning row only, partial reply hidden
+  // Live state: no timeline row, only the round header's `Reconnecting` state; partial reply hidden
   const liveRows = f.rows({});
-  const liveNet = liveRows.filter(r => r.text.includes('[Network]'));
-  assert.equal(liveNet.length, 1, allText(liveRows));
-  assert.match(text(liveNet[0]!), /^↻ \[Network\] Reconnecting \(2\/3\) · stream interrupted \(ECONNRESET\) · retry in 8s$/);
-  assert.equal(liveNet[0]!.segments!.find(s => s.text.includes('Reconnecting'))!.color, palette.warning);
+  assert.equal(liveRows.filter(r => r.text.includes('[Network]')).length, 0, allText(liveRows));
+  assert.ok(liveRows.some(r => /^Logox · Reconnecting/.test(text(r))), allText(liveRows));
   assert.ok(!allText(liveRows).includes('Partial reply before socket drop'), 'dropped partial reply hidden from top-level timeline');
 
   // Recovery: live Reconnecting row disappears completely (no Reconnected row), partial reply stays hidden
@@ -298,16 +292,16 @@ test('user cancel is always muted Stopped by user (never red, never 0.4s Cancell
   assert.ok(actRow.segments!.every(s => s.color !== palette.error));
 });
 
-test('actor card preserves taskTitle on failure and hides [Notice] UUIDs; Anamnesis avoids double Failed; Automa tints failures red; [Output] retries fold', () => {
+test('actor card preserves taskTitle on failure and Anamnesis avoids double Failed; Automa tints failures red', () => {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'main', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: ''});
   store.message('s', 'user', 'user', 'Go.', {activityId: 'main', inputKind: 'human'});
 
-  // Actor card with taskTitle + [Notice] UUID message
+  // Actor card with taskTitle
   store.activities.create({sessionId: 's', activityId: 'act1', ownerId: 'techne', kind: 'actor', title: 'Techne', taskTitle: 'Refactor auth middleware',
     status: 'failed', stage: 'Failed', detail: 'Model service temporarily unavailable\nantigravity · HTTP 503'});
   store.message('s', 'techne', 'user', 'Refactor it.', {activityId: 'act1', inputKind: 'director', source: 'logox'});
-  store.message('s', 'techne', 'notice', '[Notice] techne task 11111111-2222-3333-4444-555555555555 failed (stop: error): Model service temporarily unavailable', {activityId: 'act1'});
+
 
   // Anamnesis failed card with stage 'Recap failed'
   store.activities.create({sessionId: 's', activityId: 'ana1', ownerId: 'anamnesis', kind: 'anamnesis', title: 'Anamnesis',
@@ -324,13 +318,6 @@ test('actor card preserves taskTitle on failure and hides [Notice] UUIDs; Anamne
   steps.swarm(swId, swarm);
   steps.finish(swId, 'completed', 'Automa\ndone');
 
-  // [Output] cutoff retries fold into one row
-  const out1 = randomUUID(), out2 = randomUUID();
-  store.system({id: out1, sessionId: 's', ownerId: 'logox', activityId: 'main', time: Date.now(),
-    text: '[Output] Reply hit the 16384-token limit while thinking. Retrying with cap raised to 32768...', presentation: 'timeline', kind: 'task_notice'});
-  store.system({id: out2, sessionId: 's', ownerId: 'logox', activityId: 'main', time: Date.now() + 1,
-    text: '[Output] Reply hit the output limit while thinking again. Retrying with thinking effort lowered to low...', presentation: 'timeline', kind: 'task_notice'});
-
   // Folded check
   const folded = buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null);
   const actFolded = text(folded.find(r => r.messageId === 'act1')!);
@@ -342,14 +329,12 @@ test('actor card preserves taskTitle on failure and hides [Notice] UUIDs; Anamne
   assert.equal((anaFolded.match(/failed/gi) ?? []).length, 1, 'no double Failed on Anamnesis card: ' + anaFolded);
   const swHeader = folded.find(r => r.messageId === swId)!;
   assert.equal(swHeader.segments!.find(s => s.text === '1 failed')!.color, palette.error, 'swarm header tints failed count red');
-  const outRows = folded.filter(r => r.text.includes('[Output]'));
-  assert.equal(outRows.length, 1, 'consecutive [Output] notices fold into one row');
 
   // Expanded check
   const expanded = buildStageRows(store.getSnapshot(), 's', 'logox', 140, {act1: true, ana1: true, [swId]: true, [swId + '-job-1']: true}, null);
   const actOpen = text(expanded.find(r => r.messageId === 'act1')!);
   assert.ok(actOpen.includes('Refactor auth middleware') && !actOpen.includes('Model service temporarily unavailable'), 'expanded actor header keeps taskTitle only');
-  assert.ok(!allText(expanded).includes('11111111-2222-3333-4444-555555555555'), '[Notice] UUID row hidden inside open actor card');
+
   assert.ok(!expanded.some(r => r.messageId === 'act1-error'), 'no red failure body in the open actor card');
   assert.equal(expanded.filter(r => r.text.includes('Model service temporarily unavailable')).length, 1, 'the reason appears once, in the closing corner');
   assert.match(text(expanded.find(r => r.messageId === 'act1-result-fault')!), /^⎿ Failed · Model service temporarily unavailable/);

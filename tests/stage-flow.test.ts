@@ -80,12 +80,10 @@ test('the card shows the live state, never the label of a legacy stage snapshot,
   }
 });
 
-test('expanding one Thinking preserves sibling actions, selection and local recovery notes', () => {
+test('expanding one Thinking preserves sibling actions and selection', () => {
   const f = fixture();
-  f.store.updateMessage(f.first, {step: {...f.steps.get(f.first), note: '输出已满，缩小当前步骤后接续。'}});
   const rows = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true, [f.first]: true}, null);
   assert.ok(rows.some(row => row.text.includes('明确SVG场景')));
-  assert.ok(rows.some(row => row.text === '输出已满，缩小当前步骤后接续。'));
   assert.ok(rows.some(row => row.text.includes('核对传动比例')), 'every thought of the round is in the one body');
   const body = rows.find(row => row.text.includes('明确SVG场景'))!;
   assert.equal(body.bg, expandedTint(cast.techne!.color, 2), 'thinking inside an open actor card is depth 2');
@@ -138,22 +136,6 @@ test('recovery uses runtime status and terminal titles use reports without inven
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 99, {}, null);
   assert.ok(!rows.some(row => row.messageId.endsWith('-stage')));
   assert.ok(rows.some(row => /▮\s*read/i.test(row.text)));
-});
-
-test('empty reasoning can show a separate recovery note without changing original text or selections', () => {
-  const f = fixture(), id = f.steps.thinking(); f.steps.finish(id, 'completed');
-  const note = '本次只有思考，缩小当前步骤并先交付可核对成果。';
-  f.store.updateMessage(id, {step: {...f.steps.get(id), note}});
-  const rows = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true, [f.first]: true}, null);
-  const index = rows.findIndex(row => row.messageId === id + '-note'), row = rows[index]!;
-  assert.equal(row.text, note); assert.equal(row.color, palette.muted);
-  assert.equal(f.store.getSnapshot().messages.find(message => message.id === id)!.text, '', 'Recovery notes do not alter original model text');
-  const selection = {anchor: contentPoint(rows, index, row.gutterCols), focus: contentPoint(rows, index, row.gutterCols + 30)};
-  const copied = extractSelection(rows, selectionRange(rows, selection));
-  f.store.appendMessage(f.second, '继续核对');
-  const narrow = buildStageRows(f.store.getSnapshot(), 's', 'logox', 24, {a: true, [f.first]: true}, null);
-  assert.equal(extractSelection(narrow, selectionRange(narrow, selection)), copied);
-  assert.ok(copied.length > 0);
 });
 
 test('progress labels never draw on the card; the live state appears only while running and disappears on every terminal outcome', async () => {

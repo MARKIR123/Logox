@@ -233,7 +233,15 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
     startedAt: z.number().optional(), endedAt: z.number().optional()}).optional(),
   /** The `auto` approval model decided this call (`src/permissions/guard.ts`); rule decisions and the human's answers leave it unset. Drawn as a `⎿ Auto-approved · <reason>` row under the tool row. */
   auto: z.strictObject({decision: z.enum(['approved', 'denied']), reason: z.string().max(1000)}).optional(),
-  stage: stepStageSchema.optional(), disposition: z.enum(['denied', 'error', 'skipped', 'timeout']).optional(), note: z.string().max(1000).optional(),
+  stage: stepStageSchema.optional(), disposition: z.enum(['denied', 'error', 'skipped', 'timeout']).optional(),
+  /**
+   * A reply that went through model-facing self-heal (text tool call, thinking-only turn, output limit, reasoning cap) and then worked: set on the thinking step of the turn that
+   * worked, cumulative over the episode (`episode` numbers it). The timeline draws it as one `◌ Recovered <what> after N retries` row (`details` unfold from it); while the
+   * episode runs and when it fails nothing is drawn. Live and restored windows read the same field.
+   */
+  /** Read and ignored: older ledgers stored self-heal text here; it is never shown (see `recovered`). */
+  note: z.string().optional(),
+  recovered: z.strictObject({what: z.string().min(1).max(40), retries: z.number().int().nonnegative(), episode: z.number().int().positive(), details: z.array(z.string().max(400)).max(20).optional()}).optional(),
   /** Full plan outline after a Plan call, for the expanded timeline card while the model receives compact text. */
   planOutline: z.string().optional(),
   groupId: z.string().optional(), groupState: z.enum(['completed', 'failed', 'cancelled']).optional(),
