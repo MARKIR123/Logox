@@ -1,16 +1,11 @@
 import type {ToolCall} from '../../runtime/messages.js';
-import type {Message} from '../../runtime/contracts.js';
+import {messageToolCall} from '../../runtime/contracts.js';
 import type {ToolRenderContext, ToolUI} from '../../tools/ui-types.js';
 import {callArgs, formatToolTitle} from '../../tools/ui-format.js';
 import {cardTitle, keyValueLines, renderToolCard, type ToolView} from './tool-card.js';
 import {resultLines} from './tool-code.js';
 
-export function messageToolCall(message: Message): ToolCall | undefined {
-  if (message.step?.call) return message.step.call;
-  if (message.kind !== 'tool') return undefined;
-  const [name = '', ...body] = message.text.split('\n');
-  return {id: message.step?.callId ?? message.id, name: name.trim(), arguments: body.join('\n')};
-}
+export {messageToolCall};
 
 const MAX_ARGUMENTS = 8;
 /** Arguments as aligned `key  value` rows (nested values as compact one-line JSON), then the result rendered; `No output` when empty. */

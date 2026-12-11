@@ -5,6 +5,7 @@
  */
 import {RUNTIME_RECORD_LABELS} from '../prompts/runtime/director.js';
 import type {Delivery} from './delivery.js';
+import {parseInformEnvelope} from './envelope.js';
 
 /** One delivery inside a mailbox row. */
 export interface MailboxEntry {
@@ -32,13 +33,6 @@ export interface MailboxItem {
   readonly entries: readonly MailboxEntry[];
 }
 
-const HEADER = /^\[(?:Message|Broadcast|Interrupt) from ([^\]·]+?)(?: · ([^\]]*))?\][ \t]*\r?\n?/u;
-/** An inform's sender, label and text without its envelope (the shape `src/actors/collaboration.ts` writes). */
-function parseInform(text: string): {from?: string; title?: string; body: string} {
-  const rest = text.replace(/^\s+/, ''), header = HEADER.exec(rest);
-  const body = (header ? rest.slice(header[0].length) : rest).replace(/^\[Question for you[^\]\n]*\]\s*/u, '').trim();
-  return {...(header?.[1] ? {from: header[1].trim().toLowerCase()} : {}), ...(header?.[2]?.trim() ? {title: header[2].trim()} : {}), body};
-}
 const firstLine = (text: string): string => text.split('\n').find(line => line.trim())?.trim() ?? '';
 
 /** The part of a stored report a reader wants: the actor's text after the `Report:` line, without the runtime's own record. */
@@ -65,7 +59,7 @@ export function mailboxItems(deliveries: readonly Delivery[], ownerId: string): 
       const key = reportKey(item), group = reports.get(key);
       if (group) group.entries.push(item); else reports.set(key, {from: item.source.toLowerCase(), root: item.rootActivityId, entries: [item]});
     } else if (item.passive && !item.hold) {
-      const parsed = parseInform(item.text);
+      const parsed = parseInformEnvelope(item.text);
       items.push({id: item.id, ownerId, from: (parsed.from ?? item.source).toLowerCase(), kind: 'message', time: item.time,
         title: parsed.title ?? firstLine(parsed.body), entries: [{id: item.id, time: item.time, body: parsed.body, ...(item.sourceActivityId ? {activityId: item.sourceActivityId} : {})}]});
     }
@@ -109,14 +103,6 @@ export function reportBlocks(group: readonly Delivery[], all: readonly Delivery[
       body: items.map(reportBody).join('\n\n---\n\n')};
   });
 }
-
-/** The display-only envelope of a report block, read back by `src/tui/timeline/peer-message.ts:parsePeerMessage`: `[Report from <actor> · +N · <title>]`. */
-export function reportEnvelope(block: ReportBlock): string {
-  const title = block.title.replace(/[\]\r\n]+/g, ' ').trim();
-  return `[Report from ${block.from}${block.supplements ? ' · +' + block.supplements : ''}${title ? ' · ' + title : ''}]\n${block.body}`;
-}
-/** True for a display-only report block message (`reportEnvelope`); it is a timeline row, not a team message. */
-export const isReportEnvelope = (text: string): boolean => text.startsWith('[Report from ');
 
 /** What the TUI reads and does with the mailbox of an actor's window (`src/application.ts` wires it to the delivery queue and `ActorServices.releaseMailbox`). */
 export interface MailboxSource {

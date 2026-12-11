@@ -25,7 +25,7 @@ import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {type ScrollerIndex, type ScrollerRound} from './scroller.js';
 import {inputKind} from '../../runtime/provenance.js';
-import {splitEvents} from '../../runtime/team-events.js';
+import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents} from '../../runtime/envelope.js';
 import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
 import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
@@ -34,7 +34,7 @@ import {imageRevision} from '../terminal/image-source.js';
 import {imageFoldId, pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
 import {faultFoldId, pushCornerFault, pushCornerText} from './corner-row.js';
-import {parsePeerMessage, peerTags, pushPeerMessage, speakerSequence, REPORT_COLLAPSED_LINES, wakeEnvelope} from './peer-message.js';
+import {peerTags, pushPeerMessage, speakerSequence, REPORT_COLLAPSED_LINES} from './peer-message.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
@@ -914,9 +914,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         if (parsed.metadata) chunk.pushProse(message.id + '-meta', parsed.metadata, rail, 'body', frame, undefined, palette.muted);
       } else if (message.role === 'user' && message.notice) {
         pushNoticeRow(chunk, {id: message.id, label: message.notice.label, text: message.text, expanded: open(message.id), bodyExpanded: open(expanderId(message.id)), rail, frame});
-      } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !message.text.startsWith('[Event ')) {
+      } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !isWakeBatch(message.text)) {
         // A peer message inside an actor card reads like a chat message, with the same anatomy as in the recipient's own window.
-        const peer = parsePeerMessage(message.text);
+        const peer = parsePeerEnvelope(message.text);
         pushPeerMessage(chunk, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(),
           tags: [...(peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []), ...(peer.interrupt ? ['interrupt'] : [])],
           summary: peer.summary, body: peer.body, expanded: open(expanderId(message.id)), frame, roles});
@@ -1539,7 +1539,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (isDirector(view) && actor && activity && seen.has(activity.activityId)) continue;
     const source = message.role === 'user' ? inputKind(message) : undefined;
     // A wake batch (`[Event ...]` headers) is peer or Director traffic, never the human's, whatever kind the batch was stored under.
-    const wake = message.role === 'user' && (source === 'actor' || source === 'collaboration') && message.text.startsWith('[Event ');
+    const wake = message.role === 'user' && (source === 'actor' || source === 'collaboration') && isWakeBatch(message.text);
     const collaboration = source === 'collaboration' || source === 'collaboration_interrupt' || wake;
     if (underAsk.has(message.id) && !(isDirector(view) && actor)) {
       if (activity && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
@@ -1678,7 +1678,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const envelopes = wake ? splitEvents(message.text) : [message.text];
         envelopes.forEach((envelope, index) => {
           const cardId = envelopes.length > 1 ? message.id + ':' + index : message.id;
-          const peer = wake ? wakeEnvelope(envelope) : parsePeerMessage(envelope);
+          const peer = wake ? parseWakeEnvelope(envelope) : parsePeerEnvelope(envelope);
           const from = (peer.from ?? message.source ?? 'peer').toLowerCase();
           incoming(() => pushPeerMessage(builder, {
             id: cardId, from,

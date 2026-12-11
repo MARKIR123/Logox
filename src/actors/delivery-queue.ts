@@ -2,6 +2,7 @@ import {isDirector} from '../runtime/director-id.js';
 import {randomUUID} from 'node:crypto';
 import {deliverySchema, deliveryPriority, type Delivery, type DeliveryInput} from '../runtime/delivery.js';
 import {immutable, type TaskOriginData} from '../runtime/contracts.js';
+import {formatEventHeader} from '../runtime/envelope.js';
 import {DIRECTOR_RESULTS_READY} from '../prompts/runtime/director.js';
 import {steeredModelText} from '../prompts/runtime/interruption.js';
 import {inputMessage, type RuntimeNotice} from '../runtime/provenance.js';
@@ -120,7 +121,7 @@ export class DeliveryQueue {
         const human = first.kind === 'human_steer';
         const source = group.length === 1 ? first.source : 'coordination';
         const kind = human ? 'human' : group.every(item => item.inputKind === first.inputKind) ? first.inputKind : 'actor';
-        const body = (group.some(item => item.kind === 'report') ? DIRECTOR_RESULTS_READY + '\n\n' : '') + group.map(item => `[Event ${item.id}; ${item.kind}; source ${item.source}; activity ${item.sourceActivityId ?? 'unspecified'}; root ${item.rootActivityId ?? 'unspecified'}]\n${item.text}`).join('\n\n');
+        const body = (group.some(item => item.kind === 'report') ? DIRECTOR_RESULTS_READY + '\n\n' : '') + group.map(item => formatEventHeader(item) + '\n' + item.text).join('\n\n');
         const text = human ? first.text : body;
         // The ledger stores exactly what the model saw (notice included) so resume reproduces it; the timeline strips the notice with `steeredText()`.
         const modelText = human ? steeredModelText(text) : text;

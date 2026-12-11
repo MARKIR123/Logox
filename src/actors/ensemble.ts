@@ -1,5 +1,5 @@
 import {isFinished, isQueuedOrPaused, isWorking} from '../runtime/activity-status.js';
-import {reportEnvelope} from '../runtime/mailbox.js';
+import {formatPeerEnvelope, formatReportEnvelope, peerEnvelopeSummary} from '../runtime/envelope.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {JobGrant} from '../tools/orchestration/AutomaTool/grant.js';
 import type {ParentTurn} from '../tools/orchestration/AutomaTool/fork.js';
@@ -141,7 +141,7 @@ interface QueuedTask<Id extends string> extends Task<Id> {
 }
 /** A teammate-message activity's title: the message summary from its `[Message from X · summary]` header, else the task title. */
 function asideTitle(prompt: string, origin: TaskOrigin): string | undefined {
-  return /^\[(?:Message|Broadcast) from [^\]·]+ · ([^\]]+)\]/.exec(prompt)?.[1]?.trim() || origin.taskTitle?.trim() || undefined;
+  return peerEnvelopeSummary(prompt) || origin.taskTitle?.trim() || undefined;
 }
 const DEPENDENCY_REPORT_LIMIT = 8000;
 export class EnsembleRuntime<Id extends string> {
@@ -291,7 +291,7 @@ export class EnsembleRuntime<Id extends string> {
     const human = delivery.inputKind === 'human';
     const kind = human ? 'human_steer' : delivery.kind ?? 'collaboration';
     const input = human ? 'human' : mode === 'interrupt' ? 'collaboration_interrupt' : 'collaboration';
-    const fullText = human ? message : `[Message from ${source}${summary ? ' · ' + summary : ''}]\n${message}`;
+    const fullText = human ? message : formatPeerEnvelope({kind: 'message', from: source, summary}, message);
     const write = this.trackWrite((async () => {
       await this.deliveries.enqueue({ownerId: targetOwnerId, targetActivityId: active.activityId,
         source, kind, inputKind: input, text: fullText, time: Date.now()});
@@ -657,7 +657,7 @@ export class EnsembleRuntime<Id extends string> {
         // Inbox notes reach the recipient's window when it reads them (the Director's view hides peer input).
         if (!isDirector(ownerId)) for (const note of received.notes) this.store.message(this.sessionId, ownerId, 'user', note.text, {activityId, source: note.source, inputKind: 'collaboration'});
         // Reports reach the Director's timeline as foldable blocks (a companion's own window shows no reports); a restore draws the same ones from the ledger.
-        if (isDirector(ownerId)) for (const block of received.reports) this.store.message(this.sessionId, ownerId, 'user', reportEnvelope(block), {activityId, source: block.from, inputKind: 'collaboration'});
+        if (isDirector(ownerId)) for (const block of received.reports) this.store.message(this.sessionId, ownerId, 'user', formatReportEnvelope(block), {activityId, source: block.from, inputKind: 'collaboration'});
         // A runtime notice (prosoche check, Shell job) is drawn as its own dim row in the window of its recipient, the same row a restore draws from the ledger.
         for (const item of received.notices) this.store.message(this.sessionId, ownerId, 'user', item.text, {activityId, source: item.source, inputKind: 'collaboration', notice: item.notice});
         inboundUserOrDirector = received.userOrDirector;

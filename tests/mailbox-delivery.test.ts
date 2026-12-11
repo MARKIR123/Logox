@@ -6,7 +6,8 @@ import {join} from 'node:path';
 import {createTestApplication} from './runtime-fixture.js';
 import {loadConfig} from '../src/config/config.js';
 import {deliverySchema, type Delivery, type DeliveryInput} from '../src/runtime/delivery.js';
-import {mailboxItems, reportBlocks, reportEnvelope} from '../src/runtime/mailbox.js';
+import {mailboxItems, reportBlocks} from '../src/runtime/mailbox.js';
+import {formatReportEnvelope} from '../src/runtime/envelope.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
 
@@ -37,7 +38,7 @@ test('report blocks tag supplements, also across drains', () => {
   assert.deepEqual(reportBlocks([first], all).map(block => block.supplements), [0], 'the original has no tag');
   assert.deepEqual(reportBlocks([second, third], all).map(block => block.supplements), [2], 'a later pair is +2 after the original');
   assert.deepEqual(reportBlocks([second], all).map(block => block.supplements), [1]);
-  assert.match(reportEnvelope({id: 'x', from: 'techne', title: 'Fix', supplements: 1, body: 'b'}), /^\[Report from techne · \+1 · Fix\]\nb$/);
+  assert.match(formatReportEnvelope({from: 'techne', title: 'Fix', supplements: 1, body: 'b'}), /^\[Report from techne · \+1 · Fix\]\nb$/);
   assert.equal(reportBlocks([stored('x', reportInput('x', {planNode: undefined as never}), 1), stored('y', reportInput('y', {planNode: undefined as never}), 2)], []).length, 2, 'reports without a node never merge');
 });
 

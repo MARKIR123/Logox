@@ -1,5 +1,6 @@
 import {isUnfinished, isUnsuccessful} from '../../../runtime/activity-status.js';
 import {DIRECTOR_ID, isDirector} from '../../../runtime/director-id.js';
+import {isWakeBatch} from '../../../runtime/envelope.js';
 import {userLabel} from '../../../config/user-profile.js';
 import {uiSettings} from '../../../config/ui-settings.js';
 import {basename} from 'node:path';
@@ -215,7 +216,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   }
   const renderableItems = groupTimeline(messages.filter(message => {
     if (message.notice) return true;
-    if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration' || message.text.startsWith('[Event ') && message.role === 'user' && message.inputKind === 'actor') return true;
+    if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration' || isWakeBatch(message.text) && message.role === 'user' && message.inputKind === 'actor') return true;
     if (message.droppedByAttempt) return false;
     if (message.role === 'user' && message.inputKind === 'human' && message.source === 'steered') return true;
     if (message.role === 'user' || (message.role === 'system' && isUnsuccessful(activity.status))) return false;

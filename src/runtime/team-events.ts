@@ -16,8 +16,8 @@
 import {isQueuedOrPaused} from './activity-status.js';
 import type {Message, RuntimeSnapshot} from './contracts.js';
 import {isDirector, DIRECTOR_ID} from './director-id.js';
-import {isEnvelope, projectDelegations, withoutStatusLine, type Delegation} from './delegations.js';
-import {isReportEnvelope} from './mailbox.js';
+import {projectDelegations, withoutStatusLine, type Delegation} from './delegations.js';
+import {isEchoedEnvelope, isReportEnvelope, parseTeamEnvelope} from './envelope.js';
 import {inputKind} from './provenance.js';
 import {USER_STEER_NOTICE} from '../prompts/runtime/interruption.js';
 
@@ -74,33 +74,6 @@ const oneLine = (text: string, limit = LINE_LIMIT): string => {
   const flat = text.replace(/\s+/g, ' ').trim();
   return flat.length > limit ? flat.slice(0, limit - 1).trimEnd() + '…' : flat;
 };
-
-interface Parsed {readonly from?: string; readonly title?: string; readonly body: string}
-const EVENT_LINE = /^\[Event [^;\]]*;\s*([^;\]]*);\s*source\s+([^;\]\s]+)[^\]]*\]\s*$/;
-const MESSAGE_LINE = /^\[(?:Message|Interrupt) from ([^\]·]+?)(?:\s·\s([^\]]*))?\]\s*$/;
-/** A collaboration message without its envelope: who sent it (lower case), the label the sender gave, and the text. */
-export function parseMessage(text: string): Parsed {
-  const lines = text.split('\n');
-  let from: string | undefined, title: string | undefined, help = false;
-  const event = EVENT_LINE.exec(lines[0] ?? '');
-  if (event) {lines.shift(); help = event[1]!.trim() === 'help'; from = event[2]!.trim().toLowerCase();}
-  const header = MESSAGE_LINE.exec(lines[0] ?? '');
-  if (header) {lines.shift(); from = header[1]!.trim().toLowerCase(); title = header[2]?.trim() || undefined;}
-  while (lines.length && /^\[Question for you[^\]]*\]\s*$/.test(lines[0]!.trim())) lines.shift();
-  // A help event opens with the label the actor gave it, then its text.
-  if (help && !header && lines.length > 1) {title = lines.shift()!.trim() || undefined;}
-  return {...(from ? {from} : {}), ...(title ? {title} : {}), body: lines.join('\n').trim()};
-}
-
-/** A batched wake (`[Event ...]` headers, one per delivery) split into its events, each still carrying its own header for `parseMessage`. Text before the first header (the runtime's own lead-in) is dropped. */
-export function splitEvents(text: string): string[] {
-  const events: string[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (EVENT_LINE.test(line)) events.push(line);
-    else if (events.length) events[events.length - 1] += '\n' + line;
-  }
-  return events.map(event => event.trim());
-}
 
 interface Candidate {readonly event: Omit<TeamEvent, 'at'>; readonly at: number | undefined; readonly seq: number; readonly order: number}
 
@@ -159,7 +132,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
       if (!body) return;
       add({id: 'user:' + message.id, from: 'user', to: [message.ownerId], kind: 'user', text: oneLine(body), ref: message.id, detail: body}, message.time, seq);
     } else if (kind === 'collaboration' || kind === 'collaboration_interrupt') {
-      const parsed = parseMessage(message.text);
+      const parsed = parseTeamEnvelope(message.text);
       const from = parsed.from ?? (message.source && message.source !== 'coordination' ? message.source.toLowerCase() : undefined);
       if (!from || !parsed.body) return;
       const key = from + '\0' + parsed.body;
@@ -180,7 +153,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
   // A collaboration or help delivery that has not reached its recipient yet.
   for (const delivery of input.deliveries ?? []) {
     if (delivery.status !== 'pending' || delivery.notice || (delivery.kind !== 'collaboration' && delivery.kind !== 'help')) continue;
-    const parsed = parseMessage(delivery.text);
+    const parsed = parseTeamEnvelope(delivery.text);
     const from = parsed.from ?? delivery.source.toLowerCase();
     if (!parsed.body || pendingKeys.has(from + '\0' + parsed.body)) continue;
     add({id: 'msg:' + delivery.id, from, to: [delivery.ownerId], kind: 'message', ...(parsed.title ? {title: oneLine(parsed.title, 120)} : {}), text: oneLine(parsed.body), ref: delivery.id, detail: parsed.body}, delivery.time, Number.POSITIVE_INFINITY);
@@ -249,7 +222,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
       const status = reportStatus(item);
       // A task woken by a message reports through its messages; only how it went wrong is told.
       if (directed || status !== 'done') {
-        const summary = item.result.summary && !isEnvelope(item.result.summary) ? item.result.summary : item.title;
+        const summary = item.result.summary && !isEchoedEnvelope(item.result.summary) ? item.result.summary : item.title;
         const to = directed ? [parent?.ownerId ?? DIRECTOR_ID] : [DIRECTOR_ID];
         const finished = item.result.finishedAt ?? (last.has(item.id) ? messages[last.get(item.id)!]!.time : undefined);
         add({id: 'report:' + item.id, from: item.ownerId, to, kind: 'report', status, text: oneLine(summary), ref: item.id}, finished, seqOf(item.id, last));

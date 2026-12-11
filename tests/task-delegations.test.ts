@@ -1,8 +1,9 @@
 import test from 'node:test';
+import {isEchoedEnvelope} from '../src/runtime/envelope.js';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {activitySchema, type AutomaSwarm} from '../src/runtime/contracts.js';
-import {activityCosts, delegationRows, isEnvelope, projectDelegations, type Delegation} from '../src/runtime/delegations.js';
+import {activityCosts, delegationRows, projectDelegations, type Delegation} from '../src/runtime/delegations.js';
 
 const base = {sessionId: 's', stage: '', detail: ''};
 /** The two-companion dispatch of one Director round: Techne builds, Kalon runs `after` Techne; Techne also dispatched Automa jobs. */
@@ -122,7 +123,7 @@ test('a result summary never starts with the echoed input: the Goal line of the 
   const nodes = project(store);
   assert.equal(byId(nodes, 'a').result?.summary, 'The bell is fixed.', 'the next candidate: what the activity last said');
   assert.equal(byId(nodes, 'b').result?.summary, '', 'nothing when only the envelope is left');
-  assert.ok(isEnvelope('Goal: [Message from x]\nhi') && isEnvelope('[Interrupt from x]') && isEnvelope('Goal: fix it') && !isEnvelope('Fixed the bell.'));
+  assert.ok(isEchoedEnvelope('Goal: [Message from x]\nhi') && isEchoedEnvelope('[Interrupt from x]') && isEchoedEnvelope('Goal: fix it') && !isEchoedEnvelope('Fixed the bell.'));
 });
 
 test('activityCosts sums the priced USD turns of each activity from the ledger', () => {

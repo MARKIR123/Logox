@@ -1,9 +1,8 @@
 import {isFinished} from '../../../runtime/activity-status.js';
 import {isDirector} from '../../../runtime/director-id.js';
-import type {Activity, Message} from '../../../runtime/contracts.js';
-import {messageToolCall} from '../../../tui/timeline/tool-ui.js';
+import {messageToolCall, type Activity, type Message} from '../../../runtime/contracts.js';
 import {inputKind} from '../../../runtime/provenance.js';
-import {parsePeerMessage} from '../../../tui/timeline/peer-message.js';
+import {isWakeBatch, parsePeerEnvelope} from '../../../runtime/envelope.js';
 import {callArgs} from '../../ui-format.js';
 
 /** What a SendMessage card knows about the conversation it belongs to. */
@@ -71,8 +70,8 @@ export function pairSendMessages(messages: readonly Message[], activities: reado
   const deliveredCopy = (asker: string, sender: string, text: string): string | undefined => {
     const wanted = text.trim();
     const found = incoming.get(asker)?.find(message => {
-      if (claimed.has(message.id) || message.text.startsWith('[Event ')) return false;
-      const peer = parsePeerMessage(message.text);
+      if (claimed.has(message.id) || isWakeBatch(message.text)) return false;
+      const peer = parsePeerEnvelope(message.text);
       return (peer.from ?? message.source?.toLowerCase()) === sender.toLowerCase() && peer.body.trim() === wanted;
     });
     if (found) claimed.add(found.id);

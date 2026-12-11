@@ -1,4 +1,5 @@
 import {isDirector} from '../runtime/director-id.js';
+import {formatPeerEnvelope, formatQuestionEnvelope} from '../runtime/envelope.js';
 import {randomUUID} from 'node:crypto';
 import {sendMessageSchema, sendMessageTool} from '../tools/coordination/SendMessageTool/SendMessageTool.js';
 import {ASK_AFTER_REFUSED, ASK_WITHDRAWN, broadcastReceipt, storedForDirector, storedForIdle, storedOffStage} from '../tools/coordination/SendMessageTool/prompt.js';
@@ -59,15 +60,15 @@ export class Collaboration {
           if (!isDirector(to) && this.options.member(to) && !this.options.getActiveTask?.(to) && this.options.hasOnStageActivity && !this.options.hasOnStageActivity(to, context)) {
             throw new Error(`${to} has not been dispatched, so nobody would answer. Ask Director (logox) instead.`);
           }
-          sendInput.message = `[Question for you. Answer with SendMessage type "reply" to ${context.ownerId} once you can, and before you finish.]\n${sendInput.message}`;
+          sendInput.message = formatQuestionEnvelope(context.ownerId, sendInput.message);
         }
         if (!isBroadcast && !isDirector(to) && !this.options.member(to)) {
           throw new Error('Unknown or unavailable collaboration target: ' + to);
         }
         // An inform needs no answer, so an idle recipient keeps it in its inbox until it next works.
         const passive = !sendInput.wake && !asking;
-        const label = `${context.ownerId}${sendInput.summary ? ` · ${sendInput.summary}` : ''}`;
-        const note = `[Message from ${label}]\n${sendInput.message}`;
+        const peer = {from: context.ownerId, summary: sendInput.summary};
+        const note = formatPeerEnvelope({kind: 'message', ...peer}, sendInput.message);
         const post = this.options.post;
 
         // A reply still wakes the Director: it asked as the coordinator and waits for the answer.
@@ -82,7 +83,7 @@ export class Collaboration {
         }
         if (isBroadcast) {
           const targets = (this.options.members?.() ?? ['techne', 'kalon', 'aletheia']).filter(id => id !== context.ownerId);
-          const broadcast = `[Broadcast from ${label}]\n${sendInput.message}`;
+          const broadcast = formatPeerEnvelope({kind: 'broadcast', ...peer}, sendInput.message);
           const delivered: string[] = [], stored: string[] = [];
           for (const target of targets) {
             const running = !!this.options.getActiveTask?.(target);

@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import {effortSchema} from '../config/model-preferences.js';
-import {toolCallSchema} from './messages.js';
+import {toolCallSchema, type ToolCall} from './messages.js';
 import {inputKindSchema, type InputKind, type RuntimeNotice} from './provenance.js';
 import type {SystemEvent, SystemPresentation} from './system-events.js';
 import {retryInfoSchema, type NetworkNotice} from './retry-notice.js';
@@ -180,6 +180,15 @@ export interface Message {
   /** Partial reply streamed by a dropped retry attempt; folded into that attempt's retry row in the timeline. */
   readonly droppedByAttempt?: string;
 }
+
+/** The recorded call, or the tool name and arguments held in the message text. */
+export function messageToolCall(message: Message): ToolCall | undefined {
+  if (message.step?.call) return message.step.call;
+  if (message.kind !== 'tool') return undefined;
+  const [name = '', ...body] = message.text.split('\n');
+  return {id: message.step?.callId ?? message.id, name: name.trim(), arguments: body.join('\n')};
+}
+
 const automaJobStateSchema = z.strictObject({
   /** The worker's readable id (`T1`), which a later `continue` names. */
   id: z.string().optional(),

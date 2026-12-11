@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import type {AutomaSwarm} from '../src/runtime/contracts.js';
-import {involves, parseMessage, TeamStream, teamEvents, teamMembers, type TeamEvent} from '../src/runtime/team-events.js';
+import {parseTeamEnvelope} from '../src/runtime/envelope.js';
+import {involves, TeamStream, teamEvents, teamMembers, type TeamEvent} from '../src/runtime/team-events.js';
 
 const base = {sessionId: 's', stage: '', detail: ''};
 const T0 = Date.UTC(2026, 10, 20, 8, 0, 0);
@@ -77,10 +78,10 @@ test('settled work reports to whoever dispatched it, with the status words and t
 });
 
 test('envelopes and status lines never reach the text, and what the person typed is kept whole in the detail', () => {
-  const parsed = parseMessage('[Event e; collaboration; source techne; activity unspecified; root unspecified]\n[Message from Techne · label]\n[Question for you. Answer with SendMessage type "reply" to techne.]\nFirst line\nsecond line');
+  const parsed = parseTeamEnvelope('[Event e; collaboration; source techne; activity unspecified; root unspecified]\n[Message from Techne · label]\n[Question for you. Answer with SendMessage type "reply" to techne.]\nFirst line\nsecond line');
   assert.deepEqual(parsed, {from: 'techne', title: 'label', body: 'First line\nsecond line'});
-  assert.deepEqual(parseMessage('[Event help:x; help; source aletheia; activity a; root r]\nShort label\nThe long text.'), {from: 'aletheia', title: 'Short label', body: 'The long text.'});
-  assert.deepEqual(parseMessage('plain'), {body: 'plain'});
+  assert.deepEqual(parseTeamEnvelope('[Event help:x; help; source aletheia; activity a; root r]\nShort label\nThe long text.'), {from: 'aletheia', title: 'Short label', body: 'The long text.'});
+  assert.deepEqual(parseTeamEnvelope('plain'), {body: 'plain'});
   const store = new RuntimeStore();
   store.activities.create({...base, activityId: 'root', ownerId: 'logox', kind: 'director', title: 'x', status: 'running', rootActivityId: 'root'});
   say(store, 'logox', 'user', '[The user sent this while you were working. Take it into account now; it may change your direction.]\nLine one\n\nLine two', {activityId: 'root', inputKind: 'human', time: at(1)});

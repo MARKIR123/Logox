@@ -5,70 +5,20 @@ import {quietRail} from '../appearance/colors.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {patchRow, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
 import {expanderId, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
-import {parseMessage, splitEvents} from '../../runtime/team-events.js';
+import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents, type PeerEnvelope} from '../../runtime/envelope.js';
 import {inputKind} from '../../runtime/provenance.js';
 import type {Message} from '../../runtime/contracts.js';
 
-/** What the runtime's collaboration envelopes (`src/actors/collaboration.ts`, `src/actors/ensemble.ts`) say about an incoming peer message. */
-export interface PeerMessage {
-  /** The sender's actor id, lower case. */
-  readonly from?: string;
-  /** The label the sender gave the message. */
-  readonly summary?: string;
-  readonly broadcast: boolean;
-  /** The sender expects an answer (the `[Question for you…]` line). */
-  readonly ask: boolean;
-  /** The envelope read `[Interrupt from …]`. */
-  readonly interrupt: boolean;
-  /** The envelope read `[Report from …]`: a released report block (`src/runtime/mailbox.ts:reportEnvelope`). */
-  readonly report: boolean;
-  /** `+N` of a report block: how many reports of the same actor and plan node it adds to the first one. */
-  readonly supplements: number;
-  /** The text without its envelope lines. */
-  readonly body: string;
-}
-
-const HEADER = /^\[(Message|Broadcast|Interrupt|Report) from ([^\]·]+?)(?: · ([^\]]*))?\][ \t]*(?:\r?\n|$)/u;
-/** The ledger's provenance line (`[Event <id>; collaboration; source …]`) that a restored message still carries; never shown. */
-const EVENT = /^\[Event [^\]\n]*\][ \t]*(?:\r?\n|$)/u;
-const QUESTION = /^\[Question for you\.[^\]\n]*\][ \t]*(?:\r?\n|$)/u;
-
-/** The one parser of the model-facing envelope: `[Message|Broadcast|Interrupt from <sender>[ · <summary>]]`, then an optional `[Question for you…]` line, then the text. Presentation only; the stored text never changes. */
-export function parsePeerMessage(text: string): PeerMessage {
-  let rest = text.replace(/^\s+/, '');
-  const event = EVENT.exec(rest);
-  if (event) rest = rest.slice(event[0].length);
-  const header = HEADER.exec(rest);
-  if (header) rest = rest.slice(header[0].length);
-  const question = QUESTION.exec(rest);
-  if (question) rest = rest.slice(question[0].length);
-  const from = header?.[2]?.trim().toLowerCase();
-  const report = header?.[1] === 'Report', plus = report ? /^\+(\d+)(?: · |$)/u.exec(header?.[3] ?? '') : null;
-  const summary = (plus ? header?.[3]?.slice(plus[0].length) : header?.[3])?.trim();
-  return {
-    ...(from ? {from} : {}), ...(summary ? {summary} : {}),
-    broadcast: header?.[1] === 'Broadcast', ask: Boolean(question), interrupt: header?.[1] === 'Interrupt', report, supplements: plus ? Number(plus[1]) : 0,
-    body: rest.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd(),
-  };
-}
-
-/** A batched wake event (`[Event …]` header) as a peer message; `parseMessage` already drops its envelope lines. */
-export function wakeEnvelope(envelope: string): PeerMessage {
-  const parsed = parseMessage(envelope);
-  return {...(parsed.from ? {from: parsed.from} : {}), ...(parsed.title ? {summary: parsed.title} : {}), broadcast: false, interrupt: false, report: false, supplements: 0,
-    ask: envelope.includes('[Question for you'), body: parsed.body};
-}
-
-/** The incoming text of a message as peer messages: a wake batch (`[Event …]`) is one per event, anything else is one. The one place the envelope kinds are told apart. */
-export function incomingEnvelopes(message: Pick<Message, 'id' | 'text' | 'ownerId' | 'source' | 'inputKind'>): {id: string; peer: PeerMessage; interrupt: boolean}[] {
-  const kind = inputKind(message), wake = (kind === 'actor' || kind === 'collaboration') && message.text.startsWith('[Event ');
+/** The incoming text of a message as peer messages: a wake batch (`[Event …]`) yields one peer block per event. Other input yields one block. */
+export function incomingEnvelopes(message: Pick<Message, 'id' | 'text' | 'ownerId' | 'source' | 'inputKind'>): {id: string; peer: PeerEnvelope; interrupt: boolean}[] {
+  const kind = inputKind(message), wake = (kind === 'actor' || kind === 'collaboration') && isWakeBatch(message.text);
   const envelopes = wake ? splitEvents(message.text) : [message.text];
   return envelopes.map((envelope, index) => ({id: envelopes.length > 1 ? message.id + ':' + index : message.id,
-    peer: wake ? wakeEnvelope(envelope) : parsePeerMessage(envelope), interrupt: kind === 'collaboration_interrupt'}));
+    peer: wake ? parseWakeEnvelope(envelope) : parsePeerEnvelope(envelope), interrupt: kind === 'collaboration_interrupt'}));
 }
 
 /** The dim words after the sender: `report` (and `+N`), `broadcast` or `ask`, then `interrupt`. */
-export function peerTags(peer: PeerMessage, interrupt = false): string[] {
+export function peerTags(peer: PeerEnvelope, interrupt = false): string[] {
   return [...(peer.report ? ['report', ...(peer.supplements ? ['+' + peer.supplements] : [])] : peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []),
     ...(interrupt || peer.interrupt ? ['interrupt'] : [])];
 }

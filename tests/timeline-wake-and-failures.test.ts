@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
-import {splitEvents} from '../src/runtime/team-events.js';
+import {splitEvents} from '../src/runtime/envelope.js';
 import {shortenPaths} from '../src/tools/ui-format.js';
 import {toolFixture, rowText} from './tool-fixture.js';
 

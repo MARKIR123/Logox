@@ -16,7 +16,8 @@ import type {TaskModelLedger, TaskModels} from '../actors/task-models.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import {settleStep} from '../runtime/contracts.js';
 import {inputKind} from '../runtime/provenance.js';
-import {reportBlocks, reportEnvelope} from '../runtime/mailbox.js';
+import {reportBlocks} from '../runtime/mailbox.js';
+import {formatReportEnvelope} from '../runtime/envelope.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {SystemEvent} from '../runtime/system-events.js';
 import type {Journal} from '../store/journal.js';
@@ -193,7 +194,7 @@ export async function replaySession(deps: ReplayDeps) {
       // The reports this entry delivered come back as the same foldable blocks the live drain drew (`ensemble.ts`).
       if (entry.role === 'user' && isDirector(entry.ownerId) && entry.deliveryIds?.length) {
         const group = deliveries.filter(item => item.kind === 'report' && entry.deliveryIds!.includes(item.id));
-        if (group.length) for (const block of reportBlocks(group, deliveries)) store.message(session, entry.ownerId, 'user', reportEnvelope(block), {...origin, source: block.from, inputKind: 'collaboration'});
+        if (group.length) for (const block of reportBlocks(group, deliveries)) store.message(session, entry.ownerId, 'user', formatReportEnvelope(block), {...origin, source: block.from, inputKind: 'collaboration'});
       }
     }
   });

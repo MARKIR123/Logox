@@ -1,6 +1,7 @@
 // A runtime notice (the prosoche's check, a Shell job's wake; `src/runtime/provenance.ts:runtimeNoticeSchema`) as its own dim row:
 // `◌ Prosoche · Techne 12m on "title" · 14 calls · 2 files ▸`. Clicking the row opens the full notice text (12-row cap with the shared expander).
 // It is never a peer message: no sender glyph, colour or name. Live and restored windows draw it through this one function.
+import {stripEventHeader} from '../../runtime/envelope.js';
 import {faintColor} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
@@ -16,10 +17,6 @@ export function systemNoticeLabel(text: string): string {
 }
 /** Failures keep the error colour: the row names one in its own words. */
 export const isFailureNotice = (text: string): boolean => /\b(?:fail(?:ed|ure|s)?|could not|cannot|unable|invalid|error)\b/iu.test(text.split(/\r?\n/)[0] ?? '');
-/** The ledger's provenance line (`[Event <id>; …]`) that precedes the notice text; never shown. */
-const EVENT = /^\s*\[Event [^\]\n]*\][ \t]*(?:\r?\n|$)/u;
-export const noticeBody = (text: string): string => text.replace(EVENT, '').trim();
-
 export interface NoticeRowBlock {
   /** The message id: the row's fold (`toggle_fold`); the body's own expander is `<id>-more`. */
   readonly id: string;
@@ -48,5 +45,5 @@ export function pushNoticeRow(builder: ReturnType<typeof createBuilder>, block: 
     const row = builder.rows[index]!, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
     builder.rows[index] = patchRow(row, {action, hover: {foldId: block.id, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}]});
   }
-  if (block.expanded) pushPeerBody(builder, {id: block.id, body: noticeBody(block.text), expanded: block.bodyExpanded, color: palette.muted, frame});
+  if (block.expanded) pushPeerBody(builder, {id: block.id, body: stripEventHeader(block.text.trimStart()).trim(), expanded: block.bodyExpanded, color: palette.muted, frame});
 }
