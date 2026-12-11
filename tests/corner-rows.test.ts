@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
+import {cast} from '../src/actors/ensemble.js';
 import {Steps} from '../src/runtime/steps.js';
 import {stepSchema} from '../src/runtime/contracts.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
@@ -50,6 +51,11 @@ test('actor card: a completed activity ends with `⎿ Done · N tool uses · ela
     const resultRow = rows.find(row => row.text.includes('⎿ Done'))!;
     assert.ok(!(resultRow.segments ?? []).some(segment => segment.text.includes('│')), 'the result corner hangs from the header, outside the inline rail');
     assert.equal(rows.findLast(row => rowText(row).includes('⎿'))!.segments!.find(segment => segment.text.includes('⎿'))!.color, faintColor());
+    // It lights up with the folded card, in the actor's colour like the card's header.
+    const header = rows.find(row => row.messageId === 'ta')!;
+    assert.equal(resultRow.hover?.foldId, 'ta');
+    assert.equal(resultRow.hoverColor, header.hoverColor, 'the result corner hovers in the header colour');
+    assert.equal(resultRow.hoverColor, cast.techne!.color);
   }
 });
 

@@ -1043,7 +1043,8 @@ export function appendActorCard(
     // The closing failure corner is an expander of its own: it keeps its hover.
     const hover = builder.rows[index]!.hover;
     if (hover && isFaultFold(hover.foldId)) continue;
-    builder.rows[index] = patchRow(builder.rows[index]!, {hover: {foldId: opts.id, startCol: hitStart, endCol: hitEnd}});
+    // Every row that lights up with the folded card (the result corner `⎿ Done · …` included) lights up in the actor's colour, like its header.
+    builder.rows[index] = patchRow(builder.rows[index]!, {hover: {foldId: opts.id, startCol: hitStart, endCol: hitEnd}, hoverColor: ownerClr});
   }
 }
 
