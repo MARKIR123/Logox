@@ -1,3 +1,4 @@
+import {formatRetryNotice, type RetryNotice} from '../src/runtime/retry-notice.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
@@ -82,7 +83,8 @@ test('a network retry stays a process row and never uses a corner', () => {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'main', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: ''});
   store.message('s', 'user', 'user', 'Go.', {activityId: 'main', inputKind: 'human'});
-  store.message('s', 'logox', 'system', '[Network] Connection interrupted. Retrying (1/5)...', {activityId: 'main'});
+  const networkNotice: RetryNotice = {kind: 'retry', attempt: 1, max: 5, reason: 'Connection interrupted'};
+  store.message('s', 'logox', 'system', formatRetryNotice(networkNotice), {activityId: 'main', networkNotice});
   const text = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null));
   assert.ok(text.some(line => line.includes('Retrying') || line.includes('Reconnecting')));
   assert.ok(!text.some(line => line.includes('⎿')));

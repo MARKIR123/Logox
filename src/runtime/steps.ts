@@ -1,5 +1,6 @@
 import {isFinished} from './activity-status.js';
 import type {Activity, Step} from './contracts.js';
+import type {RetryInfo} from './retry-notice.js';
 import {randomUUID} from 'node:crypto';
 import type {ToolCall} from './messages.js';
 import {RuntimeStore} from './store.js';
@@ -22,24 +23,26 @@ export class Steps {
   phase(phase: NonNullable<Activity['phase']>): void {
     const activity = this.store.activities.get(this.identity.sessionId, this.identity.activityId);
     if (activity && !isFinished(activity.status)) {
-      this.store.activities.update(this.identity.sessionId, this.identity.activityId, {phase, ...(activity.retrySince !== undefined ? {retrySince: undefined} : {})});
+      this.store.activities.update(this.identity.sessionId, this.identity.activityId, {phase,
+        ...(activity.retrySince !== undefined ? {retrySince: undefined} : {}), ...(activity.retry !== undefined ? {retry: undefined} : {})});
     }
   }
   /**
    * The wait between a failed request attempt and the next one: the activity's live state is `Reconnecting (n/m)` with its own clock
    * (`Activity.retrySince`) and no step is running. The returned function ends the wait; the next `thinking()` starts a fresh row.
    */
-  reconnecting(): () => void {
+  reconnecting(retry?: RetryInfo): () => void {
     const {sessionId, activityId} = this.identity;
     const activity = this.store.activities.get(sessionId, activityId);
-    if (activity && !isFinished(activity.status)) this.store.activities.update(sessionId, activityId, {phase: 'retry', retrySince: this.now()});
+    if (activity && !isFinished(activity.status)) this.store.activities.update(sessionId, activityId, {phase: 'retry', retrySince: this.now(), ...(retry ? {retry} : {})});
     let ended = false;
     return () => {if (!ended) {ended = true; this.phase('model');}};
   }
   /** Ends a request attempt the connection dropped on: `failed`, flagged so its row folds into the retry row and never looks live. */
-  interrupted(id: string, retry?: Step['retry']): Step {
+  interrupted(id: string, retry?: Step['retry'], failureReason?: string): Step {
     const previous = this.get(id), {runningSince: _, waiting: __, drafting: ___, briefCheck: ____, ...rest} = previous;
-    const step: Step = {...rest, state: 'failed', elapsedMs: stepElapsed(previous, this.now()), interrupted: true, ...(retry ? {retry} : {})};
+    const step: Step = {...rest, state: 'failed', elapsedMs: stepElapsed(previous, this.now()), interrupted: true,
+      ...(retry ? {retry} : {}), ...(failureReason ? {retryFailureReason: failureReason} : {})};
     this.stepsCache.set(id, step);
     try {this.store.updateMessage(id, {step});} catch {}
     return step;

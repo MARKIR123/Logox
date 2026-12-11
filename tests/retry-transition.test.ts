@@ -10,7 +10,8 @@ import {createAgent} from '../src/kernel/agent.js';
 import {EnsembleRuntime} from '../src/actors/ensemble.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
-import {ProviderError, retryDiagnostic} from '../src/providers/http.js';
+import {ProviderError} from '../src/providers/http.js';
+import {formatRetryNotice, retryDiagnostic} from '../src/runtime/retry-notice.js';
 import {Journal} from '../src/store/journal.js';
 import {Tools, toolDefinitions} from '../src/tools/index.js';
 import type {ModelTurn, Provider} from '../src/runtime/messages.js';
@@ -39,10 +40,10 @@ test('a dropped attempt ends in the same moment its retry is announced, waits as
   }};
   const diagnostics: string[] = [];
   const execute = createAgent({cwd: directory, store, tools: new Tools(directory), provider: () => provider, iterations: 0, retries: 3,
-    retryProvider: async (context, _error, diagnostic) => {
-      diagnostics.push(diagnostic ?? '');
+    retryProvider: async (context, _error, diagnostic, networkNotice) => {
+      diagnostics.push(diagnostic);
       store.system({id: randomUUID(), sessionId: context.sessionId, ownerId: context.ownerId, activityId: context.activityId, time: Date.now(),
-        text: '[Network] Connection interrupted. Retrying (1/3)...', presentation: 'timeline', kind: 'task_notice'});
+        text: formatRetryNotice(networkNotice), networkNotice, presentation: 'timeline', kind: 'task_notice'});
       return true;
     },
     requestBase: async () => ({...composeBaseSystemPrompt({cwd: directory, ownerId: 'logox', builtinPrompt: 'Test'}), tools: toolDefinitions})});
@@ -50,7 +51,7 @@ test('a dropped attempt ends in the same moment its retry is announced, waits as
   const frames: {notice: boolean; phase: string | undefined; retrySince: number | undefined; thinking: {id: string; state: string; interrupted?: boolean; elapsedMs: number}[]}[] = [];
   const stop = store.subscribe(() => {
     const snapshot = store.getSnapshot(), activity = snapshot.activities[0];
-    frames.push({notice: snapshot.messages.some(message => message.role === 'system' && /Retrying/.test(message.text)), phase: activity?.phase, retrySince: activity?.retrySince,
+    frames.push({notice: snapshot.messages.some(message => message.networkNotice?.kind === 'retry'), phase: activity?.phase, retrySince: activity?.retrySince,
       thinking: snapshot.messages.filter(message => message.kind === 'thinking' && message.step?.groupId).map(message => ({id: message.id, state: message.step!.state,
         ...(message.step!.interrupted ? {interrupted: true} : {}), elapsedMs: message.step!.elapsedMs}))});
   });
@@ -93,8 +94,7 @@ test('an interrupted attempt reads as muted history and the wait is the live sta
   const think = steps.thinking();
   clock += 194_008;
   steps.interrupted(think); steps.endGroup('failed');
-  const resume = steps.reconnecting();
-  store.activities.update('s', 'k', {detail: 'Connection interrupted. Retrying (1/3)...'});
+  const resume = steps.reconnecting({attempt: 1, max: 3});
   const rows = (view: string) => buildStageRows(store.getSnapshot(), 's', view, 120, {}, null);
   const card = rows('logox').find(row => row.messageId === 'k')!;
   assert.match(card.text.replace(/\s+/g, ' '), /Build the thing · Reconnecting \(1\/3\)/);
@@ -107,15 +107,16 @@ test('an interrupted attempt reads as muted history and the wait is the live sta
   resume();
   assert.equal(store.activities.get('s', 'k')?.phase, 'model');
   assert.equal(store.activities.get('s', 'k')?.retrySince, undefined);
+  assert.equal(store.activities.get('s', 'k')?.retry, undefined);
   const next = steps.thinking();
   assert.equal(steps.get(next).state, 'running'); assert.equal(steps.get(next).elapsedMs, 0);
   assert.notEqual(next, think);
 });
 
 test('the diagnostic line carries timings, bytes, code and where it ran, and stays public-safe', () => {
-  const line = retryDiagnostic(cut(), {provider: 'antigravity', model: 'gemini-4-neon-high', attempt: 1, retries: 3, streamed: false});
+  const line = retryDiagnostic(cut(), {provider: 'antigravity', model: 'gemini-4-neon-high', attempt: 1, max: 3}, false);
   assert.equal(line, 'Retry 1/3; antigravity/gemini-4-neon-high; phase stream; code UND_ERR_SOCKET; elapsed 194.0s; idle since progress 194.0s; idle since data 194.0s; 0 bytes received; output none before the failure; [Network] Stream interrupted: Connection closed (UND_ERR_SOCKET)');
-  assert.ok(retryDiagnostic(new ProviderError('x'.repeat(2000), true), {attempt: 2, retries: 3, streamed: true}).length <= 600);
+  assert.ok(retryDiagnostic(new ProviderError('x'.repeat(2000), true), {attempt: 2, max: 3}, true).length <= 600);
 });
 
 const send = (res: ServerResponse, delta: unknown, finish_reason: string | null = null) =>
@@ -140,9 +141,11 @@ test('a retried network failure leaves its diagnostic in the session events, not
     await app.submit('Go');
     await waitForSnapshot(app.store, snapshot => snapshot.activities.some(activity => activity.ownerId === 'logox' && ['completed', 'failed'].includes(activity.status)), 10_000);
     await app.close();
-    const events = (await app.journal.systemEvents('diag')).filter(event => /Retrying/.test(event.text));
+    const events = (await app.journal.systemEvents('diag')).filter(event => event.networkNotice?.kind === 'retry');
     assert.ok(events.length >= 1, JSON.stringify(await app.journal.systemEvents('diag')) + ' count=' + count);
     assert.match(events[0]!.diagnostic ?? '', /^Retry 1\/\d; .*elapsed \d+\.\ds; idle since progress \d+\.\ds; .*bytes received; output streamed before the failure/);
+    assert.match(events[0]!.text, /^\[Network\] Retrying \(1\/\d+\)$/);
+    assert.equal(events[0]!.networkNotice?.kind === 'retry' && events[0]!.networkNotice.attempt, 1);
     assert.ok(!events[0]!.text.includes('elapsed'), 'the notice text stays one concise line');
     assert.ok(!app.store.getSnapshot().messages.some(message => message.text.includes('idle since progress') && message.role === 'system'), 'the diagnostic is never drawn');
   } finally {await app.close().catch(() => {}); await transport.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(cwd, {recursive: true, force: true});}

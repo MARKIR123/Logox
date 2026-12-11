@@ -4,6 +4,7 @@ import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import {perf} from '../../runtime/perf.js';
 import {type Interaction, type Message, type RuntimeSnapshot, type Step} from '../../runtime/contracts.js';
 import {hiddenOutageNotices, isOutageWake} from '../../runtime/outage.js';
+import type {RetryNotice} from '../../runtime/retry-notice.js';
 import {cardGroups, type CardGroup} from '../../runtime/card-groups.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
@@ -39,7 +40,7 @@ import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
 import {extractNarration, stripNarration} from '../../runtime/narration.js';
 import {groupTimeline, type EditRun, type ToolGroup} from './tool-groups.js';
-import {draftingLabel, liveStatus, parseRetryDetail, reconnectLabel, type LiveStatus} from './live-status.js';
+import {draftingLabel, liveStatus, reconnectLabel, type LiveStatus} from './live-status.js';
 
 import {renderEditRun} from '../../tools/EditTool/UI.js';
 import {pushToolGroupCard} from './group-row.js';
@@ -196,12 +197,15 @@ interface OutageGroup {
   readonly members: readonly OutageGroupMember[];
 }
 
+type RetryNoticeMessage = Message & {readonly networkNotice: RetryNotice};
+const isRetryNotice = (message: Message): message is RetryNoticeMessage => message.role === 'system' && message.networkNotice?.kind === 'retry';
+
 interface RetryBurst {
   readonly id: string;
   readonly anchorId: string;
   readonly activityId: string;
   readonly entries: readonly ThinkingEntry[];
-  readonly notices: readonly Message[];
+  readonly notices: readonly RetryNoticeMessage[];
   readonly hasLater: boolean;
   readonly inActorCard: boolean;
 }
@@ -222,7 +226,7 @@ interface StageProjection {
   readonly pairs: ReturnType<typeof pairSendMessages>;
   /** Incoming reply messages drawn under their ask card instead of as chat blocks. */
   readonly underAsk: ReadonlySet<string>;
-  readonly retryNotices: ReadonlyMap<string, Message>;
+  readonly retryNotices: ReadonlyMap<string, RetryNoticeMessage>;
   readonly retryBurstAt: ReadonlyMap<string, RetryBurst>;
   readonly droppedPartials: ReadonlyMap<string, readonly Message[]>;
   readonly absorbedFailures: ReadonlySet<string>;
@@ -230,14 +234,12 @@ interface StageProjection {
   /** The `◌ Recovered <what> after N retries` row of each closed, successful self-heal episode, by the message of the turn that worked (`Step.recovered`). */
   readonly healRows: ReadonlyMap<string, NonNullable<Step['recovered']>>;
   readonly groupedOutages: readonly OutageGroup[];
-  readonly groupedOutageActivities: ReadonlySet<string>;
   readonly groupAt: ReadonlyMap<string, ToolGroup>;
   readonly absorbed: ReadonlySet<string>;
   readonly editRuns: ReadonlyMap<string, EditRun>;
   readonly editAbsorbed: ReadonlySet<string>;
   readonly patchedFrom?: {readonly base: StageProjection; readonly minChangedIndex: number};
 }
-const RETRY_NOTICE = /^\[Network\] (?:Connection interrupted|Service unavailable)(?: \([^)]*\))?(?:\.| ·) Retrying/i;
 /**
  * Pairs retry notices with the interrupted request attempts they announced, suppresses stale retry notices from
  * terminal or recovered activities, and marks terminal retry failures whose unified `[Network]` row replaces the
@@ -245,13 +247,12 @@ const RETRY_NOTICE = /^\[Network\] (?:Connection interrupted|Service unavailable
  */
 function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<string, RuntimeSnapshot['activities'][number]>, view: string) {
   const attempts = new Map<string, {message: Message; index: number}[]>();
-  const notices = new Map<string, {message: Message; index: number}[]>();
+  const notices = new Map<string, {message: RetryNoticeMessage; index: number}[]>();
   const lastNonRetryIndex = new Map<string, number>();
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index]!;
     if (!message.activityId) continue;
-    const isRetryNotice = message.role === 'system' && RETRY_NOTICE.test(message.text);
-    if (isRetryNotice) {
+    if (isRetryNotice(message)) {
       const list = notices.get(message.activityId) ?? [];
       list.push({message, index}); notices.set(message.activityId, list);
       continue;
@@ -264,7 +265,7 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
       list.push({message, index}); attempts.set(message.activityId, list);
     }
   }
-  const attached = new Set<string>(), retryNotices = new Map<string, Message>(), burstNoticesByAttempt = new Map<string, Message[]>(), absorbedFailures = new Set<string>();
+  const attached = new Set<string>(), retryNotices = new Map<string, RetryNoticeMessage>(), burstNoticesByAttempt = new Map<string, RetryNoticeMessage[]>(), absorbedFailures = new Set<string>();
   const activityIds = new Set([...attempts.keys(), ...notices.keys()]);
   for (const activityId of activityIds) {
     const list = attempts.get(activityId) ?? [];
@@ -272,7 +273,7 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
     const activity = activities.get(activityId);
     const interrupted = list.filter(item => item.message.step?.interrupted);
     if (interrupted.length > 0) {
-      // Attach every retry notice of this activity to the nearest interrupted attempt (handles both live 1:1 pairing and restored logs where earlier failed attempts were not persisted to the ledger).
+      // Several notices can share one recorded attempt when earlier failures produced no ledger step.
       for (const {message: notice, index: nIdx} of actNotices) {
         attached.add(notice.id);
         let owner = interrupted.findLast(item => item.index < nIdx) ?? interrupted.find(item => item.index > nIdx) ?? interrupted.at(-1)!;
@@ -290,7 +291,7 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
       const terminal = Boolean(activity && isFinished(activity.status));
       const latestWork = lastNonRetryIndex.get(activityId) ?? -1;
       for (const {message: notice, index: nIdx} of actNotices) {
-        // Successful retries (later work exists) or terminal activities never leave stale `Retrying (n/m)` notices behind.
+        // Later work and terminal activities hide stale retry notices.
         if (terminal || latestWork > nIdx) attached.add(notice.id);
       }
     }
@@ -342,7 +343,6 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   }
   // Multi-actor concurrent outage grouping in the Director view: 2+ activities retrying on the same provider share one live outage row.
   const groupedOutages: OutageGroup[] = [];
-  const groupedOutageActivities = new Set<string>();
   if (isDirector(view)) {
     const byProvider = new Map<string, OutageGroupMember[]>();
     for (const activity of sessionActivityList) {
@@ -350,15 +350,16 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       const lastDropped = attemptsByActivity.get(activity.activityId)?.findLast(m => m.step?.interrupted);
       const meta = lastDropped?.step?.retry;
       const paired = lastDropped ? retryNotices.get(lastDropped.id) : undefined;
-      const parsed = parseRetryDetail(paired?.text || activity.detail || '');
-      const waitFromDetail = /^\[Network\] Waiting for ([^·\n]+)/.exec(activity.detail)?.[1]?.trim();
-      const provider = meta?.provider?.trim() || waitFromDetail || 'provider';
+      const retry = paired?.networkNotice ?? activity.retry;
+      const counter = meta ?? retry;
+      const reason = meta?.reason || retry?.reason;
+      const provider = meta?.provider?.trim() || retry?.provider?.trim() || 'provider';
       const member: OutageGroupMember = {
         activity,
-        ...(meta?.attempt !== undefined ? {attempt: meta.attempt} : parsed.attempt !== undefined ? {attempt: parsed.attempt} : {}),
-        ...(meta?.max !== undefined ? {max: meta.max} : parsed.max !== undefined ? {max: parsed.max} : {}),
-        ...(meta?.reason ? {reason: meta.reason} : parsed.reason ? {reason: parsed.reason} : {}),
-        ...(meta?.waitMs !== undefined ? {waitSeconds: Math.max(1, Math.ceil(meta.waitMs / 1000))} : parsed.waitSeconds !== undefined ? {waitSeconds: parsed.waitSeconds} : {}),
+        ...(counter ? {attempt: counter.attempt, max: counter.max} : {}),
+        ...(reason ? {reason} : {}),
+        ...(meta?.waitMs !== undefined ? {waitSeconds: Math.max(1, Math.ceil(meta.waitMs / 1000))}
+          : retry?.waitMs !== undefined ? {waitSeconds: Math.ceil(retry.waitMs / 1000)} : {}),
       };
       const bucket = byProvider.get(provider) ?? [];
       bucket.push(member); byProvider.set(provider, bucket);
@@ -366,7 +367,6 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     for (const [provider, members] of byProvider) {
       if (members.length < 2) continue;
       groupedOutages.push({id: 'outage-group-' + provider, provider, members});
-      for (const member of members) groupedOutageActivities.add(member.activity.activityId);
     }
   }
   // Provider-outage wait lines are live state: gone once the outage ended (the ledger and events.json keep them).
@@ -486,7 +486,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
         (msg.kind === 'tool' ||
           (msg.kind === 'thinking' && !thinking.get(msg.id)?.step.interrupted) ||
           (msg.role === 'assistant' && !msg.kind && Boolean(msg.text.trim()) && activities.get(aid)?.status !== 'failed')));
-      const notices: Message[] = [];
+      const notices: RetryNoticeMessage[] = [];
       const seenNotices = new Set<string>();
       for (const entry of burst.entries) {
         for (const n of burstNoticesByAttempt.get(entry.item.id) ?? []) {
@@ -568,7 +568,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       }
     }
   }
-  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -721,7 +721,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
-  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupedOutageActivities, groupAt, absorbed, editRuns, editAbsorbed} = projection;
+  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
   const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(messages) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
   const thinkingDisplay = ui.thinkingDisplay;
@@ -800,7 +800,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const compacting = mine.find(item => item.phase === 'compacting' || item.stage === 'Compacting context');
     if (compacting) return {label: 'Compacting context'};
     const retrying = mine.find(item => item.phase === 'retry');
-    if (retrying) return {label: reconnectLabel(retrying.detail), ...(retrying.retrySince !== undefined ? {clockStart: retrying.retrySince} : {})};
+    if (retrying) return {label: reconnectLabel(retrying.retry), ...(retrying.retrySince !== undefined ? {clockStart: retrying.retrySince} : {})};
     return undefined;
   };
   /** A card's temporary state and live subtitle. `Reconnecting (n/m)` is drawn as the live part of a folded card so its clock runs; any other card names it as text. */
@@ -1169,13 +1169,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const retryBurstRow = (target: RowBuilder, burst: RetryBurst, frame?: FrameWrap, ownerId?: string) => {
     const entries = burst.entries;
     const first = entries[0]!, last = entries.at(-1)!, id = burst.id;
-    const activityId = burst.activityId;
-    const activity = activityId ? activities.get(activityId) : undefined;
-    const status = activity?.status;
-    const ended = status !== undefined && isFinished(status);
+    const activity = activities.get(burst.activityId);
+    // Live retries belong to the round header and actor card. Only a final failed burst draws a row here.
+    if (burst.hasLater || activity?.status !== 'failed') return;
     const lastNotice = retryNotices.get(last.item.id) ?? burst.notices.at(-1);
-    const isLive = !burst.hasLater && !ended && (activity?.phase === 'retry' || Boolean(lastNotice));
-    if (isLive && !frame && activityId && groupedOutageActivities.has(activityId)) return;
     const now = Date.now();
     const stepSumMs = entries.reduce((sum, entry) => sum + stepElapsed(entry.request.step, now), 0);
     const stepPlusWaitMs = entries.reduce((sum, entry, idx) =>
@@ -1194,50 +1191,29 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const endTimes: number[] = [];
       if (explicitEnd !== undefined) endTimes.push(explicitEnd);
       if (last.item.time && last.item.time > 0) endTimes.push(last.item.time);
-      if (activity?.finishedAt && activity.finishedAt > 0) endTimes.push(activity.finishedAt);
+      if (activity.finishedAt && activity.finishedAt > 0) endTimes.push(activity.finishedAt);
       const wallStart = startTimes.length ? Math.min(...startTimes) : undefined;
       const wallEnd = endTimes.length ? Math.max(...endTimes) : undefined;
       if (wallStart !== undefined && wallEnd !== undefined && wallEnd > wallStart) wallMs = wallEnd - wallStart;
     }
     const totalMs = Math.max(stepSumMs, stepPlusWaitMs, wallMs);
-    const parsed = lastNotice ? parseRetryDetail(lastNotice.text) : activity?.phase === 'retry' && activity.detail ? parseRetryDetail(activity.detail) : undefined;
-    const attemptNum = meta?.attempt ?? parsed?.attempt ?? entries.length;
-    const maxNum = meta?.max ?? parsed?.max;
-    const reason = meta?.reason ?? parsed?.reason;
-    const waitSec = meta?.waitMs !== undefined ? Math.max(1, Math.ceil(meta.waitMs / 1000)) : parsed?.waitSeconds;
+    const retry = lastNotice?.networkNotice ?? (activity.phase === 'retry' ? activity.retry : undefined);
+    const reason = meta?.reason ?? retry?.reason;
     const count = Math.max(entries.length, meta?.attempt ?? 0, burst.notices.length);
     const retryWord = count === 1 ? '1 retry' : `${count} retries`;
     const isOpen = folds[id] ?? false;
     const dur = formatDuration(totalMs);
-    const topFinalFailure = !isLive && !burst.hasLater && status === 'failed' && !frame;
-    const insideCardFailure = !isLive && !burst.hasLater && status === 'failed' && Boolean(frame);
-
-    // The live state is the header's and the card's (`Reconnecting (n/m)`), never a row; a retry that succeeded, was superseded or was stopped leaves nothing either.
-    if (isLive || (!topFinalFailure && !insideCardFailure)) return;
+    const topFinalFailure = !frame;
 
     let headerText: string;
     let titleSegments: readonly SceneSegment[];
     let finalReason = '';
     let rail = viewColor;
-    if (isLive) {
-      const counter = maxNum !== undefined ? ` (${attemptNum}/${maxNum})` : attemptNum ? ` (${attemptNum})` : '';
-      headerText = isOpen
-        ? `▾ [Network] Reconnecting${counter}`
-        : `↻ [Network] Reconnecting${counter}${reason ? ' · ' + reason : ''}${waitSec ? ` · retry in ${waitSec}s` : ''}`;
-      titleSegments = [{text: headerText, color: palette.warning, selectionKey: id + ':title', selectionOffset: 0}];
-      rail = palette.warning;
-    } else if (topFinalFailure) {
-      const detailLines = activity?.detail.split('\n').map(line => line.trim()).filter(Boolean) ?? [];
-      const firstDetail = detailLines[0]?.replace(/^\[Network\]\s*/i, '').replace(/^Failure reason:\s*/i, '').trim() ?? '';
-      // Extract stable provider/model title from step.retry metadata or the diagnostic line (`provider · model · HTTP ...`), ignoring transport codes and attempt counts.
-      const isMetaToken = (part: string) => /^(?:HTTP\b|request\s+\S+|\d+\s+attempts?$|UND_ERR_|ERR_|E[A-Z0-9_]{3,})/i.test(part);
-      const diagParts = (detailLines[1]?.split(' · ').map(part => part.trim()) ?? []).filter(part => part && !isMetaToken(part));
-      const parsedProvider = diagParts.length >= 2 ? diagParts[0] : undefined;
-      const parsedModel = diagParts.length >= 2 ? diagParts[1] : undefined;
-      const provider = meta?.provider || parsedProvider;
-      const model = meta?.model || parsedModel;
+    if (topFinalFailure) {
+      const provider = meta?.provider || retry?.provider;
+      const model = meta?.model || retry?.model;
       const stableTitle = provider && model ? `[Network] ${provider} / ${model}` : provider ? `[Network] ${provider}` : '[Network] Request failed';
-      const shortReason = (reason || firstDetail || 'Connection failed').replace(/\.$/, '');
+      const shortReason = (reason || last.request.step.retryFailureReason || 'Connection failed').replace(/\.$/, '');
       // The title row names the request; the reason lives only in the `⎿ Error` corner under it.
       finalReason = `${shortReason} after ${retryWord}`;
       headerText = `${isOpen ? '▾' : '▮'} ${stableTitle} · ${dur}`;
@@ -1258,14 +1234,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       railColor: rail, ...(frame ? {parentFrame: frame} : {}), titleSegments,
       ...(topFinalFailure ? {afterHeader: (inner: FrameWrap) => {
         // The failure reason is drawn once, as the corner under the title row; the request's diagnostics line expands from it.
-        const detailLines = activity?.detail.split('\n').map(line => line.trim()).filter(Boolean) ?? [];
+        const detailLines = activity.detail.split('\n').map(line => line.trim()).filter(Boolean);
         pushCornerFault(target, {id, fault: {label: 'Error', tone: 'error', lines: [finalReason, ...detailLines.slice(1)]}, expanded: open(faultFoldId(id)), bodyExpanded: open(faultFoldId(id) + '-more'), frame: inner});
       }} : {}),
       renderBody(inner) {
         if (entries.length === 1 && burst.notices.length > 0 && count > 1) {
           burst.notices.forEach((notice, index) => {
-            const p = parseRetryDetail(notice.text);
-            const r = p.reason ?? reason ?? 'connection interrupted';
+            const r = notice.networkNotice.reason ?? reason ?? 'connection interrupted';
             target.pushProse(`${id}-n-${index}`, `${index + 1}. ${r}`, rail, 'body', inner, undefined, palette.muted);
           });
           const finalEntry = entries[0]!;
@@ -1276,8 +1251,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           entries.forEach((entry, index) => {
             const m = entry.request.step.retry;
             const paired = retryNotices.get(entry.item.id);
-            const p = paired ? parseRetryDetail(paired.text) : undefined;
-            const r = m?.reason ?? p?.reason ?? 'connection interrupted';
+            const r = m?.reason ?? paired?.networkNotice.reason ?? 'connection interrupted';
             const attemptDur = formatDuration(stepElapsed(entry.request.step, now));
             target.pushProse(`${id}-a-${index}`, `${index + 1}. ${attemptDur} · ${r}`, rail, 'body', inner, undefined, palette.muted);
             const partials = droppedPartials.get(entry.item.id);

@@ -67,7 +67,7 @@ export class RuntimeStore {
     }
   }
 
-  message(sessionId: string, ownerId: string, role: Message['role'], text: string, origin: Pick<Message, 'activityId' | 'source' | 'kind' | 'time' | 'inputKind' | 'step' | 'notice'> = {}): string {
+  message(sessionId: string, ownerId: string, role: Message['role'], text: string, origin: Pick<Message, 'activityId' | 'source' | 'kind' | 'time' | 'inputKind' | 'step' | 'notice' | 'networkNotice'> = {}): string {
     this.applyPendingAppends();
     const id = randomUUID();
     this.messageIndex.set(id, this.messages.length);
@@ -75,14 +75,15 @@ export class RuntimeStore {
     this.publish();
     return id;
   }
-  system(event: Pick<SystemEvent, 'id' | 'sessionId' | 'ownerId' | 'text' | 'time' | 'activityId' | 'presentation' | 'title'> &
+  system(event: Pick<SystemEvent, 'id' | 'sessionId' | 'ownerId' | 'text' | 'time' | 'activityId' | 'presentation' | 'title' | 'networkNotice'> &
     Partial<Pick<SystemEvent, 'kind'>>, replay = false): void {
     this.applyPendingAppends();
     if (this.messageIndex.has(event.id)) return;
     const {id, sessionId, ownerId, text, time, activityId, presentation, title} = event;
     const entry = immutable({id, sessionId, ownerId, text, time, role: 'system' as const, systemReplay: replay,
       ...(activityId ? {activityId} : {}), ...(presentation !== undefined ? {systemPresentation: presentation} : {}),
-      ...(title !== undefined ? {systemTitle: title} : {}), ...(event.kind !== undefined ? {systemEventKind: event.kind} : {})});
+      ...(title !== undefined ? {systemTitle: title} : {}), ...(event.kind !== undefined ? {systemEventKind: event.kind} : {}),
+      ...(event.networkNotice ? {networkNotice: event.networkNotice} : {})});
     const lastTime = this.messages.at(-1)?.time ?? -Infinity;
     this.messages.push(entry);
     if ((entry.time ?? 0) < lastTime) {

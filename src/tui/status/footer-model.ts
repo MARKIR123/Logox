@@ -85,7 +85,7 @@ export function footerNoteSegments({hoveredPill, activePills, jobs, snapshot, ge
     const stage = pill.state === 'question' ? 'Awaiting your answer' : pill.state === 'approval' ? 'Awaiting approval' + (asked?.kind === 'permission' ? ' · ' + asked.tool : '')
       : pill.state === 'queued' ? (activity?.stage.startsWith('Waiting on ') ? activity.stage : 'Queued')
       : pill.state === 'failed' ? (activity?.detail.split('\n')[0]?.replace(/^Failure reason: /, '').trim() || 'Failed')
-      : activity?.phase === 'retry' ? reconnectLabel(activity.detail)
+      : activity?.phase === 'retry' ? reconnectLabel(activity.retry)
       : liveStatusLine(liveStatus(own)) ?? activity?.stage ?? 'Working';
     const first = own.find(message => message.time !== undefined)?.time;
     const reading = getStatus?.(pill.ownerId), percent = reading ? usedPercent(reading) : undefined;

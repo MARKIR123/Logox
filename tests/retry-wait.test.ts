@@ -14,6 +14,7 @@ import {Tools, toolDefinitions} from '../src/tools/index.js';
 import type {ModelTurn, Provider} from '../src/runtime/messages.js';
 import {waitForSnapshot} from './runtime-fixture.js';
 import {synopsisBlock} from '../src/context/synopsis.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
 
 const temporary = (retryAfterMs?: number, status = 503) =>
   new ProviderError('Model service temporarily unavailable', true, 'temporary', {status, ...(retryAfterMs !== undefined ? {retryAfterMs} : {})});
@@ -58,7 +59,7 @@ test('a stated wait lasts at least that long, with small jitter, and the normal 
   assert.equal(retryDelay(new Error('plain'), 2).ms, 2000);
 });
 
-async function loop(failures: readonly ProviderError[], retries = 3) {
+async function loop(failures: readonly Error[], retries = 3) {
   const directory = await mkdtemp(join(tmpdir(), 'logox-retry-wait-'));
   const store = new RuntimeStore();
   const sent: number[] = [];
@@ -100,6 +101,17 @@ test('without a hint the notice and the schedule are unchanged', {timeout: 15_00
     await f.task.done;
     const gap = f.sent[1]! - f.sent[0]!;
     assert.ok(gap >= 450 && gap < 1400, 'about the 500 ms first backoff: ' + gap);
+  } finally {await f.close();}
+});
+
+test('a non-provider error after a retry keeps its cause in the final retry row', {timeout: 15_000}, async () => {
+  const f = await loop([temporary(), new Error('Failure reason: Local model session closed.')]);
+  try {
+    await f.task.done;
+    const snapshot = f.store.getSnapshot();
+    assert.equal(snapshot.messages.findLast(message => message.step?.interrupted)?.step?.retryFailureReason, 'Local model session closed.');
+    const rows = buildStageRows(snapshot, 's', 'logox', 120, {}, null);
+    assert.match(rows.map(row => row.text.trim()).join('\n'), /⎿ Error · Local model session closed after/);
   } finally {await f.close();}
 });
 

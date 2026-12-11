@@ -244,8 +244,7 @@ test('concurrent outages of multiple actors on the same provider produce one gro
     clock += 1000;
     steps.interrupted(tid, {attempt, max: 5, reason: 'HTTP 503 service unavailable', waitMs, provider: 'antigravity'});
     steps.endGroup('failed');
-    steps.reconnecting();
-    store.activities.update('s', aid, {detail: `[Network] Service unavailable (HTTP 503) · Retrying in ${waitMs / 1000}s (${attempt}/5)`});
+    steps.reconnecting({attempt, max: 5, waitMs, reason: 'Service unavailable (HTTP 503)', provider: 'antigravity'});
   }
 
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null);

@@ -9,7 +9,8 @@ import {isFinished, isOpen, isUnfinished, isUnsuccessful, isWorking} from './run
 import {mailboxItems, type MailboxSource} from './runtime/mailbox.js';
 import {DIRECTOR_ID, isDirector} from './runtime/director-id.js';
 import {InputRejected} from './runtime/input-rejected.js';
-import {isOutageWake, OUTAGE_ENDED_TEXT} from './runtime/outage.js';
+import {isOutageWake} from './runtime/outage.js';
+import {formatOutageNotice, formatRetryNotice} from './runtime/retry-notice.js';
 import type {ResourceOptions} from './resources/manager.js';
 import type {ExtensionApproval} from './extensions/mcp.js';
 import {ProjectExtensions, observeTasks, observeExtra} from './extensions/runtime.js';
@@ -222,9 +223,12 @@ export async function createSessionApplication(options: SessionApplicationOption
     notice: text => notice(text, 'task_notice', DIRECTOR_ID),
     ...(options.outageDelaysMs ? {outageDelaysMs: options.outageDelaysMs} : {}),
     // The wait is process state: status line only, never a timeline row.
-    outageNotice: text => notice(text, 'task_notice', DIRECTOR_ID, undefined, {presentation: 'status'}),
+    outageNotice: (text, _first, networkNotice) => notice(text, 'task_notice', DIRECTOR_ID, undefined, {presentation: 'status', networkNotice}),
     // A live-only marker (never persisted): the timeline hides the wait notices before it, and a replayed session hides them all.
-    outageEnded: () => systems.emit(OUTAGE_ENDED_TEXT, 'task_notice', DIRECTOR_ID, undefined, false, {presentation: 'silent'}),
+    outageEnded: () => {
+      const networkNotice = {kind: 'outage_ended'} as const;
+      systems.emit(formatOutageNotice(networkNotice), 'task_notice', DIRECTOR_ID, undefined, false, {presentation: 'silent', networkNotice});
+    },
     requireIdle: () => requireIdle(),
     enqueue: (owner, prompt, source, origin) => ensemble.dispatch(owner, prompt, source, origin),
     getActiveTask: (owner) => ensemble.getActiveTask(owner),
@@ -361,11 +365,11 @@ export async function createSessionApplication(options: SessionApplicationOption
     iterations: config.kernel.max_iterations, retries: config.kernel.max_retries, readonlyConcurrency: config.permissions.readonly_concurrency,
     ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
     supportsVision: () => true,
-    retryProvider: async (context, error, diagnostic, attempt, maxRetries) => {
+    retryProvider: async (context, _error, diagnostic, networkNotice) => {
       // In-loop retries are bounded by `kernel.max_retries` (stream drops and HTTP 429/5xx alike); `actorServices.recovery` budgets task-level handoffs only.
       // The wait is process state: the activity's `Reconnecting (n/m)` (kernel `report`) is its only trace until the request works or the retries run out.
       // The diagnostic is kept on a silent event (`events.json`) for audit; it is never a row.
-      if (diagnostic) notice(`[Network] Retrying (${attempt ?? '?'}/${maxRetries ?? config.kernel.max_retries})`, 'task_notice', context.ownerId, context.activityId, {presentation: 'silent', diagnostic});
+      notice(formatRetryNotice(networkNotice, 'audit'), 'task_notice', context.ownerId, context.activityId, {presentation: 'silent', diagnostic, networkNotice});
       return true;
     },
     recoverExecution: (context, kind) => actorServices.recovery.execution(budgetKey(context.rootActivityId ?? context.activityId, context.planNode), kind, context.ownerId),

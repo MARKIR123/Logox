@@ -7,6 +7,7 @@ import {normalizeMessages, type ModelMessage, type ModelRequest, type Provider, 
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import {buildToolExposure, extractDiscoveredToolNames, retainDiscoveryPairs, planToolCatalog, resolveExposureProtocol} from '../tools/discovery.js';
 import type {ProviderError} from '../providers/http.js';
+import type {RetryNotice} from '../runtime/retry-notice.js';
 import {Tools, type ToolResult} from '../tools/tools.js';
 import {ToolRegistry} from '../tools/registry.js';
 import type {ToolRegistration, ResolvedTool} from '../tools/catalog.js';
@@ -64,7 +65,7 @@ export interface AgentOptions {
   retries: number;
   /** Only headless runners supply a callback for stopping an unattended tool loop. */
   onRepeatLimit?(reason: string): void;
-  retryProvider?(context: Parameters<ActorExecutor<string>>[1], error: ProviderError, diagnostic?: string, attempt?: number, maxRetries?: number): Promise<boolean>;
+  retryProvider?(context: Parameters<ActorExecutor<string>>[1], error: ProviderError, diagnostic: string, retry: RetryNotice): Promise<boolean>;
   recoverExecution?(context: Parameters<ActorExecutor<string>>[1], kind: ExecutionRecoveryKind): Promise<'retry' | 'handoff' | 'stop'>;
   executionProgress?(context: Parameters<ActorExecutor<string>>[1], fingerprint: string): Promise<boolean>;
   contextUpdated?(context: Parameters<ActorExecutor<string>>[1], update: RuntimeContextMessage): void;

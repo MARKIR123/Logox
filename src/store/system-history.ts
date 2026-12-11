@@ -16,12 +16,13 @@ export class SystemHistory {
     this.store.batch(() => {for (const event of events) this.store.system(event, true);});
   }
   emit(text: string, kind: SystemEvent['kind'] = 'command_result', ownerId = DIRECTOR_ID, activityId?: string, persist = true,
-    options?: {presentation?: SystemPresentation; title?: string; diagnostic?: string}): void {
+    options?: {presentation?: SystemPresentation; title?: string; diagnostic?: string; networkNotice?: NonNullable<SystemEvent['networkNotice']>}): void {
     const event: SystemEvent = {version: 1, id: randomUUID(), sessionId: this.sessionId, ownerId, kind, text,
       time: Date.now(), ...(activityId ? {activityId} : {}),
       ...(options?.presentation !== undefined ? {presentation: options.presentation} : {}),
       ...(options?.title !== undefined ? {title: options.title} : {}),
-      ...(options?.diagnostic ? {diagnostic: options.diagnostic} : {})};
+      ...(options?.diagnostic ? {diagnostic: options.diagnostic} : {}),
+      ...(options?.networkNotice ? {networkNotice: options.networkNotice} : {})};
     this.store.system(event);
     if (!persist) return;
     this.pending.push(event);

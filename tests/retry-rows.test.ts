@@ -1,3 +1,4 @@
+import {formatRetryNotice, type RetryNotice} from '../src/runtime/retry-notice.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -23,7 +24,7 @@ import {loadConfig} from '../src/config/config.js';
 import {Tools, toolDefinitions} from '../src/tools/index.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 
-const NOTICE = (n: number) => `[Network] Connection interrupted. Retrying (${n}/3)...`;
+const retryNotice = (attempt: number): RetryNotice => ({kind: 'retry', attempt, max: 3});
 type Where = 'actor' | 'director';
 
 /** One owner whose request attempts drop: an actor card (seen from the Director and from its own window) or the Director's own round. */
@@ -38,7 +39,8 @@ function fixture(where: Where) {
   }
   let clock = 1_000_000;
   const steps = new Steps(store, {sessionId: 's', activityId, ownerId}, () => clock);
-  const notice = (n: number) => store.system({id: randomUUID(), sessionId: 's', ownerId, activityId, time: Date.now(), text: NOTICE(n), presentation: 'timeline', kind: 'task_notice'});
+  const notice = (attempt: number, text: string) => store.system({id: randomUUID(), sessionId: 's', ownerId, activityId,
+    time: Date.now(), text, networkNotice: retryNotice(attempt), presentation: 'timeline', kind: 'task_notice'});
   const rows = (view: string) => buildStageRows(store.getSnapshot(), 's', view, 140, where === 'actor' ? {k: true} : {}, null);
   const views = where === 'actor' ? ['logox', 'techne'] : ['logox'];
   return {store, steps, notice, rows, views, activityId, advance: (ms: number) => {clock += ms;}, now: () => clock};
@@ -49,7 +51,7 @@ function drop(f: ReturnType<typeof fixture>, ms: number, n: number) {
   const id = f.steps.thinking(); f.store.appendMessage(id, 'reasoning ' + n);
   f.advance(ms);
   f.steps.interrupted(id); f.steps.endGroup('failed');
-  return f.steps.reconnecting();
+  return f.steps.reconnecting({attempt: n, max: 3});
 }
 
 for (const where of ['actor', 'director'] as const) {
@@ -77,7 +79,7 @@ for (const where of ['actor', 'director'] as const) {
       assert.equal(rows[live]!.animation!.step!.runningSince, f.now() - 116_600, 'the live clock started with attempt 2');
     }
     // (b2) a second drop is still no row.
-    f.steps.interrupted(second); f.steps.endGroup('failed'); f.steps.reconnecting();
+    f.steps.interrupted(second); f.steps.endGroup('failed'); f.steps.reconnecting({attempt: 2, max: 3});
     const text = lines(f.rows('logox'));
     assert.equal(text.filter(line => line.includes('[Network]')).length, 0, text.join('\n'));
   });
@@ -106,6 +108,21 @@ for (const where of ['actor', 'director'] as const) {
   });
 }
 
+test('the timeline uses retry facts when the notice and activity text use different wording', () => {
+  const f = fixture('director');
+  const resume = drop(f, 250, 1);
+  f.store.activities.update('s', f.activityId, {detail: 'Retry scheduled (99/99)'});
+  f.notice(1, 'The provider will be contacted again.');
+  const plain = formatRetryNotice({attempt: 9, max: 9, reason: 'Service unavailable'});
+  f.store.message('s', 'logox', 'system', plain, {activityId: f.activityId});
+  const text = lines(f.rows('logox')).join('\n');
+
+  assert.match(text, /Reconnecting \(1\/3\)/);
+  assert.doesNotMatch(text, /99\/99|The provider will be contacted again/);
+  assert.match(text, /Retrying \(9\/9\)/, 'a notice without retry metadata stays a plain notice');
+  resume();
+});
+
 test('attempts the connection dropped never reach the model request', () => {
   const messages: ModelMessage[] = [{role: 'user', text: 'Go'}, {role: 'assistant', text: 'partial output of a dropped attempt', reasoning: 'secret', contextExcluded: true}, {role: 'user', text: 'Continue'}];
   const projected = normalizeMessages(messages);
@@ -124,9 +141,9 @@ test('a streamed partial reply of a dropped attempt is kept for the UI but is ab
   }};
   let retried = 0;
   const execute = createAgent({cwd: directory, store, tools: new Tools(directory), provider: () => provider, iterations: 0, retries: 1,
-    retryProvider: async (context) => {
+    retryProvider: async (context, _error, _diagnostic, networkNotice) => {
       retried++;
-      store.system({id: randomUUID(), sessionId: context.sessionId, ownerId: context.ownerId, activityId: context.activityId, time: Date.now(), text: NOTICE(1), presentation: 'timeline', kind: 'task_notice'});
+      store.system({id: randomUUID(), sessionId: context.sessionId, ownerId: context.ownerId, activityId: context.activityId, time: Date.now(), text: formatRetryNotice(networkNotice), networkNotice, presentation: 'timeline', kind: 'task_notice'});
       return true;
     },
     requestBase: async () => ({...composeBaseSystemPrompt({cwd: directory, ownerId: 'logox', builtinPrompt: 'Test'}), tools: toolDefinitions})});
@@ -209,15 +226,20 @@ test('restore matches live for retry count, wall time, superseded failures, and 
     await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'd1', role: 'assistant', text: 'Working on it.', message: {role: 'assistant', text: 'Working on it.', reasoning: 'thinking'}, step: {title: 'Thinking', groupId: 'g1', state: 'completed', elapsedMs: 1200}, time: t0 + 1500});
     await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'd1', role: 'assistant', text: '', message: {role: 'assistant', text: ''}, step: {title: 'Thinking', groupId: 'g2', state: 'failed', interrupted: true, elapsedMs: 300, retry: {attempt: 4, max: 3, reason: 'HTTP 503 service unavailable', provider: 'workbuddy', model: 'deepseek-v4'}}, time: t0 + 7000});
     await journal.checkpoint('rs', {activityId: 'd1', ownerId: 'logox', rootActivityId: 'd1', inputKind: 'human', source: 'direct', prompt: 'Ship it.', status: 'failed', time: t0, stopReason: 'error', error: 'Model service temporarily unavailable\nworkbuddy · deepseek-v4 · HTTP 503 · 4 attempts'});
-    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'logox', activityId: 'd1', time: t0 + 2000, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (1/3)', presentation: 'timeline'});
-    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'logox', activityId: 'd1', time: t0 + 3000, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (2/3)', presentation: 'timeline'});
-    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'logox', activityId: 'd1', time: t0 + 4500, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (3/3)', presentation: 'timeline'});
+    const systemRetry = (ownerId: string, activityId: string, attempt: number, time: number) => {
+      const networkNotice = {...retryNotice(attempt), reason: 'Service unavailable (HTTP 503)'};
+      return journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId, activityId, time, kind: 'task_notice',
+        text: formatRetryNotice(networkNotice), networkNotice, presentation: 'timeline'});
+    };
+    await systemRetry('logox', 'd1', 1, t0 + 2000);
+    await systemRetry('logox', 'd1', 2, t0 + 3000);
+    await systemRetry('logox', 'd1', 3, t0 + 4500);
     await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'logox', activityId: 'd1', time: t0 + 7100, kind: 'model_error', text: 'Execution failed: Model service temporarily unavailable', presentation: 'timeline'});
 
     // Actor activity k1: had 2 retries that SUCCEEDED (so no interrupted step in ledger, only retry notices in events.json).
     await journal.append({version: 1, sessionId: 'rs', ownerId: 'kalon', activityId: 'k1', role: 'user', text: 'Draw it.', inputKind: 'director', source: 'logox', time: t0 + 1000});
-    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'kalon', activityId: 'k1', time: t0 + 1200, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (1/3)', presentation: 'timeline'});
-    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: 'rs', ownerId: 'kalon', activityId: 'k1', time: t0 + 1800, kind: 'task_notice', text: '[Network] Service unavailable (HTTP 503) · Retrying (2/3)', presentation: 'timeline'});
+    await systemRetry('kalon', 'k1', 1, t0 + 1200);
+    await systemRetry('kalon', 'k1', 2, t0 + 1800);
     await journal.append({version: 1, sessionId: 'rs', ownerId: 'kalon', activityId: 'k1', role: 'assistant', text: 'Finished drawing.', message: {role: 'assistant', text: 'Finished drawing.'}, step: {title: 'Thinking', groupId: 'kg1', state: 'completed', elapsedMs: 1100}, time: t0 + 3000});
     await journal.checkpoint('rs', {activityId: 'k1', ownerId: 'kalon', rootActivityId: 'd1', parentActivityId: 'd1', inputKind: 'director', source: 'logox', prompt: 'Draw it.', status: 'completed', time: t0 + 1000, stopReason: 'completed'});
 

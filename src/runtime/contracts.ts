@@ -3,6 +3,7 @@ import {effortSchema} from '../config/model-preferences.js';
 import {toolCallSchema} from './messages.js';
 import {inputKindSchema, type InputKind, type RuntimeNotice} from './provenance.js';
 import type {SystemEvent, SystemPresentation} from './system-events.js';
+import {retryInfoSchema, type NetworkNotice} from './retry-notice.js';
 import {stopReasonSchema, storedStopSchema} from './stop-reason.js';
 
 const id = z.string().trim().min(1);
@@ -81,6 +82,7 @@ export const activitySchema = z.strictObject({
   phase: z.enum(['model', 'text', 'tool', 'approval', 'question', 'retry', 'compacting', 'finalizing']).optional(),
   /** Wall-clock start (ms) of the reconnect wait while `phase` is `retry`; the card clock of `Reconnecting (n/m)`. Cleared with the phase. */
   retrySince: z.number().optional(),
+  retry: retryInfoSchema.optional(),
   summary: roundSummarySchema.optional(),
   progress: taskProgressSchema.optional(),
   taskModel: taskModelSchema.optional(),
@@ -174,6 +176,7 @@ export interface Message {
   readonly systemEventKind?: SystemEvent['kind'];
   readonly systemTitle?: string;
   readonly systemReplay?: boolean;
+  readonly networkNotice?: NetworkNotice;
   /** Partial reply streamed by a dropped retry attempt; folded into that attempt's retry row in the timeline. */
   readonly droppedByAttempt?: string;
 }
@@ -228,9 +231,10 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   /** A request attempt the connection dropped on and the loop is retrying: it ended `failed`, its row folds into the live retry row. */
   interrupted: z.boolean().optional(),
   /** Structured retry metadata attached to an interrupted attempt (live countdown, reason, provider, discarded partial reply size, wall-clock bounds). */
-  retry: z.strictObject({attempt: z.number().int().positive(), max: z.number().int().nonnegative(), reason: z.string(),
-    waitMs: z.number().nonnegative().optional(), provider: z.string().optional(), model: z.string().optional(), partialChars: z.number().int().nonnegative().optional(),
+  retry: retryInfoSchema.required({reason: true}).extend({partialChars: z.number().int().nonnegative().optional(),
     startedAt: z.number().optional(), endedAt: z.number().optional()}).optional(),
+  /** Terminal cause after retries when the last error has no provider retry metadata. */
+  retryFailureReason: z.string().optional(),
   /** The `auto` approval model decided this call (`src/permissions/guard.ts`); rule decisions and the human's answers leave it unset. Drawn as a `⎿ Auto-approved · <reason>` row under the tool row. */
   auto: z.strictObject({decision: z.enum(['approved', 'denied']), reason: z.string().max(1000)}).optional(),
   stage: stepStageSchema.optional(), disposition: z.enum(['denied', 'error', 'skipped', 'timeout']).optional(),

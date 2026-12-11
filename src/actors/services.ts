@@ -8,6 +8,7 @@ import type {ActorContext, TaskHandle, TaskOrigin, TaskResult} from './ensemble.
 import {ActorRecovery, budgetKey, faultKey, modelUnavailable} from './recovery.js';
 import {formatFailureDetail, isProviderOutage, ProviderError} from '../providers/http.js';
 import {OutageBackoff} from './outage.js';
+import type {OutageWaitNotice} from '../runtime/retry-notice.js';
 import type {ActorCatalog} from './catalog.js';
 import {ActorManagement} from './management.js';
 import {craftConfirmPage, craftDecision} from '../tools/orchestration/CraftActorTool/confirm.js';
@@ -112,7 +113,7 @@ export interface ActorServicesOptions {
   modelPool?: ModelPool;
   notice?(text: string): void;
   /** One line per outage backoff step; `first` is true for the first step of an outage (shown in the timeline, later steps only flash). */
-  outageNotice?(text: string, first: boolean): void;
+  outageNotice?(text: string, first: boolean, info: OutageWaitNotice): void;
   /** The outage wait is over (recovered, a person wrote, or the Director was stopped): the host hides the wait notices it showed. */
   outageEnded?(): void;
   /** Test hook: replaces the 30 s, 2 min, 5 min wake delays used while a provider is down. */
@@ -193,7 +194,7 @@ export class ActorServices {
       const wake = () => {try {this.wakeDirector();} catch {options.notice?.('Coordination wake-up failed; pending reports remain saved.');}};
       // A wake-up that is still winding down must finish first, or its late bookkeeping would swallow this one.
       if (this.wakeTask) void this.wakeTask.done.then(wake, wake); else wake();
-    }, (text, first) => options.outageNotice?.(text, first), options.outageDelaysMs, () => options.outageEnded?.());
+    }, (text, first, info) => options.outageNotice?.(text, first, info), options.outageDelaysMs, () => options.outageEnded?.());
   }
   /** What the actor's definition is now: its profile text and bound model. Stored on the work it starts, compared when that work is resumed. */
   private fingerprintOf(ownerId: string): string | undefined {

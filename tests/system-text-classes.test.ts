@@ -1,3 +1,4 @@
+import {formatOutageNotice, type OutageWaitNotice} from '../src/runtime/retry-notice.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, realpath, rm} from 'node:fs/promises';
@@ -59,7 +60,9 @@ test('runtime notices are one dim row each: tag labels, red failures, and none o
 
 test('an outage wait is a status line, never a timeline row', () => {
   const {store, finish} = round();
-  store.system({id: 'w1', sessionId: 's', ownerId: 'logox', text: '[Network] Waiting for acme · retry in 30s', time: T0 + 2000, presentation: 'status', kind: 'task_notice'});
+  const networkNotice: OutageWaitNotice = {kind: 'outage_wait', provider: 'acme', waitMs: 30_000};
+  store.system({id: 'w1', sessionId: 's', ownerId: 'logox', text: formatOutageNotice(networkNotice), networkNotice,
+    time: T0 + 2000, presentation: 'status', kind: 'task_notice'});
   finish();
   assert.ok(!lines(buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null)).join('\n').includes('Waiting for acme'));
 });

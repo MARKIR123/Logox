@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {networkNoticeSchema} from './retry-notice.js';
 
 export const systemPresentationSchema = z.enum(['timeline', 'status', 'panel', 'silent', 'welcome']);
 export type SystemPresentation = z.infer<typeof systemPresentationSchema>;
@@ -8,6 +9,7 @@ export const systemEventSchema = z.strictObject({version: z.literal(1), id: z.st
   kind: z.enum(['command_result', 'command_error', 'model_error', 'environment_change', 'task_notice']),
   text: z.string(), activityId: z.string().optional(),
   presentation: systemPresentationSchema.optional(), title: z.string().optional(),
+  networkNotice: networkNoticeSchema.optional(),
   /** Machine facts for later diagnosis (a retried network failure's timings and byte counts). Kept in `events.json`, never drawn, never sent to a model. */
   diagnostic: z.string().max(600).optional()});
 export type SystemEvent = z.infer<typeof systemEventSchema>;

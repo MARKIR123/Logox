@@ -47,7 +47,7 @@ export class Activities {
   purge(sessionId: string, activityId: string): boolean {
     return this.records.delete(activityKey(sessionId, activityId));
   }
-  update(sessionId: string, activityId: string, patch: Partial<Pick<Activity, 'status' | 'stage' | 'detail' | 'title' | 'summary' | 'taskModel' | 'stopReason' | 'diagnostic' | 'fingerprint' | 'phase' | 'retrySince' | 'progress' | 'createdAt' | 'startedAt' | 'finishedAt' | 'after'>>): Activity {
+  update(sessionId: string, activityId: string, patch: Partial<Pick<Activity, 'status' | 'stage' | 'detail' | 'title' | 'summary' | 'taskModel' | 'stopReason' | 'diagnostic' | 'fingerprint' | 'phase' | 'retrySince' | 'retry' | 'progress' | 'createdAt' | 'startedAt' | 'finishedAt' | 'after'>>): Activity {
     const key = activityKey(sessionId, activityId);
     const current = this.records.get(key);
     if (!current) throw new Error('Activity not found');

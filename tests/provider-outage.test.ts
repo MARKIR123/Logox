@@ -12,7 +12,8 @@ import {createProvider, formatFailureDetail, isProviderInterruption, isProviderO
 import {ProviderRegistry} from '../src/providers/registry.js';
 import {Resources} from '../src/resources/manager.js';
 import {RuntimeStore} from '../src/runtime/store.js';
-import {isOutageWake, OUTAGE_ENDED_TEXT} from '../src/runtime/outage.js';
+import {isOutageWake} from '../src/runtime/outage.js';
+import {formatOutageNotice, type OutageWaitNotice} from '../src/runtime/retry-notice.js';
 import {Journal} from '../src/store/journal.js';
 import {loadConfig} from '../src/config/config.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
@@ -96,11 +97,14 @@ test('OutageBackoff waits 30 s, 2 min, then 5 min repeatedly, and reset or close
 
 test('outage wait notices leave the timeline once the outage ends and never show in a replayed session', () => {
   const store = new RuntimeStore();
-  const wait = (id: string, replay = false) => store.system({id, sessionId: 's', ownerId: 'logox', text: '[Network] Waiting for antigravity · retry in 30s', time: Date.now(), presentation: 'timeline', kind: 'task_notice'}, replay);
+  const networkNotice: OutageWaitNotice = {kind: 'outage_wait', provider: 'antigravity', waitMs: 30_000};
+  const wait = (id: string, replay = false) => store.system({id, sessionId: 's', ownerId: 'logox',
+    text: formatOutageNotice(networkNotice), networkNotice, time: Date.now(), presentation: 'timeline', kind: 'task_notice'}, replay);
   const rows = () => buildStageRows(store.getSnapshot(), 's', 'logox', 99, {}, null).map(row => row.text).join('\n');
   wait('00000000-0000-4000-8000-000000000001');
   assert.match(rows(), /Waiting for antigravity/, 'live while waiting');
-  store.system({id: '00000000-0000-4000-8000-000000000003', sessionId: 's', ownerId: 'logox', text: OUTAGE_ENDED_TEXT, time: Date.now() + 1, presentation: 'silent', kind: 'task_notice'});
+  const ended = {kind: 'outage_ended'} as const;
+  store.system({id: '00000000-0000-4000-8000-000000000003', sessionId: 's', ownerId: 'logox', text: formatOutageNotice(ended), networkNotice: ended, time: Date.now() + 1, presentation: 'silent', kind: 'task_notice'});
   assert.ok(!/Waiting for/.test(rows()) && !rows().includes('Outage wait ended'), 'hidden once recovered');
   wait('00000000-0000-4000-8000-000000000002', true);
   assert.ok(!/Waiting for/.test(rows()), 'a replayed wait notice is never drawn');

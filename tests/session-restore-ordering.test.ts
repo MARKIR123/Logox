@@ -1,3 +1,4 @@
+import {formatRetryNotice, type RetryNotice} from '../src/runtime/retry-notice.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, realpath, rm} from 'node:fs/promises';
@@ -202,7 +203,8 @@ test('multi-round session restore interleaves actor events.json notices cleanly 
     await journal.checkpoint(sessionId, {activityId: 'dir-1', ownerId: 'logox', prompt: 'Round 1 prompt', source: 'logox', status: 'completed', time: 1000, rootActivityId: 'dir-1', inputKind: 'human', stopReason: 'completed'});
     await journal.checkpoint(sessionId, {activityId: 'dir-2', ownerId: 'logox', prompt: 'Round 2 prompt', source: 'logox', status: 'completed', time: 5000, rootActivityId: 'dir-2', inputKind: 'human', stopReason: 'completed'});
     await journal.checkpoint(sessionId, {activityId: 'kalon-2', ownerId: 'kalon', prompt: 'Design visual pass', source: 'logox', status: 'completed', time: 6000, parentActivityId: 'dir-2', rootActivityId: 'dir-2', taskTitle: 'Visual polish pass', inputKind: 'director', stopReason: 'completed'});
-    await journal.appendSystem({version: 1, id: '22222222-2222-4222-8222-222222222222', sessionId, ownerId: 'kalon', time: 6500, kind: 'task_notice', text: '[Network] Connection interrupted. Retrying (1/5)...', activityId: 'kalon-2', presentation: 'timeline'});
+    const networkNotice: RetryNotice = {kind: 'retry', attempt: 1, max: 5, reason: 'Connection interrupted'};
+    await journal.appendSystem({version: 1, id: '22222222-2222-4222-8222-222222222222', sessionId, ownerId: 'kalon', time: 6500, kind: 'task_notice', text: formatRetryNotice(networkNotice), networkNotice, activityId: 'kalon-2', presentation: 'timeline'});
 
     await journal.append({version: 1, sessionId, time: 1050, ownerId: 'logox', role: 'user', activityId: 'dir-1', source: 'logox', inputKind: 'human', text: 'Round 1 prompt', message: {role: 'user', text: 'Round 1 prompt'}});
     await journal.append({version: 1, sessionId, time: 2000, ownerId: 'logox', role: 'assistant', activityId: 'dir-1', text: 'Round 1 answer.', message: {role: 'assistant', text: 'Round 1 answer.'}});
