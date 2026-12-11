@@ -22,7 +22,7 @@ import type {Delegation} from '../../runtime/delegations.js';
 import {AUTOMA_OWNER, type DerivedPlan} from '../../runtime/plan.js';
 import {taskGraph, type TaskGraph} from '../../runtime/task-graph.js';
 import type {PlanBoard} from '../../store/plans.js';
-import {actModel, programme} from '../../runtime/team-acts.js';
+import {actModel, programme, type ActModel} from '../../runtime/team-acts.js';
 import {teamMembers, type TeamEvent} from '../../runtime/team-events.js';
 import type {CommandSurfaces, SidebarMode} from '../../commands/surfaces.js';
 import {basename} from 'node:path';
@@ -74,6 +74,8 @@ export interface TeamSidebarInput {
 
 export const CHIP_HINT = 'Team stage · click or Ctrl+B shows it';
 const shallow = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, index) => value === b[index]);
+/** The one key of the team layout cache: everything `buildTeamLayout` reads, compared by `shallow`. The layout memo deps spread it too. */
+const teamLayoutKey = (events: readonly TeamEvent[], acts: ActModel, width: number, filter: string | undefined, ownersKey: string): readonly unknown[] => [events, acts, width, filter, ownersKey];
 /** Everything the sidebar shows of a graph: equal signatures keep the same graph object. */
 const signature = (graph: TaskGraph) => JSON.stringify([graph.planned, graph.plan.id, graph.plan.title, graph.plan.status, graph.plan.nodes, [...graph.delegationOf], [...graph.synthetic]]);
 
@@ -184,12 +186,12 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   // The layout: built once per change of the events, the acts, the width, the member filter and who is who.
   const label = useMemo(() => teamLabeler(ownerLabel), [roles]);
   const teamOwnersKey = useMemo(() => [...teamMembers(events), 'automa'].map(id => id + label(id).symbol + label(id).name).join('|'), [events, label]);
-  const teamCache = useRef<{events: readonly TeamEvent[]; acts: typeof acts; width: number; filter: string | undefined; ownersKey: string; layout: TeamLayout} | undefined>(undefined);
+  const teamCache = useRef<{key: readonly unknown[]; layout: TeamLayout} | undefined>(undefined);
   const layoutNow = (filter = teamViewRef.current.filter): TeamLayout => {
-    const wanted = teamWidth(panelWidth), cached = teamCache.current;
-    if (cached && cached.events === events && cached.acts === acts && cached.width === wanted && cached.filter === filter && cached.ownersKey === teamOwnersKey) return cached.layout;
+    const wanted = teamWidth(panelWidth), cached = teamCache.current, key = teamLayoutKey(events, acts, wanted, filter, teamOwnersKey);
+    if (cached && shallow(cached.key, key)) return cached.layout;
     const layout = buildTeamLayout(events, {width: wanted, filter, label, acts});
-    teamCache.current = {events, acts, width: wanted, filter, ownersKey: teamOwnersKey, layout};
+    teamCache.current = {key, layout};
     return layout;
   };
   const teamLayoutFor = (): TeamLayout | undefined => panelVisible ? layoutNow() : undefined;
@@ -331,7 +333,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   const content = panelWidth - CONTENT_X;
   const nameOf = (id: string) => rolesRef.current[id]?.name ?? id;
   const planActs = useMemo(() => panelVisible && tabs.active === 'plan' ? programme(acts) : [], [panelVisible, tabs.active, acts]);
-  const planStageAct = useMemo(() => panelVisible && tabs.active === 'plan' ? currentAct(layoutNow(), teamView) : -1, [panelVisible, tabs.active, acts, teamView, panelWidth, teamOwnersKey]);
+  const planStageAct = useMemo(() => panelVisible && tabs.active === 'plan' ? currentAct(layoutNow(), teamView) : -1, [panelVisible, tabs.active, teamView, ...teamLayoutKey(events, acts, teamWidth(panelWidth), teamView.filter, teamOwnersKey)]);
   const changesData = useMemo(() => panelVisible && tabs.active === 'changes' ? input.changes() : [], [panelVisible, tabs.active, revision, sessionId]);
   const usageData = useMemo(() => panelVisible && tabs.active === 'usage' ? input.usage() : [], [panelVisible, tabs.active, revision, sessionId, roles]);
   const page = useMemo((): ListModel | undefined => {
