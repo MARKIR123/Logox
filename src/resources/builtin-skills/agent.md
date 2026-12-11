@@ -28,6 +28,7 @@ skills/
 │       └── text-polishing.md       # Narrative tone, storytelling rhythm & copy polish
 ├── techne/                         # Techne engineering standards & structural patterns
 │   ├── engineering/
+│   │   ├── root-cause-debugging.md # Red-capable loop first, ranked hypotheses, fix at the source
 │   │   ├── tdd-workflow.md         # Red-green-refactor strict test-driven development
 │   │   └── defensive-coding.md     # Boundary unwinding, error handling & zero-leakage
 │   └── patterns/
