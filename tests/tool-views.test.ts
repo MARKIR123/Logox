@@ -19,7 +19,7 @@ test('Read: right-aligned faint line numbers, light syntax colour, `lines A–B 
     const result = ['8: const v7 = 7;', '9: // note', '10: const s = "x";', '(Remaining lines omitted)'].join('\n');
     const {id, rows} = toolFixture('Read', {file_path: file, offset: 8, limit: 3}, result);
     const all = rows();
-    assert.match(rowText(all.find(row => row.messageId === id)!), /· lines 8–10 of 40\s*$/);
+    assert.match(rowText(all.find(row => row.messageId === id)!), /· lines 8–10 of 40(?: ▾)?\s*$/);
     const ten = all.find(row => /^10 {2}const s/.test(row.text))!;
     assert.ok(ten, 'numbers right-aligned to the widest: ' + all.map(row => row.text).join('|'));
     assert.equal(ten.segments!.find(segment => segment.text.startsWith('10'))!.color, faintColor());
@@ -33,7 +33,7 @@ test('Read: right-aligned faint line numbers, light syntax colour, `lines A–B 
 
 test('Read: a whole file reads `N lines`; the tokenizer colours numbers and carries block comments', () => {
   const {id, rows} = toolFixture('Read', {file_path: 'x.py'}, numbered(1, 3));
-  assert.match(rowText(rows().find(row => row.messageId === id)!), /· 3 lines\s*$/);
+  assert.match(rowText(rows().find(row => row.messageId === id)!), /· 3 lines(?: ▾)?\s*$/);
   assert.equal(languageOf('a.tsx'), 'c');
   const first = highlightLine('/* start 42', 'c');
   assert.equal(first.inBlock, true);
@@ -59,7 +59,7 @@ test('Read: an image row carries its size in the summary (detail rows: plan-tool
     const {id, rows} = toolFixture('Read', {file_path: file}, `[Image file: ${file}, size: 86016 bytes, format: image/png. Visual content presented to model.]`);
     const all = rows();
     const header = all.find(row => row.messageId === id)!;
-    assert.match(rowText(header), /^[▮▾] Read\(.*p\.png\) · image · 1280 × 720 · 84\.0 KB/);
+    assert.match(rowText(header), /^▮ Read\(.*p\.png\) · image · 1280 × 720 · 84\.0 KB/);
     assert.ok(header.action, 'the image row can be opened');
   } finally {rmSync(dir, {recursive: true, force: true});}
 });
@@ -69,7 +69,7 @@ test('Edit: numbered hunks separated by a faint ⋯ row, `+N −M`, and `… N m
   const after = body.map((row, i) => [0, 14, 29].includes(i) ? row + ' changed' : row);
   const {id, rows} = toolFixture('Edit', {file_path: 'virtual/never-on-disk.ts', old_string: body.join('\n'), new_string: after.join('\n')}, 'Updated virtual/never-on-disk.ts');
   const all = rows();
-  assert.match(rowText(all.find(row => row.messageId === id)!), /Edit\(virtual\/never-on-disk\.ts\) · added 3 · removed 3\s*$/);
+  assert.match(rowText(all.find(row => row.messageId === id)!), /Edit\(virtual\/never-on-disk\.ts\) · added 3 · removed 3(?: ▾)?\s*$/);
   const removed = all.find(row => row.text.includes('− ') && row.text.includes('row 0'))!;
   assert.match(removed.text, /^ {2}1 − row 0$/);
   assert.equal(removed.bg, palette.diffRemovedBg);
@@ -87,24 +87,24 @@ test('Write: a new file shows its head like Read with `new file · N lines`; an 
   recordWrite('/p/brand-assets.mjs', content, null);
   const fresh = toolFixture('Write', {file_path: '/p/brand-assets.mjs', content}, 'Updated /p/brand-assets.mjs');
   const all = fresh.rows();
-  assert.match(rowText(all.find(row => row.messageId === fresh.id)!), /· new file · 20 lines\s*$/);
+  assert.match(rowText(all.find(row => row.messageId === fresh.id)!), /· new file · 20 lines(?: ▾)?\s*$/);
   assert.ok(all.some(row => /^ 1 {2}export const n0 = 0;$/.test(row.text)));
   assert.ok(all.some(row => row.text === '… 8 more lines'));
   const next = content.replace('n3 = 3', 'n3 = 33');
   recordWrite('/p/over.mjs', next, Buffer.from(content));
   const over = toolFixture('Write', {file_path: '/p/over.mjs', content: next}, 'Updated /p/over.mjs');
   const diff = over.rows();
-  assert.match(rowText(diff.find(row => row.messageId === over.id)!), /· added 1 · removed 1\s*$/);
+  assert.match(rowText(diff.find(row => row.messageId === over.id)!), /· added 1 · removed 1(?: ▾)?\s*$/);
   assert.ok(diff.some(row => row.text.includes('− export const n3 = 3;')) && diff.some(row => row.text.includes('+ export const n3 = 33;')));
   const unknown = toolFixture('Write', {file_path: '/p/unknown.txt', content: 'a\nb'}, 'Updated /p/unknown.txt');
-  assert.match(rowText(unknown.rows().find(row => row.messageId === unknown.id)!), /· 2 lines\s*$/);
+  assert.match(rowText(unknown.rows().find(row => row.messageId === unknown.id)!), /· 2 lines(?: ▾)?\s*$/);
 });
 
 test('Grep: hits grouped by file with a faint count, matches highlighted bold in the warm colour, `N matches in M files`', () => {
   const result = ['src/a.ts:8: export const EMBLEM_PIXELS = 1;', 'src/a.ts:9: export const EMBLEM_WORDMARK = 2;', 'tests/b.ts:12: assert.equal(EMBLEM_PIXELS.length, 26);'].join('\n');
   const {id, rows} = toolFixture('Grep', {pattern: 'EMBLEM_\\w+', output_mode: 'content'}, result);
   const all = rows();
-  assert.match(rowText(all.find(row => row.messageId === id)!), /· 3 matches in 2 files\s*$/);
+  assert.match(rowText(all.find(row => row.messageId === id)!), /· 3 matches in 2 files(?: ▾)?\s*$/);
   const group = all.find(row => row.text === 'src/a.ts  2')!;
   assert.ok(group, 'file header with count: ' + all.map(row => row.text).join('|'));
   assert.equal(group.segments!.find(segment => segment.text === 'a.ts')!.color, palette.path);
@@ -118,17 +118,17 @@ test('Grep: hits grouped by file with a faint count, matches highlighted bold in
 
 test('Grep: files-only and count modes list files sensibly', () => {
   const files = toolFixture('Grep', {pattern: 'x'}, 'src/a.ts\nsrc/b.ts');
-  assert.match(rowText(files.rows().find(row => row.messageId === files.id)!), /· 2 files\s*$/);
+  assert.match(rowText(files.rows().find(row => row.messageId === files.id)!), /· 2 files(?: ▾)?\s*$/);
   const count = toolFixture('Grep', {pattern: 'x', output_mode: 'count'}, 'src/a.ts:4\nsrc/b.ts:3');
   const all = count.rows();
-  assert.match(rowText(all.find(row => row.messageId === count.id)!), /· 7 matches in 2 files\s*$/);
+  assert.match(rowText(all.find(row => row.messageId === count.id)!), /· 7 matches in 2 files(?: ▾)?\s*$/);
   assert.ok(all.some(row => row.text === 'src/a.ts  4'));
 });
 
 test('Glob: directory part faint, file name in the path colour, `N files`', () => {
   const {id, rows} = toolFixture('Glob', {pattern: 'assets/*.svg'}, 'assets/banner.svg\nlogo.svg');
   const all = rows();
-  assert.match(rowText(all.find(row => row.messageId === id)!), /· 2 files\s*$/);
+  assert.match(rowText(all.find(row => row.messageId === id)!), /· 2 files(?: ▾)?\s*$/);
   const row = all.find(item => item.text === 'assets/banner.svg')!;
   assert.equal(row.segments!.find(segment => segment.text === 'assets/')!.color, faintColor());
   assert.equal(row.segments!.find(segment => segment.text === 'banner.svg')!.color, palette.path);

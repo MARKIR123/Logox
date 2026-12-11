@@ -32,7 +32,7 @@ test('MCP titles read `mcp · server › tool`, for the generic tool and for dir
 test('MCP card body: aligned key/value arguments, then the rendered result, with the shared empty state', () => {
   const {rows} = render(invoke('find_records', {query: 'hello', limit: 5, filter: {a: 1, b: [1, 2]}}), '# Results\n\n- **first**\n- second', {open: true});
   const lines = rows.map(row => (row.displayText ?? row.text).trimEnd());
-  assert.match(lines[0]!, /^▾ mcp · inventory › find_records\s*$/);
+  assert.match(lines[0]!, /^▮ mcp · inventory › find_records ▾\s*$/);
   assert.match(lines[1]!, /^ {2}query {3}hello$/);
   assert.match(lines[2]!, /^ {2}limit {3}5$/);
   assert.match(lines[3]!, /^ {2}filter {2}\{"a":1,"b":\[1,2\]\}$/);

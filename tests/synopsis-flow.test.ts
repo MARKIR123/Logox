@@ -63,7 +63,7 @@ test('a reply that is only the status line and a synopsis keeps the line as its 
     assert.equal(record?.memory?.title, 'Wheel alignment');
     assert.equal(record?.summary.report, 'Checked the wheel alignment');
     const rows = buildStageRows(app.store.getSnapshot(), 's', 'logox', 90, {}, null).map(row => row.text).join('\n');
-    assert.ok(rows.includes('Checked the wheel alignment') && rows.includes('▸ Synopsis · Wheel alignment') && !rows.includes('<synopsis'));
+    assert.ok(rows.includes('Checked the wheel alignment') && rows.includes('Synopsis · Wheel alignment') && !rows.includes('<synopsis'));
   } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
 });
 
@@ -129,11 +129,11 @@ test('a follow-up that repeats the answer shows only its synopsis, before and af
     assert.ok((await readFile(app.journal.path('s', 'techne'), 'utf8')).includes('PRIVATE_REPAIR_TEXT'), 'the ledger keeps the follow-up as written');
     const rows = () => ['logox', 'techne'].map(view => buildStageRows(app.store.getSnapshot(), 's', view, 90, {[first.activityId]: true}, null).map(row => row.text).join('\n'));
     for (const text of rows()) assert.ok(!text.includes('PRIVATE_REPAIR_TEXT') && !text.includes('PRIVATE_SUMMARY') && !text.includes('<synopsis'));
-    assert.ok(rows()[1]!.includes('Normal answer') && rows()[1]!.includes('▸ Synopsis · Folded title'));
+    assert.ok(rows()[1]!.includes('Normal answer') && rows()[1]!.includes('Synopsis · Folded title'));
     await app.close(); app = await production(options);
     assert.equal(seen.length, 2, 'a restart requests no model');
     for (const text of rows()) assert.ok(!text.includes('PRIVATE_REPAIR_TEXT') && !text.includes('PRIVATE_SUMMARY'));
-    assert.ok(rows()[1]!.includes('▸ Synopsis · Folded title'), 'the restored follow-up synopsis still folds under the answer');
+    assert.ok(rows()[1]!.includes('Synopsis · Folded title'), 'the restored follow-up synopsis still folds under the answer');
     await app.ensemble.dispatch('techne', 'Continue', 'direct', {inputKind: 'human'}).done;
     const history = JSON.stringify(seen[2]!.messages);
     assert.ok(history.includes('T1|Folded title|PRIVATE_SUMMARY|'), 'the closed round is its index line: the synopsis is the memory'); assert.ok(!history.includes('PRIVATE_REPAIR_TEXT') && !history.includes('<synopsis') && !history.includes('Round closure'));
@@ -172,10 +172,10 @@ test('the timeline folds a synopsis under the reply and opens it on demand', () 
   const text = (folds: Record<string, boolean>) => buildStageRows(store.getSnapshot(), 's', 'logox', 100, folds, null).map(row => row.text).join('\n');
   const folded = text({});
   assert.ok(folded.includes('The wheels now sit on the ground line'));
-  assert.match(folded, /▸ Synopsis · Wheel alignment/);
+  assert.match(folded, /Synopsis · Wheel alignment/);
   assert.ok(!folded.includes('<synopsis') && !folded.includes('verified 4 phases'), 'folded: neither the tag nor the summary shows');
   const opened = text({[synopsisFoldId(id)]: true});
-  assert.match(opened, /▾ Synopsis · Wheel alignment/);
+  assert.match(opened, /Synopsis · Wheel alignment.* ▾/);
   assert.ok(opened.includes('verified 4 phases') && !opened.includes('<synopsis'));
   // While the block streams in, the reply shows only its answer.
   store.updateMessage(id, {text: ANSWER + '\n\n<synop'});

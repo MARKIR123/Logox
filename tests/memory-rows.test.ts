@@ -34,7 +34,7 @@ test('a recall is one folded dim row; a click opens it to the file names and aga
   const {store, id} = recallStore(['/h/.logox/memory/alpha.md', '/h/.logox/memory/beta.md']);
   const folded = buildStageRows(store.getSnapshot(), sid, 'logox', 100, {}, null);
   assert.equal(recallRows(folded).length, 1);
-  assert.match(recallRows(folded)[0]!, /^\s*◌ Recalled 2 memories ▸/);
+  assert.match(recallRows(folded)[0]!, /^\s*◌ Recalled 2 memories\s*$/);
   const row = folded.find(item => item.text.includes('Recalled 2 memories'))!;
   assert.equal(row.action?.kind, 'toggle_fold');
   assert.equal(row.action?.foldId, id);
@@ -51,7 +51,7 @@ test('a recall is one folded dim row; a click opens it to the file names and aga
 
 test('a single recall reads Recalled 1 memory', () => {
   const {store} = recallStore(['/h/.logox/memory/only.md']);
-  assert.match(recallRows(buildStageRows(store.getSnapshot(), sid, 'logox', 100, {}, null))[0]!, /Recalled 1 memory ▸/);
+  assert.match(recallRows(buildStageRows(store.getSnapshot(), sid, 'logox', 100, {}, null))[0]!, /Recalled 1 memory\s*$/);
 });
 
 let counter = 0;
@@ -84,13 +84,13 @@ test('memory calls read as memory work in the group summary; other calls keep th
   assert.equal(group.counts.search, 1);
   assert.equal(summarizeGroup(group), 'searched 1 · read 1 file · recalled 2 memories · wrote 1 memory · searched memories');
   const row = toolGroupRow(group, {id: group.id, open: false, width: 200, verbs: {search: ['Scouting/Scouted'], read: ['Examining/Examined']}});
-  assert.equal(row.titleSegments[0]!.text, '▸ Scouted 1 pattern · Examined 1 file · Recalled 2 memories · Wrote 1 memory · Searched memories');
+  assert.equal(row.titleSegments[0]!.text, 'Scouted 1 pattern · Examined 1 file · Recalled 2 memories · Wrote 1 memory · Searched memories');
 });
 
 test('a running group uses present tense; a memory-only group needs no other calls', () => {
   const group = groupOf([tool('Read', {file_path: MEM + 'a.md'}, 'running'), tool('Edit', {file_path: MEM + 'a.md', old_string: 'a', new_string: 'b'}), tool('Glob', {pattern: '*.md', path: MEM})]);
   assert.equal(group.running, true);
   const row = toolGroupRow(group, {id: group.id, open: false, width: 200});
-  assert.equal(row.titleSegments[0]!.text, '▸ Recalling 1 memory · Writing 1 memory · Searching memories');
+  assert.equal(row.titleSegments[0]!.text, 'Recalling 1 memory · Writing 1 memory · Searching memories');
   assert.equal(groupOf([tool('Read', {file_path: MEM + 'a.md'}), tool('Read', {file_path: MEM + 'a.md'})]).memory?.recalled, 1, 'one file read twice is one memory');
 });

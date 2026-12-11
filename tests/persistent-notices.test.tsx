@@ -163,14 +163,15 @@ test('a part with an action runs it: a command, a result page, a jump to a card 
   } finally {await f.close();}
 });
 
-test('hovering a part or the `×` recolours it, the `×` in the error colour', {timeout: 15000}, async () => {
+test('hovering a part or the `×` gives it the one hover look: the window colour and bold', {timeout: 15000}, async () => {
   const pending = noticeRow({top: {id: 'r', kind: 'read', sessionId: 's', at: 1, tone: 'info', parts: [{text: 'Done'}, {text: 'recap', action: {kind: 'command', name: 'anamnesis'}}]}, total: 1, width: 60, hoverColor: '#123456'});
   const hot = noticeRow({top: {id: 'r', kind: 'read', sessionId: 's', at: 1, tone: 'info', parts: [{text: 'Done'}, {text: 'recap', action: {kind: 'command', name: 'anamnesis'}}]}, total: 1, width: 60, hoverColor: '#123456', hovered: 'part:1'});
   const cross = noticeRow({top: {id: 'r', kind: 'read', sessionId: 's', at: 1, tone: 'info', parts: [{text: 'Done'}]}, total: 1, width: 60, hoverColor: '#123456', hovered: 'dismiss'});
   assert.notEqual(pending.segments.find(s => s.text === 'recap')!.color, '#123456');
   assert.equal(hot.segments.find(s => s.text === 'recap')!.color, '#123456');
-  const {palette} = await import('../src/tui/appearance/theme.js');
-  assert.equal(cross.segments.find(s => s.text === '×')!.color, palette.error);
+  const mark = cross.segments.find(s => s.text === '×')!;
+  assert.equal(mark.color, '#123456'); assert.equal(mark.bold, true); assert.ok(!mark.underline);
+  assert.equal(hot.segments.find(s => s.text === 'recap')!.bold, true);
 });
 
 test('the +N badge opens the Notices page: pending first, keyboard and mouse run the same commands', {timeout: 30000}, async () => {

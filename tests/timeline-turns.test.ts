@@ -135,7 +135,7 @@ test('an open tool card tints with its surface owner color and indents its body 
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {[id]: true}, null);
   const head = rows.find(row => row.messageId === id)!;
   assert.equal(head.bg, expandedTint(palette.accent));
-  assert.match(head.text, /^▾ Write\(a\.txt\)/);
+  assert.match(head.text, /^▮ Write\(a\.txt\)/);
   const body = rows.find(row => row.text === '1  hi')!; // the rendered view of what was written, not the raw result text
   assert.equal(body.bg, head.bg);
   assert.equal(body.gutterCols, head.gutterCols + 2, 'body is indented two columns under the title');

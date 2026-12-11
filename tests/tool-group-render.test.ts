@@ -32,9 +32,9 @@ function fixture(owner = 'logox') {
   return {store, call, think, rows, groupId};
 }
 const text = (row: SceneRow) => row.displayText ?? row.text;
-const GROUP = /[▸▾] [A-Z][\w' -]* \d+ (?:patterns?|files?|directory|directories|page actions?|commands?)/;
-/** A stage-titled group header: `▸ <intent> · <Verb> N <noun>`. */
-const TITLED = (intent: string) => new RegExp('[▸▾] ' + intent + ' · [A-Z][\\w\' -]* \\d+ (?:patterns?|files?|directory|directories|page actions?|commands?)');
+const GROUP = /[A-Z][\w' -]* \d+ (?:patterns?|files?|directory|directories|page actions?|commands?)/;
+/** A stage-titled group header: `<intent> · <Verb> N <noun>`. */
+const TITLED = (intent: string) => new RegExp('' + intent + ' · [A-Z][\\w\' -]* \\d+ (?:patterns?|files?|directory|directories|page actions?|commands?)');
 const header = (rows: readonly SceneRow[]) => rows.find(row => GROUP.test(text(row)))!;
 
 function standard(f: ReturnType<typeof fixture>) {
@@ -46,7 +46,7 @@ test('group header has no tool icon and keeps the single-tool icon elsewhere', (
   const f = fixture(); standard(f);
   f.call('Edit', {file_path: 'G:/p/a.ts', old_string: 'a', new_string: 'b'});
   const rows = f.rows(100);
-  assert.match(text(header(rows)), /^\s*▸ [A-Z][\w' -]* 1 pattern · [A-Z][\w' -]* 2 files · [A-Z][\w' -]* 1 directory/);
+  assert.match(text(header(rows)), /^\s*[A-Z][\w' -]* 1 pattern · [A-Z][\w' -]* 2 files · [A-Z][\w' -]* 1 directory/);
   assert.ok(!text(header(rows)).includes('▮'));
   assert.ok(!text(header(f.rows(100, {[f.groupId()]: true}))).includes('▮'));
   assert.ok(rows.some(row => /▮ Edit/i.test(text(row))), 'non-collapsible tools keep their icon');
@@ -64,8 +64,8 @@ test('a running actor does not split the Director tool run; only its card does',
     f.call('Glob', {pattern});
   }
   const rows = f.rows(120).map(text);
-  assert.equal(rows.filter(row => /[▸▾] [A-Z][\w' -]* 2 patterns/.test(row)).length, 1, 'calls before the card stay one group');
-  assert.equal(rows.filter(row => /[▸▾] [A-Z][\w' -]* 3 patterns/.test(row)).length, 1, 'calls after the card fold across the actor messages');
+  assert.equal(rows.filter(row => /[A-Z][\w' -]* 2 patterns/.test(row)).length, 1, 'calls before the card stay one group');
+  assert.equal(rows.filter(row => /[A-Z][\w' -]* 3 patterns/.test(row)).length, 1, 'calls after the card fold across the actor messages');
   assert.ok(!rows.some(row => /▮ Glob/.test(row)), rows.join('\n'));
   const card = rows.findIndex(row => /Techne · Rig/.test(row));
   assert.ok(card > rows.findIndex(row => / 2 patterns/.test(row)) && card < rows.findIndex(row => / 3 patterns/.test(row)), 'the card sits between the two groups');
@@ -98,7 +98,7 @@ test('Task-from card draws no icon and its whole title row hovers', () => {
   const rows = f.rows(100, {a: true});
   const row = rows.find(r => /Task from/.test(text(r)))!;
   assert.ok(!text(row).includes('▮'));
-  assert.match(text(row), /▸ Task from/);
+  assert.match(text(row), /Task from/);
   const end = row.gutterCols + stringWidth(row.text.trimEnd());
   assert.equal(hoveredCardAt(row, end - 1), 'a-goal');
   assert.equal(actionAt(row, end - 1)?.kind, 'toggle_fold');
@@ -166,7 +166,7 @@ test('a status line is a heading above the group and never enters a group title;
 test('without a status line the group falls back to its verb list', () => {
   const f = fixture(); standard(f);
   const lines = f.rows(100).map(text);
-  assert.ok(lines.some(l => /^\s*[▸▾] [A-Z][\w' -]* 1 pattern/.test(l)), lines.join(' | '));
+  assert.ok(lines.some(l => /^\s*[A-Z][\w' -]* 1 pattern/.test(l)), lines.join(' | '));
 });
 
 test('a status line before a single call keeps that call a normal row below the heading', () => {
@@ -187,7 +187,7 @@ test('a status line between calls ends the group before it and heads the next on
   f.call('Read', {file_path: 'G:/p/c.ts'});
   const lines = f.rows(100).filter(row => !row.railGlyph).map(text);
   assert.equal(lines.filter(l => GROUP.test(l)).length, 1, 'Read a+b fold, the lone Read c stays a row: ' + lines.join(' | '));
-  assert.ok(lines.some(l => /[▸▾] [A-Z][\w' -]* 2 files/.test(l)), lines.join(' | '));
+  assert.ok(lines.some(l => /[A-Z][\w' -]* 2 files/.test(l)), lines.join(' | '));
   const at = (p: string) => lines.findIndex(l => l.trim() === p);
   assert.ok(at('First look') >= 0 && at('Then another file') > at('First look'), 'both headings drawn in order: ' + lines.join(' | '));
   assert.ok(lines.findIndex(l => /▮ Read.*c\.ts/.test(l)) > at('Then another file'), 'the lone call sits under its heading');
@@ -218,7 +218,7 @@ test('shell command names are not group targets', () => {
 test('actor card groups with the role verb', () => {
   const f = fixture('kalon'); standard(f);
   const shipped: ActorStyles = Object.fromEntries(builtinActors.map(actor => [actor.id, actor]));
-  assert.match(text(header(f.rows(100, {a: true}, null, shipped))), /▸ (?:Sought|Gleaned|Combed|Foraged|Hunted) 1 pattern · .* 2 files/);
+  assert.match(text(header(f.rows(100, {a: true}, null, shipped))), /(?:Sought|Gleaned|Combed|Foraged|Hunted) 1 pattern · .* 2 files/);
 });
 
 test('running tool rows linger at least 700ms and finish out cleanly', () => {
@@ -245,10 +245,10 @@ test('group header uses the actor pool, no role verb and no target list', () => 
   const f = fixture(); standard(f);
   const group = {id: 'x-group', running: false, elapsedMs: 2400, messages: [], targets: ['pelican.html'], counts: {search: 2, read: 3, command: 1}} as unknown as ToolGroup;
   const row = toolGroupRow(group, {id: 'x-group', open: false, width: 80, verbs: {search: ['Scouting/Scouted'], read: ['Examining/Examined'], run: ['Testing/Tested']}});
-  assert.equal(row.titleSegments[0]!.text, '▸ Scouted 2 patterns · Examined 3 files · Tested 1 command');
+  assert.equal(row.titleSegments[0]!.text, 'Scouted 2 patterns · Examined 3 files · Tested 1 command');
   assert.equal(row.status, '2s');
   const narrow = toolGroupRow(group, {id: 'x-group', open: false, width: 40, verbs: {search: ['Scouting/Scouted'], read: ['Examining/Examined']}});
-  assert.match(narrow.titleSegments[0]!.text, /^▸ Scouted 2 patterns · …$/);
+  assert.match(narrow.titleSegments[0]!.text, /^Scouted 2 patterns · …$/);
   assert.ok(!/pelican|Inspect|Probe/.test(text(header(f.rows(100)))));
 });
 
@@ -256,9 +256,9 @@ test('too-narrow headers drop list then browse first and mark the loss with one 
   const group = {id: 'x-group', running: false, elapsedMs: 2400, messages: [], counts: {search: 1, read: 1, list: 1, browse: 1, command: 1}} as unknown as ToolGroup;
   const verbs = {search: ['Scouting/Scouted'], read: ['Examining/Examined'], list: ['Mapping/Mapped'], browse: ['Viewing/Viewed'], run: ['Testing/Tested']};
   const at = (width: number) => toolGroupRow(group, {id: 'x-group', open: false, width, verbs});
-  assert.equal(at(200).titleSegments[0]!.text, '▸ Scouted 1 pattern · Examined 1 file · Mapped 1 directory · Viewed 1 page action · Tested 1 command');
+  assert.equal(at(200).titleSegments[0]!.text, 'Scouted 1 pattern · Examined 1 file · Mapped 1 directory · Viewed 1 page action · Tested 1 command');
   const three = at(76);
-  assert.equal(three.titleSegments[0]!.text, '▸ Scouted 1 pattern · Examined 1 file · Tested 1 command · …');
+  assert.equal(three.titleSegments[0]!.text, 'Scouted 1 pattern · Examined 1 file · Tested 1 command · …');
   assert.equal(three.status, '2s');
   assert.ok(!/Mapped|Viewed/.test(three.titleSegments[0]!.text));
 });

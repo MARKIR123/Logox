@@ -70,7 +70,7 @@ test('live and restored notices draw the same dim row, never a peer block, expan
 
       const folded = {live: buildStageRows(live.getSnapshot(), sid, 'logox', 100, {}, null), restored: buildStageRows(restored, sid, 'logox', 100, {}, null)};
       assert.deepEqual(noticeRows(folded.live), noticeRows(folded.restored), 'live and restored draw identically');
-      assert.match(noticeRows(folded.live)[0]!, /^\s*◌ Prosoche · Techne 12m on "Fix the parser" · 14 calls · 2 files ▸/);
+      assert.match(noticeRows(folded.live)[0]!, /^\s*◌ Prosoche · Techne 12m on "Fix the parser" · 14 calls · 2 files\s*$/);
       assert.equal(noticeRows(folded.live).length, 1, 'one row while folded');
       assert.equal(texts(folded.live).some(text => /^\W*Techne\W*$/.test(text)), false, 'no peer header naming the checked actor');
       const row = folded.live.find(item => item.text.includes('◌'))!;

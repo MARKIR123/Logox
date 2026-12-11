@@ -1,3 +1,4 @@
+import {FOLD_MARK_COLS} from '../src/tui/timeline/fold-mark.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import stringWidth from 'string-width';
@@ -34,13 +35,13 @@ const swarm = (): AutomaSwarm => ({name: 'drone swarm', jobs: [
   {title: 'Check lock release', state: 'failed', elapsedMs: 900, calls: [], receipt: 'Could not open the lock file.'},
   {title: 'Count the exports', state: 'queued', elapsedMs: 0, calls: []},
 ]});
-const HEADER = /[▸▾] (?:Drone swarm|Atelier hands|Runners|Work crew|Other)/;
+const HEADER = /(?:Drone swarm|Atelier hands|Runners|Work crew|Other)/;
 const header = (rows: readonly SceneRow[]) => rows.find(row => HEADER.test(text(row)))!;
 
 test('running header names the swarm, counts jobs and returns, and failures', () => {
   const rows = fixture(swarm()).rows();
   const row = header(rows);
-  assert.match(text(row), /^\s*▸ Drone swarm · 4 drones · 2 returned · 1 failed · \d+s\s*$/);
+  assert.match(text(row), /^\s*Drone swarm · 4 drones · 2 returned · 1 failed · \d+s\s*$/);
   assert.ok(!text(row).includes('▮'), 'expandable header has no icon');
   const separators = row.segments!.filter(s => s.text.trim() === '·');
   assert.ok(separators.length >= 4);
@@ -54,7 +55,7 @@ test('finished header is muted, fully counted, and noun follows the swarm name',
   const done = swarm();
   const finished: AutomaSwarm = {name: 'work crew', jobs: done.jobs.slice(1, 2)};
   const row = header(fixture(finished, {finish: true}).rows());
-  assert.match(text(row), /▸ Work crew · 1 member · 1 returned · \d+s/);
+  assert.match(text(row), /Work crew · 1 member · 1 returned · \d+s/);
   const title = row.segments!.find(s => s.selectionKey?.endsWith(':title') && s.text.includes('Work'));
   assert.equal(title?.color, palette.muted, 'finished header is muted');
   for (const [name, noun] of [['atelier hands', 'hands'], ['runners', 'runners'], ['other', 'jobs']] as const) {
@@ -96,11 +97,11 @@ test('expanded swarm shows no └ rows and nests one card per job', () => {
   const f = fixture(swarm());
   const lines = f.rows({[f.id]: true}).map(text);
   assert.ok(!lines.some(l => /└/.test(l)));
-  assert.match(lines.find(l => HEADER.test(l))!, /▾ Drone swarm/);
-  assert.ok(lines.some(l => /▸ Trace resume path in delivery-queue · running · \d/.test(l)));
-  assert.ok(lines.some(l => /▸ Map the retry handlers · done · 4s/.test(l)));
-  assert.ok(lines.some(l => /▸ Check lock release · failed\s*$/.test(l)));
-  assert.ok(lines.some(l => /▸ Count the exports · queued/.test(l)));
+  assert.match(lines.find(l => HEADER.test(l))!, /Drone swarm.* ▾\s*$/);
+  assert.ok(lines.some(l => /Trace resume path in delivery-queue · running · \d/.test(l)));
+  assert.ok(lines.some(l => /Map the retry handlers · done · 4s/.test(l)));
+  assert.ok(lines.some(l => /Check lock release · failed\s*$/.test(l)));
+  assert.ok(lines.some(l => /Count the exports · queued/.test(l)));
   assert.ok(!lines.some(l => /http\.ts|Three handlers/.test(l)), 'collapsed jobs hide calls and receipt');
 });
 
@@ -110,11 +111,11 @@ test('expanding a job shows its calls and receipt, keyed by message id and job i
   const rows = f.rows({[f.id]: true, [jobId]: true});
   const lines = rows.map(text);
   const at = (re: RegExp) => lines.findIndex(l => re.test(l));
-  assert.ok(at(/▾ Map the retry handlers · done/) >= 0);
-  assert.ok(at(/▾ Map the retry/) < at(/✓ Grep retry/) && at(/✓ Grep retry/) < at(/✗ Read http\.ts/) && at(/✗ Read http\.ts/) < at(/Three handlers found/));
+  assert.ok(at(/Map the retry handlers · done.* ▾\s*$/) >= 0);
+  assert.ok(at(/Map the retry.* ▾\s*$/) < at(/✓ Grep retry/) && at(/✓ Grep retry/) < at(/✗ Read http\.ts/) && at(/✗ Read http\.ts/) < at(/Three handlers found/));
   assert.equal(lines.filter(l => /Could not open the lock file/.test(l)).length, 1, 'other jobs stay folded; a failed one shows its reason once, in its corner');
   assert.ok(lines.some(l => /⎿ Error · Could not open the lock file/.test(l)));
-  const jobRow = rows[at(/▾ Map the retry/)]!;
+  const jobRow = rows[at(/Map the retry.* ▾\s*$/)]!;
   assert.equal(actionAt(jobRow, jobRow.gutterCols + 4)?.kind, 'toggle_fold');
   assert.deepEqual(actionAt(jobRow, jobRow.gutterCols + 4), {kind: 'toggle_fold', foldId: jobId});
   assert.ok(f.rows({[f.id]: true}).map(text).every(l => !/Three handlers/.test(l)), 'folding back is not served from a stale layout');
@@ -126,7 +127,7 @@ test('a job card hovers across its whole title row and keeps separators muted', 
   const f = fixture(swarm());
   const jobId = f.id + '-job-1';
   const row = f.rows({[f.id]: true}).find(r => /Map the retry handlers · done/.test(text(r)))!;
-  const end = row.gutterCols + stringWidth(row.text.trimEnd());
+  const end = row.gutterCols + stringWidth(row.text.trimEnd()) + FOLD_MARK_COLS; // the folded row reserves the two cells of its hidden fold mark
   assert.equal(row.hover?.endCol, end);
   assert.equal(hoveredCardAt(row, end - 1), jobId);
   assert.equal(hoveredCardAt(row, end), null);
@@ -136,8 +137,8 @@ test('a job card hovers across its whole title row and keeps separators muted', 
 test('jobs still queued or running in an ended step show as interrupted', () => {
   const f = fixture(swarm(), {finish: true});
   const open = f.rows({[f.id]: true}).map(text);
-  assert.ok(open.some(l => /▸ Trace resume path in delivery-queue · interrupted/.test(l)));
-  assert.ok(open.some(l => /▸ Count the exports · interrupted/.test(l)));
+  assert.ok(open.some(l => /Trace resume path in delivery-queue · interrupted/.test(l)));
+  assert.ok(open.some(l => /Count the exports · interrupted/.test(l)));
   assert.ok(!open.some(l => /· running|· queued/.test(l)));
   const collapsed = f.rows().map(text);
   assert.ok(!collapsed.some(l => /└/.test(l)), 'nothing is running any more');
@@ -174,7 +175,7 @@ test('Automa is not swallowed by a Read/Grep tool group', () => {
   }
   const lines = f.rows().map(text);
   assert.ok(lines.some(l => HEADER.test(l)));
-  assert.ok(lines.some(l => /[▸▾] [A-Z][\w' -]* \d+ (?:files?|patterns?)/.test(l)), 'the Read/Grep calls still group');
+  assert.ok(lines.some(l => /[A-Z][\w' -]* \d+ (?:files?|patterns?)/.test(l)), 'the Read/Grep calls still group');
 });
 
 test('a running header redraws its whole elapsed time, not the padded slice of it', () => {

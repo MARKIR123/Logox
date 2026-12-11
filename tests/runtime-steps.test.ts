@@ -190,7 +190,7 @@ test('model requests retain independent Thinking identities and visible tool pee
     assert.equal(snapshot.messages.filter(message => message.kind === 'tool' && !message.step?.groupId).length, 1, 'Tools following prose remain independently visible');
     const rows = buildStageRows(snapshot, 's', 'logox', 99, {}, null);
     // The four model requests are folded into the one thinking row under the speaker header.
-    assert.equal(rows.filter(row => /▸ Thought 4 times/.test(row.text)).length, 1);
+    assert.equal(rows.filter(row => /Thought 4 times/.test(row.text)).length, 1);
     assert.equal(rows.filter(row => row.text.includes('Thought for')).length, 0);
     const groupId = snapshot.messages.find(message => message.kind === 'tool')!.id + '-group';
     assert.equal(buildStageRows(snapshot, 's', 'logox', 99, {[groupId]: true}, null).filter(row => /Thought \d+ times/.test(row.text)).length, 1, 'Expanding a group never reveals per-request Thinking rows');

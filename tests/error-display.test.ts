@@ -218,7 +218,7 @@ test('N HTTP/stream retries draw no row while running (header state only), nothi
   assert.match(text(failFolded.find(r => r.messageId === b1 + '-fault')!), /^⎿ Error · stream interrupted \(ECONNRESET\) after 2 retries/);
 
   const failOpen = f2.rows({[b1]: true});
-  assert.match(text(failOpen.find(r => r.messageId === b1)!), /^▾ \[Network\] openai \/ gpt-5\.4 · 5s$/);
+  assert.match(text(failOpen.find(r => r.messageId === b1)!), /^▮ \[Network\] openai \/ gpt-5\.4 · 5s ▾$/);
   const openAll = allText(failOpen);
   assert.match(openAll, /1\. 2s · HTTP 503 service unavailable/);
   assert.match(openAll, /2\. 3s · stream interrupted \(ECONNRESET\)/);

@@ -347,7 +347,7 @@ test('the sample contains every required region, from the real timeline where it
     ['running companion card: name, main title, subtitle', /Techne · Fix retry loop · Patching[^·]*· Edit\(src\/sample\/retry\.ts\)/],
     ['running companion card: clock', /14s/],
     ['collapsed tool row', /▮ Glob\(src\/sample\/\*\*\/\*\.ts\) · 3 files/],
-    ['expanded tool card', /▾ Edit\(src\/sample\/login\.ts\) · added 3 · removed 2/],
+    ['expanded tool card', /▮ Edit\(src\/sample\/login\.ts\) · added 3 · removed 2.* ▾/],
     ['diff gutter and lines', /\d +[−] {1,3}while \(!ok\) \{[\s\S]*\d +\+ {1,3}while \(!ok && attempts < MAX_ATTEMPTS\)/],
     ['search hit with a path', /src\/sample\/login\.ts +2 *\n[^\n]*12 +let attempts/],
     ['link', /https:\/\/example\.com\/docs\/retry/],

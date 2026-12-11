@@ -8,6 +8,7 @@ import {
   parseTeamEnvelope, parseWakeEnvelope, peerEnvelopeSummary, splitEvents, stripEventHeader,
 } from '../src/runtime/envelope.js';
 import {foldStickyIndex} from '../src/tui/timeline/timeline-overlay.js';
+import {bandActive} from '../src/tui/timeline/row-presentation.js';
 import {cast} from '../src/actors/ensemble.js';
 
 const QUESTION = '[Question for you. Answer with SendMessage type "reply" to techne once you can, and before you finish.]';
@@ -95,7 +96,7 @@ test('an incoming message is a chat message: sender rail and glyph, `Sender` hea
   assert.equal(closed.some(row => row.messageId === f.id + '-body'), false, 'folded: the header row alone');
   const rows = f.rows({[f.id + '-more']: true});
   const header = rows.find(row => row.messageId === f.id)!;
-  assert.equal((header.displayText ?? header.text).trimEnd(), `${cast.techne!.name} · ask · Shell ready`);
+  assert.equal((header.displayText ?? header.text).trimEnd(), `${cast.techne!.name} · ask · Shell ready ▾`);
   assert.equal(header.railColor, cast.techne!.color);
   assert.equal(header.railGlyph, cast.techne!.symbol);
   const body = rows.filter(row => row.messageId === f.id + '-body');
@@ -113,7 +114,7 @@ test('a broadcast is addressed to all and tagged; an interrupt says so', () => {
   assert.equal((i.rows().find(row => row.messageId === i.id)!.displayText ?? '').trimEnd(), 'Logox · interrupt · Switch');
 });
 
-test('a peer message folds to its header row alone (title, no arrow, no `more lines`); open shows it all, tints every row, and the header pins while it is read', () => {
+test('a peer message folds to its header row alone (title, no `more lines`); the fold mark shows only on hover, open shows `▾`, tints every row and the header pins while it is read', () => {
   const lines = Array.from({length: 20}, (_, index) => `line ${index + 1}`).join('\n\n');
   const f = window(`[Message from techne]\n${lines}`);
   const folded = f.rows();
@@ -126,11 +127,12 @@ test('a peer message folds to its header row alone (title, no arrow, no `more li
   const action = {kind: 'toggle_fold', foldId: f.id + '-more'};
   assert.deepEqual(header.action, action);
   assert.deepEqual(header.hover, {foldId: f.id + '-more', startCol: 0, endCol: 80});
-  assert.ok(header.band && !header.band.open, 'a hover band, not standing while folded');
+  assert.ok(header.band && !header.band.open, 'the band is declared but not standing while folded');
   assert.equal((header as {foldHead?: string}).foldHead, undefined);
   const open = f.rows({[f.id + '-more']: true});
   assert.equal(bodyRows(open).length > 12, true);
-  assert.doesNotMatch(plain(open).join('\n'), /show less|more lines|[▸▾]\s*$/mu);
+  assert.doesNotMatch(plain(open).join('\n'), /show less|more lines/u);
+  assert.match((open.find(row => row.messageId === f.id)!.displayText ?? '').trimEnd(), /^Techne · line 1 ▾$/u, 'open: the mark ends the header');
   const block = open.slice(open.findIndex(row => row.messageId === f.id), open.findIndex(row => row.messageId === f.id) + 1 + bodyRows(open).length);
   assert.ok(block.every(row => row.action?.kind === 'toggle_fold' && row.band?.open), 'every row of an open block toggles and keeps the tint');
   const openHeader = open.find(row => row.messageId === f.id)!;
@@ -141,6 +143,11 @@ test('a peer message folds to its header row alone (title, no arrow, no `more li
   assert.equal(foldStickyIndex(open, open.length), -1, 'not once the body is past');
   const hovered = f.rows({}, f.id + '-more');
   assert.ok(hovered.length === folded.length);
+  const lit = hovered.find(row => row.messageId === f.id)!;
+  assert.match((lit.displayText ?? lit.text).trimEnd(), /^Techne · line 1 ▸$/u, 'hovered and folded: the mark shows');
+  assert.equal((lit.displayText ?? lit.text).length, (header.displayText ?? header.text).length, 'its cells are reserved: nothing moves');
+  assert.ok(!bandActive(lit, true), 'hovering never paints the band');
+  assert.ok(lit.segments!.every(segment => segment.bg === undefined), 'nor any segment background');
 });
 
 test('any peer message is one control even when short', () => {
@@ -235,7 +242,7 @@ test('an open block is one tinted band: at top level from the rail cell to the r
   }
 });
 
-test('inside a card the band is the block\'s own columns: the card\'s frame segments and the gutter stay untinted, folded or open, hovered or not', async () => {
+test('inside a card the band is the block\'s own columns: the card\'s frame segments and the gutter stay untinted, folded or open; only an open block is tinted, hovering never', async () => {
   const {encodeRow} = await import('../src/tui/terminal/terminal-plane.js');
   const {createBuilder} = await import('../src/tui/timeline/scene.js');
   const {pushPeerMessage} = await import('../src/tui/timeline/peer-message.js');
@@ -246,7 +253,7 @@ test('inside a card the band is the block\'s own columns: the card\'s frame segm
     const tint = builder.rows[0]!.band!.color;
     for (const row of builder.rows) {
       const cols = columnBackgrounds(encodeRow(row, 0, null, 72, hovered));
-      const lit = expanded || hovered;
+      const lit = expanded; // hovering never tints
       // Gutter rail (2) + left frame segment (2) stay the canvas; the block's 66 columns take the tint; the right frame segment stays the canvas.
       assert.ok(cols.slice(0, 4).every(bg => bg !== tint), 'gutter and card frame untinted: ' + JSON.stringify(row.text));
       assert.ok(cols.slice(4, 70).every(bg => lit ? bg === tint : bg !== tint), (lit ? 'tinted' : 'plain') + ' inside: ' + JSON.stringify(row.text));

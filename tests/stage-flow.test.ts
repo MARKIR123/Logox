@@ -72,7 +72,7 @@ test('the card shows the live state, never the label of a legacy stage snapshot,
     assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /正在核对骑行动作/, 'the legacy active-stage label is no longer a subtitle');
     assert.ok(!rows.some(row => /\d\/\d/.test(row.text)));
     assert.equal(rows.filter(row => row.messageId.endsWith('-stage')).length, 0);
-    assert.equal(rows.filter(row => /^[·▸▾] Thinking|^[▸▾] Thought/.test(row.text) && row.messageId === f.first).length, 1, 'one live thinking row, no per-request rows');
+    assert.equal(rows.filter(row => /^(?:[·▸▾] )?Thinking|^Thought/.test(row.text) && row.messageId === f.first).length, 1, 'one live thinking row, no per-request rows');
     assert.ok(rows.some(row => row.messageId === f.first && /^· Thinking/.test(row.text)));
     assert.match(rows.find(row => row.messageId === f.tool)!.text, /write[\s(]pelican\.html/i);
     assert.ok(!rows.some(row => row.text.includes('核对传动比例')));
@@ -94,7 +94,7 @@ test('expanding one Thinking preserves sibling actions and selection', () => {
   const index = rows.findIndex(row => row.messageId === f.first), heading = rows[index]!;
   const selection = {anchor: contentPoint(rows, index, heading.gutterCols), focus: contentPoint(rows, index, heading.gutterCols + 16)};
   const copied = extractSelection(rows, selectionRange(rows, selection));
-  const narrow = buildStageRows(f.store.getSnapshot(), 's', 'logox', 24, {a: true, [f.first]: true}, null);
+  const narrow = buildStageRows(f.store.getSnapshot(), 's', 'logox', 26, {a: true, [f.first]: true}, null);
   assert.equal(extractSelection(narrow, selectionRange(narrow, selection)), copied);
 });
 

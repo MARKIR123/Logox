@@ -236,8 +236,8 @@ test('UI: a named job shows its name before its title in the card rows; an unnam
   const collapsed = cardRows(swarm, {jobs: [{title: 'x', brief: 'x', name: 'scout'}, {title: 'y', brief: 'y'}]});
   assert.ok(collapsed.some(line => /└/.test(line) || /◜|◠|◝|◞|◡|◟/.test(line)) && collapsed.some(line => line.includes('scout · Trace the resume path')), collapsed.join('\n'));
   const open = cardRows(swarm, {jobs: [{title: 'x', brief: 'x'}, {title: 'y', brief: 'y'}]}, {open: true});
-  assert.ok(open.some(line => /▸ T1 · scout · Trace the resume path/.test(line)), open.join('\n'));
-  assert.ok(open.some(line => /▸ T2 · Map the retry handlers · done/.test(line)), 'unnamed: id, title and state');
+  assert.ok(open.some(line => /T1 · scout · Trace the resume path/.test(line)), open.join('\n'));
+  assert.ok(open.some(line => /T2 · Map the retry handlers · done/.test(line)), 'unnamed: id, title and state');
   const narrow = cardRows(swarm, {jobs: [{title: 'x', brief: 'x'}]}, {open: true}, 44);
   assert.ok(narrow.some(line => /T1 · scout/.test(line)), 'the name survives clipping before the title does');
   assert.ok(narrow.every(line => stringWidth(line) <= 44));

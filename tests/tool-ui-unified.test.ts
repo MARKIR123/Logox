@@ -29,7 +29,7 @@ test('WebFetch: domain title, underlined URL with bold domain, page title with f
   const {id, rows} = toolFixture('WebFetch', {url: 'https://example.com/docs/a'}, result);
   const all = rows();
   const header = all.find(row => row.messageId === id)!;
-  assert.match(rowText(header), /^▾ WebFetch\(example\.com\)\s*$/, 'bare domain title, no summary');
+  assert.match(rowText(header), /^▮ WebFetch\(example\.com\) ▾(?: ▾)?\s*$/, 'bare domain title, no summary');
   const url = all.find(row => rowText(row).trim() === 'https://example.com/docs/a')!;
   assert.ok(url.segments!.filter(segment => segment.text.trim()).every(segment => segment.underline && segment.color === palette.link));
   assert.equal(url.segments!.find(segment => segment.text === 'example.com')!.bold, true, 'the domain is bold');
@@ -85,7 +85,7 @@ test('Browser: consecutive page actions merge into one `Browser` card with `N ac
   const collapsed = f.rows();
   const headers = texts(collapsed).filter(row => /Browser/.test(row));
   assert.equal(headers.length, 1, texts(collapsed).join('|'));
-  assert.match(headers[0]!, /^▸ Browser · 5 actions/);
+  assert.match(headers[0]!, /^Browser · 5 actions/);
   assert.ok(!texts(collapsed).some(row => /Opened|Clicked/.test(row)), 'actions fold into the card');
 });
 
@@ -108,7 +108,7 @@ test('Browser: opening, inspecting, interacting, screenshotting and closing read
   const text = texts(rows).map(row => row.trim());
   const row = (pattern: RegExp) => rows.find(candidate => pattern.test(rowText(candidate).trim()))!;
   for (const expected of [/^▮ Opened https:\/\/example\.com\/app/, /^▮ Clicked "START"/, /^▮ Typed "Ada" into Name field/, /^▮ Pressed Enter/,
-    /^▮ Screenshot → \/tmp\/shot-1\.png/, /^▾ Snapshot of App/, /^▾ Console · 2 errors\s*$/, /^▾ Evaluated \(\) => document\.title/, /^▮ Waited for "Done"/, /^▮ Closed browser/]) {
+    /^▮ Screenshot → \/tmp\/shot-1\.png/, /^▮ Snapshot of App.* ▾(?: ▾)?\s*$/, /^▮ Console · 2 errors ▾(?: ▾)?\s*$/, /^▮ Evaluated \(\) => document\.title.* ▾(?: ▾)?\s*$/, /^▮ Waited for "Done"/, /^▮ Closed browser/]) {
     assert.ok(text.some(line => expected.test(line)), String(expected) + '\n' + text.join('\n'));
   }
   const opened = row(/Opened/);
@@ -131,7 +131,7 @@ test('Browser: a clean console is a plain mark; a failed action shows the shared
   const groups = f.store.getSnapshot().messages.filter(message => message.kind === 'tool').map(message => message.id + '-group');
   const rows = f.rows({[groups[0]!]: true, [groups[2]!]: true});
   const text = texts(rows).map(row => row.trim());
-  assert.equal(text.filter(line => /^[▸▾] Browser · 1 action/.test(line)).length, 2, 'the failure splits the sequence: ' + text.join('|'));
+  assert.equal(text.filter(line => /^Browser · 1 action/.test(line)).length, 2, 'the failure splits the sequence: ' + text.join('|'));
   assert.ok(text.some(line => /^▮ Console · no errors/.test(line)), text.join('|'));
   assert.ok(text.some(line => /^▮ Clicked "Gone"$/.test(line)));
   assert.ok(text.some(line => /^⎿ Error · Element not found/.test(line)));
@@ -183,7 +183,7 @@ test('SendMessage: an ask shows `ask · awaiting reply` and `Q`; once answered t
   const ask = f.send('techne', {to: 'kalon', type: 'ask', message: 'Is the art ready?'});
   let rows = f.view('techne', {[ask]: true});
   let header = rows.find(row => row.messageId === ask)!;
-  assert.match(rowText(header), /^▾ SendMessage to ✧ Kalon · ask · awaiting reply/);
+  assert.match(rowText(header), /^▮ SendMessage to ✧ Kalon · ask · awaiting reply/);
   const target = header.segments!.find(segment => segment.text === '✧ Kalon')!;
   assert.equal(target.color, cast.kalon.color);
   assert.equal(target.bold, true);
@@ -204,14 +204,14 @@ test('SendMessage: the replier\'s card shows the original question before its ow
   f.send('techne', {to: 'kalon', type: 'ask', message: 'Is the art ready?'});
   const reply = f.send('kalon', {to: 'techne', type: 'reply', message: 'Almost, one more pass.'});
   const rows = f.view('kalon', {[reply]: true});
-  assert.match(rowText(rows.find(row => row.messageId === reply)!), /^▾ SendMessage to ⊞ Techne · reply/);
+  assert.match(rowText(rows.find(row => row.messageId === reply)!), /^▮ SendMessage to ⊞ Techne · reply/);
   assert.deepEqual(texts(rows).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim()), ['Q  Is the art ready?', 'A  Almost, one more pass.']);
 
   const g = conversation();
   g.send('techne', {to: 'kalon', type: 'ask', message: 'Which palette?'});
   const follow = g.send('kalon', {to: 'techne', type: 'ask', message: 'Warm or cold?'});
   const followRows = g.view('kalon', {[follow]: true});
-  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /· ask(?:\s*$| · \d+s)/);
+  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /· ask(?: ▾)?(?:\s*$| · \d+s)/);
   assert.deepEqual(texts(followRows).filter(row => /^\s+Q  /.test(row)).map(row => row.trim()), ['Q  Which palette?', 'Q  Warm or cold?']);
 });
 
@@ -219,7 +219,7 @@ test('SendMessage: an inform shows its text; pairing follows the runtime rule (a
   const f = conversation();
   const inform = f.send('techne', {to: 'kalon', message: 'FYI the rig is merged.'});
   const rows = f.view('techne', {[inform]: true});
-  assert.match(rowText(rows.find(row => row.messageId === inform)!), /^▾ SendMessage to ✧ Kalon · inform/);
+  assert.match(rowText(rows.find(row => row.messageId === inform)!), /^▮ SendMessage to ✧ Kalon · inform/);
   assert.ok(texts(rows).some(row => row.trim() === 'FYI the rig is merged.'));
 
   const g = conversation();
@@ -264,7 +264,7 @@ test('AskUserQuestion: an answered card is a record of Q and bold user-colour A'
   const result = JSON.stringify({status: 'answered', response: {answers: {q0: {type: 'option', optionId: 'o1'}, q1: {type: 'options', optionIds: ['o0', 'o2']}, q2: {type: 'text', text: 'Make it fast'}}}});
   const {id, rows} = toolFixture('AskUserQuestion', args, result);
   const all = rows();
-  assert.match(rowText(all.find(row => row.messageId === id)!), /^▾ AskUserQuestion · Theme · answered/);
+  assert.match(rowText(all.find(row => row.messageId === id)!), /^▮ AskUserQuestion · Theme · answered/);
   const lines = texts(all).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim());
   assert.deepEqual(lines, ['Q  Which theme?', 'A  Light', 'Q  Extras?', 'A  Icons, Mascot', 'Q  Anything else?', 'A  Make it fast']);
   const answer = all.find(row => /A {2}Light/.test(rowText(row)))!.segments!.find(segment => segment.text === 'Light')!;
@@ -301,10 +301,10 @@ for (const [name, args, label] of hiddenCases) {
     const hits = rows.filter(row => rowText(row).includes(label));
     assert.equal(hits.length, 1, joined(rows));
     const row = hits[0]!;
-    assert.match(rowText(row), new RegExp('^[▮▾] ' + label.replace(/[()]/g, '\\$&') + '\\s*$'));
+    assert.match(rowText(row), new RegExp('^▮ ' + label.replace(/[()]/g, '\\$&') + '\\s*$'));
     assert.equal(row.segments!.find(segment => segment.selectionKey?.endsWith(':icon'))!.color, palette.error);
     const corner = rows.find(item => item.messageId === row.messageId + '-fault')!;
-    assert.match(rowText(corner), /^\s*⎿ Error · Unknown actor kalon\s*$/);
+    assert.match(rowText(corner), /^\s*⎿ Error · Unknown actor kalon(?: ▾)?\s*$/);
     assert.equal(corner.segments!.find(segment => segment.text.startsWith('Unknown actor'))!.color, palette.error);
     assert.equal(rows.filter(item => rowText(item).includes('Unknown actor')).length, 1, 'the reason appears once');
   });
@@ -319,7 +319,7 @@ test('hidden tools leave no blank rows and never appear in tool-group summaries'
   f.call('Read', {file_path: 'b.ts'});
   const rows = f.rows();
   const text = texts(rows);
-  assert.ok(text.some(row => /^▸ [A-Z][\w' -]* 2 files/.test(row.trim())), 'the two reads still form one group: ' + text.join('|'));
+  assert.ok(text.some(row => /^[A-Z][\w' -]* 2 files/.test(row.trim())), 'the two reads still form one group: ' + text.join('|'));
   assert.ok(!text.some(row => /Listed actors|ListActors|Actor\(|_GitStatus/.test(row)));
   for (let index = 1; index < text.length; index++) assert.ok(!(text[index]!.trim() === '' && text[index - 1]!.trim() === ''), 'no double blank rows');
   const expanded = f.rows({[f.groupId()]: true});

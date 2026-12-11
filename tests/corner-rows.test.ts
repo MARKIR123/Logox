@@ -44,7 +44,7 @@ test('actor card: a completed activity ends with `⎿ Done · N tool uses · ela
   f.end('ta', 'completed');
   const opened = texts(f.view('logox', {ta: true}));
   assert.deepEqual(corner(f.view('logox', {ta: true})), [], 'an open card has no corner at the bottom');
-  assert.ok(opened.some(text => /Done · 2 tool uses · 12s ▾$/.test(text)), 'its result is in the header');
+  assert.ok(opened.some(text => / ▾\s+Done · 2 tool uses · 12s$/.test(text)), 'its result is in the header');
   for (const open of [false]) {
     const rows = f.view('logox', {ta: open});
     assert.deepEqual(corner(rows), ['⎿ Done · 2 tool uses · 12s'], open ? 'open' : 'folded');
@@ -61,10 +61,10 @@ test('actor card: a completed activity ends with `⎿ Done · N tool uses · ela
 
 test('actor card: Failed carries a short reason, a cancelled card says Interrupted', () => {
   const failed = team({finish: 'failed', detail: 'Failure reason: provider quota exhausted\nmore detail'});
-  assert.deepEqual(corner(failed.view('logox')), ['⎿ Failed · provider quota exhausted ▸']);
+  assert.deepEqual(corner(failed.view('logox')), ['⎿ Failed · provider quota exhausted']);
   const cancelled = team({finish: 'cancelled'});
   assert.deepEqual(corner(cancelled.view('logox')), ['⎿ Interrupted']);
-  assert.ok(texts(cancelled.view('logox', {ta: true})).some(text => /Interrupted ▾$/.test(text)), 'open: in the header');
+  assert.ok(texts(cancelled.view('logox', {ta: true})).some(text => / ▾\s+Interrupted$/.test(text)), 'open: in the header');
 });
 
 // ---------------------------------------------------------------- 2. auto-mode annotation

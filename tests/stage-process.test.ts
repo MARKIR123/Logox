@@ -76,7 +76,7 @@ test('thinking: the title row is an italic summary; a running one keeps the acto
   const f = fixture();
   const done = f.think('one'); f.think('two'); f.steps.endGroup('completed');
   const row = f.rows().find(r => r.messageId === done)!;
-  assert.match(text(row), /^▸ Thought 2 times/);
+  assert.match(text(row), /^Thought 2 times/);
   assert.ok(row.segments!.filter(s => s.selectionKey === done + ':title' && s.text.trim()).every(s => s.italic), 'thinking title is italic');
   const live = fixture();
   const id = live.steps.thinking(); live.store.appendMessage(id, 'working it out'); live.advance(1500);
@@ -101,7 +101,7 @@ test('thinking: the title row is an italic summary; a running one keeps the acto
 test('tool-group titles are italic while their tool rows stay upright', () => {
   const f = fixture();
   f.call('Read', {file_path: 'a.ts'}); f.call('Read', {file_path: 'b.ts'}); f.call('Grep', {pattern: 'x'});
-  const rows = f.rows(100, {}), title = rows.find(r => /^▸ [A-Z][\w' -]* \d+ /.test(plain(r)))!;
+  const rows = f.rows(100, {}), title = rows.find(r => /^[A-Z][\w' -]* \d+ /.test(plain(r)))!;
   assert.ok(title.segments!.filter(s => s.selectionKey?.endsWith(':title') && s.text.trim()).every(s => s.italic));
   const open = f.rows(100, {[title.messageId]: true});
   const child = open.find(r => /▮ Read\(a\.ts\)/.test(text(r)))!;
@@ -130,12 +130,12 @@ test('a model-written status line is a faint one-line heading above the tools of
       assert.equal(cell.color, faintColor(), 'faint');
       assert.equal(heading.noSelect, true, 'a heading is never copied with the reply text');
     }
-    const groups = lines.filter(line => /^▸ (?!Task from)/.test(line));
+    const groups = lines.filter(line => /^[A-Z][\w' -]* \d+ .*(?:pattern|file|command|directory)/.test(line));
     assert.equal(groups.length, 2, owner + ' the heading ends the run before it: Read+Grep fold, the lone Read and Edit stay rows, the shell calls fold: ' + groups.join('|'));
     assert.match(groups[0]!, /1 pattern · .*1 file/, 'the first group is Read and Grep only');
     assert.ok(groups.every(line => !/Mapping|Applying|Checking/.test(line)), 'never inside a group title');
     const at = (pattern: RegExp, from = 0) => lines.findIndex((line, index) => index >= from && pattern.test(line));
-    const order = [at(/^Mapping the current/), at(/^▸ .*(file|pattern)/), at(/^Applying the fix/), at(/^▮ Read\(b\.ts\)/), at(/^▮ Edit/), at(/^Checking that/), at(/^▸ .*(command|directory)/, 1)];
+    const order = [at(/^Mapping the current/), at(/^[A-Z][\w' -]* \d+ .*(file|pattern)/), at(/^Applying the fix/), at(/^▮ Read\(b\.ts\)/), at(/^▮ Edit/), at(/^Checking that/), at(/^[A-Z][\w' -]* \d+ .*(command|directory)/, 1)];
     assert.ok(order.every(index => index >= 0) && order.every((index, n) => n === 0 || index > order[n - 1]!), owner + ' each heading sits above its own calls\n' + lines.join('\n'));
   }
 });
@@ -145,7 +145,7 @@ test('the Director header never names the status line; only a folded card shows 
   f.stage('Tracing the pedal phase');
   f.call('Shell', {command: 'sleep 9'}, {run: true});
   const lines = f.rows().map(text);
-  assert.ok(lines.some(line => /Rig\s+Running/.test(line)), 'an open card has no subtitle: ' + lines.join('|'));
+  assert.ok(lines.some(line => /Rig(?: ▾)?\s+Running/.test(line)), 'an open card has no subtitle: ' + lines.join('|'));
   assert.ok(!lines.some(line => /^⊞ Techne .*(Tracing the pedal phase|Shell\(sleep 9\))/.test(line)), 'the open card title row repeats nothing');
   const folded = f.rows(100, {b: false}).map(text);
   assert.ok(folded.some(line => /Rig · Tracing the pedal phase · Shell\(sleep 9\)/.test(line)), 'a folded card shows the subtitle: ' + folded.join('|'));

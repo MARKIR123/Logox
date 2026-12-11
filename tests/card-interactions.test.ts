@@ -10,6 +10,7 @@ import {diffSummary} from '../src/tui/timeline/tool-card.js';
 import {expandedTint, faintColor} from '../src/tui/appearance/colors.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {cast} from '../src/actors/ensemble.js';
+import {FOLD_MARK_COLS} from '../src/tui/timeline/fold-mark.js';
 
 type Owner = 'logox' | 'kalon';
 const text = (row: SceneRow) => row.displayText ?? row.text;
@@ -39,7 +40,8 @@ test('a folded row is interactive over its text extent only; an open card is int
   let id = '';
   const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Glob', {pattern: '*.ts'}, 'a.ts\nb.ts');});
   const folded = header(rows({}), id);
-  const end = folded.gutterCols + stringWidth(folded.text.trimEnd());
+  // The folded row is interactive over its text and the two reserved cells of its (hidden) fold mark.
+  const end = folded.gutterCols + stringWidth(folded.text.trimEnd()) + FOLD_MARK_COLS;
   assert.equal(actionAt(folded, folded.gutterCols)?.foldId, id);
   assert.equal(actionAt(folded, end - 1)?.foldId, id);
   assert.equal(actionAt(folded, end), undefined, 'trailing empty cells are not interactive');
@@ -161,7 +163,7 @@ test('time follows the content inline, a running Shell shows ■ Stop at the far
   assert.equal(control.endCol, 100 - 2, 'Stop sits at the far right of the row');
   assert.equal(control.action.kind, 'stop_actor'); assert.equal(control.action.foldId, running);
   assert.equal(actionAt(live, control.startCol)?.foldId, running, 'the Stop control wins over the card toggle');
-  const gap = live.gutterCols + stringWidth(live.text.slice(0, live.text.indexOf('■ Stop')).trimEnd()) + 1;
+  const gap = live.gutterCols + stringWidth(live.text.slice(0, live.text.indexOf('■ Stop'))) - 1; // the last blank cell before Stop
   assert.notEqual(actionAt(live, gap)?.foldId, running, 'the gap before Stop is not part of the card');
   assert.equal(actionAt(live, live.gutterCols)?.foldId, running);
   const stopping = header(rows({[group]: true}, null, 100, {stopping: new Set([running])}), running);

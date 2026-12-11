@@ -127,14 +127,16 @@ test('悬停统一逻辑：默认次要色、悬停主题色、移出恢复，Ac
   const base = buildDemoSceneRows(initialDemoSceneState, 40);
   for (const id of ['main-aletheia', 'main-kalon']) {
     const hovered = buildDemoSceneRows(initialDemoSceneState, 40, id);
-    assert.deepEqual(hovered.map(r => [r.messageId, r.text, r.gutterCols, r.action]), base.map(r => [r.messageId, r.text, r.gutterCols, r.action]));
+    // Hovering only fills the reserved fold-mark cells (` ▸`): the layout and every other cell stay as they were.
+    const unmarked = (text: string) => text.replace(/ [▸▾]/g, '  ');
+    assert.deepEqual(hovered.map(r => [r.messageId, unmarked(r.text), r.gutterCols, r.action]), base.map(r => [r.messageId, unmarked(r.text), r.gutterCols, r.action]));
     const card = hovered.filter(r => r.hover?.foldId === id);
     assert.equal(card.length, 2, '40 列下折叠卡片无上下封边，仅两行完整标题');
     const roleKey = id === 'main-aletheia' ? 'aletheia' : 'kalon';
     assert.equal(card.find(r => r.messageId === id)!.bg, undefined, '折叠卡片背景完全透明');
     const taskSeg = card.find(r => r.messageId === id + '-task')!.segments!.find(s => s.text.includes('homepage'))!;
     assert.equal(taskSeg.color, cast[roleKey].color);
-    assert.equal(Boolean(taskSeg.bold), false, '标题高亮仅改变为高亮色，不加粗');
+    assert.equal(taskSeg.bold, true, '悬停统一为窗口色加粗（hoverStyle），不改背景与布局');
     const wideCard = buildDemoSceneRows(initialDemoSceneState, 99, id).filter(r => r.hover?.foldId === id);
     assert.equal(wideCard.length, 1, '宽屏折叠卡片无上下封边，仅单行完整标题');
     assert.equal(wideCard[0]!.bg, undefined, '宽屏折叠卡片背景完全透明');
@@ -145,7 +147,7 @@ test('悬停统一逻辑：默认次要色、悬停主题色、移出恢复，Ac
     }
     assert.deepEqual(buildDemoSceneRows(initialDemoSceneState, 40, null), base);
     const selection = {anchor: {x: 0, y: 0}, focus: {x: 40, y: base.length - 1}};
-    assert.equal(extractSelection(hovered, selection), extractSelection(base, selection));
+    assert.equal(unmarked(extractSelection(hovered, selection)), unmarked(extractSelection(base, selection)));
   }
   for (const id of ['main-thinking', 'main-tool']) {
     const idleRow = base.find(r => r.messageId === id)!;
@@ -162,7 +164,7 @@ test('悬停统一逻辑：默认次要色、悬停主题色、移出恢复，Ac
       assert.equal(labelSeg.color, palette.accent, '悬停标题使用所属角色主题色');
       const unhovered = buildDemoSceneRows({...initialDemoSceneState, folds: {[id]: open}}, 40, null).find(r => r.messageId === id)!;
       assert.equal(unhovered.segments!.find(s => s.selectionKey?.endsWith(':title'))!.color, open ? palette.fg : palette.muted, '移出后恢复：折叠次要色，展开为正常前景色，不永久高亮');
-      assert.equal(Boolean(labelSeg.bold), false, '无底色卡高亮同样不加粗');
+      assert.equal(labelSeg.bold, true, '无底色卡悬停同样是窗口色加粗');
     }
   }
   const memory = buildDemoSceneRows({...initialDemoSceneState, style: '克制', folds: {'main-memory': true}}, 99);

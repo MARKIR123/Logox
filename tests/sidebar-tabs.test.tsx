@@ -57,7 +57,7 @@ test('the tab state is always valid: unknown and repeated ids drop out, the last
   for (const tab of SIDEBAR_TABS) assert.equal(stringWidth(tab.icon), 1, tab.id + ' icon is one cell wide');
 });
 
-test('the header bar: active tab shows full title with heavy accent rule, inactive tabs show only icons and expand on hover, hint appears only with active plan while Plan is closed, and every region hit-tests', () => {
+test('the header bar: active tab shows full title with heavy accent rule, inactive tabs show only icons and never change width on hover, hint appears only with active plan while Plan is closed, and every region hit-tests', () => {
   assert.equal(stringWidth(TOGGLE_ICON), 1, 'the toggle glyph is one cell wide');
   const one = tabHeader(normalizeTabs(['team']), 34);
   assert.equal(stringWidth(text(one.strip)), 34);
@@ -71,7 +71,7 @@ test('the header bar: active tab shows full title with heavy accent rule, inacti
   const header = tabHeader(multi, 38);
   const strip = text(header.strip), rule = text(header.rule);
   assert.equal(stringWidth(strip), 38); assert.equal(stringWidth(rule), 38);
-  assert.match(strip, /^ Team ×  ≡  \$  \+ +◨ $/);
+  assert.match(strip, /^ Team × +≡ +\$ +\+ +◨ $/);
   assert.ok(!strip.includes('Plan') && !strip.includes('Usage'), 'inactive tabs show only their icons at rest');
   // Heavy underline sits under the active tab only.
   assert.equal(rule[1], '━');
@@ -89,20 +89,26 @@ test('the header bar: active tab shows full title with heavy accent rule, inacti
   const planActive = activateTab(multi, 'plan');
   const planHeader = tabHeader(planActive, 38);
   const planStrip = text(planHeader.strip), planRule = text(planHeader.rule);
-  assert.match(planStrip, /^ ◊  Plan ×  \$  \+ +◨ $/);
+  assert.match(planStrip, /^ ◊ +Plan × +\$ +\+ +◨ $/);
   assert.equal(planRule[planStrip.indexOf('Plan')], '━');
   assert.equal(planRule[planStrip.indexOf('◊')], '─');
 
-  // Hovering an inactive icon expands its full name (and ×) inline in the strip.
+  // Hovering an inactive icon changes no width and moves nothing: the two-cell slot reserved after it shows its × and that is all.
   const hovered = tabHeader(multi, 38, {kind: 'tab', id: 'plan'});
   const hoveredStrip = text(hovered.strip);
   assert.equal(stringWidth(hoveredStrip), 38);
-  assert.match(hoveredStrip, /^ Team ×  ≡ Plan ×  \$  \+ +◨ $/);
-  assert.deepEqual(headerTargetAt(hovered, hoveredStrip.indexOf('Plan')), {kind: 'tab', id: 'plan'});
-  assert.deepEqual(headerTargetAt(hovered, hoveredStrip.indexOf('×', hoveredStrip.indexOf('Plan'))), {kind: 'close', id: 'plan'});
-  // Hovering the close mark keeps the tab expanded and recolours ×.
+  assert.equal(hoveredStrip, strip.replace(/≡ {4}\$/, '≡ ×  $'), 'only the reserved slot fills');
+  assert.ok(!hoveredStrip.includes('Plan'), 'an inactive tab never expands into its title');
+  assert.deepEqual(headerTargetAt(hovered, hoveredStrip.indexOf('≡')), {kind: 'tab', id: 'plan'});
+  assert.deepEqual(headerTargetAt(hovered, hoveredStrip.indexOf('×', hoveredStrip.indexOf('≡'))), {kind: 'close', id: 'plan'});
+  assert.deepEqual(headerTargetAt(header, strip.indexOf('≡') + 2), {kind: 'tab', id: 'plan'}, 'the hidden slot clicks as the tab, never as an invisible ×');
+  // Hovering the close slot keeps it shown.
   const hoveredClose = tabHeader(multi, 38, {kind: 'close', id: 'plan'});
-  assert.match(text(hoveredClose.strip), /≡ Plan ×/);
+  assert.equal(text(hoveredClose.strip), hoveredStrip);
+  // The one hover look: the window colour and bold, no underline; the regions of a hovered strip equal those of a resting one except the slot.
+  const lit = hovered.strip.find(item => item.text.includes('≡'))!;
+  assert.equal(lit.color, palette.accent); assert.equal(lit.bold, true); assert.ok(!lit.underline);
+  assert.equal(tabHeader(multi, 38, {kind: 'tab', id: 'plan'}, false, undefined, undefined, {windowColor: '#123456'}).strip.find(item => item.text.includes('≡'))!.color, '#123456', 'the window colour');
   assert.notEqual(tabHeader(multi, 38, {kind: 'toggle'}).strip.at(-1)!.color, header.strip.at(-1)!.color, 'hover recolours the toggle');
 
   // Active plan hint appears muted left of the toggle ONLY while Plan is closed.
@@ -330,12 +336,13 @@ test('hover fades ease over 150 ms and are instant without motion: header tabs, 
   assert.equal(jump.level('toggle'), 1, 'no motion: at once');
   // The header colours follow the level.
   const state = openTab(normalizeTabs(['team']), 'changes');
-  const at = (level: number) => tabHeader(state, 34, undefined, false, key => key === 'tab:team' ? level : 0).strip.find(item => item.text.includes(tabIcon('team')))!.color;
-  assert.notEqual(at(0), at(0.5)); assert.notEqual(at(0.5), at(1));
+  // Tabs and their × are frequent controls: instant, whatever level the fade set holds.
+  const tab = (hover: Parameters<typeof tabHeader>[2], level: number) => tabHeader(state, 34, hover, false, () => level).strip.find(item => item.text.includes(tabIcon('team')))!;
+  assert.equal(tab(undefined, 0.5).color, palette.muted); assert.equal(tab({kind: 'tab', id: 'team'}, 0.5).color, palette.accent);
   const toggle = (level: number) => tabHeader(state, 34, undefined, false, key => key === 'toggle' ? level : 0).strip.at(-1)!.color;
   assert.notEqual(toggle(0), toggle(0.5)); assert.notEqual(toggle(0.5), toggle(1));
-  const close = (level: number) => tabHeader(state, 34, undefined, false, key => key === 'close:changes' ? level : 0).strip.find(item => item.text.includes('×'))!.color;
-  assert.notEqual(close(0), close(0.5));
+  const close = (hover: Parameters<typeof tabHeader>[2]) => tabHeader(state, 34, hover, false, () => 0.5).strip.find(item => item.text.includes('×'))!.color;
+  assert.notEqual(close(undefined), close({kind: 'close', id: 'changes'}), 'the × takes the hover look at once');
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------- rendered sidebar
@@ -409,7 +416,7 @@ test('the toggle icon opens and closes the sidebar by mouse, Ctrl+B does too, an
   } finally {if (rig) await unmount(rig); await f.close();}
 });
 
-test('tabs: /sidebar opens Changes and Usage, icons represent inactive tabs with hover name, + opens the tab menu, wheel cycles, × closes, and /team shows Team', {timeout: 60000}, async () => {
+test('tabs: /sidebar opens Changes and Usage, icons represent inactive tabs (a hover fills the reserved × slot), + opens the tab menu, wheel cycles, × closes, and /team shows Team', {timeout: 60000}, async () => {
   const f = await fixture(); let rig!: Rig;
   try {
     const app = await f.open();
@@ -422,22 +429,22 @@ test('tabs: /sidebar opens Changes and Usage, icons represent inactive tabs with
     assert.match(stripOf(rig), /^│  Team +\+/, 'one tab, no close mark, a + to open the menu');
     await submit(rig, '/sidebar changes');
     await waitFor(() => rig.screen(), screen => /No files changed yet/.test(screen), {label: 'the Changes tab'});
-    assert.match(stripOf(rig), /◊  Changes ×/, 'inactive Team shows its icon, active Changes shows its full title');
-    // Hover over the inactive Team icon expands its full name inline.
+    assert.match(stripOf(rig), /◊ +Changes ×/, 'inactive Team shows its icon, active Changes shows its full title');
+    // Hover over the inactive Team icon fills its reserved × slot; nothing shifts.
     const teamIconX = stripOf(rig).indexOf('◊');
     await rig.mouse('move', rig.sidebarX + teamIconX, 0);
-    await waitFor(() => stripOf(rig), text => /◊ Team ×/.test(text), {label: 'hover over inactive icon shows its full name'});
+    await waitFor(() => stripOf(rig), text => /◊ × +Changes ×/.test(text), {label: 'hover over inactive icon shows its × in the reserved slot'});
     await rig.mouse('move', rig.sidebarX + 20, 4);
-    await waitFor(() => stripOf(rig), text => !/◊ Team/.test(text), {label: 'leaving strip collapses back to icon'});
+    await waitFor(() => stripOf(rig), text => !/◊ ×/.test(text), {label: 'leaving the strip hides the × again'});
     await submit(rig, '/sidebar usage');
     await waitFor(() => rig.screen(), screen => /1\.5k tok/.test(screen) && /USD 0\.0200/.test(screen), {label: 'the Usage tab shows the Director'});
-    assert.match(stripOf(rig), /◊  ±  Usage ×/);
+    assert.match(stripOf(rig), /◊ +± +Usage ×/);
     // The persisted tab set follows.
     await waitFor(() => rig.app.surfaces.sidebarTabsStore!.get(), saved => saved.active === 'usage' && saved.open?.join() === 'team,changes,usage', {label: 'remembered'});
     // A click on an inactive tab icon switches to it.
     await rig.click(rig.sidebarX + stripOf(rig).indexOf('◊'), 0);
     await waitFor(() => rig.screen(), teamUp, {label: 'clicked Team icon'});
-    assert.match(stripOf(rig), /Team ×  ±  \$/);
+    assert.match(stripOf(rig), /Team × +± +\$/);
     // The wheel over the strip cycles: down goes right.
     await rig.mouse('wheel_down', rig.sidebarX + 20, 0);
     await waitFor(() => rig.screen(), screen => /No files changed yet/.test(screen), {label: 'wheel to Changes'});
@@ -445,8 +452,8 @@ test('tabs: /sidebar opens Changes and Usage, icons represent inactive tabs with
     await waitFor(() => rig.screen(), teamUp, {label: 'wheel back to Team'});
     // Hovering ± reveals × on Changes, clicking × closes Changes.
     await rig.mouse('move', rig.sidebarX + stripOf(rig).indexOf('±'), 0);
-    await waitFor(() => stripOf(rig), text => /± Changes ×/.test(text), {label: 'hover Changes icon'});
-    const closeChanges = stripOf(rig).indexOf('×', stripOf(rig).indexOf('Changes'));
+    await waitFor(() => stripOf(rig), text => /± ×/.test(text), {label: 'hover Changes icon'});
+    const closeChanges = stripOf(rig).indexOf('×', stripOf(rig).indexOf('±'));
     await rig.click(rig.sidebarX + closeChanges, 0);
     await waitFor(() => stripOf(rig), text => !text.includes('±') && !text.includes('Changes'), {label: 'Changes closed'});
     await waitFor(() => rig.app.surfaces.sidebarTabsStore!.get(), saved => saved.open?.join() === 'team,usage', {label: 'the close is remembered'});
@@ -515,7 +522,7 @@ test('the open tabs and the active tab are remembered across runs, and the Usage
     await waitFor(() => rig.screen(), screen => screen.includes('Ready when you are.'), {label: 'mounted'});
     await submit(rig, '/sidebar show');
     await waitFor(() => rig.screen(), screen => /1k tok/.test(screen), {label: 'the second run starts on the remembered Usage tab'});
-    assert.match(stripOf(rig), /◊  ≡  Usage ×/);
+    assert.match(stripOf(rig), /◊ +≡ +Usage ×/);
     const row = rig.find('in 900', rig.sidebarX); // the Director's item (its second line); the head line reads '1k tokens' too
     await rig.mouse('move', row.x, row.y);
     await rig.click(row.x, row.y);

@@ -86,8 +86,9 @@ test('timeline approval inside an actor card renders unfolded at the top, preser
   assert.equal(hoverId, request.requestId + '-option-1');
   const hoveredRows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, hoverId, {});
   const hoveredOption = hoveredRows.find(row => row.messageId === hoverId)!;
-  assert.match(hoveredOption.text, /^› Allow npm ci \* for this session/, 'hovered option highlights with indicator');
-  assert.notEqual(hoveredOption.bg, optionRow.bg, 'hovered option gets a distinct row tint');
+  assert.match(hoveredOption.text, /^ {2}Allow npm ci \* for this session/, 'a hovered option adds no glyph: hover is colour and weight only');
+  assert.equal(hoveredOption.bg, optionRow.bg, 'hovering never tints the row');
+  assert.ok(hoveredOption.segments!.some(segment => segment.bold && segment.text.includes('Allow')), 'the hovered option text turns bold');
   // Clicking non-option approval rows focuses the interaction instead of folding.
   const targetRow = rows.find(row => row.text.includes('npm ci --ignore-scripts'))!;
   assert.deepEqual(actionAt(targetRow, targetRow.gutterCols + 2), {kind: 'focus_interaction', requestId: request.requestId});

@@ -93,7 +93,8 @@ test('selection draws the accent marker and a bold header; hover and a hovered n
   assert.equal(chosen.flat().find(segment => segment.text === 'techne')?.bold, true);
   assert.equal(live.flat().find(segment => segment.text === 'techne')?.bold ?? false, false, 'an unselected header is not bold');
   const hovered = paint(layout, 56, 24, {...emptyTeamView, hovered: 'e0', hoveredName: 'e0\0kalon'});
-  assert.equal(hovered.flat().find(segment => segment.text.includes('@kalon'))?.underline, true);
+  const name = hovered.flat().find(segment => segment.text.includes('@kalon'))!;
+  assert.equal(name.bold, true); assert.equal(name.color, palette.accent); assert.ok(!name.underline, 'the one hover look: window colour and bold, no underline');
   assert.equal(layoutAt(56).rows.length, layout.rows.length);
 });
 

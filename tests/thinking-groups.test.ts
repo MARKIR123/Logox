@@ -13,7 +13,7 @@ import {extractSelection} from '../src/tui/timeline/viewport.js';
 
 type Rows = ReturnType<typeof buildStageRows>;
 const thinkingRow = (rows: Rows, id: string) => rows.find(row => row.messageId === id);
-const anyThinkingRow = (rows: Rows) => rows.find(row => /^[·▸▾] Thinking|^[▸▾] Thought/.test(row.text));
+const anyThinkingRow = (rows: Rows) => rows.find(row => /^(?:[·▸▾] )?Thinking|^Thought/.test(row.text));
 
 function fixture(ownerId = 'logox') {
   const store = new RuntimeStore(); let now = 100;
@@ -33,7 +33,7 @@ test('一轮只有一行 Thinking：运行中携带实时时钟，结束后为�
   f.store.appendMessage(id, '再确认');
   f.steps.close('failed');
   const done = thinkingRow(buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {}, null), id)!;
-  assert.match(done.displayText!, /▸ Thought for (?:<1s|\d+s) · \d+ tokens/);
+  assert.match(done.displayText!, /Thought for (?:<1s|\d+s) · \d+ tokens/);
   assert.ok(!done.animation?.step, '结束后没有实时时钟');
   assert.ok(!thinkingRow(buildStageRows(f.store.getSnapshot(), 's', 'techne', 99, {}, null), id));
   assert.ok(!thinkingRow(buildStageRows(f.store.getSnapshot(), 'other', 'logox', 99, {}, null), id));
@@ -44,7 +44,7 @@ test('展开后每次思考一段：以 ∴ 开头悬挂缩进、没有时长列
   f.advance(21000); f.steps.finish(id, 'completed'); f.steps.endGroup('completed');
   const rows = buildStageRows(f.store.getSnapshot(), 's', 'techne', 99, {[id]: true}, null);
   const head = thinkingRow(rows, id)!;
-  assert.match(head.displayText!, /▾ Thought for 21s/);
+  assert.match(head.displayText!, /Thought for 21s.* ▾\s*$/);
   assert.equal(head.bg, expandedTint(cast.techne!.color, 1), '展开背景 = 所属角色色 6% 混入背景（深度 1）');
   const body = rows.find(row => row.text.includes('中文🙂 正文'))!;
   assert.equal(body.bg, head.bg);
@@ -90,7 +90,7 @@ test('一轮的所有思考合并为标题下的一行；工具是同级卡片�
   assert.equal(rows.filter(row => row.text.includes('Thought')).length, 1, '整轮只有一行思考');
   const headerAt = rows.findIndex(row => row.messageId.endsWith('-who'));
   assert.equal(rows[headerAt + 1]!.messageId, first, '思考行紧贴标题');
-  assert.match(rows[headerAt + 1]!.displayText!, /▸ Thought 2 times · 1s · \d+ tokens/);
+  assert.match(rows[headerAt + 1]!.displayText!, /Thought 2 times · 1s · \d+ tokens/);
   assert.ok(rows.some(row => row.text.includes('README.md')));
   assert.ok(!rows.some(row => row.text.includes('先检查')));
   rows = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {[first]: true, [tool]: true}, null);
@@ -136,7 +136,7 @@ test('实时思考：标题行显示 Thinking 与旋转点阵，思考行保留�
   assert.ok(!finished.animation, '活动结束后标题行同样没有动画');
 });
 
-test('工具运行中呈现角色流光动效，完成恢复浅灰，异常红方块；展开后 ▾ 加正常前景色标题', () => {
+test('工具运行中呈现角色流光动效，完成恢复浅灰，异常红方块；展开后行尾 ▾、标题为正常前景色', () => {
   const f = fixture('techne');
   const tool = f.steps.tool({id: 'read', name: 'read', arguments: '{"file_path":"README.md"}'});
   const header = (id: string, open = false, hovered: string | null = null) => buildStageRows(f.store.getSnapshot(), 's', 'techne', 99, {[id]: open}, hovered).find(row => row.messageId === id)!;
@@ -156,10 +156,10 @@ test('工具运行中呈现角色流光动效，完成恢复浅灰，异常红�
     if (id !== tool) f.steps.finish(id, state, state === 'failed' ? 'shell\nExit code: 1\nboom' : 'shell\nStopped by user\npartial output');
     for (const open of [false, true]) {
       row = header(id, open);
-      assert.match(row.displayText!, open && state !== 'cancelled' ? /▾\s*(read|shell)/i : /▮\s*(read|shell)/i);
+      assert.match(row.displayText!, open && state !== 'cancelled' ? /▮\s*(read|shell).* ▾\s*$/i : /▮\s*(read|shell)(?!.*[▸▾])/i);
       assert.ok(!/[✓!×]/.test(row.displayText!));
       const icon = row.segments!.find(segment => segment.selectionKey === id + ':icon')!.color;
-      assert.equal(icon, state === 'failed' ? palette.error : state === 'cancelled' ? palette.muted : open ? palette.fg : palette.muted);
+      assert.equal(icon, state === 'failed' ? palette.error : palette.muted);
       assert.equal(row.segments!.find(segment => segment.selectionKey === id + ':title')!.color, open && state !== 'cancelled' ? palette.fg : palette.muted, open ? '展开的标题更亮一档（取消的卡片是固定一行）' : '完成恢复浅灰');
       assert.equal(header(id, open, id).segments!.find(segment => segment.selectionKey === id + ':title')!.color, cast.techne!.color, '悬停恢复执行者主题色');
     }

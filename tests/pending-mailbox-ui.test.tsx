@@ -65,7 +65,7 @@ test('the Inbox rule carries the title and Send all (from two items); inbox rows
     assert.match(f.output.lines[r]!, /^\S+ Techne · report · \+1 · Fix the parser\s+Send now\s*$/u, 'the header of the released block, as in the timeline');
     assert.match(f.output.lines[m]!, /^\S+ Kalon · message · heads up\s+Send now\s*$/u);
     assert.doesNotMatch(f.output.lines[r]!, /×/); assert.doesNotMatch(f.output.lines[m]!, /×/);
-    assert.match(f.output.lines[q]!, /^ ❯ my queued message\s+▸ Queued · Send now\s+×$/u, 'the user\'s row keeps its controls');
+    assert.match(f.output.lines[q]!, /^ ❯ my queued message\s+Queued · Send now\s+×$/u, 'the user\'s row keeps its controls; folded and not hovered it shows no fold mark');
   } finally {await f.close();}
 });
 
@@ -123,8 +123,8 @@ test('a queued message unfolds to its full text and keeps Send now and Discard o
   try {
     assert.equal(f.output.lines.filter(line => line.includes('second line hidden')).length, 1, 'folded: one flattened row');
     await f.click(6, f.row('first line of the queued text'));
-    const r = f.row('▾ Queued');
-    assert.ok(r >= 0, 'the row points down');
+    const r = f.row('Queued · Send now');
+    assert.ok(r >= 0 && / ▾\s+Queued/u.test(f.output.lines[r]!), 'the open row ends its text with ▾, before the controls');
     assert.ok(f.output.lines.some((line, index) => index > r && /^ │ .*second line hidden when folded/u.test(line)), 'the full text under a rail');
     await f.click(f.output.lines[r]!.indexOf('Send now') + 1, r);
     assert.equal(f.queuedSent.length, 1);

@@ -6,6 +6,7 @@ import {encodeRow} from '../src/tui/terminal/terminal-plane.js';
 import {faintColor} from '../src/tui/appearance/colors.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {toolFixture, rowText} from './tool-fixture.js';
+import {displayWidth as stringWidth} from '../src/tui/terminal/text.js';
 
 const strip = (text: string) => text.replace(/\x1b\[[\d;]*m/g, '');
 const lines = (count: number) => Array.from({length: count}, (_, i) => `line ${i + 1}`);
@@ -24,10 +25,10 @@ test('a long body shows 12 lines and one italic faint expander that hovers, clic
   assert.equal(actionAt(more, more.gutterCols)?.foldId, id + '-more');
   assert.equal(hoveredCardAt(more, more.gutterCols + 2), id + '-more');
   assert.equal(actionAt(body[0]!, body[0]!.gutterCols)?.foldId, id, 'other body rows still belong to the card');
-  // hover: brighter and underlined
+  // hover: the one hover look (window colour, bold), no underline
   const hovered = rows({}, id + '-more').find(row => row.messageId === id + '-more')!;
   const bright = hovered.segments!.find(segment => segment.text.includes('more lines'))!;
-  assert.equal(bright.color, palette.fg); assert.equal(bright.underline, true); assert.equal(bright.italic, true);
+  assert.equal(bright.color, hovered.hoverColor); assert.equal(bright.bold, true); assert.ok(!bright.underline); assert.equal(bright.italic, true);
   // click: the expander fold opens the whole body in place and becomes `… show less` at the end of the body
   const expanded = rows({[id + '-more']: true});
   assert.equal(expanded.filter(row => /file-\d+\.ts$/.test(row.text)).length, 30);
@@ -66,13 +67,18 @@ test('empty results render one italic faint line, never nothing, and the header 
   }
 });
 
-test('header anatomy: open ▾ with the title in fg, folded ▮ muted, elapsed time faint and inline (>=1s; <1s omitted)', () => {
+test('header anatomy: `▮` status icon, open ends in ▾ with the title in fg, folded shows ▸ only on hover (cells reserved), elapsed time faint and inline elapsed time faint and inline (>=1s; <1s omitted)', () => {
   const {id, rows} = toolFixture('Glob', {pattern: 'src/*.ts'}, 'src/a.ts\nsrc/b.ts');
   const open = rows().find(row => row.messageId === id)!;
-  assert.match(open.text, /^▾ Glob\(src\/\*\.ts\) · 2 files\s*$/);
+  assert.match(open.text, /^▮ Glob\(src\/\*\.ts\) · 2 files ▾\s*$/);
   const folded = rows({[id]: false}).find(row => row.messageId === id)!;
   assert.match(folded.text, /^▮ Glob\(src\/\*\.ts\) · 2 files\s*$/);
   assert.equal(folded.segments!.find(segment => segment.selectionKey === id + ':title')!.color, palette.muted);
+  assert.ok(!folded.text.includes('▸'), 'folded and not hovered: no mark');
+  const lit = rows({[id]: false}, id).find(row => row.messageId === id)!;
+  assert.match(lit.text, /^▮ Glob\(src\/\*\.ts\) · 2 files ▸\s*$/);
+  assert.equal(stringWidth(lit.text), stringWidth(folded.text), 'the mark cells are reserved, nothing moves');
+  assert.ok(lit.segments!.every(segment => segment.bg === undefined), 'hover never sets a background');
   assert.equal(open.segments!.find(segment => segment.selectionKey === id + ':title')!.color, palette.fg);
   const slow = toolFixture('Glob', {pattern: 'src/*.ts'}, 'src/a.ts\nsrc/b.ts', 'completed', 2300);
   const slowFolded = slow.rows({[slow.id]: false}).find(row => row.messageId === slow.id)!;
@@ -88,7 +94,8 @@ test('a failed call shows its reason folded, and the fault word + full text once
   assert.match(rowText(folded.find(row => row.messageId === id + '-fault')!), /⎿ Error · File not found: missing\.ts/);
   const expanded = rows({[id + '-fault']: true});
   assert.match(rowText(expanded.find(row => row.messageId === id + '-fault')!), /⎿ Error\s+▾\s*$/, 'expanded: the label and `▾`');
-  assert.match(rowText(folded.find(row => row.messageId === id + '-fault')!), /▸\s*$/, 'folded: an expandable corner ends in `▸`');
+  assert.doesNotMatch(rowText(folded.find(row => row.messageId === id + '-fault')!), /[▸▾]/, 'folded: the mark shows only on hover');
+  assert.match(rowText(rows({[id]: false}, id + '-fault').find(row => row.messageId === id + '-fault')!), /▸\s*$/, 'hovered: an expandable corner ends in `▸`');
   assert.equal(expanded.filter(row => row.text.includes('File not found: missing.ts')).length, 1, 'reason shown once in the corner block');
   assert.ok(expanded.some(row => row.text.trim() === 'Check the path.' && row.color === palette.error));
 });
@@ -145,6 +152,6 @@ test('an expanded tool group lists each member as its own folded row with its su
   assert.ok(folded.some(text => /^ {2}▮ Read\(src\/a\.ts\) · 2 lines\s*$/.test(text)));
   assert.ok(folded.some(text => /^ {2}▮ Grep\("x"\) · 1 match in 1 file\s*$/.test(text)));
   const one = rows({[group]: true, [read]: true});
-  assert.ok(one.some(text => /^ {2}▾ Read\(src\/a\.ts\)/.test(text)) && one.some(text => /^ {4}1 {2}x/.test(text)));
+  assert.ok(one.some(text => /^ {2}▮ Read\(src\/a\.ts\).* ▾\s*$/.test(text)) && one.some(text => /^ {4}1 {2}x/.test(text)));
   assert.ok(one.some(text => /^ {2}▮ Grep/.test(text)), 'siblings stay folded');
 });

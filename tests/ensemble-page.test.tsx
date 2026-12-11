@@ -176,7 +176,7 @@ test('skills tree: scope roots open and deeper folders closed, counts, marks and
     assert.match(lines[2]!, /^ {2}Skills$/);
     const at = rowOf(lines, 'Built-in');
     const shown = lines.slice(at, at + 7).map(line => line.trim());
-    assert.deepEqual(shown.slice(0, 6), ['❯ ▾ Built-in · 1', '▸ public · 1', '▾ User · 1', '▸ kalon · 1', '▸ Archived · 2', '▾ Project · 1']);
+    assert.deepEqual(shown.slice(0, 6), ['❯ Built-in · 1 ▾', 'public · 1', 'User · 1 ▾', 'kalon · 1', 'Archived · 2', 'Project · 1 ▾']);
     assert.match(lines[at + 6]!, /^ {6}house +House style +pinned$/);
     assert.doesNotMatch(ui.screen(), /palette|basics|old-palette|retired-note/, 'deeper rows stay hidden until opened');
     assert.equal(selectedRow(lines), at, 'the first root is selected');
@@ -190,18 +190,18 @@ test('skills tree: Space folds and unfolds, Space on a leaf closes its folder, a
   try {
     await openKalonSkills(ui);
     await ui.key(DOWN);
-    assert.match(selectedText(ui), /▸ public · 1/);
+    assert.match(selectedText(ui), /public · 1 ▸/);
     await ui.key(SPACE);
-    assert.match(ui.screen(), /▾ public · 1/); assert.match(ui.screen(), /basics +Basics/);
+    assert.match(ui.screen(), /public · 1 ▾/); assert.match(ui.screen(), /basics +Basics/);
     await ui.key(DOWN);
     assert.match(selectedText(ui), /basics/);
     await ui.key(SPACE);
-    assert.match(selectedText(ui), /▸ public · 1/, 'Space on a leaf closes its folder and selects it');
+    assert.match(selectedText(ui), /public · 1 ▸/, 'Space on a leaf closes its folder and selects it');
     assert.doesNotMatch(ui.screen(), /basics/);
     await ui.key(UP); await ui.key(SPACE);
-    assert.match(ui.screen(), /▸ Built-in · 1/, 'Space on an open root closes it');
+    assert.match(ui.screen(), /Built-in · 1(?! ▾)/, 'Space on an open root closes it');
     await ui.key('\r');
-    assert.match(ui.screen(), /▾ Built-in · 1/, 'Enter toggles a folder');
+    assert.match(ui.screen(), /Built-in · 1 ▾/, 'Enter toggles a folder');
     await ui.key(RIGHT);
     assert.match(ui.screen(), /⊞ Techne/, '→ switches the actor in a tree');
     assert.match(ui.lines()[2]!, /^ {2}Skills$/);
@@ -221,7 +221,7 @@ test('skills tree: Space folds and unfolds, Space on a leaf closes its folder, a
     await ui.key('\x1b');
     assert.match(ui.lines()[2]!, /^ {2}Skills$/);
     assert.match(selectedText(ui), /palette/, 'Esc returns to the tree with the selection kept');
-    assert.match(ui.screen(), /▾ design · 1/, 'and the expansion kept');
+    assert.match(ui.screen(), /design · 1 ▾/, 'and the expansion kept');
     await ui.key('\x1b'); assert.match(ui.screen(), /Parameters/); assert.equal(ui.calls.closed, 0);
     await ui.key('\x1b'); assert.equal(ui.calls.closed, 1);
   } finally {await ui.close(); await f.close();}
@@ -232,12 +232,12 @@ test('skills tree: a click toggles a folder, a click on a skill opens it, a crum
   const ui = await mount(f.data, {home: f.home});
   try {
     await openKalonSkills(ui);
-    await ui.click(10, rowOf(ui.lines(), '▸ kalon'));
-    assert.match(ui.screen(), /▾ kalon · 1/); assert.match(ui.screen(), /▸ design · 1/);
-    assert.match(selectedText(ui), /▾ kalon · 1/, 'the clicked row becomes the selection');
-    await ui.click(10, rowOf(ui.lines(), '▾ kalon'));
-    assert.doesNotMatch(ui.screen(), /▸ design/, 'a second click closes it');
-    await ui.click(10, rowOf(ui.lines(), '▸ public'));
+    await ui.click(10, rowOf(ui.lines(), 'kalon · '));
+    assert.match(ui.screen(), /kalon · 1 ▾/); assert.match(ui.screen(), /design · 1(?! ▾)/);
+    assert.match(selectedText(ui), /kalon · 1 ▾/, 'the clicked row becomes the selection');
+    await ui.click(10, rowOf(ui.lines(), 'kalon · '));
+    assert.doesNotMatch(ui.screen(), /design · /, 'a second click closes it');
+    await ui.click(10, rowOf(ui.lines(), 'public · '));
     await ui.click(10, rowOf(ui.lines(), 'basics'));
     assert.match(ui.lines()[2]!, /^ {2}Skills › Built-in › public › basics$/);
     await ui.click(4, 2); // the Skills crumb
@@ -276,10 +276,10 @@ test('skills tree: archived skills keep the folder structure under Archived, sho
   const ui = await mount(f.data, {home: f.home, rows: 40});
   try {
     await openKalonSkills(ui);
-    await ui.click(10, rowOf(ui.lines(), '▸ Archived'));
-    assert.match(ui.screen(), /▾ Archived · 2/); assert.match(ui.screen(), /▸ kalon · 2/);
-    await ui.click(10, lastRowOf(ui.lines(), '▸ kalon'));
-    assert.match(ui.screen(), /retired-note +Old note/); assert.match(ui.screen(), /▸ design · 1/);
+    await ui.click(10, rowOf(ui.lines(), 'Archived · '));
+    assert.match(ui.screen(), /Archived · 2 ▾/); assert.match(ui.screen(), /kalon · 2(?! ▾)/);
+    await ui.click(10, lastRowOf(ui.lines(), 'kalon · 2'));
+    assert.match(ui.screen(), /retired-note +Old note/); assert.match(ui.screen(), /design · 1(?! ▾)/);
     await ui.click(10, rowOf(ui.lines(), 'retired-note'));
     assert.match(ui.lines()[2]!, /^ {2}Skills › User › Archived › kalon › retired-note$/);
     assert.match(ui.screen(), /Archived · r restores it/); assert.match(ui.screen(), /Retired body/);
@@ -291,10 +291,10 @@ test('skills tree: archived skills keep the folder structure under Archived, sho
     await ui.update(f.restore('retired-note'));
     assert.match(selectedText(ui), /retired-note +Old note/, 'the restored skill is selected in its normal place');
     assert.ok(selectedRow(ui.lines()) < rowOf(ui.lines(), 'Archived ·'), 'above the Archived branch');
-    assert.match(ui.screen(), /▾ Archived · 1/);
-    assert.match(ui.screen(), /▾ kalon · 2/);
+    assert.match(ui.screen(), /Archived · 1 ▾/);
+    assert.match(ui.screen(), /kalon · 2 ▾/);
     // The key does the same from the detail page of the other archived skill.
-    await ui.click(10, lastRowOf(ui.lines(), '▸ design'));
+    await ui.click(10, lastRowOf(ui.lines(), 'design · 1'));
     await ui.click(10, rowOf(ui.lines(), 'old-palette'));
     assert.match(ui.screen(), /Archived · r restores it/);
     await ui.key('r');
@@ -346,16 +346,16 @@ test('the Tools list is the same tree: folders closed by default, Enter, clicks 
   try {
     await ui.key(RIGHT); await ui.key(DOWN); await ui.key('\r');
     assert.match(ui.lines()[2]!, /^ {2}Tools$/);
-    assert.match(ui.screen(), /▸ coordination · \d+/); assert.match(ui.screen(), /▸ mcp:playwright · 1/);
+    assert.match(ui.screen(), /coordination · \d+(?! ▾)/); assert.match(ui.screen(), /mcp:playwright · 1(?! ▾)/);
     assert.doesNotMatch(ui.screen(), /browser_click/);
-    await ui.click(10, rowOf(ui.lines(), '▸ mcp:playwright'));
-    assert.match(ui.screen(), /▾ mcp:playwright · 1/); assert.match(ui.screen(), /browser_click +Click an element/);
+    await ui.click(10, rowOf(ui.lines(), 'mcp:playwright · '));
+    assert.match(ui.screen(), /mcp:playwright · 1 ▾/); assert.match(ui.screen(), /browser_click +Click an element/);
     await ui.key(DOWN); await ui.key('\r');
     assert.match(ui.lines()[2]!, /^ {2}Tools › mcp:playwright › browser_click$/);
     assert.match(ui.screen(), /ref +string +required/);
     await ui.key('\x1b');
     assert.match(selectedText(ui), /browser_click/);
-    await ui.key(SPACE); assert.match(selectedText(ui), /▸ mcp:playwright · 1/);
+    await ui.key(SPACE); assert.match(selectedText(ui), /mcp:playwright · 1 ▸/);
     await ui.key(RIGHT); assert.match(ui.screen(), /⊞ Techne/);
     assert.match(ui.lines()[2]!, /^ {2}Tools$/);
   } finally {await ui.close(); await f.close();}
@@ -366,13 +366,13 @@ test('the page opens on the Skills tree when the data says so, each actor keeps 
   const ui = await mount({...f.data, initial: 'kalon', initialRoute: 'skills'}, {home: f.home});
   try {
     assert.match(ui.screen(), /✧ Kalon/); assert.match(ui.lines()[2]!, /^ {2}Skills$/);
-    await ui.click(10, rowOf(ui.lines(), '▸ kalon'));
-    assert.match(ui.screen(), /▾ kalon · 1/);
+    await ui.click(10, rowOf(ui.lines(), 'kalon · '));
+    assert.match(ui.screen(), /kalon · 1 ▾/);
     await ui.key(RIGHT);
     assert.match(ui.screen(), /⊞ Techne/); assert.match(ui.lines()[2]!, /^ {2}Skills$/);
-    assert.doesNotMatch(ui.screen(), /▾ kalon/, 'another actor starts from the defaults');
+    assert.doesNotMatch(ui.screen(), /kalon · \d+ ▾/, 'another actor starts from the defaults');
     await ui.key(LEFT);
-    assert.match(ui.screen(), /✧ Kalon/); assert.match(ui.screen(), /▾ kalon · 1/, 'the expansion of the first actor is kept');
+    assert.match(ui.screen(), /✧ Kalon/); assert.match(ui.screen(), /kalon · 1 ▾/, 'the expansion of the first actor is kept');
     await ui.key('\x1b'); assert.match(ui.screen(), /Parameters/);
     assert.match(ui.lines()[rowOf(ui.lines(), 'Skills ·')]!, /Skills · 3 +›$/, 'the count on the main page is live skills only');
   } finally {await ui.close(); await f.close();}

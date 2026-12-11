@@ -63,7 +63,7 @@ test('The skipped outcome has its own stop reason, read from old and new records
 
 test('The card of a background dispatch keeps counting after its tool step ended: waiting, not delivered, skipped', () => {
   const {rows, id} = fixture(swarm, true);
-  const header = rows().find(row => /▸ Work crew/.test(text(row)))!;
+  const header = rows().find(row => /Work crew/.test(text(row)))!;
   assert.match(text(header), /Work crew · 5 members · background · 3 returned · 1 waiting · 2 not delivered · 1 failed · 1 skipped/);
   const open = rows({[id]: true}).map(text).join('\n');
   assert.match(open, /T2 · Job T2 · waiting/);

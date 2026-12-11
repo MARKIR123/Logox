@@ -134,10 +134,10 @@ test('an open ended card carries its result in the header; none at the bottom', 
   f.call('Read', {file_path: 'a.ts'});
   f.end('completed');
   const open = texts(f.view('logox', {ta: true}));
-  assert.ok(/^⊞ Techne · Pelican\s+Done · 1 tool use · 12s ▾$/.test(open.find(text => text.startsWith('⊞ Techne'))!), open.join('\n'));
+  assert.ok(/^⊞ Techne · Pelican ▾\s+Done · 1 tool use · 12s$/.test(open.find(text => text.startsWith('⊞ Techne'))!), open.join('\n'));
   assert.ok(!open.some(text => text.includes('⎿ Done')));
   const folded = texts(f.view('logox'));
-  assert.ok(folded.some(text => text.includes('⎿ Done · 1 tool use · 12s')) && /Completed ▸/.test(folded.join('\n')));
+  assert.ok(folded.some(text => text.includes('⎿ Done · 1 tool use · 12s')) && /Completed(?! ▸)/.test(folded.join('\n')));
 });
 
 test('an open failed card: `Failed` in the header, the reason corner directly under it, still expandable', () => {
@@ -145,7 +145,7 @@ test('an open failed card: `Failed` in the header, the reason corner directly un
   f.call('Read', {file_path: 'a.ts'});
   f.end('failed', 'Failure reason: provider quota exhausted\nsecond line of detail');
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
-  assert.ok(/Failed ▾$/.test(lines.find(text => text.startsWith('⊞ Techne'))!), lines.join('\n'));
+  assert.ok(/Pelican ▾\s+Failed$/.test(lines.find(text => text.startsWith('⊞ Techne'))!), lines.join('\n'));
   const head = lines.findIndex(text => text.startsWith('⊞ Techne'));
   assert.ok(lines[head + 1]!.includes('⎿ Failed · provider quota exhausted'), lines.join('\n'));
   assert.equal(lines.filter(text => text.includes('⎿ Failed')).length, 1, 'never repeated at the bottom');

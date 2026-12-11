@@ -42,12 +42,12 @@ test('Thinking display: folded keeps one row, preview shows three lines behind a
   const snapshot = store.getSnapshot();
   assert.equal(uiSettings().thinkingDisplay, 'folded');
   assert.equal(stageFoldOpen(snapshot, think, {}), false);
-  assert.match(timelineText(store), /▸ Thought for/); assert.doesNotMatch(timelineText(store), /thought line 0/);
+  assert.match(timelineText(store), /Thought for <1s · 30 tokens/); assert.doesNotMatch(timelineText(store), /thought line 0/);
 
   applyUiSettings({thinkingDisplay: 'preview'});
   assert.equal(stageFoldOpen(store.getSnapshot(), think, {}), true, 'preview opens finished thinking by default');
   const preview = timelineText(store);
-  assert.match(preview, /▾ Thought for/); assert.match(preview, /thought line 0/); assert.match(preview, /thought line 2/);
+  assert.match(preview, /Thought for .* ▾/); assert.match(preview, /thought line 0/); assert.match(preview, /thought line 2/);
   assert.doesNotMatch(preview, /thought line 3/, 'only three rows of the thought show');
   assert.match(preview, /… 5 more lines/, 'the standard expander hides the rest');
   assert.match(timelineText(store, {[think + '-more']: true}), /thought line 7/, 'the expander still opens everything');

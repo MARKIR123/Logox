@@ -40,11 +40,11 @@ test('a finished run summarizes calls, files with summed lines, Browser, screens
   assert.equal(group!.kind, 'run');
   assert.deepEqual(group!.summary, {calls: 8, files: [{path: 'src/a.css', added: 4, removed: 2}, {path: 'b.ts', added: 2, removed: 1}], browser: 3, shots: 1, failed: 1});
   const row = runGroupRow(group!, {id: group!.id, open: false, width: 200});
-  assert.equal(row.titleSegments.map(segment => segment.text).join(''), '▸ 8 tool calls · a.css +4 −2, b.ts +2 −1 · Browser 3 · 1 screenshot · 1 failed');
+  assert.equal(row.titleSegments.map(segment => segment.text).join(''), '8 tool calls · a.css +4 −2, b.ts +2 −1 · Browser 3 · 1 screenshot · 1 failed');
   assert.equal(row.titleSegments.at(-1)!.text, ' · 1 failed');
   assert.notEqual(row.titleSegments.at(-1)!.color, row.titleSegments[0]!.color, 'failed has its own colour');
   const narrow = runGroupRow(group!, {id: group!.id, open: true, width: 40}).titleSegments.map(segment => segment.text).join('');
-  assert.match(narrow, /^▾ 8 tool calls/); assert.match(narrow, /1 failed$/); assert.ok(narrow.length <= 40);
+  assert.match(narrow, /^8 tool calls/); assert.match(narrow, /1 failed$/); assert.ok(narrow.length <= 40);
   assert.equal(summarizeRun([edit('only.ts')]).failed, 0);
 });
 
@@ -102,7 +102,7 @@ const flat = (rows: readonly {text: string}[]) => rows.map(row => row.text);
 test('in the actor window a finished run is one collapsed row that opens in place on a click, restored like live', () => {
   const live = actorWindow(5, {report: true}), restored = actorWindow(5, {report: true});
   const rows = buildStageRows(live.store.getSnapshot(), 's', 'techne', 100, {}, null);
-  const header = rows.find(row => /^▸ 5 tool calls/.test(row.text))!;
+  const header = rows.find(row => /^5 tool calls/.test(row.text))!;
   assert.ok(header, flat(rows).join('\n'));
   assert.match(header.text, /f0\.ts \+2 −1, f1\.ts \+2 −1, \+3 more/);
   assert.ok(!rows.some(row => /Edit[ (]f0\.ts/.test(row.text)), 'collapsed: no inner rows');
@@ -111,14 +111,14 @@ test('in the actor window a finished run is one collapsed row that opens in plac
   const foldId = live.ids[0]! + '-run';
   assert.equal(actionAt(header, header.gutterCols)?.foldId, foldId, 'a click targets the run fold');
   const opened = buildStageRows(live.store.getSnapshot(), 's', 'techne', 100, {[foldId]: true}, null);
-  assert.ok(opened.some(row => /^▾ 5 tool calls/.test(row.text)));
+  assert.ok(opened.some(row => /^5 tool calls.* ▾\s*$/.test(row.text)));
   assert.ok(opened.some(row => /Edit[ (]f0\.ts/.test(row.text)) && opened.some(row => /Edit[ (]f4\.ts/.test(row.text)), 'opened: the rows as before');
 });
 
 test('the live run in the stage keeps five rows and folds the older ones into one group', () => {
   const f = actorWindow(8, {running: true});
   const rows = flat(buildStageRows(f.store.getSnapshot(), 's', 'techne', 100, {}, null));
-  assert.ok(rows.some(row => /^▸ 3 tool calls/.test(row)), rows.join('\n'));
+  assert.ok(rows.some(row => /^3 tool calls/.test(row)), rows.join('\n'));
   for (let index = 0; index < 3; index++) assert.ok(!rows.some(row => row.includes(`f${index}.ts`) && /Edit/.test(row)), `f${index} is folded`);
   for (let index = 3; index < 8; index++) assert.ok(rows.some(row => /Edit/.test(row) && row.includes(`f${index}.ts`)), `f${index} is visible`);
 });
@@ -126,7 +126,7 @@ test('the live run in the stage keeps five rows and folds the older ones into on
 test('inside an open actor card in the Director window the run reads the same', () => {
   const f = actorWindow(5, {report: true});
   const rows = flat(buildStageRows(f.store.getSnapshot(), 's', 'logox', 100, {a: true}, null));
-  assert.ok(rows.some(row => /▸ 5 tool calls · f0\.ts \+2 −1/.test(row)), rows.join('\n'));
+  assert.ok(rows.some(row => /5 tool calls · f0\.ts \+2 −1/.test(row)), rows.join('\n'));
   assert.ok(!rows.some(row => /Edit[ (]f0\.ts/.test(row)));
 });
 

@@ -34,12 +34,12 @@ const cases: Case[] = [
   {name: 'single tool with status and size', build: finishedTool, find: rows => rows.find(r => /▮ Read/.test(r.displayText ?? r.text))},
   {name: 'finished thinking', build({store, steps, advance}) {
     const id = steps.thinking(); store.appendMessage(id, 'check first'); advance(2000); steps.finish(id, 'completed'); steps.endGroup('completed');
-  }, find: rows => rows.find(r => /▸ Thought for/.test(r.displayText ?? r.text))},
+  }, find: rows => rows.find(r => /Thought for/.test(r.displayText ?? r.text))},
   {name: 'collapsed tool group', build({steps, advance}) {
     for (const [name, args] of [['Grep', {pattern: 'pedal'}], ['Read', {file_path: 'G:/p/a.ts'}]] as const) {
       const id = steps.tool({id: name + advance.length, name, arguments: JSON.stringify(args)}); steps.start(id); advance(400); steps.finish(id, 'completed', name + '\nok');
     }
-  }, find: rows => rows.find(r => /[▸▾] [A-Z][\w' -]* \d+ (?:pattern|file)/.test(r.displayText ?? r.text))},
+  }, find: rows => rows.find(r => /[A-Z][\w' -]* \d+ (?:pattern|file)/.test(r.displayText ?? r.text))},
   {name: 'SendMessage', build({steps, advance, surface}) {
     // Actor-to-actor messages stay out of the Director's timeline, so the actor addresses the Director here.
     const id = steps.tool({id: 'send1', name: 'SendMessage', arguments: JSON.stringify({to: surface === 'kalon' ? 'logox' : 'techne', summary: 'Hand off', message: 'Palette is ready'})});
@@ -70,7 +70,10 @@ for (const surface of ['kalon', 'logox'] as const) {
       assert.ok(!(row.segments ?? []).some(s => s.text.includes(' · ') && s.text !== ' · '), 'no segment mixes a separator with other text');
 
       // (b) the hover region ends at the last non-blank cell, status included
-      const end = row.gutterCols + stringWidth(row.text.trimEnd());
+      // A foldable row's region also covers the two reserved fold-mark cells after its content.
+      const content = row.gutterCols + stringWidth(row.text.trimEnd()), extra = (row.hover?.endCol ?? content) - content;
+      assert.ok(extra === 0 || extra === 2, 'only the reserved mark cells extend the region');
+      const end = content + extra;
       assert.equal(row.hover?.foldId, id);
       assert.equal(row.hover?.endCol, end, 'hover reaches the last non-blank cell');
       assert.equal(hoveredCardAt(row, end - 1), id);
