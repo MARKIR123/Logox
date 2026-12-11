@@ -25,7 +25,7 @@ import {resultParts} from '../../tools/orchestration/ActorTool/UI.js';
 import {hiddenFromView, pairSendMessages} from '../../tools/coordination/SendMessageTool/pairing.js';
 import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
-import {type ScrollerIndex, type ScrollerRound} from './scroller.js';
+import {type ScrollerIndex, type ScrollerRound} from './scroller-geometry.js';
 import {inputKind} from '../../runtime/provenance.js';
 import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents} from '../../runtime/envelope.js';
 import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';

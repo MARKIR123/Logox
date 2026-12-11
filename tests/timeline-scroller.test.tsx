@@ -5,12 +5,18 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
 import {
-  SCROLLER_GAP, SCROLLER_LENS_ROWS, SCROLLER_NARROW_RESERVE, SCROLLER_NODE_GLYPH, SCROLLER_NODE_LEN, SCROLLER_RESERVE,
-  SCROLLER_TRACK_GLYPH, buildPreviewCard, buildScrollerIndex, createPlaneScroller, currentRoundIndex,
-  lensLayout, lensThumbRange, nodesByRow, openScrollerLens, paintScroller, reflowSynopsis, restingLayout,
-  restingThumbColor, restingTrackColor, roundMetaLine, rowToTrackY, scrollerHitAt, scrollerNeedsLens,
-  scrollerPreviewAt, scrollerReserveWidth, stepScrollerLens, thumbRange, thumbYToStart, wheelScrollerLens,
+  SCROLLER_GAP, SCROLLER_LENS_ROWS, SCROLLER_NARROW_RESERVE, SCROLLER_NODE_LEN, SCROLLER_RESERVE,
+  buildScrollerIndex, currentRoundIndex, rowToTrackY, scrollerReserveWidth, thumbRange, thumbYToStart,
   type ScrollerRound,
+} from '../src/tui/timeline/scroller-geometry.js';
+import {
+  lensLayout, lensThumbRange, nodesByRow, openScrollerLens, restingLayout, scrollerHitAt, scrollerNeedsLens,
+  stepScrollerLens, wheelScrollerLens,
+} from '../src/tui/timeline/scroller-lens.js';
+import {buildPreviewCard, roundMetaLine, scrollerPreviewAt} from '../src/tui/timeline/scroller-preview.js';
+import {reflowSynopsis} from '../src/tui/timeline/scroller-text.js';
+import {
+  SCROLLER_NODE_GLYPH, SCROLLER_TRACK_GLYPH, createPlaneScroller, paintScroller, restingThumbColor, restingTrackColor,
 } from '../src/tui/timeline/scroller.js';
 import {formatElapsed, formatFinishTime, roundFooterText} from '../src/tui/appearance/animation.js';
 import {TerminalPlane, type Placed} from '../src/tui/terminal/terminal-plane.js';
