@@ -1,5 +1,6 @@
 // The area above the composer as pure lines: the Inbox (a titled rule, the window's mailbox rows: held reports and passive informs), a plain rule and
-// the user's own queued messages. A click on a row unfolds it in place (`▸` folded, `▾` open, the full body under a rail like an actor card); open rows
+// the user's own queued messages. A click on a row unfolds it in place: a mailbox row exactly like its released block in the timeline (`inboxBlock`), a
+// queued row with `▸` folded, `▾` open and the full body under a rail; open rows
 // grow the list upward over the timeline, up to a cap, and the list scrolls inside. Layout, hit regions and scroll windows live here; `App` owns which
 // rows are open and what a hit does (`pending-rows.tsx` only draws).
 import {isUnfinished, isWorking} from '../../runtime/activity-status.js';
@@ -11,7 +12,8 @@ import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-styl
 import {formatElapsed} from '../appearance/animation.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine} from '../terminal/text.js';
-import {presentedSegments} from '../timeline/row-presentation.js';
+import {bandActive, presentedSegments, railCell} from '../timeline/row-presentation.js';
+import {pushPeerMessage} from '../timeline/peer-message.js';
 import {createBuilder} from '../timeline/scene.js';
 import {PENDING_VISIBLE_MAX, pendingRowLayout} from './input-delivery.js';
 
@@ -127,43 +129,40 @@ function edgeLine(items: readonly MailboxItem[], input: PendingListInput): Pendi
 
 const pad = (text: string, cells: number): string => text + ' '.repeat(Math.max(0, cells - stringWidth(text)));
 
-interface InboxColumns {readonly nameWidth: number}
-function inboxRow(entry: Extract<PendingEntry, {kind: 'mailbox'}>, columns: InboxColumns, input: PendingListInput): PendingLine {
+/**
+ * A mailbox row drawn exactly like the released block it becomes in the timeline (`pushPeerMessage`): the sender's glyph on the rail, `Sender · kind · +N ·
+ * title · stats` as the header, and, open, the Markdown body (several reports of one row under `1/N` labels). The whole block is one control as there:
+ * hovering tints it, a click anywhere folds or unfolds it, and open it keeps the tint. Only `Send now` at the header's right end is extra.
+ */
+function inboxBlock(entry: Extract<PendingEntry, {kind: 'mailbox'}>, input: PendingListInput): PendingLine[] {
   const {width, roles, windowColor, hover} = input, item = entry.item;
   const hovered = (control: PendingControl) => hover?.id === entry.id && hover.control === control;
-  const style = ownerStyle(item.from, roles), color = ownerColor(item.from, roles);
-  const name = pad(clipLine((style?.symbol ?? '◇') + ' ' + (style?.name ?? names(item.from, roles)), columns.nameWidth), columns.nameWidth);
-  const kind = pad(item.kind, KIND_WIDTH);
-  const lead = ' ' + name + '  ', kindText = kind + '  ';
-  const plus = item.entries.length > 1 ? '  +' + (item.entries.length - 1) : '';
+  const lit = hover?.id === entry.id && hover.control !== 'send';
   const summary = input.summaries.get(entry.id) ?? '';
-  const SEND = 'Send now', ARROW = input.open.has(entry.id) ? '▾' : '▸';
-  // Controls drop out as the terminal narrows: `Send now` first, then the arrow.
-  const rights = [{arrow: true, send: true}, {arrow: true, send: false}, {arrow: false, send: false}];
-  const fixed = stringWidth(lead) + stringWidth(kindText) + stringWidth(plus);
-  const pick = rights.find(variant => width - fixed - ((variant.arrow ? 1 : 0) + (variant.send ? 3 + stringWidth(SEND) : 0)) - 1 >= 6) ?? rights[rights.length - 1]!;
-  const rightWidth = (pick.arrow ? 1 : 0) + (pick.send ? 3 + stringWidth(SEND) : 0);
-  const room = Math.max(0, width - fixed - rightWidth - (rightWidth ? 1 : 0));
-  const flat = item.title.replace(/\s+/g, ' ') + (summary ? ' · ' + summary : '');
-  const shown = clipLine(flat, room), titleLength = item.title.replace(/\s+/g, ' ').length;
-  const titlePart = shown.slice(0, titleLength), summaryPart = shown.slice(titleLength);
-  const gap = Math.max(0, width - fixed - stringWidth(shown) - rightWidth);
-  const arrowAt = width - rightWidth, sendAt = arrowAt + 1 + 3;
-  const segments: PendingSegment[] = [
-    {text: lead, color, bold: true, control: 'open'},
-    {text: kindText, color: palette.muted, control: 'open'},
-    {text: titlePart, color: hovered('open') ? windowColor : palette.fg, bold: hovered('open'), control: 'open'},
-    ...(summaryPart ? [{text: summaryPart, color: palette.muted, control: 'open' as const}] : []),
-    ...(plus ? [{text: plus, color: palette.accent, bold: true, control: 'open' as const}] : []),
-    {text: ' '.repeat(gap), color: palette.muted, control: 'open'},
-    ...(pick.arrow ? [{text: ARROW, color: hovered('open') ? windowColor : palette.muted, bold: hovered('open'), control: 'open' as const}] : []),
-    ...(pick.send ? [{text: '   ', color: palette.muted}, {text: SEND, color: hovered('send') ? windowColor : palette.fg, bold: hovered('send'), underline: hovered('send'), control: 'send' as const}] : []),
-  ];
-  const hits: PendingHit[] = [
-    {x0: 0, x1: pick.send ? sendAt - 1 : width, control: 'open', id: entry.id},
-    ...(pick.send ? [{x0: sendAt, x1: sendAt + stringWidth(SEND), control: 'send' as const, id: entry.id}] : []),
-  ];
-  return {kind: 'row', entryId: entry.id, segments, hits};
+  const SEND = 'Send now', sendCols = width >= 36 ? 3 + stringWidth(SEND) + 1 : 0;
+  const bodies = item.entries.map((one, index) => item.entries.length > 1 ? `**${index + 1}/${item.entries.length}** · ${TIME.format(one.time)}\n\n${one.body.trim() || '(empty)'}` : one.body.trim() || '(empty)');
+  const builder = createBuilder(width - sendCols, null, roles);
+  pushPeerMessage(builder, {id: entry.id, from: item.from, roles, tags: [item.kind, ...(item.entries.length > 1 ? ['+' + (item.entries.length - 1)] : [])],
+    summary: item.title.replace(/\s+/g, ' ') + (summary ? ' · ' + summary : ''), body: bodies.join('\n\n'), expanded: input.open.has(entry.id)});
+  return builder.rows.map((row, index): PendingLine => {
+    const band = row.band && bandActive(row, lit) ? row.band : undefined;
+    const rail = row.gutterCols > 0 ? [{...railCell(row), ...(band?.rail ? {bg: band.color} : {})}] : [];
+    const pieces = [...rail, ...presentedSegments(row, index, null, lit)];
+    const used = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
+    const segments: PendingSegment[] = [
+      ...pieces.map((piece): PendingSegment => ({text: piece.text, color: piece.color ?? palette.fg, control: 'open', ...(piece.bg ?? row.bg ? {bg: piece.bg ?? row.bg!} : {}),
+        ...(piece.bold ? {bold: true} : {}), ...(piece.italic ? {italic: true} : {}), ...(piece.underline ? {underline: true} : {})})),
+      {text: ' '.repeat(Math.max(0, width - sendCols - used)), color: palette.fg, ...(band ? {bg: band.color} : {})},
+    ];
+    const head = index === 0 && sendCols > 0;
+    const sendAt = width - 1 - stringWidth(SEND);
+    if (head) segments.push({text: '   ', color: palette.muted}, {text: SEND, color: hovered('send') ? windowColor : palette.fg, bold: hovered('send'), underline: hovered('send'), control: 'send'}, {text: ' ', color: palette.muted});
+    else if (sendCols) segments.push({text: ' '.repeat(sendCols), color: palette.fg, ...(band ? {bg: band.color} : {})});
+    return {kind: index === 0 ? 'row' : 'body', entryId: entry.id, segments, hits: [
+      {x0: 0, x1: head ? sendAt - 1 : width, control: 'open', id: entry.id},
+      ...(head ? [{x0: sendAt, x1: sendAt + stringWidth(SEND), control: 'send' as const, id: entry.id}] : []),
+    ]};
+  });
 }
 
 const QUEUED_PREFIX = ' ❯ ';
@@ -202,12 +201,11 @@ export interface PendingList {
 export function pendingList(input: PendingListInput): PendingList {
   const inbox = input.entries.filter((entry): entry is Extract<PendingEntry, {kind: 'mailbox'}> => entry.kind === 'mailbox');
   const queued = input.entries.filter((entry): entry is Extract<PendingEntry, {kind: 'queued'}> => entry.kind === 'queued');
-  const nameWidth = Math.min(16, Math.max(0, ...inbox.map(entry => {const style = ownerStyle(entry.item.from, input.roles); return stringWidth((style?.symbol ?? '◇') + ' ' + (style?.name ?? entry.item.from));})));
   const withBody = (entry: PendingEntry, row: PendingLine): PendingLine[] => input.open.has(entry.id) ? [row, ...entryBody(entry, input)] : [row];
   return {
     edge: inbox.length ? edgeLine(inbox.map(entry => entry.item), input) : undefined,
     lines: [
-      ...inbox.flatMap(entry => withBody(entry, inboxRow(entry, {nameWidth}, input))),
+      ...inbox.flatMap(entry => inboxBlock(entry, input)),
       ...(inbox.length && queued.length ? [{kind: 'rule' as const, segments: [{text: '─'.repeat(input.width), color: palette.line}], hits: []}] : []),
       ...queued.flatMap(entry => withBody(entry, queuedRow(entry, input))),
     ],

@@ -59,11 +59,11 @@ test('the Inbox rule carries the title and Send all (from two items); inbox rows
   try {
     const edge = edgeLine(f)!;
     assert.match(edge, /^─── Inbox · held for Logox · delivered at Logox's next step ─+ Send all ───$/u);
-    const r = f.row('Techne  '), m = f.row('Kalon  '), q = f.row('my queued message');
+    const r = f.row('Techne · '), m = f.row('Kalon · '), q = f.row('my queued message');
     assert.ok(f.row('─── Inbox') + 1 === r && m === r + 1 && q === m + 2, 'edge, the two inbox rows, a rule, then the queued row');
     assert.match(f.output.lines[m + 1]!, /^─+$/u, 'a plain rule separates the groups');
-    assert.match(f.output.lines[r]!, /^ \S+ Techne\s+report\s+Fix the parser\s+\+1\s+▸\s+Send now$/u);
-    assert.match(f.output.lines[m]!, /^ \S+ Kalon\s+message\s+heads up\s+▸\s+Send now$/u);
+    assert.match(f.output.lines[r]!, /^\S+ Techne · report · \+1 · Fix the parser\s+Send now\s*$/u, 'the header of the released block, as in the timeline');
+    assert.match(f.output.lines[m]!, /^\S+ Kalon · message · heads up\s+Send now\s*$/u);
     assert.doesNotMatch(f.output.lines[r]!, /×/); assert.doesNotMatch(f.output.lines[m]!, /×/);
     assert.match(f.output.lines[q]!, /^ ❯ my queued message\s+▸ Queued · Send now\s+×$/u, 'the user\'s row keeps its controls');
   } finally {await f.close();}
@@ -73,7 +73,7 @@ test('one inbox item has no Send all; Send now and Send all release through the 
   const f = await fixture([item('r1', {bodies: ['one', 'two']})]);
   try {
     assert.match(edgeLine(f)!, /^─── Inbox · held for Logox · .*─+$/u); assert.doesNotMatch(edgeLine(f)!, /Send all/);
-    const r = f.row('Techne  ');
+    const r = f.row('Techne · ');
     await f.click(f.output.lines[r]!.indexOf('Send now') + 2, r);
     assert.deepEqual(f.mock.sent, [['logox', ['r1', 'r1:1']]], 'Send now releases every report of the merged row');
     assert.equal(f.row('body of'), -1, 'Send now does not unfold the row');
@@ -84,20 +84,20 @@ test('one inbox item has no Send all; Send now and Send all release through the 
   } finally {await f.close();}
 });
 
-test('a row click unfolds it in place: ▾, the Markdown body under a rail, folded again by a click or Esc', {timeout: 10000}, async () => {
+test('a row click unfolds it in place like the released block in the timeline: the Markdown body under its rail, folded again by a click on it or Esc', {timeout: 10000}, async () => {
   const f = await fixture([item('r1', {bodies: ['# Heading\n\n' + bullets(4)]})], 40);
   try {
     assert.equal(f.row('row 4'), -1);
-    await f.click(8, f.row('Techne  '));
-    const r = f.row('Techne  ');
-    assert.match(f.output.lines[r]!, /▾\s+Send now$/u, 'the open row points down');
+    await f.click(8, f.row('Techne · '));
+    const r = f.row('Techne · ');
+    assert.match(f.output.lines[r]!, /Send now\s*$/u, 'the open row keeps Send now');
     assert.ok(f.row('Heading') > r && f.row('row 4') > f.row('Heading'), 'the body unfolds under its row');
-    assert.match(f.output.lines[f.row('row 4')]!, /^ │ /u, 'each body line hangs on a rail');
+    assert.match(f.output.lines[f.row('row 4')]!, /^│ /u, 'each body line hangs on the sender\'s rail');
     assert.equal(f.row('╭─'), -1, 'no separate panel');
-    await f.click(8, f.row('Techne  '));
-    assert.equal(f.row('row 4'), -1, 'a second click folds it');
-    assert.match(f.output.lines[f.row('Techne  ')]!, /▸\s+Send now$/u);
-    await f.click(8, f.row('Techne  '));
+    await f.click(8, f.row('row 2'));
+    assert.equal(f.row('row 4'), -1, 'a click on the body folds it, as in the timeline');
+    assert.match(f.output.lines[f.row('Techne · ')]!, /Send now\s*$/u);
+    await f.click(8, f.row('Techne · '));
     await f.key('\x1b'); await new Promise(resolve => setTimeout(resolve, 80)); await f.flush();
     assert.equal(f.row('row 4'), -1, 'Esc folds every open row');
   } finally {await f.close();}
@@ -106,11 +106,11 @@ test('a row click unfolds it in place: ▾, the Markdown body under a rail, fold
 test('an open merged row lists each report in time order under 1/2, 2/2; Send now on its row releases every report', {timeout: 10000}, async () => {
   const f = await fixture([item('r1', {bodies: ['first report text', 'second report text']})], 30);
   try {
-    await f.click(8, f.row('Techne  '));
+    await f.click(8, f.row('Techne · '));
     const a = f.row('first report text'), b = f.row('second report text');
-    assert.ok(a > f.row('Techne  ') && b > a, 'time order');
+    assert.ok(a > f.row('Techne · ') && b > a, 'time order');
     assert.ok(f.row('1/2 · ') >= 0 && f.row('2/2 · ') >= 0, 'each report is labelled');
-    const r = f.row('Techne  ');
+    const r = f.row('Techne · ');
     await f.click(f.output.lines[r]!.indexOf('Send now') + 2, r);
     assert.deepEqual(f.mock.sent, [['logox', ['r1', 'r1:1']]]);
     f.mock.set([]); await f.flush();
@@ -137,7 +137,7 @@ test('open rows grow the list to two thirds of the screen at most; it scrolls in
     await f.key('\x1bt');
     const edge = f.row('─── Inbox'), composer = f.output.lines.findIndex((line, index) => index > edge && line.startsWith('❯'));
     assert.ok(edge >= 0 && composer - edge - 1 <= 16, 'at most two thirds of 24 rows, got ' + (composer - edge - 1));
-    assert.ok(f.row('Techne  ') === edge + 1, 'the opened row heads the window');
+    assert.ok(f.row('Techne · ') === edge + 1, 'the opened row heads the window');
     assert.ok(f.output.lines.slice(edge + 1, composer).some(line => line.endsWith('┃')), 'a scroll thumb');
     const first = () => f.row('line 1 ');
     assert.ok(first() > edge && f.row('line 60') === -1);
@@ -158,11 +158,11 @@ test('the open list covers the timeline: the timeline keeps its place instead of
     f.store.message('s', 'logox', 'assistant', bullets(60, 'timeline'), {activityId: 'run'}); await f.flush();
     const before = f.output.lines.slice(2, 4).join('\n');
     assert.ok(f.row('timeline 60') >= 0, 'following the end');
-    await f.click(8, f.row('Techne  '));
+    await f.click(8, f.row('Techne · '));
     assert.ok(f.row('report 1 ') >= 0);
     assert.equal(f.output.lines.slice(2, 4).join('\n'), before, 'the top of the timeline did not move');
     assert.equal(f.row('timeline 60'), -1, 'its bottom is covered');
-    await f.click(8, f.row('Techne  '));
+    await f.click(8, f.row('Techne · '));
     assert.ok(f.row('timeline 60') >= 0, 'folded: the end shows again');
   } finally {await f.close();}
 });
