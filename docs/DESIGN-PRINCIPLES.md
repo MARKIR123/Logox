@@ -189,3 +189,53 @@ Automa 等临时帮手拿到的权限，只能是派它的角色已有权限的�
 角色长期存在，跨会话保留身份、记忆和技能。项目级设定只能在用户级设定上追加，不能悄悄覆盖。新角色由 Director 起草（`CraftActor`），用户批准后生效，用户也可以自己写。
 
 落地：`src/tools/orchestration/CraftActorTool/`，`src/actors/ensemble.ts`。
+
+## 提示词与模型交互
+
+### 1. 提示词按变化频率分层，越固定越靠前
+
+系统提示固定为六段：persona、执行规则、团队协作、项目规则、工具与技能、当前环境。缓存边界之前全是固定文字。运行时事实（环境、日期、语言、scratchpad 路径）不写进系统提示，作为历史里的增量消息发送。
+
+落地：`src/prompts/boundary.ts`，`src/prompts/index.ts`。
+
+### 2. 每条规则只写一次，写在最低、能约束到它的那一层
+
+层级从低到高：persona（身份和语气）、通用执行规则、角色执行规则、团队协作、同伴协作、角色协作。改规则不动 persona，persona 也不重复工具名和协作流程。同一份契约（synopsis、任务汇报、历史概览）全项目只定义一处。
+
+落地：`src/prompts/charter.ts`，`src/prompts/collaboration/index.ts`，`src/prompts/collaboration/reporting.ts`。
+
+### 3. 提示词是静态常量
+
+提示词不在业务逻辑里临时拼接字符串，方便检查、测试和保持缓存稳定。
+
+### 4. 最高信息密度，persona 例外
+
+一个意思一句短话，不复述上下文；示例只在会改变模型行为时才加。系统文本一律英文，对话回复跟随用户的语言。运行时只用英文 persona；`persona.zh.md` 仅供阅读，不作为运行来源。
+
+### 5. 提醒，而不是逼迫
+
+运行时说明讲清现状和可选的做法，不强迫模型"立刻调用工具"——被逼着动手的模型会敷衍了事。例如思考达到上限时："Thinking limit hit. Resume directly — no apology, no recap of what you were doing. Break remaining work into smaller pieces."
+
+落地：`src/prompts/runtime/recovery.ts`。
+
+### 6. 行动胜过空想
+
+思考是为了决定下一步做什么。代码、数据和不简单的计算写进文件、用脚本跑，不在思考里推演。尽早把能跑的初版写到磁盘上，再逐步改进。
+
+### 7. 契约必须在所有主流模型上都能稳定执行
+
+输出格式和协议要在 Claude、GPT、Gemini 上都实测过。例如轮次记忆选了 `<synopsis>` 文本块，因为 `_FinishRound` 工具在 GPT 上几乎从不和正文同一次回复。
+
+落地：`src/context/synopsis.ts`。
+
+### 8. 模型漏了，运行时补一次，不反复催
+
+模型漏掉契约要求的东西时，运行时只追问一次（例如缺 synopsis 补问一次）；还是不行，就由运行时用账本事实代写并标明 `[runtime]`。界面不依赖模型守约：卡片副标题由运行时从事件推导，`⏵` 状态行只是附加。
+
+落地：`src/prompts/runtime/recovery.ts`，`src/context/round-memory.ts`。
+
+### 9. 事实只有一个可信来源
+
+会话语言只来自用户本人的输入；工具输出、同伴汇报、Director 的派活说明都不能改变它。派活的来源以运行时记录为准，不信任文字自称。
+
+落地：`src/prompts/AGENTS.md`（"Report mode follows Director dispatch provenance"），`src/context/AGENTS.md`（会话语言）。

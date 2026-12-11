@@ -3,7 +3,7 @@
 ## 1. Scope
 - **Owns**: The six-topic system composer (`boundary.ts`), shared execution rules (`charter.ts`), shared collaboration and task-report contracts (`collaboration/`), the history-memo instruction (`compaction.ts`), and typed host-message texts (`runtime/`).
 - **Does not own**: Role-owned assets (persona, execution, collaboration and compression Markdown files) in `src/actors/profiles/<id>/` ([`src/actors/AGENTS.md`](../actors/AGENTS.md)); tool descriptions beside each tool ([`src/tools/AGENTS.md`](../tools/AGENTS.md)); history compaction mechanics ([`src/context/AGENTS.md`](../context/AGENTS.md)).
-- **Design rationale**: [docs/modules/context.md](../../docs/modules/context.md) (system prompt and tool disclosure).
+- **Design rationale**: [docs/modules/context.md](../../docs/modules/context.md) (system prompt and tool disclosure); every prompt change follows the principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#提示词与模型交互).
 
 ## 2. Start Here
 | If you need to... | Start at | Then check |
