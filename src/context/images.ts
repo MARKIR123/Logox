@@ -14,6 +14,12 @@ export function imagesAsText<T extends ModelMessage>(value: T): T {
   return {...rest, text: value.text + '\n' + images.map(imageReference).join('\n')} as unknown as T;
 }
 
+/**
+ * Tool-result images a request keeps before the oldest fold to `[image: <path>]` text, down to half, in one saved batch: old screenshots
+ * stop riding on every request while the cache breaks only once per batch. Applies below any provider limit and never on append-only protocols.
+ */
+export const ROUTINE_IMAGE_LIMIT = 12;
+
 export function imageCount(value: ModelMessage): number {
   return 'images' in value ? value.images?.length ?? 0 : 0;
 }

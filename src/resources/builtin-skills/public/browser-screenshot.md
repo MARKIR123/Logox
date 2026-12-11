@@ -12,19 +12,19 @@ Use the local `playwright` MCP server for HTML, SVG, canvas, and browser UI veri
 - Keep navigation, interaction, assertions, and screenshots in the same page session.
 - Every actor has its own isolated browser instance. Never wait for another actor to release a browser, and never send "browser free" handoffs.
 - Local files open directly with `file:///` URLs (for example `file:///G:/project/index.html`, forward slashes, three slashes); the server runs with unrestricted file access, so workspace and scratchpad paths both work. Open static pages with `file://`. Start a local HTTP server only when the page needs a real origin (fetch, ES modules, service workers); start your own inside your own task and never share one across actors.
-- Save temporary screenshots and other artifacts in scratchpad. Omit a screenshot filename to use the server's isolated scratchpad output directory.
+- Call `browser_take_screenshot` without `filename`: the image then comes back in the result and you see it at once, and the runtime saves it to your scratchpad. With `filename` the result is only a path, and viewing it costs one more request.
 - `browser_run_code` runs in a sandbox without `require` or dynamic `import`: use only the Playwright `page` object it provides, and run Node-side work (file reads, scripts) with `Shell` instead.
 - Never replace real clicks with synthetic DOM events to claim an interaction passed.
 - Ordinary screenshots capture the current state; they do not promise deterministic animation time or byte-identical images.
 
 ## 3. Procedure
+Calls in one response run in the order you send them, so a check whose arguments you already know is one response, not one request per step.
 1. Open static pages with a `file:///` URL; only when the page needs a real origin, start your own HTTP server and verify its port is listening.
-2. Call `mcp` with `server: "playwright", action: "list"` to discover available tools and parameters.
-3. Navigate to the page, then call `browser_snapshot` without a filename for inline accessibility content and current element references. Navigation and click responses may link to saved snapshots instead.
-4. Click, type, or press keys using the listed parameter schema and current element references. Call `browser_snapshot` again to observe the resulting state.
-5. Verify the expected visible state, then take a screenshot without reopening the page.
-6. Inspect the image returned by MCP directly. Use `Read` only if the result provides a saved image path instead of image content.
-7. Close your browser and stop any preview server you started when verification finishes.
+2. List the playwright tools once per session (`mcp` with `server: "playwright", action: "list"`), unless their schemas are already in your context.
+3. Look at a state in one response: `browser_navigate` (or the interaction), `browser_resize` when the viewport changes, `browser_evaluate` for any measurement, then `browser_take_screenshot`, with `browser_console_messages` when errors matter. Split the response only where a later call needs an earlier result, such as an element reference from `browser_snapshot` before a click.
+4. Several states or viewports with known steps: one `browser_run_code` that sets each state and returns the measurements, then the screenshots in the same response.
+5. Edit, then re-check in one response: the edits followed by the navigate-and-screenshot sequence.
+6. Close your browser and stop any preview server you started when verification finishes.
 
 ## 4. Verification & Done Criteria
 Report the action performed, observed state, screenshot evidence, and any unverified behavior. A rendered page or simulated DOM test alone does not prove real interaction. If browser prerequisites are missing, report the setup requirement rather than downloading a browser during an offline task.

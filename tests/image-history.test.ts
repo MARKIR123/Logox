@@ -8,6 +8,7 @@ import {ContextManager} from '../src/context/manager.js';
 import {contextPolicySchema} from '../src/config/config.js';
 import {getActorScratchpadDir, settleToolResults, TURN_TOOL_RESULTS_LIMIT} from '../src/kernel/scratchpad.js';
 import {providerFailure} from '../src/providers/http.js';
+import {ROUTINE_IMAGE_LIMIT} from '../src/context/images.js';
 import type {ModelMessage, Provider} from '../src/runtime/messages.js';
 
 const PNG = Buffer.from('not really a png but bytes').toString('base64');
@@ -81,6 +82,23 @@ test('compaction turns archived images into [image: path] text and keeps only th
       assert.ok(archived, 'archived result ' + index + ' names its image file');
     }
     assert.ok(request.messages.every(message => message.role !== 'tool' || !message.text.startsWith('Tool result archived') || !message.images?.length));
+  } finally {await rm(f.root, {recursive: true, force: true});}
+});
+
+test('without a provider limit, old screenshots fold at the routine limit in one batch, except on append-only protocols', async () => {
+  const f = await fixture(ROUTINE_IMAGE_LIMIT);
+  try {
+    const at = await f.manager().prepare(f.identity, f.base, f.signal);
+    assert.equal(inline(at.request.messages), ROUTINE_IMAGE_LIMIT, 'at the routine limit nothing folds');
+    await f.put('open', call(ROUTINE_IMAGE_LIMIT + 1)); await f.put('open', shot(ROUTINE_IMAGE_LIMIT + 1));
+    const appendOnly = await f.manager().prepare(f.identity, f.base, f.signal, false, undefined, true);
+    assert.equal(inline(appendOnly.request.messages), ROUTINE_IMAGE_LIMIT + 1, 'append-only history is never rewritten for the routine limit');
+    const folded = await f.manager().prepare(f.identity, f.base, f.signal);
+    assert.equal(inline(folded.request.messages), ROUTINE_IMAGE_LIMIT / 2, 'one over the limit folds down to half');
+    assert.ok(toolTexts(folded.request.messages).some(text => text.endsWith('[image: /shots/1.png]\n[image: /shots/1.png]')), 'the oldest became its path');
+    await f.put('open', call(ROUTINE_IMAGE_LIMIT + 2)); await f.put('open', shot(ROUTINE_IMAGE_LIMIT + 2));
+    const next = await f.manager().prepare(f.identity, f.base, f.signal);
+    assert.equal(inline(next.request.messages), ROUTINE_IMAGE_LIMIT / 2 + 1, 'the saved cut holds; the new image stays inline');
   } finally {await rm(f.root, {recursive: true, force: true});}
 });
 

@@ -4,6 +4,7 @@ export const previousBrowserSkills: Readonly<Record<string, readonly string[]>> 
     '34ecc02c28e7b6b86247540f32b99785861853c916ba1c22b78516978804e7b4',
     '3aa23afaccf1e95446daa50f211e33e8d786c1a16b258c5b4adc8e9cb6932b57',
     '413acb16668b6401f6fdd31f14b3af30ab7eee618a19b5cc07ba1272f7455a78',
+    '6cf28986a7b9566ec509d60cc2c6967b5284dc0644a979aa23d7239d12d96c56',
   ],
   'aletheia/inspection/visual-qa.md': ['55002affdc2043c42b1434f851b94a6deeda6e54e0cf91b644d24e029f9ec8fe', 'cb2886c4b7bfd2d2546a3e57b1e6805ef86f22b6dffcde98664c1dc7e9b3522b'],
   'aletheia/investigation-principles.md': ['6588f6ecd6d168bf4e6d98d21029b05b0d70a738a4be939a751684ad0e95593e'],

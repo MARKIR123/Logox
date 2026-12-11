@@ -283,9 +283,9 @@ test('shared verification checks the change once and closes when the request is 
 });
 
 test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell covers command chaining without duplicating it', () => {
-  assert.match(SHARED_EXECUTION_RULES, /Batch independent tool calls in the same response\. Send every needed call whose arguments you already know, even across tools\./);
-  assert.match(SHARED_EXECUTION_RULES, /Wait for a result only when it determines the next call\. Prefer one check that answers several questions/);
-  assert.equal(SHARED_EXECUTION_RULES.split('Batch independent tool calls').length - 1, 1);
+  assert.match(SHARED_EXECUTION_RULES, /Batch tool calls in the same response. Send every needed call whose arguments you already know, even across tools/);
+  assert.match(SHARED_EXECUTION_RULES, /Wait for a result only when it determines the next call's arguments\. Prefer one check that answers several questions/);
+  assert.equal(SHARED_EXECUTION_RULES.split('Batch tool calls in the same response').length - 1, 1);
 
   const otherLayers = [
     collaborationFor('logox'),
@@ -293,10 +293,10 @@ test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell cov
     ACTOR_DESCRIPTION,
     ...['logox', 'techne', 'kalon', 'aletheia'].flatMap(id => ['persona.md', 'execution.md', 'collaboration.md'].map(f => profile(id, f))),
   ].join('\n');
-  assert.doesNotMatch(otherLayers, /Batch independent tool calls|one call per question/);
+  assert.doesNotMatch(otherLayers, /Batch tool calls in the same response|one call per question/);
 
   assert.ok(SHELL_DESCRIPTION.includes('Chain dependent steps so failure stops the rest (`a && b` in sh, `a; if ($?) { b }` in PowerShell 5.1)'));
-  assert.doesNotMatch(SHELL_DESCRIPTION, /Batch independent tool calls|independent commands|one call per question/);
+  assert.doesNotMatch(SHELL_DESCRIPTION, /Batch tool calls in the same response|independent commands|one call per question/);
 });
 
 test('Director proportional acceptance-check rule lives once in logox/collaboration.md alongside positional Plan id guidance', () => {

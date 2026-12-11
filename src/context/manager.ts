@@ -17,7 +17,7 @@ import {retainDiscoveryPairs, extractDiscoveredToolNames} from '../tools/discove
 import {contextSnapshot, retainRuntimeContext} from './continuity.js';
 import {turnUsageOf, type costOf} from './cost.js';
 import {allocateContext, categoryWeights, type ContextBreakdown} from './breakdown.js';
-import {imageCount, imageReference, imagesAsText} from './images.js';
+import {imageCount, imageReference, imagesAsText, ROUTINE_IMAGE_LIMIT} from './images.js';
 
 type Identity = {sessionId: string; ownerId: string; activityId?: string};
 interface Round {start: number; end: number; closed: boolean; record?: RoundRecord}
@@ -454,15 +454,17 @@ export class ContextManager {
     const view = await this.buildView(identity, base);
     const {model, journal, policy, marks, entries, rounds, pairs, sourceMessages, closed, protectedPairs, projected, requestFor} = view;
     let state = view.state, original = view.state;
-    // A request over the model's image limit gets its oldest images turned into `[image: <path>]` text in one batch, down to half the
-    // limit, and the decision is saved in the view, so later requests stay byte-identical until the limit is reached again.
+    // A request over the image limit (the model's, or the routine one when history may be rewritten) gets its oldest images turned into
+    // `[image: <path>]` text in one batch, down to half the limit, and the decision is saved in the view, so later requests stay
+    // byte-identical until the limit is reached again.
     const forcedImages = this.imageForced.delete(this.key(identity));
-    if (forcedImages || model.maxImages) {
+    const imageLimit = appendOnly ? model.maxImages : Math.min(model.maxImages ?? ROUTINE_IMAGE_LIMIT, ROUTINE_IMAGE_LIMIT);
+    if (forcedImages || imageLimit) {
       const owners = new Map<string, number>();
       entries.forEach((entry, index) => {const value = message(entry); if (value.role === 'tool') owners.set(value.callId, index);});
       const sent = projected(state).flatMap(value => value.role === 'tool' && imageCount(value) && owners.has(value.callId) ? [{index: owners.get(value.callId)!, count: imageCount(value)}] : [])
         .sort((a, b) => a.index - b.index);
-      const total = sent.reduce((sum, item) => sum + item.count, 0), limit = forcedImages ? total : model.maxImages!;
+      const total = sent.reduce((sum, item) => sum + item.count, 0), limit = forcedImages ? total : imageLimit!;
       if (total > limit || forcedImages && total > 0) {
         let remaining = total, cut = 0;
         for (const item of sent) {
