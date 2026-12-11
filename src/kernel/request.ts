@@ -5,7 +5,7 @@ import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import {ProviderError} from '../providers/http.js';
 import {roleCacheRetention} from '../providers/cache.js';
 import {omitImages} from '../providers/vision-fallback.js';
-import {createRuntimeContextMessage, isTransientContext, withoutAnsweredTransient, type RuntimeContextMessage} from '../runtime/context-updates.js';
+import {createRuntimeContextMessage, isTransientContext, recallNotice, withoutAnsweredTransient, type RuntimeContextMessage} from '../runtime/context-updates.js';
 import {omitInternalToolPairs, withoutSynopses} from '../context/round-memory.js';
 import {askOwedWhileWorking, SYNOPSIS_FOLLOW_UP} from '../prompts/runtime/recovery.js';
 import {restoreBrokenReadStubs} from './read-reuse.js';
@@ -59,6 +59,8 @@ export function contextAppender(run: AgentRun, appendOnly: boolean): (value: Run
       context.signal.throwIfAborted();
       await run.persist(update);
       options.contextUpdated?.(context, update);
+      const recalled = recallNotice(update);
+      if (recalled) options.store.message(context.sessionId, context.ownerId, 'user', recalled.text, {activityId: context.activityId, source: 'system', inputKind: 'collaboration', notice: recalled.notice});
       return true;
     }
     return false;

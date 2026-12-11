@@ -25,6 +25,17 @@ export function createRuntimeContextMessage(kind: Exclude<RuntimeContextMessage[
   return runtimeContextMessageSchema.parse({role: 'context', kind, text, ...(data ? {data} : {})});
 }
 
+/**
+ * The dim timeline row of a `memory-recall` context (`Recalled 2 memories`; open, one record file name per line), so the person sees what was recalled.
+ * Live requests (`kernel/request.ts:contextAppender`) and a restore (`app/restore.ts`) both draw it from here.
+ */
+export function recallNotice(message: {readonly kind: string; readonly data?: Readonly<Record<string, unknown>> | undefined}):
+  {readonly notice: {readonly kind: 'recall'; readonly label: string}; readonly text: string} | undefined {
+  const paths = message.kind === 'memory-recall' && Array.isArray(message.data?.paths) ? message.data.paths.filter((path): path is string => typeof path === 'string') : [];
+  if (!paths.length) return undefined;
+  return {notice: {kind: 'recall', label: 'Recalled ' + paths.length + (paths.length === 1 ? ' memory' : ' memories')}, text: paths.map(path => path.split(/[\\/]/).pop()!).join('\n')};
+}
+
 export function runtimeContextText(message: RuntimeContextMessage): string {
   if (message.kind === 'reminder' && message.data?.slot === 'reasoning-continue') return message.text;
   return '[Application context: ' + message.kind + '; not a human request or new authorization]\n' + message.text;

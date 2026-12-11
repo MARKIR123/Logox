@@ -15,6 +15,8 @@ export interface ToolGroup {
   readonly messages: readonly Message[];
   readonly counts: Readonly<Partial<Record<ToolGroupCategory, number>>>;
   readonly targets: readonly string[];
+  /** Calls on a memory folder (`memoryKind`), counted apart from `counts`: distinct memory files recalled (Read) and written (Write/Edit), and searches (Grep/Glob). */
+  readonly memory?: MemoryCounts;
   readonly elapsedMs: number;
   readonly running: boolean;
   readonly active?: {readonly label: string; readonly elapsedMs: number};
@@ -26,6 +28,7 @@ export interface ToolGroup {
   /** `run` only: everything the collapsed header depends on, for layout cache keys. */
   readonly sig?: string;
 }
+export interface MemoryCounts {readonly recalled: number; readonly wrote: number; readonly searched: number}
 export interface RunSummary {
   readonly calls: number;
   readonly files: readonly {readonly path: string; readonly added: number; readonly removed: number}[];
@@ -97,6 +100,27 @@ export function categorizeToolMessage(message: Message): ToolGroupCategory | und
   }
   categoryCache.set(message, result ?? null);
   return result;
+}
+
+const MEMORY_FOLDER = /(?:^|[\\/])\.logox[\\/]memory(?:[\\/]|$)/;
+/** What one call does to the memory folders (`<project>/.logox/memory`, `~/.logox/memory`): Read recalls, Write/Edit writes, Grep/Glob aimed at one searches. */
+export function memoryKind(message: Message): 'recalled' | 'wrote' | 'searched' | undefined {
+  return memoryCall(message)?.kind;
+}
+const memoryCache = new WeakMap<Message, {kind: 'recalled' | 'wrote' | 'searched'; file: string} | null>();
+function memoryCall(message: Message): {kind: 'recalled' | 'wrote' | 'searched'; file: string} | undefined {
+  if (message.kind !== 'tool') return undefined;
+  const cached = memoryCache.get(message);
+  if (cached !== undefined) return cached ?? undefined;
+  const call = messageToolCall(message);
+  const args = call ? parseArgs(call.arguments) : {};
+  const file = text(args.file_path) ?? text(args.path);
+  const name = call?.name.toLowerCase();
+  let result: {kind: 'recalled' | 'wrote' | 'searched'; file: string} | null = null;
+  if (file && MEMORY_FOLDER.test(file) && (name === 'read' || name === 'write' || name === 'edit')) result = {kind: name === 'read' ? 'recalled' : 'wrote', file};
+  else if ((name === 'grep' || name === 'glob') && [file, text(args.pattern), text(args.glob)].some(value => value !== undefined && MEMORY_FOLDER.test(value))) result = {kind: 'searched', file: file ?? ''};
+  memoryCache.set(message, result);
+  return result ?? undefined;
 }
 
 function leaf(value: string): string {
@@ -201,13 +225,17 @@ export function imageReadPath(message: Message): string | undefined {
 function buildGroup(messages: readonly Message[], now: number, kind: ToolGroup['kind'], shots: readonly string[] = []): ToolGroup {
   const counts: Partial<Record<ToolGroupCategory, number>> = {};
   const targets: string[] = [];
+  const memoryFiles = {recalled: new Set<string>(), wrote: new Set<string>()};
+  let searchedMemory = 0;
   let elapsedMs = 0, running = false;
   let active: ToolGroup['active'];
   for (const message of messages) {
-    const category = categorizeToolMessage(message);
-    if (!category || message.kind !== 'tool') continue;
-    counts[category] = (counts[category] ?? 0) + 1;
-    const target = callTarget(message, category);
+    const category = categorizeToolMessage(message), memory = memoryCall(message);
+    if (message.kind !== 'tool' || (!category && memory?.kind !== 'wrote')) continue;
+    if (memory) {
+      if (memory.kind === 'searched') searchedMemory++; else memoryFiles[memory.kind].add(memory.file);
+    } else if (category) counts[category] = (counts[category] ?? 0) + 1;
+    const target = category ? callTarget(message, category) : undefined;
     if (target && !targets.includes(target)) targets.push(target);
     elapsedMs += message.step?.elapsedMs ?? 0;
     if (message.step?.state === 'running') {
@@ -219,8 +247,9 @@ function buildGroup(messages: readonly Message[], now: number, kind: ToolGroup['
       }
     }
   }
+  const memory = {recalled: memoryFiles.recalled.size, wrote: memoryFiles.wrote.size, searched: searchedMemory};
   return {type: 'group', kind, id: toolGroupFoldId(messages[0]!.id), messages, counts, targets, elapsedMs, running,
-    ...(active ? {active} : {}), ...(shots.length ? {shots} : {})};
+    ...(memory.recalled || memory.wrote || memory.searched ? {memory} : {}), ...(active ? {active} : {}), ...(shots.length ? {shots} : {})};
 }
 
 /** Folds runs of mergeable edits (same owner, same file, nothing drawn between them) into one `edits` item; neutral rows draw nothing and do not break a run. */
@@ -274,7 +303,7 @@ export function groupToolMessages(messages: readonly Message[], opts: {screensho
       continue;
     }
     if (message.kind === 'tool') {
-      const category = categorizeToolMessage(message);
+      const category = categorizeToolMessage(message) ?? (memoryKind(message) === 'wrote' ? 'read' : undefined); // a memory write joins the group, counted as memory
       if (category && !isFailed(message)) {
         // The screenshot an actor just took and then Reads belongs to the Browser row it follows.
         const shot = runKind === 'browser' && opts.screenshots !== false ? imageReadPath(message) : undefined;
@@ -311,7 +340,19 @@ export function summarizeGroup(group: ToolGroup): string {
       case 'command': parts.push(`ran ${n}`); break;
     }
   }
-  return parts.join(' · ');
+  return [...parts, ...memoryParts(group.memory, false, false).map(part => part.text)].join(' · ');
+}
+
+/** Memory calls in a group header: `recalled 2 memories`, `wrote 1 memory`, `searched memories`; present tense (`Recalling`, `Writing`, `Searching`) while running; `capital` for the header row, whose verbs are capitalised. */
+export function memoryParts(memory: MemoryCounts | undefined, running: boolean, capital: boolean): {readonly kind: 'recalled' | 'wrote' | 'searched'; readonly text: string}[] {
+  if (!memory) return [];
+  const noun = (count: number) => count + (count === 1 ? ' memory' : ' memories');
+  const cased = (verb: string) => capital || running ? verb : verb.toLowerCase();
+  return [
+    ...(memory.recalled ? [{kind: 'recalled' as const, text: cased(running ? 'Recalling ' : 'Recalled ') + noun(memory.recalled)}] : []),
+    ...(memory.wrote ? [{kind: 'wrote' as const, text: cased(running ? 'Writing ' : 'Wrote ') + noun(memory.wrote)}] : []),
+    ...(memory.searched ? [{kind: 'searched' as const, text: cased(running ? 'Searching' : 'Searched') + ' memories'}] : []),
+  ];
 }
 
 /** The live run keeps this many of its most recent tool calls on screen; older ones fold into the run group above them. */

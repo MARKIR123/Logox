@@ -5,6 +5,7 @@
  * are closed as interrupted), applies the restart plan (paused Director batches, held human messages, interrupted work),
  * and keeps the held-message list saved from then on. It owns the held-message save chain.
  */
+import {recallNotice} from '../runtime/context-updates.js';
 import {isFinished} from '../runtime/activity-status.js';
 import {steeredText} from '../prompts/runtime/interruption.js';
 
@@ -134,7 +135,14 @@ export async function replaySession(deps: ReplayDeps) {
         continue;
       }
       const entry = item.entry;
-      if (entry.role === 'context') continue;
+      if (entry.role === 'context') {
+        // A memory recall is the one context the person sees: its dim `Recalled N memories` row, as live (`kernel/request.ts:contextAppender`).
+        const held = entry.message?.role === 'context' ? entry.message : undefined, recalled = held ? recallNotice(held) : undefined;
+        const recalledActivity = typeof held?.data?.activityId === 'string' ? held.data.activityId : entry.activityId;
+        if (recalled) store.message(session, entry.ownerId, 'user', recalled.text, {...(recalledActivity ? {activityId: recalledActivity} : {}), source: 'system',
+          inputKind: 'collaboration', notice: recalled.notice, time: entry.time ?? 0});
+        continue;
+      }
       const origin = {...(entry.activityId ? {activityId: entry.activityId} : {}), ...(entry.source ? {source: entry.source} : {}),
         inputKind: inputKind(entry), ...(entry.notice ? {notice: entry.notice} : {}), time: entry.time ?? 0};
       const activityId = entry.activityId;

@@ -3,7 +3,7 @@ import {formatElapsed} from '../appearance/animation.js';
 import type {ActivityVerbs} from '../appearance/actor-style.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import type {Message, Step} from '../../runtime/contracts.js';
-import type {RunSummary, TimelineItem, ToolGroup, ToolGroupCategory} from './tool-groups.js';
+import {memoryParts, type RunSummary, type TimelineItem, type ToolGroup, type ToolGroupCategory} from './tool-groups.js';
 import {insetFrame, patchRow, type createBuilder, type FrameWrap, type SceneRow, type SceneSegment} from './scene.js';
 
 /** A running tool row stays on screen at least this long so fast calls do not flicker. */
@@ -25,8 +25,9 @@ const nouns: Readonly<Record<VerbCategory, readonly [string, string]>> = {
   browse: ['page action', 'page actions'], run: ['command', 'commands'],
 };
 const order: readonly VerbCategory[] = ['search', 'read', 'list', 'browse', 'run'];
+type PartCategory = VerbCategory | 'memory';
 /** Categories shed first when the header is too wide; search, read and run survive longest. */
-const dropOrder: readonly VerbCategory[] = ['list', 'browse', 'run', 'read', 'search'];
+const dropOrder: readonly PartCategory[] = ['list', 'browse', 'run', 'read', 'search', 'memory'];
 const verbCategory = (category: ToolGroupCategory): VerbCategory => category === 'command' ? 'run' : category;
 
 /** FNV-1a: the same group and category always pick the same word, on every frame and re-render. */
@@ -100,14 +101,16 @@ export function toolGroupRow(group: ToolGroup, opts: {id: string; open: boolean;
   const lead = opts.open ? '▾ ' : '▸ ';
   const status = running ? '' : group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
   const reserve = running ? SEP.length + 7 : status ? SEP.length + status.length : 0;
-  const parts = order.flatMap(category => {
+  const parts: {category: PartCategory; text: string}[] = order.flatMap(category => {
     const count = group.counts[category === 'run' ? 'command' : category] ?? 0;
     if (!count) return [];
     return [{category, text: `${groupVerb(group.id, category, running, opts.verbs)} ${count} ${nouns[category][count === 1 ? 0 : 1]}`}];
   });
+  // Calls on memory folders read as memory work (`recalled 2 memories`), after the file and search parts.
+  for (const part of memoryParts(group.memory, running, true)) parts.push({category: 'memory', text: part.text});
   const room = Math.max(1, opts.width - reserve - lead.length);
   const kept = new Set(parts.map(part => part.category));
-  const joined = () => parts.filter(part => kept.has(part.category)).map(part => part.text).join(SEP) + (kept.size < parts.length ? SEP + '…' : '');
+  const joined = () => parts.filter(part => kept.has(part.category)).map(part => part.text).join(SEP) + (parts.some(part => !kept.has(part.category)) ? SEP + '…' : '');
   for (const category of dropOrder) {
     if (kept.size <= 1 || stringWidth(joined()) <= room) break;
     kept.delete(category);

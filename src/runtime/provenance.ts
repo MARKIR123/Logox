@@ -10,7 +10,7 @@ export type InputKind = z.infer<typeof inputKindSchema>;
  * field through the delivery, the ledger entry and the stored message, so a live window and a restored one draw the same dim row. `label` is the one-row text
  * built from the notice's facts when it was made (`Prosoche · Techne 12m on "title" · 14 calls · 2 files`, `Shell · job j1 exited 0`); the full text is the message text.
  */
-export const runtimeNoticeSchema = z.strictObject({kind: z.enum(['prosoche', 'shell']), label: z.string().min(1),
+export const runtimeNoticeSchema = z.strictObject({kind: z.enum(['prosoche', 'shell', 'recall']), label: z.string().min(1),
   /** The activity a prosoche check is about, so a later check can tell that an earlier notice still waits. */ activityId: z.string().optional()});
 export type RuntimeNotice = z.infer<typeof runtimeNoticeSchema>;
 export interface InputIdentity {readonly ownerId: string; readonly source?: string | undefined; readonly inputKind?: InputKind | undefined}
