@@ -3,7 +3,7 @@
 ## 1. Scope
 - **Owns**: Context projections and compaction (`manager.ts`), round-memory schemas and index format (`round-memory.ts`, `contracts.ts`), dual watermarks and token estimation (`budget.ts`), discovery/environment continuity (`continuity.ts`, `environment.ts`), and usage metering (`usage.ts`).
 - **Does not own**: Authoritative journals and sidecar files ([`src/store/journal.ts`](../store/journal.ts), see [`src/runtime/AGENTS.md`](../runtime/AGENTS.md)); task delivery and activity status ([`src/actors/AGENTS.md`](../actors/AGENTS.md)); prompt text ([`src/prompts/AGENTS.md`](../prompts/AGENTS.md)).
-- **Design rationale**: [docs/modules/context.md](../../docs/modules/context.md)
+- **Design rationale**: [docs/modules/context.md](../../docs/modules/context.md); every change here follows the context principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#上下文管理).
 
 ## 2. Start Here
 | If you need to... | Start at | Then check |
