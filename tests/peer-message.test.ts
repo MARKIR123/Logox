@@ -254,3 +254,20 @@ test('inside a card the band is the block\'s own columns: the card\'s frame segm
     }
   }
 });
+
+test('actor window: a peer message that arrives before the actor says anything comes before the round header and its thinking row, set apart by blank rows', () => {
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'ta', ownerId: 'techne', kind: 'actor', title: 'Motion', status: 'running', stage: 'x', detail: '', inputKind: 'director'});
+  store.message('s', 'techne', 'user', 'Build the motion layer.', {activityId: 'ta', inputKind: 'director', source: 'logox'});
+  store.message('s', 'techne', 'assistant', 'Planning the rig.', {activityId: 'ta', kind: 'thinking'});
+  store.message('s', 'techne', 'user', '[Message from kalon · Art is ready]\nThe art layer is on disk.', {activityId: 'ta', inputKind: 'collaboration', source: 'kalon'});
+  store.message('s', 'techne', 'assistant', 'Surveying the file first.', {activityId: 'ta'});
+  const rows = buildStageRows(store.getSnapshot(), 's', 'techne', 80, {}, null), text = plain(rows);
+  const peer = text.findIndex(line => line.startsWith(cast.kalon!.name + ' · Art is ready'));
+  const head = text.findIndex((line, index) => index > peer && line === cast.techne!.name);
+  assert.ok(peer > 0 && head > peer, text.join('\n'));
+  assert.equal(text[peer - 1], '', 'a blank row before the peer block');
+  assert.equal(text[head - 1], '', 'a blank row between the peer block and the round header');
+  assert.match(text[head + 1]!, /Thought/, 'the thinking row stays with the round header');
+  assert.equal(text.filter(line => line === cast.techne!.name).length, 1, 'one header for the round');
+});

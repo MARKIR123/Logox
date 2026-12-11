@@ -562,8 +562,8 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
   const pushTurnHeader: RowBuilder['pushTurnHeader'] = (id, who, origin = '', clock = '', activity, userTurn = false) => {
     const isHuman = who === 'user';
     const isSystem = who === 'system';
-    // The rail belongs to the hosting timeline surface (except human/system turns); the speaker name keeps its own semantic identity.
-    const railColor = resolveRailColor(surfaceColor, isHuman ? 'user' : isSystem ? 'system' : 'surface', false);
+    // A round's rail belongs to the hosting timeline surface; an incoming turn (the person's words, the Director's assignment in an actor window) is its speaker's block, rail included.
+    const railColor = isHuman ? palette.user : isSystem ? palette.system : userTurn ? timelineOwnerColor(who, roles) : resolveRailColor(surfaceColor, 'surface', false);
     const nameColor = isHuman ? palette.user : isSystem ? palette.system : timelineOwnerColor(who, roles);
     const pieces: SceneSegment[] = [{text: whoName(who, roles), color: nameColor, bold: true, selectionKey: id + ':name', selectionOffset: 0}];
     if (origin) pieces.push({text: ' · ' + origin, color: palette.muted, selectionKey: id + ':origin'});

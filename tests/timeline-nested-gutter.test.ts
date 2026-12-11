@@ -148,7 +148,7 @@ test('copy inside a nested actor card at depths 1–3 excludes all gutter glyphs
   assert.equal(d3Row.prefixSegments?.[2]?.color, quietRail(cast.aletheia!.color));
 });
 
-test('rail colour of a peer message in an actor window is the sender colour; the assignment keeps the host owner colour', () => {
+test('rail colour of a peer message in an actor window is the sender colour; so is the Director assignment rail', () => {
   applyThemePreset('logox-dark');
   const store = new RuntimeStore();
   const sessionId = 'rail-owner';
@@ -173,14 +173,14 @@ test('rail colour of a peer message in an actor window is the sender colour; the
 
   const rows = buildStageRows(store.getSnapshot(), sessionId, 'kalon', 90, {[msgId + '-more']: true}, null);
 
-  // `Logox · Assignment` header and every body row must carry Kalon's rail colour.
+  // `Logox · Assignment` is the Director's block: its header and every body row carry the Director's rail colour.
   const assignHeader = rows.find(r => r.messageId === assignId + '-who')!;
   const assignBody = rows.filter(r => r.messageId === assignId);
   assert.ok(assignHeader, 'Logox · Assignment header present');
   assert.ok(assignBody.length >= 2, 'assignment body rows present');
-  assert.equal(assignHeader.railColor, kalonColor, 'Logox · Assignment header rail equals host owner (Kalon)');
+  assert.equal(assignHeader.railColor, cast.logox!.color, 'Logox · Assignment header rail is the Director colour');
   for (const row of assignBody) {
-    assert.equal(row.railColor, kalonColor, 'Logox · Assignment body rail equals host owner (Kalon)');
+    assert.equal(row.railColor, cast.logox!.color, 'Logox · Assignment body rail is the Director colour');
   }
 
   // A peer message is drawn like a speaker's turn: header and body rows carry the SENDER's (Techne) rail colour.

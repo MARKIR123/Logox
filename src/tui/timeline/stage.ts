@@ -853,9 +853,11 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     const isUser = message.role === 'user' && inputKind(message) !== 'director' && inputKind(message) !== 'collaboration';
     const isSystem = message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system'));
-    const rail = resolveRailColor(viewColor, isUser ? 'user' : isSystem ? 'system' : 'surface', Boolean(frame?.nested || frame?.leftCols));
     // Text accents follow who wrote the text, not the surface: an actor's report keeps its colour in the Director window; briefs keep their author's.
     const author = message.role === 'assistant' ? message.ownerId : inputKind(message) === 'collaboration' && message.source ? message.source.toLowerCase() : DIRECTOR_ID;
+    // An assignment in an actor window is the Director's block: its rail is the Director's colour, like its header (`pushTurnHeader`).
+    const assignment = message.role === 'user' && inputKind(message) === 'director' && !(frame?.nested || frame?.leftCols);
+    const rail = assignment ? ownerColor(message.source ?? author, roles) : resolveRailColor(viewColor, isUser ? 'user' : isSystem ? 'system' : 'surface', Boolean(frame?.nested || frame?.leftCols));
     const accent = isUser || isSystem ? rail : ownerColor(author, roles);
     const systemError = isTimelineError(message);
 
@@ -1109,7 +1111,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   // --- Speaker rounds: one header per speaker turn, with the thinking of the round folded into one row under it. ---
   interface Round {
-    readonly who: string; readonly id: string; readonly firstMessage: Message; readonly insertAt: number; readonly since: number;
+    readonly who: string; readonly id: string; readonly firstMessage: Message; insertAt: number; readonly since: number;
     readonly thinking: Message[]; readonly messages: Message[]; readonly actors: Map<string, RuntimeSnapshot['activities'][number]>;
   }
   const headerSlots: {readonly insertAt: number; readonly rows: readonly SceneRow[]}[] = [];
@@ -1490,7 +1492,22 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (gapBefore(true)) builder.pushBlank(viewColor);
     draw();
   };
-  const incoming = stage.incoming;
+  /**
+   * An incoming block. A round that has drawn nothing yet (its header and thinking row are still due at `insertAt`) has not spoken: the block comes first, and
+   * the round's header follows it, set apart by a blank row, where the round's speaker starts to talk. So thinking never sits above words that came before it.
+   */
+  const silentRound = (): Round | null => round && builder.rows.length === round.insertAt ? round : null;
+  const resumeRound = (pending: Round | null): void => {
+    if (!pending || builder.rows.length <= pending.insertAt) return;
+    builder.pushBlank();
+    pending.insertAt = builder.rows.length;
+    stage.onStage = pending.who;
+  };
+  const incoming = (draw: () => void): void => {
+    const pending = silentRound();
+    stage.incoming(draw);
+    resumeRound(pending);
+  };
   /** A blank row is due before a speaker block (an incoming message, a resumed speaker): anything but the start of the timeline, a round or another blank. */
   const blankDue = (): boolean => {
     const last = builder.rows.at(-1);
@@ -1710,8 +1727,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         }
         lastUserTime = message.time;
       }
-      // A new request starts a new section (a plain blank, no rail); words steered into a running round are an incoming block inside it.
-      if (!steered) builder.pushBlank(); else if (blankDue()) builder.pushBlank(viewColor);
+      // A new request starts a new section (a plain blank, no rail); words steered into a running round are an incoming block inside it (see `incoming`).
+      const steeredInto = steered ? silentRound() : null;
+      if (!steered) builder.pushBlank(); else if (blankDue()) builder.pushBlank();
       const userRawIdx = builder.rows.length;
       if (!steered) {
         const promptPreview = source === 'director' ? parseAssignmentForDisplay(message.text, roles).body : stripNarration(message.text);
@@ -1743,6 +1761,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       for (const row of uRows) builder.rows.push(row);
       body(message);
       stage.onStage = null;
+      resumeRound(steeredInto);
     } else {
       if (systemLike && !isTimelineError(message)) {
         // A runtime notice is one dim row inside the round it appeared in: it never ends the round, so no footer or new header comes of it.
