@@ -3,7 +3,7 @@
 ## 1. Scope
 - **Owns**: React/Ink presentation under `src/tui/` (entrypoints `app.tsx`, `application.tsx`), terminal output coordination, timeline projection, local form editing and theme consumption. By inheritance also the slash command surface `src/commands.ts` (`commandCatalog`) and `src/commands/surfaces.ts` (`CommandSurfaces`), and the demo scene `src/demo.ts` with `src/demo/`.
 - **Does not own**: Runtime execution and the store ([`src/runtime/AGENTS.md`](../runtime/AGENTS.md)); Actor profiles ([`src/actors/AGENTS.md`](../actors/AGENTS.md)); provider authentication and credential persistence ([`src/providers/AGENTS.md`](../providers/AGENTS.md)); theme palette and statusbar preference storage ([`src/config/AGENTS.md`](../config/AGENTS.md)); tool-owned UI modules ([`src/tools/AGENTS.md`](../tools/AGENTS.md)).
-- **Design rationale**: [docs/UI-SPEC.md](../../docs/UI-SPEC.md); [docs/modules/README.md](../../docs/modules/README.md)
+- **Design rationale**: [docs/UI-SPEC.md](../../docs/UI-SPEC.md); [docs/modules/README.md](../../docs/modules/README.md); every UI change follows the interface principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#界面与交互).
 
 ## 2. Start Here
 | If you need to... | Start at | Then check |
