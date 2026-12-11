@@ -8,6 +8,7 @@ import type {SourceCell} from './markdown.js';
 import {railColumns, visibleText, type ContentCell} from './selection.js';
 import {isVisibleToolMessage} from '../../tools/ui-registry.js';
 import {themeRevision} from '../../config/theme-palette.js';
+import {messageHeaderId} from './fold-id.js';
 
 export interface Row {
   readonly displayText?: string;
@@ -57,7 +58,7 @@ export function timelineRows(messages: readonly Message[], width: number): reado
     let headerOffset = 0;
     for (let i = 0; i < headerLines.length; ++i) {
       built.push({
-        messageId: message.id + ':header',
+        messageId: messageHeaderId(message.id),
         line: built.length,
         text: headerLines[i]!,
         sourceStart: headerOffset, sourceEnd: headerOffset + headerLines[i]!.length,

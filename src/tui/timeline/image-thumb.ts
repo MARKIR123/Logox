@@ -2,6 +2,7 @@
 // colors) followed by a caption, as one hover and click target that opens the lightbox. The pixels come from the decode cache
 // (`terminal/image-source.ts`), so building these rows never decodes, and `imageRevision()` in the layout key refreshes them when
 // a decode ends.
+import {imageFoldId} from './fold-id.js';
 import {palette} from '../appearance/theme.js';
 import {faintColor} from '../appearance/colors.js';
 import {fitThumbnail, parseHex, renderCrop, type CellGrid, type ImageRow, type ThumbnailFit} from '../terminal/image-raster.js';
@@ -17,8 +18,6 @@ export const THUMB_COLUMNS = 36;
 /** Columns kept left of the picture (the hover bar sits in the first). */
 const INDENT = 2;
 const MIN_WIDTH = 10;
-export const imageFoldId = (messageId: string): string => messageId + '-image';
-export const isImageFold = (id: string | undefined): boolean => Boolean(id?.endsWith('-image'));
 
 /** The `open_image` action every row of a preview carries; `value` is the file path. */
 export const openImageAction = (messageId: string, path: string): SceneAction => ({kind: 'open_image', foldId: imageFoldId(messageId), value: path});

@@ -3,6 +3,7 @@
 // top that pins the message that started the exchange being read, shown while that message is above the viewport).
 // Both are built from the viewport after the fact: the overlay rows replace rows of the visible slice, carry `hits` and a `hover` id
 // for the mouse router, and a `glow` the terminal plane eases on hover. Selection, copy and scrolling keep reading the real rows.
+import {isFoldRow, turnMessageId, unseenMessageId} from './fold-id.js';
 import type {MutableRefObject} from 'react';
 import {canvasBg, mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
@@ -39,7 +40,7 @@ export function unseenCount(rows: readonly Row[], baseline: number): number {
   for (let i = Math.max(0, Math.min(baseline, rows.length)); i < rows.length; i++) {
     const row = rows[i]!;
     if (row.tone === 'spacer') continue;
-    seen.add(row.messageId.replace(/(?:-(?:who|stage|body|more)|:header)$/, ''));
+    seen.add(unseenMessageId(row.messageId));
   }
   return seen.size;
 }
@@ -156,14 +157,14 @@ export function stickyIndex(rows: readonly Row[], start: number): number {
   for (let i = Math.min(start, rows.length - 1); i >= 0; i--) if ((rows[i] as SceneRow).turnStart) {head = i; break;}
   if (head < 0 || head >= start) return -1;
   // The message is visible while any of its rows is: its body rows follow the header and share the message id.
-  const body = rows[head]!.messageId.replace(/-who$/, '');
+  const body = turnMessageId(rows[head]!.messageId);
   let end = head;
   while (end + 1 < rows.length && rows[end + 1]!.messageId === body) end++;
   return end >= start ? -1 : head;
 }
 /** The pinned message as one line of text: the body rows joined, whitespace collapsed. */
 function messageText(rows: readonly Row[], head: number): string {
-  const body = rows[head]!.messageId.replace(/-who$/, '');
+  const body = turnMessageId(rows[head]!.messageId);
   const parts: string[] = [];
   for (let i = head + 1; i < rows.length && rows[i]!.messageId === body && parts.length < 8; i++) parts.push(rows[i]!.text);
   return safeText(parts.join(' ')).replace(/\s+/g, ' ').trim();
@@ -209,7 +210,7 @@ export function foldStickyIndex(rows: readonly Row[], start: number): number {
     if (row.foldHead) {
       const id = row.messageId;
       let end = i;
-      while (end + 1 < rows.length && rows[end + 1]!.messageId.startsWith(id)) end++;
+      while (end + 1 < rows.length && isFoldRow(rows[end + 1]!.messageId, id)) end++;
       return end >= start ? i : -1;
     }
     if (row.turnStart) return -1;

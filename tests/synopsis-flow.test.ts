@@ -9,7 +9,8 @@ import {withoutSynopses} from '../src/context/round-memory.js';
 import {ROUND_SYNOPSIS_CONTRACT} from '../src/prompts/charter.js';
 import {createApplication as production} from '../src/application.js';
 import {RuntimeStore} from '../src/runtime/store.js';
-import {buildStageRows, synopsisFoldId} from '../src/tui/timeline/stage.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {synopsisFoldId} from '../src/tui/timeline/fold-id.js';
 import type {ModelMessage, ModelRequest, Provider} from '../src/runtime/messages.js';
 import {createTestApplication as createApplication} from './runtime-fixture.js';
 

@@ -22,24 +22,36 @@ test('findLatestActorRowIndex finds the latest row belonging to the actor', () =
     {messageId: 'm5', line: 4, actorId: 'logox'},
   ];
 
-  const index = findLatestActorRowIndex(rows as any, 'kalon');
+  const index = findLatestActorRowIndex(rows, 'kalon');
   assert.equal(index, 3);
 });
 
 test('findLatestActorRowIndex returns -1 if actor has no rows', () => {
   const rows = [{messageId: 'm1', line: 0, actorId: 'logox'}];
-  const index = findLatestActorRowIndex(rows as any, 'aletheia');
+  const index = findLatestActorRowIndex(rows, 'aletheia');
   assert.equal(index, -1);
 });
 
-test('findLatestActorRowIndex matches rows by action.foldId or messageId', () => {
+test('findLatestActorRowIndex matches rows by ownerId', () => {
   const rows = [
     {messageId: 'logox-1', line: 0},
-    {messageId: 'techne-fold-row', line: 1, action: {foldId: 'techne:task-1'}},
+    {messageId: 'techne-fold-row', line: 1, ownerId: 'techne'},
     {messageId: 'logox-2', line: 2},
   ];
-  const index = findLatestActorRowIndex(rows as any, 'techne');
+  const index = findLatestActorRowIndex(rows, 'techne');
   assert.equal(index, 1);
+});
+
+test('findLatestActorRowIndex distinguishes al from aletheia and opaque IDs', () => {
+  const rows = [
+    {messageId: 'task-1', action: {owner: 'al', foldId: 'task-1'}},
+    {messageId: 'aletheia-task', action: {owner: 'aletheia', foldId: 'aletheia-task'}},
+    {messageId: 'unowned-al', action: {owner: 'kalon', foldId: 'al-more'}},
+  ];
+
+  assert.equal(findLatestActorRowIndex(rows, 'AL'), 0);
+  assert.equal(findLatestActorRowIndex(rows, 'aletheia'), 1);
+  assert.equal(findLatestActorRowIndex(rows.slice(1), 'al'), -1);
 });
 
 test('double clicking active actor pill in footer jumps viewport anchor to actor card', async () => {
@@ -98,9 +110,9 @@ test('findLatestActorRowIndex matches rows by action.owner or hits when messageI
     {messageId: uuid2, line: 2, hits: [{startCol: 0, endCol: 80, action: {kind: 'actor_summary', foldId: uuid2, owner: 'kalon'}}]},
   ];
 
-  assert.equal(findLatestActorRowIndex(rows as any, 'techne'), 1);
-  assert.equal(findLatestActorRowIndex(rows as any, 'kalon'), 2);
-  assert.equal(findLatestActorRowIndex(rows as any, 'aletheia'), -1);
+  assert.equal(findLatestActorRowIndex(rows, 'techne'), 1);
+  assert.equal(findLatestActorRowIndex(rows, 'kalon'), 2);
+  assert.equal(findLatestActorRowIndex(rows, 'aletheia'), -1);
 });
 
 test('actor pill single-click scrolls to card, double-click switches to actor independent window', async () => {

@@ -1,3 +1,5 @@
+import {expanderId, faultFoldId, healedNoticeFoldId, imageFoldId, interactionOptionId, isCopyTargetFor, isJobFoldFor, jobFoldId,
+  noticeFoldId, outageGroupFoldId, peerBlockId, replyFoldId, resultId, stageLineId, synopsisFoldId, taskDetailFoldId, turnHeaderId} from './fold-id.js';
 import {isFinished, isOpen, isQueuedOrPaused, isUnfinished, isUnsuccessful, isWorking} from '../../runtime/activity-status.js';
 import {performance} from 'node:perf_hooks';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
@@ -15,7 +17,7 @@ import {palette} from '../appearance/theme.js';
 import {formatElapsed, roundFooterText} from '../appearance/animation.js';
 import {cast} from '../../actors/ensemble.js';
 import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, patchRow, resolveRailColor, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
-import {expanderId, isCancellableStep, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
+import {isCancellableStep, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
 import {expandedTint, faintColor, windowAccent} from '../appearance/colors.js';
 import wrapAnsi from 'wrap-ansi';
 import {getToolUI, isVisibleToolMessage} from '../../tools/ui-registry.js';
@@ -31,9 +33,9 @@ import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import {themeRevision} from '../../config/theme-palette.js';
 import {imageRevision} from '../terminal/image-source.js';
-import {imageFoldId, pastedImageLines} from './image-thumb.js';
+import {pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
-import {faultFoldId, pushCornerFault, pushCornerText} from './corner-row.js';
+import {pushCornerFault, pushCornerText} from './corner-row.js';
 import {peerTags, pushPeerMessage, speakerSequence, REPORT_COLLAPSED_LINES} from './peer-message.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
@@ -366,7 +368,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     }
     for (const [provider, members] of byProvider) {
       if (members.length < 2) continue;
-      groupedOutages.push({id: 'outage-group-' + provider, provider, members});
+      groupedOutages.push({id: outageGroupFoldId(provider), provider, members});
     }
   }
   // Provider-outage wait lines are live state: gone once the outage ended (the ledger and events.json keep them).
@@ -673,9 +675,6 @@ function isThinkingId(snapshot: RuntimeSnapshot, id: string): boolean {
   if (!ids) {ids = new Set(snapshot.messages.filter(message => message.kind === 'thinking').map(message => message.id)); thinkingIds.set(snapshot, ids);}
   return ids.has(id);
 }
-/** The fold id of the synopsis row under an assistant reply. */
-export const synopsisFoldId = (messageId: string): string => messageId + '-synopsis';
-
 /** One expandable row for a synopsis, `▸ Synopsis · <title>`, folded by default; open, it shows the summary. */
 function pushSynopsis(target: RowBuilder, id: string, synopsis: Synopsis, isOpen: boolean, rail: string, frame?: FrameWrap): void {
   const text = (isOpen ? '▾ ' : '▸ ') + 'Synopsis' + (synopsis.title ? ' · ' + synopsis.title : '');
@@ -818,13 +817,17 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const nestedKey = (message: Message): string => {
     // A tool body's `… N more lines` expander is a fold of its own (`<id>-more`) that also changes the layout.
     const faultFold = faultFoldId(message.id);
-    const more = (open(message.id + '-more') ? 'm' : '') + (hovered === message.id + '-more' ? 'h' : '') + (hovered === imageFoldId(message.id) ? 'i' : '')
-      + (open(faultFold) ? 'f' : '') + (open(faultFold + '-more') ? 'F' : '') + (hovered === faultFold ? 'g' : hovered === faultFold + '-more' ? 'G' : '')
-      + (() => {const burstFold = retryBurstAt.get(message.id) && faultFoldId(retryBurstAt.get(message.id)!.id); return burstFold ? (open(burstFold) ? 'b' : '') + (open(burstFold + '-more') ? 'B' : '') + (hovered === burstFold ? 'c' : hovered === burstFold + '-more' ? 'C' : '') : '';})();
+    const bodyFold = expanderId(message.id);
+    const more = (open(bodyFold) ? 'm' : '') + (hovered === bodyFold ? 'h' : '') + (hovered === imageFoldId(message.id) ? 'i' : '')
+      + (open(faultFold) ? 'f' : '') + (open(expanderId(faultFold)) ? 'F' : '') + (hovered === faultFold ? 'g' : hovered === expanderId(faultFold) ? 'G' : '')
+      + (() => {const burstFold = retryBurstAt.get(message.id) && faultFoldId(retryBurstAt.get(message.id)!.id); return burstFold ? (open(burstFold) ? 'b' : '') + (open(expanderId(burstFold)) ? 'B' : '') + (hovered === burstFold ? 'c' : hovered === expanderId(burstFold) ? 'C' : '') : '';})();
     const jobs = message.step?.swarm?.jobs;
     if (!jobs) return more;
-    const prefix = message.id + '-job-';
-    return more + jobs.map((_, index) => (open(prefix + index) ? '1' : '0') + (open(prefix + index + '-more') ? 'm' : '') + (open(prefix + index + '-fault') ? 'f' : '') + (open(prefix + index + '-fault-more') ? 'F' : '')).join('') + '|' + (hovered?.startsWith(prefix) ? hovered : '');
+    const jobState = jobs.map((_, index) => {
+      const id = jobFoldId(message.id, index), fault = faultFoldId(id);
+      return (open(id) ? '1' : '0') + (open(expanderId(id)) ? 'm' : '') + (open(fault) ? 'f' : '') + (open(expanderId(fault)) ? 'F' : '');
+    }).join('');
+    return more + jobState + '|' + (hovered !== null && isJobFoldFor(hovered, message.id) ? hovered : '');
   };
   const body = (message: Message, frame?: Frame, runArg?: readonly Message[]) => {
     const activity = message.activityId ? activities.get(message.activityId) : undefined;
@@ -834,16 +837,16 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (burst) retryBurstRow(builder, burst, frame, message.ownerId);
       const healed = healRows.get(message.id);
       if (healed) {
-        const healId = message.id + '-heal', count = healed.retries === 1 ? '1 retry' : `${healed.retries} retries`;
+        const healId = healedNoticeFoldId(message.id), count = healed.retries === 1 ? '1 retry' : `${healed.retries} retries`;
         pushNoticeRow(builder, {id: healId, label: `Recovered ${healed.what}` + (healed.retries > 0 ? ` after ${count}` : ''),
-          text: (healed.details ?? []).map((detail, index) => `${index + 1}. ${detail}`).join('\n'), expanded: open(healId), bodyExpanded: open(expanderId(healId)),
+          text: (healed.details ?? []).map((detail, index) => `${index + 1}. ${detail}`).join('\n'), expanded: open(noticeFoldId(healId)), bodyExpanded: open(expanderId(healId)),
           rail: resolveRailColor(viewColor, 'surface', Boolean(frame?.nested || frame?.leftCols)), frame});
       }
       return;
     }
     // The runtime's own words (a context note, a failed save, a plan file problem) are one dim row wherever they fall; a timeline error card is the one exception.
     if (!message.kind && (message.role === 'notice' || (message.role === 'system' && !isTimelineError(message)))) {
-      pushNoticeRow(builder, {id: message.id, label: systemNoticeLabel(message.text), text: message.text, expanded: open(message.id), bodyExpanded: open(expanderId(message.id)),
+      pushNoticeRow(builder, {id: message.id, label: systemNoticeLabel(message.text), text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)),
         rail: resolveRailColor(viewColor, message.role === 'system' || !message.ownerId || message.ownerId === 'system' ? 'system' : 'surface', Boolean(frame?.nested || frame?.leftCols)), frame,
         ...(isFailureNotice(message.text) ? {tone: 'error' as const} : {})});
       return;
@@ -863,13 +866,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const run = runArg ?? editRuns.get(message.id)?.messages;
     const runKey = run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|') : null;
     const synopsisId = synopsisFoldId(message.id);
+    const foldId = message.notice ? noticeFoldId(message.id) : message.id;
     const isCardOpen = Boolean((message.kind || systemError) && open(message.id));
     const pair = pairs.get(message.id);
-    const replyId = message.id + '-reply', replyKey = pair?.reply ? `${pair.reply.from}:${open(expanderId(replyId)) ? 1 : 0}${hovered === expanderId(replyId) ? 1 : 0}` : '';
+    const replyId = replyFoldId(message.id), replyKey = pair?.reply ? `${pair.reply.from}:${open(expanderId(replyId)) ? 1 : 0}${hovered === expanderId(replyId) ? 1 : 0}` : '';
     const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}:${replyKey}` : '';
     const stopKey = stoppable ? `${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}` : '';
     const synOpen = message.role === 'assistant' && open(synopsisId);
-    const key = `${rev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered?.startsWith(message.id + ':copy:') ? hovered : ''}`;
+    const key = `${rev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === foldId ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
     let layouts = messageLayouts.get(message);
     if (!layouts) {layouts = new Map(); messageLayouts.set(message, layouts);}
     let rows = layouts.get(key);
@@ -889,7 +893,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           bodyLines: [], open: false, fixed: true, railColor: rail,
           ...(frame ? {parentFrame: frame} : {}),
           afterHeader: inner => pushCornerFault(chunk, {id: message.id, fault: {label: 'Error', tone: 'error', lines: lines.length ? lines : [firstLine]},
-            expanded: open(faultFoldId(message.id)), bodyExpanded: open(faultFoldId(message.id) + '-more'), frame: inner}),
+            expanded: open(faultFoldId(message.id)), bodyExpanded: open(expanderId(faultFoldId(message.id))), frame: inner}),
         });
       } else if (run && run.length > 1) {
         renderEditRun({builder: chunk, message, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, run);
@@ -913,7 +917,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         if (parsed.body) chunk.pushMarkdown(message.id, parsed.body, rail, frame, accent);
         if (parsed.metadata) chunk.pushProse(message.id + '-meta', parsed.metadata, rail, 'body', frame, undefined, palette.muted);
       } else if (message.role === 'user' && message.notice) {
-        pushNoticeRow(chunk, {id: message.id, label: message.notice.label, text: message.text, expanded: open(message.id), bodyExpanded: open(expanderId(message.id)), rail, frame});
+        pushNoticeRow(chunk, {id: message.id, label: message.notice.label, text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail, frame});
       } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !isWakeBatch(message.text)) {
         // A peer message inside an actor card reads like a chat message, with the same anatomy as in the recipient's own window.
         const peer = parsePeerEnvelope(message.text);
@@ -923,7 +927,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       } else if (message.role === 'assistant' || (message.role === 'user' && inputKind(message) === 'collaboration')) {
         // The model's own intent line is a faint one-line heading above that reply's text and tools; the runtime's fallback label never reaches here.
         const intent = message.role === 'assistant' ? extractNarration(message.text)?.narration : undefined;
-        if (intent) chunk.pushStageLine(message.id + '-stage', intent, rail, frame);
+        if (intent) chunk.pushStageLine(stageLineId(message.id), intent, rail, frame);
         // A synopsis ending the reply is round memory: it folds into one row under the text, and while streaming not a character of it shows.
         const text = stripNarration(message.text);
         chunk.pushMarkdown(message.id, message.role === 'assistant' ? visibleWhileStreaming(text) : text, rail, frame, accent);
@@ -1024,7 +1028,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       markColor: palette.error,
       bodyLines: [], open: false, fixed: true, railColor: palette.error,
       afterHeader: inner => pushCornerFault(builder, {id: activityId, fault: {label: 'Error', tone: 'error', lines: [firstClean, ...rawLines.slice(1)]},
-        expanded: open(faultFoldId(activityId)), bodyExpanded: open(faultFoldId(activityId) + '-more'), frame: inner}),
+        expanded: open(faultFoldId(activityId)), bodyExpanded: open(expanderId(faultFoldId(activityId))), frame: inner}),
     });
   };
   const interaction = (request: Interaction, parent?: Frame) => {
@@ -1055,7 +1059,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const labelWidth = optionLabelWidth(model);
     for (const [index, option] of model.options.entries()) {
       const action: SceneAction = {kind: 'select_answer', requestId: request.requestId, value: String(index)};
-      const hoverId = request.requestId + '-option-' + index;
+      const hoverId = interactionOptionId(request.requestId, index);
       const isHovered = builder.hoveredFoldId === hoverId;
       const lineBg = isHovered ? expandedTint(accent, (frame.depth ?? 1) + 1) : undefined;
       builder.pushBlank(rail, frame, focusAction);
@@ -1235,7 +1239,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       ...(topFinalFailure ? {afterHeader: (inner: FrameWrap) => {
         // The failure reason is drawn once, as the corner under the title row; the request's diagnostics line expands from it.
         const detailLines = activity.detail.split('\n').map(line => line.trim()).filter(Boolean);
-        pushCornerFault(target, {id, fault: {label: 'Error', tone: 'error', lines: [finalReason, ...detailLines.slice(1)]}, expanded: open(faultFoldId(id)), bodyExpanded: open(faultFoldId(id) + '-more'), frame: inner});
+        pushCornerFault(target, {id, fault: {label: 'Error', tone: 'error', lines: [finalReason, ...detailLines.slice(1)]}, expanded: open(faultFoldId(id)), bodyExpanded: open(expanderId(faultFoldId(id))), frame: inner});
       }} : {}),
       renderBody(inner) {
         if (entries.length === 1 && burst.notices.length > 0 && count > 1) {
@@ -1347,7 +1351,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const actorDetails = (activity: ActorActivity, openCard: boolean): ActorActivityContext => {
     const {override, live} = cardState(activity, !openCard);
     const pendingList = requests.get(activity.activityId) ?? [];
-    const needsGoal = openCard || open(activity.activityId + '-task-detail');
+    const needsGoal = openCard || open(taskDetailFoldId(activity.activityId));
     return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
       messages: (staged.get(activity.activityId) ?? []).filter(message => !underAsk.has(message.id)), pending: pendingList, renderThinking,
@@ -1445,7 +1449,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       let rows = layouts.get(key);
       if (!rows) {
         const chunk = createBuilder(width, hovered, roles, viewColor);
-        chunk.pushTurnHeader(r.id + '-who', r.who, undefined, undefined, state);
+        chunk.pushTurnHeader(turnHeaderId(r.id), r.who, undefined, undefined, state);
         pushThinking(chunk, r.thinking, undefined, r.who);
         rows = chunk.rows;
         if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
@@ -1456,7 +1460,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       return;
     }
     const chunk = createBuilder(width, hovered, roles, viewColor);
-    chunk.pushTurnHeader(r.id + '-who', r.who, undefined, undefined, state);
+    chunk.pushTurnHeader(turnHeaderId(r.id), r.who, undefined, undefined, state);
     pushThinking(chunk, r.thinking, undefined, r.who);
     headerSlots.push({insertAt: r.insertAt, rows: chunk.rows});
     emitRoundFooter(r);
@@ -1639,17 +1643,17 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         return {id: note.activityId, kind: note.harvest!.kind, stage: note.stage.startsWith(prefix) ? note.stage.slice(prefix.length) : note.stage, detail: note.detail};
       });
       const primaryDetail = {...actorDetails(primary, isOpenCard), ...(attempt ? {attempt, earlier} : {}), ...(corners.length ? {anamnesis: corners} : {})};
-      const cornerSig = corners.map(note => note.id + (open(faultFoldId(note.id)) ? 'o' : '') + (open(faultFoldId(note.id) + '-more') ? 'm' : '') +
-        (hovered === faultFoldId(note.id) || hovered === faultFoldId(note.id) + '-more' ? 'h' : '')).join(',');
-      const anyOtherOpen = otherTasks.some(item => open(item.detail.activity.activityId + '-task-detail'));
-      const anyHoveredInside = hovered !== null && (hovered === anchor || otherTasks.some(item => hovered === item.detail.activity.activityId + '-task-detail'));
+      const cornerSig = corners.map(note => note.id + (open(faultFoldId(note.id)) ? 'o' : '') + (open(expanderId(faultFoldId(note.id))) ? 'm' : '') +
+        (hovered === faultFoldId(note.id) || hovered === expanderId(faultFoldId(note.id)) ? 'h' : '')).join(',');
+      const anyOtherOpen = otherTasks.some(item => open(taskDetailFoldId(item.detail.activity.activityId)));
+      const anyHoveredInside = hovered !== null && (hovered === anchor || otherTasks.some(item => hovered === taskDetailFoldId(item.detail.activity.activityId)));
       if (!isOpenCard && !anyOtherOpen && !requests.has(primary.activityId)) {
         const role = roles[primary.ownerId];
         const stop = primaryDetail.stop;
-        const resultFold = faultFoldId(primary.activityId + '-result');
+        const resultFold = faultFoldId(resultId(primary.activityId));
         const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
         const live = primaryDetail.live;
-        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(resultFold + '-more') ? 'm' : '') + (hovered === resultFold || hovered === resultFold + '-more' ? 'h' : '') : ''}`;
+        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(expanderId(resultFold)) ? 'm' : '') + (hovered === resultFold || hovered === expanderId(resultFold) ? 'h' : '') : ''}`;
         let layouts = actorCardLayouts.get(primary);
         if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
         let rows = layouts.get(key);
@@ -1670,14 +1674,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (message.role === 'user') {
       // A runtime notice is its own dim row in this window, never a peer block from the actor it is about.
       if (message.notice) {
-        place(() => pushNoticeRow(builder, {id: message.id, label: message.notice!.label, text: message.text, expanded: open(message.id), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)}));
+        place(() => pushNoticeRow(builder, {id: message.id, label: message.notice!.label, text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)}));
         continue;
       }
       if (collaboration) {
         const isInterrupt = source === 'collaboration_interrupt';
         const envelopes = wake ? splitEvents(message.text) : [message.text];
         envelopes.forEach((envelope, index) => {
-          const cardId = envelopes.length > 1 ? message.id + ':' + index : message.id;
+          const cardId = peerBlockId(message.id, index, envelopes.length);
           const peer = wake ? parseWakeEnvelope(envelope) : parsePeerEnvelope(envelope);
           const from = (peer.from ?? message.source ?? 'peer').toLowerCase();
           incoming(() => pushPeerMessage(builder, {
@@ -1712,7 +1716,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const promptPreview = source === 'director' ? parseAssignmentForDisplay(message.text, roles).body : stripNarration(message.text);
         const created = openTailRound(
           userRawIdx,
-          message.id + '-who',
+          turnHeaderId(message.id),
           safeText(promptPreview).replace(/\s+/g, ' ').trim(),
           message.time ?? 0,
         );
@@ -1730,7 +1734,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       let uRows = uLayouts.get(uKey);
       if (!uRows) {
         const chunk = createBuilder(width, hovered, roles, viewColor);
-        chunk.pushTurnHeader(message.id + '-who', whoUser, originUser, undefined, undefined, true);
+        chunk.pushTurnHeader(turnHeaderId(message.id), whoUser, originUser, undefined, undefined, true);
         uRows = chunk.rows;
         if (uLayouts.size >= 4) uLayouts.delete(uLayouts.keys().next().value!);
         uLayouts.set(uKey, uRows);

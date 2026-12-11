@@ -1,10 +1,11 @@
+import {expanderId, peerBlockId, peerBodyId, speakerHeaderId} from './fold-id.js';
 import {cast} from '../../actors/ensemble.js';
 import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
 import {quietRail} from '../appearance/colors.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {patchRow, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
-import {expanderId, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
+import {pushExpander, TOOL_BODY_LINES} from './tool-card.js';
 import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents, type PeerEnvelope} from '../../runtime/envelope.js';
 import {inputKind} from '../../runtime/provenance.js';
 import type {Message} from '../../runtime/contracts.js';
@@ -13,7 +14,7 @@ import type {Message} from '../../runtime/contracts.js';
 export function incomingEnvelopes(message: Pick<Message, 'id' | 'text' | 'ownerId' | 'source' | 'inputKind'>): {id: string; peer: PeerEnvelope; interrupt: boolean}[] {
   const kind = inputKind(message), wake = (kind === 'actor' || kind === 'collaboration') && isWakeBatch(message.text);
   const envelopes = wake ? splitEvents(message.text) : [message.text];
-  return envelopes.map((envelope, index) => ({id: envelopes.length > 1 ? message.id + ':' + index : message.id,
+  return envelopes.map((envelope, index) => ({id: peerBlockId(message.id, index, envelopes.length),
     peer: wake ? parseWakeEnvelope(envelope) : parsePeerEnvelope(envelope), interrupt: kind === 'collaboration_interrupt'}));
 }
 
@@ -122,7 +123,7 @@ export function speakerSequence(builder: ReturnType<typeof createBuilder>, optio
       if (sequence.onStage === who) {within?.(); draw(); return;}
       const at = builder.rows.length;
       options.blank?.();
-      pushSpeakerHeader(builder, {id: id + '-speaker', who, frame: options.frame, breakout: options.breakout, roles: options.roles});
+      pushSpeakerHeader(builder, {id: speakerHeaderId(id), who, frame: options.frame, breakout: options.breakout, roles: options.roles});
       const after = builder.rows.length;
       draw();
       if (builder.rows.length === after) builder.rows.length = at; else sequence.onStage = who;
@@ -143,7 +144,7 @@ export function speakerSequence(builder: ReturnType<typeof createBuilder>, optio
 export function pushPeerBody(builder: ReturnType<typeof createBuilder>, block: {id: string; body: string; expanded: boolean; color: string; frame: FrameWrap; collapsedLines?: number | undefined; less?: boolean}): boolean {
   const cap = block.collapsedLines ?? TOOL_BODY_LINES;
   const bodyAt = builder.rows.length;
-  builder.pushMarkdown(block.id + '-body', block.body, block.color, block.frame, block.color);
+  builder.pushMarkdown(peerBodyId(block.id), block.body, block.color, block.frame, block.color);
   const total = builder.rows.length - bodyAt;
   const collapsible = total > cap;
   if (collapsible && !block.expanded) builder.rows.length = bodyAt + cap;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
-import {faultFoldId} from '../src/tui/timeline/corner-row.js';
+import {faultFoldId, resultId} from '../src/tui/timeline/fold-id.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {userLabel} from '../src/config/user-profile.js';
 import {rowText} from './tool-fixture.js';
@@ -142,7 +142,7 @@ test('an open failed card: `Failed` in the header, the reason corner directly un
   const head = lines.findIndex(text => text.startsWith('⊞ Techne'));
   assert.ok(lines[head + 1]!.includes('⎿ Failed · provider quota exhausted'), lines.join('\n'));
   assert.equal(lines.filter(text => text.includes('⎿ Failed')).length, 1, 'never repeated at the bottom');
-  const open = texts(f.view('logox', {ta: true, [faultFoldId('ta-result')]: true}));
+  const open = texts(f.view('logox', {ta: true, [faultFoldId(resultId('ta'))]: true}));
   assert.ok(open.some(text => text.includes('second line of detail')), open.join('\n'));
   const color = rows[head]!.segments!.find(segment => segment.text.includes('Failed'))?.color;
   assert.ok(color, 'the status segment has a colour');

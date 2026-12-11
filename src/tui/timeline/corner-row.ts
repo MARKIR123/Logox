@@ -7,7 +7,7 @@ import {SEPARATOR} from './scene.js';
 import {CORNER_INDENT, hostFrame, indented, pushCornerRow} from './corner-core.js';
 
 export {CORNER, CORNER_INDENT, pushCornerRow, pushCornerText} from './corner-core.js';
-export {faultFoldId, pushCornerFault, type CornerFault} from './tool-card.js';
+export {pushCornerFault, type CornerFault} from './tool-card.js';
 
 type Builder = ReturnType<typeof createBuilder>;
 

@@ -1,3 +1,4 @@
+import {toolGroupFoldId} from '../timeline/fold-id.js';
 import stringWidth from 'string-width';
 import {themeRevision} from '../../config/theme-palette.js';
 import {RuntimeStore} from '../../runtime/store.js';
@@ -45,7 +46,7 @@ function sampleStore(now: number): {store: RuntimeStore; open: Record<string, bo
   actorSteps.start(runningId);
   store.activities.create({sessionId: S, activityId: 'sample-dream', ownerId: 'anamnesis', kind: 'anamnesis', title: sample.dream.stage, status: 'completed', stage: sample.dream.stage, detail: sample.dream.detail});
   // Glob stays a folded row; the Edit card, the Grep group (with its card), the fetch card and the Anamnesis card are open so the diff, the path, the highlight, the link and the actor tint show.
-  return {store, open: {[edit]: true, [grep + '-group']: true, [grep]: true, [fetched]: true, 'sample-dream': true}};
+  return {store, open: {[edit]: true, [toolGroupFoldId(grep)]: true, [grep]: true, [fetched]: true, 'sample-dream': true}};
 }
 
 /** The real timeline rows of the fake session at `width`; the running clock reads `sample.companion.seconds`. */

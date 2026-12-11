@@ -1,3 +1,4 @@
+import {interactionOptionId} from '../../tui/timeline/fold-id.js';
 import {createElement} from 'react';
 import type {Answer, Interaction, Step} from '../../runtime/contracts.js';
 import {restoredDraft, reviewItems} from './review.js';
@@ -49,7 +50,7 @@ function renderQuestion(context: ToolInteractionContext): void {
     const style = choiceStyle(index === draft.selected, accent, palette.fg, palette.muted, multi ? checked : undefined);
     const action: SceneAction = {kind: 'select_answer', requestId: request.requestId, value: String(index)};
     builder.pushBlank(accent, frame, action);
-    builder.pushFramedLine(request.requestId + '-option-' + index, accent, [
+    builder.pushFramedLine(interactionOptionId(request.requestId, index), accent, [
       {text: style.marker, color: style.markerColor, selectionOffset: 0},
       {text: option.label, color: style.color, selectionOffset: style.marker.length},
     ], frame, action);

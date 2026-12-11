@@ -1,3 +1,4 @@
+import {expanderId, faultFoldId, goalFoldId, noticeFoldId, peerBodyId, resultId, reworkId, taskDetailFoldId} from '../../../tui/timeline/fold-id.js';
 import {isUnfinished, isUnsuccessful} from '../../../runtime/activity-status.js';
 import {DIRECTOR_ID, isDirector} from '../../../runtime/director-id.js';
 import {isWakeBatch} from '../../../runtime/envelope.js';
@@ -23,8 +24,7 @@ import {groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 import {incomingEnvelopes, peerTags, pushPeerMessage, REPORT_COLLAPSED_LINES, speakerSequence} from '../../../tui/timeline/peer-message.js';
 import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
-import {expanderId} from '../../../tui/timeline/tool-card.js';
-import {faultFoldId, pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
+import {pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
 import {formatElapsed} from '../../../tui/appearance/animation.js';
 import {attemptTag, type AttemptKind} from '../../../runtime/card-groups.js';
 
@@ -74,7 +74,7 @@ export function renderActivity(context: ActorActivityContext): void {
         // An earlier attempt that failed keeps its reason as the corner closing that attempt (the card's own closing corner belongs to the newest one).
         const earlier = item.detail.activity;
         if (earlier.status === 'failed') {
-          const id = earlier.activityId + '-result';
+          const id = resultId(earlier.activityId);
           pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(earlier.detail)}, expanded: context.isOpen?.(faultFoldId(id)) ?? false,
             bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: inlineFrame, hoverColor: roleColor});
         }
@@ -82,7 +82,7 @@ export function renderActivity(context: ActorActivityContext): void {
       renderAttempt(context, context.attempt, inlineFrame, outer);
     },
     renderFooter(headFrame) {
-      const id = activity.activityId + '-result';
+      const id = resultId(activity.activityId);
       // Open, the result is in the header (`openResult`); folded, it is the corner right under it. The one place a failure reason is drawn: a long or multi-line reason expands from the corner.
       if (!context.open && activity.status === 'failed') {
         pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)}, expanded: context.isOpen?.(faultFoldId(id)) ?? false,
@@ -106,7 +106,7 @@ export function renderActivity(context: ActorActivityContext): void {
     const parts = resultParts(context);
     if (!parts) return {};
     if (activity.status !== 'failed') return {result: {text: parts.join(' · ')}};
-    const id = activity.activityId + '-result';
+    const id = resultId(activity.activityId);
     return {result: {text: 'Failed', error: true, corner: headFrame => pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)},
       expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor})}};
   }
@@ -117,7 +117,7 @@ export function renderActivity(context: ActorActivityContext): void {
     if (later && attempt.kind === 'rework') {
       const prompt = parseAssignmentForDisplay(detail.originalPrompt, roles).body.trim();
       if (prompt) {
-        const id = detail.activity.activityId + '-rework';
+        const id = reworkId(detail.activity.activityId);
         pushPeerMessage(builder, {id, from: DIRECTOR_ID, tags: [], body: prompt, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: outer, breakout: true, roles,
           ...(roles[DIRECTOR_ID] ? {} : {speaker: {name: 'Logox', glyph: '◈', color: palette.accent}})});
         afterIncoming = true;
@@ -129,7 +129,7 @@ export function renderActivity(context: ActorActivityContext): void {
   }
   function pushTaskCards(tasks: ActorActivityContext['otherTasks'], inlineFrame: ToolFrame): void {
     for (const {detail, label} of tasks ?? []) {
-      const id = detail.activity.activityId + '-task-detail';
+      const id = taskDetailFoldId(detail.activity.activityId);
       builder.pushOrdinaryCard({id, kind: 'Task', title: label, status: detail.status, bodyLines: [], expandable: true,
         railColor: color, parentFrame: inlineFrame, open: context.isOpen?.(id) ?? false,
         renderBody(inner) {renderDetails(detail, inner, color, roleColor);}});
@@ -179,12 +179,12 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   // a peer message or runtime notice is drawn from the transcript below (its own chat block or `◌` row), never again here.
   const startedBy = activity.inputKind ?? 'director';
   if (showBrief && context.originalPrompt && context.originalPrompt.trim() && startedBy === 'human') {
-    const goalId = activity.activityId + '-goal';
+    const goalId = goalFoldId(activity.activityId);
     pushPeerMessage(builder, {id: goalId, from: 'user', tags: [], body: context.originalPrompt.trim(), expanded: context.isOpen?.(expanderId(goalId)) ?? false,
       frame: incomingFrame, ...breakoutOpts, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}});
     stage.onStage = null;
   } else if (showBrief && context.originalPrompt && context.originalPrompt.trim() && startedBy !== 'collaboration' && startedBy !== 'collaboration_interrupt') {
-    const goalId = activity.activityId + '-goal';
+    const goalId = goalFoldId(activity.activityId);
     const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
     const sender = DIRECTOR_ID;
     const senderRole = roles[sender];
@@ -209,7 +209,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       parentFrame: actorTreeFrame,
       renderBody(inner) {
         const parsed = parseAssignmentForDisplay(context.originalPrompt, roles);
-        if (parsed.body) builder.pushMarkdown(goalId + '-body', parsed.body, color, inner, senderColor);
+        if (parsed.body) builder.pushMarkdown(peerBodyId(goalId), parsed.body, color, inner, senderColor);
         if (parsed.metadata) builder.pushProse(goalId + '-meta', parsed.metadata, color, 'body', inner, undefined, palette.muted);
       },
     });
@@ -245,7 +245,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     }
     const message = item.message;
     if (message.notice) {
-      pushNoticeRow(builder, {id: message.id, label: message.notice.label, text: message.text, expanded: context.isOpen?.(message.id) ?? false,
+      pushNoticeRow(builder, {id: message.id, label: message.notice.label, text: message.text, expanded: context.isOpen?.(noticeFoldId(message.id)) ?? false,
         bodyExpanded: context.isOpen?.(expanderId(message.id)) ?? false, rail: color, frame: actorTreeFrame});
     } else if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration') {
       // A peer message reads like a chat message, exactly as in the recipient's own window (`pushPeerMessage`), inline between the tool rows.

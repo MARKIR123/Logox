@@ -4,7 +4,7 @@ import {messageToolCall} from '../../../tui/timeline/tool-ui.js';
 import {labelledLines, renderToolCard, summaryPiece, textLines, type ToolLine, type ToolView} from '../../../tui/timeline/tool-card.js';
 import {palette} from '../../../tui/appearance/theme.js';
 import {pushCornerBlock} from '../../../tui/timeline/corner-row.js';
-import {expanderId} from '../../../tui/timeline/tool-card.js';
+import {expanderId, replyFoldId} from '../../../tui/timeline/fold-id.js';
 import {cast} from '../../../actors/ensemble.js';
 import {callArgs} from '../../ui-format.js';
 import type {SendPairing} from './pairing.js';
@@ -64,7 +64,7 @@ export const UI: ToolUI = {
     });
     // The reply that closed this ask hangs under its card.
     if (args.type === 'ask' && pairing.reply) {
-      const id = context.message.id + '-reply';
+      const id = replyFoldId(context.message.id);
       pushCornerBlock(context.builder, {id, from: pairing.reply.from, tag: 'reply', body: pairing.reply.text, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: context.frame});
     }
   },

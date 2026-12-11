@@ -1,0 +1,73 @@
+/** Stable keys shared by timeline rows, interactions and layout caches. */
+const MORE = '-more';
+const FAULT = '-fault';
+const IMAGE = '-image';
+const TASK_DETAIL = '-task-detail';
+const TURN_HEADER = '-who';
+const JOB = '-job-';
+const COPY = ':copy:';
+const STAGE_LINE = '-stage';
+const PEER_BODY = '-body';
+const MESSAGE_HEADER = ':header';
+
+export const expanderId = (id: string): string => id + MORE;
+/** The fault corner's body expander is expanderId(faultFoldId(id)). */
+export const faultFoldId = (id: string): string => id + FAULT;
+export const imageFoldId = (id: string): string => id + IMAGE;
+export const taskDetailFoldId = (id: string): string => id + TASK_DETAIL;
+export const synopsisFoldId = (id: string): string => id + '-synopsis';
+export const replyFoldId = (id: string): string => id + '-reply';
+export const goalFoldId = (id: string): string => id + '-goal';
+export const resultId = (id: string): string => id + '-result';
+export const reworkId = (id: string): string => id + '-rework';
+export const healedNoticeFoldId = (id: string): string => id + '-heal';
+export const outageGroupFoldId = (provider: string): string => 'outage-group-' + provider;
+export const toolGroupFoldId = (id: string): string => id + '-group';
+export const toolRunFoldId = (id: string): string => id + '-run';
+export const turnHeaderId = (id: string): string => id + TURN_HEADER;
+export const speakerHeaderId = (id: string): string => id + '-speaker';
+export const stageLineId = (id: string): string => id + STAGE_LINE;
+export const peerBodyId = (id: string): string => id + PEER_BODY;
+export const messageHeaderId = (id: string): string => id + MESSAGE_HEADER;
+export const jobFoldId = (id: string, index: number): string => id + JOB + index;
+export const peerBlockId = (id: string, index: number, count: number): string => count > 1 ? id + ':' + index : id;
+export const copyTargetId = (id: string, offset: number): string => id + COPY + offset;
+export const interactionOptionId = (id: string, index: number): string => id + '-option-' + index;
+export const cardRowId = (id: string, part: 'top' | 'bottom' | 'status' | 'task'): string => id + '-' + part;
+
+/** A notice uses its own row ID as the fold key. */
+export const noticeFoldId = (id: string): string => id;
+
+export const demoActorFoldId = (owner: string): string => 'main-' + owner;
+export const demoQuestionFoldId = (owner: string): string => 'history-' + owner + '-question';
+export const demoAnsweredFoldId = (id: string, kind: 'permission' | 'question'): string => kind + '-done-' + id;
+export const demoDispatchFoldId = (id: string | number): string => 'dispatch-' + id;
+export const demoEditFoldId = (id: string | number): string => 'techne-edit-' + id;
+export const demoReadFoldId = (index: number): string => 'aletheia-read-' + index;
+export const demoSampleFoldIds = {
+  thinking: 'main-thinking',
+  tool: 'main-tool',
+  aletheiaReads: 'main-aletheia-reads',
+  memory: 'main-memory',
+} as const;
+
+export const isFaultFold = (id: string): boolean => id.endsWith(FAULT);
+export const isJobFoldFor = (foldId: string, id: string): boolean => foldId.startsWith(id + JOB);
+export const isCopyTargetFor = (targetId: string, id: string): boolean => targetId.startsWith(id + COPY);
+export const isFoldRow = (rowId: string, id: string): boolean => rowId.startsWith(id);
+
+export function turnMessageId(id: string): string {
+  return id.endsWith(TURN_HEADER) ? id.slice(0, -TURN_HEADER.length) : id;
+}
+
+/** Remove one nested suffix before looking up the owning activity or message. */
+export function activityLookupId(id: string): string {
+  const suffix = [MORE, IMAGE, TASK_DETAIL].find(part => id.endsWith(part));
+  return suffix ? id.slice(0, -suffix.length) : id;
+}
+
+/** Deduplicate the known row variants when counting unseen messages. */
+export function unseenMessageId(id: string): string {
+  const suffix = [TURN_HEADER, STAGE_LINE, PEER_BODY, MORE, MESSAGE_HEADER].find(part => id.endsWith(part));
+  return suffix ? id.slice(0, -suffix.length) : id;
+}

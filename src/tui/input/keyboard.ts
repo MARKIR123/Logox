@@ -1,6 +1,7 @@
 // The keyboard router: one `useInput` subscription that maps every key to the composer, command menu, question and approval
 // drafts, card focus, window switching, scrolling, steering and the two-level Esc stop. It reads `App` state through the
 // per-render `ShellContext` and calls back into `App`'s setters; the branch order below is the original priority order.
+import {demoActorFoldId, demoQuestionFoldId, demoSampleFoldIds, isFoldRow} from '../timeline/fold-id.js';
 import {useInput} from 'ink';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import {inputKind} from '../../runtime/provenance.js';
@@ -22,7 +23,15 @@ import type {ShellContext} from './shell-context.js';
 import {scrolledUp} from '../timeline/timeline-overlay.js';
 
 
-const foldableDemoIds = ['main-thinking', 'main-tool', 'main-aletheia', 'main-aletheia-reads', 'main-techne', 'main-kalon', 'main-memory'] as const;
+const foldableDemoCards: readonly {id: string; owner?: ActorId}[] = [
+  {id: demoSampleFoldIds.thinking},
+  {id: demoSampleFoldIds.tool},
+  {id: demoActorFoldId('aletheia'), owner: 'aletheia'},
+  {id: demoSampleFoldIds.aletheiaReads},
+  {id: demoActorFoldId('techne'), owner: 'techne'},
+  {id: demoActorFoldId('kalon'), owner: 'kalon'},
+  {id: demoSampleFoldIds.memory},
+];
 
 export function useKeyboard(ctx: ShellContext): void {
   useInput((input, key) => {
@@ -136,9 +145,9 @@ export function useKeyboard(ctx: ShellContext): void {
         if (focus === 'question') {setFocus('input'); return;}
         setFocus('question');
         if (inlineRequest) {
-          const id = isDirector(currentView) ? 'main-' + request.ownerId : 'history-' + request.ownerId + '-question';
+          const id = isDirector(currentView) ? demoActorFoldId(request.ownerId) : demoQuestionFoldId(request.ownerId);
           setScene(prev => ({...prev, folds: {...prev.folds, [id]: true}}));
-          const index = messageRows.findIndex(row => row.messageId.startsWith(id));
+          const index = messageRows.findIndex(row => isFoldRow(row.messageId, id));
           if (index >= 0) setAnchor({messageId: '__top__', line: Math.max(0, index - 1)});
         }
         return;
@@ -165,7 +174,7 @@ export function useKeyboard(ctx: ShellContext): void {
     if (key.ctrl && input === 'n') {
       setComposerBlurred(true);
       if (demoScene) {
-        setCardCursor(c => (c + 1) % foldableDemoIds.length);
+        setCardCursor(c => (c + 1) % foldableDemoCards.length);
         return;
       }
       if (activities.length) {
@@ -176,7 +185,7 @@ export function useKeyboard(ctx: ShellContext): void {
     }
     if (key.ctrl && input === 'o') {
       if (demoScene) {
-        const id = foldableDemoIds[cardCursor]!;
+        const id = foldableDemoCards[cardCursor]!.id;
         setScene(prev => {
           const defaultOpen = defaultSceneFoldOpen(scene, id);
           return {...prev, folds: {...prev.folds, [id]: !isFoldOpen(prev, id, defaultOpen)}};
@@ -231,7 +240,7 @@ export function useKeyboard(ctx: ShellContext): void {
           ...prev,
           folds: {
             ...prev.folds,
-            ...(request?.kind === 'permission' ? {'main-techne': false, 'history-techne-question': false} : {'main-kalon': false, 'history-kalon-question': false}),
+            ...(request?.kind === 'permission' ? {[demoActorFoldId('techne')]: false, [demoQuestionFoldId('techne')]: false} : {[demoActorFoldId('kalon')]: false, [demoQuestionFoldId('kalon')]: false}),
           },
         }));
         setFocus('input');
@@ -351,8 +360,8 @@ export function useKeyboard(ctx: ShellContext): void {
         return;
       }
       if (demoScene && key.ctrl) {
-        const match = /^main-(aletheia|techne|kalon)$/.exec(foldableDemoIds[cardCursor]!);
-        if (match) switchView(match[1] as ActorId);
+        const owner = foldableDemoCards[cardCursor]?.owner;
+        if (owner) switchView(owner);
         return;
       }
       if (demoScene) {

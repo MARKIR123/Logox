@@ -7,6 +7,7 @@ import {palette} from '../appearance/theme.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {patchRow, type createBuilder, type FrameWrap, type SceneAction} from './scene.js';
 import {pushPeerBody} from './peer-message.js';
+import {noticeFoldId} from './fold-id.js';
 
 export const NOTICE_GLYPH = '◌';
 /** A runtime system text as a row label: `[Context] Compacted ~9k to ~3k` reads `Context · Compacted ~9k to ~3k`; first line only. */
@@ -34,16 +35,17 @@ export interface NoticeRowBlock {
 
 export function pushNoticeRow(builder: ReturnType<typeof createBuilder>, block: NoticeRowBlock): void {
   const frame: FrameWrap = block.frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
-  const hovered = builder.hoveredFoldId === block.id, color = hovered ? palette.fg : block.tone === 'error' ? palette.error : faintColor();
+  const foldId = noticeFoldId(block.id);
+  const hovered = builder.hoveredFoldId === foldId, color = hovered ? palette.fg : block.tone === 'error' ? palette.error : faintColor();
   const arrow = block.expanded ? ' ▾' : ' ▸';
   const label = clipLine(block.label.replace(/\s+/g, ' '), Math.max(4, frame.innerWidth - stringWidth(NOTICE_GLYPH + ' ' + arrow)));
-  const action: SceneAction = {kind: 'toggle_fold', foldId: block.id};
+  const action: SceneAction = {kind: 'toggle_fold', foldId};
   const first = builder.rows.length;
   builder.pushFramedLine(block.id, block.rail, [{text: NOTICE_GLYPH + ' ', color: palette.muted, selectionOffset: 0}, {text: label, color, selectionOffset: 2},
     {text: arrow, color: hovered ? palette.fg : palette.muted, selectionOffset: 2 + label.length}], frame, action);
   for (let index = first; index < builder.rows.length; index++) {
     const row = builder.rows[index]!, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
-    builder.rows[index] = patchRow(row, {action, hover: {foldId: block.id, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}]});
+    builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}]});
   }
   if (block.expanded) pushPeerBody(builder, {id: block.id, body: stripEventHeader(block.text.trimStart()).trim(), expanded: block.bodyExpanded, color: palette.muted, frame});
 }

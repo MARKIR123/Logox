@@ -38,6 +38,7 @@ import {canvasBg, mixHex, windowAccent} from './appearance/colors.js';
 import {clipLine, displayWidth as stringWidth, safeText} from './terminal/text.js';
 import {draftSelection, emptyDraft, inputViewport, insert, layoutInput, selectedText, type Draft} from './input/editor.js';
 import type {SceneRow, SceneAction, SceneSegment} from './timeline/scene.js';
+import {activityLookupId, demoActorFoldId} from './timeline/fold-id.js';
 import {timelineRows, viewport, type Anchor, type Row} from './timeline/viewport.js';
 import {timelineView} from './timeline/timeline-overlay.js';
 import {osc52Clipboard, pasteClipboard, pastedImagePath, stagePastedImage} from './terminal/clipboard.js';
@@ -536,7 +537,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     if (!id) return '';
     const target = (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
     if (target) return target;
-    id = id.replace(/-(more|image|task-detail)$/, ''); // a body expander or nested task belongs to its activity
+    id = activityLookupId(id);
     const direct = activities.find(item => item.activityId === id);
     if (direct) return direct.activityId;
     return snapshot.messages.findLast(message => message.id === id || message.step?.groupId === id)?.activityId ?? '';
@@ -685,7 +686,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     });
   }, [stage, sessionId, snapshot.interactions]);
   useEffect(() => {
-    if (scene.runtime?.styleRequest?.status === 'pending') setScene(prev => ({...prev, folds: {...prev.folds, 'main-techne': false, 'main-kalon': true}}));
+    if (scene.runtime?.styleRequest?.status === 'pending') setScene(prev => ({...prev, folds: {...prev.folds, [demoActorFoldId('techne')]: false, [demoActorFoldId('kalon')]: true}}));
   }, [scene.runtime?.styleRequest?.requestId]);
 
   const {changeResponse, confirmScenePermission, confirmSceneStyle, actorNameOf, choosePermission, commitAnswer} = createAnswerActions({

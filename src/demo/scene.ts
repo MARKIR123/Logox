@@ -1,3 +1,4 @@
+import {cardRowId, demoActorFoldId, demoAnsweredFoldId, demoDispatchFoldId, demoEditFoldId, demoQuestionFoldId, demoReadFoldId, demoSampleFoldIds} from '../tui/timeline/fold-id.js';
 import type {ActivityStatus, Interaction} from '../runtime/contracts.js';
 import stringWidth from 'string-width';
 import type {ActorId} from '../actors/ensemble.js';
@@ -78,10 +79,10 @@ export function isFoldOpen(state: Pick<DemoSceneState, 'folds'>, id: string, fal
 }
 
 export function defaultSceneFoldOpen(state: DemoSceneState, id: string): boolean {
-  if (id === 'main-techne' || id === 'history-techne-question') {
+  if (id === demoActorFoldId('techne') || id === demoQuestionFoldId('techne')) {
     return state.runtime ? state.runtime.permissionRequest?.status === 'pending' : !state.permission;
   }
-  if (id === 'main-kalon' || id === 'history-kalon-question') {
+  if (id === demoActorFoldId('kalon') || id === demoQuestionFoldId('kalon')) {
     return state.runtime ? state.runtime.styleRequest?.status === 'pending' : Boolean(state.permission) && !state.style;
   }
   return false;
@@ -132,7 +133,7 @@ function appendPermissionInteraction(builder: RowBuilder, state: DemoSceneState,
     return;
   }
   if (state.permission) {
-    builder.pushOrdinaryCard({id: 'permission-done-' + foldId, ownerId: 'techne', kind: 'Permission', title: 'File edit permission', bodyLines: [state.permission === 'allow' ? 'You allowed this edit.' : 'You declined this edit; suggestions kept.'], status: 'Answered', open: isFoldOpen(state, 'permission-done-' + foldId, false), railColor, parentFrame: frame});
+    builder.pushOrdinaryCard({id: demoAnsweredFoldId(foldId, 'permission'), ownerId: 'techne', kind: 'Permission', title: 'File edit permission', bodyLines: [state.permission === 'allow' ? 'You allowed this edit.' : 'You declined this edit; suggestions kept.'], status: 'Answered', open: isFoldOpen(state, demoAnsweredFoldId(foldId, 'permission'), false), railColor, parentFrame: frame});
     return;
   }
   builder.pushFramedLine(foldId + '-perm-rule', railColor, [{text: '─'.repeat(frame.innerWidth), color: mixHex(actorColor, frame.bg, 0.25)}], frame);
@@ -150,7 +151,7 @@ function appendQuestionInteraction(builder: RowBuilder, state: DemoSceneState, r
     return;
   }
   if (state.style) {
-    builder.pushOrdinaryCard({id: 'question-done-' + foldId, ownerId: 'kalon', kind: 'Question', title: 'Homepage mood', bodyLines: [state.style], status: 'Answered', open: isFoldOpen(state, 'question-done-' + foldId, false), railColor, parentFrame: frame});
+    builder.pushOrdinaryCard({id: demoAnsweredFoldId(foldId, 'question'), ownerId: 'kalon', kind: 'Question', title: 'Homepage mood', bodyLines: [state.style], status: 'Answered', open: isFoldOpen(state, demoAnsweredFoldId(foldId, 'question'), false), railColor, parentFrame: frame});
     return;
   }
   builder.pushFramedLine(foldId + '-style-rule', railColor, [{text: '─'.repeat(frame.innerWidth), color: mixHex(actorColor, frame.bg, 0.25)}], frame);
@@ -194,34 +195,34 @@ export function buildDemoSceneRows(state: DemoSceneState, width: number, hovered
   );
 
   builder.pushOrdinaryCard({
-    id: 'main-thinking',
+    id: demoSampleFoldIds.thinking,
     ownerId: 'logox',
     kind: 'Thinking',
     title: 'Confirm the information hierarchy first',
     bodyLines: ['The project is solid; the problem is that every element fights for first glance. Restore order first, no rewrite needed.'],
     status: 'Closed',
-    open: isFoldOpen(state, 'main-thinking', false),
+    open: isFoldOpen(state, demoSampleFoldIds.thinking, false),
     railColor: logoxRail,
   });
 
   builder.pushOrdinaryCard({
-    id: 'main-tool',
+    id: demoSampleFoldIds.tool,
     ownerId: 'logox',
     kind: 'Tool',
     title: 'Read · package.json',
     bodyLines: ['Check the homepage entry point and build toolchain config.'],
     status: 'Completed',
-    open: isFoldOpen(state, 'main-tool', false),
+    open: isFoldOpen(state, demoSampleFoldIds.tool, false),
     railColor: logoxRail,
   });
 
   // Actor 1: Aletheia
   appendActorCard(builder, {
-    id: 'main-aletheia',
+    id: demoActorFoldId('aletheia'),
     owner: 'aletheia',
     task: demoRoles.aletheia.task,
     status: 'Completed · Read 3 files',
-    open: isFoldOpen(state, 'main-aletheia', false),
+    open: isFoldOpen(state, demoActorFoldId('aletheia'), false),
     railColor: demoRoles.aletheia.color,
     renderBody(frame, _actorColor, bodyAction) {
       builder.pushProse('main-aletheia-dir', '（flips through the three files just read）', demoRoles.aletheia.color, 'direction', frame, bodyAction);
@@ -234,7 +235,7 @@ export function buildDemoSceneRows(state: DemoSceneState, width: number, hovered
         bodyAction,
       );
       builder.pushOrdinaryCard({
-        id: 'main-aletheia-reads',
+        id: demoSampleFoldIds.aletheiaReads,
         ownerId: 'aletheia',
         kind: 'Tool',
         title: 'Read · 3 homepage files',
@@ -244,7 +245,7 @@ export function buildDemoSceneRows(state: DemoSceneState, width: number, hovered
           'src/styles/home.css:96             three nested containers stack padding to 48px on mobile',
         ],
         status: 'Completed',
-        open: isFoldOpen(state, 'main-aletheia-reads', false),
+        open: isFoldOpen(state, demoSampleFoldIds.aletheiaReads, false),
         railColor: demoRoles.aletheia.color,
         parentFrame: frame,
       });
@@ -254,11 +255,11 @@ export function buildDemoSceneRows(state: DemoSceneState, width: number, hovered
   // Actor 2: Techne
   const tStatus = portfolioTaskStatus(state, 'techne');
   appendActorCard(builder, {
-    id: 'main-techne',
+    id: demoActorFoldId('techne'),
     owner: 'techne',
     task: demoRoles.techne.task,
     status: tStatus,
-    open: isFoldOpen(state, 'main-techne', defaultSceneFoldOpen(state, 'main-techne')),
+    open: isFoldOpen(state, demoActorFoldId('techne'), defaultSceneFoldOpen(state, demoActorFoldId('techne'))),
     railColor: demoRoles.techne.color,
     renderBody(frame, actorColor, bodyAction) {
       builder.pushProse('main-techne-dir', '（checks the line numbers, keeps the change to two files）', demoRoles.techne.color, 'direction', frame, bodyAction);
@@ -270,7 +271,7 @@ export function buildDemoSceneRows(state: DemoSceneState, width: number, hovered
         frame,
         bodyAction,
       );
-      appendPermissionInteraction(builder, state, demoRoles.techne.color, frame, actorColor, 'main-techne');
+      appendPermissionInteraction(builder, state, demoRoles.techne.color, frame, actorColor, demoActorFoldId('techne'));
       if (state.permission === 'allow') {
         builder.pushOrdinaryCard({
           id: 'main-edit',
@@ -294,11 +295,11 @@ export function buildDemoSceneRows(state: DemoSceneState, width: number, hovered
   const kalonReady = state.runtime ? state.runtime.kalon !== 'queued' : Boolean(state.permission);
   const kStatus = portfolioTaskStatus(state, 'kalon');
   appendActorCard(builder, {
-    id: 'main-kalon',
+    id: demoActorFoldId('kalon'),
     owner: 'kalon',
     task: demoRoles.kalon.task,
     status: kStatus,
-    open: isFoldOpen(state, 'main-kalon', defaultSceneFoldOpen(state, 'main-kalon')),
+    open: isFoldOpen(state, demoActorFoldId('kalon'), defaultSceneFoldOpen(state, demoActorFoldId('kalon'))),
     railColor: demoRoles.kalon.color,
     renderBody(frame, actorColor, bodyAction) {
       builder.pushProse(
@@ -320,18 +321,18 @@ export function buildDemoSceneRows(state: DemoSceneState, width: number, hovered
         bodyAction,
       );
       if (kalonReady) {
-        appendQuestionInteraction(builder, state, demoRoles.kalon.color, frame, actorColor, 'main-kalon');
+        appendQuestionInteraction(builder, state, demoRoles.kalon.color, frame, actorColor, demoActorFoldId('kalon'));
       }
     },
   });
 
   if (state.style) {
     appendAnamnesisCard(builder, {
-      id: 'main-memory',
+      id: demoSampleFoldIds.memory,
       title: 'Preference candidate',
       bodyLines: [`This round's preference is "${state.style}". Based on this round's answer; not yet written to long-term memory.`],
       status: 'Pending review',
-      open: isFoldOpen(state, 'main-memory', false),
+      open: isFoldOpen(state, demoSampleFoldIds.memory, false),
       railColor: logoxRail,
     });
     if (!state.runtime || state.runtime.kalon === 'completed') builder.pushProse('main-finish', 'Structure and aesthetic tuning are both wrapped up.', logoxRail, 'body');
@@ -348,11 +349,11 @@ export function buildDemoSceneRows(state: DemoSceneState, width: number, hovered
 
       builder.pushTurnHeader(`main-actor-turn-${event.id}`, event.actor, 'Quick dispatch');
       appendActorCard(builder, {
-        id: `dispatch-${event.id}`,
+        id: demoDispatchFoldId(event.id),
         owner: event.actor,
         task: event.text.replace(/^@\w+\s*/, ''),
         status: event.status ?? 'Task received',
-        open: isFoldOpen(state, `dispatch-${event.id}`, true),
+        open: isFoldOpen(state, demoDispatchFoldId(event.id), true),
         railColor: role.color,
         renderBody(frame, _actorColor, bodyAction) {
           if (event.direction) builder.pushProse(`dispatch-dir-${event.id}`, event.direction, role.color, 'direction', frame, bodyAction);
@@ -452,13 +453,13 @@ function buildActorHistoryRows(
     ];
     for (let i = 0; i < paths.length; ++i) {
       builder.pushOrdinaryCard({
-        id: `aletheia-read-${i}`,
+        id: demoReadFoldId(i),
         ownerId: 'aletheia',
         kind: 'Tool',
         title: `Read · ${paths[i]}`,
         bodyLines: [notes[i]!],
         status: 'Completed',
-        open: isFoldOpen(state, `aletheia-read-${i}`, false),
+        open: isFoldOpen(state, demoReadFoldId(i), false),
         railColor: actorRail,
       });
     }
@@ -496,10 +497,10 @@ function buildActorHistoryRows(
       open: isFoldOpen(state, 'techne-thinking', false),
       railColor: actorRail,
     });
-    const permOpen = isFoldOpen(state, 'history-techne-question', defaultSceneFoldOpen(state, 'history-techne-question'));
+    const permOpen = isFoldOpen(state, demoQuestionFoldId('techne'), defaultSceneFoldOpen(state, demoQuestionFoldId('techne')));
     if (state.permission || !permOpen) {
       builder.pushOrdinaryCard({
-        id: 'history-techne-question',
+        id: demoQuestionFoldId('techne'),
         ownerId: 'techne',
         kind: 'Permission',
         title: 'Allow file edits',
@@ -518,15 +519,15 @@ function buildActorHistoryRows(
         innerWidth: builder.contentWidth,
         bg: cardBg,
       };
-      builder.pushCardCap('history-techne-question-top', 'top', cardBg, actorRail, outerFrame);
-      appendPermissionInteraction(builder, state, actorRail, insetFrame(histFrame, cardBg), actorRail, 'history-techne-question');
-      builder.pushCardCap('history-techne-question-bottom', 'bottom', cardBg, actorRail, outerFrame);
+      builder.pushCardCap(cardRowId(demoQuestionFoldId('techne'), 'top'), 'top', cardBg, actorRail, outerFrame);
+      appendPermissionInteraction(builder, state, actorRail, insetFrame(histFrame, cardBg), actorRail, demoQuestionFoldId('techne'));
+      builder.pushCardCap(cardRowId(demoQuestionFoldId('techne'), 'bottom'), 'bottom', cardBg, actorRail, outerFrame);
     }
     builder.pushBlank();
   }
 
   if (owner === 'kalon' && state.runtime?.styleRequest && !state.permission) {
-    appendQuestionInteraction(builder, state, actorRail, outerFrame, actorRail, 'history-kalon-question');
+    appendQuestionInteraction(builder, state, actorRail, outerFrame, actorRail, demoQuestionFoldId('kalon'));
     builder.pushBlank();
   }
   for (const event of state.events) {
@@ -549,12 +550,12 @@ function buildActorHistoryRows(
       builder.pushTurnHeader(`hist-perm-techne-${event.id}`, 'techne');
       if (event.value === 'allow') {
         builder.pushOrdinaryCard({
-          id: `techne-edit-${event.id}`,
+          id: demoEditFoldId(event.id),
           kind: 'Tool',
           title: state.runtime ? 'Plan · Layout and styles (not applied)' : 'Edit · Layout and styles',
           bodyLines: ['src/pages/index.tsx:18: tighten hero primary/secondary hierarchy. src/styles/home.css:96: merge nested narrow-screen padding.'],
           status: 'Completed',
-          open: isFoldOpen(state, `techne-edit-${event.id}`, false),
+          open: isFoldOpen(state, demoEditFoldId(event.id), false),
           railColor: actorRail,
         });
         builder.pushProse(`hist-perm-dir-${event.id}`, state.runtime ? '（notes the demo approval）' : '（confirms all layout tests pass）', actorRail, 'direction');
@@ -579,10 +580,10 @@ function buildActorHistoryRows(
       builder.pushBlank();
 
       builder.pushTurnHeader(`hist-kalon-q-${event.id}`, 'kalon', 'Asks the user about homepage mood');
-      const qOpen = isFoldOpen(state, 'history-kalon-question', defaultSceneFoldOpen(state, 'history-kalon-question'));
+      const qOpen = isFoldOpen(state, demoQuestionFoldId('kalon'), defaultSceneFoldOpen(state, demoQuestionFoldId('kalon')));
       if (state.style || !qOpen) {
         builder.pushOrdinaryCard({
-          id: 'history-kalon-question',
+          id: demoQuestionFoldId('kalon'),
           kind: 'Question',
           title: 'Which mood should the homepage lean toward?',
           bodyLines: [state.style ? 'This question has been answered; the preference is kept below.' : 'Expand the card to answer the homepage mood question.'],
@@ -600,9 +601,9 @@ function buildActorHistoryRows(
           innerWidth: builder.contentWidth,
           bg: cardBg,
         };
-        builder.pushCardCap('history-kalon-question-top', 'top', cardBg, actorRail, outerFrame);
-        appendQuestionInteraction(builder, state, actorRail, insetFrame(histFrame, cardBg), actorRail, 'history-kalon-question');
-        builder.pushCardCap('history-kalon-question-bottom', 'bottom', cardBg, actorRail, outerFrame);
+        builder.pushCardCap(cardRowId(demoQuestionFoldId('kalon'), 'top'), 'top', cardBg, actorRail, outerFrame);
+        appendQuestionInteraction(builder, state, actorRail, insetFrame(histFrame, cardBg), actorRail, demoQuestionFoldId('kalon'));
+        builder.pushCardCap(cardRowId(demoQuestionFoldId('kalon'), 'bottom'), 'bottom', cardBg, actorRail, outerFrame);
       }
       builder.pushBlank();
     } else if (event.type === 'style' && owner === 'kalon' && event.text) {

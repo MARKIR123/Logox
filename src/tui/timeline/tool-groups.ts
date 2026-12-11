@@ -1,3 +1,4 @@
+import {toolGroupFoldId, toolRunFoldId} from './fold-id.js';
 import type {Message} from '../../runtime/contracts.js';
 import {classifyShellCommand, shellExecutable} from '../../tools/ShellTool/classify.js';
 import {shellWords} from '../../permissions/shell.js';
@@ -218,7 +219,7 @@ function buildGroup(messages: readonly Message[], now: number, kind: ToolGroup['
       }
     }
   }
-  return {type: 'group', kind, id: messages[0]!.id + '-group', messages, counts, targets, elapsedMs, running,
+  return {type: 'group', kind, id: toolGroupFoldId(messages[0]!.id), messages, counts, targets, elapsedMs, running,
     ...(active ? {active} : {}), ...(shots.length ? {shots} : {})};
 }
 
@@ -347,7 +348,7 @@ function runGroup(messages: readonly Message[], items: readonly TimelineItem[]):
   const summary = summarizeRun(messages);
   const tools = messages.filter(message => message.kind === 'tool');
   const sig = [summary.calls, summary.browser, summary.shots, summary.failed, rowsOf(items), ...summary.files.map(file => `${file.path}:${file.added}:${file.removed}`)].join('|');
-  return {type: 'group', kind: 'run', id: messages[0]!.id + '-run', messages, counts: {}, targets: [],
+  return {type: 'group', kind: 'run', id: toolRunFoldId(messages[0]!.id), messages, counts: {}, targets: [],
     elapsedMs: tools.reduce((sum, message) => sum + (message.step?.elapsedMs ?? 0), 0),
     running: tools.some(message => message.step?.state === 'running'), items, summary, sig};
 }

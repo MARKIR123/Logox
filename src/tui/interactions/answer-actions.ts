@@ -1,3 +1,4 @@
+import {demoActorFoldId, demoQuestionFoldId} from '../timeline/fold-id.js';
 // Answering runtime interactions: editing the current response draft, approving or denying a permission request (Deny
 // opens the inline note first), committing question answers, and the scripted demo-scene confirmations. These are plain
 // closures over `App`'s state, rebuilt every render exactly as before; nothing here is memoized.
@@ -38,7 +39,7 @@ export function createAnswerActions({store, roles, scenario, scene, request, res
     if (!request || request.kind !== 'permission' || request.activityId !== scenario?.techne) return;
     const result = store.interactions.respond(answerEnvelope(request, {kind: 'permission', decision: scene.permissionChoice === 'allow' ? 'allow_once' : 'deny'}));
     if (!result.ok) {setNotice(result.reason, 'error'); return;}
-    setScene(prev => ({...prev, folds: {...prev.folds, 'main-techne': false, 'history-techne-question': false}}));
+    setScene(prev => ({...prev, folds: {...prev.folds, [demoActorFoldId('techne')]: false, [demoQuestionFoldId('techne')]: false}}));
     setFocus('input');
   };
 
@@ -52,7 +53,7 @@ export function createAnswerActions({store, roles, scenario, scene, request, res
       : {type: 'option', optionId: scene.choice};
     const result = store.interactions.respond(answerEnvelope(request, {kind: 'question', answers: {style: answer}}));
     if (!result.ok) {setNotice(result.reason, 'error'); return;}
-    setScene(prev => ({...prev, customError: false, folds: {...prev.folds, 'main-kalon': false, 'history-kalon-question': false}}));
+    setScene(prev => ({...prev, customError: false, folds: {...prev.folds, [demoActorFoldId('kalon')]: false, [demoQuestionFoldId('kalon')]: false}}));
     setEditingCustom(false);
     setFocus('input');
   };

@@ -1,3 +1,4 @@
+import {cardRowId, copyTargetId, isFaultFold} from './fold-id.js';
 import {isDirector} from '../../runtime/director-id.js';
 import type {Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
@@ -630,7 +631,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const suffixSegments = needPad ? [f.bg ? {text: padStr, bg: f.bg} : {text: padStr}, ...f.rightSegments] : undefined;
       const pieces = value.pieces;
       // The `Copy` button of a block's top rule: one hit region, switching colour instantly while the pointer is on it.
-      const copyId = value.copy ? id + ':copy:' + value.start : undefined, copyHovered = copyId !== undefined && hoveredFoldId === copyId;
+      const copyId = value.copy ? copyTargetId(id, value.start) : undefined, copyHovered = copyId !== undefined && hoveredFoldId === copyId;
       const segments: SceneSegment[] = new Array(f.leftSegments.length + pieces.length + (needPad ? 1 + f.rightSegments.length : 0));
       let k = 0;
       for (let i = 0; i < f.leftSegments.length; i++) segments[k++] = f.leftSegments[i]!;
@@ -702,9 +703,9 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       pushFramedLine(id, railColor, header, frame, action);
     } else {
       pushFramedLine(id, railColor, header, frame, action);
-      if (status) pushFramedLine(id + '-status', railColor, [statusSegment], frame, action);
+      if (status) pushFramedLine(cardRowId(id, 'status'), railColor, [statusSegment], frame, action);
     }
-    if (title) pushFramedLine(id + '-task', railColor, [titleSegment, ...titleTail], frame, action);
+    if (title) pushFramedLine(cardRowId(id, 'task'), railColor, [titleSegment, ...titleTail], frame, action);
   };
 
   let lead: ((frame: FrameWrap) => void) | undefined;
@@ -1014,9 +1015,9 @@ export function appendActorCard(
   const hitEnd = builder.width - baseFrame.rightCols;
   for (let index = firstRow; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
-    const isCardOuter = row.messageId === opts.id || row.messageId === opts.id + '-top' || row.messageId === opts.id + '-bottom';
+    const isCardOuter = row.messageId === opts.id || row.messageId === cardRowId(opts.id, 'top') || row.messageId === cardRowId(opts.id, 'bottom');
     // The card's own header (name, title, status, arrow, stop) highlights in the actor's color, not the hosting surface's.
-    const isHeader = isCardOuter || row.messageId === opts.id + '-status' || row.messageId === opts.id + '-task';
+    const isHeader = isCardOuter || row.messageId === cardRowId(opts.id, 'status') || row.messageId === cardRowId(opts.id, 'task');
     const ownHits = row.hits ?? (row.action && row.action !== action ? [{startCol: row.gutterCols, endCol: hitEnd, action: row.action}] : []);
     builder.rows[index] = patchRow(row, {
       ...(isHeader ? {hoverColor: ownerClr} : {}),
@@ -1034,7 +1035,8 @@ export function appendActorCard(
   }
   if (!opts.open) for (let index = firstRow; index < queueStart; index++) {
     // The closing failure corner is an expander of its own: it keeps its hover.
-    if (builder.rows[index]!.hover?.foldId.endsWith('-fault')) continue;
+    const hover = builder.rows[index]!.hover;
+    if (hover && isFaultFold(hover.foldId)) continue;
     builder.rows[index] = patchRow(builder.rows[index]!, {hover: {foldId: opts.id, startCol: hitStart, endCol: hitEnd}});
   }
 }

@@ -1,3 +1,4 @@
+import {expanderId, faultFoldId, jobFoldId} from '../../../tui/timeline/fold-id.js';
 import stringWidth from 'string-width';
 import type {ToolCall} from '../../../runtime/messages.js';
 import type {AutomaJobState, Step} from '../../../runtime/contracts.js';
@@ -9,8 +10,8 @@ import {clipLine, patchRow} from '../../../tui/terminal/text.js';
 import {insetFrame, type SceneRow, type SceneSegment} from '../../../tui/timeline/scene.js';
 import {connect, seconds} from '../../../tui/timeline/group-row.js';
 import {messageToolCall, renderDefaultTool} from '../../../tui/timeline/tool-ui.js';
-import {expanderId, pushToolBody, type ToolLine} from '../../../tui/timeline/tool-card.js';
-import {faultFoldId, pushCornerFault} from '../../../tui/timeline/corner-row.js';
+import {pushToolBody, type ToolLine} from '../../../tui/timeline/tool-card.js';
+import {pushCornerFault} from '../../../tui/timeline/corner-row.js';
 import {AUTOMA_ANIMATION_FRAMES, FORK_MARK} from './prompt.js';
 
 const SEP = ' · ';
@@ -119,7 +120,7 @@ function renderSwarm(context: ToolRenderContext): void {
     titleSegments.push({text, color: baseColor, italic: true, selectionKey: message.id + ':title', selectionOffset: 0});
   }
   const elapsed = stepElapsed(step);
-  const jobId = (index: number) => message.id + '-job-' + index;
+  const jobId = (index: number) => jobFoldId(message.id, index);
   const jobOpen = (index: number) => context.isOpen?.(jobId(index)) ?? false;
 
   builder.pushOrdinaryCard({

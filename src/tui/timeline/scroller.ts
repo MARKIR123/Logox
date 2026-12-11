@@ -30,6 +30,7 @@
 //     3. Muted round work time & finish timestamp matching the round footer (`3m 12s · 14:32`, date only when not today).
 // - Hidden (giving back all reserved columns) when content fits in the viewport; narrow (< 60 cols) reserves 2
 //   columns (1 blank gap + 1 track column) and stays in 1-column mode.
+import {turnMessageId} from './fold-id.js';
 import {formatElapsed, formatFinishTime} from '../appearance/animation.js';
 import {canvasBg, mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
@@ -214,7 +215,7 @@ export function scrollerIndexFromRows(rows: readonly Row[]): ScrollerIndex {
         const prev = rounds[rounds.length - 1]!;
         rounds[rounds.length - 1] = {...prev, endRow: Math.max(prev.startRow, i - 1)};
       }
-      const bodyId = row.messageId.replace(/-who$/, '');
+      const bodyId = turnMessageId(row.messageId);
       const parts: string[] = [];
       for (let j = i + 1; j < rows.length && rows[j]!.messageId === bodyId && parts.length < 4; j++) {
         parts.push(rows[j]!.text);

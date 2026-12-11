@@ -1,3 +1,4 @@
+import {expanderId, faultFoldId} from './fold-id.js';
 import type {Message, Step} from '../../runtime/contracts.js';
 import type {ToolFrame, ToolRenderContext} from '../../tools/ui-types.js';
 import {palette} from '../appearance/theme.js';
@@ -94,8 +95,6 @@ export const CANCELLABLE_TOOLS: ReadonlySet<string> = new Set(['Shell']);
 export function isCancellableStep(step: Step | undefined): boolean {
   return step?.state === 'running' && Boolean(step.call) && (CANCELLABLE_TOOLS.has(step.call!.name) || Boolean(step.briefCheck));
 }
-
-export const expanderId = (messageId: string): string => messageId + '-more';
 
 /** A muted summary piece; `tone` colors exit codes and counts. */
 export function summaryPiece(text: string, tone: 'muted' | 'faint' | 'error' | 'success' | 'added' | 'removed' = 'muted'): SceneSegment {
@@ -381,8 +380,6 @@ export interface CornerFault {
   readonly tone: 'error' | 'muted';
   readonly lines: readonly string[];
 }
-/** The fold that expands a fault corner (its 12-row cap expander is `expanderId(faultFoldId(id))`). */
-export const faultFoldId = (id: string): string => id + '-fault';
 
 /**
  * The one place a failure reason is drawn: `  ⎿ Error · <first line>` directly under the row whose result it is. A reason longer than one row (several lines, or clipped at
