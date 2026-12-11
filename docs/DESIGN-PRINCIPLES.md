@@ -239,3 +239,69 @@ Automa 等临时帮手拿到的权限，只能是派它的角色已有权限的�
 会话语言只来自用户本人的输入；工具输出、同伴汇报、Director 的派活说明都不能改变它。派活的来源以运行时记录为准，不信任文字自称。
 
 落地：`src/prompts/AGENTS.md`（"Report mode follows Director dispatch provenance"），`src/context/AGENTS.md`（会话语言）。
+
+## 工具与权限
+
+### 1. 工具自带展示，宿主统一管布局
+
+每个内置工具的定义、描述（`prompt.ts`）和界面（`UI.ts`）放在同一处，界面统一用工具卡片的结构来画。布局、焦点和审批排队归公共宿主，工具不自己画。
+
+落地：`src/tools/ui-registry.ts`，`src/tui/timeline/tool-card.ts`。
+
+### 2. 工具自愈由工具自己负责
+
+一个工具能从哪些错误里恢复、怎么恢复，写在这个工具自己的代码里：Edit 精确匹配失败后的保守备选、参数别名归一、超时前台命令转后台、编码识别、诊断提示，都属于工具本身。内核只处理与具体工具无关的通用恢复（网络重试、参数被截断或不合法），不为某个工具写特例。
+
+落地：`src/tools/EditTool/matchers.ts`，`src/tools/EditTool/diagnostic.ts`，`src/tools/ShellTool/diagnostic.ts`，`src/tools/aliases.ts`。
+
+### 3. 工具结果对模型诚实，并且先说原因
+
+- 失败信息先给原因，例如 Shell 的 `Exit N` 跳过定位行，直接给出错的那行。
+- 诊断信息附在原始输出后面，不替换原始输出。
+- "改了哪些文件"由运行时在写入时测量，不信任模型自己报告。
+- 隐藏的工具成功时什么都不画，失败时必须可见。
+
+### 4. 只推送必须打断的事，其余留在文件里按需去读
+
+后台任务只在匹配到唤醒条件时推送，并有硬上限：每个任务最多 3 次，过宽的匹配会被拒绝或自动关闭。其他输出写进文件，需要时再读。工具按需加载：目录里只列名字和一句话描述，不放完整参数定义。
+
+落地：`src/tools/ShellTool/wake.ts`，`src/tools/discovery.ts`。
+
+### 5. 写入保守、原子、可撤销
+
+- 保持文件原有编码，原子写入。
+- 拒绝整篇重写大文件；新建的大文件先写骨架，再逐步编辑补全。
+- Edit 的备选匹配每种都必须恰好匹配一处。
+- 写入前留快照，可以用 `/undo` 撤回。
+
+落地：`src/tools/file-encoding.ts`，`src/tools/atomic-write.ts`，`src/tools/snapshots.ts`。
+
+### 6. 对模型输入宽容，对授权严格
+
+参数名写错、空字段里填了无意义的内容，统一按"没填"处理，尽量帮模型纠正；授权范围一点都不放宽。
+
+落地：`src/tools/filler.ts`，`src/tools/normalize.ts`。
+
+### 7. 每次调用都经过权限引擎，不管是谁发起的
+
+Director、同伴、Automa 的每次工具调用都要过权限引擎。显式的 `deny` 规则和禁止的命令在任何模式下都生效。权限模式不是操作系统沙箱，文档要如实说明。
+
+落地：`src/permissions/engine.ts`，`src/tools/index.ts`。
+
+### 8. 规则按决定类型排优先级，而不是按作用范围或角色
+
+`deny` 优先于其他决定。允许规则不匹配复合命令或动态拼接的 Shell 命令。从审批卡片上给出的授权，只能来自检查器自己的建议，不能由模型提出。
+
+落地：`src/permissions/engine.ts`，`src/permissions/shell.ts`，`src/permissions/suggest.ts`。
+
+### 9. 自动审批出错时一律拒绝，并把决定权交还给用户
+
+`auto` 模式只把有风险的操作交给审批模型。审批模型出错或说不清时结果算拒绝，不会变成提问；被拒次数达到上限后，下一次审批交给用户本人。值得事后排查的审批记录会保存下来。
+
+落地：`src/permissions/approval-model.ts`，`src/permissions/journal.ts`。
+
+### 10. 用户的数据归用户，运行时的数据归运行时
+
+权限模式是用户级的选择，不跟项目走。用户规则文件和项目规则文件分开存放。各角色在 scratchpad 里的操作自动放行。项目里的 `.logox/` 只放用户会读、会改、会提交的东西。
+
+落地：`src/permissions/paths.ts`，`src/config/project-data.ts`。

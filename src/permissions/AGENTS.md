@@ -3,6 +3,7 @@
 ## 1. Scope
 - **Owns**: Permission evaluation (`engine.ts:PermissionEngine.evaluate()`), the three modes (`default`, `auto` (the default via `engine.ts:DEFAULT_PERMISSION_MODE`), `creative`), rules in three scopes with decisions `allow` / `ask` / `deny` and hit statistics (session in memory, project `permissions.json` in the project data folder `~/.logox/projects/<key>/` (`src/application-sessions.ts` passes it to the engine; the constructor's own default `<root>/.logox/permissions.json` is only for tests), user `~/.logox/user-permissions.json`), the remembered mode (`~/.logox/permission-mode.json`, shared by every project), routine-shell classification (`shell.ts:routineShell`), approval rule suggestions (`suggest.ts:suggestRule`), rule input validation (`rule-input.ts:validateRuleInput`), path danger classification (`paths.ts`), shell impact classification (`shell.ts`), and the run-time guard that asks the user or an independent approval model (`guard.ts:PermissionGuard.authorize()`).
 - **Does not own**: Building permission targets from tool arguments and executing tools ([`src/tools/AGENTS.md`](../tools/AGENTS.md), `src/tools/index.ts:Tools.execute()`); the scratchpad path itself (`src/kernel/scratchpad.ts`, see [`src/runtime/AGENTS.md`](../runtime/AGENTS.md)); the `/permissions` panel and approval cards (`src/tui/`).
+- **Design principles**: [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#工具与权限).
 
 ## 2. Start Here
 | If you need to... | Start at | Then check |

@@ -11,7 +11,7 @@ categories:
 ## 1. Scope
 - **Owns**: Built-in tool registry and metadata (`registry.ts`, `catalog.ts`, `metadata.ts`), Zod parameter schemas and aliases, native tool disclosure (`discovery.ts`), tool-owned UI (`ui-registry.ts`), process tree lifecycle (`process.ts`), and `/undo` snapshots (`snapshots.ts`).
 - **Does not own**: Permission evaluation ([`src/permissions/AGENTS.md`](../permissions/AGENTS.md)); actor-facing tool execution and ensemble state ([`src/actors/AGENTS.md`](../actors/AGENTS.md)); MCP transport and the Playwright server config (`src/extensions/`, no signpost; routed through the Start Here table); provider wire formats for disclosure ([`src/providers/AGENTS.md`](../providers/AGENTS.md)).
-- **Design rationale**: [docs/modules/context.md](../../docs/modules/context.md) (tool disclosure); [docs/modules/resources-and-extensions.md](../../docs/modules/resources-and-extensions.md) (MCP and Playwright).
+- **Design rationale**: [docs/modules/context.md](../../docs/modules/context.md) (tool disclosure); [docs/modules/resources-and-extensions.md](../../docs/modules/resources-and-extensions.md) (MCP and Playwright); every tool change follows the principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#工具与权限).
 
 ## 2. Start Here
 | If you need to... | Start at | Then check |
