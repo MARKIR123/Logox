@@ -1,0 +1,186 @@
+const peerLabels = {message: 'Message', broadcast: 'Broadcast', interrupt: 'Interrupt', report: 'Report'} as const;
+type PeerKind = Exclude<keyof typeof peerLabels, 'report'>;
+const PEER_START = /^\[(Message|Broadcast|Interrupt|Report) from /i;
+const EVENT_START = '[Event ';
+const QUESTION_START = '[Question for you';
+
+/** [Message|Broadcast|Interrupt from <sender>[ · <summary>]] followed by LF and the verbatim body. */
+export function formatPeerEnvelope(input: {kind: PeerKind; from: string; summary?: string | undefined}, body: string): string {
+  const {kind, from, summary} = input;
+  return '[' + peerLabels[kind] + ' from ' + from + (summary ? ' · ' + summary : '') + ']\n' + body;
+}
+
+/** The optional [Question for you. …] instruction line preceding the body of an ask. */
+export function formatQuestionEnvelope(from: string, body: string): string {
+  return QUESTION_START + '. Answer with SendMessage type "reply" to ' + from + ' once you can, and before you finish.]\n' + body;
+}
+
+/** [Report from <sender>[ · +N][ · <title>]] followed by LF and the verbatim report. */
+export function formatReportEnvelope(input: {from: string; title: string; supplements: number; body: string}): string {
+  const title = input.title.replace(/[\]\r\n]+/g, ' ').trim();
+  return '[Report from ' + input.from + (input.supplements ? ' · +' + input.supplements : '') + (title ? ' · ' + title : '') + ']\n' + input.body;
+}
+
+interface EventHeader {
+  readonly id: string;
+  readonly kind: string;
+  readonly source: string;
+  readonly sourceActivityId?: string | undefined;
+  readonly rootActivityId?: string | undefined;
+}
+
+/** [Event <id>; <kind>; source <sender>; activity <id>; root <id>] with unspecified missing IDs. */
+export function formatEventHeader(event: EventHeader): string {
+  return EVENT_START + event.id + '; ' + event.kind + '; source ' + event.source +
+    '; activity ' + (event.sourceActivityId ?? 'unspecified') + '; root ' + (event.rootActivityId ?? 'unspecified') + ']';
+}
+
+function peerStart(text: string, ignoreCase = false) {
+  const match = PEER_START.exec(text);
+  if (!match) return undefined;
+  const kind = match[1]!.toLowerCase() as keyof typeof peerLabels;
+  return ignoreCase || match[0] === '[' + peerLabels[kind] + ' from ' ? {kind, end: match[0].length} : undefined;
+}
+
+function peerHeader(text: string, flexibleSeparator = false) {
+  const prefix = peerStart(text);
+  if (!prefix) return undefined;
+  const fields = /^([^\]·]+?)(?:(\s·\s)([^\]]*))?\]/u.exec(text.slice(prefix.end));
+  if (!fields || !flexibleSeparator && fields[2] !== undefined && fields[2] !== ' · ') return undefined;
+  return {kind: prefix.kind, end: prefix.end + fields[0].length, from: fields[1]!.trim().toLowerCase(), summary: fields[3]};
+}
+
+/** Recognizes the raw marker even if the rest of the wake cannot be split into events. */
+export function isWakeBatch(text: string): boolean {
+  return text.startsWith(EVENT_START);
+}
+
+function eventFrame(text: string) {
+  if (!isWakeBatch(text)) return undefined;
+  const frame = /^([^\]\n]*)\]/u.exec(text.slice(EVENT_START.length));
+  return frame ? {fields: frame[1]!, end: EVENT_START.length + frame[0].length} : undefined;
+}
+
+/** A whole event line has id and kind fields and a nonblank source token. Activity and root are optional. */
+export function parseEventHeader(line: string): EventHeader | undefined {
+  const frame = eventFrame(line);
+  if (!frame || line.slice(frame.end).trim()) return undefined;
+  const fields = /^([^;]*);\s*([^;]*);\s*source\s+([^;\s]+)([\s\S]*)$/u.exec(frame.fields);
+  if (!fields) return undefined;
+  const context = /^; activity ([^;]*); root ([^;]*)$/u.exec(fields[4]!);
+  return {id: fields[1]!, kind: fields[2]!.trim(), source: fields[3]!,
+    ...(context && context[1] !== 'unspecified' ? {sourceActivityId: context[1]} : {}),
+    ...(context && context[2] !== 'unspecified' ? {rootActivityId: context[2]} : {})};
+}
+
+/** Splits at whole event lines and drops the runtime lead-in before the first event. */
+export function splitEvents(text: string): string[] {
+  const events: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (parseEventHeader(line)) events.push(line);
+    else if (events.length) events[events.length - 1] += '\n' + line;
+  }
+  return events.map(event => event.trim());
+}
+
+function afterHeadingLine(text: string, end: number): string | undefined {
+  const tail = text.slice(end);
+  const boundary = /^[ \t]*(?:\r?\n|$)/u.exec(tail);
+  return boundary ? tail.slice(boundary[0].length) : undefined;
+}
+
+/** Strips a leading bracketed event line even if its fields are not a batch event. */
+export function stripEventHeader(text: string): string {
+  const frame = eventFrame(text);
+  return frame ? afterHeadingLine(text, frame.end) ?? text : text;
+}
+
+function questionHeading(text: string) {
+  if (!text.startsWith(QUESTION_START)) return undefined;
+  const fields = /^[^\]\n]*\]/u.exec(text.slice(QUESTION_START.length));
+  return fields ? {end: QUESTION_START.length + fields[0].length, dotted: fields[0].startsWith('.')} : undefined;
+}
+
+export interface PeerEnvelope {
+  readonly from?: string;
+  readonly summary?: string;
+  readonly broadcast: boolean;
+  readonly ask: boolean;
+  readonly interrupt: boolean;
+  readonly report: boolean;
+  readonly supplements: number;
+  readonly body: string;
+}
+
+/** The transcript accepts whole peer and report headings, and one dotted question line. */
+export function parsePeerEnvelope(text: string): PeerEnvelope {
+  let rest = stripEventHeader(text.trimStart());
+  const candidate = peerHeader(rest);
+  const afterPeer = candidate ? afterHeadingLine(rest, candidate.end) : undefined;
+  const header = afterPeer === undefined ? undefined : candidate;
+  rest = afterPeer ?? rest;
+  const question = questionHeading(rest);
+  const afterQuestion = question?.dotted ? afterHeadingLine(rest, question.end) : undefined;
+  rest = afterQuestion ?? rest;
+  const report = header?.kind === 'report';
+  const plus = report ? /^\+(\d+)(?: · |$)/u.exec(header.summary ?? '') : null;
+  const summary = (plus ? header?.summary?.slice(plus[0].length) : header?.summary)?.trim();
+  return {
+    ...(header?.from ? {from: header.from} : {}), ...(summary ? {summary} : {}),
+    broadcast: header?.kind === 'broadcast', ask: afterQuestion !== undefined, interrupt: header?.kind === 'interrupt',
+    report, supplements: plus ? Number(plus[1]) : 0, body: rest.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd(),
+  };
+}
+
+/** The team feed reads Message and Interrupt lines. A help event without a peer heading can start with a title. */
+export function parseTeamEnvelope(text: string): {from?: string; title?: string; body: string} {
+  const lines = text.split('\n');
+  const event = parseEventHeader(lines[0] ?? '');
+  if (event) lines.shift();
+  let from = event?.source.toLowerCase(), title: string | undefined;
+  const line = lines[0] ?? '';
+  const header = peerHeader(line, true);
+  const hasPeer = (header?.kind === 'message' || header?.kind === 'interrupt') && !line.slice(header.end).trim();
+  if (hasPeer) {lines.shift(); from = header.from; title = header.summary?.trim() || undefined;}
+  while (lines.length) {
+    const first = lines[0]!.trim(), question = questionHeading(first);
+    if (!question || first.slice(question.end)) break;
+    lines.shift();
+  }
+  if (event?.kind === 'help' && !hasPeer && lines.length > 1) title = lines.shift()!.trim() || undefined;
+  return {...(from ? {from} : {}), ...(title ? {title} : {}), body: lines.join('\n').trim()};
+}
+
+/** A wake uses the team feed's projection and treats any question marker in the event as an ask. */
+export function parseWakeEnvelope(text: string): PeerEnvelope {
+  const {from, title, body} = parseTeamEnvelope(text);
+  return {...(from ? {from} : {}), ...(title ? {summary: title} : {}), broadcast: false, interrupt: false,
+    report: false, supplements: 0, ask: text.includes(QUESTION_START), body};
+}
+
+/** A passive inform's heading can share its line with the body. Reports are handled separately. */
+export function parseInformEnvelope(text: string): {from?: string; title?: string; body: string} {
+  const rest = text.trimStart(), candidate = peerHeader(rest);
+  const header = candidate?.kind === 'report' ? undefined : candidate;
+  const body = header ? rest.slice(header.end).replace(/^[ \t]*\r?\n?/u, '') : rest;
+  const question = questionHeading(body), title = header?.summary?.trim();
+  return {...(header ? {from: header.from} : {}), ...(title ? {title} : {}), body: (question ? body.slice(question.end) : body).trim()};
+}
+
+/** Titles come from a Message or Broadcast heading at the exact start of the input. */
+export function peerEnvelopeSummary(text: string): string | undefined {
+  const header = peerHeader(text);
+  return header?.kind === 'message' || header?.kind === 'broadcast' ? header.summary?.trim() || undefined : undefined;
+}
+
+/** The team feed skips any input starting with the report marker, even an incomplete heading. */
+export function isReportEnvelope(text: string): boolean {
+  return peerStart(text)?.kind === 'report';
+}
+
+/** Result candidates can echo a Goal line or a case-insensitive Message or Interrupt prefix. */
+export function isEchoedEnvelope(text: string): boolean {
+  if (/^\s*Goal:\s/.test(text)) return true;
+  const kind = peerStart(text.trimStart().replace(/^Goal:\s*/i, ''), true)?.kind;
+  return kind === 'message' || kind === 'interrupt';
+}
