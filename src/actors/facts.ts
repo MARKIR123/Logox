@@ -1,4 +1,5 @@
-import {isFinished, isOpen, isWorking} from '../runtime/activity-status.js';
+import {isFinished, isOpen, isRunnable, isUnfinished, isWorking} from '../runtime/activity-status.js';
+import type {AskBoard} from '../runtime/asks.js';
 import {isDirector} from '../runtime/director-id.js';
 import {currentTaskProgress, type Activity, type RuntimeSnapshot} from '../runtime/contracts.js';
 import type {Delivery} from '../runtime/delivery.js';
@@ -139,3 +140,30 @@ export const hasOpenWork = (work: ReturnType<typeof openWork>): boolean => work.
  */
 export const certainToWake = (work: ReturnType<typeof openWork>): boolean =>
   work.deferred.length === 0 && work.activities.some(activity => activity.status !== 'waiting_input');
+/** Whether the Director has dispatched companion work that is not done (queued, running, waiting or paused); a held report is not counted here. */
+export const hasDispatchedWork = (snapshot: RuntimeSnapshot): boolean =>
+  snapshot.activities.some(activity => !isDirector(activity.ownerId) && activity.inputKind === 'director' && isUnfinished(activity.status));
+/**
+ * Whether the Director will be woken without the human, or is waiting for the human, once its own activity `who` has ended. `peer`: the wake is certain
+ * (`certainToWake`). `human`: its own turn has ended, no companion work is queued or running and nothing else is due to reach it. Otherwise false.
+ */
+export function directorAwait(snapshot: RuntimeSnapshot, deliveries: readonly Delivery[], who: {activityId: string; rootActivityId?: string | undefined}): 'peer' | 'human' | false {
+  const root = who.rootActivityId ?? who.activityId, work = openWork(snapshot, root, deliveries);
+  if (certainToWake(work)) return 'peer';
+  const own = snapshot.activities.find(item => item.activityId === who.activityId);
+  return !(own && (isRunnable(own.status) || own.status === 'paused')) && !work.activities.some(item => item.status !== 'waiting_input') &&
+    !deliveries.some(item => isDirector(item.ownerId) && item.status === 'pending' && !item.deferredUntilHuman && !item.passive && item.rootActivityId === root) ? 'human' : false;
+}
+/** Whether a companion holds an activity that is not done (an Anamnesis card does not count). */
+export const holdsUnfinished = (snapshot: RuntimeSnapshot, sessionId: string, ownerId: string): boolean =>
+  snapshot.activities.some(item => item.sessionId === sessionId && item.ownerId === ownerId && item.kind !== 'anamnesis' && isUnfinished(item.status));
+/** Whether the owner has an unfinished task that carries its own model (a running task reports what it runs with). */
+export const runsTaskModel = (snapshot: RuntimeSnapshot, sessionId: string, ownerId: string): boolean =>
+  snapshot.activities.some(activity => activity.sessionId === sessionId && activity.ownerId === ownerId && activity.taskModel && isUnfinished(activity.status));
+/** Whether the owner waits on peers: parked on or awaiting an ask, and for the Director any open companion activity of the session or any pending delivery. */
+export function waitsOnPeers(snapshot: RuntimeSnapshot, deliveries: readonly Delivery[], identity: {sessionId: string; ownerId: string}, asks: Pick<AskBoard, 'isParked' | 'awaited'>): boolean {
+  const own = snapshot.activities.filter(item => item.sessionId === identity.sessionId && item.ownerId === identity.ownerId);
+  if (asks.isParked(identity.sessionId, identity.ownerId) || own.some(item => asks.awaited(item.activityId).some(ask => !ask.ended))) return true;
+  return isDirector(identity.ownerId) && (snapshot.activities.some(item => item.sessionId === identity.sessionId && !isDirector(item.ownerId) && item.kind === 'actor' &&
+    isOpen(item.status)) || deliveries.some(item => isDirector(item.ownerId) && item.status === 'pending'));
+}

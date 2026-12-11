@@ -56,7 +56,7 @@ import {parseExpectMinutes} from '../tools/orchestration/ActorTool/expect.js';
 import type {ListActorsMemo} from '../tools/coordination/ListActorsTool/ListActorsTool.js';
 import type {Activity, RuntimeSnapshot} from '../runtime/contracts.js';
 import {DeliveryQueue} from './delivery-queue.js';
-import {activeEnsembleRoster, directorFacts, hasOpenWork, heldProgress, openWork, teammatesBlock} from './facts.js';
+import {activeEnsembleRoster, directorFacts, hasDispatchedWork, hasOpenWork, heldProgress, openWork, teammatesBlock} from './facts.js';
 import {ENSEMBLE_RECORD_HEADER, DIRECTOR_COORDINATION_WAKE, DIRECTOR_FAILURE,
   DIRECTOR_RECOVERY_EXHAUSTED, DIRECTOR_RECOVERY_LIFTED, DIRECTOR_EXECUTION_REVIEW, DIRECTOR_STREAM_REVIEW, DIRECTOR_USER_STOP,
   directorPausedTasks, directorResumeAdvice, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
@@ -232,8 +232,7 @@ export class ActorServices {
     const cached = this.recordDue.get(context.ownerId);
     if (cached === undefined) return '';
     // The Director's record is due only while dispatched work is open (a queued, running, waiting or paused task, or a held report).
-    const open = !isDirector(context.ownerId) || (this.options.getSnapshot?.().activities.some(activity => !isDirector(activity.ownerId) && activity.inputKind === 'director' &&
-      isUnfinished(activity.status)) ?? false) || this.deliveries.held(DIRECTOR_ID).length > 0;
+    const open = !isDirector(context.ownerId) || (this.options.getSnapshot ? hasDispatchedWork(this.options.getSnapshot()) : false) || this.deliveries.held(DIRECTOR_ID).length > 0;
     const text = cached === '\0' ? open ? this.facts(context) : '' : cached;
     if (text) this.recordDue.set(context.ownerId, text); else this.recordDue.delete(context.ownerId);
     return text;

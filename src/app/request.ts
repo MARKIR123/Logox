@@ -4,7 +4,7 @@
  * baseline and updates, and task-state slots (restriction, pending handoff and the one-off ensemble record). It owns the environment
  * state (what the model was last told about its surroundings); it reads, never writes, the preferred name.
  */
-import {isRunnable, isUnfinished} from '../runtime/activity-status.js';
+import {isRunnable} from '../runtime/activity-status.js';
 import {join} from 'node:path';
 import type {ActorCatalog} from '../actors/catalog.js';
 import type {ActorServices} from '../actors/services.js';
@@ -25,7 +25,7 @@ import type {HarvestTiming} from '../kernel/harvest-timing.js';
 import {getActorScratchpadDir, ensureActorScratchpadDir} from '../kernel/scratchpad.js';
 import type {AutomaContextPolicy} from '../kernel/tool-pacing.js';
 import type {PermissionEngine} from '../permissions/engine.js';
-import {certainToWake, openWork} from '../actors/facts.js';
+import {directorAwait, holdsUnfinished} from '../actors/facts.js';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import type {ModelPool} from '../providers/model-pool.js';
 import type {ProviderRegistry} from '../providers/registry.js';
@@ -176,12 +176,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   const certain = (who: KeepAliveWho): KeepAliveReason | false => {
     const snapshot = store.getSnapshot();
     if (isDirector(who.ownerId)) {
-      const root = who.rootActivityId ?? who.activityId, work = openWork(snapshot, root, deliveries.snapshot());
-      if (certainToWake(work)) return 'peer';
-      // The human is awaited when the Director's own turn has ended, no companion work is queued or running and nothing else is due to reach the Director.
-      const own = snapshot.activities.find(item => item.activityId === who.activityId);
-      return !(own && (isRunnable(own.status) || own.status === 'paused')) && !work.activities.some(item => item.status !== 'waiting_input') &&
-        !deliveries.snapshot().some(item => isDirector(item.ownerId) && item.status === 'pending' && !item.deferredUntilHuman && !item.passive && item.rootActivityId === root) ? 'human' : false;
+      return directorAwait(snapshot, deliveries.snapshot(), who);
     }
     const asks = asksFor(store);
     return asks.isParked(who.sessionId, who.ownerId) && asks.awaited(who.activityId).some(ask => !ask.ended &&
@@ -239,8 +234,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   // Settled for a harvest: the Director awaits the human with nothing else open; a companion has no open activity and no wake-up certain (a peer wait is never harvested).
   const settled = (who: KeepAliveWho): boolean => {
     if (isDirector(who.ownerId)) return certain(who) === 'human';
-    return !certain(who) && !store.getSnapshot().activities.some(item => item.sessionId === who.sessionId && item.ownerId === who.ownerId && item.kind !== 'anamnesis' &&
-      isUnfinished(item.status));
+    return !certain(who) && !holdsUnfinished(store.getSnapshot(), who.sessionId, who.ownerId);
   };
   harvest.attach({settled, touchedAt: who => keepAlive.touchedAt(who)});
   return {requestBase, keepAlive, automaContextPolicy, automaJournal};

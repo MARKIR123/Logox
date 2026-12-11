@@ -5,7 +5,7 @@
  * request assembly, input delivery, restore, command dispatch), `src/commands/` (model selection, pages, provider page,
  * command context) and `src/providers/management.ts`. Statement order below is the startup order; keep it.
  */
-import {isFinished, isOpen, isUnfinished, isUnsuccessful, isWorking} from './runtime/activity-status.js';
+import {isFinished, isUnsuccessful, isWorking} from './runtime/activity-status.js';
 import {mailboxItems, type MailboxSource} from './runtime/mailbox.js';
 import {DIRECTOR_ID, isDirector} from './runtime/director-id.js';
 import {InputRejected} from './runtime/input-rejected.js';
@@ -27,6 +27,7 @@ import {budgetKey} from './actors/recovery.js';
 import {roundScope, workingNames} from './runtime/round-scope.js';
 import {DeliveryQueue} from './actors/delivery-queue.js';
 import {TaskModels, TaskModelLedger} from './actors/task-models.js';
+import {runsTaskModel, waitsOnPeers} from './actors/facts.js';
 import type {Config} from './config/config.js';
 import {StateFile, preferenceSchema} from './config/model-preferences.js';
 import {uiSettings} from './config/ui-settings.js';
@@ -250,7 +251,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       const configured = (isDirector(actorId) ? undefined : actors.modelStorage.get(actorId) ?? actors.find(actorId)?.defaultModel) ?? registry.selection();
       try {
         // A running task reports what it runs with; otherwise the model and effort the next task would start with (so a saved binding shows at once).
-        const running = store.getSnapshot().activities.some(activity => activity.sessionId === session && activity.ownerId === actorId && activity.taskModel && isUnfinished(activity.status));
+        const running = runsTaskModel(store.getSnapshot(), session, actorId);
         const sel = running ? taskModels.selection(identity) : taskModels.idleSelection(actorId);
         const th = running ? taskModels.thinking(identity) : taskModels.thinkingOf(sel);
         return {provider: sel.provider, model: sel.model, effort: th.effort, levels: th.levels};
@@ -266,13 +267,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     segments: () => ({planRoot: plans.peek()?.root, openRoot: plans.openPlanRoot(),
       digest: root => { const plan = plans.plans().find(item => item.root === root && (item.status === 'closed' || item.status === 'abandoned')); return plan && formatPlanDigest(plan); }}),
     // A cliff compaction is neither requested nor applied while the owner waits on peers: any companion activity of the session for the Director, an open ask for any actor.
-    peerWork: identity => {
-      const snapshot = store.getSnapshot(), asks = asksFor(store);
-      const own = snapshot.activities.filter(item => item.sessionId === identity.sessionId && item.ownerId === identity.ownerId);
-      if (asks.isParked(identity.sessionId, identity.ownerId) || own.some(item => asks.awaited(item.activityId).some(ask => !ask.ended))) return true;
-      return isDirector(identity.ownerId) && (snapshot.activities.some(item => item.sessionId === identity.sessionId && !isDirector(item.ownerId) && item.kind === 'actor' &&
-        isOpen(item.status)) || deliveries.snapshot().some(item => isDirector(item.ownerId) && item.status === 'pending'));
-    },
+    peerWork: identity => waitsOnPeers(store.getSnapshot(), deliveries.snapshot(), identity, asksFor(store)),
     cacheLifetimeMs: identity => {
       const selection = taskModels.selection(identity), actor = actors.find(identity.ownerId);
       return cacheLifetimeMs(registry.configuredSettings(selection.provider, selection.model),
