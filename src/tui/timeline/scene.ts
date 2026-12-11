@@ -13,7 +13,7 @@ import {ownerColor, ownerHeader, ownerStyle, type ActorStyle, type ActorStyles} 
 import {cast} from '../../actors/ensemble.js';
 import {type Row} from './viewport.js';
 import type {ContentCell} from './selection.js';
-import {layoutMarkdown, type MarkdownLine, type SourceCell} from './markdown.js';
+import {borderWithCopy, layoutMarkdown, type MarkdownLine, type SourceCell} from './markdown.js';
 import {stepStatus, stepIcon, thinkingDuration, swarmElapsed, subtitleClock} from '../appearance/animation.js';
 
 /** Separator between row parts; always its own muted segment. */
@@ -635,9 +635,11 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const value = lines[line]!;
       const padStr = needPad ? ' '.repeat(Math.max(0, f.innerWidth - textWidth(value.text))) : '';
       const suffixSegments = needPad ? [f.bg ? {text: padStr, bg: f.bg} : {text: padStr}, ...f.rightSegments] : undefined;
-      const pieces = value.pieces;
-      // The `Copy` button of a block's top rule: one hit region, switching colour instantly while the pointer is on it.
-      const copyId = value.copy ? copyTargetId(id, value.start) : undefined, copyHovered = copyId !== undefined && hoveredFoldId === copyId;
+      // The `Copy` buttons of a block (top and closing rule) share one id: hovering either lights both, and both copy the same text. A table has no rules: its rows are one
+      // hover region, and `Copy` is drawn over its top border while that region is hovered.
+      const copyKey = value.copy?.key ?? value.hoverKey, copyId = copyKey !== undefined ? copyTargetId(id, copyKey) : undefined, copyHovered = copyId !== undefined && hoveredFoldId === copyId;
+      const onBorder = Boolean(value.copy?.hover), shown = Boolean(value.copy) && (!onBorder || copyHovered);
+      const pieces = onBorder && shown ? borderWithCopy(value) : value.pieces;
       const segments: SceneSegment[] = new Array(f.leftSegments.length + pieces.length + (needPad ? 1 + f.rightSegments.length : 0));
       let k = 0;
       for (let i = 0; i < f.leftSegments.length; i++) segments[k++] = f.leftSegments[i]!;
@@ -658,7 +660,13 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         value.softWrap, Boolean(value.noSelect), text, value.start, value.end, segments, value,
         value.sourceBlock, f.bg, prefixSegments, suffixSegments,
       ) as unknown as SceneRow;
-      if (value.copy && copyId) {
+      if (value.hoverKey !== undefined && copyId) {
+        const hover = {foldId: copyId, startCol: gutterCols, endCol: gutterCols + textWidth(value.text)};
+        if (value.copy && shown) {
+          const startCol = gutterCols + value.copy.startCol, endCol = gutterCols + value.copy.endCol;
+          rows.push(patchRow(row, {hover, hits: [{startCol, endCol, action: {kind: 'copy_text', value: value.copy.text, label: value.copy.label}}], hoverColor: palette.muted}));
+        } else rows.push(patchRow(row, {hover, hoverColor: palette.muted}));
+      } else if (value.copy && copyId) {
         const startCol = gutterCols + value.copy.startCol, endCol = gutterCols + value.copy.endCol;
         const action: SceneAction = {kind: 'copy_text', value: value.copy.text, label: value.copy.label};
         rows.push(patchRow(row, {hover: {foldId: copyId, startCol, endCol}, hits: [{startCol, endCol, action}], hoverColor: accent}));

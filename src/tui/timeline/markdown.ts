@@ -16,9 +16,15 @@ export interface MarkdownLine {
   readonly softWrap: boolean;
   readonly sourceBlock?: {readonly start: number; readonly end: number};
   readonly noSelect?: boolean;
-  /** The top rule of a code, table, math or mermaid block: the columns of its `Copy` button and the text the button copies. */
-  readonly copy?: {readonly startCol: number; readonly endCol: number; readonly text: string; readonly label: string};
+  /**
+   * The top and closing rules of a code, math or mermaid block, and a table's top border: the columns of the `Copy` button, the text it copies and `key`
+   * (the block's start offset, shared by all of its buttons so they hover and click as one). `hover` marks a button drawn only while the block is hovered.
+   */
+  readonly copy?: BlockCopy & {readonly startCol: number; readonly endCol: number; readonly hover?: true};
+  /** Every row of a table: the `key` of its `copy`, so the whole table is one hover region. */
+  readonly hoverKey?: number;
 }
+export interface BlockCopy {readonly text: string; readonly label: string; readonly key: number}
 const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 function glyphWidth(glyph: string): number {
   return stringWidth(glyph);
@@ -207,7 +213,7 @@ function wrapPieces(source: string, pieces: readonly Piece[], width: number, off
   return rows;
 }
 
-interface FenceState {readonly marker: string; readonly length: number}
+interface FenceState {readonly marker: string; readonly length: number; readonly copy?: BlockCopy}
 interface CachedBlock {
   readonly offset: number;
   readonly endOffset: number;
@@ -256,15 +262,15 @@ const MIN_COPY_WIDTH = 10;
  * A block's full-width top rule: `── label ───── Copy ─`. A label that does not fit is dropped before `Copy` is; below `MIN_COPY_WIDTH`, or without
  * `payload` (the text `Copy` copies), the rule carries the label alone, clipped.
  */
-function ruleRow(label: string, width: number, payload: string | undefined, start: number, end: number, decoration = false): MarkdownLine {
+function ruleRow(label: string, width: number, payload: string | undefined, start: number, end: number): MarkdownLine {
   const tail = stringWidth(RULE_TAIL), head = 3 + stringWidth(label) + 1;
   if (payload !== undefined && width >= MIN_COPY_WIDTH) {
     const labelled = head + 1 + tail <= width;
     const left = labelled ? '── ' + label + ' ' + '─'.repeat(width - head - tail) : '─'.repeat(width - tail);
     const startCol = stringWidth(left);
     return {text: left + RULE_TAIL, pieces: [{text: left, muted: true}, {text: RULE_TAIL.slice(0, -1), button: true}, {text: '─', muted: true}],
-      cells: labelled ? [{column: 0, width: head, start, end}] : [], start, end: decoration ? start : end, softWrap: false, ...(decoration ? {} : {sourceBlock: {start, end}}),
-      copy: {startCol, endCol: startCol + tail - 1, text: payload, label}, ...(decoration ? {cells: [], noSelect: true} : {})};
+      cells: labelled ? [{column: 0, width: head, start, end}] : [], start, end, softWrap: false, sourceBlock: {start, end},
+      copy: {startCol, endCol: startCol + tail - 1, text: payload, label, key: start}};
   }
   let left = '', used = 0;
   for (const {segment} of graphemes.segment('── ' + label)) {
@@ -276,6 +282,27 @@ function ruleRow(label: string, width: number, payload: string | undefined, star
   const display = left + gap + '─'.repeat(width - used - gap.length);
   return {text: display, pieces: [{text: display, muted: true}], cells: left ? [{column: 0, width: used, start, end}] : [],
     start, end, softWrap: false, sourceBlock: {start, end}};
+}
+
+/**
+ * A block's closing rule, the mirror of its top rule: plain `─`, or `───── Copy ─` with the same button (same columns, same `key`, same text) when the
+ * block has one. `source` rows map to a source range (a closing fence); the others are decoration that selection skips.
+ */
+function closeRule(width: number, block: BlockCopy | undefined, start: number, end: number, source?: boolean): MarkdownLine {
+  const tail = stringWidth(RULE_TAIL), mapped = source ? {sourceBlock: {start, end}} : {noSelect: true};
+  if (!block || width < MIN_COPY_WIDTH) {
+    const text = '─'.repeat(width);
+    return {text, pieces: [{text, muted: true}], cells: [], start, end, softWrap: false, ...mapped};
+  }
+  const left = '─'.repeat(width - tail);
+  return {text: left + RULE_TAIL, pieces: [{text: left, muted: true}, {text: RULE_TAIL.slice(0, -1), button: true}, {text: '─', muted: true}], cells: [], start, end, softWrap: false, ...mapped,
+    copy: {startCol: width - tail, endCol: width - 1, text: block.text, label: block.label, key: block.key}};
+}
+
+/** A table's top border with ` Copy ` drawn over its right end: the pieces shown while the table is hovered. */
+export function borderWithCopy(line: MarkdownLine): MarkdownLine['pieces'] {
+  const {startCol, endCol} = line.copy!;
+  return [{text: line.text.slice(0, startCol), muted: true}, {text: ' Copy ', button: true}, {text: line.text.slice(endCol), muted: true}];
 }
 
 /** A display-math block starting at `input[index]` (`$$ … $$` or `\[ … \]`, one line or several): its LaTeX and last line; 'open' while the end is not written yet. */
@@ -351,7 +378,12 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
       if (table) {
         const lastTableLine = input[lineIndex + table.consumed - 1]!;
         const endOffset = lastTableLine.offset + lastTableLine.raw.length;
-        const tableRows = copy && width >= MIN_COPY_WIDTH ? [ruleRow('table', width, source.slice(offset, endOffset), offset, endOffset, true), ...table.rows] : table.rows;
+        // A table has no rule rows: while it is hovered, `Copy` is drawn over the right end of its top border (the rows are fresh from `layoutTable`, so they are tagged in place).
+        const tableRows = table.rows, tableWidth = stringWidth(tableRows[0]!.text);
+        if (copy && tableWidth >= MIN_COPY_WIDTH) {
+          for (const row of tableRows) Object.assign(row, {hoverKey: offset});
+          Object.assign(tableRows[0]!, {copy: {startCol: tableWidth - 7, endCol: tableWidth - 1, text: source.slice(offset, endOffset), label: 'table', key: offset, hover: true}});
+        }
         blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: true, open: pending, rows: tableRows});
         for (const row of tableRows) rows.push(row);
         lineIndex += table.consumed - 1;
@@ -364,7 +396,7 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
         const body = (latexToUnicode(math.latex) || math.latex).split('\n').filter(line => line.trim());
         const blockRows: MarkdownLine[] = [ruleRow('math', width, copy && math.latex ? math.latex : undefined, offset, endOffset)];
         for (const line of body) blockRows.push(...wrapPieces(source, [{text: line, code: true, start: offset, end: endOffset}], width, offset, endOffset));
-        blockRows.push({text: '─'.repeat(width), pieces: [{text: '─'.repeat(width), muted: true}], cells: [], start: endOffset, end: endOffset, softWrap: false, noSelect: true});
+        blockRows.push(closeRule(width, blockRows[0]!.copy, endOffset, endOffset));
         blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: false, open: false, rows: blockRows});
         for (const row of blockRows) rows.push(row);
         lineIndex = math.last;
@@ -386,20 +418,23 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
           const cell = (line: string): SourceCell[] => [{column: 0, width: stringWidth(line), start: offset, end: endOffset}];
           const blockRows: MarkdownLine[] = [ruleRow('mermaid', width, copy ? code : undefined, offset, endOffset),
             ...diagram.map((line): MarkdownLine => ({text: line, pieces: [{text: line}], cells: cell(line), start: offset, end: endOffset, softWrap: false, sourceBlock: {start: offset, end: endOffset}})),
-            {text: '─'.repeat(width), pieces: [{text: '─'.repeat(width), muted: true}], cells: [], start: endOffset, end: endOffset, softWrap: false, noSelect: true}];
+            closeRule(width, copy ? {text: code, label: 'mermaid', key: offset} : undefined, endOffset, endOffset)];
           blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: false, open: pending, rows: blockRows});
           for (const row of blockRows) rows.push(row);
           lineIndex = closeAt;
           continue;
         }
       }
-      fence = closing ? undefined : {marker: marker[1]![0]!, length: marker[1]!.length};
+      const closingCopy = closing ? fence!.copy : undefined;
       let fenceRow: MarkdownLine;
-      if (closing) fenceRow = {text: '─'.repeat(width), pieces: [{text: '─'.repeat(width), muted: true}], cells: [], start: offset, end: offset + raw.length, softWrap: false, sourceBlock: {start: offset, end: offset + raw.length}};
-      else {
-        // The opening rule stays on one full row, even when its language label is long; `Copy` appears once the fence is closed and holds code.
+      if (closing) {
+        fence = undefined;
+        fenceRow = closeRule(width, closingCopy, offset, offset + raw.length, true);
+      } else {
+        // The opening rule stays on one full row, even when its language label is long; `Copy` appears once the fence is closed and holds code, on the closing rule too.
         const code = closeAt !== undefined && closeAt > lineIndex + 1 ? source.slice(input[lineIndex + 1]!.offset, input[closeAt - 1]!.offset + input[closeAt - 1]!.raw.length) : '';
         fenceRow = ruleRow(lang || 'code', width, copy && code.trim() ? code : undefined, offset, offset + raw.length);
+        fence = {marker: marker[1]![0]!, length: marker[1]!.length, ...(fenceRow.copy ? {copy: {text: code, label: lang || 'code', key: offset}} : {})};
       }
       blocks.push({offset, endOffset: offset + raw.length, raw, fenceAfter: fence, isTable: false, open: Boolean(fence) || pending, rows: [fenceRow]});
       rows.push(fenceRow);

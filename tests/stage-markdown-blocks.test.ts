@@ -4,10 +4,11 @@ import stringWidth from 'string-width';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {actionAt, hoveredCardAt, type SceneRow} from '../src/tui/timeline/scene.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
-import {layoutMarkdown} from '../src/tui/timeline/markdown.js';
+import {borderWithCopy, layoutMarkdown} from '../src/tui/timeline/markdown.js';
 import {latexToUnicode} from '../src/tui/timeline/latex.js';
 import {renderMermaid} from '../src/tui/timeline/mermaid.js';
 import {clickTimeline} from '../src/tui/timeline/timeline-click.js';
+import {viewport, type Anchor} from '../src/tui/timeline/viewport.js';
 import type {ShellContext} from '../src/tui/input/shell-context.js';
 
 const texts = (source: string, width: number, copy = true) => layoutMarkdown(source, width, copy).map(row => row.text);
@@ -17,11 +18,13 @@ test('a closed code fence gets a full-width top rule with Copy at its right end 
   const rows = layoutMarkdown('before\n```ts\nconst a = 1;\nlet b;\n```\nafter', 30, true);
   assert.equal(rows[1]!.text, '── ts ' + '─'.repeat(17) + ' Copy ─');
   assert.equal(stringWidth(rows[1]!.text), 30);
-  assert.deepEqual(rows[1]!.copy, {startCol: 23, endCol: 29, text: 'const a = 1;\nlet b;', label: 'ts'});
+  assert.deepEqual(rows[1]!.copy, {startCol: 23, endCol: 29, text: 'const a = 1;\nlet b;', label: 'ts', key: 7});
   assert.equal(rows[1]!.text.slice(23, 29), ' Copy ');
   assert.ok(rows[1]!.pieces.some(piece => piece.button && piece.text === ' Copy '));
-  assert.equal(rows[4]!.text, '─'.repeat(30), 'the closing rule stays plain');
-  assert.equal(rows.filter(row => row.copy).length, 1);
+  assert.equal(rows[4]!.text, '─'.repeat(23) + ' Copy ─', 'the closing rule mirrors the top rule');
+  assert.deepEqual(rows[4]!.copy, rows[1]!.copy, 'with the same button columns, key and text');
+  assert.equal(rows[4]!.noSelect, undefined);
+  assert.equal(rows.filter(row => row.copy).length, 2, 'top and closing rule');
 });
 
 test('without the copy option, and while a fence is unclosed or empty, the rule has no Copy', () => {
@@ -56,35 +59,51 @@ test('the rule degrades: the label goes before Copy, and tiny widths carry no Co
   assert.ok(layoutMarkdown('```ts\nx\n```', 10, true)[0]!.copy);
 });
 
-test('a table gets a top rule with Copy that yields the original Markdown source', () => {
-  const table = '| A | B |\n| --- | --- |\n| 1 | 2 |';
+test('a table has no rule rows: its top border hosts a hover-only Copy that yields the original Markdown source', () => {
+  const table = '| Name | Count |\n| --- | --- |\n| apples | 12 |';
   const rows = layoutMarkdown('intro\n\n' + table + '\n\nend', 40, true);
-  const rule = rows.find(row => row.copy?.label === 'table')!;
-  assert.equal(rule.text, '── table ' + '─'.repeat(24) + ' Copy ─');
-  assert.equal(rule.copy!.text, table);
-  assert.equal(rule.noSelect, true);
-  assert.equal(layoutMarkdown(table, 40, false).some(row => row.text.includes('table ─')), false);
-  assert.equal(copyOf(table, 8), undefined, 'a table too narrow for Copy has no button');
+  const bare = layoutMarkdown('intro\n\n' + table + '\n\nend', 40, false);
+  assert.deepEqual(rows.map(row => row.text), bare.map(row => row.text), 'the table layout is untouched: no rule row');
+  assert.equal(rows.filter(row => row.noSelect && row.text.includes('table')).length, 0);
+  const top = rows.find(row => row.copy)!;
+  assert.equal(top.text, '┌────────┬───────┐');
+  assert.deepEqual(top.copy, {startCol: 11, endCol: 17, text: table, label: 'table', key: 7, hover: true});
+  assert.equal(borderWithCopy(top).map(piece => piece.text).join(''), '┌────────┬─ Copy ┐', 'Copy is drawn over the right end of the border');
+  assert.equal(stringWidth(borderWithCopy(top).map(piece => piece.text).join('')), stringWidth(top.text));
+  const tableRows = rows.filter(row => row.hoverKey === 7);
+  assert.equal(tableRows.length, 5,'every row of the table is one hover region');
+  assert.equal(rows.filter(row => row.copy).length, 1);
+  const narrow = layoutMarkdown('| A | B |\n| --- | --- |\n| 1 | 2 |', 9, true);
+  assert.equal(narrow.some(row => row.copy || row.hoverKey !== undefined), false, 'a border too narrow for Copy has none');
+  assert.equal(layoutMarkdown(table, 40, false).some(row => row.copy || row.hoverKey !== undefined), false);
 });
 
 test('LaTeX converts to readable Unicode and unknown commands stay as source', () => {
   const cases: [string, string][] = [
     ['\\alpha + \\beta^2', 'α + β²'], ['x_i^2', 'xᵢ²'], ['\\sum_{i=1}^{n} x_i', '∑ᵢ₌₁ⁿ xᵢ'], ['\\int_0^1 f(x)\\,dx', '∫₀¹ f(x) dx'],
-    ['\\frac{a}{b}', 'a/b'], ['\\frac{a+b}{c}', '(a+b)/c'], ['\\sqrt{x}', '√x'], ['\\sqrt{x^2+1}', '√(x²+1)'], ['\\sqrt[3]{x}', '³√x'],
+    ['\\frac{a}{b}', 'a/b'], ['\\frac{a+b}{c}', '(a+b)/c'], ['\\frac{N_{c}}{N_{f}}', 'N_c/N_f'], ['\\frac{30}{14}', '30/14'], ['\\frac{T-H}{\\lVert T-H\\rVert}', '(T-H)/‖T-H‖'],
+    ['\\frac{x^2}{2d}', 'x²/2d'], ['\\frac{1}{a b}', '1/(a b)'], ['a^{abcq} + b_{\\text{wheel}}', 'a^abcq + b_wheel'], ['x_{a+b}', 'x_(a+b)'], ['\\hat{u}^{\\perp}', 'û^⊥'],
+    ['\\lVert x\\rVert \\| y \\Vert \\lvert z \\rvert \\vert \\mid \\langle a, b \\rangle', '‖x‖ ‖ y ‖ |z| | | ⟨a, b⟩'], ['a\\qquad b\\quad c\\,d\\:e\\;f\\ g~h\\!i', 'a    b  c d e f g hi'],
+    ['\\text{rad/s} \\mathrm{m} \\operatorname{tr} \\mathbf{v} \\boldsymbol{w}', 'rad/s m tr v w'], ['\\hat{u} \\bar{x} \\dot{y} \\tilde{z}', 'û x̄ ẏ z̃'],
+    ['a\n+\nb', 'a + b'], ['a \\\\[4pt] b', 'a\nb'], ['\\begin{aligned} x &= 1 \\\\ yy &= 22 \\end{aligned}', ' x = 1\nyy = 22'],
+    ['\\begin{cases} a & x>0 \\\\ b & x \\le 0 \\end{cases}', '⎧ a  x>0\n⎩ b  x ≤ 0'], ['\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}', '( 1  2 )\n( 3  4 )'],
+    ['\\begin{gathered} a \\\\ bbb \\end{gathered}', ' a\nbbb'], ['\\begin{array}{cc} 1 & 2 \\end{array}', '1  2'], ['\\begin{foo} x \\end{foo}', '\\begin{foo} x \\end{foo}'], ['\\sqrt{x}', '√x'], ['\\sqrt{x^2+1}', '√(x²+1)'], ['\\sqrt[3]{x}', '³√x'],
     ['x \\le y \\ge z \\neq w', 'x ≤ y ≥ z ≠ w'], ['f: A \\to B', 'f: A → B'], ['a \\cdot b \\times c \\pm d', 'a · b × c ± d'],
     ['\\partial f \\nabla g', '∂ f ∇ g'], ['x \\in S, \\forall y \\exists z', 'x ∈ S, ∀ y ∃ z'], ['\\mathbb{R}', 'ℝ'], ['\\text{if } x > 0', 'if x > 0'],
     ['\\left( \\frac{1}{2} \\right)', '( 1/2 )'], ['\\prod_{k} a_k \\infty', '∏ₖ aₖ ∞'], ['a^{\\alpha}', 'a^α'], ['\\foo{x} \\alpha', '\\foo{x} α'],
     ['e^{i\\pi} + 1 = 0', 'eⁱπ + 1 = 0'.replace('eⁱπ', 'e^(iπ)')], ['a \\\\ b', 'a\nb'], ['\\vec{v}', 'v⃗'],
   ];
-  for (const [input, expected] of cases) assert.equal(latexToUnicode(input), expected, input);
+  for (const [input, expected] of cases) assert.equal(latexToUnicode(input).normalize('NFC'), expected.normalize('NFC'), input);
 });
 
 test('display math becomes a math block whose Copy yields the LaTeX; unclosed math stays plain until it closes', () => {
   const rows = layoutMarkdown('$$\n\\sum_{i=1}^n i = \\frac{n(n+1)}{2}\n$$', 50, true);
   assert.equal(rows[0]!.text, '── math ' + '─'.repeat(35) + ' Copy ─');
   assert.equal(rows[0]!.copy!.text, '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}');
-  assert.equal(rows[1]!.text, '∑ᵢ₌₁ⁿ i = (n(n+1))/2');
-  assert.equal(rows.at(-1)!.text, '─'.repeat(50));
+  assert.equal(rows[1]!.text, '∑ᵢ₌₁ⁿ i = n(n+1)/2');
+  assert.equal(rows.at(-1)!.text, '─'.repeat(43) + ' Copy ─', 'the closing rule carries the same Copy');
+  assert.equal(rows.at(-1)!.copy!.text, rows[0]!.copy!.text);
+  assert.equal(rows.at(-1)!.noSelect, true);
   assert.equal(layoutMarkdown('$$ E = mc^2 $$', 40, true)[1]!.text, 'E = mc²');
   assert.equal(layoutMarkdown('\\[ \\alpha \\]', 40, true)[1]!.text, 'α');
   assert.equal(layoutMarkdown('\\[\n\\beta\n\\]', 40, true)[0]!.copy!.text, '\\beta');
@@ -116,7 +135,8 @@ test('mermaid renders flowcharts and sequence diagrams; failures and wide diagra
   assert.equal(rows[0]!.copy!.text, chart);
   assert.ok(rows.some(row => row.text.includes('Start') && row.text.includes('Done')));
   assert.ok(rows.some(row => /[┌┐└┘│─]/.test(row.text)));
-  assert.equal(rows.at(-1)!.text, '─'.repeat(60));
+  assert.equal(rows.at(-1)!.text, '─'.repeat(53) + ' Copy ─');
+  assert.equal(rows.at(-1)!.copy!.text, chart);
   assert.ok(rows.every(row => stringWidth(row.text) <= 60));
   assert.ok(rows.slice(1, -1).every(row => row.sourceBlock && row.cells[0]!.start === 0), 'rows map to the whole block');
   const sequence = layoutMarkdown('```mermaid\nsequenceDiagram\n A->>B: hi\n```', 60, true);
@@ -160,8 +180,179 @@ test('the Copy button is one hit region on the rule: hover highlights it, click 
   assert.equal(written.length, 1);
   assert.equal(written[0], `\u001b]52;c;${Buffer.from('const a = 1;').toString('base64')}\u0007`);
   assert.deepEqual(flashed, ['Copied code to clipboard']);
-  const tableRule = rows.filter(row => row.hits?.some(h => h.action.kind === 'copy_text')).at(-1)!;
-  clickTimeline(ctx, actionAt(tableRule, tableRule.hits![0]!.startCol)!, tableRule, {x: 0, y: 0} as never);
-  assert.equal(written[1], `\u001b]52;c;${Buffer.from('| A | B |\n| --- | --- |\n| 1 | 2 |').toString('base64')}\u0007`);
-  assert.equal(flashed[1], 'Copied table to clipboard');
+});
+
+const TABLE = '| Name | Count |\n| --- | --- |\n| apples | 12 |';
+const tableStore = () => {
+  const store = new RuntimeStore();
+  const id = store.message('s', 'logox', 'assistant', 'Look:\n\n' + TABLE + '\n\nend');
+  return (hovered: string | null, width = 60) => ({id, rows: buildStageRows(store.getSnapshot(), 's', 'logox', width, {}, hovered).filter(row => row.messageId === id) as SceneRow[]});
+};
+
+test('a table shows Copy on its top border only while hovered anywhere over it; clicking elsewhere on the table copies nothing', () => {
+  const tableScene = tableStore();
+  const rest = tableScene(null);
+  assert.equal(rest.rows.some(row => row.hits?.some(hit => hit.action.kind === 'copy_text')), false, 'no button, no hit at rest');
+  assert.equal(rest.rows.some(row => row.text.includes('Copy')), false);
+  const tableRows = rest.rows.filter(row => row.hover);
+  assert.equal(tableRows.length, 5, 'every table row is one hover region');
+  const id = tableRows[0]!.hover!.foldId;
+  assert.ok(tableRows.every(row => row.hover!.foldId === id && row.hover!.startCol === row.gutterCols && row.hover!.endCol === row.gutterCols + stringWidth(row.text)));
+  const middle = tableRows[3]!;
+  assert.equal(hoveredCardAt(middle, middle.gutterCols + 3), id);
+  assert.equal(hoveredCardAt(middle, middle.gutterCols - 1), null);
+  const lit = tableScene(id).rows;
+  const top = lit.find(row => row.text.startsWith('┌'))!;
+  assert.equal(top.segments!.map(segment => segment.text).join('').slice(0), top.segments!.map(segment => segment.text).join(''));
+  assert.equal(top.segments!.some(segment => segment.text === ' Copy ' && segment.bold === true), true, 'the button appears at once');
+  assert.equal(top.segments!.map(segment => segment.text).join('').replace(/^\s*/, '').includes('┬─ Copy ┐'), true, 'drawn over the right end of the top border');
+  assert.equal(stringWidth(top.segments!.map(segment => segment.text).join('')), stringWidth(rest.rows.find(row => row.text.startsWith('┌'))!.segments!.map(segment => segment.text).join('')), 'the border keeps its width');
+  const hit = top.hits![0]!;
+  assert.equal(actionAt(top, hit.startCol)?.kind, 'copy_text');
+  assert.equal(actionAt(top, hit.startCol - 1), undefined);
+  assert.equal(actionAt(top, top.gutterCols + 1), undefined);
+  for (const row of lit.filter(row => row !== top && row.hover)) assert.equal(row.hits, undefined, 'clicking elsewhere on the table copies nothing');
+  assert.equal(lit.filter(row => row.text.includes('Copy')).length, 0, 'the rows themselves are unchanged');
+  const {ctx, written, flashed} = clickContext();
+  clickTimeline(ctx, actionAt(top, hit.startCol)!, top, {x: hit.startCol, y: 0} as never);
+  assert.equal(written[0], `\u001b]52;c;${Buffer.from(TABLE).toString('base64')}\u0007`);
+  assert.deepEqual(flashed, ['Copied table to clipboard']);
+});
+
+test('a block message cache follows the hovered table: hover on and off yields different rows, and a different message stays untouched', () => {
+  const store = new RuntimeStore();
+  const a = store.message('s', 'logox', 'assistant', TABLE), b = store.message('s', 'logox', 'assistant', 'plain');
+  const build = (hovered: string | null) => buildStageRows(store.getSnapshot(), 's', 'logox', 60, {}, hovered) as SceneRow[];
+  const id = build(null).find(row => row.messageId === a && row.hover)!.hover!.foldId;
+  const shown = (rows: SceneRow[]) => rows.filter(row => row.messageId === a).map(row => row.segments?.map(segment => segment.text).join('') ?? row.text).join('\n');
+  assert.equal(shown(build(null)).includes('Copy'), false);
+  assert.equal(shown(build(id)).includes('Copy'), true);
+  assert.equal(shown(build(null)).includes('Copy'), false, 'leaving the table hides the button again');
+  assert.ok(build(id).some(row => row.messageId === b));
+});
+
+test('the closing rule of a code block is one unit with its top rule: same hover id, same Copy hit, both light up together', () => {
+  const store = new RuntimeStore();
+  const id = store.message('s', 'logox', 'assistant', 'Look:\n```ts\nconst a = 1;\n```\n\n$$\nx^2\n$$\n\n```mermaid\ngraph LR\n A[Start] --> B[Done]\n```');
+  const build = (hovered: string | null) => buildStageRows(store.getSnapshot(), 's', 'logox', 60, {}, hovered).filter(row => row.messageId === id) as SceneRow[];
+  const rows = build(null);
+  const buttons = rows.filter(row => row.hits?.some(hit => hit.action.kind === 'copy_text'));
+  assert.equal(buttons.length, 6, 'code, math and mermaid: a top and a closing rule each');
+  for (let block = 0; block < 3; block++) {
+    const [top, bottom] = [buttons[block * 2]!, buttons[block * 2 + 1]!];
+    assert.equal(top.hover!.foldId, bottom.hover!.foldId, 'one hover id');
+    assert.deepEqual([top.hits![0]!.startCol, top.hits![0]!.endCol], [bottom.hits![0]!.startCol, bottom.hits![0]!.endCol], 'symmetric columns');
+    assert.deepEqual(top.hits![0]!.action, bottom.hits![0]!.action, 'the same payload');
+    assert.ok(top.text.endsWith(' Copy ─') && bottom.text.endsWith(' Copy ─'));
+    const lit = build(top.hover!.foldId).filter(row => row.hover?.foldId === top.hover!.foldId);
+    assert.equal(lit.length, 2);
+    for (const row of lit) assert.equal(row.segments!.find(segment => segment.text === ' Copy ')!.bold, true, 'both buttons switch together');
+    for (const row of build(null).filter(row => row.hover?.foldId === top.hover!.foldId)) assert.notEqual(row.segments!.find(segment => segment.text === ' Copy ')!.bold, true);
+    const {ctx, written} = clickContext();
+    clickTimeline(ctx, actionAt(bottom, bottom.hits![0]!.startCol)!, bottom, {x: 0, y: 0} as never);
+    assert.equal(written.length, 1, 'clicking the closing rule copies');
+  }
+});
+
+const REPLY = String.raw`**公式块**——速度链与两骨 IK：
+
+$$
+\begin{aligned}
+\omega_{\text{wheel}} &= \omega_{\text{crank}}\cdot\frac{N_{c}}{N_{f}}
+= 2.4 \times \frac{30}{14} \approx 5.143\ \text{rad/s} \\[4pt]
+V_{\text{ground}} &= \omega_{\text{wheel}}\cdot R
+= 5.143 \times 140 = 720\ \text{u/s} \\[4pt]
+a &= \frac{L_1^{2}-L_2^{2}+d^{2}}{2d},\qquad
+h=\sqrt{L_1^{2}-a^{2}} \\[4pt]
+K &= H + a\,\hat{u} + h\,\hat{n},
+\qquad \hat{u}=\frac{T-H}{\lVert T-H\rVert},\ \hat{n}=\hat{u}^{\perp}
+\end{aligned}
+$$
+
+**代码块**——单一速度真源：
+
+${'```'}js
+var WHEEL_R     = 140;                   // 胎半径（接触 y=748，轴心 608）
+var GEAR        = 30 / 14;               // 牙盘 30T / 飞轮 14T ≈ 2.143
+var OMEGA_WHEEL = OMEGA_CRANK * GEAR;    // ≈ 5.143 rad/s
+${'```'}
+
+**表格**——验收实测：
+
+| 检查项 | 方法 | 实测 | 判定 |
+|---|---|---|---|
+| 脚与踏板贴合 | 连续 5.6s 采样踝点 | 偏差 ≤ 0.022 u | 通过 |
+| 膝部反关节 | 膝内角叉积符号 | 68.1°–160.2°，全程同向 | 通过 |
+| 轮缘与标线 | 线速度比 | 1.000（同为 720 u/s） | 通过 |
+
+**流程图**：
+
+${'```'}mermaid
+flowchart LR
+  A["Kalon<br/>视觉基座 + rig 骨架"] --> B["Techne<br/>两骨 IK + 速度链"]
+  B --> C{"Aletheia<br/>多帧独立验收"}
+  C -- "P0 / P1 缺陷" --> B
+  C -- "仅 P2 / P3" --> D["Kalon<br/>远腿与鱼的收尾"]
+  D --> E["Logox<br/>亲自看帧 + 交付"]
+  E --> F["pelican-bike.html<br/>单文件 56 KB"]
+${'```'}
+
+Mermaid 需要支持它的渲染器。`;
+
+test('a reply with math, code, table and a CJK diagram never produces a row wider than its width, at any width', () => {
+  for (let width = 2; width <= 220; width += width < 30 ? 1 : 7) for (const copy of [true, false]) {
+    for (const row of layoutMarkdown(REPLY, width, copy)) assert.ok(stringWidth(row.text) <= width, `width ${width}: ${JSON.stringify(row.text)}`);
+  }
+});
+
+test('the user\'s aligned block renders as four aligned rows with every command resolved', () => {
+  const rows = layoutMarkdown(REPLY, 100, true);
+  const start = rows.findIndex(row => row.copy?.label === 'math');
+  const math = rows.slice(start + 1, rows.findIndex((row, index) => index > start && row.copy) );
+  assert.deepEqual(math.map(row => row.text.normalize('NFC')), [
+    ' ω_wheel = ω_crank·N_c/N_f = 2.4 × 30/14 ≈ 5.143 rad/s',
+    'V_ground = ω_wheel· R = 5.143 × 140 = 720 u/s',
+    '       a = (L₁²-L₂²+d²)/2d,    h=√(L₁²-a²)',
+    '       K = H + a û + h n̂,    û=(T-H)/‖T-H‖, n̂=û^⊥',
+  ]);
+  const joined = math.map(row => row.text).join('\n');
+  assert.equal(/\\(?:lVert|rVert|begin|end|hat|perp|text|qquad)|\[4pt\]|&/.test(joined), false, 'no known command leaks');
+});
+
+test('mermaid lays out wide graphemes in display cells: straight borders, <br/> lines, centred CJK labels, source fallback when too wide', () => {
+  const chart = REPLY.match(/```mermaid\n([\s\S]*?)\n```/)![1]!;
+  const rows = renderMermaid(chart, 300)!;
+  assert.ok(rows, 'renders when it fits');
+  const widths = new Set(rows.map(row => stringWidth(row)));
+  assert.equal(widths.size, 1, 'every row has the same display width, so borders are straight: ' + [...widths]);
+  assert.ok(rows.some(row => row.includes('视觉基座 + rig 骨架')) && rows.some(row => row.includes('Kalon')) && !rows.some(row => row.includes('<br')), '<br/> becomes a second line');
+  const box = rows.findIndex(row => row.includes('视觉基座'));
+  assert.equal(rows[box]!.indexOf('│'), rows[box - 1]!.indexOf('│'), 'left border aligned');
+  assert.equal(renderMermaid(chart, stringWidth(rows[0]!) - 1), null, 'one cell short falls back to source');
+  const fallback = layoutMarkdown('```mermaid\n' + chart + '\n```', 100, true);
+  assert.equal(fallback[1]!.text, 'flowchart LR');
+  assert.ok(layoutMarkdown('```mermaid\n' + chart + '\n```', 300, true).every(row => stringWidth(row.text) <= 300));
+  assert.equal(renderMermaid('graph LR\n A["日本語"] --> B[ok]', 80)!.every(row => ![...row].some(char => char.charCodeAt(0) >= 0xe000 && char.charCodeAt(0) <= 0xf8ff)), true, 'no placeholder survives');
+});
+
+test('scrolling steps through a math or diagram block instead of snapping back to its first row', () => {
+  const store = new RuntimeStore();
+  store.message('s', 'logox', 'assistant', REPLY);
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 300, {}, null);
+  const height = 12, maxStart = rows.length - height;
+  assert.ok(maxStart > 10);
+  // The same step as `useReading.scroll`: the anchor is taken at the row now on top, and the view resolves it again.
+  let anchor: Anchor | null = {messageId: '__top__', line: 0};
+  const starts: number[] = [];
+  for (let step = 0; step < 60 && anchor; step++) {
+    const current = viewport(rows, height, anchor);
+    const start = Math.max(0, Math.min(maxStart, current.start + 3));
+    let readable = start;
+    while (readable < start + height && rows[readable]?.noSelect) readable++;
+    const row = rows[readable];
+    anchor = start >= maxStart ? null : row ? {messageId: row.messageId, line: row.line, screenOffset: readable - start, ...(row.sourceStart !== undefined ? {sourceOffset: row.sourceStart} : {})} : {messageId: '__top__', line: start};
+    starts.push(viewport(rows, height, anchor).start);
+  }
+  assert.equal(anchor, null, 'wheel steps reach the bottom: ' + starts.join(','));
+  assert.deepEqual(starts.slice(0, 4).map((start, index) => start - (index ? starts[index - 1]! : 0)), [3, 3, 3, 3], 'every step advances');
 });
