@@ -1,9 +1,8 @@
 import {useEffect, useRef, useState} from 'react';
 import {Box, Text, useCursor, useInput, usePaste} from 'ink';
 import stringWidth from 'string-width';
-import wrapAnsi from 'wrap-ansi';
 import {palette} from '../appearance/theme.js';
-import {safeText, clipLine} from '../terminal/text.js';
+import {safeText, clipLine, wrapCells} from '../terminal/text.js';
 import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {toggleColor, toggleMarker} from '../components/toggle-marker.js';
 import {graphemes, insert, erase, move, moveToLineEdge, type Draft} from '../input/editor.js';
@@ -97,10 +96,6 @@ function badgedRow(option: PanelOption, marker: string, color: string, width: nu
   const name = clipLine(option.label, nameWidth);
   return {segments: [{text: marker + name + ' '.repeat(Math.max(0, nameWidth - stringWidth(name))) + ' ', color}, ...badge], action};
 }
-function wrapped(text: string, width: number): string[] {
-  return wrapAnsi(safeText(text), Math.max(1, width), {hard: true, trim: false}).split('\n');
-}
-
 /** Content sections are budgeted before rendering; this function owns no mutable interaction state. */
 export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[]; caret?: {x: number; y: number}; bodyMaxOffset: number} {
   const {question, focus, checked} = input;
@@ -121,15 +116,15 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   // A click on the tab bar outside every tab folds the panel, like a click on the title line.
   const headerRows: QuestionRow[] = input.tabs && input.tabs.length > 1 && height >= 5
     ? tabHeaderRows(input.tabs, input.position - 1, width).map((item, at) => at === 1 && input.foldAction !== false ? {...item, action: 'fold' as const} : item) : [header];
-  const body = [question.question, question.detail, question.link].filter((value): value is string => !!value).flatMap(value => wrapped(value, Math.max(1, width - 2)));
+  const body = [question.question, question.detail, question.link].filter((value): value is string => !!value).flatMap(value => wrapCells(value, Math.max(1, width - 2)));
   const optionRows = options.map((option, index) => {
     const active = focus === index;
     const color = toggleColor(checked.includes(index), active);
     const marker = `${active ? '❯' : ' '} ${toggleMarker(checked.includes(index))} `;
     return {
       label: option.badge?.length ? [badgedRow(option, marker, color, width, index)]
-        : wrapped(option.label, Math.max(1, width - 6)).map((line, at) => row(clipLine((at ? '      ' : marker) + line, width), color, index)),
-      detail: option.description ? wrapped(option.description, Math.max(1, width - 6)).map(line => row(clipLine('      ' + line, width), color, index)) : [],
+        : wrapCells(option.label, Math.max(1, width - 6)).map((line, at) => row(clipLine((at ? '      ' : marker) + line, width), color, index)),
+      detail: option.description ? wrapCells(option.description, Math.max(1, width - 6)).map(line => row(clipLine('      ' + line, width), color, index)) : [],
     };
   });
   const hint = input.error || input.hint || `${question.multiSelect ? 'Space Toggle · ' : ''}Enter Submit${input.canNavigate ? ' · ←/→ Question' : ''} · Ctrl+K Fold · Esc ${question.escLabel ?? 'Cancel'}`;

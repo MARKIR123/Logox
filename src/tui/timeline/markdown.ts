@@ -1,4 +1,4 @@
-import {displayWidth as stringWidth, safeText} from '../terminal/text.js';
+import {displayWidth as stringWidth, safeText, segmenter as graphemes} from '../terminal/text.js';
 import {layoutTable, type TableInputLine} from './markdown-table.js';
 import {latexToUnicode} from './latex.js';
 import {renderMermaid} from './mermaid.js';
@@ -25,7 +25,6 @@ export interface MarkdownLine {
   readonly hoverKey?: number;
 }
 export interface BlockCopy {readonly text: string; readonly label: string; readonly key: number}
-const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 function glyphWidth(glyph: string): number {
   return stringWidth(glyph);
 }

@@ -2,7 +2,7 @@ import stringWidth from 'string-width';
 import {contrastRatio, TEXT_CONTRAST} from '../../config/theme-legibility.js';
 import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
-import {clipLine, safeText} from '../terminal/text.js';
+import {clipLine, safeText, segmenter as graphemes} from '../terminal/text.js';
 import type {PerchCell, SideSegment} from '../terminal/terminal-plane.js';
 import {composePlate, plateHeight} from './critter-plate.js';
 import {stillSymbol, symbolBitmap} from './critter-symbols.js';
@@ -25,7 +25,6 @@ export interface StagePalette {
 export function stagePalette(stage = palette.surface): StagePalette {
   return {stage, floor: palette.line, light: mixHex(palette.strong, stage, 0.16), bubble: palette.fg, text: palette.fg};
 }
-const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 
 function transparentHalves(upper: string | null | undefined, lower: string | null | undefined, background?: string): SideSegment | undefined {
   if (upper && lower) return {text: '▀', color: upper, bg: lower};

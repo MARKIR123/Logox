@@ -14,6 +14,7 @@ import type {SideSegment} from '../terminal/terminal-plane.js';
 import {SIDEBAR_TAB_IDS, type SidebarTabId} from '../../commands/surfaces.js';
 import {fit} from './panel-text.js';
 import {dimmed, lerpColor} from './hover-fade.js';
+import {segmenter as graphemes} from '../terminal/text.js';
 
 export type {SidebarTabId};
 export interface SidebarTabSpec {readonly id: SidebarTabId; readonly title: string; readonly icon: string; readonly summary: string}
@@ -248,7 +249,6 @@ export function buildTabMenu(tabs: SidebarTabsState, menu: TabMenuState, content
   return {x0, x1: x0 + width, y0: 0, y1: rows.length, framed, rows, itemAtRow};
 }
 
-const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 /** Slices styled segments to display columns `[from, to)` and pads to `to - from` cells; wide characters straddling a cut become spaces so columns never drift. */
 function sliceSegments(segments: readonly SideSegment[], from: number, to: number): SideSegment[] {
   const want = Math.max(0, to - from);

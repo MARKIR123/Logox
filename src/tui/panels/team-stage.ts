@@ -25,6 +25,7 @@ import stringWidth from 'string-width';
 import {DIRECTOR_ID} from '../../runtime/director-id.js';
 import type {StageActor, StageJob, StageSnapshot, StageState} from '../../runtime/team-stage.js';
 import {fit, formatTook, type FlowTone} from './panel-text.js';
+import {segmenter} from '../terminal/text.js';
 
 export const GAP = 3, MIN_CARD = 11, CAP_CARD = 16, LOGOX_CARD = 13, LOGOX_ROWS = 3;
 /** Rows of channels under every card row that has message traffic. */
@@ -78,7 +79,6 @@ interface Px {
 }
 const blank = (): Px => ({ch: ' ', tone: 'fg', mask: 0, rank: 0, dashed: false, ink: false, locked: false});
 interface Paint {readonly tone?: FlowTone; readonly owner?: string; readonly frame?: boolean; readonly bold?: boolean; readonly actor?: string}
-const segmenter = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 
 class Canvas {
   readonly rows: Px[][] = [];

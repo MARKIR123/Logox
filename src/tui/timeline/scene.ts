@@ -6,7 +6,7 @@ import wrapAnsi from 'wrap-ansi';
 import {expandedTint, faintColor, quietRail, windowAccent} from '../appearance/colors.js';
 import {clipSegments} from './tool-card.js';
 import {palette} from '../appearance/theme.js';
-import {clipLine, displayWidth as stringWidth, patchRow, safeText} from '../terminal/text.js';
+import {clipLine, displayWidth as stringWidth, patchRow, safeText, segmenter} from '../terminal/text.js';
 export {patchRow};
 import {userLabel} from '../../config/user-profile.js';
 import {ownerColor, ownerHeader, ownerStyle, type ActorStyle, type ActorStyles} from '../appearance/actor-style.js';
@@ -255,7 +255,6 @@ export function insetFrame(parent: FrameWrap, bg: string | undefined, left = 2, 
   };
 }
 
-const segmenter = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 function isPrintableAscii(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);

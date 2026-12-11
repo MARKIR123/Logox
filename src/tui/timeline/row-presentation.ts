@@ -1,4 +1,4 @@
-import {displayWidth as stringWidth} from '../terminal/text.js';
+import {displayWidth as stringWidth, segmenter as glyphs} from '../terminal/text.js';
 import type {Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import {stepIcon, thinkingDuration, stepStatus, subtitleClock, swarmElapsed} from '../appearance/animation.js';
@@ -8,7 +8,6 @@ import {palette} from '../appearance/theme.js';
 import {patchRow, type SceneRow, type SceneSegment} from './scene.js';
 import {rowSelectionBounds, sliceRowText, type Row, type SelectionRange} from './viewport.js';
 
-const glyphs = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 
 /** The two rail columns of a row: the speaker glyph (bold, full color) on a turn header, otherwise the quiet `│ `. Always exactly two cells. */
 /** Share of the speaker colour a quiet rail keeps while the timeline is the focused region (it is `QUIET_RAIL` otherwise). */

@@ -8,7 +8,7 @@ import {bandActive, decorateRow, presentedSegments, railCell} from '../timeline/
 import {glowStep, type GlowState} from '../timeline/timeline-overlay.js';
 import {subscribeTerminalFocus, terminalFocus} from './focus.js';
 import {rowSelectionBounds, type Row, type SelectionRange} from '../timeline/viewport.js';
-import {displayWidth as stringWidth, formatClock} from './text.js';
+import {displayWidth as stringWidth, formatClock, segmenter as graphemes} from './text.js';
 import {IMAGE_DEBUG, debugLog, imageGraphics, type EncodeSpec} from './image-graphics.js';
 
 /** A picture drawn as Sixel pixels over cells: `x`, `y` are screen cells, `id` names the picture, `spec` what to encode. */
@@ -88,7 +88,6 @@ function styleOf(segment: SceneSegment, color?: string, bg?: string): string {
 function styled(segment: SceneSegment, color?: string, bg?: string): string {
   return segment.text ? styleOf(segment, color, bg) + segment.text + reset : '';
 }
-const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 const widths = new Map<string, number>();
 function glyphWidth(text: string): number {
   if (text.length === 1 && text.charCodeAt(0) < 128) return 1;

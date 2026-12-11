@@ -1,5 +1,7 @@
 import stringWidth from 'string-width';
-const segmenter = new Intl.Segmenter('zh', {granularity: 'grapheme'});
+import wrapAnsi from 'wrap-ansi';
+/** The one grapheme segmenter of the TUI (grapheme rules do not depend on the locale). */
+export const segmenter = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 const widthCache = new Map<string, number>();
 const WIDTH_CACHE_MAX = 4096;
 
@@ -63,6 +65,25 @@ export function clipLine(text: string, width: number): string {
     used += w;
   }
   return result;
+}
+
+/**
+ * `text` cut to at most `width` cells; a cut ends with `…` and never splits a wide character. `collapse` (default) folds runs of whitespace into one space
+ * and trims the ends first; `trimEnd` (default) drops spaces left before the `…`.
+ */
+export function clipEllipsis(text: string, width: number, options: {collapse?: boolean; trimEnd?: boolean} = {}): string {
+  const {collapse = true, trimEnd = true} = options;
+  const clean = collapse ? safeText(text).replace(/\s+/g, ' ').trim() : safeText(text);
+  if (width <= 0) return '';
+  if (displayWidth(clean) <= width) return clean;
+  if (width === 1) return '…';
+  const head = clipLine(clean, width - 1);
+  return (trimEnd ? head.trimEnd() : head) + '…';
+}
+
+/** Wraps `text` to rows of at most `width` cells (word wrap, long words break hard); control characters are stripped first and `trim` drops row-edge spaces. */
+export function wrapCells(text: string, width: number, options: {trim?: boolean} = {}): string[] {
+  return wrapAnsi(safeText(text), Math.max(1, width), {hard: true, trim: options.trim ?? false}).split('\n');
 }
 
 /** Copies a row with patched fields without triggering lazy prototype getters (delegates to `.withPatch` when present). */

@@ -1,7 +1,5 @@
 // Scroller text helpers: CJK-aware paragraph joining, display-width wrapping and ellipsis clipping.
-import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
-
-const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
+import {clipLine, displayWidth as stringWidth, safeText, segmenter as graphemes} from '../terminal/text.js';
 
 const CJK_OR_FULLWIDTH = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
 
@@ -122,11 +120,3 @@ export function clipLines(text: string, maxWidth: number, maxLines: number): str
   return reflowSynopsis(text, maxWidth, maxLines);
 }
 
-/** Clip `text` to `width` display columns, appending `…` if truncated. */
-export function clipEllipsis(text: string, width: number): string {
-  const clean = safeText(text).replace(/\s+/g, ' ').trim();
-  if (width <= 0) return '';
-  if (stringWidth(clean) <= width) return clean;
-  if (width === 1) return '…';
-  return clipLine(clean, width - 1).trimEnd() + '…';
-}

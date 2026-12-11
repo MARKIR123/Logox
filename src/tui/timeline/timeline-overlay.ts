@@ -7,7 +7,7 @@ import {isFoldRow, turnMessageId, unseenMessageId} from './fold-id.js';
 import type {MutableRefObject} from 'react';
 import {canvasBg, mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
-import {displayWidth as stringWidth, safeText} from '../terminal/text.js';
+import {displayWidth as stringWidth, safeText, segmenter as graphemes} from '../terminal/text.js';
 import {railCell, rowSegments} from './row-presentation.js';
 import type {SceneAction, SceneRow, SceneSegment} from './scene.js';
 import {viewport, type Anchor, type Row} from './viewport.js';
@@ -18,7 +18,6 @@ export const STICKY_ID = '__sticky_message__';
 /** The hover fade lasts this long; the plane steps it on its own clock (about four frames). */
 export const FADE_MS = 150;
 
-const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 
 export interface TimelineView {readonly rows: readonly Row[]; readonly start: number; readonly following: boolean}
 export interface OverlayInfo {

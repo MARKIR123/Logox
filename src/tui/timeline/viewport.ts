@@ -3,7 +3,7 @@ import type {Message} from '../../runtime/contracts.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {ownerColor, ownerHeader} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
-import {displayWidth as stringWidth, safeText} from '../terminal/text.js';
+import {displayWidth as stringWidth, safeText, segmenter} from '../terminal/text.js';
 import type {SourceCell} from './markdown.js';
 import {railColumns, visibleText, type ContentCell} from './selection.js';
 import {isVisibleToolMessage} from '../../tools/ui-registry.js';
@@ -37,7 +37,6 @@ export interface Anchor {readonly messageId: string; readonly line: number; read
 export interface SelectionPoint {readonly x: number; readonly y: number}
 export interface SelectionRange {readonly anchor: SelectionPoint; readonly focus: SelectionPoint}
 
-const segmenter = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 const cache = new WeakMap<Message, {revision: number; widths: Map<number, readonly Row[]>}>();
 
 export function timelineRows(messages: readonly Message[], width: number): readonly Row[] {

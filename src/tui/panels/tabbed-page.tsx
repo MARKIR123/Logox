@@ -3,8 +3,7 @@ import stringWidth from 'string-width';
 import {Box, Text, useInput} from 'ink';
 import type {CommandTab, CommandToggle, TabRow} from '../../runtime/command-surface.js';
 import {palette} from '../appearance/theme.js';
-import {safeText} from '../terminal/text.js';
-import wrapAnsi from 'wrap-ansi';
+import {safeText, wrapCells} from '../terminal/text.js';
 import {clipLine} from '../terminal/text.js';
 import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {ToggleList, moveToggle, cycleToggleOption, toggleZone} from './toggle-list.js';
@@ -17,9 +16,6 @@ interface Cell {readonly text: string; readonly color: string; readonly bold?: b
 type DisplayRow = readonly Cell[];
 const blankRow: DisplayRow = [];
 /** Word wrap by display cells (long words break hard); continuation rows are the caller's to indent. */
-function wrapBody(text: string, room: number): string[] {
-  return wrapAnsi(safeText(text), Math.max(1, room), {hard: true, trim: false}).split(String.fromCharCode(10));
-}
 function ruleRow(columns: number, title?: string): DisplayRow {
   if (!title) return [{text: '─'.repeat(columns), color: palette.panelSeparator}];
   const head = '── ' + title + ' ';
@@ -29,7 +25,7 @@ function ruleRow(columns: number, title?: string): DisplayRow {
 function textRows(text: string, columns: number, color: string, indent = 0, bold = false): DisplayRow[] {
   const lead = ' '.repeat(indent) + /^ *(• )?/u.exec(text)![0], body = text.replace(/^ *(• )?/u, '');
   const hang = Math.min(stringWidth(lead), Math.max(0, columns - 8));
-  return wrapBody(body, columns - hang).map((line, index) => [{text: (index === 0 ? lead.slice(0, hang) : ' '.repeat(hang)) + line, color, ...(bold ? {bold} : {})}]);
+  return wrapCells(body, columns - hang).map((line, index) => [{text: (index === 0 ? lead.slice(0, hang) : ' '.repeat(hang)) + line, color, ...(bold ? {bold} : {})}]);
 }
 /** Rows come from the producer when it supplied them; plain `lines` render as text, with full-width rules for dash-only lines. */
 export function tabDisplay(tab: CommandTab | undefined, columns: number): DisplayRow[] {
@@ -44,9 +40,9 @@ export function tabDisplay(tab: CommandTab | undefined, columns: number): Displa
     const valueStyle = item.tone === 'muted' ? {color: palette.muted} : {color: palette.fg, bold: true};
     // A long label puts the value on its own indented rows; otherwise continuation rows align under the value.
     if (labelWidth > Math.floor(columns / 2)) {
-      return [[{text: label, color: palette.panelLabel}], ...wrapBody(item.value, columns - 2).map((line): DisplayRow => [{text: '  ' + line, ...valueStyle}])];
+      return [[{text: label, color: palette.panelLabel}], ...wrapCells(item.value, columns - 2).map((line): DisplayRow => [{text: '  ' + line, ...valueStyle}])];
     }
-    return wrapBody(item.value, columns - labelWidth).map((line, index): DisplayRow => index === 0
+    return wrapCells(item.value, columns - labelWidth).map((line, index): DisplayRow => index === 0
       ? [{text: label, color: palette.panelLabel}, {text: ' ' + line, ...valueStyle}]
       : [{text: ' '.repeat(labelWidth) + line, ...valueStyle}]);
   });

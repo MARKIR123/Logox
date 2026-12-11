@@ -1,5 +1,5 @@
 import {renderMermaidASCII} from 'beautiful-mermaid';
-import {displayWidth} from '../terminal/text.js';
+import {displayWidth, segmenter as graphemes} from '../terminal/text.js';
 
 // beautiful-mermaid's text renderer is synchronous (about 10 ms for a flowchart) and has no DOM dependency. Layout runs often,
 // so results (including failures) are cached by source and width.
@@ -9,7 +9,6 @@ const cache = new Map<string, readonly string[] | null>();
 // The library counts every code point as one column, so a wide grapheme (CJK, emoji) would break box borders and centring. Each one is swapped for a
 // private-use pair of one column each (a code unique to the grapheme, then FILLER), rendered, and swapped back, so the diagram is laid out in display cells.
 const FILLER = '\ue000', FIRST = 0xe100, LAST = 0xf8ff;
-const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 const placeholder = /[\ue100-\uf8ff]\ue000/g;
 
 function widen(source: string): {readonly text: string; readonly wide: ReadonlyMap<string, string>} | null {

@@ -1,4 +1,5 @@
 import stringWidth from 'string-width';
+import {segmenter} from '../terminal/text.js';
 
 export interface Draft {readonly text: string; readonly cursor: number; readonly preferredColumn?: number; readonly anchor?: number}
 export function draftSelection(draft: Draft): {start: number; end: number} | undefined {
@@ -53,7 +54,6 @@ export class InputHistory {
 }
 export interface InputLine {readonly text: string; readonly start: number; readonly end: number}
 export interface InputLayout {readonly lines: readonly InputLine[]; readonly cursorRow: number; readonly cursorColumn: number}
-const segmenter = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 export function graphemes(text: string): string[] {
   return [...segmenter.segment(text)].map(part => part.segment);
 }

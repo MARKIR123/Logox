@@ -32,6 +32,7 @@ import type {SideSegment} from '../terminal/terminal-plane.js';
 import {fit, formatTook, type FlowTone} from './panel-text.js';
 import {lerpColor} from './hover-fade.js';
 import {CONTENT_X, DOUBLE_CLICK_MS, sideLine, toneColor} from './sidebar-frame.js';
+import {segmenter as graphemes} from '../terminal/text.js';
 import {FEED_MIN, STAGE_FULL_MIN, STRIP_MIN, buildStage, controlsRow, nextSpeed, pulseAt, reserveFor, scrubPosition, stageHeight, stripRow, type ControlsRow, type Reserve, type StageBox, type StageCell,
   type StageLabeler, type StagePlan, type StageRow} from './team-stage.js';
 
@@ -140,7 +141,6 @@ function body(event: TeamEvent, width: number): TeamRow | undefined {
   const text = event.kind === 'workers' && event.items ? event.items.map(item => (item.fork ? '⑂ ' : '◦ ') + fit(item.title, width)).join('   ') : fit(event.text, width);
   return [{text: '   ', tone: 'fg'}, {text: clip(text, Math.max(1, width - 3)), tone: 'faint', post: event.id, part: 'body'}];
 }
-const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 /** `text` cut to at most `width` cells with a closing `…`, spaces kept as they are (unlike `fit`, which collapses them); a wide character is never split. */
 function clip(text: string, width: number): string {
   if (stringWidth(text) <= width) return text;

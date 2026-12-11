@@ -6,7 +6,8 @@ import type {ScrollerOverlay, SideSegment} from '../terminal/terminal-plane.js';
 import {displayWidth as stringWidth} from '../terminal/text.js';
 import type {ScrollerIndex, ScrollerRound} from './scroller-geometry.js';
 import {openScrollerLens, scrollerHitAt, type ScrollerLens} from './scroller-lens.js';
-import {clipEllipsis, reflowSynopsis} from './scroller-text.js';
+import {clipEllipsis} from '../terminal/text.js';
+import {reflowSynopsis} from './scroller-text.js';
 
 /**
  * Format the muted footer line of a preview card: round work time and completion timestamp,

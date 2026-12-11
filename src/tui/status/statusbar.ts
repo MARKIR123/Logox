@@ -9,6 +9,7 @@ import {hexColorSchema, themeColorKeys, type ThemeColorKey} from '../../config/t
 import {permissionModes} from '../../runtime/permission-mode.js';
 import {palette} from '../appearance/theme.js';
 import {mixHex, windowAccent} from '../appearance/colors.js';
+import {segmenter as graphemes} from '../terminal/text.js';
 
 /** `widget` tags every cell that belongs to one module (hover and click target); `gauge` marks gauge cells for scheme remapping. */
 export type StatusbarPart = {text: string; color?: string; backgroundColor?: string; bold?: boolean; widget?: StatusbarId; gauge?: 'used' | 'track' | 'tick'};
@@ -25,7 +26,6 @@ const statusbarPalettesUrl = (() => {
 })();
 const schemes = z.strictObject({gruvbox: schemeSchema, dracula: schemeSchema})
   .parse(JSON.parse(readFileSync(statusbarPalettesUrl, 'utf8')));
-const graphemes = new Intl.Segmenter('en', {granularity: 'grapheme'});
 
 function safeText(value: string): string {
   return stripVTControlCharacters(value).replace(/[\p{Cc}\u2028\u2029]|(?![\u200c\u200d])\p{Cf}/gu, '');

@@ -4,7 +4,6 @@
  * full-text detail view on open, external edit (`e`), delete/archive with inline confirmation (`d`), and promote/demote (`p`).
  * Drawing and mouse hit-testing come from this one plan.
  */
-import wrapAnsi from 'wrap-ansi';
 import type {
   AnamnesisControlId, AnamnesisData, AnamnesisMemoryFilter, AnamnesisMemoryItem,
   AnamnesisOverview, AnamnesisOverviewCostBucket, AnamnesisSkillFilter, AnamnesisSkillItem, AnamnesisTabId,
@@ -12,7 +11,7 @@ import type {
 import {palette} from '../appearance/theme.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
-import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
+import {clipLine, displayWidth as stringWidth, safeText, wrapCells} from '../terminal/text.js';
 import {CARD_HEIGHT, roundedCard, roundedGroupCard, type GroupCardRow} from './card-frame.js';
 import type {Seg} from './settings-layout.js';
 
@@ -149,10 +148,6 @@ export function visibleSkills(data: AnamnesisData, filter: AnamnesisSkillFilter)
     return data.skills.filter(item => allowed.has(item.id) || allowed.has(item.name.toLowerCase()));
   }
   return data.skills;
-}
-
-function wrapText(text: string, room: number): string[] {
-  return wrapAnsi(safeText(text), Math.max(1, room), {hard: true, trim: false}).split('\n');
 }
 
 function tabLabel(id: AnamnesisTabId, data: AnamnesisData): string {
@@ -302,14 +297,14 @@ function detailRows(data: AnamnesisData, open: AnamnesisOpenItem, columns: numbe
     const head = label + ':', headWidth = stringWidth(head) + 1;
     const style = tone === 'muted' ? {color: palette.muted} : {color: palette.fg, bold: true};
     if (headWidth > Math.floor(columns / 2)) {
-      return [[{text: head, color: palette.panelLabel}], ...wrapText(value, columns - 2).map(line => [{text: '  ' + line, ...style}])];
+      return [[{text: head, color: palette.panelLabel}], ...wrapCells(value, columns - 2).map(line => [{text: '  ' + line, ...style}])];
     }
-    return wrapText(value, columns - headWidth).map((line, i) => i === 0
+    return wrapCells(value, columns - headWidth).map((line, i) => i === 0
       ? [{text: head, color: palette.panelLabel}, {text: ' ' + line, ...style}]
       : [{text: ' '.repeat(headWidth) + line, ...style}]);
   };
   const bodyLines = (text: string): Seg[][] => text.split(/\r?\n/).flatMap(line =>
-    line.trim() ? wrapText(line, columns).map(part => [{text: part, color: palette.fg}]) : [[{text: ' ', color: palette.fg}]]);
+    line.trim() ? wrapCells(line, columns).map(part => [{text: part, color: palette.fg}]) : [[{text: ' ', color: palette.fg}]]);
 
   if (open.kind === 'memory') {
     const item = data.memories.find(entry => entry.id === open.id);
@@ -583,7 +578,7 @@ export function anamnesisLayout(input: {
       const empty = activeFilterLabel
         ? 'No matching items in this filter. Press Esc or click Clear filter to show all.'
         : tab === 'memory' ? EMPTY_MEMORY_TEXT : EMPTY_SKILLS_TEXT;
-      for (const line of wrapText(empty, columns).slice(0, listHeight)) {
+      for (const line of wrapCells(empty, columns).slice(0, listHeight)) {
         rows.push([padSeg(), {text: line, color: palette.muted, italic: true}]);
       }
       nextScroll[tab] = 0;

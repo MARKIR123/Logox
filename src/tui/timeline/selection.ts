@@ -1,4 +1,4 @@
-import {displayWidth as stringWidth} from '../terminal/text.js';
+import {displayWidth as stringWidth, segmenter as graphemes} from '../terminal/text.js';
 import {type Row, type SelectionRange} from './viewport.js';
 
 export interface ContentCell {readonly column: number; readonly width: number; readonly key: string; readonly offset: number}
@@ -11,7 +11,6 @@ export interface ContentPoint {
   readonly rowIndex?: number;
 }
 export interface ContentSelection {readonly anchor: ContentPoint; readonly focus: ContentPoint}
-const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 const cellsCache = new WeakMap<Row, readonly ContentCell[]>();
 
 export function railColumns(row: Row): number {return row.gutterCols > 0 ? 2 : 0;}
