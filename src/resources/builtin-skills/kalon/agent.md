@@ -1,17 +1,21 @@
 ---
 name: kalon-skills-signpost
-description: Kalon aesthetic, visual styling, and narrative skill taxonomy
+description: Kalon frontend design, design styles, motion, icons and copy taxonomy
 categories:
-  styling: Visual UI design languages, elevation hierarchy, and motion physics
-  color: Specialized palettes, theme tokens, and accessible contrast standards
+  craft: Design direction, visual hierarchy audits, palettes and contrast, typography systems
+  styles: Design style specifications (Swiss minimal, flat, Material 3, glassmorphism, neo-brutalism) with tokens
+  motion: Motion principles on the project's stack, durations and easing, micro-interactions
+  icons: Icon systems and icon libraries (Lucide, Heroicons, Phosphor, Tabler, Material Symbols, Iconify)
   literature: Narrative storytelling, tone consistency, and copy polish
 ---
 
 # Kalon Skill Taxonomy & Evolution Guidelines
 
 ## 1. Domain Boundaries
-- `styling/`: UI design systems, styling paradigms (flat design, Material design, minimalism), elevation hierarchy, and visual transitions.
-- `color/`: Harmonic palettes, semantic token systems, Morandi hues, dark mode contrasts, and WCAG accessibility standards.
+- `craft/`: Design briefs and direction, hierarchy audits, colour palettes and contrast, typography.
+- `styles/`: One skill per design style: where it fits, defining traits, a token snippet, do and do not.
+- `motion/`: What moves and why, durations and easing, reduced motion, control feedback.
+- `icons/`: Icon sizing, colour and accessibility; choosing and wiring icon libraries.
 - `literature/`: Narrative voice, copywriting rhythm, technical documentation polishing, and conversational warmth.
 
 ## 2. Dynamic Discovery

@@ -13,7 +13,7 @@
 | Change how a category lists its skills in the prompt (count, order, cut) | `manager.ts:categoryListing()` | `manager.ts:usageRanks()`, `manager.ts:Resources.usage`, `skill-usage.ts:SkillUsage.entriesFor()` |
 | Change guideline discovery, size limits or ordering | `manager.ts:Resources.reload()` | `maxBytes` and `ancestors()` in `manager.ts` |
 | Change category descriptions shown to an actor | `builtin-skills/<actor>/agent.md` frontmatter `categories:` | `manager.ts:Resources.categoriesFor()` |
-| Change first-run seeding or shipped-skill refresh | `manager.ts:ensureUserSkillsSeeded()` | `skill-defaults.ts:previousBrowserSkills` |
+| Change first-run seeding or shipped-skill refresh | `manager.ts:ensureUserSkillsSeeded()` | `skill-defaults.ts:previousBrowserSkills`, `skill-defaults.ts:retiredBuiltinSkills` |
 | Change `/reload` behavior or its report | `reload.ts:reloadResources()` | `/reload` branch in `src/app/submit.ts` |
 | Add or expand a custom slash command | `manager.ts:Resources.expand()` | `.logox/commands/*.md`, `src/commands.ts:commandCatalog` (built-in names are reserved) |
 | Change how skill use is counted (what counts, where it is stored, active days) | `skill-usage.ts:SkillUsage` | `manager.ts:Resources.skillAt()`, the `Read` branch of `src/tools/index.ts:Tools.execute()` (`onSkillRead`), wiring in `src/project-host.ts` |
@@ -26,7 +26,7 @@
 1. Pick the tier by path: `builtin-skills/<actor>/<name>.md` is a core principle (always listed with its path), `builtin-skills/<actor>/<category>/<name>.md` is a domain SOP (collapsed to its category), `builtin-skills/public/` is visible to every actor. `<actor>` is `logox`, `techne`, `kalon` or `aletheia`.
 2. Write frontmatter with `name` and `description`; optional `actors: [...]` overrides path-based visibility. Follow the 4-section SOP shape in `builtin-skills/public/skill-internalization.md`.
 3. For a new category directory, add `<category>: <one-line English description>` to the `categories:` frontmatter of `builtin-skills/<actor>/agent.md`, and add the file to the tree listed in `builtin-skills/agent.md`. Without a description the prompt falls back to a generic one.
-4. Existing users only receive missing files: seeding never overwrites an edited file. Refreshing an old shipped default needs its previous SHA-256 in `skill-defaults.ts:previousBrowserSkills`.
+4. Existing users only receive missing files: seeding never overwrites an edited file. Refreshing an old shipped default needs its previous SHA-256 in `skill-defaults.ts:previousBrowserSkills`; removing a shipped skill lists its old SHA-256s in `skill-defaults.ts:retiredBuiltinSkills`, which deletes only unmodified user copies.
 - Tests: `tests/hierarchical-skills.test.ts`
 
 ### Add a guideline source or skill root

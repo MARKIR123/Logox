@@ -2,15 +2,15 @@
 name: aletheia-skills-signpost
 description: Aletheia reconnaissance, academic rigor, codebase inspection, and audit taxonomy
 categories:
-  academic: Citation verification, literature review, and formal paper structure
-  inspection: Deep codebase topology audits and deterministic visual QA
+  academic: Citation verification and literature review
+  inspection: Verification with graded evidence, code review, test adequacy, reproduction harnesses, codebase audits, visual QA
 ---
 
 # Aletheia Skill Taxonomy & Evolution Guidelines
 
 ## 1. Domain Boundaries
-- `academic/`: Primary source verification, systematic literature synthesis, formal citation checking, and claim attribution.
-- `inspection/`: Codebase architecture audits, technical debt mapping, dependency tracing, and deterministic visual regression QA.
+- `academic/`: Primary source verification, systematic literature synthesis, citation checking, and claim attribution.
+- `inspection/`: Verifying claims with evidence, reviewing diffs, judging tests by mutation, building reproduction harnesses, codebase audits, and visual QA.
 
 ## 2. Dynamic Discovery
 Specialized reconnaissance SOPs reside in categorized subdirectories. Inspect domain contents on-demand via `Glob("skills/aletheia/<category>/*.md")` and `Read` the required SOP directly.

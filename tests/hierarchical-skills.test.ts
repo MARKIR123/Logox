@@ -16,26 +16,28 @@ test('Hierarchical Skills: loads built-in skills and assigns actor visibility by
     // Logox workflow SOPs
     assert.ok(skillNames.includes('feature-assembly'));
     assert.ok(skillNames.includes('bugfix-rootcause'));
+    assert.ok(skillNames.includes('task-decomposition-and-dispatch'));
     assert.ok(skillNames.includes('codebase-refactor'));
     assert.ok(skillNames.includes('deep-research'));
 
-    // Kalon design & literature SOPs
-    assert.ok(skillNames.includes('morandi-palette'));
-    assert.ok(skillNames.includes('semantic-palette'));
-    assert.ok(skillNames.includes('material-design'));
-    assert.ok(skillNames.includes('flat-design'));
-    assert.ok(skillNames.includes('text-polishing'));
+    // Kalon craft, styles, motion, icons & literature SOPs
+    for (const name of ['design-brief-and-direction', 'visual-hierarchy-audit', 'palette-construction', 'typography-system',
+      'swiss-minimal', 'flat', 'material-3', 'glassmorphism', 'neo-brutalism', 'motion-principles', 'micro-interactions',
+      'icon-system', 'icon-libraries', 'text-polishing']) assert.ok(skillNames.includes(name), name);
+    for (const retired of ['morandi-palette', 'semantic-palette', 'material-design', 'flat-design', 'paper-writing']) assert.ok(!skillNames.includes(retired), retired);
 
     // Techne engineering SOPs
     assert.ok(skillNames.includes('tdd-workflow'));
+    assert.ok(skillNames.includes('root-cause-debugging'));
+    assert.ok(skillNames.includes('safe-refactoring'));
     assert.ok(skillNames.includes('defensive-coding'));
     assert.ok(skillNames.includes('single-writer'));
     assert.ok(skillNames.includes('state-machine'));
 
     // Aletheia audit & academic SOPs
     assert.ok(skillNames.includes('literature-review'));
-    assert.ok(skillNames.includes('paper-writing'));
     assert.ok(skillNames.includes('repo-audit'));
+    for (const name of ['verification-and-evidence', 'code-review-checklist', 'test-adequacy-review', 'reproduction-harness']) assert.ok(skillNames.includes(name), name);
     assert.ok(skillNames.includes('visual-qa'));
 
     // Public SOPs
@@ -45,19 +47,18 @@ test('Hierarchical Skills: loads built-in skills and assigns actor visibility by
     // Check level classification
     const designPrinciples = snapshot.skills.find(s => s.name === 'design-principles');
     assert.equal(designPrinciples?.level, 'core');
-    const flatDesign = snapshot.skills.find(s => s.name === 'flat-design');
-    assert.equal(flatDesign?.level, 'domain');
-    assert.equal(flatDesign?.category, 'styling');
+    const flat = snapshot.skills.find(s => s.name === 'flat');
+    assert.equal(flat?.level, 'domain');
+    assert.equal(flat?.category, 'styles');
 
     // Check categories parsed from agent.md
-    assert.ok(snapshot.categories.some(c => c.actor === 'kalon' && c.category === 'styling'));
-    assert.ok(snapshot.categories.some(c => c.actor === 'kalon' && c.category === 'color'));
+    for (const category of ['craft', 'styles', 'motion', 'icons']) assert.ok(snapshot.categories.some(c => c.actor === 'kalon' && c.category === category), category);
     assert.ok(snapshot.categories.some(c => c.actor === 'techne' && c.category === 'engineering'));
     assert.ok(snapshot.categories.some(c => c.actor === 'aletheia' && c.category === 'inspection'));
 
     // Check visibility filtering
     const kalonSkills = resources.skillsFor({actorId: 'kalon'}).map(s => s.name);
-    assert.ok(kalonSkills.includes('morandi-palette'));
+    assert.ok(kalonSkills.includes('palette-construction'));
     assert.ok(kalonSkills.includes('browser-screenshot')); // public is visible to all
     assert.ok(!kalonSkills.includes('tdd-workflow')); // Techne-only skill is not listed; Kalon can still Read its file
 
@@ -68,15 +69,15 @@ test('Hierarchical Skills: loads built-in skills and assigns actor visibility by
     assert.ok(kalonPrompt.includes('browser-screenshot'));
     assert.ok(kalonPrompt.includes('skill-internalization'));
     assert.ok(kalonPrompt.includes('### Domain Repositories'));
-    assert.ok(kalonPrompt.includes('styling/: Visual UI design languages'));
-    assert.ok(kalonPrompt.includes('color/: Specialized palettes'));
+    assert.ok(kalonPrompt.includes('styles/: Design style specifications'));
+    assert.ok(kalonPrompt.includes('icons/: Icon systems'));
     assert.ok(kalonPrompt.includes('literature/: Narrative storytelling'));
     assert.ok(kalonPrompt.includes('Skill tool'));
     assert.ok(!kalonPrompt.includes('Glob and Read'));
     // Crucial: Domain SOP file paths MUST NOT be flattened into the system prompt (categories list skill names only)!
-    assert.ok(!kalonPrompt.includes('flat-design.md'));
-    assert.ok(!kalonPrompt.includes('morandi-palette.md'));
-    assert.ok(!kalonPrompt.includes('material-design.md'));
+    assert.ok(!kalonPrompt.includes('glassmorphism.md'));
+    assert.ok(!kalonPrompt.includes('palette-construction.md'));
+    assert.ok(!kalonPrompt.includes('icon-libraries.md'));
   } finally {
     await rm(root, {recursive: true, force: true});
   }
@@ -85,21 +86,21 @@ test('Hierarchical Skills: loads built-in skills and assigns actor visibility by
 test('Hierarchical Skills: project-level skill overrides built-in skill with same name', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-override-'));
   try {
-    const customKalonDir = join(root, '.logox', 'skills', 'kalon', 'color');
+    const customKalonDir = join(root, '.logox', 'skills', 'kalon', 'craft');
     await mkdir(customKalonDir, {recursive: true});
     await writeFile(
-      join(customKalonDir, 'morandi-palette.md'),
-      '---\nname: morandi-palette\ndescription: Custom project Morandi palette\n---\n# Project Morandi Guidelines',
+      join(customKalonDir, 'palette-construction.md'),
+      '---\nname: palette-construction\ndescription: Custom project palette\n---\n# Project Palette Guidelines',
       'utf8',
     );
 
     const resources = new Resources(root, {home: root, boundary: root});
     const snapshot = await resources.reload();
 
-    const morandi = snapshot.skills.find(s => s.name === 'morandi-palette')!;
-    assert.ok(morandi);
-    assert.equal(morandi.description, 'Custom project Morandi palette');
-    assert.ok(morandi.path.includes(join('.logox', 'skills', 'kalon', 'color')));
+    const palette = snapshot.skills.find(s => s.name === 'palette-construction')!;
+    assert.ok(palette);
+    assert.equal(palette.description, 'Custom project palette');
+    assert.ok(palette.path.includes(join('.logox', 'skills', 'kalon', 'craft')));
   } finally {
     await rm(root, {recursive: true, force: true});
   }
@@ -121,6 +122,26 @@ test('Only unchanged shipped browser skills are refreshed during seeding', async
     await writeFile(target, original + '\nUser-specific workflow.\n');
     await ensureUserSkillsSeeded(user, builtin);
     assert.equal(await readFile(target, 'utf8'), original + '\nUser-specific workflow.\n');
+  } finally {await rm(root, {recursive: true, force: true});}
+});
+
+test('A retired shipped skill is removed from the user root only while unmodified', async () => {
+  const {retiredBuiltinSkills} = await import('../src/resources/skill-defaults.js');
+  const {createHash} = await import('node:crypto');
+  const root = await mkdtemp(join(tmpdir(), 'logox-skill-retire-'));
+  try {
+    const builtin = join(root, 'builtin'), user = join(root, 'home', 'skills');
+    await mkdir(builtin, {recursive: true});
+    await mkdir(join(user, 'kalon', 'color'), {recursive: true});
+    const rel = 'kalon/color/morandi-palette.md', shipped = 'shipped morandi\n', target = join(user, 'kalon', 'color', 'morandi-palette.md');
+    const hash = createHash('sha256').update(shipped).digest('hex');
+    (retiredBuiltinSkills as Record<string, string[]>)[rel] = [...(retiredBuiltinSkills[rel] ?? []), hash];
+    await writeFile(target, shipped.replace(/\n/g, '\r\n'));
+    await ensureUserSkillsSeeded(user, builtin);
+    assert.equal(existsSync(target), false, 'an unmodified seeded copy is removed');
+    await writeFile(target, shipped + 'My own notes.\n');
+    await ensureUserSkillsSeeded(user, builtin);
+    assert.equal(existsSync(target), true, 'an edited copy is the user\'s and stays');
   } finally {await rm(root, {recursive: true, force: true});}
 });
 

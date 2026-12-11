@@ -2,7 +2,7 @@
 name: logox-skills-signpost
 description: Director Logox orchestration, decomposition, and multi-agent coordination taxonomy
 categories:
-  workflows: End-to-end feature delivery, root-cause bug resolution, and architectural refactoring
+  workflows: Task decomposition and dispatch, feature assembly, team bug fixing, refactoring and research
 ---
 
 # Director Logox Skill Taxonomy & Evolution Guidelines
