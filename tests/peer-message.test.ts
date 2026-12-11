@@ -206,3 +206,20 @@ test('in the Director window an actor card right after a released report opens w
   assert.ok(body > 0 && card > body, text.join('\n'));
   assert.deepEqual(text.slice(body + 1, card), ['', cast.logox!.name], 'a blank row and Logox\'s name between the report and the card');
 });
+
+test('an open or hovered block is one tinted band: the rail cell, the text and the rest of the row, blank body rows included', async () => {
+  const {encodeRow} = await import('../src/tui/terminal/terminal-plane.js');
+  const {createBuilder} = await import('../src/tui/timeline/scene.js');
+  const {pushPeerMessage} = await import('../src/tui/timeline/peer-message.js');
+  const builder = createBuilder(60, null, cast);
+  pushPeerMessage(builder, {id: 'band', from: 'kalon', tags: ['report'], summary: 'Fish', body: 'First paragraph.\n\nSecond paragraph.', expanded: true});
+  const tint = builder.rows[0]!.hoverBg!;
+  const [r, g, b] = [1, 3, 5].map(at => parseInt(tint.slice(at, at + 2), 16));
+  const sgr = `48;2;${r};${g};${b}m`;
+  for (const row of builder.rows) {
+    const out = encodeRow(row, 0, null, 60);
+    assert.ok(out.includes(sgr), 'tinted: ' + JSON.stringify(row.text));
+    const visible = out.replace(/\x1b\[[0-9;]*m/g, '');
+    assert.equal(visible.length, 60, 'the band fills the row: ' + JSON.stringify(row.text));
+  }
+});

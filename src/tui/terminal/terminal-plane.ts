@@ -123,9 +123,14 @@ export function encodeRow(raw: Row, index: number, selection: SelectionRange | n
   if (cacheable) {const known = encoded.get(raw); if (known?.width === width && known.revision === themeRevision()) return known.text;}
   const row = raw as SceneRow;
   const fillBg = canvasBg();
-  const rail = row.gutterCols > 0 ? styled(railCell(row, railFocus), undefined, fillBg) : '';
-  const body = presentedSegments(row, index, selection, isHovered).map(segment => styled(segment, palette.fg, row.bg ?? fillBg)).join('');
-  const result = clipEncoded(rail + body + reset, width);
+  // A folding chat block (`hoverBg`) is one tinted band while hovered or open: the rail cell and the rest of the row take the tint too, blank rows included.
+  const band = row.hoverBg ? (isHovered ? row.hoverBg : row.bg) : undefined;
+  const rail = row.gutterCols > 0 ? styled(railCell(row, railFocus), undefined, band ?? fillBg) : '';
+  const segments = presentedSegments(row, index, selection, isHovered);
+  const body = segments.map(segment => styled(segment, palette.fg, band ?? row.bg ?? fillBg)).join('');
+  const used = Math.max(0, row.gutterCols) + segments.reduce((sum, segment) => sum + stringWidth(segment.text), 0);
+  const fill = band && Number.isFinite(width) && width > used ? styled({text: ' '.repeat(width - used)}, palette.fg, band) : '';
+  const result = clipEncoded(rail + body + fill + reset, width);
   if (cacheable) encoded.set(raw, {revision: themeRevision(), width, text: result});
   return result;
 }
