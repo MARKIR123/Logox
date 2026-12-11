@@ -19,7 +19,7 @@ test('collaboration envelope formatting pins the model input and display report 
   assert.equal(formatPeerEnvelope({kind: 'interrupt', from: 'kalon'}, 'Stop.'), '[Interrupt from kalon]\nStop.');
   assert.equal(formatQuestionEnvelope('techne', 'Warm or cold?'),
     '[Question for you. Answer with SendMessage type "reply" to techne once you can, and before you finish.]\nWarm or cold?');
-  assert.equal(formatReportEnvelope({from: 'kalon', title: 'Art]\r\n ready', supplements: 2, body: 'Done.'}), '[Report from kalon · +2 · Art  ready]\nDone.');
+  assert.equal(formatReportEnvelope({from: 'kalon', title: 'Art]\r\n ready', supplements: 2, body: 'Done.'}), '[Report from kalon · +2 · Art ready]\nDone.');
   assert.equal(formatReportEnvelope({from: 'kalon', title: '', supplements: 0, body: ''}), '[Report from kalon]\n');
   assert.equal(formatEventHeader({id: 'e1', kind: 'help', source: 'techne', sourceActivityId: 'a1', rootActivityId: 'r1'}),
     '[Event e1; help; source techne; activity a1; root r1]');
@@ -49,10 +49,10 @@ test('formatted peer, question, report and event data round-trip', () => {
   assert.deepEqual(parseTeamEnvelope(event2), {from: 'kalon', title: 'Report label', body});
 });
 
-test('envelope readers keep the existing transcript, mailbox, and wake boundaries', () => {
+test('envelope readers share one grammar: the team feed reads a broadcast heading like a message one', () => {
   const broadcast = formatPeerEnvelope({kind: 'broadcast', from: 'techne', summary: 'Heads up'}, 'Later.');
   assert.equal(peerEnvelopeSummary(broadcast), 'Heads up');
-  assert.equal(parseTeamEnvelope(broadcast).body, broadcast);
+  assert.deepEqual(parseTeamEnvelope(broadcast), {from: 'techne', title: 'Heads up', body: 'Later.'});
   assert.equal(parseInformEnvelope('[Message from techne] Same-line body').body, 'Same-line body');
   assert.equal(parsePeerEnvelope('[Message from techne] Same-line body').from, undefined);
   const bareEvent = '[Event no source]';

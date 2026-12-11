@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import type {AutomaSwarm} from '../src/runtime/contracts.js';
-import {parseTeamEnvelope} from '../src/runtime/envelope.js';
+import {formatPeerEnvelope, formatQuestionEnvelope, parsePeerEnvelope, parseTeamEnvelope, parseWakeEnvelope} from '../src/runtime/envelope.js';
 import {involves, TeamStream, teamEvents, teamMembers, type TeamEvent} from '../src/runtime/team-events.js';
 
 const base = {sessionId: 's', stage: '', detail: ''};
@@ -75,6 +75,20 @@ test('settled work reports to whoever dispatched it, with the status words and t
   assert.deepEqual([kal.status, kal.at, kal.ref, kal.text], ['done', at(150), 'kal', 'SVG drawn'], 'a settled activity reports at its finish time');
   assert.equal(reports.find(event => event.from === 'techne')!.status, 'failed');
   assert.equal(reports.find(event => event.from === 'aletheia')!.status, 'interrupted');
+});
+
+test('one envelope grammar: every reader takes what the writers write, broadcasts included, and a summary cannot close its heading early', () => {
+  const asked = formatQuestionEnvelope('techne', 'Warm or cold?');
+  const broadcast = formatPeerEnvelope({kind: 'broadcast', from: 'Techne', summary: 'API [v2] moved'}, asked);
+  assert.equal(broadcast.split(String.fromCharCode(10))[0], '[Broadcast from Techne · API [v2 moved]');
+  assert.deepEqual(parseTeamEnvelope(broadcast), {from: 'techne', title: 'API [v2 moved', body: 'Warm or cold?'});
+  const peer = parsePeerEnvelope(broadcast);
+  assert.ok(peer.broadcast && peer.ask && peer.summary === 'API [v2 moved' && peer.body === 'Warm or cold?');
+  assert.ok(parseWakeEnvelope(broadcast).ask);
+  // Only the form the writer produces is a question heading.
+  const lf = String.fromCharCode(10);
+  assert.equal(parseWakeEnvelope('[Message from Techne]' + lf + 'We discussed [Question for you] earlier.').ask, false);
+  assert.equal(parseTeamEnvelope('[Question for you]' + lf + 'Body').body, '[Question for you]' + lf + 'Body');
 });
 
 test('envelopes and status lines never reach the text, and what the person typed is kept whole in the detail', () => {

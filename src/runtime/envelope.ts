@@ -4,10 +4,15 @@ const PEER_START = /^\[(Message|Broadcast|Interrupt|Report) from /i;
 const EVENT_START = '[Event ';
 const QUESTION_START = '[Question for you';
 
+/** A heading field is one line without `]`, so every heading closes at its own bracket. */
+function headingField(text: string | undefined): string {
+  return (text ?? '').replace(/[\]\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
 /** [Message|Broadcast|Interrupt from <sender>[ · <summary>]] followed by LF and the verbatim body. */
 export function formatPeerEnvelope(input: {kind: PeerKind; from: string; summary?: string | undefined}, body: string): string {
-  const {kind, from, summary} = input;
-  return '[' + peerLabels[kind] + ' from ' + from + (summary ? ' · ' + summary : '') + ']\n' + body;
+  const summary = headingField(input.summary);
+  return '[' + peerLabels[input.kind] + ' from ' + input.from + (summary ? ' · ' + summary : '') + ']\n' + body;
 }
 
 /** The optional [Question for you. …] instruction line preceding the body of an ask. */
@@ -17,7 +22,7 @@ export function formatQuestionEnvelope(from: string, body: string): string {
 
 /** [Report from <sender>[ · +N][ · <title>]] followed by LF and the verbatim report. */
 export function formatReportEnvelope(input: {from: string; title: string; supplements: number; body: string}): string {
-  const title = input.title.replace(/[\]\r\n]+/g, ' ').trim();
+  const title = headingField(input.title);
   return '[Report from ' + input.from + (input.supplements ? ' · +' + input.supplements : '') + (title ? ' · ' + title : '') + ']\n' + input.body;
 }
 
@@ -42,11 +47,11 @@ function peerStart(text: string, ignoreCase = false) {
   return ignoreCase || match[0] === '[' + peerLabels[kind] + ' from ' ? {kind, end: match[0].length} : undefined;
 }
 
-function peerHeader(text: string, flexibleSeparator = false) {
+function peerHeader(text: string) {
   const prefix = peerStart(text);
   if (!prefix) return undefined;
   const fields = /^([^\]·]+?)(?:(\s·\s)([^\]]*))?\]/u.exec(text.slice(prefix.end));
-  if (!fields || !flexibleSeparator && fields[2] !== undefined && fields[2] !== ' · ') return undefined;
+  if (!fields || fields[2] !== undefined && fields[2] !== ' · ') return undefined;
   return {kind: prefix.kind, end: prefix.end + fields[0].length, from: fields[1]!.trim().toLowerCase(), summary: fields[3]};
 }
 
@@ -95,10 +100,11 @@ export function stripEventHeader(text: string): string {
   return frame ? afterHeadingLine(text, frame.end) ?? text : text;
 }
 
+/** The `[Question for you. …]` line `formatQuestionEnvelope()` writes; every reader recognizes exactly this form. */
 function questionHeading(text: string) {
-  if (!text.startsWith(QUESTION_START)) return undefined;
+  if (!text.startsWith(QUESTION_START + '.')) return undefined;
   const fields = /^[^\]\n]*\]/u.exec(text.slice(QUESTION_START.length));
-  return fields ? {end: QUESTION_START.length + fields[0].length, dotted: fields[0].startsWith('.')} : undefined;
+  return fields ? {end: QUESTION_START.length + fields[0].length} : undefined;
 }
 
 export interface PeerEnvelope {
@@ -112,7 +118,7 @@ export interface PeerEnvelope {
   readonly body: string;
 }
 
-/** The transcript accepts whole peer and report headings, and one dotted question line. */
+/** The transcript accepts whole peer and report headings, and one question line. */
 export function parsePeerEnvelope(text: string): PeerEnvelope {
   let rest = stripEventHeader(text.trimStart());
   const candidate = peerHeader(rest);
@@ -120,7 +126,7 @@ export function parsePeerEnvelope(text: string): PeerEnvelope {
   const header = afterPeer === undefined ? undefined : candidate;
   rest = afterPeer ?? rest;
   const question = questionHeading(rest);
-  const afterQuestion = question?.dotted ? afterHeadingLine(rest, question.end) : undefined;
+  const afterQuestion = question ? afterHeadingLine(rest, question.end) : undefined;
   rest = afterQuestion ?? rest;
   const report = header?.kind === 'report';
   const plus = report ? /^\+(\d+)(?: · |$)/u.exec(header.summary ?? '') : null;
@@ -132,15 +138,15 @@ export function parsePeerEnvelope(text: string): PeerEnvelope {
   };
 }
 
-/** The team feed reads Message and Interrupt lines. A help event without a peer heading can start with a title. */
+/** The team feed reads Message, Broadcast and Interrupt lines. A help event without a peer heading can start with a title. */
 export function parseTeamEnvelope(text: string): {from?: string; title?: string; body: string} {
   const lines = text.split('\n');
   const event = parseEventHeader(lines[0] ?? '');
   if (event) lines.shift();
   let from = event?.source.toLowerCase(), title: string | undefined;
   const line = lines[0] ?? '';
-  const header = peerHeader(line, true);
-  const hasPeer = (header?.kind === 'message' || header?.kind === 'interrupt') && !line.slice(header.end).trim();
+  const header = peerHeader(line);
+  const hasPeer = header !== undefined && header.kind !== 'report' && !line.slice(header.end).trim();
   if (hasPeer) {lines.shift(); from = header.from; title = header.summary?.trim() || undefined;}
   while (lines.length) {
     const first = lines[0]!.trim(), question = questionHeading(first);
@@ -151,11 +157,11 @@ export function parseTeamEnvelope(text: string): {from?: string; title?: string;
   return {...(from ? {from} : {}), ...(title ? {title} : {}), body: lines.join('\n').trim()};
 }
 
-/** A wake uses the team feed's projection and treats any question marker in the event as an ask. */
+/** A wake uses the team feed's projection; a question line anywhere in the event makes it an ask. */
 export function parseWakeEnvelope(text: string): PeerEnvelope {
   const {from, title, body} = parseTeamEnvelope(text);
   return {...(from ? {from} : {}), ...(title ? {summary: title} : {}), broadcast: false, interrupt: false,
-    report: false, supplements: 0, ask: text.includes(QUESTION_START), body};
+    report: false, supplements: 0, ask: text.split('\n').some(line => questionHeading(line.trim()) !== undefined), body};
 }
 
 /** A passive inform's heading can share its line with the body. Reports are handled separately. */
