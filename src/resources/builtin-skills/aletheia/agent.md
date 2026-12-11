@@ -3,7 +3,7 @@ name: aletheia-skills-signpost
 description: Aletheia reconnaissance, academic rigor, codebase inspection, and audit taxonomy
 categories:
   academic: Citation verification and literature review
-  inspection: Verification with graded evidence, code review, test adequacy, reproduction harnesses, codebase audits, visual QA
+  inspection: Verification with graded evidence, code review, test adequacy, reproduction harnesses, codebase recon, security review, visual QA
 ---
 
 # Aletheia Skill Taxonomy & Evolution Guidelines

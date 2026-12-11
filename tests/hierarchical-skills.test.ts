@@ -30,13 +30,16 @@ test('Hierarchical Skills: loads built-in skills and assigns actor visibility by
     assert.ok(skillNames.includes('tdd-workflow'));
     assert.ok(skillNames.includes('root-cause-debugging'));
     assert.ok(skillNames.includes('safe-refactoring'));
-    assert.ok(skillNames.includes('defensive-coding'));
+    for (const name of ['change-impact-analysis', 'resource-lifecycle', 'dependency-and-build-triage', 'performance-investigation']) assert.ok(skillNames.includes(name), name);
     assert.ok(skillNames.includes('single-writer'));
     assert.ok(skillNames.includes('state-machine'));
 
     // Aletheia audit & academic SOPs
     assert.ok(skillNames.includes('literature-review'));
-    assert.ok(skillNames.includes('repo-audit'));
+    for (const name of ['codebase-recon', 'security-review', 'integration-and-handoff-review']) assert.ok(skillNames.includes(name), name);
+    for (const name of ['bento-grid', 'editorial', 'dark-dashboard', 'muted-japanese', 'retro-pixel', 'terminal-aesthetic', 'design-tokens',
+      'responsive-layout-and-states', 'tui-layout-craft', 'transitions-and-choreography', 'loading-and-skeletons', 'motion-libraries']) assert.ok(skillNames.includes(name), name);
+    for (const retired of ['defensive-coding', 'repo-audit']) assert.ok(!skillNames.includes(retired), retired);
     for (const name of ['verification-and-evidence', 'code-review-checklist', 'test-adequacy-review', 'reproduction-harness']) assert.ok(skillNames.includes(name), name);
     assert.ok(skillNames.includes('visual-qa'));
 

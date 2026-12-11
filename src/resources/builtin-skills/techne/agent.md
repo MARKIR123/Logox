@@ -2,7 +2,7 @@
 name: techne-skills-signpost
 description: Techne engineering standards, architectural patterns, and execution taxonomy
 categories:
-  engineering: Root-cause debugging, test-driven development, safe refactoring, and defensive coding
+  engineering: Root-cause debugging, TDD, safe refactoring, change impact, resource lifecycle, build triage, performance
   patterns: Single-writer concurrency isolation and explicit state machine modeling
 ---
 

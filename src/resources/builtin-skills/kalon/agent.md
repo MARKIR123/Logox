@@ -2,9 +2,9 @@
 name: kalon-skills-signpost
 description: Kalon frontend design, design styles, motion, icons and copy taxonomy
 categories:
-  craft: Design direction, visual hierarchy audits, palettes and contrast, typography systems
-  styles: Design style specifications (Swiss minimal, flat, Material 3, glassmorphism, neo-brutalism) with tokens
-  motion: Motion principles on the project's stack, durations and easing, micro-interactions
+  craft: Design direction, hierarchy audits, palettes, typography, design tokens, responsive states, TUI layout
+  styles: Design style specifications with tokens (Swiss minimal, flat, Material 3, glassmorphism, neo-brutalism, bento, editorial, dark dashboard, muted Japanese, retro pixel, terminal)
+  motion: Motion principles on the project's stack, micro-interactions, transitions, loading, motion libraries
   icons: Icon systems and icon libraries (Lucide, Heroicons, Phosphor, Tabler, Material Symbols, Iconify)
   literature: Narrative storytelling, tone consistency, and copy polish
 ---
