@@ -2,6 +2,8 @@ import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
 import type {EnsembleActor, EnsembleData, EnsembleSkill, EnsembleTool} from '../../runtime/ensemble-view.js';
 import {palette} from '../appearance/theme.js';
+import {hoverStyle} from '../appearance/hover.js';
+import {foldMarkText, FOLD_MARK_COLS} from '../timeline/fold-mark.js';
 import {faintColor, mixHex} from '../appearance/colors.js';
 import {clipLine} from '../terminal/text.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
@@ -13,7 +15,8 @@ import {buildTree, folderIndex, foldStep, leafIndex, revealed, withOpen, type Ov
  * The /ensemble page is drawn and hit-tested from this one plan: `ensembleLayout` returns the styled rows and every region they were built from.
  * `stepEnsemble` is the one reducer keyboard, mouse and footer buttons all run.
  */
-export interface Seg {readonly text: string; readonly color: string; readonly bold?: boolean; readonly italic?: boolean; readonly bg?: string}
+/** `fold`: the segment is a fold mark (`timeline/fold-mark.ts`) of an open or folded row; its text is filled in by the layout (blank unless open, hovered or selected). */
+export interface Seg {readonly text: string; readonly color: string; readonly bold?: boolean; readonly italic?: boolean; readonly bg?: string; readonly fold?: 'open' | 'folded'}
 export type Route =
   | {readonly kind: 'main'}
   | {readonly kind: 'tools'}
@@ -208,7 +211,8 @@ function treeContent(actor: EnsembleActor, list: List, columns: number, pad: num
     const active = index === selected, flags = {hit: {kind: 'open', index} as EnsembleCommand, hover: true, ...(active ? {selected: true} : {})};
     const lead: Seg = {text: active ? '❯ ' : '  ', color: palette.accent, bold: active};
     if (row.kind === 'folder') {
-      lines.push({segs: [margin, lead, {text: clipLine(indent(row.depth) + (row.open ? '▾ ' : '▸ ') + row.label, columns - 2), color: active ? palette.accent : palette.fg, bold: active}, {text: ' · ' + row.count, color: palette.muted}], ...flags});
+      lines.push({segs: [margin, lead, {text: clipLine(indent(row.depth) + row.label, columns - 2 - FOLD_MARK_COLS), color: active ? palette.accent : palette.fg, bold: active}, {text: ' · ' + row.count, color: palette.muted},
+        {text: foldMarkText(row.open, false), color: palette.muted, fold: row.open ? 'open' : 'folded'}], ...flags});
       return;
     }
     const {item} = row, name = clipLine(indent(row.depth) + row.name, nameWidth), marks = item.marks;
@@ -358,7 +362,9 @@ export function ensembleLayout(input: LayoutInput): EnsemblePlan {
   content.lines.slice(scroll, scroll + viewHeight).forEach((line, offset) => {
     const rowY = bodyY + offset, hovered = line.hover === true && pointer !== null && pointer.y === rowY && !line.selected;
     let segs = line.segs;
-    if (hovered) segs = segs.map(seg => seg.color === palette.fg || seg.color === palette.muted ? {...seg, color: hoverColor, bold: true} : seg);
+    // The fold mark of a folder shows while the row is hovered or selected (the keyboard's hover); open folders always show it.
+    segs = segs.map(seg => seg.fold ? {...seg, text: foldMarkText(seg.fold === 'open', hovered || line.selected === true)} : seg);
+    if (hovered) segs = segs.map(seg => seg.color === palette.fg || seg.color === palette.muted ? {...seg, ...hoverStyle(true, hoverColor)} as Seg : seg);
     rows.push([...segs]);
     if (line.hit) hits.push({region: {y: rowY, x0: 0, x1: width}, command: line.hit.kind === 'open' ? {...line.hit} : line.hit});
   });

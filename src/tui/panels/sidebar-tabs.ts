@@ -9,6 +9,7 @@
  */
 import stringWidth from 'string-width';
 import {faintColor} from '../appearance/colors.js';
+import {hoverStyle} from '../appearance/hover.js';
 import {palette} from '../appearance/theme.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import {SIDEBAR_TAB_IDS, type SidebarTabId} from '../../commands/surfaces.js';
@@ -73,6 +74,8 @@ export interface TabHeaderOptions {
   readonly menuOpen?: boolean | undefined;
   /** Progress of the active plan; shown left of the toggle only while the Plan tab is not in `state.open`. */
   readonly planHint?: PlanHint | undefined;
+  /** The window colour a hovered control takes (the viewed actor's colour); default the theme accent. */
+  readonly windowColor?: string | undefined;
 }
 export type HeaderTarget =
   | {readonly kind: 'tab'; readonly id: SidebarTabId}
@@ -98,7 +101,8 @@ export const TOGGLE_SPAN = 3;
 
 /**
  * The header in `content` cells: the active tab shows its full title (` Team × ` or ` Team ` when sole), inactive tabs show only their icon (` ≡ `, `$`) and
- * expand inline to ` ≡ Plan × ` while hovered, `+` opens the tab menu, an optional muted `≡ 2/6` hint sits left of the toggle while a plan is active and the Plan
+ * never change width: each reserves a two-cell slot for its `×`, blank until the tab or the slot is hovered (a hover shifts nothing and tabs never fade: they are frequent
+ * controls). Without room for the slots only the active tab keeps one. `+` opens the tab menu, an optional muted `≡ 2/6` hint sits left of the toggle while a plan is active and the Plan
  * tab is closed, and the toggle `◨` is the last cell; row 1 draws a heavy accent rule under the active tab and a light rule elsewhere. `hover` is what the pointer
  * is over, `fade` the eased hover level 0..1 by `targetKey`, `focused` whether the sidebar has the keyboard and `focusLevel` the eased focus chrome 0..1.
  */
@@ -106,18 +110,19 @@ export function tabHeader(state: SidebarTabsState, content: number, hover?: Head
   // The rule is the header's focus chrome: the hairline grey at rest, the accent while the sidebar is the focused region (`focusLevel` 0..1); the active tab's
   // segment is heavy either way. Without a focus level the active segment is the accent.
   const ruleColor = (active: boolean): string => focusLevel === undefined ? (active ? palette.accent : palette.line) : lerpColor(palette.line, palette.accent, focusLevel);
-  const level = (target: HeaderTarget): number => fade ? fade(targetKey(target)) : sameTarget(hover, target) ? 1 : 0;
+  const windowColor = options?.windowColor ?? palette.accent;
+  // Tabs and their `×` switch instantly; only the showcase controls (`+`, the hint, the toggle) fade.
+  const level = (target: HeaderTarget): number => target.kind === 'tab' || target.kind === 'close' ? sameTarget(hover, target) ? 1 : 0 : fade ? fade(targetKey(target)) : sameTarget(hover, target) ? 1 : 0;
   const closable = state.open.length > 1;
   const addWidth = 3;
-  const isExpanded = (id: SidebarTabId): boolean => id !== state.active && (sameTarget(hover, {kind: 'tab', id}) || sameTarget(hover, {kind: 'close', id}));
+  const reveals = (id: SidebarTabId): boolean => sameTarget(hover, {kind: 'tab', id}) || sameTarget(hover, {kind: 'close', id});
   const hintText = options?.planHint && !state.open.includes('plan') ? ` ${tabIcon('plan')} ${options.planHint.done}/${options.planHint.total} ` : undefined;
   const hintWidth = hintText ? stringWidth(hintText) : 0;
 
-  let showClose: (id: SidebarTabId) => boolean = id => closable && (id === state.active || isExpanded(id));
+  let showClose: (id: SidebarTabId) => boolean = () => closable;
   let limit = Infinity;
   const labelFor = (id: SidebarTabId): string => {
     if (id === state.active) return fit(tabTitle(id), limit === Infinity ? 99 : limit);
-    if (isExpanded(id)) return tabIcon(id) + ' ' + fit(tabTitle(id), limit === Infinity ? 99 : Math.max(1, limit - 2));
     return tabIcon(id);
   };
   const tabWidth = (id: SidebarTabId): number => 2 + stringWidth(labelFor(id)) + (showClose(id) ? 2 : 0);
@@ -129,7 +134,7 @@ export function tabHeader(state: SidebarTabsState, content: number, hover?: Head
   if (total() > room) showClose = id => closable && id === state.active;
   if (total() > room) showClose = () => false;
   while (total() > room && limit > 3) {
-    const widest = Math.max(...state.open.map(id => id === state.active ? stringWidth(tabTitle(id)) : isExpanded(id) ? stringWidth(tabTitle(id)) + 2 : 1));
+    const widest = Math.max(...state.open.map(id => id === state.active ? stringWidth(tabTitle(id)) : 1));
     limit = limit === Infinity ? widest - 1 : limit - 1;
   }
   if (showHint && total() + hintWidth > baseRoom) showHint = false;
@@ -143,18 +148,20 @@ export function tabHeader(state: SidebarTabsState, content: number, hover?: Head
     const width = 2 + stringWidth(text) + (close ? 2 : 0);
     if (x + width > finalRoom && regions.length) break;
     const tabLevel = level({kind: 'tab', id}), closeLevel = level({kind: 'close', id});
-    const color = active ? palette.strong : lerpColor(palette.muted, palette.fg, tabLevel);
-    strip.push({text: ' ' + text, color, ...(active ? {bold: true} : tabLevel >= 0.5 ? {underline: true} : {})});
-    if (close) strip.push({text: ' ' + CLOSE_MARK, color: lerpColor(active ? palette.muted : faintColor(), palette.error, closeLevel), ...(closeLevel >= 0.5 ? {bold: true} : {})});
+    const shown = active || reveals(id);
+    strip.push({text: ' ' + text, ...(active ? {color: palette.strong, bold: true} : hoverStyle(tabLevel > 0, windowColor, {color: palette.muted}))});
+    // The slot is always two cells; its `×` shows on the active tab and while the tab or the slot is hovered. An unrevealed slot of an inactive tab clicks as the tab.
+    if (close) strip.push(shown ? {text: ' ' + CLOSE_MARK, ...hoverStyle(closeLevel > 0, windowColor, {color: active ? palette.muted : faintColor()})} : {text: '  ', color: palette.fg});
     strip.push({text: ' ', color: palette.fg});
-    regions.push({x0: x, x1: x + width - (close ? 3 : 0), target: {kind: 'tab', id}});
-    if (close) regions.push({x0: x + width - 3, x1: x + width, target: {kind: 'close', id}});
+    const closeRegion = close && shown;
+    regions.push({x0: x, x1: x + width - (closeRegion ? 3 : 0), target: {kind: 'tab', id}});
+    if (closeRegion) regions.push({x0: x + width - 3, x1: x + width, target: {kind: 'close', id}});
     rule.push({text: (active ? '━' : '─').repeat(width), color: ruleColor(active)});
     x += width;
   }
   if (x + addWidth <= finalRoom) {
     const over = options?.menuOpen ? 1 : level({kind: 'add'});
-    strip.push({text: ' ' + ADD_MARK + ' ', color: lerpColor(faintColor(), palette.accent, over), ...(over >= 0.5 ? {bold: true} : {})});
+    strip.push({text: ' ' + ADD_MARK + ' ', color: lerpColor(faintColor(), windowColor, over), ...(over >= 0.5 ? {bold: true} : {})});
     rule.push({text: '─'.repeat(addWidth), color: ruleColor(false)});
     regions.push({x0: x, x1: x + addWidth, target: {kind: 'add'}});
     x += addWidth;
@@ -165,11 +172,11 @@ export function tabHeader(state: SidebarTabsState, content: number, hover?: Head
   if (showHint && hintText) {
     const hintOver = level({kind: 'hint'});
     const hx0 = x + gap;
-    strip.push({text: hintText, color: lerpColor(palette.muted, palette.accent, hintOver), ...(hintOver >= 0.5 ? {bold: true} : {})});
+    strip.push({text: hintText, color: lerpColor(palette.muted, windowColor, hintOver), ...(hintOver >= 0.5 ? {bold: true} : {})});
     regions.push({x0: hx0, x1: hx0 + hintWidth, target: {kind: 'hint'}});
   }
   const toggleOver = level({kind: 'toggle'});
-  strip.push({text: ' ' + TOGGLE_ICON + ' ', color: lerpColor(lerpColor(faintColor(), palette.accent, focusLevel ?? (focused ? 1 : 0)), palette.accent, toggleOver), ...(toggleOver >= 0.5 ? {bold: true} : {})});
+  strip.push({text: ' ' + TOGGLE_ICON + ' ', color: lerpColor(lerpColor(faintColor(), palette.accent, focusLevel ?? (focused ? 1 : 0)), windowColor, toggleOver), ...(toggleOver >= 0.5 ? {bold: true} : {})});
   rule.push({text: '─'.repeat(Math.max(0, content - x)), color: ruleColor(false)});
   regions.push({x0: content - TOGGLE_SPAN, x1: content, target: {kind: 'toggle'}});
   return {strip, rule, regions};

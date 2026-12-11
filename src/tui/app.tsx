@@ -359,7 +359,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const teamStream = useMemo(() => new TeamStream(), []);
   const planSidebar = useTeamSidebar({board: plans, surfaces, revision: structureRev, sessionId, delegations: () => projectDelegations({snapshot, sessionId}),
     team: () => teamStream.get({snapshot, sessionId}), closes: () => directorCloses(snapshot, sessionId),
-    changes: () => fileChanges(snapshot.messages, sessionId), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus,
+    changes: () => fileChanges(snapshot.messages, sessionId), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus, windowColor: windowAccent(currentView, ownerColor(currentView, roles)),
     setFocus, flash});
   const paneWidth = planSidebar.timelineWidth;
   const welcomeLines = useMemo(() => welcome

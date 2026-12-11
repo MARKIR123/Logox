@@ -5,7 +5,7 @@
 import {clipEllipsis} from '../terminal/text.js';
 
 /** What a cell is coloured by: a palette role (`owner` takes the colour of the actor the cell names). */
-export type FlowTone = 'fg' | 'strong' | 'muted' | 'faint' | 'accent' | 'success' | 'warning' | 'error' | 'owner' | 'line';
+export type FlowTone = 'fg' | 'strong' | 'muted' | 'faint' | 'accent' | 'hover' | 'success' | 'warning' | 'error' | 'owner' | 'line';
 
 /** `text` cut to at most `width` cells; a cut ends with `…` and never splits a wide character. */
 export const fit = (text: string, width: number): string => clipEllipsis(text, width, {trimEnd: false});

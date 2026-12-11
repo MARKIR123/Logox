@@ -43,6 +43,8 @@ import {PLAY_STEP_MS, arrived, buildTeamLayout, currentAct, emptyTeamView, jumpT
 import {PULSE_MS} from './team-stage.js';
 
 export interface TeamSidebarInput {
+  /** The viewed window's colour (`windowAccent` of the current view): what a hovered header control, list row or stage control takes. Default the theme accent. */
+  windowColor?: string | undefined;
   board: Pick<PlanBoard, 'peek' | 'subscribe' | 'refresh'> & {readonly revision: number} | undefined;
   surfaces: CommandSurfaces | undefined;
   /** The store revision: the sidebar looks at the plan and the delegations again when it moves. */
@@ -81,7 +83,7 @@ const shallow = (a: readonly unknown[], b: readonly unknown[]) => a.length === b
 const signature = (graph: TaskGraph) => JSON.stringify([graph.planned, graph.plan.id, graph.plan.title, graph.plan.status, graph.plan.nodes, [...graph.delegationOf], [...graph.synthetic]]);
 
 export function useTeamSidebar(input: TeamSidebarInput) {
-  const {motion = true, board, surfaces, revision, sessionId, delegations, team, columns, width, roles, themeVersion, welcome, focus, setFocus, flash} = input;
+  const {windowColor = palette.accent, motion = true, board, surfaces, revision, sessionId, delegations, team, columns, width, roles, themeVersion, welcome, focus, setFocus, flash} = input;
   const subscribe = useMemo(() => board ? (listener: () => void) => board.subscribe(listener) : noSubscription, [board]);
   const boardRevision = useSyncExternalStore(subscribe, () => board?.revision ?? 0);
   const wide = columns >= DOCK_MIN_COLUMNS;
@@ -454,7 +456,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       setPageView({...viewsRef.current[id], hovered: undefined, hoveredHead: undefined});
   };
   const clearHovers = () => {if (headerHoverRef.current) setHeaderHover(undefined); if (edgeHover) setEdgeHover(false); clearTeamHover(); clearPageHover();};
-  const currentHeader = () => tabHeader(tabsRef.current, content, headerHoverRef.current, undefined, undefined, undefined, {menuOpen: tabMenuRef.current !== undefined, planHint: planHintRef.current});
+  const currentHeader = () => tabHeader(tabsRef.current, content, headerHoverRef.current, undefined, undefined, undefined, {menuOpen: tabMenuRef.current !== undefined, planHint: planHintRef.current, windowColor});
   /** Routes one mouse event; true when the sidebar took it. `busy` is a timeline or composer gesture in progress. */
   const handleMouse = (event: SgrMouseEvent, busy: boolean): boolean => {
     if (!panelVisible) {
@@ -576,27 +578,27 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       // Closed: only the gutter column, blank except the toggle icon on its first row; `lines` is what an overlay would show (nothing).
       if (welcome || overlay) return undefined;
       const level = fades.level('toggle'), blank: SideSegment[] = [{text: ' '.repeat(TOGGLE_GUTTER), color: palette.fg}];
-      const icon: SideSegment[] = [{text: ' ', color: palette.fg}, {text: TOGGLE_ICON, color: lerpColor(faintColor(), palette.accent, level), ...(level >= 0.5 ? {bold: true} : {})}];
+      const icon: SideSegment[] = [{text: ' ', color: palette.fg}, {text: TOGGLE_ICON, color: lerpColor(faintColor(), windowColor, level), ...(level >= 0.5 ? {bold: true} : {})}];
       const lines = Array.from({length: height}, (_, row) => row === 0 ? icon : blank);
       return {lines, side: {x: width - TOGGLE_GUTTER, width: TOGGLE_GUTTER, lines}};
     }
     const layout = teamActive ? teamLayoutFor() : undefined;
     const focused = overlay || focus === 'plan';
     const view = page ? clampView(page, pageView(), bodyRows) : emptyListView;
-    const deps = [tabs, headerHover, tabMenu, planHint?.done, planHint?.total, edgeHover, teamActive ? layout : page, teamActive ? teamView : view, panelWidth, height, focused, themeVersion, dragging, fades.signature()];
+    const deps = [tabs, headerHover, tabMenu, planHint?.done, planHint?.total, edgeHover, teamActive ? layout : page, teamActive ? teamView : view, panelWidth, height, focused, themeVersion, dragging, windowColor, fades.signature()];
     const paint = (pulseMs?: number): SideSegment[][] => {
       const focusLevel = fades.level('focus');
       const frame = {width: panelWidth, hoveredEdge: edgeHover ? 'handle' as const : undefined, accent: dragging, level: focusLevel};
-      const header = tabHeader(tabs, content, headerHover, focused, fades.level, focusLevel, {menuOpen: tabMenu !== undefined, planHint});
+      const header = tabHeader(tabs, content, headerHover, focused, fades.level, focusLevel, {menuOpen: tabMenu !== undefined, planHint, windowColor});
       const head = [sideLine(frame, header.strip), sideLine(frame, header.rule)];
       if (height <= HEADER_ROWS) return head.slice(0, height);
       let body: SideSegment[][];
       if (teamActive) {
         if (!layout) return head;
-        body = paintTeam({layout, view: teamView, width: panelWidth, height: bodyRows, focused, dragging, hoveredEdge: edgeHover, focusLevel, label, stage: true, fade: fades.level,
+        body = paintTeam({layout, view: teamView, width: panelWidth, height: bodyRows, focused, dragging, hoveredEdge: edgeHover, focusLevel, label, stage: true, fade: fades.level, windowColor,
           ownerColor: id => id === AUTOMA_OWNER ? palette.automa : ownerColor(id, rolesRef.current), ...(pulseMs !== undefined ? {pulseMs} : {})});
       } else {
-        body = (page ? paintList(page, view, content, bodyRows, focused) : []).map(line => sideLine(frame, line));
+        body = (page ? paintList(page, view, content, bodyRows, focused, windowColor) : []).map(line => sideLine(frame, line));
       }
       if (tabMenu !== undefined) {
         const addX0 = header.regions.find(region => region.target.kind === 'add')?.x0 ?? 0;

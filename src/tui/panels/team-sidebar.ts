@@ -336,7 +336,7 @@ const ACT_STATUS_TONE: Readonly<Record<ActStatus, FlowTone>> = {pending: 'muted'
 /** `‹ Act 2 of 3 · Phase title      ━━━━ 3/5 ›` in `content` cells: the act header with the step arrows; the bar goes first when narrow, then the words of the label. */
 function headerChrome(layout: TeamLayout, view: TeamView, content: number): Chrome {
   const model = layout.acts, acts = model.acts;
-  const hot = (control: TeamControl, base: FlowTone): FlowTone => view.hoveredControl === control ? 'accent' : base;
+  const hot = (control: TeamControl, base: FlowTone): FlowTone => view.hoveredControl === control ? 'hover' : base;
   if (!acts.length) {
     const text = fit('Team · no acts yet', Math.max(1, content));
     return {cells: [{text, tone: hot('act', 'muted'), bold: view.hoveredControl === 'act'}], regions: [{x0: 0, x1: stringWidth(text), control: 'act'}]};
@@ -375,8 +375,8 @@ function footerChrome(layout: TeamLayout, view: TeamView, content: number, label
     const fits = (text: string) => stringWidth(text) + live.length + 1 <= content;
     const text = fits(name) ? name : view.filter === undefined ? 'all ▾' : '▾';
     const x = Math.max(live.length + 1, content - stringWidth(text));
-    return {cells: [{text: live, tone: view.hoveredControl === 'live' ? 'accent' : view.live ? 'success' : 'muted', bold: view.live}, {text: ' '.repeat(x - live.length), tone: 'fg'},
-      {text, tone: view.hoveredControl === 'filter' || view.picker !== undefined ? 'accent' : view.filter === undefined ? 'muted' : 'fg', bold: view.filter !== undefined}],
+    return {cells: [{text: live, tone: view.hoveredControl === 'live' ? 'hover' : view.live ? 'success' : 'muted', bold: view.live}, {text: ' '.repeat(x - live.length), tone: 'fg'},
+      {text, tone: view.hoveredControl === 'filter' || view.picker !== undefined ? 'hover' : view.filter === undefined ? 'muted' : 'fg', bold: view.filter !== undefined}],
       regions: [{x0: 0, x1: live.length, control: 'live'}, {x0: x, x1: content, control: 'filter'}]};
   }
   const position = positionOf(layout, view), selected = selectedId(layout, view);
@@ -395,11 +395,11 @@ function footerChrome(layout: TeamLayout, view: TeamView, content: number, label
   };
   const chosen = pick() ?? {text: counter, filter: filters[1]!, elapsed: false};
   const filterX = Math.max(base + chosen.text.length + 1, content - stringWidth(chosen.filter));
-  const step = (text: string, control: TeamControl, enabled: boolean): TeamCell => ({text, tone: view.hoveredControl === control ? 'accent' : enabled ? 'fg' : 'faint'});
+  const step = (text: string, control: TeamControl, enabled: boolean): TeamCell => ({text, tone: view.hoveredControl === control ? 'hover' : enabled ? 'fg' : 'faint'});
   const cells: TeamCell[] = [step('◀', 'prev', position > 1), {text: ' ', tone: 'fg'}, step('▶', 'next', position > 0 && position < layout.ids.length), {text: '   ', tone: 'fg'},
     {text: chosen.text.split(' · ')[0]!, tone: 'fg'}, ...(chosen.elapsed ? [{text: elapsed, tone: 'muted' as const}] : []),
     {text: ' '.repeat(Math.max(1, filterX - base - chosen.text.length)), tone: 'fg'},
-    {text: chosen.filter, tone: view.hoveredControl === 'filter' || view.picker !== undefined ? 'accent' : view.filter === undefined ? 'muted' : 'fg', bold: view.filter !== undefined}];
+    {text: chosen.filter, tone: view.hoveredControl === 'filter' || view.picker !== undefined ? 'hover' : view.filter === undefined ? 'muted' : 'fg', bold: view.filter !== undefined}];
   return {cells, regions: [{x0: 0, x1: 1, control: 'prev'}, {x0: 2, x1: 3, control: 'next'}, {x0: filterX, x1: content, control: 'filter'}]};
 }
 interface PickerPlan {readonly items: readonly (string | undefined)[]; readonly shown: number; readonly start: number; readonly top: number}
@@ -537,18 +537,21 @@ export interface TeamPaint {
   readonly stage?: boolean;
   /** Milliseconds since the pulse of the current post began (the host's clock); absent: no pulse is drawn. */
   readonly pulseMs?: number;
+  /** The viewed window's colour: what a hovered control takes (default the theme accent). */
+  readonly windowColor?: string | undefined;
 }
 function segmentOf(cell: TeamCell, input: TeamPaint, selected: string | undefined): SideSegment {
   const {view} = input;
-  let color = cell.tone === 'owner' ? input.ownerColor(cell.owner ?? '') : toneColor(cell.tone), bold = cell.bold ?? false, underline = false;
+  let color = cell.tone === 'owner' ? input.ownerColor(cell.owner ?? '') : toneColor(cell.tone, input.windowColor), bold = cell.bold ?? cell.tone === 'hover';
   if (cell.post !== undefined) {
     const chosen = cell.post === selected, hovered = cell.post === view.hovered;
     if (cell.part === 'glyph' && chosen) color = palette.accent;
     if ((cell.part === 'glyph' || cell.part === 'sender' || cell.part === 'recip') && (chosen || hovered)) bold = true;
     if (cell.part === 'body' && (chosen || hovered)) color = palette.muted;
-    if (cell.member !== undefined && view.hoveredName === cell.post + '\0' + cell.member) {bold = true; underline = true;}
+    // A hovered member name takes the one hover look: the window colour and bold.
+    if (cell.member !== undefined && view.hoveredName === cell.post + '\0' + cell.member) {bold = true; color = input.windowColor ?? palette.accent;}
   }
-  return {text: cell.text, color, ...(bold ? {bold: true} : {}), ...(underline ? {underline: true} : {})};
+  return {text: cell.text, color, ...(bold ? {bold: true} : {})};
 }
 /** The panel as `height` lines of segments, each exactly `width` cells wide. */
 export function paintTeam(input: TeamPaint): SideSegment[][] {

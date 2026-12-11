@@ -247,9 +247,11 @@ const itemAt = (model: ListModel, view: ListView, row: number): number | undefin
 const tintSelected = (line: Line): Line => line.map(item =>
   item.color === palette.strong || item.color === palette.fg ? {...item, color: palette.accent, bold: true}
     : item.color === faintColor() ? item : {...item, bold: true});
-const tintHovered = (line: Line): Line => line.map(item => ({...item, underline: false, ...item.color === faintColor() ? {} : {bold: true}}));
+/** A hovered item: its title text takes the one hover look (the window colour, bold); semantic colours (status glyphs, errors) keep theirs and turn bold; faint stays. */
+const tintHovered = (line: Line, windowColor: string): Line => line.map(item => ({...item, underline: false,
+  ...item.color === palette.strong || item.color === palette.fg ? {color: windowColor, bold: true} : item.color === faintColor() ? {} : {bold: true}}));
 /** `height` lines of the page, each `content` cells at most (the host pads and adds the border); item lines are built two cells narrower, for the marker column. `focused`: the selected item shows its `❯` marker and accent colour. */
-export function paintList(model: ListModel, view: ListView, content: number, height: number, focused: boolean): Line[] {
+export function paintList(model: ListModel, view: ListView, content: number, height: number, focused: boolean, windowColor: string = palette.accent): Line[] {
   const lines: Line[] = [];
   for (let i = 0; i < Math.min(height, model.head.length); i++) {
     const raw = model.head[i]!;
@@ -257,7 +259,7 @@ export function paintList(model: ListModel, view: ListView, content: number, hei
       const chosen = focused && view.selected === -1, hot = view.hoveredHead === true;
       const mark = chosen ? seg('❯ ', palette.accent, {bold: true}) : seg('  ', palette.fg);
       const styled = chosen || hot
-        ? raw.map(item => item.color === palette.error ? {...item, bold: true} : {...item, color: palette.accent, bold: true})
+        ? raw.map(item => item.color === palette.error ? {...item, bold: true} : {...item, color: chosen ? palette.accent : windowColor, bold: true})
         : raw;
       lines.push([mark, ...styled]);
     } else {
@@ -276,7 +278,7 @@ export function paintList(model: ListModel, view: ListView, content: number, hei
       const chosen = index === view.selected && focused, hot = index === view.hovered;
       // The marker column (two cells): `❯` + accent on the first line of the selected item; the hovered item's text turns bold; never a background.
       const mark = chosen && subRow === 0 ? seg('❯ ', palette.accent, {bold: true}) : seg('  ', palette.fg);
-      const painted = chosen && subRow === 0 ? tintSelected(line) : hot ? tintHovered(line) : line;
+      const painted = chosen && subRow === 0 ? tintSelected(line) : hot ? tintHovered(line, windowColor) : line;
       lines.push([mark, ...painted]);
     }
   }
