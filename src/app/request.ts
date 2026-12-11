@@ -35,7 +35,7 @@ import {createRuntimeContextMessage, type RuntimeContextMessage} from '../runtim
 import {isDirector} from '../runtime/director-id.js';
 import {SKIPPED_PERMISSIONS_DESCRIPTION, permissionModes} from '../runtime/permission-mode.js';
 import type {RuntimeStore} from '../runtime/store.js';
-import {storedMessage, type Journal} from '../store/journal.js';
+import {storedMessage, type HistoryEntry, type Journal} from '../store/journal.js';
 import {markInterruptedJobs} from '../tools/orchestration/AutomaTool/AutomaTool.js';
 import {autoAutomaModel, chooseAutomaModel, DEFAULT_AUTOMA_PROFILE} from '../tools/orchestration/AutomaTool/preset.js';
 import type {PlanBoard} from '../store/plans.js';
@@ -62,6 +62,8 @@ export interface RequestAssemblyDeps {
   configureMeter(ownerId: string): Promise<void>;
   /** The memory section of one actor's requests: fixed while its prompt cache can be warm, re-read once `cacheExpired` (see `src/app/anamnesis.ts`). */
   memoryPrompt(ownerId: string, cacheExpired: boolean): Promise<string>;
+  /** The `memory-recall` context for this request, when a selection for the actor's current query has settled (`src/anamnesis/recall.ts`). */
+  recall(ownerId: string, entries: readonly HistoryEntry[]): RuntimeContextMessage | undefined;
   /** Puts a message into a running task's inbox the way a peer message arrives (`EnsembleRuntime.injectTaskMessage()`, queued); false when the task cannot receive it now. */
   deliverToTask(ownerId: string, activityId: string, text: string, summary: string): Promise<boolean>;
 
@@ -69,7 +71,7 @@ export interface RequestAssemblyDeps {
 
 export function createRequestAssembly(deps: RequestAssemblyDeps) {
   const {session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry, modelPool, actors, actorServices,
-    taskModels, contexts, permissions, extensions, plans, profileReady, harvest, directorReports, configureMeter, memoryPrompt, deliverToTask} = deps;
+    taskModels, contexts, permissions, extensions, plans, profileReady, harvest, directorReports, configureMeter, memoryPrompt, recall, deliverToTask} = deps;
   const resources = extensions.resources;
   const environment = new EnvironmentState();
   const automaJournal = (sessionId: string) => join(stateDir, 'sessions', sessionId, 'subagents', 'automa.jsonl');
@@ -224,6 +226,8 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     }
     // What others changed in the plan since the Director last looked: one update, changed nodes only, and nothing at all when nothing changed.
     const planChange = isDirector(context.ownerId) ? plans.peekChanges(context.ownerId) : undefined;
+    const recalled = recall(context.ownerId, entries);
+    if (recalled) contextUpdates.push(recalled);
     if (planChange) contextUpdates.push(createRuntimeContextMessage('task-state', planChange.text, {slot: 'plan', token: planChange.token}));
     for (const [slot, text] of [['restriction', restriction], ['handoff', pending ? PENDING_HANDOFF_HEADER + '\n' + pending : '']] as const) {
       const previous = history.findLast(message => message.role === 'context' && message.kind === 'task-state' &&

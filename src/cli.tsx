@@ -131,7 +131,7 @@ async function main(): Promise<void> {
   if (demo) await demo.ready;
   applyTheme(loadedConfig.theme);
   const [application, uiModules] = await Promise.all([
-    demo ? Promise.resolve(undefined) : import('./application.js').then(({createApplication}) => createApplication({cwd: process.cwd(), config: loadedConfig,
+    demo ? Promise.resolve(undefined) : import('./application.js').then(({createApplication}) => createApplication({cwd: process.cwd(), config: loadedConfig, anamnesis: {recall: true},
       ...(values.session ? {sessionId: values.session} : {}), ...(values.resume ? {resume: true} : {})})),
     demo ? import('./tui/app.js') : import('./tui/application.js'),
   ]);

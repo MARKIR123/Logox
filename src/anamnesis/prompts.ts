@@ -110,3 +110,15 @@ export const HARVEST_INSTRUCTIONS: Readonly<Record<string, string>> = Object.fre
     const [r, m, k, c] = [bits & 1, bits & 2, bits & 4, bits & 8].map(Boolean) as [boolean, boolean, boolean, boolean];
     return [[r && 'recap', m && 'memory', k && 'skills', c && 'compaction'].filter(Boolean).join('+'), compose(r, m, k, c)];
   })));
+
+/** The recall selector (`recall.ts:MemoryRecall`): picks the records a request needs from their one-line descriptions alone. */
+export const RECALL_SYSTEM_PROMPT = `You pick long-term memory records for a coding assistant that is about to handle a request. You get the request and a list of records (file name, type, age, one-line description). Return the file names of the records that will clearly help with this request, at most 5, best first.
+- Pick a record only when its description makes the benefit plain. When unsure, leave it out; an empty list is a good answer.
+- Prefer warnings, standing preferences and decisions that change how the request should be done over general background.
+Answer with only a JSON object: {"selected": ["<file name>", ...]}`;
+export const RECALL_MAX_TOKENS = 256;
+/** Opens the `memory-recall` context message; each record follows under its own heading. */
+export const RECALL_HEADER = 'Memory records selected for the current request. They state what was true when written: check a file, function or flag they name before relying on it.';
+export const recallStaleNote = (days: number): string =>
+  'This record is ' + days + ' days old; what it says about code or files may have changed since. Verify against the current state before asserting it.';
+export const recallTruncatedNote = (path: string): string => '[Truncated. Read ' + path + ' for the whole record.]';

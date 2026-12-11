@@ -32,7 +32,8 @@ import type {Provider} from '../runtime/messages.js';
 import {cacheLifetimeFor, modelOfIdentity} from './cache-lifetime.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {RuntimeStore} from '../runtime/store.js';
-import type {Journal} from '../store/journal.js';
+import type {HistoryEntry, Journal} from '../store/journal.js';
+import {MemoryRecall} from '../anamnesis/recall.js';
 
 /** Harvests that finish within this long of each other share one notice. */
 export const NOTICE_COALESCE_MS = 3000;
@@ -43,6 +44,8 @@ export interface AnamnesisAppOptions {
   disabled?: boolean;
   /** `YYYY-MM-DD` shown to the dream as today. */
   today?: () => string;
+  /** Per-request memory recall in place of the listed records (`anamnesis/recall.ts`); on in the interactive app, off by default for embedders and tests. */
+  recall?: boolean;
 }
 export interface AnamnesisSettings {recap: boolean; dream: boolean}
 const settingsSchema = z.strictObject({version: z.literal(1), recap: z.boolean().optional(), dream: z.boolean().optional()});
@@ -85,19 +88,28 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
   const settings = (): AnamnesisSettings => ({recap: preferences?.recap ?? config.anamnesis.recap, dream: preferences?.dream ?? config.anamnesis.dream,
   });
 
-  // The memory section is read at session start, on /reload and after a user edit (`refreshMemory`, which every actor then sees), and kept per
-  // actor: each actor's copy changes only when its own prompt cache has expired (`memoryPromptFor`), so records saved mid-session reach the
-  // prompt without ever breaking a warm cache.
+  // With recall (and a usable Anamnesis model) the section lists no records and never changes: records arrive per request (`recall.ts`).
+  // Without it the section is read at session start, on /reload and after a user edit (`refreshMemory`, which every actor then sees), and kept
+  // per actor: each actor's copy changes only when its own prompt cache has expired (`memoryPromptFor`), so a warm cache is never broken.
   const folders = {project: memory.dirFor('project'), user: memory.dirFor('user')};
-  let section = '';
+  const recallSection = memorySection({projectMemoryDir: folders.project, userMemoryDir: folders.user, records: [], recall: true});
+  let section = '', recallReady = false;
   const shown = new Map<string, string>();
   const rebuild = async () => {
     let records: readonly MemoryRecord[] = [];
     try {records = await memory.list();} catch {records = [];}
     section = memorySection({projectMemoryDir: folders.project, userMemoryDir: folders.user, records});
   };
-  const refreshMemory = async () => {await rebuild(); shown.clear();};
+  const refreshMemory = async () => {
+    await rebuild(); shown.clear();
+    recallReady = options.recall === true && await resolveModel(registry, actors.modelStorage, deps.provider).then(() => true, () => false);
+  };
   await refreshMemory();
+  const recall = new MemoryRecall({memory, model: () => resolveModel(registry, actors.modelStorage, deps.provider),
+    charge: async (usage, identity) => {
+      await deps.configureMeter(ANAMNESIS_ID);
+      contexts.meter({sessionId: session, ownerId: ANAMNESIS_ID}).chargeUsage(usage, identity, 'anamnesis');
+    }});
 
   // Usage lands on the meter of the owner `anamnesis` (restored from the usage ledger like any other owner), so `/usage` lists it.
   void deps.configureMeter(ANAMNESIS_ID).catch(() => {});
@@ -419,8 +431,9 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     foregroundSubmitted: () => service.foregroundSubmitted(),
     /** The latest memory section (session start, /reload, user edits). */
     memoryPrompt: () => section,
-    /** The memory section for one actor's request: fixed per actor, re-read only when `cacheExpired` says its prompt cache is gone anyway. */
+    /** The memory section for one actor's request: the fixed recall section, or a per-actor listing re-read only once its prompt cache expired. */
     async memoryPromptFor(ownerId: string, cacheExpired: boolean): Promise<string> {
+      if (recallReady) return recallSection;
       if (shown.has(ownerId) && cacheExpired) await rebuild();
       if (!shown.has(ownerId) || cacheExpired) shown.set(ownerId, section);
       return shown.get(ownerId)!;
@@ -428,7 +441,10 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     refreshMemory,
     /** Timing of every actor's harvest: the cache keeper offers the Director the last slot of a human wait, a companion has its own timer (`kernel/harvest-timing.ts`). */
     harvest,
+    /** The `memory-recall` context for this request of `ownerId`, when a selection for its current query has settled (see `recall.ts`). */
+    recall: (ownerId: string, entries: readonly HistoryEntry[]) => recallReady ? recall.next(ownerId, entries) : undefined,
     async close() {
+      recall.dispose();
       harvest.dispose();
       await service.close();
     },
