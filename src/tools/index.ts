@@ -50,8 +50,9 @@ import {executeWebSearch, type WebSearchOptions} from './WebSearchTool/backends.
 import {webSearchSchema} from './WebSearchTool/WebSearchTool.js';
 import {WEB_SEARCH_DESCRIPTION} from './WebSearchTool/prompt.js';
 import {actorSchema, type ActorArgs, type TaskSpec} from './orchestration/ActorTool/ActorTool.js';
-import {ACTOR_DESCRIPTION, ACTOR_TOOL_NAME, BRIEF_CHECK_SYSTEM_PROMPT, BRIEF_CHECK_TURN_CAP_REMINDER, briefCheckOutsideRoot} from './orchestration/ActorTool/prompt.js';
-import {BRIEF_CHECK_MAX_TOKENS, BRIEF_CHECK_MAX_TURNS, BRIEF_CHECK_TIMEOUT_MS, inspectBriefCheckWorkspace, renderBriefCheckInput, type BriefCheckInput, type BriefCheckOutcome} from './orchestration/ActorTool/brief-check.js';
+import {ACTOR_DESCRIPTION, ACTOR_TOOL_NAME, briefCheckOutsideRoot} from './orchestration/ActorTool/prompt.js';
+import {BRIEF_CHECK_TIMEOUT_MS, type BriefCheckInput, type BriefCheckOutcome} from './orchestration/ActorTool/brief-check.js';
+import {runBriefCheck} from './orchestration/ActorTool/brief-check-run.js';
 import {within} from './orchestration/AutomaTool/paths.js';
 import {craftActorSchema, type CraftActorArgs} from './orchestration/CraftActorTool/CraftActorTool.js';
 import {CRAFT_ACTOR_DESCRIPTION, CRAFT_ACTOR_TOOL_NAME} from './orchestration/CraftActorTool/prompt.js';
@@ -69,7 +70,7 @@ import {LOAD_TOOLS_DESCRIPTION} from './protocol/LoadToolsTool/prompt.js';
 import {projectRulesSection} from '../prompts/boundary.js';
 import {planUnknownLinkNode} from '../prompts/runtime/plan.js';
 import {workerPromptHash, workerSystem, automaSchema, executeAutomaDispatch, startAutomaDispatch, normalizeAutomaInput, TRUST_LINE, type AutomaArgs, type DispatchOptions, type DispatchRun, type ResolvedAutomaModel} from './orchestration/AutomaTool/AutomaTool.js';
-import {WorkerShelf} from './orchestration/AutomaTool/workers.js';
+import {WorkerHost, type AutomaEnvironment, type WebEnvironment} from './orchestration/AutomaTool/worker-host.js';
 import {BackgroundBoard, type BackgroundDispatch} from '../runtime/background-jobs.js';
 import {Semaphore} from '../kernel/semaphore.js';
 import {isReadOnlyTool} from './catalog.js';
@@ -132,6 +133,7 @@ export {
   type PlanArgs,
   PLAN_DESCRIPTION,
   PLAN_TOOL_NAME,
+  type AutomaEnvironment,
   ToolModelStorage,
   type ToolModel,
   type ToolModelMap,
@@ -255,74 +257,16 @@ async function resolvedPath(path: string): Promise<string> {
   }
 }
 
-/** The brief check reads and searches only; any other tool is refused by the grant. */
-const BRIEF_CHECK_TOOLS = ['Read', 'Glob', 'Grep'] as const;
-const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 200) || 'unknown error';
 const AUTOMA_DEFAULT_PARALLEL = 4;
 const AUTOMA_DEFAULT_PER_DISPATCH = 16;
 const AUTOMA_DEFAULT_RUNNING = 24;
 const AUTOMA_DEFAULT_FORKS = 3;
-
-/** What the application supplies so Automa can run; tests supply fakes. */
-export interface AutomaEnvironment {
-  /**
-   * Picks the model of a job by what it may do, never by guessed difficulty: with `writes` set (the job has a write grant) the code model
-   * (`/model automa`, else the cheapest T2), otherwise the read model (`/model automa read`, else the cheapest T1); a style or role `preferred`
-   * model applies when no binding does and it resolves; the session model is the last resort.
-   * With `vision` set (a job marked `vision: true`) a model that cannot see images is replaced by the vision fallback;
-   * the result's `vision` says whether the returned model can see images and `route` which route it came from.
-   */
-  resolveModel(preferred: string | undefined, vision?: boolean, writes?: boolean, effort?: ThinkingEffort): ResolvedAutomaModel;
-  profile?(ownerId: string): AutomaProfile | undefined;
-  actorName?(ownerId: string): string | undefined;
-  /** Jobs of one dispatch that run at once by default (`[automa] max_parallel`). */
-  maxParallel?(): number;
-  /** Most jobs one call may carry (`[automa] max_per_dispatch`). */
-  maxPerDispatch?(): number;
-  /** Workers running at once across the session (`[automa] max_running`); the rest wait as queued. */
-  maxRunning?(): number;
-  /** Forks one dispatcher runs at once (`[automa] max_forks_running`); the rest queue. */
-  maxForks?(): number;
-  /** Read-only calls of one worker turn that run side by side (`permissions.readonly_concurrency`). */
-  readonlyConcurrency?(): number;
-  /** Where parked workers are written: `<dir>/<activityId>/<id>.json` (`state/sessions/<sessionId>/subagents/automa`). */
-  workerDir?(sessionId: string): string;
-  /** Tests inject the clock that decides when an idle worker is parked. */
-  clock?(): number;
-  idleParkMs?(): number;
-  /** The project rules every actor's prompt carries; workers append them to their own prompt in the same form. */
-  guidelines?(context: ActorContext): readonly {path: string; text: string}[] | Promise<readonly {path: string; text: string}[]>;
-  /** Provider retries per worker request (the kernel's `max_retries`). */
-  retries?(): number;
-  reasoningSoftCap?(model: string): number | undefined;
-  onReasoningRetry?(context: ActorContext, notice: string): void;
-  journalPath?(sessionId: string): string;
-  countRequest?(context: ActorContext, category: 'automa' | 'fork'): void;
-  charge?(context: ActorContext, usage: ModelTurn['usage'], model: string, category?: 'fork'): void;
-  priceUsage?(usage: NonNullable<ModelTurn['usage']>, model: string): TurnUsage | undefined;
-  /**
-   * Hands the results of background jobs to the dispatcher's running task as one message (the path peer messages take: queued at the next step boundary, never
-   * interrupting a tool). False when the task cannot receive it now; the runtime tries again. Without it `mode: "background"` is refused.
-   */
-  deliver?(target: {readonly sessionId: string; readonly ownerId: string; readonly activityId: string}, text: string, summary: string): Promise<boolean> | boolean;
-  /** Results that end within this long of each other are delivered together; tests shorten it (default 3000). */
-  coalesceMs?(): number;
-  /** The session's plan (`PlanBoard`): a job naming a `node` is checked against it and linked to it when the dispatch starts. Without it `node` is refused. */
-  plans?: {check(node: string): string | undefined; link(node: string, link: {readonly automaJob: string}): void};
-}
 
 async function fileVersion(path: string): Promise<string> {
   const bytes = await bytesOrMissing(path);
   return bytes ? String(bytes.length) : 'missing';
 }
 
-/** Static denial text for the model; the user's note, when given, is appended verbatim as their stated reason. */
-interface WebEnvironment {
-  available(context: ActorContext): Promise<boolean>;
-  search(context: ActorContext): Promise<WebSearchOptions>;
-  humanInput(context: ActorContext): string | undefined;
-  extract(context: ActorContext, input: {question: string; content: string; url: string}): Promise<string | undefined>;
-}
 export class Tools {
   readonly snapshots: Snapshots;
   readonly modelStorage: ToolModelStorage;
@@ -351,11 +295,9 @@ export class Tools {
   skills: SkillLibrary | undefined;
   private registry: ToolRegistry | undefined;
   private readonly webFetch = new WebFetchClient();
-  private readonly web = new Map<string, WebEnvironment>();
-
-  setWebEnvironment(sessionId: string, environment: WebEnvironment): void {
-    this.web.set(sessionId, environment);
-  }
+  /** The per-session Automa and web bookkeeping: environments, worker shelf, limits, held patterns, background board. */
+  private readonly host = new WorkerHost();
+  setWebEnvironment(sessionId: string, environment: WebEnvironment): void {this.host.setWebEnvironment(sessionId, environment);}
   private readonly registries = new Map<string, ToolRegistry>();
   /** Without a session the registry is the legacy, project-wide one; concurrent sessions must bind their own. */
   setRegistry(registry: ToolRegistry, sessionId?: string): void {
@@ -445,36 +387,13 @@ export class Tools {
   }
   private readonly guards = new Map<string, PermissionGuard>();
   private readonly disposedGuards = new WeakSet<PermissionGuard>();
-  private legacyAutoma: AutomaEnvironment | undefined;
-  private readonly automas = new Map<string, AutomaEnvironment>();
-  /** Finished workers that can still be continued: in memory, or parked on disk; they end with the dispatcher's task. */
-  private readonly shelf = new WorkerShelf();
-  /** One running-limit semaphore per session (`[automa] max_running`), shared by every dispatcher of it. */
-  private readonly slots = new Map<string, Semaphore>();
-  /** One fork-limit semaphore per dispatcher (`[automa] max_forks_running`), by `[sessionId, ownerId]`. */
-  private readonly forkSlots = new Map<string, Semaphore>();
-  /** Write patterns held by running dispatches (wait or background), by `[sessionId, ownerId, n]`. */
-  private readonly dispatches = new Map<string, {readonly sessionId: string; readonly ownerId: string; readonly files: readonly string[]}>();
-  private dispatchCount = 0;
-  /** `[sessionId, ownerId]` of a call that is planning, or running in wait mode: one at a time per actor. */
-  private readonly starting = new Set<string>();
   /** The background jobs of every dispatcher: what is still open, what has not been delivered (`runtime/background-jobs.ts`). The kernel reads it to keep a dispatcher's task open. */
-  readonly background = new BackgroundBoard();
-  /** Per principal: dispatches refused whole, by their normalised arguments, so an identical retry is answered without planning again. */
-  private readonly refusals = new Map<string, Map<string, string>>();
+  get background(): BackgroundBoard {return this.host.background;}
 
-  setAutomaEnvironment(environment: AutomaEnvironment, sessionId?: string): void {
-    if (sessionId === undefined) this.legacyAutoma = environment; else this.automas.set(sessionId, environment);
-    // The shelf keeps sessions apart by id; a legacy environment configures it project-wide.
-    if (sessionId === undefined) this.shelf.configure({now: environment.clock, idleParkMs: environment.idleParkMs?.(), dir: environment.workerDir});
-    this.shelf.onTick = () => this.sweepWorkers();
-  }
+  setAutomaEnvironment(environment: AutomaEnvironment, sessionId?: string): void {this.host.setAutomaEnvironment(environment, sessionId, () => this.sweepWorkers());}
   /** The legacy single-session view; with concurrent sessions no one environment is the project default. */
-  get automa(): AutomaEnvironment | undefined {
-    if (this.legacyAutoma) return this.legacyAutoma;
-    return this.automas.size === 1 ? this.automas.values().next().value : undefined;
-  }
-  private automaFor(sessionId: string): AutomaEnvironment | undefined {return this.automas.get(sessionId) ?? this.legacyAutoma;}
+  get automa(): AutomaEnvironment | undefined {return this.host.automa;}
+  private automaFor(sessionId: string): AutomaEnvironment | undefined {return this.host.automaFor(sessionId);}
   /** The model-only note for files this actor had read or written that someone else changed since (`file-views.ts:FileViews.collect`); null when none changed. */
   fileChanges(sessionId: string, ownerId: string, activityId?: string): Promise<string | null> {
     return this.snapshots.views.collect(ownerId, sessionId, path => {
@@ -491,20 +410,12 @@ export class Tools {
   /** Releases everything a closed session registered here; other sessions keep their guards, probes, workers and environments. */
   async releaseSession(sessionId: string): Promise<void> {
     this.guards.delete(sessionId); this.registries.delete(sessionId); this.activitiesBySession.delete(sessionId);
-    this.web.delete(sessionId);
-    this.automas.delete(sessionId); this.slots.delete(sessionId);
-    for (const key of [...this.forkSlots.keys()]) if ((JSON.parse(key) as [string, string])[0] === sessionId) this.forkSlots.delete(key);
-    this.background.cancelSession(sessionId);
-    for (const key of [...this.dispatches.keys()]) if ((JSON.parse(key) as [string, string])[0] === sessionId) this.dispatches.delete(key);
-    for (const key of [...this.starting]) if ((JSON.parse(key) as [string, string])[0] === sessionId) this.starting.delete(key);
-    for (const key of [...this.refusals.keys()]) if ((JSON.parse(key) as [string, string])[0] === sessionId) this.refusals.delete(key);
-    await this.shelf.closeSession(sessionId);
+    await this.host.releaseSession(sessionId);
   }
 
   /** Closes the workers of tasks that have settled and parks those idle for too long; cheap when no worker waits. */
   async sweepWorkers(): Promise<void> {
-    if (!this.shelf.size) return;
-    await this.shelf.sweep((sessionId, activityId) => {
+    await this.host.sweep((sessionId, activityId) => {
       const activity = this.activitiesFor(sessionId)?.().find(item => item.sessionId === sessionId && item.activityId === activityId);
       return activity !== undefined && isFinished(activity.status);
     });
@@ -516,7 +427,7 @@ export class Tools {
     const probe = this.activitiesFor(sessionId);
     const activity = probe ? patternHolder(probe().filter(item => item.sessionId === sessionId), ownerId, pattern, this.cwd) : undefined;
     if (activity) return `${display(activity.ownerId)}'s active assignment "${(activity.taskTitle ?? activity.title).replace(/\s+/g, ' ').trim()}"`;
-    for (const dispatch of this.dispatches.values()) {
+    for (const dispatch of this.host.dispatches.values()) {
       if (dispatch.sessionId === sessionId && dispatch.ownerId !== ownerId && dispatch.files.some(file => patternsOverlap(file, pattern, this.cwd))) return `a running Automa job of ${display(dispatch.ownerId)}`;
     }
     return undefined;
@@ -570,7 +481,7 @@ export class Tools {
     const key = JSON.stringify([sessionId, ownerId]);
     // An identical call that was already refused gets the same answer at once: nothing changed, so nothing can run differently.
     const fingerprint = JSON.stringify(args);
-    const refusals = this.refusals.get(key) ?? this.refusals.set(key, new Map()).get(key)!;
+    const refusals = this.host.refusals.get(key) ?? this.host.refusals.set(key, new Map()).get(key)!;
     const earlier = refusals.get(fingerprint);
     if (earlier) return refuse('Identical call, refused again without running. ' + earlier);
     const refuseAndRemember = (text: string): ToolResult => {
@@ -583,7 +494,7 @@ export class Tools {
     const followedRefs = [...new Set((args.jobs ?? []).flatMap(job => job.after ?? []).filter(entry => !/^#\d+$/.test(entry)))];
     const refs = [...(args.jobs ?? []).flatMap(job => job.continue ? [job.continue] : []), ...(args.release ?? []), ...followedRefs];
     // The shelf's names are read (parked files included) only when a name is in play.
-    const shelfNames = (args.jobs ?? []).some(job => job.name !== undefined) || refs.some(ref => !looksLikeId(ref)) ? await this.shelf.names(sessionId, ownerId, activityId) : new Map<string, string>();
+    const shelfNames = (args.jobs ?? []).some(job => job.name !== undefined) || refs.some(ref => !looksLikeId(ref)) ? await this.host.shelf.names(sessionId, ownerId, activityId) : new Map<string, string>();
     const idOf = (ref: string): string => looksLikeId(ref) ? ref.trim().charAt(0).toUpperCase() + ref.trim().slice(1) : shelfNames.get(refKey(ref)) ?? ref;
     const aliases = new Map(followedRefs.map(entry => [refKey(entry), idOf(entry)] as const));
     args = {...args, ...(args.jobs ? {jobs: args.jobs.map(job => job.continue ? {...job, continue: idOf(job.continue)} : job)} : {}), ...(args.release ? {release: args.release.map(idOf)} : {})};
@@ -600,19 +511,19 @@ export class Tools {
     // A job may follow a finished worker (`after`), so those are looked up too.
     const followed = followedRefs.map(idOf);
     const named = new Set([...(args.jobs ?? []).flatMap(job => job.continue ? [job.continue] : []), ...(args.release ?? []), ...followed]);
-    const retained = (await Promise.all([...named].map(id => this.shelf.find(sessionId, ownerId, activityId, id))))
+    const retained = (await Promise.all([...named].map(id => this.host.shelf.find(sessionId, ownerId, activityId, id))))
       .flatMap(worker => worker ? [{id: worker.id, ...(worker.name ? {name: worker.name} : {}), grant: worker.grant, system: worker.system, ...(worker.kind === 'fork' ? {fork: true} : {})}] : []);
-    await this.shelf.prepare(sessionId, ownerId);
-    if (this.starting.has(key)) return refuse('You already have an Automa dispatch in progress; wait for it to return.');
+    await this.host.shelf.prepare(sessionId, ownerId);
+    if (this.host.starting.has(key)) return refuse('You already have an Automa dispatch in progress; wait for it to return.');
     const background = args.mode === 'background';
     if (background && !environment.deliver) return refuse(BACKGROUND_UNAVAILABLE);
     const profile = environment.profile?.(ownerId) ?? DEFAULT_AUTOMA_PROFILE;
     // The ids the new jobs will get, previewed without taking them: a call refused for its `after` burns none, so the ids the model wrote still hold when it sends the call again.
-    const preview = this.shelf.reserve(sessionId, ownerId, (args.jobs ?? []).filter(job => !job.continue).length, false);
+    const preview = this.host.shelf.reserve(sessionId, ownerId, (args.jobs ?? []).filter(job => !job.continue).length, false);
     const ids = (args.jobs ?? []).map(job => job.continue ?? preview.shift()!);
     const foreign = new Map<string, string>();
     for (const name of followed) {
-      const owner = retained.some(item => item.id === name) ? undefined : this.shelf.ownerOf(sessionId, name);
+      const owner = retained.some(item => item.id === name) ? undefined : this.host.shelf.ownerOf(sessionId, name);
       if (owner && owner !== ownerId) foreign.set(name, owner);
     }
     // Names a new job may not take: every live or parked worker of this dispatcher, and its background jobs still running.
@@ -622,24 +533,24 @@ export class Tools {
       scratch: getActorScratchpadDir(this.cwd, sessionId, ownerId), system: workerSystem(rules, args.context),
       holder: pattern => this.patternHolder(ownerId, pattern, sessionId)});
     if (!plan.ok) return refuseAndRemember(plan.error);
-    this.starting.add(key);
-    const dispatchKey = JSON.stringify([sessionId, ownerId, ++this.dispatchCount]);
-    this.dispatches.set(dispatchKey, {sessionId, ownerId, files: plan.jobs.flatMap(job => job.denial ? [] : job.grant.writes)});
+    this.host.starting.add(key);
+    const dispatchKey = this.host.nextDispatchKey(sessionId, ownerId);
+    this.host.dispatches.set(dispatchKey, {sessionId, ownerId, files: plan.jobs.flatMap(job => job.denial ? [] : job.grant.writes)});
     let detached = false;
     try {
-      await this.shelf.closeStale(sessionId, ownerId, activityId);
+      await this.host.shelf.closeStale(sessionId, ownerId, activityId);
       const note = [...inputNotes, plan.note].filter(Boolean).join('\n');
       const released = plan.release;
-      for (const id of released) await this.shelf.close(sessionId, id);
+      for (const id of released) await this.host.shelf.close(sessionId, id);
       if (!plan.jobs.length) return {text: [`Released ${released.join(', ') || 'nothing'}.`, note].filter(Boolean).join('\n'), isError: false};
       const name = (environment.actorName?.(ownerId) ?? ownerId.charAt(0).toUpperCase() + ownerId.slice(1));
       const {startTool: _principalStep, reportSwarm, parentTurn: _parentTurn, autoReviewed: _autoReviewed, ...principal} = context;
       const parallel = args.parallel ?? plan.parallel ?? environment.maxParallel?.() ?? AUTOMA_DEFAULT_PARALLEL;
       // The ids were previewed above; taking them is synchronous, so they are the ones the model was told.
-      const fresh = this.shelf.reserve(sessionId, ownerId, plan.jobs.filter(job => !job.job.continue).length, true);
+      const fresh = this.host.shelf.reserve(sessionId, ownerId, plan.jobs.filter(job => !job.job.continue).length, true);
       const jobs = plan.jobs.map(job => ({...job, id: job.job.continue ?? fresh.shift()!}));
       for (const job of jobs) if (job.job.node) environment.plans?.link(job.job.node, {automaJob: activityId + '/' + job.id});
-      const slots = this.slots.get(sessionId) ?? this.slots.set(sessionId, new Semaphore(() => environment.maxRunning?.() ?? AUTOMA_DEFAULT_RUNNING)).get(sessionId)!;
+      const slots = this.host.slots.get(sessionId) ?? this.host.slots.set(sessionId, new Semaphore(() => environment.maxRunning?.() ?? AUTOMA_DEFAULT_RUNNING)).get(sessionId)!;
       // A background dispatch has its own signal: it follows the dispatcher's task and is cancelled with it (`BackgroundBoard.cancelActivity()`), whichever way the task ends.
       const controller = new AbortController();
       // The dispatcher's task was cancelled: its background jobs are cancelled with it and nothing they return is delivered.
@@ -652,7 +563,7 @@ export class Tools {
       if (forkJobs.length) {
         const parent = context.parentTurn;
         const forkKey = JSON.stringify([sessionId, ownerId]);
-        const forkSlots = this.forkSlots.get(forkKey) ?? this.forkSlots.set(forkKey, new Semaphore(() => environment.maxForks?.() ?? AUTOMA_DEFAULT_FORKS)).get(forkKey)!;
+        const forkSlots = this.host.forkSlots.get(forkKey) ?? this.host.forkSlots.set(forkKey, new Semaphore(() => environment.maxForks?.() ?? AUTOMA_DEFAULT_FORKS)).get(forkKey)!;
         const capabilities = parent ? await parent.provider.resolveCapabilities?.(signal).catch(() => undefined) ?? parent.provider.capabilities ?? FALLBACK_CAPABILITIES : FALLBACK_CAPABILITIES;
         const caching = capabilities.caching !== 'none';
         fork = {base: parent && call ? forkBase(parent, call.id) : undefined, caching, slots: forkSlots};
@@ -663,12 +574,12 @@ export class Tools {
         jobs, parallel, swarmName: profile.name, signal, ...(args.continueAct && isDirector(ownerId) ? {continueAct: true} : {}),
         cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId, released,
         resolveModel: environment.resolveModel,
-        webSearch: await this.web.get(sessionId)?.available(context) ?? true,
+        webSearch: await this.host.webFor(sessionId)?.available(context) ?? true,
         ...(environment.retries ? {retries: environment.retries()} : {}),
         ...(environment.reasoningSoftCap ? {reasoningSoftCap: environment.reasoningSoftCap} : {}),
         onReasoningRetry: notice => environment.onReasoningRetry?.(context, notice),
         ...(context.onRepeatLimit ? {onRepeatLimit: context.onRepeatLimit} : {}),
-        workers: this.shelf, slots, promptHash: workerPromptHash(rules),
+        workers: this.host.shelf, slots, promptHash: workerPromptHash(rules),
         ...(context.stopReason ? {stopCause: context.stopReason} : {}),
         ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
         readOnly: call => isReadOnlyTool(call.name),
@@ -698,12 +609,12 @@ export class Tools {
       detached = true;
       void run.done.catch(() => {}).finally(() => {
         context.signal.removeEventListener('abort', link);
-        this.dispatches.delete(dispatchKey);
+        this.host.dispatches.delete(dispatchKey);
       });
       return {text: [...run.initial.map(item => backgroundReceiptLine(item.id, item.title, item.state, item.after, item.name)), BACKGROUND_RECEIPT_SENTENCE, ...(released.length ? [`Released ${released.join(', ')}.`] : []), ...(note ? [note] : []), ...(forkNote ? [forkNote] : [])].join('\n'), isError: false};
     } finally {
-      this.starting.delete(key);
-      if (!detached) this.dispatches.delete(dispatchKey);
+      this.host.starting.delete(key);
+      if (!detached) this.host.dispatches.delete(dispatchKey);
     }
   }
 
@@ -719,73 +630,9 @@ export class Tools {
     return {text: [`Automa wait · ${found.map(item => item.job.id).join(', ')} ended`, ...found.map(item => item.job.block ?? ''), TRUST_LINE].join('\n\n'), isError: false};
   }
 
-  /**
-   * The brief check before a larger `Actor` dispatch: one fresh read-only worker (Read, Glob, Grep; any other call is refused by the grant) on the code model
-   * that reads the briefs and reports through `Finish`. Its usage is charged to the dispatcher as Automa work. It never throws for a failed run: the outcome says so.
-   */
-  async runBriefCheck(input: BriefCheckInput, context: ActorContext, timeoutMs = BRIEF_CHECK_TIMEOUT_MS): Promise<BriefCheckOutcome> {
-    const environment = this.automaFor(context.sessionId);
-    if (!environment) return {status: 'failed', reason: 'no model provider is configured'};
-    const {sessionId, ownerId, activityId} = context;
-    const {startTool: _step, reportSwarm: _swarm, reportBriefCheck, autoReviewed: _autoReviewed, ...principal} = context;
-    const grant: JobGrant = {writes: [], exclusive: [], tools: BRIEF_CHECK_TOOLS, confineToRoot: true};
-    const shelf = new WorkerShelf();
-    const startedAt = Date.now();
-    reportBriefCheck?.({startedAt, detail: 'thinking'});
-    const checkController = new AbortController();
-    let timedOut = false;
-    const onParentAbort = () => checkController.abort(context.signal.reason);
-    if (context.signal.aborted) onParentAbort();
-    else context.signal.addEventListener('abort', onParentAbort, {once: true});
-    const timer = timeoutMs > 0 ? setTimeout(() => {timedOut = true; checkController.abort(new Error('timed out'));}, timeoutMs) : undefined;
-    timer?.unref?.();
-    let verdict: {status: string; summary: string; question?: string | undefined} | undefined;
-    try {
-      const workspace = input.workspace ?? await inspectBriefCheckWorkspace(this.cwd, input.tasks);
-      context.signal.throwIfAborted();
-      checkController.signal.throwIfAborted();
-      await executeAutomaDispatch({
-        jobs: [{id: 'B1', job: {title: 'Check dispatch briefs', brief: renderBriefCheckInput({...input, workspace}), scope: 'exact'}, grant, system: BRIEF_CHECK_SYSTEM_PROMPT}],
-        parallel: 1, swarmName: 'Brief check', signal: checkController.signal, cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId,
-        resolveModel: (preferred, vision) => environment.resolveModel(preferred, vision, true, 'low'),
-        ...(environment.retries ? {retries: environment.retries()} : {}),
-        ...(environment.reasoningSoftCap ? {reasoningSoftCap: environment.reasoningSoftCap} : {}),
-        onReasoningRetry: notice => environment.onReasoningRetry?.(context, notice),
-        maxTurns: BRIEF_CHECK_MAX_TURNS,
-        finalTurnReminder: BRIEF_CHECK_TURN_CAP_REMINDER,
-        maxTokens: BRIEF_CHECK_MAX_TOKENS,
-        workers: shelf,
-        ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
-        readOnly: call => isReadOnlyTool(call.name),
-        executeTool: ({workerId, grant: given}, call) => this.execute(call, {...principal, signal: checkController.signal, via: {label: 'the brief check', workerId, grant: given}}),
-        trackWrites: (workerId, listener) => this.snapshots.trackWrites(workerId, listener, sessionId),
-        journalPath: environment.journalPath?.(sessionId),
-        onProgress: swarm => {
-          const job = swarm.jobs[0];
-          if (!job || (job.state !== 'running' && job.state !== 'queued')) return;
-          const detail = job.tool ?? job.calls.at(-1)?.title ?? 'thinking';
-          reportBriefCheck?.({startedAt, detail});
-        },
-        onEnd: end => {verdict = end;},
-        ...(environment.priceUsage ? {priceUsage: environment.priceUsage} : {}),
-        countRequest: category => environment.countRequest?.(context, category),
-        ...(environment.charge ? {charge: (usage: ModelTurn['usage'], model: string) => environment.charge!(context, usage, model)} : {}),
-      });
-    } catch (error) {
-      context.signal.throwIfAborted();
-      if (timedOut) return {status: 'failed', reason: 'timed out'};
-      return {status: 'failed', reason: oneLine(error instanceof Error ? error.message : String(error))};
-    } finally {
-      if (timer) clearTimeout(timer);
-      context.signal.removeEventListener('abort', onParentAbort);
-      reportBriefCheck?.(undefined);
-      await shelf.closeActivity(sessionId, activityId).catch(() => {});
-    }
-    context.signal.throwIfAborted();
-    if (timedOut) return {status: 'failed', reason: 'timed out'};
-    if (verdict?.status === 'done') return {status: 'clear'};
-    if (verdict?.status === 'blocked') return {status: 'blocked', gaps: (verdict.question?.trim() || verdict.summary).trim()};
-    return {status: 'failed', reason: oneLine(verdict?.summary ?? 'the check ended without a verdict')};
+  /** The brief check before a larger `Actor` dispatch (`orchestration/ActorTool/brief-check-run.ts:runBriefCheck`); it never throws for a failed run. */
+  runBriefCheck(input: BriefCheckInput, context: ActorContext, timeoutMs = BRIEF_CHECK_TIMEOUT_MS): Promise<BriefCheckOutcome> {
+    return runBriefCheck({cwd: this.cwd, environment: this.automaFor(context.sessionId), execute: (call, ctx) => this.execute(call, ctx), snapshots: this.snapshots}, input, context, timeoutMs);
   }
 
   configurePermissions(sessionId: string, options: GuardOptions): () => void {
@@ -908,7 +755,7 @@ export class Tools {
           return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
         }
         context.startTool?.();
-        const web = this.web.get(context.sessionId), url = webUrl(args.url);
+        const web = this.host.webFor(context.sessionId), url = webUrl(args.url);
         const humanInput = web?.humanInput(context) ?? context.humanInputs?.().join('\n');
         const privateOrigin = explicitlyRequestedOrigin(humanInput, url) ? url.origin : undefined;
         return await executeWebFetch(args, context.signal, {cwd: this.cwd, sessionId: context.sessionId, ownerId: context.via?.workerId ?? context.ownerId,
@@ -921,7 +768,7 @@ export class Tools {
         if (!access.allowed) {
           return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
         }
-        const web = this.web.get(context.sessionId);
+        const web = this.host.webFor(context.sessionId);
         context.startTool?.();
         return await executeWebSearch(args, await web?.search(context) ?? {config: DEFAULT_WEB_CONFIG, fetcher: fetch}, context.signal);
       }
