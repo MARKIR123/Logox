@@ -3,7 +3,7 @@
 ## 1. Scope
 - **Owns**: Immutable `RuntimeStore` snapshots and their Zod contracts (`contracts.ts`), step clocks (`steps.ts`), input provenance and delivery schemas (`provenance.ts`, `delivery.ts`), host context messages (`context-updates.ts`), system event schemas (`system-events.ts`); the `src/kernel/` agent loop, execution recovery and scratchpad paths; the `src/store/` session persistence (journal, sessions, file locks, atomic replace). `kernel/` and `store/` have no signposts of their own and inherit this one.
 - **Does not own**: Terminal rendering ([`src/tui/AGENTS.md`](../tui/AGENTS.md)); actor queues, delivery admission and dispatch ([`src/actors/AGENTS.md`](../actors/AGENTS.md)); context projection and compaction ([`src/context/AGENTS.md`](../context/AGENTS.md)); permission decisions ([`src/permissions/AGENTS.md`](../permissions/AGENTS.md)).
-- **Design rationale**: [docs/modules/system-history.md](../../docs/modules/system-history.md) (system events, presentation, environment changes).
+- **Design rationale**: [docs/modules/system-history.md](../../docs/modules/system-history.md) (system events, presentation, environment changes); every runtime and persistence change follows the principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#运行时与持久化).
 
 ## 2. Start Here
 | If you need to... | Start at | Then check |
