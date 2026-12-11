@@ -21,6 +21,8 @@ export interface Row {
   readonly railGlyph?: string;
   /** Color the muted segments take while the row highlights (hover); defaults to `railColor`. */
   readonly hoverColor?: string;
+  /** The row draws its own hover (a `Copy` button): hovering recolours nothing else, so a muted rule or border stays quiet. */
+  readonly ownHover?: boolean;
   readonly gutterCols: number;
   readonly softWrap: boolean;
   readonly noSelect: boolean;

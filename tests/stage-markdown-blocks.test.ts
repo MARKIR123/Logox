@@ -8,6 +8,8 @@ import {borderWithCopy, layoutMarkdown} from '../src/tui/timeline/markdown.js';
 import {latexToUnicode} from '../src/tui/timeline/latex.js';
 import {renderMermaid} from '../src/tui/timeline/mermaid.js';
 import {clickTimeline} from '../src/tui/timeline/timeline-click.js';
+import {rowSegments} from '../src/tui/timeline/row-presentation.js';
+import {palette} from '../src/tui/appearance/theme.js';
 import {viewport, type Anchor} from '../src/tui/timeline/viewport.js';
 import type {ShellContext} from '../src/tui/input/shell-context.js';
 
@@ -21,10 +23,10 @@ test('a closed code fence gets a full-width top rule with Copy at its right end 
   assert.deepEqual(rows[1]!.copy, {startCol: 23, endCol: 29, text: 'const a = 1;\nlet b;', label: 'ts', key: 7});
   assert.equal(rows[1]!.text.slice(23, 29), ' Copy ');
   assert.ok(rows[1]!.pieces.some(piece => piece.button && piece.text === ' Copy '));
-  assert.equal(rows[4]!.text, '─'.repeat(23) + ' Copy ─', 'the closing rule mirrors the top rule');
-  assert.deepEqual(rows[4]!.copy, rows[1]!.copy, 'with the same button columns, key and text');
+  assert.equal(rows[4]!.text, '─'.repeat(30), 'the closing rule is a plain line');
+  assert.equal(rows[4]!.copy, undefined);
   assert.equal(rows[4]!.noSelect, undefined);
-  assert.equal(rows.filter(row => row.copy).length, 2, 'top and closing rule');
+  assert.equal(rows.filter(row => row.copy).length, 1, 'one Copy per block, on its top rule');
 });
 
 test('without the copy option, and while a fence is unclosed or empty, the rule has no Copy', () => {
@@ -101,8 +103,8 @@ test('display math becomes a math block whose Copy yields the LaTeX; unclosed ma
   assert.equal(rows[0]!.text, '── math ' + '─'.repeat(35) + ' Copy ─');
   assert.equal(rows[0]!.copy!.text, '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}');
   assert.equal(rows[1]!.text, '∑ᵢ₌₁ⁿ i = n(n+1)/2');
-  assert.equal(rows.at(-1)!.text, '─'.repeat(43) + ' Copy ─', 'the closing rule carries the same Copy');
-  assert.equal(rows.at(-1)!.copy!.text, rows[0]!.copy!.text);
+  assert.equal(rows.at(-1)!.text, '─'.repeat(50), 'the closing rule is a plain line');
+  assert.equal(rows.at(-1)!.copy, undefined);
   assert.equal(rows.at(-1)!.noSelect, true);
   assert.equal(layoutMarkdown('$$ E = mc^2 $$', 40, true)[1]!.text, 'E = mc²');
   assert.equal(layoutMarkdown('\\[ \\alpha \\]', 40, true)[1]!.text, 'α');
@@ -135,8 +137,8 @@ test('mermaid renders flowcharts and sequence diagrams; failures and wide diagra
   assert.equal(rows[0]!.copy!.text, chart);
   assert.ok(rows.some(row => row.text.includes('Start') && row.text.includes('Done')));
   assert.ok(rows.some(row => /[┌┐└┘│─]/.test(row.text)));
-  assert.equal(rows.at(-1)!.text, '─'.repeat(53) + ' Copy ─');
-  assert.equal(rows.at(-1)!.copy!.text, chart);
+  assert.equal(rows.at(-1)!.text, '─'.repeat(60));
+  assert.equal(rows.at(-1)!.copy, undefined);
   assert.ok(rows.every(row => stringWidth(row.text) <= 60));
   assert.ok(rows.slice(1, -1).every(row => row.sourceBlock && row.cells[0]!.start === 0), 'rows map to the whole block');
   const sequence = layoutMarkdown('```mermaid\nsequenceDiagram\n A->>B: hi\n```', 60, true);
@@ -231,26 +233,23 @@ test('a block message cache follows the hovered table: hover on and off yields d
   assert.ok(build(id).some(row => row.messageId === b));
 });
 
-test('the closing rule of a code block is one unit with its top rule: same hover id, same Copy hit, both light up together', () => {
+test('a block has one Copy, on its top rule; hovering it lights only the button, never the rules', () => {
   const store = new RuntimeStore();
-  const id = store.message('s', 'logox', 'assistant', 'Look:\n```ts\nconst a = 1;\n```\n\n$$\nx^2\n$$\n\n```mermaid\ngraph LR\n A[Start] --> B[Done]\n```');
+  const id = store.message('s', 'logox', 'assistant', ['Look:', '```ts', 'const a = 1;', '```', '', '$$', 'x^2', '$$', '', '```mermaid', 'graph LR', ' A[Start] --> B[Done]', '```'].join('\n'));
   const build = (hovered: string | null) => buildStageRows(store.getSnapshot(), 's', 'logox', 60, {}, hovered).filter(row => row.messageId === id) as SceneRow[];
-  const rows = build(null);
-  const buttons = rows.filter(row => row.hits?.some(hit => hit.action.kind === 'copy_text'));
-  assert.equal(buttons.length, 6, 'code, math and mermaid: a top and a closing rule each');
-  for (let block = 0; block < 3; block++) {
-    const [top, bottom] = [buttons[block * 2]!, buttons[block * 2 + 1]!];
-    assert.equal(top.hover!.foldId, bottom.hover!.foldId, 'one hover id');
-    assert.deepEqual([top.hits![0]!.startCol, top.hits![0]!.endCol], [bottom.hits![0]!.startCol, bottom.hits![0]!.endCol], 'symmetric columns');
-    assert.deepEqual(top.hits![0]!.action, bottom.hits![0]!.action, 'the same payload');
-    assert.ok(top.text.endsWith(' Copy ─') && bottom.text.endsWith(' Copy ─'));
-    const lit = build(top.hover!.foldId).filter(row => row.hover?.foldId === top.hover!.foldId);
-    assert.equal(lit.length, 2);
-    for (const row of lit) assert.equal(row.segments!.find(segment => segment.text === ' Copy ')!.bold, true, 'both buttons switch together');
-    for (const row of build(null).filter(row => row.hover?.foldId === top.hover!.foldId)) assert.notEqual(row.segments!.find(segment => segment.text === ' Copy ')!.bold, true);
+  const buttons = build(null).filter(row => row.hits?.some(hit => hit.action.kind === 'copy_text'));
+  assert.equal(buttons.length, 3, 'code, math and mermaid: one button each');
+  assert.ok(build(null).filter(row => /^─+$/.test(row.text.trim())).every(row => !row.hover && !row.hits?.length), 'closing rules are inert');
+  for (const top of buttons) {
+    assert.ok(top.text.endsWith(' Copy ─'));
+    const lit = build(top.hover!.foldId).find(row => row.hover?.foldId === top.hover!.foldId)!;
+    assert.equal(lit.ownHover, true);
+    const painted = rowSegments(lit, true);
+    assert.equal(painted.find(segment => segment.text === ' Copy ')!.bold, true, 'the button lights');
+    assert.ok(painted.filter(segment => /^─+$/.test(segment.text)).every(segment => segment.color === palette.muted), 'the rule stays muted');
     const {ctx, written} = clickContext();
-    clickTimeline(ctx, actionAt(bottom, bottom.hits![0]!.startCol)!, bottom, {x: 0, y: 0} as never);
-    assert.equal(written.length, 1, 'clicking the closing rule copies');
+    clickTimeline(ctx, actionAt(top, top.hits![0]!.startCol)!, top, {x: 0, y: 0} as never);
+    assert.equal(written.length, 1);
   }
 });
 
@@ -308,7 +307,7 @@ test('a reply with math, code, table and a CJK diagram never produces a row wide
 test('the user\'s aligned block renders as four aligned rows with every command resolved', () => {
   const rows = layoutMarkdown(REPLY, 100, true);
   const start = rows.findIndex(row => row.copy?.label === 'math');
-  const math = rows.slice(start + 1, rows.findIndex((row, index) => index > start && row.copy) );
+  const math = rows.slice(start + 1, rows.findIndex((row, index) => index > start && /^─+$/.test(row.text)));
   assert.deepEqual(math.map(row => row.text.normalize('NFC')), [
     ' ω_wheel = ω_crank·N_c/N_f = 2.4 × 30/14 ≈ 5.143 rad/s',
     'V_ground = ω_wheel· R = 5.143 × 140 = 720 u/s',

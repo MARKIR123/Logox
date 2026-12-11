@@ -17,8 +17,8 @@ export interface MarkdownLine {
   readonly sourceBlock?: {readonly start: number; readonly end: number};
   readonly noSelect?: boolean;
   /**
-   * The top and closing rules of a code, math or mermaid block, and a table's top border: the columns of the `Copy` button, the text it copies and `key`
-   * (the block's start offset, shared by all of its buttons so they hover and click as one). `hover` marks a button drawn only while the block is hovered.
+   * The top rule of a code, math or mermaid block, or a table's top border: the columns of the `Copy` button, the text it copies and `key` (the block's
+   * start offset, its hover id). `hover` marks a button drawn only while the block is hovered.
    */
   readonly copy?: BlockCopy & {readonly startCol: number; readonly endCol: number; readonly hover?: true};
   /** Every row of a table: the `key` of its `copy`, so the whole table is one hover region. */
@@ -213,7 +213,7 @@ function wrapPieces(source: string, pieces: readonly Piece[], width: number, off
   return rows;
 }
 
-interface FenceState {readonly marker: string; readonly length: number; readonly copy?: BlockCopy}
+interface FenceState {readonly marker: string; readonly length: number}
 interface CachedBlock {
   readonly offset: number;
   readonly endOffset: number;
@@ -284,19 +284,10 @@ function ruleRow(label: string, width: number, payload: string | undefined, star
     start, end, softWrap: false, sourceBlock: {start, end}};
 }
 
-/**
- * A block's closing rule, the mirror of its top rule: plain `─`, or `───── Copy ─` with the same button (same columns, same `key`, same text) when the
- * block has one. `source` rows map to a source range (a closing fence); the others are decoration that selection skips.
- */
-function closeRule(width: number, block: BlockCopy | undefined, start: number, end: number, source?: boolean): MarkdownLine {
-  const tail = stringWidth(RULE_TAIL), mapped = source ? {sourceBlock: {start, end}} : {noSelect: true};
-  if (!block || width < MIN_COPY_WIDTH) {
-    const text = '─'.repeat(width);
-    return {text, pieces: [{text, muted: true}], cells: [], start, end, softWrap: false, ...mapped};
-  }
-  const left = '─'.repeat(width - tail);
-  return {text: left + RULE_TAIL, pieces: [{text: left, muted: true}, {text: RULE_TAIL.slice(0, -1), button: true}, {text: '─', muted: true}], cells: [], start, end, softWrap: false, ...mapped,
-    copy: {startCol: width - tail, endCol: width - 1, text: block.text, label: block.label, key: block.key}};
+/** A block's closing rule: a plain `─` line (the block's one `Copy` lives on its top rule). `source` rows map to a source range (a closing fence); the others are decoration that selection skips. */
+function closeRule(width: number, start: number, end: number, source?: boolean): MarkdownLine {
+  const text = '─'.repeat(width), mapped = source ? {sourceBlock: {start, end}} : {noSelect: true};
+  return {text, pieces: [{text, muted: true}], cells: [], start, end, softWrap: false, ...mapped};
 }
 
 /** A table's top border with ` Copy ` drawn over its right end: the pieces shown while the table is hovered. */
@@ -396,7 +387,7 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
         const body = (latexToUnicode(math.latex) || math.latex).split('\n').filter(line => line.trim());
         const blockRows: MarkdownLine[] = [ruleRow('math', width, copy && math.latex ? math.latex : undefined, offset, endOffset)];
         for (const line of body) blockRows.push(...wrapPieces(source, [{text: line, code: true, start: offset, end: endOffset}], width, offset, endOffset));
-        blockRows.push(closeRule(width, blockRows[0]!.copy, endOffset, endOffset));
+        blockRows.push(closeRule(width, endOffset, endOffset));
         blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: false, open: false, rows: blockRows});
         for (const row of blockRows) rows.push(row);
         lineIndex = math.last;
@@ -418,23 +409,22 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
           const cell = (line: string): SourceCell[] => [{column: 0, width: stringWidth(line), start: offset, end: endOffset}];
           const blockRows: MarkdownLine[] = [ruleRow('mermaid', width, copy ? code : undefined, offset, endOffset),
             ...diagram.map((line): MarkdownLine => ({text: line, pieces: [{text: line}], cells: cell(line), start: offset, end: endOffset, softWrap: false, sourceBlock: {start: offset, end: endOffset}})),
-            closeRule(width, copy ? {text: code, label: 'mermaid', key: offset} : undefined, endOffset, endOffset)];
+            closeRule(width, endOffset, endOffset)];
           blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: false, open: pending, rows: blockRows});
           for (const row of blockRows) rows.push(row);
           lineIndex = closeAt;
           continue;
         }
       }
-      const closingCopy = closing ? fence!.copy : undefined;
       let fenceRow: MarkdownLine;
       if (closing) {
         fence = undefined;
-        fenceRow = closeRule(width, closingCopy, offset, offset + raw.length, true);
+        fenceRow = closeRule(width, offset, offset + raw.length, true);
       } else {
-        // The opening rule stays on one full row, even when its language label is long; `Copy` appears once the fence is closed and holds code, on the closing rule too.
+        // The opening rule stays on one full row, even when its language label is long; `Copy` appears once the fence is closed and holds code.
         const code = closeAt !== undefined && closeAt > lineIndex + 1 ? source.slice(input[lineIndex + 1]!.offset, input[closeAt - 1]!.offset + input[closeAt - 1]!.raw.length) : '';
         fenceRow = ruleRow(lang || 'code', width, copy && code.trim() ? code : undefined, offset, offset + raw.length);
-        fence = {marker: marker[1]![0]!, length: marker[1]!.length, ...(fenceRow.copy ? {copy: {text: code, label: lang || 'code', key: offset}} : {})};
+        fence = {marker: marker[1]![0]!, length: marker[1]!.length};
       }
       blocks.push({offset, endOffset: offset + raw.length, raw, fenceAfter: fence, isTable: false, open: Boolean(fence) || pending, rows: [fenceRow]});
       rows.push(fenceRow);

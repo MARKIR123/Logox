@@ -635,7 +635,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const value = lines[line]!;
       const padStr = needPad ? ' '.repeat(Math.max(0, f.innerWidth - textWidth(value.text))) : '';
       const suffixSegments = needPad ? [f.bg ? {text: padStr, bg: f.bg} : {text: padStr}, ...f.rightSegments] : undefined;
-      // The `Copy` buttons of a block (top and closing rule) share one id: hovering either lights both, and both copy the same text. A table has no rules: its rows are one
+      // A block's one `Copy` sits on its top rule and only the button lights on hover (`ownHover`): the rule stays quiet. A table has no rules: its rows are one
       // hover region, and `Copy` is drawn over its top border while that region is hovered.
       const copyKey = value.copy?.key ?? value.hoverKey, copyId = copyKey !== undefined ? copyTargetId(id, copyKey) : undefined, copyHovered = copyId !== undefined && hoveredFoldId === copyId;
       const onBorder = Boolean(value.copy?.hover), shown = Boolean(value.copy) && (!onBorder || copyHovered);
@@ -664,12 +664,12 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         const hover = {foldId: copyId, startCol: gutterCols, endCol: gutterCols + textWidth(value.text)};
         if (value.copy && shown) {
           const startCol = gutterCols + value.copy.startCol, endCol = gutterCols + value.copy.endCol;
-          rows.push(patchRow(row, {hover, hits: [{startCol, endCol, action: {kind: 'copy_text', value: value.copy.text, label: value.copy.label}}], hoverColor: palette.muted}));
-        } else rows.push(patchRow(row, {hover, hoverColor: palette.muted}));
+          rows.push(patchRow(row, {hover, hits: [{startCol, endCol, action: {kind: 'copy_text', value: value.copy.text, label: value.copy.label}}], ownHover: true}));
+        } else rows.push(patchRow(row, {hover, ownHover: true}));
       } else if (value.copy && copyId) {
         const startCol = gutterCols + value.copy.startCol, endCol = gutterCols + value.copy.endCol;
         const action: SceneAction = {kind: 'copy_text', value: value.copy.text, label: value.copy.label};
-        rows.push(patchRow(row, {hover: {foldId: copyId, startCol, endCol}, hits: [{startCol, endCol, action}], hoverColor: accent}));
+        rows.push(patchRow(row, {hover: {foldId: copyId, startCol, endCol}, hits: [{startCol, endCol, action}], ownHover: true}));
       } else rows.push(row);
     }
   };
