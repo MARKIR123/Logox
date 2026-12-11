@@ -28,8 +28,7 @@ export function rowSegments(row: SceneRow, isHovered = false): readonly SceneSeg
     const color = row.color ?? (row.tone === 'header' ? row.railColor : row.tone === 'direction' ? palette.muted : palette.fg);
     segments = [...row.prefixSegments ?? [], {text: row.text, color, ...(row.bg ? {bg: row.bg} : {}), bold: row.tone === 'header', italic: row.tone === 'direction'}, ...row.suffixSegments ?? []];
   }
-  const hoverBg = row.hoverBg;
-  if (isHovered && hoverBg) return segments.map(s => ({...s, bg: hoverBg}));
+  if (row.band) return segments;
   const highlight = row.hoverColor ?? row.railColor;
   if (isHovered && highlight) {
     return segments.map(s => (!s.color || s.color === palette.muted ? {...s, color: highlight} : s));
@@ -129,9 +128,29 @@ export function decorateRow(raw: Row, now: number, motion = true): SceneRow {
   decoratedCache.set(raw, {animNow, motion, decorated});
   return decorated;
 }
+/** Whether a row's chat-block band is painted now: the block is open, or hovered. */
+export const bandActive = (row: SceneRow, isHovered: boolean): boolean => Boolean(row.band && (row.band.open || isHovered));
+
+/** The band's columns of `segments` take its colour; a row shorter than the band is padded to its end. */
+function paintBand(segments: readonly SceneSegment[], band: NonNullable<SceneRow['band']>): SceneSegment[] {
+  const out: SceneSegment[] = [];
+  let column = 0;
+  for (const segment of segments) {
+    const width = stringWidth(segment.text);
+    if (column + width <= band.from || column >= band.to) out.push(segment);
+    else {
+      const parts = sliceRowText(segment.text, band.from - column, band.to - column);
+      out.push(...[{...segment, text: parts.before}, {...segment, text: parts.selected, bg: band.color}, {...segment, text: parts.after}].filter(part => part.text));
+    }
+    column += width;
+  }
+  if (column < band.to) out.push({text: ' '.repeat(band.to - Math.max(column, band.from)), bg: band.color});
+  return out;
+}
+
 export function presentedSegments(row: SceneRow, index: number, selection: SelectionRange | null, isHovered = false): readonly SceneSegment[] {
   const bounds = rowSelectionBounds(row, index, selection);
-  const segments = rowSegments(row, isHovered);
+  const segments = bandActive(row, isHovered) ? paintBand(rowSegments(row, isHovered), row.band!) : rowSegments(row, isHovered);
   if (!bounds) return segments;
   let column = 0;
   return segments.flatMap(segment => {

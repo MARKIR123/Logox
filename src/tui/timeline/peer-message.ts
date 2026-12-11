@@ -78,11 +78,13 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
     return;
   }
   if (block.expanded) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
-  const foldId = expanderId(block.id), action: SceneAction = {kind: 'toggle_fold', foldId}, tint = mixHex(color, palette.bg, 0.12);
+  // The band is the block's own columns: inside a card it starts after the card's frame segments and stops before its right edge; at top level it takes the rail cell too.
+  const foldId = expanderId(block.id), action: SceneAction = {kind: 'toggle_fold', foldId};
+  const band = {color: mixHex(color, palette.bg, 0.12), from: outer.leftCols, to: outer.leftCols + outer.innerWidth, rail: !block.frame, open: block.expanded};
   for (let index = headerAt; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
-    builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: 0, endCol: builder.width}, hits: [{startCol: row.gutterCols, endCol: builder.width, action}], hoverBg: tint,
-      ...(block.expanded ? {bg: tint} : {}), ...(block.expanded && index === headerAt ? {foldHead: foldId} : {})});
+    builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: 0, endCol: builder.width}, hits: [{startCol: row.gutterCols, endCol: builder.width, action}], band,
+      ...(block.expanded && index === headerAt ? {foldHead: foldId} : {})});
   }
 }
 

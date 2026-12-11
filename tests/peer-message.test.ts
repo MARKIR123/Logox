@@ -126,14 +126,13 @@ test('a peer message folds to its header row alone (title, no arrow, no `more li
   const action = {kind: 'toggle_fold', foldId: f.id + '-more'};
   assert.deepEqual(header.action, action);
   assert.deepEqual(header.hover, {foldId: f.id + '-more', startCol: 0, endCol: 80});
-  assert.ok(header.hoverBg, 'hover tint');
-  assert.equal(header.bg, undefined, 'folded: no standing tint');
+  assert.ok(header.band && !header.band.open, 'a hover band, not standing while folded');
   assert.equal((header as {foldHead?: string}).foldHead, undefined);
   const open = f.rows({[f.id + '-more']: true});
   assert.equal(bodyRows(open).length > 12, true);
   assert.doesNotMatch(plain(open).join('\n'), /show less|more lines|[▸▾]\s*$/mu);
   const block = open.slice(open.findIndex(row => row.messageId === f.id), open.findIndex(row => row.messageId === f.id) + 1 + bodyRows(open).length);
-  assert.ok(block.every(row => row.action?.kind === 'toggle_fold' && row.hoverBg && row.bg === row.hoverBg), 'every row of an open block toggles and keeps the tint');
+  assert.ok(block.every(row => row.action?.kind === 'toggle_fold' && row.band?.open), 'every row of an open block toggles and keeps the tint');
   const openHeader = open.find(row => row.messageId === f.id)!;
   assert.equal((openHeader as {foldHead?: string}).foldHead, f.id + '-more');
   const at = open.indexOf(openHeader);
@@ -207,19 +206,51 @@ test('in the Director window an actor card right after a released report opens w
   assert.deepEqual(text.slice(body + 1, card), ['', cast.logox!.name], 'a blank row and Logox\'s name between the report and the card');
 });
 
-test('an open or hovered block is one tinted band: the rail cell, the text and the rest of the row, blank body rows included', async () => {
+/** Each visible column of an encoded row with its background (`null`: the canvas, no SGR 48 in force). */
+function columnBackgrounds(encoded: string): (string | null)[] {
+  const out: (string | null)[] = [];
+  let bg: string | null = null;
+  for (const part of encoded.split(/(\x1b\[[0-9;]*m)/)) {
+    if (part.startsWith('\x1b[')) {
+      const codes = part.slice(2, -1);
+      if (codes === '0' || codes === '') bg = null;
+      const m = /48;2;(\d+);(\d+);(\d+)/.exec(codes);
+      if (m) bg = '#' + [m[1], m[2], m[3]].map(n => Number(n).toString(16).padStart(2, '0')).join('');
+    } else for (const _ of part) out.push(bg);
+  }
+  return out;
+}
+
+test('an open block is one tinted band: at top level from the rail cell to the row end, blank body rows included', async () => {
   const {encodeRow} = await import('../src/tui/terminal/terminal-plane.js');
   const {createBuilder} = await import('../src/tui/timeline/scene.js');
   const {pushPeerMessage} = await import('../src/tui/timeline/peer-message.js');
   const builder = createBuilder(60, null, cast);
   pushPeerMessage(builder, {id: 'band', from: 'kalon', tags: ['report'], summary: 'Fish', body: 'First paragraph.\n\nSecond paragraph.', expanded: true});
-  const tint = builder.rows[0]!.hoverBg!;
-  const [r, g, b] = [1, 3, 5].map(at => parseInt(tint.slice(at, at + 2), 16));
-  const sgr = `48;2;${r};${g};${b}m`;
+  const tint = builder.rows[0]!.band!.color;
   for (const row of builder.rows) {
-    const out = encodeRow(row, 0, null, 60);
-    assert.ok(out.includes(sgr), 'tinted: ' + JSON.stringify(row.text));
-    const visible = out.replace(/\x1b\[[0-9;]*m/g, '');
-    assert.equal(visible.length, 60, 'the band fills the row: ' + JSON.stringify(row.text));
+    const cols = columnBackgrounds(encodeRow(row, 0, null, 60));
+    assert.equal(cols.length, 60, 'the band fills the row: ' + JSON.stringify(row.text));
+    assert.ok(cols.every(bg => bg === tint), 'every column tinted: ' + JSON.stringify(row.text));
+  }
+});
+
+test('inside a card the band is the block\'s own columns: the card\'s frame segments and the gutter stay untinted, folded or open, hovered or not', async () => {
+  const {encodeRow} = await import('../src/tui/terminal/terminal-plane.js');
+  const {createBuilder} = await import('../src/tui/timeline/scene.js');
+  const {pushPeerMessage} = await import('../src/tui/timeline/peer-message.js');
+  const frame = {leftSegments: [{text: '│ ', color: '#888888'}], rightSegments: [{text: ' │', color: '#888888'}], leftCols: 2, rightCols: 2, innerWidth: 66, nested: true};
+  for (const expanded of [false, true]) for (const hovered of [false, true]) {
+    const builder = createBuilder(72, null, cast);
+    pushPeerMessage(builder, {id: 'nb', from: 'kalon', tags: [], summary: 'Art', body: 'Line one.\n\nLine three.', expanded, frame, roles: cast});
+    const tint = builder.rows[0]!.band!.color;
+    for (const row of builder.rows) {
+      const cols = columnBackgrounds(encodeRow(row, 0, null, 72, hovered));
+      const lit = expanded || hovered;
+      // Gutter rail (2) + left frame segment (2) stay the canvas; the block's 66 columns take the tint; the right frame segment stays the canvas.
+      assert.ok(cols.slice(0, 4).every(bg => bg !== tint), 'gutter and card frame untinted: ' + JSON.stringify(row.text));
+      assert.ok(cols.slice(4, 70).every(bg => lit ? bg === tint : bg !== tint), (lit ? 'tinted' : 'plain') + ' inside: ' + JSON.stringify(row.text));
+      assert.ok(cols.slice(70).every(bg => bg !== tint), 'right card edge untinted: ' + JSON.stringify(row.text));
+    }
   }
 });
