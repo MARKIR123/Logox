@@ -158,14 +158,14 @@ test('an outage failure carries resume advice and diagnostics, and the Director 
     await task.done;
     await waitFor(() => f.services.deliveries.snapshot().length, count => count === 1);
     const delivery = f.services.deliveries.snapshot()[0]!;
-    assert.match(delivery.text, /Prefer resuming the original Actor activity with resumeTask: /);
+    assert.match(delivery.text, /Options:\n- resume: Actor\(/);
     assert.match(delivery.text, /antigravity · gemini-3.8-flash-high · HTTP 503 · request req_42 · 4 attempts/);
     assert.equal(f.services.outageWaiting, true);
     assert.equal(directorRuns(f).length, 0, 'no immediate wake on the dead provider');
     assert.equal(f.notices.length, 1); assert.equal(f.notices[0]!.first, true);
     assert.match(f.notices[0]!.text, /^\[Network\] Waiting for antigravity · retry in \d+s$/);
     await waitFor(() => prompts.length, count => count === 1);
-    assert.match(prompts[0]!, /Prefer resuming/);
+    assert.match(prompts[0]!, /- resume: Actor\(/);
     assert.equal(directorRuns(f).length, 1);
   } finally {await f.close();}
 });

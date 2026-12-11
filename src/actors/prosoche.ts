@@ -5,6 +5,7 @@ import type {Activity, Message, RuntimeSnapshot} from '../runtime/contracts.js';
 import {isDirector} from '../runtime/director-id.js';
 import type {RuntimeNotice} from '../runtime/provenance.js';
 import {prosocheNotice, stragglerNotice} from '../prompts/runtime/director.js';
+import {recoveryOptionsText} from './recovery-options.js';
 
 const MINUTE = 60_000;
 const REPEATED_ERROR = 3;
@@ -190,19 +191,20 @@ export class Prosoche {
     const result = checkActivity({window: calls.slice(entry.seen), before: calls.slice(0, entry.seen), shellFiles, jobs: this.deps.jobs(activity.ownerId)});
     entry.seen = calls.length; entry.shell = new Set(shellAll); entry.threshold *= 2;
     const facts = {name: this.deps.nameOf(activity.ownerId), worked: formatMinutes(entry.clock.workMs), title: activity.taskTitle ?? activity.title, activityId: activity.activityId};
+    const options = recoveryOptionsText({target: {ownerId: activity.ownerId, activityId: activity.activityId, title: facts.title}, live: true, resume: false, idle: []});
     const files = result.files ? result.files + (result.files === 1 ? ' file' : ' files') + ' changed' : 'no files changed', root = activity.rootActivityId ?? activity.activityId;
     // Reports of the same root held back by this activity are released with one straggler notice whatever the verdict; otherwise only a suspect activity is reported.
     if (this.deps.hasHeld(root)) {
       const state = result.verdict === 'progressing' ? 'progressing with ' + files : 'possibly stuck: ' + (result.signals.join('; ') || 'no signal');
       void this.deps.releaseHeldFor(root).then(released => {
-        if (released && !this.deps.pending(activity.activityId)) return this.deps.notify(stragglerNotice({...facts, state}), activity.ownerId, {kind: 'prosoche', activityId: activity.activityId,
+        if (released && !this.deps.pending(activity.activityId)) return this.deps.notify(stragglerNotice({...facts, state, options}), activity.ownerId, {kind: 'prosoche', activityId: activity.activityId,
           label: prosocheLabel(facts, 'straggler · ' + (result.verdict === 'progressing' ? 'progressing' : 'possibly stuck'))});
       }).catch(() => {});
       return;
     }
     if (result.verdict === 'progressing' || this.deps.pending(activity.activityId)) return;
     const text = prosocheNotice({...facts, calls: result.calls, files, signals: result.signals.join('; ') || 'no signal', recent: result.recent.join(' | ') || 'none',
-      next: formatMinutes(entry.threshold - entry.clock.workMs)});
+      next: formatMinutes(entry.threshold - entry.clock.workMs), options});
     const label = prosocheLabel(facts, `${result.calls} ${result.calls === 1 ? 'call' : 'calls'} · ${result.files} ${result.files === 1 ? 'file' : 'files'}`);
     void this.deps.notify(text, activity.ownerId, {kind: 'prosoche', activityId: activity.activityId, label}).catch(() => {});
   }

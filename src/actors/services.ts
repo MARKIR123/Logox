@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {stripNarration} from '../runtime/narration.js';
 import {randomUUID} from 'node:crypto';
 import type {ActorContext, TaskHandle, TaskOrigin, TaskResult} from './ensemble.js';
+import {deliberateResume, findContinuation, recoveryOptionsText, resumeSource, resumeVerdict} from './recovery-options.js';
 import {ActorRecovery, budgetKey, faultKey, modelUnavailable} from './recovery.js';
 import {formatFailureDetail, isProviderOutage, ProviderError} from '../providers/http.js';
 import {OutageBackoff} from './outage.js';
@@ -59,7 +60,7 @@ import {DeliveryQueue} from './delivery-queue.js';
 import {activeEnsembleRoster, directorFacts, hasDispatchedWork, hasOpenWork, heldProgress, openWork, teammatesBlock} from './facts.js';
 import {ENSEMBLE_RECORD_HEADER, DIRECTOR_COORDINATION_WAKE, DIRECTOR_FAILURE,
   DIRECTOR_RECOVERY_EXHAUSTED, DIRECTOR_RECOVERY_LIFTED, DIRECTOR_EXECUTION_REVIEW, DIRECTOR_STREAM_REVIEW, DIRECTOR_USER_STOP,
-  directorPausedTasks, directorResumeAdvice, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
+  directorPausedTasks, pausedBatchesHint, automatedEvent} from '../prompts/runtime/director.js';
 import {BRIEF_CHECK_ALREADY_CHECKED, BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, AUTO_PLAN_NOTE, nodesReopenedNote, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
 import {briefCheckNeeded, type BriefChecker, type BriefCheckInput, type BriefCheckOutcome} from '../tools/orchestration/ActorTool/brief-check.js';
 import {actorReadCall, actorResumeBatchState, actorResumeCall, actorResumeContinuation, actorResumeDuplicate, actorResumeMismatch,
@@ -76,16 +77,6 @@ import {invalidToolJson, PERMISSION_DENIED, toolArgumentsObject, toolUnavailable
 
 const serviceTools = new Set(['Actor', 'CancelActor', 'ListActors', 'CraftActor', 'ReadActor', 'SendMessage', 'Plan']);
 
-const deliberateResume = (task: TaskCheckpoint): boolean => isUnsuccessful(task.status) &&
-  ['cancelled_by_user', 'cancelled_by_director'].includes(normalizeStopReason(task.stopReason) ?? '');
-function resumeSource(saved: ReadonlyMap<string, TaskCheckpoint>, id: string): string {
-  const seen = new Set<string>();
-  for (let parent = saved.get(id)?.resumeTaskId; parent && !seen.has(parent); parent = saved.get(id)?.resumeTaskId) {
-    seen.add(id);
-    id = parent;
-  }
-  return id;
-}
 
 export interface ActorServicesOptions {
   toolRegistry?: ToolRegistry;
@@ -324,11 +315,8 @@ export class ActorServices {
             const source = resumeSource(savedById, previous.activityId);
             if (resumedSources.has(source)) throw new Error(actorResumeDuplicate(source));
             const lineage = saved.filter(candidate => candidate.activityId !== source && resumeSource(savedById, candidate.activityId) === source);
-            const existing = lineage.findLast(candidate => candidate.status === 'completed' || isUnfinished(candidate.status) && !this.ended.has(candidate.activityId));
-            if (existing) throw new Error(actorResumeContinuation(previous.activityId, existing.activityId, existing.ownerId, existing.status));
-            const pending = [...this.origins].find(([id, origin]) => !savedById.has(id) && !this.ended.has(id) &&
-              origin.resumeTaskId && resumeSource(savedById, origin.resumeTaskId) === source);
-            if (pending) throw new Error(actorResumeContinuation(previous.activityId, pending[0], previous.ownerId, 'queued'));
+            const continuation = findContinuation(savedById, previous, this.ended, this.origins);
+            if (continuation) throw new Error(actorResumeContinuation(previous.activityId, continuation.activityId, continuation.ownerId, continuation.status as TaskCheckpoint['status']));
             // Resuming an older failure must not dodge a later stop in the same continuation chain.
             let authorizedStop = false;
             for (const stop of [previous, ...lineage.filter(candidate => candidate.activityId !== previous.activityId)].filter(deliberateResume)) {
@@ -870,11 +858,12 @@ export class ActorServices {
       if (actorTask) recovery.actorTask = actorTask;
     }
     const outage = failed && !userStopped && !deferred && !isDirector(result.ownerId) && isProviderOutage(result.error) && !this.otherProvider(result.error) ? result.error : undefined;
-    const instruction = userStopped ? DIRECTOR_USER_STOP
+    const base = userStopped ? DIRECTOR_USER_STOP
       : executionError ? executionError.kind === 'no_delivery' ? DIRECTOR_EXECUTION_REVIEW : DIRECTOR_STREAM_REVIEW
       : recovery?.exhausted ? DIRECTOR_RECOVERY_EXHAUSTED
-      : failed && recovery?.actorTask ? directorResumeAdvice(recovery.actorTask)
       : failed ? DIRECTOR_FAILURE : '';
+    const options = failed ? await this.failureOptions(result, recovery?.actorTask, userStopped ? 'user_stop' : recovery?.exhausted ? 'exhausted' : undefined) : '';
+    const instruction = options ? base + '\n' + options : base;
     const batches = paused.length ? '\n' + directorPausedTasks(paused) : '';
     const planNode = this.origins.get(result.activityId)?.planNode ?? origin.planNode;
     await this.admitHandoff(deliverySchema.parse({id: eventId, sessionId: this.options.sessionId, status: 'pending', time: Date.now(),
@@ -885,6 +874,25 @@ export class ActorServices {
       deferredUntilHuman: !!(deferred || noClaim), ...(!failed && !userStopped && !deferred && !isDirector(result.ownerId) ? {hold: 'root' as const} : {}), origin: {parentActivityId: result.activityId, rootActivityId,
         dispatchDepth: group?.depth ?? this.depths.get(result.activityId) ?? origin.dispatchDepth ?? 0,
         authorization: [...origin.authorization ?? []], ...(recovery ? {recovery} : {})}}), outage);
+  }
+  /**
+   * The recovery menu that ends a failure notice (`recovery-options.ts`), from the state at hand-off. The target is the failed companion task, or for a Director
+   * failure the companion task its recovery names. Resume is offered only when the checkpoint is saved and `resumeVerdict()` accepts it.
+   */
+  private async failureOptions(result: {ownerId: string; activityId: string; summary: {title: string}; delivery?: {title?: string} | undefined},
+    named: {ownerId: string; activityId: string} | undefined, blocked: 'user_stop' | 'exhausted' | undefined): Promise<string> {
+    const target = isDirector(result.ownerId) ? named : {ownerId: result.ownerId, activityId: result.activityId};
+    if (!target) return '';
+    let saved: ReadonlyMap<string, TaskCheckpoint> = new Map();
+    try {saved = new Map((await this.options.journal.activeTasks(this.options.sessionId)).map(task => [task.activityId, task]));} catch {}
+    const previous = saved.get(target.activityId);
+    const ended = new Set(this.ended); ended.add(result.activityId);
+    const busy = new Set((this.options.getSnapshot?.().activities ?? []).filter(item => item.sessionId === this.options.sessionId && item.kind === 'actor' &&
+      isUnfinished(item.status) && item.activityId !== result.activityId).map(item => item.ownerId));
+    const idle = this.options.catalog.list().filter(actor => !isDirector(actor.id) && actor.id !== target.ownerId && !busy.has(actor.id)).map(actor => actor.id);
+    const activity = this.options.getSnapshot?.().activities.find(item => item.sessionId === this.options.sessionId && item.activityId === target.activityId);
+    return recoveryOptionsText({target: {...target, title: activity?.taskTitle ?? activity?.title ?? result.summary.title}, live: false, idle,
+      resume: resumeVerdict(previous, {saved, ended, origins: this.origins, userStopped: blocked === 'user_stop'}), ...(blocked ? {blocked} : {})});
   }
   /** The runtime's own account of an activity for the Director, built from the ledger; a missing ledger yields no block rather than a failed handoff. */
   private async runtimeRecord(ownerId: string, activityId: string, origin: TaskOrigin): Promise<string> {

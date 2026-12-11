@@ -70,7 +70,7 @@ test('checkpoints fall at 20, 40 and 80 minutes of work and each sends one notic
   assert.equal(notices.length, 1);
   const first = notices[0]!;
   assert.equal(first.source, 'techne');
-  assert.match(first.text, /^\[Prosoche\] Techne has worked 20m on "Fix the parser" \(activity a1\)\. Since the last check: 2 calls, no files changed, no progress signal\. Recent calls: Read a\.ts \| Read b\.ts\. You may let it continue \(next check in 20m\), steer it with SendMessage, or stop it\.$/);
+  assert.match(first.text, /^\[Prosoche\] Techne has worked 20m on "Fix the parser" \(activity a1\)\. Since the last check: 2 calls, no files changed, no progress signal\. Recent calls: Read a\.ts \| Read b\.ts\. Without action the next check is in 20m\.\nOptions:\n- steer: SendMessage\(.*"to":"techne".*"mode":"interrupt".*\)\n- stop: CancelActor\(.*"activity_id":"a1".*\)\n- take over: do it yourself$/);
   advance(18 * MIN); assert.equal(notices.length, 1);
   advance(2 * MIN); assert.equal(notices.length, 2);
   advance(38 * MIN); assert.equal(notices.length, 2);
@@ -188,7 +188,7 @@ test('a progressing straggler with held reports of its root releases them and se
   assert.deepEqual(released, ['root1']);
   assert.equal(notices.length, 1);
   assert.equal(notices[0]!.source, 'techne');
-  assert.equal(notices[0]!.text, '[Prosoche] Straggler check: Techne has worked 20m on "Fix the parser" (activity a1), progressing with 2 files changed. The reports already in are attached; decide whether to wait, message Techne, or ReadActor.');
+  assert.ok(notices[0]!.text.startsWith('[Prosoche] Straggler check: Techne has worked 20m on "Fix the parser" (activity a1), progressing with 2 files changed. The reports already in are attached; ReadActor shows what Techne did.\nOptions:\n- steer: SendMessage('));
 });
 
 test('a suspect straggler names the stuck signal in the straggler notice instead of the stuck notice', async () => {

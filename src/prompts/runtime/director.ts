@@ -13,12 +13,18 @@ export function reportProgress(reported: readonly string[], running: readonly st
   return 'Reported ' + reported.length + '/' + total + (running.length ? '; still running: ' + running.join(', ') : '') +
     (waitsForHuman ? '; held until the human speaks again' : '');
 }
-export const DIRECTOR_FAILURE = 'An Actor task ended abnormally. Inspect what it left before deciding to repair, resume, reassign or take over. Denied permissions stay denied.';
+export const DIRECTOR_FAILURE = 'An Actor task ended abnormally. Inspect what it left before choosing an option. Denied permissions stay denied.';
+/** One verb of the recovery menu and the exact call (or instruction) that performs it. */
+export interface RecoveryOption {readonly verb: string; readonly call: string}
+export const RECOVERY_OPTIONS_HEADER = 'Options:';
+/** Ends a failure or suspect notice: only the verbs valid right now, each with its arguments (`src/actors/recovery-options.ts`). */
+export function recoveryOptionsBlock(options: readonly RecoveryOption[]): string {
+  return options.length ? RECOVERY_OPTIONS_HEADER + '\n' + options.map(option => '- ' + option.verb + ': ' + option.call).join('\n') : '';
+}
 export const DIRECTOR_RECOVERY_EXHAUSTED = 'The same failure has exhausted its recovery budget. Briefly report the cause, preserved work and the decision needed from the human. Do not run tools or dispatch more work for this exhausted recovery.';
-export const DIRECTOR_EXECUTION_REVIEW = 'The actor delivered nothing and automatic recovery gave up. Inspect the recorded work, then narrow the remaining step or change its owner. To continue, use resumeTask on the original activity instead of dispatching the goal again.';
+export const DIRECTOR_EXECUTION_REVIEW = 'The actor delivered nothing and automatic recovery gave up. Inspect the recorded work, then narrow the remaining step or change its owner; continue the original activity rather than dispatching the goal again.';
 export const DIRECTOR_STREAM_REVIEW = 'The actor output was cut off repeatedly and recovery gave up. Its complete text and tool results are valid; tool batches that were cut off did not run. Continue with smaller steps instead of the same long output.';
 export const DIRECTOR_USER_STOP = 'The human stopped this Actor task. Do not automatically retry, reassign or take over.';
-export const DIRECTOR_RESUME_ADVICE = 'Prefer resuming the original Actor activity with resumeTask: ';
 export const DIRECTOR_PAUSED_BATCHES = 'Earlier dependent tasks are still paused. Decide based on the new user instructions first; to resume, use Actor({resumeBatch: "<batch id>"}) to restore the existing queue instead of dispatching again. Batches: ';
 /** Appended to a restored batch that waits for work a restart interrupted. */
 export const DIRECTOR_RESTART_BLOCKERS = ' (waits for work a restart interrupted; resume that first with resumeTask, or its dependents are cancelled when the batch resumes: ';
@@ -37,10 +43,6 @@ export function directorPausedTasks(tasks: readonly {ownerId: string; activityId
     }),
   ].join('\n');
 }
-export function directorResumeAdvice(target: {ownerId: string; activityId: string}): string {
-  return DIRECTOR_FAILURE + '\n' + DIRECTOR_RESUME_ADVICE + target.activityId + '\nActor(' +
-    JSON.stringify({tasks: [{ownerId: target.ownerId, resumeTask: target.activityId, prompt: 'Continue only the remaining work using preserved results.'}]}) + ')';
-}
 /** Replaces `DIRECTOR_RECOVERY_EXHAUSTED` in a deferred failure once the human has written again. */
 export const DIRECTOR_RECOVERY_LIFTED = 'This failure had exhausted its automatic recovery budget; the human has written since, so the budget is reset and the human message takes precedence. Follow it, and resume or reassign work only as it directs.';
 
@@ -56,13 +58,13 @@ export const RUNTIME_RECORD_LABELS = Object.freeze({
 });
 
 /** The prosoche's runtime notice to the Director when a companion has worked long and looks stuck (`src/actors/prosoche.ts`). It never stops anything. */
-export function prosocheNotice(facts: {name: string; worked: string; title: string; activityId: string; calls: number; files: string; signals: string; recent: string; next: string}): string {
+export function prosocheNotice(facts: {name: string; worked: string; title: string; activityId: string; calls: number; files: string; signals: string; recent: string; next: string; options?: string}): string {
   return `[Prosoche] ${facts.name} has worked ${facts.worked} on "${facts.title}" (activity ${facts.activityId}). Since the last check: ${facts.calls} calls, ${facts.files}, ${facts.signals}. ` +
-    `Recent calls: ${facts.recent}. You may let it continue (next check in ${facts.next}), steer it with SendMessage, or stop it.`;
+    `Recent calls: ${facts.recent}. Without action the next check is in ${facts.next}.` + (facts.options ? '\n' + facts.options : '');
 }
 
 /** The prosoche's notice when a checkpoint finds reports of the same root held back by a still-working companion; `state` is `progressing with N files changed` or `possibly stuck: <signals>`. The held reports are released with it. */
-export function stragglerNotice(facts: {name: string; worked: string; title: string; activityId: string; state: string}): string {
+export function stragglerNotice(facts: {name: string; worked: string; title: string; activityId: string; state: string; options?: string}): string {
   return `[Prosoche] Straggler check: ${facts.name} has worked ${facts.worked} on "${facts.title}" (activity ${facts.activityId}), ${facts.state}. ` +
-    `The reports already in are attached; decide whether to wait, message ${facts.name}, or ReadActor.`;
+    `The reports already in are attached; ReadActor shows what ${facts.name} did.` + (facts.options ? '\n' + facts.options : '');
 }

@@ -289,7 +289,7 @@ test('stream resets preserve the original Actor continuation target and shared D
   try {
     await f.ensemble.dispatch('kalon', '打磨原文件', 'logox', {inputKind: 'director'}).done; await waitFor(() => directorRuns, runs => runs >= 2, {label: 'Director retry after backoff'}); await idle(f.ensemble);
     assert.deepEqual(targets, [original, original], 'Actor and Director interruptions must retain the original continuation target');
-    assert.ok(reports.every(prompt => /Prefer resuming the original Actor/.test(prompt) && /ECONNRESET/.test(prompt)));
+    assert.ok(reports.every(prompt => /- resume: Actor\(/.test(prompt) && /ECONNRESET/.test(prompt)));
     assert.equal(actorRuns, 2); assert.equal(directorRuns, 2);
     assert.equal((await f.journal.load('s', 'kalon')).filter(entry => entry.message?.role === 'tool').length, 1);
     assert.equal(f.store.getSnapshot().activities.filter(task => task.ownerId === 'kalon').at(-1)?.status, 'completed');
@@ -310,9 +310,9 @@ test('timeouts preserve Actor continuation targets across Director failures', {t
       assert.ok(context.history.some(entry => entry.message?.role === 'tool' && entry.message.callId === 'written'));
       context.say('根据已有写入结果完成报告'); return;
     }
-    if (context.recovery && prompt.includes('Prefer resuming the original Actor')) {
+    if (context.recovery && prompt.includes('- resume: Actor(')) {
       assert.equal(context.recovery.actorTask?.activityId, original);
-      assert.match(prompt, /Prefer resuming the original Actor/);
+      assert.match(prompt, /- resume: Actor\(/);
       if (++directorRuns === 1) throw providerTimeout();
       assert.equal(context.recovery.attempt, 1, 'A Director wake that meets an outage does not spend recovery budget');
       const resumeCall = {id: 'resume', name: 'dispatch_role', arguments: JSON.stringify({tasks: [
@@ -587,7 +587,7 @@ test('application timeout continuation preserves real writes and interrupted out
         limited = true; return complete('本任务补救已达上限');
       }
       if (last?.role === 'tool' && last.name === 'dispatch_role') return complete('等待原角色');
-      if (input.includes('Prefer resuming the original Actor')) {
+      if (input.includes('- resume: Actor(')) {
         const match = /Actor\((\{[^\n]+\})\)/.exec(input); assert.ok(match);
         return {message: {role: 'assistant', text: '', toolCalls: [{id: 'resume', name: 'dispatch_role', arguments: match[1]!}]}, stop: 'tools'};
       }
@@ -734,6 +734,21 @@ test('success reports and Director cancellations carry no recovery state and spe
     assert.equal(cancelled.origin?.recovery, undefined, 'the Director\'s own cancel never counts as a repeated failure');
     assert.notEqual(cancelled.deferredUntilHuman, true);
   } finally {hold.resolve(); await f.close();}
+});
+
+test('a failed companion task reaches the Director with an Options block of the verbs valid now', {timeout: 5000}, async () => {
+  const f = await fixture(async (_prompt, context) => {
+    if (context.ownerId === 'techne') throw new Error('tool crashed');
+    context.say('ok');
+  });
+  try {
+    await f.ensemble.dispatch('techne', 'build it', 'logox', {inputKind: 'director'}).done; await idle(f.ensemble);
+    const failure = f.services.deliveries.snapshot().find(item => item.kind === 'failure')!;
+    const block = failure.text.slice(failure.text.indexOf('Options:'), failure.text.indexOf('Actor techne'));
+    console.log(block);
+    assert.match(block, /^Options:\n- resume: Actor\(\{"tasks":\[\{"ownerId":"techne","resumeTask":"[^"]+","prompt":"<what remains>"\}\]\}\)\n- reassign: Actor\(.*"ownerId":"[a-z|]*kalon[a-z|]*".*\)\n- take over: do it yourself/);
+    assert.ok(!/"ownerId":"[^"]*techne[^"]*","title"/.test(block), 'the failed owner is not offered as a reassign target');
+  } finally {await f.close();}
 });
 
 test('new successful results lift an exhausted recovery for the activity that receives them', async () => {
