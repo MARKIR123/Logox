@@ -3,6 +3,8 @@ import type {Message, Step} from '../../runtime/contracts.js';
 import type {ToolFrame, ToolRenderContext} from '../../tools/ui-types.js';
 import {palette} from '../appearance/theme.js';
 import {faintColor} from '../appearance/colors.js';
+import {hoverStyle} from '../appearance/hover.js';
+import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {clipLine, displayWidth as stringWidth, patchRow} from '../terminal/text.js';
 import type {ToolCall} from '../../runtime/messages.js';
 import {baseCardTitle, shortenPaths} from '../../tools/ui-format.js';
@@ -28,7 +30,7 @@ export interface ToolLine {
   /** A `⋯` row between hunks; the expander counts hunks when it cuts at one. */
   readonly separator?: boolean;
   /** Draws the row from the frame and the hover state (an image thumbnail), instead of `segments`; the pieces must already fit `innerWidth`. */
-  readonly paint?: (context: {readonly innerWidth: number; readonly bg: string | undefined; readonly hovered: boolean}) => readonly SceneSegment[];
+  readonly paint?: (context: {readonly innerWidth: number; readonly bg: string | undefined; readonly hovered: boolean; readonly windowColor?: string | undefined}) => readonly SceneSegment[];
   /** Makes the row one hover and click target (`foldId` names the hover state; `action` runs on a click). */
   readonly target?: {readonly foldId: string; readonly action: SceneAction};
   /** Marks the row as one slice of a picture the plane may draw as Sixel pixels over the row's cells; receives the row's background. */
@@ -142,7 +144,7 @@ export function clipSegments(segments: readonly SceneSegment[], width: number): 
 }
 
 /**
- * `… N more lines` (or `hunks`), and once expanded `… show less`: italic faint; brighter and underlined while hovered. Click and keyboard
+ * `… N more lines` (or `hunks`), and once expanded `… show less`: italic faint; the one hover look (window colour, bold) while hovered. Click and keyboard
  * toggle the fold `<id>-more`; the hit region is the text only, so the card's blank tint still closes the card.
  */
 export function pushExpander(builder: ReturnType<typeof createBuilder>, id: string, accent: string, frame: ToolFrame, count: number, unit: 'lines' | 'hunks' | 'less'): void {
@@ -151,7 +153,7 @@ export function pushExpander(builder: ReturnType<typeof createBuilder>, id: stri
   const word = unit === 'hunks' ? (count === 1 ? 'hunk' : 'hunks') : (count === 1 ? 'line' : 'lines');
   const action: SceneAction = {kind: 'toggle_fold', foldId};
   const first = builder.rows.length;
-  builder.pushFramedLine(foldId, accent, [{text: unit === 'less' ? '… show less' : `… ${count} more ${word}`, color: hovered ? palette.fg : faintColor(), italic: true, ...(hovered ? {underline: true} : {})}], frame, action);
+  builder.pushFramedLine(foldId, accent, [{text: unit === 'less' ? '… show less' : `… ${count} more ${word}`, italic: true, ...hoverStyle(hovered, frame.surfaceColor ?? accent, {color: faintColor()})}], frame, action);
   for (let index = first; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
     const startCol = row.gutterCols, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
@@ -162,7 +164,7 @@ export function pushExpander(builder: ReturnType<typeof createBuilder>, id: stri
 function pushLine(builder: ReturnType<typeof createBuilder>, id: string, accent: string, frame: ToolFrame, line: ToolLine): void {
   if (line.prose !== undefined) {builder.pushProse(id, line.prose, accent, 'body', frame, undefined, line.color); return;}
   const target = line.target;
-  const segments = line.paint ? line.paint({innerWidth: frame.innerWidth, bg: frame.bg, hovered: Boolean(target && builder.hoveredFoldId === target.foldId)})
+  const segments = line.paint ? line.paint({innerWidth: frame.innerWidth, bg: frame.bg, hovered: Boolean(target && builder.hoveredFoldId === target.foldId), windowColor: frame.surfaceColor})
     : clipSegments(line.segments ?? [], frame.innerWidth);
   const first = builder.rows.length;
   builder.pushFramedLine(id, accent, segments, frame, target?.action, line.bg);
@@ -383,25 +385,27 @@ export interface CornerFault {
 
 /**
  * The one place a failure reason is drawn: `  ⎿ Error · <first line>` directly under the row whose result it is. A reason longer than one row (several lines, or clipped at
- * the width) makes the corner expandable: it ends in `▸`/`▾`, hovers and toggles fold `<id>-fault`; expanded, the row keeps only the label and a corner block under it carries
+ * the width) makes the corner expandable: it ends in the fold mark (`fold-mark.ts`), hovers and toggles fold `<id>-fault`; expanded, the row keeps only the label and a corner block under it carries
  * the full reason (12 rows, shared expander). A corner that cannot expand is plain text: no arrow, no hover. The hover takes `hoverColor`, the hover colour of the row the
- * corner hangs under (an actor card's is the actor's colour; default the host frame's surface, a tool row's); `Error` keeps its colour and only underlines.
+ * corner hangs under (an actor card's is the actor's colour; default the host frame's surface, a tool row's); `Error` keeps its colour (it names the failure); the rest of the row takes the hover look.
  */
 export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block: {id: string; fault: CornerFault; expanded: boolean; bodyExpanded: boolean; frame?: FrameWrap | undefined; hoverColor?: string | undefined}): void {
   const f = hostFrame(builder, block.frame), tone = block.fault.tone === 'error' ? palette.error : palette.muted;
   const lines = block.fault.lines.map(line => line.replace(/\s+$/, '')).filter(line => line.trim());
   const headline = (lines[0] ?? '').replace(/\s+/g, ' ').trim(), label = block.fault.label;
-  const room = f.innerWidth - stringWidth(lead()) - stringWidth(label) - 3 - 3;
+  const room = f.innerWidth - stringWidth(lead()) - stringWidth(label) - 3 - FOLD_MARK_COLS - 1;
   const collapsible = lines.length > 1 || (headline !== '' && stringWidth(headline) > room);
   const expanded = collapsible && block.expanded, foldId = faultFoldId(block.id);
   const hovered = collapsible && builder.hoveredFoldId === foldId;
-  const mark = (segment: SceneSegment): SceneSegment => hovered && segment.color === palette.error ? {...segment, underline: true} : segment;
+  // Hovering lights the clickable text in the one hover look (window colour, bold); the failure words keep their error colour (they name the failure).
+  const windowColor = block.hoverColor ?? f.surfaceColor;
+  const mark = (segment: SceneSegment): SceneSegment => hovered && segment.color !== palette.error ? {...segment, ...hoverStyle(true, windowColor)} : segment;
   const pieces: SceneSegment[] = [mark({text: label, color: tone, bold: true})];
   if (headline && !expanded) {
     const shown = collapsible && stringWidth(headline) > room ? clipLine(headline, room) : headline;
     pieces.push({text: ' · ', color: palette.muted, separator: true}, mark({text: shown, color: tone}));
   }
-  if (collapsible) pieces.push({text: '  ' + (expanded ? '▾' : '▸'), color: palette.muted});
+  if (collapsible) pieces.push(foldMark(expanded, hovered, windowColor));
   const first = builder.rows.length;
   pushCornerRow(builder, foldId, pieces, f);
   if (collapsible) {

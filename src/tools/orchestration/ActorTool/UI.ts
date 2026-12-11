@@ -201,7 +201,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       kind: 'Task',
       title: goalTitle,
       titleSegments: [
-        {text: (goalOpen ? '▾ ' : '▸ ') + 'Task from ', color: palette.muted, selectionKey: goalId + ':title_prefix'},
+        {text: 'Task from ', color: palette.muted, selectionKey: goalId + ':title_prefix'},
         {text: senderLabel, color: senderColor, bold: true, selectionKey: goalId + ':title_sender'},
       ],
       status: 'Full brief',

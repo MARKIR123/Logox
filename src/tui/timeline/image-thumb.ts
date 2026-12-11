@@ -5,6 +5,7 @@
 import {imageFoldId} from './fold-id.js';
 import {palette} from '../appearance/theme.js';
 import {faintColor} from '../appearance/colors.js';
+import {hoverStyle} from '../appearance/hover.js';
 import {fitThumbnail, parseHex, renderCrop, type CellGrid, type ImageRow, type ThumbnailFit} from '../terminal/image-raster.js';
 import {imageGraphics} from '../terminal/image-graphics.js';
 import {imageState, memoFor, type DecodedImage} from '../terminal/image-source.js';
@@ -62,7 +63,7 @@ export function imageThumbnailLines(path: string, messageId: string, innerWidth:
     const reason = clipLine(state.reason, Math.max(4, room - 24));
     return [
       {target, paint: ({hovered}) => [marker(hovered), {text: '▲ ', color: palette.warning}, {text: 'Preview unavailable · ' + reason, color: palette.muted}]},
-      {target, paint: ({hovered}) => [marker(hovered), {text: 'Click to retry', color: hovered ? palette.fg : faintColor(), italic: true, ...(hovered ? {underline: true} : {})}]},
+      {target, paint: ({hovered, windowColor}) => [marker(hovered), {text: 'Click to retry', italic: true, ...hoverStyle(hovered, windowColor, {color: faintColor()})}]},
     ];
   }
   const image = state.image, maxLong = Math.max(4, Math.min(THUMB_COLUMNS, room));
@@ -78,9 +79,9 @@ export function imageThumbnailLines(path: string, messageId: string, innerWidth:
   }));
   const caption: ToolLine = {
     target,
-    paint: ({bg, hovered}) => {
+    paint: ({bg, hovered, windowColor}) => {
       const text = rowsAt(bg).cropped ? 'Click to enlarge · cropped preview' : 'Click to enlarge';
-      return [marker(hovered), {text: clipLine(text, Math.max(1, room)), color: hovered ? palette.fg : faintColor(), italic: true, ...(hovered ? {underline: true} : {})}];
+      return [marker(hovered), {text: clipLine(text, Math.max(1, room)), italic: true, ...hoverStyle(hovered, windowColor, {color: faintColor()})}];
     },
   };
   return [...picture, caption];

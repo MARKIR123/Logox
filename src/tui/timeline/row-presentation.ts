@@ -5,6 +5,7 @@ import {stepIcon, thinkingDuration, stepStatus, subtitleClock, swarmElapsed} fro
 import {briefCheckClock} from './live-status.js';
 import {mixHex, quietRail, QUIET_RAIL} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
+import {hoverStyle} from '../appearance/hover.js';
 import {patchRow, type SceneRow, type SceneSegment} from './scene.js';
 import {rowSelectionBounds, sliceRowText, type Row, type SelectionRange} from './viewport.js';
 
@@ -30,7 +31,7 @@ export function rowSegments(row: SceneRow, isHovered = false): readonly SceneSeg
   if (row.band || row.ownHover) return segments;
   const highlight = row.hoverColor ?? row.railColor;
   if (isHovered && highlight) {
-    return segments.map(s => (!s.color || s.color === palette.muted ? {...s, color: highlight} : s));
+    return segments.map(s => (!s.color || s.color === palette.muted ? {...s, ...hoverStyle(true, highlight)} : s));
   }
   return segments;
 }
@@ -127,8 +128,8 @@ export function decorateRow(raw: Row, now: number, motion = true): SceneRow {
   decoratedCache.set(raw, {animNow, motion, decorated});
   return decorated;
 }
-/** Whether a row's chat-block band is painted now: the block is open, or hovered. */
-export const bandActive = (row: SceneRow, isHovered: boolean): boolean => Boolean(row.band && (row.band.open || isHovered));
+/** Whether a row's chat-block band is painted now: only while the block is open (hovering never paints a background). */
+export const bandActive = (row: SceneRow, _isHovered = false): boolean => Boolean(row.band?.open);
 
 /** The band's columns of `segments` take its colour; a row shorter than the band is padded to its end. */
 function paintBand(segments: readonly SceneSegment[], band: NonNullable<SceneRow['band']>): SceneSegment[] {

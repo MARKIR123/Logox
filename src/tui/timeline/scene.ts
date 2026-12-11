@@ -5,6 +5,8 @@ import {stepElapsed} from '../../runtime/steps.js';
 import wrapAnsi from 'wrap-ansi';
 import {expandedTint, faintColor, quietRail, windowAccent} from '../appearance/colors.js';
 import {clipSegments} from './tool-card.js';
+import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
+import {hoverStyle} from '../appearance/hover.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine, displayWidth as stringWidth, patchRow, safeText, segmenter} from '../terminal/text.js';
 export {patchRow};
@@ -202,7 +204,7 @@ export interface RowBuilder {
    */
   leadCorner(draw: ((frame: FrameWrap) => void) | undefined): void;
   takeLeadCorner(): ((frame: FrameWrap) => void) | undefined;
-  pushCardHeader(id: string, label: readonly SceneSegment[], title: string, status: string, frame: FrameWrap, railColor: string, action: SceneAction, statusTint?: string, textTint?: string, textBold?: boolean, titleTail?: readonly SceneSegment[]): void;
+  pushCardHeader(id: string, label: readonly SceneSegment[], title: string, status: string, frame: FrameWrap, railColor: string, action: SceneAction, statusTint?: string, textTint?: string, textBold?: boolean, titleTail?: readonly SceneSegment[], foldMark?: SceneSegment): void;
   pushOrdinaryCard(opts: {
     id: string;
     kind: string;
@@ -689,21 +691,23 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     pushFramedLine(id, railColor, [segment], pf, action);
   };
 
-  const pushCardHeader: RowBuilder['pushCardHeader'] = (id, label, title, status, frame, railColor, action, statusTint = palette.muted, textTint = palette.fg, textBold = false, titleTail = []) => {
+  const pushCardHeader: RowBuilder['pushCardHeader'] = (id, label, title, status, frame, railColor, action, statusTint = palette.muted, textTint = palette.fg, textBold = false, titleTail = [], mark) => {
     label = label.map((segment, index) => ({...segment, selectionKey: segment.selectionKey ?? (id + ':label:' + index), selectionOffset: 0}));
     const titleSegment = {text: title, color: textTint, bold: textBold, selectionKey: id + ':title', selectionOffset: 0};
     const statusSegment = {text: status, color: statusTint, selectionKey: id + ':status', selectionOffset: 0};
     const labelW = label.reduce((sum, s) => sum + stringWidth(s.text), 0);
     const statusW = stringWidth(status);
+    const markW = mark ? stringWidth(mark.text) : 0;
     const titleW = stringWidth(title) + titleTail.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
     const separator = title ? ' · ' : '';
-    const used = labelW + stringWidth(separator) + titleW;
+    const used = labelW + stringWidth(separator) + titleW + markW;
     if (used + statusW + (status ? 1 : 0) <= frame.innerWidth) {
       pushFramedLine(id, railColor, [
         ...label,
         {text: separator, color: palette.muted},
         titleSegment,
         ...titleTail,
+        ...(mark ? [mark] : []),
         {text: ' '.repeat(Math.max(0, frame.innerWidth - used - statusW))},
         statusSegment,
       ], frame, action);
@@ -711,11 +715,13 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     }
     // Keep identity and status visible; the complete task gets its own wrapped rows.
     const header = [...label];
-    if (labelW + statusW + 1 <= frame.innerWidth) {
-      header.push({text: ' '.repeat(frame.innerWidth - labelW - statusW)}, statusSegment);
+    // Narrow: the mark follows the label on the header row; the wrapped title rows stay pure text (copied as written).
+    const markOnHeader = mark ? [mark] : [];
+    if (labelW + markW * markOnHeader.length + statusW + 1 <= frame.innerWidth) {
+      header.push(...markOnHeader, {text: ' '.repeat(frame.innerWidth - labelW - markW * markOnHeader.length - statusW)}, statusSegment);
       pushFramedLine(id, railColor, header, frame, action);
     } else {
-      pushFramedLine(id, railColor, header, frame, action);
+      pushFramedLine(id, railColor, [...header, ...markOnHeader], frame, action);
       if (status) pushFramedLine(cardRowId(id, 'status'), railColor, [statusSegment], frame, action);
     }
     if (title) pushFramedLine(cardRowId(id, 'task'), railColor, [titleSegment, ...titleTail], frame, action);
@@ -753,7 +759,8 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
           ? (opts.step.briefCheck || (terminal && stepElapsed(opts.step, Date.now()) < 1000) ? '' : stepStatus(opts.step, Date.now()))
           : opts.status ?? '';
       const live = opts.step?.state === 'running';
-      const icon = thinking && opts.step ? stepIcon(opts.step, Date.now(), false) : opts.open && !live ? '▾' : '▮';
+      // The leading icon is a status, never the fold state: the live thinking glyph, or `▮` (red on a failure, muted on a cancel; `markColor`). The fold mark closes the row (`timeline/fold-mark.ts`).
+      const icon = thinking && opts.step ? stepIcon(opts.step, Date.now(), false) : '▮';
       const collateral = opts.step?.disposition === 'skipped' || opts.step?.state === 'cancelled';
       const fault = collateral ? '' : opts.step?.disposition === 'denied' ? 'Denied' : opts.step?.disposition === 'timeout' ? 'Timed out' : opts.step?.disposition === 'error' || opts.step?.state === 'failed' ? 'Error' : '';
       const isTool = !thinking;
@@ -784,7 +791,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const titlePieces: SceneSegment[] = titleSource.flatMap(splitSeparators).map(s => {
         if (s.text === SEPARATOR) return {...s, color: isHovered ? highlightColor : palette.muted};
         const recolor = isHovered && (!s.color || s.color === palette.muted || s.color === titleColor || (opts.expandable && opts.step?.state === 'running' && s.color === palette.fg));
-        return recolor ? {...s, color: highlightColor} : s;
+        return recolor ? {...s, ...hoverStyle(true, highlightColor)} : s;
       });
       const tokenText = (opts.tokens ?? 0) > 0 ? opts.tokens + ' Tokens' : '';
       const waitingText = opts.step?.state === 'waiting' ? opts.step.waiting ?? 'Waiting' : '';
@@ -808,7 +815,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const summaryPieces: SceneSegment[] = summarySource.length ? [separator(SEPARATOR, opts.id + ':summary_sep'),
         ...summarySource.flatMap(splitSeparators).map((s, index) => ({...s, ...(isHovered && quiet(s.color) ? {color: highlightColor} : {}),
           selectionKey: s.selectionKey ?? opts.id + ':summary:' + index, selectionOffset: s.selectionOffset ?? 0}))] : [];
-      const lead: SceneSegment[] = opts.expandable ? [] : [{text: icon + ' ', color: opts.markColor ?? (fault ? palette.error : isHovered ? highlightColor : opts.open && !live ? palette.fg : thinking && opts.step && !terminal ? highlightColor : palette.muted), selectionKey: opts.id + ':icon', selectionOffset: 0}];
+      const lead: SceneSegment[] = opts.expandable ? [] : [{text: icon + ' ', color: opts.markColor ?? (fault ? palette.error : isHovered ? highlightColor : thinking && opts.step && !terminal ? highlightColor : palette.muted), selectionKey: opts.id + ':icon', selectionOffset: 0}];
       // The elapsed time always follows the content inline and faint; the far right is reserved for run state (`■ Stop`).
       const tail: SceneSegment[] = [
         ...summaryPieces,
@@ -819,14 +826,17 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       ];
       const stopLabel = opts.stop && live ? opts.stop.disabled ? 'Stopping…' : '■ Stop' : '';
       const cells = (parts: readonly SceneSegment[]) => parts.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
+      // The fold mark closes the content (its cells are always reserved) and sits before the right-docked `■ Stop`; a card that cannot fold (`fixed`) has none.
+      const markPieces: SceneSegment[] = opts.fixed ? [] : [{...foldMark(opts.open, isHovered, highlightColor), selectionKey: opts.id + ':fold', selectionOffset: 0}];
       const room = frame.innerWidth - (stopLabel ? stringWidth(stopLabel) + 1 : 0);
       let left: SceneSegment[] = [...lead, ...titlePieces, ...tail];
-      if (cells(left) > room) {
-        // Long titles clip with `…` inside the row; the mark, the summary and the elapsed time keep their place.
-        const titleRoom = room - cells(lead) - cells(tail);
-        left = titleRoom >= 6 ? [...lead, ...clipSegments(titlePieces, titleRoom), ...tail] : clipSegments(left, room);
+      if (cells(left) + cells(markPieces) > room) {
+        // Long titles clip with `…` inside the row; the icon, the summary, the elapsed time and the fold mark keep their place.
+        const titleRoom = room - cells(lead) - cells(tail) - cells(markPieces);
+        left = titleRoom >= 6 ? [...lead, ...clipSegments(titlePieces, titleRoom), ...tail] : clipSegments(left, Math.max(1, room - cells(markPieces)));
       }
-      headerCols = stringWidth(left.map(piece => piece.text).join('').trimEnd());
+      left = [...left, ...markPieces];
+      headerCols = markPieces.length ? cells(left) : stringWidth(left.map(piece => piece.text).join('').trimEnd());
       const pieces: SceneSegment[] = [...left];
       if (stopLabel && opts.stop && cells(left) + 1 + stringWidth(stopLabel) <= frame.innerWidth) {
         pieces.push({text: ' '.repeat(frame.innerWidth - cells(left) - stringWidth(stopLabel))},
@@ -979,9 +989,9 @@ export function appendActorCard(
   // A card whose owner has no window of its own (Anamnesis) only folds; a double click has nowhere to go.
   const action: SceneAction = opts.foldOnly ? {kind: 'toggle_fold', foldId: opts.id} : {kind: 'actor_summary', foldId: opts.id, owner: opts.owner, ...(opts.activityId ? {value: opts.activityId} : {})};
   const resultText = opts.open ? opts.result : undefined;
-  const statusText = (resultText?.text ?? shortStatus) + (opts.stop ? opts.stop.disabled ? ' · Stopping…' : ' · ■ Stop' : '') + ' ' + (opts.open ? '▾' : '▸');
+  const statusText = (resultText?.text ?? shortStatus) + (opts.stop ? opts.stop.disabled ? ' · Stopping…' : ' · ■ Stop' : '');
   const tagText = opts.tag ? ' · ' + opts.tag : '';
-  const live = actorSubtitle(opts.task, opts.subtitle, headFrame.innerWidth - stringWidth(role.symbol + ' ' + role.name) - stringWidth(statusText) - stringWidth(tagText) - 4);
+  const live = actorSubtitle(opts.task, opts.subtitle, headFrame.innerWidth - stringWidth(role.symbol + ' ' + role.name) - stringWidth(statusText) - stringWidth(tagText) - FOLD_MARK_COLS - 4);
   builder.pushCardHeader(
     opts.id,
     [
@@ -995,9 +1005,10 @@ export function appendActorCard(
     action,
     resultText?.error ? palette.error : statusColor(shortStatus, ownerClr),
     bright ? ownerClr : palette.fg,
-    false,
+    isHovered,
     [...live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
       ...tagText ? [{text: tagText, color: palette.muted, selectionKey: opts.id + ':attempt', selectionOffset: 0}] : []],
+    {...foldMark(opts.open, isHovered, ownerClr), selectionKey: opts.id + ':fold', selectionOffset: 0},
   );
   if (opts.stop) {
     const label = opts.stop.disabled ? 'Stopping…' : '■ Stop';

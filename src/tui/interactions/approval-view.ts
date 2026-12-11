@@ -66,7 +66,7 @@ export function optionSegments(option: ApprovalOption, selected: boolean, labelW
   const pad = ' '.repeat(Math.max(2, labelWidth - text.length + 2));
   const active = selected || hovered;
   return [
-    {text: selected ? '❯ ' : hovered ? '› ' : '  ', color: active ? accent : palette.muted, bold: true},
+    {text: selected ? '❯ ' : '  ', color: active ? accent : palette.muted, bold: true},
     {text: option.prefix, color: hovered && !selected ? accent : palette.fg, bold: active},
     ...option.emphasis ? [{text: option.emphasis, color: palette.path, bold: active}] : [],
     ...option.suffix ? [{text: option.suffix, color: option.id === 'deny' ? (hovered ? accent : palette.muted) : (hovered && !selected ? accent : palette.fg), bold: false}] : [],

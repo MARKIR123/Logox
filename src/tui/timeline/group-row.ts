@@ -1,4 +1,5 @@
 import {palette} from '../appearance/theme.js';
+import {FOLD_MARK_COLS} from './fold-mark.js';
 import {formatElapsed} from '../appearance/animation.js';
 import type {ActivityVerbs} from '../appearance/actor-style.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
@@ -92,13 +93,13 @@ export interface ToolGroupRow {
 }
 
 /**
- * Header: `▸ Scouting 2 patterns · Examining 3 files · 2.4s` (gerunds while running, past forms after).
+ * Header: `Scouting 2 patterns · Examining 3 files · 2.4s` (gerunds while running, past forms after).
  * The elapsed time always survives; when the row is too wide whole categories drop (list, browse, then run, read, search) and one `…` closes it.
  * `width` is the room inside the card (after its own inset).
  */
 export function toolGroupRow(group: ToolGroup, opts: {id: string; open: boolean; width: number; verbs?: ActivityVerbs | undefined}): ToolGroupRow {
   const running = group.running;
-  const lead = opts.open ? '▾ ' : '▸ ';
+  const lead = ''; // the fold mark closes the row (`fold-mark.ts`), drawn by the card
   const status = running ? '' : group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
   const reserve = running ? SEP.length + 7 : status ? SEP.length + status.length : 0;
   const parts: {category: PartCategory; text: string}[] = order.flatMap(category => {
@@ -108,7 +109,7 @@ export function toolGroupRow(group: ToolGroup, opts: {id: string; open: boolean;
   });
   // Calls on memory folders read as memory work (`recalled 2 memories`), after the file and search parts.
   for (const part of memoryParts(group.memory, running, true)) parts.push({category: 'memory', text: part.text});
-  const room = Math.max(1, opts.width - reserve - lead.length);
+  const room = Math.max(1, opts.width - reserve - FOLD_MARK_COLS);
   const kept = new Set(parts.map(part => part.category));
   const joined = () => parts.filter(part => kept.has(part.category)).map(part => part.text).join(SEP) + (parts.some(part => !kept.has(part.category)) ? SEP + '…' : '');
   for (const category of dropOrder) {
@@ -123,14 +124,14 @@ export function toolGroupRow(group: ToolGroup, opts: {id: string; open: boolean;
 }
 
 /**
- * Header of a browser group: `▸ Browser · 5 actions · 2.4s`. Opening, inspecting, interacting, screenshotting and closing
+ * Header of a browser group: `Browser · 5 actions · 2.4s`. Opening, inspecting, interacting, screenshotting and closing
  * are one sequence, so every consecutive page action of one actor lives in this one card.
  */
 export function browserGroupRow(group: ToolGroup, opts: {id: string; open: boolean}): ToolGroupRow & {readonly summary: readonly SceneSegment[]} {
   const running = group.running;
   const count = group.counts.browse ?? group.messages.filter(message => message.kind === 'tool').length;
   const status = running ? '' : group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
-  const title = (opts.open ? '▾ ' : '▸ ') + 'Browser';
+  const title = 'Browser';
   const tone = running ? palette.fg : palette.muted;
   const shots = group.shots ?? [];
   const viewed = shots.length ? ` · viewed ${shots.length === 1 ? shots[0] : `${shots.length} screenshots`}` : '';
@@ -158,17 +159,16 @@ export function runParts(summary: RunSummary, level: number): string[] {
 }
 
 /**
- * Header of a run group: `▸ 14 tool calls · app.css +12 −3, index.ts +4 −0 · Browser 5 · 3 screenshots · 2 failed`, only non-zero parts, one row.
+ * Header of a run group: `14 tool calls · app.css +12 −3, index.ts +4 −0 · Browser 5 · 3 screenshots · 2 failed`, only non-zero parts, one row.
  * A narrow row drops screenshots, then Browser, then the extra files, then the files; the call count and `failed` (error colour) always stay.
  */
 export function runGroupRow(group: ToolGroup, opts: {id: string; open: boolean; width: number}): ToolGroupRow {
   const summary = group.summary!;
   const running = group.running;
-  const lead = opts.open ? '▾ ' : '▸ ';
   const status = running ? '' : group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
   const reserve = running ? SEP.length + 7 : status ? SEP.length + status.length : 0;
-  const room = Math.max(1, opts.width - reserve);
-  const head = `${lead}${summary.calls} tool ${summary.calls === 1 ? 'call' : 'calls'}`;
+  const room = Math.max(1, opts.width - reserve - FOLD_MARK_COLS);
+  const head = `${summary.calls} tool ${summary.calls === 1 ? 'call' : 'calls'}`;
   const failed = summary.failed ? `${summary.failed} failed` : '';
   let parts: string[] = [];
   for (let level = 0; level <= 3; level++) {

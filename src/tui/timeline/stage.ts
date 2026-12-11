@@ -675,9 +675,9 @@ function isThinkingId(snapshot: RuntimeSnapshot, id: string): boolean {
   if (!ids) {ids = new Set(snapshot.messages.filter(message => message.kind === 'thinking').map(message => message.id)); thinkingIds.set(snapshot, ids);}
   return ids.has(id);
 }
-/** One expandable row for a synopsis, `▸ Synopsis · <title>`, folded by default; open, it shows the summary. */
+/** One expandable row for a synopsis, `Synopsis · <title>`, folded by default; open, it shows the summary. */
 function pushSynopsis(target: RowBuilder, id: string, synopsis: Synopsis, isOpen: boolean, rail: string, frame?: FrameWrap): void {
-  const text = (isOpen ? '▾ ' : '▸ ') + 'Synopsis' + (synopsis.title ? ' · ' + synopsis.title : '');
+  const text = 'Synopsis' + (synopsis.title ? ' · ' + synopsis.title : '');
   target.pushOrdinaryCard({id, kind: 'Tool', title: text, expandable: true, bodyLines: [synopsis.summary], open: isOpen, railColor: rail,
     titleSegments: [{text, color: isOpen ? palette.fg : palette.muted, italic: true, selectionKey: id + ':title', selectionOffset: 0}],
     ...(frame ? {parentFrame: frame} : {})});
@@ -1063,10 +1063,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const action: SceneAction = {kind: 'select_answer', requestId: request.requestId, value: String(index)};
       const hoverId = interactionOptionId(request.requestId, index);
       const isHovered = builder.hoveredFoldId === hoverId;
-      const lineBg = isHovered ? expandedTint(accent, (frame.depth ?? 1) + 1) : undefined;
       builder.pushBlank(rail, frame, focusAction);
       const optStart = builder.rows.length;
-      builder.pushFramedLine(hoverId, rail, segments(optionSegments(option, index === draft.selected, labelWidth, accent, isHovered)), frame, action, lineBg);
+      builder.pushFramedLine(hoverId, rail, segments(optionSegments(option, index === draft.selected, labelWidth, accent, isHovered)), frame, action);
       for (let i = optStart; i < builder.rows.length; i++) {
         const row = builder.rows[i]!;
         builder.rows[i] = patchRow(row, {hover: {foldId: hoverId, startCol: row.gutterCols, endCol: builder.width}, hoverColor: accent,
@@ -1154,7 +1153,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const waits = group.members.flatMap(member => member.waitSeconds !== undefined ? [member.waitSeconds] : []);
     const waitText = waits.length ? ` · retry in ${Math.max(...waits)}s` : '';
     const foldedText = `↻ [Network] ${providerLabel} unreachable · ${group.members.length} actors reconnecting (${listed})${waitText}`;
-    const expandedText = `▾ [Network] ${providerLabel} unreachable · ${group.members.length} actors reconnecting`;
+    const expandedText = `↻ [Network] ${providerLabel} unreachable · ${group.members.length} actors reconnecting`;
     const header = isCardOpen ? expandedText : foldedText;
     builder.pushBlank(palette.warning);
     builder.pushOrdinaryCard({
@@ -1222,16 +1221,16 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const shortReason = (reason || last.request.step.retryFailureReason || 'Connection failed').replace(/\.$/, '');
       // The title row names the request; the reason lives only in the `⎿ Error` corner under it.
       finalReason = `${shortReason} after ${retryWord}`;
-      headerText = `${isOpen ? '▾' : '▮'} ${stableTitle} · ${dur}`;
+      headerText = `▮ ${stableTitle} · ${dur}`;
       titleSegments = [
-        {text: `${isOpen ? '▾' : '▮'} ${stableTitle}`, color: isOpen ? palette.fg : palette.error, selectionKey: id + ':title', selectionOffset: 0},
+        {text: `▮ ${stableTitle}`, color: palette.error, selectionKey: id + ':title', selectionOffset: 0},
         {text: ' · ', color: palette.muted, separator: true},
         {text: dur, color: palette.muted},
       ];
       rail = palette.error;
     } else {
       const attemptWord = count === 1 ? '1 failed attempt' : `${count} failed attempts`;
-      headerText = `${isOpen ? '▾ ' : '▸ '}[Network] ${attemptWord} · ${dur}`;
+      headerText = `[Network] ${attemptWord} · ${dur}`;
       titleSegments = [{text: headerText, color: palette.muted, italic: true, selectionKey: id + ':title', selectionOffset: 0}];
     }
 
@@ -1295,11 +1294,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     // A running thought stays folded unless the reader opened it; finished ones follow `Thinking display`.
     const isOpen = live ? folds[id] ?? false : open(id);
     const bodyCap = uiSettings().thinkingDisplay === 'preview' ? PREVIEW_THOUGHT_LINES : TOOL_BODY_LINES;
-    const lead = isOpen ? '▾ ' : '▸ ';
     const tokenText = tokens > 0 ? tokens.toLocaleString('en-US') + ' tokens' : '';
     const count = requests.length;
     const label = live ? 'Thinking' : count === 1 ? 'Thought for ' + formatDuration(totalMs) : `Thought ${count} times · ${formatDuration(totalMs)}`;
-    const text = lead + label + (!live && tokenText ? ' · ' + tokenText : '');
+    const text = label + (!live && tokenText ? ' · ' + tokenText : '');
     const runningStep = live ? (() => {
       const running = requests.filter(entry => entry.request.step.state === 'running').map(entry => entry.request.step);
       const since = Math.min(...running.map(step => step.runningSince ?? now));

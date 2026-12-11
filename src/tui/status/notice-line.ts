@@ -5,6 +5,7 @@
 import stringWidth from 'string-width';
 import {mainAction, type NoticeAction, type PersistentNotice} from '../../runtime/notices.js';
 import {palette} from '../appearance/theme.js';
+import {hoverStyle} from '../appearance/hover.js';
 import {mixHex} from '../appearance/colors.js';
 import {toneGlyph, type NoteSegment} from './notification-line.js';
 
@@ -37,7 +38,7 @@ export function clipWords(text: string, room: number): string {
 
 /**
  * The notice row for `top` (the first of `total` persistent notices) in `width` cells. `hovered` is the region id under the pointer; `hoverColor`
- * is the window colour a hovered control takes (the `×` takes the error colour).
+ * is the window colour a hovered control takes (the one hover look, `appearance/hover.ts:hoverStyle`; the `×` too).
  */
 export function noticeRow(input: {top: PersistentNotice; total: number; width: number; hovered?: string | null | undefined; hoverColor: string}): NoticeRow {
   const {top, total, width, hovered, hoverColor} = input;
@@ -65,7 +66,7 @@ export function noticeRow(input: {top: PersistentNotice; total: number; width: n
     const id = 'part:' + index, over = hovered === id;
     if (part.action) {
       regions.push({id, x0: x, x1: x + stringWidth(text)});
-      push({text, color: over ? hoverColor : palette.accent, bold: over || Boolean(part.button), underline: !part.button});
+      push({text, ...hoverStyle(over, hoverColor, {color: palette.accent, ...(part.button ? {bold: true} : {})}), underline: !part.button});
     } else push({text, color: palette.fg, bold: index === 0});
   });
   if (tailWidth) {
@@ -77,7 +78,7 @@ export function noticeRow(input: {top: PersistentNotice; total: number; width: n
     }
     if (read) {
       regions.push({id: 'dismiss', x0: x, x1: x + 1});
-      push({text: '×', color: hovered === 'dismiss' ? palette.error : palette.muted, bold: hovered === 'dismiss'});
+      push({text: '×', ...hoverStyle(hovered === 'dismiss', hoverColor, {color: palette.muted})});
     }
   }
   const effect: NoticeRow['effect'] = id => {

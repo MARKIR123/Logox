@@ -9,6 +9,7 @@ import {SWARM_TIME_WIDTH, swarmElapsed} from '../../../tui/appearance/animation.
 import {clipLine, patchRow} from '../../../tui/terminal/text.js';
 import {insetFrame, type SceneRow, type SceneSegment} from '../../../tui/timeline/scene.js';
 import {connect, seconds} from '../../../tui/timeline/group-row.js';
+import {FOLD_MARK_COLS} from '../../../tui/timeline/fold-mark.js';
 import {messageToolCall, renderDefaultTool} from '../../../tui/timeline/tool-ui.js';
 import {pushToolBody, type ToolLine} from '../../../tui/timeline/tool-card.js';
 import {pushCornerFault} from '../../../tui/timeline/corner-row.js';
@@ -91,7 +92,7 @@ function renderSwarm(context: ToolRenderContext): void {
   const waiting = jobs.filter(job => job.state === 'waiting').length;
   const undelivered = background ? jobs.filter(job => !OPEN_JOB.has(job.state) && job.state !== 'interrupted' && !job.delivered).length : 0;
   const parentWidth = frame?.innerWidth ?? builder.contentWidth;
-  const lead = open ? '▾ ' : '▸ ';
+  const lead = ''; // the fold mark closes the row (`tui/timeline/fold-mark.ts`), drawn by the card
   const baseColor = live ? palette.fg : palette.muted;
   const parts: {text: string; color: string}[] = [
     {text: capitalize(swarm.name), color: baseColor},
@@ -107,7 +108,7 @@ function renderSwarm(context: ToolRenderContext): void {
   ];
   const summary = parts.map(part => part.text).join(SEP);
   const reserve = SEP.length + 7;
-  const maxSummary = Math.max(1, parentWidth - 4 - reserve - lead.length);
+  const maxSummary = Math.max(1, parentWidth - 4 - reserve - FOLD_MARK_COLS);
   const text = lead + fit(summary, maxSummary);
   const titleSegments: SceneSegment[] = [];
   if (stringWidth(summary) <= maxSummary) {
@@ -176,7 +177,7 @@ function renderJob(context: ToolRenderContext, job: AutomaJobState, id: string, 
   const running = jobStep(job);
   const tag = (job.kind === 'fork' ? forkMark(context) + ' ' : '') + (job.id ? job.id + SEP : '');
   const label = stateLabel(job, background);
-  const text = (open ? '▾ ' : '▸ ') + tag + fit(jobLabel(job), Math.max(1, parent.innerWidth - 4 - 2 - SEP.length - label.length - 8 - tag.length)) + SEP + label;
+  const text = tag + fit(jobLabel(job), Math.max(1, parent.innerWidth - 4 - FOLD_MARK_COLS - SEP.length - label.length - 8 - tag.length)) + SEP + label;
   const color = bad ? palette.error : job.state === 'running' ? palette.fg : palette.muted;
   const receiptLines = (job.receipt?.trim() ?? '').split(/\r?\n/).filter(line => line.trim());
   builder.pushOrdinaryCard({

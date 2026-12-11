@@ -1,9 +1,11 @@
 // A runtime notice (the prosoche's check, a Shell job's wake; `src/runtime/provenance.ts:runtimeNoticeSchema`) as its own dim row:
-// `◌ Prosoche · Techne 12m on "title" · 14 calls · 2 files ▸`. Clicking the row opens the full notice text (12-row cap with the shared expander).
+// `◌ Prosoche · Techne 12m on "title" · 14 calls · 2 files`. Clicking the row opens the full notice text (12-row cap with the shared expander).
 // It is never a peer message: no sender glyph, colour or name. Live and restored windows draw it through this one function.
 import {stripEventHeader} from '../../runtime/envelope.js';
 import {faintColor} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
+import {hoverStyle} from '../appearance/hover.js';
+import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {patchRow, type createBuilder, type FrameWrap, type SceneAction} from './scene.js';
 import {pushPeerBody} from './peer-message.js';
@@ -36,13 +38,13 @@ export interface NoticeRowBlock {
 export function pushNoticeRow(builder: ReturnType<typeof createBuilder>, block: NoticeRowBlock): void {
   const frame: FrameWrap = block.frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
   const foldId = noticeFoldId(block.id);
-  const hovered = builder.hoveredFoldId === foldId, color = hovered ? palette.fg : block.tone === 'error' ? palette.error : faintColor();
-  const arrow = block.expanded ? ' ▾' : ' ▸';
-  const label = clipLine(block.label.replace(/\s+/g, ' '), Math.max(4, frame.innerWidth - stringWidth(NOTICE_GLYPH + ' ' + arrow)));
+  const hovered = builder.hoveredFoldId === foldId, windowColor = frame.surfaceColor ?? builder.surfaceColor;
+  const rest = block.tone === 'error' ? palette.error : faintColor();
+  const label = clipLine(block.label.replace(/\s+/g, ' '), Math.max(4, frame.innerWidth - stringWidth(NOTICE_GLYPH + ' ') - FOLD_MARK_COLS));
   const action: SceneAction = {kind: 'toggle_fold', foldId};
   const first = builder.rows.length;
-  builder.pushFramedLine(block.id, block.rail, [{text: NOTICE_GLYPH + ' ', color: palette.muted, selectionOffset: 0}, {text: label, color, selectionOffset: 2},
-    {text: arrow, color: hovered ? palette.fg : palette.muted, selectionOffset: 2 + label.length}], frame, action);
+  builder.pushFramedLine(block.id, block.rail, [{text: NOTICE_GLYPH + ' ', color: palette.muted, selectionOffset: 0}, {text: label, ...hoverStyle(hovered, windowColor, {color: rest}), selectionOffset: 2},
+    {...foldMark(block.expanded, hovered, windowColor), selectionOffset: 2 + label.length}], frame, action);
   for (let index = first; index < builder.rows.length; index++) {
     const row = builder.rows[index]!, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
     builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}]});

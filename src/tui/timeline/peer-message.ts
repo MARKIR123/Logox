@@ -2,7 +2,9 @@ import {expanderId, peerBlockId, peerBodyId, speakerHeaderId} from './fold-id.js
 import {cast} from '../../actors/ensemble.js';
 import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
-import {mixHex, quietRail} from '../appearance/colors.js';
+import {expandedTint, quietRail} from '../appearance/colors.js';
+import {hoverStyle} from '../appearance/hover.js';
+import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {patchRow, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
 import {pushExpander, TOOL_BODY_LINES} from './tool-card.js';
@@ -47,7 +49,8 @@ export interface PeerBlock {
  * Someone's words drawn like a speaker's turn (the anatomy of the person's own message): the sender's glyph and colour on the rail, `Sender · tags · title` as the
  * header (no recipient: the window it is shown in is the recipient's), then the Markdown body. The person's own words (`speaker`) always show whole. Anyone
  * else's (a peer message, a released report, a wake event) fold to the header alone, its title the summary or else the body's first line; the whole block is one
- * control: hovering tints its background, a click opens or closes it (fold `<id>-more`), and open it keeps the tint while its header pins at the top (`foldHead`).
+ * control: a click opens or closes it (fold `<id>-more`). The header ends in the fold mark (`fold-mark.ts`) and hovering lights only its text in the window colour, never a
+ * background; an open block carries the expanded tint (`expandedTint`, which follows the `Tool card tint` setting) and its header pins at the top (`foldHead`).
  */
 export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block: PeerBlock): void {
   const roles = block.roles ?? cast;
@@ -67,9 +70,11 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   ];
   const folding = !block.speaker && block.body.trim().length > 0;
   const title = block.summary ?? (folding ? block.body.split('\n').map(line => line.trim()).find(Boolean) : undefined);
-  for (const text of [...block.tags, ...(title ? [clipLine(title.replace(/\s+/g, ' '), Math.max(8, frame.innerWidth - 24))] : [])]) {
-    pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text, color: palette.muted});
+  const foldId = expanderId(block.id), lit = folding && builder.hoveredFoldId === foldId, windowColor = outer.surfaceColor ?? builder.surfaceColor;
+  for (const text of [...block.tags, ...(title ? [clipLine(title.replace(/\s+/g, ' '), Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS))] : [])]) {
+    pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text, ...hoverStyle(lit, windowColor, {color: palette.muted})});
   }
+  if (folding) pieces.push(foldMark(block.expanded, lit, windowColor));
   const headerAt = builder.rows.length;
   builder.pushFramedLine(block.id, color, pieces, headerFrame);
   if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
@@ -79,8 +84,8 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   }
   if (block.expanded) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
   // The band is the block's own columns: inside a card it starts after the card's frame segments and stops before its right edge; at top level it takes the rail cell too.
-  const foldId = expanderId(block.id), action: SceneAction = {kind: 'toggle_fold', foldId};
-  const band = {color: mixHex(color, palette.bg, 0.12), from: outer.leftCols, to: outer.leftCols + outer.innerWidth, rail: !block.frame, open: block.expanded};
+  const action: SceneAction = {kind: 'toggle_fold', foldId};
+  const band = {color: expandedTint(color, (block.frame?.depth ?? 0) + 1), from: outer.leftCols, to: outer.leftCols + outer.innerWidth, rail: !block.frame, open: block.expanded};
   for (let index = headerAt; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
     builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: 0, endCol: builder.width}, hits: [{startCol: row.gutterCols, endCol: builder.width, action}], band,
