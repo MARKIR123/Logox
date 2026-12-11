@@ -6,6 +6,7 @@ import {z} from 'zod';
 import type {ModelCapacity} from '../context/contracts.js';
 import type {Provider} from '../runtime/messages.js';
 import {modelSettings, presets, providerFamily, resolveKnownMaxOutput, resolveMaxTokens, templateNames, type Config, type ModelSettings} from '../config/config.js';
+import {modelOverrideKey, type ModelOverrideEntry} from '../config/model-overrides.js';
 import {resolveProviderCapabilities} from './capabilities.js';
 import {createProvider, ProviderError} from './http.js';
 import {modelCapacities} from './model-capacities.js';
@@ -213,6 +214,32 @@ export class ProviderRegistry {
     return next;
   }
   adopt(next: ProviderRegistry): void {this.config = next.config;}
+  /** Applies a saved per-model override live so changes take effect immediately without restarting. */
+  applyModelOverride(provider: string, model: string, entry: ModelOverrideEntry | undefined, sharedConfig?: Config): void {
+    const key = modelOverrideKey(provider, model);
+    const targets = new Set<Config>([this.config, ...(sharedConfig ? [sharedConfig] : [])]);
+    for (const target of targets) {
+      const prevModel = target.models[key];
+      const nextModel = {...prevModel};
+      for (const field of ['context_window', 'max_output_tokens', 'thinking_protocol', 'thinking_levels', 'max_images'] as const) {
+        const value = entry?.[field];
+        if (value !== undefined) (nextModel as Record<string, unknown>)[field] = value;
+        else delete (nextModel as Record<string, unknown>)[field];
+      }
+      if (Object.keys(nextModel).length) target.models[key] = nextModel;
+      else delete target.models[key];
+
+      const prevCatalog = target.catalogs[provider];
+      const aliases = {...(prevCatalog?.aliases ?? {})};
+      if (entry?.alias) aliases[model] = entry.alias;
+      else delete aliases[model];
+      if (Object.keys(aliases).length || prevCatalog?.mirror !== undefined || prevCatalog?.subscription !== undefined) {
+        target.catalogs[provider] = {...(prevCatalog ?? {}), aliases};
+      } else {
+        delete target.catalogs[provider];
+      }
+    }
+  }
   select(name: string, model?: string): void {
     const next = this.configFor(name, model);
     modelSettings(next, this.env);
@@ -306,7 +333,7 @@ export class ProviderRegistry {
       : undefined;
     const window = config.provider.context_window ?? override?.context_window ?? learned?.window ?? table?.window ?? base?.window ?? defaultWindow ?? guessed?.window;
     const maxOutput = this.knownMaxOutput(name, config, settings) ?? guessed?.maxOutput;
-    if (!window) throw new ProviderError('Context window for model ' + name + '/' + settings.model + ' is unknown; set context_window under [models."' + name + '/' + settings.model + '"] and restart (for local models, use the actual num_ctx).', false, 'capacity');
+    if (!window) throw new ProviderError('Context window for model ' + name + '/' + settings.model + ' is unknown; open /model and press Ctrl+E to configure it (or set context_window under [models."' + name + '/' + settings.model + '"] and restart; for local models, use the actual num_ctx).', false, 'capacity');
     // Anthropic documents 100 images per request; every other protocol has no built-in limit and relies on configuration or a provider rejection.
     const maxImages = config.provider.max_images ?? override?.max_images ?? (settings.kind === 'anthropic' ? ANTHROPIC_MAX_IMAGES : undefined);
     return {identity: JSON.stringify([name, settings.model, settings.baseUrl, settings.kind, window, maxOutput]),

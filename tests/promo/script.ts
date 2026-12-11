@@ -9,21 +9,24 @@ import {join} from 'node:path';
 import {loadConfig} from '../../src/config/config.js';
 import {createApplication} from '../../src/application.js';
 import type {Delta, ModelRequest, ModelTurn, Provider} from '../../src/runtime/messages.js';
+import {PELICAN_MOTION, PELICAN_PAGE, PELICAN_SVG} from './pelican.js';
 
 export type SceneName = 'team' | 'recruit';
 export const SCENES: readonly SceneName[] = ['team', 'recruit'];
 /** What the person types (or `--auto` submits) to start each scene. */
 export const SCENE_PROMPTS: Record<SceneName, string> = {
-  team: '准备对外宣传了：给 README 加一节常见问题，同时把 /help 的说明文案润色一下。',
+  team: '做一个小网页：一只鹈鹕骑着自行车在公路上前进，轮子要转起来。',
   recruit: '文档、发版说明和签名牌的同步以后每次发版都会有，团队里还没人专门负责。帮我招一个固定成员吧。',
 };
 
 interface Call {readonly name: string; readonly args: unknown}
 /** One model turn: optional thinking pause, streamed text, then tool calls (or the end of the reply). */
 interface Step {readonly think?: number; readonly text?: string; readonly calls?: readonly Call[];
-  /** Real milliseconds to wait whatever the pace: lets runtime bookkeeping settle (a companion's activity is still "running" for a moment after its report reaches the Director). */
-  readonly hold?: number;
-  /** Play this same step again on the next request (a retry the runtime asked for). */
+  /** Wait (real time, whatever the pace) until another actor's step has raised this cue: a companion waits for what its teammate promised. */
+  readonly until?: string;
+  /** Raise this cue once the step is played. */
+  readonly cue?: string;
+  /** Play this same step again on the next request: one step that decides from the request each time. */
   readonly again?: boolean}
 type StepSource = Step | ((request: ModelRequest) => Step);
 
@@ -48,7 +51,8 @@ function speaker(request: ModelRequest): string | undefined {
 
 /** A provider that plays each actor's steps in order; requests without tools (summaries, Anamnesis) get a short plain answer. */
 export function scriptedProvider(scripts: Record<string, readonly StepSource[]>, pace: Pace): Provider {
-  const cursor = new Map<string, number>();
+  const cursor = new Map<string, number>(), cues = new Set<string>();
+  let turns = 0;
   return {async respond(request, onDelta, signal): Promise<ModelTurn> {
     const who = speaker(request);
     if (!request.tools.length || request.purpose || !who || !scripts[who]) return {stop: 'complete', message: {role: 'assistant', text: '记录完毕。'}};
@@ -57,7 +61,8 @@ export function scriptedProvider(scripts: Record<string, readonly StepSource[]>,
     if (!source) return {stop: 'complete', message: {role: 'assistant', text: '好的。\n\n<synopsis title="收尾">无新工作。</synopsis>'}};
     const step = typeof source === 'function' ? source(request) : source;
     if (step.again) cursor.set(who, index);
-    if (step.hold) await sleep(step.hold, signal);
+    // After the cue, a moment of real time so the teammate's tool call (usually a message) lands before this step's result is read.
+    if (step.until) {while (!cues.has(step.until)) await sleep(50, signal); await sleep(300, signal);}
     if (step.think) {
       onDelta({kind: 'reasoning', text: '…'} satisfies Delta);
       await sleep(step.think * pace.speed, signal);
@@ -72,13 +77,66 @@ export function scriptedProvider(scripts: Record<string, readonly StepSource[]>,
       onDelta({kind: 'tool', name: call.name, chars: JSON.stringify(call.args).length});
       await sleep(250 * pace.speed, signal);
     }
+    if (step.cue) cues.add(step.cue);
+    const turn = ++turns;
     return calls.length
-      ? {stop: 'tools', message: {role: 'assistant', text, toolCalls: calls.map((call, n) => ({id: `${who}-${index}-${n}`, name: call.name, arguments: JSON.stringify(call.args)}))}}
+      ? {stop: 'tools', message: {role: 'assistant', text, toolCalls: calls.map((call, n) => ({id: `${who}-${turn}-${n}`, name: call.name, arguments: JSON.stringify(call.args)}))}}
       : {stop: 'complete', message: {role: 'assistant', text}};
   }};
 }
 
 // ---------------------------------------------------------------- scene: team
+
+/** Phrases only the two reports contain: the scripted Director acts on what has actually reached it, never on its own step count. */
+const KALON_REPORT = '插画在 pelican.svg', TECHNE_REPORT = '打开 index.html';
+const said = (request: ModelRequest, needle: string) => request.messages.some(message => message.role !== 'assistant' && JSON.stringify(message).includes(needle));
+/** The Director's own tool call this request answers (undefined when the request opens with something else, such as a report). */
+function lastCall(request: ModelRequest): {name: string; args: {op?: string; ops?: unknown}} | undefined {
+  if (request.messages.at(-1)?.role !== 'tool') return undefined;
+  const message = [...request.messages].reverse().find(item => item.role === 'assistant');
+  const call = message && 'toolCalls' in message ? message.toolCalls?.at(-1) : undefined;
+  return call ? {name: call.name, args: JSON.parse(call.arguments) as {op?: string; ops?: unknown}} : undefined;
+}
+
+const TEAM_FINAL = '完成了：打开 index.html，一只鹈鹕骑着红色自行车在公路上前进，轮子和脚蹬都在转。Kalon 画插画并把零件分好组，Techne 搭页面、让它动起来；两人直接对接了零件的 id，没有经过我转述。\n\n<synopsis title="鹈鹕骑车">Kalon 画 pelican.svg，Techne 做 index.html 和动画，已验收。</synopsis>';
+
+/** The Director decides each turn from the request: plan, dispatch, wait for both reports, accept, close, sum up. */
+function director(request: ModelRequest): Step {
+  const call = lastCall(request);
+  if (call?.name === 'Plan' && call.args.op === 'create') return {again: true, think: 400, calls: [{name: 'Actor', args: {tasks: [
+    {ownerId: 'kalon', node: '1', title: '画鹈鹕骑车', prompt: '画 pelican.svg：一只鹈鹕骑自行车，侧视，扁平风格。轮子、脚蹬、鸟身各自成组并标 id，Techne 要让它们动起来；画好把 id 和轮心坐标直接告诉他。'},
+    {ownerId: 'techne', node: '2', title: '页面与动画', prompt: '做 index.html：天空、远山、向后滚动的公路，中间放 Kalon 的 pelican.svg。插画到了以后让轮子和脚蹬转起来，零件 id 问 Kalon。'},
+  ]}}]};
+  if (call?.name === 'Actor') return {again: true, think: 300, text: '两人并行：Kalon 画插画，Techne 先搭页面。等他们的汇报。\n\n<synopsis title="鹈鹕骑车 · 派工">Kalon 画插画，Techne 做页面和动画，等汇报。</synopsis>'};
+  if (call?.name === 'Plan' && call.args.ops) return {again: true, think: 200, calls: [{name: 'Plan', args: {op: 'close'}}]};
+  if (call?.name === 'Plan' && call.args.op === 'close') return {again: true, think: 300, text: TEAM_FINAL};
+  if (said(request, KALON_REPORT) && said(request, TECHNE_REPORT)) return {again: true, think: 900, text: '两份汇报都到了：插画分好了组，页面里它已经骑起来了。验收。', calls: [{name: 'Plan', args: {ops: [
+    {op: 'accept', id: '1', evidence: ['pelican.svg：轮子、脚蹬、鸟身分组并有 id']}, {op: 'accept', id: '2', evidence: ['index.html 引用 pelican.svg，轮子与脚蹬旋转、路面滚动']}]}}]};
+  if (said(request, KALON_REPORT) || said(request, TECHNE_REPORT)) return {again: true, think: 200, text: '收到一份，等另一份。\n\n<synopsis title="鹈鹕骑车 · 等待">一份汇报已到，等另一份。</synopsis>'};
+  return {again: true, think: 900, text: '两件事可以并行：插画交给 Kalon，页面和动画交给 Techne，零件的 id 让他们俩直接对。', calls: [
+    {name: 'Plan', args: {op: 'create', title: '鹈鹕骑车', nodes: [{title: '画鹈鹕骑车', owner: 'kalon'}, {title: '页面与动画', owner: 'techne'}]}}]};
+}
+
+const teamScripts: Record<string, readonly StepSource[]> = {
+  logox: [director],
+  kalon: [
+    {think: 900, text: '⏵ 侧视构图：车、鸟、轮子各自成组\n', calls: [{name: 'Write', args: {file_path: 'pelican.svg', content: PELICAN_SVG}}]},
+    {think: 300, cue: 'drawn', text: '⏵ 把零件 id 告诉 Techne\n', calls: [{name: 'SendMessage', args: {to: 'techne', summary: '零件 id 和轮心',
+      message: '插画在 pelican.svg。轮子是 #wheel-back（150,240）和 #wheel-front（330,240），脚蹬 #crank，鸟身 #rider。动画写在 <!-- motion --> 那一行就好，图形不用动。'}}]},
+    {until: 'moving', think: 400, text: '⏵ 看 Techne 加的动画\n', calls: [{name: 'Read', args: {file_path: 'pelican.svg'}}]},
+    {think: 400, text: `⏵ 汇报\n${KALON_REPORT}：白鹈鹕、红色自行车、橙色大嘴，侧视扁平风格。轮子、脚蹬、鸟身各自成组并标了 id；Techne 已经让它动起来，节奏我看过，和画面一致。\n\n<synopsis title="鹈鹕插画">pelican.svg 完成并分组，动画由 Techne 加。</synopsis>`},
+  ],
+  techne: [
+    {think: 700, text: '⏵ 先搭场景：天空、远山、公路\n', calls: [{name: 'Write', args: {file_path: 'index.html', content: PELICAN_PAGE}}]},
+    {until: 'drawn', think: 300, text: '⏵ 读 Kalon 的插画\n', calls: [{name: 'Read', args: {file_path: 'pelican.svg'}}]},
+    {think: 600, text: '⏵ 让轮子和脚蹬转起来，鸟身随踩踏起伏\n', calls: [{name: 'Edit', args: {file_path: 'pelican.svg', old_string: '  <!-- motion -->', new_string: PELICAN_MOTION}}]},
+    {think: 300, cue: 'moving', text: '⏵ 告诉 Kalon 动起来了\n', calls: [{name: 'SendMessage', args: {to: 'kalon', summary: '动起来了',
+      message: '轮子和脚蹬按你给的 id 转起来了，鸟身随踩踏上下 3px。只在 motion 那行加了一段 <style>，图形没碰。'}}]},
+    {think: 300, text: `⏵ 汇报\n${TECHNE_REPORT} 就能看：鹈鹕在公路上骑行，轮子和脚蹬旋转，路面虚线后退，云在飘。动画只是 pelican.svg 里的一段 <style>，图形保持 Kalon 的原样。\n\n<synopsis title="鹈鹕页面">index.html 完成，pelican.svg 加了动画。</synopsis>`},
+  ],
+};
+
+// ------------------------------------------------------------- scene: recruit
 
 const README = `# Lumen
 
@@ -94,59 +152,7 @@ lumen build
 
 MIT
 `;
-const HELP = `export const HELP = [
-  'lumen build   build site',
-  'lumen serve   serve site',
-  'lumen clean   remove output',
-].join('\\n');
-`;
-const FAQ = `## FAQ
 
-**Where does the output go?** Into \`dist/\`; \`lumen clean\` removes it.
-
-**Can I preview before publishing?** Yes: \`lumen serve\` rebuilds on every save.
-
-## License`;
-const HELP_POLISHED = `export const HELP = [
-  'lumen build   Build the site into dist/',
-  'lumen serve   Preview locally, rebuilding on save',
-  'lumen clean   Remove the dist/ folder',
-].join('\\n');
-`;
-
-const TEAM_FINAL = '完成了：README 新增「FAQ」一节，回答产物位置和本地预览；/help 的三条说明改写得更具体。两处都由各自负责的成员改完并自查过。\n\n<synopsis title="宣传前的文档整理">README 加 FAQ（Techne），/help 文案润色（Kalon），已验收。</synopsis>';
-
-const teamScripts: Record<string, readonly StepSource[]> = {
-  logox: [
-    {think: 900, text: '两件事互不依赖，可以并行：Techne 写常见问题，Kalon 润色 /help。', calls: [
-      {name: 'Plan', args: {op: 'create', title: '宣传前的文档整理', nodes: [
-        {title: 'README 常见问题', owner: 'techne'}, {title: '润色 /help 文案', owner: 'kalon'}]}},
-    ]},
-    {think: 400, calls: [{name: 'Actor', args: {tasks: [
-      {ownerId: 'techne', node: '1', title: 'README 常见问题', prompt: '给 README.md 在 License 之前加一节 FAQ，回答两个新用户最常问的问题：输出在哪、能否本地预览。只改 README。'},
-      {ownerId: 'kalon', node: '2', title: '润色 /help 文案', prompt: '把 src/help.ts 里三条命令说明改得更清楚：说明产物位置和预览方式，语气简洁。只改这个文件。'},
-    ]}}]},
-    {think: 900, text: '两份汇报都到了，验收。', calls: [{name: 'Plan', args: {ops: [{op: 'accept', id: '1', evidence: ['README.md 新增 FAQ，Techne 已复读确认']}, {op: 'accept', id: '2', evidence: ['src/help.ts 三条说明已改写']}]}}]},
-    {hold: 600, think: 200, calls: [{name: 'Plan', args: {op: 'close'}}]},
-    // A companion's activity can read "running" for a moment after its report arrives; the close is refused then, so wait and close again.
-    request => String(lastToolResult(request)).includes('cannot close') ? {hold: 600, again: true, calls: [{name: 'Plan', args: {op: 'close'}}]} : {think: 300, text: TEAM_FINAL},
-
-  ],
-  techne: [
-    {think: 600, text: '⏵ 读 README 的结构\n', calls: [{name: 'Read', args: {file_path: 'README.md'}}]},
-    {think: 700, text: '⏵ 在 License 之前加 FAQ\n', calls: [{name: 'Edit', args: {file_path: 'README.md', old_string: '## License', new_string: FAQ}}]},
-    {think: 300, text: '⏵ 告诉 Kalon 新段落的位置\n', calls: [{name: 'SendMessage', args: {to: 'kalon', message: 'README 新加了 FAQ 一节（在 License 之前），措辞你顺手看一眼。', summary: 'FAQ 已加'}}]},
-    {think: 300, text: '⏵ 汇报\nREADME.md 在 License 前新增 FAQ，两问两答：产物在 dist/、lumen serve 可本地预览。已重新读取文件确认格式。\n\n<synopsis title="README FAQ">新增 FAQ 一节。</synopsis>'},
-  ],
-  kalon: [
-    {think: 700, text: '⏵ 读 /help 的现有文案\n', calls: [{name: 'Read', args: {file_path: 'src/help.ts'}}]},
-    {think: 900, text: '⏵ 让每条说明讲清结果\n', calls: [{name: 'Edit', args: {file_path: 'src/help.ts', old_string: HELP, new_string: HELP_POLISHED}}]},
-    {think: 300, text: '⏵ 回复 Techne\n', calls: [{name: 'SendMessage', args: {to: 'techne', message: 'FAQ 读起来很顺。和 /help 一样都写成「结果在哪、怎么预览」，两边口径一致了。', summary: 'FAQ 措辞 OK'}}]},
-    {think: 300, text: '⏵ 汇报\nsrc/help.ts 三条说明改为结果导向：产物位置、预览方式、清理范围；对齐了列宽。\n\n<synopsis title="/help 文案">三条说明改写。</synopsis>'},
-  ],
-};
-
-// ------------------------------------------------------------- scene: recruit
 
 const NAMES = [
   {id: 'mneme', name: 'Mneme', meaning: '记忆：为团队记住每一次变化'},
@@ -248,9 +254,9 @@ export const SCRIPTS: Record<SceneName, Record<string, readonly StepSource[]>> =
 /** A fresh sandbox project and home for one run; the person's `~/.logox/config.toml` is copied so the recording keeps their theme and stage settings. */
 export async function sandbox(scene: SceneName, options: {copyUserConfig?: boolean} = {}) {
   const root = await mkdtemp(join(tmpdir(), 'logox-promo-'));
-  const cwd = join(root, 'lumen'), home = join(root, 'home');
-  await mkdir(join(cwd, 'src'), {recursive: true}); await mkdir(join(home, '.logox'), {recursive: true});
-  await writeFile(join(cwd, 'README.md'), README); await writeFile(join(cwd, 'src', 'help.ts'), HELP);
+  const cwd = join(root, scene === 'team' ? 'pelican-ride' : 'lumen'), home = join(root, 'home');
+  await mkdir(cwd, {recursive: true}); await mkdir(join(home, '.logox'), {recursive: true});
+  if (scene === 'recruit') await writeFile(join(cwd, 'README.md'), README);
   if (options.copyUserConfig) await copyFile(join(homedir(), '.logox', 'config.toml'), join(home, '.logox', 'config.toml')).catch(() => {});
   identity = {name: NAMES[0], color: COLORS[0], symbol: SYMBOLS[0], scope: 'project'};
   return {root, cwd, home, scene};

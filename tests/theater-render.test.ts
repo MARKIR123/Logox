@@ -358,13 +358,29 @@ test('shadow strength controls ordered coverage and leaves the backdrop visible 
   const [medium] = critterShadows(cast, new Map(), bounds, 'medium');
   const pixels = light!.sprite.pixels, stronger = medium!.sprite.pixels;
   const width = light!.sprite.width, offset = 2 * width + (width - (sprite.width - 2) * size.pixelScale) + 20;
-  assert.deepEqual(pixels.slice(offset, offset + 8).map(Boolean), [false, false, true, false, false, false, true, false]);
-  assert.deepEqual(new Set(pixels), new Set([null, mixHex(palette.muted, palette.bg, 0.8)]));
-  assert.ok(pixels.filter(Boolean).length * 4 < pixels.length);
+  assert.deepEqual(pixels.slice(offset, offset + 8).map(Boolean), [true, false, true, false, true, false, true, false]);
+  assert.deepEqual(new Set(pixels), new Set([null, mixHex(palette.muted, palette.bg, 0.55)]));
+  assert.ok(pixels.filter(Boolean).length * 2 < pixels.length);
   assert.ok(pixels.every((pixel, i) => pixel === null || stronger[i] === pixel));
   assert.ok(stronger.filter(Boolean).length > pixels.filter(Boolean).length);
   assert.deepEqual(critterShadows(cast, new Map(), bounds, 'off'), []);
   assert.deepEqual(critterShadows(cast, new Map(), geometry, 'medium'), []);
+});
+
+test('a stacked critter stands on the head below it instead of floating at the cell boundary', () => {
+  // Two transparent rows above the head, as in the real art.
+  const sprite = {width: 8, height: 8, pixels: Array.from({length: 64}, (_, i) => i < 16 ? null : '#ff0000')};
+  const raster = {size: 'perch' as const, cell: {width: 10, height: 20}, pixelScale: 3, composerLedge: true as const};
+  const bounds = {...geometry, ...raster, cols: 40, rows: 12, spriteCells: () => critterFootprint(sprite, raster)};
+  const rows = bounds.spriteCells().rows, floor = stageEdge(bounds) - rows;
+  const lower = {...actor, id: 'kalon', x: 10, y: floor, sprite}, upper = {...actor, id: 'logox', x: 10, y: floor - rows, sprite};
+  const placed = critterSixels({actors: [lower, upper], props: [], hidden: 0}, bounds, {}, colors.stage).sprites;
+  const top = (id: string) => {
+    const entry = placed.find(item => item.id === 'critter:' + id)!;
+    return entry.y * raster.cell.height + entry.spec.topPadding!;
+  };
+  const head = top('kalon') + 2 * raster.pixelScale, feet = top('logox') + sprite.height * raster.pixelScale;
+  assert.equal(feet, head + raster.pixelScale * PERCH_DEPTH);
 });
 
 test('moving or hiding a perch over the composer restores its hairline before drawing sprites', async () => {

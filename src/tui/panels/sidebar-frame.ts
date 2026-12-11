@@ -10,7 +10,7 @@ import {faintColor} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import {fit, type FlowTone} from './panel-text.js';
-import {dimmed, lerpColor} from './hover-fade.js';
+import {lerpColor} from './hover-fade.js';
 
 /** The sidebar docks beside the timeline only at this many columns or more; narrower terminals open it as an overlay. */
 export const DOCK_MIN_COLUMNS = 110;
@@ -74,7 +74,7 @@ export function sideLine(frame: SideFrame, row: readonly SideSegment[]): SideSeg
     out.push({...segment, text: fit(segment.text, room - used).replace(/…$/, ' ')}); used = room; break;
   }
   const {hoveredEdge} = frame;
-  const rest = frame.level === undefined ? palette.line : lerpColor(dimmed(palette.line), palette.accent, frame.level);
+  const rest = frame.level === undefined ? palette.line : lerpColor(palette.line, palette.accent, frame.level);
   const edgeColor = frame.accent || hoveredEdge === 'handle' ? palette.accent : rest;
   const border: SideSegment[] = [{text: '│ ', color: edgeColor}];
   return merge([...border, ...out, {text: ' '.repeat(Math.max(0, room - used)), color: palette.fg}]);

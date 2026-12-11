@@ -7,8 +7,10 @@ import {effortInName, effortSchema, isOpenAiReasoningModel, preferenceSchema, St
 import {hooksSchema, mcpServerSchema} from '../extensions/config.js';
 import {defaultPalette, hexColorSchema} from './theme-palette.js';
 import {projectDataDir} from './project-data.js';
+import {MODEL_OVERRIDES_FILE, modelOverridesSchema, overrideModelParams, splitOverrideKey} from './model-overrides.js';
 import {modelCapacities} from '../providers/model-capacities.js';
 import {modelTable, thinkingHint} from '../providers/model-table.js';
+import {CustomProviderStorage} from '../providers/custom-storage.js';
 
 /** Default output cap when `max_tokens` is unset for non-thinking models or models with unknown capacity. */
 export const DEFAULT_MAX_TOKENS = 16384;
@@ -279,6 +281,34 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
     try {raw = merge(raw, parse(content, {unsafeKeyBehaviour: 'throw'}));}
     catch {throw new Error('Invalid config: ' + file + ' (check TOML format and api_key_env)');}
   }
+  // Saved provider records (`~/.logox/custom-providers.json`) must load before the saved model selection is validated;
+  // otherwise a custom endpoint saved in `model-preferences.json` throws `Unknown provider` here and gets dropped on restart.
+  try {
+    const savedProviders = await new CustomProviderStorage(join(home, '.logox', 'custom-providers.json')).list();
+    if (savedProviders.length) {
+      const existingProviders = raw.providers && typeof raw.providers === 'object' && !Array.isArray(raw.providers)
+        ? raw.providers as Record<string, unknown>
+        : {};
+      const mergedProviders: Record<string, unknown> = {...existingProviders};
+      for (const record of savedProviders) {
+        if (['__proto__', 'constructor', 'prototype'].includes(record.name)) continue;
+        const current = mergedProviders[record.name];
+        const existing = current && typeof current === 'object' && !Array.isArray(current) ? current as Record<string, unknown> : undefined;
+        const template = record.catalog && Object.hasOwn(presets, record.name) ? presets[record.name] : undefined;
+        const api = record.api ?? (record.kind === 'anthropic' ? undefined : existing?.api);
+        const defaultModel = record.default_model ?? existing?.default_model;
+        mergedProviders[record.name] = {
+          ...existing,
+          kind: record.kind,
+          base_url: record.base_url,
+          ...(template?.api_key_env && !existing?.api_key_env ? {api_key_env: template.api_key_env} : {}),
+          ...(defaultModel !== undefined ? {default_model: defaultModel} : {}),
+          ...(api !== undefined ? {api} : {}),
+        };
+      }
+      raw = {...raw, providers: mergedProviders};
+    }
+  } catch {}
   try {
     const prefPaths = [
       join(projectDataDir(await realpath(cwd).catch(() => cwd), home), 'state', 'model-preferences.json'),
@@ -306,6 +336,19 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
       ...(kernel.shell_auto_background_seconds !== undefined ? {shell_auto_background_seconds: kernel.shell_auto_background_seconds} : {}),
       ...(kernel.check_after_minutes !== undefined ? {check_after_minutes: kernel.check_after_minutes} : {})}});
   } catch {diagnostic('The saved kernel settings are unreadable or invalid; using config instead. The original state file is preserved.');}
+  // Per-model overrides saved from `/model` (`~/.logox/model-overrides.json`) win over TOML files and lose to env/CLI overrides.
+  try {
+    const overridesFile = await new StateFile(join(home, '.logox', MODEL_OVERRIDES_FILE), modelOverridesSchema).read();
+    if (overridesFile) {
+      for (const [key, entry] of Object.entries(overridesFile.models)) {
+        const split = splitOverrideKey(key);
+        if (!split) continue;
+        if (entry.alias) raw = merge(raw, {catalogs: {[split.provider]: {aliases: {[split.model]: entry.alias}}}});
+        const params = overrideModelParams(entry);
+        if (Object.keys(params).length) raw = merge(raw, {models: {[key]: params}});
+      }
+    }
+  } catch {diagnostic('The saved model overrides are unreadable or invalid; using config instead. The original state file is preserved.');}
   let environment: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(env)) {
     if (!key.startsWith('LOGOX__') || value === undefined) continue;
@@ -391,6 +434,15 @@ export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.e
   const toolDiscovery = declared?.tool_discovery ?? provider.tool_discovery ?? config.providers[provider.name]?.tool_discovery ?? 'auto';
   if (toolDiscovery === 'anthropic' && kind !== 'anthropic') throw new Error('Anthropic tool discovery requires the Anthropic message protocol.');
   if (toolDiscovery === 'openai-responses' && kind !== 'openai_compat') throw new Error('OpenAI Responses discovery requires the OpenAI protocol.');
+  const tableHit = model ? modelTable.resolve(provider.name, model, {catalogs: config.catalogs, baseUrl, oauth: Boolean(presets[template]?.account)}) : undefined;
+  const aliasModel = tableHit?.confidence === 'alias' ? tableHit.model : undefined;
+  const aliasProtocol = aliasModel
+    ? (aliasModel.catalog === 'deepseek' || aliasModel.id.toLowerCase().includes('deepseek')) && kind === 'openai_compat' ? 'deepseek'
+      : aliasModel.catalog === 'anthropic' && kind === 'anthropic'
+        ? (/^claude-(opus-4-[678]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(aliasModel.id) ? 'anthropic-adaptive' : 'anthropic-budget')
+      : aliasModel.reasoning && kind === 'openai_compat' ? 'reasoning-effort'
+      : undefined
+    : undefined;
   const protocol = declared?.thinking_protocol ?? (
     official && provider.name === 'deepseek' && ['deepseek-flash', 'deepseek-v4-pro'].includes(model) ? 'deepseek'
     : (official && provider.name === 'anthropic' || kind !== providerKind && kind === 'anthropic') && /^claude-(opus-4-[678]|sonnet-4-6|opus-5|sonnet-5|fable)/i.test(model) ? 'anthropic-adaptive'
@@ -398,7 +450,7 @@ export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.e
     : (cleanProvider === 'deepseek' || cleanModel.includes('deepseek') || cleanModel.includes('reasoner') || cleanModel.includes('r1')) && kind === 'openai_compat' ? 'deepseek'
     : providerFamily(template) === 'openai' && isOpenAiReasoningModel(model) ? 'reasoning-effort'
     : (cleanProvider === 'antigravity' || url.port === '8045' || cleanModel.includes('gemini') || cleanModel.includes('thinking')) && kind === 'openai_compat' ? 'reasoning-effort'
-    : undefined);
+    : aliasProtocol);
   if ((protocol?.startsWith('anthropic-') && kind !== 'anthropic') || ((protocol === 'deepseek' || protocol === 'reasoning-effort') && kind !== 'openai_compat')) throw new Error('thinking_protocol does not match the provider kind');
   const promptCacheKey = declared?.prompt_cache_key ?? provider.prompt_cache_key ?? config.providers[provider.name]?.prompt_cache_key;
   const streamThoughts = declared?.stream_thoughts ?? provider.stream_thoughts ?? config.providers[provider.name]?.stream_thoughts;
@@ -407,7 +459,6 @@ export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.e
   const explicitMaxTokens = declared?.max_tokens ?? provider.max_tokens ?? config.providers[provider.name]?.max_tokens;
   const reasoningSoftCap = declared?.reasoning_soft_cap ?? provider.reasoning_soft_cap ?? config.providers[provider.name]?.reasoning_soft_cap ?? DEFAULT_REASONING_SOFT_CAP;
   const thinkingEffort = effortInName(model) ?? provider.thinking_effort;
-  const tableHit = model ? modelTable.resolve(provider.name, model, {catalogs: config.catalogs, baseUrl, oauth: Boolean(presets[template]?.account)}) : undefined;
   const tableMaxOutput = tableHit && tableHit.confidence !== 'inferred' ? tableHit.model.maxOutput : undefined;
   const maxOutput = resolveKnownMaxOutput({providerName: provider.name, model, baseUrl, providerMaxOutput: provider.max_output_tokens, modelMaxOutput: declared?.max_output_tokens, tableMaxOutput});
   const maxTokens = resolveMaxTokens({explicitMaxTokens, maxOutput, hasThinking: Boolean(protocol && thinkingEffort !== 'off')});
@@ -418,10 +469,10 @@ export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.e
       thinkingLevels: declared?.thinking_levels ?? (
         protocol === 'deepseek'
           ? ['auto', 'off', 'low', 'high', 'max']
-          : protocol === 'anthropic-adaptive' && model.startsWith('claude-opus-')
+          : protocol === 'anthropic-adaptive' && (model.startsWith('claude-opus-') || aliasModel?.id.startsWith('claude-opus-'))
             ? ['auto', 'off', 'low', 'medium', 'high', 'max']
-            : protocol === 'reasoning-effort' && (official || config.catalogs[provider.name]?.mirror !== undefined)
-              ? ['auto', ...(thinkingHint(modelTable.resolve(provider.name, model, {catalogs: config.catalogs, baseUrl})) ?? ['off', 'low', 'medium', 'high'])]
+            : protocol === 'reasoning-effort' && (official || config.catalogs[provider.name]?.mirror !== undefined || tableHit?.confidence === 'alias')
+              ? ['auto', ...(thinkingHint(tableHit) ?? ['off', 'low', 'medium', 'high'])]
               : ['auto', 'off', 'low', 'medium', 'high']
       ),
     } : {}),

@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {ProviderRegistry} from './registry.js';
 import {detectEffortLevels} from '../config/model-grouping.js';
+import {displayModelName} from '../config/model-preferences.js';
 import {modelMarkStore, type ModelMarkStore} from './model-marks.js';
 
 export const discoveredModelSchema = z.object({
@@ -52,10 +53,28 @@ export class ModelPool {
    * cache (primary and legacy file alike), so a registry that has not synced its store yet hides nothing permanently; stale entries
    * leave the file when `syncProvider()` or `refresh()` next saves it.
    */
+  /**
+   * Refreshes one cached entry's window/maxOutput from the attached registry so stale caches (or legacy fabricated
+   * 128000/16384 fallbacks for unknown models) never override config or the built-in model table.
+   */
+  private hydrate(item: DiscoveredModel): DiscoveredModel {
+    if (!this.registry) return item;
+    try {
+      const cap = this.registry.capacity(item.provider, item.id);
+      return {...item, window: cap.window, ...(cap.maxOutput ? {maxOutput: cap.maxOutput} : {})};
+    } catch {
+      if (item.window === 128_000 && item.maxOutput === 16_384) {
+        const {window: _w, maxOutput: _m, ...rest} = item;
+        return rest;
+      }
+      return item;
+    }
+  }
+
   private visible(): DiscoveredModel[] {
     if (!this.registry) return this.models;
     const listed = new Set(this.registry.names());
-    return this.models.filter(item => listed.has(item.provider));
+    return this.models.filter(item => listed.has(item.provider)).map(item => this.hydrate(item));
   }
 
   snapshot(): readonly DiscoveredModel[] {
@@ -114,17 +133,12 @@ export class ModelPool {
     return this.visible();
   }
 
-  private modelCapacity(name: string, modelId: string): {window: number; maxOutput: number} {
+  private modelCapacity(name: string, modelId: string): {window?: number; maxOutput?: number} {
     try {
       const cap = this.registry?.capacity(name, modelId);
-      if (cap) return {window: cap.window, maxOutput: cap.maxOutput ?? 16_384};
+      if (cap) return {window: cap.window, ...(cap.maxOutput ? {maxOutput: cap.maxOutput} : {})};
     } catch {}
-    const isAntigravity = name === 'antigravity' || name.toLowerCase().includes('proxy');
-    const isClaudeOrGemini = modelId.toLowerCase().includes('claude') || modelId.toLowerCase().includes('gemini');
-    const window = isAntigravity && isClaudeOrGemini ? 1_000_000 : 128_000;
-    const isClaude = modelId.toLowerCase().includes('claude');
-    const maxOutput = isAntigravity && isClaudeOrGemini ? (isClaude ? 128_000 : 64_000) : 16_384;
-    return {window, maxOutput};
+    return {};
   }
 
   /** Syncs one provider's models; runs after the registry loaded its store, so it also drops cached entries of providers that are no longer listed. */
@@ -143,8 +157,8 @@ export class ModelPool {
         this.models.push({
           provider: name,
           id: modelId,
-          window,
-          maxOutput,
+          ...(window ? {window} : {}),
+          ...(maxOutput ? {maxOutput} : {}),
           thinkingLevels: levels.length ? [...levels] : undefined,
           isOffline: false,
           lastSeen: Date.now(),
@@ -179,8 +193,8 @@ export class ModelPool {
           discovered.push({
             provider: name,
             id: modelId,
-            window,
-            maxOutput,
+            ...(window ? {window} : {}),
+            ...(maxOutput ? {maxOutput} : {}),
             thinkingLevels: levels.length ? [...levels] : undefined,
             isOffline: false,
             lastSeen: Date.now(),
@@ -211,11 +225,17 @@ export class ModelPool {
     if (slashIdx > 0) {
       const provider = trimmed.slice(0, slashIdx);
       const model = trimmed.slice(slashIdx + 1);
+      const own = this.visible().filter(m => m.provider === provider);
+      if (!own.some(m => m.id === model)) {
+        const displayMatches = own.filter(m => displayModelName(m.id) === model);
+        if (displayMatches.length === 1) return {provider, model: displayMatches[0]!.id};
+      }
       return {provider, model};
     }
 
-    // 2. Search pool
-    const matches = this.visible().filter(m => m.id === trimmed);
+    // 2. Search pool (exact id first, then stripped display name for colon-prefixed gateway ids)
+    const exactMatches = this.visible().filter(m => m.id === trimmed);
+    const matches = exactMatches.length ? exactMatches : this.visible().filter(m => displayModelName(m.id) === trimmed);
     if (matches.length === 1) {
       return {provider: matches[0]!.provider, model: matches[0]!.id};
     }

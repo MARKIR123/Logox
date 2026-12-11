@@ -2,6 +2,8 @@ import {useState} from 'react';
 import {Box, Text, useCursor, useInput, usePaste} from 'ink';
 import stringWidth from 'string-width';
 import type {MarkChange, PickerItem} from '../../runtime/command-surface.js';
+import {parseTokenCount} from '../../config/model-overrides.js';
+import {formatContextWindow} from '../../config/model-preferences.js';
 import {palette} from '../appearance/theme.js';
 import {safeText} from '../terminal/text.js';
 import {clipLine} from '../terminal/text.js';
@@ -30,6 +32,8 @@ export interface PickerProps {
   width: number; height: number; y?: number;
   notice?: string;
   deleteLabel?: string | undefined; onDelete?(id: string): void;
+  editLabel?: string | undefined; onEdit?(id: string): void;
+  customNumber?: 'tokens' | undefined;
   effort?: string | undefined; effortLevels?: readonly string[] | undefined;
   /** Edits the marks of a model row; rows that carry marks then show the filter row and answer `1`-`4`, `v`, `0` and clicks on their marks. */
   onMark?(id: string, change: MarkChange): void;
@@ -43,7 +47,7 @@ const FILTER_HINT = '1–4 tier · v vision · 0 reset · [ ] filter';
 const MARK_CELLS = 4, MARK_RESERVE = MARK_CELLS + 1;
 /** Grouped entries are paged by provider; ungrouped entries (such as inherit) show on every page. */
 export function Picker({title, description = '', items, current = '', status = 'ready', error = '',
-  emptyText = 'No matching options', focus = '', width, height, y = 0, notice = '', deleteLabel, onDelete, effort, effortLevels, onMark, onSelect, onCancel}: PickerProps) {
+  emptyText = 'No matching options', focus = '', width, height, y = 0, notice = '', deleteLabel, onDelete, editLabel, onEdit, customNumber, effort, effortLevels, onMark, onSelect, onCancel}: PickerProps) {
   const [search, setSearch] = useState<Draft>(emptyDraft);
   const [markFilter, setMarkFilter] = useState<MarkFilter>('all');
   const [focused, setFocused] = useState(focus || current);
@@ -58,7 +62,11 @@ export function Picker({title, description = '', items, current = '', status = '
   const marked = items.some(item => item.marks);
   const passesFilter = (item: PickerItem) => !item.marks || markFilter === 'all' || (markFilter === 'vision' ? item.marks.vision : item.marks.tier === markFilter);
   const scoped = (tabbed ? items.filter(item => !item.group || item.group === activeTab) : items).filter(passesFilter);
-  const matches = scoped.filter(item => (item.label + ' ' + (item.description ?? '') + ' ' + (item.detail ?? '')).toLocaleLowerCase().includes(filter));
+  const filtered = scoped.filter(item => (item.label + ' ' + (item.description ?? '') + ' ' + (item.detail ?? '')).toLocaleLowerCase().includes(filter));
+  const customToken = customNumber === 'tokens' && search.text.trim() ? parseTokenCount(search.text) : undefined;
+  const matches: PickerItem[] = customToken !== undefined && !filtered.some(item => item.id === 'value:' + customToken)
+    ? [{id: 'custom:' + customToken, label: 'Custom: ' + customToken.toLocaleString('en-US'), description: formatContextWindow(customToken) + ' tokens'}, ...filtered]
+    : filtered;
   const enabled = matches.filter(item => !item.disabled);
   const selected = enabled.find(item => item.id === focused) ?? enabled.find(item => item.id === current) ?? enabled[0];
   const index = matches.findIndex(item => item.id === selected?.id);
@@ -127,6 +135,7 @@ export function Picker({title, description = '', items, current = '', status = '
     if (key.escape) {if (status !== 'saving') onCancel(); return;}
     if (status !== 'ready') return;
     if (key.ctrl && input === 'x' && selected?.deletable && onDelete) {onDelete(selected.id); return;}
+    if (key.ctrl && input === 'e' && selected?.editable && onEdit) {onEdit(selected.id); return;}
     if (key.return) {if (selected) onSelect(selected.id, currentEffort); return;}
     if (marked && onMark) {
       // Plain keys edit the marks only while the search box is empty (a name may start with a digit or `v`); Alt+key always does.
@@ -183,13 +192,14 @@ export function Picker({title, description = '', items, current = '', status = '
       cells: levels.slice(first, first + visible).map((tier, offset) => ({tier, idx: first + offset,
         region: {y: effortY, x0: padding + stringWidth(effortPrefix) + offset * (markerWidth + dashCount), x1: padding + stringWidth(effortPrefix) + offset * (markerWidth + dashCount) + markerWidth}}))};
   })();
-  const footer = status === 'saving' ? 'Processing...' : nothing ? 'Esc Back' : '↑↓ Select' + (tabbed ? ' · Tab Provider' : '') + (hasEffortBar ? ' · ←→ Thinking' : '') + ' · Enter Confirm · Esc Back' + (selected?.deletable && deleteLabel ? ' · Ctrl+X ' + deleteLabel : '');
+  const footer = status === 'saving' ? 'Processing...' : nothing ? 'Esc Back' : '↑↓ Select' + (tabbed ? ' · Tab Provider' : '') + (hasEffortBar ? ' · ←→ Thinking' : '') + ' · Enter Confirm · Esc Back' + (selected?.editable && editLabel ? ' · Ctrl+E ' + editLabel : '') + (selected?.deletable && deleteLabel ? ' · Ctrl+X ' + deleteLabel : '');
   const footerText = notice || footer;
   const nextTab = () => {if (tabbed) {setPickedTab(tabs[(Math.max(0, tabs.indexOf(activeTab)) + 1) % tabs.length]!); setFocused('');}};
   const footerView = footerParts(footerText, notice || status === 'saving' ? [] : [
     ...(tabbed ? [{label: 'Tab Provider', run: nextTab}] : []),
     ...(nothing ? [] : [{label: 'Enter Confirm', run: () => {if (selected) onSelect(selected.id, currentEffort);}}]),
     {label: 'Esc Back', run: onCancel},
+    ...(selected?.editable && editLabel && onEdit ? [{label: 'Ctrl+E ' + editLabel, run: () => onEdit(selected.id)}] : []),
     ...(selected?.deletable && deleteLabel && onDelete ? [{label: 'Ctrl+X ' + deleteLabel, run: () => onDelete(selected.id)}] : [])], width, y, height, true);
   const move = (delta: number) => {
     const at = enabled.findIndex(item => item.id === selected?.id);

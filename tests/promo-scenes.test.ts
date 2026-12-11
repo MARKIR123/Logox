@@ -7,21 +7,21 @@ import {waitForSnapshot} from './runtime-fixture.js';
 import {answerEnvelope} from '../src/runtime/interactions.js';
 import type {Answer} from '../src/runtime/contracts.js';
 
-test('promo scene "team": Director plans, Techne and Kalon edit in parallel, talk, report, and the plan closes', async () => {
+test('promo scene "team": Kalon draws the pelican, Techne builds the page and animates it, they talk, and the plan closes', async () => {
   const box = await sandbox('team');
   const app = await sceneApplication(box, {speed: 0});
   try {
     await app.submit(SCENE_PROMPTS.team);
-    await waitForSnapshot(app.store, state => {
-      const director = state.activities.filter(item => item.ownerId === 'logox');
-      return ['techne', 'kalon'].every(owner => state.activities.some(item => item.ownerId === owner && item.status === 'completed'))
-        && director.every(item => item.status === 'completed') && state.messages.some(message => message.ownerId === 'logox' && message.text.startsWith('完成了'));
-    }, 30000);
-    assert.match(await readFile(join(box.cwd, 'README.md'), 'utf8'), /## FAQ[\s\S]*## License/);
-    assert.match(await readFile(join(box.cwd, 'src', 'help.ts'), 'utf8'), /Preview locally/);
-    const errors = app.store.getSnapshot().messages.filter(message => message.kind === 'tool' && message.step?.state === 'failed'
-      && !message.text.includes('linked work is still in progress')); // the scripted Director closes again after that refusal
-    assert.deepEqual(errors.map(message => message.text), []);
+    await waitForSnapshot(app.store, state => state.messages.some(message => message.ownerId === 'logox' && message.text.startsWith('完成了')), 30000);
+    await waitForSnapshot(app.store, state => state.activities.every(item => item.status === 'completed'), 30000);
+    const svg = await readFile(join(box.cwd, 'pelican.svg'), 'utf8');
+    assert.match(svg, /id="wheel-front"/); assert.match(svg, /@keyframes spin/); assert.doesNotMatch(svg, /<!-- motion -->/);
+    assert.match(await readFile(join(box.cwd, 'index.html'), 'utf8'), /src="pelican.svg"/);
+    const snapshot = app.store.getSnapshot();
+    const failed = snapshot.messages.filter(message => message.kind === 'tool' && message.step?.state === 'failed');
+    assert.deepEqual(failed.map(message => message.text), [], 'no refused close and no failed tool');
+    // Each companion ran one activity: the peer message reached them mid-task, not as a wake-up after their report.
+    assert.deepEqual(['kalon', 'techne'].map(owner => snapshot.activities.filter(item => item.ownerId === owner).length), [1, 1]);
   } finally {await app.close(); await rm(box.root, {recursive: true, force: true});}
 });
 

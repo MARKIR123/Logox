@@ -10,7 +10,8 @@ import type {ActorCatalog} from '../actors/catalog.js';
 import type {ActorServices} from '../actors/services.js';
 import type {Receipt} from '../app/state.js';
 import type {CommandContext} from '../commands.js';
-import {StateFile, preferenceSchema, effortSchema, effortInName, modelLabel, type ThinkingEffort} from '../config/model-preferences.js';
+import type {Config} from '../config/config.js';
+import {StateFile, preferenceSchema, effortSchema, effortInName, displayModelName, displayModelNames, formatContextWindow, modelLabel, type ThinkingEffort} from '../config/model-preferences.js';
 import {marksText} from '../providers/model-marks.js';
 import {autoAutomaModel} from '../tools/orchestration/AutomaTool/preset.js';
 import {groupModelsForProvider, resolveActualModel, detectEffortLevels, type GroupedModel} from '../config/model-grouping.js';
@@ -22,22 +23,26 @@ import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {Tools} from '../tools/tools.js';
 import {AUTOMA_MODEL_KEY, AUTOMA_READ_KEY, AUTOMA_VISION_KEY} from '../tools/tool-models.js';
 import {INHERIT_CHOICE, MARKS_HINT, bindingChoices, markFields, type ChoiceModel} from './model-choices.js';
+import {openModelConfig} from './model-config.js';
 import type {CommandSurfaces} from './surfaces.js';
 import {createApprovalPicker} from './approval-model-picker.js';
 
 export interface ModelSelectionDeps {
+  config: Config;
   registry: ProviderRegistry; preferences: StateFile<z.infer<typeof preferenceSchema>>; homeDir: string;
   /** The session selection read at startup. */
   initial: ReturnType<ProviderRegistry['selection']>;
   modelPool: ModelPool; tools: Tools; actors: ActorCatalog; actorServices: ActorServices; resources: Resources;
   surfaces: CommandSurfaces; signal: AbortSignal; receipt: Receipt;
+  /** Called after a live per-model override is saved so the footer reflects updated window/effort immediately. */
+  onOverrideChanged?: () => void;
   /** Throws while tasks, compaction, reload or a permission save are running. */
   requireIdle(): void;
   isEnsembleBusy(): boolean;
 }
 
 export function createModelSelection(deps: ModelSelectionDeps) {
-  const {registry, preferences, homeDir, modelPool, tools, actors, actorServices, resources, surfaces, signal, receipt, requireIdle, isEnsembleBusy} = deps;
+  const {config, registry, preferences, homeDir, modelPool, tools, actors, actorServices, resources, surfaces, signal, receipt, onOverrideChanged, requireIdle, isEnsembleBusy} = deps;
   let settings = deps.initial;
   const modelCandidates = new Map<string, readonly string[]>();
   let selecting = false;
@@ -72,7 +77,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
       modelCandidates.set(provider, poolModels.filter(item => item.provider === provider).map(item => item.id));
     }
   };
-  const openModels = (forActor = 'Logox') => {
+  const openModels = (forActor = 'Logox', focus?: string) => {
     const marks = modelPool.marks;
     const groupedMap = new Map<string, GroupedModel>();
     const currentBase = (() => {
@@ -88,6 +93,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
         const currentForThisProvider = settings.provider === provider ? settings.model : '';
         const groupedList = groupModelsForProvider(providerModels, provider, currentForThisProvider);
         if (!groupedList.length) continue;
+        const labels = displayModelNames(groupedList.map(g => g.baseModel));
         for (const grouped of groupedList) {
           groupedMap.set(grouped.id, grouped);
           const currentThinkingEffort = registry.thinking().effort;
@@ -97,17 +103,18 @@ export function createModelSelection(deps: ModelSelectionDeps) {
           const recorded = poolModels.find(m => m.provider === provider && m.id === grouped.baseModel)
             ?? poolModels.find(m => m.provider === provider && (m.id.startsWith(grouped.baseModel + '-') || grouped.baseModel.startsWith(m.id)));
           const effortLevels = recorded?.thinkingLevels ?? grouped.effortLevels;
-          const win = recorded?.window ? (Math.round(recorded.window / 1000) + 'k') : '128k';
+          const win = formatContextWindow(recorded?.window);
           const eff = effortLevels && effortLevels.length > 0
             ? '✦ ' + effortLevels.filter((l: string) => l !== 'auto').join('/')
             : '-';
           items.push({
             id: grouped.id,
-            label: grouped.baseModel,
+            label: labels.get(grouped.baseModel) ?? grouped.baseModel,
             description: win + ' · ' + eff + (recorded?.isOffline ? ' · offline' : ''),
             effort: currentEffort,
             effortLevels: effortLevels.length > 0 ? effortLevels : undefined,
             group: provider,
+            editable: true,
             ...markFields(provider, grouped.baseModel, marks),
           });
         }
@@ -120,11 +127,13 @@ export function createModelSelection(deps: ModelSelectionDeps) {
     remember(cached);
     const items = itemsFor(cached);
 
-    void surfaces.openPicker({
+    const openPicker = surfaces.getSnapshot() ? surfaces.replacePicker.bind(surfaces) : surfaces.openPicker.bind(surfaces);
+    void openPicker({
       title: 'Select Model for ' + forActor,
-      description: 'Model families grouped by provider · Tab switches provider · ' + MARKS_HINT,
+      description: 'Model families grouped by provider · Tab switches provider · Ctrl+E configures model · ' + MARKS_HINT,
       emptyText: 'No models available. Run /login to connect a provider, then /providers and press r to refresh its model list.',
       current: JSON.stringify([settings.provider, currentBase]),
+      ...(focus ? {focus} : {}),
       items,
     },
       async pickerSignal => {
@@ -166,8 +175,16 @@ export function createModelSelection(deps: ModelSelectionDeps) {
           }
         }
         await saveSelection(candidate);
-        return {message: 'Current model: ' + provider + ' / ' + actualModel + (effort ? ' · Thinking effort: ' + effort : ''), presentation: 'status'};
-      }, undefined, undefined, marks.pickerMarks());
+        return {message: 'Current model: ' + provider + ' / ' + displayModelName(actualModel) + (effort ? ' · Thinking effort: ' + effort : ''), presentation: 'status'};
+      }, {
+        editLabel: 'Configure',
+        onEdit: async id => {
+          const grouped = groupedMap.get(id);
+          const provider = grouped ? grouped.provider : z.tuple([z.string(), z.string()]).parse(JSON.parse(id))[0];
+          const targetModel = grouped ? resolveActualModel(grouped, grouped.currentEffort).modelId : z.tuple([z.string(), z.string()]).parse(JSON.parse(id))[1];
+          await openModelConfig({config, registry, modelPool, tools, homeDir, surfaces, receipt, onOverrideChanged}, provider, targetModel, () => openModels(forActor, id));
+        },
+      }, undefined, marks.pickerMarks());
   };
   /**
    * A typed model name must name a model: a provider must exist, and when the pool knows that provider's models the name must be one of them.
@@ -288,6 +305,15 @@ export function createModelSelection(deps: ModelSelectionDeps) {
 
     if (firstToken === 'approval') {
       await approvalPicker.command(rawArg.slice(firstToken.length).trim(), source);
+      return;
+    }
+
+    if (firstToken === 'config') {
+      const targetText = rawArg.slice(firstToken.length).trim();
+      const target = targetText ? modelPool.resolveShorthand(targetText, settings.provider) : {provider: settings.provider, model: settings.model};
+      if (!target.model) throw new Error('No model selected; specify a model (e.g. /model config provider/model) or open /model and press Ctrl+E.');
+      requireKnown(target);
+      await openModelConfig({config, registry, modelPool, tools, homeDir, surfaces, receipt, onOverrideChanged}, target.provider, target.model);
       return;
     }
 

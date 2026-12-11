@@ -2,6 +2,7 @@
 // one-line choice summary shown while a question owns the keyboard. Layout numbers are computed by `App`.
 import {Box, Text} from 'ink';
 import {useComposerFade, fadedColor} from './composer-fade.js';
+import {faintColor} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine} from '../terminal/text.js';
 import {COMPOSER_EXPAND_LABEL, COMPOSER_EXPAND_PADDING} from './fullscreen-editor.js';
@@ -32,7 +33,7 @@ export function ComposerLines({editable, height, width, textWidth, view: inputVi
   return <Box height={height} flexShrink={0} flexDirection="column" overflow="hidden">
       {editable ? inputView.lines.map((line, index) => <Box key={index} height={1} flexShrink={0}>
         <Box width={textWidth} overflow="hidden"><Text wrap="truncate" color={palette.composerFg}>
-          {promptWidth > 0 && <Text color={editingCustom ? palette.user : fadedColor(composerPrompt, level)} bold={!editingCustom}>{index === 0 ? promptGlyph : ' '.repeat(promptWidth)}</Text>}
+          {promptWidth > 0 && <Text color={editingCustom ? palette.user : fadedColor(composerPrompt, level, faintColor())} bold={!editingCustom}>{index === 0 ? promptGlyph : ' '.repeat(promptWidth)}</Text>}
           {(() => {
             // `[Image #N]` attachment tags read as chips; a click on one opens its preview (`mouse-router.ts`).
             if (!inputSelection || inputSelection.end <= line.start || inputSelection.start >= line.end) return line.text.split(/(\[Image #\d+\])/).map((part, at) =>

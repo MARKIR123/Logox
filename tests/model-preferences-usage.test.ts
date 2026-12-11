@@ -190,3 +190,37 @@ test('已知官方模型与显式能力控制可用档位，协议不匹配明�
     const plain = await f.load({models: {'local/first': {thinking_protocol: undefined}}}); assert.equal(modelSettings(plain, {}).thinkingProtocol, undefined);
   } finally {await f.cleanup();}
 });
+
+test('custom provider in custom-providers.json survives restart when saved in model-preferences.json', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-custom-pref-')), home = join(root, 'home'), cwd = join(root, 'project');
+  try {
+    await mkdir(join(home, '.logox'), {recursive: true});
+    await mkdir(cwd, {recursive: true});
+    await writeFile(join(home, '.logox', 'custom-providers.json'), JSON.stringify({
+      workbuddy: {
+        name: 'workbuddy',
+        base_url: 'http://127.0.0.1:7864/v1',
+        kind: 'openai_compat',
+        default_model: 'global:hy4flash',
+        api: 'completions',
+        models: ['global:deepseek-v4.1-flash'],
+      },
+    }));
+    await writeFile(join(home, '.logox', 'model-preferences.json'), JSON.stringify({
+      version: 1,
+      provider: 'workbuddy',
+      model: 'global:deepseek-v4.1-flash',
+      effort: 'high',
+    }));
+    const diagnostics: string[] = [];
+    const loaded = await loadConfig(cwd, {}, {}, home, cwd, msg => diagnostics.push(msg));
+    assert.deepEqual(diagnostics, []);
+    assert.equal(loaded.provider.name, 'workbuddy');
+    assert.equal(loaded.provider.model, 'global:deepseek-v4.1-flash');
+    assert.equal(loaded.provider.thinking_effort, 'high');
+    const settings = modelSettings(loaded, {});
+    assert.equal(settings.baseUrl, 'http://127.0.0.1:7864/v1');
+    assert.equal(settings.thinkingProtocol, 'deepseek');
+    assert.deepEqual(settings.thinkingLevels, ['auto', 'off', 'low', 'high', 'max']);
+  } finally {await rm(root, {recursive: true, force: true});}
+});

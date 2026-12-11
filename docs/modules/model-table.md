@@ -29,7 +29,7 @@ subscription = false         # 可选；true 表示按订阅计费，价格只�
 "some-private-name" = "gemini-4-argon"
 ```
 
-匹配依次是：别名、目录内精确 id、规范化 id（忽略厂商前缀、`:variant`、日期、`-minimal/-low/-medium/-high/-xhigh/-max/-thinking/-tiered` 后缀和点号/连字符差异）。都找不到时，会按裸模型名在其他目录里找，这类结果标记为低可信（`inferred`），窗口只在没有别的来源时使用，思考档位不采用。
+匹配依次是：别名、目录内精确 id、规范化 id（忽略厂商前缀、`:variant`、日期、`-minimal/-low/-medium/-high/-xhigh/-max/-thinking/-tiered` 后缀和点号/连字符差异）。都找不到时，会按裸模型名在其他目录里找，这类结果标记为低可信（`inferred`），窗口只在没有别的来源时使用，思考档位不采用。别名也支持显式指定目录（如 `deepseek/deepseek-flash` 或 `openrouter/deepseek/deepseek-v4.1-flash`），即便未配置 `mirror` 也会以 `alias` 可信度生效。
 
 别名只匹配完整的模型 id（不区分大小写），所以一个模型有 `-low`、`-high`、`-xhigh` 等档位变体时，通常不需要别名：规范化时 `-xhigh` 和 `-max` 一样被忽略，`gemini-4-hydrogen-xhigh` 与 `gemini-4-hydrogen` 按同一价格查询。
 

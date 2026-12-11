@@ -2,10 +2,10 @@ import type {UiSettings} from '../../config/ui-settings.js';
 import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import type {CritterBox} from './critter-drag.js';
-import {actorTop, footInset, stageEdge, type ActorView, type StageGeometry, type StageShadow} from './layout.js';
+import {actorBelow, actorTop, footInset, headroom, stackSink, stageEdge, type ActorView, type StageGeometry, type StageShadow} from './layout.js';
 
 const bayer = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]] as const;
-const shadowCoverage = {light: 3, medium: 6} as const;
+const shadowCoverage = {light: 6, medium: 9} as const;
 const shadowRasterCache = new Map<string, StageShadow['sprite'] | null>();
 function shadowSprite(width: number, rasterHeight: number, leading: number, strength: 'light' | 'medium', color: string): StageShadow['sprite'] | null {
   const key = `${width}|${rasterHeight}|${leading}|${strength}|${color}`;
@@ -34,7 +34,7 @@ export function critterShadows(actors: readonly ActorView[], destinations: Reado
   const edge = stageEdge(geometry);
   const scale = geometry.pixelScale;
   const {width: cellW, height: cellH} = geometry.cell;
-  const color = mixHex(palette.muted, palette.bg, 0.8);
+  const color = mixHex(palette.muted, palette.bg, 0.55);
   const shadows: StageShadow[] = [];
   for (const actor of actors) {
     const art = actor.sprite;
@@ -42,9 +42,7 @@ export function critterShadows(actors: readonly ActorView[], destinations: Reado
     const box = destinations.get(actor.id) ?? {...geometry.spriteCells(actor.art), x: actor.x, y: actorTop(geometry, actor)};
     const floor = box.y + box.rows;
     const dragged = actor.id === drag?.id;
-    const lower = !dragged && floor < edge ? actors.find(other => other.id !== actor.id && other.id !== drag?.id &&
-      actorTop(geometry, other) === actorTop(geometry, actor) + box.rows && other.x < actor.x + box.cols &&
-      other.x + geometry.spriteCells(other.art).cols > actor.x) : undefined;
+    const lower = !dragged && floor < edge ? actorBelow(geometry, actor, actors, drag?.id) : undefined;
     if (!lower && !dragged && floor !== edge) continue;
     const narrow = dragged || Boolean(art.lift) || actorTop(geometry, actor) + box.rows < floor;
     const width = Math.max(1, Math.round((art.width - 2) * scale * (lower ? 0.3 : narrow ? 0.55 : 1)));
@@ -55,11 +53,7 @@ export function critterShadows(actors: readonly ActorView[], destinations: Reado
     const bottom = Math.min(edge * cellH, feet + Math.ceil(scale / 2));
     const height = lower || narrow ? Math.max(1, Math.ceil(scale / 2)) : Math.min(cellH, 2 * scale);
     let top = bottom - height;
-    if (lower?.sprite) {
-      const headPixel = lower.sprite.pixels.findIndex(Boolean);
-      const headPadding = geometry.spriteCells(lower.art).rows * cellH - lower.sprite.height * scale - footInset(geometry);
-      top = actorTop(geometry, lower) * cellH + headPadding + Math.max(0, Math.floor(headPixel / lower.sprite.width)) * scale;
-    }
+    if (lower?.sprite) top = actorTop(geometry, lower) * cellH + stackSink(geometry, lower, actors) + headroom(geometry, lower);
     const rasterHeight = Math.min(height, edge * cellH - top);
     if (top < 0 || rasterHeight <= 0) continue;
     const sprite = shadowSprite(width, rasterHeight, leading, strength, color);

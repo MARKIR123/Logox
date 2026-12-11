@@ -18,7 +18,6 @@ import {SIDEBAR_USAGE} from '../src/commands/tasks-page.js';
 import {FadeSet} from '../src/tui/panels/hover-fade.js';
 import {sideLine} from '../src/tui/panels/sidebar-frame.js';
 import {palette} from '../src/tui/appearance/theme.js';
-import {mixHex} from '../src/tui/appearance/colors.js';
 import {SIDEBAR_TABS, TOGGLE_ICON, activateTab, buildTabMenu, closeTab, cycleTab, headerTargetAt, initialTabMenu, normalizeTabs, openTab, overlayTabMenu, stepTabMenuKey, stepTabMenuMouse, tabHeader, tabIcon, type SidebarTabsState} from '../src/tui/panels/sidebar-tabs.js';
 import {PLAN_ACT_PREFIX, PLAN_EMPTY_TEXT, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, compact, emptyListView, paintList, planModel, stepListKey, stepListMouse, usageModel} from '../src/tui/panels/sidebar-pages.js';
 import {actModel, directorCloses, programme} from '../src/runtime/team-acts.js';
@@ -637,14 +636,14 @@ test('the sidebar is a focus region: its header rule and border fade between dim
   const active = (level?: number) => rule(level).find(item => item.text.includes('━'))!.color;
   const plain = (level?: number) => rule(level).find(item => item.text.includes('─'))!.color;
   assert.equal(active(1), palette.accent, 'focused: the accent rule at full strength');
-  assert.equal(plain(1), palette.line, 'focused: the plain rule at line strength');
-  assert.notEqual(active(0), active(1), 'blurred: dimmed');
-  assert.equal(active(0), mixHex(palette.accent, palette.bg, 0.55), 'dimmed like the composer and the rails (55% toward the background)');
+  assert.equal(plain(1), palette.accent, 'focused: the whole rule wears the accent');
+  assert.equal(active(0), palette.line, 'blurred: the hairline grey');
+  assert.equal(plain(0), palette.line, 'blurred: the hairline grey');
   assert.notEqual(active(0.5), active(0)); assert.notEqual(active(0.5), active(1));
   assert.equal(active(undefined), palette.accent, 'without a level the old behaviour stays');
   const frame = (level: number) => ({width: 20, accent: false, level});
   const border = (level: number) => sideLine(frame(level), [])[0]!.color;
-  assert.equal(border(1), palette.accent); assert.notEqual(border(0), border(1)); assert.notEqual(border(0.5), border(0));
+  assert.equal(border(1), palette.accent); assert.equal(border(0), palette.line, 'blurred border: the hairline grey'); assert.notEqual(border(0.5), border(0));
   assert.equal(sideLine({...frame(0), hoveredEdge: 'handle'}, [])[0]!.color, palette.accent, 'the resize handle still lights up under the pointer');
   assert.equal(sideLine({width: 20, accent: true, level: 0}, [])[0]!.color, palette.accent, 'a drag keeps the accent');
   // The fade: 220 ms, eased, and back; without motion at once.

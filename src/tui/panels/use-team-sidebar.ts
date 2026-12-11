@@ -27,6 +27,7 @@ import {teamMembers, type TeamEvent} from '../../runtime/team-events.js';
 import type {CommandSurfaces, SidebarMode} from '../../commands/surfaces.js';
 import {basename} from 'node:path';
 import {ownerColor, type ActorStyles} from '../appearance/actor-style.js';
+import {faintColor} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import type {PlaneSide, SideSegment} from '../terminal/terminal-plane.js';
@@ -73,9 +74,9 @@ export interface TeamSidebarInput {
 }
 
 export const CHIP_HINT = 'Team stage · click or Ctrl+B shows it';
-const shallow = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 /** The one key of the team layout cache: everything `buildTeamLayout` reads, compared by `shallow`. The layout memo deps spread it too. */
 const teamLayoutKey = (events: readonly TeamEvent[], acts: ActModel, width: number, filter: string | undefined, ownersKey: string): readonly unknown[] => [events, acts, width, filter, ownersKey];
+const shallow = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 /** Everything the sidebar shows of a graph: equal signatures keep the same graph object. */
 const signature = (graph: TaskGraph) => JSON.stringify([graph.planned, graph.plan.id, graph.plan.title, graph.plan.status, graph.plan.nodes, [...graph.delegationOf], [...graph.synthetic]]);
 
@@ -575,7 +576,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       // Closed: only the gutter column, blank except the toggle icon on its first row; `lines` is what an overlay would show (nothing).
       if (welcome || overlay) return undefined;
       const level = fades.level('toggle'), blank: SideSegment[] = [{text: ' '.repeat(TOGGLE_GUTTER), color: palette.fg}];
-      const icon: SideSegment[] = [{text: ' ', color: palette.fg}, {text: TOGGLE_ICON, color: lerpColor(palette.muted, palette.accent, level), ...(level >= 0.5 ? {bold: true} : {})}];
+      const icon: SideSegment[] = [{text: ' ', color: palette.fg}, {text: TOGGLE_ICON, color: lerpColor(faintColor(), palette.accent, level), ...(level >= 0.5 ? {bold: true} : {})}];
       const lines = Array.from({length: height}, (_, row) => row === 0 ? icon : blank);
       return {lines, side: {x: width - TOGGLE_GUTTER, width: TOGGLE_GUTTER, lines}};
     }

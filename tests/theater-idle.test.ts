@@ -51,7 +51,7 @@ test('seeded idle beats are reproducible, social and staggered by temperament', 
 test('work and pointer engagement immediately wake the selected actor and reset their sleep timer', () => {
   let idle: IdleSchedule = new Map();
   let tick = 0;
-  while (!idle.get('kalon')?.beat?.sleeping && tick < 440) idle = stepIdle(idle, cast, tick++, 'wake checks', true);
+  while (!idle.get('kalon')?.beat?.sleeping && tick < 2400) idle = stepIdle(idle, cast, tick++, 'wake checks', true);
   assert.ok(idle.get('kalon')?.beat?.sleeping);
   for (const wake of [{idle: false}, {engaged: true}]) {
     const changed = cast.map(actor => actor.id === 'kalon' ? {...actor, ...wake} : actor);

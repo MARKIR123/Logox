@@ -6,6 +6,7 @@
  */
 import type {ProviderRegistry} from '../providers/registry.js';
 import type {ModelPool} from '../providers/model-pool.js';
+import {displayModelNames, formatContextWindow} from '../config/model-preferences.js';
 import {marksText} from '../providers/model-marks.js';
 import type {ProviderManagement} from '../providers/management.js';
 import type {CommandResult, TabLine} from '../runtime/command-surface.js';
@@ -63,13 +64,14 @@ export function createProvidersPage(deps: ProvidersPageDeps) {
     if (currentModels.length === 0) {
       lines.push(row.text('  No models cached. Press [r] to fetch models from provider.'));
     } else {
+      const labels = displayModelNames(currentModels.map(m => m.id));
       for (const m of currentModels) {
-        const win = m.window ? (Math.round(m.window / 1000) + 'k') : '128k';
+        const win = formatContextWindow(m.window);
         const eff = m.thinkingLevels && m.thinkingLevels.length > 0
           ? '✦ ' + m.thinkingLevels.filter((l: string) => l !== 'auto').join(' / ')
           : '-';
         const offlineTag = m.isOffline ? ' [offline]' : '';
-        lines.push(row.bullet(m.id + offlineTag + ' · ' + win + ' · Thinking: ' + eff + ' · ' + marksText(modelPool.marks.marks(current, m.id))));
+        lines.push(row.bullet((labels.get(m.id) ?? m.id) + offlineTag + ' · ' + win + ' · Thinking: ' + eff + ' · ' + marksText(modelPool.marks.marks(current, m.id))));
       }
     }
     return lines;

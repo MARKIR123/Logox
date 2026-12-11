@@ -154,6 +154,20 @@ test('catalog resolution: declared mirror, aliases, normalized ids and low-confi
   assert.equal(normalizeModelId('Vendor/Claude-Opus-4.5-20251101:free'), 'claude-opus-4-5');
 });
 
+test('explicit aliases resolve across catalogs with alias confidence even without a provider mirror', async () => {
+  const catalogs = {workbuddy: {aliases: {'global:deepseek-v4.1-flash-sg': 'openrouter/deepseek/deepseek-v4.1-flash', 'custom-ds': 'deepseek/deepseek-flash'}}};
+  const sg = modelTable.resolve('workbuddy', 'global:deepseek-v4.1-flash-sg', {catalogs});
+  assert.ok(sg && sg.confidence === 'alias' && sg.model.window === 1048576);
+  const ds = modelTable.resolve('workbuddy', 'custom-ds', {catalogs});
+  assert.ok(ds && ds.confidence === 'alias' && ds.model.catalog === 'deepseek' && ds.model.window === 1000000);
+  // Without an explicit alias, gateway-specific names are not guessed via provider hacks.
+  assert.equal(modelTable.resolve('workbuddy', 'global:deepseek-v4.1-flash-sg'), undefined);
+  const f = await registryWith({provider: {name: 'workbuddy', base_url: 'http://127.0.0.1:7864/v1', model: 'global:deepseek-v4.1-flash-sg'}, catalogs});
+  try {
+    assert.equal(f.registry.capacity().window, 1048576);
+  } finally {await f.cleanup();}
+});
+
 test('the antigravity gateway mirrors google-antigravity, google, anthropic by default; a declared mirror wins', () => {
   const table = fixture();
   assert.deepEqual(table.catalogsFor('antigravity'), ['google-antigravity', 'google', 'anthropic']);

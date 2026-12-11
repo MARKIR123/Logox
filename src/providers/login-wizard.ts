@@ -1,5 +1,6 @@
 import {expandPortOrUrl, type CustomProviderKind} from './login.js';
 import {groupModelFamilies} from '../config/model-grouping.js';
+import {displayModelNames} from '../config/model-preferences.js';
 
 /** One piece of an option's status badge; `success`, `warning` and `info` (a reminder, not a state) are coloured, `dim` stays quiet. */
 export interface WizardBadgeSegment {readonly text: string; readonly tone: 'success' | 'warning' | 'info' | 'dim'}
@@ -179,6 +180,7 @@ export async function runLoginWizard(deps: LoginWizardDeps, initial?: string): P
       .filter(f => f.variants.some(v => activeModelSet.has(v)) || activeModelSet.has(f.baseModel))
       .map(f => f.baseModel);
 
+    const labels = displayModelNames(families.map(f => f.baseModel));
     const answer = await ask(field('Select the models to enable', {
       multiSelect: true,
       allowEmpty: Boolean(record.catalog),
@@ -186,7 +188,7 @@ export async function runLoginWizard(deps: LoginWizardDeps, initial?: string): P
       detail: record.catalog
         ? 'Select model families or leave empty to use the whole catalog. Space toggles.'
         : 'Select model families or enter model names separated by spaces or commas. Space toggles.',
-      options: families.map(f => option(f.baseModel, f.baseModel, f.description)),
+      options: families.map(f => option(f.baseModel, labels.get(f.baseModel) ?? f.baseModel, f.description)),
     }));
     if (!answer) return null;
     const selectedInputs = [...new Set([...answer.selected ?? [], ...words(answer.value)])];

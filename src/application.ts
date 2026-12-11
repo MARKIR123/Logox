@@ -310,8 +310,8 @@ export async function createSessionApplication(options: SessionApplicationOption
     surfaceError = key;
     if (error && changed) notice(error, 'command_error', current?.ownerId ?? state.commandOwner, undefined, {presentation: 'silent'});
   });
-  const modelSelection = createModelSelection({registry, preferences, homeDir, initial: initialSelection, modelPool, tools, actors, actorServices,
-    resources, surfaces, signal: commands.signal, receipt, requireIdle, isEnsembleBusy: () => ensemble.isBusy()});
+  const modelSelection = createModelSelection({config, registry, preferences, homeDir, initial: initialSelection, modelPool, tools, actors, actorServices,
+    resources, surfaces, signal: commands.signal, receipt, onOverrideChanged: () => sessionStatus.bumpStatus(), requireIdle, isEnsembleBusy: () => ensemble.isBusy()});
   const authentication = new LoginFlow(registry.auth, async provider => {
     const owner = state.loginOwner;
     // A saved key or finished account sign-in always belongs to a provider record.

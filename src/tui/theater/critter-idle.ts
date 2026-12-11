@@ -19,12 +19,12 @@ interface IdleClock {
 export type IdleSchedule = ReadonlyMap<string, IdleClock>;
 
 const temperaments: Readonly<Record<string, {readonly fidget: CritterPose; readonly sleep: CritterPose; readonly drowsy: number}>> = {
-  kalon: {fidget: 'paintAir', sleep: 'sleepCurl', drowsy: 330},
-  aletheia: {fidget: 'inspect', sleep: 'doze', drowsy: 470},
-  logox: {fidget: 'twirl', sleep: 'sleepLean', drowsy: 620},
-  techne: {fidget: 'tinker', sleep: 'doze', drowsy: 820},
+  kalon: {fidget: 'paintAir', sleep: 'sleepCurl', drowsy: 900},
+  aletheia: {fidget: 'inspect', sleep: 'doze', drowsy: 1200},
+  logox: {fidget: 'twirl', sleep: 'sleepLean', drowsy: 1500},
+  techne: {fidget: 'tinker', sleep: 'doze', drowsy: 1800},
 };
-const generic = {fidget: 'lookAround', sleep: 'doze', drowsy: 550} as const;
+const generic = {fidget: 'lookAround', sleep: 'doze', drowsy: 1300} as const;
 const signatures: Readonly<Record<string, readonly CritterPose[]>> = {
   logox: ['script', 'conduct', 'toast'], techne: ['bench', 'gear', 'toolbox'], kalon: ['easel', 'rose', 'frame'], aletheia: ['ground', 'notebook', 'monocle'],
 };
@@ -36,7 +36,7 @@ const temperament = (id: string) => Object.hasOwn(temperaments, id) ? temperamen
 
 function idleClock(id: string, tick: number, seed: number): IdleClock {
   const value = random(seed);
-  return {random: value, next: tick + 20 + value % 51, sleepAt: tick + temperament(id).drowsy + random(value) % 55};
+  return {random: value, next: tick + 10 + value % 31, sleepAt: tick + temperament(id).drowsy + random(value) % 55};
 }
 
 function neighbor(member: IdleMember, cast: readonly IdleMember[], direction: -1 | 1): IdleMember | undefined {
@@ -85,7 +85,7 @@ export function stepIdle(previous: IdleSchedule, cast: readonly IdleMember[], ti
     const signature = variants?.[random(value) % variants.length];
     const pose = choice === 'fidget' || choice === 'signature' ? signature ?? temperament(id).fidget : social && !partner ? 'lookAround' : choice;
     const until = tick + (choice === 'signature' ? poseDuration(pose) : lengths[choice]);
-    const next = until + 26 + (random(value) % 53);
+    const next = until + 8 + (random(value) % 27);
     const beat = {pose, since: tick, until, ...(partner && {peer: partner.id}), ...(choice === 'walking' && {direction})};
     awake.set(id, {...clock, random: value, next, beat});
     if (peer && partner && choice !== 'glance') {
@@ -110,6 +110,6 @@ export function idleWalkOffset(box: CritterBox, obstacles: readonly CritterBox[]
   const distance = beat.direction < 0 ? -left || right : right || -left;
   const phase = (tick - beat.since) / Math.max(1, beat.until - beat.since - 1);
   const progress = Math.max(0, 1 - Math.abs(2 * phase - 1));
-  const steps = Math.round(Math.min(3, Math.abs(distance)) * progress);
+  const steps = Math.round(Math.min(6, Math.abs(distance)) * progress);
   return steps === 0 ? 0 : Math.sign(distance) * steps;
 }

@@ -1,9 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {loadConfig} from '../src/config/config.js';
+import {AuthStorage} from '../src/providers/auth.js';
+import {CustomProviderStorage} from '../src/providers/custom-storage.js';
 import {ModelPool} from '../src/providers/model-pool.js';
+import {ProviderRegistry} from '../src/providers/registry.js';
 
 test('ModelPool resolves unique shorthand and handles ambiguous model names', async () => {
   const tempDir = await mkdtemp(join(tmpdir(), 'logox-pool-test-'));
@@ -68,6 +72,35 @@ test('ModelPool caches discovered models to disk and reads cache on startup', as
     assert.equal(cached.length, 2);
     assert.equal(cached[0]?.id, 'gemini-3.8-flash');
     assert.equal(cached[1]?.id, 'gpt-4o');
+  } finally {
+    await rm(tempDir, {recursive: true, force: true});
+  }
+});
+
+test('ModelPool hydrates stale cached windows from registry capacity and drops legacy fabricated 128k fallbacks', async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), 'logox-pool-hydrate-'));
+  const cachePath = join(tempDir, 'models-store.json');
+  try {
+    const config = await loadConfig(tempDir, {
+      provider: {name: 'deepseek', model: 'deepseek-flash'},
+      providers: {workbuddy: {base_url: 'http://127.0.0.1:7864/v1', kind: 'openai_compat'}},
+      catalogs: {workbuddy: {aliases: {'global:deepseek-v4.1-flash': 'openrouter/deepseek/deepseek-v4.1-flash'}}},
+    }, {}, tempDir, tempDir);
+    const registry = new ProviderRegistry(config, {}, fetch, new AuthStorage(join(tempDir, 'auth.json')), new CustomProviderStorage(join(tempDir, 'custom-providers.json')));
+    await writeFile(cachePath, JSON.stringify({
+      version: 1,
+      updatedAt: 1,
+      models: [
+        {provider: 'deepseek', id: 'deepseek-flash', window: 128000, maxOutput: 16384},
+        {provider: 'workbuddy', id: 'global:deepseek-v4.1-flash', window: 128000, maxOutput: 16384},
+        {provider: 'workbuddy', id: 'global:unknown-model', window: 128000, maxOutput: 16384},
+      ],
+    }));
+    const pool = new ModelPool(registry, cachePath);
+    const rows = pool.snapshot();
+    assert.equal(rows.find(m => m.id === 'deepseek-flash')?.window, 1000000);
+    assert.equal(rows.find(m => m.id === 'global:deepseek-v4.1-flash')?.window, 1048576);
+    assert.equal(rows.find(m => m.id === 'global:unknown-model')?.window, undefined);
   } finally {
     await rm(tempDir, {recursive: true, force: true});
   }

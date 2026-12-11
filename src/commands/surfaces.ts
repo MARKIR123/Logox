@@ -14,6 +14,8 @@ export type PickerSpec = Pick<Extract<CommandSurface, {kind: 'picker'}>, 'title'
   readonly items?: readonly PickerItem[];
   readonly effort?: string;
   readonly effortLevels?: readonly string[];
+  /** When `'tokens'`, typing a valid token count (`163840`, `256k`, `1M`) offers a selectable `custom:<n>` row. */
+  readonly customNumber?: 'tokens';
 };
 /** Callbacks of the /ensemble page: `/model <actor>` and the external editor stay in the application. */
 export interface EnsembleActions {
@@ -37,7 +39,12 @@ export interface AnamnesisActions {
   promote(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
   control(id: import('../runtime/anamnesis-view.js').AnamnesisControlId): Promise<AnamnesisActionResult>;
 }
-export interface PickerActions {readonly deleteLabel: string; onDelete(id: string): void | Promise<void>}
+export interface PickerActions {
+  readonly deleteLabel?: string;
+  onDelete?(id: string): void | Promise<void>;
+  readonly editLabel?: string;
+  onEdit?(id: string): void | Promise<void>;
+}
 /** Lets a model list edit the marks of its rows: `change` persists an edit, `resolve` reads the marks a row's `markKey` stands for. */
 export interface PickerMarks {change(markKey: string, change: MarkChange): Promise<void>; resolve(markKey: string): ItemMarks}
 export interface PageActions {
@@ -427,7 +434,9 @@ export class CommandSurfaces {
     const id = randomUUID(), controller = new AbortController();
     this.controller = controller; this.select = select; this.pickerActions = actions; this.pickerBack = back; this.pickerMarks = marks;
     const initialItems = spec.items ?? [];
-    this.publish({id, kind: 'picker', ...spec, ...this.origin?.(), items: initialItems, status: initialItems.length ? 'ready' : 'loading', error: '', ...(actions ? {deleteLabel: actions.deleteLabel} : {})});
+    this.publish({id, kind: 'picker', ...spec, ...this.origin?.(), items: initialItems, status: initialItems.length ? 'ready' : 'loading', error: '',
+      ...(actions?.deleteLabel ? {deleteLabel: actions.deleteLabel} : {}),
+      ...(actions?.editLabel ? {editLabel: actions.editLabel} : {})});
     try {
       const result = await load(controller.signal);
       if (this.state?.id === id && this.state.kind === 'picker' && !controller.signal.aborted)
@@ -442,7 +451,7 @@ export class CommandSurfaces {
   }
   async deleteItem(surfaceId: string, itemId: string): Promise<void> {
     const state = this.state, actions = this.pickerActions;
-    if (state?.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || !actions) return;
+    if (state?.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || !actions?.onDelete) return;
     if (!state.items.some(item => item.id === itemId && item.deletable)) return;
     this.publish({...state, status: 'saving', error: ''});
     try {
@@ -452,6 +461,13 @@ export class CommandSurfaces {
       if (now?.kind === 'picker' && now.id === surfaceId) this.publish({...now, status: 'ready'});
     }
     catch (error) {if (this.state?.id === surfaceId) this.publish({...state, error: error instanceof Error ? error.message : 'Delete failed'});}
+  }
+  async editItem(surfaceId: string, itemId: string): Promise<void> {
+    const state = this.state, actions = this.pickerActions;
+    if (state?.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || !actions?.onEdit) return;
+    if (!state.items.some(item => item.id === itemId && item.editable)) return;
+    try {await actions.onEdit(itemId);}
+    catch (error) {if (this.state?.id === surfaceId) this.publish({...state, error: error instanceof Error ? error.message : 'Edit failed'});}
   }
   /** Replaces the rows of the open picker called `title` (a list that follows live data); false when that picker is not the one open. */
   setPickerItems(title: string, items: readonly PickerItem[]): boolean {
@@ -478,8 +494,9 @@ export class CommandSurfaces {
   async choose(surfaceId: string, itemId: string, effort?: string): Promise<void> {
     const state = this.state;
     if (!state || state.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || !this.select) return;
+    const customOk = state.customNumber === 'tokens' && itemId.startsWith('custom:');
     const item = state.items.find(item => item.id === itemId);
-    if (!item || item.disabled) return;
+    if (!customOk && (!item || item.disabled)) return;
     const select = this.select;
     this.publish({...state, status: 'saving', error: ''});
     try {

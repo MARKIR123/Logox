@@ -4,7 +4,11 @@ import type {ToolResult} from '../types.js';
 import {domainMatches, type SearchQuery, type SearchResult} from './search-types.js';
 import {EXTERNAL_WEB_DATA} from './prompt.js';
 
-const domain = z.string().trim().toLowerCase().regex(/^[\p{L}\p{N}.-]+$/u).transform(value => domainToASCII(value).replace(/\.$/, ''))
+// Validate Unicode hostnames in `.refine()` rather than `.regex(/.../u)`: JSON Schema `pattern` is not guaranteed
+// to compile with Unicode mode and strict provider schema validators reject `\p{L}` / `\p{N}` escapes with HTTP 400.
+const domain = z.string().trim().toLowerCase().min(1).max(253)
+  .refine(value => /^[\p{L}\p{N}.-]+$/u.test(value), 'Invalid domain')
+  .transform(value => domainToASCII(value).replace(/\.$/, ''))
   .pipe(z.string().min(1).max(253));
 export const webSearchSchema = z.strictObject({
   query: z.string().trim().min(1).max(128).describe('Search terms, with distinctive names, versions or error text'),

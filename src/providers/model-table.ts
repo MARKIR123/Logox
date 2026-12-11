@@ -132,11 +132,32 @@ export class ModelTable {
       }
       return undefined;
     };
+    const qualifiedAlias = (target: string): Resolution | undefined => {
+      const slash = target.indexOf('/');
+      if (slash <= 0) return undefined;
+      const catalogName = target.slice(0, slash).toLowerCase(), rest = target.slice(slash + 1);
+      const catalog = this.catalogs.get(catalogName);
+      if (!catalog || !rest) return undefined;
+      const exact = catalog.byId.get(rest.toLowerCase()) ?? catalog.byNormal.get(normalizeModelId(rest));
+      return exact ? wrap(exact, 'alias', 'alias ' + target + ' in ' + catalogName) : undefined;
+    };
     if (aliasTarget) {
-      const hit = within(aliasTarget, 'alias', 'alias ' + aliasTarget + ' in ') ?? this.inferred(aliasTarget, wrap);
+      const hit = within(aliasTarget, 'alias', 'alias ' + aliasTarget + ' in ')
+        ?? qualifiedAlias(aliasTarget)
+        ?? this.inferred(aliasTarget, (found, _confidence, via) => wrap(found, 'alias', 'alias ' + aliasTarget + ' (' + via + ')'));
       if (hit) return hit;
     }
     return within(model, 'exact', 'catalog ') ?? this.inferred(model, wrap);
+  }
+  /** Every model across the built-in catalogs, sorted by catalog priority and model id (for user alias selection). */
+  allModels(): readonly CatalogModel[] {
+    const rows: CatalogModel[] = [];
+    for (const name of this.order) {
+      const catalog = this.catalogs.get(name)!;
+      const list = [...catalog.byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+      rows.push(...list);
+    }
+    return rows;
   }
   private inferred(model: string, wrap: (hit: CatalogModel, confidence: Confidence, via: string) => Resolution): Resolution | undefined {
     const bare = bareId(model);

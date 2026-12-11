@@ -57,6 +57,7 @@ const PROJECT_RUNTIME_FILES = new Set([
   'models-store.json',      // user-home model pool (in case `cwd === home`)
   'tool-models.json',       // user-home Automa model bindings (in case `cwd === home`)
   'model-tiers.json',       // user-home model marks (in case `cwd === home`)
+  'model-overrides.json',   // user-home per-model parameter overrides (in case `cwd === home`)
   'statusbar.json',         // user-home statusbar layout (in case `cwd === home`)
   'ui-preferences.json',    // user-home UI preferences (in case `cwd === home`)
   'kernel-preferences.json', // user-home kernel preferences (in case `cwd === home`)

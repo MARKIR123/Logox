@@ -1,5 +1,5 @@
 import type {PickerItem} from '../runtime/command-surface.js';
-import {effortInName, effortSchema, type ThinkingEffort} from '../config/model-preferences.js';
+import {displayModelNames, effortInName, effortSchema, formatContextWindow, type ThinkingEffort} from '../config/model-preferences.js';
 import {groupModelsForProvider, resolveActualModel, type GroupedModel} from '../config/model-grouping.js';
 import {markKey, type ModelMarkStore} from '../providers/model-marks.js';
 
@@ -40,19 +40,21 @@ export function bindingChoices(current: ModelBinding | undefined, marks?: Pick<M
       const items: PickerItem[] = [{id: INHERIT_CHOICE, label: 'Inherit current session model', description: 'Default'}];
       for (const provider of new Set(models.map(model => model.provider))) {
         const ids = models.filter(model => model.provider === provider).map(model => model.id);
-        for (const family of groupModelsForProvider(ids, provider, current?.provider === provider ? current.model : '')) {
+        const grouped = groupModelsForProvider(ids, provider, current?.provider === provider ? current.model : '');
+        const labels = displayModelNames(grouped.map(family => family.baseModel));
+        for (const family of grouped) {
           const id = key({provider, model: family.baseModel});
           families.set(id, family);
           for (const variant of Object.values(family.variantMap)) exact.set(key({provider, model: variant}), {provider, model: variant});
           const recorded = models.find(model => model.provider === provider && model.id === family.baseModel)
             ?? models.find(model => model.provider === provider && (model.id.startsWith(family.baseModel + '-') || family.baseModel.startsWith(model.id)));
           const levels = recorded?.thinkingLevels ?? family.effortLevels;
-          const window = recorded?.window ? Math.round(recorded.window / 1000) + 'k' : '128k';
+          const window = formatContextWindow(recorded?.window);
           rowLevels.set(id, levels);
           // The row of the current binding opens on its own effort (a variant family derives it from the variant's name).
           const bound = current && key(current) === id && current.effort && levels.includes(current.effort) && !effortInName(current.model) ? current.effort : undefined;
           const effort = levels.length ? '✦ ' + levels.filter(level => level !== 'auto').join('/') : '-';
-          items.push({id, label: family.baseModel, description: window + ' · ' + effort + (recorded?.isOffline ? ' [offline]' : ''),
+          items.push({id, label: labels.get(family.baseModel) ?? family.baseModel, description: window + ' · ' + effort + (recorded?.isOffline ? ' [offline]' : ''),
             effort: bound ?? family.currentEffort, effortLevels: levels.length ? levels : undefined, group: provider, ...markFields(provider, family.baseModel, marks)});
         }
       }

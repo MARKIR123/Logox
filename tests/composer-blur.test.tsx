@@ -7,14 +7,13 @@ import {RuntimeStore} from '../src/runtime/store.js';
 import {App} from '../src/tui/app.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {fadedColor} from '../src/tui/input/composer-fade.js';
-import {mixHex} from '../src/tui/appearance/colors.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {waitFor} from './wait-for.js';
 
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
 const hex = (r: string, g: string, b: string) => '#' + [r, g, b].map(v => (+v).toString(16).padStart(2, '0')).join('');
-const rule = mixHex(palette.accent, palette.bg, 0.45);
+const rule = palette.accent;
 const ACTIVE = fadedColor(rule, 1), DIM = fadedColor(rule, 0);
 
 function mount() {

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {groupModelsForProvider, resolveActualModel, isConversationalModel, groupModelFamilies} from '../src/config/model-grouping.js';
+import {displayModelName, displayModelNames, modelLabel} from '../src/config/model-preferences.js';
+import {bindingChoices} from '../src/commands/model-choices.js';
+import {ModelPool} from '../src/providers/model-pool.js';
 
 test('模型折叠：gemini 同族按思考强度后缀的模型自动折叠合并，左右键切换真实模型', () => {
   const models = [
@@ -112,5 +115,38 @@ test('groupModelFamilies: 过滤非对话模型噪声，合并带思考档位后
   assert.ok(deepseek);
   assert.equal(deepseek.variants.length, 1);
   assert.deepEqual(deepseek.variants, ['deepseek-chat']);
+});
+
+test('displayModelName / displayModelNames: strips gateway routing prefixes without mangling trailing tags or collisions', () => {
+  assert.equal(displayModelName('global:deepseek-v4.1-flash'), 'deepseek-v4.1-flash');
+  assert.equal(displayModelName('global:hy4flash'), 'hy4flash');
+  assert.equal(displayModelName('us:east:claude-sonnet-4-5'), 'claude-sonnet-4-5');
+  assert.equal(displayModelName('global:deepseek-v4.1-flash:free'), 'deepseek-v4.1-flash:free');
+  assert.equal(displayModelName('deepseek/deepseek-v4.1-flash:free'), 'deepseek/deepseek-v4.1-flash:free');
+  assert.equal(displayModelName('llama3:8b'), 'llama3:8b');
+  assert.equal(displayModelName('qwen2.5:14b-instruct-q4_K_M'), 'qwen2.5:14b-instruct-q4_K_M');
+  assert.equal(displayModelName('mistral:latest'), 'mistral:latest');
+  assert.equal(modelLabel('global:deepseek-v4.1-flash', 'high'), 'deepseek-v4.1-flash · high');
+
+  const uniqueLabels = displayModelNames(['global:deepseek-v4.1-flash', 'global:kimi-k3.1-pro']);
+  assert.equal(uniqueLabels.get('global:deepseek-v4.1-flash'), 'deepseek-v4.1-flash');
+  assert.equal(uniqueLabels.get('global:kimi-k3.1-pro'), 'kimi-k3.1-pro');
+
+  const colliding = displayModelNames(['cn:deepseek-v4.1-flash', 'global:deepseek-v4.1-flash']);
+  assert.equal(colliding.get('cn:deepseek-v4.1-flash'), 'cn:deepseek-v4.1-flash');
+  assert.equal(colliding.get('global:deepseek-v4.1-flash'), 'global:deepseek-v4.1-flash');
+
+  // Picker labels drop `global:` while resolved bindings keep the raw wire model id.
+  const choices = bindingChoices(undefined);
+  const items = choices.items([{provider: 'workbuddy', id: 'global:deepseek-v4.1-flash', window: 1048576, thinkingLevels: ['auto', 'off', 'low', 'high', 'max']}]);
+  const row = items.find(item => item.group === 'workbuddy')!;
+  assert.equal(row.label, 'deepseek-v4.1-flash');
+  assert.deepEqual(choices.resolve(row.id, 'high'), {provider: 'workbuddy', model: 'global:deepseek-v4.1-flash', effort: 'high'});
+
+  // Shorthand lookup also accepts the stripped display name and returns the raw wire id.
+  const pool = new ModelPool();
+  pool.setMockModels([{provider: 'workbuddy', id: 'global:deepseek-v4.1-flash'}]);
+  assert.deepEqual(pool.resolveShorthand('deepseek-v4.1-flash', 'openai'), {provider: 'workbuddy', model: 'global:deepseek-v4.1-flash'});
+  assert.deepEqual(pool.resolveShorthand('workbuddy/deepseek-v4.1-flash', 'openai'), {provider: 'workbuddy', model: 'global:deepseek-v4.1-flash'});
 });
 

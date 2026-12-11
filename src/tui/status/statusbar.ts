@@ -5,11 +5,12 @@ import {z} from 'zod';
 import type {StageStatus} from '../../runtime/stage-status.js';
 import {allocateContext, contextCategories, type ContextCategory} from '../../context/breakdown.js';
 import {defaultGaugeCells, defaultStatusbar, type StatusbarAppearance, type StatusbarId, type StatusbarModule} from '../../config/statusbar-preferences.js';
+import {displayModelName} from '../../config/model-preferences.js';
 import {hexColorSchema, themeColorKeys, type ThemeColorKey} from '../../config/theme-palette.js';
 import {permissionModes} from '../../runtime/permission-mode.js';
 import {palette} from '../appearance/theme.js';
-import {mixHex, windowAccent} from '../appearance/colors.js';
 import {segmenter as graphemes} from '../terminal/text.js';
+import {mixHex, windowAccent} from '../appearance/colors.js';
 
 /** `widget` tags every cell that belongs to one module (hover and click target); `gauge` marks gauge cells for scheme remapping. */
 export type StatusbarPart = {text: string; color?: string; backgroundColor?: string; bold?: boolean; widget?: StatusbarId; gauge?: 'used' | 'track' | 'tick'};
@@ -191,7 +192,7 @@ const registry: Readonly<Record<StatusbarId, Descriptor>> = {
   role: {icon: '', token: 'accent', build: status => named(status.name)},
   model: {icon: '', token: 'question', build: status => {
     if (!status.model) return [plain('No model')];
-    const model = clean(status.model.model);
+    const model = clean(displayModelName(status.model.model));
     return unique([model, shortModel(model)]).map(plain);
   }},
   effort: {icon: '', token: status => effortTokens[status.effort ?? ''] ?? 'muted',

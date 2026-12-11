@@ -4,7 +4,7 @@ import {parseHex} from '../terminal/image-raster.js';
 import type {DecodedImage} from '../terminal/image-source.js';
 import type {Placed, SideSegment} from '../terminal/terminal-plane.js';
 import type {Pose} from './director.js';
-import {actorTop, footInset, spriteTop, stageEdge, type ActorView, type StageFrame, type StageGeometry, type StageShadow} from './layout.js';
+import {actorTop, footInset, spriteTop, stackSink, stageEdge, type ActorView, type StageFrame, type StageGeometry, type StageShadow} from './layout.js';
 import {renderStage, spriteBackground, stagePalette, type PixelGrid, type PlaceIcon, type SpritePixels} from './render-halfblock.js';
 
 export function theaterUsesSixel(graphics: UiSettings['theaterGraphics']): boolean {
@@ -76,7 +76,8 @@ export function critterSixels(frame: StageFrame, geometry: StageGeometry, catalo
   for (const spot of frame.shadows ?? []) if (!spot.onActor) shadow(spot);
   for (const actor of [...frame.helpers ?? [], ...frame.actors]) if (actor.sprite) {
     const pad = geometry.spriteCells(actor.art).rows * geometry.cell.height - actor.sprite.height * scale - footInset(geometry);
-    add('critter:' + actor.id, actor.x, actorTop(geometry, actor), actor.sprite, scale, pad, actor.facing);
+    const drop = pad + stackSink(geometry, actor, frame.actors), cellH = geometry.cell.height;
+    add('critter:' + actor.id, actor.x, actorTop(geometry, actor) + Math.floor(drop / cellH), actor.sprite, scale, drop % cellH, actor.facing);
     for (const spot of frame.shadows ?? []) if (spot.onActor === actor.id) shadow(spot);
   }
   return {sprites, placeIcon(id, x, y, bitmap) {

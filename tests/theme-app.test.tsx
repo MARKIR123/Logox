@@ -11,7 +11,6 @@ import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {builtinActors} from '../src/actors/builtins.js';
 import {applyTheme, palette} from '../src/config/theme-palette.js';
-import {mixHex} from '../src/tui/appearance/colors.js';
 import {TerminalScreen} from './terminal-screen.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
@@ -53,8 +52,8 @@ test('a live theme change updates the Logox title, composer and footer with stab
   const assertAccent = (accent: string) => {
     const header = plane.rows.find(row => row.railGlyph === '◈');
     assert.equal(header?.railColor, accent, 'Timeline speaker header');
-    assert.equal(outputColor(/❯ /), mixHex(accent, palette.bg, 0.9), 'Composer prompt');
-    assert.equal(outputColor(/────/), mixHex(accent, palette.bg, 0.45), 'Composer border');
+    assert.equal(outputColor(/❯ /), accent, 'Composer prompt');
+    assert.equal(outputColor(/────/), accent, 'Composer border');
     assert.equal(outputColor(/Logox/), accent, 'Statusbar role');
     assert.equal(outputColor(/^█{3}$/), accent, 'Statusbar context fill');
   };

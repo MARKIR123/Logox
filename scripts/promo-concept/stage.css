@@ -1,0 +1,48 @@
+@font-face {font-family: 'Term'; src: local('Maple Mono CN'), local('MapleMono-CN-Regular'); font-weight: 400;}
+@font-face {font-family: 'Term'; src: local('Maple Mono CN Bold'), local('MapleMono-CN-Bold'); font-weight: 700;}
+* {box-sizing: border-box; margin: 0; padding: 0;}
+html, body {width: 1920px; height: 1080px; overflow: hidden; background: #0b0f18;}
+#stage {position: absolute; inset: 0; overflow: hidden; font-family: 'Maple Mono CN', 'Term', 'Cascadia Mono', monospace; color: #E8E6E0;
+  background: radial-gradient(ellipse 80% 70% at 50% 42%, #18213a 0%, #0f1526 55%, #0a0d16 100%);}
+.abs {position: absolute;}
+canvas.pixel {image-rendering: pixelated; position: absolute;}
+
+/* hook */
+#hook {left: 0; right: 0; top: 470px; text-align: center; font-size: 56px; letter-spacing: 0.04em; white-space: pre;}
+#hook .caret {display: inline-block; width: 0.55em; height: 1.05em; vertical-align: -0.18em; background: #7DA1DE; margin-left: 4px;}
+#hook .prompt {color: #7DA1DE; margin-right: 22px;}
+.keycap {position: absolute; padding: 10px 26px 14px; border-radius: 12px; font-size: 30px; font-weight: 700; color: #E8E6E0;
+  background: linear-gradient(#3B4A66, #2C3548); border: 2px solid #5a6d94; box-shadow: 0 6px 0 #1b2233, 0 10px 30px rgba(0,0,0,.45);}
+
+/* terminal window */
+#win {left: 200px; top: 36px; width: 1520px; height: 846px; border-radius: 16px; background: #1C2330; overflow: hidden;
+  border: 1.5px solid #3B4A66; box-shadow: 0 0 0 1px rgba(125,161,222,.08), 0 30px 80px rgba(0,0,0,.55), 0 0 60px rgba(125,161,222,.08);}
+#win .bar {position: absolute; left: 0; right: 0; top: 0; height: 40px; background: #20283a; border-bottom: 1px solid #2b3446;
+  text-align: center; line-height: 40px; font-size: 17px; color: #7d869a;}
+#win .dots {position: absolute; left: 18px; top: 14px; display: flex; gap: 9px;}
+#win .dots i {width: 12px; height: 12px; border-radius: 50%; display: block;}
+#body {position: absolute; left: 0; right: 0; top: 40px; bottom: 0; font-size: 21px; line-height: 30px;}
+.row {position: absolute; left: 30px; white-space: pre; height: 30px;}
+.rule {position: absolute; left: 0; right: 0; height: 0; border-top: 1.5px solid #636F83;}
+.muted {color: #969EB0;} .accent {color: #7DA1DE;} .user {color: #D77757;} .ok {color: #7ee7c4;} .strong {color: #fff; font-weight: 700;}
+.gutter {color: #4a5468;}
+
+/* splash */
+#splash {left: 0; right: 0; top: 70px; height: 520px;}
+#wordmark {left: 0; right: 0; top: 345px; text-align: center; font-size: 92px; font-weight: 700; letter-spacing: 0.32em; color: #E8E4DA; padding-left: 0.32em;}
+
+/* caption plate */
+#plate {left: 50%; top: 908px; width: 900px; height: 142px; margin-left: -450px; border-radius: 14px; background: rgba(28,35,48,.96);
+  border: 2px solid #7DA1DE; box-shadow: 0 14px 40px rgba(0,0,0,.5), inset 0 0 0 4px rgba(255,255,255,.02);}
+#plate .avatar {left: 18px; top: 17px; width: 104px; height: 104px; border-radius: 10px; background: #242B3A; border: 2px solid #333B4A; overflow: hidden;}
+#plate .tag {left: 50%; top: -19px; transform: translateX(-50%); padding: 3px 18px; border-radius: 9px; font-size: 19px; font-weight: 700;
+  letter-spacing: .16em; background: #1C2330; border: 2px solid #7DA1DE; color: #fff; white-space: nowrap;}
+#plate .title {left: 146px; right: 24px; top: 26px; font-family: 'Noto Sans SC', 'Microsoft YaHei', sans-serif; font-weight: 800; font-size: 44px; line-height: 54px; color: #fff; white-space: nowrap;}
+#plate .sub {left: 148px; right: 24px; top: 88px; font-size: 21px; color: #969EB0; letter-spacing: .02em; white-space: nowrap;}
+
+/* team sidebar */
+#side {position: absolute; top: 0; right: 0; width: 470px; bottom: 150px; border-left: 1.5px solid #333B4A; background: #1C2330;}
+.node {position: absolute; width: 190px; height: 92px; border: 1.5px solid #636F83; border-radius: 12px; text-align: center; padding-top: 14px; background: #1f2736;}
+.edge {position: absolute; border-color: #636F83;}
+.bubble {position: absolute; padding: 6px 14px; border-radius: 10px; font-size: 18px; background: #2C3548; border: 1.5px solid #B3A0D4; white-space: nowrap;}
+.card {position: absolute; left: 30px; height: 30px; white-space: pre;}

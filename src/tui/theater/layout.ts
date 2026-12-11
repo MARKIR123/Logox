@@ -106,6 +106,36 @@ export function critterFootprint(art: {readonly width: number; readonly height: 
   return {...box, rows: Math.ceil((art.height * geometry.pixelScale + footInset(geometry)) / geometry.cell.height)};
 }
 
+/** The critter directly below a stacked one: its top row meets this box's bottom row and the columns overlap. */
+export function actorBelow(geometry: StageGeometry, actor: ActorView, actors: readonly ActorView[], skip?: string): ActorView | undefined {
+  const box = geometry.spriteCells(actor.art), top = actorTop(geometry, actor);
+  return actors.find(other => other.id !== actor.id && other.id !== skip && actorTop(geometry, other) === top + box.rows &&
+    other.x < actor.x + box.cols && other.x + geometry.spriteCells(other.art).cols > actor.x);
+}
+
+/** Pixels from a sprite's cell box down to its first painted row, measured over the middle half where a rider stands. */
+export function headroom(geometry: StageGeometry, actor: ActorView): number {
+  const sprite = actor.sprite, scale = geometry.pixelScale;
+  if (!sprite || scale === undefined) return 0;
+  const pad = geometry.spriteCells(actor.art).rows * geometry.cell.height - sprite.height * scale - footInset(geometry);
+  const from = Math.floor(sprite.width / 4), to = Math.ceil(sprite.width * 3 / 4);
+  let head = sprite.height;
+  for (let row = 0; row < sprite.height && head === sprite.height; row++) {
+    for (let col = from; col < to; col++) if (sprite.pixels[row * sprite.width + col]) {head = row; break;}
+  }
+  return pad + (head === sprite.height ? 0 : head) * scale;
+}
+
+/** Rows snap to whole cells, so a stacked critter would float above the one it stands on; this many pixels drop its feet onto
+ * that critter's head (sinking one art pixel, as on the perch). Piles add up from the bottom. */
+export function stackSink(geometry: StageGeometry, actor: ActorView, actors: readonly ActorView[], depth = 0): number {
+  const scale = geometry.pixelScale;
+  if (scale === undefined || depth > 4) return 0;
+  const lower = actorBelow(geometry, actor, actors);
+  if (!lower?.sprite) return 0;
+  return Math.max(0, stackSink(geometry, lower, actors, depth + 1) + footInset(geometry) + headroom(geometry, lower) + scale * PERCH_DEPTH);
+}
+
 export function stageEdge(geometry: StageGeometry): number {
   return geometry.rows - 1;
 }
@@ -180,7 +210,7 @@ export function hitActor(frame: StageFrame, geometry: StageGeometry, x: number, 
   if (x < 0 || x >= geometry.cols || y < 1 || y >= stageEdge(geometry)) return undefined;
   return frame.actors.findLast(actor => {
     const sprite = geometry.spriteCells(actor.art);
-    const top = actorTop(geometry, actor);
+    const top = actorTop(geometry, actor) + Math.floor(stackSink(geometry, actor, frame.actors) / geometry.cell.height);
     return x >= actor.x && x < actor.x + sprite.cols && y >= top && y < top + sprite.rows;
   })?.id;
 }

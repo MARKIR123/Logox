@@ -20,11 +20,52 @@ export function effortInName(model: string): ThinkingEffort | undefined {
   const tier = /-(extra-low|low|medium|high|xhigh|max)$/.exec(model.toLowerCase())?.[1];
   return tier === undefined ? undefined : tier === 'extra-low' ? 'low' : tier === 'xhigh' ? 'max' : tier as ThinkingEffort;
 }
+const TRAILING_MODEL_TAG = /^(?:free|batch|exacto|extended|thinking|online|nitro|floor|beta|auto|latest|instruct|chat|base|text|vision|cloud|preview|fp\d+|bf\d+|int\d+|q\d[\w.-]*|\d+(?:\.\d+)?[bmk](?:[-_].*)?)$/i;
+const ROUTING_NAMESPACE = /^(?:global|intl|overseas|domestic|default|cn|us|eu|ap|sg|jp|hk|tw|uk|de|fr|kr|in|au|ca)$/i;
+/**
+ * Strips leading gateway routing namespaces (`global:deepseek-v4.1-flash` -> `deepseek-v4.1-flash`) for display,
+ * while leaving Ollama/OpenRouter trailing tags (`llama3:8b`, `claude-opus-4.5:free`) untouched.
+ */
+export function displayModelName(model: string): string {
+  let value = model.trim();
+  for (;;) {
+    const at = value.indexOf(':');
+    if (at <= 0) break;
+    const prefix = value.slice(0, at);
+    const rest = value.slice(at + 1);
+    if (!rest || !/^[a-z][a-z_]{0,15}$/i.test(prefix) || TRAILING_MODEL_TAG.test(rest)) break;
+    if (!ROUTING_NAMESPACE.test(prefix) && !/[-\d./]/.test(rest)) break;
+    value = rest;
+  }
+  return value;
+}
+/**
+ * Maps one provider's model ids to clean display labels: strips routing namespaces unless two distinct models in the
+ * same provider would collapse to the same label (in which case both keep their raw id so they stay distinguishable).
+ */
+export function displayModelNames(models: readonly string[]): ReadonlyMap<string, string> {
+  const counts = new Map<string, number>();
+  const stripped = new Map<string, string>();
+  for (const model of models) {
+    if (stripped.has(model)) continue;
+    const label = displayModelName(model);
+    stripped.set(model, label);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const [model, label] of stripped) labels.set(model, counts.get(label)! > 1 ? model : label);
+  return labels;
+}
+/** Compact human-readable context window (`1000000` -> `1M`, `1048576` -> `1.05M`, `262144` -> `262k`, unknown -> `?`). */
+export function formatContextWindow(value: number | undefined): string {
+  return value === undefined ? '?' : value >= 1_000_000 ? +(value / 1_000_000).toFixed(2) + 'M' : value >= 1000 ? Math.round(value / 1000) + 'k' : String(value);
+}
 /** How a model and its thinking level are shown: `<model> · <level>`. A model id that names its level shows its family once (`claude-x-medium` -> `claude-x · medium`), never the level twice. */
 export function modelLabel(model: string, effort?: string): string {
-  const named = /^(.+)-(extra-low|low|medium|high|xhigh|max)$/i.exec(model);
+  const clean = displayModelName(model);
+  const named = /^(.+)-(extra-low|low|medium|high|xhigh|max)$/i.exec(clean);
   if (named) return named[1] + ' · ' + named[2]!.toLowerCase();
-  return effort && effort !== 'none' ? model + ' · ' + effort : model;
+  return effort && effort !== 'none' ? clean + ' · ' + effort : clean;
 }
 
 export function isOpenAiReasoningModel(id: string): boolean {

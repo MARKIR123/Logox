@@ -15,7 +15,7 @@ export const lerpColor = (from: string, to: string, level: number): string => le
 
 /** The focus chrome eases a little slower than a hover (the composer's `COMPOSER_FADE_MS`). */
 export const FOCUS_FADE_MS = 220;
-/** The dim end of a focus fade: the colour mixed most of the way into the background (the composer's `fadedColor`, the rails' quiet level). */
+/** The dim end of a focus fade: the colour mixed most of the way into the background (the rails' quiet level). */
 export const dimmed = (color: string): string => mixHex(color, palette.bg, 0.55);
 
 export class FadeSet {

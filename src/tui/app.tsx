@@ -36,7 +36,7 @@ import {InteractionCard} from './interactions/interaction-card.js';
 import {ownerColor, type ActorStyle, type ActorStyles} from './appearance/actor-style.js';
 import {uiSettings, uiSettingsRevision} from '../config/ui-settings.js';
 import {palette} from './appearance/theme.js';
-import {canvasBg, mixHex, windowAccent} from './appearance/colors.js';
+import {canvasBg, windowAccent} from './appearance/colors.js';
 import {clipLine, displayWidth as stringWidth, safeText} from './terminal/text.js';
 import {draftSelection, emptyDraft, inputViewport, insert, layoutInput, selectedText, type Draft} from './input/editor.js';
 import type {SceneRow, SceneAction, SceneSegment} from './timeline/scene.js';
@@ -408,7 +408,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const editableComposer = focus === 'input' || focus === 'plan' || editingCustom;
   const windowColor = windowAccent(currentView, ownerColor(currentView, roles));
   const promptGlyph = editingCustom ? 'Extra preference › ' : '❯ ';
-  const composerRule = mixHex(windowColor, palette.bg, 0.45), composerPrompt = mixHex(windowColor, palette.bg, 0.9);
+  const composerRule = windowColor, composerPrompt = windowColor;
   const composerRulePaint = useRef(composerRule);
   const promptWidth = stringWidth(promptGlyph);
   const showExpandButton = !closing && !composerExpanded && editableComposer && !editingCustom && !loginState && !surface && width >= 6;
@@ -846,6 +846,8 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
       items={surface.items} current={surface.current} status={surface.status} error={surface.error} width={width} height={pickerHeight} y={timelineHeight}
       {...(surface.emptyText !== undefined ? {emptyText: surface.emptyText} : {})} {...(surface.focus !== undefined ? {focus: surface.focus} : {})}
       {...(surface.deleteLabel !== undefined ? {deleteLabel: surface.deleteLabel} : {})} onDelete={id => {void surfaces.deleteItem(surface.id, id);}}
+      {...(surface.editLabel !== undefined ? {editLabel: surface.editLabel} : {})} onEdit={id => {void surfaces.editItem(surface.id, id);}}
+      {...(surface.customNumber !== undefined ? {customNumber: surface.customNumber} : {})}
       onMark={(id, change) => {void surfaces.setMark(surface.id, id, change);}}
       effort={surface.effort} effortLevels={surface.effortLevels}
       notice={notice} onSelect={(id, effort) => {void surfaces.choose(surface.id, id, effort);}} onCancel={() => surfaces.cancel()}/></MouseHost>

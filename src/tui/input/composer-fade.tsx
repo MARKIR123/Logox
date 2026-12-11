@@ -1,4 +1,4 @@
-// The composer's chrome (the two rules and the prompt marker) fades to a muted tone when the composer loses the keyboard (a card, a prompt,
+// The composer's chrome (the two rules and the prompt marker) fades to a quiet grey when the composer loses the keyboard (a card, a prompt,
 // the sidebar, a page) or the terminal window loses focus, and wakes up to its full colour when it regains it. The typed text never fades.
 // Each piece owns its own fade state and ticks only itself while the fade runs, so a transition re-renders just these rows, not `App`.
 import {useEffect, useInsertionEffect, useRef, useState, useSyncExternalStore, type RefObject} from 'react';
@@ -12,8 +12,8 @@ import {glowStep, type GlowState} from '../timeline/timeline-overlay.js';
 export const COMPOSER_FADE_MS = 220;
 const TICK_MS = 40;
 
-/** The dim end of the fade: the active colour mixed most of the way into the background. */
-export const fadedColor = (color: string, level: number): string => mixHex(color, mixHex(color, palette.bg, 0.4), level);
+/** The chrome at fade `level`: `rest` (the theme's hairline grey by default) at 0, the full active `color` at 1. */
+export const fadedColor = (color: string, level: number, rest: string = palette.line): string => mixHex(color, rest, level);
 
 /** Eased level 0 (dim) to 1 (active) following `active` and the terminal's own focus (no report counts as focused); immediate without motion. */
 export function useComposerFade(active: boolean, motion: boolean): number {

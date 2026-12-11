@@ -14,6 +14,7 @@ import {readablePage} from '../src/tools/WebFetchTool/utils.js';
 import {automaToolDefinitions} from '../src/tools/orchestration/AutomaTool/AutomaTool.js';
 import {executeWebSearch, webSearchBackends, type WebSearchOptions} from '../src/tools/WebSearchTool/backends.js';
 import {webSearchSchema} from '../src/tools/WebSearchTool/WebSearchTool.js';
+import {ToolRegistry} from '../src/tools/registry.js';
 import {createTestApplication, waitForSnapshot} from './runtime-fixture.js';
 
 const query = {query: 'official docs'};
@@ -281,4 +282,14 @@ test('the available WebSearch is registered and obeys the session permission rul
       assert.equal(networkCalls, 0);
     } finally {await app.close();}
   } finally {await cleanScratchpadDir(cwd, 's'); await rm(cwd, {recursive: true, force: true});}
+});
+
+test('WebSearch and built-in tool JSON schemas emit no non-portable Unicode \\p{} regex patterns while preserving domain validation', () => {
+  const parsed = webSearchSchema.parse({query: 'test', allowed_domains: ['Example.COM', 'bücher.example'], blocked_domains: ['sub.test.org']});
+  assert.deepEqual(parsed.allowed_domains, ['example.com', 'xn--bcher-kva.example']);
+  assert.deepEqual(parsed.blocked_domains, ['sub.test.org']);
+  assert.throws(() => webSearchSchema.parse({query: 'test', allowed_domains: ['https://example.com/path']}));
+  for (const tool of new ToolRegistry().getToolsForActor('logox')) {
+    assert.doesNotMatch(JSON.stringify(tool.parameters), /\\p\{/, tool.name + ' schema must not emit \\p{} regex escapes');
+  }
 });
