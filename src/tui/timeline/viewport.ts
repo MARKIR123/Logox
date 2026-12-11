@@ -115,11 +115,15 @@ export function viewport(rows: readonly Row[], height: number, anchor: Anchor | 
     if (anchor.messageId === '__top__') {
       start = Math.min(maxStart, Math.max(0, anchor.line));
     } else {
-      const index = rows.findIndex(row => row.messageId === anchor.messageId && (anchor.sourceOffset !== undefined && row.sourceEnd !== undefined
+      const matches = (row: Row): boolean => row.messageId === anchor.messageId && (anchor.sourceOffset !== undefined && row.sourceEnd !== undefined
         ? row.sourceBlock && row.sourceCells?.length
           ? row.sourceCells.some(cell => cell.start <= anchor.sourceOffset! && cell.end > anchor.sourceOffset!)
           : row.sourceEnd > anchor.sourceOffset || row.sourceStart === anchor.sourceOffset
-        : row.line >= anchor.line));
+        : row.line >= anchor.line);
+      let index = rows.findIndex(matches);
+      // Rows of one math or mermaid block all map to the block's whole source range: the row the anchor was taken on (`line`) wins over the first, or a scroll step
+      // that lands inside the block would resolve back to its first row and never get past it.
+      if (index >= 0 && anchor.sourceOffset !== undefined) for (let i = index; i < rows.length && matches(rows[i]!); i++) if (rows[i]!.line === anchor.line) {index = i; break;}
       const last = rows.findLastIndex(row => row.messageId === anchor.messageId);
       if (index >= 0 || last >= 0) start = Math.max(0, Math.min(maxStart, (index >= 0 ? index : last) - (anchor.screenOffset ?? 0)));
     }
