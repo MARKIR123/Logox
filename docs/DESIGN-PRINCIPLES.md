@@ -133,3 +133,59 @@ Logox 开发中的所有设计都遵守这里的原则，目的是让设计前�
 ### 10. 学习优秀设计，用自己的方式实现
 
 参考 openclaude、dsh-tui 和 claude-code-source 等优秀实现，学习它们的设计，但不照抄代码或文字。
+
+## 团队协作
+
+总则：能由运行时机制保证的事，不交给提示词约定。提示词只说明约定，状态、唤醒、权限、并发安全由运行时负责。
+
+### 1. 能自己做完的就自己做
+
+一个能干的工程师一次坐下来就能做完的事，Director 自己做。只有可以并行、需要专长、或者量大的工作才派给同伴。独立审查要用户主动开启，不是每次都做。
+
+### 2. 派活是一份能独立执行的说明，并且说清"怎样算完成"
+
+派活时有一个简短标题，加一段像对同事说话的说明。说明要能脱离 Director 的上下文直接执行，并写明验收标准。理解问题不能外包：Director 自己弄懂，才知道该派什么。不设"改几个文件、试几次构建"这类人为指标。
+
+落地：`src/tools/orchestration/ActorTool/`。
+
+### 3. 同伴是可信的同行，不是被微管理的外包
+
+同伴拥有完整的工具权限，按自己的判断做事。Director 检查交付的证据，不检查过程。
+
+### 4. 状态是查出来的，不是推进上下文的
+
+同伴在做什么，需要时用 `ListActors` 查，不往 Director 的上下文里持续推送。唯一会主动唤醒 Director 的是"工作完成"，另有一个兜底的定时检查（Prosoche），用来发现卡住的同伴。
+
+落地：`src/tools/coordination/ListActorsTool/`，`src/actors/prosoche.ts`。
+
+### 5. 同伴之间直接沟通；只有提问才唤醒对方
+
+同伴之间用 `SendMessage` 直接说话，不必经过 Director。普通通知不唤醒对方，进对方的收件箱，等它下次工作时读；提问总会唤醒对方。
+
+落地：`src/tools/coordination/SendMessageTool/`，`src/actors/collaboration.ts`，`src/runtime/mailbox.ts`。
+
+### 6. 一个计划就是一个任务，汇报按计划批量送达
+
+一次会话最多一个进行中的计划。计划进行期间的新请求变成计划里的新节点。同一计划的汇报先暂扣，等计划里没有还在进行的同伴工作时一起送给 Director，用户也可以随时提前发送。
+
+落地：`src/tools/coordination/PlanTool/`，`src/actors/delivery-queue.ts`。
+
+### 7. 共享工作区靠锁和读写检查保证安全；大项目的代码工作隔离到 worktree
+
+大家默认在同一个工作区里改文件。并发编辑按文件加锁排队；每个角色有自己的读取记录，防止拿过期的内容覆盖别人的改动。
+
+方向（尚未实现）：大项目或多人并行写代码时，每个写代码的同伴在自己的 git worktree 里工作，Director 负责合并把关，合并前检查验证结果。
+
+落地：`src/tools/file-lock.ts`，`src/tools/file-views.ts`。
+
+### 8. 授权只能缩小，不能扩大
+
+Automa 等临时帮手拿到的权限，只能是派它的角色已有权限的一部分。每次调用都以派它的角色的名义经过权限引擎。
+
+落地：`src/tools/orchestration/AutomaTool/`，`src/tools/AGENTS.md`。
+
+### 9. 团队会成长，并且由用户决定它怎么长
+
+角色长期存在，跨会话保留身份、记忆和技能。项目级设定只能在用户级设定上追加，不能悄悄覆盖。新角色由 Director 起草（`CraftActor`），用户批准后生效，用户也可以自己写。
+
+落地：`src/tools/orchestration/CraftActorTool/`，`src/actors/ensemble.ts`。

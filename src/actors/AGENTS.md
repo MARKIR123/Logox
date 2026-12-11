@@ -3,7 +3,7 @@
 ## 1. Scope
 - **Owns**: Actor definitions and profile loading (`definitions.ts`, `catalog.ts`, `builtins.ts`, `profiles.ts`), the work-time prosoche (`prosoche.ts`), the `EnsembleRuntime` task queue, actor-facing service tools (`services.ts`), `SendMessage` routing (`collaboration.ts`), the durable delivery queue, Director facts, recovery budgets, per-actor model bindings, and `.logox/bulletin.md`.
 - **Does not own**: The single-agent LLM loop ([`src/kernel/agent.ts`](../kernel/agent.ts), see [`src/runtime/AGENTS.md`](../runtime/AGENTS.md)); tool schemas, registry and per-file edit observation (`src/tools/snapshots.ts`, [`src/tools/AGENTS.md`](../tools/AGENTS.md)); shared collaboration prompt text ([`src/prompts/AGENTS.md`](../prompts/AGENTS.md)); round memory ([`src/context/AGENTS.md`](../context/AGENTS.md)); card rendering ([`src/tui/AGENTS.md`](../tui/AGENTS.md)).
-- **Design rationale**: [docs/modules/actors.md](../../docs/modules/actors.md)
+- **Design rationale**: [docs/modules/actors.md](../../docs/modules/actors.md); every collaboration change follows the team principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#团队协作).
 
 ## 2. Start Here
 | If you need to... | Start at | Then check |
