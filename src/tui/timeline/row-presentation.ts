@@ -28,6 +28,8 @@ export function rowSegments(row: SceneRow, isHovered = false): readonly SceneSeg
     const color = row.color ?? (row.tone === 'header' ? row.railColor : row.tone === 'direction' ? palette.muted : palette.fg);
     segments = [...row.prefixSegments ?? [], {text: row.text, color, ...(row.bg ? {bg: row.bg} : {}), bold: row.tone === 'header', italic: row.tone === 'direction'}, ...row.suffixSegments ?? []];
   }
+  const hoverBg = row.hoverBg;
+  if (isHovered && hoverBg) return segments.map(s => ({...s, bg: hoverBg}));
   const highlight = row.hoverColor ?? row.railColor;
   if (isHovered && highlight) {
     return segments.map(s => (!s.color || s.color === palette.muted ? {...s, color: highlight} : s));

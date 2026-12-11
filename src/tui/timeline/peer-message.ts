@@ -2,7 +2,7 @@ import {expanderId, peerBlockId, peerBodyId, speakerHeaderId} from './fold-id.js
 import {cast} from '../../actors/ensemble.js';
 import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
-import {quietRail} from '../appearance/colors.js';
+import {mixHex, quietRail} from '../appearance/colors.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {patchRow, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
 import {pushExpander, TOOL_BODY_LINES} from './tool-card.js';
@@ -23,8 +23,6 @@ export function peerTags(peer: PeerEnvelope, interrupt = false): string[] {
   return [...(peer.report ? ['report', ...(peer.supplements ? ['+' + peer.supplements] : [])] : peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []),
     ...(interrupt || peer.interrupt ? ['interrupt'] : [])];
 }
-/** A released report shows its header and this many body rows until opened. */
-export const REPORT_COLLAPSED_LINES = 3;
 
 export interface PeerBlock {
   /** Message id: the header row's `messageId`; body rows use `<id>-body`. */
@@ -35,9 +33,8 @@ export interface PeerBlock {
   readonly tags: readonly string[];
   readonly summary?: string | undefined;
   readonly body: string;
+  /** Open: the body shows under the header (fold `<id>-more`). Ignored for the person's own words (`speaker`), which always show whole. */
   readonly expanded: boolean;
-  /** Body rows shown before the `… N more lines` expander (default `TOOL_BODY_LINES`, 12). */
-  readonly collapsedLines?: number | undefined;
   readonly frame?: FrameWrap | undefined;
   /** Draw in the nested form (sender glyph beside the header, a sender-coloured `│ ` bar beside the body) on a frame that is not itself nested: the card's header frame, so the block sits at the actor's own level. */
   readonly breakout?: boolean | undefined;
@@ -47,10 +44,10 @@ export interface PeerBlock {
 }
 
 /**
- * A peer message drawn like a speaker's turn (the same anatomy as the person's own message): the sender's glyph and colour on the rail, `Sender · tags · summary`
- * (no recipient: the window it is shown in is the recipient's; a broadcast carries the `broadcast` tag) as the header, then the Markdown body. A body longer than
- * its cap (12 rows; a report 3) folds: the header ends in `▸`/`▾` and the whole header row toggles fold `<id>-more`, folded the `… N more lines` row toggles it too;
- * open there is no `show less` row, and the header pins at the top while the body is read (`foldHead`).
+ * Someone's words drawn like a speaker's turn (the anatomy of the person's own message): the sender's glyph and colour on the rail, `Sender · tags · title` as the
+ * header (no recipient: the window it is shown in is the recipient's), then the Markdown body. The person's own words (`speaker`) always show whole. Anyone
+ * else's (a peer message, a released report, a wake event) fold to the header alone, its title the summary or else the body's first line; the whole block is one
+ * control: hovering tints its background, a click opens or closes it (fold `<id>-more`), and open it keeps the tint while its header pins at the top (`foldHead`).
  */
 export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block: PeerBlock): void {
   const roles = block.roles ?? cast;
@@ -68,27 +65,24 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const pieces: SceneSegment[] = [
     {text: style?.name ?? block.from, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0},
   ];
-  for (const text of [...block.tags, ...(block.summary ? [clipLine(block.summary.replace(/\s+/g, ' '), Math.max(8, frame.innerWidth - 24))] : [])]) {
+  const folding = !block.speaker && block.body.trim().length > 0;
+  const title = block.summary ?? (folding ? block.body.split('\n').map(line => line.trim()).find(Boolean) : undefined);
+  for (const text of [...block.tags, ...(title ? [clipLine(title.replace(/\s+/g, ' '), Math.max(8, frame.innerWidth - 24))] : [])]) {
     pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text, color: palette.muted});
   }
-  const foldId = expanderId(block.id), action: SceneAction = {kind: 'toggle_fold', foldId};
   const headerAt = builder.rows.length;
-  // The header, then the body; a body longer than its cap redraws the header with the arrow at its far right, like a card's.
-  const draw = (arrow?: string): {end: number; collapsible: boolean} => {
-    const used = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0), room = headerFrame.innerWidth - used - 1;
-    const line = arrow && room >= 2 ? [...pieces, {text: ' '.repeat(room), color: palette.muted}, {text: arrow, color: palette.muted}] : pieces;
-    builder.pushFramedLine(block.id, color, line, headerFrame);
-    const end = builder.rows.length;
-    if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
-    return {end, collapsible: pushPeerBody(builder, {id: block.id, body: block.body, expanded: block.expanded, color, frame, collapsedLines: block.collapsedLines, less: false})};
-  };
-  if (!draw().collapsible) return;
-  builder.rows.length = headerAt;
-  const {end} = draw(block.expanded ? '▾' : '▸');
-  for (let index = headerAt; index < end; index++) {
+  builder.pushFramedLine(block.id, color, pieces, headerFrame);
+  if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
+  if (!folding) {
+    if (block.body.trim()) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
+    return;
+  }
+  if (block.expanded) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
+  const foldId = expanderId(block.id), action: SceneAction = {kind: 'toggle_fold', foldId}, tint = mixHex(color, palette.bg, 0.12);
+  for (let index = headerAt; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
-    builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol: builder.width}, hits: [{startCol: row.gutterCols, endCol: builder.width, action}],
-      ...(block.expanded && index === headerAt ? {foldHead: foldId} : {})});
+    builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: 0, endCol: builder.width}, hits: [{startCol: row.gutterCols, endCol: builder.width, action}], hoverBg: tint,
+      ...(block.expanded ? {bg: tint} : {}), ...(block.expanded && index === headerAt ? {foldHead: foldId} : {})});
   }
 }
 

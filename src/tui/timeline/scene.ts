@@ -69,6 +69,8 @@ export interface SceneRow extends Row {
   /** One row of a picture that can be drawn as pixels over its half-block cells (see `terminal/image-graphics.ts`). */
   readonly image?: import('../terminal/image-graphics.js').ImageSlot;
   readonly hover?: {readonly foldId: string; readonly startCol: number; readonly endCol: number};
+  /** The background the whole row takes while its `hover.foldId` is hovered (a folding chat block: every row of the block shares the fold, so the block lights up as one). */
+  readonly hoverBg?: string;
   /** Marks the header of a user turn (a human message, or the Director's assignment in an actor window): the sticky header pins the latest one above the viewport. */
   readonly turnStart?: boolean;
   /** The header of an open chat block (a released report, a peer message) whose body runs on below: while that body is in view and the header is not, the header pins at the top with its `▾` (`timeline/timeline-overlay.ts:stickyIndex`). The value is the block's fold. */

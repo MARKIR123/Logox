@@ -22,7 +22,7 @@ import {stripNarration} from '../../../runtime/narration.js';
 import {parseAssignmentForDisplay} from './brief.js';
 import {groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
-import {incomingEnvelopes, peerTags, pushPeerMessage, REPORT_COLLAPSED_LINES, speakerSequence} from '../../../tui/timeline/peer-message.js';
+import {incomingEnvelopes, peerTags, pushPeerMessage, speakerSequence} from '../../../tui/timeline/peer-message.js';
 import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
 import {pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
 import {formatElapsed} from '../../../tui/appearance/animation.js';
@@ -174,7 +174,10 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   // Inside a nested task card there is no header level to break out to, so they stay in the frame they are given.
   const incomingFrame = breakout ?? actorTreeFrame, breakoutOpts = breakout ? {breakout: true} : {};
   // The card's transcript is a speaker sequence of its own (`speakerSequence`): the actor holds the stage unless the card opens right after an incoming block.
-  const stage = speakerSequence(builder, {roles, frame: incomingFrame, breakout: !!breakout, onStage: afterIncoming ? null : activity.ownerId});
+  // Speaker blocks inside the card are set apart by a blank row of the card's frame, never right under the card's own header.
+  const transcriptAt = builder.rows.length;
+  const blank = () => {const last = builder.rows.at(-1); if (builder.rows.length > transcriptAt && last?.tone !== 'spacer') builder.pushBlank('', incomingFrame);};
+  const stage = speakerSequence(builder, {roles, frame: incomingFrame, breakout: !!breakout, blank, onStage: afterIncoming ? null : activity.ownerId});
   // How the activity started decides how its opening input shows: a Director dispatch is the one `Task from` brief; the person's message is their chat block;
   // a peer message or runtime notice is drawn from the transcript below (its own chat block or `◌` row), never again here.
   const startedBy = activity.inputKind ?? 'director';
@@ -251,8 +254,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       // A peer message reads like a chat message, exactly as in the recipient's own window (`pushPeerMessage`), inline between the tool rows.
       for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
         stage.incoming(() => pushPeerMessage(builder, {id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), tags: peerTags(peer, interrupt),
-          summary: peer.summary, body: peer.body, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: incomingFrame, ...breakoutOpts, roles,
-          ...(peer.report ? {collapsedLines: REPORT_COLLAPSED_LINES} : {})}));
+          summary: peer.summary, body: peer.body, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: incomingFrame, ...breakoutOpts, roles}));
       }
     } else if (message.role === 'user') {
       // The person typed to this actor while it worked (its own window, or `@actor` from the Director window): they speak in the card.

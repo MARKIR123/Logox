@@ -171,7 +171,7 @@ test('rail colour of a peer message in an actor window is the sender colour; the
   });
   store.message(sessionId, 'kalon', 'assistant', 'Applying final palette refinements.', {activityId: 'k1', time: 3000});
 
-  const rows = buildStageRows(store.getSnapshot(), sessionId, 'kalon', 90, {[msgId]: true}, null);
+  const rows = buildStageRows(store.getSnapshot(), sessionId, 'kalon', 90, {[msgId + '-more']: true}, null);
 
   // `Logox · Assignment` header and every body row must carry Kalon's rail colour.
   const assignHeader = rows.find(r => r.messageId === assignId + '-who')!;
@@ -211,7 +211,7 @@ test('open actor card and Anamnesis card on Director timeline keep Logox outer r
   steps.start(toolId);
   steps.finish(toolId, 'completed', 'Read\n1: const ok = true;\n');
 
-  const rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', 100, {k1: true, [collabId]: true, [toolId]: true}, null);
+  const rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', 100, {k1: true, [collabId + '-more']: true, [toolId]: true}, null);
   const start = rows.findIndex(r => r.messageId === 'k1');
   assert.ok(start >= 0);
   const cardRows = rows.slice(start).filter(r => r.gutterCols > 0);

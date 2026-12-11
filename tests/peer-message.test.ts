@@ -89,9 +89,11 @@ function window(text: string, extra: {source?: string; inputKind?: 'collaboratio
 }
 const plain = (rows: readonly {text: string; displayText?: string}[]) => rows.map(row => (row.displayText ?? row.text).trimEnd());
 
-test('an incoming message is a chat message: sender rail and glyph, `Sender` header (no recipient), Markdown body without envelope lines', () => {
+test('an incoming message is a chat message: sender rail and glyph, `Sender` header (no recipient), folded to the header; open shows the Markdown body without envelope lines', () => {
   const f = window(`[Message from techne · Shell ready]\n${QUESTION}\nIs the **art** ready?`);
-  const rows = f.rows();
+  const closed = f.rows();
+  assert.equal(closed.some(row => row.messageId === f.id + '-body'), false, 'folded: the header row alone');
+  const rows = f.rows({[f.id + '-more']: true});
   const header = rows.find(row => row.messageId === f.id)!;
   assert.equal((header.displayText ?? header.text).trimEnd(), `${cast.techne!.name} · ask · Shell ready`);
   assert.equal(header.railColor, cast.techne!.color);
@@ -111,23 +113,28 @@ test('a broadcast is addressed to all and tagged; an interrupt says so', () => {
   assert.equal((i.rows().find(row => row.messageId === i.id)!.displayText ?? '').trimEnd(), 'Logox · interrupt · Switch');
 });
 
-test('a long message folds to 12 rows with `… N more lines` and a `▸` header; open it shows it all, ends without `show less`, and the header (`▾`) pins while it is read', () => {
-  const lines = Array.from({length: 20}, (_, index) => `line ${index + 1}`).join('\n\n').replace(/\n\n/g, '\n\n');
+test('a peer message folds to its header row alone (title, no arrow, no `more lines`); open shows it all, tints every row, and the header pins while it is read', () => {
+  const lines = Array.from({length: 20}, (_, index) => `line ${index + 1}`).join('\n\n');
   const f = window(`[Message from techne]\n${lines}`);
   const folded = f.rows();
   const bodyRows = (rows: typeof folded) => rows.filter(row => row.messageId === f.id + '-body');
-  assert.equal(bodyRows(folded).length, 12);
-  const more = folded.find(row => row.messageId === f.id + '-more')!;
-  assert.match(more.displayText ?? more.text, /… \d+ more lines/);
-  assert.deepEqual(more.action, {kind: 'toggle_fold', foldId: f.id + '-more'});
+  assert.equal(bodyRows(folded).length, 0);
+  assert.equal(folded.some(row => row.messageId === f.id + '-more'), false, 'no `more lines` row');
+  assert.doesNotMatch(plain(folded).join('\n'), /more lines|show less|[▸▾]\s*$/mu);
   const header = folded.find(row => row.messageId === f.id)!;
-  assert.deepEqual(header.action, {kind: 'toggle_fold', foldId: f.id + '-more'}, 'the header toggles the fold too');
-  assert.match((header.displayText ?? header.text).trimEnd(), /^Techne\s+▸$/u, 'the arrow sits at the far right');
+  assert.match((header.displayText ?? header.text).trimEnd(), /^Techne · line 1$/u, 'title is the first non-empty body line');
+  const action = {kind: 'toggle_fold', foldId: f.id + '-more'};
+  assert.deepEqual(header.action, action);
+  assert.deepEqual(header.hover, {foldId: f.id + '-more', startCol: 0, endCol: 80});
+  assert.ok(header.hoverBg, 'hover tint');
+  assert.equal(header.bg, undefined, 'folded: no standing tint');
+  assert.equal((header as {foldHead?: string}).foldHead, undefined);
   const open = f.rows({[f.id + '-more']: true});
   assert.equal(bodyRows(open).length > 12, true);
-  assert.doesNotMatch(plain(open).join('\n'), /show less|more lines/);
+  assert.doesNotMatch(plain(open).join('\n'), /show less|more lines|[▸▾]\s*$/mu);
+  const block = open.slice(open.findIndex(row => row.messageId === f.id), open.findIndex(row => row.messageId === f.id) + 1 + bodyRows(open).length);
+  assert.ok(block.every(row => row.action?.kind === 'toggle_fold' && row.hoverBg && row.bg === row.hoverBg), 'every row of an open block toggles and keeps the tint');
   const openHeader = open.find(row => row.messageId === f.id)!;
-  assert.match((openHeader.displayText ?? openHeader.text).trimEnd(), /▾$/u);
   assert.equal((openHeader as {foldHead?: string}).foldHead, f.id + '-more');
   const at = open.indexOf(openHeader);
   assert.equal(foldStickyIndex(open, at + 3), at, 'reading the body pins its header');
@@ -137,19 +144,21 @@ test('a long message folds to 12 rows with `… N more lines` and a `▸` header
   assert.ok(hovered.length === folded.length);
 });
 
-test('a short message has no expander and no header action', () => {
+test('any peer message is one control even when short', () => {
   const f = window('[Message from techne]\nDone.');
   const rows = f.rows();
-  assert.equal(rows.some(row => row.messageId === f.id + '-more'), false);
-  assert.equal(rows.find(row => row.messageId === f.id)!.action, undefined);
+  const header = rows.find(row => row.messageId === f.id)!;
+  assert.deepEqual(header.action, {kind: 'toggle_fold', foldId: f.id + '-more'});
+  assert.equal(rows.some(row => row.messageId === f.id + '-body'), false);
+  assert.deepEqual(plain(f.rows({[f.id + '-more']: true}).filter(row => row.messageId === f.id + '-body')), ['Done.']);
 });
 
-test('inside a card (nested frame) a peer message draws its own rail: sender glyph before the header, a bar beside the body, the outer gutter untouched', async () => {
+test('inside a card (nested frame) a peer message draws its own rail: sender glyph before the header, a bar beside the body of an opened block, the outer gutter untouched', async () => {
   const {createBuilder} = await import('../src/tui/timeline/scene.js');
   const {pushPeerMessage} = await import('../src/tui/timeline/peer-message.js');
   const builder = createBuilder(80, null, cast);
   const frame = {leftSegments: [{text: '│ ', color: '#888888'}], rightSegments: [], leftCols: 2, rightCols: 0, innerWidth: 70, nested: true};
-  pushPeerMessage(builder, {id: 'm1', from: 'techne', tags: [], summary: 'Rig contract', body: 'line one\nline two', expanded: false, frame, roles: cast});
+  pushPeerMessage(builder, {id: 'm1', from: 'techne', tags: [], summary: 'Rig contract', body: 'line one\nline two', expanded: true, frame, roles: cast});
   const [header, ...body] = builder.rows;
   const glyph = cast.techne!.symbol;
   assert.equal(header!.railGlyph, undefined, 'the timeline gutter keeps the card rail');
@@ -172,10 +181,12 @@ test('in the Director window a released report stands apart like the person\'s m
   const report = store.message('s', 'logox', 'user', '[Report from kalon · Static art]\n' + Array.from({length: 8}, (_, index) => `art line ${index + 1}`).join('\n\n'),
     {activityId: 'run', inputKind: 'collaboration', source: 'kalon'});
   store.message('s', 'logox', 'assistant', 'Kalon is done; checking the frames.', {activityId: 'run'});
-  const text = plain(buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null));
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null), text = plain(rows);
   const head = text.findIndex(line => line.startsWith(`${cast.kalon!.name} · report · Static art`));
   assert.ok(head > 0 && text[head - 1] === '', 'a blank row before the report');
-  assert.match(text[head]!, /▸$/u, 'a folded report ends its header in `▸`');
+  assert.equal(text[head], `${cast.kalon!.name} · report · Static art`, 'a folded report is its header row alone');
+  assert.ok(!rows[head - 1]!.railColor && rows[head - 1]!.tone === 'spacer', 'the blank row between speaker blocks is plain (no rail)');
+  assert.equal(text.some(line => line.includes('art line')), false);
   const resumed = text.findIndex((line, index) => index > head && line === cast.logox!.name);
   assert.ok(resumed > head && text[resumed - 1] === '', 'a blank row, then Logox\'s name again');
   assert.equal(text[resumed + 1], 'Kalon is done; checking the frames.');
@@ -187,10 +198,10 @@ test('in the Director window an actor card right after a released report opens w
   store.activities.create({sessionId: 's', activityId: 'run', ownerId: 'logox', kind: 'director', title: 'run', status: 'running', stage: 'x', detail: ''});
   store.message('s', 'logox', 'user', 'Build the pelican.', {activityId: 'run', inputKind: 'human'});
   store.message('s', 'logox', 'assistant', 'Dispatching the team.', {activityId: 'run'});
-  store.message('s', 'logox', 'user', '[Report from techne · Motion layer]\nThe motion layer is done.', {activityId: 'run', inputKind: 'collaboration', source: 'techne'});
+  const motion = store.message('s', 'logox', 'user', '[Report from techne · Motion layer]\nThe motion layer is done.', {activityId: 'run', inputKind: 'collaboration', source: 'techne'});
   store.activities.create({sessionId: 's', activityId: 'al', ownerId: 'aletheia', kind: 'actor', title: 'Review', taskTitle: 'Review', status: 'running', stage: 'x', detail: '', inputKind: 'director', rootActivityId: 'run'});
   store.message('s', 'aletheia', 'user', 'Review the frames.', {activityId: 'al', inputKind: 'director', source: 'logox'});
-  const text = plain(buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null));
+  const text = plain(buildStageRows(store.getSnapshot(), 's', 'logox', 80, {[motion + '-more']: true}, null));
   const body = text.indexOf('The motion layer is done.'), card = text.findIndex(line => line.includes(cast.aletheia!.name) && line.includes('Review'));
   assert.ok(body > 0 && card > body, text.join('\n'));
   assert.deepEqual(text.slice(body + 1, card), ['', cast.logox!.name], 'a blank row and Logox\'s name between the report and the card');

@@ -62,8 +62,12 @@ test('a peer message that started the round is the peer\'s chat block with the r
   const f = fixture({kind: 'collaboration'});
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
   assert.equal(count(rows, 'Task from'), 0, lines.join('\n'));
-  assert.equal(count(rows, 'Kalon here, art is ready.'), 1);
-  assert.ok(lines.some(text => /^✧ Kalon · Anchor group$/.test(text.trim())), lines.join('\n'));
+  // Folded it is its header alone; opened, its body shows once.
+  const head = lines.findIndex(text => /^✧ Kalon · Anchor group$/.test(text.trim()));
+  assert.ok(head >= 0, lines.join('\n'));
+  assert.equal(count(rows, 'Kalon here, art is ready.'), 0);
+  const fold = (rows[head]!.action as {foldId: string}).foldId;
+  assert.equal(count(f.view('logox', {ta: true, [fold]: true}), 'Kalon here, art is ready.'), 1);
   assert.ok(!lines.some(text => /\bpeer\b/.test(text)), lines.join('\n'));
 });
 
@@ -83,17 +87,19 @@ test('inside a card a peer block breaks out to the header column with its own ra
   f.call('Read', {file_path: 'a.ts'});
   f.store.message('s', 'techne', 'user', '[Message from kalon · Anchor group]\nKalon here, art is ready.', {activityId: 'ta', inputKind: 'collaboration', source: 'kalon'});
   f.call('Shell', {command: 'echo done'});
-  const rows = f.view('logox', {ta: true}), lines = texts(rows);
+  const folded = f.view('logox', {ta: true}), at = texts(folded).findIndex(text => text.startsWith('✧ Kalon'));
+  const rows = f.view('logox', {ta: true, [(folded[at]!.action as {foldId: string}).foldId]: true}), lines = texts(rows);
   const header = lines.findIndex(text => text.startsWith('⊞ Techne ·')), peer = lines.findIndex(text => text.startsWith('✧ Kalon'));
   assert.ok(peer > header, lines.join('\n'));
   assert.ok(lines[peer + 1]!.startsWith('│ Kalon here'), 'the body hangs under the peer header in the same column\n' + lines.join('\n'));
-  assert.equal(lines[peer + 2]!.trim(), '⊞ Techne', 'the actor resumes with its own header at the same level');
-  assert.ok(lines[peer + 3]!.startsWith('│ ▮ Shell'), lines.join('\n'));
+  assert.equal(lines[peer + 2]!.trim(), '', 'a blank row sets the two speakers apart');
+  assert.equal(lines[peer + 3]!.trim(), '⊞ Techne', 'the actor resumes with its own header at the same level');
+  assert.ok(lines[peer + 4]!.startsWith('│ ▮ Shell'), lines.join('\n'));
   // The peer's rail is the sender's colour, not the actor's.
   const rail = (row: SceneRow) => row.segments?.find(segment => segment.text === '│ ')?.color;
-  assert.notEqual(rail(rows[peer + 1]!), rail(rows[peer + 3]!), 'sender rail differs from the actor rail');
-  // One card: every row of it carries the card's hit.
-  for (const index of [peer, peer + 1, peer + 2]) assert.ok(rows[index]!.hits?.some(hit => hit.action.kind === 'actor_summary'), 'row ' + index + ' belongs to the card');
+  assert.notEqual(rail(rows[peer + 1]!), rail(rows[peer + 4]!), 'sender rail differs from the actor rail');
+  // One card: every row of it carries the card's hit (the peer block's own fold hit comes first).
+  for (const index of [peer, peer + 1, peer + 3]) assert.ok(rows[index]!.hits?.some(hit => hit.action.kind === 'actor_summary'), 'row ' + index + ' belongs to the card');
 });
 
 test('the person\'s steered words break out the same way', () => {
@@ -103,8 +109,9 @@ test('the person\'s steered words break out the same way', () => {
   f.call('Shell', {command: 'echo done'});
   const lines = texts(f.view('logox', {ta: true})), at = lines.findIndex(text => text.startsWith('❯ ' + userLabel()));
   assert.ok(at > 0, lines.join('\n'));
-  assert.ok(lines[at + 1]!.startsWith('│ Also cover the tests.'));
-  assert.equal(lines[at + 2]!.trim(), '⊞ Techne');
+  assert.ok(lines[at + 1]!.startsWith('│ Also cover the tests.'), 'the person\'s words always show whole');
+  assert.equal(lines[at + 2]!.trim(), '', 'a blank row sets the two speakers apart');
+  assert.equal(lines[at + 3]!.trim(), '⊞ Techne');
 });
 
 // 4. corner rows in time order

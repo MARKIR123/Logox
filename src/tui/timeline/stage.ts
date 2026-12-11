@@ -36,7 +36,7 @@ import {imageRevision} from '../terminal/image-source.js';
 import {pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
 import {pushCornerFault, pushCornerText} from './corner-row.js';
-import {peerTags, pushPeerMessage, speakerSequence, REPORT_COLLAPSED_LINES} from './peer-message.js';
+import {peerTags, pushPeerMessage, speakerSequence} from './peer-message.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
@@ -1472,7 +1472,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
    * speaker draws goes through `speak`, which writes the name again when that speaker is not on stage. Rows that belong to no speaker (runtime notices, failure
    * rows) go through `place` and never change who is on stage.
    */
-  const stage = speakerSequence(builder, {roles, blank: () => {if (blankDue()) builder.pushBlank(viewColor);}});
+  // Speaker blocks are set apart by a plain blank row: no rail runs through the gap between two speakers.
+  const stage = speakerSequence(builder, {roles, blank: () => {if (blankDue()) builder.pushBlank();}});
   const ensureRound = (who: string, message: Message): Round => {
     if (round?.who === who) return round;
     flushRound();
@@ -1687,7 +1688,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           incoming(() => pushPeerMessage(builder, {
             id: cardId, from,
             tags: peerTags(peer, isInterrupt),
-            summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles, ...(peer.report ? {collapsedLines: REPORT_COLLAPSED_LINES} : {}),
+            summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles,
           }));
         });
         continue;

@@ -57,9 +57,13 @@ async function idle(app: App) {
   while (app.ensemble.isBusy()) {if (Date.now() > end) throw new Error('did not settle'); await new Promise(resolve => setTimeout(resolve, 5));}
 }
 const blocks = (app: App) => app.store.getSnapshot().messages.filter(message => message.text.startsWith('[Report from ')).map(message => message.text);
-const directorText = (app: App) => buildStageRows(app.store.getSnapshot(), 's', 'logox', 100, {}, null).map(row => row.text).join('\n');
+const directorText = (app: App, open = false) => {
+  const folds: Record<string, boolean> = {};
+  if (open) for (const message of app.store.getSnapshot().messages) folds[message.id + '-more'] = true;
+  return buildStageRows(app.store.getSnapshot(), 's', 'logox', 100, folds, null).map(row => row.text).join('\n');
+};
 
-test('Send now on an idle Director wakes it with the released report; the report is a folded block in the timeline and after a restore', {timeout: 20000}, async () => {
+test('Send now on an idle Director wakes it with the released report; the report is a header-only folded block in the timeline and after a restore', {timeout: 20000}, async () => {
   const requests: ModelRequest[] = [], f = await fixture(requests), app = await f.open();
   try {
     await app.ensemble.deliveries.enqueue(reportInput('r1')); await app.ensemble.deliveries.enqueue(reportInput('r2'));
@@ -75,8 +79,9 @@ test('Send now on an idle Director wakes it with the released report; the report
     assert.match(live[0]!, /^\[Report from techne · \+1 · Fix the parser\]/);
     const text = directorText(app);
     assert.match(text, /Techne · report · \+1 · Fix the parser/);
-    assert.match(text, /item three/); assert.doesNotMatch(text, /item four/, 'folded to the first three body lines');
-    assert.match(text, /… \d+ more lines/);
+    assert.doesNotMatch(text, /item one|item three/, 'folded to the header row alone');
+    assert.doesNotMatch(text, /more lines/);
+    assert.match(directorText(app, true), /item three/, 'the body shows once the block is open');
     await app.close();
     const again = await f.open();
     try {

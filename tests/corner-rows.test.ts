@@ -88,7 +88,7 @@ test('tool row: the approval model\'s verdict shows as a corner row; rule and hu
 // ---------------------------------------------------------------- 3. speaker turns
 const headers = (rows: readonly SceneRow[], name: string) => texts(rows).map((text, index) => ({text: text.trim(), index})).filter(item => item.text === name).map(item => item.index);
 
-test('actor window: the actor\'s next rows after an incoming peer message start with its own speaker header, once', () => {
+test('actor window: the actor\'s next rows after an incoming peer message (a folded header row) start with its own speaker header, once', () => {
   const f = team();
   f.call('techne', 'Read', {file_path: 'a.ts'});
   f.incoming('techne', 'kalon', '[Message from kalon · palette]\nUse the warm one.');
@@ -96,7 +96,7 @@ test('actor window: the actor\'s next rows after an incoming peer message start 
   f.call('techne', 'Shell', {command: 'echo done'});
   const rows = f.view('techne'), at = headers(rows, 'Techne'), lines = texts(rows);
   assert.equal(at.length, 2, lines.join('\n'));
-  assert.ok(at[0]! < lines.findIndex(text => text.includes('Use the warm one.')) && lines.findIndex(text => text.includes('Use the warm one.')) < at[1]!);
+  assert.ok(at[0]! < lines.findIndex(text => text.includes('Kalon · palette')) && lines.findIndex(text => text.includes('Kalon · palette')) < at[1]!);
   assert.ok(lines.slice(at[1]!).some(text => text.includes('echo done')), 'the second header is followed by the actor\'s tool row');
   assert.ok(rows[at[1]!]!.railGlyph, 'same header as the round start');
   f.call('techne', 'Read', {file_path: 'c.ts'});
@@ -118,7 +118,7 @@ test('actor card in the Director timeline: the nested speaker header follows an 
   assert.equal(headers(f.view('logox', {ta: true}), 'Techne').length, 0, 'nothing follows the message');
   f.call('techne', 'Shell', {command: 'echo done'});
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
-  const message = lines.findIndex(text => text.includes('Use the warm one.'));
+  const message = lines.findIndex(text => text.includes('Kalon · palette'));
   const speaker = lines.findIndex((text, index) => index > message && /^\W*Techne\s*$/.test(text.trim().replace(/^[^\w]+/, '')) && !text.includes('Task'));
   assert.ok(speaker > message, lines.join('\n'));
   assert.ok(lines.slice(speaker).some(text => text.includes('echo done')));
