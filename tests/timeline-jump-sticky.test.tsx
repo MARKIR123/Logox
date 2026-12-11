@@ -70,6 +70,22 @@ test('the pill over a card row keeps that row\'s rail and never spreads the card
   assert.deepEqual(row.hits![0], {startCol: pill.x, endCol: pill.x + pill.width, action: {kind: 'jump_bottom'}}, 'hits stay in row columns');
 });
 const stripWidth = (segments: readonly {text: string}[]) => segments.reduce((sum, segment) => sum + [...segment.text].length, 0);
+test('the pill over an open report keeps the block\'s band on both sides and on the rail, like over a card row', () => {
+  const rows = rowsOf(conversation()), height = 20, width = 80, color = '#2a3350';
+  const anchor = at(rows, 0, height), plain = viewport(rows, height, anchor).rows;
+  const pill = overlayView({rows, height, width, anchor}).overlay.pill!;
+  const under = plain[pill.y] as SceneRow;
+  const open = {...under, band: {color, from: 0, to: width - under.gutterCols, rail: true, open: true}} as SceneRow;
+  const covered = [...rows];
+  covered[rows.indexOf(under)] = open;
+  const row = overlayView({rows: covered, height, width, anchor}).rows[pill.y] as SceneRow;
+  const first = row.segments!.findIndex(segment => segment.text === '▐'), last = row.segments!.findIndex(segment => segment.text === '▌');
+  assert.ok(row.segments!.slice(0, first).every(segment => segment.bg === color), 'left of the chip the band stays');
+  assert.ok(row.segments!.slice(last + 1).every(segment => segment.bg === color), 'right of the chip the band stays');
+  assert.equal(row.segments![first]!.bg, color, 'the cap blends into the band');
+  assert.notEqual(row.segments!.find(segment => /Latest/.test(segment.text))!.bg, color, 'the chip is still a chip');
+  assert.equal(encodeRow(row, 0, null, width).split('│')[0], encodeRow(open, 0, null, width).split('│')[0], 'the rail cell carries the band as on the covered row');
+});
 
 test('the label counts new messages, shortens with the width and drops out when nothing fits', () => {
   assert.equal(pillLabel(0, 80), '↓ Latest  End');

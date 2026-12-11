@@ -8,7 +8,7 @@ import type {MutableRefObject} from 'react';
 import {canvasBg, mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {displayWidth as stringWidth, safeText, segmenter as graphemes} from '../terminal/text.js';
-import {railCell, rowSegments} from './row-presentation.js';
+import {bandActive, presentedSegments, railCell, rowSegments} from './row-presentation.js';
 import type {SceneAction, SceneRow, SceneSegment} from './scene.js';
 import {viewport, type Anchor, type Row} from './viewport.js';
 
@@ -56,10 +56,13 @@ function merge(parts: readonly SceneSegment[]): SceneSegment[] {
   }
   return out;
 }
-/** What the plane draws for a row: the rail cell (on the canvas, never the row background) and the body with the row's own background baked in; `bodyOnly` leaves the rail to the plane. */
+/**
+ * What the plane draws for a row at rest: the rail cell (on the canvas, never the row background) and the body with the row's own background and an open
+ * chat block's band baked in (`presentedSegments`); `bodyOnly` leaves the rail to the plane.
+ */
 function flatten(raw: Row, bodyOnly = false): SceneSegment[] {
   const row = raw as SceneRow;
-  const body = rowSegments(row).map(segment => row.bg && !segment.bg ? {...segment, bg: row.bg} : segment);
+  const body = presentedSegments(row, 0, null).map(segment => row.bg && !segment.bg ? {...segment, bg: row.bg} : segment);
   return [...(row.gutterCols > 0 && !bodyOnly ? [railCell(row)] : []), ...body];
 }
 /** Display columns `[from, to)` of a segment list; a wide glyph cut by an edge becomes a space. */
@@ -139,9 +142,12 @@ function pillRows(box: NonNullable<OverlayInfo['pill']>, view: TimelineView): Ro
   const covered = {left: bgAt(flat, x) ?? rowBg, mid: bgAt(flat, x + Math.floor(box.width / 2)) ?? rowBg, right: bgAt(flat, x + box.width - 1) ?? rowBg};
   const paint = (level: number): readonly SceneSegment[] => merge([...left, ...pillChip(box.label, level, covered), ...right]);
   const action: SceneAction = {kind: 'jump_bottom'};
+  // An open top-level block's band covers the rail cell too (the plane paints it from `band`); the body columns already carry it, so the band the pill row
+  // keeps spans no body column and the chip is never repainted.
+  const band = gutter > 0 && under!.band?.rail && bandActive(under!, false) ? {...under!.band, from: 0, to: 0} : undefined;
   return [{
     messageId: JUMP_ID, line: 0, text: '', railColor: gutter > 0 ? under!.railColor : '', gutterCols: gutter, softWrap: false, noSelect: true, tone: 'body',
-    ...(rowBg ? {bg: rowBg} : {}),
+    ...(rowBg ? {bg: rowBg} : {}), ...(band ? {band} : {}),
     segments: paint(0), hover: {foldId: JUMP_ID, startCol: box.x, endCol: box.x + box.width},
     hits: [{startCol: box.x, endCol: box.x + box.width, action}], glow: {id: JUMP_ID, paint},
   } as SceneRow];
