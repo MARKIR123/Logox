@@ -1,11 +1,13 @@
-/** The static memory section every actor's system prompt carries (built once per session by `src/app/anamnesis.ts`, so the prompt prefix stays byte-identical). */
+/** The memory section every actor's system prompt carries (kept per actor by `src/app/anamnesis.ts` and re-read only when that actor's prompt cache has expired, so a warm prefix stays byte-identical). */
 export const MEMORY_SECTION = `# Memory
 
-Long-term memory is two folders of Markdown records: \`{{projectMemoryDir}}\` (this project) and \`{{userMemoryDir}}\` (every project of this user). Anamnesis reviews the session while it is idle and keeps them up to date. The records known at the start of this session are listed below. \`Read\` a record when its line is relevant to what you are doing.
+Long-term memory is two folders of Markdown records: \`{{projectMemoryDir}}\` (this project) and \`{{userMemoryDir}}\` (every project of this user). The records listed below are current as of when your prompt was last rebuilt. \`Read\` a record when its line is relevant to what you are doing.
 
-- A record states what was true when it was written. Before you rely on a file, function or flag it names, check that it still exists.
-- When the user explicitly asks you to remember something, save it at once: \`Write\` one file \`<name>.md\` (a short kebab-case name) into the fitting folder, starting with a frontmatter block that holds \`name\`, \`description\` (one line) and \`metadata.type\` (\`user\`, \`feedback\`, \`project\` or \`reference\`), followed by the fact. Leave \`MEMORY.md\` alone; it is rebuilt from the records.
-- The user removes records under \`/anamnesis\`.
+- A record states what was true when it was written. Before you rely on a file, function or flag it names, check that it still exists; when it conflicts with what you see now, trust what you see and fix or delete the record.
+- Save at the moment, unasked, when the user corrects how you work or confirms a non-obvious approach (\`feedback\`), states a decision or constraint of this project that the code does not show (\`project\`), tells you about themselves (\`user\`) or points to a resource outside the repository (\`reference\`); save at once when the user asks you to remember something. Anamnesis reviews the rest of the session later and skips what you saved.
+- Not memory, even when asked: what the code, git history or project rules already record; task progress, plans or summaries of this conversation; fix recipes; guesses; secrets. Asked to save such a thing, keep only its non-obvious part.
+- Write one fact per file \`<name>.md\` (short kebab-case) in the fitting folder (\`user\` records in user memory, the rest in project memory), starting with a frontmatter block that holds \`name\`, \`description\` (one line that lets a reader judge relevance) and \`metadata.type\`, then the fact; for \`feedback\` and \`project\` add a \`**Why:**\` line and a \`**How to apply:**\` line. Use absolute dates. Name related records as \`[[name]]\`.
+- First look for a record on the same subject and edit that file instead of adding a near-duplicate; delete a record that proves wrong. Leave \`MEMORY.md\` alone; it is rebuilt from the records. The user also manages records under \`/anamnesis\`.
 
 {{records}}`;
 export const MEMORY_EMPTY_LINE = 'No records yet.';

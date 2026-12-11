@@ -85,14 +85,18 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
   const settings = (): AnamnesisSettings => ({recap: preferences?.recap ?? config.anamnesis.recap, dream: preferences?.dream ?? config.anamnesis.dream,
   });
 
-  // The memory section is read once per session (and on /reload) and kept as one string, so the prompt prefix never changes underneath the cache.
+  // The memory section is read at session start, on /reload and after a user edit (`refreshMemory`, which every actor then sees), and kept per
+  // actor: each actor's copy changes only when its own prompt cache has expired (`memoryPromptFor`), so records saved mid-session reach the
+  // prompt without ever breaking a warm cache.
   const folders = {project: memory.dirFor('project'), user: memory.dirFor('user')};
   let section = '';
-  const refreshMemory = async () => {
+  const shown = new Map<string, string>();
+  const rebuild = async () => {
     let records: readonly MemoryRecord[] = [];
     try {records = await memory.list();} catch {records = [];}
     section = memorySection({projectMemoryDir: folders.project, userMemoryDir: folders.user, records});
   };
+  const refreshMemory = async () => {await rebuild(); shown.clear();};
   await refreshMemory();
 
   // Usage lands on the meter of the owner `anamnesis` (restored from the usage ledger like any other owner), so `/usage` lists it.
@@ -413,8 +417,14 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     /** A keystroke: nothing happens (only a sent message interrupts a run). */
     noteDraft: () => service.noteDraft(),
     foregroundSubmitted: () => service.foregroundSubmitted(),
-    /** The static memory section for the system prompt of every actor. */
+    /** The latest memory section (session start, /reload, user edits). */
     memoryPrompt: () => section,
+    /** The memory section for one actor's request: fixed per actor, re-read only when `cacheExpired` says its prompt cache is gone anyway. */
+    async memoryPromptFor(ownerId: string, cacheExpired: boolean): Promise<string> {
+      if (shown.has(ownerId) && cacheExpired) await rebuild();
+      if (!shown.has(ownerId) || cacheExpired) shown.set(ownerId, section);
+      return shown.get(ownerId)!;
+    },
     refreshMemory,
     /** Timing of every actor's harvest: the cache keeper offers the Director the last slot of a human wait, a companion has its own timer (`kernel/harvest-timing.ts`). */
     harvest,

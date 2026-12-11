@@ -427,6 +427,21 @@ test('the parts of a harvest follow the switches and the new material of each', 
   } finally {await r.close();}
 });
 
+test('an actor that saved memory itself is not asked for memory on the same material; material past the mark is reviewed again', async () => {
+  const r = await rig();
+  try {
+    const runner = r.runner();
+    const write = (owner: string, path: string): HistoryEntry => ({...entryBase(owner), role: 'assistant', text: 'Saved.',
+      message: {role: 'assistant', text: 'Saved.', toolCalls: [{id: 'w' + Math.random(), name: 'Write', arguments: JSON.stringify({file_path: path, content: 'x'})}]}});
+    await r.journal.append(human('logox', 'Remember that we ship on Fridays'));
+    await r.journal.append(write('logox', join(r.memory.dirFor('project'), 'ship-day.md')));
+    assert.deepEqual(await runner.harvestParts({recap: false, memory: true}), {recap: false, memory: false, skills: false}, 'the actor already saved');
+    await r.journal.append(write('logox', join(r.memory.dirFor('project'), '..', 'notes.md')));
+    await r.watermarks.merge('dream', {logox: 2});
+    assert.deepEqual(await runner.harvestParts({recap: false, memory: true}), {recap: false, memory: true, skills: false}, 'past the mark, and a file outside the memory folders is no memory write');
+  } finally {await r.close();}
+});
+
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // The prefix: the fingerprint of the fork starts with the fingerprint of the real request.
 // ---------------------------------------------------------------------------------------------------------------------------------------------

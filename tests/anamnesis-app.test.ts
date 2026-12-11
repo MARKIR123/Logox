@@ -53,7 +53,7 @@ const systems = (seen: readonly ModelRequest[]) => seen.filter(request => !isAna
 /** The memory section of a system prompt: from its heading to the next topic heading. */
 const memoryBlock = (system: string) => {const at = system.indexOf('## Memory'); return system.slice(at, system.indexOf('\n\n# ', at));};
 
-test('the memory section reaches every actor, stays byte-identical for the session, and a later record waits for the next session or /reload', async () => {
+test('the memory section reaches every actor, stays byte-identical while the cache can be warm, and a later record waits for an expired cache, /reload or the next session', async () => {
   const f = await fixture();
   try {
     await f.memory.save({name: 'prefers-tabs', description: 'The user wants tabs', type: 'feedback', content: 'Tabs.'}, 'project');
@@ -76,6 +76,16 @@ test('the memory section reaches every actor, stays byte-identical for the sessi
     const second = systems(f.seen).at(-1)!;
     assert.equal(memoryBlock(second), memoryBlock(director), 'byte-identical after a record was saved mid-session');
     assert.ok(!second.includes('late-fact'));
+    // Once the Director's prompt cache has expired its next request re-reads the records; the companion's copy stays as it was.
+    const contexts = app.contexts as unknown as {cacheExpired: (identity: {ownerId: string}, lastReply?: number) => Promise<boolean>};
+    const expired = contexts.cacheExpired;
+    contexts.cacheExpired = async identity => identity.ownerId === 'logox';
+    const coldFrom = f.seen.length;
+    await speak(app, 'after a long break');
+    contexts.cacheExpired = expired;
+    assert.ok(systems(f.seen.slice(coldFrom)).at(-1)!.includes('late-fact.md (project): Saved mid-session'), 'an expired cache picks up the new record');
+    await speak(app, 'right after');
+    assert.ok(systems(f.seen).at(-1)!.includes('late-fact.md'), 'and keeps it while the cache is warm again');
     const requestsBefore = f.seen.length;
     await app.submit('/reload');
     app.surfaces.cancel();
@@ -96,7 +106,7 @@ test('with no records the section ends with "No records yet."; Automa workers ca
     const app = await f.open();
     await speak(app, 'hello');
     const system = systems(f.seen)[0]!;
-    assert.ok(system.includes('The user removes records under `/anamnesis`.\n\nNo records yet.'), system.slice(system.indexOf('## Memory')));
+    assert.ok(system.includes('The user also manages records under `/anamnesis`.\n\nNo records yet.'), system.slice(system.indexOf('## Memory')));
     assert.ok(!AUTOMA_SYSTEM_PROMPT.includes('Memory') && !AUTOMA_SYSTEM_PROMPT.includes('/anamnesis'));
     const bare = await agentRequestBase(f.cwd, 'logox', [], undefined, {prompt: 'You are a test persona.', visibility: {actorId: 'logox'}}, true, undefined, 'Environment.');
     assert.ok(!bare.system.includes('Long-term memory'), 'a request that carries no section has none');

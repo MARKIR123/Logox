@@ -60,8 +60,8 @@ export interface RequestAssemblyDeps {
   /** The Director's open task reports by activity id, written by the ensemble hooks and drained here. */
   directorReports: ReadonlyMap<string, string>;
   configureMeter(ownerId: string): Promise<void>;
-  /** The static memory section (read at session start and on /reload); the same string for every request of every actor between those moments. */
-  memoryPrompt(): string;
+  /** The memory section of one actor's requests: fixed while its prompt cache can be warm, re-read once `cacheExpired` (see `src/app/anamnesis.ts`). */
+  memoryPrompt(ownerId: string, cacheExpired: boolean): Promise<string>;
   /** Puts a message into a running task's inbox the way a peer message arrives (`EnsembleRuntime.injectTaskMessage()`, queued); false when the task cannot receive it now. */
   deliverToTask(ownerId: string, activityId: string, text: string, summary: string): Promise<boolean>;
 
@@ -198,7 +198,8 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     const actorScratchpad = getActorScratchpadDir(cwd, context.sessionId, context.ownerId);
     void ensureActorScratchpadDir(cwd, context.sessionId, context.ownerId);
     const permissionRules = permissions.snapshot(session).map(rule => rule.decision + ' ' + rule.tool + ' ' + rule.pattern).join(', ') || 'none';
-    const history = (await journal.load(context.sessionId, context.ownerId)).map(storedMessage);
+    const entries = await journal.load(context.sessionId, context.ownerId), history = entries.map(storedMessage);
+    const memory = await memoryPrompt(context.ownerId, await contexts.cacheExpired(context, entries.findLast(entry => entry.role === 'assistant')?.time));
     const language = sessionLanguage(store.getSnapshot().messages
       .filter(message => message.role === 'user' && message.inputKind === 'human').map(message => message.text));
     const effective = environment.plan({model: model.provider + '/' + model.model,
@@ -210,7 +211,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     const base = await agentRequestBase(cwd, context.ownerId, mcpRegistrations(extensions.mcp),
       resources, {prompt: role.prompt, execution: role.execution, collaboration: role.collaboration,
         compression: role.compression, visibility: policy}, true, undefined, undefined, toolRegistry,
-      {...assembly, history, ...(!await webSearchAvailable(context) ? {unavailableTools: ['WebSearch']} : {})}, memoryPrompt());
+      {...assembly, history, ...(!await webSearchAvailable(context) ? {unavailableTools: ['WebSearch']} : {})}, memory);
     const contextUpdates: RuntimeContextMessage[] = [...effective.updates, ...base.contextUpdates ?? []];
     const restriction = context.recovery?.exhausted && !context.recovery.key.startsWith('execution:') ? REVOCATION_RESTRICTION : '';
     const pending = directorReports.get(context.activityId);

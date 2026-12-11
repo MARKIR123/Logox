@@ -149,6 +149,15 @@ export class ContextManager {
     return result;
   }
   /** After a provider rejected a request for too many images: the next `prepare` turns the older half of the images into text. */
+  /**
+   * Whether the owner's prompt cache has expired since its last reply (`lastReply`, epoch milliseconds): only when the lifetime is known and the
+   * reply is at least that old; unknown means never. Anything decided at such a moment (a fold, a refreshed system section) costs no extra cache.
+   */
+  async cacheExpired(identity: Identity, lastReply: number | undefined): Promise<boolean> {
+    let lifetime: number | undefined;
+    try {lifetime = await this.options.cacheLifetimeMs?.(identity);} catch {lifetime = undefined;}
+    return lifetime !== undefined && lastReply !== undefined && (this.options.now?.() ?? Date.now()) - lastReply >= lifetime;
+  }
   downgradeImages(identity: Identity): void {this.imageForced.add(this.key(identity));}
   /** Drops provider anchors; existing readings stay visible but are marked as estimates until the next response. */
   invalidatePrefix(): void {
@@ -490,12 +499,7 @@ export class ContextManager {
     // The routine fold is mechanical: it only lists closed rounds as folded and never calls the model. A companion's replacement point is the
     // end of its history (a new task is starting), so it costs no cache; Logox pays only when its cache has expired anyway or the request is at half the high watermark.
     // The cache counts as expired only when its lifetime is known and the last assistant entry is at least that old; unknown means never.
-    const cacheCold = async (): Promise<boolean> => {
-      let lifetime: number | undefined;
-      try {lifetime = await this.options.cacheLifetimeMs?.(identity);} catch {lifetime = undefined;}
-      const lastReply = entries.findLast(entry => entry.role === 'assistant')?.time;
-      return lifetime !== undefined && lastReply !== undefined && (this.options.now?.() ?? Date.now()) - lastReply >= lifetime;
-    };
+    const cacheCold = (): Promise<boolean> => this.cacheExpired(identity, entries.findLast(entry => entry.role === 'assistant')?.time);
     // Reads a later read covers and this view does not yet show as tombstones. Never on an append-only protocol.
     const cwd = this.options.cwd ?? process.cwd();
     const unseen = (value: ContextState): Record<string, string> => appendOnly ? {} :

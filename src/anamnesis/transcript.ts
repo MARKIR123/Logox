@@ -94,6 +94,22 @@ export function hasNewMaterial(owners: readonly OwnerEntries[], from: Marks): bo
   return owners.some(owner => owner.entries.slice(Math.min(from[owner.ownerId] ?? 0, owner.entries.length)).some(isConversation));
 }
 
+/**
+ * Whether the owner itself wrote a memory record (a `Write` or `Edit` call on a file inside one of `memoryDirs`) after its mark. Saving at the
+ * moment is the actor's job; a harvest of the same material would only write the same facts twice, so it leaves memory alone then.
+ */
+export function wroteMemorySince(owner: OwnerEntries, from: Marks, memoryDirs: readonly string[]): boolean {
+  const normal = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const dirs = memoryDirs.map(dir => normal(dir) + '/');
+  return owner.entries.slice(Math.min(from[owner.ownerId] ?? 0, owner.entries.length)).some(entry => entry.message?.role === 'assistant' &&
+    (entry.message.toolCalls ?? []).some(call => {
+      if (call.name !== 'Write' && call.name !== 'Edit') return false;
+      let path: unknown;
+      try {path = (JSON.parse(call.arguments) as {file_path?: unknown}).file_path;} catch {return false;}
+      return typeof path === 'string' && dirs.some(dir => normal(path as string).startsWith(dir));
+    }));
+}
+
 /** The marks that cover everything loaded. */
 export function marksOf(owners: readonly OwnerEntries[]): Record<string, number> {
   return Object.fromEntries(owners.map(owner => [owner.ownerId, owner.entries.length]));

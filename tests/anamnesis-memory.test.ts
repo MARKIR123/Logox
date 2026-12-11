@@ -195,7 +195,7 @@ test('the memory section: exact text, stable order, capped list, empty case, byt
     const dirs = {projectMemoryDir: f.store.dirFor('project'), userMemoryDir: f.store.dirFor('user')};
     const empty = memorySection({...dirs, records: []});
     assert.ok(empty.startsWith('# Memory\n\nLong-term memory is two folders of Markdown records: `' + dirs.projectMemoryDir + '` (this project) and `' + dirs.userMemoryDir + '` (every project of this user).'));
-    assert.ok(empty.endsWith('- The user removes records under `/anamnesis`.\n\nNo records yet.'));
+    assert.ok(empty.endsWith('The user also manages records under `/anamnesis`.\n\nNo records yet.'));
     assert.ok(!empty.includes('{{'), 'every placeholder is filled');
     for (const name of ['zeta', 'alpha']) await f.store.save(draft(name), 'project');
     await f.store.save(draft('mid', 'user'), 'user');

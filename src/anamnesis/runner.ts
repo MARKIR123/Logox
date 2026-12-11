@@ -15,7 +15,7 @@ import type {CliffPlan} from '../context/manager.js';
 import {SKILL_ACTORS, skillsDetail, type SkillResult, type SkillStore} from './skills.js';
 import {DREAM_MAX_TOKENS, DREAM_SYSTEM_PROMPT, RECAP_MAX_TOKENS, RECAP_SYSTEM_PROMPT, RECORD_CONTENT_CAP} from './prompts.js';
 import type {AnamnesisDriver, RunContext, RunKind, RunOutcome} from './service.js';
-import {DREAM_TRANSCRIPT_CAP, RECAP_TRANSCRIPT_CAP, buildTranscript, hasNewMaterial, marksOf, type OwnerEntries} from './transcript.js';
+import {DREAM_TRANSCRIPT_CAP, RECAP_TRANSCRIPT_CAP, buildTranscript, hasNewMaterial, marksOf, wroteMemorySince, type OwnerEntries} from './transcript.js';
 import type {WatermarkStore} from './watermark.js';
 
 const execFile = promisify(execFileCb);
@@ -89,8 +89,11 @@ export class AnamnesisRunner implements AnamnesisDriver {
    */
   async harvestParts(enabled: HarvestParts, ownerId: string = DIRECTOR_ID): Promise<HarvestParts> {
     const owners = await this.load(), own = owners.filter(owner => owner.ownerId === ownerId);
-    const fresh = enabled.memory && hasNewMaterial(own, await this.deps.watermarks.marks('dream'));
-    return {recap: ownerId === DIRECTOR_ID && enabled.recap && hasNewMaterial(owners, await this.deps.watermarks.marks('recap')), memory: fresh, skills: fresh && Boolean(this.deps.skills)};
+    const dreamMarks = await this.deps.watermarks.marks('dream');
+    const fresh = enabled.memory && hasNewMaterial(own, dreamMarks);
+    // The actor saved memory itself in this material: memory is skipped for it, as in a run where the main agent wrote (the skills part still moves the mark).
+    const saved = fresh && own.some(owner => wroteMemorySince(owner, dreamMarks, [this.deps.memory.dirFor('project'), this.deps.memory.dirFor('user')]));
+    return {recap: ownerId === DIRECTOR_ID && enabled.recap && hasNewMaterial(owners, await this.deps.watermarks.marks('recap')), memory: fresh && !saved, skills: fresh && Boolean(this.deps.skills)};
   }
   /** Effects of harvests of different actors never interleave: each applies its answer in turn. */
   private applying: Promise<unknown> = Promise.resolve();
