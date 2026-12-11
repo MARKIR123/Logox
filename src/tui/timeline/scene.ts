@@ -50,6 +50,7 @@ export interface SceneAction {
     | 'open_image'
     | 'open_command'
     | 'notice_action'
+    | 'copy_text'
     | 'jump_bottom'
     | 'jump_message'
     | 'later';
@@ -57,6 +58,8 @@ export interface SceneAction {
   readonly foldId?: string;
   readonly owner?: string;
   readonly value?: string;
+  /** What a `copy_text` action copied, for its notice: `code`, `table`, `math` or `mermaid`. */
+  readonly label?: string;
   readonly noticeAction?: import('../../runtime/notices.js').NoticeAction;
 }
 
@@ -620,18 +623,21 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const needPad = Boolean(f.bg || f.rightCols);
     const gutterCols = baseGutterCols + f.leftCols;
     const prefixSegments = f.leftCols ? f.leftSegments : undefined;
-    const lines = layoutMarkdown(text, f.innerWidth);
+    const lines = layoutMarkdown(text, f.innerWidth, true);
     for (let line = 0; line < lines.length; line++) {
       const value = lines[line]!;
       const padStr = needPad ? ' '.repeat(Math.max(0, f.innerWidth - textWidth(value.text))) : '';
       const suffixSegments = needPad ? [f.bg ? {text: padStr, bg: f.bg} : {text: padStr}, ...f.rightSegments] : undefined;
       const pieces = value.pieces;
+      // The `Copy` button of a block's top rule: one hit region, switching colour instantly while the pointer is on it.
+      const copyId = value.copy ? id + ':copy:' + value.start : undefined, copyHovered = copyId !== undefined && hoveredFoldId === copyId;
       const segments: SceneSegment[] = new Array(f.leftSegments.length + pieces.length + (needPad ? 1 + f.rightSegments.length : 0));
       let k = 0;
       for (let i = 0; i < f.leftSegments.length; i++) segments[k++] = f.leftSegments[i]!;
       for (let i = 0; i < pieces.length; i++) {
         const piece = pieces[i]!;
         const color = piece.muted ? palette.muted : piece.code ? accent : palette.fg;
+        if (piece.button) {segments[k++] = {text: piece.text, color: copyHovered ? accent : palette.fg, ...(copyHovered ? {bold: true} : {})}; continue;}
         segments[k++] = piece.bold
           ? (piece.italic ? {text: piece.text, bold: true, italic: true, color} : {text: piece.text, bold: true, color})
           : (piece.italic ? {text: piece.text, italic: true, color} : {text: piece.text, color});
@@ -640,11 +646,16 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         segments[k++] = {text: padStr};
         for (let i = 0; i < f.rightSegments.length; i++) segments[k++] = f.rightSegments[i]!;
       }
-      rows.push(new MarkdownSceneRow(
+      const row = new MarkdownSceneRow(
         id, line, value.text, leftText + value.text + (needPad ? padStr + rightText : ''), rail, gutterCols,
         value.softWrap, Boolean(value.noSelect), text, value.start, value.end, segments, value,
         value.sourceBlock, f.bg, prefixSegments, suffixSegments,
-      ) as unknown as SceneRow);
+      ) as unknown as SceneRow;
+      if (value.copy && copyId) {
+        const startCol = gutterCols + value.copy.startCol, endCol = gutterCols + value.copy.endCol;
+        const action: SceneAction = {kind: 'copy_text', value: value.copy.text, label: value.copy.label};
+        rows.push(patchRow(row, {hover: {foldId: copyId, startCol, endCol}, hits: [{startCol, endCol, action}], hoverColor: accent}));
+      } else rows.push(row);
     }
   };
 

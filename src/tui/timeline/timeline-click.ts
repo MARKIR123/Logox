@@ -9,6 +9,7 @@ import type {SgrMouseEvent} from '../terminal/mouse.js';
 import type {SceneAction, SceneRow} from './scene.js';
 import {stageFoldOpen} from './stage.js';
 import {imageState, retryImage} from '../terminal/image-source.js';
+import {osc52Clipboard} from '../terminal/clipboard.js';
 
 /** A click or Ctrl+O on an image preview: a decoded image opens in the lightbox, a failed one is tried again, a loading one waits. */
 export function activateImage(ctx: Pick<ShellContext, 'surfaces'>, path: string): void {
@@ -62,6 +63,11 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
   }
   if (stage && act.kind === 'confirm_answer' && act.requestId) {
     if (request?.requestId === act.requestId) commitAnswer(); else {setSelectedRequestId(act.requestId); setFocus('question');}
+    return;
+  }
+  if (act.kind === 'copy_text' && act.value) {
+    ctx.stdout?.write(osc52Clipboard(act.value));
+    ctx.flash('Copied ' + (act.label && /^(?:table|math|mermaid)$/.test(act.label) ? act.label : 'code') + ' to clipboard', 3500, 'success');
     return;
   }
   if (act.kind === 'open_image' && act.value) {activateImage(ctx, act.value); return;}

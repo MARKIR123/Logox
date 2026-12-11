@@ -1,7 +1,10 @@
 import {displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {layoutTable, type TableInputLine} from './markdown-table.js';
+import {latexToUnicode} from './latex.js';
+import {renderMermaid} from './mermaid.js';
 
-export interface MarkdownStyle {readonly bold?: boolean; readonly italic?: boolean; readonly code?: boolean; readonly muted?: boolean}
+/** `button` marks the `Copy` label of a block's top rule (see `MarkdownLine.copy`). */
+export interface MarkdownStyle {readonly bold?: boolean; readonly italic?: boolean; readonly code?: boolean; readonly muted?: boolean; readonly button?: boolean}
 interface Piece extends MarkdownStyle {text: string; start: number; end: number}
 export interface SourceCell {readonly column: number; readonly width: number; readonly start: number; readonly end: number}
 export interface MarkdownLine {
@@ -13,6 +16,8 @@ export interface MarkdownLine {
   readonly softWrap: boolean;
   readonly sourceBlock?: {readonly start: number; readonly end: number};
   readonly noSelect?: boolean;
+  /** The top rule of a code, table, math or mermaid block: the columns of its `Copy` button and the text the button copies. */
+  readonly copy?: {readonly startCol: number; readonly endCol: number; readonly text: string; readonly label: string};
 }
 const graphemes = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 function glyphWidth(glyph: string): number {
@@ -22,12 +27,17 @@ function glyphWidth(glyph: string): number {
 // Only complete inline delimiters are interpreted. An unfinished streaming tail stays readable.
 function inline(text: string, offset: number, style: MarkdownStyle = {}): Piece[] {
   const result: Piece[] = [];
-  const pattern = /(`+)([^`]+?)\1|\*\*([^\n]+?)\*\*|__([^\n]+?)__|\*([^*\n]+?)\*|_([^_\n]+?)_|\[([^\]\n]+)\]\(([^)\n]+)\)|\\([\\`*_|])/g;
+  const pattern = /(`+)([^`]+?)\1|\*\*([^\n]+?)\*\*|__([^\n]+?)__|\*([^*\n]+?)\*|_([^_\n]+?)_|\[([^\]\n]+)\]\(([^)\n]+)\)|\\([\\`*_|])|\$\$(?!\s)([^\n$]+?)\$\$|(?<![\\$])\$(?!\s|[\d.,]+\$)([^\n$`]*?[^\s\\$`])\$(?!\d)|\\\(([^\n]+?)\\\)/g;
   let cursor = 0;
   for (const match of text.matchAll(pattern)) {
     const index = match.index;
     if (index > cursor) result.push({...style, text: text.slice(cursor, index), start: offset + cursor, end: offset + index});
     if (match[9]) {result.push({...style, text: match[9], start: offset + index, end: offset + index + match[0].length}); cursor = index + match[0].length; continue;}
+    const math = match[10] ?? match[11] ?? match[12];
+    if (math !== undefined) {
+      result.push({...style, code: true, text: latexToUnicode(math).replace(/\n/g, ' ') || match[0], start: offset + index, end: offset + index + match[0].length});
+      cursor = index + match[0].length; continue;
+    }
     const content = match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6] ?? match[7]!;
     const leading = match[1]?.length ?? (match[3] || match[4] ? 2 : 1);
     const nested = match[1]
@@ -204,22 +214,25 @@ interface CachedBlock {
   readonly raw: string;
   readonly fenceAfter: FenceState | undefined;
   readonly isTable: boolean;
+  /** Inside an unclosed fence or a `$$` / `\[` block that may still close: re-laid out from its start when more text arrives. */
+  readonly open: boolean;
   readonly rows: readonly MarkdownLine[];
 }
 interface MarkdownCacheEntry {
   readonly source: string;
   readonly width: number;
+  readonly copy: boolean;
   readonly blocks: readonly CachedBlock[];
   readonly rows: readonly MarkdownLine[];
 }
 const MARKDOWN_CACHE_LIMIT = 12;
 const markdownCache: MarkdownCacheEntry[] = [];
 
-function findMarkdownPrefix(source: string, width: number): MarkdownCacheEntry | undefined {
+function findMarkdownPrefix(source: string, width: number, copy: boolean): MarkdownCacheEntry | undefined {
   let best: MarkdownCacheEntry | undefined;
   for (let i = markdownCache.length - 1; i >= 0; i--) {
     const entry = markdownCache[i]!;
-    if (entry.width !== width) continue;
+    if (entry.width !== width || entry.copy !== copy) continue;
     if (entry.source === source) return entry;
     if (source.length > entry.source.length && source.startsWith(entry.source)) {
       if (!best || entry.source.length > best.source.length) best = entry;
@@ -229,16 +242,75 @@ function findMarkdownPrefix(source: string, width: number): MarkdownCacheEntry |
 }
 
 function rememberMarkdown(entry: MarkdownCacheEntry): void {
-  const existing = markdownCache.findIndex(item => item.width === entry.width && (item.source === entry.source || entry.source.startsWith(item.source)));
+  const existing = markdownCache.findIndex(item => item.width === entry.width && item.copy === entry.copy && (item.source === entry.source || entry.source.startsWith(item.source)));
   if (existing >= 0) markdownCache.splice(existing, 1);
   else if (markdownCache.length >= MARKDOWN_CACHE_LIMIT) markdownCache.shift();
   markdownCache.push(entry);
 }
 
-/** A terminal view of common Markdown, with display cells mapped back to the untouched source. */
-export function layoutMarkdown(source: string, width: number): readonly MarkdownLine[] {
+const RULE_TAIL = ' Copy ─';
+/** Narrowest width that still carries a `Copy` button. */
+const MIN_COPY_WIDTH = 10;
+
+/**
+ * A block's full-width top rule: `── label ───── Copy ─`. A label that does not fit is dropped before `Copy` is; below `MIN_COPY_WIDTH`, or without
+ * `payload` (the text `Copy` copies), the rule carries the label alone, clipped.
+ */
+function ruleRow(label: string, width: number, payload: string | undefined, start: number, end: number, decoration = false): MarkdownLine {
+  const tail = stringWidth(RULE_TAIL), head = 3 + stringWidth(label) + 1;
+  if (payload !== undefined && width >= MIN_COPY_WIDTH) {
+    const labelled = head + 1 + tail <= width;
+    const left = labelled ? '── ' + label + ' ' + '─'.repeat(width - head - tail) : '─'.repeat(width - tail);
+    const startCol = stringWidth(left);
+    return {text: left + RULE_TAIL, pieces: [{text: left, muted: true}, {text: RULE_TAIL.slice(0, -1), button: true}, {text: '─', muted: true}],
+      cells: labelled ? [{column: 0, width: head, start, end}] : [], start, end: decoration ? start : end, softWrap: false, ...(decoration ? {} : {sourceBlock: {start, end}}),
+      copy: {startCol, endCol: startCol + tail - 1, text: payload, label}, ...(decoration ? {cells: [], noSelect: true} : {})};
+  }
+  let left = '', used = 0;
+  for (const {segment} of graphemes.segment('── ' + label)) {
+    const size = glyphWidth(segment);
+    if (used + size > width) break;
+    left += segment; used += size;
+  }
+  const gap = left && used < width ? ' ' : '';
+  const display = left + gap + '─'.repeat(width - used - gap.length);
+  return {text: display, pieces: [{text: display, muted: true}], cells: left ? [{column: 0, width: used, start, end}] : [],
+    start, end, softWrap: false, sourceBlock: {start, end}};
+}
+
+/** A display-math block starting at `input[index]` (`$$ … $$` or `\[ … \]`, one line or several): its LaTeX and last line; 'open' while the end is not written yet. */
+function mathBlockAt(input: readonly TableInputLine[], index: number): {readonly last: number; readonly latex: string} | 'open' | undefined {
+  const first = input[index]!.raw.trim();
+  for (const [open, close] of [['$$', '$$'], ['\\[', '\\]']] as const) {
+    if (!first.startsWith(open)) continue;
+    const rest = first.slice(open.length), at = rest.indexOf(close);
+    if (at >= 0) return rest.slice(at + close.length).trim() ? undefined : {last: index, latex: rest.slice(0, at).trim()};
+    const lines = [rest];
+    for (let next = index + 1; next < input.length && next < index + 80; next++) {
+      const text = input[next]!.raw.trim();
+      if (!text) return next === input.length - 1 ? 'open' : undefined;
+      const end = text.indexOf(close);
+      if (end >= 0) return text.slice(end + close.length).trim() ? undefined : {last: next, latex: [...lines, text.slice(0, end)].join('\n').trim()};
+      lines.push(text);
+    }
+    return index + 80 > input.length ? 'open' : undefined;
+  }
+  return undefined;
+}
+
+/** The line of the fence that closes the one at `input[index]` (undefined while unclosed). */
+function fenceClose(input: readonly TableInputLine[], index: number, marker: string, length: number): number | undefined {
+  for (let next = index + 1; next < input.length; next++) {
+    const close = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(safeText(input[next]!.raw));
+    if (close && close[1]![0] === marker && close[1]!.length >= length && !close[2]!.trim()) return next;
+  }
+  return undefined;
+}
+
+/** A terminal view of common Markdown, with display cells mapped back to the untouched source. `copy` adds the `Copy` button to the top rule of code, tables, math and mermaid blocks. */
+export function layoutMarkdown(source: string, width: number, copy = false): readonly MarkdownLine[] {
   width = Math.max(1, width);
-  const cached = findMarkdownPrefix(source, width);
+  const cached = findMarkdownPrefix(source, width, copy);
   if (cached && cached.source === source) return cached.rows;
 
   const blocks: CachedBlock[] = [];
@@ -252,7 +324,7 @@ export function layoutMarkdown(source: string, width: number): readonly Markdown
     let keep = cached.blocks.length - 1;
     while (keep > 0) {
       const prev = cached.blocks[keep - 1]!;
-      if (prev.isTable || prev.raw.includes('|')) keep--;
+      if (prev.open || prev.isTable || prev.raw.includes('|')) keep--;
       else break;
     }
     if (keep > 0) {
@@ -267,6 +339,7 @@ export function layoutMarkdown(source: string, width: number): readonly Markdown
     }
   }
 
+  let pending = false; // an opener whose end is not written yet: it and everything after it stay open
   const input: TableInputLine[] = [];
   const tail = offset > 0 ? source.slice(offset) : source;
   for (const raw of tail.split('\n')) {input.push({raw, offset}); offset += raw.length + 1;}
@@ -277,9 +350,24 @@ export function layoutMarkdown(source: string, width: number): readonly Markdown
         wrapPieces(source, inline(safeText(text), start, bold ? {bold: true} : {}), cellWidth, start, start + text.length));
       if (table) {
         const lastTableLine = input[lineIndex + table.consumed - 1]!;
-        blocks.push({offset, endOffset: lastTableLine.offset + lastTableLine.raw.length, raw, fenceAfter: undefined, isTable: true, rows: table.rows});
-        for (const row of table.rows) rows.push(row);
+        const endOffset = lastTableLine.offset + lastTableLine.raw.length;
+        const tableRows = copy && width >= MIN_COPY_WIDTH ? [ruleRow('table', width, source.slice(offset, endOffset), offset, endOffset, true), ...table.rows] : table.rows;
+        blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: true, open: pending, rows: tableRows});
+        for (const row of tableRows) rows.push(row);
         lineIndex += table.consumed - 1;
+        continue;
+      }
+      const math = pending ? undefined : mathBlockAt(input, lineIndex);
+      if (math === 'open') pending = true;
+      else if (math) {
+        const last = input[math.last]!, endOffset = last.offset + last.raw.length;
+        const body = (latexToUnicode(math.latex) || math.latex).split('\n').filter(line => line.trim());
+        const blockRows: MarkdownLine[] = [ruleRow('math', width, copy && math.latex ? math.latex : undefined, offset, endOffset)];
+        for (const line of body) blockRows.push(...wrapPieces(source, [{text: line, code: true, start: offset, end: endOffset}], width, offset, endOffset));
+        blockRows.push({text: '─'.repeat(width), pieces: [{text: '─'.repeat(width), muted: true}], cells: [], start: endOffset, end: endOffset, softWrap: false, noSelect: true});
+        blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: false, open: false, rows: blockRows});
+        for (const row of blockRows) rows.push(row);
+        lineIndex = math.last;
         continue;
       }
     }
@@ -288,20 +376,32 @@ export function layoutMarkdown(source: string, width: number): readonly Markdown
     let pieces: Piece[];
     if (marker && (!fence || (marker[1]![0] === fence.marker && marker[1]!.length >= fence.length && !marker[2]!.trim()))) {
       const closing = Boolean(fence);
-      fence = closing ? undefined : {marker: marker[1]![0]!, length: marker[1]!.length};
-      // Keep the fence on one full-width row, even when its language label is long.
-      let label = '', used = 0;
-      if (!closing) for (const {segment} of graphemes.segment('── ' + (marker[2]!.trim() || 'code'))) {
-        const size = glyphWidth(segment);
-        if (used + size > width) break;
-        label += segment; used += size;
+      const lang = marker[2]!.trim(), closeAt = closing ? undefined : fenceClose(input, lineIndex, marker[1]![0]!, marker[1]!.length);
+      if (!closing && closeAt !== undefined && /^mermaid$/i.test(lang.split(/\s/)[0]!)) {
+        // A closed mermaid fence becomes a diagram when it renders; otherwise it stays a code block below. Its rows map to the whole block.
+        const last = input[closeAt]!, endOffset = last.offset + last.raw.length;
+        const code = closeAt > lineIndex + 1 ? source.slice(input[lineIndex + 1]!.offset, input[closeAt - 1]!.offset + input[closeAt - 1]!.raw.length) : '';
+        const diagram = renderMermaid(code, width);
+        if (diagram) {
+          const cell = (line: string): SourceCell[] => [{column: 0, width: stringWidth(line), start: offset, end: endOffset}];
+          const blockRows: MarkdownLine[] = [ruleRow('mermaid', width, copy ? code : undefined, offset, endOffset),
+            ...diagram.map((line): MarkdownLine => ({text: line, pieces: [{text: line}], cells: cell(line), start: offset, end: endOffset, softWrap: false, sourceBlock: {start: offset, end: endOffset}})),
+            {text: '─'.repeat(width), pieces: [{text: '─'.repeat(width), muted: true}], cells: [], start: endOffset, end: endOffset, softWrap: false, noSelect: true}];
+          blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: false, open: pending, rows: blockRows});
+          for (const row of blockRows) rows.push(row);
+          lineIndex = closeAt;
+          continue;
+        }
       }
-      const gap = label && used < width ? ' ' : '';
-      const display = label + gap + '─'.repeat(width - used - gap.length);
-      const fenceRow: MarkdownLine = {text: display, pieces: [{text: display, muted: true}],
-        cells: label ? [{column: 0, width: used, start: offset, end: offset + raw.length}] : [],
-        start: offset, end: offset + raw.length, softWrap: false, sourceBlock: {start: offset, end: offset + raw.length}};
-      blocks.push({offset, endOffset: offset + raw.length, raw, fenceAfter: fence, isTable: false, rows: [fenceRow]});
+      fence = closing ? undefined : {marker: marker[1]![0]!, length: marker[1]!.length};
+      let fenceRow: MarkdownLine;
+      if (closing) fenceRow = {text: '─'.repeat(width), pieces: [{text: '─'.repeat(width), muted: true}], cells: [], start: offset, end: offset + raw.length, softWrap: false, sourceBlock: {start: offset, end: offset + raw.length}};
+      else {
+        // The opening rule stays on one full row, even when its language label is long; `Copy` appears once the fence is closed and holds code.
+        const code = closeAt !== undefined && closeAt > lineIndex + 1 ? source.slice(input[lineIndex + 1]!.offset, input[closeAt - 1]!.offset + input[closeAt - 1]!.raw.length) : '';
+        fenceRow = ruleRow(lang || 'code', width, copy && code.trim() ? code : undefined, offset, offset + raw.length);
+      }
+      blocks.push({offset, endOffset: offset + raw.length, raw, fenceAfter: fence, isTable: false, open: Boolean(fence) || pending, rows: [fenceRow]});
       rows.push(fenceRow);
       continue;
     } else if (fence || (/^ {4}|^\t/.test(text) && !/^\s*(?:[-+*]|\d+[.)])\s+/.test(text))) {
@@ -324,9 +424,9 @@ export function layoutMarkdown(source: string, width: number): readonly Markdown
       if (!pieces.length && raw.length) pieces = [{text, start: offset, end: offset + raw.length}];
     }
     const lineRows = wrapPieces(source, pieces, width, offset, offset + raw.length);
-    blocks.push({offset, endOffset: offset + raw.length, raw, fenceAfter: fence, isTable: false, rows: lineRows});
+    blocks.push({offset, endOffset: offset + raw.length, raw, fenceAfter: fence, isTable: false, open: Boolean(fence) || pending, rows: lineRows});
     for (const row of lineRows) rows.push(row);
   }
-  rememberMarkdown({source, width, blocks, rows});
+  rememberMarkdown({source, width, copy, blocks, rows});
   return rows;
 }
