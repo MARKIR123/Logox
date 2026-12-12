@@ -297,6 +297,8 @@ test('tool-call batching rule lives once in SHARED_EXECUTION_RULES and Shell cov
   assert.doesNotMatch(otherLayers, /Batch tool calls in the same response|one call per question/);
 
   assert.ok(SHELL_DESCRIPTION.includes('Chain dependent steps so failure stops the rest (`a && b` in sh, `a; if ($?) { b }` in PowerShell 5.1)'));
+  assert.match(SHELL_DESCRIPTION, /PowerShell has no Bash heredocs.*scratchpad and run the file/);
+  assert.match(SHELL_DESCRIPTION, /Select-Object -First.*`head`.*kill the producer.*nonzero exit.*capped and offloaded/);
   assert.doesNotMatch(SHELL_DESCRIPTION, /Batch tool calls in the same response|independent commands|one call per question/);
 });
 
