@@ -354,3 +354,47 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
     input.destroy(); output.destroy(); applyUiSettings(previous);
   }
 });
+
+test('the perch stays on the hairline over a docked command menu and leaves it intact', async () => {
+  const previous = uiSettings();
+  applyUiSettings({theater: 'always', theaterGraphics: 'halfblock', startPage: false});
+  const store = new RuntimeStore(), sessionId = 'theater-menu';
+  store.system({id: 'welcome', sessionId, ownerId: 'logox', text: 'Welcome to Logox', time: Date.now(), presentation: 'welcome'});
+  const input = new Input(), output = new TerminalScreen();
+  output.columns = 126; output.rows = 36;
+  let app: ReturnType<typeof renderTerminal> | undefined;
+  const screen = () => output.lines.join('\n');
+  const spriteRows = () => output.lines.flatMap((line, row) => /[▀▄]/.test(line) ? [row] : []);
+  const hairline = () => output.lines.findIndex(line => /^─{20}/.test(line));
+  const send = async (value: string) => {
+    await act(async () => {input.write(value); await app!.waitUntilRenderFlush();});
+    await app!.waitUntilRenderFlush();
+  };
+  try {
+    await act(async () => {app = renderTerminal(<App stage store={store} sessionId={sessionId}
+      getStatus={ownerId => ({ownerId, name: ownerId, state: 'idle'})}
+      onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+      {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
+    await app!.waitUntilRenderFlush();
+    await waitFor(screen, text => text.includes('Welcome to Logox') && spriteRows().length > 0, {label: 'the idle perch'});
+    const border = hairline(), closed = [...output.lines];
+    assert.ok(border > 0 && spriteRows().at(-1) === border, 'critters stand on the hairline');
+    await send('/');
+    await waitFor(screen, text => text.includes('Commands · ') && text.includes('/help'), {label: 'the command menu docks above the composer'});
+    await waitFor(spriteRows, rows => rows.at(-1) === border, {label: 'the perch stays on the hairline over the menu'});
+    const menuRow = output.lines.findIndex(line => line.includes('Commands · '));
+    assert.ok(menuRow > 0 && spriteRows().some(row => row > menuRow && row < border), 'the critters cover docked menu rows');
+    assert.ok(output.lines[menuRow + 1]!.includes('/help'), 'the menu keeps its own rows');
+    await send('mo');
+    await waitFor(screen, text => !text.includes('/help') && text.includes('/model'), {label: 'the menu shrinks while typing'});
+    await waitFor(spriteRows, rows => rows.at(-1) === border, {label: 'the perch stays put as the menu shrinks'});
+    await send('\x7f\x7f\x7f');
+    await waitFor(screen, text => !text.includes('Commands · '), {label: 'the menu closes'});
+    await waitFor(spriteRows, rows => rows.at(-1) === border, {label: 'the perch on the hairline again'});
+    const bare = (line: string | undefined) => (line ?? '').replace(/[▀▄█]/g, ' ').trimEnd();
+    output.lines.forEach((line, row) => assert.equal(bare(line), bare(closed[row]), `row ${row} shows no menu residue`));
+  } finally {
+    if (app) await act(async () => app!.unmount());
+    input.destroy(); output.destroy(); applyUiSettings(previous);
+  }
+});

@@ -152,11 +152,14 @@ export function theaterVisible(setting: 'auto' | 'always' | 'off', active: boole
   return setting === 'always' || setting === 'auto' && (active || idleSince !== undefined && now - idleSince < THEATER_IDLE_MS);
 }
 
+/**
+ * The critters always stand on the composer's hairline (`composerBorder`), whatever Ink docks between it and the timeline (menu,
+ * pending list, activity strip): they may cover docked rows, and the plane restores those from what Ink drew.
+ */
 export function perchLayout(roster: readonly StageActor[], geometry: StageGeometry, screenRows: number,
-  timelineHeight: number, composerBorder: number | undefined): {readonly x: number; readonly y: number; readonly right: number} | undefined {
-  // Menus, pending input, and other docks can separate the timeline from the hairline.
+  composerBorder: number | undefined): {readonly x: number; readonly y: number; readonly right: number} | undefined {
   const rowsAboveBorder = stageEdge(geometry) - (geometry.composerLedge ? 1 : 0);
-  if (screenRows < 30 || composerBorder !== timelineHeight || timelineHeight < rowsAboveBorder || !roster.length) return undefined;
+  if (screenRows < 30 || composerBorder === undefined || composerBorder < rowsAboveBorder || !roster.length) return undefined;
   const {placed, hidden} = slots(roster, geometry);
   if (hidden) return undefined;
   return {x: Math.min(...Object.values(placed)), y: composerBorder - rowsAboveBorder, right: geometry.cols - PERCH_MARGIN};

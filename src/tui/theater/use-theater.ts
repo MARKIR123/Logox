@@ -116,12 +116,14 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
       spriteCells: art => footprints.get(art) ?? {cols: 0, rows: 0}};
   }, [arts, cols, full, rows, mode, cell, pixelScale]);
   const perchArea = available && !full && !covered && theaterVisible(setting, active, idleSince, now)
-    ? perchLayout(renderFacts.roster, baseGeometry, screenRows, timelineHeight, composerBorder) : undefined;
+    ? perchLayout(renderFacts.roster, baseGeometry, screenRows, composerBorder) : undefined;
+  // The hairline the critters stand on: the timeline's last row, or lower when a menu or list is docked above the composer.
+  const ledge = composerBorder ?? timelineHeight;
   const top = rows ? 0 : perchArea?.y;
   const visible = top !== undefined;
   const background = palette.surface;
-  const geometry = useMemo<StageGeometry>(() => full ? baseGeometry : {...baseGeometry, rows: timelineHeight + 2},
-    [full, baseGeometry, timelineHeight]);
+  const geometry = useMemo<StageGeometry>(() => full ? baseGeometry : {...baseGeometry, rows: ledge + 2},
+    [full, baseGeometry, ledge]);
   const bounds = {cols, edge: stageEdge(geometry)};
   const natural = useMemo(() => {
     const {placed} = slots(renderFacts.roster, geometry);
@@ -295,7 +297,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const graphics = sixel ? critterSixels(ready, geometry, arts, background) : undefined;
     return {lines: renderStage(ready, geometry, stagePalette(background), undefined, graphics?.placeIcon), sprites: graphics?.sprites ?? [], busy};
   }} : undefined;
-  const perch: PlanePerch | undefined = perchArea ? {frameMs: CRITTER_TICK_MS, rule: {y: timelineHeight, color: ruleColor}, animate(wall, motion, backgroundAt) {
+  const perch: PlanePerch | undefined = perchArea ? {frameMs: CRITTER_TICK_MS, rule: {y: ledge, color: ruleColor}, animate(wall, motion, backgroundAt) {
     const {ready, busy} = animateFrame(wall, motion);
     const graphics = sixel ? critterSixels(ready, geometry, arts, background) : undefined;
     return {cells: renderPerch(ready, geometry, 0, backgroundAt, undefined, graphics?.placeIcon), sprites: graphics?.sprites ?? [], busy};
@@ -359,7 +361,8 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
         const id = hitActor(last.frame, geometry, x, row);
         const actor = last.frame.actors.find(actor => actor.id === id);
         if (actor) return {kind: 'actor', id: actor.id};
-        if (!full && row === timelineHeight) return undefined;
+        // Below the timeline only a critter itself answers: the docked menu or list keeps every other cell.
+        if (!full && row >= timelineHeight) return undefined;
         if (perchArea && row >= top && last.frame.actors.length) {
           const cast = last.frame.actors.map(boxOf);
           const left = Math.min(...cast.map(box => box.x));
@@ -367,7 +370,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
           return x >= left && x < right ? {kind: 'stage'} : undefined;
         }
       }
-      if (full || perchArea && row < timelineHeight && row >= top && x >= perchArea.x && x < perchArea.right) return {kind: 'stage'};
+      if (full || perchArea && row < ledge && row < timelineHeight && row >= top && x >= perchArea.x && x < perchArea.right) return {kind: 'stage'};
       return undefined;
     }};
 }

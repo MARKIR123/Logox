@@ -129,7 +129,10 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       }
       return;
     }
-    for (const listener of mouseListeners.current) listener(event);
+    // A critter standing over a docked menu or list takes the pointer: the cells under it see the pointer leave, and no click reaches them.
+    const underCritter = theater.hit(event.x, event.y)?.kind === 'actor';
+    if (!underCritter) for (const listener of mouseListeners.current) listener(event);
+    else if (event.action === 'move' || event.action === 'drag') for (const listener of mouseListeners.current) listener({...event, x: -1, y: -1});
     if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; scrollerDragRef.current = null; return;}
     // Active scroller thumb/track drag captures pointer until release, even outside the scroller columns.
     if (scrollerDragRef.current) {

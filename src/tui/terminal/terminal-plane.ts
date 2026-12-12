@@ -10,6 +10,7 @@ import {subscribeTerminalFocus, terminalFocus} from './focus.js';
 import {rowSelectionBounds, type Row, type SelectionRange} from '../timeline/viewport.js';
 import {displayWidth as stringWidth, formatClock, segmenter as graphemes} from './text.js';
 import {IMAGE_DEBUG, debugLog, imageGraphics, type EncodeSpec} from './image-graphics.js';
+import {InkShadow} from './ink-shadow.js';
 
 /** A picture drawn as Sixel pixels over cells: `x`, `y` are screen cells, `id` names the picture, `spec` what to encode. */
 export interface Placed {readonly id: string; readonly x: number; readonly y: number; readonly cols: number; readonly rows: number; readonly spec: EncodeSpec}
@@ -227,6 +228,8 @@ export class TerminalPlane {
   private perchPendingEncode = false;
   private lastStreamAt = -Infinity;
   private perchInkDirty = false;
+  /** What Ink last drew: the cells under a critter on rows the plane does not own (menu, pending list) come back from here. */
+  private readonly ink = new InkShadow();
   /** Hover fades of the controls floating over the timeline (`SceneRow.glow`): the eased level per id, and whether any still moves. */
   private glows = new Map<string, GlowState>();
   private glowBusy = false;
@@ -287,6 +290,7 @@ export class TerminalPlane {
   afterInkWrite(text: string): void {
     if (text.includes('\x1b[?1049l')) {this.active = false; this.cancel(); return;}
     if (text.includes('\x1b[?1049h')) {this.active = true; this.invalidate();}
+    this.ink.write(text);
     if (!this.active || this.closed) return;
     if (text.includes('\x1b[2J') || text.includes('\x1b[1;1H\x1b[J') || text.includes('\x1b[H\x1b[J')) this.invalidate();
     const band = this.frame?.band;
@@ -405,8 +409,10 @@ export class TerminalPlane {
       const band = side ? undefined : this.previous?.band;
       const rule = this.previous?.perch?.rule;
       const prevSpan = this.previous?.scroller ? Math.max(this.previous.width, this.previous.scroller.x + this.previous.scroller.width) : this.previous?.width ?? 0;
-      const restore = rule && (this.perchSprites.some(spot => rule.y >= spot.y && rule.y < spot.y + spot.rows) ||
-        [...this.perchCells.values()].some(cell => cell.y === rule.y)) ? paintPerchRule(rule, prevSpan, fillBg) : '';
+      const below = this.frame.height;
+      const inkRows = new Set([...this.perchSprites.flatMap(spriteRows), ...[...this.perchCells.values()].map(cell => cell.y)].filter(y => y >= below));
+      const restore = [...inkRows].sort((a, b) => a - b).map(y => rule && y === rule.y ? paintPerchRule(rule, prevSpan, fillBg)
+        : this.ink.has(y) ? this.ink.paintRow(y, side?.x ?? prevSpan, reset, clearBg) : '').join('');
       this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + restore + reset + '\x1b8\x1b[?2026l');
     }
     this.invalidate();
@@ -569,7 +575,7 @@ export class TerminalPlane {
     const perchBackgrounds = new Map<number, Array<{end: number; bg: string | undefined}>>();
     const backgroundAt = (x: number, y: number): string | undefined => {
       const row = this.displayedRows[y] as SceneRow | undefined;
-      if (!row) return fillBg;
+      if (!row) return y >= frame.height ? this.ink.bgAt(x, y) ?? fillBg : fillBg;
       let runs = perchBackgrounds.get(y);
       if (!runs) {
         let end = Math.max(0, row.gutterCols);
@@ -785,10 +791,17 @@ export class TerminalPlane {
     this.shown = kept;
     this.bandBusy = perchBusy;
     if (band) this.paintBand(band, frame.motion !== false, chunks);
+    // Rows below the timeline belong to Ink (docked menu, pending list, the hairline): a critter that leaves them restores the cells
+    // Ink drew there, and the hairline keeps its current colour.
     const rule = frame.perch?.rule ?? previous?.perch?.rule;
-    if (rule && rule.y === frame.height && forced.has(rule.y)) {
-      chunks.push(paintPerchRule(rule, paneSpan, fillBg));
-      repainted.add(rule.y);
+    if (frame.perch || previous?.perch) {
+      const inkSpan = side?.x ?? paneSpan;
+      for (const y of [...forced].filter(row => row >= frame.height && !(band && row >= band.y && row < band.y + band.height)).sort((a, b) => a - b)) {
+        if (rule && y === rule.y) chunks.push(paintPerchRule(rule, paneSpan, fillBg));
+        else if (this.ink.has(y)) chunks.push(this.ink.paintRow(y, inkSpan, reset, clearBg));
+        else continue;
+        repainted.add(y);
+      }
     }
     for (const [key, cell] of perchCells) {
       if (repainted.has(cell.y) || !sameCell(this.perchCells.get(key), cell)) {

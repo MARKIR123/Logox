@@ -120,16 +120,18 @@ test('Sixel sizes follow cell height and hit testing uses the rounded screen foo
 test('the perch is right aligned, follows the composer hairline, and fits inside the timeline', () => {
   const perch: StageGeometry = {...geometry, size: 'perch', rows: 9, spriteCells: () => ({cols: 9, rows: 7})};
   assert.deepEqual(slots(roster, perch).placed, {aletheia: 56, techne: 67, logox: 78, kalon: 89});
-  const first = perchLayout(roster, perch, 36, 30, 30)!;
-  const multiline = perchLayout(roster, perch, 36, 27, 27)!;
+  const first = perchLayout(roster, perch, 36, 30)!;
+  const multiline = perchLayout(roster, perch, 36, 27)!;
   assert.deepEqual(first, {x: 56, y: 22, right: 98});
   assert.deepEqual(multiline, {...first, y: first.y - 3});
   assert.equal(multiline.y + stageEdge(perch), 27);
   assert.equal(multiline.y + spriteTop(perch, 'logox') + perch.spriteCells('logox').rows, 27, 'feet touch the top of the hairline');
-  assert.equal(perchLayout(roster, {...perch, cols: 74}, 36, 27, 27)?.right, 72, 'docked sidebar changes the right edge');
-  assert.equal(perchLayout(roster, perch, 29, 23, 23), undefined);
-  assert.equal(perchLayout(roster, {...perch, cols: 43}, 36, 30, 30), undefined);
-  assert.equal(perchLayout(roster, perch, 36, 25, 30), undefined, 'an open menu separates the timeline and composer');
+  assert.equal(perchLayout(roster, {...perch, cols: 74}, 36, 27)?.right, 72, 'docked sidebar changes the right edge');
+  assert.equal(perchLayout(roster, perch, 29, 23), undefined);
+  assert.equal(perchLayout(roster, {...perch, cols: 43}, 36, 30), undefined);
+  assert.deepEqual(perchLayout(roster, perch, 36, 30), first, 'a docked menu (shorter timeline) leaves the critters on the hairline');
+  assert.equal(perchLayout(roster, perch, 36, undefined), undefined, 'no visible hairline, no perch');
+  assert.equal(perchLayout(roster, perch, 36, perch.rows - 3), undefined, 'a hairline too near the top has no room above it');
 });
 
 test('card handoffs and completion leave the cast in the same slots', () => {

@@ -17,6 +17,7 @@ import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
 import {TerminalPlane, type PlaneBand, type SideSegment} from '../src/tui/terminal/terminal-plane.js';
 import {decodeSixel} from './sixel-decode.js';
 import {waitFor} from './wait-for.js';
+import {TerminalScreen} from './terminal-screen.js';
 
 const colors = {stage: '#202020', floor: '#303030', light: '#454545', bubble: '#cccccc', text: '#aaaaaa'};
 after(() => imageGraphics.dispose());
@@ -613,6 +614,73 @@ test('a timeline update, scroll and Ink write repaint the transparent perch in t
     plane.flush();
     assert.match(plain(writes.join('')), /\x1b\[5;1H\x1b\[2Ksix/);
     assert.doesNotMatch(writes.join(''), /\x1bP/);
+  } finally {
+    plane.dispose();
+    imageGraphics.configure({protocol: 'halfblock'});
+  }
+});
+
+const inkMenu = '\x1b[1;1H\x1b[J\x1b[7;1H\x1b[48;2;10;20;30m MENU ITEM ONE \x1b[0m\x1b[8;1H> menu item two\x1b[9;1H> menu item three\x1b[10;1H\x1b[38;2;1;2;3m────────────────\x1b[0m';
+
+test('a half-block critter over docked Ink rows restores the cells it leaves', () => {
+  const screen = new TerminalScreen();
+  screen.columns = 40; screen.rows = 12;
+  const plane = new TerminalPlane(text => {screen.write(text);});
+  const rule = {y: 9, color: () => '#010203'};
+  const cell = (x: number, y: number) => ({x, y, text: '▀', color: '#ff0000', bg: '#00ff00'});
+  const menu = 6;
+  const show = (cells: ReturnType<typeof cell>[]) => {
+    plane.present({...base, width: 40, height: 6, perch: {rule, animate: () => ({cells, sprites: [], busy: false})}});
+    plane.flush();
+  };
+  try {
+    const ink = (text: string) => {plane.afterInkWrite(text); screen.write(text);};
+    ink('\x1b[?1049h');
+    ink(inkMenu);
+    show([cell(3, menu), cell(4, menu), cell(4, menu + 1)]);
+    assert.equal(screen.lines[menu]![3], '▀', 'the critter stands over the menu row');
+    show([cell(20, menu), cell(21, menu + 1)]);
+    assert.equal(screen.lines[menu], ' MENU ITEM ONE      ▀', 'the vacated menu cells come back as Ink drew them');
+    assert.equal(screen.lines[menu + 1]!.slice(0, 15), '> menu item two');
+    assert.equal(screen.lines[menu + 1]![21], '▀');
+    assert.equal(screen.backgroundColors[menu]![3], '#0a141e', 'with the background Ink painted');
+    show([]);
+    assert.equal(screen.lines[menu], ' MENU ITEM ONE');
+    assert.equal(screen.lines[menu + 1], '> menu item two');
+    assert.equal(screen.lines[9]?.[0], '─', 'the hairline stays');
+    // Ink rewrites a row (the menu shrinks): the next restore uses the new content.
+    ink('\x1b[8;1H\x1b[2K\x1b[9;1H\x1b[2Kshort');
+    show([cell(2, menu + 1)]);
+    show([]);
+    assert.equal(screen.lines[menu + 1], '');
+    assert.equal(screen.lines[menu + 2], 'short');
+  } finally {plane.dispose();}
+});
+
+test('a Sixel critter leaving docked Ink rows rewrites them before it is drawn again', async () => {
+  const writes: string[] = [];
+  const plane = new TerminalPlane(text => writes.push(text));
+  const sprite = {width: 2, height: 10, pixels: Array<string>(20).fill('#ff0000')};
+  const raster = {size: 'perch' as const, cell: {width: 10, height: 20}, pixelScale: 3, composerLedge: true as const};
+  const border = 9, catalogue = {};
+  const bounds = {...geometry, ...raster, rows: border + 2, spriteCells: () => critterFootprint(sprite, raster)};
+  const show = (x: number) => {
+    plane.present({...base, width: 40, height: 6, perch: {rule: {y: border, color: () => colors.light}, animate: () => ({cells: [], busy: false,
+      sprites: critterSixels(stage({...actor, x, sprite}), bounds, catalogue, colors.stage).sprites})}});
+    plane.flush();
+  };
+  imageGraphics.configure({protocol: 'sixel', cell: raster.cell});
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    plane.afterInkWrite(inkMenu);
+    show(2);
+    await waitFor(() => writes.some(chunk => chunk.includes('\x1bP')), Boolean, {label: 'perch over the menu'});
+    writes.length = 0;
+    show(12);
+    const moved = plain(writes.join(''));
+    const row = '\x1b[9;1H> menu item three';
+    assert.ok(moved.includes(row), 'a docked row the sprite left is rewritten from Ink\'s own cells');
+    assert.ok(moved.indexOf(row) < moved.indexOf('\x1bP'));
   } finally {
     plane.dispose();
     imageGraphics.configure({protocol: 'halfblock'});
