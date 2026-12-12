@@ -27,7 +27,7 @@ function fakeJobs(initial: ShellJobView[]) {
 
 test('the jobs pill docks first, shows the count and the oldest run time, compacts, and is hit-testable', () => {
   const roles = {kalon: {name: 'Kalon', color: '#e8a8dc'}};
-  const activities = [{activityId: 'a1', ownerId: 'kalon', status: 'running', sessionId: 's'}];
+  const activities = [{activityId: 'a1', ownerId: 'kalon', status: 'waiting_input', sessionId: 's'}];
   const pills = computeActivePills(activities as any, 's', roles as any, 0, 100, ['kalon'], {jobs: {count: 2, oldestMs: 12 * 60_000 + 5000}});
   assert.deepEqual(pills.map(pill => pill.ownerId), [JOBS_PILL_ID, 'kalon']);
   assert.equal(pills[0]!.name, '2 jobs 12m');

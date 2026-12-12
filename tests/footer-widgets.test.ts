@@ -238,23 +238,18 @@ test('notification line shows exactly one thing: notice over hover over hints, a
 const actor = (id: string, status: string, activityId = id + '-1') => ({sessionId: 's', activityId, ownerId: id, kind: 'actor', status});
 const roles = {kalon: {symbol: '✦', name: 'Kalon', title: '', color: '#e8a8dc'}, techne: {symbol: '◇', name: 'Techne', title: '', color: '#e5b567'}, aletheia: {symbol: '◎', name: 'Aletheia', title: '', color: '#7fc8a9'}};
 
-test('pills show live activity states with their own glyphs and vanish when idle', () => {
-  const states = [['running', undefined], ['queued', '◷'], ['waiting_input', '?']] as const;
-  for (const [state, glyph] of states) {
-    const [pill] = computeActivePills([actor('kalon', state)], 's', roles, 0, 100, ['kalon']);
-    assert.ok(pill, state);
-    if (glyph) assert.equal(pill.icon, glyph);
-    else assert.ok(!Object.values(PILL_GLYPHS).includes(pill.icon), 'running animates');
-  }
+test('marks show only states the person can act on, with their own glyphs', () => {
+  for (const state of ['running', 'queued'] as const) assert.deepEqual(computeActivePills([actor('kalon', state)], 's', roles, 0, 100, ['kalon']), [], state);
+  assert.equal(computeActivePills([actor('kalon', 'waiting_input')], 's', roles, 0, 100, ['kalon'])[0]!.icon, PILL_GLYPHS.question);
   const [approval] = computeActivePills([actor('kalon', 'waiting_input')], 's', roles, 0, 100, [], {asking: new Map([['kalon', 'permission']])});
   assert.equal(approval!.icon, '!');
   assert.equal(approval!.state, 'approval');
   assert.deepEqual(computeActivePills([actor('kalon', 'completed'), actor('techne', 'cancelled')], 's', roles, 0, 100), []);
   assert.deepEqual(computeActivePills([actor('techne', 'paused')], 's', roles, 0, 100), []);
-  const [working] = computeActivePills([actor('techne', 'paused'), actor('techne', 'queued', 'actual-work')], 's', roles, 0, 100);
-  assert.equal(working?.id, 'actual-work');
-  assert.deepEqual(computeActivePills([{...actor('kalon', 'running'), kind: 'anamnesis'}], 's', roles, 0, 100), []);
-  assert.deepEqual(computeActivePills([actor('logox', 'running')], 's', roles, 0, 100), []);
+  const [asking] = computeActivePills([actor('techne', 'paused'), actor('techne', 'waiting_input', 'actual-work')], 's', roles, 0, 100);
+  assert.equal(asking?.id, 'actual-work');
+  assert.deepEqual(computeActivePills([{...actor('kalon', 'waiting_input'), kind: 'anamnesis'}], 's', roles, 0, 100), []);
+  assert.deepEqual(computeActivePills([actor('logox', 'waiting_input')], 's', roles, 0, 100), []);
 });
 
 test('a failed actor keeps a pill briefly and then disappears; the most urgent state wins per actor', () => {
@@ -269,14 +264,14 @@ test('a failed actor keeps a pill briefly and then disappears; the most urgent s
 });
 
 test('pill hit regions match the drawn layout, also when pills overflow', () => {
-  const activities = [actor('kalon', 'running'), actor('techne', 'queued'), actor('aletheia', 'waiting_input')];
+  const activities = [actor('kalon', 'waiting_input'), actor('techne', 'waiting_input'), actor('aletheia', 'waiting_input')];
   for (const width of [100, 60, 40, 30, 22, 14, 8]) {
     const pills = computeActivePills(activities, 's', roles, 0, width, ['kalon', 'techne', 'aletheia'], {maxWidth: Math.max(0, width - Math.min(width, 14))});
     let at = pills.length ? pills[0]!.startX : 0;
     pills.forEach((pill, index) => {
-      assert.equal(pill.startX, at, `start of ${pill.ownerId} at ${width}`);
+      assert.equal(pill.startX, at + (index > 0 ? 2 : 0), `start of ${pill.ownerId} at ${width}`);
       at = pill.endX;
-      assert.equal(pill.endX - pill.startX, 1 + pill.width + (index === pills.length - 1 ? 1 : 0));
+      assert.equal(pill.endX - pill.startX, pill.width);
     });
     if (pills.length) assert.equal(at, width, 'docked right at ' + width);
     assert.ok(pills.every(pill => pill.startX >= Math.min(width, 14) || width <= 14 && pills.length === 0 || pill.startX >= 0));

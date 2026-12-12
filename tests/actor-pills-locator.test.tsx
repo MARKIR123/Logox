@@ -65,7 +65,7 @@ test('double clicking active actor pill in footer jumps viewport anchor to actor
   }
   store.activities.create({
     sessionId: 's', activityId: 'act-kalon-1', ownerId: 'kalon', kind: 'actor',
-    title: 'Color review', status: 'running', stage: 'Reviewing', detail: ''
+    title: 'Color review', status: 'waiting_input', stage: 'Reviewing', detail: ''
   });
   store.message('s', 'kalon', 'assistant', 'Kalon review card text', {activityId: 'act-kalon-1'});
   for (let i = 0; i < 30; i++) {
@@ -127,7 +127,7 @@ test('actor pill single-click scrolls to card, double-click switches to actor in
   }
   store.activities.create({
     sessionId: 's', activityId: uuidKalon, ownerId: 'kalon', kind: 'actor',
-    title: 'Visual polish', status: 'running', stage: 'Styling', detail: ''
+    title: 'Visual polish', status: 'waiting_input', stage: 'Styling', detail: ''
   });
   store.message('s', 'kalon', 'assistant', 'KALON_CARD_BODY_TEXT', {activityId: uuidKalon});
   for (let i = 0; i < 30; i++) {

@@ -9,7 +9,6 @@ import {demoRoles, type DemoSceneState} from '../../demo/scene.js';
 import type {StatusbarId, StatusbarSnapshot} from '../../config/statusbar-preferences.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
-import {liveStatus, liveStatusLine, reconnectLabel} from '../timeline/live-status.js';
 import {statusbarText, usedPercent} from './statusbar.js';
 import {JOBS_PILL_ID, type ActivePillItem} from './actor-pills.js';
 import type {ShellJobView} from '../../app/shell-jobs.js';
@@ -83,10 +82,7 @@ export function footerNoteSegments({hoveredPill, activePills, jobs, snapshot, ge
     const own = snapshot.messages.filter(message => message.activityId === pill.id);
     const asked = pill.state === 'approval' ? snapshot.interactions.find(item => item.status === 'pending' && item.kind === 'permission' && item.ownerId === pill.ownerId) : undefined;
     const stage = pill.state === 'question' ? 'Awaiting your answer' : pill.state === 'approval' ? 'Awaiting approval' + (asked?.kind === 'permission' ? ' · ' + asked.tool : '')
-      : pill.state === 'queued' ? (activity?.stage.startsWith('Waiting on ') ? activity.stage : 'Queued')
-      : pill.state === 'failed' ? (activity?.detail.split('\n')[0]?.replace(/^Failure reason: /, '').trim() || 'Failed')
-      : activity?.phase === 'retry' ? reconnectLabel(activity.retry)
-      : liveStatusLine(liveStatus(own)) ?? activity?.stage ?? 'Working';
+      : activity?.detail.split('\n')[0]?.replace(/^Failure reason: /, '').trim() || 'Failed';
     const first = own.find(message => message.time !== undefined)?.time;
     const reading = getStatus?.(pill.ownerId), percent = reading ? usedPercent(reading) : undefined;
     return pillDetail({symbol: roles[pill.ownerId]?.symbol ?? '◈', name: roles[pill.ownerId]?.name ?? pill.ownerId, color: roles[pill.ownerId]?.color,

@@ -4,7 +4,6 @@ import {memo} from 'react';
 import {Box, Text} from 'ink';
 import {displayWidth as stringWidth} from '../terminal/text.js';
 import {palette} from '../appearance/theme.js';
-import {mixHex} from '../appearance/colors.js';
 import type {NoteSegment} from './notification-line.js';
 import {ActorPills, type ActivePillItem} from './actor-pills.js';
 import type {statusbarLayout} from './statusbar.js';

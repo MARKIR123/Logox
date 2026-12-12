@@ -123,8 +123,8 @@ test('controls, effort getters, permission modes and missing-role pills read the
     assert.equal(statusbarParts({ownerId: 'logox', name: 'Logox', state: 'ready', permission: mode!}, 80,
       [{id: 'permission', enabled: true}])[0]?.color, expected);
   }
-  const pill = computeActivePills([{sessionId: 's', status: 'running', ownerId: 'custom', activityId: 'a'}], 's')[0]!;
-  assert.equal(pill.bg, palette.actorPillBg); assert.equal(pill.fg, palette.actorPillFg);
+  const pill = computeActivePills([{sessionId: 's', status: 'waiting_input', ownerId: 'custom', activityId: 'a'}], 's')[0]!;
+  assert.equal(pill.fg, palette.warning);
   applyTheme({effortHigh: '#abcdef'}); assert.equal(effortStyles.high!.color, '#abcdef');
 }));
 
