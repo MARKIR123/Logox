@@ -19,7 +19,6 @@ export const synopsisFoldId = (id: string): string => id + '-synopsis';
 export const replyFoldId = (id: string): string => id + '-reply';
 export const goalFoldId = (id: string): string => id + '-goal';
 export const resultId = (id: string): string => id + '-result';
-export const reworkId = (id: string): string => id + '-rework';
 export const healedNoticeFoldId = (id: string): string => id + '-heal';
 export const outageGroupFoldId = (provider: string): string => 'outage-group-' + provider;
 export const toolGroupFoldId = (id: string): string => id + '-group';

@@ -465,7 +465,7 @@ export class ActorServices {
             planNote = AUTO_PLAN_NOTE;
           }
         }
-        // A continuation stays on the node of the work it continues while that node is in the open plan: one more attempt of the same card.
+        // A continuation stays on the node of the work it continues while that node is in the open plan.
         if (this.options.plans) for (const task of tasks) if (task.resumeTask && !task.node && !paused.has(task.resumeTask)) {
           const node = this.options.plans.nodeOfActivity(task.resumeTask);
           if (node) task.node = node;

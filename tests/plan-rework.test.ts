@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {actorCall, delegationFixture} from './delegation-fixture.js';
 import {projectDelegations} from '../src/runtime/delegations.js';
 import {PlanBoard} from '../src/store/plans.js';
-import {cardGroups} from '../src/runtime/card-groups.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {nodesReopenedNote} from '../src/tools/orchestration/ActorTool/prompt.js';
 import type {RuntimeStore} from '../src/runtime/store.js';
 
@@ -22,7 +22,7 @@ async function fixture(execute: Parameters<typeof delegationFixture>[0]) {
   return {...f, plans, async close() {await f.close(); await rm(project, {recursive: true, force: true, maxRetries: 50, retryDelay: 50});}};
 }
 
-test('a continuation of a failed task inherits the plan node and becomes the next attempt of the same card', async () => {
+test('a continuation of a failed task inherits the plan node and gets its own card', async () => {
   let failed = '', resumed = '';
   const f = await fixture(async (prompt, context, services) => {
     if (prompt === 'start') {
@@ -47,8 +47,9 @@ test('a continuation of a failed task inherits the plan node and becomes the nex
     resumed = attempts.find(activity => activity.resumeTaskId === failed)!.activityId;
     assert.equal(f.store.activities.get('s', resumed)?.planNode, '1', 'the continuation inherits the node');
     assert.deepEqual(f.plans.active()!.nodes.find(node => node.id === '1')!.links.map(link => link.activityId), [failed, resumed]);
-    const group = cardGroups(f.store.getSnapshot().activities).get(resumed)!;
-    assert.deepEqual([group.attempt, group.kind, group.latest], [2, 'resumed', true]);
+    const cards = buildStageRows(f.store.getSnapshot(), 's', 'logox', 120, {}, null).filter(row => row.action?.kind === 'actor_summary');
+    assert.deepEqual(cards.map(row => row.action!.foldId), [failed, resumed]);
+    assert.match(cards[1]!.text, / · resumed after error/);
   } finally {await f.close();}
 });
 
@@ -86,7 +87,8 @@ test('the Director dispatching on an accepted node reopens it (rework); a compan
     assert.equal(node.status, 'done', 'the new work finished, the node awaits acceptance again');
     const rework = f.store.getSnapshot().activities.find(activity => activity.taskTitle === 'Fix parser again')!;
     assert.equal(rework.planNode, '1');
-    const group = cardGroups(f.store.getSnapshot().activities).get(rework.activityId)!;
-    assert.deepEqual([group.attempt, group.kind, group.attempts[0]], [2, 'rework', first]);
+    const cards = buildStageRows(f.store.getSnapshot(), 's', 'logox', 120, {}, null).filter(row => row.action?.kind === 'actor_summary');
+    assert.deepEqual(cards.map(row => row.action!.foldId), [first, rework.activityId]);
+    assert.match(cards[1]!.text, /Fix parser again · rework/);
   } finally {await f.close();}
 });

@@ -97,7 +97,7 @@ for (const where of ['actor', 'director'] as const) {
       const text = lines(f.rows(view));
       const inActorCard = where === 'actor' && view === 'logox';
       if (inActorCard) {
-        assert.ok(text.some(line => /^\[Network\] 3 failed attempts · 6m 16s$/.test(line)), view + ': ' + text.join('\n'));
+        assert.ok(text.some(line => /^\[Network\] 3 failed requests · 6m 16s$/.test(line)), view + ': ' + text.join('\n'));
       } else {
         assert.ok(text.some(line => /^▮ \[Network\] Request failed · 6m 16s$/.test(line)), view + ': ' + text.join('\n'));
         assert.ok(text.some(line => /^⎿ Error · Connection failed after 3 retries/.test(line)), view + ': ' + text.join('\n'));

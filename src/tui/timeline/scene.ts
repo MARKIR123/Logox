@@ -977,7 +977,7 @@ export function appendActorCard(
     foldOnly?: boolean;
     /** The live subtitle after `task`: the model's own `⏵` line (clipped first on a narrow card), what is running now, and its live clock. */
     subtitle?: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined};
-    /** The attempt tag of a card that continues earlier work (`attempt 2 · resumed`), drawn muted after the title. */
+    /** Continuation label drawn after the title and live subtitle. */
     tag?: string;
     stop?: {readonly disabled: boolean; readonly focused: boolean; readonly hovered: boolean};
     activityId?: string;
@@ -1034,7 +1034,7 @@ export function appendActorCard(
     bright ? ownerClr : palette.fg,
     isHovered,
     [...live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
-      ...tagText ? [{text: tagText, color: palette.muted, selectionKey: opts.id + ':attempt', selectionOffset: 0}] : []],
+      ...tagText ? [{text: tagText, color: palette.muted, selectionKey: opts.id + ':tag', selectionOffset: 0}] : []],
     {...foldMark(opts.open, isHovered, ownerClr), selectionKey: opts.id + ':fold', selectionOffset: 0},
     opts.stop ? {state: opts.stop, windowColor: ownerClr, action: {kind: 'stop_actor', foldId: opts.activityId ?? opts.id, owner: opts.owner}} : undefined,
   );

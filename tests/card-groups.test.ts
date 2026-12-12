@@ -1,116 +1,77 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {attemptTag, cardGroups, type CardActivity} from '../src/runtime/card-groups.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 
-let clock = 0;
-const act = (activityId: string, extra: Partial<CardActivity> = {}): CardActivity =>
-  ({activityId, ownerId: 'techne', kind: 'actor', rootActivityId: 'root', createdAt: ++clock, ...extra});
-
-test('attempts of one node of one plan form a group: a resume chain, a restart resume and a rework on the same node, the live card is the newest', () => {
-  const groups = cardGroups([
-    act('a1', {planNode: '1'}),
-    act('a2', {planNode: '1', resumeTaskId: 'a1'}), // error resume (inherits the node)
-    act('a3', {planNode: '1', resumeTaskId: 'a2'}), // restart resume
-    act('a4', {planNode: '1'}), // rework: the Director names the node again
-  ]);
-  assert.deepEqual([...groups.keys()], ['a1', 'a2', 'a3', 'a4']);
-  assert.deepEqual([...groups.values()].map(group => [group.attempt, group.kind, group.latest]), [[1, 'first', false], [2, 'resumed', false], [3, 'resumed', false], [4, 'rework', true]]);
-  assert.deepEqual(groups.get('a1')!.attempts, ['a1', 'a2', 'a3', 'a4']);
-  assert.equal(new Set([...groups.values()].map(group => group.key)).size, 1);
-});
-
-test('different nodes, owners and plans stay apart; activities without a node, lone attempts and non-actors are untouched', () => {
-  const groups = cardGroups([
-    act('n1', {planNode: '1'}), act('n2', {planNode: '2'}),                                      // different nodes
-    act('k1', {planNode: '3'}), act('k2', {planNode: '3', ownerId: 'kalon'}),                     // same node, another actor
-    act('p1', {planNode: '4', rootActivityId: 'plan-a'}), act('p2', {planNode: '4', rootActivityId: 'plan-b'}), // same node id in another plan
-    act('aside1'), act('aside2'),                                                                  // companion asides without a node
-    act('d1', {planNode: '5', kind: 'director'}), act('d2', {planNode: '5', kind: 'director'}),
-  ]);
-  assert.equal(groups.size, 0);
-});
-
-test('a continuation joins the group of its source even when the stored node is missing; a chain with no node at all groups by its first activity', () => {
-  const withNode = cardGroups([act('s1', {planNode: '1'}), act('s2', {resumeTaskId: 's1'}), act('s3', {resumeTaskId: 's2'})]);
-  assert.deepEqual([...withNode.values()].map(group => group.attempt), [1, 2, 3]);
-  assert.deepEqual([...withNode.values()].map(group => group.kind), ['first', 'resumed', 'resumed']);
-  const bare = cardGroups([act('b1'), act('b2', {resumeTaskId: 'b1'}), act('other')]);
-  assert.deepEqual([...bare.keys()], ['b1', 'b2']);
-  assert.equal(bare.get('b2')!.kind, 'resumed');
-});
-
-test('attempts are ordered by creation time, not by position', () => {
-  const groups = cardGroups([act('late', {planNode: '1', createdAt: 500}), act('early', {planNode: '1', createdAt: 100})]);
-  assert.equal(groups.get('early')!.attempt, 1);
-  assert.equal(groups.get('late')!.latest, true);
-});
-
-test('the attempt tag text', () => {
-  assert.equal(attemptTag(2, 'resumed'), 'attempt 2 · resumed');
-  assert.equal(attemptTag(3, 'rework'), 'attempt 3 · rework');
+test('a titleless rework shows its own brief instead of repeating the actor and persona', () => {
+  const store = new RuntimeStore();
+  for (const activityId of ['first', 'second']) {
+    store.activities.create({sessionId: 's', activityId, ownerId: 'kalon', kind: 'actor', title: 'Kalon · Aesthete',
+      status: activityId === 'first' ? 'completed' : 'running', stage: '', detail: '', inputKind: 'director', rootActivityId: 'root', planNode: '1'});
+    store.message('s', 'kalon', 'user', activityId === 'first' ? 'Draw icons.' : 'Polish icons.\nMatch the grid.',
+      {activityId, inputKind: 'director', source: 'logox'});
+  }
+  store.message('s', 'kalon', 'assistant', '⏵ Checking spacing\nWorking.', {activityId: 'second'});
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null);
+  const title = rows.find(row => row.messageId === 'second')!.text;
+  assert.match(title, /Kalon · Polish icons\. · Checking spacing · rework/);
+  assert.doesNotMatch(title, /Kalon · Kalon|Aesthete|Match the grid|attempt/);
 });
 
 function fixture() {
   const store = new RuntimeStore();
-  const task = (activityId: string, status: 'failed' | 'running' | 'completed', extra: Record<string, unknown> = {}) => {
+  const task = (activityId: string, status: 'failed' | 'running' | 'completed', extra: Record<string, unknown> & {ownerId?: string} = {}) => {
     store.activities.create({sessionId: 's', activityId, ownerId: 'techne', kind: 'actor', title: 'Fix parser', taskTitle: 'Fix parser', status, stage: '', detail: status === 'failed' ? 'Failure reason: provider error' : '',
       inputKind: 'director', rootActivityId: 'root', planNode: '1', createdAt: Date.now(), ...extra});
-    store.message('s', 'techne', 'user', 'Brief ' + activityId, {activityId, inputKind: 'director'});
+    store.message('s', extra.ownerId ?? 'techne', 'user', 'Brief ' + activityId, {activityId, inputKind: 'director'});
   };
   return {store, task, rows: (folds: Record<string, boolean> = {}) => buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, null)};
 }
 
-const noPointer = (rows: readonly {text: string}[]) => assert.ok(!rows.some(row => /continued below|↻/.test(row.text)), 'no pointer line anywhere');
-
-test('an error resume keeps one card at the newest position: the old position draws nothing, the card holds both attempts with a divider', () => {
+test('an error resume keeps both cards in place with separate briefs and reports', () => {
   const f = fixture();
-  f.store.message('s', 'logox', 'user', 'fix the parser', {inputKind: 'human'});
   f.task('a1', 'failed', {batchId: 'b1'});
-  assert.equal(f.rows().filter(row => row.action?.kind === 'actor_summary').length, 1, 'a lone attempt is an ordinary card');
+  f.store.message('s', 'techne', 'assistant', 'First report.', {activityId: 'a1'});
   f.store.message('s', 'logox', 'assistant', 'It failed.');
   f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
-  const rows = f.rows();
-  noPointer(rows);
+  const rows = f.rows({a2: true, 'a2-goal': true});
   const headers = rows.filter(row => row.action?.kind === 'actor_summary');
-  assert.equal(headers.length, 1);
-  assert.equal(headers[0]!.action!.foldId, 'a2');
-  assert.match(headers[0]!.text, /Fix parser.*attempt 2 · resumed.*Running/);
-  assert.ok(rows.indexOf(headers[0]!) > rows.findIndex(row => /It failed\./.test(row.text)), 'the card sits at the newest attempt, after the text that followed attempt 1');
-  const texts = f.rows({a2: true}).map(row => row.text);
-  const failedAt = texts.findIndex(text => /⎿ Failed · provider error/.test(text));
-  const dividerAt = texts.findIndex(text => /resumed after error/.test(text));
-  assert.ok(failedAt >= 0 && dividerAt > failedAt, 'attempt 1 content, then the divider');
-  assert.ok(!texts.some(text => /Brief a2/.test(text)), 'a resume shows no prompt');
+  assert.deepEqual(headers.map(row => row.action!.foldId), ['a1', 'a2']);
+  const between = rows.findIndex(row => row.text.includes('It failed.'));
+  assert.ok(rows.indexOf(headers[0]!) < between && between < rows.indexOf(headers[1]!));
+  assert.doesNotMatch(headers[0]!.text, /rework|resumed|attempt/);
+  assert.match(headers[1]!.text, /Fix parser · resumed after error/);
+  assert.equal(rows.filter(row => row.text.includes('resumed')).length, 1);
+  assert.ok(rows.some(row => row.text.includes('Brief a2')));
+  assert.ok(!rows.some(row => /First report|Brief a1/.test(row.text)));
+  const original = f.rows({a1: true, 'a1-goal': true}).map(row => row.text).join('\n');
+  assert.match(original, /Brief a1/);
+  assert.match(original, /First report/);
+  assert.match(original, /Failed · provider error/);
+  assert.doesNotMatch(original, /Brief a2/);
 });
 
-test('a plain resume reads `resumed`', () => {
+test('only reworks of the same plan, node and actor advance the rework number', () => {
   const f = fixture();
-  f.task('a1', 'completed', {batchId: 'b1'});
-  f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
-  const texts = f.rows({a2: true}).map(row => row.text);
-  assert.ok(texts.some(text => /\bresumed\s*$/.test(text) && !/error/.test(text)));
-  assert.ok(!texts.some(text => /resumed after error/.test(text)));
-});
-
-test('a rework shows the Director dispatch as chat inside the single card and nothing at the old position', () => {
-  const f = fixture();
-  f.task('x1', 'running', {batchId: 'b3', planNode: '2', taskTitle: 'Other node', title: 'Other node'});
-  f.task('a1', 'completed', {batchId: 'b1'});
-  f.task('a2', 'running', {batchId: 'b2'});
-  const rows = f.rows();
-  noPointer(rows);
-  const headers = rows.filter(row => row.action?.kind === 'actor_summary');
-  assert.deepEqual(headers.map(row => row.action!.foldId), ['x1', 'a2']);
-  assert.match(headers[1]!.text, /attempt 2 · rework/);
-  assert.doesNotMatch(headers[0]!.text, /attempt/);
-  const open = f.rows({a2: true});
-  const texts = open.map(row => row.text);
-  assert.ok(open.some(row => row.messageId === 'a2-rework'), 'the dispatch message is a chat header row in the card');
-  assert.ok(texts.some(text => /Brief a2/.test(text)), 'its body is shown unfolded');
-  assert.ok(!texts.some(text => /Brief a1/.test(text)), 'attempt 1 brief stays folded');
+  f.task('first', 'completed', {createdAt: 1});
+  f.task('other-plan', 'completed', {rootActivityId: 'other', createdAt: 2});
+  f.task('other-node', 'completed', {planNode: '2', createdAt: 3});
+  f.task('other-owner', 'completed', {ownerId: 'kalon', createdAt: 4});
+  f.task('second', 'completed', {createdAt: 7});
+  f.task('rework', 'completed', {createdAt: 5});
+  f.task('resume', 'completed', {createdAt: 6, resumeTaskId: 'rework'});
+  f.task('third', 'running', {createdAt: 8});
+  const rows = f.rows({rework: true});
+  const titles = new Map(rows.filter(row => row.action?.kind === 'actor_summary').map(row => [row.action!.foldId, row.text]));
+  for (const id of ['first', 'other-plan', 'other-node', 'other-owner']) assert.doesNotMatch(titles.get(id)!, /rework|resumed|attempt/);
+  assert.match(titles.get('rework')!, / · rework(?! \d)/);
+  assert.match(titles.get('resume')!, / · resumed(?! after error)/);
+  assert.match(titles.get('second')!, / · rework 2/);
+  assert.match(titles.get('third')!, / · rework 3/);
+  assert.ok(rows.some(row => row.messageId === 'rework-goal' && row.text.includes('Task from ◈ Logox')));
+  assert.ok(!rows.some(row => row.messageId === 'rework-rework' || row.text.includes('Brief rework')));
+  assert.ok(f.rows({rework: true, 'rework-goal': true}).some(row => row.text.includes('Brief rework')));
 });
 
 test('a live rework keeps the actor header and thinking together after incoming messages in both views', () => {
@@ -145,18 +106,17 @@ test('a live rework keeps the actor header and thinking together after incoming 
   check(/Thought 2 times/);
 });
 
-test('a continuation that arrives after the earlier card was cached removes that card', () => {
+test('a continuation that arrives after the earlier card was cached leaves that card unchanged', () => {
   const f = fixture();
   f.store.message('s', 'logox', 'user', 'fix the parser', {inputKind: 'human'});
   f.task('a1', 'failed', {batchId: 'b1'});
   f.store.message('s', 'logox', 'assistant', 'It failed.');
   f.store.message('s', 'logox', 'user', 'try again', {inputKind: 'human'});
-  assert.equal(f.rows().filter(row => row.action?.kind === 'actor_summary').length, 1);
+  const original = f.rows().find(row => row.action?.kind === 'actor_summary')!;
   f.rows(); // a second build may reuse a prefix checkpoint
   f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
   const rows = f.rows();
-  noPointer(rows);
   const headers = rows.filter(row => row.action?.kind === 'actor_summary');
-  assert.equal(headers.length, 1);
-  assert.equal(headers[0]!.action!.foldId, 'a2');
+  assert.deepEqual(headers.map(row => row.action!.foldId), ['a1', 'a2']);
+  assert.equal(headers[0]!.text, original.text);
 });

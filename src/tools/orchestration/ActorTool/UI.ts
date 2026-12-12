@@ -1,4 +1,4 @@
-import {expanderId, faultFoldId, goalFoldId, noticeFoldId, peerBodyId, resultId, reworkId, taskDetailFoldId} from '../../../tui/timeline/fold-id.js';
+import {expanderId, faultFoldId, goalFoldId, noticeFoldId, peerBodyId, resultId, taskDetailFoldId} from '../../../tui/timeline/fold-id.js';
 import {isUnfinished, isUnsuccessful} from '../../../runtime/activity-status.js';
 import {DIRECTOR_ID, isDirector} from '../../../runtime/director-id.js';
 import {isWakeBatch} from '../../../runtime/envelope.js';
@@ -27,7 +27,6 @@ import {speakerBlocks} from '../../../tui/timeline/speaker-blocks.js';
 import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
 import {pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
 import {formatElapsed} from '../../../tui/appearance/animation.js';
-import {attemptTag, type AttemptKind} from '../../../runtime/card-groups.js';
 
 export interface ActorActivityContext {
   builder: ReturnType<typeof createBuilder>;
@@ -51,10 +50,7 @@ export interface ActorActivityContext {
   stop: {disabled: boolean; focused: boolean; hovered: boolean};
   cardId?: string;
   otherTasks?: readonly {detail: ActorActivityContext; label: string}[];
-  /** The card continues earlier work of the same plan node: this is attempt `n` (header tag `attempt 2 · resumed`); `afterFailure`: the attempt before it failed. */
-  attempt?: {readonly n: number; readonly kind: AttemptKind; readonly afterFailure?: boolean} | undefined;
-  /** The earlier attempts of that node, oldest first: their content opens the body of the card, each later attempt introduced by its dispatch message or a `resumed` divider. */
-  earlier?: readonly {detail: ActorActivityContext; n: number; kind: AttemptKind; afterFailure: boolean}[] | undefined;
+  tag?: string | undefined;
   /** Folds all thinking of the card into one row at the start of the actor's contribution. */
   renderThinking?: ((messages: readonly Message[], frame: ToolFrame, activityId: string, ownerId: string) => void) | undefined;
   /** `run` (merged same-file edits) renders as one row; the first message carries the card. */
@@ -67,20 +63,10 @@ export function renderActivity(context: ActorActivityContext): void {
   const color = builder.surfaceColor;
   const roleColor = ownerColor(activity.ownerId, roles);
   appendActorCard(builder, {id: context.cardId ?? activity.activityId, ...(context.cardId && context.cardId !== activity.activityId ? {activityId: activity.activityId} : {}), owner: activity.ownerId, roles,
-    task: context.title, ...(context.attempt ? {tag: attemptTag(context.attempt.n, context.attempt.kind)} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
+    task: context.title, ...(context.tag ? {tag: context.tag} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
     ...(isUnfinished(activity.status) ? {stop: context.stop} : {}),
     renderBody(inlineFrame, _color, _action, outer) {
-      for (const item of context.earlier ?? []) {
-        renderAttempt(item.detail, {n: item.n, kind: item.kind, afterFailure: item.afterFailure}, inlineFrame, outer);
-        // An earlier attempt that failed keeps its reason as the corner closing that attempt (the card's own closing corner belongs to the newest one).
-        const earlier = item.detail.activity;
-        if (earlier.status === 'failed') {
-          const id = resultId(earlier.activityId);
-          pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(earlier.detail)}, expanded: context.isOpen?.(faultFoldId(id)) ?? false,
-            bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: inlineFrame, hoverColor: roleColor});
-        }
-      }
-      renderAttempt(context, context.attempt, inlineFrame, outer);
+      renderDetails(context, inlineFrame, color, roleColor, outer);
     },
     renderFooter(headFrame) {
       const id = resultId(activity.activityId);
@@ -111,14 +97,6 @@ export function renderActivity(context: ActorActivityContext): void {
     return {result: {text: 'Failed', error: true, corner: headFrame => pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)},
       expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor})}};
   }
-  /** One attempt inside the single card: a later attempt starts with its dispatch (rework: the Director's message as chat) or a quiet divider (resumed), then its own content. */
-  function renderAttempt(detail: ActorActivityContext, attempt: ActorActivityContext['attempt'], inlineFrame: ToolFrame, outer: ToolFrame): void {
-    const later = !!attempt && attempt.n > 1;
-    if (later && attempt.kind !== 'rework') {
-      builder.pushProse(detail.activity.activityId + '-resumed', attempt.afterFailure ? 'resumed after error' : 'resumed', color, 'body', inlineFrame, undefined, palette.muted);
-    }
-    renderDetails(detail, inlineFrame, color, roleColor, outer, later ? attempt : undefined);
-  }
   function pushTaskCards(tasks: ActorActivityContext['otherTasks'], inlineFrame: ToolFrame): void {
     for (const {detail, label} of tasks ?? []) {
       const id = taskDetailFoldId(detail.activity.activityId);
@@ -134,10 +112,6 @@ export function toolUses(messages: readonly Message[], ownerId: string): number 
   return messages.filter(message => (message.kind === 'tool' || (message.role as string) === 'tool') && message.step?.call && message.ownerId === ownerId).length;
 }
 
-/**
- * The words of the card's closing `⎿` row once its activity ended: `Done · 4 tool uses · 12s`, `Failed · <reason>`, `Interrupted`; none while it runs.
- * With a merged node card the context is the newest attempt.
- */
 /** The failure text of an activity as rows: the first is the one-row reason (`Failure reason:` prefix dropped). */
 export function failureLines(detail: string): string[] {
   return detail.split(/\r?\n/).map(line => line.replace(/^Failure reason:\s*/i, '').trim()).filter(Boolean);
@@ -157,7 +131,7 @@ export function resultParts(context: Pick<ActorActivityContext, 'activity' | 'me
   return undefined;
 }
 
-function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string, breakout?: ToolFrame, later?: ActorActivityContext['attempt']): void {
+function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string, breakout?: ToolFrame): void {
   const {builder, activity, roles, messages} = context;
   // Pending approvals render unfolded at the very top of the actor card so they are never buried under a long tool transcript.
   for (const request of context.pending.filter(item => item.kind === 'permission')) context.renderInteraction(request, actorTreeFrame);
@@ -169,18 +143,11 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   // How the activity started decides how its opening input shows: a Director dispatch is the one `Task from` brief; the person's message is their chat block;
   // a peer message or runtime notice is drawn from the transcript below (its own chat block or `◌` row), never again here.
   const startedBy = activity.inputKind ?? 'director';
-  if (later?.kind === 'rework') {
-    const prompt = parseAssignmentForDisplay(context.originalPrompt, roles).body.trim();
-    if (prompt) {
-      const id = reworkId(activity.activityId);
-      stage.incoming(() => pushPeerMessage(builder, {id, from: DIRECTOR_ID, tags: [], body: prompt, expanded: context.isOpen?.(expanderId(id)) ?? false,
-        frame: incomingFrame, ...breakoutOpts, roles, ...(roles[DIRECTOR_ID] ? {} : {speaker: {name: 'Logox', glyph: '◈', color: palette.accent}})}));
-    }
-  } else if (!later && context.originalPrompt.trim() && startedBy === 'human') {
+  if (context.originalPrompt.trim() && startedBy === 'human') {
     const goalId = goalFoldId(activity.activityId);
     stage.incoming(() => pushPeerMessage(builder, {id: goalId, from: 'user', tags: [], body: context.originalPrompt.trim(), expanded: context.isOpen?.(expanderId(goalId)) ?? false,
       frame: incomingFrame, ...breakoutOpts, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}}));
-  } else if (!later && context.originalPrompt.trim() && startedBy !== 'collaboration' && startedBy !== 'collaboration_interrupt') {
+  } else if (context.originalPrompt.trim() && startedBy !== 'collaboration' && startedBy !== 'collaboration_interrupt') {
     const goalId = goalFoldId(activity.activityId);
     const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
     const sender = DIRECTOR_ID;

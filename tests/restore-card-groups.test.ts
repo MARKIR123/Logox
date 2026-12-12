@@ -5,19 +5,19 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {loadConfig} from '../src/config/config.js';
 import {Journal} from '../src/store/journal.js';
-import {cardGroups} from '../src/runtime/card-groups.js';
+import {dispatchTags} from '../src/tui/timeline/actor-dispatch.js';
 import {createTestApplication, projectData} from './runtime-fixture.js';
 import type {Provider} from '../src/runtime/messages.js';
 
 const provider: Provider = {async respond() {return {message: {role: 'assistant', text: 'Done'}, stop: 'complete'};}};
 
-test('a restored session keeps the plan node of its activities, so the card groups match the live ones', async () => {
+test('a restored session keeps the plan node of its activities, so only the later dispatch is tagged as rework', async () => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-restore-nodes-')));
   const sessionId = 'restore-card-groups';
   try {
     const journal = new Journal(join(await projectData(cwd, cwd), 'state', 'sessions'));
     const base = {ownerId: 'techne', source: 'logox', status: 'completed' as const, rootActivityId: 'root', parentActivityId: 'root', inputKind: 'director' as const, stopReason: 'completed' as const, planNode: 'n1'};
-    // One attempt only has a checkpoint; the other also has a ledger entry.
+    // Only the second dispatch has a ledger entry.
     await journal.checkpoint(sessionId, {...base, activityId: 'a1', prompt: 'first try', time: 1000});
     await journal.checkpoint(sessionId, {...base, activityId: 'a2', prompt: 'second try', time: 2000});
     await journal.append({version: 1, sessionId, time: 2001, ownerId: 'techne', role: 'user', activityId: 'a2', source: 'logox', inputKind: 'director',
@@ -27,10 +27,8 @@ test('a restored session keeps the plan node of its activities, so the card grou
     try {
       const activities = app.store.getSnapshot().activities.filter(activity => activity.ownerId === 'techne');
       assert.deepEqual(activities.map(activity => activity.planNode).sort(), ['n1', 'n1']);
-      const groups = cardGroups(activities);
-      assert.equal(groups.size, 2);
-      assert.deepEqual(groups.get('a1')?.attempts, ['a1', 'a2']);
-      assert.equal(groups.get('a2')?.latest, true);
+      const tags = dispatchTags(new Map(activities.map(activity => [activity.activityId, activity])));
+      assert.deepEqual([...tags], [['a2', 'rework']]);
     } finally {await app.close();}
   } finally {await rm(cwd, {recursive: true, force: true});}
 });

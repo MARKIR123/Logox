@@ -7,7 +7,7 @@ import {perf} from '../../runtime/perf.js';
 import {type Interaction, type Message, type RuntimeSnapshot, type Step} from '../../runtime/contracts.js';
 import {hiddenOutageNotices, isOutageWake} from '../../runtime/outage.js';
 import type {RetryNotice} from '../../runtime/retry-notice.js';
-import {cardGroups, type CardGroup} from '../../runtime/card-groups.js';
+import {dispatchTags, dispatchTitle} from './actor-dispatch.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
@@ -71,21 +71,6 @@ function isTimelineError(message: Message): boolean {
   return message.role === 'system' && !message.activityId && message.systemPresentation === 'timeline' &&
     (message.systemEventKind === 'command_error' || message.systemEventKind === 'model_error');
 }
-/**
- * `<main title> · <subtitle>` for the card's static part. While the activity holds a temporary state (`override`: awaiting approval, retry, compaction)
- * that state is the subtitle; otherwise the live subtitle (`liveStatus`: the current reply's `⏵` line and what is running) is drawn after it by the card itself.
- * A finished card shows its main title only: a status line belongs to the reply that wrote it and never outlives it.
- */
-function activityTitle(activity: RuntimeSnapshot['activities'][number], override?: string): string {
-  const mainTitle = activity.taskTitle?.trim();
-  if (activity.status === 'failed') {
-    return mainTitle || activity.summary?.title || activity.title;
-  }
-  const running = isWorking(activity.status) || activity.status === 'paused';
-  const subTitle = running ? override : undefined;
-  if (mainTitle && subTitle && subTitle !== mainTitle) return `${mainTitle} · ${subTitle}`;
-  return mainTitle || subTitle || activity.summary?.title || activity.title;
-}
 /** The live subtitle of a running card with no temporary state; undefined otherwise. Only a folded card carries it: an open card shows its tool rows, and an actor's own window never summarizes itself. */
 function activityLive(activity: RuntimeSnapshot['activities'][number], activityMessages: readonly Message[] | undefined, override: string | undefined, folded: boolean): LiveStatus | undefined {
   return folded && activity.status === 'running' && !override ? liveStatus(activityMessages ?? []) : undefined;
@@ -125,8 +110,6 @@ interface StagePrefixCheckpoint {
   readonly emittedFooters: readonly string[];
   readonly notesPlaced: number;
   readonly prefixActivities: ReadonlyMap<string, ActorActivity>;
-  /** How many attempts the card group of each prefix activity had (0: none); a new attempt turns an earlier drawn card into a pointer line, so the prefix is stale. */
-  readonly prefixGroups: ReadonlyMap<string, number>;
   readonly hoverIds: ReadonlySet<string>;
   readonly settledRounds: readonly ScrollerRound[];
 }
@@ -219,8 +202,7 @@ interface StageProjection {
   readonly activities: ReadonlyMap<string, ActorActivity>;
   readonly actorGroups: ReadonlyMap<string, readonly ActorActivity[]>;
   readonly actorsByRoot: ReadonlyMap<string, readonly ActorActivity[]>;
-  /** The card group of every activity that shares a card with another attempt (`src/runtime/card-groups.ts`); empty outside the Director timeline. */
-  readonly cardGroupOf: ReadonlyMap<string, CardGroup>;
+  readonly tags: ReadonlyMap<string, string>;
   readonly anamnesisNotes: readonly ActorActivity[];
   /** A companion's finished harvests by the activity they harvested: drawn as a corner under that activity's card (Director timeline only). */
   readonly harvestCorners: ReadonlyMap<string, readonly ActorActivity[]>;
@@ -398,7 +380,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       if (rootList) rootList.push(activity); else actorsByRoot.set(activity.rootActivityId, [activity]);
     }
   }
-  const cardGroupOf: ReadonlyMap<string, CardGroup> = isDirector(view) ? cardGroups([...activities.values()]) : new Map();
+  const tags = isDirector(view) ? dispatchTags(activities) : new Map<string, string>();
   const harvestCorners = new Map<string, ActorActivity[]>();
   if (isDirector(view)) for (const activity of activities.values()) {
     if (activity.kind !== 'anamnesis' || activity.status !== 'completed' || !activity.harvest || isDirector(activity.harvest.ownerId)) continue;
@@ -571,7 +553,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       }
     }
   }
-  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
+  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, tags, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -721,7 +703,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
-  const {messages, staged, activities, actorGroups, actorsByRoot, cardGroupOf, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
+  const {messages, staged, activities, actorGroups, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
   const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(messages) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
   const thinkingDisplay = ui.thinkingDisplay;
@@ -752,7 +734,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
               !hoverUnchanged(entry.hovered, hovered, cp.hoverIds) ||
               entry.pendingCount !== 0 || entry.groupedOutageCount !== 0 || entry.notesCount !== notes.length ||
               !entry.controlsEmpty || !shallowEqualBoolMap(entry.folds, folds)) continue;
-          if ([...cp.prefixGroups].some(([aid, size]) => (cardGroupOf.get(aid)?.attempts.length ?? 0) !== size)) continue;
           if (projection.patchedFrom?.base === entry.projection && projection.patchedFrom.minChangedIndex >= cp.splitIdx) {
             activeCheckpoint = cp;
             break;
@@ -952,16 +933,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   const activeStop = (activityId: string) => ({disabled: controls.stopping?.has(activityId) ?? false,
     focused: controls.focusedStop === activityId, hovered: controls.hoveredStop === activityId});
-  const actorGoal = (activity: RuntimeSnapshot['activities'][number]): string => {
-    let original = activity;
-    const visited = new Set<string>([activity.activityId]);
-    while (original.resumeTaskId && !visited.has(original.resumeTaskId)) {
-      const previous = activities.get(original.resumeTaskId);
-      if (!previous || previous.ownerId !== activity.ownerId) break;
-      visited.add(previous.activityId); original = previous;
-    }
-    return grouped.get(original.activityId)?.find(message => message.role === 'user' && message.text.trim())?.text ?? original.title;
-  };
   interface TailRound {
     readonly index: number;
     readonly startRawIdx: number;
@@ -1230,8 +1201,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       ];
       rail = palette.error;
     } else {
-      const attemptWord = count === 1 ? '1 failed attempt' : `${count} failed attempts`;
-      headerText = `[Network] ${attemptWord} · ${dur}`;
+      const failures = count === 1 ? '1 failed request' : `${count} failed requests`;
+      headerText = `[Network] ${failures} · ${dur}`;
       titleSegments = [{text: headerText, color: palette.muted, italic: true, selectionKey: id + ':title', selectionOffset: 0}];
     }
 
@@ -1352,11 +1323,19 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const actorDetails = (activity: ActorActivity, openCard: boolean): ActorActivityContext => {
     const {override, live} = cardState(activity, !openCard);
     const pendingList = requests.get(activity.activityId) ?? [];
-    const needsGoal = openCard || open(taskDetailFoldId(activity.activityId));
-    return {builder, activity, roles, railColor: viewColor, title: activityTitle(activity, override), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
+    const messages = (staged.get(activity.activityId) ?? []).filter(message => !underAsk.has(message.id));
+    const brief = messages.find(message => {
+      if (message.role !== 'user' || message.notice || !message.text.trim() || message.source === 'steered') return false;
+      const kind = inputKind(message);
+      return kind === 'director' || kind === 'human' || kind === 'unknown';
+    });
+    const mainTitle = dispatchTitle(activity, brief, roles);
+    const title = override && override !== mainTitle && (isWorking(activity.status) || activity.status === 'paused')
+      ? mainTitle + ' · ' + override : mainTitle;
+    return {builder, activity, roles, railColor: viewColor, title, tag: tags.get(activity.activityId), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
-      messages: (staged.get(activity.activityId) ?? []).filter(message => !underAsk.has(message.id)), pending: pendingList, renderThinking,
-      thinking, originalPrompt: needsGoal ? actorGoal(activity) : '', renderMessage: body, renderInteraction: interaction};
+      messages, pending: pendingList, renderThinking,
+      thinking, originalPrompt: brief?.text ?? mainTitle, renderMessage: body, renderInteraction: interaction};
   };
   const emittedFooters = new Set<string>(activeCheckpoint?.emittedFooters);
   const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number, cacheKeyMsg?: Message) => {
@@ -1570,74 +1549,57 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const anchor = tasks[0]!.activityId;
       if (seen.has(anchor)) continue;
       for (const task of tasks) seen.add(task.activityId);
-      // Attempts of one plan node share one card, drawn at the newest attempt; an earlier attempt draws nothing at its own position.
-      const liveTasks = tasks.filter(task => cardGroupOf.get(task.activityId)?.latest !== false);
-      const primary = currentActorTask(liveTasks.length ? liveTasks : tasks);
+      const primary = currentActorTask(tasks);
       const cardRawIdx = builder.rows.length;
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       for (const task of tasks) touchRoundActivity(roundTarget, task);
-      if (!liveTasks.length) continue;
-      stage.speak(DIRECTOR_ID, anchor, () => drawActorCard(), 'card');
-      continue;
-      function drawActorCard(): void {
-      const group = cardGroupOf.get(primary.activityId);
-      const afterFailure = (id: string): boolean => {
-        const at = group?.attempts.indexOf(id) ?? -1;
-        return at > 0 && activities.get(group!.attempts[at - 1]!)?.status === 'failed';
-      };
-      const attempt = group?.latest ? {n: group.attempt, kind: group.kind, afterFailure: afterFailure(primary.activityId)} : undefined;
-      const earlier = group?.latest ? group.attempts.slice(0, -1).flatMap(id => {
-        const task = activities.get(id);
-        if (!task || tasks.includes(task)) return [];
-        const detail = actorDetails(task, false);
-        const g = cardGroupOf.get(id);
-        return [{detail: {...detail, status: statuses[task.status] ?? detail.status, originalPrompt: actorGoal(task), isOpen: open}, n: g?.attempt ?? 0, kind: g?.kind ?? 'first' as const, afterFailure: afterFailure(id)}];
-      }) : [];
-      const isOpenCard = open(anchor);
-      const otherTasks = tasks.filter(task => task !== primary).map(task => {
-        const waiting = isQueuedOrPaused(task.status);
-        const owners = [...new Set(task.after?.flatMap(id => {
-          const prerequisite = activities.get(id);
-          return prerequisite && isUnfinished(prerequisite.status)
-            ? [roles[prerequisite.ownerId]?.name ?? prerequisite.ownerId] : [];
-        }) ?? [])];
-        const title = task.taskTitle ?? task.title;
-        const detail = actorDetails(task, false);
-        return {detail: {...detail, status: statuses[task.status] ?? detail.status}, label: waiting ? `Next: ${title}${owners.length ? ` (after ${owners.join(', ')})` : ''}` : title};
-      });
-      const harvested = [...new Set([...tasks.map(task => task.activityId), ...(group?.attempts ?? [])])].flatMap(id => harvestCorners.get(id) ?? [])
-        .sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity));
-      const corners = harvested.map(note => {
-        const prefix = (roles[note.harvest!.ownerId]?.name ?? note.harvest!.ownerId) + ': ';
-        return {id: note.activityId, kind: note.harvest!.kind, stage: note.stage.startsWith(prefix) ? note.stage.slice(prefix.length) : note.stage, detail: note.detail};
-      });
-      const primaryDetail = {...actorDetails(primary, isOpenCard), ...(attempt ? {attempt, earlier} : {}), ...(corners.length ? {anamnesis: corners} : {})};
-      const cornerSig = corners.map(note => note.id + (open(faultFoldId(note.id)) ? 'o' : '') + (open(expanderId(faultFoldId(note.id))) ? 'm' : '') +
-        (hovered === faultFoldId(note.id) || hovered === expanderId(faultFoldId(note.id)) ? 'h' : '')).join(',');
-      const anyOtherOpen = otherTasks.some(item => open(taskDetailFoldId(item.detail.activity.activityId)));
-      const anyHoveredInside = hovered !== null && (hovered === anchor || otherTasks.some(item => hovered === taskDetailFoldId(item.detail.activity.activityId)));
-      if (!isOpenCard && !anyOtherOpen && !requests.has(primary.activityId)) {
-        const role = roles[primary.ownerId];
-        const stop = primaryDetail.stop;
-        const resultFold = faultFoldId(resultId(primary.activityId));
-        const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
-        const live = primaryDetail.live;
-        const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${attempt ? attempt.n + attempt.kind : ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(expanderId(resultFold)) ? 'm' : '') + (hovered === resultFold || hovered === expanderId(resultFold) ? 'h' : '') : ''}`;
-        let layouts = actorCardLayouts.get(primary);
-        if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
-        let rows = layouts.get(key);
-        if (!rows) {
-          const chunk = createBuilder(width, hovered, roles, viewColor);
-          getToolUI('Actor').renderActivity?.({...primaryDetail, builder: chunk, cardId: anchor, otherTasks: otherTasks.map(item => ({...item, detail: {...item.detail, builder: chunk}}))});
-          rows = chunk.rows;
-          if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
-          layouts.set(key, rows);
+      stage.speak(DIRECTOR_ID, anchor, () => {
+        const isOpenCard = open(anchor);
+        const otherTasks = tasks.filter(task => task !== primary).map(task => {
+          const waiting = isQueuedOrPaused(task.status);
+          const owners = [...new Set(task.after?.flatMap(id => {
+            const prerequisite = activities.get(id);
+            return prerequisite && isUnfinished(prerequisite.status)
+              ? [roles[prerequisite.ownerId]?.name ?? prerequisite.ownerId] : [];
+          }) ?? [])];
+          const detail = actorDetails(task, false);
+          const title = detail.title;
+          return {detail: {...detail, status: statuses[task.status] ?? detail.status}, label: waiting ? `Next: ${title}${owners.length ? ` (after ${owners.join(', ')})` : ''}` : title};
+        });
+        const harvested = tasks.flatMap(task => harvestCorners.get(task.activityId) ?? [])
+          .sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity));
+        const corners = harvested.map(note => {
+          const prefix = (roles[note.harvest!.ownerId]?.name ?? note.harvest!.ownerId) + ': ';
+          return {id: note.activityId, kind: note.harvest!.kind, stage: note.stage.startsWith(prefix) ? note.stage.slice(prefix.length) : note.stage, detail: note.detail};
+        });
+        const primaryDetail = {...actorDetails(primary, isOpenCard), ...(corners.length ? {anamnesis: corners} : {})};
+        const cornerSig = corners.map(note => note.id + (open(faultFoldId(note.id)) ? 'o' : '') + (open(expanderId(faultFoldId(note.id))) ? 'm' : '') +
+          (hovered === faultFoldId(note.id) || hovered === expanderId(faultFoldId(note.id)) ? 'h' : '')).join(',');
+        const anyOtherOpen = otherTasks.some(item => open(taskDetailFoldId(item.detail.activity.activityId)));
+        const anyHoveredInside = hovered !== null && (hovered === anchor || otherTasks.some(item => hovered === taskDetailFoldId(item.detail.activity.activityId)));
+        if (!isOpenCard && !anyOtherOpen && !requests.has(primary.activityId)) {
+          const role = roles[primary.ownerId];
+          const stop = primaryDetail.stop;
+          const resultFold = faultFoldId(resultId(primary.activityId));
+          const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
+          const live = primaryDetail.live;
+          const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${primaryDetail.tag ?? ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(expanderId(resultFold)) ? 'm' : '') + (hovered === resultFold || hovered === expanderId(resultFold) ? 'h' : '') : ''}`;
+          let layouts = actorCardLayouts.get(primary);
+          if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
+          let rows = layouts.get(key);
+          if (!rows) {
+            const chunk = createBuilder(width, hovered, roles, viewColor);
+            getToolUI('Actor').renderActivity?.({...primaryDetail, builder: chunk, cardId: anchor, otherTasks: otherTasks.map(item => ({...item, detail: {...item.detail, builder: chunk}}))});
+            rows = chunk.rows;
+            if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
+            layouts.set(key, rows);
+          }
+          for (const row of rows) builder.rows.push(row);
+        } else {
+          getToolUI('Actor').renderActivity?.({...primaryDetail, cardId: anchor, otherTasks});
         }
-        for (const row of rows) builder.rows.push(row);
-      } else {
-        getToolUI('Actor').renderActivity?.({...primaryDetail, cardId: anchor, otherTasks});
-      }
-      }
+      }, 'card');
+      continue;
     }
     // An actor's own window never wraps its tasks in an Actor card: its rounds, tool rows, failure row and footer are the task.
     if (message.role === 'user') {
@@ -1806,7 +1768,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         emittedFooters: [...emittedFooters].slice(0, latestBoundary.emittedFootersSize),
         notesPlaced: latestBoundary.notesPlaced,
         prefixActivities,
-        prefixGroups: new Map([...prefixActivities.keys()].map(aid => [aid, cardGroupOf.get(aid)?.attempts.length ?? 0] as const)),
         hoverIds: activeCheckpoint
           ? collectHoverIds(cpRows.slice(activeCheckpoint.rows.length), new Set(activeCheckpoint.hoverIds))
           : collectHoverIds(cpRows),

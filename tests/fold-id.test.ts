@@ -6,7 +6,7 @@ import {
   activityLookupId, cardRowId, copyTargetId, demoActorFoldId, demoAnsweredFoldId, demoDispatchFoldId, demoEditFoldId,
   demoQuestionFoldId, demoReadFoldId, demoSampleFoldIds, expanderId, faultFoldId, goalFoldId, healedNoticeFoldId,
   imageFoldId, interactionOptionId, isCopyTargetFor, isFaultFold, isFoldRow, isJobFoldFor, jobFoldId, messageHeaderId, noticeFoldId,
-  outageGroupFoldId, peerBlockId, peerBodyId, replyFoldId, resultId, reworkId, speakerHeaderId, stageLineId, synopsisFoldId,
+  outageGroupFoldId, peerBlockId, peerBodyId, replyFoldId, resultId, speakerHeaderId, stageLineId, synopsisFoldId,
   taskDetailFoldId, toolGroupFoldId, toolRunFoldId, turnHeaderId, turnMessageId, unseenMessageId,
 } from '../src/tui/timeline/fold-id.js';
 
@@ -14,13 +14,13 @@ test('fold and related row IDs preserve their existing keys', () => {
   const id = 'm:1';
   assert.deepEqual([
     expanderId(id), replyFoldId(id), expanderId(replyFoldId(id)), goalFoldId(id), imageFoldId(id), noticeFoldId(id),
-    healedNoticeFoldId(id), synopsisFoldId(id), reworkId(id), taskDetailFoldId(id), faultFoldId(resultId(id)),
+    healedNoticeFoldId(id), synopsisFoldId(id), taskDetailFoldId(id), faultFoldId(resultId(id)),
     expanderId(faultFoldId(jobFoldId(id, 2))), outageGroupFoldId('provider'), toolGroupFoldId(id), toolRunFoldId(id),
     turnHeaderId(id), speakerHeaderId(id), peerBlockId(id, 0, 1), peerBlockId(id, 1, 2), copyTargetId(id, 18),
     interactionOptionId(id, 2), cardRowId(id, 'top'), cardRowId(id, 'bottom'), cardRowId(id, 'task'), cardRowId(id, 'status'),
   ], [
     'm:1-more', 'm:1-reply', 'm:1-reply-more', 'm:1-goal', 'm:1-image', 'm:1',
-    'm:1-heal', 'm:1-synopsis', 'm:1-rework', 'm:1-task-detail', 'm:1-result-fault',
+    'm:1-heal', 'm:1-synopsis', 'm:1-task-detail', 'm:1-result-fault',
     'm:1-job-2-fault-more', 'outage-group-provider', 'm:1-group', 'm:1-run',
     'm:1-who', 'm:1-speaker', 'm:1', 'm:1:1', 'm:1:copy:18',
     'm:1-option-2', 'm:1-top', 'm:1-bottom', 'm:1-task', 'm:1-status',

@@ -16,7 +16,7 @@ interface Options {readonly kind?: 'director' | 'human' | 'collaboration'; reado
 function fixture(options: Options = {}) {
   const store = new RuntimeStore();
   const kind = options.kind ?? 'director';
-  store.activities.create({sessionId: 's', activityId: 'ta', ownerId: 'techne', kind: 'actor', title: 'Pelican', status: 'running', stage: 'x', detail: '', startedAt: 1000, inputKind: kind});
+  store.activities.create({sessionId: 's', activityId: 'ta', ownerId: 'techne', kind: 'actor', title: 'Pelican', taskTitle: 'Pelican', status: 'running', stage: 'x', detail: '', startedAt: 1000, inputKind: kind});
   store.message('s', 'techne', 'user', options.opening ?? (kind === 'collaboration' ? '[Message from kalon · Anchor group]\nKalon here, art is ready.' : 'Build the pelican.'),
     {activityId: 'ta', inputKind: kind, source: kind === 'human' ? 'direct' : kind === 'director' ? 'logox' : 'kalon'});
   const steps = new Steps(store, {sessionId: 's', activityId: 'ta', ownerId: 'techne'});

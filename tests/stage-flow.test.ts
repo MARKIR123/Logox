@@ -199,21 +199,22 @@ test('a failed round keeps one thinking row; only the activity failure owns the 
   assert.equal(rows.filter(row => row.text.includes('最终请求连接中断')).length, 1);
 });
 
-test('actor resume follows same-owner links to the complete original goal', () => {
+test('each resume shows its own instruction and leaves the original goal intact', () => {
   const store = new RuntimeStore(), goal = '创建独立的鹈鹕骑车 SVG 动画。\n' + '保持车轮、踏板与地面运动同步，并保留细节。'.repeat(12);
   store.activities.create({sessionId: 's', activityId: 'original', ownerId: 'techne', kind: 'actor', title: '构建匠人', status: 'failed', stage: '失败', detail: '输出耗尽'});
   store.message('s', 'techne', 'user', goal, {activityId: 'original', inputKind: 'director'});
   for (const [activityId, resumeTaskId] of [['resume', 'original'], ['resume-again', 'resume']] as const) {
     store.activities.create({sessionId: 's', activityId, resumeTaskId, ownerId: 'techne', kind: 'actor', title: '构建匠人', status: 'running', stage: '调整中', detail: ''});
-    store.message('s', 'techne', 'user', '继续', {activityId, inputKind: 'human'});
+    store.message('s', 'techne', 'user', '[Resuming interrupted Actor task]\nOriginal goal: old text\nContinuation request: Continue ' + activityId +
+      '\nFirst check your own history summary.', {activityId, inputKind: 'director'});
   }
-  for (const view of ['logox']) {
-    const rows = buildStageRows(store.getSnapshot(), 's', view, 40, {'resume-again': true, 'original-goal': true}, null);
-    assert.ok(rows.some(row => row.text.includes('Task from ◈ Logox')));
-    const goalRows = rows.filter(row => row.messageId === 'original-goal-body');
-    assert.equal(goalRows.map((row, index) => row.text + (index < goalRows.length - 1 && !row.softWrap ? '\n' : '')).join(''), goal);
-    assert.ok(goalRows.length > 2, 'The full goal wraps without truncation');
-  }
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {'resume-again': true, 'resume-again-goal': true}, null);
+  assert.ok(rows.some(row => row.text.includes('Task from ◈ Logox')));
+  assert.deepEqual(rows.filter(row => row.messageId?.endsWith('-goal-body')).map(row => row.text), ['Continue resume-again']);
+  const original = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {original: true, 'original-goal': true}, null);
+  const goalRows = original.filter(row => row.messageId === 'original-goal-body');
+  assert.equal(goalRows.map((row, index) => row.text + (index < goalRows.length - 1 && !row.softWrap ? '\n' : '')).join(''), goal);
+  assert.ok(goalRows.length > 2, 'The full goal wraps without truncation');
 });
 
 test('actor goal lookup safely handles foreign owners, broken links, missing input and cycles', () => {
