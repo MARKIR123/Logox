@@ -43,6 +43,11 @@ export interface PeerBlock {
   readonly roles?: ActorStyles | undefined;
   /** Replaces the actor identity of `from` (the person typing to an actor: their name, `❯` and the user colour). */
   readonly speaker?: {readonly name: string; readonly glyph: string; readonly color: string} | undefined;
+  /**
+   * A `speaker` block that folds like a peer's (fold mark, tint, a click toggles; the title takes the whole header row). An empty `speaker.name` leaves the name out:
+   * the glyph on the rail says whose words these are (the user's queued messages in the Inbox list).
+   */
+  readonly fold?: boolean | undefined;
 }
 
 /**
@@ -65,15 +70,22 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const glyph = style?.symbol ?? '◇';
   const headerFrame = nested ? inset(stringWidth(glyph) >= 2 ? glyph : glyph + ' ', color) : outer;
   const frame = nested ? inset('│ ', quietRail(color)) : outer;
-  const pieces: SceneSegment[] = [
+  const pieces: SceneSegment[] = block.speaker?.name === '' ? [] : [
     {text: style?.name ?? block.from, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0},
   ];
-  const folding = !block.speaker && block.body.trim().length > 0;
+  const folding = (!block.speaker || block.fold === true) && block.body.trim().length > 0;
   const title = block.summary ?? (folding ? block.body.split('\n').map(line => line.trim()).find(Boolean) : undefined);
   // The block is the sender's own (its rail, bar and band are the sender's colour), so its hover lights in the sender's colour, not the hosting window's.
   const foldId = expanderId(block.id), lit = folding && builder.hoveredFoldId === foldId;
-  for (const text of [...block.tags, ...(title ? [clipLine(title.replace(/\s+/g, ' '), Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS))] : [])]) {
-    pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text, ...hoverStyle(lit, color, {color: palette.muted})});
+  const push = (text: string) => {
+    if (pieces.length) pieces.push({text: SEPARATOR, color: palette.muted, separator: true});
+    pieces.push({text, ...hoverStyle(lit, color, {color: palette.muted})});
+  };
+  block.tags.forEach(push);
+  if (title) {
+    // A folding speaker block clips its title to the room the row has left; the others keep a fixed reserve for the stats a peer header carries.
+    const taken = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0) + (pieces.length ? SEPARATOR.length : 0);
+    push(clipLine(title.replace(/\s+/g, ' '), block.fold ? Math.max(1, frame.innerWidth - taken - FOLD_MARK_COLS) : Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS)));
   }
   if (folding) pieces.push(foldMark(block.expanded, lit, color));
   const headerAt = builder.rows.length;

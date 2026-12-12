@@ -51,7 +51,7 @@ test('the seeded inbox sample resumes with the plan, the held reports and the qu
       assert.match(lines[edge + 1]!, /Kalon · report · \+1 · SVG rig · \d+ tool uses? · \S+\s+Send now\s*$/u);
       assert.match(lines[edge + 3]!, /Kalon · message · Palette decision\s+Send now\s*$/u);
       assert.match(lines[edge + 4]!, /^─+$/u);
-      assert.match(lines[edge + 5]!, /^ ❯ When the review is done, also check the page at 800px wide\.\s+Restored · Send\s+×$/u);
+      assert.match(lines[edge + 5]!, /^❯ When the review is done, also check the page at 800px wide\.\s+Restored · Send\s+×$/u);
       assert.equal(calls.length, 0);
       const plan = app.plans.plans()[0]!;
       assert.deepEqual(plan.nodes.map(node => [node.id, node.owner, node.status]).map(([id, owner]) => [id, owner]), [['1', 'kalon'], ['2', 'techne'], ['3', 'aletheia']]);

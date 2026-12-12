@@ -1,6 +1,7 @@
 // The area above the composer as pure lines: the Inbox (a titled rule, the window's mailbox rows: held reports and passive informs), a plain rule and
-// the user's own queued messages. A click on a row unfolds it in place: a mailbox row exactly like its released block in the timeline (`inboxBlock`), a
-// queued row folded (the fold mark `▸` shows on hover) or open (`▾`) with the full body under a rail; open rows
+// the user's own queued messages. Both kinds are blocks drawn by `pushPeerMessage`: a mailbox row exactly like its released block in the timeline (`inboxBlock`),
+// a queued row in the nameless speaker form (`queuedBlock`, glyph `❯`); a click anywhere on a block folds or unfolds it in place (fold mark, hover and band as in the
+// timeline), only the right-docked controls act on their own (`blockLines` is the one conversion to lines). Open rows
 // grow the list upward over the timeline, up to a cap, and the list scrolls inside. Layout, hit regions and scroll windows live here; `App` owns which
 // rows are open and what a hit does (`pending-rows.tsx` only draws).
 import {isUnfinished, isWorking} from '../../runtime/activity-status.js';
@@ -8,11 +9,11 @@ import stringWidth from 'string-width';
 import type {MailboxItem} from '../../runtime/mailbox.js';
 import type {Activity, Message} from '../../runtime/contracts.js';
 import {isDirector} from '../../runtime/director-id.js';
-import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
+import {ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {formatElapsed} from '../appearance/animation.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
-import {foldMarkText} from '../timeline/fold-mark.js';
+import {FOLD_MARK_COLS} from '../timeline/fold-mark.js';
 import {expanderId} from '../timeline/fold-id.js';
 import {clipLine} from '../terminal/text.js';
 import {bandActive, presentedSegments, railCell} from '../timeline/row-presentation.js';
@@ -137,6 +138,29 @@ function edgeLine(items: readonly MailboxItem[], input: PendingListInput): Pendi
 
 const pad = (text: string, cells: number): string => text + ' '.repeat(Math.max(0, cells - stringWidth(text)));
 
+/** Right-docked controls of a block's header: their segments, hits and the columns they take (body rows pad the same columns). */
+interface Dock {readonly cols: number; readonly segments: readonly PendingSegment[]; readonly hits: readonly PendingHit[]}
+
+/**
+ * The rows of a block drawn by `pushPeerMessage` as `PendingLine`s: the rail cell, the presented segments (every one the block's `open` control), the expanded
+ * tint band to the block's edge, and the header's `dock` at the right. Every column of every line toggles the fold except the dock's own controls.
+ */
+function blockLines(entryId: string, builder: ReturnType<typeof createBuilder>, width: number, lit: boolean, dock: Dock): PendingLine[] {
+  return builder.rows.map((row, index): PendingLine => {
+    const band = row.band && bandActive(row, lit) ? row.band : undefined;
+    const rail = row.gutterCols > 0 ? [{...railCell(row), ...(band?.rail ? {bg: band.color} : {})}] : [];
+    const pieces = [...rail, ...presentedSegments(row, index, null, lit)];
+    const used = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
+    const head = index === 0;
+    return {kind: head ? 'row' : 'body', entryId, segments: [
+      ...pieces.map((piece): PendingSegment => ({text: piece.text, color: piece.color ?? palette.fg, control: 'open', ...(piece.bg ?? row.bg ? {bg: piece.bg ?? row.bg!} : {}),
+        ...(piece.bold ? {bold: true} : {}), ...(piece.italic ? {italic: true} : {}), ...(piece.underline ? {underline: true} : {})})),
+      {text: ' '.repeat(Math.max(0, width - dock.cols - used)), color: palette.fg, ...(band ? {bg: band.color} : {})},
+      ...(head ? dock.segments : dock.cols ? [{text: ' '.repeat(dock.cols), color: palette.fg, ...(band ? {bg: band.color} : {})}] : []),
+    ], hits: head ? dock.hits : [{x0: 0, x1: width, control: 'open', id: entryId}]};
+  });
+}
+
 /**
  * A mailbox row drawn exactly like the released block it becomes in the timeline (`pushPeerMessage`): the sender's glyph on the rail, `Sender · kind · +N ·
  * title · stats` as the header, and, open, the Markdown body (several reports of one row under `1/N` labels). The whole block is one control as there:
@@ -147,56 +171,48 @@ function inboxBlock(entry: Extract<PendingEntry, {kind: 'mailbox'}>, input: Pend
   const hovered = (control: PendingControl) => hover?.id === entry.id && hover.control === control;
   const lit = hover?.id === entry.id && hover.control !== 'send';
   const summary = input.summaries.get(entry.id) ?? '';
-  const SEND = 'Send now', sendCols = width >= 36 ? 3 + stringWidth(SEND) + 1 : 0;
+  const SEND = 'Send now', sendCols = width >= 36 ? 3 + stringWidth(SEND) + 1 : 0, sendAt = width - 1 - stringWidth(SEND);
   const bodies = item.entries.map((one, index) => item.entries.length > 1 ? `**${index + 1}/${item.entries.length}** · ${TIME.format(one.time)}\n\n${one.body.trim() || '(empty)'}` : one.body.trim() || '(empty)');
   const builder = createBuilder(width - sendCols, lit ? expanderId(entry.id) : null, roles, windowColor);
   pushPeerMessage(builder, {id: entry.id, from: item.from, roles, tags: [item.kind, ...(item.entries.length > 1 ? ['+' + (item.entries.length - 1)] : [])],
     summary: item.title.replace(/\s+/g, ' ') + (summary ? ' · ' + summary : ''), body: bodies.join('\n\n'), expanded: input.open.has(entry.id)});
-  return builder.rows.map((row, index): PendingLine => {
-    const band = row.band && bandActive(row, lit) ? row.band : undefined;
-    const rail = row.gutterCols > 0 ? [{...railCell(row), ...(band?.rail ? {bg: band.color} : {})}] : [];
-    const pieces = [...rail, ...presentedSegments(row, index, null, lit)];
-    const used = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
-    const segments: PendingSegment[] = [
-      ...pieces.map((piece): PendingSegment => ({text: piece.text, color: piece.color ?? palette.fg, control: 'open', ...(piece.bg ?? row.bg ? {bg: piece.bg ?? row.bg!} : {}),
-        ...(piece.bold ? {bold: true} : {}), ...(piece.italic ? {italic: true} : {}), ...(piece.underline ? {underline: true} : {})})),
-      {text: ' '.repeat(Math.max(0, width - sendCols - used)), color: palette.fg, ...(band ? {bg: band.color} : {})},
-    ];
-    const head = index === 0 && sendCols > 0;
-    const sendAt = width - 1 - stringWidth(SEND);
-    if (head) segments.push({text: '   ', color: palette.muted}, {text: SEND, ...look(hovered('send'), windowColor, palette.fg), control: 'send'}, {text: ' ', color: palette.muted});
-    else if (sendCols) segments.push({text: ' '.repeat(sendCols), color: palette.fg, ...(band ? {bg: band.color} : {})});
-    return {kind: index === 0 ? 'row' : 'body', entryId: entry.id, segments, hits: [
-      {x0: 0, x1: head ? sendAt - 1 : width, control: 'open', id: entry.id},
-      ...(head ? [{x0: sendAt, x1: sendAt + stringWidth(SEND), control: 'send' as const, id: entry.id}] : []),
-    ]};
-  });
+  return blockLines(entry.id, builder, width, lit, {cols: sendCols,
+    segments: sendCols ? [{text: '   ', color: palette.muted}, {text: SEND, ...look(hovered('send'), windowColor, palette.fg), control: 'send'}, {text: ' ', color: palette.muted}] : [],
+    hits: [{x0: 0, x1: sendCols ? sendAt - 1 : width, control: 'open', id: entry.id}, ...(sendCols ? [{x0: sendAt, x1: sendAt + stringWidth(SEND), control: 'send' as const, id: entry.id}] : [])]});
 }
 
-const QUEUED_PREFIX = ' ❯ ';
-function queuedRow(entry: Extract<PendingEntry, {kind: 'queued'}>, input: PendingListInput): PendingLine {
-  const {width, roles, hover, windowColor} = input;
+/**
+ * A queued message of the user drawn through `pushPeerMessage` in its speaker form, folding exactly like a mailbox row: `❯ title ▸ … Queued · Send now  ×`
+ * (no name, every queued row is the user's; a message for another actor than the window's leads with `→ Name`). The title is muted and lights on hover; open, the
+ * Markdown body stands under the rail with the expanded tint. The controls at the right (badge, `Send now`, `×`) drop as the terminal narrows, never the fold mark's cells.
+ */
+function queuedBlock(entry: Extract<PendingEntry, {kind: 'queued'}>, input: PendingListInput): PendingLine[] {
+  const {width, roles, windowColor, hover} = input;
   const hovered = (control: PendingControl) => hover?.id === entry.id && hover.control === control;
-  // `❯ text ▸ … Queued · Send now  ×`: the fold mark follows the text, its two columns are reserved before the controls (dropped in a narrow terminal; the text still unfolds the row).
-  const arrow = width >= 40, shift = stringWidth(QUEUED_PREFIX) + (arrow ? 2 : 0);
-  const layout = pendingRowLayout(Math.max(1, width - shift), entry.text, entry.ownerId === input.currentView ? undefined : roles[entry.ownerId]?.name ?? entry.ownerId, entry.restored);
-  const segments: PendingSegment[] = [
-    {text: QUEUED_PREFIX, color: windowColor, bold: true, control: 'open'},
-    {text: layout.left, ...look(hovered('open'), windowColor, palette.muted), control: 'open'},
-    ...(arrow ? [{text: foldMarkText(input.open.has(entry.id), hovered('open')), ...look(hovered('open'), windowColor, palette.muted), control: 'open' as const}] : []),
-    {text: ' '.repeat(layout.gap), color: palette.muted, control: 'open'},
-    {text: layout.badge, color: palette.muted},
+  const lit = hovered('open');
+  const target = entry.ownerId === input.currentView ? undefined : roles[entry.ownerId]?.name ?? entry.ownerId;
+  const flat = entry.text.replace(/\s*\n\s*/g, ' ↵ ').trim();
+  // The layout picks which controls fit beside the rail (2 cells), the fold mark and a few characters of title.
+  const layout = pendingRowLayout(Math.max(1, width - 2 - FOLD_MARK_COLS), entry.text, target, entry.restored);
+  const badgeCols = stringWidth(layout.badge), sendCols = layout.send ? stringWidth(layout.send.text) : 0, discardCols = layout.discard ? stringWidth(layout.discard.text) : 0;
+  const controls = badgeCols + sendCols + (layout.send && layout.discard ? 2 : 0) + discardCols, cols = controls ? controls + 1 : 0;
+  const builder = createBuilder(width - cols, lit ? expanderId(entry.id) : null, roles, windowColor);
+  pushPeerMessage(builder, {id: entry.id, from: entry.ownerId, roles, tags: target ? ['→ ' + target] : [], summary: flat || '(empty)', body: entry.text.trim() ? entry.text : '(empty)',
+    expanded: input.open.has(entry.id), fold: true, speaker: {name: '', glyph: '❯', color: palette.user}});
+  const at = width - controls, sendAt = at + badgeCols, discardAt = width - discardCols;
+  const dock: Dock = {cols, segments: cols ? [
+    {text: ' ', color: palette.muted, control: 'open'},
+    {text: layout.badge, color: palette.muted, control: 'open'},
     ...(layout.send ? [{text: layout.send.text, ...look(hovered('send'), windowColor, palette.fg), control: 'send' as const}] : []),
-    ...(layout.send && layout.discard ? [{text: '  ', color: palette.muted}] : []),
+    ...(layout.send && layout.discard ? [{text: '  ', color: palette.muted, control: 'open' as const}] : []),
     ...(layout.discard ? [{text: layout.discard.text, ...look(hovered('discard'), windowColor, palette.muted), control: 'discard' as const}] : []),
-  ];
-  const badgeStart = shift + stringWidth(layout.left) + layout.gap;
-  const hits: PendingHit[] = [
-    {x0: 0, x1: badgeStart, control: 'open', id: entry.id},
-    ...(layout.send ? [{x0: shift + layout.send.x0, x1: shift + layout.send.x1, control: 'send' as const, id: entry.id}] : []),
-    ...(layout.discard ? [{x0: shift + layout.discard.x0, x1: shift + layout.discard.x1, control: 'discard' as const, id: entry.id}] : []),
-  ];
-  return {kind: 'row', entryId: entry.id, segments, hits};
+  ] : [], hits: [
+    {x0: 0, x1: layout.send ? sendAt : layout.discard ? discardAt : width, control: 'open', id: entry.id},
+    ...(layout.send ? [{x0: sendAt, x1: sendAt + sendCols, control: 'send' as const, id: entry.id}] : []),
+    ...(layout.send && layout.discard ? [{x0: sendAt + sendCols, x1: discardAt, control: 'open' as const, id: entry.id}] : []),
+    ...(layout.discard ? [{x0: discardAt, x1: width, control: 'discard' as const, id: entry.id}] : []),
+  ]};
+  return blockLines(entry.id, builder, width, lit, dock);
 }
 
 export interface PendingList {
@@ -210,13 +226,12 @@ export interface PendingList {
 export function pendingList(input: PendingListInput): PendingList {
   const inbox = input.entries.filter((entry): entry is Extract<PendingEntry, {kind: 'mailbox'}> => entry.kind === 'mailbox');
   const queued = input.entries.filter((entry): entry is Extract<PendingEntry, {kind: 'queued'}> => entry.kind === 'queued');
-  const withBody = (entry: PendingEntry, row: PendingLine): PendingLine[] => input.open.has(entry.id) ? [row, ...entryBody(entry, input)] : [row];
   return {
     edge: inbox.length ? edgeLine(inbox.map(entry => entry.item), input) : undefined,
     lines: [
       ...inbox.flatMap(entry => inboxBlock(entry, input)),
       ...(inbox.length && queued.length ? [{kind: 'rule' as const, segments: [{text: '─'.repeat(input.width), color: palette.line}], hits: []}] : []),
-      ...queued.flatMap(entry => withBody(entry, queuedRow(entry, input))),
+      ...queued.flatMap(entry => queuedBlock(entry, input)),
     ],
     opened: input.entries.some(entry => input.open.has(entry.id)),
   };
@@ -278,42 +293,7 @@ export function pendingLayout(input: PendingListInput, room: number, cap: number
   return {height, folded, window: pendingWindow(list, height, scroll, {reveal, bar})};
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------- an open row's body
 const TIME = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
-const BODY_LEAD = 3; // ` │ `
-
-/**
- * The full text of an open row under a rail in the sender's colour: the Markdown body (several reports of one row in time order under `1/2`, `2/2`
- * labels), each line padded to the width so the list stays opaque over the timeline.
- */
-function entryBody(entry: PendingEntry, input: PendingListInput): PendingLine[] {
-  const {width, roles} = input;
-  const color = entry.kind === 'mailbox' ? ownerColor(entry.item.from, roles) : input.windowColor;
-  const inner = Math.max(1, width - BODY_LEAD - 1);
-  const builder = createBuilder(inner, null, roles, color);
-  const frame = {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
-  const bodies = entry.kind === 'queued' ? [{time: entry.time, body: entry.text}] : entry.item.entries;
-  bodies.forEach((body, index) => {
-    if (bodies.length > 1) {
-      if (index) builder.pushFramedLine(`inbox:${entry.id}:${index}:gap`, color, [{text: ' ', color: palette.muted}], frame);
-      builder.pushFramedLine(`inbox:${entry.id}:${index}:label`, color, [{text: `${index + 1}/${bodies.length}`, color: palette.strong, bold: true}, {text: ' · ' + TIME.format(body.time), color: palette.muted}], frame);
-    }
-    builder.pushMarkdown(`inbox:${entry.id}:${index}`, body.body.trim() || '(empty)', color, frame, color);
-  });
-  return builder.rows.map((row, index): PendingLine => {
-    // The rail stands where the timeline draws its own: the builder's gutter keeps the content aligned, blank.
-    const gutter = row.gutterCols > 0 ? ' '.repeat(Math.min(row.gutterCols, 2)) : '';
-    const pieces = presentedSegments(row, index, null, false);
-    const used = BODY_LEAD + stringWidth(gutter) + pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
-    return {kind: 'body', entryId: entry.id, hits: [], segments: [
-      {text: ' │ ' + gutter, color},
-      ...pieces.map((piece): PendingSegment => ({text: piece.text, color: piece.color ?? palette.fg, ...(piece.bg ?? row.bg ? {bg: piece.bg ?? row.bg!} : {}),
-        ...(piece.bold ? {bold: true} : {}), ...(piece.italic ? {italic: true} : {}), ...(piece.underline ? {underline: true} : {})})),
-      {text: ' '.repeat(Math.max(0, width - used)), color: palette.fg},
-    ]};
-  });
-}
-
 /** The control under screen column `x` of `line`. */
 export function pendingHitAt(line: PendingLine | undefined, x: number): PendingHit | undefined {
   return line?.hits.find(hit => x >= hit.x0 && x < hit.x1);

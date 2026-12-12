@@ -65,7 +65,7 @@ test('the Inbox rule carries the title and Send all (from two items); inbox rows
     assert.match(f.output.lines[r]!, /^\S+ Techne · report · \+1 · Fix the parser\s+Send now\s*$/u, 'the header of the released block, as in the timeline');
     assert.match(f.output.lines[m]!, /^\S+ Kalon · message · heads up\s+Send now\s*$/u);
     assert.doesNotMatch(f.output.lines[r]!, /×/); assert.doesNotMatch(f.output.lines[m]!, /×/);
-    assert.match(f.output.lines[q]!, /^ ❯ my queued message\s+Queued · Send now\s+×$/u, 'the user\'s row keeps its controls; folded and not hovered it shows no fold mark');
+    assert.match(f.output.lines[q]!, /^❯ my queued message\s+Queued · Send now\s+×$/u, 'the user\'s row keeps its controls; folded and not hovered it shows no fold mark');
   } finally {await f.close();}
 });
 
@@ -125,7 +125,7 @@ test('a queued message unfolds to its full text and keeps Send now and Discard o
     await f.click(6, f.row('first line of the queued text'));
     const r = f.row('Queued · Send now');
     assert.ok(r >= 0 && / ▾\s+Queued/u.test(f.output.lines[r]!), 'the open row ends its text with ▾, before the controls');
-    assert.ok(f.output.lines.some((line, index) => index > r && /^ │ .*second line hidden when folded/u.test(line)), 'the full text under a rail');
+    assert.ok(f.output.lines.some((line, index) => index > r && /^│ .*second line hidden when folded/u.test(line)), 'the full text under a rail');
     await f.click(f.output.lines[r]!.indexOf('Send now') + 1, r);
     assert.equal(f.queuedSent.length, 1);
   } finally {await f.close();}
@@ -229,4 +229,34 @@ test('pure layout: the list takes the rule plus up to five lines; the rule stays
   const window = pendingWindow(list, 6, 2);
   assert.equal(window.shown.length, 6); assert.equal(window.shown[0]!.kind, 'edge'); assert.equal(window.scroll, 2);
   assert.ok(pendingWindow(list, 6, 9999).scroll <= pendingWindow(list, 6, 9999).maxScroll);
+});
+
+test('a queued row folds like a mailbox row: hover lights the title and shows the mark, a click anywhere on it toggles, open it carries the band; its controls never toggle', () => {
+  const entries = pendingEntries([{id: 'q1', time: 1, ownerId: 'logox', text: 'first line of it\nsecond line of it'}], []);
+  const base = {entries, width: 80, currentView: 'logox', roles: cast, hover: null as {id: string; control: 'open' | 'send' | 'discard'} | null, windowColor: '#88aaff', status: 'x', summaries: new Map<string, string>(), open: new Set<string>()};
+  const text = (line: {segments: readonly {text: string}[]}) => line.segments.map(segment => segment.text).join('');
+  const folded = pendingList(base).lines;
+  assert.equal(folded.length, 1);
+  assert.match(text(folded[0]!), /^❯ first line of it ↵ second line of it\s+Queued · Send now {2}×$/u, 'no name, the title flattened, no mark at rest');
+  assert.ok(!text(folded[0]!).includes('▸'));
+  const title = (line: typeof folded[0]) => line!.segments.find(segment => segment.text.includes('first line'))!;
+  const restColor = title(folded[0]!).color;
+  const hovered = pendingList({...base, hover: {id: 'q1', control: 'open'}}).lines[0]!;
+  assert.match(text(hovered), /^❯ first line of it ↵ second line of it ▸\s+Queued/u, 'hover shows the mark right after the title');
+  assert.ok(title(hovered).bold && title(hovered).color !== restColor, 'hover lights the title in colour and weight');
+  assert.ok(!hovered.segments.some(segment => segment.bg), 'never a background');
+  const open = pendingList({...base, open: new Set(['q1'])}).lines;
+  assert.equal(open.length, 3, 'header, two body lines');
+  assert.match(text(open[0]!), /▾\s+Queued/u); assert.match(text(open[1]!), /^│ first line of it\s*$/u);
+  assert.ok(open.every(line => line.segments.some(segment => segment.bg)), 'every line carries the expanded band');
+  assert.deepEqual(open.slice(1).map(line => line.hits), [[{x0: 0, x1: 80, control: 'open', id: 'q1'}], [{x0: 0, x1: 80, control: 'open', id: 'q1'}]], 'a body line toggles at every column');
+  const hits = folded[0]!.hits;
+  const send = hits.find(hit => hit.control === 'send')!, discard = hits.find(hit => hit.control === 'discard')!;
+  assert.ok(send && discard && send.x1 <= discard.x0);
+  assert.deepEqual(hits.filter(hit => hit.control === 'open').map(hit => hit.x0), [0, send.x1], 'text, badge and the gap between the controls toggle');
+  const covered = Array.from({length: 80}, (_, x) => hits.find(hit => x >= hit.x0 && x < hit.x1)?.control);
+  assert.ok(covered.slice(0, send.x0).every(control => control === 'open') && covered[send.x0] === 'send' && covered[discard.x0] === 'discard');
+  // Narrow: the controls drop first; the fold mark's two cells stay.
+  const narrow = pendingList({...base, width: 12, hover: {id: 'q1', control: 'open'}}).lines[0]!;
+  assert.match(text(narrow), / ▸\s*$/u, 'the mark survives the narrow width');
 });
