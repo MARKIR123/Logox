@@ -45,9 +45,16 @@ export function stageFacts(snapshot: RuntimeSnapshot, sessionId: string, events:
     if (list) list.push(message);
     else messages.set(id, [message]);
   }
+  const asking = new Map<string, 'question' | 'approval'>();
+  for (const item of snapshot.interactions) {
+    if (item.sessionId !== sessionId || item.status !== 'pending') continue;
+    if (item.kind === 'permission') asking.set(item.ownerId, 'approval');
+    else if (!asking.has(item.ownerId)) asking.set(item.ownerId, 'question');
+  }
   const actors = Object.fromEntries(roster.map(({id}): [string, ActorFact] => {
     const activity = selected.get(id);
     if (!activity) return [id, {status: 'idle'}];
+    const waits = asking.get(id) ?? (activity.status === 'waiting_input' ? 'question' : undefined);
     const own = messages.get(activity.activityId) ?? [];
     const live = liveStatus(own);
     const label = liveStatusLine(live) ?? (activity.stage || undefined);
@@ -55,7 +62,7 @@ export function stageFacts(snapshot: RuntimeSnapshot, sessionId: string, events:
     const compaction = activity.title === 'Compact' && activity.stage === 'Compacting context';
     return [id, {status: activity.status, activityId: activity.activityId,
       ...(activity.status === 'running' && {tool: toolClass(own), ...(streaming && {streaming}), ...(compaction && {command: 'compact' as const})}),
-      ...(label && {label})}];
+      ...(label && {label}), ...(waits && isUnfinished(activity.status) && {asking: waits})}];
   }));
   return {roster, actors, events};
 }

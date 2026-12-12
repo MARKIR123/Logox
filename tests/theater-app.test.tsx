@@ -56,7 +56,7 @@ test('a press flinches for one frame and a single release pokes after 300 ms', (
   assert.equal(clicks.flinching('kalon', 200), false);
   assert.equal(clicks.poke('kalon'), undefined);
   clicks.advance(420);
-  assert.match(clicks.poke('kalon')!.symbol, /^(heart|question|note)$/);
+  assert.match(clicks.poke('kalon')!.symbol, /^(heart|note|spark)$/);
   clicks.advance(1220);
   assert.equal(clicks.poke('kalon'), undefined);
   assert.equal(clicks.busy, false);

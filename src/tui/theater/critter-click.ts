@@ -3,7 +3,7 @@ import {critterSeed} from './critter-idle.js';
 import {CRITTER_TICK_MS, poseDuration} from './critter.js';
 
 const DOUBLE_CLICK_MS = 300;
-const reactions = ['heart', 'question', 'note'] as const satisfies readonly CritterSymbol[];
+const reactions = ['heart', 'note', 'spark'] as const satisfies readonly CritterSymbol[];
 export const POKE_NUDGE_TICK = 5;
 
 interface Poke {

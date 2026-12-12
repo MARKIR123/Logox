@@ -135,7 +135,9 @@ test('critter poses compose independent parts and timed gestures with a stationa
   assert.notDeepEqual(composeCritter(art, 'write', 0).pixels, composeCritter(art, 'write', 2).pixels);
   assert.notDeepEqual(composeCritter(art, 'plan', 0).pixels, composeCritter(art, 'compact', 0).pixels);
   assert.equal(composeCritter(art, 'faint', 0).symbol, 'spark');
-  assert.equal(composeCritter(art, 'wave', 0).symbol, 'exclaim');
+  // `?` and `!` are reserved for an actor that waits on the person; no pose draws them itself.
+  assert.equal(composeCritter(art, 'wave', 0).symbol, undefined);
+  assert.equal(composeCritter(art, 'think', 0).symbol, undefined);
   assert.deepEqual(composeCritter(art, 'poke', 0), composeCritter(art, 'flinch', 0));
   assert.equal(composeCritter(art, 'poke', 2).lift, 2);
   assert.equal(composeCritter(art, 'poke', 2, {motion: false}).lift, undefined);

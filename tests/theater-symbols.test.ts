@@ -34,7 +34,15 @@ test('notes alternate, sparks blink, sweat slides, and status marks hold then fa
   assert.equal(symbolFrames('spark', 3, true).length, 1);
   assert.ok(symbolFrames('sweat', 9, true)[0]!.y > symbolFrames('sweat', 0, true)[0]!.y);
   assert.ok(symbolFrames('sweat', 9, true)[0]!.beside);
-  for (const mark of ['question', 'exclaim', 'check', 'cross'] as const) {
+  for (const mark of ['question', 'exclaim'] as const) {
+    // Held while the actor waits on the person: full strength, a hop every 12 ticks, never fading.
+    assert.ok(symbolFrames(mark, 0, true)[0]!.y < symbolFrames(mark, 3, true)[0]!.y, mark);
+    assert.equal(symbolFrames(mark, 600, true)[0]!.opacity, 1, mark);
+    assert.equal(symbolFrames(mark, 12, true)[0]!.y, symbolFrames(mark, 0, true)[0]!.y, mark);
+    assert.deepEqual(symbolFrames(mark, 30, true, 20), [], 'gone at once when the wait ends');
+    assert.equal(stepSymbol({kind: mark, since: 0}, undefined, 40), undefined);
+  }
+  for (const mark of ['check', 'cross'] as const) {
     assert.ok(symbolFrames(mark, 0, true)[0]!.y < symbolFrames(mark, 3, true)[0]!.y, mark);
     assert.equal(symbolFrames(mark, 5, true)[0]!.opacity, 1, mark);
     assert.ok(symbolFrames(mark, 12, true)[0]!.opacity < 1, mark);

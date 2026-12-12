@@ -15,7 +15,7 @@ import {helperDepartures, helperPose, stepHelpers, type HelperPlayback} from './
 import {critterSeed, idleWalkOffset, stepIdle, type IdleSchedule} from './critter-idle.js';
 import {stepSymbol, symbolFrames, type SymbolClock} from './critter-symbols.js';
 import {composeCritter, critterCommand, critterPose, CRITTER_TICK_MS, lookAt, stepCritter, type CritterClock, type CritterPose} from './critter.js';
-import {cueDuration, initialDirector, isIdleActor, stageActorLabel, stageFrame, stepDirector, type DirectorState, type StageFacts} from './director.js';
+import {cueDuration, initialDirector, isIdleActor, stageActorLabel, stageFrame, stepDirector, waitsOn, type DirectorState, type StageFacts} from './director.js';
 import {actorTop, critterFootprint, critterScale, hitActor, perchLayout, slots, spriteTop, stageEdge, theaterVisible, THEATER_IDLE_MS, type ActorView, type StageFrame, type StageGeometry} from './layout.js';
 import {renderPerch, renderStage, stagePalette} from './render-halfblock.js';
 import {critterSixels, theaterUsesSixel} from './render-sixel.js';
@@ -254,8 +254,11 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
         {motion, ...(look && {look}), ...(!held && pose === state.pose && state.eyes && {blink: state.eyes})});
       const review = actor.pose !== 'faint' && (actor.mark === 'check' || actor.mark === 'cross') ? actor.mark : undefined;
       const showingPoke = poke && (pose === 'poke' || pose === 'nudge' && nudging);
-      const symbol = showingPoke ? poke.symbol : pose === state.pose && !reactingHere ? review ?? sprite.symbol : sprite.symbol;
-      const trigger = showingPoke ? poke.since : reactingHere ? gesture.since : review ? play.state.playing?.since : undefined;
+      // An actor waiting on the person holds `?` (answer) or `!` (approval) over every other symbol until it is answered.
+      const waits = waitsOn(facts.actors[actor.id]);
+      const symbol = waits ? (waits === 'approval' ? 'exclaim' : 'question')
+        : showingPoke ? poke.symbol : pose === state.pose && !reactingHere ? review ?? sprite.symbol : sprite.symbol;
+      const trigger = waits ? undefined : showingPoke ? poke.since : reactingHere ? gesture.since : review ? play.state.playing?.since : undefined;
       const icon = motion ? stepSymbol(play.symbols.get(actor.id), symbol, idleTick, trigger) : undefined;
       if (icon) play.symbols.set(actor.id, icon);
       else play.symbols.delete(actor.id);

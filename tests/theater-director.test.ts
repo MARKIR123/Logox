@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {TeamEvent} from '../src/runtime/team-events.js';
-import {cueDuration, initialDirector, stepDirector, type Cue, type DirectorState, type StageFacts} from '../src/tui/theater/director.js';
+import {cueDuration, initialDirector, stageActorLabel, stepDirector, type Cue, type DirectorState, type StageFacts} from '../src/tui/theater/director.js';
 
 const roster = ['logox', 'techne', 'kalon', 'aletheia'].map(id => ({id, name: id, color: '', art: id}));
 const facts = (actors: StageFacts['actors'] = {}, events: readonly TeamEvent[] = []): StageFacts => ({roster, actors, events});
@@ -155,4 +155,14 @@ test('a solo round plays think, work and curtain in order', () => {
   assert.deepEqual(working.playing?.cue, {kind: 'work', actor: 'logox', tool: 'read'});
   assert.equal(working.onStage.logox?.pose, 'work-read');
   assert.deepEqual(stepDirector(working, facts(), 160).playing?.cue, {kind: 'curtain'});
+});
+
+test('an approval ask on a running actor waves it and jumps the queue like a question', () => {
+  const stage = initialDirector(facts({techne: {status: 'running', tool: 'run'}}), 0);
+  const live = facts({techne: {status: 'running', tool: 'run', asking: 'approval'}});
+  const state = stepDirector({...stage, queue: [{kind: 'curtain'}]}, live, 100);
+  assert.deepEqual(state.playing?.cue, {kind: 'wait', actor: 'techne'});
+  assert.equal(state.onStage.techne?.pose, 'wave');
+  assert.equal(stageActorLabel(live.actors.techne), 'Awaiting your approval');
+  assert.equal(stageActorLabel({status: 'waiting_input'}), 'Awaiting your answer');
 });

@@ -48,7 +48,7 @@ export const critterRecipes = {
     {ticks: 4, bodyDx: 1, parts: {armL: 'up', eyes: 'happy'}}, {ticks: 4, parts: {armL: 'front'}}]},
   sing: {loop: true, frames: [{ticks: 4, parts: {eyes: 'happy', mouth: ['yawn', 'smile']}, symbol: 'note'},
     {ticks: 4, dy: -1, parts: {eyes: 'closed', mouth: 'smile'}, symbol: 'note'}]},
-  think: {loop: true, frames: [{ticks: 9, parts: {eyes: 'squint', armL: 'front'}, symbol: 'question'}, {ticks: 5, parts: {armL: 'front'}}]},
+  think: {loop: true, frames: [{ticks: 9, parts: {eyes: 'squint', armL: 'front'}}, {ticks: 5, parts: {armL: 'front'}}]},
   readAlong: {loop: true, frames: [{ticks: 4, parts: {eyes: 'lookL', armL: 'front'}}, {ticks: 4, parts: {eyes: 'lookR', armL: 'front'}}]},
   write: {loop: true, frames: [{ticks: 2, parts: {armR: 'write1'}}, {ticks: 2, dy: -1, parts: {armR: 'write2'}}]},
   type: {loop: true, frames: [{ticks: 2, parts: {armL: 'front', armR: 'write1', prop: 'keyboard'}}, {ticks: 2, parts: {armL: 'write2', armR: 'front', prop: 'keyboard'}}]},
@@ -62,8 +62,8 @@ export const critterRecipes = {
   faint: {loop: true, frames: [{ticks: 3, dx: -1, dy: 1, parts: {eyes: 'closed', mouth: 'sad', legs: 'tuck'}, symbol: 'spark'},
     {ticks: 5, dy: 1, parts: {eyes: 'closed', mouth: 'sad', legs: 'tuck'}, symbol: 'cross'}]},
   wave: {loop: true, frames: [
-    {ticks: 3, parts: {armL: ['wave1', 'wave2', 'up'], eyes: 'wide'}, symbol: 'exclaim'},
-    {ticks: 2, bodyDx: 1, parts: {armL: ['wave2', 'wave1', 'up'], eyes: 'wide'}, symbol: 'exclaim'},
+    {ticks: 3, parts: {armL: ['wave1', 'wave2', 'up'], eyes: 'wide'}},
+    {ticks: 2, bodyDx: 1, parts: {armL: ['wave2', 'wave1', 'up'], eyes: 'wide'}},
   ]},
   doze: {loop: true, frames: [{ticks: 9, dy: 1, parts: {eyes: 'closed', legs: 'crouch'}, symbol: 'z'},
     {ticks: 7, parts: {eyes: 'half', legs: ['sit', 'crouch']}, symbol: 'z'}]},
@@ -81,7 +81,7 @@ export const critterRecipes = {
     {ticks: 2, dx: 1, parts: {eyes: 'wide', legs: 'tuck'}}]},
   landing: {loop: false, frames: [{ticks: 1, dy: 1, parts: {legs: 'crouch'}}, {ticks: 1}]},
   balance: {loop: false, frames: [{ticks: 1, dx: -1, parts: {armL: 'up', armR: 'up'}}, {ticks: 1}]},
-  surprised: {loop: true, frames: [{ticks: 1, parts: {eyes: 'wide', mouth: 'sad'}, symbol: 'exclaim'}]},
+  surprised: {loop: true, frames: [{ticks: 1, parts: {eyes: 'wide', mouth: 'sad'}, symbol: 'sweat'}]},
   walking: {loop: true, frames: [{ticks: 1, parts: {legs: 'walkA'}}, {ticks: 1, parts: {legs: 'walkB'}}]},
   plan: {loop: true, frames: [{ticks: 5, parts: {armL: 'front', armR: 'front', prop: 'blueprint'}, symbol: 'note'}]},
   compact: {loop: true, frames: [{ticks: 6, parts: {armR: 'up', prop: 'cloud'}, symbol: 'spark'}, {ticks: 5, parts: {armR: 'front', prop: 'cloud'}}]},
@@ -106,7 +106,7 @@ export const critterRecipes = {
   ]},
   gear: {loop: true, frames: [
     {ticks: 7, parts: {hat: 'goggles-up', eyes: 'goggles-up', armR: 'front', prop: 'gear1'}},
-    {ticks: 8, dy: -1, parts: {hat: 'goggles-up', eyes: 'goggles-up', armR: 'up', prop: 'gear2'}, symbol: 'question'},
+    {ticks: 8, dy: -1, parts: {hat: 'goggles-up', eyes: 'goggles-up', armR: 'up', prop: 'gear2'}, symbol: 'spark'},
   ]},
   toolbox: {loop: true, frames: [
     {ticks: 5, parts: {armL: 'front', armR: 'front', prop: 'toolbox1'}},
@@ -138,7 +138,7 @@ export const critterRecipes = {
   ]},
   monocle: {loop: false, frames: [
     {ticks: 5, parts: {armL: 'monocle', eyes: 'wide'}},
-    {ticks: 8, bodyDx: -1, parts: {armL: 'monocle2', eyes: 'squint'}, symbol: 'question'},
+    {ticks: 8, bodyDx: -1, parts: {armL: 'monocle2', eyes: 'squint'}, symbol: 'spark'},
     {ticks: 4, parts: {armL: 'monocle', eyes: 'open'}},
   ]},
   automaSpawn: {loop: false, frames: [

@@ -24,6 +24,8 @@ export interface ActorFact {
   readonly label?: string;
   readonly streaming?: boolean;
   readonly command?: 'compact';
+  /** The actor waits on the person: an answer (`waiting_input` or a pending question) or an approval (a pending permission ask, while still `running`). */
+  readonly asking?: 'question' | 'approval';
 }
 
 export interface StageFacts {
@@ -72,7 +74,14 @@ function workPose(tool: ToolClass = 'think'): Pose {
   return tool === 'think' ? 'think' : `work-${tool}`;
 }
 
+/** What the actor waits on the person for, if anything: `asking`, or an answer while `waiting_input` without a known ask. */
+export function waitsOn(fact: ActorFact | undefined): 'question' | 'approval' | undefined {
+  if (!active(fact)) return undefined;
+  return fact!.asking ?? (fact!.status === 'waiting_input' ? 'question' : undefined);
+}
+
 function restingPose(fact: ActorFact | undefined): Pose {
+  if (waitsOn(fact)) return 'wave';
   if (fact?.status === 'running') return workPose(fact.tool);
   if (fact?.status === 'waiting_input') return 'wave';
   if (fact && fact.status !== 'idle' && isQueuedOrPaused(fact.status)) return 'doze';
@@ -90,7 +99,9 @@ const statusLabel: Record<ActorFact['status'], string> = {
 
 export function stageActorLabel(fact: ActorFact | undefined): string {
   if (!fact || isIdleActor(fact)) return statusLabel.idle;
-  return fact.status === 'waiting_input' ? statusLabel.waiting_input : fact.label ?? statusLabel[fact.status];
+  const waits = waitsOn(fact);
+  if (waits) return waits === 'approval' ? 'Awaiting your approval' : 'Awaiting your answer';
+  return fact.label ?? statusLabel[fact.status];
 }
 
 function updateHelpers(helpers: Map<string, ReadonlySet<string>>, event: TeamEvent, actor: string): number {
@@ -134,7 +145,7 @@ function cueApplies(cue: Cue, actors: StageFacts['actors']): boolean {
   switch (cue.kind) {
     case 'think': return actors[DIRECTOR_ID]?.status === 'running';
     case 'work': return actors[cue.actor]?.status === 'running';
-    case 'wait': return actors[cue.actor]?.status === 'waiting_input';
+    case 'wait': return waitsOn(actors[cue.actor]) !== undefined;
     case 'fail': return actors[cue.actor]?.status === 'failed';
     case 'handoff': return actors[cue.actor]?.status !== 'cancelled';
     default: return true;
@@ -163,7 +174,7 @@ function stagePoses(state: DirectorState, facts: StageFacts, queue: readonly Cue
   const onStage: Record<string, OnStage> = Object.fromEntries(facts.roster.map(({id}) => {
     const fact = facts.actors[id], previous = state.onStage[id];
     let pose = restingPose(fact);
-    if (fact?.status === 'running' && pendingWork.has(id)) {
+    if (fact?.status === 'running' && !waitsOn(fact) && pendingWork.has(id)) {
       const previousPose = previous?.pose;
       pose = previousPose === 'think' || previousPose?.startsWith('work-') ? previousPose : 'idle';
     }
@@ -238,7 +249,7 @@ export function stepDirector(state: DirectorState, facts: StageFacts, now: numbe
   for (const [actor, fact] of Object.entries(facts.actors)) {
     const before = observed?.[actor];
     const changed = before?.status !== fact.status || before.activityId !== fact.activityId;
-    if (changed && fact.status === 'waiting_input') urgent.push({kind: 'wait', actor});
+    if (waitsOn(fact) && (changed || waitsOn(before) !== waitsOn(fact))) urgent.push({kind: 'wait', actor});
     if (changed && fact.status === 'failed') urgent.push({kind: 'fail', actor});
     if (fact.status === 'running' && (changed || before?.tool !== fact.tool)) {
       enqueueWork(queue, {kind: 'work', actor, tool: fact.tool ?? 'think'});
