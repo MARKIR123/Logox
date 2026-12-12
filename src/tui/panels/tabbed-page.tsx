@@ -6,8 +6,10 @@ import {palette} from '../appearance/theme.js';
 import {safeText, wrapCells} from '../terminal/text.js';
 import {clipLine} from '../terminal/text.js';
 import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
+import {tabRow} from '../components/tab-row.js';
+import {ruleRow} from '../components/rule-row.js';
 import {ToggleList, moveToggle, cycleToggleOption, toggleZone} from './toggle-list.js';
-import {inRegion, useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import type {StatusbarAppearance} from '../../config/statusbar-preferences.js';
 import {StatusbarEditor} from '../status/statusbar-editor.js';
 import {initialPermissionsUi, permissionsView, reduceClick, reducePermissions, selectedRule, type EditorClick, type PermissionsUi} from './permissions-editor.js';
@@ -16,10 +18,9 @@ interface Cell {readonly text: string; readonly color: string; readonly bold?: b
 type DisplayRow = readonly Cell[];
 const blankRow: DisplayRow = [];
 /** Word wrap by display cells (long words break hard); continuation rows are the caller's to indent. */
-function ruleRow(columns: number, title?: string): DisplayRow {
-  if (!title) return [{text: '─'.repeat(columns), color: palette.panelSeparator}];
-  const head = '── ' + title + ' ';
-  return [{text: head, color: palette.panelSeparator}, {text: '─'.repeat(Math.max(0, columns - stringWidth(head))), color: palette.panelSeparator}];
+function pageRule(columns: number, accent: string, title?: string): DisplayRow {
+  // A titled rule heads a section (window colour); a bare one divides content (`palette.line`).
+  return ruleRow({width: columns, color: title ? accent : palette.line, ...(title ? {title} : {})}).segments.map(({text, color, bold}) => ({text, color, ...(bold ? {bold} : {})}));
 }
 /** Hanging indent: the leading spaces and bullet stay on the first row, every continuation row aligns under the text after them. */
 function textRows(text: string, columns: number, color: string, indent = 0, bold = false): DisplayRow[] {
@@ -28,12 +29,13 @@ function textRows(text: string, columns: number, color: string, indent = 0, bold
   return wrapCells(body, columns - hang).map((line, index) => [{text: (index === 0 ? lead.slice(0, hang) : ' '.repeat(hang)) + line, color, ...(bold ? {bold} : {})}]);
 }
 /** Rows come from the producer when it supplied them; plain `lines` render as text, with full-width rules for dash-only lines. */
-export function tabDisplay(tab: CommandTab | undefined, columns: number): DisplayRow[] {
+export function tabDisplay(tab: CommandTab | undefined, columns: number, accent: string = palette.accent): DisplayRow[] {
   if (!tab) return [];
   const fromRows = (rows: readonly TabRow[]): DisplayRow[] => rows.flatMap((item): DisplayRow[] => {
     if (item.kind === 'blank') return [blankRow];
-    if (item.kind === 'rule') return [ruleRow(columns, item.title)];
-    if (item.kind === 'heading') return textRows(item.text, columns, palette.accent, 0, true);
+    if (item.kind === 'rule') return [pageRule(columns, accent, item.title)];
+    if (item.kind === 'tabs') return [tabRow({tabs: item.labels.map((label, at) => ({id: String(at), label})), active: String(item.active), windowColor: accent, width: columns}).segments.map(({text, color, bold}) => ({text, color, ...(bold ? {bold} : {})}))];
+    if (item.kind === 'heading') return textRows(item.text, columns, accent, 0, true);
     if (item.kind === 'text') return textRows(item.text, columns, item.tone === 'muted' ? palette.muted : palette.fg, item.indent ?? 0);
     const label = item.label + ':', labelWidth = stringWidth(label) + 1;
     // A muted field (for example a model with no price) draws its value in the muted tone and not bold.
@@ -49,10 +51,10 @@ export function tabDisplay(tab: CommandTab | undefined, columns: number): Displa
   if (tab.rows) return fromRows(tab.rows);
   return tab.lines.flatMap((line, index): DisplayRow[] => {
     if (!line.trim()) return [blankRow];
-    if (/^[─-]{2,}$/u.test(line.trim())) return [ruleRow(columns)];
-    const titled = /^── (.+?) ─+$/u.exec(line);
-    if (titled) return [ruleRow(columns, titled[1])];
-    return textRows(line, columns, index === 0 ? palette.accent : palette.fg, 0, index === 0);
+    if (/^[─-]{2,}$/u.test(line.trim())) return [pageRule(columns, accent)];
+    const titled = /^─{2,3} (.+?) ─+$/u.exec(line);
+    if (titled) return [pageRule(columns, accent, titled[1])];
+    return textRows(line, columns, index === 0 ? accent : palette.fg, 0, index === 0);
   });
 }
 /** The click target of the cell under column `x` (relative to the row), if any; the same cells are drawn. */
@@ -105,7 +107,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
   // A click on the mode name steps to the next mode, exactly like Space.
   const modeIds = modeTab?.options.map(option => option.id) ?? [];
   const modeCycle: EditorClick = {kind: 'mode', id: modeIds[(Math.max(0, modeIds.indexOf(shownMode ?? '')) + 1) % Math.max(1, modeIds.length)] ?? ''};
-  const windowColor = useHoverColor(palette.accent);
+  const windowColor = useAccent();
   const permissionsView_ = tab?.permissions ? permissionsView(tab.permissions, permissionsUi, columns, undefined, windowColor) : undefined;
   const lines: DisplayRow[] = permissionsView_ ? [...permissionsView_.rows] : [
     ...(confirm && confirm.tabId === tab?.id ? [[{text: '▲ ' + confirm.prompt, color: palette.warning, bold: true}] as DisplayRow,
@@ -113,7 +115,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
     ...(modeTab && shownMode ? [[{text: 'Mode:', color: palette.panelLabel, hit: modeCycle}, {text: ' ' + shownMode, color: palette.fg, bold: true, hit: modeCycle},
       ...(draftMode ? [{text: ' · unsaved (Enter applies, Esc discards)', color: palette.warning, bold: true, hit: {kind: 'save-mode'} as const}] : []),
       {text: ' · ' + modeDescription, color: palette.muted}] as DisplayRow, blankRow] : []),
-    ...tabDisplay(tab, columns)];
+    ...tabDisplay(tab, columns, windowColor)];
   const max = Math.max(0, lines.length - contentHeight);
   // The permissions page keeps its selected rule (or form field) in view instead of scrolling freely.
   const offset = permissionsView_ ? Math.max(0, Math.min(max, permissionsView_.focusRow - contentHeight + 2, Math.max(0, permissionsView_.focusRow - 3)))
@@ -299,14 +301,9 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
   // Screen geometry shared by drawing and hit-testing: frame rows, then the tab bar (two rows) and the content.
   const padding = panePadding(width), frame = panelRows(height);
   const tabBarY = y + frame.bodyY, contentTop = tabBarY + (hasTabBar ? 2 : 0);
-  const tabsFit = stringWidth(tabs.map(item => '  ' + item.title + '  ').join('')) <= columns;
-  let tabX = padding;
-  const tabCells = !hasTabBar ? [] : tabsFit ? tabs.map(item => {
-    const text = (item.id === tab?.id ? '❯ ' : '  ') + item.title + '  ', x0 = tabX;
-    tabX += stringWidth(text);
-    return {id: item.id, text, region: {y: tabBarY, x0, x1: tabX}};
-  }) : [{id: '', text: clipLine('❯ ' + (tab?.title ?? '') + ' · ' + (index + 1) + '/' + tabs.length, columns), region: {y: tabBarY, x0: padding, x1: padding + columns}}];
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
+  const tabStrip = hasTabBar ? tabRow({tabs: tabs.map(item => ({id: item.id, label: item.title})), active: tab?.id ?? '', windowColor: hoverColor, width: columns, y: tabBarY, x0: padding, pointer}) : undefined;
+  const tabCells = tabStrip?.regions ?? [];
   const activate = (click: EditorClick) => {
     if (confirm && click.kind === 'confirm') {onAction?.(confirm.tabId, click.yes ? confirm.action : 'cancel_confirm'); return;}
     if (tab?.permissions) {
@@ -393,10 +390,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
       {hasTabBar && (
         <>
           <Box height={1} flexShrink={0} overflow="hidden">
-            {tabCells.map(cell => {
-              const current = cell.id === '' || cell.id === tab?.id, hovered = !current && inRegion(pointer, cell.region);
-              return <Text key={cell.id} bold={current || hovered} color={current ? palette.accent : hovered ? hoverColor : palette.muted} wrap="truncate">{cell.text}</Text>;
-            })}
+            {tabStrip?.segments.map((part, at) => <Text key={at} bold={part.bold === true} color={part.color} wrap="truncate">{part.text}</Text>)}
           </Box>
           <Box height={1} flexShrink={0}/>
         </>

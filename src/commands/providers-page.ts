@@ -42,16 +42,13 @@ export function createProvidersPage(deps: ProvidersPageDeps) {
     const currentModels = poolModels.filter(m => m.provider === current);
 
     // Horizontal Provider Navigation
-    const navItems = names.map((name, i) => {
-      const count = poolModels.filter(m => m.provider === name).length;
-      return i === viewingProviderIndex ? '❯ [ ' + name + ' (' + count + ') ]' : '  ' + name + ' (' + count + ')';
-    }).join('    ');
+    const navItems = names.map(name => name + ' (' + poolModels.filter(m => m.provider === name).length + ')');
 
     const candSettings = registry.candidate(current).selection();
     const statusText = providerStatuses.get(current) ?? '● Ready (press [t] to test)';
 
     const lines: TabLine[] = [
-      row.text(navItems),
+      row.tabs(navItems, viewingProviderIndex),
       row.rule(),
       row.field('Provider', current),
       row.field('Base URL', candSettings.baseUrl),

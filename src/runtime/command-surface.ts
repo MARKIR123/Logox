@@ -24,6 +24,8 @@ export type TabRow =
   | {readonly kind: 'field'; readonly label: string; readonly value: string; readonly tone?: 'muted' | undefined}
   | {readonly kind: 'text'; readonly text: string; readonly tone?: 'muted' | undefined; readonly indent?: number | undefined}
   | {readonly kind: 'rule'; readonly title?: string | undefined}
+  /** A strip of sibling choices (the providers page): the active one is selected like a tab; keyboard moves it. */
+  | {readonly kind: 'tabs'; readonly labels: readonly string[]; readonly active: number}
   | {readonly kind: 'blank'};
 export type TabLine = string | TabRow;
 /** One permission rule as the /permissions page shows it. */

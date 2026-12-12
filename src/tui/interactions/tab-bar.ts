@@ -1,6 +1,7 @@
 // The tab bar over a multi-question form: one tab per question (its `header`), then Submit, with ← / → at the ends.
-// Pure layout: it returns one row of segments plus the column range of every clickable tab; the hosts route clicks to `jump`.
+// The selected tab takes the window colour (`windowColor`), like every selection; the ☐/☒/✔ markers are answer state and stay. It returns one row of segments plus the column range of every clickable tab; the hosts route clicks to `jump`.
 import stringWidth from 'string-width';
+import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine, safeText} from '../terminal/text.js';
 
@@ -28,8 +29,8 @@ function window(widths: readonly number[], current: number, room: number): [numb
   return [lo, hi];
 }
 
-export function tabBarRow(tabs: readonly QuestionTab[], current: number, width: number): {segments: Segment[]; targets: RowTarget[]} {
-  const total = tabs.length, allAnswered = tabs.every(tab => tab.answered);
+export function tabBarRow(tabs: readonly QuestionTab[], current: number, width: number, windowColor?: string): {segments: Segment[]; targets: RowTarget[]} {
+  const accent = accentFor(windowColor), total = tabs.length, allAnswered = tabs.every(tab => tab.answered);
   const items = [...tabs.map((tab, index) => ({marker: tab.answered ? '☒' : '☐', label: safeText(tab.header), index, done: tab.answered})),
     {marker: '✔', label: SUBMIT, index: total, done: allAnswered}];
   const at = Math.max(0, Math.min(total, current));
@@ -51,8 +52,8 @@ export function tabBarRow(tabs: readonly QuestionTab[], current: number, width: 
   for (let index = lo; index <= hi; index++) {
     const item = items[index]!, active = index === at;
     if (index > lo) push(GAP, palette.muted);
-    const markerColor = active ? palette.accent : item.done ? palette.success : palette.muted;
-    const labelColor = active ? palette.accent : item.done ? palette.fg : palette.muted;
+    const markerColor = active ? accent : item.done ? palette.success : palette.muted;
+    const labelColor = active ? accent : item.done ? palette.fg : palette.muted;
     const start = column;
     push(item.marker + ' ', markerColor, active);
     push(clipLine(item.label, Math.max(1, room)), labelColor, active);
@@ -65,8 +66,8 @@ export function tabBarRow(tabs: readonly QuestionTab[], current: number, width: 
 }
 
 /** The tab bar between two hairlines: the three header rows of a tabbed question or review page. */
-export function tabHeaderRows(tabs: readonly QuestionTab[], current: number, width: number) {
-  const bar = tabBarRow(tabs, current, width);
+export function tabHeaderRows(tabs: readonly QuestionTab[], current: number, width: number, windowColor?: string) {
+  const bar = tabBarRow(tabs, current, width, windowColor);
   const rule = () => ({segments: [{text: '─'.repeat(Math.max(1, width)), color: palette.line}]});
   return [rule(), {segments: bar.segments, targets: bar.targets}, rule()];
 }

@@ -66,14 +66,14 @@ test('/model lists every model with its tier and vision marks, a filter row, and
     const rowOf = (name: string) => f.picker().items.find(item => item.label === name)!;
     assert.deepEqual([rowOf('claude-haiku-4-5').marks?.tier, rowOf('claude-opus-4-6').marks?.tier, rowOf('zz-fast').marks?.tier], [1, 3, 2]);
     assert.equal(rowOf('zz-fast').marks?.vision, true, 'a model the table does not know is treated as vision-capable');
-    await f.seeing(/\[All\] +T1 +T2 +T3 +T4 +◉ Vision/);
+    await f.seeing(/❯ All +T1 +T2 +T3 +T4 +◉ Vision/);
     await f.seeing(/zz-fast.* T2 ◉/);
     await f.seeing(/1–4 tier · v vision · 0 reset · \[ \] filter/);
     assert.match(f.picker().description, /1–4 set tier · v vision · 0 reset · \[ \] filter/);
 
     // Filter with ] : T1 keeps only the haiku row.
     await f.send(']');
-    await f.seeing(/\[T1\]/);
+    await f.seeing(/❯ T1/);
     await f.seeing(/^\s*(?:❯\s)?claude-haiku-4-5/m);
     await f.notSeeing(/^\s*(?:❯\s)?zz-fast/m);
     // 3 sets the highlighted row's tier at once and persists it; the row leaves the T1 filter.
@@ -85,7 +85,7 @@ test('/model lists every model with its tier and vision marks, a filter row, and
     await f.notSeeing(/^\s*(?:❯\s)?claude-haiku-4-5/m);
     // The T3 filter now lists the haiku row beside the opus one; v toggles the highlighted row's vision mark and 0 resets the model.
     await f.send(']'); await f.send(']');
-    await f.seeing(/\[T3\]/);
+    await f.seeing(/❯ T3/);
     await f.seeing(/^\s*❯ claude-haiku-4-5/m);
     await f.send('v');
     await waitFor(() => f.stored(), file => file.models['openai/claude-haiku-4-5']?.vision === false, {label: 'vision toggled off'});
@@ -115,11 +115,11 @@ test('typing a search keeps the plain keys for the text; Alt+key still edits, an
     await f.clickAt(markAt + 3, f.row('zz-fast').y);
     await waitFor(() => f.stored(), file => file.models['openai/zz-fast']?.vision === false, {label: 'click toggles vision'});
     await f.click('◉ Vision');
-    assert.match(f.screen(), /\[◉ Vision\]/);
+    assert.match(f.screen(), /❯ ◉ Vision/);
     assert.doesNotMatch(f.screen(), /^\s*(?:❯\s)?zz-fast/m, 'models that cannot see images leave the Vision filter');
     assert.match(f.screen(), /^\s*(?:❯\s)?claude-haiku-4-5/m);
     await f.click('All');
-    assert.match(f.screen(), /\[All\]/);
+    assert.match(f.screen(), /❯ All/);
   } finally {await f.close();}
 });
 

@@ -63,7 +63,7 @@ test('tab rows: rules and labels come from explicit rows and rules span the page
   // Plain strings are never promoted to label/value rows by guessing at a colon.
   const legacy = tabDisplay({id: 't', title: 'T', lines: ['Heading', 'Key: value goes here']}, 40);
   assert.equal(legacy[1]!.length, 1);
-  assert.equal(rowText(row.rule('Q')), '── Q ──');
+  assert.equal(rowText(row.rule('Q')), '─── Q ───');
 });
 
 test('permissions page edits a draft: Space marks it unsaved, Enter applies, Esc leaves without applying', async () => {

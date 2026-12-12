@@ -12,6 +12,7 @@ import {palette} from '../appearance/theme.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
 import {clipLine, displayWidth as stringWidth, safeText, wrapCells} from '../terminal/text.js';
+import {tabRow} from '../components/tab-row.js';
 import {CARD_HEIGHT, roundedCard, roundedGroupCard, type GroupCardRow} from './card-frame.js';
 import type {Seg} from './settings-layout.js';
 import {selectionLook} from '../appearance/selection.js';
@@ -293,7 +294,7 @@ function buildOverviewCards(overview: AnamnesisOverview): OverviewCardSpec[] {
   ];
 }
 
-function detailRows(data: AnamnesisData, open: AnamnesisOpenItem, columns: number): {readonly title: string; readonly rows: Seg[][]} | undefined {
+function detailRows(data: AnamnesisData, open: AnamnesisOpenItem, columns: number, accent: string): {readonly title: string; readonly rows: Seg[][]} | undefined {
   const field = (label: string, value: string, tone: 'normal' | 'muted' = 'normal'): Seg[][] => {
     const head = label + ':', headWidth = stringWidth(head) + 1;
     const style = tone === 'muted' ? {color: palette.muted} : {color: palette.fg, bold: true};
@@ -317,7 +318,7 @@ function detailRows(data: AnamnesisData, open: AnamnesisOpenItem, columns: numbe
       ...(item.learnedAt ? field('Learned', item.learnedAt, 'muted') : []),
       ...field('File', item.filePath, 'muted'),
       [{text: ' ', color: palette.fg}],
-      [{text: 'Content', color: palette.accent, bold: true}],
+      [{text: 'Content', color: accent, bold: true}],
       ...bodyLines(item.content),
     ];
     return {title: 'Memory · ' + item.id, rows};
@@ -334,7 +335,7 @@ function detailRows(data: AnamnesisData, open: AnamnesisOpenItem, columns: numbe
     ...field('Usage', usesText, 'muted'),
     ...field('File', item.filePath, 'muted'),
     [{text: ' ', color: palette.fg}],
-    [{text: 'Content', color: palette.accent, bold: true}],
+    [{text: 'Content', color: accent, bold: true}],
     ...bodyLines(item.body),
   ];
   return {title: 'Skills · ' + item.name, rows};
@@ -404,29 +405,13 @@ export function anamnesisLayout(input: {
     const backHover = inRegion(pointer, backRegion);
     hits.push({region: backRegion, command: {kind: 'back'}});
     tabsSegs.push({text: backLabel, color: backHover ? hoverColor : palette.muted, ...(backHover ? {bold: true} : {})});
-    const detail = detailRows(data, open, columns);
+    const detail = detailRows(data, open, columns, hoverColor);
     const crumb = ' · ' + (detail?.title ?? open.id);
-    tabsSegs.push({text: clipLine(crumb, Math.max(1, columns - stringWidth(backLabel))), color: palette.accent, bold: true});
+    tabsSegs.push({text: clipLine(crumb, Math.max(1, columns - stringWidth(backLabel))), color: hoverColor, bold: true});
   } else {
-    const labels = ANAMNESIS_TABS.map(id => ({id, title: tabLabel(id, data)}));
-    const fits = stringWidth(labels.map(item => '  ' + item.title + '  ').join('')) <= columns;
-    if (fits) {
-      let x = padding;
-      for (const item of labels) {
-        const active = item.id === tab;
-        const text = (active ? '❯ ' : '  ') + item.title + '  ';
-        const region: Region = {y: tabRowY, x0: x, x1: x + stringWidth(text)};
-        const hovered = !active && inRegion(pointer, region);
-        hits.push({region, command: {kind: 'tab', tab: item.id}});
-        tabsSegs.push({text, color: active ? palette.accent : hovered ? hoverColor : palette.muted, bold: active || hovered});
-        x += stringWidth(text);
-      }
-    } else {
-      const idx = ANAMNESIS_TABS.indexOf(tab);
-      const text = clipLine('❯ ' + tabLabel(tab, data) + ' · ' + (idx + 1) + '/' + ANAMNESIS_TABS.length, columns);
-      hits.push({region: {y: tabRowY, x0: padding, x1: padding + columns}, command: {kind: 'tabStep', delta: 1}});
-      tabsSegs.push({text, color: palette.accent, bold: true});
-    }
+    const strip = tabRow({tabs: ANAMNESIS_TABS.map(id => ({id, label: tabLabel(id, data)})), active: tab, windowColor: hoverColor, width: columns, y: tabRowY, x0: padding, pointer});
+    for (const cell of strip.regions) hits.push({region: cell.region, command: cell.id === '' ? {kind: 'tabStep', delta: 1} : {kind: 'tab', tab: cell.id as AnamnesisTabId}});
+    tabsSegs.push(...strip.segments);
   }
 
   const contentTop = bodyY + 2;
@@ -474,7 +459,7 @@ export function anamnesisLayout(input: {
     rows.push([
       padSeg(),
       {text: prefix, color: palette.muted},
-      {text: clearLabel, color: clearHover ? hoverColor : palette.accent, bold: true},
+      {text: clearLabel, color: hoverColor, bold: true},
     ]);
     reserved += 1;
   }
@@ -486,7 +471,7 @@ export function anamnesisLayout(input: {
   let overviewMaxScroll = 0;
 
   if (open) {
-    const detail = detailRows(data, open, columns)!;
+    const detail = detailRows(data, open, columns, hoverColor)!;
     detailMaxScroll = Math.max(0, detail.rows.length - listHeight);
     const clamped = Math.max(0, Math.min(detailMaxScroll, open.scroll));
     open = {...open, scroll: clamped};

@@ -85,7 +85,7 @@ test('slash menu frame preserves mouse row selection and composer space after re
   const key = async (value: string) => press(input, instance, value);
   try {
     await key('/');
-    const top = output.lines.findIndex(line => line.startsWith('─ Commands'));
+    const top = output.lines.findIndex(line => line.startsWith('─── Commands'));
     assert.ok(top >= 0, 'Slash suggestions have a top border');
     const first = output.lines[top + 1]!.match(/\/\S+/)![0];
     const second = output.lines[top + 2]!.match(/\/\S+/)![0];
@@ -103,7 +103,7 @@ test('slash menu frame preserves mouse row selection and composer space after re
     assert.ok(frame(output).includes('❯ ' + first), 'First body row maps to the first command');
     await act(async () => {output.resize(32, 10);});
     await instance.waitUntilRenderFlush();
-    assert.ok(output.lines.some(line => line.startsWith('─ Commands')));
+    assert.ok(output.lines.some(line => line.startsWith('─── Commands')));
     assert.doesNotMatch(frame(output), /[╭╮╰╯│]/);
     assert.ok(output.lines.includes(composerLine(output, '/')), 'Composer is still visible below the menu');
     await key('\x1b');
@@ -134,7 +134,7 @@ test('production dsh menu keeps global indexes across windowing, wheel, clicks a
     for (let index = 0; index < 6; index++) await key('\x1b[B');
     assert.match(frame(output), /❯ \/zz6/);
     assert.match(frame(output), /↑4/);
-    let top = output.lines.findIndex(line => line.startsWith('─ Commands'));
+    let top = output.lines.findIndex(line => line.startsWith('─── Commands'));
     await key(`\x1b[<64;8;${top + 2}M`);
     assert.match(frame(output), /❯ \/zz5/);
     assert.match(frame(output), /↑3 · ↓1/);
@@ -149,7 +149,7 @@ test('production dsh menu keeps global indexes across windowing, wheel, clicks a
     assert.match(frame(output), /❯ \/zz4/, 'Title and hidden-count footer cannot select commands');
     assert.deepEqual(submitted, [], 'Mouse navigation never executes a command');
     await act(async () => {output.resize(32, 10);}); await instance.waitUntilRenderFlush();
-    top = output.lines.findIndex(line => line.startsWith('─ Commands'));
+    top = output.lines.findIndex(line => line.startsWith('─── Commands'));
     assert.ok(top >= 0);
     assert.ok(output.lines.includes(composerLine(output, '/zz')), 'Composer remains visible after shrinking the menu');
     assert.match(frame(output), /❯ \/zz4/);
@@ -202,8 +202,8 @@ test('正式 /model 实际 Ink 查询、筛选、跨提供商切换，取消和 
   try {
     await openModels();
     assert.match(frame(output), /(?:Select Model for|选择模型)/); assert.match(frame(output), /same · (?:当前|current)/);
-    for (let i = 0; i < 8 && !/\[ beta \]/.test(frame(output)); i++) await key('\t');
-    assert.match(frame(output), /\[ beta \]/, 'Tab 切到 beta 标签页:\n' + frame(output));
+    for (let i = 0; i < 8 && !/❯ beta/.test(frame(output)); i++) await key('\t');
+    assert.match(frame(output), /❯ beta/, 'Tab 切到 beta 标签页:\n' + frame(output));
     await key('beta');
     assert.match(frame(output), /❯ .*beta-only/, '过滤后选中 beta-only');
     assert.doesNotMatch(frame(output), /alpha-only/); await key('\r'); await selected();

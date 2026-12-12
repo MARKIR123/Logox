@@ -44,9 +44,9 @@ test('Picker: two separators group title/tabs, search/models/effort, and shortcu
     const screen = frame(output);
     // Header (title + tabs) → rule → page (search + models + effort) → rule → shortcuts.
     assert.match(screen, /Select Model for Techne/);
-    assert.match(screen, /\[ alpha \]/);
+    assert.match(screen, /❯ alpha/);
     assert.match(screen, /\bbeta\b/);
-    const tabRow = rowIndex(output, /\[ alpha \]/);
+    const tabRow = rowIndex(output, /❯ alpha/);
     const searchRow = rowIndex(output, /Search:/);
     assert.ok(tabRow > 0 && searchRow > tabRow, 'Search 在标签页下方');
     const titleRow = rowIndex(output, /Select Model for Techne/);
@@ -69,7 +69,7 @@ test('Picker: two separators group title/tabs, search/models/effort, and shortcu
     assert.match(screen, /Tab Provider/);
     // Tab 切到 beta 标签页
     await press(input, instance, '\t');
-    assert.match(frame(output), /\[ beta \]/);
+    assert.match(frame(output), /❯ beta/);
     assert.match(frame(output), /beta-only/);
     assert.doesNotMatch(frame(output), /alpha-only/);
     assert.match(frame(output), /Inherit current session model/);
@@ -126,12 +126,12 @@ test('正式 /model：按供应商标签页呈现，标题带目标角色，Tab 
     assert.ok(groups.has('alpha') && groups.has('beta'), '模型条目按供应商分组');
     assert.ok(!snapshot.items.some(item => item.label.includes(' / ')), '模型行不再拼 provider 前缀');
     const screen = frame(output);
-    assert.match(screen, /\[ alpha \]/);
+    assert.match(screen, /❯ alpha/);
     assert.match(screen, /Search:/);
     assert.match(screen, /❯ .*same/);
     assert.doesNotMatch(screen, /alpha \/ same/);
-    for (let i = 0; i < 8 && !/\[ beta \]/.test(frame(output)); i++) await key('\t');
-    assert.match(frame(output), /\[ beta \]/);
+    for (let i = 0; i < 8 && !/❯ beta/.test(frame(output)); i++) await key('\t');
+    assert.match(frame(output), /❯ beta/);
     assert.match(frame(output), /beta-only/);
     // 取消后回到对话，不留下命令界面
     await key('\x1b');

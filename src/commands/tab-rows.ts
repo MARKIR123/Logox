@@ -8,13 +8,15 @@ export const row = {
   muted: (text: string): TabRow => ({kind: 'text', text, tone: 'muted'}),
   bullet: (text: string): TabRow => ({kind: 'text', text: '• ' + text, indent: 2}),
   rule: (title?: string): TabRow => ({kind: 'rule', ...(title ? {title} : {})}),
+  tabs: (labels: readonly string[], active: number): TabRow => ({kind: 'tabs', labels, active}),
   blank: (): TabRow => ({kind: 'blank'}),
 };
 export function rowText(value: TabLine): string {
   if (typeof value === 'string') return value;
   if (value.kind === 'field') return value.label + ': ' + value.value;
-  if (value.kind === 'rule') return value.title ? '── ' + value.title + ' ──' : '──────────';
+  if (value.kind === 'rule') return value.title ? '─── ' + value.title + ' ───' : '──────────';
   if (value.kind === 'blank') return '';
+  if (value.kind === 'tabs') return value.labels.map((label, at) => (at === value.active ? '❯ ' : '  ') + label).join('  ');
   return ' '.repeat(value.kind === 'text' ? value.indent ?? 0 : 0) + value.text;
 }
 /** Plain `lines` for copy, search and legacy consumers; `rows` only when some line is structured. */

@@ -82,9 +82,9 @@ test('picker: provider tabs and the effort bar are clickable', async () => {
   const ui = await mount(<Picker title="Models" description="" items={grouped} current="a1" effort="low" effortLevels={['low', 'medium', 'high']} width={70} height={16} y={0}
     onSelect={(id, effort) => {picks.push([id, effort]);}} onCancel={() => {}}/>, 70, 16);
   try {
-    assert.match(ui.screen(), /\[ Alpha \]/);
+    assert.match(ui.screen(), /❯ Alpha/);
     await ui.click(colOf(ui.lines(), 'Beta') + 1, rowOf(ui.lines(), 'Beta'));
-    assert.match(ui.screen(), /\[ Beta \]/, 'clicking a tab switches provider');
+    assert.match(ui.screen(), /❯ Beta/, 'clicking a tab switches provider');
     assert.match(ui.screen(), /beta-1/);
     await ui.click(colOf(ui.lines(), 'Alpha') + 1, rowOf(ui.lines(), 'Alpha'));
     const effortRow = rowOf(ui.lines(), 'Thinking');

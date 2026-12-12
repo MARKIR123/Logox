@@ -11,7 +11,8 @@ import {clipLine} from '../terminal/text.js';
 import {emptyDraft, erase, graphemes, insert, type Draft} from '../input/editor.js';
 import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding} from '../components/panel-frame.js';
 import {toggleMarker} from '../components/toggle-marker.js';
-import {inRegion, useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {tabRow} from '../components/tab-row.js';
+import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 
 export interface EffortStyle {
   readonly color: string;
@@ -102,32 +103,23 @@ export function Picker({title, description = '', items, current = '', status = '
   const rowColumns = marked ? Math.max(1, columns - MARK_RESERVE) : columns;
   const widestLabel = Math.max(0, ...matches.map(item => stringWidth(safeText(item.label + (item.id === current ? ' · current' : ''))) + (item.effortLevels && item.effortLevels.length > 1 ? 10 : 0)));
   const descriptionRoom = Math.max(0, rowColumns - 2 - 2 - Math.min(widestLabel, Math.floor(rowColumns * 0.65)));
-  const rule = <Box height={1} flexShrink={0}><Text color={palette.accent} wrap="truncate">{'─'.repeat(columns)}</Text></Box>;
+  const pointer = usePointer(), hoverColor = useAccent();
+  const rule = <Box height={1} flexShrink={0}><Text color={hoverColor} wrap="truncate">{'─'.repeat(columns)}</Text></Box>;
   const {setCursorPosition} = useCursor();
   // One geometry for drawing and hit-testing: the body starts two rows under the panel top.
   const filterY = y + 2 + (showTabs || showDescription ? 1 : 0) + (showSectionRules ? 1 : 0);
   const searchY = filterY + (showFilter ? 1 : 0);
   const listY = searchY + (showSearch ? 1 : 0) + (showSearchGap ? 1 : 0), effortY = listY + count + 1;
-  let tabX = padding;
-  const tabCells = showTabs ? tabs.map((name, at) => {
-    const lead = at > 0 ? 2 : 0, text = name === activeTab ? '[ ' + name + ' ]' : '  ' + name + '  ';
-    const cell = {name, text: ' '.repeat(lead) + text, region: {y: y + 2, x0: tabX + lead, x1: tabX + lead + stringWidth(text)}};
-    tabX += lead + stringWidth(text);
-    return cell;
-  }) : [];
-  let filterX = padding;
-  const filterCells = showFilter ? MARK_FILTERS.map(({value, label}) => {
-    const text = value === markFilter ? '[' + label + ']' : ' ' + label + ' ';
-    const cell = {value, text, region: {y: filterY, x0: filterX, x1: filterX + stringWidth(text)}};
-    filterX += stringWidth(text);
-    return cell;
-  }) : [];
+  const tabStrip = tabRow({tabs: tabs.map(name => ({id: name, label: name})), active: activeTab, windowColor: hoverColor, width: columns, y: y + 2, x0: padding, pointer, gap: 0});
+  const tabCells = showTabs ? tabStrip.regions : [];
+  const filterStrip = tabRow({tabs: MARK_FILTERS.map(({value, label}) => ({id: String(value), label})), active: String(markFilter), windowColor: hoverColor, width: columns, y: filterY, x0: padding, pointer});
+  const filterCells = showFilter ? filterStrip.regions.map(cell => ({...cell, value: MARK_FILTERS.find(item => String(item.value) === cell.id)?.value})) : [];
+  const filterX = padding + (showFilter ? filterStrip.regions.reduce((end, cell) => Math.max(end, cell.region.x1), 0) - padding : 0);
   const filterHint = showFilter && columns - (filterX - padding) >= 14 ? clipLine('  ' + FILTER_HINT, columns - (filterX - padding)) : '';
   const cycleFilter = (delta: number) => {
     const at = Math.max(0, MARK_FILTERS.findIndex(item => item.value === markFilter));
     setMarkFilter(MARK_FILTERS[(at + delta + MARK_FILTERS.length) % MARK_FILTERS.length]!.value);
   };
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
   setCursorPosition(status === 'ready' && showSearch ? {x: Math.min(width - padding - 1, padding + 8 + stringWidth(tail)), y: searchY} : undefined);
   const edit = (next: Draft) => {if (next.text.length <= 512) {setSearch(next); setFocused('');};};
   usePaste(text => {if (status === 'ready' && showSearch) edit(insert(search, text.replace(/[\r\n]/g, ' ')));});
@@ -216,11 +208,11 @@ export function Picker({title, description = '', items, current = '', status = '
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {move(event.action === 'wheel_up' ? -1 : 1); return;}
     if (event.action !== 'press' || event.button !== 0) return;
     const tab = tabCells.find(cell => inRegion(event, cell.region));
-    if (tab) {setPickedTab(tab.name); setFocused(''); return;}
+    if (tab) {setPickedTab(tab.id === '' ? tabs[(Math.max(0, tabs.indexOf(activeTab)) + 1) % tabs.length]! : tab.id); setFocused(''); return;}
     const level = effortBar?.cells.find(cell => inRegion(event, cell.region));
     if (level && selected) {setItemEfforts(prev => ({...prev, [selected.id]: level.tier})); return;}
     const filterCell = filterCells.find(cell => inRegion(event, cell.region));
-    if (filterCell) {setMarkFilter(filterCell.value); return;}
+    if (filterCell) {if (filterCell.value === undefined) cycleFilter(1); else setMarkFilter(filterCell.value); return;}
     const row = event.y - listY;
     if (row < 0 || row >= count) return;
     const item = matches[start + Math.floor(row / rowHeight)];
@@ -235,17 +227,11 @@ export function Picker({title, description = '', items, current = '', status = '
   });
   return <CommandPane docked title={title} width={width} height={height} footer={footerText} parts={footerView} hovered={hitFooter(footerView, pointer)} hoverColor={hoverColor}>
     {showTabs ? <>
-      <Box height={1} flexShrink={0}><Text wrap="truncate">
-        {tabCells.map(cell => <Text key={cell.name} color={cell.name === activeTab ? palette.accent : inRegion(pointer, cell.region) ? hoverColor : palette.muted} bold={cell.name === activeTab}>
-          {cell.text}
-        </Text>)}
-      </Text></Box>
+      <Box height={1} flexShrink={0}><Text wrap="truncate">{tabStrip.segments.map((part, at) => <Text key={at} color={part.color} bold={part.bold === true}>{part.text}</Text>)}</Text></Box>
     </> : showDescription ? <Box height={1} flexShrink={0}><Text color={error ? palette.error : palette.muted} wrap="truncate">{clipLine(safeText(error || description), columns)}</Text></Box> : null}
     {showSectionRules && rule}
     {showFilter && <Box height={1} flexShrink={0}><Text wrap="truncate">
-      {filterCells.map(cell => <Text key={String(cell.value)} color={cell.value === markFilter ? palette.accent : inRegion(pointer, cell.region) ? hoverColor : palette.muted} bold={cell.value === markFilter}>
-        {cell.text}
-      </Text>)}
+      {filterStrip.segments.map((part, at) => <Text key={at} color={part.color} bold={part.bold === true}>{part.text}</Text>)}
       {filterHint ? <Text color={palette.muted}>{filterHint}</Text> : null}
     </Text></Box>}
     {showSearch && <Box height={1} flexShrink={0}><Text color={palette.fg} wrap="truncate">{'Search: ' + tail}</Text></Box>}
@@ -291,22 +277,22 @@ export function Picker({title, description = '', items, current = '', status = '
       <Box height={1} flexShrink={0}/>
       <Box height={1} flexShrink={0}>
         <Text wrap="truncate">
-          <Text color={palette.accent}>{effortPrefix}</Text>
+          <Text color={hoverColor}>{effortPrefix}</Text>
           {effortBar && (() => {
-            const currentStyle = effortStyles[currentEffort ?? ''] ?? {color: palette.accent};
+            const currentStyle = effortStyles[currentEffort ?? ''] ?? {color: hoverColor};
             return effortBar.cells.map((cell, offset) => {
               const isSelected = cell.idx === effortBar.activeIdx;
               const railColor = cell.idx < effortBar.activeIdx ? currentStyle.color : palette.borderMuted;
               return <Text key={cell.tier}>
                 {offset > 0 && <Text color={railColor}>{'─'.repeat(effortBar.dashCount)}</Text>}
-                <Text color={isSelected ? palette.accent : inRegion(pointer, cell.region) ? hoverColor : palette.muted} bold={isSelected}>
+                <Text color={isSelected ? hoverColor : inRegion(pointer, cell.region) ? hoverColor : palette.muted} bold={isSelected}>
                   {toggleMarker(isSelected)}
                 </Text>
               </Text>;
             });
           })()}
           <Text>{showEffortMarkers ? ' ' : ''}</Text>
-          <Text color={(effortStyles[currentEffort ?? ''] ?? {color: palette.accent}).color} bold>{currentEffort}</Text>
+          <Text color={(effortStyles[currentEffort ?? ''] ?? {color: hoverColor}).color} bold>{currentEffort}</Text>
           {showEffortHint && <Text color={palette.muted}>{effortHint}</Text>}
         </Text>
       </Box>
