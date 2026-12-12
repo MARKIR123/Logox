@@ -5,9 +5,9 @@ import {existsSync, readdirSync, readFileSync} from 'node:fs';
 const source = new URL('../../src/tui/', import.meta.url);
 const output = new URL('../src/tui/', import.meta.url);
 const layout: Record<string, string[]> = {
-  appearance: ['actor-style.ts', 'animation.ts', 'colors.ts', 'emblem.ts', 'hover.ts', 'selection.ts', 'theme.ts'],
+  appearance: ['accent.ts', 'actor-style.ts', 'animation.ts', 'colors.ts', 'emblem.ts', 'hover.ts', 'selection.ts', 'theme.ts'],
   commands: ['command-menu.tsx', 'command-suggestions.tsx', 'completion.ts', 'query-match.ts'],
-  components: ['card.tsx', 'list-frame.tsx', 'panel-frame.tsx', 'toggle-marker.ts'],
+  components: ['card.tsx', 'list-frame.tsx', 'panel-frame.tsx', 'rule-row.ts', 'tab-row.ts', 'toggle-marker.ts'],
   input: ['composer-actions.ts', 'composer-fade.tsx', 'composer-lines.tsx', 'editor.ts', 'focus-regions.ts', 'fullscreen-editor.tsx', 'input-delivery.ts', 'keyboard.ts', 'mouse-router.ts', 'notice-actions.ts', 'pending-list.ts', 'pending-rows.tsx', 'screen-heights.ts', 'shell-context.ts', 'use-input-history.ts'],
   interactions: ['answer-actions.ts', 'approval-view.ts', 'choice-style.ts', 'choice-summary.ts', 'interaction-card.tsx', 'production-question.tsx', 'question-dock.tsx', 'question-panel.tsx', 'response-draft.ts', 'review-panel.tsx', 'review-rows.ts', 'tab-bar.ts'],
   login: ['login.tsx', 'login-wizard.tsx'],
@@ -59,7 +59,7 @@ test('primitive controls have no business imports and production never imports p
         const local = dependency.pathname.startsWith(source.pathname) ? dependency.pathname.slice(source.pathname.length) : '../outside-tui';
         if (directory !== 'previews') assert.ok(!local.startsWith('previews/'), directory + '/' + name + ' imports an acceptance preview');
         if (directory === 'components') assert.match(local,
-          /^(?:components\/|appearance\/theme\.js$|terminal\/(?:text|mouse)\.js$|input\/editor\.js$)/,
+          /^(?:components\/|appearance\/(?:theme|accent|hover|selection)\.js$|terminal\/(?:text|mouse)\.js$|input\/editor\.js$)/,
           name + ' must depend only on neutral UI foundations: ' + specifier);
       }
     }

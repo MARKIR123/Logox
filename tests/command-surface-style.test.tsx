@@ -50,7 +50,7 @@ test('slash suggestions have only a top rule; descriptions use gray or the syste
     {label: '/status', description: 'Unselected description', replacement: '/status', start: 0, end: 1, kind: 'command', execute: true},
   ]}/>);
   const rows = styled(output).text.split('\n');
-  assert.match(rows[0]!, /^─ Commands · 2 ─+$/);
+  assert.match(rows[0]!, /^─── Commands · 2 ─+$/);
   assert.equal(stringWidth(rows[0]!), 64);
   assert.equal(rows.length, 3);
   assert.ok(rows.every(row => stringWidth(row) <= 64));
@@ -156,7 +156,7 @@ test('long CJK and emoji suggestion labels do not break the narrow-screen bounda
     const rows = styled(output).text.split('\n');
     assert.equal(rows.length, 2);
     assert.ok(rows.every(row => stringWidth(row) <= width));
-    assert.match(rows[0]!, /^─(?: Commands · 1 )?─+$/);
+    assert.match(rows[0]!, /^─+(?: Commands · 1 ─+)?$/);
     assert.doesNotMatch(styled(output).text, /[╭╮╰╯│]/);
   }
 }));

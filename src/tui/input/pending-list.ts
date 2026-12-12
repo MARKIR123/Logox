@@ -13,6 +13,7 @@ import {ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {formatElapsed} from '../appearance/animation.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
+import {ruleRow} from '../components/rule-row.js';
 import {FOLD_MARK_COLS} from '../timeline/fold-mark.js';
 import {expanderId} from '../timeline/fold-id.js';
 import {clipLine} from '../terminal/text.js';
@@ -107,7 +108,6 @@ export interface PendingListInput {
 }
 
 const KIND_WIDTH = 7; // `message`
-const RULE = '───';
 /** `hoverStyle` for a `PendingSegment`, whose colour is required: the window colour and bold while hovered, else `color`. */
 const look = (hovered: boolean, windowColor: string, color: string): {color: string; bold?: true} => {
   const style = hoverStyle(hovered, windowColor, {color});
@@ -119,21 +119,14 @@ function edgeLine(items: readonly MailboxItem[], input: PendingListInput): Pendi
   const {width, windowColor} = input, owner = names(items[0]!.ownerId, input.roles);
   const hovered = input.hover?.control === 'sendAll';
   const label = 'Send all', all = items.length >= 2 && width >= 34;
-  const tail = all ? 1 + stringWidth(label) + 1 + RULE.length : 0;
-  const full = `Inbox · held for ${owner} · ${input.status}`;
-  const title = clipLine(full, Math.max(5, width - (RULE.length + 1) - 1 - 3 - tail));
-  const fill = Math.max(1, width - (RULE.length + 1) - stringWidth(title) - 1 - tail);
-  const head = title.slice(0, 5), rest = title.slice(5);
-  const segments: PendingSegment[] = [
-    {text: RULE + ' ', color: windowColor, role: 'rule'},
-    {text: head, color: palette.fg, bold: true, role: 'title'}, ...(rest ? [{text: rest, color: palette.muted, role: 'title' as const}] : []),
-    {text: ' ' + '─'.repeat(fill), color: windowColor, role: 'rule'},
-    ...(all ? [{text: ' ', color: windowColor, role: 'rule' as const},
-      {text: label, ...look(hovered, windowColor, palette.fg), control: 'sendAll' as const},
-      {text: ' ' + RULE, color: windowColor, role: 'rule' as const}] : []),
-  ];
-  const x0 = width - RULE.length - 1 - stringWidth(label);
-  return {kind: 'edge', segments, hits: all ? [{x0, x1: x0 + stringWidth(label), control: 'sendAll', id: 'sendAll'}] : []};
+  const full = `Inbox · held for ${owner} · ${input.status}`, head = full.slice(0, 5), rest = full.slice(5);
+  const sendAll = look(hovered, windowColor, palette.fg);
+  const rule = ruleRow({width, color: windowColor, title: [{text: head, color: palette.fg, bold: true}, ...(rest ? [{text: rest, color: palette.muted}] : [])],
+    ...(all ? {right: [{text: label, color: sendAll.color, ...(sendAll.bold ? {bold: true} : {})}]} : {})});
+  const segments: PendingSegment[] = rule.segments.map(part => ({text: part.text, color: part.color, ...(part.bold ? {bold: true as const} : {}),
+    ...(part.part === 'right' ? {control: 'sendAll' as const} : {role: part.part === 'title' ? 'title' as const : 'rule' as const})}));
+  const range = rule.rightRange;
+  return {kind: 'edge', segments, hits: range ? [{x0: range.x0, x1: range.x1, control: 'sendAll', id: 'sendAll'}] : []};
 }
 
 const pad = (text: string, cells: number): string => text + ' '.repeat(Math.max(0, cells - stringWidth(text)));

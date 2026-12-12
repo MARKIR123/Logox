@@ -1,10 +1,12 @@
 import {useEffect, useRef, useState} from 'react';
 import {Box, Text, useCursor, useInput, usePaste} from 'ink';
 import stringWidth from 'string-width';
+import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
+import {ruleRow} from '../components/rule-row.js';
 import {pointerOnRow} from '../appearance/selection.js';
 import {safeText, clipLine, wrapCells} from '../terminal/text.js';
-import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {toggleColor, toggleMarker} from '../components/toggle-marker.js';
 import {graphemes, insert, erase, move, moveToLineEdge, type Draft} from '../input/editor.js';
 import {tabHeaderRows, type QuestionTab, type RowTarget} from './tab-bar.js';
@@ -115,15 +117,11 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   const fullTitle = ` ${title} · Question ${counter} `;
   const compactTitle = ` ${title} ${counter} `;
   const heading = stringWidth(fullTitle) + 2 <= width ? fullTitle : stringWidth(compactTitle) + 2 <= width ? compactTitle : ` ${counter} `;
-  const header: QuestionRow = {segments: [
-    {text: '─', color: palette.line},
-    {text: clipLine(heading, Math.max(0, width - 1)), color: palette.accent},
-    {text: '─'.repeat(Math.max(0, width - 1 - stringWidth(clipLine(heading, Math.max(0, width - 1))))), color: palette.line},
-  ], ...(input.foldAction === false ? {} : {action: 'fold' as const})};
+  const header: QuestionRow = {segments: ruleRow({width, color: accentFor(input.windowColor), title: heading.trim()}).segments, ...(input.foldAction === false ? {} : {action: 'fold' as const})};
   if (height === 1) return {rows: [row('─'.repeat(width), palette.line)], bodyMaxOffset: 0};
   // A click on the tab bar outside every tab folds the panel, like a click on the title line.
   const headerRows: QuestionRow[] = input.tabs && input.tabs.length > 1 && height >= 5
-    ? tabHeaderRows(input.tabs, input.position - 1, width).map((item, at) => at === 1 && input.foldAction !== false ? {...item, action: 'fold' as const} : item) : [header];
+    ? tabHeaderRows(input.tabs, input.position - 1, width, input.windowColor).map((item, at) => at === 1 && input.foldAction !== false ? {...item, action: 'fold' as const} : item) : [header];
   const body = [question.question, question.detail, question.link].filter((value): value is string => !!value).flatMap(value => wrapCells(value, Math.max(1, width - 2)));
   const optionRows = options.map((option, index) => {
     const active = focus === index;
@@ -149,7 +147,7 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   let first = 0;
   while (first < cursor && stringWidth(displayParts.slice(first, cursor).join('')) >= textBudget && textBudget > 0) first++;
   const text = clipLine(displayParts.slice(first).join(''), textBudget);
-  const inputRow = row(prefix + text, focus === options.length ? input.windowColor ?? palette.accent : palette.fg, 'input');
+  const inputRow = row(prefix + text, focus === options.length ? accentFor(input.windowColor) : palette.fg, 'input');
   const targetOption = Math.max(0, Math.min(options.length - 1, focus < options.length ? focus : checked[0] ?? 0));
 
   // Roomy surfaces retain the section rhythm before spending rows on secondary text.
@@ -185,7 +183,7 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
     if (focus === options.length) caret = {x: Math.min(width - 1, stringWidth(prefix) + stringWidth(displayParts.slice(first, cursor).join(''))), y: Math.max(0, input.y + rows.length)};
     rows.push(inputRow);
   }
-  if (height >= 4 && rows.length < height - 1) {blank(); rows.push(row(clipLine(hint, width), input.error ? palette.accent : palette.muted, 'submit'));}
+  if (height >= 4 && rows.length < height - 1) {blank(); rows.push(row(clipLine(hint, width), input.error ? accentFor(input.windowColor) : palette.muted, 'submit'));}
   // A caller may offer fewer rows than the minimum editing surface; never exceed it.
   const trimmed = rows.slice(0, height - 1);
   trimmed.push(row('─'.repeat(width), palette.line));
@@ -295,7 +293,7 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
     if (text && !key.ctrl && !key.meta && !/\[<\d+;/.test(text)) type(text);
   });
   const state = identity.current.question === question && identity.current.position === position ? local : initialAnswer(question, initialDraft);
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
   const layout = buildQuestionRows({question, position, total, width, height, y, tabs, focus: state.focus, checked: state.checked,
     text: state.draft.text, cursor: state.draft.cursor, attached: !question.multiSelect && state.focus < options.length && state.draft.text ? options[state.focus]?.label ?? null : null,
     error: state.error, bodyOffset: state.bodyOffset, canNavigate: !!onBack || !!onForward, windowColor: hoverColor});

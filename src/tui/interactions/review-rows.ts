@@ -1,7 +1,9 @@
 // The final review page of a multi-question AskUserQuestion request: one row per question with its answer, then Submit.
 // Pure layout over `ReviewItem`s; the actions are the question index (reopen it) and `'submit'`.
 import stringWidth from 'string-width';
+import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
+import {ruleRow} from '../components/rule-row.js';
 import {selectionLook} from '../appearance/selection.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
@@ -19,8 +21,7 @@ export function buildReviewRows({items, selected, width, height, error, tabs, wi
 }): {rows: QuestionRow[]; shown: number} {
   width = Math.max(1, Math.floor(width)); height = Math.max(1, Math.floor(height));
   const title = ` Review · ${items.length} questions `;
-  const rows: QuestionRow[] = tabs && tabs.length > 1 && height >= 6 ? tabHeaderRows(tabs, tabs.length, width) : [{segments: [{text: '─', color: palette.line}, {text: clipLine(title, Math.max(0, width - 1)), color: palette.accent},
-    {text: '─'.repeat(Math.max(0, width - 1 - stringWidth(clipLine(title, Math.max(0, width - 1))))), color: palette.line}]}];
+  const rows: QuestionRow[] = tabs && tabs.length > 1 && height >= 6 ? tabHeaderRows(tabs, tabs.length, width, windowColor) : [{segments: ruleRow({width, color: accentFor(windowColor), title: title.trim()}).segments}];
   const room = Math.max(1, height - rows.length - 1 - (height >= 4 ? 1 : 0) - 1);
   const start = items.length <= room ? 0 : Math.max(0, Math.min(items.length - room, Math.min(selected, items.length - 1) - Math.floor(room / 2)));
   const visible = items.slice(start, start + room);

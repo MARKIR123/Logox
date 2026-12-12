@@ -47,7 +47,7 @@ test('command query matching preserves full, space-token and path-segment prefix
 test('centered command list shows five rows, absolute selection and hidden counts', () => {
   assert.deepEqual(suggestionWindow(8, 4), {start: 2, count: 5, selected: 4});
   const text = plain(renderToString(<CommandSuggestions commands={previewCommands} selectedIndex={4} columns={80}/>));
-  assert.match(text, /^─ Commands · 8 ─+/);
+  assert.match(text, /^─── Commands · 8 ─+/);
   assert.match(text, /❯ \/status/);
   assert.match(text, /↑2 · ↓1/);
   assert.doesNotMatch(text, /\/login|\/help|[╭╮╰╯│]/);
@@ -162,14 +162,14 @@ test('standalone preview supports arrows, click, wheel, confirmation, escape and
   try {
     await instance.waitUntilRenderFlush();
     await press('\x1b[B'); assert.match(screen(), /❯ \/model/);
-    const top = output.lines.findIndex(row => row.startsWith('─ Commands'));
+    const top = output.lines.findIndex(row => row.startsWith('─── Commands'));
     await press(`\x1b[<0;8;${top + 2}M`);
     assert.match(screen(), /❯ \/login/, 'First body row uses absolute mouse coordinates');
     await press(`\x1b[<65;8;${top + 2}M`);
     assert.match(screen(), /❯ \/model/, 'Wheel steps focus');
     await press('\r'); assert.match(screen(), /Preview only: \/model/);
     await press('\t'); assert.ok(output.lines.some(row => row === '/model'));
-    await press('\x1b'); assert.doesNotMatch(screen(), /─ Commands/);
+    await press('\x1b'); assert.doesNotMatch(screen(), /─── Commands/);
     assert.ok(output.lines.some(row => row === '/model'), 'Closing retains the draft');
     await act(async () => {output.resize(40, 5);}); await instance.waitUntilRenderFlush();
     await press('\x7f'); assert.match(screen(), /❯ \/model/);
