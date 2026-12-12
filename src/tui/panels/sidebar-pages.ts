@@ -5,9 +5,8 @@
  * uses the `❯` cursor and accent colour with no background; an item is activated by a click or Enter. `use-team-sidebar.ts` hosts the pages next to Team.
  */
 import stringWidth from 'string-width';
-import type {NodeStatus} from '../../runtime/plan.js';
 import type {ActStatus, ProgrammeAct} from '../../runtime/team-acts.js';
-import {PLAN_GLYPHS} from '../../commands/plan-page.js';
+import {PLAN_GLYPHS, planStatusColor} from '../appearance/plan-status.js';
 import {formatDuration} from '../../commands/tasks-page.js';
 import {faintColor} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
@@ -83,16 +82,6 @@ function actStatusColor(status: ActStatus): string {
     default: return palette.muted;
   }
 }
-function nodeStatusColor(status: NodeStatus): string {
-  switch (status) {
-    case 'accepted':
-    case 'done': return palette.success;
-    case 'running': return palette.accent;
-    case 'waiting': return palette.warning;
-    case 'failed': return palette.error;
-    default: return palette.muted;
-  }
-}
 /**
  * The Plan tab as a `ListModel`: head title with overall progress and a right-aligned `⛶` control that opens the full-screen Programme page, then acts in order
  * (the act on stage marked with `▸`) and their tasks with status glyph, title, owner, running/duration, `after <title>`, `⑂` and `◦N`. Ids are never shown.
@@ -128,11 +117,11 @@ export function planModel(input: PlanPageInput, content: number): ListModel {
       const glyph = PLAN_GLYPHS[task.status];
       const timing = task.status === 'running' ? 'running' : task.took !== undefined ? formatDuration(task.took) : task.status;
       const timingColor = task.status === 'running' ? palette.accent : task.status === 'failed' ? palette.error : task.status === 'waiting' ? palette.warning
-        : task.took !== undefined ? palette.muted : nodeStatusColor(task.status);
+        : task.took !== undefined ? palette.muted : planStatusColor(task.status);
       const titleColor = task.status === 'running' ? palette.strong : task.status === 'abandoned' ? palette.muted : palette.fg;
       const taskLeft: SideSegment[] = [
         seg(indent, palette.fg),
-        seg(glyph + ' ', nodeStatusColor(task.status)),
+        seg(glyph + ' ', planStatusColor(task.status)),
         seg(task.title, titleColor, task.status === 'running' ? {bold: true} : {}),
       ];
       const parts = [

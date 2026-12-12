@@ -30,7 +30,7 @@ test('Plan view: a created plan is one card, titled by the plan, with the full o
   assert.match(header, /Plan · "Voxel terrarium index.html"/);
   const text = body.join('\n');
   assert.match(text, /Voxel terrarium index\.html/);
-  assert.match(text, /○ Build the single-file voxel terrarium · Techne/);
+  assert.match(text, /◌ Build the single-file voxel terrarium · Techne/);
   assert.match(text, /○ Polish visuals and check the seasons · Kalon · after "Build the single-file voxel terrarium"/);
   assert.ok(!ids(text), text);
   assert.ok(!/top-level|p2/.test(header + text));
@@ -161,7 +161,7 @@ test('Only the Director\'s create draws a Plan card; reads, updates, adds and ac
   assert.match(rowText(header), /▮ Plan · "Ship it"/);
   assert.equal(folded.filter(row => row.messageId.startsWith(create.id + '-b-')).length, 0, 'no body lines when collapsed');
   const body = create.rows().filter(row => row.messageId !== create.id).map(rowText).join('\n');
-  assert.match(body, /○ Build · Techne/);
+  assert.match(body, /◌ Build · Techne/);
   assert.match(body, /Done when: builds cleanly/);
 });
 
@@ -185,7 +185,7 @@ test('Plan card is live: it draws the plan as it stands now, companion steps and
     const created = await call('c1', {op: 'create', title: 'Pelican ride', nodes: [{title: 'Scene art', owner: 'kalon'}, {title: 'Motion engine', owner: 'techne', after: ['1']}]});
     assert.equal(created.res.isError, false);
     const before = rows({[created.id]: true}).filter(r => r.messageId !== created.id && r.messageId.startsWith(created.id + '-b-')).map(rowText).join('\n');
-    assert.match(before, /○ Scene art · Kalon/);
+    assert.match(before, /◌ Scene art · Kalon/);
     assert.match(rowText(rows().find(r => r.messageId === created.id)!), /Plan · "Pelican ride" · 0 of 2 done/);
 
     // A companion splits its node and the Director accepts: neither call draws, the one card shows both.
@@ -207,6 +207,30 @@ test('Plan card is live: it draws the plan as it stands now, companion steps and
     assert.match(rowText(rows().find(r => r.messageId === created.id)!), /closed/);
     assert.ok(!ids(all.map(rowText).join('\n')), 'no internal ids');
   } finally {setLivePlans(undefined); rmSync(dir, {recursive: true, force: true});}
+});
+
+test('finished work that nobody accepted reads ◉ awaiting review, never a check mark; every step is one target that opens its detail page', () => {
+  const outline = [
+    'Plan p1 "Ship it" [active] 0/2 accepted',
+    '  1 Build [done] techne',
+    '    - acceptance: builds cleanly',
+    '  2 Review [running] kalon after 1',
+  ].join('\n');
+  const {id, rows} = toolFixture('Plan', {op: 'create', title: 'Ship it'}, outline);
+  const body = rows().filter(row => row.messageId !== id);
+  const text = body.map(rowText).join('\n');
+  assert.match(text, /◉ Build · Techne · awaiting review/);
+  assert.doesNotMatch(text, /✓/);
+  assert.match(text, /● Review · Kalon · after "Build" · working/);
+  const targets = (title: string) => {
+    const first = body.findIndex(row => rowText(row).includes(title));
+    const action = body[first]!.hits?.[0]?.action;
+    return {action, rows: body.filter(row => row.hits?.some(hit => hit.action.foldId === action?.foldId)).length};
+  };
+  const build = targets('Build ·');
+  assert.deepEqual([build.action?.kind, build.action?.value], ['open_plan_task', '1']);
+  assert.equal(build.rows, 2, 'the step row and its Done when row are one target');
+  assert.equal(targets('Review ·').action?.value, '2');
 });
 
 test('a refused Plan call keeps one quiet line; abandon keeps one line; nothing else draws', () => {

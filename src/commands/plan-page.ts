@@ -12,17 +12,17 @@ import type {PickerItem, TabAction, TabRow} from '../runtime/command-surface.js'
 import {formatDuration} from './tasks-page.js';
 import type {TasksCommand} from './tasks-page.js';
 import {projectDelegations} from '../runtime/delegations.js';
-import type {DerivedNode, DerivedPlan, NodeStatus} from '../runtime/plan.js';
+import type {DerivedNode, DerivedPlan} from '../runtime/plan.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import {actIndexAt, actModel, directorCloses, programme, type ProgrammeAct, type ProgrammeTask} from '../runtime/team-acts.js';
 import {teamEvents} from '../runtime/team-events.js';
 import {taskGraph, type TaskGraph} from '../runtime/task-graph.js';
 import type {PlanBoard} from '../store/plans.js';
 import {row, tabContent} from './tab-rows.js';
+import {PLAN_GLYPHS} from '../tui/appearance/plan-status.js';
 import type {CommandSurfaces, PageActions} from './surfaces.js';
 
 export const PROGRAMME_EMPTY_TEXT = 'Nothing has been planned or delegated in this session yet. The programme lists the acts once the Director plans a request or dispatches work.';
-export const PLAN_GLYPHS: Readonly<Record<NodeStatus, string>> = {pending: '○', ready: '◌', running: '●', waiting: '◐', done: '◉', accepted: '✓', failed: '✗', interrupted: '⊘', abandoned: '–'};
 const ACT = 'act:', TASK = 'task:';
 
 export interface PlanPageDeps {

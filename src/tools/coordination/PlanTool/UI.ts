@@ -3,7 +3,7 @@ import type {Message} from '../../../runtime/contracts.js';
 import type {ToolRenderContext, ToolUI} from '../../ui-types.js';
 import {callArgs} from '../../ui-format.js';
 import {isDirector} from '../../../runtime/director-id.js';
-import {renderOutline} from '../../../runtime/plan.js';
+import {renderOutline, type NodeStatus} from '../../../runtime/plan.js';
 import {livePlan} from '../../../tui/timeline/live-plan.js';
 import {createToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
 import {renderToolCard, resultText, summaryPiece, wrapText, type ToolLine, type ToolView} from '../../../tui/timeline/tool-card.js';
@@ -11,11 +11,14 @@ import {normalizePlanInput} from './PlanTool.js';
 import type {SceneSegment} from '../../../tui/timeline/scene.js';
 import {palette} from '../../../tui/appearance/theme.js';
 import {faintColor} from '../../../tui/appearance/colors.js';
+import {PLAN_GLYPHS, PLAN_STATUS_NOTE, planStatusColor} from '../../../tui/appearance/plan-status.js';
+import type {SceneAction} from '../../../tui/timeline/scene.js';
 
 /**
  * The Plan tool's timeline presentation. The model reads the compact runtime answer (`PlanTool.ts:executePlan`); the person sees ONE card per plan, the
  * Director's `create` call, drawn from the live plan (`planCardOutline`). Other calls draw nothing, except a refused call and `abandon` (one line each).
- * Internal ids (`p2`, `1.1`) never appear: they only order and indent the steps, and resolve `after` references to titles.
+ * Internal ids (`p2`, `1.1`) never appear: they only order and indent the steps, and resolve `after` references to titles. Each step of the card is one hover
+ * and click target (`planNodeAction`) that opens the step's detail page, the page the sidebar Plan tab opens.
  */
 
 interface Step {
@@ -54,18 +57,16 @@ const PLAN_BODY_LIMIT = 48;
 /** `techne` -> `Techne`. */
 export const ownerName = (owner: string): string => owner ? owner[0]!.toUpperCase() + owner.slice(1) : owner;
 
-const GLYPH: Readonly<Record<string, {glyph: string; color: () => string; note?: string}>> = {
-  pending: {glyph: '○', color: () => palette.muted},
-  ready: {glyph: '○', color: () => palette.fg},
-  running: {glyph: '●', color: () => palette.accent, note: 'working'},
-  waiting: {glyph: '◌', color: () => palette.muted, note: 'waiting for a teammate'},
-  done: {glyph: '✓', color: () => palette.success, note: 'finished, awaiting acceptance'},
-  accepted: {glyph: '✓', color: () => palette.success},
-  failed: {glyph: '✗', color: () => palette.error, note: 'failed'},
-  interrupted: {glyph: '◐', color: () => palette.warning, note: 'interrupted'},
-  abandoned: {glyph: '–', color: () => faintColor(), note: 'dropped'},
-  removed: {glyph: '–', color: () => faintColor(), note: 'removed'},
-};
+/** Glyph, colour and status word of a step, from the one table every plan view shares; `removed` only appears in a `Removed …` result. */
+function statusLook(status: string): {glyph: string; color: string; note?: string} {
+  if (status === 'removed') return {glyph: PLAN_GLYPHS.abandoned, color: faintColor(), note: 'removed'};
+  const known = (Object.hasOwn(PLAN_GLYPHS, status) ? status : 'pending') as NodeStatus;
+  const note = PLAN_STATUS_NOTE[known];
+  return {glyph: PLAN_GLYPHS[known], color: planStatusColor(known), ...(note ? {note} : {})};
+}
+
+/** The click on a step of a plan card: opens that step's detail page (`CommandSurfaces.openPlanTask`); `foldId` names its hover state. */
+export const planNodeAction = (planId: string, nodeId: string): SceneAction => ({kind: 'open_plan_task', foldId: `plan-node:${planId}:${nodeId}`, value: nodeId});
 
 function labelSteps(text: string, status: string): Block[] {
   return text.split(SPLIT_LABELS).map((part): Block => {
@@ -164,17 +165,17 @@ function resolveRefTitle(ref: string, selfId: string, titles: ReadonlyMap<string
 }
 
 /** One step: glyph, title wrapped under itself, `owner · after … · progress · state`, then at most one faint line each for acceptance, evidence and note. */
-function stepRows(step: Step, width: number, titles: ReadonlyMap<string, string>): ToolLine[] {
-  const style = GLYPH[step.status] ?? GLYPH.pending!;
+function stepRows(step: Step, width: number, titles: ReadonlyMap<string, string>, planId?: string): ToolLine[] {
+  const style = statusLook(step.status);
   const indent = '  '.repeat(Math.min(depth(step.id) - 1, 2));
   const waits = [...new Set(step.after.map(ref => resolveRefTitle(ref, step.id, titles)).filter((title): title is string => Boolean(title)))];
   const meta = [ownerName(step.owner), ...(waits.length ? [`after ${waits.map(title => `"${title}"`).join(', ')}`] : []),
-    ...(step.progress ? [`${step.progress} done`] : []), ...(style.note && !(step.status === 'pending') ? [style.note] : [])].join(' · ');
+    ...(step.progress ? [`${step.progress} done`] : []), ...(style.note ? [style.note] : [])].join(' · ');
   const gutter = indent + '  ';
   const rows = wrapText(step.title, Math.max(12, width - stringWidth(gutter)));
   const struck = step.status === 'abandoned' || step.status === 'removed';
   const out: ToolLine[] = rows.map((row, index): ToolLine => ({segments: index === 0
-    ? [{text: indent}, {text: style.glyph + ' ', color: style.color()}, {text: row, color: struck ? faintColor() : palette.fg}]
+    ? [{text: indent}, {text: style.glyph + ' ', color: style.color}, {text: row, color: struck ? faintColor() : palette.fg}]
     : [{text: gutter}, {text: row, color: struck ? faintColor() : palette.fg}]}));
   const tail: SceneSegment = {text: meta, color: palette.muted};
   const lastWidth = stringWidth(gutter + rows.at(-1)!);
@@ -192,7 +193,9 @@ function stepRows(step: Step, width: number, titles: ReadonlyMap<string, string>
   if (step.note) {
     out.push({segments: [{text: detailLead}, {text: 'Note: ' + step.note, color: faintColor()}]});
   }
-  return out;
+  if (planId === undefined) return out;
+  const action = planNodeAction(planId, step.id), target = {foldId: action.foldId!, action};
+  return out.map(line => ({...line, target}));
 }
 
 interface CallOp {
@@ -232,8 +235,10 @@ function outlinePlanId(text: string): string | undefined {
   return /^Plan (\S+) "/m.exec(text)?.[1];
 }
 
-/** The human view of a plan outline: the plan title, its steps (companion sub-steps indented) with owner and state, acceptance, evidence and notes. */
+/** The human view of a plan outline: the plan title, its steps (companion sub-steps indented) with owner and state, acceptance, evidence and notes; every step of
+ * an outline that names its plan is one hover and click target. */
 export function planView(outline: string): ToolView {
+  const planId = outlinePlanId(outline);
   const {blocks, progress} = planBlocks(outline);
   if (!blocks.length) return {body: {lines: [], empty: 'No plan'}};
   const titles = new Map<string, string>();
@@ -242,7 +247,7 @@ export function planView(outline: string): ToolView {
     if (block.kind === 'plan') return [{segments: [{text: block.title, color: palette.fg, bold: true}]}];
     if (block.kind === 'heading') return [{segments: [{text: block.text, color: faintColor()}]}];
     if (block.kind === 'text') return wrapText(block.text, width).map(prose => ({segments: [{text: prose, color: palette.muted}]}));
-    return stepRows(block.step, width, titles);
+    return stepRows(block.step, width, titles, planId);
   });
   return {
     ...(progress ? {summary: [summaryPiece(progress, progress === 'all done' ? 'success' : 'muted')]} : {}),

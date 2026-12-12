@@ -71,6 +71,7 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
     return;
   }
   if (act.kind === 'open_image' && act.value) {activateImage(ctx, act.value); return;}
+  if (act.kind === 'open_plan_task' && act.value) {ctx.surfaces?.openPlanTask(act.value); return;}
   if (act.kind === 'open_command' && act.value) {
     void ctx.onSubmit(act.value, ctx.currentView, {mode: 'queue'}).catch(error => ctx.flash(error instanceof Error ? error.message : String(error), 3500, 'error'));
     return;

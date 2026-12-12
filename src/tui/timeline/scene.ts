@@ -55,6 +55,7 @@ export interface SceneAction {
     | 'cycle_approval'
     | 'stop_actor'
     | 'open_image'
+    | 'open_plan_task'
     | 'open_command'
     | 'notice_action'
     | 'copy_text'

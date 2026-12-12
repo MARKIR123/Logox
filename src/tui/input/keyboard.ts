@@ -168,7 +168,7 @@ export function useKeyboard(ctx: ShellContext): void {
         setComposerBlurred(true);
         const index = foldIds.length ? (cardCursor + 1) % foldIds.length : 0;
         setCardCursor(index); setSelectedActivityId(foldActivityId(foldIds[index]));
-      } else {const id = foldIds[cardCursor % Math.max(1, foldIds.length)]; const image = imagePathAt(messageRows as readonly SceneRow[], id); if (image) activateImage(ctx, image); else if (id) setScene(prev => ({...prev, folds: {...prev.folds, [id]: !stageFoldOpen(snapshot, id, prev.folds)}}));}
+      } else {const id = foldIds[cardCursor % Math.max(1, foldIds.length)]; const image = imagePathAt(messageRows as readonly SceneRow[], id); const planTask = id ? (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'open_plan_task' && row.action.foldId === id)?.action?.value : undefined; if (image) activateImage(ctx, image); else if (planTask) ctx.surfaces?.openPlanTask(planTask); else if (id) setScene(prev => ({...prev, folds: {...prev.folds, [id]: !stageFoldOpen(snapshot, id, prev.folds)}}));}
       return;
     }
     if (key.ctrl && input === 'n') {
