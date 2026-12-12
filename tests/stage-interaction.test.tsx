@@ -178,7 +178,7 @@ test('运行点阵、Thinking 流光和 Actor 呼吸只刷新画布，等待/终
     assert.equal(ui.output.text, '', '等待时可见活动动画全部停止');
     resume(); await ui.settle(); await prefs.saveMotion(false); await ui.settle();
     const disabled = buildStageRows(store.getSnapshot(), 's', 'logox', 79, {actor: true}, null).find(row => row.messageId === thinking)!;
-    const first = decorateRow(disabled, Date.now(), false), second = decorateRow(disabled, Date.now() + 400, false);
+    const first = decorateRow(disabled, Date.now(), false), second = decorateRow(disabled, Date.now() + 1100, false);
     assert.equal(first.bg, second.bg);
     assert.deepEqual(first.segments?.map(segment => [segment.color, segment.bg]), second.segments?.map(segment => [segment.color, segment.bg]));
     assert.notEqual(first.displayText, second.displayText, '关闭动效仍更新实际耗时');
