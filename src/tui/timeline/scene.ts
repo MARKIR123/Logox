@@ -180,7 +180,7 @@ export interface RowBuilder {
   pushProse(id: string, text: string, railColor: string, tone?: 'body' | 'direction', frame?: FrameWrap, action?: SceneAction, color?: string): void;
   /** `accent` colours inline code and other emphasis; it follows the OWNER of the text (default: the rail colour). */
   pushMarkdown(id: string, text: string, railColor: string, frame?: FrameWrap, accent?: string): void;
-  /** The model's own `⏵` intent line as a one-line step heading (faint `§ `, bold strong text, no italic), clipped with `…`; never selected or copied. */
+  /** The model's own `⏵` intent line as a one-line step heading (faint `§ `, bold body-colour text, no italic), clipped with `…`; never selected or copied. */
   pushStageLine(id: string, text: string, railColor: string, frame?: FrameWrap): void;
   pushFramedLine(
     id: string,
@@ -683,7 +683,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const mark = STAGE_MARK, room = f.innerWidth - stringWidth(mark);
     if (room < 1) return;
     const shown = stringWidth(line) <= room ? line : clipLine(line, Math.max(0, room - 1)).trimEnd() + '…';
-    pushFramedLine(id, railColor, [{text: mark, color: faintColor()}, {text: shown, color: palette.strong, bold: true}], f);
+    pushFramedLine(id, railColor, [{text: mark, color: faintColor()}, {text: shown, color: palette.fg, bold: true}], f);
   };
 
   const pushCardCap: RowBuilder['pushCardCap'] = (id, edge, cardBg, railColor, parentFrame, action) => {

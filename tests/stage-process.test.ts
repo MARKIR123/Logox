@@ -129,7 +129,7 @@ test('a model-written status line is a bold one-line heading above the tools of 
     for (const heading of headings) {
       const cell = heading.segments!.find(s => s.bold)!;
       assert.ok(cell && plain(heading).endsWith(cell.text.trim()), 'the heading text is the bold part');
-      assert.equal(cell.color, palette.strong, 'strong, not faint'); assert.ok(!heading.segments!.some(s => s.italic), 'never italic');
+      assert.equal(cell.color, palette.fg, 'body colour, not faint'); assert.ok(!heading.segments!.some(s => s.italic), 'never italic');
       assert.equal(heading.noSelect, true, 'a heading is never copied with the reply text');
     }
     const groups = lines.filter(line => /^[A-Z][\w' -]* \d+ .*(?:pattern|file|command|directory)/.test(line));
@@ -284,14 +284,14 @@ test('a heading clips with … on a narrow row, sits above the text of its own r
   }
 });
 
-test('a step heading (the model\'s ⏵ line) is bold strong text after a faint §, never italic, clipped to the row', async () => {
+test('a step heading (the model\'s ⏵ line) is bold body-colour text after a faint §, never italic, clipped to the row', async () => {
   const {createBuilder} = await import('../src/tui/timeline/scene.js');
   const builder = createBuilder(40, null);
   builder.pushStageLine('m1:stage', 'Delivering pelican-ride.html, the ride animation is final', palette.accent);
   const segments = builder.rows[0]!.segments!.filter(s => s.text.trim());
   assert.equal(segments[0]!.text, '§ '); assert.equal(segments[0]!.color, faintColor());
   const words = segments[1]!;
-  assert.equal(words.color, palette.strong); assert.equal(words.bold, true); assert.ok(!words.italic, 'not italic: italic marks foldable rows');
+  assert.equal(words.color, palette.fg); assert.equal(words.bold, true); assert.ok(!words.italic, 'not italic: italic marks foldable rows');
   assert.ok(words.text.endsWith('…'), 'clipped: ' + words.text);
   assert.ok(!builder.rows[0]!.text.includes('⏵'), 'no ⏵ or ▸: those read as controls');
 });
