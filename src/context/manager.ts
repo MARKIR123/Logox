@@ -368,7 +368,7 @@ export class ContextManager {
     const protectedPairs = new Set((policy.keep_recent_tools ? pairs.slice(-policy.keep_recent_tools) : []).map(pair => pair.resultIndex));
     const pairByCall = new Map(pairs.map(pair => [pair.call.id, pair]));
     const projected = (candidate: ContextState, end = entries.length): ModelMessage[] => {
-      // Compaction drops thinking bound to the old prefix. Interrupted reasoning stays available for replay.
+      // The saved cut omits completed thinking. Interrupted reasoning stays available for replay.
       const raw = entries.map((entry, index) => {
         const value = candidate.thinkingCut !== undefined && index < candidate.thinkingCut ? withoutThinking(message(entry)) : message(entry);
         return candidate.imageCut !== undefined && index < candidate.imageCut ? imagesAsText(value) : value;
@@ -455,7 +455,7 @@ export class ContextManager {
     };
     return {model, journal, policy, marks, entries, rounds, pairs, sourceMessages, closed, protectedPairs, projected, requestFor, state, empty, base};
   }
-  /** `appendOnly` (the provider binds replayed thinking to every earlier message) forbids rewriting any sent message, so superseded reads stay in full. */
+  /** `appendOnly` (the provider binds replayed thinking to every earlier message) prevents cache maintenance from dropping thinking or shrinking reads. */
   async prepare(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, signal: AbortSignal, force = false, routine?: RoundStartFold, appendOnly = false, maxOutputOverride?: number):
     Promise<{request: ModelRequest; model: ModelCapacity; compacted: boolean}> {
     signal.throwIfAborted();
@@ -496,11 +496,12 @@ export class ContextManager {
     // Pinned rounds (stopped or failed, root task still open) are folded by no rule except the last resort below the watermark.
     let pinnedStarts: Set<number> | undefined;
     const pinned = async () => pinnedStarts ??= await this.pinnedStarts(identity, rounds);
-    const snapshot = (value: ContextState): ContextState => ({...structuredClone(value), ...contextSnapshot(sourceMessages), thinkingCut: entries.length, sourceLength: entries.length, sourceHash: digest(entries)});
+    const snapshot = (value: ContextState): ContextState => ({...structuredClone(value), ...contextSnapshot(sourceMessages), sourceLength: entries.length, sourceHash: digest(entries)});
     // The routine fold is mechanical: it only lists closed rounds as folded and never calls the model. A companion's replacement point is the
     // end of its history (a new task is starting), so it costs no cache; Logox pays only when its cache has expired anyway or the request is at half the high watermark.
     // The cache counts as expired only when its lifetime is known and the last assistant entry is at least that old; unknown means never.
-    const cacheCold = (): Promise<boolean> => this.cacheExpired(identity, entries.findLast(entry => entry.role === 'assistant')?.time);
+    let expired: Promise<boolean> | undefined;
+    const cacheCold = () => expired ??= this.cacheExpired(identity, entries.findLast(entry => entry.role === 'assistant')?.time);
     // Reads a later read covers and this view does not yet show as tombstones. Never on an append-only protocol.
     const cwd = this.options.cwd ?? process.cwd();
     const unseen = (value: ContextState): Record<string, string> => appendOnly ? {} :
@@ -569,7 +570,7 @@ export class ContextManager {
           // The fold already changes the request bytes after its first replaced round, so every covered read is tombstoned in the same save.
           const covered = {...state.superseded, ...unseen(state)};
           const folded = [...state.folded, ...starts], plans = {...state.plans, ...(segments && roots ? this.planDigests(rounds, roots, folded, starts, state.plans, segments) : {})};
-          const next = snapshot({...state, folded, ...(Object.keys(covered).length ? {superseded: covered} : {}), ...(Object.keys(plans).length ? {plans} : {})});
+          const next = snapshot({...state, thinkingCut: entries.length, folded, ...(Object.keys(covered).length ? {superseded: covered} : {}), ...(Object.keys(plans).length ? {plans} : {})});
           try {
             const reads = await this.attachFiles(view, next);
             await journal.saveContext(next);
@@ -583,6 +584,13 @@ export class ContextManager {
           } catch (error) {signal.throwIfAborted();}
         }
       }
+    }
+    // A rework or a delivered message can start a turn without closing the round. Keep this turn's tool loop intact.
+    const turnStart = force || appendOnly ? -1 : entries.findLastIndex(entry => entry.role === 'user');
+    let next: ContextState | undefined;
+    if (turnStart > (state.thinkingCut ?? 0) && await cacheCold()) {
+      next = snapshot(state);
+      next.thinkingCut = turnStart;
     }
     // A tombstone changes every byte after it, so a covered read is shrunk only when the cache is cold anyway or little follows it; the
     // decision is saved in the view and never taken back. Folds and compactions tombstone all of them in their own save.
@@ -598,14 +606,17 @@ export class ContextManager {
         return at >= 0 && (cold || tail[at]! <= SUPERSEDE_SUFFIX_TOKENS);
       }));
       if (Object.keys(chosen).length) {
-        const next: ContextState = {...structuredClone(state), superseded: {...state.superseded, ...chosen}, sourceLength: entries.length, sourceHash: digest(entries)};
-        try {
-          await journal.saveContext(next);
-          signal.throwIfAborted();
-          state = next; original = next; meter.invalidate();
-          before = meter.estimate(requestFor(state), model);
-        } catch {signal.throwIfAborted();}
+        next ??= snapshot(state);
+        next.superseded = {...state.superseded, ...chosen};
       }
+    }
+    if (next) {
+      try {
+        await journal.saveContext(next);
+        signal.throwIfAborted();
+        state = next; original = next; meter.invalidate();
+        before = meter.estimate(requestFor(state), model);
+      } catch {signal.throwIfAborted();}
     }
     let compacted = false, request = requestFor(state);
     if (force || before >= marks.high) {

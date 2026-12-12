@@ -157,6 +157,84 @@ test('Logox pins a stopped round until a later round completes normally', async 
   } finally {await f.cleanup();}
 });
 
+const rework = {sessionId: SESSION, ownerId: 'kalon', activityId: 'rework'};
+const lastReply = 1_000_000;
+
+async function openRework(journal: Journal) {
+  const first = {version: 1 as const, ...rework, activityId: 'first'};
+  await journal.append({...first, role: 'user', inputKind: 'director', text: 'Draw the wheels.', time: 100});
+  await journal.append({...first, role: 'assistant', text: 'Drawn.', time: 200,
+    message: {role: 'assistant', text: 'Drawn.', reasoning: 'Old reasoning', signature: 'old',
+      toolCalls: [{id: 'draw', name: 'Write', arguments: '{"file_path":"art.svg"}'}]}});
+  await journal.append({...first, role: 'tool', text: 'saved', time: 250,
+    message: {role: 'tool', text: 'saved', name: 'Write', callId: 'draw', isError: false}});
+  const current = {version: 1 as const, ...rework};
+  await journal.append({...current, roundId: 'first', role: 'user', inputKind: 'director', text: 'Align them.', time: 300});
+  await journal.append({...current, role: 'assistant', text: 'Checking.', time: lastReply,
+    message: {role: 'assistant', text: 'Checking.', reasoning: 'Current reasoning', signature: 'current',
+      toolCalls: [{id: 'inspect', name: 'Read', arguments: '{"file_path":"art.svg"}'}]}});
+  await journal.append({...current, role: 'tool', text: 'drawing', time: lastReply + 100,
+    message: {role: 'tool', text: 'drawing', name: 'Read', callId: 'inspect', isError: false}});
+}
+
+test('a cold cache drops earlier thinking in the same open round but keeps the rework and its tool step across restart', async () => {
+  const f = await workspace();
+  try {
+    await openRework(f.journal);
+    const entries = await f.journal.load(SESSION, rework.ownerId);
+    let foldCount = 0;
+    const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => SHORT_CACHE_MS, now: () => lastReply + SHORT_CACHE_MS,
+      folded: () => {foldCount++;}}));
+    const {request, compacted} = await manager.prepare(rework, base, signal);
+    assert.deepEqual(request.messages[1], {role: 'assistant', text: 'Drawn.',
+      toolCalls: [{id: 'draw', name: 'Write', arguments: '{"file_path":"art.svg"}'}]});
+    assert.deepEqual(request.messages[2], entries[2]!.message);
+    assert.deepEqual(request.messages.slice(4), entries.slice(4).map(entry => entry.message));
+    assert.equal(foldCount, 0);
+    assert.equal(compacted, false);
+    const saved = await f.journal.loadContext(SESSION, rework.ownerId, entries);
+    assert.equal(saved?.thinkingCut, 3);
+    assert.deepEqual(saved.folded, []);
+    assert.equal(saved.memo, undefined);
+    assert.equal(saved.working, undefined);
+    const journal = new Journal(f.directory);
+    assert.deepEqual(await journal.load(SESSION, rework.ownerId), entries);
+    const restarted = new ContextManager(options(journal));
+    assert.equal(JSON.stringify((await restarted.prepare(rework, base, signal)).request), JSON.stringify(request));
+  } finally {await f.cleanup();}
+});
+
+test('warm, unknown and append-only caches leave earlier thinking intact on rework', async () => {
+  const f = await workspace();
+  try {
+    await openRework(f.journal);
+    for (const [lifetime, age, appendOnly] of [[SHORT_CACHE_MS, SHORT_CACHE_MS - 1, false], [undefined, LONG_CACHE_MS, false], [SHORT_CACHE_MS, LONG_CACHE_MS, true]] as const) {
+      const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => lifetime, now: () => lastReply + age}));
+      await manager.roundStart(rework, base, signal, {keepLast: true}, appendOnly);
+      const {request} = await manager.prepare(rework, base, signal, false, undefined, appendOnly);
+      assert.deepEqual(request.messages.filter(m => m.role === 'assistant').map(m => m.reasoning), ['Old reasoning', 'Current reasoning']);
+      assert.equal(await f.journal.loadContext(SESSION, rework.ownerId, await f.journal.load(SESSION, rework.ownerId)), undefined);
+    }
+  } finally {await f.cleanup();}
+});
+
+test('a human input, peer message or delivered report starts a new thinking boundary even within one activity', async () => {
+  const f = await workspace();
+  try {
+    await openRework(f.journal);
+    const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => SHORT_CACHE_MS, now: () => lastReply + SHORT_CACHE_MS}));
+    for (const inputKind of ['human', 'collaboration', 'actor'] as const) {
+      await f.journal.append({version: 1, ...rework, role: 'user', inputKind, text: 'New input'});
+      const {request} = await manager.prepare(rework, base, signal);
+      assert.ok(request.messages.every(m => m.role !== 'assistant' || !m.reasoning && !m.signature));
+      const entries = await f.journal.load(SESSION, rework.ownerId);
+      assert.equal((await f.journal.loadContext(SESSION, rework.ownerId, entries))?.thinkingCut, entries.length - 1);
+      await f.journal.append({version: 1, ...rework, role: 'assistant', text: 'Reply', time: lastReply,
+        message: {role: 'assistant', text: 'Reply', reasoning: 'New reasoning'}});
+    }
+  } finally {await f.cleanup();}
+});
+
 test('Logox folds to its latest two rounds when its cache has expired, measured from the ledger timestamp of its last reply', async () => {
   const f = await workspace();
   try {

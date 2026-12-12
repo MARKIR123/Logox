@@ -31,7 +31,7 @@ export const contextStateSchema = z.strictObject({
   archives: z.array(z.strictObject({callIndex: z.number().int().nonnegative(), resultIndex: z.number().int().nonnegative(), hash: z.string().regex(/^[a-f0-9]{64}$/)})),
   memo: z.strictObject({end: z.number().int().positive(), text: z.string().min(1)}).optional(),
   working: z.strictObject({start: z.number().int().nonnegative(), end: z.number().int().positive(), text: z.string().min(1)}).optional(),
-  /** Ledger length when this view was compacted: thinking produced before it is no longer sent, because its signature bound the history that compaction replaced. */
+  /** Ledger index below which completed thinking is omitted after cache expiry, a fold or compaction. Only grows. */
   thinkingCut: z.number().int().nonnegative().optional(),
   /** Ledger index below which images were replaced by `[image: <path>]` text, because a request would have exceeded the model's image limit. Only grows. */
   imageCut: z.number().int().positive().optional(),
