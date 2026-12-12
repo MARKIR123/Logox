@@ -10,16 +10,16 @@ import type {SceneRow} from '../src/tui/timeline/scene.js';
 function fixture() {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'kalon', kind: 'actor', title: 'Pelican', taskTitle: 'Pelican', status: 'completed', stage: 'Completed', detail: ''});
-  store.message('s', 'kalon', 'user', 'Please inspect `briefcode` now.', {activityId: 'a', inputKind: 'director', source: 'logox'});
+  const brief = store.message('s', 'kalon', 'user', 'Please inspect `briefcode` now.', {activityId: 'a', inputKind: 'director', source: 'logox'});
   store.message('s', 'kalon', 'assistant', 'The fix lives in `reportcode` and works.', {activityId: 'a'});
-  return store;
+  return {store, brief};
 }
 const colorOf = (rows: readonly SceneRow[], word: string): string[] =>
   rows.flatMap(row => (row.segments ?? []).filter(s => s.text.includes(word)).map(s => s.color ?? ''));
 
 test('actor-authored inline code keeps the actor colour in the Logox timeline card and in the actor window', () => {
-  const store = fixture();
-  const folds = {a: true, 'a-goal': true};
+  const {store, brief} = fixture();
+  const folds = {a: true, [brief + '-more']: true};
   const inLogox = buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, null);
   const inActor = buildStageRows(store.getSnapshot(), 's', 'kalon', 120, folds, null);
   const kalon = ownerColor('kalon', cast);
@@ -29,8 +29,8 @@ test('actor-authored inline code keeps the actor colour in the Logox timeline ca
 });
 
 test('a brief authored by Logox keeps the Logox colour in both windows', () => {
-  const store = fixture();
-  const folds = {a: true, 'a-goal': true};
+  const {store, brief} = fixture();
+  const folds = {a: true, [brief + '-more']: true};
   for (const view of ['logox', 'kalon']) {
     const rows = buildStageRows(store.getSnapshot(), 's', view, 120, folds, null);
     const colors = colorOf(rows, 'briefcode');

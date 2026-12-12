@@ -1,6 +1,6 @@
-import {expanderId, faultFoldId, goalFoldId, noticeFoldId, peerBodyId, resultId, taskDetailFoldId} from '../../../tui/timeline/fold-id.js';
+import {expanderId, faultFoldId, noticeFoldId, resultId, taskDetailFoldId} from '../../../tui/timeline/fold-id.js';
 import {isUnfinished, isUnsuccessful} from '../../../runtime/activity-status.js';
-import {DIRECTOR_ID, isDirector} from '../../../runtime/director-id.js';
+import {isDirector} from '../../../runtime/director-id.js';
 import {isWakeBatch} from '../../../runtime/envelope.js';
 import {userLabel} from '../../../config/user-profile.js';
 import {uiSettings} from '../../../config/ui-settings.js';
@@ -19,7 +19,6 @@ import type {ToolCall} from '../../../runtime/messages.js';
 import type {ToolUI} from '../../ui-types.js';
 import {callLabel, createToolUI, hiddenToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
 import {stripNarration} from '../../../runtime/narration.js';
-import {parseAssignmentForDisplay} from './brief.js';
 import {groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 import {incomingEnvelopes, peerTags, pushPeerMessage} from '../../../tui/timeline/peer-message.js';
@@ -44,7 +43,6 @@ export interface ActorActivityContext {
   messages: readonly Message[];
   pending: readonly Interaction[];
   thinking: ReadonlyMap<string, ThinkingRequest>;
-  originalPrompt: string;
   /** Finished harvests of this actor's work (oldest first) that hang under the card as `⎿ Anamnesis · <kind> · <result>` corners; `stage` is the one-row result, `detail` the full text. */
   anamnesis?: readonly {readonly id: string; readonly kind: string; readonly stage: string; readonly detail: string}[] | undefined;
   stop: {disabled: boolean; focused: boolean; hovered: boolean};
@@ -139,48 +137,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   // Inside a nested task card there is no header level to break out to, so they stay in the frame they are given.
   const incomingFrame = breakout ?? actorTreeFrame, breakoutOpts = breakout ? {breakout: true} : {};
   const stage = speakerBlocks(builder, {roles, frame: incomingFrame, breakout: !!breakout});
-  stage.begin(activity.ownerId, activity.activityId);
-  // How the activity started decides how its opening input shows: a Director dispatch is the one `Task from` brief; the person's message is their chat block;
-  // a peer message or runtime notice is drawn from the transcript below (its own chat block or `◌` row), never again here.
-  const startedBy = activity.inputKind ?? 'director';
-  if (context.originalPrompt.trim() && startedBy === 'human') {
-    const goalId = goalFoldId(activity.activityId);
-    stage.incoming(() => pushPeerMessage(builder, {id: goalId, from: 'user', tags: [], body: context.originalPrompt.trim(), expanded: context.isOpen?.(expanderId(goalId)) ?? false,
-      frame: incomingFrame, ...breakoutOpts, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}}));
-  } else if (context.originalPrompt.trim() && startedBy !== 'collaboration' && startedBy !== 'collaboration_interrupt') {
-    const goalId = goalFoldId(activity.activityId);
-    const goalOpen = context.isOpen ? context.isOpen(goalId) : false;
-    const sender = DIRECTOR_ID;
-    const senderRole = roles[sender];
-    const senderLabel = senderRole ? `${senderRole.symbol} ${senderRole.name}` : '◈ Logox';
-    const senderColor = senderRole ? senderRole.color : palette.accent;
-    const goalTitle = `Task from ${senderLabel}`;
-
-    const drawBrief = () => builder.pushOrdinaryCard({
-      id: goalId,
-      ownerId: sender,
-      kind: 'Task',
-      title: goalTitle,
-      titleSegments: [
-        {text: 'Task from ', color: palette.muted, selectionKey: goalId + ':title_prefix'},
-        {text: senderLabel, color: senderColor, bold: true, selectionKey: goalId + ':title_sender'},
-      ],
-      status: 'Full brief',
-      bodyLines: [],
-      expandable: true,
-      open: goalOpen,
-      railColor: color,
-      parentFrame: actorTreeFrame,
-      renderBody(inner) {
-        const parsed = parseAssignmentForDisplay(context.originalPrompt, roles);
-        if (parsed.body) builder.pushMarkdown(peerBodyId(goalId), parsed.body, color, inner, senderColor);
-        if (parsed.metadata) builder.pushProse(goalId + '-meta', parsed.metadata, color, 'body', inner, undefined, palette.muted);
-      },
-    });
-    // A fallback task title is card metadata. Only a delivered brief starts a speaker block.
-    if (messages.some(message => message.role === 'user' && message.inputKind === 'director')) stage.incoming(drawBrief);
-    else drawBrief();
-  }
+  stage.begin(activity.ownerId);
   const renderableItems = groupTimeline(messages.filter(message => {
     if (message.notice) return true;
     if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration' || isWakeBatch(message.text) && message.role === 'user' && message.inputKind === 'actor') return true;

@@ -490,7 +490,7 @@ test('4b/4c/4i: anamnesis system failures stay out of timeline without splitting
   assert.ok(allText(dirStoppedRows).includes('Stopped by Director'), allText(dirStoppedRows));
 });
 
-test('4e: Director assignments and resumed prompts hide model scaffolding and show one compact muted metadata line without mutating model text', () => {
+test('4e: Director assignments and resumed prompts hide model scaffolding without mutating model text', () => {
   const normalPrompt = [
     'Build pelican-bike.html with smooth 60fps leg IK.',
     '',
@@ -513,9 +513,8 @@ test('4e: Director assignments and resumed prompts hide model scaffolding and sh
     kalon: {id: 'kalon', name: 'Kalon', title: 'Art', symbol: '✧', color: palette.accent},
     aletheia: {id: 'aletheia', name: 'Aletheia', title: 'QA', symbol: '◎', color: palette.accent},
   };
-  const parsedNormal = parseAssignmentForDisplay(normalPrompt, roles);
-  assert.equal(parsedNormal.body, 'Build pelican-bike.html with smooth 60fps leg IK.');
-  assert.equal(parsedNormal.metadata, 'owns: pelican-bike.html, tools/ · plan: Animation engine & single-file pelican-bike.html · teammates: Kalon, Aletheia');
+  const parsedNormal = parseAssignmentForDisplay(normalPrompt);
+  assert.equal(parsedNormal, 'Build pelican-bike.html with smooth 60fps leg IK.');
 
   const resumedPrompt = [
     '[Resuming interrupted Actor task]',
@@ -528,19 +527,18 @@ test('4e: Director assignments and resumed prompts hide model scaffolding and sh
     '- kalon: Main art SVG | owns: art/pelican-bike.svg',
     'Use ListActors for the current state.',
   ].join('\n');
-  const parsedResumed = parseAssignmentForDisplay(resumedPrompt, roles);
-  assert.equal(parsedResumed.body, 'Continue writing the HTML engine step by step.');
-  assert.equal(parsedResumed.metadata, 'owns: pelican-bike.html, tools/ · plan: Animation engine & single-file pelican-bike.html · teammates: Kalon');
+  const parsedResumed = parseAssignmentForDisplay(resumedPrompt);
+  assert.equal(parsedResumed, 'Continue writing the HTML engine step by step.');
 
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 't1', ownerId: 'techne', kind: 'actor', title: 'Engine', status: 'completed', stage: 'Completed', detail: ''});
   const msgId = store.message('s', 'techne', 'user', resumedPrompt, {activityId: 't1', inputKind: 'director', source: 'logox'});
-  const actorWindow = buildStageRows(store.getSnapshot(), 's', 'techne', 140, {}, null, undefined, roles);
+  const actorWindow = buildStageRows(store.getSnapshot(), 's', 'techne', 140, {[msgId + '-more']: true}, null, undefined, roles);
   const actorText = allText(actorWindow);
   assert.ok(actorText.includes('Continue writing the HTML engine step by step.'), actorText);
-  assert.ok(actorText.includes('owns: pelican-bike.html, tools/ · plan: Animation engine & single-file pelican-bike.html · teammates: Kalon'), actorText);
+  assert.doesNotMatch(actorText, /owns:|plan:|teammates:/);
   assert.ok(!actorText.includes('[Resuming interrupted Actor task]') && !actorText.includes('Original activity:') && !actorText.includes('First check your own history') && !actorText.includes('Use ListActors'), actorText);
-  assert.equal(actorWindow.find(r => r.messageId === msgId + '-meta')?.color, palette.muted);
+  assert.equal(parseAssignmentForDisplay('Draw.\n\nBrief\nAcceptance:\n- No gaps.'), 'Draw.\n\nAcceptance:\n- No gaps.');
   // Underlying model prompt is completely unchanged.
   assert.equal(store.getSnapshot().messages.find(m => m.id === msgId)?.text, resumedPrompt);
 });

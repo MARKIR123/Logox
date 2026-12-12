@@ -105,7 +105,7 @@ test('真实 Ink 鼠标松开才折叠，拖选标题和停止文字不会操作
   const ui = mount(store);
   try {
     await ui.settle();
-    const heading = ui.output.lines.findIndex(line => line.includes('整理布局'));
+    const heading = ui.output.lines.findIndex(line => /Techne.*整理布局/.test(line));
     await ui.mouse(0, 8, heading); await ui.mouse(0, 8, heading, true); await ui.settle(200);
     let line = ui.output.lines.findIndex(line => line.includes('read'));
     assert.ok(line >= 0);
@@ -161,7 +161,7 @@ test('运行点阵、Thinking 流光和 Actor 呼吸只刷新画布，等待/终
     await ui.settle(1000);
     assert.equal(ui.commits(), before); assert.equal(store.getSnapshot().revision, revision);
     // Open the actor and expose its active Thinking, then compare fixed geometry.
-    const heading = ui.output.lines.findIndex(line => line.includes('整理布局'));
+    const heading = ui.output.lines.findIndex(line => /Techne.*整理布局/.test(line));
     await ui.mouse(0, 8, heading); await ui.mouse(0, 8, heading, true); await ui.settle(200);
     assert.ok(ui.output.lines.some(line => line.includes('Thinking')));
     const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 79, {actor: true}, null);

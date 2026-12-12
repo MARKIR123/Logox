@@ -161,7 +161,7 @@ test('rail colour of a peer message in an actor window is the sender colour; so 
     title: 'Design palette', taskTitle: 'Design palette', status: 'running', stage: 'Working', detail: '',
     inputKind: 'director',
   });
-  // Director assignment inside Kalon's window (`Logox · Assignment`)
+  // Director assignment inside Kalon's window (`Logox · Design palette`)
   const assignId = store.message(sessionId, 'kalon', 'user', 'Build the colour palette and spacing tokens.\nVerify light and dark themes.', {
     activityId: 'k1', inputKind: 'director', source: 'logox', time: 1000,
   });
@@ -171,16 +171,16 @@ test('rail colour of a peer message in an actor window is the sender colour; so 
   });
   store.message(sessionId, 'kalon', 'assistant', 'Applying final palette refinements.', {activityId: 'k1', time: 3000});
 
-  const rows = buildStageRows(store.getSnapshot(), sessionId, 'kalon', 90, {[msgId + '-more']: true}, null);
+  const rows = buildStageRows(store.getSnapshot(), sessionId, 'kalon', 90, {[msgId + '-more']: true, [assignId + '-more']: true}, null);
 
-  // `Logox · Assignment` is the Director's block: its header and every body row carry the Director's rail colour.
-  const assignHeader = rows.find(r => r.messageId === assignId + '-who')!;
-  const assignBody = rows.filter(r => r.messageId === assignId);
-  assert.ok(assignHeader, 'Logox · Assignment header present');
+  // `Logox · Design palette` is the Director's block: its header and every body row carry the Director's rail colour.
+  const assignHeader = rows.find(r => r.messageId === assignId)!;
+  const assignBody = rows.filter(r => r.messageId === assignId + '-body');
+  assert.ok(assignHeader, 'Logox · Design palette header present');
   assert.ok(assignBody.length >= 2, 'assignment body rows present');
-  assert.equal(assignHeader.railColor, cast.logox!.color, 'Logox · Assignment header rail is the Director colour');
+  assert.equal(assignHeader.railColor, cast.logox!.color, 'Logox · Design palette header rail is the Director colour');
   for (const row of assignBody) {
-    assert.equal(row.railColor, cast.logox!.color, 'Logox · Assignment body rail is the Director colour');
+    assert.equal(row.railColor, cast.logox!.color, 'Logox · Design palette body rail is the Director colour');
   }
 
   // A peer message is drawn like a speaker's turn: header and body rows carry the SENDER's (Techne) rail colour.

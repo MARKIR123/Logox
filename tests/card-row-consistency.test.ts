@@ -46,9 +46,6 @@ const cases: Case[] = [
     steps.start(id); advance(500); steps.finish(id, 'completed', 'SendMessage\nQueued');
   }, find: rows => rows.find(r => /SendMessage to/.test(r.displayText ?? r.text))},
 ];
-const actorOnly: Case[] = [
-  {name: 'Task from', build() {}, find: rows => rows.find(r => /Task from/.test(r.displayText ?? r.text))},
-];
 
 interface Cell {readonly ch: string; readonly color: string | undefined; readonly sep: boolean; readonly key: string | undefined}
 function cells(row: SceneRow): Cell[] {
@@ -56,7 +53,7 @@ function cells(row: SceneRow): Cell[] {
 }
 
 for (const surface of ['kalon', 'logox'] as const) {
-  for (const item of surface === 'kalon' ? [...cases, ...actorOnly] : cases) {
+  for (const item of cases) {
     test(`${item.name} inside ${surface === 'kalon' ? 'a Kalon actor card' : 'the Logox timeline'}: separators, hover region and highlight`, () => {
       const rows = scene(surface, item.build);
       const row = item.find(rows(null));

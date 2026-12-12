@@ -179,7 +179,7 @@ test('an actor window pins the assignment that started its round', () => {
   assert.ok(head >= 0, 'the assignment header is a turn start');
   const view = overlayView({rows, height: 14, width: 80, anchor: {messageId: '__top__', line: head + 7}});
   assert.equal(view.overlay.sticky, head);
-  assert.match(strip(encodeRow(view.rows[0]!, 0, null, 80)), /Assignment.*Port the parser/);
+  assert.match(strip(encodeRow(view.rows[0]!, 0, null, 80)), /Logox · Port the parser/);
 });
 
 test('the hover fade eases over about 150 ms in a few frames, both ways, and is immediate without motion', () => {

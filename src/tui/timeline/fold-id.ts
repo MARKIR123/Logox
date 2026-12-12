@@ -17,7 +17,6 @@ export const imageFoldId = (id: string): string => id + IMAGE;
 export const taskDetailFoldId = (id: string): string => id + TASK_DETAIL;
 export const synopsisFoldId = (id: string): string => id + '-synopsis';
 export const replyFoldId = (id: string): string => id + '-reply';
-export const goalFoldId = (id: string): string => id + '-goal';
 export const resultId = (id: string): string => id + '-result';
 export const healedNoticeFoldId = (id: string): string => id + '-heal';
 export const outageGroupFoldId = (provider: string): string => 'outage-group-' + provider;

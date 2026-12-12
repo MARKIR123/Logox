@@ -99,15 +99,15 @@ test('the Logox header shows the macro state only: no tool title, no Thinking; W
   assert.equal(header().text.trim(), 'Logox', 'no stage was written: just the name');
 });
 
-test('consecutive folded actor cards stack tightly; one blank separates prose from the first card', () => {
+test('folded dispatches stack as brief and card pairs with a single blank after prose', () => {
   const {store} = round();
   store.message('s', 'logox', 'assistant', 'Dispatching.', {activityId: 'main'});
   addActor(store, 'k', 'kalon'); addActor(store, 't', 'techne'); addActor(store, 'a', 'aletheia');
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null);
   const first = rows.findIndex(row => row.messageId === 'k');
-  assert.equal(rows[first + 1]!.messageId, 't', 'no spacer between folded cards');
-  assert.equal(rows[first + 2]!.messageId, 'a');
-  assert.equal(rows[first - 1]!.tone, 'spacer', 'one blank between prose and the first card');
+  assert.equal(rows[first - 2]!.tone, 'spacer', 'one blank between prose and the first brief');
+  assert.deepEqual(rows.slice(first - 1, first + 5).map(row => row.action?.kind === 'actor_summary' ? row.messageId : row.text.trim()),
+    ['Logox · kalon task', 'k', 'Logox · techne task', 't', 'Logox · aletheia task', 'a']);
   assert.match(rows[first]!.text, /^✧ Kalon/, 'the card header sits directly after the rail, with no extra indent');
   assert.equal(rows[first]!.gutterCols, 2);
 });

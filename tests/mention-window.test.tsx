@@ -105,7 +105,6 @@ test('@kalon <text> switches to Kalon and produces the identical record and time
     assert.ok(rig.screen().includes('draw a pelican'), 'Kalon timeline shows the message');
     assert.ok(rig.screen().includes('You'), 'Kalon timeline attributes message to the human');
     assert.ok(!rig.screen().includes('Assignment'), 'never presented as a Director dispatch');
-    assert.ok(!rig.screen().includes('Task from ◈ Logox'), 'never labeled as a task from Logox');
 
     // 2. While already in Kalon's window, type `draw a second pelican` directly.
     await rig.type('draw a second pelican');

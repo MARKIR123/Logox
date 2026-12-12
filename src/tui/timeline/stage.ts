@@ -96,7 +96,7 @@ const verbIdOf = (verbs: object | undefined): number => {
 const actorCardLayouts = new WeakMap<ActorActivity, Map<string, readonly SceneRow[]>>();
 const roundHeaderLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
 const roundFooterLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
-const userHeaderLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
+const inputLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
 // Like Claude Code's Messages grouping useMemo, semantic projection depends on
 // immutable messages/activity state, never on viewport, hover or fold state.
 const projections = new WeakMap<RuntimeSnapshot, Map<string, StageProjection>>();
@@ -837,9 +837,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const isSystem = message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system'));
     // Text accents follow who wrote the text, not the surface: an actor's report keeps its colour in the Director window; briefs keep their author's.
     const author = message.role === 'assistant' ? message.ownerId : inputKind(message) === 'collaboration' && message.source ? message.source.toLowerCase() : DIRECTOR_ID;
-    // An assignment in an actor window is the Director's block: its rail is the Director's colour, like its header (`pushTurnHeader`).
-    const assignment = message.role === 'user' && inputKind(message) === 'director' && !(frame?.nested || frame?.leftCols);
-    const rail = assignment ? ownerColor(message.source ?? author, roles) : resolveRailColor(viewColor, isUser ? 'user' : isSystem ? 'system' : 'surface', Boolean(frame?.nested || frame?.leftCols));
+    const rail = resolveRailColor(viewColor, isUser ? 'user' : isSystem ? 'system' : 'surface', Boolean(frame?.nested || frame?.leftCols));
     const accent = isUser || isSystem ? rail : ownerColor(author, roles);
     const systemError = isTimelineError(message);
 
@@ -896,11 +894,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         title: message.step?.title ?? 'Thinking', bodyLines: [compactParagraphs(message.text)],
         ...(message.step ? {step: message.step} : {}),
         open: open(message.id), railColor: rail, ...(frame ? {parentFrame: frame} : {})});
-      else if (message.role === 'user' && inputKind(message) === 'director') {
-        const parsed = parseAssignmentForDisplay(message.text, roles);
-        if (parsed.body) chunk.pushMarkdown(message.id, parsed.body, rail, frame, accent);
-        if (parsed.metadata) chunk.pushProse(message.id + '-meta', parsed.metadata, rail, 'body', frame, undefined, palette.muted);
-      } else if (message.role === 'user' && message.notice) {
+      else if (message.role === 'user' && message.notice) {
         pushNoticeRow(chunk, {id: message.id, label: message.notice.label, text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail, frame});
       } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !isWakeBatch(message.text)) {
         // A peer message inside an actor card reads like a chat message, with the same anatomy as in the recipient's own window.
@@ -1320,22 +1314,51 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   const renderThinking = (items: readonly Message[], frame: FrameWrap, _activityId: string, ownerId: string) =>
     pushThinking(builder, items, frame, ownerId);
-  const actorDetails = (activity: ActorActivity, openCard: boolean): ActorActivityContext => {
+  const pushInput = (message: Message, sender: string, state: string, draw: (chunk: RowBuilder) => void) => {
+    const role = roles[sender];
+    const key = `${rev}|${width}|${view}|${viewColor}|${sender}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${state}`;
+    let layouts = inputLayouts.get(message);
+    if (!layouts) {layouts = new Map(); inputLayouts.set(message, layouts);}
+    let rows = layouts.get(key);
+    if (!rows) {
+      const chunk = createBuilder(width, hovered, roles, viewColor);
+      draw(chunk);
+      rows = chunk.rows;
+      if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
+      layouts.set(key, rows);
+    }
+    for (const row of rows) builder.rows.push(row);
+  };
+  const assignment = (message: Message, activity?: ActorActivity) => {
+    const body = parseAssignmentForDisplay(message.text);
+    return {message, body, summary: activity ? dispatchTitle(activity, body, roles) : undefined};
+  };
+  const pushBrief = ({message, body, summary}: ReturnType<typeof assignment>) => {
+    const fold = expanderId(message.id), expanded = open(fold);
+    const state = `${expanded}|${hovered === fold}|${hovered && isCopyTargetFor(hovered, message.id) ? hovered : ''}|${summary ?? ''}`;
+    pushInput(message, DIRECTOR_ID, state, chunk => {
+      pushPeerMessage(chunk, {id: message.id, from: DIRECTOR_ID, tags: [], summary, body, expanded, roles});
+      if (!isDirector(view)) chunk.rows[0] = patchRow(chunk.rows[0]!, {turnStart: true});
+    });
+  };
+  const actorDetails = (activity: ActorActivity, openCard: boolean) => {
     const {override, live} = cardState(activity, !openCard);
     const pendingList = requests.get(activity.activityId) ?? [];
     const messages = (staged.get(activity.activityId) ?? []).filter(message => !underAsk.has(message.id));
-    const brief = messages.find(message => {
+    const input = messages.find(message => {
       if (message.role !== 'user' || message.notice || !message.text.trim() || message.source === 'steered') return false;
       const kind = inputKind(message);
-      return kind === 'director' || kind === 'human' || kind === 'unknown';
+      return kind === 'director' || kind === 'unknown' && !activity.inputKind;
     });
-    const mainTitle = dispatchTitle(activity, brief, roles);
+    const brief = input && assignment(input, activity);
+    const mainTitle = brief?.summary ?? dispatchTitle(activity, undefined, roles);
     const title = override && override !== mainTitle && (isWorking(activity.status) || activity.status === 'paused')
       ? mainTitle + ' · ' + override : mainTitle;
-    return {builder, activity, roles, railColor: viewColor, title, tag: tags.get(activity.activityId), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
+    const detail: ActorActivityContext = {builder, activity, roles, railColor: viewColor, title, tag: tags.get(activity.activityId), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
       messages, pending: pendingList, renderThinking,
-      thinking, originalPrompt: brief?.text ?? mainTitle, renderMessage: body, renderInteraction: interaction};
+      thinking, renderMessage: body, renderInteraction: interaction};
+    return {detail, brief};
   };
   const emittedFooters = new Set<string>(activeCheckpoint?.emittedFooters);
   const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number, cacheKeyMsg?: Message) => {
@@ -1450,7 +1473,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const ensureRound = (who: string, message: Message): Round => {
     if (round?.who === who) return round;
     flushRound();
-    stage.begin(who, message.id);
+    stage.begin(who);
     round = {who, id: message.id, firstMessage: message, since: lastUserTime ?? message.time ?? Date.now(), thinking: [], messages: [], actors: new Map()};
     return round;
   };
@@ -1553,16 +1576,20 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const cardRawIdx = builder.rows.length;
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       for (const task of tasks) touchRoundActivity(roundTarget, task);
-      stage.speak(DIRECTOR_ID, anchor, () => {
-        const isOpenCard = open(anchor);
-        const otherTasks = tasks.filter(task => task !== primary).map(task => {
+      const isOpenCard = open(anchor);
+      const current = actorDetails(primary, isOpenCard);
+      const others = tasks.filter(task => task !== primary).map(task => actorDetails(task, false));
+      const briefs = [...others, current].flatMap(({brief}) => brief ? [brief] : []);
+      stage.speak(DIRECTOR_ID, briefs.length ? undefined : anchor, () => {
+        for (const brief of briefs) pushBrief(brief);
+        const otherTasks = others.map(({detail}) => {
+          const task = detail.activity;
           const waiting = isQueuedOrPaused(task.status);
           const owners = [...new Set(task.after?.flatMap(id => {
             const prerequisite = activities.get(id);
             return prerequisite && isUnfinished(prerequisite.status)
               ? [roles[prerequisite.ownerId]?.name ?? prerequisite.ownerId] : [];
           }) ?? [])];
-          const detail = actorDetails(task, false);
           const title = detail.title;
           return {detail: {...detail, status: statuses[task.status] ?? detail.status}, label: waiting ? `Next: ${title}${owners.length ? ` (after ${owners.join(', ')})` : ''}` : title};
         });
@@ -1572,7 +1599,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           const prefix = (roles[note.harvest!.ownerId]?.name ?? note.harvest!.ownerId) + ': ';
           return {id: note.activityId, kind: note.harvest!.kind, stage: note.stage.startsWith(prefix) ? note.stage.slice(prefix.length) : note.stage, detail: note.detail};
         });
-        const primaryDetail = {...actorDetails(primary, isOpenCard), ...(corners.length ? {anamnesis: corners} : {})};
+        const primaryDetail = {...current.detail, ...(corners.length ? {anamnesis: corners} : {})};
         const cornerSig = corners.map(note => note.id + (open(faultFoldId(note.id)) ? 'o' : '') + (open(expanderId(faultFoldId(note.id))) ? 'm' : '') +
           (hovered === faultFoldId(note.id) || hovered === expanderId(faultFoldId(note.id)) ? 'h' : '')).join(',');
         const anyOtherOpen = otherTasks.some(item => open(taskDetailFoldId(item.detail.activity.activityId)));
@@ -1635,11 +1662,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }
       stage.incoming(() => {
         const userRawIdx = builder.rows.length;
+        const brief = source === 'director' ? assignment(message, activity) : undefined;
         if (!steered) {
-          const promptPreview = source === 'director' ? parseAssignmentForDisplay(message.text, roles).body : stripNarration(message.text);
+          const promptPreview = brief?.body ?? stripNarration(message.text);
           const created = openTailRound(
             userRawIdx,
-            turnHeaderId(message.id),
+            brief ? message.id : turnHeaderId(message.id),
             safeText(promptPreview).replace(/\s+/g, ' ').trim(),
             message.time ?? 0,
           );
@@ -1647,22 +1675,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         } else if (activeTailRound && activity) {
           touchRoundActivity(activeTailRound, activity);
         }
+        if (brief) return pushBrief(brief);
         const queued = source === 'human' && activity && isQueuedOrPaused(activity.status);
-        const whoUser = source === 'director' ? message.source ?? message.ownerId : 'user';
-        const originUser = steered ? 'steered' : queued ? 'Queued' : source === 'director' ? 'Assignment' : undefined;
-        const roleUser = roles[whoUser];
-        const uKey = `${rev}|${width}|${viewColor}|${whoUser}|${originUser ?? ''}|${roleUser?.name ?? ''}|${roleUser?.symbol ?? ''}|${roleUser?.color ?? ''}`;
-        let uLayouts = userHeaderLayouts.get(message);
-        if (!uLayouts) {uLayouts = new Map(); userHeaderLayouts.set(message, uLayouts);}
-        let uRows = uLayouts.get(uKey);
-        if (!uRows) {
-          const chunk = createBuilder(width, hovered, roles, viewColor);
-          chunk.pushTurnHeader(turnHeaderId(message.id), whoUser, originUser, undefined, undefined, true);
-          uRows = chunk.rows;
-          if (uLayouts.size >= 4) uLayouts.delete(uLayouts.keys().next().value!);
-          uLayouts.set(uKey, uRows);
-        }
-        for (const row of uRows) builder.rows.push(row);
+        const origin = steered ? 'steered' : queued ? 'Queued' : undefined;
+        pushInput(message, 'user', origin ?? '', chunk => chunk.pushTurnHeader(turnHeaderId(message.id), 'user', origin, undefined, undefined, true));
         body(message);
       }, !steered);
     } else {

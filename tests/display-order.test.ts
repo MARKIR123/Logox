@@ -46,14 +46,51 @@ test('user message header is `❯ <user>` with no recipient, in the Director and
 });
 
 // 2. how an activity started decides how its opening input shows
-test('a Director dispatch is the one Task brief; a person\'s opening message is their chat block', () => {
-  const dispatched = fixture({kind: 'director'});
-  assert.equal(count(dispatched.view('logox', {ta: true}), 'Task from ◈ Logox'), 1);
+test('a folded Logox brief precedes the card and its header names Kalon only once before thinking and tools', () => {
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'art', ownerId: 'kalon', kind: 'actor', title: 'Pelican', taskTitle: 'Pelican', status: 'running', stage: '', detail: '', inputKind: 'director'});
+  const brief = store.message('s', 'kalon', 'user', 'Draw the **wheels**.\n\nPlan context:\n1 Pelican <- your task', {activityId: 'art', inputKind: 'director', source: 'logox'});
+  const steps = new Steps(store, {sessionId: 's', ownerId: 'kalon', activityId: 'art'});
+  const thought = steps.thinking();
+  store.appendMessage(thought, 'Checking files.');
+  steps.finish(thought, 'completed');
+  const tool = steps.tool({id: 'c1', name: 'Read', arguments: '{"file_path":"art.svg"}'});
+  steps.start(tool);
+  const view = (who: string, folds: Record<string, boolean>) => buildStageRows(store.getSnapshot(), 's', who, 100, folds, brief + '-more');
+  for (const open of [false, true]) {
+    const rows = view('logox', {art: open});
+    const card = rows.findIndex(row => row.action?.kind === 'actor_summary');
+    const header = rows[card - 1]!;
+    assert.equal(header.messageId, brief, texts(rows).join('\n'));
+    assert.equal(header.railGlyph, '◈');
+    assert.match(rowText(header), /Logox · Pelican ▸/);
+    assert.equal(header.action?.foldId, brief + '-more');
+    assert.equal(count(rows.slice(card - 1), 'Kalon'), 1);
+    assert.equal(count(rows, 'wheels'), 0);
+    if (open) {
+      assert.equal(rows[card + 1]?.messageId, thought);
+      assert.equal(rows[card + 2]?.messageId, tool);
+    }
+  }
+  for (const who of ['kalon', 'logox']) {
+    const rows = view(who, {[brief + '-more']: true});
+    assert.equal(count(rows, 'Draw the wheels.'), 1);
+    assert.equal(count(rows, 'Plan context'), 0);
+    assert.equal(count(rows, 'Logox · Pelican'), 1);
+    if (who === 'kalon') {
+      const index = rows.findIndex(row => row.messageId === thought);
+      assert.equal(rows[index - 1]!.text.trim(), 'Kalon');
+      assert.ok(index > rows.findIndex(row => row.messageId === brief + '-body'));
+    }
+  }
+});
+
+test('a human opening is a chat message in the actor window', () => {
   const typed = fixture({kind: 'human', opening: 'Please build the pelican.'});
   // A round the person started with the actor has no card in the Director timeline; the actor's window shows their chat block once, no Task brief.
   assert.equal(count(typed.view('logox', {ta: true}), 'Please build the pelican.'), 0, 'no card in the Director timeline');
   const rows = typed.view('techne', {}), lines = texts(rows);
-  assert.equal(count(rows, 'Task from'), 0, lines.join('\n'));
+  assert.equal(count(rows, 'Logox · Pelican'), 0, lines.join('\n'));
   assert.equal(count(rows, 'Please build the pelican.'), 1, 'drawn once');
   assert.ok(lines.some(text => text.trim() === userLabel()), lines.join('\n'));
 });
@@ -61,7 +98,7 @@ test('a Director dispatch is the one Task brief; a person\'s opening message is 
 test('a peer message that started the round is the peer\'s chat block with the real sender, never `peer`, and never also a Task card', () => {
   const f = fixture({kind: 'collaboration'});
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
-  assert.equal(count(rows, 'Task from'), 0, lines.join('\n'));
+  assert.equal(count(rows, 'Logox · Pelican'), 0, lines.join('\n'));
   // Folded it is its header alone; opened, its body shows once.
   const head = lines.findIndex(text => /^✧ Kalon · Anchor group$/.test(text.trim()));
   assert.ok(head >= 0, lines.join('\n'));
@@ -77,7 +114,7 @@ test('a runtime notice that started the round is its `◌` row, in the card and 
   for (const [view, folds] of [['logox', {ta: true}], ['techne', {}]] as const) {
     const rows = f.view(view, folds);
     assert.equal(count(rows, '◌ Prosoche · Techne 12m'), 1, view + '\n' + texts(rows).join('\n'));
-    assert.equal(count(rows, 'Task from'), 0);
+    assert.equal(count(rows, 'Logox · Pelican'), 0);
   }
 });
 
@@ -94,7 +131,7 @@ test('a runtime notice does not claim the actor opening before a peer message', 
     const body = rows.findIndex(row => row.text.includes('New art.'));
     const summary = rows.findIndex(row => row.messageId === thought);
     assert.ok(body >= 0 && summary > body, texts(rows).join('\n'));
-    assert.equal(rows[summary - 1]?.text.trim(), 'Techne');
+    assert.equal(rows[summary - 1]?.text.trim(), window === 'techne' ? 'Techne' : '');
     assert.ok(rows[summary + 1]?.text.includes('Checking inputs.'));
   }
 });

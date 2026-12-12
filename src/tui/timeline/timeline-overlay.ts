@@ -179,7 +179,7 @@ function messageText(rows: readonly Row[], head: number): string {
 function stickyRow(rows: readonly Row[], head: number, width: number): Row {
   const header = rows[head] as SceneRow;
   const tint = header.railColor || palette.user;
-  const name = merge(rowSegments(header).map(segment => ({...segment, text: segment.text.replace(/\s+$/, '')})).filter(segment => segment.text));
+  const name = merge(rowSegments(header).filter(segment => segment.text.trim()));
   const hint = width >= 48 ? '↑ Jump' : '';
   const paint = (level: number): readonly SceneSegment[] => {
     const bg = mixHex(tint, palette.bg, 0.1 + 0.12 * level);

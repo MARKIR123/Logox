@@ -24,18 +24,18 @@ function fixture() {
   const task = (activityId: string, status: 'failed' | 'running' | 'completed', extra: Record<string, unknown> & {ownerId?: string} = {}) => {
     store.activities.create({sessionId: 's', activityId, ownerId: 'techne', kind: 'actor', title: 'Fix parser', taskTitle: 'Fix parser', status, stage: '', detail: status === 'failed' ? 'Failure reason: provider error' : '',
       inputKind: 'director', rootActivityId: 'root', planNode: '1', createdAt: Date.now(), ...extra});
-    store.message('s', extra.ownerId ?? 'techne', 'user', 'Brief ' + activityId, {activityId, inputKind: 'director'});
+    return store.message('s', extra.ownerId ?? 'techne', 'user', 'Brief ' + activityId, {activityId, inputKind: 'director'});
   };
   return {store, task, rows: (folds: Record<string, boolean> = {}) => buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, null)};
 }
 
 test('an error resume keeps both cards in place with separate briefs and reports', () => {
   const f = fixture();
-  f.task('a1', 'failed', {batchId: 'b1'});
+  const first = f.task('a1', 'failed', {batchId: 'b1'});
   f.store.message('s', 'techne', 'assistant', 'First report.', {activityId: 'a1'});
   f.store.message('s', 'logox', 'assistant', 'It failed.');
-  f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
-  const rows = f.rows({a2: true, 'a2-goal': true});
+  const second = f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
+  const rows = f.rows({a2: true, [second + '-more']: true});
   const headers = rows.filter(row => row.action?.kind === 'actor_summary');
   assert.deepEqual(headers.map(row => row.action!.foldId), ['a1', 'a2']);
   const between = rows.findIndex(row => row.text.includes('It failed.'));
@@ -45,7 +45,7 @@ test('an error resume keeps both cards in place with separate briefs and reports
   assert.equal(rows.filter(row => row.text.includes('resumed')).length, 1);
   assert.ok(rows.some(row => row.text.includes('Brief a2')));
   assert.ok(!rows.some(row => /First report|Brief a1/.test(row.text)));
-  const original = f.rows({a1: true, 'a1-goal': true}).map(row => row.text).join('\n');
+  const original = f.rows({a1: true, [first + '-more']: true}).map(row => row.text).join('\n');
   assert.match(original, /Brief a1/);
   assert.match(original, /First report/);
   assert.match(original, /Failed · provider error/);
@@ -59,7 +59,7 @@ test('only reworks of the same plan, node and actor advance the rework number', 
   f.task('other-node', 'completed', {planNode: '2', createdAt: 3});
   f.task('other-owner', 'completed', {ownerId: 'kalon', createdAt: 4});
   f.task('second', 'completed', {createdAt: 7});
-  f.task('rework', 'completed', {createdAt: 5});
+  const brief = f.task('rework', 'completed', {createdAt: 5});
   f.task('resume', 'completed', {createdAt: 6, resumeTaskId: 'rework'});
   f.task('third', 'running', {createdAt: 8});
   const rows = f.rows({rework: true});
@@ -69,12 +69,12 @@ test('only reworks of the same plan, node and actor advance the rework number', 
   assert.match(titles.get('resume')!, / · resumed(?! after error)/);
   assert.match(titles.get('second')!, / · rework 2/);
   assert.match(titles.get('third')!, / · rework 3/);
-  assert.ok(rows.some(row => row.messageId === 'rework-goal' && row.text.includes('Task from ◈ Logox')));
-  assert.ok(!rows.some(row => row.messageId === 'rework-rework' || row.text.includes('Brief rework')));
-  assert.ok(f.rows({rework: true, 'rework-goal': true}).some(row => row.text.includes('Brief rework')));
+  assert.ok(rows.some(row => row.messageId === brief && row.text.includes('Logox · Fix parser')));
+  assert.ok(!rows.some(row => row.text.includes('Brief rework')));
+  assert.ok(f.rows({[brief + '-more']: true}).some(row => row.text.includes('Brief rework')));
 });
 
-test('a live rework keeps the actor header and thinking together after incoming messages in both views', () => {
+test('leading inputs precede thinking and only the actor window needs an opening name', () => {
   const {store, task, rows} = fixture();
   task('a1', 'completed', {batchId: 'b1'});
   task('a2', 'running', {batchId: 'b2'});
@@ -87,14 +87,14 @@ test('a live rework keeps the actor header and thinking together after incoming 
     '[Event one; collaboration; source kalon; activity unspecified; root unspecified]\n[Message from kalon · Art ready]\nUse the new art.',
     {activityId: 'a2', inputKind: 'collaboration', source: 'kalon'});
   const check = (label: RegExp) => {
-    for (const view of views()) {
+    for (const [index, view] of views().entries()) {
       const incoming = view.findIndex(row => row.messageId === peer);
       const thought = view.findIndex(row => row.messageId === first);
       assert.ok(incoming >= 0 && thought > incoming, view.map(row => row.displayText ?? row.text).join('\n'));
-      assert.equal(view[thought - 1]?.text.trim(), 'Techne');
-      assert.equal(view[thought - 2]?.tone, 'spacer');
+      if (!index) assert.equal(view[thought - 1]?.text.trim(), 'Techne');
+      assert.equal(view[thought - (index ? 1 : 2)]?.tone, 'spacer');
       assert.match(view[thought]!.text, label);
-      assert.equal(view.slice(incoming).filter(row => row.text.trim() === 'Techne').length, 1);
+      assert.equal(view.slice(incoming).filter(row => row.text.trim() === 'Techne').length, index ? 0 : 1);
     }
   };
   check(/Thinking/);

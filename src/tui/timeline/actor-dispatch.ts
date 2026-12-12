@@ -1,5 +1,4 @@
-import type {Activity, Message} from '../../runtime/contracts.js';
-import {parseAssignmentForDisplay} from '../../tools/orchestration/ActorTool/brief.js';
+import type {Activity} from '../../runtime/contracts.js';
 import type {ActorStyles} from '../appearance/actor-style.js';
 
 /** Only a fresh dispatch to an existing plan node advances its rework number. */
@@ -26,7 +25,7 @@ export function dispatchTags(activities: ReadonlyMap<string, Activity>): Map<str
   return tags;
 }
 
-export function dispatchTitle(activity: Activity, brief: Message | undefined, roles: ActorStyles): string {
+export function dispatchTitle(activity: Activity, instruction: string | undefined, roles: ActorStyles): string {
   const role = roles[activity.ownerId];
   const name = role?.name ?? activity.ownerId;
   const usable = (text?: string) => {
@@ -38,6 +37,5 @@ export function dispatchTitle(activity: Activity, brief: Message | undefined, ro
   // Older records can carry the dispatch title only in the activity or summary.
   const legacy = usable(activity.summary?.title) ?? usable(activity.title);
   if (!activity.inputKind && !activity.resumeTaskId && legacy) return legacy;
-  const instruction = brief && usable(parseAssignmentForDisplay(brief.text, roles).body);
-  return instruction ?? legacy ?? 'Task';
+  return usable(instruction) ?? legacy ?? 'Task';
 }

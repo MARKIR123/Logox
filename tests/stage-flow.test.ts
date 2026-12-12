@@ -16,24 +16,30 @@ test('one actor card per batch follows the running task and exposes independent 
   const store = new RuntimeStore();
   const task = (activityId: string, ownerId: string, taskTitle: string, status: 'running' | 'queued', after: string[] = [], batchId = 'pipeline') => {
     store.activities.create({sessionId: 's', activityId, ownerId, kind: 'actor', title: taskTitle, taskTitle, status, stage: '', detail: '', inputKind: 'director', batchId, after});
-    store.message('s', ownerId, 'user', `Brief for ${taskTitle}`, {activityId, inputKind: 'director'});
+    return store.message('s', ownerId, 'user', `Brief for ${taskTitle}`, {activityId, inputKind: 'director'});
   };
   task('engine', 'techne', 'Build engine', 'running');
   task('review', 'kalon', 'Review visuals', 'running');
   task('audit', 'aletheia', 'Audit work', 'running');
-  task('polish', 'techne', 'Polish animation', 'queued', ['review', 'audit']);
+  const polish = task('polish', 'techne', 'Polish animation', 'queued', ['review', 'audit']);
   task('ship', 'techne', 'Ship animation', 'queued', ['polish']);
   task('separate', 'techne', 'Separate dispatch', 'queued', [], 'another batch');
   const rows = (folds = {}, hover: string | null = null) => buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, hover);
   const headers = () => rows().filter(row => row.action?.kind === 'actor_summary' && row.action.owner === 'techne');
   assert.deepEqual(headers().map(row => row.action!.foldId), ['engine', 'separate']);
   assert.match(headers()[0]!.text, /Build engine.*Running/);
+  const folded = rows();
+  for (const [id, title] of [['engine', 'Build engine'], ['review', 'Review visuals'], ['audit', 'Audit work']] as const) {
+    const header = folded.findIndex(row => row.messageId === id);
+    assert.equal(folded[header - 1]?.text.trim(), 'Logox · ' + title);
+    assert.equal(folded[header - 1]?.railGlyph, '◈');
+  }
   const queue = rows({}, 'polish-task-detail').find(row => row.messageId === 'polish-task-detail')!;
   assert.match(queue.text, /Next: Polish animation \(after Kalon, Aletheia\)/);
   assert.equal(actionAt(queue, queue.gutterCols)?.foldId, 'polish-task-detail');
   assert.equal(hoveredCardAt(queue, queue.gutterCols), 'polish-task-detail');
-  assert.ok(rows({'polish-task-detail': true, 'polish-goal': true}).some(row => row.text.includes('Brief for Polish animation')));
-  assert.ok(!rows({'polish-task-detail': true, 'polish-goal': true}).some(row => row.text.includes('Brief for Ship animation')));
+  assert.ok(rows({[polish + '-more']: true}).some(row => row.text.includes('Brief for Polish animation')));
+  assert.ok(!rows({[polish + '-more']: true}).some(row => row.text.includes('Brief for Ship animation')));
   store.activities.update('s', 'engine', {status: 'completed'});
   store.activities.update('s', 'polish', {status: 'running'});
   store.message('s', 'techne', 'assistant', '⏵ Adjusting movement', {activityId: 'polish'});
@@ -202,17 +208,18 @@ test('a failed round keeps one thinking row; only the activity failure owns the 
 test('each resume shows its own instruction and leaves the original goal intact', () => {
   const store = new RuntimeStore(), goal = '创建独立的鹈鹕骑车 SVG 动画。\n' + '保持车轮、踏板与地面运动同步，并保留细节。'.repeat(12);
   store.activities.create({sessionId: 's', activityId: 'original', ownerId: 'techne', kind: 'actor', title: '构建匠人', status: 'failed', stage: '失败', detail: '输出耗尽'});
-  store.message('s', 'techne', 'user', goal, {activityId: 'original', inputKind: 'director'});
+  const first = store.message('s', 'techne', 'user', goal, {activityId: 'original', inputKind: 'director'});
+  let last = '';
   for (const [activityId, resumeTaskId] of [['resume', 'original'], ['resume-again', 'resume']] as const) {
     store.activities.create({sessionId: 's', activityId, resumeTaskId, ownerId: 'techne', kind: 'actor', title: '构建匠人', status: 'running', stage: '调整中', detail: ''});
-    store.message('s', 'techne', 'user', '[Resuming interrupted Actor task]\nOriginal goal: old text\nContinuation request: Continue ' + activityId +
+    last = store.message('s', 'techne', 'user', '[Resuming interrupted Actor task]\nOriginal goal: old text\nContinuation request: Continue ' + activityId +
       '\nFirst check your own history summary.', {activityId, inputKind: 'director'});
   }
-  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {'resume-again': true, 'resume-again-goal': true}, null);
-  assert.ok(rows.some(row => row.text.includes('Task from ◈ Logox')));
-  assert.deepEqual(rows.filter(row => row.messageId?.endsWith('-goal-body')).map(row => row.text), ['Continue resume-again']);
-  const original = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {original: true, 'original-goal': true}, null);
-  const goalRows = original.filter(row => row.messageId === 'original-goal-body');
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {[last + '-more']: true}, null);
+  assert.equal(rows.find(row => row.messageId === last)?.railGlyph, '◈');
+  assert.deepEqual(rows.filter(row => row.messageId?.endsWith('-body')).map(row => row.text), ['Continue resume-again']);
+  const original = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {[first + '-more']: true}, null);
+  const goalRows = original.filter(row => row.messageId === first + '-body');
   assert.equal(goalRows.map((row, index) => row.text + (index < goalRows.length - 1 && !row.softWrap ? '\n' : '')).join(''), goal);
   assert.ok(goalRows.length > 2, 'The full goal wraps without truncation');
 });
@@ -225,14 +232,12 @@ test('actor goal lookup safely handles foreign owners, broken links, missing inp
     store.activities.create({sessionId: 's', activityId, resumeTaskId, ownerId: 'techne', kind: 'actor', title: '目标信息缺失', status: 'running', stage: '处理中', detail: ''});
     store.message('s', 'techne', 'assistant', '已有回复', {activityId});
   }
-  store.message('s', 'techne', 'user', '自己的正式目标', {activityId: 'foreign-link'});
-  store.message('s', 'techne', 'user', '断链后的正式目标', {activityId: 'broken-link'});
+  const own = store.message('s', 'techne', 'user', '自己的正式目标', {activityId: 'foreign-link'});
+  const broken = store.message('s', 'techne', 'user', '断链后的正式目标', {activityId: 'broken-link'});
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 99, {
-    'foreign-link': true, 'foreign-link-goal': true,
-    'broken-link': true, 'broken-link-goal': true,
-    'cycle-a': true, 'cycle-a-goal': true,
+    [own + '-more']: true, [broken + '-more']: true, 'cycle-a': true,
   }, null);
-  assert.equal(rows.find(row => row.messageId === 'foreign-link-goal-body')!.text, '自己的正式目标');
-  assert.equal(rows.find(row => row.messageId === 'broken-link-goal-body')!.text, '断链后的正式目标');
-  assert.equal(rows.find(row => row.messageId === 'cycle-a-goal-body')!.text, '目标信息缺失');
+  assert.equal(rows.find(row => row.messageId === own + '-body')!.text, '自己的正式目标');
+  assert.equal(rows.find(row => row.messageId === broken + '-body')!.text, '断链后的正式目标');
+  assert.equal(rows.filter(row => row.railGlyph === '◈' && row.action?.kind === 'toggle_fold').length, 3, 'missing input never invents a brief');
 });
