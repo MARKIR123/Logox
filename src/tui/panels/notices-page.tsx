@@ -3,7 +3,7 @@ import {Box, Text, useInput} from 'ink';
 import {mainAction, type NoticeAction, type PersistentNotice} from '../../runtime/notices.js';
 import {palette} from '../appearance/theme.js';
 import {PanelFrame, footerParts, hitFooter, panelRows, type FooterAction} from '../components/panel-frame.js';
-import {inRegion, useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {noticesLayout, type NoticesCommand, type NoticesView} from './notices-layout.js';
 
 /**
@@ -20,7 +20,7 @@ export function NoticesPage({notices, width, height, y = 0, onAction, onDismiss,
 }): ReactElement {
   const view = useRef<NoticesView>({selected: 0, scroll: 0});
   const [, rerender] = useState(0);
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
   const plan = noticesLayout({notices, view: view.current, width, height, y, pointer, hoverColor});
   view.current = {selected: plan.selected, scroll: plan.scroll};
   const latest = useRef({plan, notices}); latest.current = {plan, notices};

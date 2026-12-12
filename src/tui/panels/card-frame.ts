@@ -8,6 +8,7 @@
  */
 import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
+import {accentFor} from '../appearance/accent.js';
 import {selectionLook} from '../appearance/selection.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {Seg} from './settings-layout.js';
@@ -25,7 +26,7 @@ export interface CardFrameInput {
   readonly hovered?: boolean;
   /** Colour of the unread `NEW!` corner badge (defaults to `palette.anamnesis`); the border never shows unread. */
   readonly unreadColor?: string;
-  /** Hover highlight colour (defaults to `palette.accent`). */
+  /** The window colour: hover, selection and the accent tone (defaults to the theme accent). */
   readonly hoverColor?: string;
 }
 
@@ -39,7 +40,7 @@ function padCell(text: string, room: number): string {
 export function roundedCard(input: CardFrameInput): Seg[][] {
   const width = Math.max(6, input.width);
   const unreadColor = input.unreadColor ?? palette.anamnesis;
-  const hoverColor = input.hoverColor ?? palette.accent;
+  const hoverColor = accentFor(input.hoverColor);
   const unread = Boolean(input.unread);
   const selected = Boolean(input.selected);
   const hovered = Boolean(input.hovered);
@@ -109,7 +110,7 @@ export function roundedGroupCard(input: {
   readonly hoverColor?: string;
 }): Seg[][] {
   const width = Math.max(8, input.width);
-  const hoverColor = input.hoverColor ?? palette.accent;
+  const hoverColor = accentFor(input.hoverColor);
   const hasSelected = input.rows.some(row => row.selected);
   const borderColor = hasSelected ? hoverColor : palette.borderMuted;
   const titleText = ' ' + safeText(input.title) + ' ';
@@ -118,7 +119,7 @@ export function roundedGroupCard(input: {
   const tailDashes = Math.max(0, width - 3 - stringWidth(clippedTitle));
   const topRow: Seg[] = [
     {text: '╭─', color: borderColor},
-    {text: clippedTitle, color: palette.accent, bold: true},
+    {text: clippedTitle, color: hoverColor, bold: true},
     {text: '─'.repeat(tailDashes) + '╮', color: borderColor},
   ];
 
@@ -139,7 +140,7 @@ export function roundedGroupCard(input: {
     const select = selectionLook({selected, hovered, windowColor: hoverColor, rest: {color: item.interactive ? palette.fg : palette.muted}});
     const valueColor = selected ? hoverColor : hovered
       ? hoverColor
-      : item.tone === 'accent' ? palette.accent
+      : item.tone === 'accent' ? hoverColor
         : item.tone === 'warning' ? palette.warning
           : item.tone === 'muted' ? palette.muted
             : selected ? palette.strong : palette.fg;

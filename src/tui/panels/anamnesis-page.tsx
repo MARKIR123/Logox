@@ -3,7 +3,7 @@ import {Box, Text, useInput} from 'ink';
 import type {AnamnesisControlId, AnamnesisData} from '../../runtime/anamnesis-view.js';
 import {palette} from '../appearance/theme.js';
 import {PanelFrame, footerParts, hitFooter, panelRows, type FooterAction} from '../components/panel-frame.js';
-import {inRegion, useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {anamnesisLayout, initialAnamnesisState, stepAnamnesis, type AnamnesisCommand, type AnamnesisEffect, type AnamnesisViewState} from './anamnesis-layout.js';
 import {encodeSegs} from './settings-layout.js';
 
@@ -26,7 +26,7 @@ export function AnamnesisPage({data, width, height, y = 0, error = '', notice = 
   const view = useRef<AnamnesisViewState>(initialAnamnesisState(data));
   const dataRef = useRef(data); dataRef.current = data;
   const [, rerender] = useState(0);
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
   const plan = anamnesisLayout({data, state: view.current, width, height, y, pointer, hoverColor, error, notice});
   view.current = plan.state;
   const latest = useRef(plan); latest.current = plan;

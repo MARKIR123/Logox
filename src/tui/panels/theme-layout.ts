@@ -1,6 +1,7 @@
 import stringWidth from 'string-width';
 import type {ThemeRow} from '../../runtime/command-surface.js';
 import {legibilityReport, type LegibilityPair} from '../../config/theme-legibility.js';
+import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
 import {selectionLook} from '../appearance/selection.js';
 import {faintColor} from '../appearance/colors.js';
@@ -189,7 +190,7 @@ export function themeLayout(input: {
   const footerText = saving ? 'Saving…' : error || hints.map(hint => hint.label).join(' · ');
   const name = themes[selected]?.name;
   const header: Seg[] = [{text: 'Theme', color: palette.fg, bold: true}];
-  if (name) header.push({text: ' · ', color: faint}, {text: name === current ? 'current' : 'previewing ' + name, color: name === current ? palette.muted : palette.accent});
+  if (name) header.push({text: ' · ', color: faint}, {text: name === current ? 'current' : 'previewing ' + name, color: name === current ? palette.muted : accentFor(windowColor)});
   const area = (x0: number, x1: number, y0: number, y1: number): Area => ({x0, x1, y0, y1});
   return {mode, header, rows, hits, footer: {text: footerText, actions: hints}, selected, scroll, sampleScroll, listRows,
     listArea: mode === 'wide' ? area(0, padding + listWidth + 2, bodyY, bodyY + body) : area(0, width, bodyY, bodyY + listRows), sampleArea};

@@ -588,7 +588,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     const deps = [tabs, headerHover, tabMenu, planHint?.done, planHint?.total, edgeHover, teamActive ? layout : page, teamActive ? teamView : view, panelWidth, height, focused, themeVersion, dragging, windowColor, fades.signature()];
     const paint = (pulseMs?: number): SideSegment[][] => {
       const focusLevel = fades.level('focus');
-      const frame = {width: panelWidth, hoveredEdge: edgeHover ? 'handle' as const : undefined, accent: dragging, level: focusLevel};
+      const frame = {width: panelWidth, hoveredEdge: edgeHover ? 'handle' as const : undefined, accent: dragging, level: focusLevel, windowColor};
       const header = tabHeader(tabs, content, headerHover, focused, fades.level, focusLevel, {menuOpen: tabMenu !== undefined, planHint, windowColor});
       const head = [sideLine(frame, header.strip), sideLine(frame, header.rule)];
       if (height <= HEADER_ROWS) return head.slice(0, height);

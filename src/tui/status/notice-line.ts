@@ -66,14 +66,14 @@ export function noticeRow(input: {top: PersistentNotice; total: number; width: n
     const id = 'part:' + index, over = hovered === id;
     if (part.action) {
       regions.push({id, x0: x, x1: x + stringWidth(text)});
-      push({text, ...hoverStyle(over, hoverColor, {color: palette.accent, ...(part.button ? {bold: true} : {})}), underline: !part.button});
+      push({text, ...hoverStyle(over, hoverColor, {color: palette.fg, ...(part.button ? {bold: true} : {})}), underline: !part.button});
     } else push({text, color: palette.fg, bold: index === 0});
   });
   if (tailWidth) {
     push({text: ' '.repeat(Math.max(0, width - x - tailWidth)), color: palette.fg});
     if (more > 0) {
       regions.push({id: 'badge', x0: x, x1: x + 1 + String(more).length});
-      push({text: '+' + more, color: hovered === 'badge' ? hoverColor : palette.accent, bold: true});
+      push({text: '+' + more, color: hovered === 'badge' ? hoverColor : palette.fg, bold: true});
       if (read) push({text: ' ', color: palette.fg});
     }
     if (read) {

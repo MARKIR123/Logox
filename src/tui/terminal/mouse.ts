@@ -1,5 +1,6 @@
 import {createContext, createElement, useContext, useEffect, useRef, useState, type ReactNode} from 'react';
 import {useStdin} from 'ink';
+import {accentFor} from '../appearance/accent.js';
 
 export interface SgrMouseEvent {
   readonly button: number; readonly x: number; readonly y: number;
@@ -44,6 +45,8 @@ export function MouseHost({subscribe, color, children}: {readonly subscribe: Mou
   return createElement(MouseContext.Provider, {value: subscribe}, createElement(HoverColorContext.Provider, {value: color}, children));
 }
 export function useHoverColor(fallback: string): string {return useContext(HoverColorContext) ?? fallback;}
+/** The accent of the window showing the component (`appearance/accent.ts:accentFor`); the theme accent only where no host provides a window. */
+export function useAccent(): string {return accentFor(useContext(HoverColorContext) ?? undefined);}
 export interface Pointer {readonly x: number; readonly y: number}
 /** Last known pointer cell (moves, presses and drags); null before the first event. Wheel and release keep it. */
 export function usePointer(): Pointer | null {

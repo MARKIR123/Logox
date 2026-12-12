@@ -3,7 +3,7 @@ import {Box, Text, useInput, usePaste} from 'ink';
 import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
 import {panePadding} from '../components/panel-frame.js';
-import {useHoverColor, useMouse} from '../terminal/mouse.js';
+import {useAccent, useHoverColor, useMouse} from '../terminal/mouse.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import {cursorAt, erase, graphemes, inputViewport, insert, layoutInput, move, moveToLineEdge, moveVertical, moveWord, type Draft} from './editor.js';
 
@@ -123,7 +123,7 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
   });
   const drag = useRef(false);
   const [hover, setHover] = useState<'collapse' | 'send' | null>(null);
-  const hoverColor = useHoverColor(palette.strong);
+  const hoverColor = useHoverColor(palette.strong), accent = useAccent();
   useMouse(event => {
     if (disabled) return;
     if (event.action === 'release') {drag.current = false; return;}
@@ -153,7 +153,7 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
   return <Box width={geometry.width} height={geometry.height} overflow="hidden" flexDirection="column">
     {Boolean(geometry.top) && rule}
     {Boolean(geometry.header) && <Box height={1} flexShrink={0}>
-      <Box width={geometry.collapseX} overflow="hidden"><Text bold color={palette.accent} wrap="truncate">{clipLine(safeText(title), Math.max(0, geometry.collapseX - 1))}</Text></Box>
+      <Box width={geometry.collapseX} overflow="hidden"><Text bold color={accent} wrap="truncate">{clipLine(safeText(title), Math.max(0, geometry.collapseX - 1))}</Text></Box>
       <Text color={hover === 'collapse' ? hoverColor : palette.muted} bold={hover === 'collapse'}>{clipLine(geometry.collapse, geometry.width)}</Text>
     </Box>}
     <Box height={geometry.bodyHeight} flexShrink={0} flexDirection="column" overflow="hidden" paddingX={geometry.padding}>
@@ -166,7 +166,7 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
       </Box>)}
     </Box>
     {Boolean(geometry.footer) && <Box height={1} flexShrink={0}>
-      <Box width={geometry.sendX} overflow="hidden"><Text color={notice ? palette.accent : palette.muted} wrap="truncate">{clipLine(footer, Math.max(0, geometry.sendX - 1))}</Text></Box>
+      <Box width={geometry.sendX} overflow="hidden"><Text color={notice ? accent : palette.muted} wrap="truncate">{clipLine(footer, Math.max(0, geometry.sendX - 1))}</Text></Box>
       <Text color={draft.text.trim() ? hover === 'send' ? hoverColor : palette.fg : palette.muted} bold={hover === 'send' && Boolean(draft.text.trim())}>{clipLine(geometry.send, geometry.width)}</Text>
     </Box>}
     {Boolean(geometry.bottom) && rule}

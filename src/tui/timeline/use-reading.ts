@@ -49,11 +49,13 @@ export interface ReadingInput {
   scrollerHoverRef?: MutableRefObject<ScrollerHoverState>;
   /** O(rounds) scroller index resolver for the current rows. */
   scrollerIndex?: (rows: readonly Row[]) => ScrollerIndex;
+  /** The window colour: the scroller and the jump chip take it. */
+  windowColor?: string | undefined;
 }
 
 export function useReading({plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface, welcome, width, layout, contentSelection,
   hoveredFoldIdRef, view, baselines, selection, setAnchor, side, band, perch, welcomeRows, planOverlay = false, focused = false,
-  scrollerWidth = 0, scrollerHeight = timelineHeight, scrollerHoverRef, scrollerIndex}: ReadingInput) {
+  scrollerWidth = 0, scrollerHeight = timelineHeight, scrollerHoverRef, scrollerIndex, windowColor}: ReadingInput) {
   const [, refreshReading] = useState(0);
   const rowsRef = useRef<readonly Row[]>(messageRows);
   rowsRef.current = messageRows;
@@ -76,6 +78,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       lens: hover.lens,
       prevLens: hover.prevLens,
       lastLens: hover.lastLens,
+      windowColor,
     });
   };
   const lastPresentedRef = useRef<{
@@ -98,7 +101,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
   } | null>(null);
   const presentRows = (rows: readonly Row[], streaming = false) => {
     lastPresentedRef.current = null;
-    const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView);
+    const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView, windowColor);
     if (plane && covered()) {plane.hide(); return current;}
     if (plane) plane.present({
       ...current,

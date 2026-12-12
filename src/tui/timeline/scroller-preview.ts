@@ -1,6 +1,7 @@
 // Scroller hover preview: round meta line, floating preview card and hover-row preview resolution.
 import {formatElapsed, formatFinishTime} from '../appearance/animation.js';
 import {canvasBg} from '../appearance/colors.js';
+import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
 import type {ScrollerOverlay, SideSegment} from '../terminal/terminal-plane.js';
 import {displayWidth as stringWidth} from '../terminal/text.js';
@@ -24,7 +25,7 @@ export function roundMetaLine(round: ScrollerRound, now = Date.now()): string {
 /** Build the floating preview card rendered in the overlay plane to the left of the scroller. */
 export function buildPreviewCard(
   round: ScrollerRound,
-  opts: {readonly scrollerX: number; readonly hoverY: number; readonly height: number; readonly now?: number | undefined},
+  opts: {readonly scrollerX: number; readonly hoverY: number; readonly height: number; readonly now?: number | undefined; readonly windowColor?: string | undefined},
 ): ScrollerOverlay | undefined {
   const {scrollerX, hoverY, height, now = Date.now()} = opts;
   if (height < 4 || scrollerX < 20) return undefined;
@@ -61,7 +62,7 @@ export function buildPreviewCard(
   const bg = canvasBg();
   const bgOpt = bg ? {bg} : {};
   const borderColor = palette.borderMuted;
-  const titleColor = palette.accent;
+  const titleColor = accentFor(opts.windowColor);
 
   const padRow = (segs: readonly SideSegment[]): SideSegment[] => {
     const used = segs.reduce((sum, s) => sum + stringWidth(s.text), 0);
@@ -111,6 +112,7 @@ export function scrollerPreviewAt(opts: {
   readonly hoverY: number | null;
   readonly lens?: ScrollerLens | undefined;
   readonly now?: number | undefined;
+  readonly windowColor?: string | undefined;
 }): {readonly round: ScrollerRound; readonly overlay: ScrollerOverlay} | undefined {
   const {index, start, height, viewportHeight = height, scrollerX, hoverY, lens, now} = opts;
   if (hoverY === null || hoverY < 0 || hoverY >= height) return undefined;
@@ -119,6 +121,6 @@ export function scrollerPreviewAt(opts: {
     : openScrollerLens(index, height, hoverY);
   const hit = scrollerHitAt(index, start, height, hoverY, viewportHeight, resolvedLens);
   if (!hit.round) return undefined;
-  const overlay = buildPreviewCard(hit.round, {scrollerX, hoverY, height, now});
+  const overlay = buildPreviewCard(hit.round, {scrollerX, hoverY, height, now, windowColor: opts.windowColor});
   return overlay ? {round: hit.round, overlay} : undefined;
 }

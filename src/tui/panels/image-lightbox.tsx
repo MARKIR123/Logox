@@ -8,7 +8,7 @@ import {faintColor} from '../appearance/colors.js';
 import {openInEditor} from '../../commands/editor.js';
 import {formatByteSize} from '../../tools/ui-format.js';
 import {safeText} from '../terminal/text.js';
-import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {TerminalPlaneContext} from '../terminal/terminal.js';
 import {imageGraphics} from '../terminal/image-graphics.js';
 import {parseHex, renderCrop, type ImageRow} from '../terminal/image-raster.js';
@@ -52,7 +52,7 @@ export function ImageLightbox({path, width, height, onClose}: {path: string; wid
   const latest = useRef({view, layout, image});
   latest.current = {view, layout, image};
   const drag = useRef<{x: number; y: number; view: LightboxView; layout: CardLayout} | null>(null);
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
 
   const apply = (command: ViewCommand) => {
     const {view: current, layout: card, image: picture} = latest.current;
@@ -183,7 +183,7 @@ export function ImageLightbox({path, width, height, onClose}: {path: string; wid
     let used = 1;
     for (const button of layout.buttons) {
       const hovered = !button.disabled && pointer !== null && pointer.y === layout.toolbarY && pointer.x >= button.x0 && pointer.x < button.x1;
-      toolbar.push({text: ' ' + button.label + ' ', color: button.disabled ? palette.muted : hovered ? hoverColor : button.active ? palette.fg : palette.accent, bold: button.active || hovered, underline: button.active});
+      toolbar.push({text: ' ' + button.label + ' ', color: button.disabled ? palette.muted : hovered ? hoverColor : button.active ? palette.fg : hoverColor, bold: button.active || hovered, underline: button.active});
       used += stringWidth(button.label) + 2;
     }
     rows.push(line('toolbar', toolbar, used));

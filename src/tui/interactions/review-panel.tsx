@@ -2,7 +2,7 @@
 // question dock (the interactive preview). The dock draws the same rows through `productionQuestionView`.
 import {useState} from 'react';
 import {Box, Text, useInput} from 'ink';
-import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {palette} from '../appearance/theme.js';
 import {pointerOnRow} from '../appearance/selection.js';
 import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
@@ -22,7 +22,7 @@ export function ReviewPanel({items, tabs, width, height, y = 0, error, onJump, o
   readonly onCancel: () => void;
 }) {
   const [selected, setSelected] = useState(items.length);
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
   const {rows} = buildReviewRows({items, selected, width, height, tabs, windowColor: hoverColor, ...error ? {error} : {}});
   const choose = (index: number) => {if (index >= items.length) onSubmit(); else onJump(index);};
   useInput((input, key) => {

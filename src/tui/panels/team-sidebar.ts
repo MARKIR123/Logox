@@ -27,6 +27,8 @@ import {actIndexAt, actModel, actProgress, actStatus, sceneAt, finalScene, plann
 import {involves, teamMembers, type TeamEvent, type TeamStatus} from '../../runtime/team-events.js';
 import type {StageSnapshot} from '../../runtime/team-stage.js';
 import {faintColor, frameColor} from '../appearance/colors.js';
+import {accentFor} from '../appearance/accent.js';
+import {ruleRow} from '../components/rule-row.js';
 import {palette} from '../appearance/theme.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import {fit, formatTook, type FlowTone} from './panel-text.js';
@@ -504,7 +506,7 @@ function withPulse(row: StageRow, x: number): StageRow {
   return out;
 }
 const BORDER = /^[─-╿]+$/;
-function stageSegment(cell: StageCell, view: TeamView, ownerColor: (id: string) => string, fade?: (key: string) => number): SideSegment {
+function stageSegment(cell: StageCell, view: TeamView, ownerColor: (id: string) => string, fade?: (key: string) => number, windowColor?: string): SideSegment {
   let color: string, bold = cell.bold ?? false;
   if (cell.tone === 'owner') {
     const base = ownerColor(cell.owner ?? '');
@@ -513,7 +515,7 @@ function stageSegment(cell: StageCell, view: TeamView, ownerColor: (id: string) 
     if (cell.actor !== undefined && cell.actor === cell.owner && BORDER.test(cell.text)) {
       const hot = fade ? fade('card:' + cell.actor) : view.hoveredStage === 'card:' + cell.actor ? 1 : 0;
       if (hot > 0) {color = lerpColor(color, base, hot); bold = hot >= 0.5;}
-      if (view.card === cell.actor || view.filter === cell.actor) color = palette.accent;
+      if (view.card === cell.actor || view.filter === cell.actor) color = accentFor(windowColor);
     }
   } else color = toneColor(cell.tone);
   return {text: cell.text, color, ...(bold ? {bold: true} : {})};
@@ -550,11 +552,11 @@ function segmentOf(cell: TeamCell, input: TeamPaint, selected: string | undefine
   if (cell.post !== undefined) {
     const chosen = cell.post === selected, hovered = cell.post === view.hovered;
     // The selected post carries the `❯` cursor in the window colour.
-    if (cell.part === 'lead' && chosen) {text = SELECT_LEAD; color = input.windowColor ?? palette.accent; bold = true;}
+    if (cell.part === 'lead' && chosen) {text = SELECT_LEAD; color = accentFor(input.windowColor); bold = true;}
     if ((cell.part === 'glyph' || cell.part === 'sender' || cell.part === 'recip') && (chosen || hovered)) bold = true;
     if (cell.part === 'body' && (chosen || hovered)) color = palette.muted;
     // A hovered member name takes the one hover look: the window colour and bold.
-    if (cell.member !== undefined && view.hoveredName === cell.post + '\0' + cell.member) {bold = true; color = input.windowColor ?? palette.accent;}
+    if (cell.member !== undefined && view.hoveredName === cell.post + '\0' + cell.member) {bold = true; color = accentFor(input.windowColor);}
   }
   return {text, color, ...(bold ? {bold: true} : {})};
 }
@@ -562,7 +564,7 @@ function segmentOf(cell: TeamCell, input: TeamPaint, selected: string | undefine
 export function paintTeam(input: TeamPaint): SideSegment[][] {
   const {layout, view, width, height, label} = input;
   const geometry = input.stage ? teamGeometryFor(layout, height) : teamGeometry(height), content = width - CONTENT_X;
-  const frame = {width, hoveredEdge: input.hoveredEdge ? 'handle' as const : undefined, accent: Boolean(input.dragging || input.focusLevel === undefined && input.focused), level: input.focusLevel};
+  const frame = {width, hoveredEdge: input.hoveredEdge ? 'handle' as const : undefined, accent: Boolean(input.dragging || input.focusLevel === undefined && input.focused), level: input.focusLevel, windowColor: input.windowColor};
   const selected = selectedId(layout, view);
   const paintRow = (row: TeamRow) => row.map(cell => segmentOf(cell, input, selected));
   const lines: SideSegment[][] = [];
@@ -571,7 +573,7 @@ export function paintTeam(input: TeamPaint): SideSegment[][] {
   if (geometry.header >= 2) lines.push(rule());
   if (geometry.stage > 0) {
     const model = stageModel(layout, view, geometry, label);
-    const paintStage = (row: StageRow) => sideLine(frame, row.map(cell => stageSegment(cell, view, input.ownerColor, input.fade)));
+    const paintStage = (row: StageRow) => sideLine(frame, row.map(cell => stageSegment(cell, view, input.ownerColor, input.fade, input.windowColor)));
     if (model) {
       lines.push(paintStage(model.controls.cells));
       if (model.plan) {
@@ -602,12 +604,12 @@ export function paintTeam(input: TeamPaint): SideSegment[][] {
   return lines.slice(0, height);
 }
 function paintPicker(layout: TeamLayout, view: TeamView, plan: PickerPlan, row: number, content: number, input: TeamPaint, label: Labeler): SideSegment[] {
-  if (row === 0) return [{text: '─ Members ' + '─'.repeat(Math.max(0, content - 10)), color: palette.line}];
+  if (row === 0) return ruleRow({width: content, color: palette.line, title: 'Members'}).segments.map(({text, color, bold}) => ({text, color, ...(bold ? {bold} : {})}));
   const index = plan.start + row - 1, member = plan.items[index];
   const highlighted = index === view.picker, current = member === view.filter;
   const tag = member === undefined ? {symbol: '◇', name: 'All members'} : label(member);
   const color = member === undefined ? palette.fg : input.ownerColor(member);
-  return [{text: highlighted ? '› ' : '  ', color: palette.accent, bold: true}, {text: tag.symbol + ' ', color, ...(highlighted ? {bold: true} : {})},
+  return [{text: highlighted ? '› ' : '  ', color: accentFor(input.windowColor), bold: true}, {text: tag.symbol + ' ', color, ...(highlighted ? {bold: true} : {})},
     {text: fit(tag.name, Math.max(1, content - 6)), color: member === undefined ? highlighted ? palette.strong : palette.fg : color, ...(highlighted ? {bold: true} : {})},
     ...(current ? [{text: ' ✓', color: palette.success}] : [])];
 }

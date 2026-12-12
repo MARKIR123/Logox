@@ -7,7 +7,7 @@ import type {CommandToggle} from '../../runtime/command-surface.js';
 import type {StageStatus} from '../../runtime/stage-status.js';
 import {palette} from '../appearance/theme.js';
 import {SELECT_BLANK, SELECT_LEAD, selectionLook} from '../appearance/selection.js';
-import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {clipLine} from '../terminal/text.js';
 import {moveToggle, ToggleList, toggleZone, type ToggleZone} from '../panels/toggle-list.js';
 import {statusbarParts} from './statusbar.js';
@@ -74,7 +74,7 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
     const hasControls = at < HEAD ? width >= 12 : width >= 18;
     return hasControls && col >= width - 4 ? (col < width - 2 ? 'dec' : 'inc') : 'row';
   };
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
   useMouse(event => {
     if (isLocked() || event.x < x || event.x >= x + width) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {

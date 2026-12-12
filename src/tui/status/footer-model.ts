@@ -78,7 +78,7 @@ export function footerNoteSegments({hoveredPill, activePills, jobs, snapshot, ge
       const stage = stageActorLabel(theaterHover.fact);
       return pillDetail({symbol: roles[owner]?.symbol ?? '◈', name: roles[owner]?.name ?? owner, color: roles[owner]?.color, stage}, openHint);
     }
-    if (pill.ownerId === JOBS_PILL_ID) return jobsHoverDetail(jobs ?? [], Date.now());
+    if (pill.ownerId === JOBS_PILL_ID) return jobsHoverDetail(jobs ?? [], Date.now(), windowColor);
     const activity = snapshot.activities.find(item => item.activityId === pill.id);
     const own = snapshot.messages.filter(message => message.activityId === pill.id);
     const asked = pill.state === 'approval' ? snapshot.interactions.find(item => item.status === 'pending' && item.kind === 'permission' && item.ownerId === pill.ownerId) : undefined;

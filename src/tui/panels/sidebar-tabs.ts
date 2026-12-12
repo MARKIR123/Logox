@@ -10,6 +10,7 @@
 import stringWidth from 'string-width';
 import {faintColor} from '../appearance/colors.js';
 import {hoverStyle} from '../appearance/hover.js';
+import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import {SIDEBAR_TAB_IDS, type SidebarTabId} from '../../commands/surfaces.js';
@@ -109,8 +110,8 @@ export const TOGGLE_SPAN = 3;
 export function tabHeader(state: SidebarTabsState, content: number, hover?: HeaderTarget, focused = false, fade?: (key: string) => number, focusLevel?: number, options?: TabHeaderOptions): TabHeader {
   // The rule is the header's focus chrome: the hairline grey at rest, the accent while the sidebar is the focused region (`focusLevel` 0..1); the active tab's
   // segment is heavy either way. Without a focus level the active segment is the accent.
-  const ruleColor = (active: boolean): string => focusLevel === undefined ? (active ? palette.accent : palette.line) : lerpColor(palette.line, palette.accent, focusLevel);
-  const windowColor = options?.windowColor ?? palette.accent;
+  const windowColor = accentFor(options?.windowColor);
+  const ruleColor = (active: boolean): string => focusLevel === undefined ? (active ? windowColor : palette.line) : lerpColor(palette.line, windowColor, focusLevel);
   // Tabs and their `×` switch instantly; only the showcase controls (`+`, the hint, the toggle) fade.
   const level = (target: HeaderTarget): number => target.kind === 'tab' || target.kind === 'close' ? sameTarget(hover, target) ? 1 : 0 : fade ? fade(targetKey(target)) : sameTarget(hover, target) ? 1 : 0;
   const closable = state.open.length > 1;
@@ -176,7 +177,7 @@ export function tabHeader(state: SidebarTabsState, content: number, hover?: Head
     regions.push({x0: hx0, x1: hx0 + hintWidth, target: {kind: 'hint'}});
   }
   const toggleOver = level({kind: 'toggle'});
-  strip.push({text: ' ' + TOGGLE_ICON + ' ', color: lerpColor(lerpColor(faintColor(), palette.accent, focusLevel ?? (focused ? 1 : 0)), windowColor, toggleOver), ...(toggleOver >= 0.5 ? {bold: true} : {})});
+  strip.push({text: ' ' + TOGGLE_ICON + ' ', color: lerpColor(lerpColor(faintColor(), windowColor, focusLevel ?? (focused ? 1 : 0)), windowColor, toggleOver), ...(toggleOver >= 0.5 ? {bold: true} : {})});
   rule.push({text: '─'.repeat(Math.max(0, content - x)), color: ruleColor(false)});
   regions.push({x0: content - TOGGLE_SPAN, x1: content, target: {kind: 'toggle'}});
   return {strip, rule, regions};
@@ -214,7 +215,7 @@ export function initialTabMenu(tabs: SidebarTabsState): TabMenuState {
  * Builds the `+` popup anchored under `addX0` in content coordinates: every sidebar tab with its icon and name, `✓` on open ones, and `❯ ` + `windowColor` on the
  * selected row (never a background). Clamped horizontally inside `content`, drops its frame when `bodyRows` is too short for `SIDEBAR_TABS.length + 2`.
  */
-export function buildTabMenu(tabs: SidebarTabsState, menu: TabMenuState, content: number, bodyRows: number, addX0: number, windowColor: string = palette.accent): TabMenuBox | null {
+export function buildTabMenu(tabs: SidebarTabsState, menu: TabMenuState, content: number, bodyRows: number, addX0: number, windowColor: string = accentFor(undefined)): TabMenuBox | null {
   if (bodyRows < 1 || content < 10) return null;
   const maxName = Math.max(...SIDEBAR_TABS.map(tab => stringWidth(tab.title)));
   const framed = bodyRows >= SIDEBAR_TABS.length + 2;

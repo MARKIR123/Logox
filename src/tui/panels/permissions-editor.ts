@@ -146,7 +146,7 @@ export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, co
   rows.push([]);
   rows.push([{text: 'Rules', color: palette.fg, bold: true}, {text: '  ·  ' + data.rules.length, color: palette.muted}]);
   let focusRow = 0;
-  rows.push([{text: '  + Add rule', color: palette.accent, hit: {kind: 'add'}}, {text: '  (a)', color: faint()}]);
+  rows.push([{text: '  + Add rule', color: selectedColor, hit: {kind: 'add'}}, {text: '  (a)', color: faint()}]);
   if (!data.rules.length) rows.push([{text: '  No rules yet. Press a to add one, or choose "Always allow" on an approval card.', color: palette.muted}]);
   const selectedIndex = Math.min(ui.selected, data.rules.length - 1);
   for (const scope of SCOPES) {
@@ -193,7 +193,7 @@ export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, co
     rows.push(field(3, 'Scope', scopes[form.scope] ?? 'project', true));
     focusRow = rows.length - 4 + form.field;
     if (form.error) {rows.push([{text: '    ✗ ' + form.error, color: palette.error}]); focusRow = rows.length - 1;}
-    rows.push([{text: '    ', color: palette.fg}, {text: '[ Add ]', color: palette.accent, bold: true, hit: {kind: 'submit'}}, {text: '  ', color: palette.fg}, {text: '[ Cancel ]', color: palette.muted, hit: {kind: 'cancel'}}]);
+    rows.push([{text: '    ', color: palette.fg}, {text: '[ Add ]', color: selectedColor, bold: true, hit: {kind: 'submit'}}, {text: '  ', color: palette.fg}, {text: '[ Cancel ]', color: palette.muted, hit: {kind: 'cancel'}}]);
   }
   rows.push([]);
   const s = data.stats;

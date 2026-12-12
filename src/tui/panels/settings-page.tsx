@@ -4,7 +4,7 @@ import type {CommandToggle, SettingsItem, SettingsPageLink, SettingsSubPage, The
 import type {StatusbarAppearance} from '../../config/statusbar-preferences.js';
 import {palette} from '../appearance/theme.js';
 import {PanelFrame, footerParts, hitFooter, panelRows, type FooterAction} from '../components/panel-frame.js';
-import {inRegion, useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {changedDrafts, encodeSegs, settingsLayout, stepValue, type DraftValue, type SettingsCommand, type SettingsView} from './settings-layout.js';
 import {TabbedPage} from './tabbed-page.js';
 import {ThemePage} from './theme-page.js';
@@ -37,7 +37,7 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
 }): ReactElement {
   const view = useRef<SettingsView>(initialView);
   const [, rerender] = useState(0);
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
   const pointerRef = useRef(pointer); pointerRef.current = pointer;
   const update = (patch: Partial<SettingsView>) => {view.current = {...view.current, ...patch}; rerender(count => count + 1);};
   const plan = settingsLayout({items, pages, view: {...view.current, saving, error, notice}, width, height, y, pointer, hoverColor});

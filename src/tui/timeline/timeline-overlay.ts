@@ -6,6 +6,7 @@
 import {isFoldRow, turnMessageId, unseenMessageId} from './fold-id.js';
 import type {MutableRefObject} from 'react';
 import {canvasBg, mixHex} from '../appearance/colors.js';
+import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
 import {displayWidth as stringWidth, safeText, segmenter as graphemes} from '../terminal/text.js';
 import {bandActive, presentedSegments, railCell, rowSegments} from './row-presentation.js';
@@ -100,14 +101,15 @@ export function pillBox(width: number, height: number, newCount: number): NonNul
   return {x: Math.floor((width - boxWidth) / 2), y: height >= 6 ? height - 2 : height - 1, width: boxWidth, height: 1, label};
 }
 /** The chip at a hover level 0..1: `▐ ↓ Latest  End ▌`, a soft accent fill that deepens toward a stronger accent, half-block caps in the fill colour on the terminal's own background. */
-export function pillChip(label: string, level: number, under: {readonly left?: string | undefined; readonly mid?: string | undefined; readonly right?: string | undefined} = {}): SceneSegment[] {
+export function pillChip(label: string, level: number, under: {readonly left?: string | undefined; readonly mid?: string | undefined; readonly right?: string | undefined} = {}, windowColor?: string): SceneSegment[] {
+  const accent = accentFor(windowColor);
   // The fill tints whatever the chip floats over; each cap's other half keeps the covered cell's own background (none: the terminal's).
-  const fill = mixHex(palette.accent, under.mid ?? canvasBg() ?? palette.bg, 0.2 + 0.28 * level);
+  const fill = mixHex(accent, under.mid ?? canvasBg() ?? palette.bg, 0.2 + 0.28 * level);
   const text = mixHex(palette.fg, fill, 0.8 + 0.2 * level);
   const [arrow, ...rest] = [...label];
   const tail = rest.join('');
   const at = tail.lastIndexOf('End');
-  const arrowColor = mixHex(palette.accent, palette.fg, 0.75 + 0.25 * level);
+  const arrowColor = mixHex(accent, palette.fg, 0.75 + 0.25 * level);
   return [
     {text: '▐', color: fill, ...(under.left ? {bg: under.left} : {})},
     {text: ' ', bg: fill},
@@ -129,7 +131,7 @@ function bgAt(segments: readonly SceneSegment[], column: number): string | undef
   return undefined;
 }
 
-function pillRows(box: NonNullable<OverlayInfo['pill']>, view: TimelineView): Row[] {
+function pillRows(box: NonNullable<OverlayInfo['pill']>, view: TimelineView, windowColor?: string): Row[] {
   const under = view.rows[box.y] as SceneRow | undefined;
   // The covered row keeps its rail: the plane paints it on the canvas background with the focus easing, exactly as on that row.
   // Only the body is rebuilt (in body columns), so a card's background never spills into the gutter.
@@ -140,7 +142,7 @@ function pillRows(box: NonNullable<OverlayInfo['pill']>, view: TimelineView): Ro
   const right = sliceSegments(flat, x + box.width, Infinity);
   const rowBg = under?.bg;
   const covered = {left: bgAt(flat, x) ?? rowBg, mid: bgAt(flat, x + Math.floor(box.width / 2)) ?? rowBg, right: bgAt(flat, x + box.width - 1) ?? rowBg};
-  const paint = (level: number): readonly SceneSegment[] => merge([...left, ...pillChip(box.label, level, covered), ...right]);
+  const paint = (level: number): readonly SceneSegment[] => merge([...left, ...pillChip(box.label, level, covered, windowColor), ...right]);
   const action: SceneAction = {kind: 'jump_bottom'};
   // An open top-level block's band covers the rail cell too (the plane paints it from `band`); the body columns already carry it, so the band the pill row
   // keeps spans no body column and the chip is never repainted.
@@ -248,9 +250,11 @@ export interface OverlayInput {
   readonly anchor: Anchor | null;
   /** Rows of the list at the moment the person left the bottom (see `unseenCount`); ignored at the bottom. */
   readonly baseline?: number;
+  /** The window colour the jump chip takes. */
+  readonly windowColor?: string | undefined;
 }
 /** The viewport of the timeline with the sticky header and the jump pill laid over its visible rows. */
-export function overlayView({rows, height, width, anchor, baseline}: OverlayInput): OverlaidView {
+export function overlayView({rows, height, width, anchor, baseline, windowColor}: OverlayInput): OverlaidView {
   const view = viewport(rows, height, anchor);
   const away = view.start < Math.max(0, rows.length - height);
   // An open block being read pins its own header; otherwise the user message that began the exchange.
@@ -260,16 +264,16 @@ export function overlayView({rows, height, width, anchor, baseline}: OverlayInpu
   if (head < 0 && !box) return {...view, overlay: {}};
   const shown = [...view.rows];
   if (head >= 0 && height >= 3 && shown.length) shown[0] = fold >= 0 ? foldStickyRow(rows, fold, width) : stickyRow(rows, head, width);
-  if (box && shown.length > box.y) shown.splice(box.y, 1, ...pillRows(box, {...view, rows: shown}));
+  if (box && shown.length > box.y) shown.splice(box.y, 1, ...pillRows(box, {...view, rows: shown}, windowColor));
   return {...view, rows: shown, overlay: {...(head >= 0 && height >= 3 ? {sticky: head} : {}), ...(box ? {pill: box} : {})}};
 }
 /** `overlayView` that also keeps the "new below" baseline per window: set while the reading position is at the end. */
-export function timelineView(rows: readonly Row[], height: number, width: number, anchor: Anchor | null, baselines: MutableRefObject<Record<string, number>>, windowId: string): OverlaidView {
+export function timelineView(rows: readonly Row[], height: number, width: number, anchor: Anchor | null, baselines: MutableRefObject<Record<string, number>>, windowId: string, windowColor?: string): OverlaidView {
   const view = viewport(rows, height, anchor);
   const away = view.start < Math.max(0, rows.length - height);
   const known = baselines.current[windowId];
   if (!away || known === undefined) baselines.current[windowId] = rows.length;
-  return overlayView({rows, height, width, anchor, ...(away && known !== undefined ? {baseline: Math.min(known, rows.length)} : {})});
+  return overlayView({rows, height, width, anchor, ...(windowColor ? {windowColor} : {}), ...(away && known !== undefined ? {baseline: Math.min(known, rows.length)} : {})});
 }
 
 // ---------- the hover fade ------------------------------------------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import {themeBackgroundFor} from '../../config/theme-presets.js';
 import {themeBackgroundEnabled} from '../../config/ui-settings.js';
 import {palette} from '../appearance/theme.js';
 import {PanelFrame, footerParts, hitFooter, panelRows, type FooterAction} from '../components/panel-frame.js';
-import {inRegion, useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {normalizeSelection, stepSelectable, themeLayout, type Area, type ThemeCommand, type ThemeView} from './theme-layout.js';
 import type {SampleRow} from './theme-sample.js';
 
@@ -43,7 +43,7 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
 }): ReactElement {
   const view = useRef<ThemeView>({selected: normalizeSelection(themes, -1, current), scroll: 0, sampleScroll: 0});
   const [, rerender] = useState(0);
-  const pointer = usePointer(), windowColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), windowColor = useAccent();
   const selectedIndex = normalizeSelection(themes, view.current.selected, current);
   const selectedTheme = selectedIndex >= 0 ? themes[selectedIndex] : undefined;
   const bgEnabled = selectedTheme && !selectedTheme.unavailable
@@ -116,7 +116,7 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
   });
 
   const frame = panelRows(height);
-  return <PanelFrame title="Theme" width={width} height={height} footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={palette.accent} bleed
+  return <PanelFrame title="Theme" width={width} height={height} footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={windowColor} bleed
     header={<Text wrap="truncate">{plan.header.map((seg, index) => <Text key={index} color={seg.color} bold={seg.bold === true}>{seg.text}</Text>)}</Text>}>
     <Box flexDirection="column" height={frame.bodyHeight} flexShrink={0} overflow="hidden">
       {plan.rows.map((row, index) => <Line key={index} row={row}/>)}

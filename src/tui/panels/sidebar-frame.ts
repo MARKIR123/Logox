@@ -7,6 +7,7 @@
  */
 import stringWidth from 'string-width';
 import {faintColor} from '../appearance/colors.js';
+import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import {fit, type FlowTone} from './panel-text.js';
@@ -63,6 +64,8 @@ export interface SideFrame {
   readonly width: number; readonly hoveredEdge?: 'handle' | undefined; readonly accent: boolean;
   /** The focus chrome 0..1 (`FadeSet` key `focus`): the border eases from a dim line to the accent. Absent: the border is the accent while `accent`, else the plain line. */
   readonly level?: number | undefined;
+  /** The window colour the border takes (default the theme accent). */
+  readonly windowColor?: string | undefined;
 }
 /** The border (the resize handle), then the cells of `row` clipped to the content width and padded: one line exactly `width` cells wide. */
 export function sideLine(frame: SideFrame, row: readonly SideSegment[]): SideSegment[] {
@@ -76,8 +79,8 @@ export function sideLine(frame: SideFrame, row: readonly SideSegment[]): SideSeg
     out.push({...segment, text: fit(segment.text, room - used).replace(/…$/, ' ')}); used = room; break;
   }
   const {hoveredEdge} = frame;
-  const rest = frame.level === undefined ? palette.line : lerpColor(palette.line, palette.accent, frame.level);
-  const edgeColor = frame.accent || hoveredEdge === 'handle' ? palette.accent : rest;
+  const rest = frame.level === undefined ? palette.line : lerpColor(palette.line, accentFor(frame.windowColor), frame.level);
+  const edgeColor = frame.accent || hoveredEdge === 'handle' ? accentFor(frame.windowColor) : rest;
   const border: SideSegment[] = [{text: '│ ', color: edgeColor}];
   return merge([...border, ...out, {text: ' '.repeat(Math.max(0, room - used)), color: palette.fg}]);
 }

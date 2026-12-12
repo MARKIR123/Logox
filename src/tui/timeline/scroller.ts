@@ -1,5 +1,6 @@
 // Scroller painting: resting/hover colours and glyphs, node morph animation, `paintScroller` and the `PlaneScroller` factory.
 import {mixHex} from '../appearance/colors.js';
+import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
 import {lerpColor} from '../panels/hover-fade.js';
 import type {PlaneScroller, ScrollerOverlay, SideSegment} from '../terminal/terminal-plane.js';
@@ -24,8 +25,8 @@ export function restingTrackColor(): string {
 }
 
 /** Resting viewport segment colour: grey-blue tinted toward accent (clearly visible against track, quieter than hover accent). */
-export function restingThumbColor(): string {
-  return mixHex(palette.accent, palette.muted, 0.4);
+export function restingThumbColor(windowColor?: string): string {
+  return mixHex(accentFor(windowColor), palette.muted, 0.4);
 }
 
 /** Resting round node colour (muted grey on track; tinted grey-blue inside the viewport segment). */
@@ -58,6 +59,8 @@ export interface ScrollerPaintInput {
   readonly slideLevel?: number | undefined;
   /** Reference epoch time (ms) for deciding whether to show date in `formatFinishTime`. */
   readonly now?: number | undefined;
+  /** The window colour the thumb, the hovered node and the preview title take (default the theme accent). */
+  readonly windowColor?: string | undefined;
 }
 
 export interface ScrollerPaintResult {
@@ -153,7 +156,8 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
 
   // Resting colours: light/faint grey track, darker grey-blue viewport segment (zero full accent, zero error, zero bold).
   const trackColor = restingTrackColor();
-  const thumbColor = restingThumbColor();
+  const accent = accentFor(input.windowColor);
+  const thumbColor = restingThumbColor(input.windowColor);
 
   const lines: SideSegment[][] = new Array(height);
   for (let y = 0; y < height; y++) {
@@ -164,7 +168,7 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
     if (canExpand && clampedLevel > 0 && isNodeHovered) {
       // Hover state: ONLY the node under the mouse turns in place into a fixed 2-cell bright accent horizontal line;
       // every other node (inside and outside any magnifier lens) stays a plain `•`. Column 0 stays blank (`SCROLLER_GAP`).
-      const targetColor = palette.accent;
+      const targetColor = accent;
       const fadedLeft = lerpColor(palette.bg, targetColor, clampedLevel);
       const len = Math.min(SCROLLER_NODE_LEN, Math.max(1, width - SCROLLER_GAP));
       const pad = Math.max(SCROLLER_GAP, width - len);
@@ -184,14 +188,14 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
     let bold = false;
     if (node) {
       glyph = SCROLLER_NODE_GLYPH;
-      color = isNodeHovered ? palette.accent : restingNodeColor(inThumb);
+      color = isNodeHovered ? accent : restingNodeColor(inThumb);
       bold = isNodeHovered;
     } else if (inThumb) {
       if (showHover) {
         // Hover state: viewport segment turns into heavy accent `┃` (fading smoothly during hover-fade transitions).
         glyph = '┃';
         const fade = canExpand ? clampedLevel : 1;
-        color = fade >= 1 ? palette.accent : lerpColor(thumbColor, palette.accent, fade);
+        color = fade >= 1 ? accent : lerpColor(thumbColor, accent, fade);
       } else {
         // Resting state: same continuous `│` glyph in darker grey-blue tinted toward accent.
         glyph = SCROLLER_TRACK_GLYPH;
@@ -208,7 +212,7 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
       : [{text: glyph, color, ...(bold ? {bold: true} : {})}];
   }
 
-  const preview = scrollerPreviewAt({index, start, height, viewportHeight, scrollerX, hoverY, lens: activeLens, now});
+  const preview = scrollerPreviewAt({index, start, height, viewportHeight, scrollerX, hoverY, lens: activeLens, now, windowColor: input.windowColor});
   return {lines, ...(preview ? {overlay: preview.overlay} : {})};
 }
 
@@ -225,6 +229,7 @@ export function createPlaneScroller(opts: {
   readonly lens?: ScrollerLens | undefined;
   readonly prevLens?: ScrollerLens | undefined;
   readonly lastLens?: ScrollerLens | undefined;
+  readonly windowColor?: string | undefined;
 }): PlaneScroller {
   const {index, start, height, viewportHeight = height, scrollerX, width, hovered, hoverY, lens, prevLens, lastLens} = opts;
   const lensKey = hovered && lens ? `${lens.lensTop}:${lens.lensFirstRound}` : undefined;
@@ -249,6 +254,7 @@ export function createPlaneScroller(opts: {
       prevLens,
       lastLens,
       slideLevel,
+      windowColor: opts.windowColor,
     }),
   };
 }

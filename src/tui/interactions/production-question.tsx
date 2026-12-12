@@ -1,6 +1,6 @@
 import {Box, Text} from 'ink';
 import {buildQuestionRows, AnswerCaret, type PanelQuestion, type QuestionTab} from './question-panel.js';
-import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {palette} from '../appearance/theme.js';
 import {pointerOnRow} from '../appearance/selection.js';
 import {safeText} from '../terminal/text.js';
@@ -61,7 +61,7 @@ export function ProductionQuestionPanel({question, position, total, width, heigh
   readonly tabs?: readonly QuestionTab[] | undefined;
   readonly onJump?: ((index: number) => void) | undefined;
 }) {
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
   const {view, shown} = productionQuestionView({question, position, total, width, height, y, draft, cursor, review, tabs, windowColor: hoverColor});
   useMouse(event => {
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + Math.min(height, shown.length)) return;

@@ -4,13 +4,13 @@ import {PanelFrame, footerParts, hitFooter, panePadding} from '../components/pan
 import {palette} from '../appearance/theme.js';
 import {layoutInput} from '../input/editor.js';
 import {clipLine, safeText} from '../terminal/text.js';
-import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
+import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import type {ResultLine, ResultTone} from '../../runtime/command-surface.js';
 import {layoutMarkdown, type MarkdownLine} from '../timeline/markdown.js';
 
 type MarkdownPiece = MarkdownLine['pieces'][number];
 
-const toneColor = (tone: ResultTone | undefined): string => tone === 'title' ? palette.accent : tone === 'strong' ? palette.strong : tone === 'pass' ? palette.success
+const toneColor = (tone: ResultTone | undefined, accent: string): string => tone === 'title' ? accent : tone === 'strong' ? palette.strong : tone === 'pass' ? palette.success
   : tone === 'warn' ? palette.warning : tone === 'fail' ? palette.error : tone === 'muted' ? palette.muted : palette.fg;
 
 /** Read-only command output. Copy retains the original text, not its display wraps. */
@@ -36,7 +36,7 @@ export function CommandResultPanel({title, text, styled, markdown = false, width
     if (copyTimer.current) clearTimeout(copyTimer.current);
     copyTimer.current = setTimeout(() => setCopied(false), 1800);
   };
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
   const scroll = (amount: number) => setPosition(previous => Math.max(0, Math.min(max, Math.min(max, previous) + amount)));
   useInput((input, key) => {
     if (key.eventType === 'release') return;
@@ -57,14 +57,14 @@ export function CommandResultPanel({title, text, styled, markdown = false, width
   });
   // PanelFrame has three fixed header/footer rows. Tiny terminals retain the essential copy/back hint instead.
   if (height < 3) return <Box width={width} height={height} overflow="hidden" flexDirection="column">
-    {height > 1 && <Text color={palette.accent} wrap="truncate">{clipLine(safeText(title), width)}</Text>}
+    {height > 1 && <Text color={hoverColor} wrap="truncate">{clipLine(safeText(title), width)}</Text>}
     {height > 0 && <Text color={palette.muted} wrap="truncate">{clipLine(footer, width)}</Text>}
   </Box>;
   return <PanelFrame title={title} width={width} height={height} footer={footer} parts={footerView} hovered={hitFooter(footerView, pointer)} hoverColor={hoverColor}>
     {lines.slice(offset, offset + contentHeight).map((line, index) => <Box key={offset + index} height={1} flexShrink={0} overflow="hidden">
       {'pieces' in line && line.pieces
         ? <Text wrap="truncate">{line.pieces.length ? line.pieces.map((piece, at) => <Text key={at} color={piece.muted ? palette.muted : piece.code ? palette.accent : palette.fg} bold={Boolean(piece.bold)} italic={Boolean(piece.italic)}>{piece.text}</Text>) : ' '}</Text>
-        : <Text color={toneColor('tone' in line ? line.tone : undefined)} bold={'tone' in line && (line.tone === 'title' || line.tone === 'strong')} wrap="truncate">{clipLine(line.text, columns) || ' '}</Text>}
+        : <Text color={toneColor('tone' in line ? line.tone : undefined, hoverColor)} bold={'tone' in line && (line.tone === 'title' || line.tone === 'strong')} wrap="truncate">{clipLine(line.text, columns) || ' '}</Text>}
     </Box>)}
   </PanelFrame>;
 }

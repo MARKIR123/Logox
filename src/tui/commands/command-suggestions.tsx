@@ -5,7 +5,7 @@ import {palette} from '../appearance/theme.js';
 import {pointerOnRow, selectionLook} from '../appearance/selection.js';
 import {safeText, clipLine} from '../terminal/text.js';
 import {splitQueryMatch} from './query-match.js';
-import {useHoverColor, usePointer} from '../terminal/mouse.js';
+import {useAccent, usePointer} from '../terminal/mouse.js';
 
 export interface SuggestionCommand {readonly name: string; readonly description: string; readonly tag?: string}
 export interface CommandSuggestionsProps {
@@ -30,7 +30,7 @@ export function suggestionWindow(length: number, selectedIndex: number, maxVisib
 
 export function CommandSuggestions({commands, selectedIndex, columns, query = '', title = 'Commands',
   maxVisible = 5, showCounts = true, y = 0, onPick, onWheelStep}: CommandSuggestionsProps) {
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const pointer = usePointer(), hoverColor = useAccent();
   const window = suggestionWindow(commands.length, selectedIndex, maxVisible);
   const start = window.start;
   if (!commands.length) return null;

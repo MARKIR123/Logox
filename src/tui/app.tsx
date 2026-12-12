@@ -391,7 +391,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   useFooterClock(Boolean(cachedStageStatus?.cache) && Boolean(layout?.modules.some(module => module.id === 'cache' && module.enabled)), setFooterClock);
   const statusLeft = statusLeftText({notice, cachedStageStatus, width, layout, demoScene, own, currentView, roles, request, scenario, pending, activities, scene});
   const statusLeftColor = notice
-    ? palette.accent
+    ? windowAccent(currentView, ownerColor(currentView, roles))
     : own
       ? ownerColor(currentView, roles)
       : palette.muted;
@@ -564,8 +564,8 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   }, [welcomeUnderPerch, timelineWelcome, splash, welcomeLines, paneWidth, timelineHeight, themeVersion]);
   // The sidebar's lines for this frame: a column of the plane beside the timeline when docked, the overlay's lines otherwise.
   const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight);
-  const view = useMemo(() => timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView),
-    [messageRows, timelineHeight, timelineWidth, anchor, currentView]);
+  const view = useMemo(() => timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView, windowColor),
+    [messageRows, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
   const selection = contentSelection.current ? selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start) : null;
   const pendingY = inputY - (hairlineHeight ? 1 : 0) - pendingHeight;
   const pendingAt = (point: {x: number; y: number}) => {
@@ -728,7 +728,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const composerActive = region === 'composer';
   const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
-    band: theater.band, perch: theater.perch, welcomeRows, planOverlay, scrollerWidth: scrollerReserve, scrollerHeight, scrollerHoverRef, scrollerIndex});
+    band: theater.band, perch: theater.perch, welcomeRows, planOverlay, scrollerWidth: scrollerReserve, scrollerHeight, scrollerHoverRef, scrollerIndex, windowColor});
   presentReadingRef.current = presentReading;
 
   const submitWithTheater: AppProps['onSubmit'] = (text, source, delivery) => {
