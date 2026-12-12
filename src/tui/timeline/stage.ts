@@ -1,5 +1,5 @@
 import {expanderId, faultFoldId, healedNoticeFoldId, imageFoldId, interactionOptionId, isCopyTargetFor, isJobFoldFor, jobFoldId,
-  noticeFoldId, outageGroupFoldId, peerBlockId, replyFoldId, resultId, stageLineId, synopsisFoldId, taskDetailFoldId, turnHeaderId} from './fold-id.js';
+  noticeFoldId, outageGroupFoldId, replyFoldId, resultId, stageLineId, synopsisFoldId, taskDetailFoldId, turnHeaderId} from './fold-id.js';
 import {isFinished, isOpen, isQueuedOrPaused, isUnfinished, isUnsuccessful, isWorking} from '../../runtime/activity-status.js';
 import {performance} from 'node:perf_hooks';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
@@ -27,7 +27,7 @@ import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {type ScrollerIndex, type ScrollerRound} from './scroller-geometry.js';
 import {inputKind} from '../../runtime/provenance.js';
-import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents} from '../../runtime/envelope.js';
+import {isWakeBatch, parsePeerEnvelope} from '../../runtime/envelope.js';
 import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
 import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
@@ -36,7 +36,8 @@ import {imageRevision} from '../terminal/image-source.js';
 import {pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
 import {pushCornerFault, pushCornerText} from './corner-row.js';
-import {peerTags, pushPeerMessage, speakerSequence} from './peer-message.js';
+import {incomingEnvelopes, peerTags, pushPeerMessage} from './peer-message.js';
+import {speakerBlocks} from './speaker-blocks.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
@@ -1008,7 +1009,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const failure = (activityId: string) => {
     const activity = activities.get(activityId);
     if (!activity || !isUnsuccessful(activity.status) || isOutageWake(activity) || absorbedFailures.has(activityId) || supersededFailures.has(activityId)) return;
-    if (round !== null && builder.rows.length > round.insertAt && builder.rows.at(-1)?.tone !== 'spacer') {
+    if (round !== null && builder.rows.at(-1)?.tone !== 'spacer') {
       builder.pushBlank(activity.status === 'failed' ? palette.error : palette.muted);
     }
     if (activity.status === 'cancelled') {
@@ -1110,10 +1111,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   // --- Speaker rounds: one header per speaker turn, with the thinking of the round folded into one row under it. ---
   interface Round {
-    readonly who: string; readonly id: string; readonly firstMessage: Message; insertAt: number; readonly since: number;
+    readonly who: string; readonly id: string; readonly firstMessage: Message; readonly since: number;
     readonly thinking: Message[]; readonly messages: Message[]; readonly actors: Map<string, RuntimeSnapshot['activities'][number]>;
   }
-  const headerSlots: {readonly insertAt: number; readonly rows: readonly SceneRow[]}[] = [];
+  const stage = speakerBlocks(builder, {roles});
   let round: Round | null = null;
   let lastUserTime: number | undefined;
   // 'UpdateTaskProgress' stays for ledgers saved before the tool was removed.
@@ -1424,9 +1425,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     pushRoundFooter(r.id, r.who, outcome, startAt, endAt, r.firstMessage);
   };
-  const flushRound = () => {
-    if (!round) return;
-    const r: Round = round; round = null;
+  const roundHeader = (r: Round): readonly SceneRow[] => {
     const state = describeRound(r);
     const hasLiveThinking = r.thinking.some(m => {
       const req = thinking.get(m.id);
@@ -1434,92 +1433,47 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const act = m.activityId ? activities.get(m.activityId) : undefined;
       return Boolean(req?.step.interrupted && (act?.phase === 'retry' || act?.status === 'running'));
     });
-    const canCache = !state && !hasLiveThinking;
-    if (canCache) {
-      const role = roles[r.who];
-      const thinkingSig = r.thinking.map(m => {
-        const req = thinking.get(m.id);
-        const id = m.id;
-        const act = m.activityId ? activities.get(m.activityId) : undefined;
-        return `${id}:${m.text.length}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
-      }).join('|');
-      const key = `${rev}|${width}|${viewColor}|${r.who}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${thinkingDisplay}|${thinkingSig}`;
-      let layouts = roundHeaderLayouts.get(r.firstMessage);
-      if (!layouts) {layouts = new Map(); roundHeaderLayouts.set(r.firstMessage, layouts);}
-      let rows = layouts.get(key);
-      if (!rows) {
-        const chunk = createBuilder(width, hovered, roles, viewColor);
-        chunk.pushTurnHeader(turnHeaderId(r.id), r.who, undefined, undefined, state);
-        pushThinking(chunk, r.thinking, undefined, r.who);
-        rows = chunk.rows;
-        if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
-        layouts.set(key, rows);
-      }
-      headerSlots.push({insertAt: r.insertAt, rows});
-      emitRoundFooter(r);
-      return;
+    const render = () => {
+      const chunk = createBuilder(width, hovered, roles, viewColor);
+      chunk.pushTurnHeader(turnHeaderId(r.id), r.who, undefined, undefined, state);
+      pushThinking(chunk, r.thinking, undefined, r.who);
+      return chunk.rows;
+    };
+    if (state || hasLiveThinking) return render();
+    const role = roles[r.who];
+    const thinkingSig = r.thinking.map(m => {
+      const req = thinking.get(m.id);
+      const id = m.id;
+      const act = m.activityId ? activities.get(m.activityId) : undefined;
+      return `${id}:${m.text.length}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
+    }).join('|');
+    const key = `${rev}|${width}|${viewColor}|${r.who}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${thinkingDisplay}|${thinkingSig}`;
+    let layouts = roundHeaderLayouts.get(r.firstMessage);
+    if (!layouts) {layouts = new Map(); roundHeaderLayouts.set(r.firstMessage, layouts);}
+    let rows = layouts.get(key);
+    if (!rows) {
+      rows = render();
+      if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
+      layouts.set(key, rows);
     }
-    const chunk = createBuilder(width, hovered, roles, viewColor);
-    chunk.pushTurnHeader(turnHeaderId(r.id), r.who, undefined, undefined, state);
-    pushThinking(chunk, r.thinking, undefined, r.who);
-    headerSlots.push({insertAt: r.insertAt, rows: chunk.rows});
-    emitRoundFooter(r);
+    return rows;
   };
-  /**
-   * The timeline is a sequence of speaker blocks; one rule places them (`speakerSequence`): when the speaker changes, a blank row, then the speaker's name, then
-   * what it says and does. `stage.onStage` is whose block the last rows belong to. A round opening (`ensureRound`) puts its speaker on stage with the round header (drawn later, with the
-   * round's thinking); an incoming block (the person's message, a peer message, a released report: each draws its own header) leaves nobody on stage; every row a
-   * speaker draws goes through `speak`, which writes the name again when that speaker is not on stage. Rows that belong to no speaker (runtime notices, failure
-   * rows) go through `place` and never change who is on stage.
-   */
-  // Speaker blocks are set apart by a plain blank row: no rail runs through the gap between two speakers.
-  const stage = speakerSequence(builder, {roles, blank: () => {if (blankDue()) builder.pushBlank();}});
+  const flushRound = () => {
+    if (!round) return;
+    const current = round;
+    round = null;
+    const header = roundHeader(current);
+    stage.finish(() => {
+      for (const row of header) builder.rows.push(row);
+    });
+    emitRoundFooter(current);
+  };
   const ensureRound = (who: string, message: Message): Round => {
     if (round?.who === who) return round;
     flushRound();
-    builder.pushBlank(); // between rounds: no rail, no speaker owns it
-    round = {who, id: message.id, firstMessage: message, insertAt: builder.rows.length, since: lastUserTime ?? message.time ?? Date.now(), thinking: [], messages: [], actors: new Map()};
-    stage.onStage = who;
+    stage.begin(who, message.id);
+    round = {who, id: message.id, firstMessage: message, since: lastUserTime ?? message.time ?? Date.now(), thinking: [], messages: [], actors: new Map()};
     return round;
-  };
-  /** Rows of `who` (`speakerSequence`); inside its own block a blank comes before prose or a card where `gapBefore` asks for one. */
-  const speak = (who: string, id: string, draw: () => void, gap?: 'prose' | 'card'): void =>
-    stage.speak(who, id, draw, gap && (() => {if (gapBefore(gap === 'card')) builder.pushBlank(viewColor);}));
-  /** Rows of no speaker (a runtime notice): spaced like a card inside whatever block they fall in. */
-  const place = (draw: () => void): void => {
-    if (gapBefore(true)) builder.pushBlank(viewColor);
-    draw();
-  };
-  /**
-   * An incoming block. A round that has drawn nothing yet (its header and thinking row are still due at `insertAt`) has not spoken: the block comes first, and
-   * the round's header follows it, set apart by a blank row, where the round's speaker starts to talk. So thinking never sits above words that came before it.
-   */
-  const silentRound = (): Round | null => round && builder.rows.length === round.insertAt ? round : null;
-  const resumeRound = (pending: Round | null): void => {
-    if (!pending || builder.rows.length <= pending.insertAt) return;
-    builder.pushBlank();
-    pending.insertAt = builder.rows.length;
-    stage.onStage = pending.who;
-  };
-  const incoming = (draw: () => void): void => {
-    const pending = silentRound();
-    stage.incoming(draw);
-    resumeRound(pending);
-  };
-  /** A blank row is due before a speaker block (an incoming message, a resumed speaker): anything but the start of the timeline, a round or another blank. */
-  const blankDue = (): boolean => {
-    const last = builder.rows.at(-1);
-    const current: Round | null = round;
-    return Boolean(last) && last!.tone !== 'spacer' && !(current && builder.rows.length === current.insertAt);
-  };
-  /** Blank row between prose and a card; consecutive folded cards and tool rows stack tightly. */
-  const gapBefore = (card: boolean): boolean => {
-    const last = builder.rows.at(-1);
-    const current: Round | null = round;
-    if (!last || last.tone === 'spacer' || (current && builder.rows.length === current.insertAt)) return false;
-    if (last.bg) return true;
-    if (last.action?.owner) return !card;
-    return !last.action;
   };
   let notesPlaced = activeCheckpoint?.notesPlaced ?? 0;
   const placeNote = (activity: (typeof notes)[number]) => {
@@ -1537,7 +1491,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   let latestBoundary: {
     readonly splitIdx: number;
     readonly rowsLen: number;
-    readonly slotsLen: number;
     readonly seenSize: number;
     readonly emittedFootersSize: number;
     readonly notesPlaced: number;
@@ -1582,7 +1535,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (editAbsorbed.has(message.id)) continue;
     if ((!actor || !isDirector(view)) && (absorbed.has(message.id) || groupAt.has(message.id))) {
       const group = groupAt.get(message.id);
-      if (group) speak(who, message.id, () => {
+      if (group) stage.speak(who, message.id, () => {
         const rail = resolveRailColor(viewColor, 'surface', false);
         const groupOpen = open(group.id);
         if (!group.running && !groupOpen) {
@@ -1624,7 +1577,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       for (const task of tasks) touchRoundActivity(roundTarget, task);
       if (!liveTasks.length) continue;
-      speak(DIRECTOR_ID, anchor, () => drawActorCard(), 'card');
+      stage.speak(DIRECTOR_ID, anchor, () => drawActorCard(), 'card');
       continue;
       function drawActorCard(): void {
       const group = cardGroupOf.get(primary.activityId);
@@ -1690,22 +1643,16 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (message.role === 'user') {
       // A runtime notice is its own dim row in this window, never a peer block from the actor it is about.
       if (message.notice) {
-        place(() => pushNoticeRow(builder, {id: message.id, label: message.notice!.label, text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)}));
+        stage.place(() => pushNoticeRow(builder, {id: message.id, label: message.notice!.label, text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)}));
         continue;
       }
       if (collaboration) {
-        const isInterrupt = source === 'collaboration_interrupt';
-        const envelopes = wake ? splitEvents(message.text) : [message.text];
-        envelopes.forEach((envelope, index) => {
-          const cardId = peerBlockId(message.id, index, envelopes.length);
-          const peer = wake ? parseWakeEnvelope(envelope) : parsePeerEnvelope(envelope);
-          const from = (peer.from ?? message.source ?? 'peer').toLowerCase();
-          incoming(() => pushPeerMessage(builder, {
-            id: cardId, from,
-            tags: peerTags(peer, isInterrupt),
-            summary: peer.summary, body: peer.body, expanded: open(expanderId(cardId)), roles,
+        for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
+          stage.incoming(() => pushPeerMessage(builder, {
+            id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), tags: peerTags(peer, interrupt),
+            summary: peer.summary, body: peer.body, expanded: open(expanderId(id)), roles,
           }));
-        });
+        }
         continue;
       }
       // A steered message arrived inside a running round: it stays a row of that round instead of closing it.
@@ -1716,7 +1663,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           latestBoundary = {
             splitIdx: msgIndex,
             rowsLen: builder.rows.length,
-            slotsLen: headerSlots.length,
             seenSize: seen.size,
             emittedFootersSize: emittedFooters.size,
             notesPlaced,
@@ -1725,45 +1671,42 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         }
         lastUserTime = message.time;
       }
-      // A new request starts a new section (a plain blank, no rail); words steered into a running round are an incoming block inside it (see `incoming`).
-      const steeredInto = steered ? silentRound() : null;
-      if (!steered) builder.pushBlank(); else if (blankDue()) builder.pushBlank();
-      const userRawIdx = builder.rows.length;
-      if (!steered) {
-        const promptPreview = source === 'director' ? parseAssignmentForDisplay(message.text, roles).body : stripNarration(message.text);
-        const created = openTailRound(
-          userRawIdx,
-          turnHeaderId(message.id),
-          safeText(promptPreview).replace(/\s+/g, ' ').trim(),
-          message.time ?? 0,
-        );
-        if (activity) touchRoundActivity(created, activity);
-      } else if (activeTailRound && activity) {
-        touchRoundActivity(activeTailRound, activity);
-      }
-      const queued = source === 'human' && activity && isQueuedOrPaused(activity.status);
-      const whoUser = source === 'director' ? message.source ?? message.ownerId : 'user';
-      const originUser = steered ? 'steered' : queued ? 'Queued' : source === 'director' ? 'Assignment' : undefined;
-      const roleUser = roles[whoUser];
-      const uKey = `${rev}|${width}|${viewColor}|${whoUser}|${originUser ?? ''}|${roleUser?.name ?? ''}|${roleUser?.symbol ?? ''}|${roleUser?.color ?? ''}`;
-      let uLayouts = userHeaderLayouts.get(message);
-      if (!uLayouts) {uLayouts = new Map(); userHeaderLayouts.set(message, uLayouts);}
-      let uRows = uLayouts.get(uKey);
-      if (!uRows) {
-        const chunk = createBuilder(width, hovered, roles, viewColor);
-        chunk.pushTurnHeader(turnHeaderId(message.id), whoUser, originUser, undefined, undefined, true);
-        uRows = chunk.rows;
-        if (uLayouts.size >= 4) uLayouts.delete(uLayouts.keys().next().value!);
-        uLayouts.set(uKey, uRows);
-      }
-      for (const row of uRows) builder.rows.push(row);
-      body(message);
-      stage.onStage = null;
-      resumeRound(steeredInto);
+      stage.incoming(() => {
+        const userRawIdx = builder.rows.length;
+        if (!steered) {
+          const promptPreview = source === 'director' ? parseAssignmentForDisplay(message.text, roles).body : stripNarration(message.text);
+          const created = openTailRound(
+            userRawIdx,
+            turnHeaderId(message.id),
+            safeText(promptPreview).replace(/\s+/g, ' ').trim(),
+            message.time ?? 0,
+          );
+          if (activity) touchRoundActivity(created, activity);
+        } else if (activeTailRound && activity) {
+          touchRoundActivity(activeTailRound, activity);
+        }
+        const queued = source === 'human' && activity && isQueuedOrPaused(activity.status);
+        const whoUser = source === 'director' ? message.source ?? message.ownerId : 'user';
+        const originUser = steered ? 'steered' : queued ? 'Queued' : source === 'director' ? 'Assignment' : undefined;
+        const roleUser = roles[whoUser];
+        const uKey = `${rev}|${width}|${viewColor}|${whoUser}|${originUser ?? ''}|${roleUser?.name ?? ''}|${roleUser?.symbol ?? ''}|${roleUser?.color ?? ''}`;
+        let uLayouts = userHeaderLayouts.get(message);
+        if (!uLayouts) {uLayouts = new Map(); userHeaderLayouts.set(message, uLayouts);}
+        let uRows = uLayouts.get(uKey);
+        if (!uRows) {
+          const chunk = createBuilder(width, hovered, roles, viewColor);
+          chunk.pushTurnHeader(turnHeaderId(message.id), whoUser, originUser, undefined, undefined, true);
+          uRows = chunk.rows;
+          if (uLayouts.size >= 4) uLayouts.delete(uLayouts.keys().next().value!);
+          uLayouts.set(uKey, uRows);
+        }
+        for (const row of uRows) builder.rows.push(row);
+        body(message);
+      }, !steered);
     } else {
       if (systemLike && !isTimelineError(message)) {
         // A runtime notice is one dim row inside the round it appeared in: it never ends the round, so no footer or new header comes of it.
-        place(() => body(message));
+        stage.place(() => body(message));
       } else {
         const msgRawIdx = builder.rows.length;
         const roundTarget = activeTailRound ?? (!systemLike ? openTailRound(msgRawIdx, message.id, '', message.time ?? 0) : undefined);
@@ -1775,7 +1718,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
             if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
           }
         }
-        speak(who, message.id, () => body(message), message.kind ? undefined : 'prose');
+        stage.speak(who, message.id, () => body(message), message.kind ? undefined : 'prose');
       }
     }
     if (activity && (!actor || !isDirector(view)) && grouped.get(activity.activityId)?.at(-1)?.id === message.id) failure(activity.activityId);
@@ -1801,19 +1744,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }
     }
   }
-  // Merge deferred round headers into the row list in one linear pass (no O(N^2) mid-array splicing).
-  let assembled: SceneRow[];
-  if (headerSlots.length) {
-    assembled = [];
-    let cursor = 0;
-    for (const slot of headerSlots) {
-      while (cursor < slot.insertAt) assembled.push(builder.rows[cursor++]!);
-      for (const row of slot.rows) assembled.push(row);
-    }
-    while (cursor < builder.rows.length) assembled.push(builder.rows[cursor++]!);
-  } else {
-    assembled = builder.rows;
-  }
+  const assembled = builder.rows;
   let result: SceneRow[];
   let lead = 0;
   if (activeCheckpoint) {
@@ -1825,12 +1756,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   }
   const prefixBase = activeCheckpoint ? activeCheckpoint.rows.length : 0;
   const mapRawIdx = (rawIdx: number): number => {
-    let extra = 0;
-    for (let s = 0; s < headerSlots.length; s++) {
-      if (headerSlots[s]!.insertAt <= rawIdx) extra += headerSlots[s]!.rows.length;
-      else break;
-    }
-    return Math.max(0, Math.min(Math.max(0, result.length - 1), prefixBase + rawIdx + extra - lead));
+    return Math.max(0, Math.min(Math.max(0, result.length - 1), prefixBase + rawIdx - lead));
   };
   const finalizedTailRounds: ScrollerRound[] = tailRounds.map((r, idx) => {
     const startRow = mapRawIdx(r.startRawIdx);
@@ -1857,9 +1783,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   scrollerIndices.set(result, scrollerIndex);
   let nextCheckpoint: StagePrefixCheckpoint | undefined = activeCheckpoint;
   if (latestBoundary) {
-    let prefixSlotRows = 0;
-    for (let s = 0; s < latestBoundary.slotsLen; s++) prefixSlotRows += headerSlots[s]!.rows.length;
-    const prefixEnd = (activeCheckpoint ? activeCheckpoint.rows.length : 0) + latestBoundary.rowsLen + prefixSlotRows - lead;
+    const prefixEnd = prefixBase + latestBoundary.rowsLen - lead;
     if (prefixEnd > 0 && prefixEnd <= result.length) {
       const prefixActivities = new Map<string, ActorActivity>(activeCheckpoint?.prefixActivities);
       for (let m = startIdx; m < latestBoundary.splitIdx; m++) {

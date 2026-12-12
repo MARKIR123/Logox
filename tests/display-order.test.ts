@@ -81,6 +81,24 @@ test('a runtime notice that started the round is its `◌` row, in the card and 
   }
 });
 
+test('a runtime notice does not claim the actor opening before a peer message', () => {
+  const {store, steps, view} = fixture();
+  const thought = steps.thinking();
+  store.appendMessage(thought, 'Checking inputs.');
+  store.message('s', 'techne', 'user', 'Status update', {activityId: 'ta', inputKind: 'collaboration',
+    source: 'prosoche', notice: {kind: 'prosoche', label: 'Check progress'}});
+  const peer = store.message('s', 'techne', 'user', '[Message from kalon · Art ready]\nNew art.',
+    {activityId: 'ta', inputKind: 'collaboration', source: 'kalon'});
+  for (const window of ['techne', 'logox']) {
+    const rows = view(window, {ta: true, [peer + '-more']: true, [thought]: true});
+    const body = rows.findIndex(row => row.text.includes('New art.'));
+    const summary = rows.findIndex(row => row.messageId === thought);
+    assert.ok(body >= 0 && summary > body, texts(rows).join('\n'));
+    assert.equal(rows[summary - 1]?.text.trim(), 'Techne');
+    assert.ok(rows[summary + 1]?.text.includes('Checking inputs.'));
+  }
+});
+
 // 3. peer blocks sit at the card header's level
 test('inside a card a peer block breaks out to the header column with its own rail, and the actor\'s speaker header resumes', () => {
   const f = fixture({kind: 'director'});

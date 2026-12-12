@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {attemptTag, cardGroups, type CardActivity} from '../src/runtime/card-groups.js';
 import {RuntimeStore} from '../src/runtime/store.js';
+import {Steps} from '../src/runtime/steps.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 
 let clock = 0;
@@ -110,6 +111,38 @@ test('a rework shows the Director dispatch as chat inside the single card and no
   assert.ok(open.some(row => row.messageId === 'a2-rework'), 'the dispatch message is a chat header row in the card');
   assert.ok(texts.some(text => /Brief a2/.test(text)), 'its body is shown unfolded');
   assert.ok(!texts.some(text => /Brief a1/.test(text)), 'attempt 1 brief stays folded');
+});
+
+test('a live rework keeps the actor header and thinking together after incoming messages in both views', () => {
+  const {store, task, rows} = fixture();
+  task('a1', 'completed', {batchId: 'b1'});
+  task('a2', 'running', {batchId: 'b2'});
+  const steps = new Steps(store, {sessionId: 's', ownerId: 'techne', activityId: 'a2'});
+  const first = steps.thinking();
+  store.appendMessage(first, 'Checking inputs.');
+  const views = () => [buildStageRows(store.getSnapshot(), 's', 'techne', 120, {}, null), rows({a2: true})];
+  for (const view of views()) assert.ok(view.some(row => row.messageId === first));
+  const peer = store.message('s', 'techne', 'user',
+    '[Event one; collaboration; source kalon; activity unspecified; root unspecified]\n[Message from kalon · Art ready]\nUse the new art.',
+    {activityId: 'a2', inputKind: 'collaboration', source: 'kalon'});
+  const check = (label: RegExp) => {
+    for (const view of views()) {
+      const incoming = view.findIndex(row => row.messageId === peer);
+      const thought = view.findIndex(row => row.messageId === first);
+      assert.ok(incoming >= 0 && thought > incoming, view.map(row => row.displayText ?? row.text).join('\n'));
+      assert.equal(view[thought - 1]?.text.trim(), 'Techne');
+      assert.equal(view[thought - 2]?.tone, 'spacer');
+      assert.match(view[thought]!.text, label);
+      assert.equal(view.slice(incoming).filter(row => row.text.trim() === 'Techne').length, 1);
+    }
+  };
+  check(/Thinking/);
+  steps.finish(first, 'completed');
+  const second = steps.thinking();
+  store.appendMessage(second, 'Checking output.');
+  steps.finish(second, 'completed');
+  store.message('s', 'techne', 'assistant', 'Ready.', {activityId: 'a2'});
+  check(/Thought 2 times/);
 });
 
 test('a continuation that arrives after the earlier card was cached removes that card', () => {

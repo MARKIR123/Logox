@@ -1,4 +1,4 @@
-import {expanderId, peerBlockId, peerBodyId, speakerHeaderId} from './fold-id.js';
+import {expanderId, peerBlockId, peerBodyId} from './fold-id.js';
 import {cast} from '../../actors/ensemble.js';
 import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
@@ -117,38 +117,6 @@ export function pushSpeakerHeader(builder: ReturnType<typeof createBuilder>, blo
   const frame: FrameWrap = {...outer, leftSegments: [...outer.leftSegments, {text: stringWidth(glyph) >= 2 ? glyph : glyph + ' ', color, ...(outer.bg ? {bg: outer.bg} : {})}],
     leftCols: outer.leftCols + 2, innerWidth: outer.innerWidth - 2};
   builder.pushFramedLine(block.id, color, [{text: style?.name ?? block.who, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0}], frame);
-}
-
-/**
- * The one rule of a speaker sequence (the timeline and an actor card's transcript): a speaker's rows open with its name whenever another speaker held the
- * stage (`blank` first, where the host spaces blocks apart); an incoming block (the person's or a peer's words, which draw their own header) leaves nobody on
- * stage. `within` spaces rows inside the speaker's own block. A draw that adds nothing leaves no name behind.
- */
-export interface SpeakerSequence {
-  onStage: string | null;
-  speak(who: string, id: string, draw: () => void, within?: () => void): void;
-  incoming(draw: () => void): void;
-}
-
-export function speakerSequence(builder: ReturnType<typeof createBuilder>, options: {roles?: ActorStyles | undefined; frame?: FrameWrap | undefined; breakout?: boolean; blank?: () => void; onStage?: string | null}): SpeakerSequence {
-  const sequence: SpeakerSequence = {
-    onStage: options.onStage ?? null,
-    speak(who, id, draw, within) {
-      if (sequence.onStage === who) {within?.(); draw(); return;}
-      const at = builder.rows.length;
-      options.blank?.();
-      pushSpeakerHeader(builder, {id: speakerHeaderId(id), who, frame: options.frame, breakout: options.breakout, roles: options.roles});
-      const after = builder.rows.length;
-      draw();
-      if (builder.rows.length === after) builder.rows.length = at; else sequence.onStage = who;
-    },
-    incoming(draw) {
-      options.blank?.();
-      draw();
-      sequence.onStage = null;
-    },
-  };
-  return sequence;
 }
 
 /**
