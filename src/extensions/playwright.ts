@@ -1,6 +1,9 @@
 import {randomUUID} from 'node:crypto';
+import {lstat} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {dirname, isAbsolute, join, win32} from 'node:path';
+import type {ImageBlock} from '../runtime/messages.js';
+import {executeRead} from '../tools/ReadTool/ReadTool.js';
 import {getScratchpadDir} from '../kernel/scratchpad.js';
 import {mcpServerSchema, type McpServerConfig} from './config.js';
 
@@ -32,6 +35,24 @@ export function scratchOutputArguments(args: Record<string, unknown>, scratchDir
     if (parts.length) next = {...next, [key]: join(scratchDir, ...parts)};
   }
   return next;
+}
+
+/**
+ * Playwright may return only a Markdown output link when given a filename. Never follow arbitrary links in page content:
+ * accept a Result entry for the approved output, or a file directly in the actor's automatic output directory.
+ */
+export async function savedPlaywrightImage(text: string, filename: unknown, scratchDir: string): Promise<ImageBlock | undefined> {
+  const result = text.split(/^### /m).slice(1).find(section => section.startsWith('Result\n') || section.startsWith('Result\r\n'));
+  if (!result) return undefined;
+  for (const link of result.matchAll(/^- \[[^\r\n]+?\]\(([^\r\n]+\.(?:jpe?g|png))\)\s*$/gim)) {
+    const path = link[1]!;
+    if (!isAbsolute(path) || (filename ? path !== filename : dirname(path) !== scratchDir)) continue;
+    try {
+      if (!(await lstat(path)).isFile()) continue;
+      return (await executeRead({file_path: path}, path)).images?.[0];
+    } catch { /* A missing, oversized or unreadable file still leaves a useful receipt. */ }
+  }
+  return undefined;
 }
 
 /** Server arguments with the automatic output directory (`--output-dir`) pointed at one actor's scratchpad. */

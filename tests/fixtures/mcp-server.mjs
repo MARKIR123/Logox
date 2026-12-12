@@ -1,5 +1,5 @@
 import {createInterface} from 'node:readline';
-import {appendFileSync} from 'node:fs';
+import {appendFileSync, writeFileSync} from 'node:fs';
 
 const [log, mode = 'normal'] = process.argv.slice(2);
 appendFileSync(log, JSON.stringify({pid: process.pid}) + '\n');
@@ -22,6 +22,10 @@ for await (const line of createInterface({input: process.stdin})) {
     if (mode === 'bad-init') {process.stdout.write('not-json\n'); continue;}
     respond({protocolVersion: '2025-06-18', capabilities: {tools: {}}, serverInfo: {name: 'fixture', version: '1'}});
   } else if (message.method === 'tools/list') {
+    if (mode === 'screenshot') {
+      respond({tools: ['browser_take_screenshot', 'browser_capture'].map(name => ({name, inputSchema: {type: 'object'}}))});
+      continue;
+    }
     if (mode.startsWith('schema-id-')) {
       generation++;
       const modern = mode === 'schema-id-2020';
@@ -39,6 +43,13 @@ for await (const line of createInterface({input: process.stdin})) {
     respond(message.params.cursor ? {tools: [tools[1]]} : {tools: [tools[0]], nextCursor: 'second'});
   } else if (message.method === 'tools/call') {
     const args = message.params.arguments;
+    if (mode === 'screenshot') {
+      const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+      writeFileSync(args.filename, Buffer.from(data, 'base64'));
+      const text = '### Result\n- [Screenshot of viewport](' + (args.link ?? args.filename) + ')';
+      respond({content: [{type: 'text', text}, ...(args.inline ? [{type: 'image', mimeType: 'image/png', data}] : [])]});
+      continue;
+    }
     if (args.mode === 'wait') continue;
     if (args.mode === 'bad') {process.stdout.write('bad-json\n'); continue;}
     if (mode === 'repeat') {

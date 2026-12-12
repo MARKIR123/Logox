@@ -12,7 +12,7 @@ Use the local `playwright` MCP server for HTML, SVG, canvas, and browser UI veri
 - Keep navigation, interaction, assertions, and screenshots in the same page session.
 - Every actor has its own isolated browser instance. Never wait for another actor to release a browser, and never send "browser free" handoffs.
 - Local files open directly with `file:///` URLs (for example `file:///G:/project/index.html`, forward slashes, three slashes); the server runs with unrestricted file access, so workspace and scratchpad paths both work. Open static pages with `file://`. Start a local HTTP server only when the page needs a real origin (fetch, ES modules, service workers); start your own inside your own task and never share one across actors.
-- Call `browser_take_screenshot` without `filename`: the image then comes back in the result and you see it at once, and the runtime saves it to your scratchpad. With `filename` the result is only a path, and viewing it costs one more request.
+- `browser_take_screenshot` returns the image with or without `filename`. Omit it for an automatic scratchpad name.
 - `browser_run_code` runs in a sandbox without `require` or dynamic `import`: use only the Playwright `page` object it provides, and run Node-side work (file reads, scripts) with `Shell` instead.
 - Never replace real clicks with synthetic DOM events to claim an interaction passed.
 - Ordinary screenshots capture the current state; they do not promise deterministic animation time or byte-identical images.

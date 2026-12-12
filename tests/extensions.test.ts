@@ -5,6 +5,7 @@ import {join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Mcp, collapseRepeatedLines} from '../src/extensions/mcp.js';
+import {getActorScratchpadDir, saveToolImages} from '../src/kernel/scratchpad.js';
 import {McpClient} from '../src/extensions/mcp-client.js';
 import {mcpServerSchema, hooksSchema} from '../src/extensions/config.js';
 import {Hooks} from '../src/extensions/hooks.js';
@@ -32,6 +33,25 @@ async function waitForCall(f: Awaited<ReturnType<typeof fixture>>) {
   for (let count = 0; count < 100; count++) {if ((await f.events().catch(() => [])).some(event => event.method === 'tools/call')) return; await delay(10);}
   throw new Error('服务未收到调用');
 }
+test('Playwright saved screenshots are returned as images once and preserve their actor path', async () => {
+  const f = await fixture('screenshot'), ctx = {...context(), ownerId: 'kalon'};
+  const mcp = new Mcp(f.cwd, {playwright: f.config}, async () => true);
+  const scratch = getActorScratchpadDir(f.cwd, ctx.sessionId, ctx.ownerId);
+  const invokeShot = (tool: string, args: object) => mcp.execute(call({server: 'playwright', action: 'call', tool, arguments: args}), ctx);
+  try {
+    const filename = 'frame (01).png', path = join(scratch, filename);
+    const result = await invokeShot('browser_take_screenshot', {filename});
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(result.images, [{path, mimeType: 'image/png', data: (await readFile(path)).toString('base64')}]);
+    assert.deepEqual(await saveToolImages(result.text, result.images, f.cwd, 'shot', ctx.sessionId, ctx.ownerId),
+      {text: result.text, images: result.images});
+    const absolute = join(f.cwd, 'explicit.png');
+    assert.equal((await invokeShot('browser_capture', {filename: absolute})).images?.[0]?.path, absolute);
+    assert.equal((await invokeShot('browser_capture', {filename, link: absolute})).images, undefined);
+    assert.equal((await invokeShot('browser_take_screenshot', {filename, inline: true})).images?.length, 1);
+  } finally {await mcp.close(); await rm(scratch, {recursive: true, force: true}); await f.cleanup();}
+});
+
 test('MCP 惰性连接、分页目录、完整 schema 校验和唯一审批，拒绝不发远端调用', async () => {
   const f = await fixture(); let approvals = 0, allow = false;
   const mcp = new Mcp(f.cwd, {fixture: f.config}, async (request, ctx) => {

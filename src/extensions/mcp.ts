@@ -2,11 +2,11 @@ import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {ValidateFunction} from 'ajv';
 import {z} from 'zod';
 import type {ActorContext} from '../actors/ensemble.js';
-import type {ToolCall, ToolDefinition} from '../runtime/messages.js';
+import type {ImageBlock, ToolCall, ToolDefinition} from '../runtime/messages.js';
 import type {ToolResult} from '../tools/tools.js';
 import type {McpServerConfig} from './config.js';
 import {McpClient} from './mcp-client.js';
-import {SVG_NAVIGATION_TEXT, navigatesToSvg, scratchOutputArguments, withOutputDir} from './playwright.js';
+import {SVG_NAVIGATION_TEXT, navigatesToSvg, savedPlaywrightImage, scratchOutputArguments, withOutputDir} from './playwright.js';
 import {ensureActorScratchpadDir, getActorScratchpadDir} from '../kernel/scratchpad.js';
 import {argumentFixes, invalidToolJson, PERMISSION_DENIED} from '../tools/tool-errors.js';
 
@@ -196,10 +196,14 @@ export class Mcp {
       if (!allowed) return {text: `Permission denied for ${args.server}/${args.tool}. ${PERMISSION_DENIED}`, isError: true, disposition: 'denied'};
       context.startTool?.();
       const result = resultSchema.parse(await client.request('tools/call', {name: args.tool, arguments: args.arguments}, context.signal));
-      const images = result.content.filter(block => block.type === 'image').map(block => imageSchema.parse(block));
+      const images: ImageBlock[] = result.content.filter(block => block.type === 'image').map(block => imageSchema.parse(block));
       const text = collapseRepeatedLines(result.content.map(block => block.type === 'text' ? block.text ?? ''
         : block.type === 'image' ? '[Image: ' + block.mimeType + ']' : '[' + block.type + ' content]').join('\n')) +
         (result.structuredContent ? '\n' + JSON.stringify(result.structuredContent) : '');
+      if (args.server === 'playwright' && !result.isError && !images.length) {
+        const image = await savedPlaywrightImage(text, args.arguments.filename, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId ?? DIRECTOR_ID));
+        if (image) images.push(image);
+      }
       return {text: text.length > 64_000 ? text.slice(0, 64_000) + '\n[MCP output truncated]' : text,
         isError: result.isError ?? false, ...(images.length ? {images} : {}), ...(tool.annotations?.readOnlyHint ? {observedOnly: true as const} : {})};
     } catch (error) {
