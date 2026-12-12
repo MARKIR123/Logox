@@ -485,7 +485,8 @@ export class ContextManager {
           try {
             await journal.saveContext(next);
             state = next; original = next;
-            this.options.report?.(identity, '[Context] Replaced the oldest images with their file paths (' + (total - remaining) + ' of ' + total + '; ' + (forcedImages ? 'rejected by the provider' : 'limit ' + limit) + ').');
+            // The routine limit is housekeeping the person cannot act on, so it stays silent; only a provider rejection is worth a notice.
+            if (forcedImages) this.options.report?.(identity, '[Context] The provider rejected images: replaced the oldest with their file paths (' + (total - remaining) + ' of ' + total + ').');
           } catch {}
         }
       }
