@@ -33,14 +33,14 @@ export const sidebarWidth = (width: number, preferred?: number): number => prefe
 /** The sidebar width while its border is dragged to terminal column `x` (the sidebar spans the right-hand `width - x` columns). */
 export const dragWidth = (width: number, x: number): number => clampSidebarWidth(width - x, width);
 
-/** The colour of a cell tone; `hover` (a control under the pointer) takes `windowColor`, the viewed window's colour (default the theme accent). */
+/** The colour of a cell tone; `hover` (a control under the pointer) and `accent` (the selection) take `windowColor`, the viewed window's colour (default the theme accent). */
 export function toneColor(tone: FlowTone, windowColor: string = palette.accent): string {
   switch (tone) {
     case 'hover': return windowColor;
     case 'strong': return palette.strong;
     case 'muted': return palette.muted;
     case 'faint': return faintColor();
-    case 'accent': return palette.accent;
+    case 'accent': return windowColor;
     case 'success': return palette.success;
     case 'warning': return palette.warning;
     case 'error': return palette.error;

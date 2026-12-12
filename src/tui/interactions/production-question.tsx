@@ -2,6 +2,7 @@ import {Box, Text} from 'ink';
 import {buildQuestionRows, AnswerCaret, type PanelQuestion, type QuestionTab} from './question-panel.js';
 import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {palette} from '../appearance/theme.js';
+import {pointerOnRow} from '../appearance/selection.js';
 import {safeText} from '../terminal/text.js';
 import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
 import {buildReviewRows} from './review-rows.js';
@@ -15,19 +16,21 @@ export interface ProductionQuestionDraft {
 
 type ViewInput = {readonly question: PanelQuestion; readonly position: number; readonly total: number; readonly width: number; readonly height: number;
   readonly y: number; readonly draft: ProductionQuestionDraft; readonly cursor: number; readonly review?: readonly ReviewItem[] | undefined;
-  readonly tabs?: readonly QuestionTab[] | undefined};
+  readonly tabs?: readonly QuestionTab[] | undefined;
+  /** The actor colour of the window showing the panel (selection takes it); omitted when only the row count matters. */
+  readonly windowColor?: string | undefined};
 
 /** The rows the docked panel draws at `height`; the dock sizes itself to their count so a short question leaves no blank rows. */
-export function productionQuestionView({question, position, total, width, height, y, draft, cursor, review, tabs}: ViewInput) {
+export function productionQuestionView({question, position, total, width, height, y, draft, cursor, review, tabs, windowColor}: ViewInput) {
   // The planner's closing rule is dropped below, so it plans one row taller: every offered row stays drawable.
   const plan = height + 1;
   const multi = question.multiSelect === true;
   const options = question.options ?? [];
   const hint = position > 1 ? (multi ? '↑↓ Move · Space Toggle · Enter Submit · ← Back · Tab Input' : options.length ? '↑↓ Select · Enter Submit · ← Back · Tab Input' : 'Enter Submit · ← Back · Esc Back') : multi ? '↑↓ Move · Space Toggle · Enter Submit · Tab Input · Esc Back'
     : options.length ? '↑↓ Select · Enter Submit · Tab Input · Esc Back' : 'Enter Submit · Esc Back';
-  const view = review ? {...buildReviewRows({items: review, selected: draft.selected, width, height: plan, tabs, ...draft.error ? {error: draft.error} : {}}), caret: undefined}
+  const view = review ? {...buildReviewRows({items: review, selected: draft.selected, width, height: plan, tabs, windowColor, ...draft.error ? {error: draft.error} : {}}), caret: undefined}
     : buildQuestionRows({question: {...question, inputLabel: question.secret ? 'Input' : 'My view'},
-    position, total, width, height: plan, y, tabs, focus: draft.selected,
+    position, total, width, height: plan, y, tabs, windowColor, focus: draft.selected,
     // A single choice has no check list: its marker follows the selection, so it always agrees with the "Selected:" hint.
     checked: multi ? draft.checked ?? [] : draft.selected < options.length ? [draft.selected] : [],
     text: safeText(draft.text), cursor, error: draft.error, hint, foldAction: false});
@@ -58,8 +61,8 @@ export function ProductionQuestionPanel({question, position, total, width, heigh
   readonly tabs?: readonly QuestionTab[] | undefined;
   readonly onJump?: ((index: number) => void) | undefined;
 }) {
-  const {view, shown} = productionQuestionView({question, position, total, width, height, y, draft, cursor, review, tabs});
   const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const {view, shown} = productionQuestionView({question, position, total, width, height, y, draft, cursor, review, tabs, windowColor: hoverColor});
   useMouse(event => {
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + Math.min(height, shown.length)) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {onMove(event.action === 'wheel_down' ? 1 : -1); return;}
@@ -74,10 +77,10 @@ export function ProductionQuestionPanel({question, position, total, width, heigh
   return <Box width={width} height={Math.min(height, shown.length)} flexDirection="column" flexShrink={0} overflow="hidden">
     {focused && view.caret && <AnswerCaret position={view.caret}/>}
     {shown.slice(0, height).map((row, index) => {
-      const hovered = row.action !== undefined && pointer !== null && pointer.y === y + index && pointer.x >= 0 && pointer.x < width;
+      const hovered = row.action !== undefined && pointerOnRow(pointer, y + index, width);
       return <Box key={index} width={width} height={1} flexShrink={0}>
         <Text wrap="truncate">{row.segments.map((segment, at) =>
-          <Text key={at} color={hovered ? hoverColor : segment.color} bold={Boolean(segment.bold) || hovered}>{segment.text}</Text>)}</Text>
+          <Text key={at} color={hovered && !segment.lead ? hoverColor : segment.color} bold={Boolean(segment.bold) || hovered && !segment.lead}>{segment.text}</Text>)}</Text>
       </Box>;
     })}
   </Box>;

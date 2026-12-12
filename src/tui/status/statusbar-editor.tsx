@@ -6,6 +6,7 @@ import {defaultGaugeCells, gaugeCellChoices, statusbarIds} from '../../config/st
 import type {CommandToggle} from '../../runtime/command-surface.js';
 import type {StageStatus} from '../../runtime/stage-status.js';
 import {palette} from '../appearance/theme.js';
+import {SELECT_BLANK, SELECT_LEAD, selectionLook} from '../appearance/selection.js';
 import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {clipLine} from '../terminal/text.js';
 import {moveToggle, ToggleList, toggleZone, type ToggleZone} from '../panels/toggle-list.js';
@@ -98,9 +99,10 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
     ? widgetDetail('context', status, undefined, width) : undefined, hints: footerHints({own: false, queued: 1, menu: false, closing: false, width})}, width);
   const choice = (label: string, value: string, at: number) => {
     const controls = width >= 12 ? ' ‹ ›' : '';
-    const text = clipLine((active && selected === at ? '❯ ' : '  ') + label + ': ' + value, Math.max(1, width - stringWidth(controls)));
     const hovered = hoverRow?.at === at && selected !== at;
-    return <Box height={1} flexShrink={0} overflow="hidden"><Text color={active && selected === at && !disabled ? palette.accent : hovered ? hoverColor : palette.fg} bold={hovered} wrap="truncate">
+    const look = selectionLook({selected: active && selected === at && !disabled, hovered, windowColor: hoverColor});
+    const text = clipLine((active && selected === at ? SELECT_LEAD : SELECT_BLANK) + label + ': ' + value, Math.max(1, width - stringWidth(controls)));
+    return <Box height={1} flexShrink={0} overflow="hidden"><Text color={look.color} bold={look.bold} wrap="truncate">
       {text + ' '.repeat(Math.max(0, width - stringWidth(text) - stringWidth(controls)))}{controls ? <>
         <Text> </Text><Text {...(hoverRow?.at === at && hoverRow.zone === 'dec' ? {color: hoverColor, bold: true} : {})}>‹</Text><Text> </Text>
         <Text {...(hoverRow?.at === at && hoverRow.zone === 'inc' ? {color: hoverColor, bold: true} : {})}>›</Text></> : null}

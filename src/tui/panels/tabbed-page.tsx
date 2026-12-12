@@ -12,7 +12,7 @@ import type {StatusbarAppearance} from '../../config/statusbar-preferences.js';
 import {StatusbarEditor} from '../status/statusbar-editor.js';
 import {initialPermissionsUi, permissionsView, reduceClick, reducePermissions, selectedRule, type EditorClick, type PermissionsUi} from './permissions-editor.js';
 
-interface Cell {readonly text: string; readonly color: string; readonly bold?: boolean; readonly bg?: string; readonly hit?: EditorClick}
+interface Cell {readonly text: string; readonly color: string; readonly bold?: boolean; readonly bg?: string; readonly lead?: true; readonly hit?: EditorClick}
 type DisplayRow = readonly Cell[];
 const blankRow: DisplayRow = [];
 /** Word wrap by display cells (long words break hard); continuation rows are the caller's to indent. */
@@ -68,7 +68,7 @@ function hitAt(row: DisplayRow, x: number): EditorClick | undefined {
 function DisplayLine({row, hovered, hoverColor}: {row: DisplayRow; hovered?: EditorClick | undefined; hoverColor?: string}) {
   return <Box height={1} flexShrink={0} overflow="hidden">
     {row.length ? <Text wrap="truncate">{row.map((cell, at) => {
-      const over = hovered !== undefined && cell.hit === hovered && hoverColor !== undefined;
+      const over = hovered !== undefined && cell.hit === hovered && hoverColor !== undefined && cell.lead !== true;
       return <Text key={at} color={over ? hoverColor : cell.color} bold={cell.bold === true || over} {...(cell.bg ? {backgroundColor: cell.bg} : {})}>{cell.text}</Text>;
     })}</Text> : <Text> </Text>}
   </Box>;
@@ -105,7 +105,8 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
   // A click on the mode name steps to the next mode, exactly like Space.
   const modeIds = modeTab?.options.map(option => option.id) ?? [];
   const modeCycle: EditorClick = {kind: 'mode', id: modeIds[(Math.max(0, modeIds.indexOf(shownMode ?? '')) + 1) % Math.max(1, modeIds.length)] ?? ''};
-  const permissionsView_ = tab?.permissions ? permissionsView(tab.permissions, permissionsUi, columns) : undefined;
+  const windowColor = useHoverColor(palette.accent);
+  const permissionsView_ = tab?.permissions ? permissionsView(tab.permissions, permissionsUi, columns, undefined, windowColor) : undefined;
   const lines: DisplayRow[] = permissionsView_ ? [...permissionsView_.rows] : [
     ...(confirm && confirm.tabId === tab?.id ? [[{text: '▲ ' + confirm.prompt, color: palette.warning, bold: true}] as DisplayRow,
       [{text: '  [y] / Enter Confirm', color: palette.muted, hit: {kind: 'confirm', yes: true}}, {text: ' · ', color: palette.muted}, {text: 'any other key Cancel', color: palette.muted, hit: {kind: 'confirm', yes: false}}] as DisplayRow, blankRow] : []),

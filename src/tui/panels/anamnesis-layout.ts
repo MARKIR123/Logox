@@ -14,6 +14,7 @@ import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
 import {clipLine, displayWidth as stringWidth, safeText, wrapCells} from '../terminal/text.js';
 import {CARD_HEIGHT, roundedCard, roundedGroupCard, type GroupCardRow} from './card-frame.js';
 import type {Seg} from './settings-layout.js';
+import {selectionLook} from '../appearance/selection.js';
 
 export const EMPTY_MEMORY_TEXT = 'No records yet. Anamnesis saves them when a prompt cache is about to expire, and you can ask any actor to remember something.';
 export const EMPTY_SKILLS_TEXT = 'No learned skills yet. Anamnesis writes them during cache harvests; hand-written skills live in /skills.';
@@ -637,17 +638,16 @@ export function anamnesisLayout(input: {
       const isSelected = idx === selIndex;
       const region: Region = {y: rowY, x0: padding, x1: padding + columns};
       const isHovered = !confirm && inRegion(pointer, region);
-      const marker = isSelected ? '❯ ' : '  ';
       const labelText = rowItem.label;
       const valueMax = Math.max(0, columns - 2 - stringWidth(labelText) - 2);
       const valueText = valueMax > 0 ? clipLine(rowItem.value, valueMax) : '';
       const gap = Math.max(1, columns - 2 - stringWidth(labelText) - stringWidth(valueText));
-      const labelColor = isSelected ? palette.accent : isHovered ? hoverColor : palette.fg;
+      const look = selectionLook({selected: isSelected, hovered: isHovered && !isSelected, windowColor: hoverColor, rest: {color: palette.fg}});
       const valueColor = rowItem.warning ? palette.warning : palette.muted;
       rows.push([
         {text: ' '.repeat(padding), color: palette.fg},
-        {text: marker, color: palette.accent, bold: isSelected},
-        {text: labelText, color: labelColor, bold: isSelected || isHovered},
+        {text: look.lead, color: look.leadColor, bold: isSelected},
+        {text: labelText, color: look.color, bold: look.bold},
         {text: ' '.repeat(gap), color: palette.fg},
         ...(valueText ? [{text: valueText, color: valueColor}] : []),
         {text: ' '.repeat(padding), color: palette.fg},

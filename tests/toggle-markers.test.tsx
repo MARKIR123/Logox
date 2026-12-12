@@ -1,3 +1,4 @@
+import {ownerColor} from '../src/tui/appearance/actor-style.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {renderToString} from 'ink';
@@ -31,7 +32,7 @@ test('choice style separates keyboard focus from checked state and keeps descrip
   const focused = choiceStyle(true, '#abcdef', palette.fg, palette.muted, false);
   assert.equal(checked.marker, '  [■] '); assert.equal(focused.marker, '❯ [ ] ');
   assert.equal(checked.indent, 6); assert.equal(focused.indent, 6);
-  assert.equal(checked.markerColor, '#ffffff'); assert.equal(focused.markerColor, palette.accent);
+  assert.equal(checked.markerColor, '#ffffff'); assert.equal(focused.markerColor, '#abcdef', 'a focused choice takes the window colour it is given');
   assert.equal(toggleColor(false, false), palette.muted);
   assert.equal(toggleColor(true, false), '#ffffff');
   assert.equal(toggleColor(false, true), palette.accent);
@@ -102,7 +103,8 @@ test('real multi-select renderers distinguish white checks, system focus and gra
     const inline: Interaction = {...request, questions: [{id: 'checks', header: 'Checks', question: 'Choose checks', multiSelect: true, options}]};
     const card = renderToString(<QuestionCard request={inline} draft={draft} focused/>, {columns: 80});
     assert.equal(colorAt(card, 'Alpha'), '#ffffff'); assert.equal(colorAt(card, 'Alpha detail'), '#ffffff');
-    assert.equal(colorAt(card, 'Beta'), palette.accent.toLowerCase()); assert.equal(colorAt(card, 'Beta detail'), palette.accent.toLowerCase());
+    const owner = ownerColor('techne').toLowerCase();
+    assert.equal(colorAt(card, 'Beta'), owner, 'the focused row takes the colour of the actor window'); assert.equal(colorAt(card, 'Beta detail'), owner);
     assert.equal(colorAt(card, 'Gamma'), palette.muted.toLowerCase());
     const preview = renderToString(<QuestionPanel question={{question: 'Choose checks', multiSelect: true, options, defaultSelected: ['Alpha', 'Beta']}}
       position={1} total={1} answered={0} width={80} height={18} onAnswer={() => {}} onCancel={() => {}} onToggleFold={() => {}}/>, {columns: 80});

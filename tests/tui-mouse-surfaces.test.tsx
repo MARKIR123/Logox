@@ -107,7 +107,8 @@ test('picker: hovering a row recolours it in the window colour without moving fo
     assert.match(ui.screen(), /❯ model-0/, 'hover never changes focus');
     const emitted = ui.output.text.slice(before);
     assert.match(emitted, /model-2/, 'the hovered row is redrawn');
-    assert.ok(!ui.output.text.slice(0, before).includes(HOVER_SGR), 'nothing is tinted before the pointer arrives');
+    // The focused row already shows the window colour (selection); the hovered row must not be tinted before the pointer arrives.
+    assert.ok(!/38;2;255;136;0m(\[[0-9;]*m)*model-2/.test(ui.output.text.slice(0, before)), 'the hovered row is not tinted before the pointer arrives');
     assert.ok(emitted.includes(HOVER_SGR), 'the hovered row repaints in the window colour');
   } finally {await ui.close();}
 });
@@ -285,13 +286,16 @@ test('hover uses the window colour on tabs, footer buttons, toggle controls and 
   const tabs: CommandTab[] = [{id: 'one', title: 'One', lines: ['first']}, {id: 'settings', title: 'Settings', lines: [], toggles}];
   const ui = await mount(<TabbedPage title="Cfg" tabs={tabs} initialTab="settings" width={60} height={14} onClose={() => {}}/>, 60, 14);
   try {
-    const painted = async (x: number, y: number) => {const before = ui.output.text.length; await ui.move(x, y); return ui.output.text.slice(before).includes(HOVER_SGR);};
-    assert.equal(await painted(30, 7), false, 'blank cells are not hover targets');
-    assert.equal(await painted(ui.lines()[2]!.indexOf('One') + 1, 2), true, 'inactive tab');
-    assert.equal(await painted(30, 7), false, 'moving away stops the highlight');
+    // The focused row already shows the window colour as its selection, so a repaint may re-emit it: hover is the tint beyond that baseline.
+    const tints = async (x: number, y: number) => {const before = ui.output.text.length; await ui.move(x, y); return ui.output.text.slice(before).split(HOVER_SGR).length - 1;};
+    await tints(29, 7);
+    const baseline = await tints(30, 7);
+    assert.equal(await tints(31, 7), baseline, 'blank cells are not hover targets');
+    assert.ok(await tints(ui.lines()[2]!.indexOf('One') + 1, 2) > baseline, 'inactive tab');
+    assert.equal(await tints(30, 7), baseline, 'moving away stops the highlight');
     const y = panelRows(14).footerY;
-    assert.equal(await painted(ui.lines()[y]!.indexOf('Enter') + 1, y), true, 'footer button');
-    assert.equal(await painted(2 + 56 - 1, 5), true, 'the ‹ › controls of a row');
+    assert.ok(await tints(ui.lines()[y]!.indexOf('Enter') + 1, y) > baseline, 'footer button');
+    assert.ok(await tints(2 + 56 - 1, 5) > baseline, 'the ‹ › controls of a row');
   } finally {await ui.close();}
   const tab: CommandTab = {id: 'permissions', title: 'Permissions', lines: [], permissions: permissions()};
   const page = await mount(<TabbedPage title="Permissions" tabs={[tab]} initialTab="permissions" width={80} height={24} onClose={() => {}}/>, 80, 24);

@@ -2,6 +2,7 @@ import stringWidth from 'string-width';
 import type {ThemeRow} from '../../runtime/command-surface.js';
 import {legibilityReport, type LegibilityPair} from '../../config/theme-legibility.js';
 import {palette} from '../appearance/theme.js';
+import {selectionLook} from '../appearance/selection.js';
 import {faintColor} from '../appearance/colors.js';
 import {clipLine} from '../terminal/text.js';
 import type {Region} from '../terminal/mouse.js';
@@ -88,8 +89,10 @@ export function legibilityRows(width: number): SampleRow[] {
 export function themeLayout(input: {
   themes: readonly ThemeRow[]; current: string; background?: boolean; view: ThemeView; width: number; height: number; y: number;
   saving: boolean; error: string;
+  /** The actor colour of the window showing the page: the selected theme takes it (default: the theme accent). */
+  windowColor?: string | undefined;
 }): ThemeLayout {
-  const {themes, current, background = false, view, width, height, y, saving, error} = input;
+  const {themes, current, background = false, view, width, height, y, saving, error, windowColor} = input;
   const padding = panePadding(width), columns = Math.max(1, width - 2 * padding), frame = panelRows(height), body = frame.bodyHeight;
   const bodyY = y + frame.bodyY;
   const mode: ThemeMode = columns >= themeTiers.wideColumns && body >= themeTiers.wideRows ? 'wide'
@@ -114,12 +117,13 @@ export function themeLayout(input: {
     const index = scroll + offset, theme = themes[index];
     if (!theme) return fitRow([], listWidth);
     const here = index === selected, saved = theme.name === current && !theme.unavailable;
-    const segs: Seg[] = [{text: here ? '❯ ' : '  ', color: palette.accent, bold: here}];
+    const look = selectionLook({selected: here, windowColor, rest: {color: palette.muted}});
+    const segs: Seg[] = [{text: look.lead, color: look.leadColor, bold: here}];
     if (theme.unavailable) {
       segs.push({text: theme.name, color: palette.muted, italic: true}, {text: ' ✗ ', color: palette.error}, {text: theme.unavailable, color: palette.error});
       return fitRow(segs, listWidth);
     }
-    segs.push({text: theme.name, color: here ? palette.accent : palette.muted, bold: here});
+    segs.push({text: theme.name, color: look.color, bold: here});
     if (theme.source === 'user') segs.push({text: ' · user', color: faint});
     const used = segs.reduce((sum, seg) => sum + stringWidth(seg.text), 0);
     if (saved) segs.push({text: ' '.repeat(Math.max(1, listWidth - used - 1)), color: palette.fg}, {text: '✓', color: palette.success, bold: true});

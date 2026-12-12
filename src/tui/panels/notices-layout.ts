@@ -8,6 +8,7 @@ import {clipLine} from '../terminal/text.js';
 import type {Pointer, Region} from '../terminal/mouse.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
 import {noticeRow} from '../status/notice-line.js';
+import {selectionLook} from '../appearance/selection.js';
 import type {Seg} from './settings-layout.js';
 
 export type NoticesCommand =
@@ -65,11 +66,12 @@ export function noticesLayout(input: {notices: readonly PersistentNotice[]; view
       hits.push({region: absolute, command: effect.kind === 'dismiss' ? {kind: 'dismiss', index: line.index}
         : {kind: 'open', index: line.index, ...(region.id.startsWith('part:') ? {part: Number(region.id.slice(5))} : {})}});
     }
-    const marker: Seg = {text: isSelected ? '❯ ' : '  ', color: palette.accent, bold: isSelected};
+    const select = selectionLook({selected: isSelected, windowColor: hoverColor});
+    const marker: Seg = {text: select.lead, color: select.leadColor, bold: isSelected};
     rows.push([{text: ' '.repeat(padding), color: palette.fg}, marker,
       ...plan.segments.map((segment, segIndex): Seg => {
         const promote = isSelected && !hovered && segment.color === palette.fg && segIndex <= 1 && !segment.underline;
-        return {text: segment.text, color: promote ? palette.accent : (segment.color ?? palette.fg), ...(segment.bold || promote ? {bold: true} : {}), ...(segment.italic ? {italic: true} : {}), ...(segment.underline ? {underline: true} : {})};
+        return {text: segment.text, color: promote ? hoverColor : (segment.color ?? palette.fg), ...(segment.bold || promote ? {bold: true} : {}), ...(segment.italic ? {italic: true} : {}), ...(segment.underline ? {underline: true} : {})};
       })]);
     hits.push({region: {y: rowY, x0: 0, x1: width}, command: {kind: 'select', index: line.index}});
   });

@@ -4,6 +4,7 @@ import {useState} from 'react';
 import {Box, Text, useInput} from 'ink';
 import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {palette} from '../appearance/theme.js';
+import {pointerOnRow} from '../appearance/selection.js';
 import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
 import {buildReviewRows} from './review-rows.js';
 import type {QuestionTab} from './tab-bar.js';
@@ -21,8 +22,8 @@ export function ReviewPanel({items, tabs, width, height, y = 0, error, onJump, o
   readonly onCancel: () => void;
 }) {
   const [selected, setSelected] = useState(items.length);
-  const {rows} = buildReviewRows({items, selected, width, height, tabs, ...error ? {error} : {}});
   const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+  const {rows} = buildReviewRows({items, selected, width, height, tabs, windowColor: hoverColor, ...error ? {error} : {}});
   const choose = (index: number) => {if (index >= items.length) onSubmit(); else onJump(index);};
   useInput((input, key) => {
     if (key.eventType === 'release') return;
@@ -41,9 +42,9 @@ export function ReviewPanel({items, tabs, width, height, y = 0, error, onJump, o
   });
   return <Box width={width} flexDirection="column" flexShrink={0}>
     {rows.map((row, index) => {
-      const hovered = row.action !== undefined && pointer !== null && pointer.y === y + index && pointer.x >= 0 && pointer.x < width;
+      const hovered = row.action !== undefined && pointerOnRow(pointer, y + index, width);
       return <Box key={index} width={width} height={1} flexShrink={0}><Text wrap="truncate">{row.segments.map((segment, at) =>
-        <Text key={at} color={hovered ? hoverColor : segment.color} bold={Boolean(segment.bold) || hovered}>{segment.text}</Text>)}</Text></Box>;
+        <Text key={at} color={hovered && !segment.lead ? hoverColor : segment.color} bold={Boolean(segment.bold) || hovered && !segment.lead}>{segment.text}</Text>)}</Text></Box>;
     })}
   </Box>;
 }

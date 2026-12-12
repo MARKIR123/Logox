@@ -4,6 +4,7 @@ import stringWidth from 'string-width';
 import type {CommandToggle} from '../../runtime/command-surface.js';
 import {statusbarLabels, type StatusbarId} from '../../config/statusbar-preferences.js';
 import {palette} from '../appearance/theme.js';
+import {SELECT_BLANK, SELECT_LEAD, selectionLook} from '../appearance/selection.js';
 import {safeText} from '../terminal/text.js';
 import {clipLine} from '../terminal/text.js';
 import {toggleColor, toggleMarker} from '../components/toggle-marker.js';
@@ -47,21 +48,23 @@ export function ToggleList({items, selected, start, count, width, disabled = fal
         const controls = (hasOptions || width >= 18) ? ' ‹ ›' : '';
         const over = !disabled && hover?.index === start + offset ? hover.zone : undefined;
         const rowHover = over !== undefined && !focused;
-        const controlColor = (part: 'dec' | 'inc') => over === part ? hoverColor : focused && !disabled ? palette.accent : palette.muted;
+        const controlColor = (part: 'dec' | 'inc') => over === part ? hoverColor : focused && !disabled ? hoverColor : palette.muted;
+        const look = selectionLook({selected: focused && !disabled, hovered: rowHover, windowColor: hoverColor, rest: {color: palette.muted}});
+        const lead = focused ? <Text color={disabled ? palette.muted : hoverColor}>{SELECT_LEAD}</Text> : <Text>{SELECT_BLANK}</Text>;
         const controlsWidth = stringWidth(controls);
         const label = safeText(toggleLabel(item));
 
         if (item.value !== undefined) {
           // Value option line (e.g. Theme, Cursor)
           const displayText = clipLine(`${label}: ${item.value}`, Math.max(1, width - 4 - controlsWidth));
-          const totalContentWidth = stringWidth((focused ? '❯ ' : '  ') + displayText);
+          const totalContentWidth = stringWidth((focused ? SELECT_LEAD : SELECT_BLANK) + displayText);
           const spacer = ' '.repeat(Math.max(0, width - totalContentWidth - controlsWidth));
 
           return (
             <Box key={item.id} height={1} flexShrink={0}>
               <Text wrap="truncate">
-                {focused ? <Text color={disabled ? palette.muted : palette.accent}>❯ </Text> : <Text>  </Text>}
-                <Text color={disabled ? palette.muted : focused ? palette.accent : rowHover ? hoverColor : palette.muted} bold={focused || rowHover}>
+                {lead}
+                <Text color={disabled ? palette.muted : look.color} bold={focused || rowHover}>
                   {displayText}
                 </Text>
                 <Text>{spacer}</Text>
@@ -74,18 +77,18 @@ export function ToggleList({items, selected, start, count, width, disabled = fal
         // Boolean toggle line
         const displayLabel = clipLine(label, Math.max(1, width - 8 - controlsWidth));
         const checkMark = toggleMarker(item.enabled) + ' ';
-        const stateColor = rowHover ? hoverColor : toggleColor(item.enabled, focused, disabled);
-        const totalContentWidth = stringWidth((focused ? '❯ ' : '  ') + checkMark + displayLabel);
+        const stateColor = toggleColor(item.enabled, focused, disabled, hoverColor);
+        const totalContentWidth = stringWidth((focused ? SELECT_LEAD : SELECT_BLANK) + checkMark + displayLabel);
         const spacer = ' '.repeat(Math.max(0, width - totalContentWidth - controlsWidth));
 
         return (
           <Box key={item.id} height={1} flexShrink={0}>
             <Text wrap="truncate">
-              {focused ? <Text color={disabled ? palette.muted : palette.accent}>❯ </Text> : <Text>  </Text>}
+              {lead}
               <Text color={stateColor}>
                 {checkMark}
               </Text>
-              <Text color={stateColor} bold={focused}>
+              <Text color={rowHover ? hoverColor : stateColor} bold={focused || rowHover}>
                 {displayLabel}
               </Text>
               <Text>{spacer}</Text>

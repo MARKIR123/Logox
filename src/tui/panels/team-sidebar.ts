@@ -31,6 +31,7 @@ import {palette} from '../appearance/theme.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import {fit, formatTook, type FlowTone} from './panel-text.js';
 import {lerpColor} from './hover-fade.js';
+import {SELECT_BLANK, SELECT_LEAD} from '../appearance/selection.js';
 import {CONTENT_X, DOUBLE_CLICK_MS, sideLine, toneColor} from './sidebar-frame.js';
 import {segmenter as graphemes} from '../terminal/text.js';
 import {FEED_MIN, STAGE_FULL_MIN, STRIP_MIN, buildStage, controlsRow, nextSpeed, pulseAt, reserveFor, scrubPosition, stageHeight, stripRow, type ControlsRow, type Reserve, type StageBox, type StageCell,
@@ -45,7 +46,7 @@ export interface TeamCell {
   readonly bold?: boolean;
   /** The post this cell belongs to (the painter recolours it by hover and selection). */
   readonly post?: string;
-  readonly part?: 'glyph' | 'sender' | 'recip' | 'word' | 'time' | 'body';
+  readonly part?: 'lead' | 'glyph' | 'sender' | 'recip' | 'word' | 'time' | 'body';
   /** The member a click on this cell filters by. */
   readonly member?: string;
 }
@@ -91,7 +92,8 @@ const STATUS_TONE: Readonly<Record<TeamStatus, FlowTone>> = {done: 'success', bl
 function leftCells(event: TeamEvent, budget: number, label: Labeler): TeamCell[] {
   const sender = label(event.from);
   const senderMember = event.from === 'automa' ? event.dispatcher : event.from;
-  const lead: TeamCell[] = [{text: ' ', tone: 'fg'},
+  /** The two-cell slot of the `❯` cursor (blank unless the post is selected, see `segmentOf`). */
+  const lead: TeamCell[] = [{text: SELECT_BLANK, tone: 'fg', post: event.id, part: 'lead'},
     {text: sender.symbol, tone: 'owner', owner: event.from, post: event.id, part: 'glyph', ...(senderMember ? {member: senderMember} : {})}, {text: ' ', tone: 'fg'},
     {text: sender.name, tone: 'owner', owner: event.from, post: event.id, part: 'sender', ...(senderMember ? {member: senderMember} : {})}];
   const word = event.kind === 'assign' ? 'assign' : event.status;
@@ -139,7 +141,7 @@ function header(event: TeamEvent, width: number, label: Labeler): {readonly row:
 function body(event: TeamEvent, width: number): TeamRow | undefined {
   if (event.kind === 'waiting') return undefined;
   const text = event.kind === 'workers' && event.items ? event.items.map(item => (item.fork ? '⑂ ' : '◦ ') + fit(item.title, width)).join('   ') : fit(event.text, width);
-  return [{text: '   ', tone: 'fg'}, {text: clip(text, Math.max(1, width - 3)), tone: 'faint', post: event.id, part: 'body'}];
+  return [{text: '    ', tone: 'fg'}, {text: clip(text, Math.max(1, width - 4)), tone: 'faint', post: event.id, part: 'body'}];
 }
 /** `text` cut to at most `width` cells with a closing `…`, spaces kept as they are (unlike `fit`, which collapses them); a wide character is never split. */
 function clip(text: string, width: number): string {
@@ -448,10 +450,11 @@ const planAt = (acts: ActModel, index: number, width: number, label: Labeler): S
 /** `── #13  ⊞ techne → @logox · done ─────────── 08:32`, one body line and a closing rule: the current post under the stage. */
 function eventCard(event: TeamEvent, ordinal: number, width: number, label: Labeler): readonly TeamRow[] {
   const lead: TeamCell[] = [{text: '── ', tone: 'line'}, {text: '#' + ordinal, tone: 'muted'}];
-  const left = leftCells(event, width - TIME_WIDTH - cellWidth(lead) - 3, label);
+  // The card is not a list row: its cursor slot is one plain blank.
+  const left = leftCells(event, width - TIME_WIDTH - cellWidth(lead) - 3, label).map((cell): TeamCell => cell.part === 'lead' ? {text: ' ', tone: 'fg'} : cell);
   const fill = Math.max(2, width - cellWidth(lead) - cellWidth(left) - TIME_WIDTH);
   const first: TeamRow = [...lead, ...left, {text: ' ' + '─'.repeat(fill - 2) + ' ', tone: 'line'}, {text: clock(event.at), tone: 'muted'}];
-  const second: TeamRow = body(event, width) ?? [{text: '   ', tone: 'fg'}, {text: clip(event.text, Math.max(1, width - 3)), tone: 'faint'}];
+  const second: TeamRow = body(event, width) ?? [{text: '    ', tone: 'fg'}, {text: clip(event.text, Math.max(1, width - 4)), tone: 'faint'}];
   return [first, second, [{text: '─'.repeat(Math.max(0, width)), tone: 'line'}]];
 }
 function stageModel(layout: TeamLayout, view: TeamView, geometry: TeamGeometry, label: Labeler): StageModel | undefined {
@@ -543,15 +546,17 @@ export interface TeamPaint {
 function segmentOf(cell: TeamCell, input: TeamPaint, selected: string | undefined): SideSegment {
   const {view} = input;
   let color = cell.tone === 'owner' ? input.ownerColor(cell.owner ?? '') : toneColor(cell.tone, input.windowColor), bold = cell.bold ?? cell.tone === 'hover';
+  let text = cell.text;
   if (cell.post !== undefined) {
     const chosen = cell.post === selected, hovered = cell.post === view.hovered;
-    if (cell.part === 'glyph' && chosen) color = palette.accent;
+    // The selected post carries the `❯` cursor in the window colour.
+    if (cell.part === 'lead' && chosen) {text = SELECT_LEAD; color = input.windowColor ?? palette.accent; bold = true;}
     if ((cell.part === 'glyph' || cell.part === 'sender' || cell.part === 'recip') && (chosen || hovered)) bold = true;
     if (cell.part === 'body' && (chosen || hovered)) color = palette.muted;
     // A hovered member name takes the one hover look: the window colour and bold.
     if (cell.member !== undefined && view.hoveredName === cell.post + '\0' + cell.member) {bold = true; color = input.windowColor ?? palette.accent;}
   }
-  return {text: cell.text, color, ...(bold ? {bold: true} : {})};
+  return {text, color, ...(bold ? {bold: true} : {})};
 }
 /** The panel as `height` lines of segments, each exactly `width` cells wide. */
 export function paintTeam(input: TeamPaint): SideSegment[][] {

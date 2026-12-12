@@ -1,13 +1,14 @@
 /**
  * Reusable rounded-corner card renderer (`╭ ╮ ╰ ╯`) for scrollable card lists in the panels layer.
  * Every card is `CARD_HEIGHT` (5) rows tall and exactly `width` display cells wide. The border means selection only: muted,
- * or `palette.accent` with a `❯` cursor and an accent title when selected (as in the pickers, `panels/picker.tsx`), never a
+ * or the window colour (`hoverColor`) with a `❯` cursor and a title in that colour when selected (as in the pickers, `panels/picker.tsx`), never a
  * background. Unread is told by a bold `NEW!` in the top-right corner in the Anamnesis identity colour (`palette.anamnesis`),
  * never by the border: in most shipped themes that colour is a tint of the accent and would read as selection. Hover keeps
  * the hover colour on the border. Switches are instant (no fade).
  */
 import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
+import {selectionLook} from '../appearance/selection.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {Seg} from './settings-layout.js';
 
@@ -43,7 +44,7 @@ export function roundedCard(input: CardFrameInput): Seg[][] {
   const selected = Boolean(input.selected);
   const hovered = Boolean(input.hovered);
 
-  const borderColor = hovered ? hoverColor : selected ? palette.accent : palette.borderMuted;
+  const borderColor = hovered ? hoverColor : selected ? hoverColor : palette.borderMuted;
   const borderBold = hovered;
 
   // Top border: unread cards carry ` NEW! ` in the top-right corner when there is room.
@@ -69,10 +70,10 @@ export function roundedCard(input: CardFrameInput): Seg[][] {
     rightEdge(),
   ];
 
-  const titleColor = selected ? palette.accent : hovered ? hoverColor : unread ? palette.strong : palette.fg;
-  const markerColor = palette.accent;
+  const titleColor = selected || hovered ? hoverColor : unread ? palette.strong : palette.fg;
+  const select = selectionLook({selected, windowColor: hoverColor});
   const titleRow = innerRow(
-    prefixWidth ? {text: selected ? '❯ ' : '  ', color: markerColor, bold: selected} : null,
+    prefixWidth ? {text: select.lead, color: select.leadColor, bold: selected} : null,
     {text: padCell(input.title, textRoom), color: titleColor, bold: true},
   );
   const descRow = innerRow(
@@ -110,7 +111,7 @@ export function roundedGroupCard(input: {
   const width = Math.max(8, input.width);
   const hoverColor = input.hoverColor ?? palette.accent;
   const hasSelected = input.rows.some(row => row.selected);
-  const borderColor = hasSelected ? palette.accent : palette.borderMuted;
+  const borderColor = hasSelected ? hoverColor : palette.borderMuted;
   const titleText = ' ' + safeText(input.title) + ' ';
   const maxTitle = Math.max(2, width - 4);
   const clippedTitle = clipLine(titleText, maxTitle);
@@ -135,8 +136,8 @@ export function roundedGroupCard(input: {
     const labelText = clipLine(safeText(item.label), labelRoom);
     const gap = Math.max(1, contentRoom - stringWidth(labelText) - valWidth);
 
-    const labelColor = selected ? palette.accent : hovered ? hoverColor : item.interactive ? palette.fg : palette.muted;
-    const valueColor = selected ? palette.accent : hovered
+    const select = selectionLook({selected, hovered, windowColor: hoverColor, rest: {color: item.interactive ? palette.fg : palette.muted}});
+    const valueColor = selected ? hoverColor : hovered
       ? hoverColor
       : item.tone === 'accent' ? palette.accent
         : item.tone === 'warning' ? palette.warning
@@ -146,8 +147,8 @@ export function roundedGroupCard(input: {
     return [
       {text: '│', color: borderColor},
       {text: ' ', color: palette.fg},
-      ...(prefixWidth ? [{text: selected ? '❯ ' : '  ', color: palette.accent, bold: selected}] : []),
-      {text: labelText, color: labelColor, ...(selected || hovered ? {bold: true} : {})},
+      ...(prefixWidth ? [{text: select.lead, color: select.leadColor, bold: selected}] : []),
+      {text: labelText, color: select.color, ...(select.bold ? {bold: true} : {})},
       {text: ' '.repeat(gap), color: palette.fg},
       {text: valText, color: valueColor, ...(selected || hovered || item.tone === 'accent' ? {bold: true} : {})},
       {text: ' ', color: palette.fg},

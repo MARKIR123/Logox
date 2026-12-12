@@ -3,6 +3,7 @@ import wrapAnsi from 'wrap-ansi';
 import type {EnsembleActor, EnsembleData, EnsembleSkill, EnsembleTool} from '../../runtime/ensemble-view.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
+import {SELECT_BLANK, selectionLook} from '../appearance/selection.js';
 import {foldMarkText, FOLD_MARK_COLS} from '../timeline/fold-mark.js';
 import {faintColor, mixHex} from '../appearance/colors.js';
 import {clipLine} from '../terminal/text.js';
@@ -145,7 +146,8 @@ function mainContent(actor: EnsembleActor, columns: number, pad: number, home: s
     // `parts` is a list of wrapped rows of value segments; the first is aligned with the label.
     parts.forEach((value, index) => {
       const active = mark !== undefined && selected === mark;
-      const lead: Seg[] = [{text: index === 0 && hit ? (active ? '❯ ' : '  ') : '  ', color: palette.accent, bold: active}, {text: (index === 0 ? label : '').padEnd(LABEL), color: active ? palette.accent : palette.muted, bold: active}];
+      const look = selectionLook({selected: active, windowColor: actor.color, rest: {color: palette.muted}});
+      const lead: Seg[] = [{text: index === 0 && hit ? look.lead : SELECT_BLANK, color: look.leadColor, bold: active}, {text: (index === 0 ? label : '').padEnd(LABEL), color: look.color, bold: active}];
       if (index === 0 && mark !== undefined) actionable[mark] = lines.length;
       lines.push({segs: [margin, ...lead, ...value], ...(hit ? {hit} : {}), ...(active ? {selected: true} : {}), ...(hit ? {hover: true} : {})});
     });
@@ -172,8 +174,9 @@ function mainContent(actor: EnsembleActor, columns: number, pad: number, home: s
     const text = label + ' · ' + count, room = columns - 2;
     const gap = Math.max(1, room - stringWidth(text) - 1), active = selected === mark;
     actionable[mark] = lines.length;
-    lines.push({segs: [margin, {text: active ? '❯ ' : '  ', color: palette.accent, bold: active}, {text: label, color: active ? palette.accent : palette.fg, bold: active}, {text: ' · ' + count, color: palette.muted},
-      {text: ' '.repeat(gap), color: palette.fg}, {text: '›', color: active ? palette.accent : palette.muted, bold: active}], hit: {kind: 'open', index: mark}, hover: true, ...(active ? {selected: true} : {})});
+    const look = selectionLook({selected: active, windowColor: actor.color});
+    lines.push({segs: [margin, {text: look.lead, color: look.leadColor, bold: active}, {text: label, color: look.color, bold: active}, {text: ' · ' + count, color: palette.muted},
+      {text: ' '.repeat(gap), color: palette.fg}, {text: '›', color: active ? look.color : palette.muted, bold: active}], hit: {kind: 'open', index: mark}, hover: true, ...(active ? {selected: true} : {})});
   };
   link('Tools', actor.tools.length, 1);
   link('Skills', actor.skills.length, 2);
@@ -209,16 +212,17 @@ function treeContent(actor: EnsembleActor, list: List, columns: number, pad: num
   const nameWidth = Math.min(Math.max(...rows.map(row => row.kind === 'leaf' ? stringWidth(indent(row.depth) + row.name) : 0), 8), Math.max(8, Math.floor(columns / 2) - 2));
   rows.forEach((row, index) => {
     const active = index === selected, flags = {hit: {kind: 'open', index} as EnsembleCommand, hover: true, ...(active ? {selected: true} : {})};
-    const lead: Seg = {text: active ? '❯ ' : '  ', color: palette.accent, bold: active};
+    const look = selectionLook({selected: active, windowColor: actor.color, rest: {color: palette.fg}});
+    const lead: Seg = {text: look.lead, color: look.leadColor, bold: active};
     if (row.kind === 'folder') {
-      lines.push({segs: [margin, lead, {text: clipLine(indent(row.depth) + row.label, columns - 2 - FOLD_MARK_COLS), color: active ? palette.accent : palette.fg, bold: active}, {text: ' · ' + row.count, color: palette.muted},
+      lines.push({segs: [margin, lead, {text: clipLine(indent(row.depth) + row.label, columns - 2 - FOLD_MARK_COLS), color: active ? look.color : palette.fg, bold: active}, {text: ' · ' + row.count, color: palette.muted},
         {text: foldMarkText(row.open, false), color: palette.muted, fold: row.open ? 'open' : 'folded'}], ...flags});
       return;
     }
     const {item} = row, name = clipLine(indent(row.depth) + row.name, nameWidth), marks = item.marks;
     const room = columns - 2 - nameWidth - 2, markWidth = marks ? stringWidth(marks) + 2 : 0;
     const detail = room - markWidth >= 6 ? clipLine(item.detail, room - markWidth) : '';
-    lines.push({segs: [margin, lead, {text: name + ' '.repeat(Math.max(0, nameWidth - stringWidth(name))), color: active ? palette.accent : item.dim ? palette.muted : palette.fg, bold: active},
+    lines.push({segs: [margin, lead, {text: name + ' '.repeat(Math.max(0, nameWidth - stringWidth(name))), color: active ? look.color : item.dim ? palette.muted : palette.fg, bold: active},
       ...(detail ? [{text: '  ' + detail + ' '.repeat(Math.max(0, room - markWidth - stringWidth(detail))), color: item.dim ? faint : palette.muted}] : []),
       ...(marks && (detail || room >= markWidth) ? [{text: '  ' + marks, color: faint}] : [])], ...flags});
   });

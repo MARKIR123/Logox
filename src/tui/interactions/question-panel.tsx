@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import {Box, Text, useCursor, useInput, usePaste} from 'ink';
 import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
+import {pointerOnRow} from '../appearance/selection.js';
 import {safeText, clipLine, wrapCells} from '../terminal/text.js';
 import {useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {toggleColor, toggleMarker} from '../components/toggle-marker.js';
@@ -49,7 +50,8 @@ export interface QuestionPanelProps {
   readonly tabs?: readonly QuestionTab[] | undefined;
   readonly onJump?: ((index: number) => void) | undefined;
 }
-interface Segment {text: string; color: string; bold?: boolean}
+/** `lead`: the cursor and checkbox lead of a selectable row; hover lights the label after it, never this part. */
+interface Segment {text: string; color: string; bold?: boolean; lead?: boolean}
 export interface QuestionRow {segments: readonly Segment[]; action?: 'fold' | 'input' | 'submit' | number;
   /** Clickable column ranges on this row (the tab bar): each jumps to a question, or to Submit. */
   targets?: readonly RowTarget[]}
@@ -70,6 +72,8 @@ export interface QuestionRowsInput {
   readonly canNavigate?: boolean;
   readonly foldAction?: boolean;
   readonly hint?: string;
+  /** The actor colour of the window showing the panel: the selected option takes it (default: the theme accent). */
+  readonly windowColor?: string | undefined;
   /** One tab per question of a multi-question form; the tab bar replaces the title line when there are two or more. */
   readonly tabs?: readonly QuestionTab[] | undefined;
 }
@@ -83,6 +87,10 @@ const badgeColors = {success: () => palette.success, warning: () => palette.warn
  * The first row of an option with a badge: the name on the left (clipped before the badge ever is), the badge flush right.
  * On a narrow row the origin part of the badge goes first, then the badge itself is clipped.
  */
+/** An option row: the lead (cursor and checkbox, not lit by hover) and the label. */
+function optionRow(lead: string, text: string, color: string, action: number): QuestionRow {
+  return {segments: [{text: lead, color, lead: true}, {text, color}], action};
+}
 function badgedRow(option: PanelOption, marker: string, color: string, width: number, action: number): QuestionRow {
   let badge: Segment[] = option.badge!.map(part => ({text: safeText(part.text), color: badgeColors[part.tone]()}));
   const measure = (parts: readonly Segment[]) => parts.reduce((sum, part) => sum + stringWidth(part.text), 0);
@@ -94,7 +102,7 @@ function badgedRow(option: PanelOption, marker: string, color: string, width: nu
   }
   const nameWidth = Math.max(1, width - stringWidth(marker) - measure(badge) - 1);
   const name = clipLine(option.label, nameWidth);
-  return {segments: [{text: marker + name + ' '.repeat(Math.max(0, nameWidth - stringWidth(name))) + ' ', color}, ...badge], action};
+  return {segments: [{text: marker, color, lead: true}, {text: name + ' '.repeat(Math.max(0, nameWidth - stringWidth(name))) + ' ', color}, ...badge], action};
 }
 /** Content sections are budgeted before rendering; this function owns no mutable interaction state. */
 export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[]; caret?: {x: number; y: number}; bodyMaxOffset: number} {
@@ -119,12 +127,12 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   const body = [question.question, question.detail, question.link].filter((value): value is string => !!value).flatMap(value => wrapCells(value, Math.max(1, width - 2)));
   const optionRows = options.map((option, index) => {
     const active = focus === index;
-    const color = toggleColor(checked.includes(index), active);
+    const color = toggleColor(checked.includes(index), active, false, input.windowColor);
     const marker = `${active ? '❯' : ' '} ${toggleMarker(checked.includes(index))} `;
     return {
       label: option.badge?.length ? [badgedRow(option, marker, color, width, index)]
-        : wrapCells(option.label, Math.max(1, width - 6)).map((line, at) => row(clipLine((at ? '      ' : marker) + line, width), color, index)),
-      detail: option.description ? wrapCells(option.description, Math.max(1, width - 6)).map(line => row(clipLine('      ' + line, width), color, index)) : [],
+        : wrapCells(option.label, Math.max(1, width - 6)).map((line, at) => optionRow(at ? '      ' : marker, clipLine(line, Math.max(1, width - 6)), color, index)),
+      detail: option.description ? wrapCells(option.description, Math.max(1, width - 6)).map(line => optionRow('      ', clipLine(line, Math.max(1, width - 6)), color, index)) : [],
     };
   });
   const hint = input.error || input.hint || `${question.multiSelect ? 'Space Toggle · ' : ''}Enter Submit${input.canNavigate ? ' · ←/→ Question' : ''} · Ctrl+K Fold · Esc ${question.escLabel ?? 'Cancel'}`;
@@ -141,7 +149,7 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   let first = 0;
   while (first < cursor && stringWidth(displayParts.slice(first, cursor).join('')) >= textBudget && textBudget > 0) first++;
   const text = clipLine(displayParts.slice(first).join(''), textBudget);
-  const inputRow = row(prefix + text, focus === options.length ? palette.accent : palette.fg, 'input');
+  const inputRow = row(prefix + text, focus === options.length ? input.windowColor ?? palette.accent : palette.fg, 'input');
   const targetOption = Math.max(0, Math.min(options.length - 1, focus < options.length ? focus : checked[0] ?? 0));
 
   // Roomy surfaces retain the section rhythm before spending rows on secondary text.
@@ -287,10 +295,10 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
     if (text && !key.ctrl && !key.meta && !/\[<\d+;/.test(text)) type(text);
   });
   const state = identity.current.question === question && identity.current.position === position ? local : initialAnswer(question, initialDraft);
+  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
   const layout = buildQuestionRows({question, position, total, width, height, y, tabs, focus: state.focus, checked: state.checked,
     text: state.draft.text, cursor: state.draft.cursor, attached: !question.multiSelect && state.focus < options.length && state.draft.text ? options[state.focus]?.label ?? null : null,
-    error: state.error, bodyOffset: state.bodyOffset, canNavigate: !!onBack || !!onForward});
-  const pointer = usePointer(), hoverColor = useHoverColor(palette.accent);
+    error: state.error, bodyOffset: state.bodyOffset, canNavigate: !!onBack || !!onForward, windowColor: hoverColor});
   useMouse(event => {
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + (collapsed ? 1 : layout.rows.length)) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
@@ -309,10 +317,10 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   if (collapsed) return <Text color={palette.muted} wrap="truncate">{clipLine('Waiting for your answer · Ctrl+K Expand', Math.max(1, width))}</Text>;
   return <Box flexDirection="column" width={Math.max(1, width)}>
     {layout.rows.map((line, index) => {
-      const hovered = line.action !== undefined && pointer !== null && pointer.y === y + index && pointer.x >= 0 && pointer.x < width;
+      const hovered = line.action !== undefined && pointerOnRow(pointer, y + index, width);
       return <Box key={index} height={1} flexShrink={0} width={Math.max(1, width)}>
       <Text wrap="truncate">{line.segments.some(segment => segment.text.length > 0)
-        ? line.segments.map((segment, at) => <Text key={at} color={hovered ? hoverColor : segment.color} bold={!!segment.bold || hovered}>{segment.text}</Text>)
+        ? line.segments.map((segment, at) => <Text key={at} color={hovered && !segment.lead ? hoverColor : segment.color} bold={!!segment.bold || hovered && !segment.lead}>{segment.text}</Text>)
         : ' '}</Text>
     </Box>;})}
     {layout.caret && <AnswerCaret position={layout.caret}/>}

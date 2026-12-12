@@ -211,10 +211,10 @@ export function initialTabMenu(tabs: SidebarTabsState): TabMenuState {
   return {selected: Math.max(0, active)};
 }
 /**
- * Builds the `+` popup anchored under `addX0` in content coordinates: every sidebar tab with its icon and name, `✓` on open ones, and `❯ ` + accent on the
+ * Builds the `+` popup anchored under `addX0` in content coordinates: every sidebar tab with its icon and name, `✓` on open ones, and `❯ ` + `windowColor` on the
  * selected row (never a background). Clamped horizontally inside `content`, drops its frame when `bodyRows` is too short for `SIDEBAR_TABS.length + 2`.
  */
-export function buildTabMenu(tabs: SidebarTabsState, menu: TabMenuState, content: number, bodyRows: number, addX0: number): TabMenuBox | null {
+export function buildTabMenu(tabs: SidebarTabsState, menu: TabMenuState, content: number, bodyRows: number, addX0: number, windowColor: string = palette.accent): TabMenuBox | null {
   if (bodyRows < 1 || content < 10) return null;
   const maxName = Math.max(...SIDEBAR_TABS.map(tab => stringWidth(tab.title)));
   const framed = bodyRows >= SIDEBAR_TABS.length + 2;
@@ -237,9 +237,9 @@ export function buildTabMenu(tabs: SidebarTabsState, menu: TabMenuState, content
     const line: SideSegment[] = [];
     if (framed) line.push({text: '│', color: palette.line});
     line.push({text: ' ', color: palette.fg});
-    line.push(selected ? {text: '❯ ', color: palette.accent, bold: true} : {text: '  ', color: palette.fg});
-    line.push({text: tab.icon + ' ', color: selected || hovered ? palette.accent : palette.muted, ...(selected ? {bold: true} : {})});
-    line.push({text: label, color: selected ? palette.accent : hovered ? palette.strong : palette.fg, ...(selected || hovered ? {bold: true} : {})});
+    line.push(selected ? {text: '❯ ', color: windowColor, bold: true} : {text: '  ', color: palette.fg});
+    line.push({text: tab.icon + ' ', color: selected || hovered ? windowColor : palette.muted, ...(selected ? {bold: true} : {})});
+    line.push({text: label, color: selected ? windowColor : hovered ? palette.strong : palette.fg, ...(selected || hovered ? {bold: true} : {})});
     line.push({text: ' '.repeat(fill), color: palette.fg});
     line.push({text: isOpen ? '✓' : ' ', color: isOpen ? palette.success : palette.fg, ...(selected && isOpen ? {bold: true} : {})});
     line.push({text: ' ', color: palette.fg});

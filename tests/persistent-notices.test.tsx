@@ -384,7 +384,7 @@ test('/settings mounted: moving the pointer onto a row changes the description, 
   } finally {await act(async () => {instance?.unmount();}); await instance?.waitUntilExit(); input.destroy(); output.destroy(); await f.close();}
 });
 
-test('/notices selected row uses ❯ cursor and accent colour with no background', () => {
+test('/notices selected row uses ❯ cursor and the window colour with no background', () => {
   const notices: PersistentNotice[] = [
     {id: 'n1', kind: 'read', sessionId: 's1', at: 1000, tone: 'info', parts: [{text: 'Harvested 14:20'}, {text: '1 memory', action: {kind: 'open-page', title: 'M', text: 'x'}}]},
   ];
@@ -392,6 +392,6 @@ test('/notices selected row uses ❯ cursor and accent colour with no background
   const selectedRow = plan.rows.find(row => row.some(seg => seg.text === '❯ '))!;
   assert.ok(selectedRow, 'selected notice row carries ❯');
   assert.ok(selectedRow.every(seg => !seg.bg), 'selected notice row has no background');
-  assert.ok(selectedRow.some(seg => seg.text === '❯ ' && seg.color === palette.accent && seg.bold === true));
-  assert.ok(selectedRow.some(seg => seg.text === 'Harvested 14:20' && seg.color === palette.accent && seg.bold === true));
+  assert.ok(selectedRow.some(seg => seg.text === '❯ ' && seg.color === '#ff8800' && seg.bold === true), 'the cursor takes the window colour');
+  assert.ok(selectedRow.some(seg => seg.text === 'Harvested 14:20' && seg.color === '#ff8800' && seg.bold === true));
 });

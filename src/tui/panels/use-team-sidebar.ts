@@ -602,7 +602,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       }
       if (tabMenu !== undefined) {
         const addX0 = header.regions.find(region => region.target.kind === 'add')?.x0 ?? 0;
-        const box = buildTabMenu(tabs, tabMenu, content, bodyRows, addX0);
+        const box = buildTabMenu(tabs, tabMenu, content, bodyRows, addX0, windowColor);
         if (box) body = overlayTabMenu(body, box, panelWidth, CONTENT_X);
       }
       return [...head, ...body];

@@ -115,7 +115,7 @@ test('standalone preview keeps composer visible on five-row and short terminals'
 class TerminalInput extends PassThrough {
   isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}
 }
-test('slash menu keeps system colors when switching between differently colored Actor windows', async () => {
+test('slash menu selection takes the colour of the window it is shown in when switching between differently colored Actor windows', async () => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
   const previous = {...palette}, level = chalk.level;
   const input = new TerminalInput(), output = new TerminalScreen(), store = new RuntimeStore();
@@ -135,10 +135,10 @@ test('slash menu keeps system colors when switching between differently colored 
     output.text = '';
     await press('/mo');
     assert.equal(colorOf(output.text, '/model'), palette.accent, 'Director window uses the system accent');
-    await press('\x07'); // Ctrl+G changes the Actor window, not the system theme.
+    await press('\x07'); // Ctrl+G changes the Actor window; the system theme accent is untouched.
     output.text = '';
     await press('/mo');
-    assert.equal(colorOf(output.text, '/model'), palette.accent, 'Builder window uses exactly the same accent');
+    assert.equal(colorOf(output.text, '/model'), '#00ff00', 'Builder window uses the Builder colour, the same source hover uses');
     assert.ok(output.lines.some(row => row.includes('❯ /model')));
     assert.equal(palette.accent, '#123abc');
   } finally {

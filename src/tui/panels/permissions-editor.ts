@@ -2,10 +2,11 @@ import stringWidth from 'string-width';
 import type {PermissionRuleItem, PermissionsPageData} from '../../runtime/command-surface.js';
 import {ageLabel, validateRuleInput} from '../../permissions/rule-input.js';
 import {palette} from '../appearance/theme.js';
+import {SELECT_BLANK, SELECT_LEAD, selectionLook} from '../appearance/selection.js';
 import {safeText, clipLine} from '../terminal/text.js';
 
 /** One styled cell of a page row; the page draws rows and never interprets them. */
-export interface EditorCell {readonly text: string; readonly color: string; readonly bold?: boolean; readonly bg?: string; /** What a click does; cells sharing one object hover together. */ readonly hit?: EditorClick}
+export interface EditorCell {readonly text: string; readonly color: string; readonly bold?: boolean; readonly bg?: string; /** The `❯` cursor slot of a selectable row: hover never lights it. */ readonly lead?: true; /** What a click does; cells sharing one object hover together. */ readonly hit?: EditorClick}
 /** Pointer intents of the page. Hit regions are derived from the rendered cells, never from separate geometry. */
 export type EditorClick =
   | {readonly kind: 'mode'; readonly id: string}
@@ -127,12 +128,18 @@ const faint = () => palette.muted;
 export interface EditorView {readonly rows: readonly EditorRow[]; /** Row index that must stay visible. */ readonly focusRow: number; readonly footer: string}
 
 /** Mock section 3: mode selector, a rules list grouped by scope, and this run's approval statistics. */
-export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, columns: number, now = Date.now()): EditorView {
+/** `windowColor`: the actor colour of the window showing the page; the selected mode, rule and field take it with the `❯` cursor. */
+export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, columns: number, now = Date.now(), windowColor?: string): EditorView {
+  const selectedColor = selectionLook({selected: true, windowColor}).color;
   const rows: EditorRow[] = [];
   const shown = ui.draftMode ?? data.mode.current, dirty = ui.draftMode !== undefined && ui.draftMode !== data.mode.current;
   rows.push([{text: 'Mode  ', color: palette.panelLabel}, ...data.mode.options.flatMap((option, index): EditorCell[] => [
     ...(index ? [{text: '   ', color: palette.fg}] : []),
-    option.id === shown ? {text: ' ' + option.id + ' ', color: palette.selectionFg, bold: true, bg: palette.selectionBg, hit: {kind: 'mode', id: option.id}} : {text: ' ' + option.id + ' ', color: palette.muted, hit: {kind: 'mode', id: option.id}},
+    ...(() => {
+      const hit: EditorClick = {kind: 'mode', id: option.id};
+      return option.id === shown ? [{text: SELECT_LEAD, color: selectedColor, bold: true, lead: true as const, hit}, {text: option.id, color: selectedColor, bold: true, hit}]
+        : [{text: SELECT_BLANK, color: palette.muted, lead: true as const, hit}, {text: option.id, color: palette.muted, hit}];
+    })(),
   ]), ...(dirty ? [{text: '  unsaved', color: palette.warning, bold: true, hit: {kind: 'save-mode'} as const}] : [])]);
   const consequence = data.mode.options.find(option => option.id === shown)?.description ?? '';
   rows.push([{text: '      ' + clipLine(consequence, Math.max(1, columns - 6)), color: palette.muted}]);
@@ -153,7 +160,7 @@ export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, co
       if (active) focusRow = rows.length;
       const hit: EditorClick = {kind: 'rule', index: at};
       rows.push([
-        {text: active ? '  ❯ ' : '    ', color: active ? palette.accent : palette.muted, hit},
+        {text: '  ' + (active ? SELECT_LEAD : SELECT_BLANK), color: active ? selectedColor : palette.muted, lead: true, ...(active ? {bold: true} : {}), hit},
         {text: rule.decision.padEnd(5), color: decisionColor(rule.decision), bold: true, hit},
         {text: rule.tool + '  ', color: palette.fg, bold: active, hit},
         {text: clipLine(pattern, room), color: active ? palette.fg : palette.muted, hit},
@@ -173,7 +180,7 @@ export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, co
     const field = (at: number, label: string, value: string, choice: boolean): EditorRow => {
       const focus: EditorClick = {kind: 'field', field: at}, color = at === 0 ? decisionColor(DECISIONS[form.decision]!) : palette.fg;
       return [
-        {text: form.field === at ? '  ❯ ' : '    ', color: form.field === at ? palette.accent : palette.muted, hit: focus},
+        {text: '  ' + (form.field === at ? SELECT_LEAD : SELECT_BLANK), color: form.field === at ? selectedColor : palette.muted, lead: true, ...(form.field === at ? {bold: true} : {}), hit: focus},
         {text: label.padEnd(9), color: palette.panelLabel, hit: focus},
         ...(choice ? [{text: '‹ ', color, bold: true, hit: {kind: 'field', field: at, delta: -1} as const}, {text: value, color, bold: true, hit: {kind: 'field', field: at, delta: 1} as const},
           {text: ' ›', color, bold: true, hit: {kind: 'field', field: at, delta: 1} as const}]

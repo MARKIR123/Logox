@@ -33,16 +33,16 @@ test('a post is two rows: the sender, the recipients and the kind or status, the
   const lines = plain(paint(layoutAt(56), 56, 24));
   const header = lines.indexOf(lines.find(line => line.includes('◈ logox → @kalon @techne · assign'))!);
   assert.ok(header > 0);
-  assert.match(lines[header]!, new RegExp('^│  ◈ logox → @kalon @techne · assign +' + hhmm(STREAM[0]!.at) + ' *$'.replace('$', '$')));
-  assert.match(lines[header + 1]!, /^│    绘制海岸鹈鹕骑车 SVG ／ 构建单文件骑行动画 *$/);
-  assert.match(lines[header + 2]!, /^│  ⊞ techne → @kalon +\d\d:\d\d *$/);
-  assert.match(lines[header + 3]!, /^│    接口改名为 buildStreetProps\(\)，/);
-  assert.match(lines[header + 4]!, /^│  ✧ kalon ⇢ 3 workers +\d\d:\d\d *$/);
-  assert.match(lines[header + 5]!, /^│    ◦ 搜索参考图   ◦ 提取色板   ⑂ 构图草稿 *$/, 'a worker is ◦, a fork ⑂');
-  assert.match(lines[header + 6]!, /^│  ◦ worker → @kalon · done +\d\d:\d\d *$/);
-  assert.match(lines[header + 8]!, /^│  ◎ aletheia ┄ waiting on techne +\d\d:\d\d *$/);
-  assert.match(lines[header + 9]!, /^│  ⊞ techne → @logox · done +\d\d:\d\d *$/, 'the next post follows at once: a wait has no body row');
-  assert.match(lines.find(line => line.includes('you →'))!, /^│  ✓ you → @kalon +\d\d:\d\d *$/);
+  assert.match(lines[header]!, new RegExp('^│   ◈ logox → @kalon @techne · assign +' + hhmm(STREAM[0]!.at) + ' *$'.replace('$', '$')));
+  assert.match(lines[header + 1]!, /^│     绘制海岸鹈鹕骑车 SVG ／ 构建单文件骑行动画 *$/);
+  assert.match(lines[header + 2]!, /^│   ⊞ techne → @kalon +\d\d:\d\d *$/);
+  assert.match(lines[header + 3]!, /^│     接口改名为 buildStreetProps\(\)，/);
+  assert.match(lines[header + 4]!, /^│   ✧ kalon ⇢ 3 workers +\d\d:\d\d *$/);
+  assert.match(lines[header + 5]!, /^│     ◦ 搜索参考图   ◦ 提取色板   ⑂ 构图草稿 *$/, 'a worker is ◦, a fork ⑂');
+  assert.match(lines[header + 6]!, /^│   ◦ worker → @kalon · done +\d\d:\d\d *$/);
+  assert.match(lines[header + 8]!, /^│   ◎ aletheia ┄ waiting on techne +\d\d:\d\d *$/);
+  assert.match(lines[header + 9]!, /^│   ⊞ techne → @logox · done +\d\d:\d\d *$/, 'the next post follows at once: a wait has no body row');
+  assert.match(lines.find(line => line.includes('you →'))!, /^│ [❯ ] ✓ you → @kalon +\d\d:\d\d *$/);
 });
 
 test('every line is exactly the panel width and the time sits flush right, at 36, 56 and 80 columns', () => {
@@ -67,11 +67,11 @@ test('long text is clipped with … at every width, wide characters are never sp
     assert.ok(!body.includes('\uFFFD'));
   }
   const narrow = plain(paint(layoutAt(36), 36, 24));
-  assert.ok(narrow.some(line => /^│  ◈ logox → @kalon \+1 +\d\d:\d\d/.test(line) || /^│  ◈ logox → @kalon @techne +\d\d:\d\d/.test(line)), narrow.join('\n'));
+  assert.ok(narrow.some(line => /^│   ◈ logox → @kalon \+1 +\d\d:\d\d/.test(line) || /^│   ◈ logox → @kalon @techne +\d\d:\d\d/.test(line)), narrow.join('\n'));
   assert.ok(narrow.every(line => !/@kalon @techne · assign/.test(line)), 'the word goes before a recipient is lost');
   const tiny = plain(paint(layoutAt(36, [{...STREAM[0]!, text: 'x', to: ['kalon', 'techne', 'aletheia', 'logox', 'user']}]), 36, 12));
   assert.ok(tiny.every(line => stringWidth(line) === 36));
-  assert.match(tiny[2]!, /^│  ◈ logox → /);
+  assert.match(tiny[2]!, /^│ [❯ ] ◈ logox → /);
 });
 
 test('no sidebar cell carries a background, and the panel is drawn with palette colours only', () => {
@@ -82,14 +82,18 @@ test('no sidebar cell carries a background, and the panel is drawn with palette 
   }
 });
 
-test('selection draws the accent marker and a bold header; hover and a hovered name are recoloured at paint time, the layout is untouched', () => {
+test('selection draws a ❯ cursor in the window colour and a bold header; hover and a hovered name are recoloured at paint time, the layout is untouched', () => {
   const layout = layoutAt(56);
   const colorOf = (lines: ReturnType<typeof paintTeam>, text: string) => lines.flat().find(segment => segment.text.includes(text));
   const live = paint(layout, 56, 24);
-  assert.equal(colorOf(live, '✓')?.color, palette.accent, 'the newest post is selected while live: its marker is accent');
+  assert.equal(colorOf(live, '❯')?.color, palette.accent, 'the newest post is selected while live: its cursor takes the window colour (the theme accent by default)');
+  assert.equal(live.flat().filter(segment => segment.text === '❯ ').length, 1, 'one selected post, one cursor; the other posts keep a blank slot');
   const chosen = paint(layout, 56, 24, {...emptyTeamView, live: false, selected: 'e1'});
-  assert.equal(colorOf(chosen, '⊞')?.color, palette.accent);
-  assert.equal(colorOf(chosen, '✓')?.color !== palette.accent, true);
+  const actorWindow = paint(layout, 56, 24, {...emptyTeamView, live: false, selected: 'e1'}, {windowColor: '#abcdef'});
+  assert.equal(colorOf(actorWindow, '❯')?.color, '#abcdef', 'in an actor window the cursor is that actor colour');
+  assert.equal(colorOf(chosen, '❯')?.bold, true);
+  assert.notEqual(colorOf(chosen, '⊞')?.color, palette.accent, 'the sender glyph keeps the owner colour');
+  assert.equal(chosen.flat().filter(segment => segment.text === '❯ ').length, 1);
   assert.equal(chosen.flat().find(segment => segment.text === 'techne')?.bold, true);
   assert.equal(live.flat().find(segment => segment.text === 'techne')?.bold ?? false, false, 'an unselected header is not bold');
   const hovered = paint(layout, 56, 24, {...emptyTeamView, hovered: 'e0', hoveredName: 'e0\0kalon'});

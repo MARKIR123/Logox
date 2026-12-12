@@ -5,7 +5,7 @@ export function toggleMarker(checked: boolean): string {
   return checked ? '[■]' : '[ ]';
 }
 
-/** Focus wins; committed checks stay white rather than looking focused. */
-export function toggleColor(checked: boolean, focused: boolean, disabled = false): string {
-  return disabled ? palette.muted : focused ? palette.accent : checked ? palette.checkedFg : palette.muted;
+/** Focus wins (in `windowColor`, the actor colour of the window showing the control); committed checks stay white rather than looking focused. */
+export function toggleColor(checked: boolean, focused: boolean, disabled = false, windowColor?: string): string {
+  return disabled ? palette.muted : focused ? windowColor ?? palette.accent : checked ? palette.checkedFg : palette.muted;
 }

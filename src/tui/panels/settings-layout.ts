@@ -2,6 +2,7 @@ import wrapAnsi from 'wrap-ansi';
 import type {SettingsItem, SettingsPageLink} from '../../runtime/command-surface.js';
 import {palette} from '../appearance/theme.js';
 import {faintColor} from '../appearance/colors.js';
+import {pointerOnRow, selectionLook} from '../appearance/selection.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
@@ -181,10 +182,10 @@ export function settingsLayout(input: {
       return;
     }
     const index = line.index, current = entries[index]!, isSelected = index === selected;
-    if (pointer !== null && !muted && pointer.y === rowY && pointer.x >= 0 && pointer.x < width) hoverEntry = current;
-    const rowHover = !isSelected && pointer !== null && pointer.y === rowY && pointer.x >= 0 && pointer.x < width;
-    const labelColor = isSelected ? palette.accent : rowHover ? hoverColor : palette.muted;
-    const marker: Seg = {text: isSelected ? '❯ ' : '  ', color: palette.accent, bold: isSelected};
+    if (!muted && pointerOnRow(pointer, rowY, width)) hoverEntry = current;
+    const rowHover = !isSelected && pointerOnRow(pointer, rowY, width);
+    const look = selectionLook({selected: isSelected, hovered: rowHover, windowColor: hoverColor, rest: {color: palette.muted}});
+    const marker: Seg = {text: look.lead, color: look.leadColor, bold: isSelected};
     // Value block on the right.
     const value = entryValue(current, view.drafts);
     const segs: Seg[] = [];
@@ -235,7 +236,7 @@ export function settingsLayout(input: {
     const labelRoom = Math.max(1, columns - 2 - valueWidth - 2);
     const label = clipLine(current.label, labelRoom);
     const gap = Math.max(1, columns - 2 - stringWidth(label) - valueWidth);
-    rows.push([pad(' '.repeat(padding)), marker, {text: label, color: labelColor, bold: isSelected || rowHover}, pad(' '.repeat(gap)), ...segs,
+    rows.push([pad(' '.repeat(padding)), marker, {text: label, color: look.color, bold: look.bold}, pad(' '.repeat(gap)), ...segs,
       pad(' '.repeat(padding))]);
     rowWide.push({region: regionFor(0, width), command: current.kind === 'page' ? {kind: 'open', index} : {kind: 'select', index}});
   });

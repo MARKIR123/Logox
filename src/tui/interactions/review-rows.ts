@@ -2,6 +2,7 @@
 // Pure layout over `ReviewItem`s; the actions are the question index (reopen it) and `'submit'`.
 import stringWidth from 'string-width';
 import {palette} from '../appearance/theme.js';
+import {selectionLook} from '../appearance/selection.js';
 import {clipLine, safeText} from '../terminal/text.js';
 import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
 import type {QuestionRow} from './question-panel.js';
@@ -9,10 +10,12 @@ import {tabHeaderRows, type QuestionTab} from './tab-bar.js';
 
 export const REVIEW_HINT = 'Enter Submit · ↑↓ Select · ← or click a line to change an answer';
 
-export function buildReviewRows({items, selected, width, height, error, tabs}: {
+export function buildReviewRows({items, selected, width, height, error, tabs, windowColor}: {
   readonly items: readonly ReviewItem[]; readonly selected: number; readonly width: number; readonly height: number; readonly error?: string;
   /** With tabs the page opens with the tab bar (Submit current) instead of its title line. */
   readonly tabs?: readonly QuestionTab[] | undefined;
+  /** The actor colour of the window showing the page: the selected row takes it (default: the theme accent). */
+  readonly windowColor?: string | undefined;
 }): {rows: QuestionRow[]; shown: number} {
   width = Math.max(1, Math.floor(width)); height = Math.max(1, Math.floor(height));
   const title = ` Review · ${items.length} questions `;
@@ -23,19 +26,22 @@ export function buildReviewRows({items, selected, width, height, error, tabs}: {
   const visible = items.slice(start, start + room);
   for (const [at, item] of visible.entries()) {
     const index = start + at, active = selected === index;
-    const marker = (active ? '❯ ' : '  ') + (index + 1) + '. ';
+    const select = selectionLook({selected: active, windowColor, rest: {color: palette.muted}});
+    const marker = select.lead + (index + 1) + '. ';
     const left = safeText(item.header + (item.question ? ' · ' + item.question.replace(/\s+/g, ' ') : ''));
     const leftWidth = Math.max(6, Math.floor((width - stringWidth(marker)) * 0.55));
     const label = clipLine(left, leftWidth), pad = ' '.repeat(Math.max(1, leftWidth - stringWidth(label) + 1));
     const answerRoom = Math.max(1, width - stringWidth(marker) - stringWidth(label) - pad.length - 2);
     rows.push({segments: [
-      {text: marker + label + pad, color: active ? palette.accent : palette.muted, ...active ? {bold: true} : {}},
+      {text: select.lead, color: select.leadColor ?? palette.muted, lead: true, ...active ? {bold: true} : {}},
+      {text: (index + 1) + '. ' + label + pad, color: select.color ?? palette.muted, ...select.bold ? {bold: true} : {}},
       {text: '→ ', color: palette.muted},
       {text: clipLine(safeText(item.answer ?? 'unanswered'), answerRoom), color: item.answer ? palette.fg : palette.warning, bold: true},
     ], action: index});
   }
   const active = selected >= items.length;
-  rows.push({segments: [{text: (active ? '❯ ' : '  ') + 'Submit', color: active ? palette.accent : palette.fg, bold: true}], action: 'submit'});
+  const submit = selectionLook({selected: active, windowColor, rest: {color: palette.fg, bold: true}});
+  rows.push({segments: [{text: submit.lead, color: submit.leadColor ?? palette.fg, lead: true, bold: true}, {text: 'Submit', color: submit.color ?? palette.fg, bold: true}], action: 'submit'});
   if (height >= 4) rows.push({segments: [{text: clipLine(error || REVIEW_HINT, width), color: error ? palette.error : palette.muted}]});
   rows.push({segments: [{text: '─'.repeat(width), color: palette.line}]});
   return {rows: rows.slice(0, height), shown: visible.length};

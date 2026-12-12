@@ -156,7 +156,7 @@ test('every Pages row opens its sub-page and Esc returns to the settings', async
   try {
     await f.open();
     const expectations: [string, RegExp][] = [
-      ['Status bar', /Style:/], ['Permissions', /Mode +default +auto +creative/], ['Models & pricing', /No providers configured|anthropic|\(\d+\)|Source/], ['Shortcuts', /Composer/],
+      ['Status bar', /Style:/], ['Permissions', /Mode +❯ default +auto +creative/], ['Models & pricing', /No providers configured|anthropic|\(\d+\)|Source/], ['Shortcuts', /Composer/],
     ];
     for (const [index, [label, pattern]] of expectations.entries()) {
       await openPage(f, index);
@@ -177,7 +177,7 @@ test('the permissions sub-page edits the same mode as /permissions and returns a
   try {
     await f.open();
     await openPage(f, 1);
-    assert.match(f.text(), /Mode +default +auto +creative/);
+    assert.match(f.text(), /Mode +❯ default +auto +creative/);
     await f.key('\x1b[C'); assert.match(f.text(), /unsaved/); await f.key('\r');
     await waitFor(async () => f.app.permissions.mode, mode => mode === 'auto', {label: 'mode saved'}); await f.flush();
     const surface = f.app.surfaces.getSnapshot(); assert.ok(surface?.kind === 'settings' && !surface.sub, 'saving a sub-page mode returns to the settings');

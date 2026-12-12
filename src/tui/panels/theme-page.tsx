@@ -5,7 +5,7 @@ import {themeBackgroundFor} from '../../config/theme-presets.js';
 import {themeBackgroundEnabled} from '../../config/ui-settings.js';
 import {palette} from '../appearance/theme.js';
 import {PanelFrame, footerParts, hitFooter, panelRows, type FooterAction} from '../components/panel-frame.js';
-import {inRegion, useMouse, usePointer} from '../terminal/mouse.js';
+import {inRegion, useHoverColor, useMouse, usePointer} from '../terminal/mouse.js';
 import {normalizeSelection, stepSelectable, themeLayout, type Area, type ThemeCommand, type ThemeView} from './theme-layout.js';
 import type {SampleRow} from './theme-sample.js';
 
@@ -43,13 +43,13 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
 }): ReactElement {
   const view = useRef<ThemeView>({selected: normalizeSelection(themes, -1, current), scroll: 0, sampleScroll: 0});
   const [, rerender] = useState(0);
-  const pointer = usePointer();
+  const pointer = usePointer(), windowColor = useHoverColor(palette.accent);
   const selectedIndex = normalizeSelection(themes, view.current.selected, current);
   const selectedTheme = selectedIndex >= 0 ? themes[selectedIndex] : undefined;
   const bgEnabled = selectedTheme && !selectedTheme.unavailable
     ? themeBackgroundEnabled(selectedTheme.name, themeBackgroundFor(selectedTheme.name), backgrounds)
     : false;
-  const plan = themeLayout({themes, current, background: bgEnabled, view: view.current, width, height, y, saving, error: error || notice});
+  const plan = themeLayout({themes, current, background: bgEnabled, view: view.current, width, height, y, saving, error: error || notice, windowColor});
   view.current = {selected: plan.selected, scroll: plan.scroll, sampleScroll: plan.sampleScroll};
   const latest = useRef(plan); latest.current = plan;
 

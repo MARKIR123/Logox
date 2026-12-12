@@ -5,6 +5,7 @@ import type {MarkChange, PickerItem} from '../../runtime/command-surface.js';
 import {parseTokenCount} from '../../config/model-overrides.js';
 import {formatContextWindow} from '../../config/model-preferences.js';
 import {palette} from '../appearance/theme.js';
+import {pointerOnRow, selectionLook} from '../appearance/selection.js';
 import {safeText} from '../terminal/text.js';
 import {clipLine} from '../terminal/text.js';
 import {emptyDraft, erase, graphemes, insert, type Draft} from '../input/editor.js';
@@ -263,13 +264,13 @@ export function Picker({title, description = '', items, current = '', status = '
         const onTier = overRow && pointer!.x >= rowRight && pointer!.x < rowRight + 2, onVision = overRow && pointer!.x >= rowRight + 2 && pointer!.x < rowRight + MARK_CELLS;
         const highlight = active && !item.disabled;
         const rowTop = listY + (matches.indexOf(item) - start) * rowHeight;
-        const hovered = !item.disabled && !active && pointer !== null && pointer.y >= rowTop && pointer.y < rowTop + rowHeight && pointer.x >= 0 && pointer.x < width;
-        const valueColor = highlight ? palette.accent : hovered ? hoverColor : item.valueTone === 'warning' ? palette.warning : palette.muted;
+        const hovered = !item.disabled && !active && pointerOnRow(pointer, rowTop, width, {rows: rowHeight});
+        const look = selectionLook({selected: active, hovered, windowColor: hoverColor, rest: {color: item.disabled ? palette.muted : palette.fg}});
+        const valueColor = highlight ? hoverColor : item.valueTone === 'warning' ? palette.warning : palette.muted;
         return <Box key={item.id} height={rowHeight} flexShrink={0} flexDirection="column">
           <Text wrap="truncate">
-            <Text bold={highlight || hovered} color={highlight ? palette.accent : hovered ? hoverColor : item.disabled ? palette.muted : palette.fg}>
-              {(active ? '❯ ' : '  ') + label}
-            </Text>
+            <Text bold={look.bold} color={look.leadColor}>{look.lead}</Text>
+            <Text bold={look.bold} color={look.color}>{label}</Text>
             {detail ? <Text color={valueColor}>
               {' '.repeat(Math.max(2, labelColumns - stringWidth(label) + 2)) + detail}
             </Text> : null}
@@ -282,7 +283,7 @@ export function Picker({title, description = '', items, current = '', status = '
               </Text>
             </> : null}
           </Text>
-          {item.detail ? <Text wrap="truncate" color={highlight ? palette.accent : hovered ? hoverColor : palette.muted}>{'  ' + clipLine(safeText(item.detail), Math.max(1, columns - 2))}</Text> : null}
+          {item.detail ? <Text wrap="truncate" color={highlight ? hoverColor : palette.muted}>{'  ' + clipLine(safeText(item.detail), Math.max(1, columns - 2))}</Text> : null}
         </Box>;
       }) : <Text color={palette.muted} wrap="wrap">{error || emptyText}</Text>}
     </Box>

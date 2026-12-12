@@ -282,7 +282,7 @@ test('the layout plan is the single source for drawing and hit regions', async (
     const selectedRow = plan.rows.find(row => row.some(seg => seg.text === '❯ '))!;
     assert.ok(selectedRow, 'selected row carries the ❯ cursor');
     assert.ok(selectedRow.every(seg => !seg.bg), 'a selected settings row has no background');
-    assert.ok(selectedRow.some(seg => seg.text === '❯ ' && seg.color === palette.accent && seg.bold === true));
-    assert.ok(selectedRow.some(seg => seg.text === 'Theme' && seg.color === palette.accent && seg.bold === true));
+    assert.ok(selectedRow.some(seg => seg.text === '❯ ' && seg.color === HOVER && seg.bold === true), 'the cursor takes the window colour');
+    assert.ok(selectedRow.some(seg => seg.text === 'Theme' && seg.color === HOVER && seg.bold === true));
   } finally {await f.close();}
 });

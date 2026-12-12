@@ -267,7 +267,7 @@ test('skills tree: the row under the pointer is highlighted without moving the s
     const selected = plain.rows.find(segs => segs.some(seg => seg.text === '❯ '))!;
     assert.ok(selected, 'selected tree row carries ❯');
     assert.ok(selected.every(seg => !seg.bg), 'selected ensemble row has no background');
-    assert.ok(selected.some(seg => seg.text === '❯ ' && seg.color === palette.accent && seg.bold === true));
+    assert.ok(selected.some(seg => seg.text === '❯ ' && seg.color === plain.color && seg.bold === true), 'the cursor takes the colour of the actor window');
   } finally {await f.close();}
 });
 
