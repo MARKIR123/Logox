@@ -112,7 +112,7 @@ test('tool-group titles are italic while their tool rows stay upright', () => {
 
 // --- Status lines ---
 
-test('a model-written status line is a faint one-line heading above the tools of its reply: it ends the run before it, never sits inside a group title, and never shows the marker', () => {
+test('a model-written status line is a bold one-line heading above the tools of its reply: it ends the run before it, never sits inside a group title, and never shows the marker', () => {
   for (const owner of ['logox', 'techne'] as const) {
     const f = fixture(owner);
     f.stage('Mapping the current layout');
@@ -124,12 +124,12 @@ test('a model-written status line is a faint one-line heading above the tools of
     f.call('Shell', {command: 'npm test'}); f.call('Shell', {command: 'ls'});
     const rows = f.rows(100).filter(row => !row.railGlyph), lines = rows.map(plain); // the speaker header may still name the latest line
     const headings = rows.filter(row => row.messageId.endsWith('-stage'));
-    assert.deepEqual(headings.map(plain), ['Mapping the current layout', 'Applying the fix to the stylesheet', 'Checking that everything still passes'], owner + ' one heading per written line:\n' + lines.join('\n'));
+    assert.deepEqual(headings.map(plain), ['§ Mapping the current layout', '§ Applying the fix to the stylesheet', '§ Checking that everything still passes'], owner + ' one heading per written line:\n' + lines.join('\n'));
     assert.ok(!lines.some(line => /⏵/.test(line)), 'the marker never reaches the screen');
     for (const heading of headings) {
-      const cell = heading.segments!.find(s => s.italic)!;
-      assert.ok(cell && plain(heading).startsWith(cell.text.trim()), 'the heading text is the italic part');
-      assert.equal(cell.color, faintColor(), 'faint');
+      const cell = heading.segments!.find(s => s.bold)!;
+      assert.ok(cell && plain(heading).endsWith(cell.text.trim()), 'the heading text is the bold part');
+      assert.equal(cell.color, palette.strong, 'strong, not faint'); assert.ok(!heading.segments!.some(s => s.italic), 'never italic');
       assert.equal(heading.noSelect, true, 'a heading is never copied with the reply text');
     }
     const groups = lines.filter(line => /^[A-Z][\w' -]* \d+ .*(?:pattern|file|command|directory)/.test(line));
@@ -137,7 +137,7 @@ test('a model-written status line is a faint one-line heading above the tools of
     assert.match(groups[0]!, /1 pattern · .*1 file/, 'the first group is Read and Grep only');
     assert.ok(groups.every(line => !/Mapping|Applying|Checking/.test(line)), 'never inside a group title');
     const at = (pattern: RegExp, from = 0) => lines.findIndex((line, index) => index >= from && pattern.test(line));
-    const order = [at(/^Mapping the current/), at(/^[A-Z][\w' -]* \d+ .*(file|pattern)/), at(/^Applying the fix/), at(/^▮ Read\(b\.ts\)/), at(/^▮ Edit/), at(/^Checking that/), at(/^[A-Z][\w' -]* \d+ .*(command|directory)/, 1)];
+    const order = [at(/^§ Mapping the current/), at(/^[A-Z][\w' -]* \d+ .*(file|pattern)/), at(/^§ Applying the fix/), at(/^▮ Read\(b\.ts\)/), at(/^▮ Edit/), at(/^§ Checking that/), at(/^[A-Z][\w' -]* \d+ .*(command|directory)/, 1)];
     assert.ok(order.every(index => index >= 0) && order.every((index, n) => n === 0 || index > order[n - 1]!), owner + ' each heading sits above its own calls\n' + lines.join('\n'));
   }
 });
@@ -203,7 +203,7 @@ test('a merged edit row is red with the failed edit’s reason; other files, oth
   const edits = rows.filter(row => /Edit\(/.test(text(row)));
   assert.equal(edits.length, 4, 'a.css ×3, b.css, b.css after the Read, b.css after the heading: ' + edits.map(text).join('|'));
   assert.equal(edits.filter(row => /×\d/.test(text(row))).length, 1);
-  assert.ok(rows.some(row => plain(row) === 'Now the second file'), 'the heading is drawn between the edits');
+  assert.ok(rows.some(row => plain(row) === '§ Now the second file'), 'the heading is drawn between the edits');
 });
 
 test('a Write that overwrote a known file folds into the surrounding edits of that file', () => {
@@ -276,10 +276,22 @@ test('a heading clips with … on a narrow row, sits above the text of its own r
       assert.equal(heading.length, 1, owner + ' ' + width + ' one row for the heading');
       assert.ok(stringWidth(text(heading[0]!)) <= width, 'fits the width: ' + text(heading[0]!));
       if (width < 70) assert.match(plain(heading[0]!), /…$/, 'clipped with an ellipsis');
-      else assert.equal(plain(heading[0]!), 'Rebuilding the whole pedal linkage from the measured geometry');
+      else assert.equal(plain(heading[0]!), '§ Rebuilding the whole pedal linkage from the measured geometry');
       const lines = rows.map(plain);
-      const at = lines.findIndex(line => /^Rebuilding/.test(line)), body = lines.findIndex(line => /^The linkage|^The$|^The /.test(line));
+      const at = lines.findIndex(line => /^§ Rebuilding/.test(line)), body = lines.findIndex(line => /^The linkage|^The$|^The /.test(line));
       assert.ok(at >= 0 && body > at, owner + ' the heading sits above the reply text: ' + lines.join('|'));
     }
   }
+});
+
+test('a step heading (the model\'s ⏵ line) is bold strong text after a faint §, never italic, clipped to the row', async () => {
+  const {createBuilder} = await import('../src/tui/timeline/scene.js');
+  const builder = createBuilder(40, null);
+  builder.pushStageLine('m1:stage', 'Delivering pelican-ride.html, the ride animation is final', palette.accent);
+  const segments = builder.rows[0]!.segments!.filter(s => s.text.trim());
+  assert.equal(segments[0]!.text, '§ '); assert.equal(segments[0]!.color, faintColor());
+  const words = segments[1]!;
+  assert.equal(words.color, palette.strong); assert.equal(words.bold, true); assert.ok(!words.italic, 'not italic: italic marks foldable rows');
+  assert.ok(words.text.endsWith('…'), 'clipped: ' + words.text);
+  assert.ok(!builder.rows[0]!.text.includes('⏵'), 'no ⏵ or ▸: those read as controls');
 });

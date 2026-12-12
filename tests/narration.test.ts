@@ -234,7 +234,7 @@ test('a written ⏵ line survives a restart as a timeline heading from the ledge
       const task = first.ensemble.dispatch('logox', 'look', 'direct');
       await task.done;
       const live = rowsOf(first);
-      assert.ok(live.includes('Looking at the config'), 'live heading:\n' + live.join('\n'));
+      assert.ok(live.includes('§ Looking at the config'), 'live heading:\n' + live.join('\n'));
       assert.ok(!live.some(line => /⏵|`/.test(line)), 'neither the marker nor the wrapper is drawn');
       assert.ok(!live.some(line => /^(?:Finding|Using|Searching)\b/.test(line)), 'the fallback label is never a timeline row');
     } finally {await first.close();}
@@ -253,10 +253,10 @@ test('a written ⏵ line survives a restart as a timeline heading from the ledge
     const second = await createApplication({...options, resume: true});
     try {
       const restored = rowsOf(second);
-      assert.ok(restored.includes('Looking at the config'), 'restored heading:\n' + restored.join('\n'));
+      assert.ok(restored.includes('§ Looking at the config'), 'restored heading:\n' + restored.join('\n'));
       assert.ok(restored.some(line => line.includes('Checking.')), 'the reply text follows it');
       assert.ok(!restored.some(line => /⏵|`/.test(line)));
-      assert.equal(restored.filter(line => line === 'Looking at the config').length, 1);
+      assert.equal(restored.filter(line => line === '§ Looking at the config').length, 1);
     } finally {await second.close();}
   } finally {
     await rm(cwd, {recursive: true, force: true});

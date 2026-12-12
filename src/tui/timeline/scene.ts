@@ -180,7 +180,7 @@ export interface RowBuilder {
   pushProse(id: string, text: string, railColor: string, tone?: 'body' | 'direction', frame?: FrameWrap, action?: SceneAction, color?: string): void;
   /** `accent` colours inline code and other emphasis; it follows the OWNER of the text (default: the rail colour). */
   pushMarkdown(id: string, text: string, railColor: string, frame?: FrameWrap, accent?: string): void;
-  /** The model's own `⏵` intent line as a faint italic one-line step heading, clipped with `…`; never selected or copied. */
+  /** The model's own `⏵` intent line as a one-line step heading (faint `§ `, bold strong text, no italic), clipped with `…`; never selected or copied. */
   pushStageLine(id: string, text: string, railColor: string, frame?: FrameWrap): void;
   pushFramedLine(
     id: string,
@@ -679,8 +679,11 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const f = frame ?? topFrame();
     const line = text.replace(/\s+/g, ' ').trim();
     if (!line || f.innerWidth < 1) return;
-    const shown = stringWidth(line) <= f.innerWidth ? line : clipLine(line, Math.max(0, f.innerWidth - 1)).trimEnd() + '…';
-    pushFramedLine(id, railColor, [{text: shown, color: faintColor(), italic: true}], f);
+    // A heading by weight, not colour: colour already means "whose" (rail) and "clickable" (hover); italic marks the foldable rows around it.
+    const mark = STAGE_MARK, room = f.innerWidth - stringWidth(mark);
+    if (room < 1) return;
+    const shown = stringWidth(line) <= room ? line : clipLine(line, Math.max(0, room - 1)).trimEnd() + '…';
+    pushFramedLine(id, railColor, [{text: mark, color: faintColor()}, {text: shown, color: palette.strong, bold: true}], f);
   };
 
   const pushCardCap: RowBuilder['pushCardCap'] = (id, edge, cardBg, railColor, parentFrame, action) => {
@@ -934,6 +937,8 @@ function actorSubtitle(task: string, subtitle: {readonly narration?: string | un
 }
 /** A clipped narration keeps at least this many columns, otherwise it is left out. */
 const NARRATION_MIN_COLUMNS = 8;
+/** Lead of a step heading (the model's own `⏵` intent line), drawn faint before the bold text; not `⏵` or `▸`, which read as controls. */
+const STAGE_MARK = '§ ';
 
 export function appendActorCard(
   builder: RowBuilder,

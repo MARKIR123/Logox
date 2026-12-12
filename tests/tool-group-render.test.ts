@@ -156,7 +156,7 @@ test('a status line is a heading above the group and never enters a group title;
   const rows = f.rows(100), lines = rows.filter(row => !row.railGlyph).map(text); // the speaker header may still name the latest line
   assert.ok(!lines.some(l => l.includes('⏵')), 'the marker is never drawn: ' + lines.join(' | '));
   const title = rows.find(r => GROUP.test(text(r)))!;
-  assert.ok(lines.some(l => l.trim() === 'Reading the sources'), 'the written line is a heading: ' + lines.join(' | '));
+  assert.ok(lines.some(l => l.trim() === '§ Reading the sources'), 'the written line is a heading: ' + lines.join(' | '));
   assert.ok(!GROUP.test(text(title)) || !text(title).includes('Reading the sources'), 'never inside the group title');
   assert.ok(title, 'the group keeps its verb summary');
   assert.ok(lines.some(l => l.includes('Looking now.')), 'the remaining prose still shows');
@@ -174,7 +174,7 @@ test('a status line before a single call keeps that call a normal row below the 
   f.store.message('s', 'logox', 'assistant', '⏵ Looking at the palette', {activityId: 'a'});
   f.call('Read', {file_path: 'G:/p/colors.css'});
   const lines = f.rows(100).filter(row => !row.railGlyph).map(text);
-  const heading = lines.findIndex(l => l.trim() === 'Looking at the palette');
+  const heading = lines.findIndex(l => l.trim() === '§ Looking at the palette');
   assert.ok(heading >= 0 && lines.findIndex(l => /▮ Read/.test(l)) > heading, lines.join(' | '));
   assert.ok(!lines.some(l => GROUP.test(l)));
 });
@@ -188,7 +188,7 @@ test('a status line between calls ends the group before it and heads the next on
   const lines = f.rows(100).filter(row => !row.railGlyph).map(text);
   assert.equal(lines.filter(l => GROUP.test(l)).length, 1, 'Read a+b fold, the lone Read c stays a row: ' + lines.join(' | '));
   assert.ok(lines.some(l => /[A-Z][\w' -]* 2 files/.test(l)), lines.join(' | '));
-  const at = (p: string) => lines.findIndex(l => l.trim() === p);
+  const at = (p: string) => lines.findIndex(l => l.trim() === '§ ' + p);
   assert.ok(at('First look') >= 0 && at('Then another file') > at('First look'), 'both headings drawn in order: ' + lines.join(' | '));
   assert.ok(lines.findIndex(l => /▮ Read.*c\.ts/.test(l)) > at('Then another file'), 'the lone call sits under its heading');
 });

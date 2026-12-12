@@ -35,7 +35,7 @@ test('every row of an actor card hangs off the same col-0 rail', () => {
   const body = own.filter(row => /First.|Done./.test(row.text) && !row.messageId.endsWith('-result'));
   assert.equal(body.length, 2, 'First. and Done. draw as prose');
   const headings = own.filter(row => row.messageId.endsWith('-stage'));
-  assert.deepEqual(headings.map(row => row.text.trim()), ['Building the page', 'Checking the page'], 'each written status line is a heading row of the card');
+  assert.deepEqual(headings.map(row => row.text.trim()), ['§ Building the page', '§ Checking the page'], 'each written status line is a heading row of the card');
   assert.ok(!rows.some(row => /⏵/.test(row.text)));
   assert.equal(new Set([...body, ...headings].map(row => row.gutterCols)).size, 1, 'one indent for every prose and heading row');
   assert.ok(body.every(row => row.prefixSegments?.some(segment => segment.text.includes('│'))), 'each prose row carries the rail');
