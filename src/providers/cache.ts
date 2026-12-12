@@ -24,10 +24,8 @@ export function anthropicRetention(settings: Pick<ModelSettings, 'cacheRetention
   return request.cacheRetention?.actor ?? settings.cacheRetention ?? role ?? 'short';
 }
 /**
- * How long this request's prompt cache entry lives, in milliseconds, or undefined when that is unknown. A `cache_ttl_seconds` the user
- * configured wins (a gateway may keep entries for a different time than it is asked to). Otherwise Anthropic: the lifetime LOGOX itself sets
- * on the request (`anthropicRetention`); every other protocol: unknown, because OpenAI and gateways do not disclose theirs. Callers treat
- * undefined as "never expired".
+ * Known lifetime in milliseconds. A configured `cache_ttl_seconds` wins over the Anthropic retention set on the request.
+ * Other models without a setting return undefined. Context planning can use `cacheLifetime()` for estimates.
  */
 export function cacheLifetimeMs(settings: Pick<ModelSettings, 'kind' | 'cacheRetention' | 'cacheTtlMs'> & {readonly baseUrl?: string | undefined}, request: Pick<ModelRequest, 'cacheRetention'>): number | undefined {
   if (settings.cacheTtlMs !== undefined) return settings.cacheTtlMs;
@@ -39,8 +37,9 @@ export interface CacheLifetime {
   readonly confidence: 'known' | 'estimated';
 }
 /**
- * `cacheLifetimeMs()` plus how far the value can be trusted; undefined when the lifetime is unknown. Known values may be counted down exactly and
- * warmed; estimates (GPT models, the conservative end of the published range, source at `openAiRetentionFields`) are only shown with `~` and never warmed:
+ * Known lifetime or a conservative GPT estimate from the range cited at `openAiRetentionFields`.
+ * Estimates guide context expiry and appear with `~` in the footer. Keep-alive requires a known lifetime.
+ * If neither is available, context planning assumes one hour.
  * - GPT-5.6 and later: 30 minutes by default, 12 hours with `cache_retention = "long"`.
  * - Earlier GPT models: 5 minutes (the documented 5-10 minutes are not guaranteed), 24 hours with `long`.
  */

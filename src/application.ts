@@ -37,7 +37,7 @@ import {UsageLedger} from './context/usage.js';
 import {ContextManager} from './context/manager.js';
 import {formatPlanDigest} from './context/round-memory.js';
 import {createAgent} from './kernel/agent.js';
-import {cacheLifetimeMs, roleCacheRetention} from './providers/cache.js';
+import {cacheLifetimeFor} from './app/cache-lifetime.js';
 import {getScratchpadDir, ensureScratchpadDir, pastedImageDir} from './kernel/scratchpad.js';
 import {ProviderRegistry} from './providers/registry.js';
 import {LoginFlow} from './providers/login.js';
@@ -268,10 +268,10 @@ export async function createSessionApplication(options: SessionApplicationOption
       digest: root => { const plan = plans.plans().find(item => item.root === root && (item.status === 'closed' || item.status === 'abandoned')); return plan && formatPlanDigest(plan); }}),
     // A cliff compaction is neither requested nor applied while the owner waits on peers: any companion activity of the session for the Director, an open ask for any actor.
     peerWork: identity => waitsOnPeers(store.getSnapshot(), deliveries.snapshot(), identity, asksFor(store)),
-    cacheLifetimeMs: identity => {
-      const selection = taskModels.selection(identity), actor = actors.find(identity.ownerId);
-      return cacheLifetimeMs(registry.configuredSettings(selection.provider, selection.model),
-        {cacheRetention: {role: roleCacheRetention(identity.ownerId), ...(actor?.cacheRetention ? {actor: actor.cacheRetention} : {})}});
+    cacheLifetimeMs: (identity, source) => {
+      const selection = taskModels.selection(identity);
+      const lifetime = cacheLifetimeFor(registry, actors, selection.provider, selection.model, identity.ownerId);
+      return source === 'known' && lifetime?.confidence === 'estimated' ? undefined : lifetime?.ms;
     }, policy: identity => actorServices.policy(identity.ownerId), maxOutput: identity => {
       const selection = taskModels.selection(identity);
       return registry.effectiveMaxTokens(selection.provider, selection.model, selection.effort);

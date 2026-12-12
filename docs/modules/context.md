@@ -33,7 +33,7 @@
 **轮次开始时的折叠**：折叠只是把已结束轮的起点记入保存的视图，不调用模型。它在一个会开启新一轮的活动开始时、第一次模型请求之前运行；协作提问、同伴唤醒、回复和中途插话产生的活动不是新的一轮，不触发。折叠是否损失提示词缓存取决于替换点的位置：
 
 - **同伴（Techne、Kalon、Aletheia）**：替换点永远在历史末尾，之后没有内容需要重写，所以无条件折叠，没有半水位下限，也没有收益门槛。若新任务与该同伴最近一个已结束轮属于同一个根任务（返工、续做；比较已保存的任务检查点里的 `rootActivityId`），上一轮细节保留、什么都不折叠；否则折叠全部尚未折叠的已结束轮，包括上次被保留的那一轮。
-- **Logox**：它的轮是人的消息，运行时无法判断是否续做，所以保留固定窗口（`keep_recent_rounds`，默认 2）。检查点是每个 Logox 活动开始时（新一轮开始，或派工之后的验收续接同一轮）；一个活动内部的工具循环不再检查。两个条件满足任一个就折叠到只剩最近两轮：缓存已过期（现在减去账本中最后一条助手记录的时间戳不小于缓存时长，重启后仍有效），或估算的请求不小于高水位的一半。缓存时长由 `src/providers/cache.ts` 的 `cacheLifetimeMs()` 给出：Anthropic 是 Logox 自己设置的 5 分钟或 1 小时；OpenAI 和其他服务未知，除非配置了 `cache_ttl_seconds`（见[使用指南](../USAGE.md)）。未知视为永不过期，只靠半水位和水位线触发。
+- **Logox** keeps the latest `keep_recent_rounds` rounds (default 2). At each activity start, including a continuation after dispatch, it folds older closed rounds if the cache expired or the request reached half the high watermark. The idle time starts at the last assistant reply in the ledger and survives restarts. The [configured lifetime](../USAGE.md) takes precedence, followed by the Anthropic request lifetime or a GPT estimate. With no known lifetime or estimate, context planning assumes one hour.
 - **计划段（优先于以上两条）**：一个计划的全部工作共用计划的根任务（`Plan.root`），每个已结束轮属于它活动检查点里 `rootActivityId`（缺省为活动自身）所指的段。当前活动在最新的未放弃计划里工作时（当前根等于该计划的根），不论缓存和水位、不论 Logox 还是同伴：折叠所有段不同于该计划的已结束轮，该计划自己的轮一律保持完整（这取代同伴的“同根保留上一轮”和 Logox 的固定窗口）；同伴在新计划里的第一个任务因此折叠它旧计划的轮，同一计划里之后的任务保留它全部的计划轮。没有计划、或新计划已关闭而这一轮不在其中时（松散轮）完全沿用上面两条。整段已结束的计划（该段所有已结束轮都折叠、计划已关闭或放弃）在折叠当下得到一行计划摘要，排在该段第一条索引行之前：计划 id、标题、最终状态，以及每个顶层节点的 `id 标题 (accepted|abandoned|open)`，最多带第一条证据，上限约 200 个 token。这一行在折叠时写进保存的视图（`plans`），而不是每次请求时按计划现状重新生成，所以之后计划被重新打开、改名或验收更多节点，已经发出的前缀字节也不会变，缓存不受影响。例行折叠永远不会折叠开放计划的轮；只有缓存过期后的悬崖整理（模型写的总览，与计划之前一样可以覆盖这些轮，因为在任务中途重读一个很长的未缓存上下文更糟）和水位线最后手段可以覆盖它们。
 - **钉住异常轮次**：状态为失败或被中断的轮保持完整细节，上述折叠都不碰它，只有水位线兜底在别无办法时才折叠。解除钉住有两种情况：被续做（`resumeTask` 开出的新活动正常完成）；或它的根任务已结束——同伴被 Director 派发的轮，以 Director 账本里已有覆盖该根活动的轮记录为准（Director 账本里找不到该活动时看根活动是否已处于终态）；Logox 的轮，以及没有 Director 派发人的同伴任务，以之后有一轮正常完成为准。解除后按普通轮折叠，渲染运行时代写的 `[interrupted]` / `[failed]` 行。
 - 折叠会重置思考的有效范围（`thinkingCut`），与水位线整理一致。折叠状态与整理视图一起保存在上下文状态文件里，重启后保持。同伴的这类折叠静默进行；Logox 的折叠发一条简短的 `[Context] Folded N closed rounds ...` 提示；水位线整理和 `/compact` 仍发 `[Context] Compacted ...`。
@@ -42,7 +42,7 @@
 
 整理之后，整理点之前产生的思考内容不再发送，工具调用和文字保留。Anthropic 新模型的思考块签名绑定了它之前的全部内容，整理后这些内容已经变了，继续发送会被拒绝；其他服务也不需要这些旧思考。
 
-如果服务允许修改历史，且距上次模型回复的时间已达到已知的缓存寿命，下一次请求会省去最近一条用户消息、派工或送达消息之前的已完成思考。即使返工仍属于同一轮，也按这个位置划分。工具结果不改变分界，当前任务的思考、先前的正文和工具调用都保留。分界随上下文视图保存，重启后仍然生效。缓存寿命未知或协议只允许追加时，跳过这项清理。
+Once the cache expires, the next request on a protocol that allows history edits omits completed reasoning before the latest human input, dispatch or delivered message. This applies even when a rework joins the same open round. Tool results leave the boundary in place. The saved view keeps the current turn's reasoning, earlier text and tool calls across restarts.
 
 ## 折叠后重新附上正在用的文件
 
@@ -57,7 +57,7 @@
 ## 被覆盖的读取、重复提示与大输出索引
 
 - **被覆盖的 `Read`**：同一个演员后来成功读取了同一文件，且后一次的行范围包含前一次（完整读取包含任何范围；被工具截断的读取只算它实际返回的行；图片按路径同理），前一次的结果在请求里只显示一行 `[Superseded by a later read of this file (<范围>); see the newer result.]`。编辑和写入不覆盖读取；失败的读取从不覆盖别人，只会被之后同一选择器的成功读取覆盖。只改请求投影，账本不动，助手消息不改写，调用与结果的配对保留。
-- **何时才动手**：把中间的结果改短会让之后所有字节都变，等于重付缓存，所以只在三种情况下做：缓存已按折叠同一标准过期（未知缓存时长视为永不过期，此门不开）；该结果之后估算不超过 8000 token（后缀很便宜）；或者这次本来就要折叠、整理。决定写入上下文状态文件的 `superseded`（调用 id 到范围），只增不减，所以以后的请求和重启后都不会翻回去，缓存前缀稳定。Anthropic 一类“只追加历史”的协议不做这件事。
+- **When to shorten a read**. Rewriting a result invalidates the cache from that point onward. Logox shortens a superseded read when the cache expires under the same rule as routine folding, when at most 8,000 estimated tokens follow it, or during a fold or compaction. The saved `superseded` map records the range by tool call ID so later requests and restarts keep the same prefix. Append-only protocols skip this change.
 - **重复读取提示**：同一演员在同一次活动里重读同一范围，输出与上一次逐字节相同、期间没有对该文件的编辑或写入时，结果末尾追加 `Unchanged since your previous read of this range; that earlier result is still current.`（每个演员最多记 64 个选择器）。
 - **相同调用循环提醒**：同一个工具、相同参数、相同结果连续出现 3 次，下一次请求带一条一次性的 `reminder`，每个连续段只提醒一次。轮询类工具（`ShellJob`、`ReadActor`、`ListActors`）、协调类工具和 MCP 调用不算；Director 等待同伴时也不提醒。它与 Automa 的“连续只读”提示各管各的。
 - **大输出索引**：超过 32 KB 的工具结果存到该演员的 `tool-results/`，模型看到的是索引：工具名与参数摘要、大小与行数、完整文件路径、读取办法，以及按行边界截取的开头约 1.5 KB 和结尾约 0.5 KB。图片输出不变。
@@ -107,7 +107,7 @@ token 估算（`TokenMeter`）优先用上一次响应的真实 usage 作为锚�
 
 - [manager.ts](../../src/context/manager.ts)：有效视图、轮次开始时的折叠、分层整理与汇总。
 - [budget.ts](../../src/context/budget.ts)：水位、估算和 usage 锚点。
-- [cache.ts](../../src/providers/cache.ts)：缓存时长 `cacheLifetimeMs()`，供 Logox 的缓存过期判断和缓存保活共用。
+- [cache.ts](../../src/providers/cache.ts) supplies known lifetimes through `cacheLifetimeMs()` and adds GPT estimates through `cacheLifetime()` for context planning.
 - [contracts.ts](../../src/context/contracts.ts)：摘要、检查点与本地兜底。
 - [round-memory.ts](../../src/context/round-memory.ts)：轮次记忆与四列索引，以及旧 `_FinishRound` 记录的识别；摘要块的解析在 [synopsis.ts](../../src/context/synopsis.ts)。
 - [file-restore.ts](../../src/context/file-restore.ts)：折叠后重新附上正在用的文件（选择、上限、快照）。

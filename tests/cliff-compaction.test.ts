@@ -11,7 +11,7 @@ import {AnamnesisRunner} from '../src/anamnesis/runner.js';
 import {WatermarkStore} from '../src/anamnesis/watermark.js';
 import {contextPolicySchema} from '../src/config/config.js';
 import type {FoldEvent, PendingFold} from '../src/context/contracts.js';
-import {ContextManager, type CliffPlan} from '../src/context/manager.js';
+import {ContextManager, type CliffPlan, type ContextOptions} from '../src/context/manager.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
 import {Journal} from '../src/store/journal.js';
 
@@ -24,10 +24,11 @@ const T0 = 1_000_000_000_000;
 const LIFETIME = 5 * 60_000;
 const noModel = () => {throw new Error('The cliff compaction never asks the model by itself.');};
 
-async function workspace(options: {policy?: object; peers?: () => boolean; window?: number} = {}) {
+async function workspace(options: {policy?: object; peers?: () => boolean; window?: number; cacheLifetimeMs?: ContextOptions['cacheLifetimeMs']} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'logox-cliff-'));
   const journal = new Journal(directory), clock = {now: T0}, events: FoldEvent[] = [], plan: {openRoot?: string | undefined} = {};
-  const manager = new ContextManager({journal, maxOutput: 256, now: () => clock.now, cacheLifetimeMs: () => LIFETIME, segments: () => ({openRoot: plan.openRoot, digest: () => undefined}),
+  const manager = new ContextManager({journal, maxOutput: 256, now: () => clock.now, cacheLifetimeMs: options.cacheLifetimeMs ?? (() => LIFETIME),
+    segments: () => ({openRoot: plan.openRoot, digest: () => undefined}),
     model: () => ({identity: 'test', window: options.window ?? 8000}), summarizer: noModel, peerWork: options.peers ?? (() => false),
     policy: () => contextPolicySchema.parse({keep_recent_rounds: 2, keep_recent_tools: 0, ...options.policy})});
   manager.foldListener = (_identity, event) => {events.push(event);};
@@ -56,6 +57,17 @@ async function staged(f: Workspace) {
   assert.ok(fold, 'the fold was staged');
   return {plan, fold};
 }
+
+test('a provider estimate affects context expiry but leaves the five-minute cliff assumption intact', async () => {
+  const f = await workspace({cacheLifetimeMs: (_identity, source) => source === 'allow-estimate' ? 30 * 60_000 : undefined});
+  try {
+    await history(f); await open(f); await staged(f);
+    f.clock.now = T0 + LIFETIME;
+    assert.equal(await f.manager.cacheExpired(identity, T0), false);
+    await request(f);
+    assert.deepEqual(f.events, ['staged', 'applied']);
+  } finally {await f.cleanup();}
+});
 
 test('a cliff compaction is planned only when the setting is on, the context is large, closed rounds are older than the recent ones and no peer work is pending', async () => {
   const f = await workspace();

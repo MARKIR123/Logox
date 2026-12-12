@@ -38,8 +38,8 @@ export interface ContextOptions {
   folded?(identity: Identity): void;
   /** Called right after `folded` when the fold re-attached files (`file-restore.ts`): the bytes the model was shown, so the Edit guard can treat them as read. */
   restored?(identity: Identity, files: readonly RestoredRead[]): void;
-  /** Prompt cache lifetime of the owner's current model in milliseconds (`providers/cache.ts:cacheLifetimeMs`); undefined when unknown, which counts as never expired. */
-  cacheLifetimeMs?(identity: Identity): number | undefined | Promise<number | undefined>;
+  /** Known lifetime in milliseconds, with a provider estimate allowed for context planning. Unknown lifetimes use the caller's fallback. */
+  cacheLifetimeMs?(identity: Identity, source: 'known' | 'allow-estimate'): number | undefined | Promise<number | undefined>;
   /** Clock for the cache-expiry check; tests inject it. */
   now?(): number;
   /** True while the owner waits on peer work (companions or Automa it dispatched, open `SendMessage` waits): a cliff compaction is neither requested nor applied then. */
@@ -69,7 +69,9 @@ export interface CliffPlan {
   /** The role's memory focus (`compression.md`), for the model to follow. */
   readonly contract: string;
 }
-/** Applied at the next real request only when the cache has expired; the assumed lifetime of a model whose lifetime is unknown is the 5 minutes keep-alive assumes. */
+/** Context planning waits at most an hour when neither a known lifetime nor an estimate exists. */
+const MAX_CACHE_LIFETIME_MS = 60 * 60_000;
+/** A staged cliff fold uses its own five-minute assumption when the lifetime is unknown. */
 const ASSUMED_LIFETIME_MS = 5 * 60_000;
 /** What a routine fold at the start of a round may do outside the newest plan: `keepLast` leaves the latest closed round in full (the new task continues its root task). Inside the newest plan the segments decide and it is ignored. */
 export interface RoundStartFold {keepLast: boolean}
@@ -148,16 +150,14 @@ export class ContextManager {
     }
     return result;
   }
-  /** After a provider rejected a request for too many images: the next `prepare` turns the older half of the images into text. */
-  /**
-   * Whether the owner's prompt cache has expired since its last reply (`lastReply`, epoch milliseconds): only when the lifetime is known and the
-   * reply is at least that old; unknown means never. Anything decided at such a moment (a fold, a refreshed system section) costs no extra cache.
-   */
+  /** Plan from the last assistant reply using the known lifetime, a provider estimate, then the one-hour fallback. */
   async cacheExpired(identity: Identity, lastReply: number | undefined): Promise<boolean> {
+    if (lastReply === undefined) return false;
     let lifetime: number | undefined;
-    try {lifetime = await this.options.cacheLifetimeMs?.(identity);} catch {lifetime = undefined;}
-    return lifetime !== undefined && lastReply !== undefined && (this.options.now?.() ?? Date.now()) - lastReply >= lifetime;
+    try {lifetime = await this.options.cacheLifetimeMs?.(identity, 'allow-estimate');} catch {lifetime = undefined;}
+    return (this.options.now?.() ?? Date.now()) - lastReply >= (lifetime ?? MAX_CACHE_LIFETIME_MS);
   }
+  /** After a provider rejected a request for too many images: the next `prepare` turns the older half of the images into text. */
   downgradeImages(identity: Identity): void {this.imageForced.add(this.key(identity));}
   /** Drops provider anchors; existing readings stay visible but are marked as estimates until the next response. */
   invalidatePrefix(): void {
@@ -499,7 +499,7 @@ export class ContextManager {
     const snapshot = (value: ContextState): ContextState => ({...structuredClone(value), ...contextSnapshot(sourceMessages), sourceLength: entries.length, sourceHash: digest(entries)});
     // The routine fold is mechanical: it only lists closed rounds as folded and never calls the model. A companion's replacement point is the
     // end of its history (a new task is starting), so it costs no cache; Logox pays only when its cache has expired anyway or the request is at half the high watermark.
-    // The cache counts as expired only when its lifetime is known and the last assistant entry is at least that old; unknown means never.
+    // Share one expiry decision across folding, earlier thinking and superseded reads.
     let expired: Promise<boolean> | undefined;
     const cacheCold = () => expired ??= this.cacheExpired(identity, entries.findLast(entry => entry.role === 'assistant')?.time);
     // Reads a later read covers and this view does not yet show as tombstones. Never on an append-only protocol.
@@ -518,7 +518,7 @@ export class ContextManager {
           this.foldListener?.(identity, event, next);
         };
         let lifetime: number | undefined;
-        try {lifetime = await this.options.cacheLifetimeMs?.(identity);} catch {lifetime = undefined;}
+        try {lifetime = await this.options.cacheLifetimeMs?.(identity, 'known');} catch {lifetime = undefined;}
         const now = this.options.now?.() ?? Date.now();
         const valid = fold.sourceLength <= entries.length && digest(entries.slice(0, fold.sourceLength)) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
           !(state.memo && state.memo.end >= fold.end) && !rounds.some(round => !round.closed && round.start < fold.end);

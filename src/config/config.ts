@@ -33,7 +33,7 @@ const capacitySchema = z.object({
   prompt_cache_key: z.boolean().optional(),
   stream_thoughts: z.boolean().optional(),
   cache_retention: cacheRetentionSchema.optional(),
-  /** Seconds the gateway keeps a prompt cache entry. Anthropic lifetimes follow `cache_retention`; for other protocols unset means unknown, which is never treated as expired. */
+  /** Prompt cache lifetime in seconds. When unset, context planning uses Anthropic retention, a GPT estimate or one hour. */
   cache_ttl_seconds: cacheTtlSchema.optional(),
   thinking_protocol: z.enum(['deepseek', 'anthropic-budget', 'anthropic-adaptive', 'reasoning-effort']).optional(),
   thinking_levels: z.array(effortSchema).min(1).optional(), prices: priceSchema.optional(),
@@ -192,7 +192,7 @@ export interface ModelSettings {
   streamThoughts?: boolean | undefined;
   /** Explicit `cache_retention` of the model or provider. Unset leaves the per-actor and role default (Anthropic TTL) and sends nothing to OpenAI. */
   cacheRetention?: z.infer<typeof cacheRetentionSchema> | undefined;
-  /** Explicit `cache_ttl_seconds` of the model or provider, in milliseconds; unset means the gateway's cache lifetime is unknown. */
+  /** Explicit `cache_ttl_seconds` of the model or provider, converted to milliseconds. */
   cacheTtlMs?: number | undefined;
   thinkingLevels?: readonly import('./model-preferences.js').ThinkingEffort[];
 }

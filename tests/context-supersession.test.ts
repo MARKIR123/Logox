@@ -88,12 +88,12 @@ test('an edit or a write never supersedes a read', () => {
 // A session fixture: Read pairs inside one open round of a companion, with explicit ledger times.
 const NOW = 100_000_000;
 const WARM = 3_600_000;
-async function fixture() {
+async function fixture(now = () => NOW) {
   const root = await mkdtemp(join(tmpdir(), 'logox-supersession-'));
   const journal = new Journal(root);
   const id = {version: 1 as const, sessionId: 's', ownerId: 'techne', activityId: 'open'};
   const put = (message: ModelMessage, time: number) => journal.append({...id, role: message.role, text: message.text, message, time});
-  const manager = (extra: {lifetime?: number | undefined; keep_recent_tools?: number} = {}) => new ContextManager({journal, maxOutput: 256, cwd: CWD, now: () => NOW,
+  const manager = (extra: {lifetime?: number | undefined; keep_recent_tools?: number} = {}) => new ContextManager({journal, maxOutput: 256, cwd: CWD, now,
     model: () => ({identity: 'test', window: 1_000_000}), summarizer: () => {throw new Error('no model');}, cacheLifetimeMs: () => extra.lifetime,
     policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: extra.keep_recent_tools ?? 0})});
   await journal.append({...id, role: 'user', inputKind: 'human', text: 'Task', time: NOW - 10_000});
@@ -121,7 +121,7 @@ test('gate (b): with a warm cache a covered read is tombstoned only when little 
   } finally {await f.cleanup();}
 });
 
-test('gate (b) refuses while more than the suffix limit follows, and an unknown cache lifetime never counts as cold', async () => {
+test('gate (b) refuses while more than the suffix limit follows a read in a warm cache', async () => {
   const f = await fixture();
   try {
     const older = read({offset: 1, limit: 50}), newer = read({offset: 1, limit: 80});
@@ -131,17 +131,21 @@ test('gate (b) refuses while more than the suffix limit follows, and an unknown 
     const warm = (await f.manager({lifetime: WARM}).prepare(identity, base, signal)).request.messages;
     assert.deepEqual(tombstones(warm), [], 'warm cache and an expensive suffix');
     assert.equal(await state(f), undefined, 'nothing was decided');
-    // An unknown lifetime is never expired, even when the last reply is very old.
-    const stale = await fixture();
-    try {
-      for (const message of [...older, ...newer]) await stale.put(message, NOW - 90_000_000);
-      await stale.put({role: 'assistant', text: 'y'.repeat(SUPERSEDE_SUFFIX_TOKENS * 4 + 400)}, NOW - 90_000_000);
-      const unknown = (await stale.manager({lifetime: undefined}).prepare(identity, base, signal)).request.messages;
-      assert.deepEqual(tombstones(unknown), []);
-      assert.equal(await state(stale), undefined);
-      const known = (await stale.manager({lifetime: WARM}).prepare(identity, base, signal)).request.messages;
-      assert.equal(tombstones(known).length, 1, 'the same ledger with a known lifetime is cold');
-    } finally {await stale.cleanup();}
+  } finally {await f.cleanup();}
+});
+
+test('gate (a): an unknown cache lifetime protects an expensive suffix for one hour', async () => {
+  let now = NOW + 59 * 60_000;
+  const f = await fixture(() => now);
+  try {
+    for (const message of [...read({limit: 50}), ...read({limit: 80})]) await f.put(message, NOW);
+    await f.put({role: 'assistant', text: 'y'.repeat(SUPERSEDE_SUFFIX_TOKENS * 4 + 400)}, NOW);
+    const manager = f.manager();
+    const sent = async () => tombstones((await manager.prepare(identity, base, signal)).request.messages);
+    assert.deepEqual(await sent(), []);
+    assert.equal(await state(f), undefined);
+    now = NOW + 61 * 60_000;
+    assert.equal((await sent()).length, 1);
   } finally {await f.cleanup();}
 });
 

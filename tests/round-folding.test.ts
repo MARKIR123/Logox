@@ -4,6 +4,7 @@ import {mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Journal} from '../src/store/journal.js';
+import {createTestApplication} from './runtime-fixture.js';
 import {ContextManager, type ContextOptions} from '../src/context/manager.js';
 import {formatPlanDigest} from '../src/context/round-memory.js';
 import {estimateText} from '../src/context/budget.js';
@@ -204,17 +205,34 @@ test('a cold cache drops earlier thinking in the same open round but keeps the r
   } finally {await f.cleanup();}
 });
 
-test('warm, unknown and append-only caches leave earlier thinking intact on rework', async () => {
+test('warm caches and append-only protocols leave earlier thinking intact on rework', async () => {
   const f = await workspace();
   try {
     await openRework(f.journal);
-    for (const [lifetime, age, appendOnly] of [[SHORT_CACHE_MS, SHORT_CACHE_MS - 1, false], [undefined, LONG_CACHE_MS, false], [SHORT_CACHE_MS, LONG_CACHE_MS, true]] as const) {
+    for (const [lifetime, age, appendOnly] of [[SHORT_CACHE_MS, SHORT_CACHE_MS - 1, false], [SHORT_CACHE_MS, LONG_CACHE_MS, true]] as const) {
       const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => lifetime, now: () => lastReply + age}));
       await manager.roundStart(rework, base, signal, {keepLast: true}, appendOnly);
       const {request} = await manager.prepare(rework, base, signal, false, undefined, appendOnly);
       assert.deepEqual(request.messages.filter(m => m.role === 'assistant').map(m => m.reasoning), ['Old reasoning', 'Current reasoning']);
       assert.equal(await f.journal.loadContext(SESSION, rework.ownerId, await f.journal.load(SESSION, rework.ownerId)), undefined);
     }
+  } finally {await f.cleanup();}
+});
+
+test('an unknown cache lifetime protects earlier thinking for one hour after the last reply', async () => {
+  const f = await workspace();
+  try {
+    await openRework(f.journal);
+    let now = lastReply + 59 * 60_000;
+    const manager = new ContextManager(options(f.journal, {now: () => now}));
+    const thinking = async () => (await manager.prepare(rework, base, signal)).request.messages
+      .filter(m => m.role === 'assistant').map(m => m.reasoning);
+    assert.deepEqual(await thinking(), ['Old reasoning', 'Current reasoning']);
+    now = lastReply + 60 * 60_000;
+    assert.equal(await manager.cacheExpired(rework, lastReply), true, 'the fallback expires at exactly one hour');
+    now = lastReply + 61 * 60_000;
+    assert.deepEqual(await thinking(), [undefined, 'Current reasoning']);
+    assert.equal(await manager.cacheExpired(rework, undefined), false, 'expiry requires a reply timestamp');
   } finally {await f.cleanup();}
 });
 
@@ -258,18 +276,37 @@ test('Logox folds to its latest two rounds when its cache has expired, measured 
   } finally {await f.cleanup();}
 });
 
-test('Logox does not fold when the cache lifetime is unknown and the request is small', async () => {
+test('Logox folds a small history after an hour idle when the cache lifetime is unknown', async () => {
   const f = await workspace();
   try {
-    for (const id of ['l1', 'l2', 'l3', 'l4']) await round(f.journal, 'logox', id, 'completed', 400, 1);
+    for (const id of ['l1', 'l2', 'l3', 'l4']) await round(f.journal, 'logox', id, 'completed', 400, lastReply);
     await open(f.journal, 'logox', 'l5');
-    await new ContextManager(options(f.journal, {cacheLifetimeMs: () => undefined, now: () => Date.now() + 1e12}))
-      .roundStart({sessionId: SESSION, ownerId: 'logox', activityId: 'l5'}, base, signal, {keepLast: false});
-    assert.deepEqual(await folds(f.journal, 'logox'), [], 'unknown means never expired');
-    await new ContextManager(options(f.journal, {now: () => Date.now() + 1e12}))
-      .roundStart({sessionId: SESSION, ownerId: 'logox', activityId: 'l5'}, base, signal, {keepLast: false});
+    const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'l5'};
+    let now = lastReply + 59 * 60_000;
+    const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => undefined, now: () => now}));
+    await manager.roundStart(identity, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'logox'), []);
+    now = lastReply + 61 * 60_000;
+    await manager.roundStart(identity, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'logox'), [0, 2]);
   } finally {await f.cleanup();}
+});
+
+test('the application uses the GPT estimate for context expiry and honors longer retention and configured lifetimes', async () => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-cache-expiry-')));
+  try {
+    for (const [settings, minutes] of [[{}, 30], [{cache_retention: 'long'}, 720], [{cache_ttl_seconds: 5400}, 90]] as const) {
+      const config = await loadConfig(cwd, {provider: {name: 'test', kind: 'openai_compat', model: 'gpt-5.6',
+        base_url: 'http://127.0.0.1:1/v1', context_window: 131072, ...settings}}, {}, cwd, cwd);
+      const app = await createTestApplication({cwd, config, provider: {respond: noModel}, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json')});
+      try {
+        const identity = {sessionId: app.sessionId, ownerId: 'logox', activityId: 'test'};
+        const stamp = Date.now() - minutes * 60_000;
+        assert.equal(await app.contexts.cacheExpired(identity, stamp + 60_000), false, minutes + ' minutes, still warm');
+        assert.equal(await app.contexts.cacheExpired(identity, stamp), true, minutes + ' minutes, expired');
+      } finally {await app.close();}
+    }
+  } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
 test('Logox folds at half the high watermark even with an unknown cache lifetime', async () => {
@@ -385,7 +422,7 @@ test('the ensemble tells the fold whether the new task shares the root task of t
   } finally {await f.cleanup();}
 });
 
-test('cacheLifetimeMs: a configured value wins, then Anthropic follows the lifetime LOGOX sets, everything else is unknown', () => {
+test('cacheLifetimeMs returns configured and Anthropic lifetimes without estimates', () => {
   const anthropic = {kind: 'anthropic' as const};
   assert.equal(cacheLifetimeMs(anthropic, {cacheRetention: {role: 'short'}}), SHORT_CACHE_MS);
   assert.equal(cacheLifetimeMs(anthropic, {cacheRetention: {role: 'long'}}), LONG_CACHE_MS);
