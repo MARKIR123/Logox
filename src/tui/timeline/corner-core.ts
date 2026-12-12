@@ -26,8 +26,9 @@ export const lead = () => ' '.repeat(CORNER_INDENT) + CORNER + ' ';
 /**
  * One dim corner row: `  ⎿ <text>`. `pieces` after the lead are drawn as given (default dim), clipped to one row.
  * Used under a tool row (`Auto-approved · reason`) and at the end of an actor card (`Done · 3 tool uses · 12s`).
+ * Returns the cells the row draws from its left edge (lead and clipped pieces, fold-mark cells included), so a caller builds the hit region from what was drawn.
  */
-export function pushCornerRow(builder: Builder, id: string, pieces: readonly SceneSegment[], frame?: FrameWrap): void {
+export function pushCornerRow(builder: Builder, id: string, pieces: readonly SceneSegment[], frame?: FrameWrap): number {
   const f = hostFrame(builder, frame);
   const room = Math.max(1, f.innerWidth - stringWidth(lead()));
   let used = 0;
@@ -38,6 +39,7 @@ export function pushCornerRow(builder: Builder, id: string, pieces: readonly Sce
     fitted.push({...piece, text}); used += stringWidth(text);
   }
   builder.pushFramedLine(id, f.surfaceColor ?? builder.surfaceColor, [{text: lead(), color: faintColor()}, ...fitted.map(piece => ({color: palette.muted, ...piece}))], f);
+  return stringWidth(lead()) + used;
 }
 
 /** `Label · detail · detail` as one dim corner row. */

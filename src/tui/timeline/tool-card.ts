@@ -407,11 +407,11 @@ export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block
   }
   if (collapsible) pieces.push(foldMark(expanded, hovered, windowColor));
   const first = builder.rows.length;
-  pushCornerRow(builder, foldId, pieces, f);
+  const drawn = pushCornerRow(builder, foldId, pieces, f);
   if (collapsible) {
     const action: SceneAction = {kind: 'toggle_fold', foldId}, hoverColor = block.hoverColor ?? f.surfaceColor;
     for (let index = first; index < builder.rows.length; index++) {
-      const row = builder.rows[index]!, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
+      const row = builder.rows[index]!, endCol = row.gutterCols + drawn;
       builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}], ...(hoverColor ? {hoverColor} : {})});
     }
   }
