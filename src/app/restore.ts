@@ -129,6 +129,7 @@ export async function replaySession(deps: ReplayDeps) {
           ...(task.progress ? {progress: task.progress} : {}), ...(task.recovery ? {recovery: task.recovery} : {}),
           ...(task.resumeTaskId ? {resumeTaskId: task.resumeTaskId} : {}),
           ...(task.rootActivityId ? {rootActivityId: task.rootActivityId} : {}),
+          ...(task.actorDispatch ? {actorDispatch: task.actorDispatch} : {}),
           ...(task.planNode ? {planNode: task.planNode} : {})});
         store.message(session, task.ownerId, 'user', task.prompt, {activityId: task.activityId, source: task.source,
           inputKind: inputKind(task), time: task.time});
@@ -167,6 +168,7 @@ export async function replaySession(deps: ReplayDeps) {
           ...(round ? {summary: round.summary} : {}),
           ...(checkpoint?.stopReason ? {stopReason: checkpoint.stopReason} : {}),
           ...(checkpoint?.rootActivityId ? {rootActivityId: checkpoint.rootActivityId} : {}),
+          ...(checkpoint?.actorDispatch ? {actorDispatch: checkpoint.actorDispatch} : {}),
           ...(checkpoint?.planNode ? {planNode: checkpoint.planNode} : {}),
           ...(checkpoint?.parentActivityId ? {parentActivityId: checkpoint.parentActivityId} : {}),
           ...(checkpoint?.batchId ? {batchId: checkpoint.batchId} : {}),

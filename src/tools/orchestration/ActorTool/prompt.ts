@@ -4,7 +4,7 @@ import type {Activity} from '../../../runtime/contracts.js';
 export const ACTOR_TOOL_NAME = 'Actor';
 
 export const ACTOR_DESCRIPTION =
-  'Dispatch work to persistent ensemble companions (Techne, Kalon, Aletheia or custom actors). Each task takes a short `title` and a concise colleague `prompt`. `owns` lists the paths the task may change, and two tasks that may run at the same time cannot own the same path; `acceptance` lists the checks that define done, and comes back to you beside the report. Tasks without `after` run in parallel. When a task genuinely depends on another task\'s output, give that task an `id` and set `after` to it (or to the activity id of an earlier task): the runtime starts it only when that work has ended and delivers that report to it, from its author; you are woken once, when all of it has ended. ' +
+  'Dispatch work to persistent ensemble companions (Techne, Kalon, Aletheia or custom actors). Each task takes a short `title` and a concise colleague `prompt`. `owns` lists the paths the task may change, and two tasks that may run at the same time cannot own the same path; `acceptance` lists the checks that define done, and comes back to you beside the report. Tasks without `after` run in parallel. For dependencies, `after` accepts a task `id` (this call first, then your latest use in this session, including rework), `#position` in this call or an activity ID from an earlier receipt. The dependent waits for the work to end and gets its report from the author. You wake once when all work ends. ' +
   'Use `resumeTask` for an individual activity and `resumeBatch` for a paused batch. Resume dependents only if their available inputs are enough.';
 
 export const actorResumeCall = (ownerId: string, resumeTask: string): string =>

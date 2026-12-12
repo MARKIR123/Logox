@@ -8,6 +8,8 @@ import {stopReasonSchema, storedStopSchema} from './stop-reason.js';
 
 const id = z.string().trim().min(1);
 export const taskOriginSchema = z.object({parentActivityId: id.optional(), rootActivityId: id.optional(), batchId: id.optional(),
+  /** Actor task handles belong to a dispatcher. Dispatch order survives restoration in a different ledger order. */
+  actorDispatch: z.object({dispatcher: id, taskId: id.optional(), order: z.number().int().nonnegative()}).optional(),
   /** The plan node this task carries out (`src/runtime/plan.ts`); the plan holds the link, the activity keeps the origin. */
   planNode: z.string().trim().min(1).max(40).optional(),
   /** How long the Director expects this task to take (`Actor` task `expect`); the prosoche's first check waits at least this long. */

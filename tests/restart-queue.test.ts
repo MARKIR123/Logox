@@ -63,7 +63,7 @@ const activity = (l: Lifetime, owner: string) => l.store.activities.list().find(
 async function interruptedChain(root: string, how: 'quit' | 'crash') {
   await mkdir(join(root, 'one'));
   const first = await lifetime(join(root, 'one'), async (prompt, context, services) => {
-    if (prompt === 'start') await services.execute(call([{id: 'a', ownerId: 'kalon', prompt: 'A work', title: 'A'}, {ownerId: 'techne', prompt: 'B work', title: 'B', after: ['a']}]), context);
+    if (prompt === 'start') await services.execute(call([{id: 'a', ownerId: 'kalon', prompt: 'A work', title: 'A'}, {id: 'b', ownerId: 'techne', prompt: 'B work', title: 'B', after: ['a']}]), context);
     else if (context.ownerId === 'kalon') await hang(context);
   });
   await first.ensemble.dispatch('logox', 'start', 'logox', {inputKind: 'human'}).done;
@@ -110,6 +110,22 @@ for (const how of ['quit', 'crash'] as const) test(`${how}: a queued dependent r
       const resumed = second.store.activities.list().find(item => item.ownerId === 'kalon' && item.resumeTaskId === aId)!;
       assert.equal((await second.journal.activeTasks('s')).find(task => task.activityId === bId)?.after?.[0], resumed.activityId, 'the remapped dependency is persisted');
       assert.ok(!second.services.resumeDirector('again').includes(aId), 'a resumed blocker is no longer listed');
+    } finally {await second.close();}
+  } finally {await rm(root, {recursive: true, force: true});}
+});
+
+test('an earlier task id still names its paused activity after restart', {timeout: 20000}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-test-prior-id-'));
+  try {
+    const {second, bId} = await interruptedChain(root, 'crash');
+    try {
+      await second.drive(async (context, services) => {
+        const next = await services.execute(call([{ownerId: 'aletheia', prompt: 'Verify', after: ['b']}]), context);
+        assert.equal(next.isError, false, next.text);
+      });
+      const dependent = activity(second, 'aletheia');
+      assert.deepEqual(dependent.after, [bId]);
+      assert.equal(dependent.status, 'queued');
     } finally {await second.close();}
   } finally {await rm(root, {recursive: true, force: true});}
 });

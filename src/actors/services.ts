@@ -72,7 +72,7 @@ import {deliveryPriority, deliverySchema, type Delivery} from '../runtime/delive
 import {inputKind, type RuntimeNotice} from '../runtime/provenance.js';
 import {normalizeStopReason} from '../runtime/stop-reason.js';
 import {definitionChangeNote, definitionChanges, definitionFingerprint} from '../runtime/definition-fingerprint.js';
-import {dispatchGraph} from './dispatch-graph.js';
+import {dispatchGraph, earlierTasks} from './dispatch-graph.js';
 import {invalidToolJson, PERMISSION_DENIED, toolArgumentsObject, toolUnavailable} from '../tools/tool-errors.js';
 
 const serviceTools = new Set(['Actor', 'CancelActor', 'ListActors', 'CraftActor', 'ReadActor', 'SendMessage', 'Plan']);
@@ -370,12 +370,8 @@ export class ActorServices {
         if (tasks.some(task => !task.resumeTask) && baseDepth >= 3) {
           throw new Error('Actor dispatch has made no new progress three times; wrap up the task using the existing results');
         }
-        // Every task is its own activity; `after` names tasks (an `id` of this call, `#n`, or an earlier activity id). All of it is checked before anything starts.
-        const known = this.options.getSnapshot?.().activities.filter(activity => activity.sessionId === this.options.sessionId) ?? [];
-        const graph = dispatchGraph(tasks, ref => {
-          const activity = known.find(item => item.activityId === ref);
-          return activity ? (isUnfinished(activity.status) ? 'open' : 'ended') : undefined;
-        }, ref => !!this.options.catalog.find(ref));
+        const prior = earlierTasks(this.options.getSnapshot?.().activities ?? [], context);
+        const graph = dispatchGraph(tasks, prior, ref => !!this.options.catalog.find(ref));
         // The batch resumes after the new tasks exist, so a resumed blocker can take over its waiting dependents first.
         let applyBatch: (() => void) | undefined;
         if (resumeBatch) {
@@ -487,6 +483,8 @@ export class ActorServices {
         const dispatched = new Map<string, string>();
         const batch = graph.ordered.map(({key, task}) => ({key, ownerId: task.ownerId, title: titleOf(task), owns: task.owns ?? []}));
         const snapshot = this.options.getSnapshot?.();
+        const order = snapshot?.activities.reduce((next, item) => item.sessionId === context.sessionId && item.actorDispatch?.dispatcher === context.ownerId
+          ? Math.max(next, item.actorDispatch.order + 1) : next, 0) ?? 0;
         const receipt: DispatchedTask[] = [];
         for (const {key, task, inCall, external} of graph.ordered) {
           const owner = task.ownerId;
@@ -499,7 +497,8 @@ export class ActorServices {
             continue;
           }
           const fingerprint = this.fingerprintOf(owner);
-          const childOrigin = {...origin, batchId: group.batchId, ...(fingerprint ? {fingerprint} : {}), ...(task.resumeTask ? {resumeTaskId: task.resumeTask} : {}), ...(task.title ? {taskTitle: task.title} : {}),
+          const childOrigin = {...origin, actorDispatch: {dispatcher: context.ownerId, order, ...(task.id ? {taskId: task.id} : {})},
+            batchId: group.batchId, ...(fingerprint ? {fingerprint} : {}), ...(task.resumeTask ? {resumeTaskId: task.resumeTask} : {}), ...(task.title ? {taskTitle: task.title} : {}),
             ...(task.owns?.length ? {ownedFiles: [...new Set(task.owns)]} : {}), ...(task.acceptance?.length ? {acceptance: task.acceptance} : {}), ...(after.length ? {after} : {}),
             ...(task.node ? {planNode: task.node} : {}), ...(task.expect ? {expectMinutes: parseExpectMinutes(task.expect)} : {})};
           // Teammates are the other tasks of the call it does not wait for, and live work on the same root it does not wait for.
@@ -524,7 +523,7 @@ export class ActorServices {
           for (const waiting of this.restartBlockers.values()) waiting.delete(activityId);
         }
         return {
-          text: paused.size === tasks.length ? resumedPausedResult(receipt) : dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir ?? process.cwd()), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir ?? process.cwd()), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planNote ? [planNote] : []), ...(reopened.length ? [nodesReopenedNote(reopened)] : [])], briefLine),
+          text: paused.size === tasks.length ? resumedPausedResult(receipt) : dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir ?? process.cwd()), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir ?? process.cwd(), graph), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planNote ? [planNote] : []), ...(reopened.length ? [nodesReopenedNote(reopened)] : [])], briefLine),
           isError: false,
         };
       }

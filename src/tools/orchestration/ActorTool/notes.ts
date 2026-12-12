@@ -45,7 +45,7 @@ export function reservedOwns(tasks: readonly NoteTask[], cwd: string): {owner: s
  * same time (neither waits for the other, directly or through other tasks of the call: `graph`) and both own a path that could name the same file.
  * Tasks of one owner never run at the same time. Any pair refuses the whole call.
  */
-export function ownsConflicts(tasks: readonly NoteTask[], cwd: string, graph: Pick<DispatchGraph<NoteTask>, 'related'> = dispatchGraph(tasks, () => 'ended', () => false)): {a: string; b: string; path: string}[] {
+export function ownsConflicts(tasks: readonly NoteTask[], cwd: string, graph: Pick<DispatchGraph<NoteTask>, 'related'> = dispatchGraph(tasks, activityId => ({activityId, status: 'completed'}), () => false)): {a: string; b: string; path: string}[] {
   const names = labels(tasks), conflicts: {a: string; b: string; path: string}[] = [];
   for (let i = 0; i < tasks.length; i++) {
     for (let j = i + 1; j < tasks.length; j++) {
@@ -59,12 +59,13 @@ export function ownsConflicts(tasks: readonly NoteTask[], cwd: string, graph: Pi
 }
 
 /** A new task that owns what another actor's active task already owns, unless it runs after that task. */
-export function liveOwnsNotes(tasks: readonly NoteTask[], activities: readonly Activity[], cwd: string): string[] {
+export function liveOwnsNotes(tasks: readonly NoteTask[], activities: readonly Activity[], cwd: string, graph?: DispatchGraph<NoteTask>): string[] {
   const names = labels(tasks), notes: string[] = [];
   for (const [index, task] of tasks.entries()) {
     if (task.resumeTask) continue;
+    const after = graph?.ordered.find(row => row.task === task)?.external ?? task.after;
     for (const path of task.owns ?? []) {
-      const holder = patternHolder(activities.filter(activity => !task.after?.includes(activity.activityId)), task.ownerId, path, cwd);
+      const holder = patternHolder(activities.filter(activity => !after?.includes(activity.activityId)), task.ownerId, path, cwd);
       if (holder) notes.push(liveOwnsNote(names[index]!, path, holder.ownerId, holder.taskTitle ?? holder.title, holder.activityId));
     }
   }

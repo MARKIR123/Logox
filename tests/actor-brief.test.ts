@@ -4,6 +4,8 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DynamicEnsemble, type ActorContext} from '../src/actors/ensemble.js';
+import {dispatchGraph, earlierTasks} from '../src/actors/dispatch-graph.js';
+import type {Activity} from '../src/runtime/contracts.js';
 import {ActorServices} from '../src/actors/services.js';
 import {ActorCatalog} from '../src/actors/catalog.js';
 import {DeliveryQueue} from '../src/actors/delivery-queue.js';
@@ -168,13 +170,66 @@ test('a task whose dependency fails never starts: the failed batch pauses it and
   } finally {await f.close();}
 });
 
+test('after resolves a short id from another Actor call, waits for its report and accepts it once ended', {timeout: 10000}, async () => {
+  const release = gate(), receipts: string[] = [];
+  const f = await fixture(async (prompt, context, services) => {
+    if (prompt === 'start') {
+      const first = await services.execute(call([{id: 'art', ownerId: 'kalon', prompt: 'Draw'}]), context);
+      const next = await services.execute(call([{ownerId: 'techne', prompt: 'Animate', after: ['art']}]), context);
+      receipts.push(first.text, next.text);
+    } else if (prompt === 'again') {
+      receipts.push((await services.execute(call([{ownerId: 'techne', prompt: 'Polish', after: ['art']}]), context)).text);
+    } else {
+      if (context.ownerId === 'kalon') await release.promise;
+      context.say(context.ownerId === 'kalon' ? 'Artwork ready.' : 'Done.');
+    }
+  });
+  try {
+    await f.ensemble.dispatch('logox', 'start', 'logox', {inputKind: 'human'}).done;
+    const art = f.store.activities.list().find(a => a.ownerId === 'kalon')!;
+    const motion = f.store.activities.list().find(a => a.ownerId === 'techne');
+    assert.ok(motion, receipts.join('\n'));
+    assert.deepEqual(motion.after, [art.activityId]);
+    assert.equal(motion.status, 'queued');
+    release.resolve();
+    await waitForSnapshot(f.store, snapshot => snapshot.activities.some(a => a.activityId === motion.activityId && a.status === 'completed'));
+    assert.ok((await f.journal.load('s', 'techne')).some(entry => entry.source === 'kalon' && entry.text.includes('Artwork ready.')));
+    await f.ensemble.dispatch('logox', 'again', 'logox', {inputKind: 'human'}).done;
+    assert.match(receipts[2]!, /Dispatched to techne/);
+  } finally {release.resolve(); await f.close();}
+});
+
+test('task ids are scoped, prefer the current call and otherwise follow the latest dispatch and its rework', () => {
+  const task = (activityId: string, order: number, taskId?: string, dispatcher = 'logox'): Activity => ({
+    sessionId: 's', activityId, ownerId: 'kalon', rootActivityId: 'root', kind: 'actor', status: 'running', title: 'Art',
+    stage: '', detail: '', version: 1, actorDispatch: {dispatcher, order, taskId},
+  });
+  const prior = earlierTasks([
+    {...task('retry', 4), resumeTaskId: 'revision'},
+    {...task('revision', 3), planNode: '2'},
+    {...task('latest', 2, 'art'), planNode: '2'},
+    {...task('original', 1, 'art'), planNode: '1'},
+    {...task('other-root', 5), rootActivityId: 'other', planNode: '2'},
+    task('other-owner', 6, 'art', 'techne'),
+    {...task('other-session', 7, 'art'), sessionId: 'other'},
+  ], {sessionId: 's', ownerId: 'logox'});
+  assert.equal(prior('art')?.activityId, 'retry');
+  assert.equal(prior('original')?.activityId, 'original');
+  assert.equal(prior('other-session'), undefined);
+  const graph = dispatchGraph([{id: 'art', ownerId: 'kalon'}, {ownerId: 'techne', after: ['art', '#1']}], prior, () => false);
+  assert.deepEqual(graph.ordered[1]?.inCall, ['art']);
+  assert.deepEqual(graph.ordered[1]?.external, []);
+});
+
 test('after rejects unknown references, self references and cycles', {timeout: 8000}, async () => {
   const f = await fixture(async () => {});
   try {
     const ctx = {sessionId: 's', ownerId: 'logox', activityId: 'root', history: [], signal: new AbortController().signal, report() {}, say() {}, async record() {},
       async ask() {return {status: 'cancelled' as const, reason: 'test'};}, async permission() {return true;}} as unknown as ActorContext;
     const run = (tasks: unknown[]) => f.services.execute(call(tasks), ctx);
-    assert.equal((await run([{ownerId: 'techne', prompt: 'x', after: ['nobody']}])).isError, true);
+    const unknown = await run([{ownerId: 'techne', prompt: 'x', after: ['nobody']}]);
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.text, /Unknown `after` reference "nobody".*earlier calls.*#position.*activity ID/);
     assert.equal((await run([{id: 'x', ownerId: 'techne', prompt: 'x', after: ['x']}])).isError, true);
     const byName = await run([{ownerId: 'kalon', prompt: 'y'}, {ownerId: 'techne', prompt: 'x', after: ['kalon']}]);
     assert.equal(byName.isError, true);

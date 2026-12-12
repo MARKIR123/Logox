@@ -1,8 +1,11 @@
 /**
  * The task graph of one `Actor` call. Every task is its own activity (one actor may have several tasks in a call, in waves), and `after`
- * names tasks, never actors: a task `id` of the same call (or `#n`, its 1-based position) or the activity id of an earlier task. Everything
+ * names tasks, never actors: a task `id` in this or an earlier call, `#n` in this call or an activity id from an earlier receipt. Everything
  * is checked here, before anything is enqueued, so a refused call starts nothing.
  */
+
+import type {Activity} from '../runtime/contracts.js';
+import {isUnfinished} from '../runtime/activity-status.js';
 
 export interface GraphTask {
   readonly id?: string | undefined;
@@ -11,7 +14,29 @@ export interface GraphTask {
 }
 
 /** What an `after` reference outside the call resolves to. */
-export type ExternalRef = 'open' | 'ended' | undefined;
+type ExternalRef = {activityId: string; status: Activity['status']} | undefined;
+
+/** Session-local activity ids are exact. Short names follow the dispatcher's latest binding and the latest attempt of that work. */
+export function earlierTasks(activities: readonly Activity[], who: {sessionId: string; ownerId: string}): (ref: string) => ExternalRef {
+  const known = activities.filter(activity => activity.sessionId === who.sessionId);
+  const exact = new Map(known.map(activity => [activity.activityId, activity]));
+  const named = new Map<string, string>(), chains = new Map<string, string>(), latest = new Map<string, Activity>();
+  const prior = known.filter(activity => activity.actorDispatch?.dispatcher === who.ownerId)
+    .sort((a, b) => a.actorDispatch!.order - b.actorDispatch!.order);
+  for (const activity of prior) {
+    const {activityId, ownerId, rootActivityId, planNode, resumeTaskId} = activity;
+    // Rework shares a plan node, root and owner. Resuming a task without a plan still continues the same chain.
+    const chain = (resumeTaskId ? chains.get(resumeTaskId) : undefined) ??
+      (rootActivityId && planNode ? JSON.stringify([rootActivityId, planNode, ownerId]) : activityId);
+    chains.set(activityId, chain);
+    latest.set(chain, activity);
+    if (activity.actorDispatch?.taskId) named.set(activity.actorDispatch.taskId, chain);
+  }
+  return ref => {
+    const chain = named.get(ref);
+    return exact.get(ref) ?? (chain ? latest.get(chain) : undefined);
+  };
+}
 
 export interface DispatchGraph<T extends GraphTask> {
   /** Tasks in an order where every task comes after the tasks of the call it waits for (otherwise as listed). */
@@ -26,7 +51,7 @@ export interface DispatchGraph<T extends GraphTask> {
 export const taskKey = (task: GraphTask, index: number): string => task.id ?? '#' + (index + 1);
 
 /**
- * Builds and checks the graph. `external` says whether a reference is an activity id (still open, or ended: then it is already satisfied);
+ * Builds and checks the graph. `external` resolves prior tasks to activities (ended tasks are already satisfied);
  * `isActor` recognises actor ids, which `after` no longer accepts.
  */
 export function dispatchGraph<T extends GraphTask>(tasks: readonly T[], external: (ref: string) => ExternalRef, isActor: (ref: string) => boolean): DispatchGraph<T> {
@@ -46,11 +71,13 @@ export function dispatchGraph<T extends GraphTask>(tasks: readonly T[], external
       const target = byKey.get(ref);
       if (target === index) throw new Error(`A task cannot run after itself: ${ref}. Remove that value from its after list.`);
       if (target !== undefined) {if (!inCall.includes(keys[target]!)) inCall.push(keys[target]!); continue;}
-      const state = external(ref);
-      if (state === 'open') {if (!outside.includes(ref)) outside.push(ref); continue;}
-      if (state === 'ended') continue;
+      const previous = external(ref);
+      if (previous) {
+        if (isUnfinished(previous.status) && !outside.includes(previous.activityId)) outside.push(previous.activityId);
+        continue;
+      }
       if (isActor(ref)) throw new Error(`\`after\` takes task ids, not actor names: "${ref}". Give the task to wait for an \`id\` and name that id, or use the activity id from an earlier receipt.`);
-      throw new Error(`Unknown \`after\` reference ${JSON.stringify(ref)}. Use a task's id or #position in this call, or an earlier activity ID from an Actor receipt.`);
+      throw new Error(`Unknown \`after\` reference ${JSON.stringify(ref)}. Use a task id from this call or your earlier calls in this session, #position in this call, or an activity ID from an Actor receipt.`);
     }
     return {inCall, outside};
   });

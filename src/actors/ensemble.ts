@@ -447,6 +447,7 @@ export class EnsembleRuntime<Id extends string> {
       ...(origin.ownedFiles?.length ? {ownedFiles: [...origin.ownedFiles]} : {}),
       ...(origin.acceptance?.length ? {acceptance: [...origin.acceptance]} : {}),
       ...(origin.after?.length ? {after: [...origin.after]} : {}),
+      ...(origin.actorDispatch ? {actorDispatch: origin.actorDispatch} : {}),
       ...(origin.planNode ? {planNode: origin.planNode} : {}),
       ...(origin.expectMinutes ? {expectMinutes: origin.expectMinutes} : {}),
       ...(origin.grantExecution ? {grantExecution: true} : {}),
