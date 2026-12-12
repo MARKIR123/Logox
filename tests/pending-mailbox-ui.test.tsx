@@ -9,6 +9,9 @@ import {TerminalScreen} from './terminal-screen.js';
 import type {MailboxItem, MailboxSource} from '../src/runtime/mailbox.js';
 import {inboxArrived, inboxStatus, pendingEntries, pendingHeight, pendingLayout, pendingList, pendingWindow} from '../src/tui/input/pending-list.js';
 import {cast} from '../src/actors/ensemble.js';
+import {applyUiSettings} from '../src/config/ui-settings.js';
+// The critters may stand over the docked list; these tests read the list itself.
+applyUiSettings({theater: 'off'});
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class TerminalInput extends PassThrough {

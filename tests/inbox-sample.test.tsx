@@ -13,6 +13,9 @@ import {cast} from '../src/actors/ensemble.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {createTestApplication} from './runtime-fixture.js';
 import type {Provider} from '../src/runtime/messages.js';
+import {applyUiSettings} from '../src/config/ui-settings.js';
+// The critters may stand over the docked list; this test reads the list itself.
+applyUiSettings({theater: 'off'});
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class TerminalInput extends PassThrough {
@@ -43,6 +46,7 @@ test('the seeded inbox sample resumes with the plan, the held reports and the qu
         interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
       const flush = () => act(async () => {await instance.waitUntilRenderFlush();});
       await flush(); await flush();
+      await act(async () => {applyUiSettings({theater: 'off'}); await instance.waitUntilRenderFlush();});
       const lines = output.lines;
       const edge = lines.findIndex(line => line.startsWith('─── Inbox'));
       assert.ok(edge > 0, 'the Inbox rule is on screen:\n' + lines.join('\n'));
