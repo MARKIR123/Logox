@@ -137,7 +137,7 @@ test('Director sets after for dependent work and accepts reports against the run
   assert.ok(director.includes('The wake carries the full reports'));
   assert.ok(director.includes('Check every requested user-visible outcome against that evidence'));
   assert.ok(director.includes('Close it with a synopsis once you accept the reports'));
-  assert.match(ACTOR_DESCRIPTION, /give that task an `id` and set `after` to it \(or to the activity id of an earlier task\): the runtime starts it only when that work has ended and hands it the report/);
+  assert.match(ACTOR_DESCRIPTION, /give that task an `id` and set `after` to it \(or to the activity id of an earlier task\): the runtime starts it only when that work has ended and delivers that report to it, from its author/);
   assert.doesNotMatch(ACTOR_DESCRIPTION, /waves of one pipeline|names, IDs and formats/);
 });
 

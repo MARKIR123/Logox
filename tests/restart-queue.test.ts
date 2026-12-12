@@ -104,7 +104,9 @@ for (const how of ['quit', 'crash'] as const) test(`${how}: a queued dependent r
       });
       await waitForSnapshot(second.store, snapshot => snapshot.activities.some(item => item.activityId === bId && item.status === 'completed'));
       assert.match(runs.kalon!, /^\[Resuming interrupted Actor task\]/);
-      assert.match(runs.techne!, /^Reports from the work this task was waiting for:[\s\S]*A finished after the restart\.[\s\S]*B work/);
+      assert.match(runs.techne!, /B work/);
+      const reportEntry = (await second.journal.load('s', 'techne')).find(entry => entry.role === 'user' && entry.source === 'kalon');
+      assert.match(reportEntry?.text ?? '', /^\[Report from kalon[^\]]*\]\n[\s\S]*A finished after the restart\./, 'the new A report follows the brief as a report from Kalon');
       const resumed = second.store.activities.list().find(item => item.ownerId === 'kalon' && item.resumeTaskId === aId)!;
       assert.equal((await second.journal.activeTasks('s')).find(task => task.activityId === bId)?.after?.[0], resumed.activityId, 'the remapped dependency is persisted');
       assert.ok(!second.services.resumeDirector('again').includes(aId), 'a resumed blocker is no longer listed');

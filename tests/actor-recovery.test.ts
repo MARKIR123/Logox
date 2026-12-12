@@ -694,7 +694,9 @@ test('resumeTask with resumeBatch keeps the paused dependents queued and release
     assert.equal(kalonRuns, 1);
     const resumed = activities.filter(task => task.ownerId === 'techne').at(-1)!;
     assert.notEqual(resumed.activityId, failed);
-    assert.match(kalonPrompt, /完成/, 'the dependent receives the resumed task report');
+    assert.equal(kalonPrompt, '依赖任务', 'the brief stays the brief');
+    const report = (await f.journal.load('s', 'kalon')).find(entry => entry.activityId === dependent.activityId && entry.source === 'techne');
+    assert.match(report?.text ?? '', /^\[Report from techne[^\]]*\]\n[\s\S]*完成/, 'the dependent receives the resumed task report from Techne');
   } finally {await f.close();}
 });
 

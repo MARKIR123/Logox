@@ -4,7 +4,7 @@ import type {Activity} from '../../../runtime/contracts.js';
 export const ACTOR_TOOL_NAME = 'Actor';
 
 export const ACTOR_DESCRIPTION =
-  'Dispatch work to persistent ensemble companions (Techne, Kalon, Aletheia or custom actors). Each task takes a short `title` and a concise colleague `prompt`. `owns` lists the paths the task may change, and two tasks that may run at the same time cannot own the same path; `acceptance` lists the checks that define done, and comes back to you beside the report. Tasks without `after` run in parallel. When a task genuinely depends on another task\'s output, give that task an `id` and set `after` to it (or to the activity id of an earlier task): the runtime starts it only when that work has ended and hands it the report; you are woken once, when all of it has ended. ' +
+  'Dispatch work to persistent ensemble companions (Techne, Kalon, Aletheia or custom actors). Each task takes a short `title` and a concise colleague `prompt`. `owns` lists the paths the task may change, and two tasks that may run at the same time cannot own the same path; `acceptance` lists the checks that define done, and comes back to you beside the report. Tasks without `after` run in parallel. When a task genuinely depends on another task\'s output, give that task an `id` and set `after` to it (or to the activity id of an earlier task): the runtime starts it only when that work has ended and delivers that report to it, from its author; you are woken once, when all of it has ended. ' +
   'Use `resumeTask` for an individual activity and `resumeBatch` for a paused batch. Resume dependents only if their available inputs are enough.';
 
 export const actorResumeCall = (ownerId: string, resumeTask: string): string =>
@@ -117,7 +117,6 @@ export function resumedPausedResult(tasks: readonly DispatchedTask[]): string {
 export function endedBatchResult(batchId: string): string {
   return `Batch ${batchId} has already ended, so nothing was resumed and nothing is running for it.`;
 }
-export const DEPENDENCY_REPORTS_HEADER = 'Reports from the work this task was waiting for:';
 export const RESUMED_AFTER_STOP = 'The Director resumed this task after a prerequisite ended without completing. Check its partial work and report any missing input you still need.';
 export function resumePausedPrompt(brief: string, request: string): string {
   return `${brief}\n\n[Director instructions for resuming this paused task]\n${request}`;

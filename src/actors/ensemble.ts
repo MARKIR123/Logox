@@ -24,7 +24,7 @@ import {killActiveProcess, killActivityProcesses, killBackgroundJobs} from '../t
 import {createRuntimeContextMessage, type RuntimeContextMessage} from '../runtime/context-updates.js';
 import {DIRECTOR_STOP_DEFAULT_REASON, USER_INTERRUPT_MARKER, directorStopMarker, userInterruptMarkerWithWorking} from '../prompts/runtime/interruption.js';
 import {diagnosticOf, stopReasonFor, type StopReasonCode} from '../runtime/stop-reason.js';
-import {DEPENDENCY_REPORTS_HEADER, RESUMED_AFTER_STOP, resumePausedPrompt} from '../tools/orchestration/ActorTool/prompt.js';
+import {RESUMED_AFTER_STOP, resumePausedPrompt} from '../tools/orchestration/ActorTool/prompt.js';
 
 import {builtinActors} from './builtins.js';
 import {parseSynopsis} from '../context/synopsis.js';
@@ -137,6 +137,8 @@ interface QueuedTask<Id extends string> extends Task<Id> {
   /** The user recalled this input within the recall window before visible output: erase it completely from live and persisted views. */
   recalled?: boolean;
   dependenciesReleased?: boolean;
+  /** The reports of the tasks this one waited for, entered into its history after the brief as messages from their authors (`releaseDependencies`). */
+  dependencyReports?: readonly {readonly from: string; readonly text: string}[];
   resume?: 'task' | 'batch';
 }
 /** A teammate-message activity's title: the message summary from its `[Message from X · summary]` header, else the task title. */
@@ -515,7 +517,10 @@ export class EnsembleRuntime<Id extends string> {
     const outcome: RoundStatus = status !== undefined && isFinished(status) ? status : 'cancelled';
     return {status: outcome, title: '', text: ''};
   }
-  /** Holds a task with unfinished `after` dependencies; on release prepends their reports, or cancels the task when one did not complete. Returns true while the task must stay queued. */
+  /**
+   * Holds a task with unfinished `after` dependencies; on release keeps their reports for the run to enter after the brief, each as a report from its
+   * author (the runtime forwards them; the Director takes no part), or cancels the task when one did not complete. Returns true while the task must stay queued.
+   */
   private releaseDependencies(task: QueuedTask<Id>): boolean {
     const after = task.origin.after;
     if (!after?.length || task.dependenciesReleased) return false;
@@ -536,8 +541,9 @@ export class EnsembleRuntime<Id extends string> {
       return true;
     }
     if (reports.length) {
-      task.prompt = [...(reports.some(report => report.status !== 'completed') ? [RESUMED_AFTER_STOP] : []), DEPENDENCY_REPORTS_HEADER,
-        reports.map(report => `[${report.ownerId} · ${report.title || report.id}${report.status === 'completed' ? '' : ' · ' + report.status}]\n${report.text.slice(0, DEPENDENCY_REPORT_LIMIT)}`).join('\n\n'), task.prompt].join('\n\n');
+      if (reports.some(report => report.status !== 'completed')) task.prompt = RESUMED_AFTER_STOP + '\n\n' + task.prompt;
+      task.dependencyReports = reports.map(report => ({from: report.ownerId, text: formatReportEnvelope({from: report.ownerId, supplements: 0,
+        title: (report.title || report.id) + (report.status === 'completed' ? '' : ' · ' + report.status), body: report.text.slice(0, DEPENDENCY_REPORT_LIMIT)})}));
     }
     this.store.activities.update(this.sessionId, task.activityId, {stage: 'Waiting to enter'});
     task.ready = this.trackWrite(task.ready.then(() => this.checkpoint(task, 'queued')));
@@ -645,6 +651,11 @@ export class EnsembleRuntime<Id extends string> {
       await this.history.append({version: 1, ...identity, source, inputKind: origin.inputKind ?? 'unknown',
         ...(origin.inputKind === 'human' ? {time: task.receivedAt} : {}),
         role: 'user', text: prompt, message: promptImages ? {role: 'user', text: prompt, images: promptImages} : {role: 'user', text: prompt}, ...(joined ? {roundId: joined} : {})});
+      // The reports this task waited for follow the brief as messages from their authors, in the ledger and in the actor's window alike.
+      for (const report of task.dependencyReports ?? []) {
+        await this.history.append({version: 1, ...identity, source: report.from, inputKind: 'collaboration', role: 'user', text: report.text, message: {role: 'user', text: report.text}});
+        this.store.message(this.sessionId, ownerId, 'user', report.text, {activityId, source: report.from, inputKind: 'collaboration'});
+      }
       signal.throwIfAborted();
       const authorization = [...origin.authorization ?? [], ...entries.filter(entry => entry.role === 'user' && inputKind(entry) === 'human').map(entry => entry.text),
         ...(origin.inputKind === 'human' ? [prompt] : [])].slice(-8);

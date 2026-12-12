@@ -96,9 +96,14 @@ test('after holds the dependent task as waiting and releases it with the depende
     assert.equal(prompts.techne, undefined, 'dependent task must not start before its dependency completes');
     kalonRelease.resolve();
     await waitForSnapshot(f.store, snapshot => snapshot.activities.some(activity => activity.ownerId === 'techne' && activity.status === 'completed'));
-    assert.match(prompts.techne!, /^Reports from the work this task was waiting for:/);
-    assert.match(prompts.techne!, /Wheel drawn with ids #wheel and #crank\./);
-    assert.match(prompts.techne!, /Wire the animation$/);
+    assert.equal(prompts.techne, 'Wire the animation', 'the brief stays the brief');
+    // The report follows it as a report from Kalon, in the ledger and in Techne's window; the Director does not forward it.
+    const ledger = (await f.journal.load('s', 'techne')).filter(entry => entry.role === 'user');
+    assert.deepEqual(ledger.map(entry => [entry.source, entry.inputKind]), [['logox', 'director'], ['kalon', 'collaboration']]);
+    assert.match(ledger[1]!.text, /^\[Report from kalon · [^\]]+\]\nWheel drawn with ids #wheel and #crank\./);
+    const shown = f.store.getSnapshot().messages.filter(message => message.ownerId === 'techne' && message.role === 'user');
+    assert.deepEqual(shown.map(message => message.source), ['logox', 'kalon']);
+    assert.ok(!shown.some(message => message.text.includes('waiting for')), 'no Logox-attributed forwarding block');
   } finally {kalonRelease.resolve(); await f.close();}
 });
 
@@ -131,9 +136,17 @@ test('one call holds the waves of a pipeline: an actor may have several tasks, e
     // The assembly starts after both first-wave tasks and gets both reports; the reviews start after the assembly.
     const at = (word: string) => started.indexOf(word);
     assert.ok(at('ASSEMBLE') > at('DRAW') && at('ASSEMBLE') > at('ENGINE') && at('REVIEW') > at('ASSEMBLE') && at('CHECK') > at('ASSEMBLE'), started.join(' '));
-    assert.match(prompts.ASSEMBLE!, /DRAW finished\./);
-    assert.match(prompts.ASSEMBLE!, /ENGINE finished\./);
-    assert.match(prompts.REVIEW!, /ASSEMBLE finished\./);
+    // Reports arrive after the brief as messages from their authors in the dependent activity's ledger.
+    const reportsFor = async (title: string) => {
+      const activity = mine.find(item => item.taskTitle === title)!;
+      return (await f.journal.load('s', activity.ownerId)).filter(entry => entry.activityId === activity.activityId && entry.role === 'user' && entry.inputKind === 'collaboration')
+        .map(entry => entry.source + ': ' + entry.text).join('\n');
+    };
+    const assembly = await reportsFor('Assemble the page');
+    assert.match(assembly, /^kalon: \[Report from kalon[\s\S]*DRAW finished\./m);
+    assert.match(assembly, /^techne: \[Report from techne[\s\S]*ENGINE finished\./m);
+    assert.match(await reportsFor('Review the screenshots'), /ASSEMBLE finished\./);
+    assert.ok(!/Report from/.test(prompts.ASSEMBLE!), 'the brief carries no reports');
     assert.match(receipt, / techne \(engine\): Write the engine/);
     assert.match(receipt, / techne \(build\): Assemble the page \| owns: index\.html \| after: \S+, \S+/);
   } finally {await f.close();}
