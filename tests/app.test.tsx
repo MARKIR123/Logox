@@ -412,16 +412,17 @@ test('真实舞台的多问题可逐项选择和自由输入，回答不会覆�
   const key = async (text: string) => {await act(async () => {input.write(text); await delay(40);}); await flushRender(instance);};
   try {
     await flushRender(instance);
-    assert.match(output.lines.join('\n'), /Question 1\/2/);
+    assert.match(output.lines.join('\n'), /← ☐ 语言\s+☐ 排版\s+✔ Submit →/u);
+    assert.match(output.lines.join('\n'), /选哪种语言？/);
     assert.match(output.lines.join('\n'), /My view:/);
     assert.doesNotMatch(output.lines.join('\n'), /AskUserQuestion ·/, 'Focused question is not duplicated in the timeline');
     await key('主草稿');
     await key('\t'); await key('\r');
     assert.equal(store.interactions.list()[0]?.status, 'pending');
-    assert.match(output.lines.join('\n'), /Question 2\/2/);
+    assert.match(output.lines.join('\n'), /还有什么排版要求？/);
     await key('上下保留留白'); await key('\r');
     assert.equal(store.interactions.list()[0]?.status, 'pending', 'the last answer opens the review page instead of sending');
-    assert.match(output.lines.join('\n'), /Review · 2 questions/);
+    assert.match(output.lines.join('\n'), /Review · Enter to submit/);
     assert.match(output.lines.join('\n'), /→ 中文/);
     await key('\r');
     const outcome = await ticket.result;

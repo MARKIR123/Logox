@@ -5,11 +5,11 @@ import {existsSync, readdirSync, readFileSync} from 'node:fs';
 const source = new URL('../../src/tui/', import.meta.url);
 const output = new URL('../src/tui/', import.meta.url);
 const layout: Record<string, string[]> = {
-  appearance: ['actor-style.ts', 'animation.ts', 'colors.ts', 'emblem.ts', 'theme.ts'],
+  appearance: ['actor-style.ts', 'animation.ts', 'colors.ts', 'emblem.ts', 'hover.ts', 'theme.ts'],
   commands: ['command-menu.tsx', 'command-suggestions.tsx', 'completion.ts', 'query-match.ts'],
   components: ['card.tsx', 'list-frame.tsx', 'panel-frame.tsx', 'toggle-marker.ts'],
   input: ['composer-actions.ts', 'composer-fade.tsx', 'composer-lines.tsx', 'editor.ts', 'focus-regions.ts', 'fullscreen-editor.tsx', 'input-delivery.ts', 'keyboard.ts', 'mouse-router.ts', 'notice-actions.ts', 'pending-list.ts', 'pending-rows.tsx', 'screen-heights.ts', 'shell-context.ts', 'use-input-history.ts'],
-  interactions: ['answer-actions.ts', 'approval-view.ts', 'choice-style.ts', 'choice-summary.ts', 'interaction-card.tsx', 'production-question.tsx', 'question-dock.tsx', 'question-panel.tsx', 'response-draft.ts', 'review-rows.ts'],
+  interactions: ['answer-actions.ts', 'approval-view.ts', 'choice-style.ts', 'choice-summary.ts', 'interaction-card.tsx', 'production-question.tsx', 'question-dock.tsx', 'question-panel.tsx', 'response-draft.ts', 'review-panel.tsx', 'review-rows.ts', 'tab-bar.ts'],
   login: ['login.tsx', 'login-wizard.tsx'],
   panels: ['anamnesis-layout.ts', 'anamnesis-page.tsx', 'card-frame.ts', 'changes-model.ts', 'command-result.tsx', 'ensemble-layout.ts', 'ensemble-page.tsx', 'ensemble-tree.ts', 'hover-fade.ts', 'image-lightbox-view.ts', 'image-lightbox.tsx', 'notices-layout.ts', 'notices-page.tsx', 'overlay-page.tsx', 'panel-text.ts', 'permissions-editor.ts', 'picker.tsx', 'plan-sidebar-view.tsx', 'settings-layout.ts', 'settings-page.tsx', 'sidebar-frame.ts', 'sidebar-pages.ts', 'sidebar-tabs.ts', 'tabbed-page.tsx', 'team-sidebar.ts', 'team-stage.ts', 'theme-layout.ts', 'theme-page.tsx', 'theme-sample-data.ts', 'theme-sample.ts', 'toggle-list.tsx',
     'use-team-sidebar.ts'],
@@ -17,7 +17,7 @@ const layout: Record<string, string[]> = {
   status: ['actor-pills.tsx', 'footer-bar.tsx', 'footer-model.ts', 'notice-line.ts', 'notification-line.ts', 'statusbar-editor.tsx', 'statusbar.ts', 'use-active-pills.ts', 'use-footer-clock.ts', 'use-notices.ts', 'use-persistent-notices.ts'],
   terminal: ['clipboard.ts', 'focus.ts', 'image-graphics.ts', 'image-protocol.ts', 'image-raster.ts', 'image-source.ts', 'metrics.ts', 'mouse.ts', 'notify.ts', 'sixel-worker.ts', 'sixel.ts', 'terminal-input.ts', 'terminal-plane.ts', 'terminal.tsx', 'text.ts', 'win32-input.ts'],
   theater: ['art.ts', 'critter-art.ts', 'critter-click.ts', 'critter-drag.ts', 'critter-ground.ts', 'critter-helpers.ts', 'critter-idle.ts', 'critter-plate.ts', 'critter-symbols.ts', 'critter.ts', 'director.ts', 'facts.ts', 'layout.ts', 'render-halfblock.ts', 'render-sixel.ts', 'use-theater.ts'],
-  timeline: ['activity-card.tsx', 'actor-location.ts', 'corner-core.ts', 'corner-row.ts', 'fold-id.ts', 'group-row.ts', 'image-thumb.ts', 'latex.ts', 'live-plan.ts', 'live-status.ts', 'markdown-table.ts', 'markdown.ts', 'mermaid.ts', 'notice-row.ts', 'peer-message.ts', 'row-presentation.ts', 'scroller-geometry.ts', 'scroller-lens.ts', 'scroller-preview.ts', 'scroller-text.ts', 'scroller.ts', 'tool-card.ts', 'tool-code.ts',
+  timeline: ['activity-card.tsx', 'actor-location.ts', 'corner-core.ts', 'corner-row.ts', 'fold-id.ts', 'fold-mark.ts', 'group-row.ts', 'image-thumb.ts', 'latex.ts', 'live-plan.ts', 'live-status.ts', 'markdown-table.ts', 'markdown.ts', 'mermaid.ts', 'notice-row.ts', 'peer-message.ts', 'row-presentation.ts', 'scroller-geometry.ts', 'scroller-lens.ts', 'scroller-preview.ts', 'scroller-text.ts', 'scroller.ts', 'tool-card.ts', 'tool-code.ts',
     'scene.ts', 'selection.ts', 'stage.ts', 'thinking-groups.ts', 'tool-groups.ts', 'timeline-click.ts', 'timeline-overlay.ts', 'timeline-pane.tsx', 'tool-ui.ts', 'use-reading.ts', 'use-splash.ts', 'viewport.ts'],
 };
 

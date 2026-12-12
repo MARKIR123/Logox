@@ -168,7 +168,7 @@ test('atomic write creates a new file and missing parent directories', async t =
 test('existing guards still fire: missing file, multiple matches, no match', async t => {
   const f = await fixture(t, 'a\na\n');
   await assert.rejects(f.edit('a', 'b'), /Multiple matches found/);
-  await assert.rejects(f.edit('zzz', 'b'), /No match found for old_string; please re-read file/);
+  await assert.rejects(f.edit('zzz', 'b'), /No match found for old_string in .*Use Grep/);
   await rm(f.file);
   await assert.rejects(f.edit('a', 'b'), /File not found/);
 });

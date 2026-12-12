@@ -287,10 +287,12 @@ test('非流式降级支持：stream: false 正确解析非流式响应并交付
   assert.deepEqual(turn.usage, {input: 50, output: 25});
 });
 
-test('工具容错：shell 支持大模型发送的毫秒级 timeout 自动归一化，grep 支持 offset', async () => {
-  const {validToolCall} = await import('../src/tools/tools.js');
-  // 1. 模型传入 timeout: 10000 (10秒，常见于 Gemini/Claude 调用)
-  assert.equal(validToolCall({id: 'c1', name: 'shell', arguments: '{"command":"node -v","timeout":10000}'}), true);
+test('工具容错：shell 拒绝毫秒级 timeout 并说明单位，grep 支持 offset', async () => {
+  const {validToolCall, validateToolCall} = await import('../src/tools/tools.js');
+  // 1. 模型传入 timeout: 10000（误把毫秒当秒）：拒绝，并在错误里说明单位和后台运行的做法，由模型自己改正
+  const shell = validateToolCall({id: 'c1', name: 'shell', arguments: '{"command":"node -v","timeout":10000}'});
+  assert.equal(shell.valid, false);
+  assert.match(shell.valid ? '' : shell.error, /seconds between .* run_in_background/);
   // 2. grep 传入额外 offset: 30
   assert.equal(validToolCall({id: 'c2', name: 'grep', arguments: '{"pattern":"pelican","path":".","offset":30}'}), true);
 });

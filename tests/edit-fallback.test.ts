@@ -160,7 +160,7 @@ test('replace_all with a fallback refuses matches that differ in the file', asyn
 
 test('no fallback matches: the original actionable error remains', async t => {
   const f = await fixture(t, 'one\n');
-  await assert.rejects(f.edit('two', 'x'), error => error instanceof Error && error.message === 'No match found for old_string; please re-read file');
+  await assert.rejects(f.edit('two', 'x'), /^Error: No match found for old_string in .*Use Grep/s);
 });
 
 test('a peer-modified file still reports the peer, even when a fallback would have matched', async t => {

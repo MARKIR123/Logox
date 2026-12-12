@@ -56,7 +56,7 @@ test('human input drives the language for Director and actor requests; tool outp
     await app.ensemble.dispatch('techne', 'Please investigate the build failure in detail', 'logox', {inputKind: 'director'}).done;
     const actorRequest = requests.at(-1)!;
     assert.match(contextText(actorRequest), /Conversation language: Chinese/);
-    assert.match(actorRequest.system, /Conversation language: Chinese/);
+    assert.doesNotMatch(actorRequest.system, /Conversation language/, 'the language rides the environment context, never the cache-stable system prompt');
     await app.ensemble.dispatch('logox', 'Now please explain it in English', 'direct', {inputKind: 'human'}).done;
     assert.match(contextText(requests.at(-1)!), /Conversation language: English/);
   } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}

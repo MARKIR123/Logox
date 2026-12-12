@@ -121,7 +121,7 @@ test('no-delivery handoff retains Actor identity and breakpoint without an extra
     assert.equal(f.queued[0]!.origin.inputKind, 'actor');
     assert.deepEqual(f.queued[0]!.origin.recovery, {key: 'execution:no_delivery', attempt: 2});
     const event = f.services.deliveries.pending('logox')[0]!;
-    assert.match(event.text, /resumeTask/); assert.equal(event.sourceActivityId, 'failed-actor');
+    assert.match(event.text, /Actor techne activity failed-actor/); assert.match(event.text, /Options:/); assert.equal(event.sourceActivityId, 'failed-actor');
     assert.doesNotMatch(event.text, /模型请求超时|工具全部|1\/2/);
     await f.services.handoff({ownerId: 'logox', activityId: 'director-1', rootActivityId: 'root', source: 'techne',
       recovery: f.queued[0]!.origin.recovery!, status: 'failed', summary, error: new ExecutionRecoveryError('no_delivery', 'stop')});
