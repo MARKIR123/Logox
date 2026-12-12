@@ -94,7 +94,9 @@ test('thinking: the title row is an italic summary; a running one keeps the acto
   }
   assert.ok(seen.size > 1, 'the glyph animates');
   const title = (now: number) => decorateRow(liveRow, now).segments!.filter(s => s.selectionKey === id + ':title').map(s => s.color).join();
-  assert.notEqual(title(live.now()), title(live.now() + 360), 'the title shimmers');
+  // Several samples across the cycle: two fixed instants can land on the same shimmer phase.
+  const start = live.now();
+  assert.ok(new Set([0, 120, 240, 360, 480, 600, 720].map(offset => title(start + offset))).size > 1, 'the title shimmers');
   assert.equal(decorateRow(liveRow, live.now()).displayText!.length, decorateRow(liveRow, live.now() + 5000).displayText!.length, 'fixed-width slots');
 });
 
