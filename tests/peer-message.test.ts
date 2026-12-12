@@ -278,3 +278,15 @@ test('actor window: a peer message that arrives before the actor says anything c
   assert.match(text[head + 1]!, /Thought/, 'the thinking row stays with the round header');
   assert.equal(text.filter(line => line === cast.techne!.name).length, 1, 'one header for the round');
 });
+
+test('a hovered peer block lights its header in the sender colour, not the hosting window colour', async () => {
+  const {createBuilder} = await import('../src/tui/timeline/scene.js');
+  const {pushPeerMessage} = await import('../src/tui/timeline/peer-message.js');
+  const {expanderId} = await import('../src/tui/timeline/fold-id.js');
+  const {ownerColor} = await import('../src/tui/appearance/actor-style.js');
+  const builder = createBuilder(80, expanderId('r1'), cast, '#0000ff');
+  pushPeerMessage(builder, {id: 'r1', from: 'kalon', tags: ['report'], summary: 'Art master', body: 'Delivered.', expanded: false, roles: cast});
+  const lit = (builder.rows[0]!.segments ?? []).filter(segment => segment.bold && /report|Art master|▸/.test(segment.text));
+  assert.ok(lit.some(s => s.text.includes('report')) && lit.some(s => s.text.includes('▸')), 'tags, title and fold mark are lit');
+  for (const segment of lit) assert.equal(segment.color, ownerColor('kalon', cast));
+});

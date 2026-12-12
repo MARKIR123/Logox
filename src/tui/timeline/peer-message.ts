@@ -49,7 +49,7 @@ export interface PeerBlock {
  * Someone's words drawn like a speaker's turn (the anatomy of the person's own message): the sender's glyph and colour on the rail, `Sender · tags · title` as the
  * header (no recipient: the window it is shown in is the recipient's), then the Markdown body. The person's own words (`speaker`) always show whole. Anyone
  * else's (a peer message, a released report, a wake event) fold to the header alone, its title the summary or else the body's first line; the whole block is one
- * control: a click opens or closes it (fold `<id>-more`). The header ends in the fold mark (`fold-mark.ts`) and hovering lights only its text in the window colour, never a
+ * control: a click opens or closes it (fold `<id>-more`). The header ends in the fold mark (`fold-mark.ts`) and hovering lights only its text in the sender colour, never a
  * background; an open block carries the expanded tint (`expandedTint`, which follows the `Tool card tint` setting) and its header pins at the top (`foldHead`).
  */
 export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block: PeerBlock): void {
@@ -70,11 +70,12 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   ];
   const folding = !block.speaker && block.body.trim().length > 0;
   const title = block.summary ?? (folding ? block.body.split('\n').map(line => line.trim()).find(Boolean) : undefined);
-  const foldId = expanderId(block.id), lit = folding && builder.hoveredFoldId === foldId, windowColor = outer.surfaceColor ?? builder.surfaceColor;
+  // The block is the sender's own (its rail, bar and band are the sender's colour), so its hover lights in the sender's colour, not the hosting window's.
+  const foldId = expanderId(block.id), lit = folding && builder.hoveredFoldId === foldId;
   for (const text of [...block.tags, ...(title ? [clipLine(title.replace(/\s+/g, ' '), Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS))] : [])]) {
-    pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text, ...hoverStyle(lit, windowColor, {color: palette.muted})});
+    pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text, ...hoverStyle(lit, color, {color: palette.muted})});
   }
-  if (folding) pieces.push(foldMark(block.expanded, lit, windowColor));
+  if (folding) pieces.push(foldMark(block.expanded, lit, color));
   const headerAt = builder.rows.length;
   builder.pushFramedLine(block.id, color, pieces, headerFrame);
   if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
