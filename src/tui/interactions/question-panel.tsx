@@ -300,7 +300,13 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   useMouse(event => {
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + (collapsed ? 1 : layout.rows.length)) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
-      if (!collapsed) change({...current.current, bodyOffset: Math.max(0, Math.min(layout.bodyMaxOffset, current.current.bodyOffset + (event.action === 'wheel_up' ? -1 : 1)))});
+      if (collapsed) return;
+      const direction = event.action === 'wheel_up' ? -1 : 1;
+      // Over the options (or with no body text to scroll) the wheel steps through them like the arrow keys, so a long list scrolls; elsewhere it scrolls the body text.
+      if (options.length && (typeof layout.rows[event.y - y]?.action === 'number' || layout.bodyMaxOffset === 0)) {
+        const state = current.current;
+        if (state.focus < options.length || direction < 0) focusOption(Math.max(0, Math.min(options.length - 1, state.focus + direction)));
+      } else change({...current.current, bodyOffset: Math.max(0, Math.min(layout.bodyMaxOffset, current.current.bodyOffset + direction))});
       return;
     }
     if (event.action !== 'press' || event.button !== 0) return;
