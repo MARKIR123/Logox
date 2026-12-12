@@ -6,6 +6,7 @@ import {pointerOnRow, selectionLook} from '../appearance/selection.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
+import {scrollThumb} from '../components/scroll-thumb.js';
 
 /** The /settings page is drawn and hit-tested from this one plan: `settingsLayout` returns the styled rows and the regions they were built from. */
 export type DraftValue = string | number | boolean;
@@ -241,6 +242,18 @@ export function settingsLayout(input: {
     rowWide.push({region: regionFor(0, width), command: current.kind === 'page' ? {kind: 'open', index} : {kind: 'select', index}});
   });
   while (rows.length < listRows) rows.push([pad(' ')]);
+  // A list longer than its window shows the one scroll thumb in the last cell of the right margin, so no row or hit region moves.
+  if (padding > 0) scrollThumb({rows: listRows, offset: scroll, total: lines.length}).forEach((cell, at) => {
+    // The row's own right margin gives up its last cell; blank trailing segments are trimmed to make room.
+    const segs = [...rows[at]!];
+    let used = segs.reduce((sum, seg) => sum + stringWidth(seg.text), 0);
+    while (used > width - 1 && segs.length && !segs[segs.length - 1]!.text.trim()) {
+      const last = segs.pop()!, cut = Math.min(stringWidth(last.text), used - (width - 1));
+      used -= cut;
+      if (cut < stringWidth(last.text)) segs.push({...last, text: last.text.slice(cut)});
+    }
+    rows[at] = [...segs, pad(' '.repeat(Math.max(0, width - 1 - used))), {text: cell.text, color: cell.color}];
+  });
 
   // Description row (or the discard question) under the list.
   const descriptionY = bodyY + listRows;

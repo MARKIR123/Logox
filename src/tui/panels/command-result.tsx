@@ -4,6 +4,7 @@ import {PanelFrame, footerParts, hitFooter, panePadding} from '../components/pan
 import {palette} from '../appearance/theme.js';
 import {layoutInput} from '../input/editor.js';
 import {clipLine, safeText} from '../terminal/text.js';
+import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
 import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import type {ResultLine, ResultTone} from '../../runtime/command-surface.js';
 import {layoutMarkdown, type MarkdownLine} from '../timeline/markdown.js';
@@ -20,12 +21,19 @@ export function CommandResultPanel({title, text, styled, markdown = false, width
 }) {
   const columns = Math.max(1, width - 2 * panePadding(width));
   const contentHeight = Math.max(0, height - (height >= 4 ? 4 : 3));
-  const lines = useMemo((): readonly {text: string; tone?: ResultTone | undefined; pieces?: readonly MarkdownPiece[]}[] => markdown
-    ? layoutMarkdown(text.trim(), columns).map(line => ({text: line.text, pieces: line.pieces}))
-    : styled
-    ? styled.flatMap(line => layoutInput({text: safeText(line.text).replace(/\t/g, '  '), cursor: 0}, columns).lines.map(wrapped => ({text: wrapped.text, tone: line.tone})))
-    : layoutInput({text: safeText(text).replace(/\t/g, '  '), cursor: 0}, columns).lines, [text, styled, markdown, columns]);
+  // A result taller than the page gives its last column to the scroll thumb and is laid out again one column narrower.
+  const {lines, bar} = useMemo(() => {
+    type Shown = {text: string; tone?: ResultTone | undefined; pieces?: readonly MarkdownPiece[]};
+    const lay = (cols: number): readonly Shown[] => markdown
+      ? layoutMarkdown(text.trim(), cols).map(line => ({text: line.text, pieces: line.pieces}))
+      : styled
+      ? styled.flatMap(line => layoutInput({text: safeText(line.text).replace(/\t/g, '  '), cursor: 0}, cols).lines.map(wrapped => ({text: wrapped.text, tone: line.tone})))
+      : layoutInput({text: safeText(text).replace(/\t/g, '  '), cursor: 0}, cols).lines;
+    const first = lay(columns);
+    return overflows(contentHeight, first.length) && columns > 1 ? {lines: lay(columns - SCROLL_BAR_COLS), bar: true} : {lines: first, bar: false};
+  }, [text, styled, markdown, columns, contentHeight]);
   const [position, setPosition] = useState(0);
+  const textColumns = columns - (bar ? SCROLL_BAR_COLS : 0);
   const max = Math.max(0, lines.length - contentHeight), offset = Math.min(max, position);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -37,6 +45,7 @@ export function CommandResultPanel({title, text, styled, markdown = false, width
     copyTimer.current = setTimeout(() => setCopied(false), 1800);
   };
   const pointer = usePointer(), hoverColor = useAccent();
+  const thumb = bar ? scrollThumb({rows: contentHeight, offset, total: lines.length}) : [];
   const scroll = (amount: number) => setPosition(previous => Math.max(0, Math.min(max, Math.min(max, previous) + amount)));
   useInput((input, key) => {
     if (key.eventType === 'release') return;
@@ -62,9 +71,10 @@ export function CommandResultPanel({title, text, styled, markdown = false, width
   </Box>;
   return <PanelFrame title={title} width={width} height={height} footer={footer} parts={footerView} hovered={hitFooter(footerView, pointer)} hoverColor={hoverColor}>
     {lines.slice(offset, offset + contentHeight).map((line, index) => <Box key={offset + index} height={1} flexShrink={0} overflow="hidden">
-      {'pieces' in line && line.pieces
+      <Box flexGrow={1} overflow="hidden">{'pieces' in line && line.pieces
         ? <Text wrap="truncate">{line.pieces.length ? line.pieces.map((piece, at) => <Text key={at} color={piece.muted ? palette.muted : piece.code ? palette.accent : palette.fg} bold={Boolean(piece.bold)} italic={Boolean(piece.italic)}>{piece.text}</Text>) : ' '}</Text>
-        : <Text color={toneColor('tone' in line ? line.tone : undefined, hoverColor)} bold={'tone' in line && (line.tone === 'title' || line.tone === 'strong')} wrap="truncate">{clipLine(line.text, columns) || ' '}</Text>}
+        : <Text color={toneColor('tone' in line ? line.tone : undefined, hoverColor)} bold={'tone' in line && (line.tone === 'title' || line.tone === 'strong')} wrap="truncate">{clipLine(line.text, textColumns) || ' '}</Text>}</Box>
+      {bar ? <Text color={thumb[index]?.color ?? palette.muted}>{thumb[index]?.text ?? ' '}</Text> : null}
     </Box>)}
   </PanelFrame>;
 }

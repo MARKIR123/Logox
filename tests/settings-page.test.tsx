@@ -44,7 +44,7 @@ async function mount(items: SettingsItem[], pages: SettingsPageLink[], columns =
     close: async () => {await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();}};
 }
 const rowOf = (lines: readonly string[], text: string) => {const at = lines.findIndex(line => line.includes(text)); assert.ok(at >= 0, 'row with ' + text + '\n' + lines.join('\n')); return at;};
-const stripped = (value: string) => value.trimEnd();
+const stripped = (value: string) => value.replace(/ *┃$/, '').trimEnd();
 const width = (value: string) => [...value].length;
 
 test('render tiers: full at 120 columns, the same plan at 80, arrows only on the selected row at 60', async () => {
@@ -59,7 +59,7 @@ test('render tiers: full at 120 columns, the same plan at 80, arrows only on the
         const text = ui.screen();
         assert.match(lines[1]!, /^ {2}Settings/); assert.doesNotMatch(lines[1]!, /unsaved/);
         assert.ok(text.indexOf('Appearance') < text.indexOf('Theme') && text.indexOf('Theme') < text.indexOf('Splash') && text.indexOf('Splash') < text.indexOf('Conversation'));
-        assert.match(lines[rowOf(lines, 'Theme')]!, /^ {2}❯ Theme +logox-dark ›$/, columns + ': the Theme row is a page row that shows the saved theme before its arrow');
+        assert.match(lines[rowOf(lines, 'Theme')]!, /^ {2}❯ Theme +logox-dark › *┃?$/, columns + ': the Theme row is a page row that shows the saved theme before its arrow');
         assert.match(lines[rowOf(lines, 'Tool card tint')]!, /‹ standard ›$|standard$/, columns + ': values are right-aligned, with arrows on a select');
         assert.match(lines[rowOf(lines, 'Animations')]!, /\[✓\]$/, columns + ': booleans are checkboxes at the right edge');
         assert.match(text, /Colour theme; the \/theme page previews/, 'the selected row has a description');
@@ -201,9 +201,9 @@ test('mouse: click selects, ‹ › change, a checkbox toggles, wheel moves, pag
     await ui.click(ui.lines()[cursor]!.trimEnd().lastIndexOf('›'), cursor); assert.match(ui.screen(), /‹ Underline _ ›/, '› steps forward');
     await ui.click(ui.lines()[cursor]!.indexOf('‹ Underline'), cursor); assert.match(ui.screen(), /‹ Block █ ›/, '‹ steps back'); assert.doesNotMatch(ui.screen(), /unsaved/);
     const animations = rowOf(ui.lines(), 'Animations');
-    await ui.click(ui.lines()[animations]!.trimEnd().length - 2, animations);
+    await ui.click(ui.lines()[animations]!.replace(/ *┃$/, '').trimEnd().length - 2, animations);
     assert.match(ui.screen(), /❯ Animations +\[ \]/, 'the checkbox toggles'); assert.match(ui.screen(), /1 unsaved/);
-    await ui.click(ui.lines()[animations]!.trimEnd().length - 2, animations); assert.match(ui.screen(), /Animations +\[✓\]/);
+    await ui.click(ui.lines()[animations]!.replace(/ *┃$/, '').trimEnd().length - 2, animations); assert.match(ui.screen(), /Animations +\[✓\]/);
     await ui.click(6, cursor);
     await ui.wheel(30, cursor, 1); assert.match(ui.screen(), /❯ Animations/, 'wheel down moves the selection');
     await ui.wheel(30, cursor, -1); assert.match(ui.screen(), /❯ Cursor/, 'wheel up moves it back');

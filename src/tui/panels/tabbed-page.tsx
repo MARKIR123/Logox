@@ -6,6 +6,7 @@ import {palette} from '../appearance/theme.js';
 import {safeText, wrapCells} from '../terminal/text.js';
 import {clipLine} from '../terminal/text.js';
 import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
+import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
 import {tabRow} from '../components/tab-row.js';
 import {ruleRow} from '../components/rule-row.js';
 import {ToggleList, moveToggle, cycleToggleOption, toggleZone} from './toggle-list.js';
@@ -108,19 +109,27 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
   const modeIds = modeTab?.options.map(option => option.id) ?? [];
   const modeCycle: EditorClick = {kind: 'mode', id: modeIds[(Math.max(0, modeIds.indexOf(shownMode ?? '')) + 1) % Math.max(1, modeIds.length)] ?? ''};
   const windowColor = useAccent();
-  const permissionsView_ = tab?.permissions ? permissionsView(tab.permissions, permissionsUi, columns, undefined, windowColor) : undefined;
+  // The page's text is laid out to `cols`; a page that scrolls (not a toggle list) gives its last column to the scroll thumb and is laid out again one column narrower.
+  const build = (cols: number) => {
+  const permissionsView_ = tab?.permissions ? permissionsView(tab.permissions, permissionsUi, cols, undefined, windowColor) : undefined;
   const lines: DisplayRow[] = permissionsView_ ? [...permissionsView_.rows] : [
     ...(confirm && confirm.tabId === tab?.id ? [[{text: '▲ ' + confirm.prompt, color: palette.warning, bold: true}] as DisplayRow,
       [{text: '  [y] / Enter Confirm', color: palette.muted, hit: {kind: 'confirm', yes: true}}, {text: ' · ', color: palette.muted}, {text: 'any other key Cancel', color: palette.muted, hit: {kind: 'confirm', yes: false}}] as DisplayRow, blankRow] : []),
     ...(modeTab && shownMode ? [[{text: 'Mode:', color: palette.panelLabel, hit: modeCycle}, {text: ' ' + shownMode, color: palette.fg, bold: true, hit: modeCycle},
       ...(draftMode ? [{text: ' · unsaved (Enter applies, Esc discards)', color: palette.warning, bold: true, hit: {kind: 'save-mode'} as const}] : []),
       {text: ' · ' + modeDescription, color: palette.muted}] as DisplayRow, blankRow] : []),
-    ...tabDisplay(tab, columns, windowColor)];
+    ...tabDisplay(tab, cols, windowColor)];
+  return {permissionsView_, lines};
+  };
+  const first = build(columns);
+  const bar = !tab?.toggles && overflows(contentHeight, first.lines.length);
+  const {permissionsView_, lines} = bar ? build(columns - SCROLL_BAR_COLS) : first;
   const max = Math.max(0, lines.length - contentHeight);
   // The permissions page keeps its selected rule (or form field) in view instead of scrolling freely.
   const offset = permissionsView_ ? Math.max(0, Math.min(max, permissionsView_.focusRow - contentHeight + 2, Math.max(0, permissionsView_.focusRow - 3)))
     : Math.min(max, offsets[tab?.id ?? ''] ?? 0);
   const items = tab?.toggles ? choices[tab.id] ?? tab.toggles : undefined;
+  const thumb = bar ? scrollThumb({rows: contentHeight, offset, total: lines.length}) : [];
   const selected = Math.min(Math.max(0, (items?.length ?? 1) - 1), focused[tab?.id ?? ''] ?? 0);
   const toggleHeight = Math.max(1, contentHeight - 1);
   const hasLinesWithItems = Boolean(items && lines.length > 0);
@@ -413,7 +422,9 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
             )}
           </>
         ) : (
-          lines.slice(offset, offset + contentHeight).map((line, i) => <DisplayLine key={i} row={line} hovered={lineHover(line, i)} hoverColor={hoverColor}/>)
+          lines.slice(offset, offset + contentHeight).map((line, i) => bar
+            ? <Box key={i} height={1} flexShrink={0}><Box width={columns - SCROLL_BAR_COLS} flexShrink={0}><DisplayLine row={line} hovered={lineHover(line, i)} hoverColor={hoverColor}/></Box><Text color={thumb[i]?.color ?? palette.muted}>{thumb[i]?.text ?? ' '}</Text></Box>
+            : <DisplayLine key={i} row={line} hovered={lineHover(line, i)} hoverColor={hoverColor}/>)
         )}
       </Box>
     </CommandPane>

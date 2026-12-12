@@ -11,6 +11,7 @@ import {clipLine} from '../terminal/text.js';
 import {emptyDraft, erase, graphemes, insert, type Draft} from '../input/editor.js';
 import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding} from '../components/panel-frame.js';
 import {toggleMarker} from '../components/toggle-marker.js';
+import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
 import {tabRow} from '../components/tab-row.js';
 import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 
@@ -95,12 +96,15 @@ export function Picker({title, description = '', items, current = '', status = '
   const rowHeight = items.some(item => item.detail) ? 2 : 1, visible = Math.max(1, Math.floor(count / rowHeight));
   const start = Math.max(0, Math.min(index - Math.floor(visible / 2), matches.length - visible));
   const padding = panePadding(width), columns = Math.max(1, width - 2 * padding);
+  // A list longer than its window gives its last column to the scroll thumb (components/scroll-thumb.ts); rows and mark hit regions use the narrower width.
+  const bar = overflows(visible, matches.length), listColumns = columns - (bar ? SCROLL_BAR_COLS : 0);
+  const thumb = bar ? scrollThumb({rows: visible * rowHeight, offset: start * rowHeight, total: matches.length * rowHeight}) : [];
   const searchWidth = Math.max(1, columns - 9);
   let tail = search.text;
   while (stringWidth(tail) > searchWidth) tail = graphemes(tail).slice(1).join('');
   // The description column takes whatever the widest visible label leaves, instead of a fixed cap.
   // Rows that carry marks keep the last cells of the row for them.
-  const rowColumns = marked ? Math.max(1, columns - MARK_RESERVE) : columns;
+  const rowColumns = marked ? Math.max(1, listColumns - MARK_RESERVE) : listColumns;
   const widestLabel = Math.max(0, ...matches.map(item => stringWidth(safeText(item.label + (item.id === current ? ' · current' : ''))) + (item.effortLevels && item.effortLevels.length > 1 ? 10 : 0)));
   const descriptionRoom = Math.max(0, rowColumns - 2 - 2 - Math.min(widestLabel, Math.floor(rowColumns * 0.65)));
   const pointer = usePointer(), hoverColor = useAccent();
@@ -217,9 +221,9 @@ export function Picker({title, description = '', items, current = '', status = '
     if (row < 0 || row >= count) return;
     const item = matches[start + Math.floor(row / rowHeight)];
     if (!item || item.disabled) return;
-    if (item.marks && onMark && event.x >= padding + columns - MARK_CELLS && event.x < padding + columns) {
+    if (item.marks && onMark && event.x >= padding + listColumns - MARK_CELLS && event.x < padding + listColumns) {
       setFocused(item.id);
-      if (event.x < padding + columns - MARK_CELLS + 2) onMark(item.id, {tier: (item.marks.tier % 4 + 1) as 1 | 2 | 3 | 4});
+      if (event.x < padding + listColumns - MARK_CELLS + 2) onMark(item.id, {tier: (item.marks.tier % 4 + 1) as 1 | 2 | 3 | 4});
       else onMark(item.id, {vision: !item.marks.vision});
       return;
     }
@@ -236,7 +240,8 @@ export function Picker({title, description = '', items, current = '', status = '
     </Text></Box>}
     {showSearch && <Box height={1} flexShrink={0}><Text color={palette.fg} wrap="truncate">{'Search: ' + tail}</Text></Box>}
     {showSearchGap ? <Box height={1} flexShrink={0} /> : null}
-    <Box height={count} flexShrink={0} flexDirection="column" overflow="hidden">
+    <Box height={count} flexShrink={0}>
+    <Box flexGrow={1} flexDirection="column" overflow="hidden">
       {status === 'loading' ? <Text color={palette.muted}>Searching...</Text> : matches.length ? matches.slice(start, start + visible).map(item => {
         const active = item.id === selected?.id;
         const itemEffort = active ? currentEffort : (itemEfforts[item.id] ?? item.effort);
@@ -245,7 +250,7 @@ export function Picker({title, description = '', items, current = '', status = '
         const labelColumns = Math.max(1, rowColumns - 2 - (detail ? stringWidth(detail) + 2 : 0));
         const label = clipLine(safeText(item.label + (item.id === current ? ' · current' : '') + effortBadge), labelColumns);
         const used = 2 + stringWidth(label) + (detail ? Math.max(2, labelColumns - stringWidth(label) + 2) + stringWidth(detail) : 0);
-        const rowRight = padding + columns - MARK_CELLS;
+        const rowRight = padding + listColumns - MARK_CELLS;
         const overRow = pointer !== null && pointer.y === listY + (matches.indexOf(item) - start) * rowHeight;
         const onTier = overRow && pointer!.x >= rowRight && pointer!.x < rowRight + 2, onVision = overRow && pointer!.x >= rowRight + 2 && pointer!.x < rowRight + MARK_CELLS;
         const highlight = active && !item.disabled;
@@ -261,7 +266,7 @@ export function Picker({title, description = '', items, current = '', status = '
               {' '.repeat(Math.max(2, labelColumns - stringWidth(label) + 2)) + detail}
             </Text> : null}
             {item.marks ? <>
-              {' '.repeat(Math.max(1, columns - MARK_CELLS - used))}
+              {' '.repeat(Math.max(1, listColumns - MARK_CELLS - used))}
               <Text color={onTier ? hoverColor : item.marks.derived.tier ? palette.muted : palette.fg}>{'T' + item.marks.tier}</Text>
               <Text>{' '}</Text>
               <Text color={onVision ? hoverColor : item.marks.derived.vision ? palette.muted : palette.fg}>
@@ -269,9 +274,11 @@ export function Picker({title, description = '', items, current = '', status = '
               </Text>
             </> : null}
           </Text>
-          {item.detail ? <Text wrap="truncate" color={highlight ? hoverColor : palette.muted}>{'  ' + clipLine(safeText(item.detail), Math.max(1, columns - 2))}</Text> : null}
+          {item.detail ? <Text wrap="truncate" color={highlight ? hoverColor : palette.muted}>{'  ' + clipLine(safeText(item.detail), Math.max(1, listColumns - 2))}</Text> : null}
         </Box>;
       }) : <Text color={palette.muted} wrap="wrap">{error || emptyText}</Text>}
+    </Box>
+    {bar ? <Box width={SCROLL_BAR_COLS} flexShrink={0} flexDirection="column">{thumb.map((cell, at) => <Text key={at} color={cell.color}>{cell.text}</Text>)}</Box> : null}
     </Box>
     {hasEffortBar && <>
       <Box height={1} flexShrink={0}/>

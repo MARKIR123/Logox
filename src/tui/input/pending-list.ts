@@ -14,6 +14,7 @@ import {formatElapsed} from '../appearance/animation.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {ruleRow} from '../components/rule-row.js';
+import {scrollThumb} from '../components/scroll-thumb.js';
 import {FOLD_MARK_COLS} from '../timeline/fold-mark.js';
 import {expanderId} from '../timeline/fold-id.js';
 import {clipLine} from '../terminal/text.js';
@@ -261,10 +262,8 @@ export function pendingWindow(list: PendingList, height: number, scroll: number,
   let lines = list.lines.slice(start, end);
   let edge = list.edge;
   if (options.bar && maxScroll > 0 && room > 0) {
-    const thumb = Math.max(1, Math.round(room * room / list.lines.length));
-    const top = Math.round((start / maxScroll) * (room - thumb));
-    lines = lines.map((line, index) => ({...line, segments: [...line.segments,
-      index >= top && index < top + thumb ? {text: '┃', color: palette.muted} : {text: ' ', color: palette.muted}]}));
+    const bar = scrollThumb({rows: room, offset: start, total: list.lines.length});
+    lines = lines.map((line, index) => ({...line, segments: [...line.segments, {text: bar[index]!.text, color: bar[index]!.color}]}));
     edge = edge && {...edge, segments: [...edge.segments, {text: '─', color: edge.segments[0]?.color ?? palette.line, role: 'rule'}]};
   }
   return {shown: [...(edge && height > 0 ? [edge] : []), ...lines], scroll: used, maxScroll};

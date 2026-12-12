@@ -36,7 +36,8 @@ import {HEADER_ROWS, TOGGLE_GUTTER, TOGGLE_ICON, activateTab, buildTabMenu, clos
   type SidebarTabsState, type TabMenuState} from './sidebar-tabs.js';
 import {FADE_TICK_MS, FadeSet, lerpColor} from './hover-fade.js';
 import {changeDetail, type FileChange} from './changes-model.js';
-import {MARKER, PLAN_ACT_PREFIX, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, clampView, emptyListView, paintList, planModel, stepListKey, stepListMouse, usageModel, type ListModel, type ListStep, type ListView, type UsageEntry} from './sidebar-pages.js';
+import {SCROLL_BAR_COLS} from '../components/scroll-thumb.js';
+import {MARKER, PLAN_ACT_PREFIX, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, clampView, emptyListView, listOverflows, paintList, planModel, stepListKey, stepListMouse, usageModel, type ListModel, type ListStep, type ListView, type UsageEntry} from './sidebar-pages.js';
 import {actorDetail} from '../../runtime/team-stage.js';
 import {PLAY_STEP_MS, arrived, buildTeamLayout, currentAct, emptyTeamView, jumpToAct, paintTeam, selectedId, stepPlay, stepTeamKey, stepTeamMouse, teamGeometryFor, teamLabeler, teamWidth, type TeamEffect,
   type TeamLayout, type TeamStep, type TeamView} from './team-sidebar.js';
@@ -339,12 +340,16 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   const planStageAct = useMemo(() => panelVisible && tabs.active === 'plan' ? currentAct(layoutNow(), teamView) : -1, [panelVisible, tabs.active, teamView, ...teamLayoutKey(events, acts, teamWidth(panelWidth), teamView.filter, teamOwnersKey)]);
   const changesData = useMemo(() => panelVisible && tabs.active === 'changes' ? input.changes() : [], [panelVisible, tabs.active, revision, sessionId]);
   const usageData = useMemo(() => panelVisible && tabs.active === 'usage' ? input.usage() : [], [panelVisible, tabs.active, revision, sessionId, roles]);
-  const page = useMemo((): ListModel | undefined => {
-    if (!panelVisible) return undefined;
-    if (tabs.active === 'plan') return planModel({acts: planActs, stageAct: planStageAct, title: graph?.planned ? graph.plan.title : undefined, name: nameOf}, content - MARKER);
-    if (tabs.active === 'changes') return changesModel(changesData, content - MARKER, {name: nameOf});
-    if (tabs.active === 'usage') return usageModel(usageData, content - MARKER);
-    return undefined;
+  // The page is built at the full width, and again one column narrower for the scroll thumb of a list taller than the sidebar (hit-testing needs only the item counts, which are equal).
+  const [page, narrowPage] = useMemo((): [ListModel | undefined, ListModel | undefined] => {
+    if (!panelVisible) return [undefined, undefined];
+    const build = (width: number): ListModel | undefined => {
+      if (tabs.active === 'plan') return planModel({acts: planActs, stageAct: planStageAct, title: graph?.planned ? graph.plan.title : undefined, name: nameOf}, width);
+      if (tabs.active === 'changes') return changesModel(changesData, width, {name: nameOf});
+      if (tabs.active === 'usage') return usageModel(usageData, width);
+      return undefined;
+    };
+    return [build(content - MARKER), build(content - MARKER - SCROLL_BAR_COLS)];
   }, [panelVisible, tabs.active, planActs, planStageAct, graph, changesData, usageData, content, roles]);
   const pageRef = useRef(page); pageRef.current = page;
   const fullHeightRef = useRef(0);
@@ -598,7 +603,8 @@ export function useTeamSidebar(input: TeamSidebarInput) {
         body = paintTeam({layout, view: teamView, width: panelWidth, height: bodyRows, focused, dragging, hoveredEdge: edgeHover, focusLevel, label, stage: true, fade: fades.level, windowColor,
           ownerColor: id => id === AUTOMA_OWNER ? palette.automa : ownerColor(id, rolesRef.current), ...(pulseMs !== undefined ? {pulseMs} : {})});
       } else {
-        body = (page ? paintList(page, view, content, bodyRows, focused, windowColor) : []).map(line => sideLine(frame, line));
+        const bar = page !== undefined && narrowPage !== undefined && listOverflows(page, bodyRows);
+        body = (page ? paintList(bar ? narrowPage! : page, view, content, bodyRows, focused, windowColor, bar) : []).map(line => sideLine(frame, line));
       }
       if (tabMenu !== undefined) {
         const addX0 = header.regions.find(region => region.target.kind === 'add')?.x0 ?? 0;

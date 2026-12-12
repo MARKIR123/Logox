@@ -7,7 +7,7 @@ const output = new URL('../src/tui/', import.meta.url);
 const layout: Record<string, string[]> = {
   appearance: ['accent.ts', 'actor-style.ts', 'animation.ts', 'colors.ts', 'emblem.ts', 'hover.ts', 'selection.ts', 'theme.ts'],
   commands: ['command-menu.tsx', 'command-suggestions.tsx', 'completion.ts', 'query-match.ts'],
-  components: ['card.tsx', 'list-frame.tsx', 'panel-frame.tsx', 'rule-row.ts', 'tab-row.ts', 'toggle-marker.ts'],
+  components: ['card.tsx', 'list-frame.tsx', 'panel-frame.tsx', 'rule-row.ts', 'scroll-thumb.ts', 'tab-row.ts', 'toggle-marker.ts'],
   input: ['composer-actions.ts', 'composer-fade.tsx', 'composer-lines.tsx', 'editor.ts', 'focus-regions.ts', 'fullscreen-editor.tsx', 'input-delivery.ts', 'keyboard.ts', 'mouse-router.ts', 'notice-actions.ts', 'pending-list.ts', 'pending-rows.tsx', 'screen-heights.ts', 'shell-context.ts', 'use-input-history.ts'],
   interactions: ['answer-actions.ts', 'approval-view.ts', 'choice-style.ts', 'choice-summary.ts', 'interaction-card.tsx', 'production-question.tsx', 'question-dock.tsx', 'question-panel.tsx', 'response-draft.ts', 'review-panel.tsx', 'review-rows.ts', 'tab-bar.ts'],
   login: ['login.tsx', 'login-wizard.tsx'],
@@ -18,7 +18,7 @@ const layout: Record<string, string[]> = {
   terminal: ['clipboard.ts', 'focus.ts', 'image-graphics.ts', 'image-protocol.ts', 'image-raster.ts', 'image-source.ts', 'ink-shadow.ts', 'metrics.ts', 'mouse.ts', 'notify.ts', 'sixel-worker.ts', 'sixel.ts', 'terminal-input.ts', 'terminal-plane.ts', 'terminal.tsx', 'text.ts', 'win32-input.ts'],
   theater: ['art.ts', 'critter-art.ts', 'critter-click.ts', 'critter-drag.ts', 'critter-ground.ts', 'critter-helpers.ts', 'critter-idle.ts', 'critter-plate.ts', 'critter-symbols.ts', 'critter.ts', 'director.ts', 'facts.ts', 'layout.ts', 'render-halfblock.ts', 'render-sixel.ts', 'use-theater.ts'],
   timeline: ['activity-card.tsx', 'actor-location.ts', 'corner-core.ts', 'corner-row.ts', 'fold-id.ts', 'fold-mark.ts', 'group-row.ts', 'image-thumb.ts', 'latex.ts', 'live-plan.ts', 'live-status.ts', 'markdown-table.ts', 'markdown.ts', 'mermaid.ts', 'notice-row.ts', 'peer-message.ts', 'row-presentation.ts', 'scroller-geometry.ts', 'scroller-lens.ts', 'scroller-preview.ts', 'scroller-text.ts', 'scroller.ts', 'tool-card.ts', 'tool-code.ts',
-    'scene.ts', 'selection.ts', 'speaker-blocks.ts', 'stage.ts', 'thinking-groups.ts', 'tool-groups.ts', 'timeline-click.ts', 'timeline-overlay.ts', 'timeline-pane.tsx', 'tool-ui.ts', 'use-reading.ts', 'use-splash.ts', 'viewport.ts'],
+    'scene.ts', 'selection.ts', 'speaker-blocks.ts', 'stage.ts', 'stop-control.ts', 'thinking-groups.ts', 'tool-groups.ts', 'timeline-click.ts', 'timeline-overlay.ts', 'timeline-pane.tsx', 'tool-ui.ts', 'use-reading.ts', 'use-splash.ts', 'viewport.ts'],
 };
 
 const sourceModules = (directory: URL) => readdirSync(directory, {withFileTypes: true})

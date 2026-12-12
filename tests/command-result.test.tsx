@@ -40,17 +40,20 @@ test('result panel wraps graphemes, scrolls with keys/wheel, copies original tex
   const key = async (value: string) => press(input, instance, value);
   try {
     await instance.waitUntilRenderFlush();
-    assert.equal(output.lines[2], '  ' + '汉🙂e\u0301'.repeat(5) + '汉', 'Display-cell wrapping never splits a combining grapheme or emoji');
+    const unit = '汉🙂é';
+    assert.ok(output.lines[2]!.startsWith('  ' + unit.repeat(5)) && !output.lines[2]!.includes(unit.repeat(5) + '汉'), 'Display-cell wrapping never splits a combining grapheme or emoji');
+    const first = output.lines[2];
+    assert.ok(output.lines[2]!.trimEnd().endsWith('┃'), 'an overflowing result shows the scroll thumb');
     assert.match(screen(output), /Ctrl\+C Copy all/);
     assert.doesNotMatch(output.text, /\x1b\]52;/, 'Rendering and navigation never touch the clipboard');
-    await key('\x1b[B'); assert.doesNotMatch(output.lines[2]!, new RegExp('^  ' + '汉🙂e\u0301'.repeat(5)));
-    await key('\x1b[A'); assert.equal(output.lines[2], '  ' + '汉🙂e\u0301'.repeat(5) + '汉');
+    const before = screen(output); await key('\x1b[B'); assert.notEqual(screen(output), before, 'one row down');
+    await key('\x1b[A'); assert.equal(output.lines[2], first);
     await key('\x1b[6~'); assert.match(output.lines[2]!, /result row 3/);
-    await key('\x1b[5~'); assert.equal(output.lines[2], '  ' + '汉🙂e\u0301'.repeat(5) + '汉');
+    await key('\x1b[5~'); assert.equal(output.lines[2], first);
     await key('\x1b[<65;8;4M'); assert.match(output.lines[2]!, /result row 0/);
-    await key('\x1b[<64;8;4M'); assert.equal(output.lines[2], '  ' + '汉🙂e\u0301'.repeat(5) + '汉');
+    await key('\x1b[<64;8;4M'); assert.equal(output.lines[2], first);
     await key('\x1b[4~'); assert.match(screen(output), /result row 79/); assert.match(screen(output), /原始全文/);
-    await key('\x1b[1~'); assert.equal(output.lines[2], '  ' + '汉🙂e\u0301'.repeat(5) + '汉');
+    await key('\x1b[1~'); assert.equal(output.lines[2], first);
     await key('\x1b[99;5:3u'); await key('\x1b[27;1:3u');
     assert.deepEqual(copies, []); assert.equal(closes, 0, 'Enhanced-key releases are ignored');
     await key('\x03'); assert.deepEqual(copies, [text]);

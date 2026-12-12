@@ -14,6 +14,7 @@ import {palette} from '../appearance/theme.js';
 import {COMPOSER_EXPAND_LABEL} from '../input/fullscreen-editor.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import {fit} from './panel-text.js';
+import {overflows, scrollThumb} from '../components/scroll-thumb.js';
 import type {FileChange} from './changes-model.js';
 
 export type Line = readonly SideSegment[];
@@ -218,6 +219,8 @@ export function usageModel(entries: readonly UsageEntry[], content: number): Lis
 // ---------------------------------------------------------------------------------------------------------------------------------- paint and reducers
 /** Rows the scrolling list has (the height less the head). */
 export const bodyRows = (model: ListModel, height: number): number => Math.max(0, height - model.head.length);
+/** True when the items do not fit the body: the host then builds the model one column narrower (`SCROLL_BAR_COLS`) and `paintList` draws the scroll thumb in the freed column. */
+export const listOverflows = (model: ListModel, height: number): boolean => model.items.length > 0 && overflows(bodyRows(model, height), model.items.length * ITEM_ROWS);
 const maxScroll = (model: ListModel, height: number): number => Math.max(0, model.items.length * ITEM_ROWS - bodyRows(model, height));
 export const clampView = (model: ListModel, view: ListView, height: number): ListView => {
   const scroll = Math.max(0, Math.min(maxScroll(model, height), view.scroll));
@@ -252,7 +255,7 @@ const tintSelected = (line: Line, windowColor: string): Line => line.map(item =>
 const tintHovered = (line: Line, windowColor: string): Line => line.map(item => ({...item, underline: false,
   ...item.color === palette.strong || item.color === palette.fg ? {color: windowColor, bold: true} : item.color === faintColor() ? {} : {bold: true}}));
 /** `height` lines of the page, each `content` cells at most (the host pads and adds the border); item lines are built two cells narrower, for the marker column. `focused`: the selected item shows its `❯` marker and `windowColor` (the actor colour of the window; the same colour hover uses). */
-export function paintList(model: ListModel, view: ListView, content: number, height: number, focused: boolean, windowColor: string = palette.accent): Line[] {
+export function paintList(model: ListModel, view: ListView, content: number, height: number, focused: boolean, windowColor: string = palette.accent, bar = false): Line[] {
   const lines: Line[] = [];
   for (let i = 0; i < Math.min(height, model.head.length); i++) {
     const raw = model.head[i]!;
@@ -282,6 +285,16 @@ export function paintList(model: ListModel, view: ListView, content: number, hei
       const painted = chosen && subRow === 0 ? tintSelected(line, windowColor) : hot ? tintHovered(line, windowColor) : line;
       lines.push([mark, ...painted]);
     }
+  }
+  if (bar && model.items.length) {
+    // The model was built one column narrower: pad each body row to it and end the row with the thumb cell.
+    const thumb = scrollThumb({rows: body, offset: view.scroll, total: model.items.length * ITEM_ROWS});
+    thumb.forEach((cell, row) => {
+      const at = model.head.length + row, line = lines[at];
+      if (!line) return;
+      const used = line.reduce((sum, item) => sum + stringWidth(item.text), 0);
+      lines[at] = [...line, seg(' '.repeat(Math.max(0, content - 1 - used)), palette.fg), seg(cell.text, cell.color)];
+    });
   }
   while (lines.length < height) lines.push([]);
   return lines.slice(0, height);
