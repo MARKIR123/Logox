@@ -314,11 +314,17 @@ test('dragging the border resizes the docked sidebar live within its range, rele
     await waitFor(() => borderX(rig), x => x === width - 36, {label: 'clamped at the narrow end'});
     await rig.send(release(118, 10));
     await waitFor(() => app.surfaces.sidebarWidthStore!.get(), value => value === 36, {label: 'remembered again'});
-    // Hovering the border takes the accent colour.
+    // Dragging focuses the sidebar. Move focus back to the composer so hovering has a visible effect.
+    const border = (color: string) => {
+      const hex = (at: number) => parseInt(color.slice(at, at + 2), 16);
+      return `\x1b[38;2;${hex(1)};${hex(3)};${hex(5)}m│`;
+    };
+    const focused = rig.output.text.length;
+    await rig.send('z');
+    await waitFor(() => rig.output.text.slice(focused), text => text.includes(border(palette.line)), {label: 'the unfocused border'});
     const before = rig.output.text.length;
     await rig.mouse('move', width - 36, 12);
-    const hex = (at: number) => parseInt(palette.accent.slice(at, at + 2), 16);
-    await waitFor(() => rig.output.text.slice(before), text => text.includes(`\x1b[38;2;${hex(1)};${hex(3)};${hex(5)}m│`), {label: 'the border is accent while hovered'});
+    await waitFor(() => rig.output.text.slice(before), text => text.includes(border(palette.accent)), {label: 'the border is accent while hovered'});
   } finally {if (rig) await unmount(rig); await f.close();}
 });
 

@@ -202,7 +202,8 @@ test('多行输入真实 Ink 接线：Shift+Enter、粘贴、五行视口、缩�
     await act(async () => {input.write(text);});
     await flushRender(instance);
   };
-  const latestFrame = () => output.text.split('\x1b[1;1H\x1b[J').at(-1)!.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+  // Ink may clear from the first changed row, keeping the reserved history intact.
+  const latestFrame = () => output.text.split(/\x1b\[\d+;1H\x1b\[J/).at(-1)!.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
   try {
     await key('first');
     await key('\x1b[13;2u');
@@ -605,7 +606,7 @@ test('正式舞台命令联想：过滤、选择、补齐、执行、参数确�
     await act(async () => {input.write(value); await delay(value === '\x1b' ? 40 : 10);});
     await flushRender(instance);
   };
-  const frame = () => output.text.split('\x1b[1;1H\x1b[J').at(-1)!.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+  const frame = () => output.lines.join('\n');
   try {
     await key('/');
     assert.match(frame(), /\/help/); assert.match(frame(), /(?:登录并保存 API key|Log in, save)/);

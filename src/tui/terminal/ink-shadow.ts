@@ -1,28 +1,33 @@
-import stringWidth from 'string-width';
+import {displayWidth, segmenter} from './text.js';
 
 /** One screen cell as Ink wrote it. `text` is empty for the second column of a wide glyph. */
 export interface InkCell {readonly text: string; readonly style: string; readonly bg: string | undefined}
 
 const TOKEN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[([\d;?]*)([ -/]*)([@-~])|\x1b[78=>]|[^\x1b]+/g;
-const ASCII = /^[\x20-\x7e]*$/;
-const segmenter = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+const SIMPLE = /^[\x20-\x7e─]*$/u;
 const hex = (value: number): string => Math.max(0, Math.min(255, value)).toString(16).padStart(2, '0');
 
 /**
- * A small VT model of what Ink has drawn: the plane replays every Ink write into it, so the cells a theater critter covered over
- * rows Ink owns (menu, pending list, hairline) can be written back exactly when the critter leaves. It models only what Ink emits:
+ * Ink owns the docked rows. Track cursor and rendition across writes, but only materialize cells the perch can cover.
+ * Damage describes what the current output transaction actually overwrote, including erases of blank space. Ink uses
  * relative and absolute cursor moves, erase, SGR and text. It never scrolls, and plane writes never pass through it.
  */
 export class InkShadow {
   private rows: (InkCell | undefined)[][] = [];
   private x = 0;
   private y = 0;
-  private styles: string[] = [];
+  // Ink closes individual attributes (39, 49, 22, ...), often never sending SGR 0 during a whole session.
+  private readonly styles = new Map<number, string>();
+  private readonly damage = new Map<number, {left: number; right: number}>();
+  private erasedFrom = Infinity;
+  private erasedThrough = -1;
+  private first = 0;
+  private limit = Infinity;
   private bg: string | undefined;
   private saved = {x: 0, y: 0};
   private seen = false;
 
-  reset(): void {this.rows = []; this.x = 0; this.y = 0; this.styles = []; this.bg = undefined; this.saved = {x: 0, y: 0};}
+  reset(): void {this.rows = []; this.x = 0; this.y = 0; this.styles.clear(); this.bg = undefined; this.saved = {x: 0, y: 0};}
   /** Whether the shadow has seen Ink write at all: from then on a row it holds nothing for is blank on screen. */
   has(_y: number): boolean {return this.seen;}
   /** The background colour (`#rrggbb`) Ink painted at a cell, when it is a true colour. */
@@ -30,7 +35,28 @@ export class InkShadow {
   /** The text Ink drew on a row, one string per column (wide glyph tails are empty strings). For tests and diagnostics. */
   textAt(y: number): string {return (this.rows[y] ?? []).map(cell => cell?.text ?? ' ').join('');}
 
-  write(text: string): void {
+  intersects(y: number, x: number, width: number): boolean {
+    if (y >= this.erasedFrom || y <= this.erasedThrough) return true;
+    const span = this.damage.get(y);
+    return !!span && span.left < x + width && span.right > x;
+  }
+
+  endFrame(): void {
+    this.damage.clear();
+    this.erasedFrom = Infinity;
+    this.erasedThrough = -1;
+  }
+
+  private touch(left: number, right: number): void {
+    if (right <= left || this.y >= this.erasedFrom || this.y <= this.erasedThrough) return;
+    const span = this.damage.get(this.y);
+    if (!span) this.damage.set(this.y, {left, right});
+    else {span.left = Math.min(span.left, left); span.right = Math.max(span.right, right);}
+  }
+
+  write(text: string, first = 0, limit = Infinity): void {
+    this.first = first;
+    this.limit = limit;
     this.seen = true;
     for (const token of text.matchAll(TOKEN)) {
       const raw = token[0];
@@ -39,7 +65,11 @@ export class InkShadow {
       if (raw === '\x1b8') {this.x = this.saved.x; this.y = this.saved.y; continue;}
       if (token[3]) {this.control(token[1] ?? '', token[3]); continue;}
       if (raw.startsWith('\x1b')) continue;
-      this.print(raw);
+      for (const piece of raw.split(/(\r\n?|\n)/)) {
+        if (piece === '\r') this.x = 0;
+        else if (piece === '\n' || piece === '\r\n') {this.x = 0; this.y++;}
+        else if (piece) this.print(piece);
+      }
     }
   }
 
@@ -61,12 +91,17 @@ export class InkShadow {
       case 'd': this.y = n - 1; break;
       case 'K': this.eraseLine(args[0] ?? 0); break;
       case 'J': this.eraseScreen(args[0] ?? 0); break;
-      case 'X': for (let i = 0; i < n; i++) this.setCell(this.y, this.x + i, undefined); break;
-      case 'm': this.sgr(params, args); break;
+      case 'X': {
+        this.touch(this.x, this.x + n);
+        this.rows[this.y]?.fill(undefined, this.x, this.x + n);
+        break;
+      }
+      case 'm': this.sgr(args); break;
     }
   }
 
   private eraseLine(mode: number): void {
+    this.touch(mode === 0 ? this.x : 0, mode === 1 ? this.x + 1 : Infinity);
     const row = this.rows[this.y];
     if (!row) return;
     if (mode === 2) this.rows[this.y] = [];
@@ -75,25 +110,34 @@ export class InkShadow {
   }
 
   private eraseScreen(mode: number): void {
-    if (mode === 2 || mode === 3) {this.rows = []; return;}
+    if (mode === 2 || mode === 3) {this.rows = []; this.erasedFrom = 0; return;}
+    if (mode === 1) this.erasedThrough = Math.max(this.erasedThrough, this.y - 1);
+    else this.erasedFrom = Math.min(this.erasedFrom, this.y + 1);
     if (mode === 1) {for (let i = 0; i < this.y; i++) this.rows[i] = []; this.eraseLine(1); return;}
     this.eraseLine(0);
     if (this.rows.length > this.y + 1) this.rows.length = this.y + 1;
   }
 
-  private sgr(params: string, args: number[]): void {
-    let reset = params === '';
+  private sgr(args: number[]): void {
     for (let i = 0; i < args.length; i++) {
       const code = args[i]!;
-      if (code === 0) {reset = true; this.bg = undefined;}
-      else if (code === 49 || code >= 40 && code <= 47 || code >= 100 && code <= 107) this.bg = undefined;
-      else if (code === 48 && args[i + 1] === 2) {this.bg = '#' + [2, 3, 4].map(offset => hex(args[i + offset] ?? 0)).join(''); i += 4;}
-      else if ((code === 48 || code === 38) && args[i + 1] === 5) {if (code === 48) this.bg = undefined; i += 2;}
-      else if (code === 38 && args[i + 1] === 2) i += 4;
+      if (!code) {this.styles.clear(); this.bg = undefined; continue;}
+      if (code === 22) {this.styles.delete(1); this.styles.delete(2); continue;}
+      if (code >= 23 && code <= 29) {this.styles.delete(code - 20); continue;}
+      const fg = code >= 30 && code <= 39 || code >= 90 && code <= 97;
+      const bg = code >= 40 && code <= 49 || code >= 100 && code <= 107;
+      const key = fg ? 38 : bg ? 48 : code;
+      if (bg) this.bg = undefined;
+      if (code === 39 || code === 49) {this.styles.delete(key); continue;}
+      const start = i;
+      if (code === 38 || code === 48) {
+        if (args[i + 1] === 2) {
+          if (bg) this.bg = '#' + [2, 3, 4].map(offset => hex(args[i + offset] ?? 0)).join('');
+          i += 4;
+        } else if (args[i + 1] === 5) i += 2;
+      }
+      this.styles.set(key, '\x1b[' + args.slice(start, i + 1).join(';') + 'm');
     }
-    const sequence = `\x1b[${params}m`;
-    if (reset) this.styles = [sequence];
-    else this.styles.push(sequence);
   }
 
   private setCell(y: number, x: number, cell: InkCell | undefined): void {
@@ -104,12 +148,17 @@ export class InkShadow {
   }
 
   private print(text: string): void {
-    const style = this.styles.join('');
-    for (const piece of ASCII.test(text) ? text : [...segmenter.segment(text)].map(part => part.segment)) {
-      if (piece === '\r') {this.x = 0; continue;}
-      if (piece === '\n' || piece === '\r\n') {this.x = 0; this.y++; continue;}
-      if (/^[\x00-\x1f\x7f]/.test(piece)) continue;
-      const width = ASCII.test(piece) ? 1 : stringWidth(piece);
+    const left = this.x;
+    if (this.y < this.first || this.y >= this.limit) {
+      this.x += SIMPLE.test(text) ? text.length : displayWidth(text);
+      this.touch(left, this.x);
+      return;
+    }
+    const style = [...this.styles.values()].join('');
+    const simple = SIMPLE.test(text);
+    for (const part of simple ? text : segmenter.segment(text)) {
+      const piece = typeof part === 'string' ? part : part.segment;
+      const width = simple ? 1 : displayWidth(piece);
       if (!width) continue;
       const row = this.rows[this.y] ??= [];
       // Overwriting half of a wide glyph leaves the other half blank.
@@ -119,21 +168,24 @@ export class InkShadow {
       for (let i = 1; i < width; i++) this.setCell(this.y, this.x + i, {text: '', style, bg: this.bg});
       this.x += width;
     }
+    this.touch(left, this.x);
   }
 
   /**
-   * The escape sequence that rewrites one row's first `span` columns as Ink drew them. Cells Ink never painted are written as
+   * The escape sequence that rewrites a span of columns (including a wide glyph crossing either edge) as Ink drew them. Cells Ink never painted are written as
    * blanks in `blank` (the plane's canvas fill), with `reset` leading each style change and closing the row.
    */
-  paintRow(y: number, span: number, reset: string, blank: string): string {
+  paintRow(y: number, span: number, reset: string, blank: string, left = 0, right = span): string {
     const row = this.rows[y] ?? [];
-    let out = `\x1b[${y + 1};1H`, current: string | undefined, covered = 0;
-    for (let x = 0; x < span; x++) {
+    if (left > 0 && row[left]?.text === '') left--;
+    if (right < span && row[right]?.text === '') right++;
+    let out = `\x1b[${y + 1};${left + 1}H`, current: string | undefined, covered = 0;
+    for (let x = left; x < right; x++) {
       const cell = row[x];
       if (x < covered) continue;
       let text = cell?.text ?? ' ';
       if (text === '') text = ' ';
-      else if (stringWidth(text) > 1) {
+      else if (displayWidth(text) > 1) {
         if (row[x + 1]?.text === '' && x + 1 < span) covered = x + 2;
         else text = ' ';
       }

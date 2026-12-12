@@ -21,6 +21,7 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
     else terminal.write(text);
   }, options.onHistoryFrame);
   let resized = false;
+  let previousDock: string | undefined;
   const output = new class extends Writable {
     private batch: string[] | undefined;
     get isTTY(): boolean {return Boolean(terminal.isTTY);}
@@ -39,13 +40,25 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
     private commit(text: string, done: (error?: Error | null) => void): void {
       const h = plane.height;
       let inkText = text;
-      const isTestScreen = terminal && typeof terminal === 'object' && 'lines' in terminal;
-      if (!resized && h > 0 && !isTestScreen) {
-        const regex = new RegExp(`^\\x1b\\[(?:1;1|H)?H\\x1b\\[J\\n{${h}}`);
-        if (regex.test(inkText)) {
-          inkText = inkText.replace(regex, `\x1b[${h + 1};1H\x1b[J`);
+      // Ink sometimes sends a full-height erase + frame even with incrementalRendering enabled.
+      // Skip the reserved history, then an identical dock through the hairline. Only skip complete
+      // styled lines: relative cursor operations and partial writes go through the shadow as usual.
+      const prefix = '\x1b[1;1H\x1b[J' + '\n'.repeat(h);
+      if (!resized && h > 0 && text.startsWith(prefix)) {
+        let start = prefix.length, y = h;
+        const edge = plane.perchEdge;
+        let dock: string | undefined;
+        if (edge !== undefined && edge >= h) {
+          let end = start;
+          for (let row = h; row <= edge && end; row++) end = text.indexOf('\n', end) + 1;
+          if (end && !/\x1b(?!\[[\d;]*m)/.test(text.slice(start, end))) {
+            dock = text.slice(0, end);
+            if (dock === previousDock) {start = end; y = edge + 1;}
+          }
         }
-      }
+        previousDock = dock;
+        inkText = `\x1b[${y + 1};1H\x1b[J` + text.slice(start);
+      } else if (text) previousDock = undefined;
       resized = false;
       plane.beginOutput(); restoration = [];
       try {
@@ -61,7 +74,7 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
       else done();
     }
   }();
-  const resize = () => {resized = true; plane.hide(); output.emit('resize');};
+  const resize = () => {resized = true; previousDock = undefined; plane.hide(); output.emit('resize');};
   terminal.on('resize', resize);
   const stopPerf = perf.acquireMonitor();
   let cleaned = false;

@@ -130,7 +130,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       return;
     }
     // A critter standing over a docked menu or list takes the pointer: the cells under it see the pointer leave, and no click reaches them.
-    const underCritter = theater.hit(event.x, event.y)?.kind === 'actor';
+    const theaterHit = theater.hit(event.x, event.y);
+    const underCritter = theaterHit?.kind === 'actor';
     if (!underCritter) for (const listener of mouseListeners.current) listener(event);
     else if (event.action === 'move' || event.action === 'drag') for (const listener of mouseListeners.current) listener({...event, x: -1, y: -1});
     if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; scrollerDragRef.current = null; return;}
@@ -168,7 +169,6 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       }
       return;
     }
-    const theaterHit = theater.hit(event.x, event.y);
     if (event.action === 'move' || event.action === 'drag') {
       const next = theaterHit?.kind === 'actor' ? {id: theaterHit.id} : null;
       setHoveredStageActor(previous => previous?.id === next?.id ? previous : next);
@@ -296,14 +296,14 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     }
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
       if (theaterHit && theater.full) theater.setFull(false);
-      else if (ctx.scrollPending(event, event.action === 'wheel_up' ? 3 : -3)) return;
+      else if (!underCritter && ctx.scrollPending(event, event.action === 'wheel_up' ? 3 : -3)) return;
       else if (theaterHit || event.y < timelineHeight) scroll(event.action === 'wheel_up' ? -3 : 3);
       return;
     }
     if (event.action === 'move') {
       const nextExpandHover = atExpandButton(event);
       setExpandHovered(previous => previous === nextExpandHover ? previous : nextExpandHover);
-      const overPending = pendingAt(event);
+      const overPending = underCritter ? undefined : pendingAt(event);
       const nextPending = overPending?.control ? {id: overPending.id, control: overPending.control} : null;
       setPendingHover(previous => previous?.id === nextPending?.id && previous?.control === nextPending?.control ? previous : nextPending);
       const overStatus = footerHeight > 0 && event.y === footerStatusY;
@@ -337,7 +337,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       }
       const target = (demoScene || stage) && event.y < timelineHeight
         ? hoveredCardAt(row, event.x)
-        : !demoScene && activity && !expanded && event.y >= readingHeight && event.y < readingHeight + activityHeight && event.x < width
+        : !underCritter && !demoScene && activity && !expanded && event.y >= readingHeight && event.y < readingHeight + activityHeight && event.x < width
           ? activity.activityId : null;
       if (hoveredFoldIdRef.current !== target) {
         hoveredFoldIdRef.current = target;

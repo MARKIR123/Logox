@@ -227,7 +227,6 @@ export class TerminalPlane {
   private lastPerchBusy = false;
   private perchPendingEncode = false;
   private lastStreamAt = -Infinity;
-  private perchInkDirty = false;
   /** What Ink last drew: the cells under a critter on rows the plane does not own (menu, pending list) come back from here. */
   private readonly ink = new InkShadow();
   /** Hover fades of the controls floating over the timeline (`SceneRow.glow`): the eased level per id, and whether any still moves. */
@@ -266,11 +265,18 @@ export class TerminalPlane {
     if (!frame) return 0;
     return frame.height + (frame.band?.y === frame.height ? frame.band.height : 0);
   }
+  get perchEdge(): number | undefined {return this.frame?.perch?.rule?.y;}
   noteInput(): void {this.lastInputAt = performance.now();}
   present(frame: PlaneFrame): void {
     if (frame.streaming) this.lastStreamAt = performance.now();
     else this.lastPerchAt = -Infinity;
-    if (this.frame && (this.frame.width !== frame.width || this.frame.height !== frame.height || this.frame.side?.x !== frame.side?.x || this.frame.side?.width !== frame.side?.width || this.frame.scroller?.x !== frame.scroller?.x || this.frame.scroller?.width !== frame.scroller?.width)) this.erase();
+    // A dock changing height leaves the ledge fixed. Ink replaces the rows it takes over
+    // and the plane paints the new history in that transaction, without an earlier blank frame.
+    const sameLedge = this.perchEdge !== undefined && this.perchEdge === frame.perch?.rule?.y;
+    const prev = this.frame;
+    if (prev && (prev.side?.x !== frame.side?.x || prev.side?.width !== frame.side?.width ||
+      (!sameLedge && (prev.height !== frame.height || prev.width !== frame.width ||
+        prev.scroller?.x !== frame.scroller?.x || prev.scroller?.width !== frame.scroller?.width)))) this.erase();
     const hoverChanged = this.frame?.hoveredFoldId !== frame.hoveredFoldId || this.frame?.focus !== frame.focus || this.frame?.scroller?.hovered !== frame.scroller?.hovered || this.frame?.scroller?.hoverKey !== frame.scroller?.hoverKey;
     // The first content after an empty history (a new approval, the first message) must not wait for frame pacing.
     const firstContent = this.displayedRows.length === 0 && frame.rows.length > 0;
@@ -290,19 +296,14 @@ export class TerminalPlane {
   afterInkWrite(text: string): void {
     if (text.includes('\x1b[?1049l')) {this.active = false; this.cancel(); return;}
     if (text.includes('\x1b[?1049h')) {this.active = true; this.invalidate();}
-    this.ink.write(text);
     if (!this.active || this.closed) return;
+    if (text) this.ink.write(text, this.height, this.perchEdge);
     if (text.includes('\x1b[2J') || text.includes('\x1b[1;1H\x1b[J') || text.includes('\x1b[H\x1b[J')) this.invalidate();
     const band = this.frame?.band;
     if (band && [...text.matchAll(/\x1b\[(\d+);\d+H\x1b\[(?:0?J|[02]?K)/g)].some(match => {
       const y = Number(match[1]) - 1;
       return y < band.y + band.height && (y >= band.y || match[0].endsWith('J'));
     })) {this.bandLines = []; this.bandShown = [];}
-    // Ink can use relative cursor moves. When a write can change cells, restore the visible perch rows
-    // from the timeline model during this output transaction. A cursor-only write needs no repaint.
-    if (this.frame?.perch && (/\x1b\[[\d;]*[JK]/.test(text) || /[^\r\n]/.test(text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')))) {
-      this.perchInkDirty = true;
-    }
     // The lightbox just closed: Ink's write has cleared the cells it covered, so the timeline model is stale. Every row is written again.
     if (this.repaintAfterInk) {this.repaintAfterInk = false; this.invalidate();}
     this.flush();
@@ -312,7 +313,7 @@ export class TerminalPlane {
   invalidate(): void {
     this.previous = undefined; this.previousLines = []; this.previousSide = []; this.previousScroller = []; this.previousScrollerOverlay = undefined; this.displayedScrollerHeight = 0; this.shown = []; this.overlayShown = null;
     this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchReadyCache = [];
-    this.lastPerchRef = undefined; this.lastPerchAt = -Infinity; this.lastPerchBusy = false; this.perchPendingEncode = false; this.perchInkDirty = false;
+    this.lastPerchRef = undefined; this.lastPerchAt = -Infinity; this.lastPerchBusy = false; this.perchPendingEncode = false;
   }
   /**
    * The lightbox's picture: `null` removes it (its cells are blanked). The picture is drawn after the next Ink write, or when its encoding
@@ -590,16 +591,12 @@ export class TerminalPlane {
       return run ? run.bg : fillBg;
     };
     const streamingActive = performance.now() - this.lastStreamAt < STREAM_ACTIVE_WINDOW_MS;
-    const minPerchGap = frame.perch
-      ? Math.max(STREAM_THEATER_MS, frame.perch.frameMs ?? 100)
-      : 0;
+    const minPerchGap = streamingActive ? Math.max(STREAM_THEATER_MS, frame.perch?.frameMs ?? 100) : frame.perch?.frameMs ?? 0;
     const halfblockUnderlayDirty = this.perchCells.size > 0 && (scrolled !== 0 || !sameBase || [...this.perchCells.values()].some(cell =>
-      cell.y < lines.length && (lines[cell.y] !== shifted[cell.y] || forced.has(cell.y))));
+      this.ink.intersects(cell.y, cell.x, 1) || cell.y < lines.length && (lines[cell.y] !== shifted[cell.y] || forced.has(cell.y))));
     const reusePerch = Boolean(
-      streamingActive &&
       frame.perch &&
       frame.perch === this.lastPerchRef &&
-      !this.perchInkDirty &&
       !this.perchPendingEncode &&
       !halfblockUnderlayDirty &&
       this.clock - this.lastPerchAt < minPerchGap,
@@ -680,14 +677,25 @@ export class TerminalPlane {
       forced.add(y);
       if (scrolled && y < frame.height && y - scrolled >= 0 && y - scrolled < frame.height) forced.add(y - scrolled);
     };
-    for (const [key, before] of this.perchCells) if (scrolled || this.perchInkDirty || !sameCell(perchCells.get(key), before)) damage(before.y);
-    for (const before of this.perchSprites) {
-      if (scrolled || this.perchInkDirty || !perchSprites.some(spot => samePixels(spot, before))) spriteRows(before).forEach(damage);
+    // Ink has already written its own new text. Only restore vacated spans, and only redraw
+    // overlays touched by Ink or that restoration. History damage still goes through the row model.
+    const vacated = new Map<number, {left: number; right: number}>();
+    const uncover = (y: number, x: number, width: number) => {
+      if (y < frame.height) {damage(y); return;}
+      const span = vacated.get(y);
+      if (span) {span.left = Math.min(span.left, x); span.right = Math.max(span.right, x + width);}
+      else vacated.set(y, {left: x, right: x + width});
+    };
+    for (const [key, before] of this.perchCells) {
+      if (scrolled || !perchCells.has(key)) uncover(before.y, before.x, glyphWidth(before.text));
+      if (before.y < frame.height && this.ink.intersects(before.y, before.x, 1)) damage(before.y);
     }
-    if (this.perchInkDirty) {
-      for (const cell of perchCells.values()) forced.add(cell.y);
-      for (const spot of perchSprites) spriteRows(spot).forEach(y => forced.add(y));
-      this.perchInkDirty = false;
+    for (const before of this.perchSprites) {
+      const moved = scrolled || !perchSprites.some(spot => samePixels(spot, before));
+      for (const y of spriteRows(before)) {
+        if (moved) uncover(y, before.x, before.cols);
+        if (y < frame.height && this.ink.intersects(y, before.x, before.cols)) damage(y);
+      }
     }
     const prevOverlay = this.previousScrollerOverlay;
     const overlaySame = Boolean(
@@ -796,25 +804,35 @@ export class TerminalPlane {
     const rule = frame.perch?.rule ?? previous?.perch?.rule;
     if (frame.perch || previous?.perch) {
       const inkSpan = side?.x ?? paneSpan;
-      for (const y of [...forced].filter(row => row >= frame.height && !(band && row >= band.y && row < band.y + band.height)).sort((a, b) => a - b)) {
-        if (rule && y === rule.y) chunks.push(paintPerchRule(rule, paneSpan, fillBg));
-        else if (this.ink.has(y)) chunks.push(this.ink.paintRow(y, inkSpan, reset, clearBg));
-        else continue;
-        repainted.add(y);
+      for (const [y, span] of vacated) {
+        if (band && y >= band.y && y < band.y + band.height) continue;
+        if (rule && y === rule.y) {
+          chunks.push(paintPerchRule(rule, paneSpan, fillBg));
+          repainted.add(y);
+        } else if (this.ink.has(y)) {
+          chunks.push(this.ink.paintRow(y, inkSpan, reset, clearBg, span.left, Math.min(span.right, inkSpan)));
+          // A wide glyph at either boundary can extend one cell beyond the vacated span.
+          span.left--; span.right++;
+        }
       }
     }
+    const overwritten = (y: number, x: number, width: number) => {
+      const span = vacated.get(y);
+      return repainted.has(y) || this.ink.intersects(y, x, width) || !!span && x < span.right && x + width > span.left;
+    };
     for (const [key, cell] of perchCells) {
-      if (repainted.has(cell.y) || !sameCell(this.perchCells.get(key), cell)) {
+      if (overwritten(cell.y, cell.x, glyphWidth(cell.text)) || !sameCell(this.perchCells.get(key), cell)) {
         chunks.push(`\x1b[${cell.y + 1};${cell.x + 1}H${cell.style}${cell.text}`);
       }
     }
     const perchDrawn: Placed[] = [];
     for (const [i, {spot, data}] of perchReady.entries()) {
-      if (spriteRows(spot).some(y => repainted.has(y)) || spriteNeedsPaint(spot, i, this.perchSprites, perchSprites, perchDrawn)) {
+      if (spriteRows(spot).some(y => overwritten(y, spot.x, spot.cols)) || spriteNeedsPaint(spot, i, this.perchSprites, perchSprites, perchDrawn)) {
         chunks.push(`\x1b[${spot.y + 1};${spot.x + 1}H${reset}${data}`);
         perchDrawn.push(spot);
       }
     }
+    this.ink.endFrame();
     this.perchCells = perchCells;
     this.perchSprites = perchSprites;
     if (chunks.length) {

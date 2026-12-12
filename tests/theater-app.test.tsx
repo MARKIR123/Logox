@@ -385,7 +385,11 @@ test('the perch stays on the hairline over a docked command menu and leaves it i
     const menuRow = output.lines.findIndex(line => line.includes('Commands · '));
     assert.ok(menuRow > 0 && spriteRows().some(row => row > menuRow && row < border), 'the critters cover docked menu rows');
     assert.ok(output.lines[menuRow + 1]!.includes('/help'), 'the menu keeps its own rows');
-    await send('mo');
+    await send('m');
+    await waitFor(screen, text => text.includes('/model') && !text.includes('/help'), {label: 'one matching command'});
+    const before = output.text.length;
+    await send('o');
+    assert.doesNotMatch(output.text.slice(before), /Commands · /, 'typing with the same dock leaves its rows in place');
     await waitFor(screen, text => !text.includes('/help') && text.includes('/model'), {label: 'the menu shrinks while typing'});
     await waitFor(spriteRows, rows => rows.at(-1) === border, {label: 'the perch stays put as the menu shrinks'});
     await send('\x7f\x7f\x7f');
@@ -393,6 +397,18 @@ test('the perch stays on the hairline over a docked command menu and leaves it i
     await waitFor(spriteRows, rows => rows.at(-1) === border, {label: 'the perch on the hairline again'});
     const bare = (line: string | undefined) => (line ?? '').replace(/[▀▄█]/g, ' ').trimEnd();
     output.lines.forEach((line, row) => assert.equal(bare(line), bare(closed[row]), `row ${row} shows no menu residue`));
+
+    await send('/');
+    const item = output.lines.findIndex(line => line.includes('/model'));
+    const x = output.lines[item]!.search(/[▀▄]/);
+    assert.ok(x > 0 && output.lines[item]!.includes('/model'));
+    await send(`\x1b[<0;${x + 1};${item + 1}M`);
+    await send('\x1b[<32;112;5M');
+    await waitFor(spriteRows, rows => rows.some(y => y < 8), {label: 'a critter picked up over a menu item'});
+    assert.match(screen(), /❯ \/help/, 'the underlying item was not picked');
+    await send('\x1b[<0;112;5m');
+    await send(`\x1b[<0;35;${item + 1}M\x1b[<0;35;${item + 1}m`);
+    await waitFor(screen, text => text.includes('❯ /model'), {label: 'the uncovered menu item still responds'});
   } finally {
     if (app) await act(async () => app!.unmount());
     input.destroy(); output.destroy(); applyUiSettings(previous);

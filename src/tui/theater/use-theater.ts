@@ -297,11 +297,12 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     const graphics = sixel ? critterSixels(ready, geometry, arts, background) : undefined;
     return {lines: renderStage(ready, geometry, stagePalette(background), undefined, graphics?.placeIcon), sprites: graphics?.sprites ?? [], busy};
   }} : undefined;
-  const perch: PlanePerch | undefined = perchArea ? {frameMs: CRITTER_TICK_MS, rule: {y: ledge, color: ruleColor}, animate(wall, motion, backgroundAt) {
+  // Typing changes neither the playback inputs nor the ledge. Keep the plane's frame cache live.
+  const perch = useMemo<PlanePerch | undefined>(() => top !== undefined && !full ? {frameMs: CRITTER_TICK_MS, rule: {y: ledge, color: ruleColor}, animate(wall, motion, backgroundAt) {
     const {ready, busy} = animateFrame(wall, motion);
     const graphics = sixel ? critterSixels(ready, geometry, arts, background) : undefined;
     return {cells: renderPerch(ready, geometry, 0, backgroundAt, undefined, graphics?.placeIcon), sprites: graphics?.sprites ?? [], busy};
-  }} : undefined;
+  }} : undefined, [top, full, ledge, ruleColor, geometry, natural, layout, facts, gesture, hovered, sixel, background, shadow]);
   const react = (actor: string, pose: Gesture['pose']) => {
     if (available) setGesture({sessionId, actor, pose, since: (playback.current?.pausedAt ?? Date.now()) - (playback.current?.pausedMs ?? 0)});
   };

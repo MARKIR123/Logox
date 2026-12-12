@@ -410,6 +410,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const promptGlyph = editingCustom ? 'Extra preference › ' : '❯ ';
   const composerRule = windowColor, composerPrompt = windowColor;
   const composerRulePaint = useRef(composerRule);
+  const readComposerRule = useCallback(() => composerRulePaint.current, []);
   const promptWidth = stringWidth(promptGlyph);
   const showExpandButton = !closing && !composerExpanded && editableComposer && !editingCustom && !loginState && !surface && width >= 6;
   const expandButtonWidth = showExpandButton ? stringWidth(COMPOSER_EXPAND_LABEL) + COMPOSER_EXPAND_PADDING * 2 : 0;
@@ -500,7 +501,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
   const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
     cols: paneWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
-    setting: theaterSetting, graphics: theaterGraphics, size: theaterSize, shadow: theaterShadow, ruleColor: () => composerRulePaint.current});
+    setting: theaterSetting, graphics: theaterGraphics, size: theaterSize, shadow: theaterShadow, ruleColor: readComposerRule});
   const timelineHeight = readingHeight - theater.rows;
   // Scroller runs to the bottom of the timeline viewport whether theater perch is on or off (`0` in full theater).
   const scrollerHeight = timelineHeight;

@@ -657,6 +657,28 @@ test('a half-block critter over docked Ink rows restores the cells it leaves', (
   } finally {plane.dispose();}
 });
 
+test('typing below the dock does not repaint or recompose an idle perch, even with relative cursor moves', () => {
+  const writes: string[] = [], plane = new TerminalPlane(text => writes.push(text));
+  let frames = 0;
+  const perch = {frameMs: 60_000, rule: {y: 9, color: () => colors.light}, animate: () => {
+    frames++;
+    return {cells: [{x: 4, y: 7, text: '▀', color: colors.light}], sprites: [], busy: false};
+  }};
+  try {
+    plane.afterInkWrite('\x1b[?1049h' + inkMenu);
+    plane.present({...base, width: 40, height: 6, perch});
+    plane.flush();
+    writes.length = 0;
+    for (let i = 0; i < 200; i++) plane.afterInkWrite('\x1b[11;4H\x1b[K/mo\x1b[3A\x1b[1G>');
+    assert.equal(writes.length, 0);
+    assert.equal(frames, 1);
+    plane.afterInkWrite('\x1b[3C\x1b[K');
+    assert.equal(writes.length, 1);
+    assert.equal(plain(writes[0]!).includes('\x1b[8;5H▀'), true);
+    assert.ok(writes[0]!.length < 120, 'only the affected cell is redrawn');
+  } finally {plane.dispose();}
+});
+
 test('a Sixel critter leaving docked Ink rows rewrites them before it is drawn again', async () => {
   const writes: string[] = [];
   const plane = new TerminalPlane(text => writes.push(text));
@@ -676,10 +698,16 @@ test('a Sixel critter leaving docked Ink rows rewrites them before it is drawn a
     show(2);
     await waitFor(() => writes.some(chunk => chunk.includes('\x1bP')), Boolean, {label: 'perch over the menu'});
     writes.length = 0;
+    plane.afterInkWrite('\x1b[11;1H\x1b[J/mo\x1b[2A\x1b[1G>');
+    assert.equal(writes.length, 0, 'unrelated composer and dock writes leave the sprite untouched');
+    plane.afterInkWrite('\x1b[3Gx');
+    assert.match(writes.join(''), /\x1bP/, 'an Ink write through the sprite redraws it');
+    writes.length = 0;
     show(12);
     const moved = plain(writes.join(''));
-    const row = '\x1b[9;1H> menu item three';
-    assert.ok(moved.includes(row), 'a docked row the sprite left is rewritten from Ink\'s own cells');
+    const row = '\x1b[9;3Hx';
+    assert.ok(moved.includes(row), 'the vacated cell shows the latest Ink text');
+    assert.ok(!moved.includes('item three'), 'the rest of the docked line is left intact');
     assert.ok(moved.indexOf(row) < moved.indexOf('\x1bP'));
   } finally {
     plane.dispose();
