@@ -30,16 +30,18 @@ test('one actor card per batch follows the running task and exposes independent 
   assert.match(headers()[0]!.text, /Build engine.*Running/);
   const folded = rows();
   for (const [id, title] of [['engine', 'Build engine'], ['review', 'Review visuals'], ['audit', 'Audit work']] as const) {
-    const header = folded.findIndex(row => row.messageId === id);
-    assert.equal(folded[header - 1]?.text.trim(), 'Logox · ' + title);
-    assert.equal(folded[header - 1]?.railGlyph, '◈');
+    assert.ok(!folded.some(row => row.text.includes('Logox · ' + title)));
+    const expanded = rows({[id]: true});
+    const header = expanded.findIndex(row => row.messageId === id);
+    const brief = expanded[header + 1]!;
+    assert.equal((brief.displayText ?? brief.text).trim(), '◈ Logox · ' + title);
   }
   const queue = rows({}, 'polish-task-detail').find(row => row.messageId === 'polish-task-detail')!;
   assert.match(queue.text, /Next: Polish animation \(after Kalon, Aletheia\)/);
   assert.equal(actionAt(queue, queue.gutterCols)?.foldId, 'polish-task-detail');
   assert.equal(hoveredCardAt(queue, queue.gutterCols), 'polish-task-detail');
-  assert.ok(rows({[polish + '-more']: true}).some(row => row.text.includes('Brief for Polish animation')));
-  assert.ok(!rows({[polish + '-more']: true}).some(row => row.text.includes('Brief for Ship animation')));
+  assert.ok(rows({'polish-task-detail': true, [polish + '-more']: true}).some(row => row.text.includes('Brief for Polish animation')));
+  assert.ok(!rows({'polish-task-detail': true, [polish + '-more']: true}).some(row => row.text.includes('Brief for Ship animation')));
   store.activities.update('s', 'engine', {status: 'completed'});
   store.activities.update('s', 'polish', {status: 'running'});
   store.message('s', 'techne', 'assistant', '⏵ Adjusting movement', {activityId: 'polish'});
@@ -215,10 +217,10 @@ test('each resume shows its own instruction and leaves the original goal intact'
     last = store.message('s', 'techne', 'user', '[Resuming interrupted Actor task]\nOriginal goal: old text\nContinuation request: Continue ' + activityId +
       '\nFirst check your own history summary.', {activityId, inputKind: 'director'});
   }
-  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {[last + '-more']: true}, null);
-  assert.equal(rows.find(row => row.messageId === last)?.railGlyph, '◈');
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {'resume-again': true, [last + '-more']: true}, null);
+  assert.match(rows.find(row => row.messageId === last)!.displayText!, /^◈ Logox/);
   assert.deepEqual(rows.filter(row => row.messageId?.endsWith('-body')).map(row => row.text), ['Continue resume-again']);
-  const original = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {[first + '-more']: true}, null);
+  const original = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {original: true, [first + '-more']: true}, null);
   const goalRows = original.filter(row => row.messageId === first + '-body');
   assert.equal(goalRows.map((row, index) => row.text + (index < goalRows.length - 1 && !row.softWrap ? '\n' : '')).join(''), goal);
   assert.ok(goalRows.length > 2, 'The full goal wraps without truncation');
@@ -235,9 +237,9 @@ test('actor goal lookup safely handles foreign owners, broken links, missing inp
   const own = store.message('s', 'techne', 'user', '自己的正式目标', {activityId: 'foreign-link'});
   const broken = store.message('s', 'techne', 'user', '断链后的正式目标', {activityId: 'broken-link'});
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 99, {
-    [own + '-more']: true, [broken + '-more']: true, 'cycle-a': true,
+    'foreign-link': true, 'broken-link': true, [own + '-more']: true, [broken + '-more']: true, 'cycle-a': true,
   }, null);
   assert.equal(rows.find(row => row.messageId === own + '-body')!.text, '自己的正式目标');
   assert.equal(rows.find(row => row.messageId === broken + '-body')!.text, '断链后的正式目标');
-  assert.equal(rows.filter(row => row.railGlyph === '◈' && row.action?.kind === 'toggle_fold').length, 3, 'missing input never invents a brief');
+  assert.equal(rows.filter(row => row.displayText?.startsWith('◈ Logox · ')).length, 2, 'missing input never invents a brief');
 });

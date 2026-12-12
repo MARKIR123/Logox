@@ -4,6 +4,7 @@ import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {faultFoldId, resultId} from '../src/tui/timeline/fold-id.js';
+import {encodeRow} from '../src/tui/terminal/terminal-plane.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {userLabel} from '../src/config/user-profile.js';
 import {rowText} from './tool-fixture.js';
@@ -46,7 +47,7 @@ test('user message header is `❯ <user>` with no recipient, in the Director and
 });
 
 // 2. how an activity started decides how its opening input shows
-test('a folded Logox brief precedes the card and its header names Kalon only once before thinking and tools', () => {
+test('a folded Logox brief opens the actor card without repeating Kalon before thinking and tools', () => {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'art', ownerId: 'kalon', kind: 'actor', title: 'Pelican', taskTitle: 'Pelican', status: 'running', stage: '', detail: '', inputKind: 'director'});
   const brief = store.message('s', 'kalon', 'user', 'Draw the **wheels**.\n\nPlan context:\n1 Pelican <- your task', {activityId: 'art', inputKind: 'director', source: 'logox'});
@@ -57,23 +58,30 @@ test('a folded Logox brief precedes the card and its header names Kalon only onc
   const tool = steps.tool({id: 'c1', name: 'Read', arguments: '{"file_path":"art.svg"}'});
   steps.start(tool);
   const view = (who: string, folds: Record<string, boolean>) => buildStageRows(store.getSnapshot(), 's', who, 100, folds, brief + '-more');
-  for (const open of [false, true]) {
-    const rows = view('logox', {art: open});
-    const card = rows.findIndex(row => row.action?.kind === 'actor_summary');
-    const header = rows[card - 1]!;
-    assert.equal(header.messageId, brief, texts(rows).join('\n'));
-    assert.equal(header.railGlyph, '◈');
-    assert.match(rowText(header), /Logox · Pelican ▸/);
-    assert.equal(header.action?.foldId, brief + '-more');
-    assert.equal(count(rows.slice(card - 1), 'Kalon'), 1);
-    assert.equal(count(rows, 'wheels'), 0);
-    if (open) {
-      assert.equal(rows[card + 1]?.messageId, thought);
-      assert.equal(rows[card + 2]?.messageId, tool);
-    }
-  }
+  const folded = view('logox', {[brief + '-more']: true});
+  assert.ok(folded.some(row => row.messageId === 'art'));
+  assert.equal(count(folded, 'Logox · Pelican'), 0);
+  assert.equal(count(folded, 'wheels'), 0);
+  const open = view('logox', {art: true});
+  const card = open.findIndex(row => row.action?.kind === 'actor_summary');
+  const header = open[card + 1]!;
+  assert.equal(header.messageId, brief, texts(open).join('\n'));
+  assert.match(rowText(header), /^◈ Logox · Pelican ▸/);
+  const title = open[card]!;
+  assert.match(rowText(title), /^✧ Kalon · Pelican/);
+  const printed = (index: number) => encodeRow(open[index]!, index, null, 100).replace(/\x1b\[[\d;]*m/g, '');
+  assert.match(printed(card), /^│ ✧ Kalon/);
+  assert.match(printed(card + 1), /^│ ◈ Logox/);
+  assert.equal(printed(card + 1).indexOf('◈'), printed(card).indexOf('✧'),
+    'the brief and card glyphs share the same column');
+  assert.equal(header.action?.foldId, brief + '-more');
+  assert.ok(header.hits?.some(hit => hit.action.kind === 'actor_summary'));
+  assert.equal(count(open.slice(card), 'Kalon'), 1);
+  assert.equal(count(open, 'wheels'), 0);
+  assert.equal(open[card + 2]?.messageId, thought);
+  assert.equal(open[card + 3]?.messageId, tool);
   for (const who of ['kalon', 'logox']) {
-    const rows = view(who, {[brief + '-more']: true});
+    const rows = view(who, {art: true, [brief + '-more']: true});
     assert.equal(count(rows, 'Draw the wheels.'), 1);
     assert.equal(count(rows, 'Plan context'), 0);
     assert.equal(count(rows, 'Logox · Pelican'), 1);

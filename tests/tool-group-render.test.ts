@@ -93,12 +93,12 @@ test('whole group title row hovers and toggles, trailing blanks and other rows d
   assert.equal(colors.size, 1, 'hovering lights the entire title in one role color');
 });
 
-test('a standalone dispatch uses the sender glyph and peer fold hit', () => {
+test('an in-card dispatch uses the sender glyph and peer fold hit', () => {
   const f = fixture('kalon'); standard(f);
   const rows = f.rows(100, {a: true});
   const row = rows.find(r => /Logox · Pelican animation/.test(text(r)))!;
   assert.ok(!text(row).includes('▮'));
-  assert.equal(row.railGlyph, '◈');
+  assert.match(text(row), /^◈ Logox · Pelican animation/);
   const end = row.gutterCols + stringWidth(row.text.trimEnd());
   assert.equal(hoveredCardAt(row, end - 1), row.messageId + '-more');
   assert.equal(actionAt(row, end - 1)?.kind, 'toggle_fold');

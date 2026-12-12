@@ -71,7 +71,8 @@ test('only reworks of the same plan, node and actor advance the rework number', 
   assert.match(titles.get('third')!, / · rework 3/);
   assert.ok(rows.some(row => row.messageId === brief && row.text.includes('Logox · Fix parser')));
   assert.ok(!rows.some(row => row.text.includes('Brief rework')));
-  assert.ok(f.rows({[brief + '-more']: true}).some(row => row.text.includes('Brief rework')));
+  assert.ok(!f.rows({[brief + '-more']: true}).some(row => row.messageId === brief));
+  assert.ok(f.rows({rework: true, [brief + '-more']: true}).some(row => row.text.includes('Brief rework')));
 });
 
 test('leading inputs precede thinking and only the actor window needs an opening name', () => {

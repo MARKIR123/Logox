@@ -56,12 +56,11 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     draw();
   }
 
-  /** A block with its own sender header needs no extra speaker row. */
-  function speak(who: string, id: string | undefined, draw: Draw, spacing?: 'card' | 'prose') {
+  function speak(who: string, id: string, draw: Draw, spacing?: 'card' | 'prose') {
     const before = rows.length;
     if (speaker !== who) {
       separate();
-      if (id) pushSpeakerHeader(builder, {...surface, id: speakerHeaderId(id), who});
+      pushSpeakerHeader(builder, {...surface, id: speakerHeaderId(id), who});
     } else if (spacing) gap(spacing === 'card');
     const body = rows.length;
     draw();

@@ -210,7 +210,7 @@ test('in the Director window an actor card right after a released report opens w
   const text = plain(buildStageRows(store.getSnapshot(), 's', 'logox', 80, {[motion + '-more']: true}, null));
   const body = text.indexOf('The motion layer is done.'), card = text.findIndex(line => line.includes(cast.aletheia!.name) && line.includes('Review'));
   assert.ok(body > 0 && card > body, text.join('\n'));
-  assert.deepEqual(text.slice(body + 1, card), ['', cast.logox!.name + ' · Review'], 'the dispatch itself names Logox after the report');
+  assert.deepEqual(text.slice(body + 1, card), ['', cast.logox!.name], 'Logox resumes before the folded card');
 });
 
 /** Each visible column of an encoded row with its background (`null`: the canvas, no SGR 48 in force). */

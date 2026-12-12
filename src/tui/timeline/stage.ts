@@ -1331,17 +1331,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   const assignment = (message: Message, activity?: ActorActivity) => {
     const body = parseAssignmentForDisplay(message.text);
-    return {message, body, summary: activity ? dispatchTitle(activity, body, roles) : undefined};
+    return {id: message.id, from: DIRECTOR_ID, tags: [], body, summary: activity ? dispatchTitle(activity, body, roles) : undefined,
+      expanded: open(expanderId(message.id)), roles};
   };
-  const pushBrief = ({message, body, summary}: ReturnType<typeof assignment>) => {
-    const fold = expanderId(message.id), expanded = open(fold);
-    const state = `${expanded}|${hovered === fold}|${hovered && isCopyTargetFor(hovered, message.id) ? hovered : ''}|${summary ?? ''}`;
-    pushInput(message, DIRECTOR_ID, state, chunk => {
-      pushPeerMessage(chunk, {id: message.id, from: DIRECTOR_ID, tags: [], summary, body, expanded, roles});
-      if (!isDirector(view)) chunk.rows[0] = patchRow(chunk.rows[0]!, {turnStart: true});
-    });
-  };
-  const actorDetails = (activity: ActorActivity, openCard: boolean) => {
+  const actorDetails = (activity: ActorActivity, openCard: boolean): ActorActivityContext => {
     const {override, live} = cardState(activity, !openCard);
     const pendingList = requests.get(activity.activityId) ?? [];
     const messages = (staged.get(activity.activityId) ?? []).filter(message => !underAsk.has(message.id));
@@ -1354,11 +1347,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const mainTitle = brief?.summary ?? dispatchTitle(activity, undefined, roles);
     const title = override && override !== mainTitle && (isWorking(activity.status) || activity.status === 'paused')
       ? mainTitle + ' · ' + override : mainTitle;
-    const detail: ActorActivityContext = {builder, activity, roles, railColor: viewColor, title, tag: tags.get(activity.activityId), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
+    return {builder, activity, roles, railColor: viewColor, title, brief, tag: tags.get(activity.activityId), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
       messages, pending: pendingList, renderThinking,
       thinking, renderMessage: body, renderInteraction: interaction};
-    return {detail, brief};
   };
   const emittedFooters = new Set<string>(activeCheckpoint?.emittedFooters);
   const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number, cacheKeyMsg?: Message) => {
@@ -1576,14 +1568,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const cardRawIdx = builder.rows.length;
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       for (const task of tasks) touchRoundActivity(roundTarget, task);
-      const isOpenCard = open(anchor);
-      const current = actorDetails(primary, isOpenCard);
-      const others = tasks.filter(task => task !== primary).map(task => actorDetails(task, false));
-      const briefs = [...others, current].flatMap(({brief}) => brief ? [brief] : []);
-      stage.speak(DIRECTOR_ID, briefs.length ? undefined : anchor, () => {
-        for (const brief of briefs) pushBrief(brief);
-        const otherTasks = others.map(({detail}) => {
-          const task = detail.activity;
+      stage.speak(DIRECTOR_ID, anchor, () => {
+        const isOpenCard = open(anchor);
+        const otherTasks = tasks.filter(task => task !== primary).map(task => {
+          const detail = actorDetails(task, false);
           const waiting = isQueuedOrPaused(task.status);
           const owners = [...new Set(task.after?.flatMap(id => {
             const prerequisite = activities.get(id);
@@ -1599,7 +1587,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           const prefix = (roles[note.harvest!.ownerId]?.name ?? note.harvest!.ownerId) + ': ';
           return {id: note.activityId, kind: note.harvest!.kind, stage: note.stage.startsWith(prefix) ? note.stage.slice(prefix.length) : note.stage, detail: note.detail};
         });
-        const primaryDetail = {...current.detail, ...(corners.length ? {anamnesis: corners} : {})};
+        const primaryDetail = {...actorDetails(primary, isOpenCard), ...(corners.length ? {anamnesis: corners} : {})};
         const cornerSig = corners.map(note => note.id + (open(faultFoldId(note.id)) ? 'o' : '') + (open(expanderId(faultFoldId(note.id))) ? 'm' : '') +
           (hovered === faultFoldId(note.id) || hovered === expanderId(faultFoldId(note.id)) ? 'h' : '')).join(',');
         const anyOtherOpen = otherTasks.some(item => open(taskDetailFoldId(item.detail.activity.activityId)));
@@ -1675,7 +1663,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         } else if (activeTailRound && activity) {
           touchRoundActivity(activeTailRound, activity);
         }
-        if (brief) return pushBrief(brief);
+        if (brief) {
+          const state = `${brief.expanded}|${hovered === expanderId(message.id)}|${hovered && isCopyTargetFor(hovered, message.id) ? hovered : ''}|${brief.summary ?? ''}`;
+          return pushInput(message, DIRECTOR_ID, state, chunk => {
+            pushPeerMessage(chunk, brief);
+            chunk.rows[0] = patchRow(chunk.rows[0]!, {turnStart: true});
+          });
+        }
         const queued = source === 'human' && activity && isQueuedOrPaused(activity.status);
         const origin = steered ? 'steered' : queued ? 'Queued' : undefined;
         pushInput(message, 'user', origin ?? '', chunk => chunk.pushTurnHeader(turnHeaderId(message.id), 'user', origin, undefined, undefined, true));

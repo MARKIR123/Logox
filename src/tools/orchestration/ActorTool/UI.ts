@@ -21,7 +21,7 @@ import {callLabel, createToolUI, hiddenToolUI, messageToolCall} from '../../../t
 import {stripNarration} from '../../../runtime/narration.js';
 import {groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
-import {incomingEnvelopes, peerTags, pushPeerMessage} from '../../../tui/timeline/peer-message.js';
+import {incomingEnvelopes, peerTags, pushPeerMessage, type PeerBlock} from '../../../tui/timeline/peer-message.js';
 import {speakerBlocks} from '../../../tui/timeline/speaker-blocks.js';
 import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
 import {pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
@@ -34,6 +34,7 @@ export interface ActorActivityContext {
   /** Rail of the surrounding surface (Director accent in the main timeline). */
   railColor?: string | undefined;
   title: string;
+  brief?: PeerBlock | undefined;
   /** What the running card is doing now (the current reply's `⏵` line, the running tool or the thinking state), drawn after `title`. */
   live?: LiveStatus | undefined;
   status: string;
@@ -131,11 +132,11 @@ export function resultParts(context: Pick<ActorActivityContext, 'activity' | 'me
 
 function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame, color: string, roleColor: string, breakout?: ToolFrame): void {
   const {builder, activity, roles, messages} = context;
-  // Pending approvals render unfolded at the very top of the actor card so they are never buried under a long tool transcript.
-  for (const request of context.pending.filter(item => item.kind === 'permission')) context.renderInteraction(request, actorTreeFrame);
   // The blocks that break out to the card's header level (a peer's or the person's words) and the actor's speaker header that resumes after one.
   // Inside a nested task card there is no header level to break out to, so they stay in the frame they are given.
   const incomingFrame = breakout ?? actorTreeFrame, breakoutOpts = breakout ? {breakout: true} : {};
+  if (context.brief) pushPeerMessage(builder, {...context.brief, frame: incomingFrame, ...breakoutOpts});
+  for (const request of context.pending.filter(item => item.kind === 'permission')) context.renderInteraction(request, actorTreeFrame);
   const stage = speakerBlocks(builder, {roles, frame: incomingFrame, breakout: !!breakout});
   stage.begin(activity.ownerId);
   const renderableItems = groupTimeline(messages.filter(message => {
