@@ -7,6 +7,8 @@ import {normalizeMessages} from '../runtime/messages.js';
 import {inputMessage, storedImages} from '../runtime/provenance.js';
 import {Journal, storedMessage, type HistoryEntry, type TaskCheckpoint} from '../store/journal.js';
 import {digest, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
+import {CacheClock} from './cache-clock.js';
+import type {CacheLifetime} from '../providers/cache.js';
 import {supersededReads} from './supersession.js';
 import {clampText, summarizeRound, memoryFocusInstruction, HISTORY_MEMO_INSTRUCTION, type ContextState, type FoldEvent, type ModelCapacity, type PendingFold, type RoundRecord} from './contracts.js';
 import {PROGRESS_FORK_INSTRUCTION, restoredFilesText, supersededReadText} from '../prompts/compaction.js';
@@ -38,8 +40,8 @@ export interface ContextOptions {
   folded?(identity: Identity): void;
   /** Called right after `folded` when the fold re-attached files (`file-restore.ts`): the bytes the model was shown, so the Edit guard can treat them as read. */
   restored?(identity: Identity, files: readonly RestoredRead[]): void;
-  /** Known lifetime in milliseconds, with a provider estimate allowed for context planning. Unknown lifetimes use the caller's fallback. */
-  cacheLifetimeMs?(identity: Identity, source: 'known' | 'allow-estimate'): number | undefined | Promise<number | undefined>;
+  /** Configured or provider lifetime, including published estimates. */
+  cacheLifetime?(identity: Identity): CacheLifetime | undefined;
   /** Clock for the cache-expiry check; tests inject it. */
   now?(): number;
   /** True while the owner waits on peer work (companions or Automa it dispatched, open `SendMessage` waits): a cliff compaction is neither requested nor applied then. */
@@ -69,10 +71,6 @@ export interface CliffPlan {
   /** The role's memory focus (`compression.md`), for the model to follow. */
   readonly contract: string;
 }
-/** Context planning waits at most an hour when neither a known lifetime nor an estimate exists. */
-const MAX_CACHE_LIFETIME_MS = 60 * 60_000;
-/** A staged cliff fold uses its own five-minute assumption when the lifetime is unknown. */
-const ASSUMED_LIFETIME_MS = 5 * 60_000;
 /** What a routine fold at the start of a round may do outside the newest plan: `keepLast` leaves the latest closed round in full (the new task continues its root task). Inside the newest plan the segments decide and it is ignored. */
 export interface RoundStartFold {keepLast: boolean}
 /** Upper bound for a model-written overview or progress summary. */
@@ -132,7 +130,10 @@ export class ContextManager {
   private readonly meters = new Map<string, TokenMeter>();
   private readonly statistics = new Map<string, ContextReading>();
   private readonly imageForced = new Set<string>();
-  constructor(private readonly options: ContextOptions) {}
+  readonly cacheClock: CacheClock;
+  constructor(private readonly options: ContextOptions) {
+    this.cacheClock = new CacheClock(options.cacheLifetime, options.now);
+  }
   private key(identity: Identity): string {return JSON.stringify([identity.sessionId, identity.ownerId]);}
   meter(identity: Identity): TokenMeter {
     const key = this.key(identity);
@@ -150,12 +151,8 @@ export class ContextManager {
     }
     return result;
   }
-  /** Plan from the last assistant reply using the known lifetime, a provider estimate, then the one-hour fallback. */
-  async cacheExpired(identity: Identity, lastReply: number | undefined): Promise<boolean> {
-    if (lastReply === undefined) return false;
-    let lifetime: number | undefined;
-    try {lifetime = await this.options.cacheLifetimeMs?.(identity, 'allow-estimate');} catch {lifetime = undefined;}
-    return (this.options.now?.() ?? Date.now()) - lastReply >= (lifetime ?? MAX_CACHE_LIFETIME_MS);
+  cacheExpired(identity: Identity, lastReply: number | undefined): boolean {
+    return this.cacheClock.expired(identity, lastReply);
   }
   /** After a provider rejected a request for too many images: the next `prepare` turns the older half of the images into text. */
   downgradeImages(identity: Identity): void {this.imageForced.add(this.key(identity));}
@@ -500,13 +497,14 @@ export class ContextManager {
     // The routine fold is mechanical: it only lists closed rounds as folded and never calls the model. A companion's replacement point is the
     // end of its history (a new task is starting), so it costs no cache; Logox pays only when its cache has expired anyway or the request is at half the high watermark.
     // Share one expiry decision across folding, earlier thinking and superseded reads.
-    let expired: Promise<boolean> | undefined;
+    let expired: boolean | undefined;
     const cacheCold = () => expired ??= this.cacheExpired(identity, entries.findLast(entry => entry.role === 'assistant')?.time);
     // Reads a later read covers and this view does not yet show as tombstones. Never on an append-only protocol.
     const cwd = this.options.cwd ?? process.cwd();
     const unseen = (value: ContextState): Record<string, string> => appendOnly ? {} :
       Object.fromEntries([...supersededReads(sourceMessages, cwd)].filter(([id]) => !value.superseded?.[id]));
-    // A cliff compaction a harvest staged is applied by the first request after the cache expired; a request that still finds the cache warm drops it, so a warm cache is never broken.
+    // A valid overview waits for the cache to expire. A routine fold would break the same prefix while it waits.
+    let waitingForExpiry = false;
     if (!force) {
       let staged: PendingFold | undefined;
       try {staged = await journal.loadPendingFold(identity.sessionId, identity.ownerId);} catch {staged = undefined;}
@@ -517,12 +515,11 @@ export class ContextManager {
           try {await journal.savePendingFold(next);} catch {}
           this.foldListener?.(identity, event, next);
         };
-        let lifetime: number | undefined;
-        try {lifetime = await this.options.cacheLifetimeMs?.(identity, 'known');} catch {lifetime = undefined;}
         const now = this.options.now?.() ?? Date.now();
         const valid = fold.sourceLength <= entries.length && digest(entries.slice(0, fold.sourceLength)) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
           !(state.memo && state.memo.end >= fold.end) && !rounds.some(round => !round.closed && round.start < fold.end);
-        if (!valid || !policy.cliff_compaction || this.options.peerWork?.(identity) || now - fold.touchedAt < (lifetime ?? ASSUMED_LIFETIME_MS)) await settle('discarded', 'discarded');
+        if (!valid || !policy.cliff_compaction || this.options.peerWork?.(identity)) await settle('discarded', 'discarded');
+        else if (!cacheCold()) waitingForExpiry = true;
         else {
           const next: ContextState = {...structuredClone(state), ...contextSnapshot(sourceMessages), thinkingCut: entries.length, memo: {end: fold.end, text: fold.text}, sourceLength: entries.length, sourceHash: digest(entries)};
           if (next.working && next.working.start < fold.end) delete next.working;
@@ -546,7 +543,7 @@ export class ContextManager {
         }
       }
     }
-    if (routine && !force) {
+    if (routine && !force && !waitingForExpiry) {
       // Working in the newest plan: every closed round of an earlier segment folds, every round of this plan's segment stays, whoever the actor is and whatever the cache says.
       // Anything else (no plan, or this round is outside the newest plan) keeps the cost rule (Logox) and the `keepLast` rule (companions).
       let segments: PlanSegments | undefined, roots: Map<number, string | undefined> | undefined, inPlan = false;
@@ -559,7 +556,7 @@ export class ContextManager {
         }
       } catch {inPlan = false;}
       let due = !isDirector(identity.ownerId) || inPlan;
-      if (!due) due = await cacheCold() || before >= marks.high / 2;
+      if (!due) due = cacheCold() || before >= marks.high / 2;
       const targets = inPlan ? closed.filter(round => roots?.get(round.start) !== segments?.planRoot)
         : isDirector(identity.ownerId) ? closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds)) : routine.keepLast ? [] : closed;
       const already = new Set(state.folded), fresh = due ? targets.filter(round => !already.has(round.start)) : [];
@@ -588,7 +585,7 @@ export class ContextManager {
     // A rework or a delivered message can start a turn without closing the round. Keep this turn's tool loop intact.
     const turnStart = force || appendOnly ? -1 : entries.findLastIndex(entry => entry.role === 'user');
     let next: ContextState | undefined;
-    if (turnStart > (state.thinkingCut ?? 0) && await cacheCold()) {
+    if (turnStart > (state.thinkingCut ?? 0) && cacheCold()) {
       next = snapshot(state);
       next.thinkingCut = turnStart;
     }
@@ -596,7 +593,7 @@ export class ContextManager {
     // decision is saved in the view and never taken back. Folds and compactions tombstone all of them in their own save.
     const fresh = force ? {} : unseen(state);
     if (Object.keys(fresh).length) {
-      const sent = requestFor(state).messages, cold = await cacheCold();
+      const sent = requestFor(state).messages, cold = cacheCold();
       const costs = sent.map(estimateMessage);
       let after = 0;
       const tail = new Array<number>(sent.length);

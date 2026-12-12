@@ -186,6 +186,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   };
   // The Director's harvest takes the keeper's last slot of a human wait (or its own timer when nothing is warmed).
   const keepAlive = new CacheKeeper({
+    clock: contexts.cacheClock,
     enabled: () => config.kernel.cache_keepalive, pricing: config, awayMs: () => config.kernel.away_keepalive_minutes * 60_000, certain, harvest,
     countRequest: who => contexts.meter(who).recordRequest('keepalive'),
     charge: (who, amount, model) => {void configureMeter(who.ownerId).then(() => contexts.meter(who).chargeUsage(amount, model, 'keepalive'));},
@@ -201,7 +202,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     void ensureActorScratchpadDir(cwd, context.sessionId, context.ownerId);
     const permissionRules = permissions.snapshot(session).map(rule => rule.decision + ' ' + rule.tool + ' ' + rule.pattern).join(', ') || 'none';
     const entries = await journal.load(context.sessionId, context.ownerId), history = entries.map(storedMessage);
-    const memory = await memoryPrompt(context.ownerId, await contexts.cacheExpired(context, entries.findLast(entry => entry.role === 'assistant')?.time));
+    const memory = await memoryPrompt(context.ownerId, contexts.cacheExpired(context, entries.findLast(entry => entry.role === 'assistant')?.time));
     const language = sessionLanguage(store.getSnapshot().messages
       .filter(message => message.role === 'user' && message.inputKind === 'human').map(message => message.text));
     const effective = environment.plan({model: model.provider + '/' + model.model,
@@ -241,7 +242,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     if (isDirector(who.ownerId)) return certain(who) === 'human';
     return !certain(who) && !holdsUnfinished(store.getSnapshot(), who.sessionId, who.ownerId);
   };
-  harvest.attach({settled, touchedAt: who => keepAlive.touchedAt(who)});
+  harvest.attach({settled});
   return {requestBase, keepAlive, automaContextPolicy, automaJournal};
 }
 

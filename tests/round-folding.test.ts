@@ -1,4 +1,5 @@
-import test from 'node:test';
+import test, {mock} from 'node:test';
+import {CacheKeeper} from '../src/kernel/cache-keepalive.js';
 import assert from 'node:assert/strict';
 import {mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -141,7 +142,7 @@ test('Logox pins a stopped round until a later round completes normally', async 
     await open(f.journal, 'logox', 'l6');
     const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'l6'};
     // Cache expired: fold all but the latest two rounds. l2 and l3 have a normal completion after them (l4, l5), so they fold.
-    const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => 1, now: () => Date.now() + 10_000}));
+    const manager = new ContextManager(options(f.journal, {cacheLifetime: () => ({ms: 1, confidence: 'known'}), now: () => Date.now() + 10_000}));
     await manager.roundStart(identity, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'logox'), [0, 2, 4]);
     // Without a later completed round the stopped ones stay.
@@ -152,7 +153,7 @@ test('Logox pins a stopped round until a later round completes normally', async 
     await round(journal, 'logox', 'm3', 'failed');
     await round(journal, 'logox', 'm4', 'failed');
     await open(journal, 'logox', 'm5');
-    await new ContextManager(options(journal, {cacheLifetimeMs: () => 1, now: () => Date.now() + 10_000}))
+    await new ContextManager(options(journal, {cacheLifetime: () => ({ms: 1, confidence: 'known'}), now: () => Date.now() + 10_000}))
       .roundStart({sessionId: SESSION, ownerId: 'logox', activityId: 'm5'}, base, signal, {keepLast: false});
     assert.deepEqual(await folds(journal, 'logox'), [0], 'only the ordinary round folds');
   } finally {await f.cleanup();}
@@ -184,7 +185,7 @@ test('a cold cache drops earlier thinking in the same open round but keeps the r
     await openRework(f.journal);
     const entries = await f.journal.load(SESSION, rework.ownerId);
     let foldCount = 0;
-    const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => SHORT_CACHE_MS, now: () => lastReply + SHORT_CACHE_MS,
+    const manager = new ContextManager(options(f.journal, {cacheLifetime: () => ({ms: SHORT_CACHE_MS, confidence: 'known'}), now: () => lastReply + SHORT_CACHE_MS,
       folded: () => {foldCount++;}}));
     const {request, compacted} = await manager.prepare(rework, base, signal);
     assert.deepEqual(request.messages[1], {role: 'assistant', text: 'Drawn.',
@@ -210,7 +211,7 @@ test('warm caches and append-only protocols leave earlier thinking intact on rew
   try {
     await openRework(f.journal);
     for (const [lifetime, age, appendOnly] of [[SHORT_CACHE_MS, SHORT_CACHE_MS - 1, false], [SHORT_CACHE_MS, LONG_CACHE_MS, true]] as const) {
-      const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => lifetime, now: () => lastReply + age}));
+      const manager = new ContextManager(options(f.journal, {cacheLifetime: () => ({ms: lifetime, confidence: 'known'}), now: () => lastReply + age}));
       await manager.roundStart(rework, base, signal, {keepLast: true}, appendOnly);
       const {request} = await manager.prepare(rework, base, signal, false, undefined, appendOnly);
       assert.deepEqual(request.messages.filter(m => m.role === 'assistant').map(m => m.reasoning), ['Old reasoning', 'Current reasoning']);
@@ -240,7 +241,7 @@ test('a human input, peer message or delivered report starts a new thinking boun
   const f = await workspace();
   try {
     await openRework(f.journal);
-    const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => SHORT_CACHE_MS, now: () => lastReply + SHORT_CACHE_MS}));
+    const manager = new ContextManager(options(f.journal, {cacheLifetime: () => ({ms: SHORT_CACHE_MS, confidence: 'known'}), now: () => lastReply + SHORT_CACHE_MS}));
     for (const inputKind of ['human', 'collaboration', 'actor'] as const) {
       await f.journal.append({version: 1, ...rework, role: 'user', inputKind, text: 'New input'});
       const {request} = await manager.prepare(rework, base, signal);
@@ -261,7 +262,7 @@ test('Logox folds to its latest two rounds when its cache has expired, measured 
     await open(f.journal, 'logox', 'l5');
     const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'l5'}, lifetime = 300_000;
     let now = stamp + lifetime - 1;
-    const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => lifetime, now: () => now}));
+    const manager = new ContextManager(options(f.journal, {cacheLifetime: () => ({ms: lifetime, confidence: 'known'}), now: () => now}));
     await manager.roundStart(identity, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'logox'), [], 'one millisecond before the lifetime the cache is still alive');
     now = stamp + lifetime;
@@ -276,6 +277,46 @@ test('Logox folds to its latest two rounds when its cache has expired, measured 
   } finally {await f.cleanup();}
 });
 
+test('a peer ping keeps the Director warm until restart, then the ledger is the fallback', async () => {
+  const f = await workspace(), stamp = 5_000_000;
+  const who = {sessionId: SESSION, ownerId: 'logox', activityId: 'l5'};
+  mock.timers.enable({apis: ['setTimeout', 'Date'], now: stamp});
+  const manager = new ContextManager(options(f.journal, {cacheLifetime: () => ({ms: LONG_CACHE_MS, confidence: 'known'})}));
+  const keeper = new CacheKeeper({clock: manager.cacheClock, enabled: () => true, certain: () => 'peer', awayMs: () => 0, charge: () => {},
+    pricing: {models: {'test/fixture': {prices: {currency: 'USD', input: 3, output: 15, cache_read: 0.3, cache_write: 3.75}}}}});
+  try {
+    for (const id of ['l1', 'l2', 'l3', 'l4']) await round(f.journal, who.ownerId, id, 'completed', 400, stamp);
+    await open(f.journal, who.ownerId, who.activityId);
+    const usage = {input: 100_000, output: 1, cacheRead: 100_000};
+    await keeper.arm(who, {model: JSON.stringify(['test', 'fixture']), request: {...base, messages: []}, startedAt: stamp, usage, provider: {
+      async cacheProfile() {return {ttlMs: LONG_CACHE_MS, replayable: true};},
+      async respond() {return {message: {role: 'assistant', text: ''}, stop: 'length', usage};},
+    }});
+    mock.timers.tick(54 * 60_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(manager.cacheClock.lastRefresh(who), stamp + 54 * 60_000);
+    mock.timers.tick(16 * 60_000);
+    await manager.roundStart(who, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, who.ownerId), []);
+    const restarted = new ContextManager(options(new Journal(f.directory)));
+    await restarted.roundStart(who, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, who.ownerId), [0, 2]);
+  } finally {keeper.dispose(); mock.timers.reset(); await f.cleanup();}
+});
+
+test('request starts outrank later ledger appends and stale refreshes cannot rewind the clock', async () => {
+  const f = await workspace();
+  try {
+    const who = {sessionId: SESSION, ownerId: 'logox'};
+    const manager = new ContextManager(options(f.journal, {now: () => LONG_CACHE_MS}));
+    manager.cacheClock.refresh(who, 0);
+    assert.equal(manager.cacheExpired(who, LONG_CACHE_MS - 1), true);
+    manager.cacheClock.refresh(who, 1000);
+    manager.cacheClock.refresh(who, 0);
+    assert.equal(manager.cacheExpired(who, 0), false);
+  } finally {await f.cleanup();}
+});
+
 test('Logox folds a small history after an hour idle when the cache lifetime is unknown', async () => {
   const f = await workspace();
   try {
@@ -283,7 +324,7 @@ test('Logox folds a small history after an hour idle when the cache lifetime is 
     await open(f.journal, 'logox', 'l5');
     const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'l5'};
     let now = lastReply + 59 * 60_000;
-    const manager = new ContextManager(options(f.journal, {cacheLifetimeMs: () => undefined, now: () => now}));
+    const manager = new ContextManager(options(f.journal, {now: () => now}));
     await manager.roundStart(identity, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'logox'), []);
     now = lastReply + 61 * 60_000;
@@ -478,10 +519,10 @@ test('Logox in an open plan keeps every round of the plan across a cold cache an
     await open(f.journal, 'logox', 'p4'); await root(f.journal, 'logox', 'p4', 'P');
     const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'p4'};
     // The cache is warm and the request small: the cost rule alone would fold nothing.
-    const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P'), cacheLifetimeMs: () => 300_000, now: () => stamp + 1}));
+    const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P'), cacheLifetime: () => ({ms: 300_000, confidence: 'known'}), now: () => stamp + 1}));
     await manager.roundStart(identity, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'logox'), [0, 2], 'the earlier segment folds unconditionally; the three plan rounds stay in full (more than keep_recent_rounds)');
-    const cold = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P'), cacheLifetimeMs: () => 300_000, now: () => stamp + 1e9}));
+    const cold = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P'), cacheLifetime: () => ({ms: 300_000, confidence: 'known'}), now: () => stamp + 1e9}));
     await cold.roundStart(identity, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'logox'), [0, 2], 'a cold cache does not fold the plan rounds');
     assert.equal(texts((await cold.prepare(identity, base, signal)).request).filter(text => text.startsWith('work ')).length, 3);
@@ -497,7 +538,7 @@ test('loose rounds after a closed plan keep the cost rule: warm and small folds 
     await open(f.journal, 'logox', 'l3'); await root(f.journal, 'logox', 'l3', 'l3');
     const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'l3'};
     let now = stamp + 1;
-    const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P', undefined), cacheLifetimeMs: () => lifetime, now: () => now}));
+    const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P', undefined), cacheLifetime: () => ({ms: lifetime, confidence: 'known'}), now: () => now}));
     await manager.roundStart(identity, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'logox'), [], 'the closed plan is not folded while the cache is warm');
     now = stamp + lifetime;

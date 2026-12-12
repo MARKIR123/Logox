@@ -94,7 +94,7 @@ async function fixture(now = () => NOW) {
   const id = {version: 1 as const, sessionId: 's', ownerId: 'techne', activityId: 'open'};
   const put = (message: ModelMessage, time: number) => journal.append({...id, role: message.role, text: message.text, message, time});
   const manager = (extra: {lifetime?: number | undefined; keep_recent_tools?: number} = {}) => new ContextManager({journal, maxOutput: 256, cwd: CWD, now,
-    model: () => ({identity: 'test', window: 1_000_000}), summarizer: () => {throw new Error('no model');}, cacheLifetimeMs: () => extra.lifetime,
+    model: () => ({identity: 'test', window: 1_000_000}), summarizer: () => {throw new Error('no model');}, cacheLifetime: () => extra.lifetime === undefined ? undefined : {ms: extra.lifetime, confidence: 'known'},
     policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: extra.keep_recent_tools ?? 0})});
   await journal.append({...id, role: 'user', inputKind: 'human', text: 'Task', time: NOW - 10_000});
   return {root, journal, put, manager, cleanup: () => rm(root, {recursive: true, force: true})};

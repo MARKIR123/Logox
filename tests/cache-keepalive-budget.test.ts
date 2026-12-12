@@ -1,6 +1,7 @@
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {cacheLifetime, LONG_CACHE_MS, SHORT_CACHE_MS} from '../src/providers/cache.js';
+import {CacheClock} from '../src/context/cache-clock.js';
 import {CacheKeeper, warmCosts, type KeepAliveReason, type KeepAliveWho} from '../src/kernel/cache-keepalive.js';
 import {kernelPreferenceSchema, loadConfig} from '../src/config/config.js';
 import type {CacheProfile, ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
@@ -25,9 +26,10 @@ function fixture(options: {ttlMs: number; certain?: KeepAliveReason | false; awa
     async respond(req) {calls.push(req); times.push(Date.now()); return {message: {role: 'assistant', text: ''}, stop: 'length', usage};},
   };
   const state = {certain: options.certain ?? 'peer' as KeepAliveReason | false, awayMinutes: options.awayMinutes ?? 60};
-  const keeper = new CacheKeeper({enabled: () => true, certain: () => state.certain, awayMs: () => state.awayMinutes * MINUTE, pricing: options.pricing ?? dearRead, charge: () => {}});
+  const clock = new CacheClock(() => ({ms: options.ttlMs, confidence: 'known'}));
+  const keeper = new CacheKeeper({clock, enabled: () => true, certain: () => state.certain, awayMs: () => state.awayMinutes * MINUTE, pricing: options.pricing ?? dearRead, charge: () => {}});
   const arm = () => keeper.arm(who, {request: request(), provider, model: MODEL, startedAt: Date.now(), usage: {input: 100_000, output: 5, cacheRead: 100_000}});
-  return {calls, times, keeper, state, arm};
+  return {calls, times, clock, keeper, state, arm};
 }
 const settle = async () => {for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));};
 async function advance(ms: number) {mock.timers.tick(ms); await settle();}
@@ -140,7 +142,7 @@ test('a real request ends the stretch and a new one starts a fresh budget and co
   assert.equal(f.calls.length, 1);
   await f.arm();
   assert.equal(f.keeper.state(who)?.spent, 0);
-  assert.equal(f.keeper.touchedAt(who), Date.now(), 'the keeper remembers when the cache was last refreshed');
+  assert.equal(f.clock.lastRefresh(who), Date.now(), 'the keeper remembers when the cache was last refreshed');
 }));
 
 test('away_keepalive_minutes: defaults to 60, accepts 0, rejects negatives, and a /settings choice overrides the TOML', async () => {

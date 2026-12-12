@@ -1,3 +1,4 @@
+import type {CacheClock} from '../context/cache-clock.js';
 import type {CacheProfile, ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
 import {costOf} from '../context/cost.js';
 import {LONG_CACHE_MS} from '../providers/cache.js';
@@ -49,6 +50,7 @@ export interface KeepAliveHarvest {
   woke(who: KeepAliveActor): void;
 }
 export interface CacheKeeperOptions {
+  clock: CacheClock;
   enabled(): boolean;
   /** Why the actor is certain to make another request, or false: a peer wait is certain to end, a human wait is not. Evaluated when a warm-up is due and when the UI reads `state()`. */
   certain(who: KeepAliveWho): KeepAliveReason | false;
@@ -89,8 +91,6 @@ interface Entry {
   ttlMs: number;
   /** When the human wait began: the end of the last real request. */
   readonly idleSince: number;
-  /** Start of the latest request (real or warm-up) that refreshed the cache. */
-  startedAt: number;
   /** Cost of the warm-ups of this idle stretch. */
   spent: number;
   fireAt?: number | undefined;
@@ -105,10 +105,8 @@ interface Entry {
  */
 export class CacheKeeper {
   private readonly entries = new Map<string, Entry>();
-  /** Start of the latest request that refreshed each actor's cache, whether or not it is warmed. */
-  private readonly touched = new Map<string, number>();
   private readonly targets = new Map<string, KeepAliveTarget>();
-  /** Set by the host: called whenever `state()` or `touchedAt()` may have changed. */
+  /** Set by the host: called whenever `state()` may have changed. */
   onChange: (() => void) | undefined;
   constructor(private readonly options: CacheKeeperOptions) {}
   private static key(who: KeepAliveActor): string {return who.sessionId + '\n' + who.ownerId;}
@@ -124,40 +122,38 @@ export class CacheKeeper {
   }
   dispose(): void {
     for (const entry of this.entries.values()) {entry.generation++; clearTimeout(entry.timer); entry.abort?.abort();}
-    this.entries.clear(); this.touched.clear(); this.targets.clear();
+    this.entries.clear(); this.targets.clear();
   }
   active(who: KeepAliveActor): boolean {return this.entries.has(CacheKeeper.key(who));}
-  /** When the latest request that refreshed the actor's cache started (a real request or a warm-up); undefined before the first one. */
-  touchedAt(who: KeepAliveActor): number | undefined {return this.touched.get(CacheKeeper.key(who));}
   /** The actor's latest real request (with its reply), or undefined before the first one. */
   lastTarget(who: KeepAliveActor): KeepAliveTarget | undefined {return this.targets.get(CacheKeeper.key(who));}
   /** The warming of the actor's current idle stretch, or undefined when nothing is (or will be) warmed. */
-  state(who: KeepAliveActor, now = Date.now()): KeepAliveState | undefined {
+  state(who: KeepAliveActor, now = this.options.clock.now()): KeepAliveState | undefined {
     const entry = this.entries.get(CacheKeeper.key(who));
     if (!entry || entry.ttlMs <= 0 || !this.options.enabled()) return undefined;
     const reason = this.reasonFor(entry);
     if (!reason) return undefined;
     const until = reason === 'human' ? entry.idleSince + this.options.awayMs() : undefined;
     if (until !== undefined && (now >= until || !this.needsWarm(entry, until))) return undefined;
-    return {reason, spent: entry.spent, ...(entry.fireAt !== undefined ? {nextWarmAt: entry.fireAt} : {}), ...(until !== undefined ? {until} : {})};
+    return {reason, spent: entry.spent, ...(entry.fireAt !== undefined ? {nextWarmAt: this.deadline(entry)} : {}), ...(until !== undefined ? {until} : {})};
   }
   private reasonFor(entry: Entry): KeepAliveReason | false {
     const reason = this.options.certain(entry.who);
     return reason === 'human' && this.options.awayMs() <= 0 ? false : reason;
   }
   /** A human wait needs a warm-up only while the cache would expire clearly before the away budget ends. */
-  private needsWarm(entry: Entry, until: number, startedAt = entry.startedAt): boolean {return until - (startedAt + entry.ttlMs) >= entry.ttlMs * AWAY_TAIL_RATIO;}
+  private needsWarm(entry: Entry, until: number, startedAt = this.options.clock.lastRefresh(entry.who)!): boolean {return until - (startedAt + entry.ttlMs) >= entry.ttlMs * AWAY_TAIL_RATIO;}
   /** An actor finished a real request: remember it and, if its cache is worth keeping, schedule the first warm-up. */
   async arm(who: KeepAliveWho, target: KeepAliveTarget): Promise<void> {
     this.wake(who);
-    this.touched.set(CacheKeeper.key(who), target.startedAt);
+    this.options.clock.refresh(who, target.startedAt);
     this.targets.set(CacheKeeper.key(who), target);
     this.onChange?.();
     const tokens = target.usage?.input ?? 0;
     // Nothing was cached (prompt below the minimum, or caching off): there is nothing to keep.
     if (!this.options.enabled() || tokens <= 0 || (target.usage?.cacheRead ?? 0) + (target.usage?.cacheWrite ?? 0) <= 0) {this.options.harvest?.armed(who, target, false); return;}
     // Registered before the profile arrives so a `wake` meanwhile cancels this arming.
-    const entry: Entry = {generation: 0, who, ttlMs: 0, idleSince: Date.now(), startedAt: target.startedAt, spent: 0};
+    const entry: Entry = {generation: 0, who, ttlMs: 0, idleSince: this.options.clock.now(), spent: 0};
     this.entries.set(CacheKeeper.key(who), entry);
     let profile: CacheProfile | undefined;
     try {profile = await target.provider.cacheProfile?.(target.request, AbortSignal.timeout(10_000));} catch {profile = undefined;}
@@ -173,22 +169,27 @@ export class CacheKeeper {
   private stop(who: KeepAliveWho, entry: Entry): void {
     if (this.entries.get(CacheKeeper.key(who)) === entry) {this.entries.delete(CacheKeeper.key(who)); this.options.harvest?.released(who); this.onChange?.();}
   }
+  private deadline(entry: Entry): number {
+    return this.options.clock.lastRefresh(entry.who)! + warmDelayMs(entry.ttlMs)!;
+  }
   private schedule(who: KeepAliveWho, entry: Entry, target: KeepAliveTarget): void {
     const generation = entry.generation;
-    entry.startedAt = target.startedAt;
-    entry.fireAt = target.startedAt + warmDelayMs(entry.ttlMs)!;
-    entry.timer = setTimeout(() => {void this.fire(who, entry, generation, target);}, Math.max(0, entry.fireAt - Date.now()));
+    entry.fireAt = this.deadline(entry);
+    entry.timer = setTimeout(() => {void this.fire(who, entry, generation, target);}, Math.max(0, entry.fireAt - this.options.clock.now()));
     entry.timer.unref?.();
     this.onChange?.();
   }
   private async fire(who: KeepAliveWho, entry: Entry, generation: number, target: KeepAliveTarget): Promise<void> {
     if (entry.generation !== generation) return;
-    const now = Date.now(), tokens = target.usage?.input ?? 0;
+    const now = this.options.clock.now(), tokens = target.usage?.input ?? 0;
     entry.fireAt = undefined;
     const reason = this.options.enabled() ? this.reasonFor(entry) : false;
     const harvest = this.options.harvest;
     // Late timers (sleep, suspended process) mean the entry may already be gone: warming then only pays for a rewrite.
-    if (now >= target.startedAt + entry.ttlMs) return this.stop(who, entry);
+    const refreshed = this.options.clock.lastRefresh(who)!;
+    if (now >= refreshed + entry.ttlMs) return this.stop(who, entry);
+    // A manual harvest may have refreshed the prefix while this timer was armed.
+    if (now < this.deadline(entry)) return this.schedule(who, entry, target);
     // The harvest takes the last slot of a human wait in place of a ping: the slot where no further warm-up would be needed (or the first, when the budget plans none).
     let offered = false;
     const human = Boolean(harvest) && this.options.enabled() && this.options.certain(entry.who) === 'human';
@@ -220,10 +221,10 @@ export class CacheKeeper {
     }
     const controller = new AbortController();
     entry.abort = controller;
-    const startedAt = now;
     let turn: ModelTurn;
     try {
       this.options.countRequest?.(who);
+      this.options.clock.refresh(who, this.options.clock.now());
       turn = await target.provider.respond({...target.request, maxTokens: 1, stream: false, purpose: 'keepalive'}, () => {},
         AbortSignal.any([controller.signal, AbortSignal.timeout(WARM_TIMEOUT_MS)]));
     } catch {return this.stop(who, entry);}
@@ -232,7 +233,6 @@ export class CacheKeeper {
     if (entry.generation !== generation) return;
     entry.spent += costs.warm;
     if ((turn.usage?.input ?? 0) <= 0 || (turn.usage?.cacheRead ?? 0) <= 0) return this.stop(who, entry);
-    this.touched.set(CacheKeeper.key(who), startedAt);
-    this.schedule(who, entry, {...target, startedAt, usage: turn.usage});
+    this.schedule(who, entry, {...target, usage: turn.usage});
   }
 }

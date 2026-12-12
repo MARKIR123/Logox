@@ -12,6 +12,7 @@ import {AnamnesisRunner} from '../src/anamnesis/runner.js';
 import {Anamnesis, type AnamnesisDriver} from '../src/anamnesis/service.js';
 import {WatermarkStore} from '../src/anamnesis/watermark.js';
 import {loadConfig, type ModelSettings} from '../src/config/config.js';
+import {CacheClock} from '../src/context/cache-clock.js';
 import {CacheKeeper, type KeepAliveReason, type KeepAliveWho} from '../src/kernel/cache-keepalive.js';
 import {HarvestTiming, type HarvestRun} from '../src/kernel/harvest-timing.js';
 import {createProvider} from '../src/providers/http.js';
@@ -51,18 +52,19 @@ function timingRig(options: {ttlMs: number; certain?: KeepAliveReason | false; a
   };
   const state = {certain: options.certain ?? 'human' as KeepAliveReason | false, away: options.awayMinutes ?? 60, finish: undefined as ((applied: boolean) => void) | undefined};
   const lifetimeMs = options.lifetimeMs === null ? undefined : options.lifetimeMs ?? options.ttlMs;
+  const clock = new CacheClock(() => lifetimeMs === undefined ? undefined : {ms: lifetimeMs, confidence: 'known'});
   const timing = new HarvestTiming({
-    lifetime: () => lifetimeMs === undefined ? undefined : {ms: lifetimeMs, confidence: 'known'},
+    clock,
     async start() {
       if (options.decline) return undefined;
       starts.push(Date.now());
       return {finished: new Promise<boolean>(resolve => {state.finish = resolve;}), cancel() {cancelled.push(Date.now());}} satisfies HarvestRun;
     },
   });
-  const keeper = new CacheKeeper({enabled: () => true, certain: () => state.certain, awayMs: () => state.away * MINUTE, pricing: options.pricing ?? cheapRead, charge: () => {}, harvest: timing});
-  timing.attach({settled: () => state.certain === 'human', touchedAt: actor => keeper.touchedAt(actor)});
+  const keeper = new CacheKeeper({clock, enabled: () => true, certain: () => state.certain, awayMs: () => state.away * MINUTE, pricing: options.pricing ?? cheapRead, charge: () => {}, harvest: timing});
+  timing.attach({settled: () => state.certain === 'human'});
   const arm = () => keeper.arm(who, {request: request(), provider, model: MODEL, startedAt: Date.now(), usage: {input: 100_000, output: 5, cacheRead: 100_000}, reply: REPLY});
-  return {pings, starts, cancelled, state, timing, keeper, arm};
+  return {pings, starts, cancelled, state, timing, keeper, clock, arm};
 }
 
 test('no away warm-ups: the harvest fires at the cache cliff (0.9 x lifetime) and nothing is pinged', withClock(async () => {
@@ -149,11 +151,13 @@ test('a harvest that declines leaves the keeper to ping as before', withClock(as
   assert.deepEqual(r.starts, []);
 }));
 
-test('an unknown lifetime schedules nothing: no harvest, nothing pending', withClock(async () => {
-  const r = timingRig({ttlMs: 5 * MINUTE, lifetimeMs: null});
+test('an unknown lifetime schedules the harvest at the one-hour fallback cliff', withClock(async () => {
+  const r = timingRig({ttlMs: 5 * MINUTE, replayable: false, lifetimeMs: null});
   await r.arm();
-  await run(120 * MINUTE);
+  await run(53 * MINUTE);
   assert.deepEqual(r.starts, []);
+  await run(MINUTE);
+  assert.deepEqual(r.starts, [1_000_000 + 54 * MINUTE]);
 }));
 
 test('a real request of the Director cancels a scheduled harvest, a running one and the widget state', withClock(async () => {
@@ -181,6 +185,22 @@ test('a real request of the Director cancels a scheduled harvest, a running one 
   assert.equal(finished.timing.phase(who)?.state, 'done');
   finished.keeper.wake(who);
   assert.equal(finished.timing.phase(who), undefined, '"harvested" lasts until the next real request');
+}));
+
+test('a manual fork moves both the harvest timer and the keeper slot, and extends the manual fork window', withClock(async () => {
+  for (const replayable of [false, true]) {
+    const r = timingRig({ttlMs: 5 * MINUTE, replayable, awayMinutes: 0});
+    await r.arm();
+    await run(2 * MINUTE);
+    const start = Date.now();
+    r.clock.refresh(who, start);
+    await run(3 * MINUTE);
+    assert.ok(r.timing.warm(who.sessionId, who.ownerId));
+    assert.deepEqual(r.starts, []);
+    await run(1.5 * MINUTE);
+    assert.deepEqual(r.starts, [start + 4.5 * MINUTE]);
+    r.keeper.dispose();
+  }
 }));
 
 test('a reply that still carries tool calls is never harvested', withClock(async () => {
@@ -478,24 +498,28 @@ test('the request fingerprints prove the fork keeps the tools, system, fields an
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 type App = Awaited<ReturnType<typeof createApplication>>;
 const isTranscriptRun = (req: ModelRequest) => req.tools.length === 0 && req.purpose !== 'harvest' && req.system.startsWith('You are Anamnesis');
-async function appFixture(options: {ttl?: number; hold?: boolean; auto?: Record<string, unknown>; window?: number; context?: Record<string, unknown>} = {}) {
+async function appFixture(options: {anthropic?: boolean; ttl?: number; hold?: boolean; auto?: Record<string, unknown>; window?: number; context?: Record<string, unknown>} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-harvest-app-')));
   const cwd = join(root, 'project'), home = join(root, 'home');
   await mkdir(cwd, {recursive: true}); await mkdir(home, {recursive: true});
-  const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: options.window ?? 131072, ...(options.ttl ? {cache_ttl_seconds: options.ttl} : {})}, ...(options.context ? {context: options.context} : {}),
+  const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture',
+    ...(options.anthropic ? {kind: 'anthropic', base_url: 'https://api.anthropic.com/v1'} : {}), context_window: options.window ?? 131072, ...(options.ttl ? {cache_ttl_seconds: options.ttl} : {})}, ...(options.context ? {context: options.context} : {}),
     ...(options.auto ? {anamnesis: options.auto} : {})}, {}, home, root);
   const seen: ModelRequest[] = [];
   const gate = {open: undefined as (() => void) | undefined};
   const control = {answer: ANSWER, hold: options.hold ?? false, aborted: 0, toolOnly: false, answerFor: undefined as ((req: ModelRequest) => string | undefined) | undefined, release: () => {control.hold = false; gate.open?.();}};
-  const provider: Provider = {async respond(req, _delta, signal) {
-    seen.push(req);
-    if (req.purpose === 'harvest') {
-      if (control.hold) await new Promise<void>((resolve, reject) => {gate.open = resolve; signal.addEventListener('abort', () => {control.aborted++; reject(signal.reason);}, {once: true});});
-      return {message: control.toolOnly ? {role: 'assistant', text: '', toolCalls: [{id: 'x', name: 'Write', arguments: '{}'}]} : {role: 'assistant', text: control.answerFor?.(req) ?? control.answer}, stop: 'complete', usage: {input: 2200, output: 80, cacheRead: 2000}};
-    }
-    if (isTranscriptRun(req)) return {message: {role: 'assistant', text: 'Transcript recap\n\nDone: x\nOpen: nothing\nNext: y'}, stop: 'complete', usage: {input: 400, output: 60}};
-    return {message: {role: 'assistant', text: 'Understood, noted.'}, stop: 'complete', usage: {input: 2000, output: 20, cacheRead: 1800}};
-  }};
+  const provider: Provider = {
+    async cacheProfile() {return options.anthropic ? {ttlMs: 60 * MINUTE, replayable: true} : undefined;},
+    async respond(req, _delta, signal) {
+      seen.push(req);
+      if (req.purpose === 'harvest') {
+        if (control.hold) await new Promise<void>((resolve, reject) => {gate.open = resolve; signal.addEventListener('abort', () => {control.aborted++; reject(signal.reason);}, {once: true});});
+        return {message: control.toolOnly ? {role: 'assistant', text: '', toolCalls: [{id: 'x', name: 'Write', arguments: '{}'}]} : {role: 'assistant', text: control.answerFor?.(req) ?? control.answer}, stop: 'complete', usage: {input: 2200, output: 80, cacheRead: 2000}};
+      }
+      if (isTranscriptRun(req)) return {message: {role: 'assistant', text: 'Transcript recap\n\nDone: x\nOpen: nothing\nNext: y'}, stop: 'complete', usage: {input: 400, output: 60}};
+      return {message: {role: 'assistant', text: 'Understood, noted.'}, stop: 'complete', usage: {input: 2000, output: 20, cacheRead: 1800}};
+    },
+  };
   const apps: App[] = [];
   const open = async (extra: Record<string, unknown> = {}, sessionId = 'harvest-app'): Promise<App> => {
     const app = await createApplication({cwd, config, provider, sessionId, resourceOptions: {home, boundary: root}, env: {}, authPath: join(root, 'auth.json'), ...extra});
@@ -703,14 +727,57 @@ test('automatic: the recap switch alone asks for the recap, the dream switch alo
   } finally {await quiet(dream.f);}
 });
 
-test('automatic: a lifetime that is unknown is harvested at the assumed 5 minutes cliff; there is no idle recap any more', async () => {
+for (const minutes of [70, 115]) test('a Director returning at minute ' + minutes + ' uses the Anthropic harvest start for folding and memory', async () => {
+  const origin = 1_900_000_000_000;
+  mock.timers.enable({apis: ['setTimeout', 'Date'], now: origin});
+  const f = await appFixture({anthropic: true});
+  try {
+    const app = await f.open();
+    for (const text of ROUNDS.slice(0, 4)) await speak(app, text);
+    assert.equal(app.status('logox').cache?.lifetimeMs, 60 * MINUTE);
+    mock.timers.tick(54 * MINUTE); await sleepers();
+    await waitFor(() => app.status('logox').cache, cache => cache?.harvest?.state === 'done', {label: 'the last slot harvest'});
+    assert.equal(app.status('logox').cache?.startedAt, origin + 54 * MINUTE);
+    assert.equal(harvests(f.seen).length, 1);
+    mock.timers.tick((minutes - 54) * MINUTE);
+    await speak(app, 'back again');
+    const entries = await app.journal.load(app.sessionId, 'logox');
+    const folded = (await app.journal.loadContext(app.sessionId, 'logox', entries))?.folded ?? [];
+    assert.equal(folded.length, minutes === 70 ? 0 : 2);
+    assert.equal(real(f.seen).at(-1)!.system.includes('prefers-tabs.md'), minutes === 115, 'the new memory waits for expiry');
+    assert.equal(app.status('logox').cache?.startedAt, origin + minutes * MINUTE);
+  } finally {await quiet(f);}
+});
+
+test('a companion harvest refreshes its own one-hour fallback even without a keeper profile', async () => {
+  const origin = 1_900_000_000_000;
+  mock.timers.enable({apis: ['setTimeout', 'Date'], now: origin});
+  const f = await appFixture();
+  try {
+    const app = await f.open(), who = {sessionId: app.sessionId, ownerId: 'techne'};
+    f.control.answer = '<memory>[]</memory><skills>[]</skills>';
+    await speak(app, '@techne check the parser');
+    assert.equal(app.contexts.cacheClock.lastRefresh(who), origin);
+    mock.timers.tick(54 * MINUTE); await sleepers();
+    await waitFor(() => app.contexts.cacheClock.lastRefresh(who), start => start === Date.now(), {label: 'the companion fork'});
+    mock.timers.tick(16 * MINUTE);
+    assert.equal(app.contexts.cacheExpired(who, origin), false);
+    assert.equal(app.contexts.cacheExpired({...who, ownerId: 'kalon'}, origin), true);
+    mock.timers.tick(44 * MINUTE);
+    assert.equal(app.contexts.cacheExpired(who, origin), true);
+  } finally {await quiet(f);}
+});
+
+test('automatic: a lifetime that is unknown is harvested at the one-hour fallback cliff; there is no idle recap any more', async () => {
   mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_900_000_000_000});
   const f = await appFixture();
   try {
     const app = await f.open();
     await speak(app, 'what is the plan for the uploader');
-    mock.timers.tick(280_000); await sleepers();
-    await waitFor(() => harvests(f.seen).length, count => count === 1, {label: 'the harvest at the assumed cliff'});
+    mock.timers.tick(53 * MINUTE); await sleepers();
+    assert.equal(harvests(f.seen).length, 0);
+    mock.timers.tick(MINUTE); await sleepers();
+    await waitFor(() => harvests(f.seen).length, count => count === 1, {label: 'the harvest at the one-hour cliff'});
     mock.timers.tick(20 * 60_000); await sleepers();
     assert.equal(f.seen.filter(isTranscriptRun).length, 0, 'no transcript request, however long the session is idle');
     await waitFor(() => app.store.getSnapshot().activities.find(activity => activity.kind === 'anamnesis'), card => card?.status === 'completed', {label: 'card'});
@@ -774,12 +841,13 @@ function companionRig(options: {replayable?: boolean} = {}) {
     async cacheProfile() {return options.replayable === false ? undefined : {ttlMs: 5 * MINUTE, replayable: true};},
     async respond() {pings.push(Date.now()); return {message: {role: 'assistant', text: ''}, stop: 'length', usage: {input: 100_000, output: 1, cacheRead: 100_000}};},
   };
+  const clock = new CacheClock(() => ({ms: 5 * MINUTE, confidence: 'known'}));
   const timing = new HarvestTiming({
-    lifetime: () => ({ms: 5 * MINUTE, confidence: 'known'}),
+    clock,
     async start() {starts.push(Date.now()); return {finished: new Promise<boolean>(() => {}), cancel() {cancelled.push(Date.now());}} satisfies HarvestRun;},
   });
-  const keeper = new CacheKeeper({enabled: () => true, certain: () => state.certain, awayMs: () => 60 * MINUTE, pricing: cheapRead, charge: () => {}, harvest: timing});
-  timing.attach({settled: () => !state.certain && !state.open, touchedAt: actor => keeper.touchedAt(actor)});
+  const keeper = new CacheKeeper({clock, enabled: () => true, certain: () => state.certain, awayMs: () => 60 * MINUTE, pricing: cheapRead, charge: () => {}, harvest: timing});
+  timing.attach({settled: () => !state.certain && !state.open});
   const arm = () => keeper.arm(techneWho, {request: request(), provider, model: MODEL, startedAt: Date.now(), usage: {input: 100_000, output: 5, cacheRead: 100_000}, reply: REPLY});
   return {starts, cancelled, pings, state, timing, keeper, arm};
 }
@@ -915,7 +983,7 @@ async function foldApp(options: {context?: Record<string, unknown>} = {}) {
 const foldNotice = (app: App) => notices(app)[0]!;
 const partTexts = (app: App) => foldNotice(app).parts.map(part => part.text);
 
-test('cliff compaction: the harvest asks for the overview, the notice offers Keep, and a warm next request drops the fold', async () => {
+test('cliff compaction: the harvest asks for the overview, the notice offers Keep, and a warm next request preserves the pending fold', async () => {
   const {f, app} = await foldApp();
   try {
     await waitFor(() => notices(app), found => found.length === 1 && found[0]!.parts.some(part => part.text === 'Keep full context'), {label: 'the harvest notice with the fold'});
@@ -927,13 +995,12 @@ test('cliff compaction: the harvest asks for the overview, the notice offers Kee
     assert.equal(keep.button, true);
     assert.deepEqual(keep.action, {kind: 'command', name: 'fold', args: 'keep logox'});
     assert.equal(app.store.getSnapshot().activities.filter(activity => activity.kind === 'anamnesis')[0]!.detail.includes('Context compaction staged'), true);
-    // The user comes back within the cache lifetime: the next request is sent in full and the fold is dropped.
+    // The user comes back within the cache lifetime: the next request is sent in full and the fold stays pending.
     mock.timers.tick(60_000);
     await speak(app, 'back again');
     const sent = real(f.seen).at(-1)!;
     assert.ok(!sent.messages.some(message => message.text.includes('Historical working overview')), 'a warm cache is never broken');
-    await waitFor(() => partTexts(app), texts => texts.includes('compaction not applied'), {label: 'the notice says it was not applied'});
-    assert.ok(!foldNotice(app).parts.some(part => part.button), 'no button once the fold is gone');
+    assert.deepEqual(foldNotice(app).parts.at(-1), keep, 'the pending overview can still be cancelled');
   } finally {mock.timers.reset(); await f.close();}
 });
 

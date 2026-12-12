@@ -100,6 +100,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       usedProvider = taskModel?.provider() ?? options.provider();
       options.keepAlive?.wake(run.context);
       requestedAt = Date.now();
+      options.context?.cacheClock.refresh(run.context, requestedAt);
       options.context?.meter(run.context).recordRequest('task');
       const answered = await respondWithReasoningCap(usedProvider, request, delta => {
         if (run.context.signal.aborted) return;

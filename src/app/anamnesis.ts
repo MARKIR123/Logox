@@ -17,19 +17,17 @@ import type {AnamnesisOverview} from '../runtime/anamnesis-view.js';
 import type {NoticeInput, ReadNotice} from '../runtime/notices.js';
 import {builtinSkillsRoot, type Resources} from '../resources/manager.js';
 import type {SkillUsage} from '../resources/skill-usage.js';
-import {SHORT_CACHE_MS} from '../providers/cache.js';
 import {AnamnesisRunner} from '../anamnesis/runner.js';
 import {Anamnesis, type RunKind, type RunResult} from '../anamnesis/service.js';
 import {WatermarkStore} from '../anamnesis/watermark.js';
 import type {Config} from '../config/config.js';
 import {StateFile} from '../config/model-preferences.js';
 import type {CliffPlan, ContextManager} from '../context/manager.js';
-import {HarvestTiming, type HarvestLifetime, type HarvestRun} from '../kernel/harvest-timing.js';
+import {HarvestTiming, type HarvestRun} from '../kernel/harvest-timing.js';
 import type {KeepAliveTarget, KeepAliveWho} from '../kernel/cache-keepalive.js';
 import {memorySection} from '../prompts/memory.js';
 import type {ProviderRegistry} from '../providers/registry.js';
 import type {Provider} from '../runtime/messages.js';
-import {cacheLifetimeFor, modelOfIdentity} from './cache-lifetime.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {HistoryEntry, Journal} from '../store/journal.js';
@@ -130,6 +128,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
       contexts.meter({sessionId: session, ownerId: ANAMNESIS_ID}).chargeUsage(usage, identity, 'anamnesis');
     },
     // A harvest rides the harvested actor's own request, so its tokens belong to that actor's meter, in a category of their own.
+    cacheClock: contexts.cacheClock,
     chargeHarvest: async (usage, identity, ownerId) => {
       await deps.configureMeter(ownerId);
       contexts.meter({sessionId: session, ownerId}).chargeUsage(usage, identity, 'harvest');
@@ -142,14 +141,8 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     ...(options.today ? {today: options.today} : {}),
   });
   // The harvest of one actor's last request (see `anamnesis/harvest.ts`): `harvest` owns its timing, `service` its runs and cards.
-  const lifetimeOf = (who: KeepAliveWho, target: KeepAliveTarget): HarvestLifetime => {
-    const model = modelOfIdentity(target.model);
-    // A model whose cache lifetime is unknown is harvested automatically as if it were the 5 minutes `providers/http.ts` assumes for keep-alive.
-    // A manual run still reads the transcript for it (`HarvestTiming.warm()` ignores an assumed lifetime).
-    return (model ? cacheLifetimeFor(registry, actors, model.provider, model.model, who.ownerId) : undefined) ?? {ms: SHORT_CACHE_MS, confidence: 'estimated', assumed: true};
-  };
   const harvest: HarvestTiming = new HarvestTiming({
-    lifetime: lifetimeOf,
+    clock: contexts.cacheClock,
     start: (who, target) => startHarvest(who, target),
   });
   const nameOf = (ownerId: string) => actors.find(ownerId)?.name ?? ownerId;

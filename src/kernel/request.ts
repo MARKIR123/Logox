@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {ResolvedTool} from '../tools/catalog.js';
 import {normalizeMessages, withoutAnsweredUnexecuted, type ModelRequest, type ToolDefinition} from '../runtime/messages.js';
-import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
+import {FALLBACK_CAPABILITIES, usesAppendOnlyHistory} from '../providers/capabilities.js';
 import {ProviderError} from '../providers/http.js';
 import {roleCacheRetention} from '../providers/cache.js';
 import {omitImages} from '../providers/vision-fallback.js';
@@ -92,7 +92,7 @@ export async function prepareRequest(run: AgentRun, buildInstruction: (assembly:
   // Refused tools stay in the request (the cache prefix starts with the tool list); calls to them are answered with an error instead.
   const definitions = instruction.tools;
   const visionEnabled = typeof options.supportsVision === 'function' ? options.supportsVision() : (options.supportsVision ?? true);
-  const appendOnly = assembly.capabilities.appendOnlyHistory === true;
+  const appendOnly = usesAppendOnlyHistory(assembly.capabilities);
   const appendUpdate = contextAppender(run, appendOnly);
   for (const update of 'contextUpdates' in instruction ? instruction.contextUpdates ?? [] : []) await appendUpdate(update);
   for (const notice of waitNotices) {

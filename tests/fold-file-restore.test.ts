@@ -26,7 +26,7 @@ async function workspace(window = 131072, keep = 0) {
   const reads: string[][] = [];
   const clock = {now: T0};
   const options = (extra: Partial<ContextOptions> = {}, journalOverride = journal): ContextOptions => ({journal: journalOverride, maxOutput: 256, cwd: directory, now: () => clock.now,
-    cacheLifetimeMs: () => LIFETIME, model: () => ({identity: 'test', window}), summarizer: noModel,
+    cacheLifetime: () => ({ms: LIFETIME, confidence: 'known'}), model: () => ({identity: 'test', window}), summarizer: noModel,
     policy: () => contextPolicySchema.parse({keep_recent_rounds: keep, keep_recent_tools: 0}),
     restored: (_identity, files) => {reads.push(files.map(file => file.path));}, ...extra});
   return {directory, journal, reads, clock, options, manager: new ContextManager(options()), cleanup: () => rm(directory, {recursive: true, force: true})};

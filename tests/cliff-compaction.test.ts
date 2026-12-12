@@ -11,6 +11,7 @@ import {AnamnesisRunner} from '../src/anamnesis/runner.js';
 import {WatermarkStore} from '../src/anamnesis/watermark.js';
 import {contextPolicySchema} from '../src/config/config.js';
 import type {FoldEvent, PendingFold} from '../src/context/contracts.js';
+import {cacheLifetime} from '../src/providers/cache.js';
 import {ContextManager, type CliffPlan, type ContextOptions} from '../src/context/manager.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
 import {Journal} from '../src/store/journal.js';
@@ -24,10 +25,10 @@ const T0 = 1_000_000_000_000;
 const LIFETIME = 5 * 60_000;
 const noModel = () => {throw new Error('The cliff compaction never asks the model by itself.');};
 
-async function workspace(options: {policy?: object; peers?: () => boolean; window?: number; cacheLifetimeMs?: ContextOptions['cacheLifetimeMs']} = {}) {
+async function workspace(options: {policy?: object; peers?: () => boolean; window?: number; cacheLifetime?: ContextOptions['cacheLifetime']} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'logox-cliff-'));
   const journal = new Journal(directory), clock = {now: T0}, events: FoldEvent[] = [], plan: {openRoot?: string | undefined} = {};
-  const manager = new ContextManager({journal, maxOutput: 256, now: () => clock.now, cacheLifetimeMs: options.cacheLifetimeMs ?? (() => LIFETIME),
+  const manager = new ContextManager({journal, maxOutput: 256, now: () => clock.now, cacheLifetime: options.cacheLifetime ?? (() => ({ms: LIFETIME, confidence: 'known'})),
     segments: () => ({openRoot: plan.openRoot, digest: () => undefined}),
     model: () => ({identity: 'test', window: options.window ?? 8000}), summarizer: noModel, peerWork: options.peers ?? (() => false),
     policy: () => contextPolicySchema.parse({keep_recent_rounds: 2, keep_recent_tools: 0, ...options.policy})});
@@ -53,17 +54,21 @@ const OVERVIEW = 'Goals: ship the uploader. Constraints: no network in tests. Ev
 async function staged(f: Workspace) {
   const plan = (await f.manager.cliffPlan(identity, await request(f)))!;
   assert.ok(plan, 'a plan exists');
+  f.manager.cacheClock.refresh(identity, T0);
   const fold = (await f.manager.stageFold(identity, plan, OVERVIEW, await request(f), T0))!;
   assert.ok(fold, 'the fold was staged');
   return {plan, fold};
 }
 
-test('a provider estimate affects context expiry but leaves the five-minute cliff assumption intact', async () => {
-  const f = await workspace({cacheLifetimeMs: (_identity, source) => source === 'allow-estimate' ? 30 * 60_000 : undefined});
+test('the GPT-5.6 estimate protects a staged overview for 30 minutes after the harvest', async () => {
+  const f = await workspace({cacheLifetime: () => cacheLifetime({kind: 'openai_compat', model: 'gpt-5.6'}, {})});
   try {
     await history(f); await open(f); await staged(f);
     f.clock.now = T0 + LIFETIME;
-    assert.equal(await f.manager.cacheExpired(identity, T0), false);
+    assert.equal(f.manager.cacheExpired(identity, T0), false);
+    await request(f);
+    assert.deepEqual(f.events, ['staged']);
+    f.clock.now = T0 + 30 * 60_000;
     await request(f);
     assert.deepEqual(f.events, ['staged', 'applied']);
   } finally {await f.cleanup();}
@@ -147,19 +152,21 @@ test('a cliff compaction may cover rounds of the open plan once the cache expire
   } finally {await f.cleanup();}
 });
 
-test('a request that still finds the cache warm drops the fold, so a warm cache is never broken', async () => {
+test('a warm pending overview suppresses the routine half-high fold but never high-watermark compaction', async () => {
   const f = await workspace();
   try {
     await history(f); await open(f);
     await staged(f);
     f.clock.now = T0 + LIFETIME - 60_000;
+    await f.manager.roundStart(nextIdentity, base, signal, {keepLast: false});
     const warm = await request(f);
     assert.ok(!texts(warm).some(text => text.includes('Historical working overview')));
     assert.ok(texts(warm).some(text => text.startsWith('work on r1 ')), 'the full context is still sent');
-    assert.deepEqual(f.events, ['staged', 'discarded']);
-    assert.equal((await f.journal.loadPendingFold(SESSION, OWNER))?.status, 'discarded');
-    f.clock.now = T0 + 10 * LIFETIME;
-    assert.ok(!texts(await request(f)).some(text => text.includes('Historical working overview')), 'a dropped fold is not kept for later');
+    assert.deepEqual(f.events, ['staged']);
+    assert.equal((await f.journal.loadPendingFold(SESSION, OWNER))?.status, 'pending');
+    const large = {...base, system: 'more rules '.repeat(850)};
+    const result = await f.manager.prepare(nextIdentity, large, signal, false, {keepLast: false});
+    assert.ok(result.compacted, 'crossing high still compacts');
   } finally {await f.cleanup();}
 });
 

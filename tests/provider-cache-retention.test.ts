@@ -8,6 +8,7 @@ import {loadConfig, modelSettings, type ModelSettings} from '../src/config/confi
 import {createProvider} from '../src/providers/http.js';
 import {anthropicRetention, openAiRetentionFields, roleCacheRetention} from '../src/providers/cache.js';
 import {costOf, turnUsageOf} from '../src/context/cost.js';
+import {CacheClock} from '../src/context/cache-clock.js';
 import {CacheKeeper, warmDelayMs, warmSavings, type KeepAliveReason, type KeepAliveWho} from '../src/kernel/cache-keepalive.js';
 import {parseActor} from '../src/actors/definitions.js';
 import {usageRows} from '../src/context/usage.js';
@@ -143,7 +144,7 @@ function fixture(profile: CacheProfile | undefined = {ttlMs: 300_000, replayable
     async respond(req) {calls.push(req); return {message: {role: 'assistant', text: ''}, stop: 'length', ...(usage ? {usage} : {})};},
   };
   const state = {certain: 'peer' as KeepAliveReason | false, enabled: true, awayMs: 3_600_000};
-  const keeper = new CacheKeeper({enabled: () => state.enabled, certain: () => state.certain, awayMs: () => state.awayMs, pricing, charge: (_who, amount) => {charges.push(amount);}});
+  const keeper = new CacheKeeper({clock: new CacheClock(), enabled: () => state.enabled, certain: () => state.certain, awayMs: () => state.awayMs, pricing, charge: (_who, amount) => {charges.push(amount);}});
   const arm = (tokens = 100_000) => keeper.arm(who, {request: request({cacheKey: 'k'}), provider, model: MODEL, startedAt: Date.now(),
     usage: {input: tokens, output: 5, cacheRead: tokens}});
   return {calls, charges, keeper, state, arm, provider};

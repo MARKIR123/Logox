@@ -39,6 +39,7 @@ import {formatPlanDigest} from './context/round-memory.js';
 import {createAgent} from './kernel/agent.js';
 import {cacheLifetimeFor} from './app/cache-lifetime.js';
 import {getScratchpadDir, ensureScratchpadDir, pastedImageDir} from './kernel/scratchpad.js';
+import {resolveProviderCapabilities, usesAppendOnlyHistory} from './providers/capabilities.js';
 import {ProviderRegistry} from './providers/registry.js';
 import {LoginFlow} from './providers/login.js';
 import {askPreferredName} from './providers/login-wizard.js';
@@ -268,10 +269,9 @@ export async function createSessionApplication(options: SessionApplicationOption
       digest: root => { const plan = plans.plans().find(item => item.root === root && (item.status === 'closed' || item.status === 'abandoned')); return plan && formatPlanDigest(plan); }}),
     // A cliff compaction is neither requested nor applied while the owner waits on peers: any companion activity of the session for the Director, an open ask for any actor.
     peerWork: identity => waitsOnPeers(store.getSnapshot(), deliveries.snapshot(), identity, asksFor(store)),
-    cacheLifetimeMs: (identity, source) => {
+    cacheLifetime: identity => {
       const selection = taskModels.selection(identity);
-      const lifetime = cacheLifetimeFor(registry, actors, selection.provider, selection.model, identity.ownerId);
-      return source === 'known' && lifetime?.confidence === 'estimated' ? undefined : lifetime?.ms;
+      return cacheLifetimeFor(registry, actors, selection.provider, selection.model, identity.ownerId);
     }, policy: identity => actorServices.policy(identity.ownerId), maxOutput: identity => {
       const selection = taskModels.selection(identity);
       return registry.effectiveMaxTokens(selection.provider, selection.model, selection.effort);
@@ -348,8 +348,9 @@ export async function createSessionApplication(options: SessionApplicationOption
   sessionStatus.options.cache = ownerId => {
     const who = {sessionId: session, ownerId}, state = keepAlive.state(who);
     const harvest = anamnesis.lifecycle.harvest.phase(who);
-    return {startedAt: keepAlive.touchedAt(who), ...(harvest ? {harvest} : {}), ...(state ? {keepAlive: {reason: state.reason, ...(state.nextWarmAt !== undefined ? {nextWarmAt: state.nextWarmAt} : {}), ...(state.until !== undefined ? {until: state.until} : {})}} : {})};
+    return {...(harvest ? {harvest} : {}), ...(state ? {keepAlive: {reason: state.reason, ...(state.nextWarmAt !== undefined ? {nextWarmAt: state.nextWarmAt} : {}), ...(state.until !== undefined ? {until: state.until} : {})}} : {})};
   };
+  contexts.cacheClock.onChange = sessionStatus.bumpStatus;
   keepAlive.onChange = sessionStatus.bumpStatus;
   anamnesis.lifecycle.harvest.onChange = sessionStatus.bumpStatus;
   const dumpRequests = process.env.LOGOX_DUMP_REQUESTS === '1';
@@ -393,10 +394,13 @@ export async function createSessionApplication(options: SessionApplicationOption
       }
     },
     roundStart: async (context, info) => {
-      // The Anthropic protocol binds replayed thinking to every earlier message (`appendOnlyHistory`); unknown settings count as such.
-      let appendOnly = true;
-      try {const selection = taskModels.selection(context); appendOnly = registry.configuredSettings(selection.provider, selection.model).kind === 'anthropic';} catch {}
-      await contexts.roundStart(context, await requestBase(context), context.signal, info, appendOnly);
+      keepAlive.wake(context);
+      let capabilities = options.provider?.capabilities;
+      if (!capabilities) try {
+        const selection = taskModels.selection(context);
+        capabilities = resolveProviderCapabilities(registry.configuredSettings(selection.provider, selection.model));
+      } catch { /* Keep the prefix intact when the protocol is unknown. */ }
+      await contexts.roundStart(context, await requestBase(context), context.signal, info, usesAppendOnlyHistory(capabilities));
     },
     handoff: result => state.closed ? Promise.resolve() : actorServices.handoff(result),
     directAnchor: async result => {

@@ -4,6 +4,7 @@
  */
 import {promisify} from 'node:util';
 import {execFile as execFileCb} from 'node:child_process';
+import type {CacheClock} from '../context/cache-clock.js';
 import type {Journal} from '../store/journal.js';
 import type {ModelRequest, ModelTurn} from '../runtime/messages.js';
 import type {MemoryRecord, MemoryStore} from './memory.js';
@@ -46,6 +47,7 @@ export interface RunnerDeps {
   model(): Promise<ResolvedModel>;
   /** Records the usage of one request under the owner `anamnesis`. */
   charge(usage: ModelTurn['usage'], identity: string): Promise<void> | void;
+  cacheClock?: CacheClock;
   /** Records the usage of one harvest fork on the meter of the actor that was harvested (category `harvest`). */
   chargeHarvest?(usage: ModelTurn['usage'], identity: string, ownerId: string): Promise<void> | void;
   /** Skill operations of a harvest; without it the skills part is never asked for. */
@@ -116,6 +118,7 @@ export class AnamnesisRunner implements AnamnesisDriver {
     const compaction = parts.compaction && source.fold ? source.fold.scope + (source.fold.contract ? '\n\nRole memory focus (guidance for the overview):\n' + source.fold.contract : '') : '';
     context.signal.throwIfAborted();
     const touchedAt = Date.now();
+    this.deps.cacheClock?.refresh({sessionId: this.deps.sessionId, ownerId}, touchedAt);
     const turn = await source.provider.respond(harvestRequest(source, harvestMessage(parts, {today, git, records, recordCap: RECORD_CONTENT_CAP, skills, compaction})), () => {}, context.signal);
     await this.deps.chargeHarvest?.(turn.usage, source.model, ownerId);
     const answer = parseHarvestAnswer(turn.message.text, parts);

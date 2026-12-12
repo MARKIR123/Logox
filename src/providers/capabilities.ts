@@ -2,6 +2,10 @@ import type {ModelSettings} from '../config/config.js';
 import type {ProviderCapabilities} from '../runtime/messages.js';
 
 export const FALLBACK_CAPABILITIES: ProviderCapabilities = Object.freeze({toolDiscovery: 'none', runtimeInstructions: 'meta-user', caching: 'none'});
+/** Replayed thinking binds all earlier messages. Preserve the prefix when the protocol is still unknown. */
+export function usesAppendOnlyHistory(capabilities: ProviderCapabilities | undefined): boolean {
+  return capabilities === undefined || capabilities.appendOnlyHistory === true;
+}
 // Exact official endpoint/model allowlist; unknown aliases and compatible proxies require an explicit assertion.
 // Source (checked 2026-10-26): https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool
 const anthropicModels = new Set(['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-opus-5-5', 'claude-sonnet-5-5']);
