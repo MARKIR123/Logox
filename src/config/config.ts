@@ -135,10 +135,8 @@ const schema = z.object({
   kernel: z.object({
     max_iterations: z.number().int().nonnegative().default(0),
     max_retries: z.number().int().nonnegative().max(10).default(3),
-    /** Replay an idle actor's last request shortly before its short prompt cache expires, only while it is certain to wake again. */
+    /** Warm the current task while waiting for a peer, a question response or a permission decision. */
     cache_keepalive: z.boolean().default(true),
-    /** Minutes after the last real request that the Director's cache is kept warm for a returning human (0 never warms for the human). Waits for another actor are not limited by it. */
-    away_keepalive_minutes: z.number().nonnegative().max(24 * 60).default(60),
     /** A foreground Shell command still running after this many seconds moves to the background in place and notifies its actor when it ends (0 never). `sleep` is exempt. */
     shell_auto_background_seconds: z.number().nonnegative().max(3600).default(120),
     /** A companion activity is looked at by the Director after this many minutes of work time (waiting for the human or another actor excluded), then at double that, and so on; 0 never. Nothing is stopped. */
@@ -146,7 +144,7 @@ const schema = z.object({
     /** Record one small hash-and-size line per model request (`<session>/requests/<actor>.fingerprints.jsonl`) so cache misses can be explained afterwards. Never message text. */
     request_fingerprints: z.boolean().default(true),
     /** Staged guard for runaway thinking without acting (Stage 1 Notice, Stage 2 Interrupt, Stage 3 Downgrade). */
-  }).default({max_iterations: 0, max_retries: 3, cache_keepalive: true, away_keepalive_minutes: 60, shell_auto_background_seconds: 120, check_after_minutes: 20, request_fingerprints: true}),
+  }).default({max_iterations: 0, max_retries: 3, cache_keepalive: true, shell_auto_background_seconds: 120, check_after_minutes: 20, request_fingerprints: true}),
   providers: z.record(z.string(), z.object({
     tool_discovery: toolDiscoverySchema.optional(),
     prompt_cache_key: z.boolean().optional(),
@@ -245,7 +243,13 @@ function merge(left: Record<string, unknown>, right: Record<string, unknown>): R
   return result;
 }
 /** `/settings` choices that live beside the TOML files (`~/.logox/kernel-preferences.json`); the keys are the `[kernel]` keys they override, plus `cliff_compaction`, which overrides `[context] cliff_compaction`. */
-export const kernelPreferenceSchema = z.strictObject({version: z.literal(1), cliff_compaction: z.boolean().optional(), cache_keepalive: z.boolean().optional(), away_keepalive_minutes: z.number().nonnegative().max(24 * 60).optional(), shell_auto_background_seconds: z.number().nonnegative().max(3600).optional(), check_after_minutes: z.number().nonnegative().max(24 * 60).optional()});
+export const kernelPreferenceSchema = z.strictObject({
+  version: z.literal(1), cliff_compaction: z.boolean().optional(), cache_keepalive: z.boolean().optional(),
+  shell_auto_background_seconds: z.number().nonnegative().max(3600).optional(),
+  check_after_minutes: z.number().nonnegative().max(24 * 60).optional(),
+  // Discard the retired preference without weakening validation of unrelated keys.
+  away_keepalive_minutes: z.unknown().optional(),
+}).transform(({away_keepalive_minutes: _retired, ...current}) => current);
 export type KernelPreference = z.infer<typeof kernelPreferenceSchema>;
 export async function loadConfig(cwd: string, overrides: Record<string, unknown> = {},
   env: NodeJS.ProcessEnv = process.env, home = homedir(), projectBoundary?: string,
@@ -332,7 +336,6 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
     const kernel = await new StateFile(join(home, '.logox', 'kernel-preferences.json'), kernelPreferenceSchema).read();
     if (kernel?.cliff_compaction !== undefined) raw = merge(raw, {context: {cliff_compaction: kernel.cliff_compaction}});
     if (kernel) raw = merge(raw, {kernel: {...(kernel.cache_keepalive !== undefined ? {cache_keepalive: kernel.cache_keepalive} : {}),
-      ...(kernel.away_keepalive_minutes !== undefined ? {away_keepalive_minutes: kernel.away_keepalive_minutes} : {}),
       ...(kernel.shell_auto_background_seconds !== undefined ? {shell_auto_background_seconds: kernel.shell_auto_background_seconds} : {}),
       ...(kernel.check_after_minutes !== undefined ? {check_after_minutes: kernel.check_after_minutes} : {})}});
   } catch {diagnostic('The saved kernel settings are unreadable or invalid; using config instead. The original state file is preserved.');}

@@ -143,8 +143,8 @@ function fixture(profile: CacheProfile | undefined = {ttlMs: 300_000, replayable
     async cacheProfile() {return profile;},
     async respond(req) {calls.push(req); return {message: {role: 'assistant', text: ''}, stop: 'length', ...(usage ? {usage} : {})};},
   };
-  const state = {certain: 'peer' as KeepAliveReason | false, enabled: true, awayMs: 3_600_000};
-  const keeper = new CacheKeeper({clock: new CacheClock(), enabled: () => state.enabled, certain: () => state.certain, awayMs: () => state.awayMs, pricing, charge: (_who, amount) => {charges.push(amount);}});
+  const state = {certain: 'peer' as KeepAliveReason | false, enabled: true};
+  const keeper = new CacheKeeper({clock: new CacheClock(), enabled: () => state.enabled, certain: () => state.certain, pricing, charge: (_who, amount) => {charges.push(amount);}});
   const arm = (tokens = 100_000) => keeper.arm(who, {request: request({cacheKey: 'k'}), provider, model: MODEL, startedAt: Date.now(),
     usage: {input: tokens, output: 5, cacheRead: tokens}});
   return {calls, charges, keeper, state, arm, provider};

@@ -27,7 +27,7 @@ import {budgetKey} from './actors/recovery.js';
 import {roundScope, workingNames} from './runtime/round-scope.js';
 import {DeliveryQueue} from './actors/delivery-queue.js';
 import {TaskModels, TaskModelLedger} from './actors/task-models.js';
-import {runsTaskModel, waitsOnPeers} from './actors/facts.js';
+import {runsTaskModel, settledForHarvest, waitsOnPeers} from './actors/facts.js';
 import type {Config} from './config/config.js';
 import {StateFile, preferenceSchema} from './config/model-preferences.js';
 import {uiSettings} from './config/ui-settings.js';
@@ -335,6 +335,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const extraTools = [...actorServices.definitionsForValidation(), ...extensions.mcp.definitions()];
   const sessionStatus = createSessionStatus({session, cwd, stateDir, config, store, actors, registry, taskModels, contexts, permissions, statusbar, usage});
   const anamnesis = await createAnamnesis({session, cwd, homeDir, stateDir, dataDir: options.dataDir, config, store, journal, actors, registry, provider: options.provider, busy,
+    settled: who => settledForHarvest(store.getSnapshot(), deliveries.snapshot(), who, asksFor(store)),
     configureMeter: sessionStatus.configureMeter, contexts, skillUsage: options.skillUsage, resources, options: options.anamnesis,
     postNotice: input => {notices.board.postNotice(input);},
     dismissNotice: id => {notices.board.dismiss(id);},
@@ -348,7 +349,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   sessionStatus.options.cache = ownerId => {
     const who = {sessionId: session, ownerId}, state = keepAlive.state(who);
     const harvest = anamnesis.lifecycle.harvest.phase(who);
-    return {...(harvest ? {harvest} : {}), ...(state ? {keepAlive: {reason: state.reason, ...(state.nextWarmAt !== undefined ? {nextWarmAt: state.nextWarmAt} : {}), ...(state.until !== undefined ? {until: state.until} : {})}} : {})};
+    return {...(harvest ? {harvest} : {}), ...(state ? {keepAlive: {reason: state.reason, ...(state.nextWarmAt !== undefined ? {nextWarmAt: state.nextWarmAt} : {})}} : {})};
   };
   contexts.cacheClock.onChange = sessionStatus.bumpStatus;
   keepAlive.onChange = sessionStatus.bumpStatus;

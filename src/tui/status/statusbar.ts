@@ -154,8 +154,7 @@ export function cacheLook(status: StageStatus, now: number): CacheLook {
   const remaining = cache.startedAt + cache.lifetimeMs - now;
   if (remaining <= 0) return {kind: 'cold'};
   const clock = cache.confidence === 'known' ? formatCountdown(remaining) : '~' + formatMinutes(remaining);
-  const keep = cache.keepAlive;
-  if (keep) return {kind: 'keep', remaining, clock: keep.reason === 'human' && keep.until !== undefined ? 'keep ' + formatMinutes(keep.until - now) : clock};
+  if (cache.keepAlive) return {kind: 'keep', remaining, clock};
   return {kind: remaining <= cache.lifetimeMs * CACHE_WARNING_RATIO || remaining < CACHE_WARNING_MS ? 'warning' : 'warm', clock, remaining};
 }
 /** Hit rate, then the countdown glyph (● warm, ◐ about to expire, ↻ kept alive, ○ expired, ✦ harvesting, ○ harvested 23:39); an unknown lifetime shows the rate alone. */

@@ -1,6 +1,8 @@
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {cacheLifetime, LONG_CACHE_MS, SHORT_CACHE_MS} from '../src/providers/cache.js';
+import {cacheWait, settledForHarvest} from '../src/actors/facts.js';
+import {RuntimeStore} from '../src/runtime/store.js';
 import {CacheClock} from '../src/context/cache-clock.js';
 import {CacheKeeper, warmCosts, type KeepAliveReason, type KeepAliveWho} from '../src/kernel/cache-keepalive.js';
 import {kernelPreferenceSchema, loadConfig} from '../src/config/config.js';
@@ -12,12 +14,10 @@ import {join} from 'node:path';
 const MINUTE = 60_000;
 const who: KeepAliveWho = {sessionId: 's', ownerId: 'logox', activityId: 'a', rootActivityId: 'a'};
 const MODEL = JSON.stringify(['anthropic', 'claude-test']);
-// A cheap cache read keeps the cumulative-cost stop far away, so the away budget is what ends the warming.
-const cheapRead = {models: {'anthropic/claude-test': {prices: {currency: 'USD', input: 3, output: 15, cache_read: 0.03, cache_write: 3.75}}}};
 const dearRead = {models: {'anthropic/claude-test': {prices: {currency: 'USD', input: 3, output: 15, cache_read: 0.3, cache_write: 3.75}}}};
 const request = (): ModelRequest => ({system: 'rules', tools: [], messages: [{role: 'user', text: 'hello'}], cacheKey: 'k'});
 
-function fixture(options: {ttlMs: number; certain?: KeepAliveReason | false; awayMinutes?: number; pricing?: typeof cheapRead}) {
+function fixture(options: {ttlMs: number; certain?: KeepAliveReason | false; store?: RuntimeStore}) {
   const calls: ModelRequest[] = [], times: number[] = [];
   const profile: CacheProfile = {ttlMs: options.ttlMs, replayable: true};
   const usage: ModelTurn['usage'] = {input: 100_000, output: 1, cacheRead: 100_000};
@@ -25,10 +25,12 @@ function fixture(options: {ttlMs: number; certain?: KeepAliveReason | false; awa
     async cacheProfile() {return profile;},
     async respond(req) {calls.push(req); times.push(Date.now()); return {message: {role: 'assistant', text: ''}, stop: 'length', usage};},
   };
-  const state = {certain: options.certain ?? 'peer' as KeepAliveReason | false, awayMinutes: options.awayMinutes ?? 60};
+  const state = {certain: options.certain ?? 'peer' as KeepAliveReason | false};
   const clock = new CacheClock(() => ({ms: options.ttlMs, confidence: 'known'}));
-  const keeper = new CacheKeeper({clock, enabled: () => true, certain: () => state.certain, awayMs: () => state.awayMinutes * MINUTE, pricing: options.pricing ?? dearRead, charge: () => {}});
-  const arm = () => keeper.arm(who, {request: request(), provider, model: MODEL, startedAt: Date.now(), usage: {input: 100_000, output: 5, cacheRead: 100_000}});
+  const asks = {isParked: () => false, awaited: () => []};
+  const keeper = new CacheKeeper({clock, enabled: () => true, pricing: dearRead, charge: () => {},
+    certain: actor => options.store ? cacheWait(options.store.getSnapshot(), [], actor, asks) : state.certain});
+  const arm = (actor = who) => keeper.arm(actor, {request: request(), provider, model: MODEL, startedAt: Date.now(), usage: {input: 100_000, output: 5, cacheRead: 100_000}});
   return {calls, times, clock, keeper, state, arm};
 }
 const settle = async () => {for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));};
@@ -83,57 +85,50 @@ test('peer wait of a 5m cache stops at the cumulative cost, not at an hour', wit
   assert.equal(f.times.at(-1)! - 1_000_000, 11 * 270_000, 'the count is set by cost, not by the clock');
 }));
 
-test('human away: a 5m cache is warmed about every 4.5 minutes until the budget ends', withClock(async () => {
-  const f = fixture({ttlMs: 5 * MINUTE, certain: 'human', awayMinutes: 60, pricing: cheapRead});
+for (const ownerId of ['logox', 'techne']) for (const kind of ['question', 'permission'] as const) {
+  test(ownerId + ' warms only its own pending ' + kind + ' and stops once resolved', withClock(async () => {
+    const store = new RuntimeStore(), actor = {...who, ownerId};
+    const id = {sessionId: actor.sessionId, activityId: actor.activityId, ownerId};
+    store.activities.create({...id, kind: ownerId === 'logox' ? 'director' : 'actor', title: 'task', status: 'waiting_input', stage: '', detail: ''});
+    const f = fixture({ttlMs: SHORT_CACHE_MS, store});
+    await f.arm(actor);
+    assert.equal(f.keeper.state(actor), undefined, 'waiting_input alone cannot identify a human wait');
+    const ticket = store.interactions.open({...id, kind, title: 'Input needed', ...(kind === 'question'
+      ? {questions: [{id: 'q', header: 'Name', question: 'Which name?'}]}
+      : {tool: 'Write', arguments: {}, reason: 'Confirm this write'})});
+    const asks = {isParked: () => false, awaited: () => []};
+    assert.equal(settledForHarvest(store.getSnapshot(), [], actor, asks), false);
+    assert.equal(cacheWait(store.getSnapshot(), [], {...actor, activityId: 'another'}, asks), false);
+    assert.equal(cacheWait(store.getSnapshot(), [], {...actor, ownerId: 'kalon'}, asks), false);
+    assert.equal(f.keeper.state(actor)?.reason, 'answer');
+    await run(5 * MINUTE);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0]?.purpose, 'keepalive');
+    store.interactions.cancel(ticket.requestId);
+    assert.equal(f.keeper.state(actor), undefined);
+    await run(5 * MINUTE);
+    assert.equal(f.calls.length, 1);
+  }));
+}
+
+test('a finished Director never pings when idle', withClock(async () => {
+  const store = new RuntimeStore();
+  store.activities.create({...who, kind: 'director', title: 'task', status: 'completed', stage: '', detail: ''});
+  const f = fixture({ttlMs: SHORT_CACHE_MS, store});
   await f.arm();
-  await run(3 * MINUTE);
-  const early = f.keeper.state(who)!;
-  assert.equal(early.reason, 'human');
-  assert.equal(early.until, 1_000_000 + 60 * MINUTE);
-  assert.equal(early.nextWarmAt, 1_000_000 + 270_000);
-  await run(120 * MINUTE);
-  assert.equal(f.calls.length, 13, 'the last warm-up keeps the cache alive to within a tenth of its lifetime of the budget end');
-  assert.ok(f.times.every((time, index) => time - 1_000_000 === 270_000 * (index + 1)), 'one warm-up every 4.5 minutes');
-  assert.ok(f.times.at(-1)! < 1_000_000 + 60 * MINUTE);
-  assert.equal(f.keeper.state(who), undefined, 'after the budget nothing is warmed');
+  await run(10 * MINUTE);
+  assert.equal(f.calls.length, 0);
 }));
 
-test('human away: the budget is the setting, and 0 never warms', withClock(async () => {
-  const half = fixture({ttlMs: 5 * MINUTE, certain: 'human', awayMinutes: 30, pricing: cheapRead});
-  await half.arm(); await run(120 * MINUTE);
-  assert.equal(half.calls.length, 6);
-  const none = fixture({ttlMs: 5 * MINUTE, certain: 'human', awayMinutes: 0, pricing: cheapRead});
-  await none.arm();
-  assert.equal(none.keeper.state(who), undefined);
-  await run(30 * MINUTE);
-  assert.equal(none.calls.length, 0);
+test('the same one-miss cost cap applies during an answer wait', withClock(async () => {
+  const f = fixture({ttlMs: SHORT_CACHE_MS, certain: 'answer'});
+  await f.arm(); await run(120 * MINUTE);
+  assert.equal(f.calls.length, 11);
+  assert.equal(f.keeper.state(who), undefined);
 }));
 
-test('human away: a 1h cache with a 60-minute budget never needs a warm-up, a longer budget does', withClock(async () => {
-  const hour = fixture({ttlMs: LONG_CACHE_MS, certain: 'human', awayMinutes: 60, pricing: cheapRead});
-  await hour.arm();
-  assert.equal(hour.keeper.state(who), undefined, 'nothing is planned');
-  await run(2 * 60 * MINUTE, 60_000);
-  assert.equal(hour.calls.length, 0);
-  const longer = fixture({ttlMs: LONG_CACHE_MS, certain: 'human', awayMinutes: 150, pricing: cheapRead});
-  await longer.arm(); await run(3 * 60 * MINUTE, 60_000);
-  assert.equal(longer.calls.length, 2, 'the cache is renewed twice to cover 150 minutes');
-}));
-
-test('human away: the cumulative-cost stop still applies, and a wait that is no longer certain stops warming', withClock(async () => {
-  const dear = fixture({ttlMs: 5 * MINUTE, certain: 'human', awayMinutes: 240});
-  await dear.arm(); await run(240 * MINUTE);
-  assert.equal(dear.calls.length, 11, 'eleven warm-ups cost one miss');
-  const over = fixture({ttlMs: 5 * MINUTE, certain: 'human', awayMinutes: 60, pricing: cheapRead});
-  await over.arm(); await run(10 * MINUTE);
-  const before = over.calls.length;
-  over.state.certain = false;
-  await run(30 * MINUTE);
-  assert.equal(over.calls.length, before, 'a companion (or a Director with work in flight) is never warmed for the human');
-}));
-
-test('a real request ends the stretch and a new one starts a fresh budget and cost count', withClock(async () => {
-  const f = fixture({ttlMs: 5 * MINUTE, certain: 'human', awayMinutes: 10, pricing: cheapRead});
+test('a real request ends the stretch and starts a fresh cost count', withClock(async () => {
+  const f = fixture({ttlMs: 5 * MINUTE, certain: 'answer'});
   await f.arm(); await run(4.6 * MINUTE);
   assert.equal(f.calls.length, 1);
   f.keeper.wake(who);
@@ -145,19 +140,21 @@ test('a real request ends the stretch and a new one starts a fresh budget and co
   assert.equal(f.clock.lastRefresh(who), Date.now(), 'the keeper remembers when the cache was last refreshed');
 }));
 
-test('away_keepalive_minutes: defaults to 60, accepts 0, rejects negatives, and a /settings choice overrides the TOML', async () => {
+test('the retired away setting is ignored in TOML and preferences without losing the master switch', async () => {
   const home = await mkdtemp(join(tmpdir(), 'logox-away-')), cwd = await mkdtemp(join(tmpdir(), 'logox-away-cwd-'));
   try {
-    const quiet = () => {};
-    assert.equal((await loadConfig(cwd, {}, {}, home, undefined, quiet)).kernel.away_keepalive_minutes, 60);
-    assert.equal((await loadConfig(cwd, {kernel: {away_keepalive_minutes: 0}}, {}, home, undefined, quiet)).kernel.away_keepalive_minutes, 0);
-    await assert.rejects(loadConfig(cwd, {kernel: {away_keepalive_minutes: -1}}, {}, home, undefined, quiet));
+    const warnings: string[] = [], quiet = (message: string) => {warnings.push(message);};
     await mkdir(join(home, '.logox'), {recursive: true});
     await writeFile(join(home, '.logox', 'config.toml'), '[kernel]\naway_keepalive_minutes = 90\ncache_keepalive = true\n');
-    assert.equal((await loadConfig(cwd, {}, {}, home, undefined, quiet)).kernel.away_keepalive_minutes, 90);
+    const loaded = await loadConfig(cwd, {}, {}, home, undefined, quiet);
+    assert.equal('away_keepalive_minutes' in loaded.kernel, false);
+    assert.equal(loaded.kernel.cache_keepalive, true);
     await writeFile(join(home, '.logox', 'kernel-preferences.json'), JSON.stringify({version: 1, away_keepalive_minutes: 15, cache_keepalive: false}));
     const saved = (await loadConfig(cwd, {}, {}, home, undefined, quiet)).kernel;
-    assert.equal(saved.away_keepalive_minutes, 15); assert.equal(saved.cache_keepalive, false);
-    assert.equal(kernelPreferenceSchema.safeParse({version: 1, away_keepalive_minutes: -5}).success, false);
+    assert.equal('away_keepalive_minutes' in saved, false);
+    assert.equal(saved.cache_keepalive, false);
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(kernelPreferenceSchema.parse({version: 1, away_keepalive_minutes: -5}), {version: 1});
+    assert.equal(kernelPreferenceSchema.safeParse({version: 1, unknown: 1}).success, false);
   } finally {await rm(home, {recursive: true, force: true}); await rm(cwd, {recursive: true, force: true});}
 });

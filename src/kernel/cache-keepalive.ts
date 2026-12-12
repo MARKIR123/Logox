@@ -2,24 +2,21 @@ import type {CacheClock} from '../context/cache-clock.js';
 import type {CacheProfile, ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
 import {costOf} from '../context/cost.js';
 import {LONG_CACHE_MS} from '../providers/cache.js';
+import type {HarvestTiming} from './harvest-timing.js';
 
 /** Fire only when skipping the warm-up would cost at least this much more (price currency units) than the warm-up itself. */
 export const MIN_WARM_SAVINGS = 0.05;
-/** A human wait warms only while the cache would otherwise die at least this share of its lifetime before the away budget ends (the slack `warmDelayMs` already leaves). */
-export const AWAY_TAIL_RATIO = 0.1;
 const WARM_TIMEOUT_MS = 60_000;
 
 export interface KeepAliveWho {readonly sessionId: string; readonly ownerId: string; readonly activityId: string; readonly rootActivityId?: string | undefined}
 type KeepAliveActor = Pick<KeepAliveWho, 'sessionId' | 'ownerId'>;
-/** Why an idle actor will wake: `peer` (another actor or job is certain to wake it) or `human` (the Director awaits the human with nothing else open). */
-export type KeepAliveReason = 'peer' | 'human';
+/** An unfinished task is waiting for a peer, or for its own question or permission prompt. */
+export type KeepAliveReason = 'peer' | 'answer';
 /** Read-only view of one idle stretch for the UI. */
 export interface KeepAliveState {
   readonly reason: KeepAliveReason;
   /** When the next warm-up is due; absent while one is in flight. */
   readonly nextWarmAt?: number;
-  /** End of the away budget; only for `human`. */
-  readonly until?: number;
   /** Cost of the warm-ups of this stretch so far (price currency units). */
   readonly spent: number;
 }
@@ -35,33 +32,17 @@ export interface KeepAliveTarget {
   /** What the model answered to that request (without its ledger edits); a harvest fork appends it to the request so the next question reads the warm prefix. */
   readonly reply?: ModelTurn['message'];
 }
-/**
- * The harvest (`src/anamnesis/harvest.ts`) rides the keeper's timing instead of duplicating it: the keeper offers the last slot of a human wait (the
- * last warm-up before the away budget ends, or the first slot when none is planned) and the harvest takes it in place of a 1-token ping.
- */
-export interface KeepAliveHarvest {
-  /** A real request ended. `warming` is true when the keeper schedules warm-ups for it and will offer a slot; otherwise the harvest keeps its own clock. */
-  armed(who: KeepAliveWho, target: KeepAliveTarget, warming: boolean): void;
-  /** The last slot of a human wait. Resolves true once a harvest started (the keeper then neither pings nor warms again). */
-  slot(who: KeepAliveWho, target: KeepAliveTarget): Promise<boolean>;
-  /** The keeper stopped waiting for this actor without a harvest. A harvest already running is left alone. */
-  released(who: KeepAliveActor): void;
-  /** The actor makes a real request now (or is gone): nothing is scheduled and a running harvest is cancelled. */
-  woke(who: KeepAliveActor): void;
-}
 export interface CacheKeeperOptions {
   clock: CacheClock;
   enabled(): boolean;
-  /** Why the actor is certain to make another request, or false: a peer wait is certain to end, a human wait is not. Evaluated when a warm-up is due and when the UI reads `state()`. */
+  /** Rechecked when the timer fires and when the footer reads the state. */
   certain(who: KeepAliveWho): KeepAliveReason | false;
-  /** Milliseconds the cache is kept alive for a returning human after the last real request; 0 never warms for the human. */
-  awayMs(): number;
   pricing: Parameters<typeof costOf>[1];
   /** Records the usage of one warm-up (category `keepalive`). */
   charge(who: KeepAliveWho, usage: NonNullable<ModelTurn['usage']>, model: string): void;
   countRequest?(who: KeepAliveWho): void;
-  /** Takes the last slot of a human wait for a harvest of the Director. */
-  harvest?: KeepAliveHarvest | undefined;
+  /** Notify harvest timing even when this provider cannot replay a request. */
+  harvest?: Pick<HarvestTiming, 'armed' | 'woke'>;
 }
 /** `ttl * 0.9`, or `ttl - 10s` when that is smaller (pi's `getCacheWarmingDelayMs`); undefined when the lifetime is too short to warm. */
 export function warmDelayMs(ttlMs: number): number | undefined {
@@ -86,26 +67,21 @@ export function warmSavings(tokens: number, model: string, pricing: CacheKeeperO
 }
 
 interface Entry {
-  generation: number; timer?: ReturnType<typeof setTimeout>; abort?: AbortController | undefined;
+  generation: number; timer?: ReturnType<typeof setTimeout> | undefined; abort?: AbortController | undefined;
   readonly who: KeepAliveWho;
   ttlMs: number;
-  /** When the human wait began: the end of the last real request. */
-  readonly idleSince: number;
   /** Cost of the warm-ups of this idle stretch. */
   spent: number;
-  fireAt?: number | undefined;
 }
 /**
  * Keeps the prompt cache of an idle actor alive by replaying its last request with `maxTokens: 1` (pi's cache warmer). The caller decides why an
  * actor will wake again (`certain`); a new real request of the actor (`wake`) always ends the warming. Warm-up requests never touch history; their
  * usage goes to `charge`.
  *
- * - Peer wait: no time cap; the idle stretch stops when its cumulative warm-up cost would exceed one cache miss.
- * - Human wait: only within the away budget (`awayMs`), and only while the cache would otherwise expire before the budget ends; the cumulative cost stop applies too.
+ * Stop before cumulative warm-up cost exceeds a single miss for either kind of wait.
  */
 export class CacheKeeper {
   private readonly entries = new Map<string, Entry>();
-  private readonly targets = new Map<string, KeepAliveTarget>();
   /** Set by the host: called whenever `state()` may have changed. */
   onChange: (() => void) | undefined;
   constructor(private readonly options: CacheKeeperOptions) {}
@@ -122,103 +98,62 @@ export class CacheKeeper {
   }
   dispose(): void {
     for (const entry of this.entries.values()) {entry.generation++; clearTimeout(entry.timer); entry.abort?.abort();}
-    this.entries.clear(); this.targets.clear();
+    this.entries.clear();
   }
-  active(who: KeepAliveActor): boolean {return this.entries.has(CacheKeeper.key(who));}
-  /** The actor's latest real request (with its reply), or undefined before the first one. */
-  lastTarget(who: KeepAliveActor): KeepAliveTarget | undefined {return this.targets.get(CacheKeeper.key(who));}
   /** The warming of the actor's current idle stretch, or undefined when nothing is (or will be) warmed. */
-  state(who: KeepAliveActor, now = this.options.clock.now()): KeepAliveState | undefined {
+  state(who: KeepAliveActor): KeepAliveState | undefined {
     const entry = this.entries.get(CacheKeeper.key(who));
     if (!entry || entry.ttlMs <= 0 || !this.options.enabled()) return undefined;
-    const reason = this.reasonFor(entry);
-    if (!reason) return undefined;
-    const until = reason === 'human' ? entry.idleSince + this.options.awayMs() : undefined;
-    if (until !== undefined && (now >= until || !this.needsWarm(entry, until))) return undefined;
-    return {reason, spent: entry.spent, ...(entry.fireAt !== undefined ? {nextWarmAt: this.deadline(entry)} : {}), ...(until !== undefined ? {until} : {})};
-  }
-  private reasonFor(entry: Entry): KeepAliveReason | false {
     const reason = this.options.certain(entry.who);
-    return reason === 'human' && this.options.awayMs() <= 0 ? false : reason;
+    return reason ? {reason, spent: entry.spent, ...(entry.timer ? {nextWarmAt: this.deadline(entry)} : {})} : undefined;
   }
-  /** A human wait needs a warm-up only while the cache would expire clearly before the away budget ends. */
-  private needsWarm(entry: Entry, until: number, startedAt = this.options.clock.lastRefresh(entry.who)!): boolean {return until - (startedAt + entry.ttlMs) >= entry.ttlMs * AWAY_TAIL_RATIO;}
   /** An actor finished a real request: remember it and, if its cache is worth keeping, schedule the first warm-up. */
   async arm(who: KeepAliveWho, target: KeepAliveTarget): Promise<void> {
     this.wake(who);
     this.options.clock.refresh(who, target.startedAt);
-    this.targets.set(CacheKeeper.key(who), target);
+    this.options.harvest?.armed(who, target);
     this.onChange?.();
     const tokens = target.usage?.input ?? 0;
     // Nothing was cached (prompt below the minimum, or caching off): there is nothing to keep.
-    if (!this.options.enabled() || tokens <= 0 || (target.usage?.cacheRead ?? 0) + (target.usage?.cacheWrite ?? 0) <= 0) {this.options.harvest?.armed(who, target, false); return;}
+    if (!this.options.enabled() || tokens <= 0 || (target.usage?.cacheRead ?? 0) + (target.usage?.cacheWrite ?? 0) <= 0) return;
     // Registered before the profile arrives so a `wake` meanwhile cancels this arming.
-    const entry: Entry = {generation: 0, who, ttlMs: 0, idleSince: this.options.clock.now(), spent: 0};
+    const entry: Entry = {generation: 0, who, ttlMs: 0, spent: 0};
     this.entries.set(CacheKeeper.key(who), entry);
     let profile: CacheProfile | undefined;
     try {profile = await target.provider.cacheProfile?.(target.request, AbortSignal.timeout(10_000));} catch {profile = undefined;}
     // A request that cannot be replayed cheaply is never warmed.
     if (entry.generation !== 0 || !profile?.replayable || warmDelayMs(profile.ttlMs) === undefined) {
-      if (entry.generation === 0) {this.entries.delete(CacheKeeper.key(who)); this.options.harvest?.armed(who, target, false);}
+      if (entry.generation === 0) this.entries.delete(CacheKeeper.key(who));
       return;
     }
     entry.ttlMs = profile.ttlMs;
     this.schedule(who, entry, target);
-    this.options.harvest?.armed(who, target, true);
   }
   private stop(who: KeepAliveWho, entry: Entry): void {
-    if (this.entries.get(CacheKeeper.key(who)) === entry) {this.entries.delete(CacheKeeper.key(who)); this.options.harvest?.released(who); this.onChange?.();}
+    if (this.entries.get(CacheKeeper.key(who)) === entry) {this.entries.delete(CacheKeeper.key(who)); this.onChange?.();}
   }
   private deadline(entry: Entry): number {
     return this.options.clock.lastRefresh(entry.who)! + warmDelayMs(entry.ttlMs)!;
   }
   private schedule(who: KeepAliveWho, entry: Entry, target: KeepAliveTarget): void {
     const generation = entry.generation;
-    entry.fireAt = this.deadline(entry);
-    entry.timer = setTimeout(() => {void this.fire(who, entry, generation, target);}, Math.max(0, entry.fireAt - this.options.clock.now()));
+    entry.timer = setTimeout(() => {void this.fire(who, entry, generation, target);}, Math.max(0, this.deadline(entry) - this.options.clock.now()));
     entry.timer.unref?.();
     this.onChange?.();
   }
   private async fire(who: KeepAliveWho, entry: Entry, generation: number, target: KeepAliveTarget): Promise<void> {
     if (entry.generation !== generation) return;
     const now = this.options.clock.now(), tokens = target.usage?.input ?? 0;
-    entry.fireAt = undefined;
-    const reason = this.options.enabled() ? this.reasonFor(entry) : false;
-    const harvest = this.options.harvest;
+    entry.timer = undefined;
+    if (!this.options.enabled() || !this.options.certain(who)) return this.stop(who, entry);
     // Late timers (sleep, suspended process) mean the entry may already be gone: warming then only pays for a rewrite.
     const refreshed = this.options.clock.lastRefresh(who)!;
     if (now >= refreshed + entry.ttlMs) return this.stop(who, entry);
     // A manual harvest may have refreshed the prefix while this timer was armed.
     if (now < this.deadline(entry)) return this.schedule(who, entry, target);
-    // The harvest takes the last slot of a human wait in place of a ping: the slot where no further warm-up would be needed (or the first, when the budget plans none).
-    let offered = false;
-    const human = Boolean(harvest) && this.options.enabled() && this.options.certain(entry.who) === 'human';
-    /** Offers the slot once; true when the harvest took it (the keeper then stops) or the actor woke meanwhile. */
-    const offer = async (): Promise<boolean> => {
-      if (!harvest || offered) return false;
-      offered = true;
-      const taken = await harvest.slot(who, target);
-      if (entry.generation !== generation) return true;
-      if (taken) this.stop(who, entry);
-      return taken;
-    };
-    if (human) {
-      const until = entry.idleSince + Math.max(0, this.options.awayMs());
-      const warmNow = reason === 'human' && now < until && this.needsWarm(entry, until);
-      if ((!warmNow || !this.needsWarm(entry, until, now)) && await offer()) return;
-    }
-    if (!reason) return this.stop(who, entry);
-    if (reason === 'human') {
-      const until = entry.idleSince + this.options.awayMs();
-      if (now >= until || !this.needsWarm(entry, until)) return this.stop(who, entry);
-    }
     // One cache miss is the most the whole stretch may spend: a 5-minute cache pays for about a dozen warm-ups, a 1-hour cache for about twenty.
     const costs = warmCosts(tokens, target.model, this.options.pricing, entry.ttlMs >= LONG_CACHE_MS);
-    if (!costs || costs.miss - costs.warm < MIN_WARM_SAVINGS || entry.spent + costs.warm > costs.miss) {
-      // The keeper gives up here (cost cap, unknown price): the cache is about to die, so this is a cliff too.
-      if (human && await offer()) return;
-      return this.stop(who, entry);
-    }
+    if (!costs || costs.miss - costs.warm < MIN_WARM_SAVINGS || entry.spent + costs.warm > costs.miss) return this.stop(who, entry);
     const controller = new AbortController();
     entry.abort = controller;
     let turn: ModelTurn;

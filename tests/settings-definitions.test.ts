@@ -23,6 +23,8 @@ test('every definition names a known group, a description, a label, a default an
   try {
     const groups = new Set(settingGroups.map(group => group.id));
     assert.deepEqual(settingGroups.map(group => group.id), ['appearance', 'splash', 'conversation', 'context', 'runtime', 'pages']);
+    assert.equal(settingDefinition('awayKeepalive'), undefined);
+    assert.equal(settingDefinition('cacheKeepalive')?.default, true);
     assert.equal(new Set(settingDefinitions.map(definition => definition.key)).size, settingDefinitions.length, 'keys are unique');
     for (const definition of settingDefinitions) {
       const label = definition.key;

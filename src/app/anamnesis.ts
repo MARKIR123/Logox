@@ -58,6 +58,7 @@ export interface AnamnesisAppDeps {
   provider?: Provider | undefined;
   /** The foreground works: tasks, compaction, reload or a model save. */
   busy(): boolean;
+  settled(who: KeepAliveWho): boolean;
   configureMeter(ownerId: string): Promise<void>;
   contexts: ContextManager;
   /** Posts a persistent read notice (the harvest's `Harvested 23:39 · recap · 2 memories`); the board exists after this module is built, so it is only called later. */
@@ -142,7 +143,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
   });
   // The harvest of one actor's last request (see `anamnesis/harvest.ts`): `harvest` owns its timing, `service` its runs and cards.
   const harvest: HarvestTiming = new HarvestTiming({
-    clock: contexts.cacheClock,
+    clock: contexts.cacheClock, settled: deps.settled,
     start: (who, target) => startHarvest(who, target),
   });
   const nameOf = (ownerId: string) => actors.find(ownerId)?.name ?? ownerId;
@@ -432,7 +433,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
       return shown.get(ownerId)!;
     },
     refreshMemory,
-    /** Timing of every actor's harvest: the cache keeper offers the Director the last slot of a human wait, a companion has its own timer (`kernel/harvest-timing.ts`). */
+    /** Each actor has a timer at its own cache cliff. */
     harvest,
     /** The `memory-recall` context for this request of `ownerId`, when a selection for its current query has settled (see `recall.ts`). */
     recall: (ownerId: string, entries: readonly HistoryEntry[]) => recallReady ? recall.next(ownerId, entries) : undefined,

@@ -7,10 +7,10 @@ export interface CacheStatus {
   readonly lifetimeMs: number;
   /** `known`: configured or set by LOGOX (exact countdown); `estimated`: a conservative reading of the provider's documentation (shown with `~`, never warmed). */
   readonly confidence: 'known' | 'estimated';
-  /** When the latest request that refreshed the cache started (a real request or a keep-alive warm-up). */
+  /** When the latest request that refreshed the cache started (a real request, a keep-alive ping or a harvest fork). */
   readonly startedAt: number;
-  /** Present while the keep-alive warms this cache: for another actor (`peer`) or for the returning human (`human`, until the away budget ends). */
-  readonly keepAlive?: {readonly reason: 'peer' | 'human'; readonly nextWarmAt?: number; readonly until?: number};
+  /** The current task is waiting on a peer, a question or a permission decision. */
+  readonly keepAlive?: {readonly reason: 'peer' | 'answer'; readonly nextWarmAt?: number};
   /** The harvest of this actor's cache (`src/anamnesis/harvest.ts`): `running` while it forks the request, `done` (epoch milliseconds) after it applied, until the actor's next real request. */
   readonly harvest?: {readonly state: 'running'} | {readonly state: 'done'; readonly at: number};
 }

@@ -26,10 +26,10 @@ export interface SettingsEnv {
   permissionMode(): string;
   permissionModes(): readonly string[];
   savePermissionMode(mode: string): Promise<void>;
-  /** The `[kernel]` cache keep-alive options in effect (`cache_keepalive`, `away_keepalive_minutes`, `shell_auto_background_seconds`, `check_after_minutes`). */
-  kernel(): {readonly cliffCompaction: boolean; readonly cacheKeepalive: boolean; readonly awayKeepaliveMinutes: number; readonly shellAutoBackgroundSeconds: number; readonly checkAfterMinutes: number};
+  /** The `[kernel]` options in effect (`cache_keepalive`, `shell_auto_background_seconds`, `check_after_minutes`). */
+  kernel(): {readonly cliffCompaction: boolean; readonly cacheKeepalive: boolean; readonly shellAutoBackgroundSeconds: number; readonly checkAfterMinutes: number};
   /** Persists a kernel option (`~/.logox/kernel-preferences.json`, which wins over the TOML files) and applies it to the running session. */
-  saveKernel(patch: {readonly cliffCompaction?: boolean; readonly cacheKeepalive?: boolean; readonly awayKeepaliveMinutes?: number; readonly shellAutoBackgroundSeconds?: number; readonly checkAfterMinutes?: number}): Promise<void>;
+  saveKernel(patch: {readonly cliffCompaction?: boolean; readonly cacheKeepalive?: boolean; readonly shellAutoBackgroundSeconds?: number; readonly checkAfterMinutes?: number}): Promise<void>;
 }
 
 export interface SettingDefinition {
@@ -157,13 +157,9 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     read: env => env.kernel().cliffCompaction,
     write: (env, value) => env.saveKernel({cliffCompaction: value === true})},
   {key: 'cacheKeepalive', label: 'Keep cache warm', group: 'runtime', kind: 'boolean', default: true,
-    description: 'Replay an idle actor\'s last request just before its prompt cache expires, while it is certain to wake again. [kernel] cache_keepalive',
+    description: 'Keep the current task’s prompt cache warm while waiting for a peer, an answer or a permission decision. [kernel] cache_keepalive',
     read: env => env.kernel().cacheKeepalive,
     write: (env, value) => env.saveKernel({cacheKeepalive: value === true})},
-  {key: 'awayKeepalive', label: 'Keep cache while away', group: 'runtime', kind: 'number', default: 60, min: 0, max: 240, step: 15,
-    description: 'Minutes to keep the Director\'s prompt cache warm after your last message while you are away; 0 never warms it. [kernel] away_keepalive_minutes',
-    read: env => env.kernel().awayKeepaliveMinutes,
-    write: (env, value) => env.saveKernel({awayKeepaliveMinutes: Number(value)})},
   {key: 'shellAutoBackground', label: 'Shell to background', group: 'runtime', kind: 'number', default: 120, min: 0, max: 600, step: 30,
     description: 'Seconds a foreground Shell command may run before it moves to the background and notifies its actor when it ends; 0 never. [kernel] shell_auto_background_seconds',
     read: env => env.kernel().shellAutoBackgroundSeconds,

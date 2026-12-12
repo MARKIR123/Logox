@@ -310,7 +310,7 @@ test('cache widget: warm known, warm estimated, about to expire, kept alive, col
   assert.equal(cacheText(warm(45_000, {lifetimeMs: 3_600_000})), 'cache 90% ◐ 0:45', 'under 60 seconds');
   assert.equal(cacheText(warm(100_000, {lifetimeMs: 3_600_000})), 'cache 90% ◐ 1:40', 'the last tenth of a long lifetime');
   assert.equal(cacheText(warm(200_000, {keepAlive: {reason: 'peer', nextWarmAt: NOW + 20_000}})), 'cache ↻ 3:20');
-  assert.equal(cacheText(warm(200_000, {keepAlive: {reason: 'human', until: NOW + 41 * 60_000 - 10_000}})), 'cache ↻ keep 41m');
+  assert.equal(cacheText(warm(200_000, {keepAlive: {reason: 'answer'}})), 'cache ↻ 3:20');
   assert.equal(cacheText(warm(-1_000)), 'cache ○ cold');
   assert.equal(cacheText(warm(-1_000, {keepAlive: {reason: 'peer'}})), 'cache ○ cold', 'a kept-alive cache that is gone is cold');
   assert.equal(cacheText(withCache(undefined)), 'cache 90%', 'unknown lifetime: no countdown');
@@ -325,7 +325,7 @@ test('cache widget: shorter variants at narrow widths, never truncated, and the 
   assert.equal(cacheText(s, 5), '');
   assert.equal(cacheText(warm(-1), 12), 'cache ○ cold');
   assert.equal(cacheText(warm(-1), 11), '○ cold');
-  assert.equal(cacheText(warm(100_000, {keepAlive: {reason: 'human', until: NOW + 41 * 60_000}}), 13), '↻ keep 41m');
+  assert.equal(cacheText(warm(100_000, {keepAlive: {reason: 'answer'}}), 8), '↻ 1:40');
   for (let width = 1; width <= 24; width++) for (const item of [s, warm(24_000), warm(-1), warm(60_000, {confidence: 'estimated', lifetimeMs: 1_800_000})]) {
     assert.ok(stringWidth(cacheText(item, width)) <= width, 'fits ' + width);
     assert.ok(!cacheText(item, width).includes('…'));
@@ -352,9 +352,8 @@ test('cache widget ticks: the same status reads differently one second later', (
 
 test('cache hover detail: lifetime with confidence, countdown, keep-alive, degrading by width', () => {
   const detail = (s: StageStatus, width?: number) => widgetDetail('cache', s, undefined, width, NOW).map(segment => segment.text).join('');
-  const until = NOW + 41 * 60_000, hhmm = (at: number) => {const d = new Date(at); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');};
-  const s = warm(221_000, {keepAlive: {reason: 'human', until}});
-  const full = 'cache hit 90% · 900 cached of 1k · TTL 5m (known) · warm 3:41 · keep-alive until ' + hhmm(until);
+  const s = warm(221_000, {keepAlive: {reason: 'answer'}});
+  const full = 'cache hit 90% · 900 cached of 1k · TTL 5m (known) · warm 3:41 · keep-alive while awaiting your answer';
   assert.equal(detail(s), full);
   assert.equal(detail(s, stringWidth(full) - 1), 'cache hit 90% · 900 cached of 1k · TTL 5m (known) · warm 3:41');
   assert.equal(detail(s, 45), 'cache hit 90% · 900 cached of 1k · warm 3:41');

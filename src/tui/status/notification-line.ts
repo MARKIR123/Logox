@@ -84,7 +84,7 @@ function formatLifetime(ms: number): string {
   return Math.round(ms / 1000) + 's';
 }
 /**
- * `cache hit 87% · 182k cached of 209k · TTL 1h (known) · warm 3:41 · keep-alive until 23:40`. Variants from longest to shortest; the first that
+ * `cache hit 87% · 182k cached of 209k · TTL 1h (known) · warm 3:41 · keep-alive while peers work`. Variants from longest to shortest; the first that
  * fits `width` wins and none is clipped. Without lifetime facts only the first two groups exist.
  */
 function cacheDetail(status: StageStatus, width: number | undefined, now: number): NoteSegment[] {
@@ -102,7 +102,7 @@ function cacheDetail(status: StageStatus, width: number | undefined, now: number
     : look.kind === 'harvested' ? [dim('harvested '), value(clockTime(look.at), palette.muted)]
     : [dim(look.kind === 'warning' ? 'expires ' : 'warm '), value(estimated ? '~' + formatMinutes(remaining) : formatCountdown(remaining), look.kind === 'warning' ? palette.warning : palette.fg)];
   const keep = cache.keepAlive;
-  const keeping = keep ? [dim('keep-alive '), value(keep.reason === 'human' && keep.until !== undefined ? 'until ' + clockTime(keep.until) : 'while peers work')] : [];
+  const keeping = keep ? [dim('keep-alive '), value(keep.reason === 'answer' ? 'while awaiting your answer' : 'while peers work')] : [];
   const variants = [join([hit, cached, ttl, state, keeping]), join([hit, cached, ttl, state]), join([hit, cached, state]), join([hit, state]), join([hit])];
   return (width === undefined ? variants[0] : variants.find(variant => flatWidth(variant) <= width) ?? variants[variants.length - 1])!;
 }

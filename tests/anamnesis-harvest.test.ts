@@ -28,7 +28,6 @@ const MINUTE = 60_000;
 const who: KeepAliveWho = {sessionId: 's', ownerId: 'logox', activityId: 'a', rootActivityId: 'a'};
 const MODEL = JSON.stringify(['anthropic', 'claude-test']);
 const cheapRead = {models: {'anthropic/claude-test': {prices: {currency: 'USD', input: 3, output: 15, cache_read: 0.03, cache_write: 3.75}}}};
-const dearRead = {models: {'anthropic/claude-test': {prices: {currency: 'USD', input: 3, output: 15, cache_read: 0.3, cache_write: 3.75}}}};
 const REPLY = {role: 'assistant' as const, text: 'All done.'};
 const request = (): ModelRequest => ({system: 'rules', tools: [], messages: [{role: 'user', text: 'hello'}], cacheKey: 'k'});
 const settle = async () => {for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve));};
@@ -42,7 +41,7 @@ const withClock = (body: () => Promise<void>) => async () => {
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // Timing: when the harvest fires, on top of the cache keeper.
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-function timingRig(options: {ttlMs: number; certain?: KeepAliveReason | false; awayMinutes?: number; replayable?: boolean; lifetimeMs?: number | null; decline?: boolean; pricing?: typeof cheapRead}) {
+function timingRig(options: {ttlMs: number; certain?: KeepAliveReason | false; replayable?: boolean; lifetimeMs?: number | null; decline?: boolean; pricing?: typeof cheapRead}) {
   const pings: number[] = [], starts: number[] = [], cancelled: number[] = [];
   const profile: CacheProfile | undefined = options.replayable === false ? undefined : {ttlMs: options.ttlMs, replayable: true};
   const usage: ModelTurn['usage'] = {input: 100_000, output: 1, cacheRead: 100_000};
@@ -50,31 +49,30 @@ function timingRig(options: {ttlMs: number; certain?: KeepAliveReason | false; a
     async cacheProfile() {return profile;},
     async respond() {pings.push(Date.now()); return {message: {role: 'assistant', text: ''}, stop: 'length', usage};},
   };
-  const state = {certain: options.certain ?? 'human' as KeepAliveReason | false, away: options.awayMinutes ?? 60, finish: undefined as ((applied: boolean) => void) | undefined};
+  const state = {certain: options.certain ?? false as KeepAliveReason | false, finish: undefined as ((applied: boolean) => void) | undefined};
   const lifetimeMs = options.lifetimeMs === null ? undefined : options.lifetimeMs ?? options.ttlMs;
   const clock = new CacheClock(() => lifetimeMs === undefined ? undefined : {ms: lifetimeMs, confidence: 'known'});
   const timing = new HarvestTiming({
-    clock,
+    clock, settled: () => !state.certain,
     async start() {
       if (options.decline) return undefined;
       starts.push(Date.now());
       return {finished: new Promise<boolean>(resolve => {state.finish = resolve;}), cancel() {cancelled.push(Date.now());}} satisfies HarvestRun;
     },
   });
-  const keeper = new CacheKeeper({clock, enabled: () => true, certain: () => state.certain, awayMs: () => state.away * MINUTE, pricing: options.pricing ?? cheapRead, charge: () => {}, harvest: timing});
-  timing.attach({settled: () => state.certain === 'human'});
+  const keeper = new CacheKeeper({clock, enabled: () => true, certain: () => state.certain, pricing: options.pricing ?? cheapRead, charge: () => {}, harvest: timing});
   const arm = () => keeper.arm(who, {request: request(), provider, model: MODEL, startedAt: Date.now(), usage: {input: 100_000, output: 5, cacheRead: 100_000}, reply: REPLY});
   return {pings, starts, cancelled, state, timing, keeper, clock, arm};
 }
 
-test('no away warm-ups: the harvest fires at the cache cliff (0.9 x lifetime) and nothing is pinged', withClock(async () => {
-  const r = timingRig({ttlMs: 5 * MINUTE, awayMinutes: 0});
+test('an idle Director harvests at the cache cliff (0.9 x lifetime) and nothing is pinged', withClock(async () => {
+  const r = timingRig({ttlMs: 5 * MINUTE});
   await r.arm();
   await run(4 * MINUTE);
   assert.deepEqual(r.starts, []);
   await run(MINUTE);
-  assert.deepEqual(r.starts.map(at => at - 1_000_000), [270_000], 'at 4.5 minutes, the keeper cliff');
-  assert.deepEqual(r.pings, [], 'the slot is the harvest, not a ping');
+  assert.deepEqual(r.starts.map(at => at - 1_000_000), [270_000], 'at 4.5 minutes, the cache cliff');
+  assert.deepEqual(r.pings, [], 'idle time never triggers a ping');
   assert.deepEqual(r.timing.phase(who), {state: 'running'});
   r.state.finish!(true);
   await settle();
@@ -100,39 +98,20 @@ test('an estimated or known lifetime longer than the keeper knows: the harvest c
   assert.deepEqual(r.starts.map(at => at - 1_000_000), [27 * MINUTE]);
 }));
 
-test('with away warm-ups the last warm slot is the harvest instead of a ping', withClock(async () => {
-  const r = timingRig({ttlMs: 5 * MINUTE, awayMinutes: 60});
-  await r.arm();
-  await run(120 * MINUTE);
-  assert.equal(r.pings.length, 12, 'the plan was thirteen warm-ups; the thirteenth is the harvest');
-  assert.deepEqual(r.starts.map(at => at - 1_000_000), [13 * 270_000]);
-  assert.ok(r.starts[0]! - 1_000_000 < 60 * MINUTE, 'inside the away budget');
-  assert.equal(r.keeper.state(who), undefined, 'the keeper stopped after the harvest');
-}));
-
-test('while a companion works (peer wait) nothing is harvested and the keeper keeps pinging', withClock(async () => {
-  const r = timingRig({ttlMs: 5 * MINUTE, certain: 'peer'});
+for (const certain of ['peer', 'answer'] as const) test('a ' + certain + ' wait allows pings and prevents harvest', withClock(async () => {
+  const r = timingRig({ttlMs: 5 * MINUTE, certain});
   await r.arm();
   await run(60 * MINUTE);
   assert.ok(r.pings.length > 0);
   assert.deepEqual(r.starts, []);
-  const standalone = timingRig({ttlMs: 5 * MINUTE, replayable: false, certain: 'peer'});
+  const standalone = timingRig({ttlMs: 5 * MINUTE, replayable: false, certain});
   await standalone.arm();
   await run(10 * MINUTE);
-  assert.deepEqual(standalone.starts, [], 'the standalone timer also sees that the human is not the one awaited');
+  assert.deepEqual(standalone.starts, []);
 }));
 
-test('the keeper giving up early on cost is a cliff too: the harvest runs at that slot instead of the cache dying', withClock(async () => {
-  const r = timingRig({ttlMs: 5 * MINUTE, awayMinutes: 600, pricing: dearRead});
-  await r.arm();
-  await run(120 * MINUTE);
-  assert.equal(r.pings.length, 11, 'the cumulative cost cap ends the warm-ups');
-  assert.deepEqual(r.starts.map(at => at - 1_000_000), [12 * 270_000], 'the harvest takes the slot where the keeper would have stopped');
-  assert.equal(r.keeper.state(who), undefined);
-}));
-
-test('an unknown price stops the keeper at its first slot and the harvest runs there', withClock(async () => {
-  const r = timingRig({ttlMs: 5 * MINUTE, awayMinutes: 60, pricing: {models: {}} as never});
+test('an unknown price disables warming but still allows an idle harvest', withClock(async () => {
+  const r = timingRig({ttlMs: 5 * MINUTE, pricing: {models: {}} as never});
   await r.arm();
   await run(10 * MINUTE);
   assert.deepEqual(r.pings, []);
@@ -143,11 +122,11 @@ test('an unknown price stops the keeper at its first slot and the harvest runs t
   assert.deepEqual(peer.starts, [], 'a peer wait never harvests');
 }));
 
-test('a harvest that declines leaves the keeper to ping as before', withClock(async () => {
-  const r = timingRig({ttlMs: 5 * MINUTE, awayMinutes: 60, decline: true});
+test('a declined idle harvest never triggers a ping', withClock(async () => {
+  const r = timingRig({ttlMs: 5 * MINUTE, decline: true});
   await r.arm();
   await run(120 * MINUTE);
-  assert.equal(r.pings.length, 13);
+  assert.equal(r.pings.length, 0);
   assert.deepEqual(r.starts, []);
 }));
 
@@ -187,9 +166,9 @@ test('a real request of the Director cancels a scheduled harvest, a running one 
   assert.equal(finished.timing.phase(who), undefined, '"harvested" lasts until the next real request');
 }));
 
-test('a manual fork moves both the harvest timer and the keeper slot, and extends the manual fork window', withClock(async () => {
+test('a manual fork moves the harvest timer, and extends the manual fork window', withClock(async () => {
   for (const replayable of [false, true]) {
-    const r = timingRig({ttlMs: 5 * MINUTE, replayable, awayMinutes: 0});
+    const r = timingRig({ttlMs: 5 * MINUTE, replayable});
     await r.arm();
     await run(2 * MINUTE);
     const start = Date.now();
@@ -736,7 +715,7 @@ for (const minutes of [70, 115]) test('a Director returning at minute ' + minute
     for (const text of ROUNDS.slice(0, 4)) await speak(app, text);
     assert.equal(app.status('logox').cache?.lifetimeMs, 60 * MINUTE);
     mock.timers.tick(54 * MINUTE); await sleepers();
-    await waitFor(() => app.status('logox').cache, cache => cache?.harvest?.state === 'done', {label: 'the last slot harvest'});
+    await waitFor(() => app.status('logox').cache, cache => cache?.harvest?.state === 'done', {label: 'the Director harvest timer'});
     assert.equal(app.status('logox').cache?.startedAt, origin + 54 * MINUTE);
     assert.equal(harvests(f.seen).length, 1);
     mock.timers.tick((minutes - 54) * MINUTE);
@@ -843,11 +822,10 @@ function companionRig(options: {replayable?: boolean} = {}) {
   };
   const clock = new CacheClock(() => ({ms: 5 * MINUTE, confidence: 'known'}));
   const timing = new HarvestTiming({
-    clock,
+    clock, settled: () => !state.certain && !state.open,
     async start() {starts.push(Date.now()); return {finished: new Promise<boolean>(() => {}), cancel() {cancelled.push(Date.now());}} satisfies HarvestRun;},
   });
-  const keeper = new CacheKeeper({clock, enabled: () => true, certain: () => state.certain, awayMs: () => 60 * MINUTE, pricing: cheapRead, charge: () => {}, harvest: timing});
-  timing.attach({settled: () => !state.certain && !state.open});
+  const keeper = new CacheKeeper({clock, enabled: () => true, certain: () => state.certain, pricing: cheapRead, charge: () => {}, harvest: timing});
   const arm = () => keeper.arm(techneWho, {request: request(), provider, model: MODEL, startedAt: Date.now(), usage: {input: 100_000, output: 5, cacheRead: 100_000}, reply: REPLY});
   return {starts, cancelled, pings, state, timing, keeper, arm};
 }
@@ -861,7 +839,7 @@ test('a settled companion is harvested at its own cliff, with the keeper able to
     assert.deepEqual(r.starts, []);
     await run(MINUTE);
     assert.deepEqual(r.starts.map(at => at - origin), [270_000], 'once, at 0.9 x lifetime (replayable ' + replayable + ')');
-    assert.deepEqual(r.pings, [], 'a companion is never warmed for the human');
+    assert.deepEqual(r.pings, [], 'an idle companion is never warmed');
     r.keeper.wake(techneWho);
   }
 }));

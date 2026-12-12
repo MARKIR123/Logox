@@ -282,7 +282,7 @@ test('a peer ping keeps the Director warm until restart, then the ledger is the 
   const who = {sessionId: SESSION, ownerId: 'logox', activityId: 'l5'};
   mock.timers.enable({apis: ['setTimeout', 'Date'], now: stamp});
   const manager = new ContextManager(options(f.journal, {cacheLifetime: () => ({ms: LONG_CACHE_MS, confidence: 'known'})}));
-  const keeper = new CacheKeeper({clock: manager.cacheClock, enabled: () => true, certain: () => 'peer', awayMs: () => 0, charge: () => {},
+  const keeper = new CacheKeeper({clock: manager.cacheClock, enabled: () => true, certain: () => 'peer', charge: () => {},
     pricing: {models: {'test/fixture': {prices: {currency: 'USD', input: 3, output: 15, cache_read: 0.3, cache_write: 3.75}}}}});
   try {
     for (const id of ['l1', 'l2', 'l3', 'l4']) await round(f.journal, who.ownerId, id, 'completed', 400, stamp);

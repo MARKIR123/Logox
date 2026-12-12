@@ -143,16 +143,28 @@ export const certainToWake = (work: ReturnType<typeof openWork>): boolean =>
 /** Whether the Director has dispatched companion work that is not done (queued, running, waiting or paused); a held report is not counted here. */
 export const hasDispatchedWork = (snapshot: RuntimeSnapshot): boolean =>
   snapshot.activities.some(activity => !isDirector(activity.ownerId) && activity.inputKind === 'director' && isUnfinished(activity.status));
-/**
- * Whether the Director will be woken without the human, or is waiting for the human, once its own activity `who` has ended. `peer`: the wake is certain
- * (`certainToWake`). `human`: its own turn has ended, no companion work is queued or running and nothing else is due to reach it. Otherwise false.
- */
-export function directorAwait(snapshot: RuntimeSnapshot, deliveries: readonly Delivery[], who: {activityId: string; rootActivityId?: string | undefined}): 'peer' | 'human' | false {
-  const root = who.rootActivityId ?? who.activityId, work = openWork(snapshot, root, deliveries);
-  if (certainToWake(work)) return 'peer';
-  const own = snapshot.activities.find(item => item.activityId === who.activityId);
-  return !(own && (isRunnable(own.status) || own.status === 'paused')) && !work.activities.some(item => item.status !== 'waiting_input') &&
-    !deliveries.some(item => isDirector(item.ownerId) && item.status === 'pending' && !item.deferredUntilHuman && !item.passive && item.rootActivityId === root) ? 'human' : false;
+type CacheOwner = {sessionId: string; ownerId: string; activityId: string; rootActivityId?: string | undefined};
+type CacheAsks = Pick<AskBoard, 'isParked' | 'awaited'>;
+
+/** The next request resumes unfinished work. A pending question or permission belongs to one specific run. */
+export function cacheWait(snapshot: RuntimeSnapshot, deliveries: readonly Delivery[], who: CacheOwner, asks: CacheAsks): 'peer' | 'answer' | false {
+  const matches = (item: {sessionId: string; ownerId: string; activityId: string}) =>
+    item.sessionId === who.sessionId && item.ownerId === who.ownerId && item.activityId === who.activityId;
+  if (snapshot.interactions.some(item => matches(item) && item.status === 'pending' && (item.kind === 'question' || item.kind === 'permission')) &&
+    snapshot.activities.some(item => matches(item) && isWorking(item.status))) return 'answer';
+  if (isDirector(who.ownerId)) return certainToWake(openWork(snapshot, who.rootActivityId ?? who.activityId, deliveries)) ? 'peer' : false;
+  return asks.isParked(who.sessionId, who.ownerId) && asks.awaited(who.activityId).some(ask => !ask.ended &&
+    snapshot.activities.some(item => item.sessionId === who.sessionId && item.ownerId === ask.to && isRunnable(item.status))) ? 'peer' : false;
+}
+
+/** A companion may settle independently. The Director also waits for the root's work and incoming reports. */
+export function settledForHarvest(snapshot: RuntimeSnapshot, deliveries: readonly Delivery[], who: CacheOwner, asks: CacheAsks): boolean {
+  if (holdsUnfinished(snapshot, who.sessionId, who.ownerId) || asks.isParked(who.sessionId, who.ownerId) ||
+    snapshot.interactions.some(item => item.sessionId === who.sessionId && item.ownerId === who.ownerId && item.status === 'pending')) return false;
+  if (!isDirector(who.ownerId)) return true;
+  const root = who.rootActivityId ?? who.activityId;
+  return !hasOpenWork(openWork(snapshot, root, deliveries)) &&
+    !deliveries.some(item => isDirector(item.ownerId) && item.status === 'pending' && !item.passive && item.rootActivityId === root);
 }
 /** Whether a companion holds an activity that is not done (an Anamnesis card does not count). */
 export const holdsUnfinished = (snapshot: RuntimeSnapshot, sessionId: string, ownerId: string): boolean =>

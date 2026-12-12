@@ -4,7 +4,6 @@
  * baseline and updates, and task-state slots (restriction, pending handoff and the one-off ensemble record). It owns the environment
  * state (what the model was last told about its surroundings); it reads, never writes, the preferred name.
  */
-import {isRunnable} from '../runtime/activity-status.js';
 import {join} from 'node:path';
 import type {ActorCatalog} from '../actors/catalog.js';
 import type {ActorServices} from '../actors/services.js';
@@ -20,12 +19,12 @@ import type {ContextManager} from '../context/manager.js';
 import type {ProjectExtensions} from '../extensions/runtime.js';
 import {mcpRegistrations} from '../extensions/runtime.js';
 import {agentRequestBase, type AgentAssembly, type createAgent} from '../kernel/agent.js';
-import {CacheKeeper, type KeepAliveReason, type KeepAliveWho} from '../kernel/cache-keepalive.js';
+import {CacheKeeper} from '../kernel/cache-keepalive.js';
 import type {HarvestTiming} from '../kernel/harvest-timing.js';
 import {getActorScratchpadDir, ensureActorScratchpadDir} from '../kernel/scratchpad.js';
 import type {AutomaContextPolicy} from '../kernel/tool-pacing.js';
 import type {PermissionEngine} from '../permissions/engine.js';
-import {directorAwait, holdsUnfinished} from '../actors/facts.js';
+import {cacheWait} from '../actors/facts.js';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import type {ModelPool} from '../providers/model-pool.js';
 import type {ProviderRegistry} from '../providers/registry.js';
@@ -55,7 +54,7 @@ export interface RequestAssemblyDeps {
   plans: PlanBoard;
   /** Resolves once the preferred name has loaded. */
   profileReady: Promise<void>;
-  /** The Director's harvest timing (`anamnesis.lifecycle.harvest`): the keeper offers it the last slot of a human wait. */
+  /** A completed request starts an independent harvest timer for its owner. */
   harvest: HarvestTiming;
   /** The Director's open task reports by activity id, written by the ensemble hooks and drained here. */
   directorReports: ReadonlyMap<string, string>;
@@ -173,21 +172,10 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   actorServices.setBriefCheck((input, context) => tools.runBriefCheck(input, context));
   // Finished workers end with their dispatcher's task: any store change may be that task settling, and the sweep is cheap while none waits.
   store.subscribe(() => {void tools.sweepWorkers();});
-  // Replays an idle actor's last request just before its cache expires: while a wake-up by another actor is certain ('peer'), and for the Director
-  // awaiting the human within the away budget ('human'). Companions never warm for the human.
-  const certain = (who: KeepAliveWho): KeepAliveReason | false => {
-    const snapshot = store.getSnapshot();
-    if (isDirector(who.ownerId)) {
-      return directorAwait(snapshot, deliveries.snapshot(), who);
-    }
-    const asks = asksFor(store);
-    return asks.isParked(who.sessionId, who.ownerId) && asks.awaited(who.activityId).some(ask => !ask.ended &&
-      (isDirector(ask.to) || snapshot.activities.some(item => item.sessionId === who.sessionId && item.ownerId === ask.to && isRunnable(item.status)))) ? 'peer' : false;
-  };
-  // The Director's harvest takes the keeper's last slot of a human wait (or its own timer when nothing is warmed).
   const keepAlive = new CacheKeeper({
     clock: contexts.cacheClock,
-    enabled: () => config.kernel.cache_keepalive, pricing: config, awayMs: () => config.kernel.away_keepalive_minutes * 60_000, certain, harvest,
+    enabled: () => config.kernel.cache_keepalive, pricing: config, harvest,
+    certain: who => cacheWait(store.getSnapshot(), deliveries.snapshot(), who, asksFor(store)),
     countRequest: who => contexts.meter(who).recordRequest('keepalive'),
     charge: (who, amount, model) => {void configureMeter(who.ownerId).then(() => contexts.meter(who).chargeUsage(amount, model, 'keepalive'));},
   });
@@ -237,12 +225,6 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     }
     return {...base, contextUpdates, ...(restriction ? {refuseTools: TOOLS_RESTRICTED_RESULT} : {}), ...(role.cacheRetention ? {cacheRetention: role.cacheRetention} : {})};
   };
-  // Settled for a harvest: the Director awaits the human with nothing else open; a companion has no open activity and no wake-up certain (a peer wait is never harvested).
-  const settled = (who: KeepAliveWho): boolean => {
-    if (isDirector(who.ownerId)) return certain(who) === 'human';
-    return !certain(who) && !holdsUnfinished(store.getSnapshot(), who.sessionId, who.ownerId);
-  };
-  harvest.attach({settled});
   return {requestBase, keepAlive, automaContextPolicy, automaJournal};
 }
 
