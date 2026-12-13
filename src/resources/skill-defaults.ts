@@ -9,6 +9,7 @@ export const previousBrowserSkills: Readonly<Record<string, readonly string[]>> 
     '6cf28986a7b9566ec509d60cc2c6967b5284dc0644a979aa23d7239d12d96c56',
     '9b7165c1c8fe7761e01d3cb0ceccd6c8f3a87821a39651e3e6244da76495f81f',
     '7465893e371c773ca68a2230ddd3952fd3fa0a66ea0bcc7764d50fbb7741738a',
+    'bb6ce3a136403a99bde0d82423ed3a2152121dcfc6904f49f3ba1ec51031dc40',
     // Seeded on 2026-10-29 by a development build whose text was never committed.
     'c57493112f893b3d6b2efc2d8e38d820a11914d5dee8094b50efcf7dd42ef745',
   ],

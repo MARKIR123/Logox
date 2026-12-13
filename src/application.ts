@@ -14,7 +14,6 @@ import {formatOutageNotice, formatRetryNotice} from './runtime/retry-notice.js';
 import type {ResourceOptions} from './resources/manager.js';
 import type {ExtensionApproval} from './extensions/mcp.js';
 import {ProjectExtensions, observeTasks, observeExtra} from './extensions/runtime.js';
-import {BROWSER_CHECK} from './extensions/browser-check.js';
 import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
 import {CommandSurfaces} from './commands/surfaces.js';
@@ -379,7 +378,7 @@ export async function createSessionApplication(options: SessionApplicationOption
 
     resources, extraTools, extraApprovalHandled: extraTools.map(tool => tool.name),
     executeExtra: observeExtra(extensions.hooks, async (call, context) => {
-      if (call.name === 'mcp' || call.name === BROWSER_CHECK) return extensions.mcp.execute(call, context, run => tools.withWorkspaceAudit(context, run));
+      if (call.name === 'mcp') return extensions.mcp.execute(call, context, run => tools.withWorkspaceAudit(context, run));
       return actorServices.execute(call, context);
     }),
   })), {

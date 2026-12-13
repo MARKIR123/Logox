@@ -6,7 +6,6 @@ import {WRITE_EDIT_RUN_RESULT} from '../tools/ShellTool/prompt.js';
 import {LOOP_REPORT_NOTE, repeatedCallNote, repeatedCallWarning, REPEATED_FAILURE_NOTE} from '../prompts/runtime/recovery.js';
 import {readPathKey} from '../context/supersession.js';
 import {canonicalJson} from './execution-recovery.js';
-import {BROWSER_CHECK} from '../extensions/browser-check.js';
 
 export const LOOP_STREAK = 3;
 const LOOP_WARNING = 5, LOOP_REPORT = 8, LOOP_STOP = 12;
@@ -15,7 +14,7 @@ export const READ_MEMORY_LIMIT = 64;
 /**
  * Tools whose identical repetition is legitimate and never counts as a loop: polling a background job, a teammate or the roster, and
  * the coordination and protocol tools. External MCP tools (`mcp`, `mcp__<server>__<tool>`) are exempt as well: a page or service
- * they observe changes outside the model's view (see `exempt()`), and so is `BrowserCheck`, re-run unchanged after each edit.
+ * they observe changes outside the model's view (see `exempt()`).
  */
 export const LOOP_EXEMPT_TOOLS: ReadonlySet<string> = new Set(['ShellJob', 'ReadActor', 'ListActors', 'SendMessage', 'AskUserQuestion', 'LoadTools']);
 const WRITE_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write']);
@@ -26,7 +25,7 @@ function wroteFile(tool: string, result: {readonly text: string; readonly isErro
 
 function exempt(call: ToolCall): boolean {
   const canonical = canonicalToolName(call.name);
-  return canonical ? LOOP_EXEMPT_TOOLS.has(canonical) : call.name.toLowerCase() === 'mcp' || call.name.toLowerCase().startsWith('mcp__') || call.name === BROWSER_CHECK;
+  return canonical ? LOOP_EXEMPT_TOOLS.has(canonical) : call.name.toLowerCase() === 'mcp' || call.name.toLowerCase().startsWith('mcp__');
 }
 
 /**

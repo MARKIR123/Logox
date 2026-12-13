@@ -55,7 +55,6 @@
 4. 取消、超时、坏消息或关闭都会解除等待并清理进程，再次调用时按状态重连。
 
 - 默认注册随依赖安装的本地 Playwright MCP，可以关闭，或用同名配置覆盖；页面操作和截图共享同一个浏览器会话。配置和[离线准备](../USAGE.md#浏览器验证与离线运行)见使用指南。
-- 有 Playwright 时另有内置工具 `BrowserCheck`：一次调用重新打开页面，按顺序检查最多 6 个状态（视口、动画时刻、配色方案），每个状态先定位动画时间、运行测量函数再截图，并收集控制台错误。默认只返回一张带编号标签的拼图，各状态原图存在角色草稿区。动画时间优先用调用方给的 `seek` 页面函数，其次是页面的 `window.__seek`，再次是暂停并设定 CSS / Web Animations 和 SVG SMIL；只靠 requestAnimationFrame 驱动、又没给 `seek` 的页面报告 `seek none (time unverified)`。它在同一浏览器里以固定脚本运行，权限按 `mcp:playwright:browser_check` 判断。设计原因：v31 里 Techne 的 219 次浏览器调用几乎都是一轮一个，文字指导改不了这个习惯，工具的参数形状能。
 - 图片块保留为模型工具消息里的图片；缺少图片数据或类型不支持会返回错误。单条响应上限 16 MiB。
 - MCP 目录里的元数据不是可信指令。
 - Shell 和 MCP 获准后的操作有真实副作用，`/undo` 只恢复文件工具的改动。
@@ -77,7 +76,6 @@ Hooks 把明确事件的 JSON 写入配置命令的 stdin，也可以发现用�
 - [skill-defaults.ts](../../src/resources/skill-defaults.ts)、[builtin-skills](../../src/resources/builtin-skills/agent.md)：内置技能的分发与旧默认内容刷新。
 - [mcp.ts](../../src/extensions/mcp.ts)、[mcp-client.ts](../../src/extensions/mcp-client.ts)：目录、schema、调用和进程连接。
 - [playwright.ts](../../src/extensions/playwright.ts)：内置浏览器服务的注册。
-- [browser-check.ts](../../src/extensions/browser-check.ts)：`BrowserCheck` 的参数、固定脚本和结果整理。
 - [hooks.ts](../../src/extensions/hooks.ts)：事件发现、运行与诊断。
 - [runtime.ts](../../src/extensions/runtime.ts)：项目级扩展的生命周期。
 
