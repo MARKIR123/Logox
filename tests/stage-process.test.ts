@@ -151,6 +151,11 @@ test('the Director header never names the status line; only a folded card shows 
   assert.ok(!lines.some(line => /^⊞ Techne .*(Tracing the pedal phase|Shell\(sleep 9\))/.test(line)), 'the open card title row repeats nothing');
   const folded = f.rows(100, {b: false}).map(text);
   assert.ok(folded.some(line => /Rig · Tracing the pedal phase · Shell\(sleep 9\)/.test(line)), 'a folded card shows the subtitle: ' + folded.join('|'));
+  const header = f.rows(100, {b: false}).find(row => row.segments?.some(s => s.selectionKey?.endsWith(':live')))!;
+  const liveCell = header.segments!.find(s => s.selectionKey?.endsWith(':live'))!;
+  assert.equal(liveCell.text, 'Shell(sleep 9)', 'the running part is its own segment, drawn like the in-card tool row');
+  assert.ok(!liveCell.italic && header.animation?.live, 'a running tool shimmers without italic (only the thinking state is italic)');
+  assert.ok(!f.rows().some(row => row.segments?.some(s => s.selectionKey?.endsWith(':live'))), 'an open card has no live part');
   assert.ok(lines.some(line => /Logox .*Waiting on Techne/.test(line)));
   const g = fixture();
   g.stage('Verifying the build');

@@ -67,7 +67,7 @@ test('a running actor does not split the Director tool run; only its card does',
   assert.equal(rows.filter(row => /[A-Z][\w' -]* 2 patterns/.test(row)).length, 1, 'calls before the card stay one group');
   assert.equal(rows.filter(row => /[A-Z][\w' -]* 3 patterns/.test(row)).length, 1, 'calls after the card fold across the actor messages');
   assert.ok(!rows.some(row => /▮ Glob/.test(row)), rows.join('\n'));
-  const card = rows.findIndex(row => /Techne · Rig/.test(row));
+  const card = rows.findIndex(row => !/^Logox/.test(row) && /Techne · Rig/.test(row));
   assert.ok(card > rows.findIndex(row => / 2 patterns/.test(row)) && card < rows.findIndex(row => / 3 patterns/.test(row)), 'the card sits between the two groups');
 });
 

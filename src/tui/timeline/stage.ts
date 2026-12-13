@@ -1,5 +1,5 @@
 import {expanderId, faultFoldId, healedNoticeFoldId, imageFoldId, interactionOptionId, isCopyTargetFor, isJobFoldFor, jobFoldId,
-  noticeFoldId, outageGroupFoldId, replyFoldId, resultId, stageLineId, synopsisFoldId, taskDetailFoldId, turnHeaderId} from './fold-id.js';
+  noticeFoldId, outageGroupFoldId, replyFoldId, resultId, stageLineId, synopsisFoldId, turnHeaderId} from './fold-id.js';
 import {isFinished, isOpen, isQueuedOrPaused, isUnfinished, isUnsuccessful, isWorking} from '../../runtime/activity-status.js';
 import {performance} from 'node:perf_hooks';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
@@ -64,9 +64,6 @@ const statuses: Record<string, string> = {
   failed: 'Failed', cancelled: 'Stopped', paused: 'Paused',
 };
 type ActorActivity = RuntimeSnapshot['activities'][number];
-const actorGroupKey = (activity: ActorActivity): string => activity.batchId ? JSON.stringify([activity.batchId, activity.ownerId]) : activity.activityId;
-const currentActorTask = (tasks: readonly ActorActivity[]): ActorActivity => tasks.find(activity => isWorking(activity.status)) ??
-  tasks.find(activity => activity.status === 'queued') ?? tasks.find(activity => activity.status === 'paused') ?? tasks.at(-1)!;
 function isTimelineError(message: Message): boolean {
   return message.role === 'system' && !message.activityId && message.systemPresentation === 'timeline' &&
     (message.systemEventKind === 'command_error' || message.systemEventKind === 'model_error');
@@ -200,7 +197,6 @@ interface StageProjection {
   readonly candidates: readonly Message[];
   readonly staged: ReadonlyMap<string, readonly Message[]>;
   readonly activities: ReadonlyMap<string, ActorActivity>;
-  readonly actorGroups: ReadonlyMap<string, readonly ActorActivity[]>;
   readonly actorsByRoot: ReadonlyMap<string, readonly ActorActivity[]>;
   readonly tags: ReadonlyMap<string, string>;
   readonly anamnesisNotes: readonly ActorActivity[];
@@ -362,7 +358,6 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   // Empty assistant messages are never drawn; a message that is only the model's `⏵` line is (as a step heading).
   const messages = candidates.filter(message => !(message.role === 'assistant' && !message.kind && !message.text.trim()));
   const activities = sessionActivities;
-  const actorGroups = new Map<string, ActorActivity[]>();
   const actorsByRoot = new Map<string, ActorActivity[]>();
   const anamnesisNotes: ActorActivity[] = [];
   // A companion's harvest is never a block of the Director timeline: it hangs under the card of the activity it harvested (`harvestCorners`) and is a block of that companion's own window.
@@ -373,8 +368,6 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   }
   if (isDirector(view)) for (const activity of activities.values()) {
     if (activity.kind !== 'actor') continue;
-    const key = actorGroupKey(activity), group = actorGroups.get(key);
-    if (group) group.push(activity); else actorGroups.set(key, [activity]);
     if (activity.rootActivityId) {
       const rootList = actorsByRoot.get(activity.rootActivityId);
       if (rootList) rootList.push(activity); else actorsByRoot.set(activity.rootActivityId, [activity]);
@@ -437,9 +430,8 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     for (const message of candidates) {
       const activity = message.activityId ? activities.get(message.activityId) : undefined;
       if (activity?.kind !== 'actor' || !isDirector(view)) { run.push(message); continue; }
-      const key = actorGroupKey(activity);
-      if (drawnCards.has(key)) continue;
-      drawnCards.add(key);
+      if (drawnCards.has(activity.activityId)) continue;
+      drawnCards.add(activity.activityId);
       flushRun(true);
     }
     flushRun(false);
@@ -553,7 +545,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       }
     }
   }
-  return {messages, candidates, staged, activities, actorGroups, actorsByRoot, tags, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
+  return {messages, candidates, staged, activities, actorsByRoot, tags, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -672,10 +664,7 @@ function liveScript(message: Message): boolean {
 }
 
 export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Readonly<Record<string, boolean>>): boolean {
-  const anchor = snapshot.interactions.some(request => request.status === 'pending')
-    ? snapshot.activities.find(activity => activity.activityId === id && activity.kind === 'actor' && activity.batchId) : undefined;
-  const primaryId = anchor ? currentActorTask(snapshot.activities.filter(activity => activity.sessionId === anchor.sessionId &&
-    activity.batchId === anchor.batchId && activity.ownerId === anchor.ownerId)).activityId : id;
+  const primaryId = id;
   // A pending approval and the actor card containing it stay unfolded so they are impossible to miss and clicking them never folds the card.
   if (snapshot.interactions.some(request => request.status === 'pending' && request.kind === 'permission' && (request.activityId === primaryId || request.activityId === id || request.requestId === id))) {
     return true;
@@ -710,7 +699,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const builder = createBuilder(width, hovered, roles, viewColor);
   const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
-  const {messages, staged, activities, actorGroups, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
+  const {messages, staged, activities, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
   const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(messages) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
   const thinkingDisplay = ui.thinkingDisplay;
@@ -1115,7 +1104,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (temporary) return {label: temporary.label};
     if (!thinkingNow && !tool && waiting.length) {
       const names = [...new Set(waiting.map(item => roles[item.ownerId]?.name ?? item.ownerId))];
-      return {label: 'Waiting on ' + (names.length > 2 ? names.slice(0, 2).join(', ') + ` +${names.length - 2}` : names.join(', '))};
+      // One task open: name it too, so two tasks of one actor never read alike (`Waiting on Techne · Rebuild the page`).
+      const only = waiting.length === 1 ? waiting[0]!.taskTitle ?? undefined : undefined;
+      return {label: 'Waiting on ' + (names.length > 2 ? names.slice(0, 2).join(', ') + ` +${names.length - 2}` : names.join(', ')) + (only ? ' · ' + only : '')};
     }
     return undefined;
   };
@@ -1534,7 +1525,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (!humanLike && !systemLike && !message.notice) {
       const current = ensureRound(who, message);
       if (actor && activity && isDirector(view)) {
-        for (const task of actorGroups.get(actorGroupKey(activity)) ?? [activity]) current.actors.set(task.activityId, task);
+        current.actors.set(activity.activityId, activity);
       }
       else {
         current.messages.push(message);
@@ -1575,28 +1566,16 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       continue;
     }
     if (isDirector(view) && actor && activity) {
-      const tasks = actorGroups.get(actorGroupKey(activity)) ?? [activity];
-      const anchor = tasks[0]!.activityId;
+      // One card per dispatch, in the order they were made: two tasks of one actor in one batch are two cards.
+      const primary = activity, anchor = activity.activityId;
       if (seen.has(anchor)) continue;
-      for (const task of tasks) seen.add(task.activityId);
-      const primary = currentActorTask(tasks);
+      seen.add(anchor);
       const cardRawIdx = builder.rows.length;
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
-      for (const task of tasks) touchRoundActivity(roundTarget, task);
+      touchRoundActivity(roundTarget, primary);
       stage.speak(DIRECTOR_ID, anchor, () => {
         const isOpenCard = open(anchor);
-        const otherTasks = tasks.filter(task => task !== primary).map(task => {
-          const detail = actorDetails(task, false);
-          const waiting = isQueuedOrPaused(task.status);
-          const owners = [...new Set(task.after?.flatMap(id => {
-            const prerequisite = activities.get(id);
-            return prerequisite && isUnfinished(prerequisite.status)
-              ? [roles[prerequisite.ownerId]?.name ?? prerequisite.ownerId] : [];
-          }) ?? [])];
-          const title = detail.title;
-          return {detail: {...detail, status: statuses[task.status] ?? detail.status}, label: waiting ? `Next: ${title}${owners.length ? ` (after ${owners.join(', ')})` : ''}` : title};
-        });
-        const harvested = tasks.flatMap(task => harvestCorners.get(task.activityId) ?? [])
+        const harvested = [...harvestCorners.get(anchor) ?? []]
           .sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity));
         const corners = harvested.map(note => {
           const prefix = (roles[note.harvest!.ownerId]?.name ?? note.harvest!.ownerId) + ': ';
@@ -1605,28 +1584,26 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const primaryDetail = {...actorDetails(primary, isOpenCard), ...(corners.length ? {anamnesis: corners} : {})};
         const cornerSig = corners.map(note => note.id + (open(faultFoldId(note.id)) ? 'o' : '') + (open(expanderId(faultFoldId(note.id))) ? 'm' : '') +
           (hovered === faultFoldId(note.id) || hovered === expanderId(faultFoldId(note.id)) ? 'h' : '')).join(',');
-        const anyOtherOpen = otherTasks.some(item => open(taskDetailFoldId(item.detail.activity.activityId)));
-        const anyHoveredInside = hovered !== null && (hovered === anchor || otherTasks.some(item => hovered === taskDetailFoldId(item.detail.activity.activityId)));
-        if (!isOpenCard && !anyOtherOpen && !requests.has(primary.activityId)) {
+        const anyHoveredInside = hovered === anchor;
+        if (!isOpenCard && !requests.has(primary.activityId)) {
           const role = roles[primary.ownerId];
           const stop = primaryDetail.stop;
           const resultFold = faultFoldId(resultId(primary.activityId));
-          const otherSig = otherTasks.map(item => `${item.detail.activity.activityId}:${item.label}:${item.detail.status}`).join('|');
           const live = primaryDetail.live;
-          const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${otherSig}|${primaryDetail.tag ?? ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(expanderId(resultFold)) ? 'm' : '') + (hovered === resultFold || hovered === expanderId(resultFold) ? 'h' : '') : ''}`;
+          const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${primaryDetail.tag ?? ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(expanderId(resultFold)) ? 'm' : '') + (hovered === resultFold || hovered === expanderId(resultFold) ? 'h' : '') : ''}`;
           let layouts = actorCardLayouts.get(primary);
           if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
           let rows = layouts.get(key);
           if (!rows) {
             const chunk = createBuilder(width, hovered, roles, viewColor);
-            getToolUI('Actor').renderActivity?.({...primaryDetail, builder: chunk, cardId: anchor, otherTasks: otherTasks.map(item => ({...item, detail: {...item.detail, builder: chunk}}))});
+            getToolUI('Actor').renderActivity?.({...primaryDetail, builder: chunk});
             rows = chunk.rows;
             if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
             layouts.set(key, rows);
           }
           for (const row of rows) builder.rows.push(row);
         } else {
-          getToolUI('Actor').renderActivity?.({...primaryDetail, cardId: anchor, otherTasks});
+          getToolUI('Actor').renderActivity?.(primaryDetail);
         }
       }, 'card');
       continue;

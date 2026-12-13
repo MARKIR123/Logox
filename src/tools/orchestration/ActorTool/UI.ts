@@ -1,4 +1,4 @@
-import {expanderId, faultFoldId, noticeFoldId, resultId, taskDetailFoldId} from '../../../tui/timeline/fold-id.js';
+import {expanderId, faultFoldId, noticeFoldId, resultId} from '../../../tui/timeline/fold-id.js';
 import {isUnfinished, isUnsuccessful} from '../../../runtime/activity-status.js';
 import {isDirector} from '../../../runtime/director-id.js';
 import {isWakeBatch} from '../../../runtime/envelope.js';
@@ -47,8 +47,6 @@ export interface ActorActivityContext {
   /** Finished harvests of this actor's work (oldest first) that hang under the card as `⎿ Anamnesis · <kind> · <result>` corners; `stage` is the one-row result, `detail` the full text. */
   anamnesis?: readonly {readonly id: string; readonly kind: string; readonly stage: string; readonly detail: string}[] | undefined;
   stop: {disabled: boolean; focused: boolean; hovered: boolean};
-  cardId?: string;
-  otherTasks?: readonly {detail: ActorActivityContext; label: string}[];
   tag?: string | undefined;
   /** Folds all thinking of the card into one row at the start of the actor's contribution. */
   renderThinking?: ((messages: readonly Message[], frame: ToolFrame, activityId: string, ownerId: string) => void) | undefined;
@@ -61,8 +59,8 @@ export function renderActivity(context: ActorActivityContext): void {
   const {builder, activity, roles} = context;
   const color = builder.surfaceColor;
   const roleColor = ownerColor(activity.ownerId, roles);
-  appendActorCard(builder, {id: context.cardId ?? activity.activityId, ...(context.cardId && context.cardId !== activity.activityId ? {activityId: activity.activityId} : {}), owner: activity.ownerId, roles,
-    task: context.title, ...(context.tag ? {tag: context.tag} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart}} : {}), status: context.status, active: context.active, open: context.open,
+  appendActorCard(builder, {id: activity.activityId, owner: activity.ownerId, roles,
+    task: context.title, ...(context.tag ? {tag: context.tag} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart, thinking: context.live.thinking}} : {}), status: context.status, active: context.active, open: context.open,
     ...(isUnfinished(activity.status) ? {stop: context.stop} : {}),
     renderBody(inlineFrame, _color, _action, outer) {
       renderDetails(context, inlineFrame, color, roleColor, outer);
@@ -83,10 +81,7 @@ export function renderActivity(context: ActorActivityContext): void {
           expanded: context.isOpen?.(faultFoldId(note.id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(note.id))) ?? false, frame: headFrame, hoverColor: roleColor});
       }
     },
-    ...openResult(),
-    renderQueue(inlineFrame) {
-      pushTaskCards(context.otherTasks, inlineFrame);
-    }});
+    ...openResult()});
   /** An open ended card shows its result in the header (`Done · 97 tool uses · 16m56s`, `Failed` in the error colour); a failed reason closes the card under its body, still expandable. */
   function openResult(): Pick<Parameters<typeof appendActorCard>[1], 'result'> {
     const parts = resultParts(context);
@@ -95,14 +90,6 @@ export function renderActivity(context: ActorActivityContext): void {
     const id = resultId(activity.activityId);
     return {result: {text: 'Failed', error: true, corner: headFrame => pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)},
       expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor, railEnd: quietRail(roleColor)})}};
-  }
-  function pushTaskCards(tasks: ActorActivityContext['otherTasks'], inlineFrame: ToolFrame): void {
-    for (const {detail, label} of tasks ?? []) {
-      const id = taskDetailFoldId(detail.activity.activityId);
-      builder.pushOrdinaryCard({id, kind: 'Task', title: label, status: detail.status, bodyLines: [], expandable: true,
-        railColor: color, parentFrame: inlineFrame, open: context.isOpen?.(id) ?? false,
-        renderBody(inner) {renderDetails(detail, inner, color, roleColor);}});
-    }
   }
 }
 

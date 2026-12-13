@@ -5,14 +5,14 @@ import {Steps} from '../src/runtime/steps.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {decorateRow} from '../src/tui/timeline/row-presentation.js';
-import {actionAt, hoveredCardAt} from '../src/tui/timeline/scene.js';
+import {actionAt} from '../src/tui/timeline/scene.js';
 import {expandedTint} from '../src/tui/appearance/colors.js';
 import {cast} from '../src/actors/ensemble.js';
 import {contentPoint, selectionRange} from '../src/tui/timeline/selection.js';
 import {extractSelection} from '../src/tui/timeline/viewport.js';
 import type {ActorContext} from '../src/actors/ensemble.js';
 
-test('one actor card per batch follows the running task and exposes independent queued and completed task details', () => {
+test('one card per dispatch, in dispatch order: two tasks of one actor in one batch are two cards, each with its own assignment and status', () => {
   const store = new RuntimeStore();
   const task = (activityId: string, ownerId: string, taskTitle: string, status: 'running' | 'queued', after: string[] = [], batchId = 'pipeline') => {
     store.activities.create({sessionId: 's', activityId, ownerId, kind: 'actor', title: taskTitle, taskTitle, status, stage: '', detail: '', inputKind: 'director', batchId, after});
@@ -20,36 +20,22 @@ test('one actor card per batch follows the running task and exposes independent 
   };
   task('engine', 'techne', 'Build engine', 'running');
   task('review', 'kalon', 'Review visuals', 'running');
-  task('audit', 'aletheia', 'Audit work', 'running');
-  const polish = task('polish', 'techne', 'Polish animation', 'queued', ['review', 'audit']);
-  task('ship', 'techne', 'Ship animation', 'queued', ['polish']);
+  const polish = task('polish', 'techne', 'Polish animation', 'queued', ['review', 'engine']);
   task('separate', 'techne', 'Separate dispatch', 'queued', [], 'another batch');
-  const rows = (folds = {}, hover: string | null = null) => buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, hover);
+  const rows = (folds = {}) => buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, null);
   const headers = () => rows().filter(row => row.action?.kind === 'actor_summary' && row.action.owner === 'techne');
-  assert.deepEqual(headers().map(row => row.action!.foldId), ['engine', 'separate']);
+  assert.deepEqual(headers().map(row => row.action!.foldId), ['engine', 'polish', 'separate']);
   assert.match(headers()[0]!.text, /Build engine.*Running/);
-  const folded = rows();
-  for (const [id, title] of [['engine', 'Build engine'], ['review', 'Review visuals'], ['audit', 'Audit work']] as const) {
-    assert.ok(!folded.some(row => row.text.includes('Logox · ' + title)));
-    const expanded = rows({[id]: true});
-    const header = expanded.findIndex(row => row.messageId === id);
-    const brief = expanded[header + 1]!;
-    assert.equal((brief.displayText ?? brief.text).trim(), '│ » Assignment · from Logox');
-  }
-  const queue = rows({}, 'polish-task-detail').find(row => row.messageId === 'polish-task-detail')!;
-  assert.match(queue.text, /Next: Polish animation \(after Kalon, Aletheia\)/);
-  assert.equal(actionAt(queue, queue.gutterCols)?.foldId, 'polish-task-detail');
-  assert.equal(hoveredCardAt(queue, queue.gutterCols), 'polish-task-detail');
-  assert.ok(rows({'polish-task-detail': true, [polish + '-more']: true}).some(row => row.text.includes('Brief for Polish animation')));
-  assert.ok(!rows({'polish-task-detail': true, [polish + '-more']: true}).some(row => row.text.includes('Brief for Ship animation')));
+  assert.match(headers()[1]!.text, /Polish animation/);
+  assert.ok(!rows().some(row => row.messageId.endsWith('-task-detail')), 'no task is nested inside another task\'s card');
+  const open = rows({polish: true, [polish + '-more']: true});
+  assert.ok(open.some(row => row.text.includes('Brief for Polish animation')));
+  assert.ok(!open.some(row => row.text.includes('Brief for Build engine')), 'each card shows only its own brief');
   store.activities.update('s', 'engine', {status: 'completed'});
   store.activities.update('s', 'polish', {status: 'running'});
-  store.message('s', 'techne', 'assistant', '⏵ Adjusting movement', {activityId: 'polish'});
-  const renewed = headers()[0]!;
-  assert.equal(renewed.action?.foldId, 'engine', 'the main fold stays put when the active task changes');
-  assert.equal(renewed.controls?.[0]?.action.foldId, 'polish', 'Stop follows the running activity');
-  assert.match(renewed.text, /Polish animation.*Running/);
-  assert.match(rows().find(row => row.messageId === 'engine-task-detail')!.text, /Build engine.*Completed/);
+  const [engine, polishing] = headers();
+  assert.doesNotMatch(engine!.text, /Polish animation/, 'a finished card keeps its own task');
+  assert.equal(polishing!.controls?.[0]?.action.foldId, 'polish', 'Stop belongs to the running card');
 });
 
 // CJK fixtures exercise wrapping, selection and historical stage snapshots.

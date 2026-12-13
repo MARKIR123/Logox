@@ -94,7 +94,7 @@ test('temporary wait states follow the name while they hold and disappear afterw
   g.tool('Read', {file_path: 'a.ts'});
   const readId = g.store.getSnapshot().messages.findLast(m => m.kind === 'tool')!.id;
   g.steps.finish(readId, 'completed', 'Read\nok');
-  assert.match(g.header(), /^Logox · Waiting on Kalon\s*$/);
+  assert.match(g.header(), /^Logox · Waiting on Kalon · Rig\s*$/, 'one awaited task is named after the actor');
   g.store.activities.update('s', 'k', {status: 'completed'});
   assert.match(g.header(), spun('Logox'));
 });

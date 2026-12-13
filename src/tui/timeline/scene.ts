@@ -94,7 +94,8 @@ export interface SceneRow extends Row {
   readonly segments?: readonly SceneSegment[];
   readonly action?: SceneAction;
   readonly hits?: readonly {readonly startCol: number; readonly endCol: number; readonly action: SceneAction}[];
-  readonly animation?: {readonly step?: Step; readonly thinking?: boolean; readonly highlighted?: boolean; readonly actorBg?: string; readonly actorColor?: string; readonly active?: boolean; readonly open?: boolean; readonly frames?: readonly string[] | undefined; readonly clockStart?: number | undefined};
+  readonly animation?: {readonly step?: Step; readonly thinking?: boolean;
+    /** A folded actor card's live activity (segment key `:live`) shimmers like the card's own running row. */ readonly live?: boolean; readonly highlighted?: boolean; readonly actorBg?: string; readonly actorColor?: string; readonly active?: boolean; readonly open?: boolean; readonly frames?: readonly string[] | undefined; readonly clockStart?: number | undefined};
   readonly controls?: readonly {readonly startCol: number; readonly endCol: number; readonly action: SceneAction; readonly disabled?: boolean}[];
 }
 
@@ -954,12 +955,13 @@ export function hoveredCardAt(row: SceneRow | undefined, x: number): string | nu
 }
 
 /**
- * The text after `Name · ` on an actor card: `<main title> · <narration> · <running now>` plus a fixed-width clock slot.
+ * The live parts after `Name · <main title>` on a folded actor card: `· <narration> · <running now>` plus a fixed-width clock slot. The running part is drawn like the
+ * card's own running row (italic while thinking, the shimmer on its first word), so the folded header and the open card say it the same way.
  * A narrow card clips the narration first (and drops it when almost nothing is left), then the running text; the main title is never clipped here.
  * `room` is the width left for the whole title and clock; the slot is only reserved when something is timed.
  */
-function actorSubtitle(task: string, subtitle: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined} | undefined, room: number): {title: string; clock: string} {
-  if (!subtitle || (!subtitle.narration && !subtitle.activity)) return {title: task, clock: ''};
+function actorSubtitle(task: string, subtitle: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined} | undefined, room: number): {narration?: string; activity?: string; clock: string} {
+  if (!subtitle || (!subtitle.narration && !subtitle.activity)) return {clock: ''};
   const clock = subtitle.activity && subtitle.clockStart !== undefined ? subtitleClock(Date.now() - subtitle.clockStart) : '';
   const sep = ' · ';
   const used = (parts: readonly (string | undefined)[]) => { const kept = parts.filter((part): part is string => Boolean(part)); return kept.reduce((sum, part) => sum + stringWidth(part), 0) + stringWidth(sep) * Math.max(0, kept.length - 1); };
@@ -971,7 +973,7 @@ function actorSubtitle(task: string, subtitle: {readonly narration?: string | un
   let narration = subtitle.narration, activity = subtitle.activity;
   if (narration) narration = fit(narration, [task, activity]);
   if (activity) activity = fit(activity, [task, narration]) ?? activity;
-  return {title: [task, narration, activity].filter((part): part is string => Boolean(part)).join(sep), clock};
+  return {...(narration ? {narration} : {}), ...(activity ? {activity} : {}), clock};
 }
 /** A clipped narration keeps at least this many columns, otherwise it is left out. */
 const NARRATION_MIN_COLUMNS = 8;
@@ -994,14 +996,13 @@ export function appendActorCard(
     /** The card only folds and unfolds (its owner has no window to switch to). */
     foldOnly?: boolean;
     /** The live subtitle after `task`: the model's own `⏵` line (clipped first on a narrow card), what is running now, and its live clock. */
-    subtitle?: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined};
+    subtitle?: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined; readonly thinking?: true | undefined};
     /** Continuation label drawn after the title and live subtitle. */
     tag?: string;
     stop?: {readonly disabled: boolean; readonly focused: boolean; readonly hovered: boolean};
     activityId?: string;
     /** `frame` is the nested inline timeline frame (depth + 1, with its non-copyable 2-col owner gutter produced by the component). */
     renderBody(frame: FrameWrap, actorColor: string, bodyAction: SceneAction, outer: FrameWrap): void;
-    renderQueue?(inlineFrame: FrameWrap): void;
     /** The last row(s) of the card, folded or open (the `⎿ Done · …` result row of a folded ended actor card, the anamnesis corners). `headFrame` is the header's frame: the corner hangs from the header, outside the inline timeline's rail. */
     renderFooter?(headFrame: FrameWrap): void;
     /** An ended card's result. Folded, `renderFooter` draws the `⎿` corner under the header; open, `text` (`Done · 97 tool uses · 16m56s`) replaces the status word in the header's right side
@@ -1043,7 +1044,7 @@ export function appendActorCard(
       {text: role.symbol, color: ownerClr, bold: true, selectionKey: opts.id + ':icon'},
       {text: ' ' + role.name, color: ownerClr, bold: true, selectionKey: opts.id + ':name'},
     ],
-    live.title,
+    opts.task,
     resultText?.text ?? shortStatus,
     headFrame,
     hostRail,
@@ -1051,7 +1052,9 @@ export function appendActorCard(
     resultText?.error ? palette.error : statusColor(shortStatus, ownerClr),
     bright ? ownerClr : palette.fg,
     isHovered,
-    [...live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
+    [...live.narration ? [{text: ' · ', color: palette.muted}, {text: live.narration, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':narration', selectionOffset: 0}] : [],
+      ...live.activity ? [{text: ' · ', color: palette.muted}, {text: live.activity, color: bright ? ownerClr : palette.fg, ...(opts.subtitle?.thinking ? {italic: true} : {}), selectionKey: opts.id + ':live', selectionOffset: 0}] : [],
+      ...live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
       ...tagText ? [{text: tagText, color: palette.muted, selectionKey: opts.id + ':tag', selectionOffset: 0}] : []],
     {...foldMark(opts.open, isHovered, ownerClr), selectionKey: opts.id + ':fold', selectionOffset: 0},
     opts.stop ? {state: opts.stop, windowColor: ownerClr, action: {kind: 'stop_actor', foldId: opts.activityId ?? opts.id, owner: opts.owner}} : undefined,
@@ -1063,7 +1066,6 @@ export function appendActorCard(
   }
   opts.renderFooter?.(headFrame);
   const queueStart = builder.rows.length;
-  opts.renderQueue?.(inlineFrame);
   for (let index = firstRow; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
     const isCardOuter = row.messageId === opts.id || row.messageId === cardRowId(opts.id, 'top') || row.messageId === cardRowId(opts.id, 'bottom');
@@ -1082,6 +1084,7 @@ export function appendActorCard(
         actorColor: ownerClr,
         active: isCardOuter ? (opts.active ?? false) : (row.animation?.active ?? false),
         ...(isHeader && live.clock && opts.subtitle?.clockStart !== undefined ? {clockStart: opts.subtitle.clockStart} : {}),
+        ...(isHeader && live.activity ? {live: true} : {}),
         open: opts.open,
         frames: role.thinkingAnimation,
       },

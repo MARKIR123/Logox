@@ -22,6 +22,8 @@ export interface LiveStatus {
   readonly activity?: string;
   /** When the clocked work started; the card draws `now - clockStart` live. Absent when there is nothing to time. */
   readonly clockStart?: number;
+  /** `activity` is the thinking or drafting state (drawn italic, like the card's own thinking row), not a running tool. */
+  readonly thinking?: true;
 }
 
 /** `Writing Edit(file.svg) · 14.2k chars`: what a request is doing while a tool call's arguments stream in. */
@@ -91,7 +93,7 @@ export function liveStatus(messages: readonly Message[]): LiveStatus | undefined
     return last?.role === 'assistant' && !last.kind && last.text.trim() ? {activity: 'Replying'} : undefined;
   }
   const start = startOf(step);
-  return {activity: step.drafting ? draftingLabel(step.drafting) : 'Thinking', ...(start !== undefined ? {clockStart: start} : {})};
+  return {activity: step.drafting ? draftingLabel(step.drafting) : 'Thinking', thinking: true, ...(start !== undefined ? {clockStart: start} : {})};
 }
 
 /** The status as one plain line (`narration · activity`), for places without a clock such as the pill hover detail. */

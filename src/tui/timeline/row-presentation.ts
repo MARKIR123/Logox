@@ -96,8 +96,15 @@ export function decorateRow(raw: Row, now: number, motion = true): SceneRow {
   const highlightColor = mixHex(palette.fg, actorColor, 0.85);
 
 
+  const liveText = animation.live ? base.find(s => s.selectionKey?.endsWith(':live'))?.text ?? '' : '';
+  const liveWordLen = liveText ? extractToolWordLength(liveText) : 0;
   const segments = transform(base, (segment, column) => {
     const cell = mappedCells.get(column);
+    // A folded actor card's running activity shimmers on its first word exactly like the card's own running row.
+    if (liveWordLen && motion && !animation.highlighted && cell?.key.endsWith(':live') && cell.offset < liveWordLen) {
+      const luster = dshShimmerLuster(cell.offset, liveWordLen, now);
+      segment = {...segment, color: mixHex(animation.actorColor ?? palette.accent, palette.fg, luster), bold: luster > 0.35};
+    }
     if (running && cell?.key.endsWith(':status') && cell.offset < status.length)
       segment = {...segment, text: status[cell.offset] ?? segment.text};
     if (running && animation.step && /:swarm_icon$/.test(cell?.key ?? '') && cell?.offset === 0) segment = {...segment, text: stepIcon(animation.step, now, motion, animation.frames), color: actorColor};

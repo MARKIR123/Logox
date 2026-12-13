@@ -2,7 +2,6 @@
 const MORE = '-more';
 const FAULT = '-fault';
 const IMAGE = '-image';
-const TASK_DETAIL = '-task-detail';
 const TURN_HEADER = '-who';
 const JOB = '-job-';
 const COPY = ':copy:';
@@ -14,7 +13,6 @@ export const expanderId = (id: string): string => id + MORE;
 /** The fault corner's body expander is expanderId(faultFoldId(id)). */
 export const faultFoldId = (id: string): string => id + FAULT;
 export const imageFoldId = (id: string): string => id + IMAGE;
-export const taskDetailFoldId = (id: string): string => id + TASK_DETAIL;
 export const synopsisFoldId = (id: string): string => id + '-synopsis';
 export const replyFoldId = (id: string): string => id + '-reply';
 export const resultId = (id: string): string => id + '-result';
@@ -60,7 +58,7 @@ export function turnMessageId(id: string): string {
 
 /** Remove one nested suffix before looking up the owning activity or message. */
 export function activityLookupId(id: string): string {
-  const suffix = [MORE, IMAGE, TASK_DETAIL].find(part => id.endsWith(part));
+  const suffix = [MORE, IMAGE].find(part => id.endsWith(part));
   return suffix ? id.slice(0, -suffix.length) : id;
 }
 

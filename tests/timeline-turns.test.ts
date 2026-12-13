@@ -92,7 +92,7 @@ test('the Logox header shows the macro state only: no tool title, no Thinking; W
   steps.finish(tool, 'completed', 'Read\nok');
   addActor(store, 'k', 'kalon');
   const waiting = decorateRow(header(), Date.now());
-  assert.match(waiting.displayText!, /^Logox · Waiting on Kalon\s*$/);
+  assert.match(waiting.displayText!, /^Logox · Waiting on Kalon · kalon task\s*$/);
   assert.equal(waiting.animation, undefined, 'the header carries no spinner animation');
   store.activities.update('s', 'k', {status: 'completed'}); steps.close('completed'); store.activities.update('s', 'main', {status: 'completed'});
   assert.equal(header().animation, undefined, 'header rows never animate');
