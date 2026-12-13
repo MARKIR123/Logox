@@ -76,7 +76,9 @@ test('tool row: the approval model\'s verdict shows as a corner row; rule and hu
   const rows = f.view('techne', {[approved]: true, [plain]: true});
   assert.deepEqual(corner(rows), ['⎿ Auto-approved · Runs the project tests the user asked for.']);
   const at = texts(rows).findIndex(text => text.includes('⎿'));
-  assert.ok(/ExternalTool/.test(texts(rows)[at - 1]!), 'directly under the header of the tool row it belongs to');
+  assert.deepEqual(texts(rows).slice(at - 3, at + 1).map(text => text.trim()), ['▮ ExternalTool ▾', 'command  npm test', 'ok', '⎿ Auto-approved · Runs the project tests the user asked for.'], 'open, it closes its card under the body, never between the header and the body');
+  const folded = texts(f.view('techne', {[plain]: true})), atFolded = folded.findIndex(text => text.includes('⎿'));
+  assert.match(folded[atFolded - 1]!, /^▮ ExternalTool\s*$/, 'folded, it hangs right under the header');
 
   const denied = team();
   const id = denied.call('techne', 'ExternalTool', {command: 'rm -rf build'});

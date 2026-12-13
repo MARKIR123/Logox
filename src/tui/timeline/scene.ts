@@ -206,7 +206,8 @@ export interface RowBuilder {
   ): void;
   /**
    * Corner rows drawn before the result corner of the next card: a tool row's approval decision (`⎿ Auto-approved`) happened before its result (`⎿ Error`), so it hangs first.
-   * The next `pushOrdinaryCard` draws it right under its header, ahead of its own `afterHeader`; `takeLeadCorner` returns what no card claimed.
+   * The next `pushOrdinaryCard` draws it right under its header when folded, ahead of its own `afterHeader`; open, under its body (corners always close what they hang
+   * from, never split a header from its body); `takeLeadCorner` returns what no card claimed.
    */
   leadCorner(draw: ((frame: FrameWrap) => void) | undefined): void;
   takeLeadCorner(): ((frame: FrameWrap) => void) | undefined;
@@ -768,7 +769,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
   const pushOrdinaryCard: RowBuilder['pushOrdinaryCard'] = opts => {
     const pf = opts.parentFrame ?? topFrame();
     const firstRow = rows.length;
-    let subFrom = -1, subTo = -1, ownFrom = -1, ownTo = -1;
+    let subFrom = -1, subTo = -1, ownFrom = -1, ownTo = -1, leadFrom = -1, leadTo = -1, deferred: ((frame: FrameWrap) => void) | undefined;
     let headerCols = -1;
     const bright = opts.open || hoveredFoldId === opts.id;
     const simple = opts.kind === 'Thinking' || opts.kind === 'Tool' || opts.kind === 'Task';
@@ -882,7 +883,10 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         const frames = opts.ownerId && roles[opts.ownerId]?.thinkingAnimation ? roles[opts.ownerId]?.thinkingAnimation : undefined;
         rows[index] = patchRow(row, {animation: {step: opts.step, thinking, highlighted: hoveredFoldId === opts.id, actorColor: highlightColor, frames, ...(opts.step.briefCheck ? {clockStart: opts.step.briefCheck.startedAt} : {})}});
       }
-      const leading = takeLeadCorner();
+      // Open, the lead corner closes the card under its body (below); folded, it hangs under the header.
+      const taken = takeLeadCorner();
+      deferred = opts.open ? taken : undefined;
+      const leading = opts.open ? undefined : taken;
       if (opts.afterHeader || leading) {
         ownFrom = rows.length;
         leading?.(frame);
@@ -904,10 +908,11 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const inner = simple ? bodyFrame : frame;
       opts.bodyLines.slice(0, bodyEnd).forEach((text, index) => pushProse(opts.id + '-body-' + index, text, opts.railColor, opts.kind === 'Tool' ? 'direction' : 'body', inner, undefined, opts.toneColor));
       opts.renderBody?.(inner);
+      if (deferred) {leadFrom = rows.length; deferred(frame); leadTo = rows.length;}
     }
     for (let index = firstRow; index < rows.length && !opts.fixed; index++) {
       const row = rows[index]!;
-      if (index >= ownFrom && index < ownTo) continue;
+      if ((index >= ownFrom && index < ownTo) || (index >= leadFrom && index < leadTo)) continue;
       if (index >= subFrom && index < subTo) {
         rows[index] = patchRow(row, {hits: (row.hits ?? []).map(hit => ({...hit, action})), ...(row.hover ? {hover: {...row.hover, foldId: opts.id}} : {})});
         continue;
