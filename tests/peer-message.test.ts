@@ -8,6 +8,7 @@ import {
   parseTeamEnvelope, parseWakeEnvelope, peerEnvelopeSummary, splitEvents, stripEventHeader,
 } from '../src/runtime/envelope.js';
 import {foldStickyIndex} from '../src/tui/timeline/timeline-overlay.js';
+import {actionAt} from '../src/tui/timeline/scene.js';
 import {bandActive} from '../src/tui/timeline/row-presentation.js';
 import {cast} from '../src/actors/ensemble.js';
 
@@ -126,7 +127,7 @@ test('a peer message folds to its header row alone (title, no `more lines`); the
   assert.match((header.displayText ?? header.text).trimEnd(), /^Techne · line 1$/u, 'title is the first non-empty body line');
   const action = {kind: 'toggle_fold', foldId: f.id + '-more'};
   assert.deepEqual(header.action, action);
-  assert.deepEqual(header.hover, {foldId: f.id + '-more', startCol: 0, endCol: 80});
+  assert.deepEqual(header.hover, {foldId: f.id + '-more', startCol: header.gutterCols, endCol: header.gutterCols + 'Techne · line 1'.length + 2}, 'the header answers up to its fold mark');
   assert.ok(header.band && !header.band.open, 'the band is declared but not standing while folded');
   assert.equal((header as {foldHead?: string}).foldHead, undefined);
   const open = f.rows({[f.id + '-more']: true});
@@ -134,7 +135,8 @@ test('a peer message folds to its header row alone (title, no `more lines`); the
   assert.doesNotMatch(plain(open).join('\n'), /show less|more lines/u);
   assert.match((open.find(row => row.messageId === f.id)!.displayText ?? '').trimEnd(), /^Techne · line 1 ▾$/u, 'open: the mark ends the header');
   const block = open.slice(open.findIndex(row => row.messageId === f.id), open.findIndex(row => row.messageId === f.id) + 1 + bodyRows(open).length);
-  assert.ok(block.every(row => row.action?.kind === 'toggle_fold' && row.band?.open), 'every row of an open block toggles and keeps the tint');
+  assert.ok(block.every(row => row.band?.open), 'every row of an open block keeps the tint');
+  assert.ok(block.slice(1).every(row => !actionAt(row, row.gutterCols)), 'only the header folds it: the open body is read, not clicked');
   const openHeader = open.find(row => row.messageId === f.id)!;
   assert.equal((openHeader as {foldHead?: string}).foldHead, f.id + '-more');
   const at = open.indexOf(openHeader);

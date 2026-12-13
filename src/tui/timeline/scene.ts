@@ -722,6 +722,8 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const titleW = stringWidth(title) + titleTail.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
     const separator = title ? ' · ' : '';
     const used = labelW + stringWidth(separator) + titleW + markW;
+    // The header answers from its label to the end of its fold mark (`contentSpan`); the right-docked status and `■ Stop` are not part of it.
+    const spanTo = (at: number, cols: number) => {rows[at] = patchRow(rows[at]!, {hover: {foldId: id, ...contentSpan(rows[at]!, cols)}});};
     if (used + statusW + (status ? 1 : 0) <= frame.innerWidth) {
       const tail = statusSegments(frame.innerWidth), at = rows.length;
       pushFramedLine(id, railColor, [
@@ -734,6 +736,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         ...tail.segments,
       ], frame, action);
       tail.regionOf(at);
+      spanTo(at, used);
       return;
     }
     // Keep identity and status visible; the complete task gets its own wrapped rows.
@@ -745,8 +748,10 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       header.push(...markOnHeader, {text: ' '.repeat(frame.innerWidth - labelW - markW * markOnHeader.length - statusW)}, ...tail.segments);
       pushFramedLine(id, railColor, header, frame, action);
       tail.regionOf(at);
+      spanTo(at, labelW + markW * markOnHeader.length);
     } else {
       pushFramedLine(id, railColor, [...header, ...markOnHeader], frame, action);
+      spanTo(rows.length - 1, labelW + markW * markOnHeader.length);
       if (status || stop) {
         const tail = statusSegments(statusW), at = rows.length;
         pushFramedLine(cardRowId(id, 'status'), railColor, tail.segments, frame, action);
@@ -896,7 +901,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       let bodyEnd = opts.bodyLines.length;
       while (bodyEnd > 0 && !opts.bodyLines[bodyEnd - 1]!.trim()) bodyEnd--;
       const inner = simple ? bodyFrame : frame;
-      opts.bodyLines.slice(0, bodyEnd).forEach((text, index) => pushProse(opts.id + '-body-' + index, text, opts.railColor, opts.kind === 'Tool' ? 'direction' : 'body', inner, action, opts.toneColor));
+      opts.bodyLines.slice(0, bodyEnd).forEach((text, index) => pushProse(opts.id + '-body-' + index, text, opts.railColor, opts.kind === 'Tool' ? 'direction' : 'body', inner, undefined, opts.toneColor));
       opts.renderBody?.(inner);
     }
     for (let index = firstRow; index < rows.length && !opts.fixed; index++) {
@@ -906,13 +911,14 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         rows[index] = patchRow(row, {hits: (row.hits ?? []).map(hit => ({...hit, action})), ...(row.hover ? {hover: {...row.hover, foldId: opts.id}} : {})});
         continue;
       }
-      // Open card: the whole tinted block is interactive (blank tint closes it; children's own hits come first). Folded: only the text extent.
-      const startCol = opts.open ? baseGutterCols + pf.leftCols : row.gutterCols;
-      const endCol = opts.open ? width - pf.rightCols : row.gutterCols + (index === firstRow && headerCols >= 0 ? headerCols : stringWidth(row.text.trimEnd()));
-      const ownHits = row.hits ?? (row.action && row.action !== action ? [{startCol: row.gutterCols, endCol: width, action: row.action}] : []);
-      rows[index] = patchRow(row, {hits: [...ownHits, {startCol, endCol, action}],
-        ...(row.hoverColor ? {} : {hoverColor: highlightColor}),
-        ...(!opts.open ? {hover: {foldId: opts.id, startCol, endCol}} : {})});
+      // Only content answers (`contentSpan`): the header up to its fold mark folds and opens the card; an open card's body, blanks and tint are inert
+      // (children keep their own hits). Folded, the rows under the header (its result) fold with it.
+      const header = index === firstRow;
+      const ownHits = row.hits ?? (row.action && row.action !== action ? [{...contentSpan(row), action: row.action}] : []);
+      if (opts.open && !header) {rows[index] = patchRow(row, {hits: ownHits}); continue;}
+      const span = header && headerCols >= 0 ? contentSpan(row, headerCols) : row.hover?.foldId === opts.id ? {startCol: row.hover.startCol, endCol: row.hover.endCol} : contentSpan(row);
+      rows[index] = patchRow(row, {hits: [...ownHits, {...span, action}],
+        ...(row.hoverColor ? {} : {hoverColor: highlightColor}), hover: {foldId: opts.id, ...span}});
     }
   };
 
@@ -929,7 +935,18 @@ export function actionAt(row: SceneRow | undefined, x: number): SceneAction | un
   const control = row?.controls?.find(item => x >= item.startCol && x < item.endCol);
   if (control) return control.disabled ? undefined : control.action;
   if (row?.hits) return row.hits.find(hit => x >= hit.startCol && x < hit.endCol)?.action;
-  return row?.action;
+  if (!row?.action) return undefined;
+  const span = contentSpan(row);
+  return x >= span.startCol && x < span.endCol ? row.action : undefined;
+}
+
+/**
+ * The cells a timeline control answers in: from the row's first content cell to the end of its text, or `cols` cells (a header up to its fold mark, whose blank
+ * cells count). In the timeline only content is a control (the reading flow stays inert); hover and hit regions both come from here, so what lights is what clicks.
+ * Menus and lists (approval and question options, pickers) take the whole row instead.
+ */
+export function contentSpan(row: Pick<SceneRow, 'gutterCols' | 'text'>, cols?: number): {startCol: number; endCol: number} {
+  return {startCol: row.gutterCols, endCol: row.gutterCols + (cols ?? stringWidth(row.text.trimEnd()))};
 }
 
 export function hoveredCardAt(row: SceneRow | undefined, x: number): string | null {
@@ -1047,17 +1064,18 @@ export function appendActorCard(
   opts.renderFooter?.(headFrame);
   const queueStart = builder.rows.length;
   opts.renderQueue?.(inlineFrame);
-  const hitStart = builder.baseGutterCols + baseFrame.leftCols;
-  const hitEnd = builder.width - baseFrame.rightCols;
   for (let index = firstRow; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
     const isCardOuter = row.messageId === opts.id || row.messageId === cardRowId(opts.id, 'top') || row.messageId === cardRowId(opts.id, 'bottom');
     // The card's own header (name, title, status, arrow, stop) highlights in the actor's color, not the hosting surface's.
     const isHeader = isCardOuter || row.messageId === cardRowId(opts.id, 'status') || row.messageId === cardRowId(opts.id, 'task');
-    const ownHits = row.hits ?? (row.action && row.action !== action ? [{startCol: row.gutterCols, endCol: hitEnd, action: row.action}] : []);
+    const ownHits = row.hits ?? (row.action && row.action !== action ? [{...contentSpan(row), action: row.action}] : []);
+    // Only content answers (`contentSpan`): the header rows up to the fold mark, and folded, the result corners under them. An open card's body is inert.
+    const answers = isHeader || (!opts.open && index < queueStart);
+    const span = row.hover?.foldId === opts.id ? {startCol: row.hover.startCol, endCol: row.hover.endCol} : contentSpan(row);
     builder.rows[index] = patchRow(row, {
-      ...(isHeader ? {hoverColor: ownerClr} : {}),
-      hits: [...ownHits, {startCol: hitStart, endCol: hitEnd, action}],
+      ...(isHeader ? {hoverColor: ownerClr, hover: {foldId: opts.id, ...span}} : {}),
+      hits: answers ? [...ownHits, {...span, action}] : ownHits,
       animation: {
         ...row.animation,
         ...(isCardOuter && cardBg ? {actorBg: cardBg} : {}),
@@ -1073,8 +1091,9 @@ export function appendActorCard(
     // The closing failure corner is an expander of its own: it keeps its hover.
     const hover = builder.rows[index]!.hover;
     if (hover && isFaultFold(hover.foldId)) continue;
-    // Every row that lights up with the folded card (the result corner `⎿ Done · …` included) lights up in the actor's colour, like its header.
-    builder.rows[index] = patchRow(builder.rows[index]!, {hover: {foldId: opts.id, startCol: hitStart, endCol: hitEnd}, hoverColor: ownerClr});
+    // Every row that lights up with the folded card (the result corner `⎿ Done · …` included) lights up in the actor's colour, like its header, over its content.
+    const row = builder.rows[index]!, span = row.hover?.foldId === opts.id ? row.hover : contentSpan(row);
+    builder.rows[index] = patchRow(row, {hover: {foldId: opts.id, startCol: span.startCol, endCol: span.endCol}, hoverColor: ownerClr});
   }
 }
 

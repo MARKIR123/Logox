@@ -75,7 +75,7 @@ test('a folded Logox brief opens the actor card without repeating Kalon before t
   assert.match(printed(card + 1), /^│ │ » Assignment/);
   assert.ok(printed(card + 1).indexOf('»') > printed(card).indexOf('✧'), 'the assignment row sits inside the card rail, with the work it starts');
   assert.equal(header.action?.foldId, brief + '-more');
-  assert.ok(header.hits?.some(hit => hit.action.kind === 'actor_summary'));
+  assert.ok(!header.hits?.some(hit => hit.action.kind === 'actor_summary'), 'only the card header folds the card');
   assert.equal(count(open.slice(card), 'Kalon'), 1);
   assert.equal(count(open, 'wheels'), 0);
   assert.equal(open[card + 2]?.messageId, thought);
@@ -163,8 +163,8 @@ test('inside a card a peer block breaks out to the header column with its own ra
   // The peer's rail is the sender's colour, not the actor's.
   const rail = (row: SceneRow) => row.segments?.find(segment => segment.text === '│ ')?.color;
   assert.notEqual(rail(rows[peer + 1]!), rail(rows[peer + 4]!), 'sender rail differs from the actor rail');
-  // One card: every row of it carries the card's hit (the peer block's own fold hit comes first).
-  for (const index of [peer, peer + 1, peer + 3]) assert.ok(rows[index]!.hits?.some(hit => hit.action.kind === 'actor_summary'), 'row ' + index + ' belongs to the card');
+  // Only the card header folds the card: the rows inside it answer with their own controls or not at all.
+  for (const index of [peer, peer + 1, peer + 3]) assert.ok(!rows[index]!.hits?.some(hit => hit.action.kind === 'actor_summary'), 'row ' + index + ' does not fold the card');
 });
 
 test('the person\'s steered words break out the same way', () => {

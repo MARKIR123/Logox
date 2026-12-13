@@ -36,7 +36,7 @@ function call(steps: Steps, advance: (ms: number) => void, name: string, args: R
 }
 const header = (rows: readonly SceneRow[], id: string) => rows.find(row => row.messageId === id)!;
 
-test('a folded row is interactive over its text extent only; an open card is interactive over its whole tinted block', () => {
+test('a card answers over its content only: folded and open, the header up to its fold mark; an open body and its tint are inert', () => {
   let id = '';
   const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Glob', {pattern: '*.ts'}, 'a.ts\nb.ts');});
   const folded = header(rows({}), id);
@@ -52,10 +52,12 @@ test('a folded row is interactive over its text extent only; an open card is int
   const head = header(open, id), body = open.find(row => row.text === 'a.ts')!;
   for (const row of [head, body]) {
     assert.ok(row.segments!.some(segment => segment.bg), 'open rows carry the tint');
-    assert.equal(actionAt(row, row.gutterCols + 70)?.foldId, id, 'blank tint closes the card');
-    assert.equal(actionAt(row, 99)?.foldId, id, 'the block reaches the right edge');
+    assert.equal(actionAt(row, row.gutterCols + 70), undefined, 'blank tint is inert');
+    assert.equal(actionAt(row, 99), undefined, 'nothing reaches the right edge');
   }
   assert.equal(actionAt(head, head.gutterCols)?.foldId, id, 'header text toggles it');
+  assert.equal(hoveredCardAt(head, head.gutterCols), id, 'the open header lights where it clicks');
+  assert.equal(actionAt(body, body.gutterCols), undefined, 'the open body is read, not clicked');
 });
 
 test('hover inside an actor card uses the card owner colour for the mark, separators and title', () => {
