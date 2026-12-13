@@ -45,19 +45,19 @@ function actor(store: RuntimeStore) {
   store.message('s', 'techne', 'user', '整理布局', {activityId: 'actor', inputKind: 'director', source: 'logox'});
 }
 
-test('卡片只在内容上响应：折叠和展开都只有标题到折叠标记，展开的正文、底色和空白不响应，标题与框线均可复制', () => {
+test('卡片在内容上响应：折叠时只有标题到折叠标记，展开后空白底色也能收起，正文文字不响应，标题与框线均可复制', () => {
   const store = new RuntimeStore(); actor(store);
   const id = store.message('s', 'techne', 'notice', 'read\n完整结果', {activityId: 'actor', kind: 'tool', step: {title: 'read README.md', state: 'completed', elapsedMs: 1200}});
   const folded = buildStageRows(store.getSnapshot(), 's', 'logox', 79, {actor: true}, null);
   const row = folded.find(row => row.messageId === id)!;
   assert.equal(actionAt(row, row.gutterCols)?.foldId, id);
-  assert.equal(actionAt(row, row.gutterCols - 1), undefined, 'the rail is inert');
+  assert.equal(actionAt(row, row.gutterCols - 1)?.foldId, 'actor', 'beside the row is the open actor card\'s background, which closes that card');
   assert.equal(actionAt(row, row.gutterCols + stringWidth('▮ read README.md'))?.foldId, id, 'the elapsed time is part of the hover region');
   assert.equal(actionAt(row, row.gutterCols + stringWidth(row.text.trimEnd()) - 1)?.foldId, id, 'the right-aligned elapsed time ends the region');
   const open = buildStageRows(store.getSnapshot(), 's', 'logox', 79, {actor: true, [id]: true}, null);
   const body = open.find(row => row.text === '完整结果')!;
-  assert.equal(body.bg, expandedTint(cast.techne!.color, 2), 'a tool card inside an open actor card is depth 2'); assert.equal(actionAt(body, 76), undefined, 'blank tint of the open card is inert');
-  assert.equal(actionAt(body, 2), undefined);
+  assert.equal(body.bg, expandedTint(cast.techne!.color, 2), 'a tool card inside an open actor card is depth 2'); assert.equal(actionAt(body, 76)?.foldId, id, 'blank tint closes the innermost open card');
+  assert.equal(actionAt(body, body.gutterCols), undefined, 'the body text is read, not clicked');
   const header = open.findIndex(row => row.messageId === 'actor');
   assert.match(extractSelection(open, {anchor: {x: 2, y: header}, focus: {x: 78, y: header}}), /Techne.*整理布局.*Stop/);
   assert.ok(!open.some(row => /-(top|bottom)$/.test(row.messageId)), 'expanded cards draw no ▄/▀ cap rows');
@@ -99,7 +99,7 @@ test('长历史会话中选区高亮计算保持亚毫秒级性能且结果精�
   assert.ok(elapsed < 200, `200次拖拽选区计算耗时 ${elapsed}ms，应低于 200ms (平均 < 1ms)`);
 });
 
-test('真实 Ink 鼠标松开才折叠，拖选标题和停止文字不会操作，底色不响应，内层和 Actor 各由标题收起', {timeout: 7000}, async () => {
+test('真实 Ink 鼠标松开才折叠，拖选标题和停止文字不会操作，正文不响应、空白底色收起，内层和 Actor 各由标题收起', {timeout: 7000}, async () => {
   const store = new RuntimeStore(); actor(store);
   store.message('s', 'techne', 'notice', 'read\n可选择的工具结果', {activityId: 'actor', kind: 'tool'});
   const ui = mount(store);
@@ -120,9 +120,14 @@ test('真实 Ink 鼠标松开才折叠，拖选标题和停止文字不会操作
     assert.equal(clipboard(ui.output), '■ Stop'); assert.deepEqual(ui.stopped, []);
     await ui.mouse(0, titleX, line); await ui.mouse(0, titleX, line, true);
     const resultLine = ui.output.lines.findIndex(line => line.includes('可选择的工具结果')); assert.ok(resultLine >= 0);
+    const textX = stringWidth(ui.output.lines[resultLine]!.split('可选择')[0]!) + 1;
+    await ui.mouse(0, textX, resultLine); await ui.mouse(0, textX, resultLine, true);
+    assert.ok(ui.output.lines.some(line => line.includes('可选择的工具结果')), '点正文不收起');
     await ui.mouse(0, 70, resultLine); await ui.mouse(0, 70, resultLine, true);
-    assert.ok(ui.output.lines.some(line => line.includes('可选择的工具结果')), '底色不收起');
+    assert.ok(!ui.output.lines.some(line => line.includes('可选择的工具结果')), '空白底色收起内层');
     line = ui.output.lines.findIndex(line => line.includes('read'));
+    await ui.mouse(0, titleX, line); await ui.mouse(0, titleX, line, true);
+    assert.ok(ui.output.lines.some(line => line.includes('可选择的工具结果')), '标题再展开');
     await ui.mouse(0, titleX, line); await ui.mouse(0, titleX, line, true);
     assert.ok(!ui.output.lines.some(line => line.includes('可选择的工具结果')));
     assert.ok(ui.output.lines.some(line => line.includes('read')), '关闭内层保留 Actor');

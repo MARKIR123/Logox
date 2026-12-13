@@ -136,7 +136,8 @@ test('a peer message folds to its header row alone (title, no `more lines`); the
   assert.match((open.find(row => row.messageId === f.id)!.displayText ?? '').trimEnd(), /^Techne · line 1 ▾$/u, 'open: the mark ends the header');
   const block = open.slice(open.findIndex(row => row.messageId === f.id), open.findIndex(row => row.messageId === f.id) + 1 + bodyRows(open).length);
   assert.ok(block.every(row => row.band?.open), 'every row of an open block keeps the tint');
-  assert.ok(block.slice(1).every(row => !actionAt(row, row.gutterCols)), 'only the header folds it: the open body is read, not clicked');
+  assert.ok(block.slice(1).filter(row => row.text.trim()).every(row => !actionAt(row, row.gutterCols)), 'the open body text is read, not clicked');
+  assert.ok(block.slice(1).every(row => actionAt(row, row.band!.to - 1)?.foldId === f.id + '-more'), 'its blank tint closes it');
   const openHeader = open.find(row => row.messageId === f.id)!;
   assert.equal((openHeader as {foldHead?: string}).foldHead, f.id + '-more');
   const at = open.indexOf(openHeader);

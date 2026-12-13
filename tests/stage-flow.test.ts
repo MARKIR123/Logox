@@ -81,10 +81,11 @@ test('expanding one Thinking preserves sibling actions and selection', () => {
   assert.ok(rows.some(row => row.text.includes('核对传动比例')), 'every thought of the round is in the one body');
   const body = rows.find(row => row.text.includes('明确SVG场景'))!;
   assert.equal(body.bg, expandedTint(cast.techne!.color, 2), 'thinking inside an open actor card is depth 2');
-  assert.equal(actionAt(body, 80), undefined, 'an open body is read, not clicked');
+  assert.equal(actionAt(body, body.gutterCols), undefined, 'an open body is read, not clicked');
+  assert.equal(actionAt(body, 95)?.foldId, f.first, 'its blank tint closes the innermost open card');
   const tool = rows.find(row => row.messageId === f.tool)!;
   assert.equal(actionAt(tool, tool.gutterCols)?.foldId, f.tool, 'the tool row text belongs to the tool');
-  assert.equal(actionAt(tool, 80), undefined, 'empty cells beside a row are inert');
+  assert.equal(actionAt(tool, 95)?.foldId, 'a', 'blank tint beside a folded row closes the open card around it');
   const index = rows.findIndex(row => row.messageId === f.first), heading = rows[index]!;
   const selection = {anchor: contentPoint(rows, index, heading.gutterCols), focus: contentPoint(rows, index, heading.gutterCols + 16)};
   const copied = extractSelection(rows, selectionRange(rows, selection));

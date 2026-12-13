@@ -130,7 +130,7 @@ test('a job card hovers across its whole title row and keeps separators muted', 
   const end = row.gutterCols + stringWidth(row.text.trimEnd()) + FOLD_MARK_COLS; // the folded row reserves the two cells of its hidden fold mark
   assert.equal(row.hover?.endCol, end);
   assert.equal(hoveredCardAt(row, end - 1), jobId);
-  assert.equal(hoveredCardAt(row, end), null);
+  assert.notEqual(hoveredCardAt(row, end), jobId, 'past the job row is the open card\'s background, not the job');
   for (const s of row.segments!.filter(s => s.text.trim() === '·')) assert.equal(s.color, palette.muted);
 });
 

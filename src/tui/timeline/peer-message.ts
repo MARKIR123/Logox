@@ -6,7 +6,7 @@ import {expandedTint, quietRail} from '../appearance/colors.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
-import {contentSpan, patchRow, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
+import {contentSpan, patchRow, tintHits, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
 import {pushExpander, TOOL_BODY_LINES} from './tool-card.js';
 import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents, type PeerEnvelope} from '../../runtime/envelope.js';
 import {inputKind} from '../../runtime/provenance.js';
@@ -97,14 +97,14 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   }
   if (block.expanded) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
   // The band is the block's own columns: inside a card it starts after the card's frame segments and stops before its right edge; at top level it takes the rail cell too.
-  // Only the header answers, from the sender to the end of its fold mark (`contentSpan`); an open body is read, not clicked.
+  // The header answers from the sender to the end of its fold mark (`contentSpan`); open, the body's text is read, not clicked, and its blank tint closes it (`tintHits`).
   const action: SceneAction = {kind: 'toggle_fold', foldId};
   const span = contentSpan(builder.rows[headerAt]!, pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0));
   const band = {color: expandedTint(color, (block.frame?.depth ?? 0) + 1), from: outer.leftCols, to: outer.leftCols + outer.innerWidth, rail: !block.frame, open: block.expanded};
   for (let index = headerAt; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
-    builder.rows[index] = patchRow(row, index === headerAt ? {action, hover: {foldId, ...span}, hits: [{...span, action}], band, ...(block.expanded ? {foldHead: foldId} : {})}
-      : {hits: row.hits ?? [], band});
+    builder.rows[index] = patchRow(row, index === headerAt ? {action, hover: {foldId, ...span}, hits: [{...span, action}, ...block.expanded ? tintHits(span, band.from, band.to, action) : []], band, ...(block.expanded ? {foldHead: foldId} : {})}
+      : {hits: [...row.hits ?? [], ...block.expanded ? tintHits(contentSpan(row), band.from, band.to, action) : []], band});
   }
 }
 

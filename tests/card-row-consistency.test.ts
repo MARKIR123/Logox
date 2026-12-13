@@ -74,7 +74,7 @@ for (const surface of ['kalon', 'logox'] as const) {
       assert.equal(row.hover?.foldId, id);
       assert.equal(row.hover?.endCol, end, 'hover reaches the last non-blank cell');
       assert.equal(hoveredCardAt(row, end - 1), id);
-      assert.equal(hoveredCardAt(row, end), null, 'trailing blanks are outside');
+      assert.notEqual(hoveredCardAt(row, end), id, 'trailing blanks are outside the row (inside an open card they are its background)');
 
       // (c) hovering recolors the mark, the separators and muted segments with the surface owner's color
       const expected = surface === 'kalon' ? cast.kalon!.color : palette.accent;

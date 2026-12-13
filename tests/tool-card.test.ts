@@ -39,7 +39,7 @@ test('a long body shows 12 lines and one italic faint expander that hovers, clic
   assert.equal(lessPart.italic, true); assert.equal(lessPart.color, faintColor());
   assert.equal(hoveredCardAt(less[0], less[0]!.gutterCols + 2), id + '-more');
   assert.equal(actionAt(less[0], less[0]!.gutterCols)?.foldId, id + '-more');
-  assert.equal(actionAt(less[0], less[0]!.gutterCols + 40), undefined, 'blank tint beside the toggle is inert');
+  assert.equal(actionAt(less[0], less[0]!.gutterCols + 40)?.foldId, id, 'blank tint beside the toggle closes the card');
   assert.equal(rows({[id + '-more']: false}).filter(row => /file-\d+\.ts$/.test(row.text)).length, 12, 'toggling again returns to the 12-line cap');
 });
 

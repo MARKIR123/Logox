@@ -912,13 +912,14 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         rows[index] = patchRow(row, {hits: (row.hits ?? []).map(hit => ({...hit, action})), ...(row.hover ? {hover: {...row.hover, foldId: opts.id}} : {})});
         continue;
       }
-      // Only content answers (`contentSpan`): the header up to its fold mark folds and opens the card; an open card's body, blanks and tint are inert
-      // (children keep their own hits). Folded, the rows under the header (its result) fold with it.
+      // The header up to its fold mark folds and opens the card (`contentSpan`); open, the blank tint of the body closes it too while its text stays
+      // inert for reading (`tintHits`; children keep their own hits first). Folded, the rows under the header (its result) fold with it.
       const header = index === firstRow;
       const ownHits = row.hits ?? (row.action && row.action !== action ? [{...contentSpan(row), action: row.action}] : []);
-      if (opts.open && !header) {rows[index] = patchRow(row, {hits: ownHits}); continue;}
+      const tint = (span: {startCol: number; endCol: number}) => opts.open ? tintHits(span, baseGutterCols + pf.leftCols, width - pf.rightCols, action) : [];
+      if (opts.open && !header) {rows[index] = patchRow(row, {hits: [...ownHits, ...tint(contentSpan(row))]}); continue;}
       const span = header && headerCols >= 0 ? contentSpan(row, headerCols) : row.hover?.foldId === opts.id ? {startCol: row.hover.startCol, endCol: row.hover.endCol} : contentSpan(row);
-      rows[index] = patchRow(row, {hits: [...ownHits, {...span, action}],
+      rows[index] = patchRow(row, {hits: [...ownHits, {...span, action}, ...tint(span)],
         ...(row.hoverColor ? {} : {hoverColor: highlightColor}), hover: {foldId: opts.id, ...span}});
     }
   };
@@ -942,6 +943,21 @@ export function actionAt(row: SceneRow | undefined, x: number): SceneAction | un
 }
 
 /**
+ * The blank tint of an open card's row between `from` and `to`: the cells before and after `content` (a row's `contentSpan`, or a header's span up to its
+ * fold mark; a blank row is all tint). A click there closes the card; body text itself stays inert so reading never folds it. `hoveredCardAt` lights the card from the same hits, so what lights is what clicks.
+ */
+export function tintHits(text: {startCol: number; endCol: number}, from: number, to: number, action: SceneAction): {startCol: number; endCol: number; action: SceneAction}[] {
+  const hits: {startCol: number; endCol: number; action: SceneAction}[] = [];
+  if (text.startCol > from) hits.push({startCol: from, endCol: Math.min(text.startCol, to), action});
+  const after = Math.max(text.endCol, from);
+  if (to > after) hits.push({startCol: after, endCol: to, action});
+  return hits;
+}
+
+/** The fold a timeline toggle answers for; other actions that carry a fold id (`■ Stop`) never light a card. */
+const FOLD_KINDS: ReadonlySet<SceneAction['kind']> = new Set(['toggle_fold', 'actor_summary', 'actor_body']);
+
+/**
  * The cells a timeline control answers in: from the row's first content cell to the end of its text, or `cols` cells (a header up to its fold mark, whose blank
  * cells count). In the timeline only content is a control (the reading flow stays inert); hover and hit regions both come from here, so what lights is what clicks.
  * Menus and lists (approval and question options, pickers) take the whole row instead.
@@ -951,7 +967,10 @@ export function contentSpan(row: Pick<SceneRow, 'gutterCols' | 'text'>, cols?: n
 }
 
 export function hoveredCardAt(row: SceneRow | undefined, x: number): string | null {
-  return row?.hover && x >= row.hover.startCol && x < row.hover.endCol ? row.hover.foldId : null;
+  if (row?.hover && x >= row.hover.startCol && x < row.hover.endCol) return row.hover.foldId;
+  // The blank tint of an open card (`tintHits`) lights the card it closes.
+  const hit = row?.controls?.some(item => x >= item.startCol && x < item.endCol) ? undefined : row?.hits?.find(item => x >= item.startCol && x < item.endCol);
+  return hit && FOLD_KINDS.has(hit.action.kind) && hit.action.foldId ? hit.action.foldId : null;
 }
 
 /**
@@ -1072,12 +1091,13 @@ export function appendActorCard(
     // The card's own header (name, title, status, arrow, stop) highlights in the actor's color, not the hosting surface's.
     const isHeader = isCardOuter || row.messageId === cardRowId(opts.id, 'status') || row.messageId === cardRowId(opts.id, 'task');
     const ownHits = row.hits ?? (row.action && row.action !== action ? [{...contentSpan(row), action: row.action}] : []);
-    // Only content answers (`contentSpan`): the header rows up to the fold mark, and folded, the result corners under them. An open card's body is inert.
+    // The header rows up to the fold mark answer (`contentSpan`), and folded, the result corners under them. Open, the body's text is inert for reading
+    // and its blank tint closes the card (`tintHits`, after the children's own hits).
     const answers = isHeader || (!opts.open && index < queueStart);
     const span = row.hover?.foldId === opts.id ? {startCol: row.hover.startCol, endCol: row.hover.endCol} : contentSpan(row);
     builder.rows[index] = patchRow(row, {
       ...(isHeader ? {hoverColor: ownerClr, hover: {foldId: opts.id, ...span}} : {}),
-      hits: answers ? [...ownHits, {...span, action}] : ownHits,
+      hits: [...ownHits, ...answers ? [{...span, action}] : [], ...opts.open ? tintHits(answers ? span : contentSpan(row), builder.baseGutterCols + baseFrame.leftCols, builder.width - baseFrame.rightCols, action) : []],
       animation: {
         ...row.animation,
         ...(isCardOuter && cardBg ? {actorBg: cardBg} : {}),
