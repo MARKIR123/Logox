@@ -102,13 +102,14 @@ test('Browser: opening, inspecting, interacting, screenshotting and closing read
     f.call('mcp', pw('browser_console_messages'), '### Result\nTotal messages: 3 (Errors: 2, Warnings: 0)\n[ERROR] Boom @ http://x/a.js:1\n[ERROR] Again\n[LOG] fine'),
     f.call('mcp', pw('browser_evaluate', {function: '() => document.title'}), '### Result\n"App"'),
     f.call('mcp', pw('browser_wait_for', {text: 'Done'})),
+    f.call('mcp', pw('browser_take_screenshot', {clip: {x: 0, y: 20, width: 90, height: 32}}), '### Result\n- [Screenshot of region](/tmp/crop (2).png)'),
     f.call('mcp', pw('browser_close')),
   ];
   const rows = f.rows({[f.groupId()]: true, [ids[5]!]: true, [ids[6]!]: true, [ids[7]!]: true});
   const text = texts(rows).map(row => row.trim());
   const row = (pattern: RegExp) => rows.find(candidate => pattern.test(rowText(candidate).trim()))!;
   for (const expected of [/^▮ Opened https:\/\/example\.com\/app/, /^▮ Clicked "START"/, /^▮ Typed "Ada" into Name field/, /^▮ Pressed Enter/,
-    /^▮ Screenshot → \/tmp\/shot-1\.png/, /^▮ Snapshot of App.* ▾(?: ▾)?\s*$/, /^▮ Console · 2 errors ▾(?: ▾)?\s*$/, /^▮ Evaluated \(\) => document\.title.* ▾(?: ▾)?\s*$/, /^▮ Waited for "Done"/, /^▮ Closed browser/]) {
+    /^▮ Screenshot → \/tmp\/shot-1\.png/, /^▮ Snapshot of App.* ▾(?: ▾)?\s*$/, /^▮ Console · 2 errors ▾(?: ▾)?\s*$/, /^▮ Evaluated \(\) => document\.title.* ▾(?: ▾)?\s*$/, /^▮ Waited for "Done"/, /^▮ Screenshot 90 × 32 at \(0, 20\) → \/tmp\/crop \(2\)\.png/, /^▮ Closed browser/]) {
     assert.ok(text.some(line => expected.test(line)), String(expected) + '\n' + text.join('\n'));
   }
   const opened = row(/Opened/);

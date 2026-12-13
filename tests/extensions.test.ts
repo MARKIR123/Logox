@@ -13,6 +13,7 @@ import {observeTasks, ProjectExtensions} from '../src/extensions/runtime.js';
 import type {ActorContext} from '../src/actors/ensemble.js';
 import {createApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
+import {ROUTINE_IMAGE_LIMIT} from '../src/context/images.js';
 import {synopsisBlock} from '../src/context/synopsis.js';
 import {waitForSnapshot} from './runtime-fixture.js';
 import {answerEnvelope} from '../src/runtime/interactions.js';
@@ -49,6 +50,68 @@ test('Playwright saved screenshots are returned as images once and preserve thei
     assert.equal((await invokeShot('browser_capture', {filename: absolute})).images?.[0]?.path, absolute);
     assert.equal((await invokeShot('browser_capture', {filename, link: absolute})).images, undefined);
     assert.equal((await invokeShot('browser_take_screenshot', {filename, inline: true})).images?.length, 1);
+  } finally {await mcp.close(); await rm(scratch, {recursive: true, force: true}); await f.cleanup();}
+});
+
+test('Playwright advertises a stable clip schema and approves only the requested screenshot', async () => {
+  const f = await fixture('screenshot'), ctx = context(), approvals: string[] = [];
+  const mcp = new Mcp(f.cwd, {playwright: f.config}, async request => {
+    if (request.action === 'call') approvals.push(request.tool);
+    return true;
+  });
+  const scratch = getActorScratchpadDir(f.cwd, ctx.sessionId, ctx.ownerId);
+  const list = () => mcp.execute(call({server: 'playwright', action: 'list'}), ctx);
+  const shot = (args: object) => mcp.execute(call({server: 'playwright', action: 'call', tool: 'browser_take_screenshot', arguments: args}), ctx);
+  const clip = {x: 0, y: 2.5, width: 100, height: 60};
+  try {
+    const first = await list();
+    const params = JSON.parse(first.text)[0].parameters;
+    assert.deepEqual(params.clip.required, Object.keys(clip));
+    assert.deepEqual(mcp.folders()[0]!.tools[0]!.inputSchema.properties, params);
+    for (const arg of [{target: 'e1'}, {fullPage: true}]) {
+      const rejected = await shot({clip, ...arg});
+      assert.equal(rejected.isError, true);
+      assert.match(rejected.text, /^clip cannot be combined with target or fullPage[^\n]*$/);
+    }
+    for (const bad of [{x: -1}, {width: 0}, {height: '4'}, {extra: 1}]) {
+      assert.equal((await shot({clip: {...clip, ...bad}})).isError, true);
+    }
+    assert.equal((await shot({clip, filename: join(f.cwd, 'outside.png')})).isError, true);
+    const filename = "crop (it's here).png";
+    const result = await shot({clip, filename});
+    assert.deepEqual(approvals, ['browser_take_screenshot']);
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(result.images?.map(image => image.path), [join(scratch, filename)]);
+    const requests = (await readFile(f.log, 'utf8')).trim().split('\n').map(line => JSON.parse(line)).filter(event => event.method === 'tools/call');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].params.name, 'browser_run_code_unsafe');
+    assert.deepEqual(JSON.parse(/page\.screenshot\((.*)\);/.exec(requests[0].params.arguments.code)![1]!),
+      {clip, path: join(scratch, filename), type: 'png', scale: 'css'});
+    assert.equal((await list()).text, first.text);
+  } finally {await mcp.close(); await rm(scratch, {recursive: true, force: true}); await f.cleanup();}
+});
+
+test('Playwright code attaches only changed scratch images in write order, folds overflow and audits project writes', async () => {
+  const f = await fixture('screenshot'), ctx = context(), cwd = join(f.cwd, 'project');
+  await mkdir(cwd);
+  const mcp = new Mcp(cwd, {playwright: f.config}, async () => true);
+  const scratch = getActorScratchpadDir(cwd, ctx.sessionId, ctx.ownerId);
+  const run = (paths: string[], workspace?: string) => mcp.execute(call({server: 'playwright', action: 'call', tool: 'browser_run_code_unsafe',
+    arguments: {code: JSON.stringify({paths, workspace})}}), ctx);
+  try {
+    const old = join(scratch, 'old.png'), paths = ['z.png', 'a.png'].map(name => join(scratch, name));
+    assert.equal((await run([old])).images?.length, 1);
+    const result = await run(paths, join(cwd, 'changed.txt'));
+    assert.deepEqual(result.images?.map(image => image.path), paths);
+    assert.deepEqual(result.changedFiles, ['changed.txt']);
+    assert.match(result.text, /changed\.txt/);
+    const overwritten = await run([paths[1]!]);
+    assert.deepEqual(overwritten.images?.map(image => image.path), [paths[1]]);
+    assert.equal(overwritten.changedFiles, undefined);
+    const many = Array.from({length: ROUTINE_IMAGE_LIMIT + 2}, (_, i) => join(scratch, i + '.png'));
+    const capped = await run(many);
+    assert.deepEqual(capped.images?.map(image => image.path), many.slice(0, ROUTINE_IMAGE_LIMIT));
+    for (const path of many.slice(ROUTINE_IMAGE_LIMIT)) assert.ok(capped.text.includes('[image: ' + path + ']'));
   } finally {await mcp.close(); await rm(scratch, {recursive: true, force: true}); await f.cleanup();}
 });
 
@@ -139,6 +202,42 @@ test('collapseRepeatedLines is conservative', () => {
   assert.equal(collapseRepeatedLines('x\nx\nx'), 'x (×3)');
   assert.equal(collapseRepeatedLines('\n\n\n\nz'), '\n\n\n\nz');
   assert.equal(collapseRepeatedLines('x\ny\nx\ny\nx\ny'), 'x\ny\nx\ny\nx\ny');
+});
+
+test('Script returns the Playwright crop to the model and journals the workspace changes from its own code', async () => {
+  const f = await fixture('screenshot'), cwd = join(f.cwd, 'project');
+  await mkdir(cwd);
+  const config = await loadConfig(cwd, {tools: {script: true}, provider: {model: 'test', context_window: 131072},
+    mcp: {servers: {playwright: f.config}}}, {}, cwd, cwd);
+  const approved: string[] = [];
+  const extensions = new ProjectExtensions(cwd, config, {home: cwd, boundary: cwd}, async request => {
+    approved.push(request.tool);
+    return true;
+  });
+  const code = `image(await tools.call("mcp", {server:"playwright", action:"call", tool:"browser_take_screenshot",
+      arguments:{clip:{x:0,y:0,width:16,height:8}}}));
+    await tools.call("mcp", {server:"playwright", action:"call", tool:"browser_run_code_unsafe",
+      arguments:{code:JSON.stringify({paths:[], workspace:"script.txt"})}});`;
+  let turns = 0;
+  const app = await createApplication({cwd, config, extensions, resourceOptions: {home: cwd, boundary: cwd},
+    authPath: join(cwd, 'auth.json'), provider: {async respond(request) {
+      if (++turns === 1) return {stop: 'tools', message: {role: 'assistant', text: '',
+        toolCalls: [{id: 'crop', name: 'Script', arguments: JSON.stringify({description: 'Inspect a crop', code})}]}};
+      const result = request.messages.find(message => message.role === 'tool' && message.callId === 'crop');
+      assert.ok(result?.role === 'tool');
+      assert.equal(result.isError, false, result.text);
+      assert.equal(result.images?.length, 1);
+      return {stop: 'complete', message: {role: 'assistant', text: 'Done.\n\n' + synopsisBlock({title: 'Crop verified', summary: 'Saved script.txt.'})}};
+    }}});
+  try {
+    const handle = app.ensemble.dispatch('logox', 'Inspect a crop.');
+    await handle.done;
+    assert.deepEqual(approved, ['browser_take_screenshot', 'browser_run_code_unsafe']);
+    const result = (await app.journal.load(app.sessionId, 'logox')).find(item => item.role === 'tool')?.message;
+    assert.ok(result?.role === 'tool');
+    assert.deepEqual(result.changedFiles, ['script.txt'], result.text);
+    assert.equal(app.store.getSnapshot().activities.find(item => item.activityId === handle.activityId)?.status, 'completed');
+  } finally {await app.close(); await extensions.close(); await f.cleanup();}
 });
 
 test('MCP images reach the next model request through the application', async () => {

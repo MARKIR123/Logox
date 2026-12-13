@@ -378,7 +378,7 @@ export async function createSessionApplication(options: SessionApplicationOption
 
     resources, extraTools, extraApprovalHandled: extraTools.map(tool => tool.name),
     executeExtra: observeExtra(extensions.hooks, async (call, context) => {
-      if (call.name === 'mcp') return extensions.mcp.execute(call, context);
+      if (call.name === 'mcp') return extensions.mcp.execute(call, context, run => tools.withWorkspaceAudit(context, run));
       return actorServices.execute(call, context);
     }),
   })), {

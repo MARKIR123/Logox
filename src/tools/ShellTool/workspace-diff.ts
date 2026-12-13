@@ -1,3 +1,5 @@
+import type {ToolResult} from '../types.js';
+import {shellChangedFilesLine} from './prompt.js';
 import {execFile} from 'node:child_process';
 import {readdir, realpath, stat} from 'node:fs/promises';
 import {join, relative} from 'node:path';
@@ -95,4 +97,17 @@ export function changedBetween(before: WorkspaceState, after: WorkspaceState): s
   for (const [path, mark] of after) if (before.get(path) !== mark) changed.add(path);
   for (const path of before.keys()) if (!after.has(path)) changed.add(path);
   return [...changed].sort();
+}
+
+/** Shared by foreground commands and Playwright code. The host can exclude peer edits and update actor read guards. */
+export async function beginWorkspaceAudit(root: string) {
+  const before = await workspaceState(root).catch(() => undefined);
+  return async (result: ToolResult, include?: (path: string) => boolean, record?: (files: string[]) => Promise<string[]>): Promise<ToolResult> => {
+    const after = before ? await workspaceState(root).catch(() => undefined) : undefined;
+    const changed = before && after ? changedBetween(before, after) : [];
+    const files = include ? changed.filter(include) : changed;
+    const notes = await record?.(files) ?? [];
+    if (!files.length) return before && after && !result.backgroundStarted ? {...result, observedOnly: true} : result;
+    return {...result, changedFiles: files, text: [result.text, shellChangedFilesLine(files), ...notes].join('\n')};
+  };
 }

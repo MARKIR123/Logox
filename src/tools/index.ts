@@ -87,8 +87,7 @@ import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import {gitStatusSchema, executeGitStatus, type GitStatusArgs} from './protocol/_GitStatusTool/_GitStatusTool.js';
 import {GIT_STATUS_DESCRIPTION, GIT_STATUS_TOOL_NAME} from './protocol/_GitStatusTool/prompt.js';
 import {TOOL_CANCELLED_TEXT} from '../prompts/runtime/interruption.js';
-import {changedBetween, workspaceState} from './ShellTool/workspace-diff.js';
-import {shellChangedFilesLine} from './ShellTool/prompt.js';
+import {beginWorkspaceAudit} from './ShellTool/workspace-diff.js';
 import {registerActiveProcess, type StopSource} from './process.js';
 
 export {
@@ -356,42 +355,41 @@ export class Tools {
     return overreachNote(file, owner, actor);
   }
   /**
-   * Runs a foreground Shell command between two workspace states and records what it changed: on the result (`changedFiles`, which the runtime
+   * Runs a foreground Shell command or Playwright code between two workspace states and records what it changed: on the result (`changedFiles`, which the runtime
    * record reads), as a line the model sees, and as overreach notes for files another actor's active assignment owns. Files written through
    * Write or Edit during the command are someone else's and are left out; another actor's command running at the same time cannot be told apart.
    */
-  private async withShellAudit(context: ActorContext, toolId: string, run: () => Promise<ToolResult>): Promise<ToolResult> {
+  async withWorkspaceAudit(context: ActorContext, run: () => Promise<ToolResult>, toolId?: string): Promise<ToolResult> {
     const started = Date.now();
     const owner = context.via?.workerId ?? context.ownerId;
     // The step already shows as running while the state is taken: a Stop in that window is held here and the command never starts.
     let stopped: {by: StopSource; reason: string} | undefined;
-    const release = registerActiveProcess(toolId, {pid: 0, activityId: context.activityId, toolId, sessionId: context.sessionId,
+    const release = toolId === undefined ? undefined : registerActiveProcess(toolId, {pid: 0, activityId: context.activityId, toolId, sessionId: context.sessionId,
       kill: (reason = 'Terminated', by = 'system') => {stopped = {by, reason};}});
-    let before: Awaited<ReturnType<typeof workspaceState>>;
+    let finish: Awaited<ReturnType<typeof beginWorkspaceAudit>>;
     let watched: Awaited<ReturnType<Snapshots['views']['watchShell']>>;
     let root: string;
     try {
       root = await realpath(this.cwd);
-      [before, watched] = await Promise.all([workspaceState(root).catch(() => undefined), this.snapshots.views.watchShell(owner, context.sessionId, context.activityId)]);
-    } finally {release();}
+      [finish, watched] = await Promise.all([beginWorkspaceAudit(root), this.snapshots.views.watchShell(owner, context.sessionId, context.activityId)]);
+    } finally {release?.();}
     if (stopped) return stoppedBeforeStart(stopped.by, stopped.reason);
     const result = await run();
     if (context.signal.aborted) return result;
-    const after = before ? await workspaceState(root).catch(() => undefined) : undefined;
-    const changed = before && after ? changedBetween(before, after).filter(path => (this.toolWrites.get(process.platform === 'win32' ? path.toLowerCase() : path) ?? 0) < started) : [];
-    await this.snapshots.views.shellWrote(changed.map(path => join(root, path)), owner, context.sessionId, watched);
-    if (!changed.length) return before && after && !result.backgroundStarted ? {...result, observedOnly: true} : result;
-    const recorded = this.shellChanges.get(context.activityId) ?? new Set<string>();
-    for (const path of changed) recorded.add(path);
-    this.shellChanges.set(context.activityId, recorded);
-    const probe = this.activitiesFor(context.sessionId);
-    const live = probe ? probe().filter(activity => activity.sessionId === context.sessionId) : [];
-    const notes = changed.flatMap(path => {
-      const owner = overreach(live, context.ownerId, join(root, path), root);
-      const note = owner ? this.overreachOnce(join(root, path), owner, context, root) : undefined;
-      return note ? [note] : [];
+    return finish(result, path => (this.toolWrites.get(process.platform === 'win32' ? path.toLowerCase() : path) ?? 0) < started, async changed => {
+      await this.snapshots.views.shellWrote(changed.map(path => join(root, path)), owner, context.sessionId, watched);
+      if (!changed.length) return [];
+      const recorded = this.shellChanges.get(context.activityId) ?? new Set<string>();
+      for (const path of changed) recorded.add(path);
+      this.shellChanges.set(context.activityId, recorded);
+      const probe = this.activitiesFor(context.sessionId);
+      const live = probe ? probe().filter(activity => activity.sessionId === context.sessionId) : [];
+      return changed.flatMap(path => {
+        const owner = overreach(live, context.ownerId, join(root, path), root);
+        const note = owner ? this.overreachOnce(join(root, path), owner, context, root) : undefined;
+        return note ? [note] : [];
+      });
     });
-    return {...result, changedFiles: changed, text: [result.text, shellChangedFilesLine(changed), ...notes].join('\n')};
   }
   private readonly guards = new Map<string, PermissionGuard>();
   private readonly disposedGuards = new WeakSet<PermissionGuard>();
@@ -941,7 +939,7 @@ export class Tools {
           logFile: join(getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), 'shell-' + logId + '.log')},
           context.via || context.inScript ? 0 : this.shellAutoBackgroundMs?.() ?? 0);
         const exec = () => context.via && isExclusiveCommand(context.via.grant, args.command) ? this.snapshots.withLock('automa-exclusive-command', run) : run();
-        if (!args.run_in_background) return await this.withShellAudit(context, call.id, exec);
+        if (!args.run_in_background) return await this.withWorkspaceAudit(context, exec, call.id);
         // Only attribute changes up through the startup receipt. Detached activity has no bounded audit window.
         const watched = await this.snapshots.views.watchShell(context.ownerId, context.sessionId, context.activityId);
         const result = await exec();

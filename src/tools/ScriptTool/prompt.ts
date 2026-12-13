@@ -21,7 +21,7 @@ function typeOf(schema: z.core.JSONSchema.JSONSchema | boolean): string {
 }
 
 const USAGE = `Run a fresh async JavaScript function body for 3+ known calls, loops, fan-out or measure-then-decide work. Use a single tool directly for one call. No Node, filesystem, network or state between scripts. Await calls. Use Promise.all for independent reads (8 parallel). Mutations run in submission order. Limits: 100 calls, 50 mutations, 25 foreground Shell commands including Write/Edit run. No background jobs. Timeout 120s, up to 600s excluding approval waits.
-Only return and log(value, ...) reach you (~16K characters, larger output saved). Use image(result) or image(result.images[i]) to include images. Failures throw ToolError with tool and reason. Actor permissions apply to every call. Use tools.call(name, args) for deferred tools or MCP, e.g. tools.call("mcp", {server:"playwright",action:"call",tool:"browser_snapshot",arguments:{}}). No other tools.
+Only return and log(value, ...) reach you (~16K characters, larger output saved). Use image(result) or image(result.images[i]) to include images. Failures throw ToolError with tool and reason. Actor permissions apply to every call. Use tools.call(name, args) for deferred tools or MCP, e.g. image(await tools.call("mcp", {server:"playwright",action:"call",tool:"browser_take_screenshot",arguments:{clip:{x:0,y:0,width:320,height:180}}})). No other tools.
 `;
 
 export function scriptDescription(schemas: Record<typeof SCRIPT_TOOLS[number], z.ZodType>): string {

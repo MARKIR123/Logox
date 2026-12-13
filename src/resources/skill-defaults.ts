@@ -1,5 +1,6 @@
 export const previousBrowserSkills: Readonly<Record<string, readonly string[]>> = {
   'public/browser-screenshot.md': [
+    '288254bd9814be11434cb5f6d53c879e23e7e945be1e7ee5c50d9d1d32549b30',
     '7fccc9735d3ba57c6850eccbcf386a0899603e0277c5f2c3b3c269238bb470b3',
     '6afd07dafdefb817e871c43610eab2ff63f86ce5b489f29156307637bccc6a25',
     '34ecc02c28e7b6b86247540f32b99785861853c916ba1c22b78516978804e7b4',

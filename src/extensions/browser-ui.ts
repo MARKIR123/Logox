@@ -110,11 +110,13 @@ export function browserRow(action: string, args: Record<string, unknown>, result
       return row([verb('Waited for '), object(text(args.text) ? quote(text(args.text)) : 'the page')]);
     }
     case 'take_screenshot': {
-      const found = /\]\(([^)]+\.(?:png|jpe?g|webp))\)/i.exec(result)?.[1] ?? /((?:[A-Za-z]:)?[^\s"'()[\]]+\.(?:png|jpe?g|webp))/i.exec(result)?.[1] ?? text(args.filename);
+      const found = /\]\(([^\r\n]+?\.(?:png|jpe?g|webp))\)/i.exec(result)?.[1] ?? /((?:[A-Za-z]:)?[^\s"'()[\]]+\.(?:png|jpe?g|webp))/i.exec(result)?.[1] ?? text(args.filename);
       const path = found ?? '';
       const full = path ? resolve(process.cwd(), path) : '';
-      const size = full ? imageSize(full) : undefined;
-      return row([verb('Screenshot'), ...(element ? [verb(' of '), object(quote(element))] : []), ...(size ? [verb(' '), object(`${size.width} × ${size.height}`)] : []),
+      const clip = args.clip as Record<string, unknown> | undefined;
+      const size = full && !clip ? imageSize(full) : undefined;
+      const region = clip ? [verb(' '), object(`${clip.width} × ${clip.height} at (${clip.x}, ${clip.y})`)] : [];
+      return row([verb('Screenshot'), ...region, ...(element ? [verb(' of '), object(quote(element))] : []), ...(size ? [verb(' '), object(`${size.width} × ${size.height}`)] : []),
         ...(path ? [verb(' → '), {text: truncateDisplayPath(existsSync(full) ? relativeToCwd(full) : path, 56), color: palette.path}] : [])]);
     }
     case 'snapshot': {

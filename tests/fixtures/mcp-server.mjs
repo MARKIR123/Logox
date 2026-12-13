@@ -1,5 +1,5 @@
 import {createInterface} from 'node:readline';
-import {appendFileSync, writeFileSync} from 'node:fs';
+import {appendFileSync, utimesSync, writeFileSync} from 'node:fs';
 
 const [log, mode = 'normal'] = process.argv.slice(2);
 appendFileSync(log, JSON.stringify({pid: process.pid}) + '\n');
@@ -23,7 +23,7 @@ for await (const line of createInterface({input: process.stdin})) {
     respond({protocolVersion: '2025-06-18', capabilities: {tools: {}}, serverInfo: {name: 'fixture', version: '1'}});
   } else if (message.method === 'tools/list') {
     if (mode === 'screenshot') {
-      respond({tools: ['browser_take_screenshot', 'browser_capture'].map(name => ({name, inputSchema: {type: 'object'}}))});
+      respond({tools: ['browser_take_screenshot', 'browser_capture', 'browser_run_code_unsafe'].map(name => ({name, inputSchema: {type: 'object'}}))});
       continue;
     }
     if (mode.startsWith('schema-id-')) {
@@ -45,7 +45,19 @@ for await (const line of createInterface({input: process.stdin})) {
     const args = message.params.arguments;
     if (mode === 'screenshot') {
       const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
-      writeFileSync(args.filename, Buffer.from(data, 'base64'));
+      if (message.params.name === 'browser_run_code_unsafe') {
+        // Parse the generated options or a data-only fixture. Never execute test input.
+        const options = /page\.screenshot\((.*)\);/.exec(args.code);
+        const {paths, workspace} = options ? {paths: [JSON.parse(options[1]).path]} : JSON.parse(args.code);
+        for (const [i, path] of paths.entries()) {
+          writeFileSync(path, Buffer.from(data, 'base64'));
+          utimesSync(path, 1700000000 + i, 1700000000 + i);
+        }
+        if (workspace) writeFileSync(workspace, 'change');
+        respond({content: [{type: 'text', text: 'saved'}]});
+        continue;
+      }
+      if (!args.link) writeFileSync(args.filename, Buffer.from(data, 'base64'));
       const text = '### Result\n- [Screenshot of viewport](' + (args.link ?? args.filename) + ')';
       respond({content: [{type: 'text', text}, ...(args.inline ? [{type: 'image', mimeType: 'image/png', data}] : [])]});
       continue;

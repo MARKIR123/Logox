@@ -56,12 +56,26 @@ test('local Playwright preserves page state and returns screenshots while offlin
     const png = Buffer.from(shot.images[0]!.data, 'base64');
     assert.equal(png.subarray(1, 4).toString(), 'PNG');
     assert.ok(png.length > 100);
+    const output = getActorScratchpadDir(cwd, context.sessionId, context.ownerId);
+    assert.ok(shot.images[0]!.path?.startsWith(output), shot.text);
+    const crop = await invoke('browser_take_screenshot', {clip: {x: 0, y: 2, width: 80, height: 40}});
+    assert.equal(crop.images?.length, 1);
+    const region = Buffer.from(crop.images[0]!.data, 'base64');
+    assert.deepEqual([region.readUInt32BE(16), region.readUInt32BE(20)], [80, 40]);
+    const named = await invoke('browser_take_screenshot', {filename: 'file (1).webp'});
+    assert.equal(named.images?.[0]?.path, join(output, 'file (1).webp'));
+    assert.equal(named.images?.[0]?.mimeType, 'image/webp');
+    const paths = ['z.png', 'a.png'].map(name => join(output, name));
+    const saved = await invoke('browser_run_code_unsafe', {
+      code: `async page => { for (const path of ${JSON.stringify(paths)}) await page.screenshot({path}); return 'saved'; }`,
+    });
+    assert.match(saved.text, /saved/);
+    assert.deepEqual(saved.images?.map(image => image.path), paths);
     const state = await invoke('browser_snapshot');
     await invoke('browser_click', {element: 'START', target: startRef(state.text)});
     const resumed = await invoke('browser_snapshot');
     assert.match(resumed.text, /Running/);
     await invoke('browser_close');
-    const output = getActorScratchpadDir(cwd, context.sessionId, context.ownerId);
     const screenshots = (await readdir(output)).filter(file => file.endsWith('.png'));
     assert.ok(screenshots.length);
     console.log('Browser evidence: ' + join(output, screenshots[0]!));

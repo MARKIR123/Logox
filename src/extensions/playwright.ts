@@ -1,10 +1,8 @@
 import {randomUUID} from 'node:crypto';
-import {lstat} from 'node:fs/promises';
+import type {z} from 'zod';
 import {createRequire} from 'node:module';
 import {dirname, isAbsolute, join, win32} from 'node:path';
-import type {ImageBlock} from '../runtime/messages.js';
-import {executeRead} from '../tools/ReadTool/ReadTool.js';
-import {getScratchpadDir} from '../kernel/scratchpad.js';
+import {getScratchpadDir, isScratchpadPath} from '../kernel/scratchpad.js';
 import {mcpServerSchema, type McpServerConfig} from './config.js';
 
 export function playwrightServer(cwd: string): McpServerConfig {
@@ -31,28 +29,43 @@ export function scratchOutputArguments(args: Record<string, unknown>, scratchDir
   for (const key of OUTPUT_FILE_ARGUMENTS) {
     const value = args[key];
     if (typeof value !== 'string' || !value || isAbsolute(value) || win32.isAbsolute(value) || /^[a-z][a-z0-9+.-]*:/i.test(value)) continue;
-    const parts = value.split(/[\/]+/).filter(part => part && part !== '.' && part !== '..');
+    const parts = value.split(/[\\/]+/).filter(part => part && part !== '.' && part !== '..');
     if (parts.length) next = {...next, [key]: join(scratchDir, ...parts)};
   }
   return next;
 }
 
-/**
- * Playwright may return only a Markdown output link when given a filename. Never follow arbitrary links in page content:
- * accept a Result entry for the approved output, or a file directly in the actor's automatic output directory.
- */
-export async function savedPlaywrightImage(text: string, filename: unknown, scratchDir: string): Promise<ImageBlock | undefined> {
-  const result = text.split(/^### /m).slice(1).find(section => section.startsWith('Result\n') || section.startsWith('Result\r\n'));
-  if (!result) return undefined;
-  for (const link of result.matchAll(/^- \[[^\r\n]+?\]\(([^\r\n]+\.(?:jpe?g|png))\)\s*$/gim)) {
-    const path = link[1]!;
-    if (!isAbsolute(path) || (filename ? path !== filename : dirname(path) !== scratchDir)) continue;
-    try {
-      if (!(await lstat(path)).isFile()) continue;
-      return (await executeRead({file_path: path}, path)).images?.[0];
-    } catch { /* A missing, oversized or unreadable file still leaves a useful receipt. */ }
+export const SCREENSHOT = 'browser_take_screenshot';
+export const RUN_CODE = 'browser_run_code_unsafe';
+export const CLIP_HINT = 'For a viewport region use browser_take_screenshot with clip: {x, y, width, height} in CSS pixels instead of target or fullPage. The result includes the image.';
+
+const origin = {type: 'number', minimum: 0} as const;
+const size = {type: 'number', exclusiveMinimum: 0} as const;
+const clipSchema = {
+  type: 'object', description: 'Viewport rectangle in CSS pixels. Use alone without target or fullPage.',
+  properties: {x: origin, y: origin, width: size, height: size},
+  required: ['x', 'y', 'width', 'height'], additionalProperties: false,
+};
+
+/** The list, cached catalog, approval and AJV validator all use this same contract. */
+export function screenshotSchema(input: Record<string, z.core.util.JSONType>): Record<string, z.core.util.JSONType> {
+  const properties = input.properties;
+  return {...input, properties: {...(properties && typeof properties === 'object' ? properties : {}), clip: clipSchema}};
+}
+
+/** Called only after the screenshot schema validated the arguments. Interpolate JSON data, never executable user text. */
+export function clippedScreenshot(args: Record<string, unknown>, scratch: string) {
+  if (args.target !== undefined || args.fullPage === true) throw new Error('clip cannot be combined with target or fullPage. Choose one screenshot area.');
+  const filename = typeof args.filename === 'string' ? args.filename : undefined;
+  const inferred = (/\.jpe?g$/i.test(filename ?? '') ? 'jpeg' : /\.webp$/i.test(filename ?? '') ? 'webp' : 'png');
+  const type = args.type ?? inferred;
+  if (filename && type !== inferred) throw new Error('Screenshot type must match the filename extension.');
+  const path = filename ?? join(scratch, 'clip-' + randomUUID() + '.' + type);
+  if (!isAbsolute(path) || !isScratchpadPath(path, scratch) || !/\.(?:png|jpe?g|webp)$/i.test(path)) {
+    throw new Error('Use a PNG, JPEG or WebP filename in your scratchpad for a clipped screenshot.');
   }
-  return undefined;
+  const options = {clip: args.clip, path, type, scale: args.scale ?? 'css', omitBackground: args.omitBackground};
+  return {path, code: 'async page => { await page.screenshot(' + JSON.stringify(options) + '); }'};
 }
 
 /** Server arguments with the automatic output directory (`--output-dir`) pointed at one actor's scratchpad. */

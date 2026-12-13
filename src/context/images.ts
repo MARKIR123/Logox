@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import type {ImageBlock, ModelMessage} from '../runtime/messages.js';
 
 /** The text that stands in for an image removed from a request: its file on disk, so the model can Read it again. */
-export function imageReference(image: ImageBlock): string {
+export function imageReference(image: Pick<ImageBlock, 'path'>): string {
   return '[image: ' + (image.path ?? 'not saved') + ']';
 }
 

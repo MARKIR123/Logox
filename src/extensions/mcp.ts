@@ -6,7 +6,10 @@ import type {ImageBlock, ToolCall, ToolDefinition} from '../runtime/messages.js'
 import type {ToolResult} from '../tools/tools.js';
 import type {McpServerConfig} from './config.js';
 import {McpClient} from './mcp-client.js';
-import {SVG_NAVIGATION_TEXT, navigatesToSvg, savedPlaywrightImage, scratchOutputArguments, withOutputDir} from './playwright.js';
+import {CLIP_HINT, RUN_CODE, SCREENSHOT, SVG_NAVIGATION_TEXT, clippedScreenshot, navigatesToSvg, scratchOutputArguments, screenshotSchema, withOutputDir} from './playwright.js';
+import {attachPlaywrightImages, snapshotImages} from './playwright-images.js';
+import {Semaphore} from '../kernel/semaphore.js';
+import {beginWorkspaceAudit} from '../tools/ShellTool/workspace-diff.js';
 import {ensureActorScratchpadDir, getActorScratchpadDir} from '../kernel/scratchpad.js';
 import {argumentFixes, invalidToolJson, PERMISSION_DENIED} from '../tools/tool-errors.js';
 
@@ -59,7 +62,19 @@ export const askExtensionPermission: ExtensionApproval = (request, context) => r
   kind: 'permission', title: 'Allow this MCP tool call?', tool: 'mcp:' + request.server + ':' + request.tool,
   arguments: request.arguments, reason: 'Remote tools may modify files or access external services.',
 });
+function toolResult(raw: unknown, readOnly?: boolean): ToolResult {
+  const result = resultSchema.parse(raw);
+  const images: ImageBlock[] = result.content.filter(block => block.type === 'image').map(block => imageSchema.parse(block));
+  const text = collapseRepeatedLines(result.content.map(block => block.type === 'text' ? block.text ?? ''
+    : block.type === 'image' ? '[Image: ' + block.mimeType + ']' : '[' + block.type + ' content]').join('\n')) +
+    (result.structuredContent ? '\n' + JSON.stringify(result.structuredContent) : '');
+  return {text: text.length > 64_000 ? text.slice(0, 64_000) + '\n[MCP output truncated]' : text,
+    isError: result.isError ?? false, ...(images.length ? {images} : {}), ...(readOnly ? {observedOnly: true as const} : {})};
+}
+
 export class Mcp {
+  // Keep each page action and both filesystem observations together, even during a Script fan-out.
+  private readonly pageActions = new WeakMap<McpClient, Semaphore>();
   private readonly clients = new Map<string, McpClient>();
   private readonly catalogs = new Map<string, RemoteTool[]>();
   constructor(readonly cwd: string, readonly servers: Readonly<Record<string, McpServerConfig>>,
@@ -67,7 +82,8 @@ export class Mcp {
     for (const [name, config] of Object.entries(servers)) if (config.enabled) this.clients.set(name, new McpClient(config, cwd));
   }
   definitions(): readonly ToolDefinition[] {
-    return this.clients.size ? [{name: 'mcp', description: 'Call MCP tools. First list a server, then call a listed tool with arguments matching its full schema. Calls require permission. Browser interactions and screenshots use the local playwright server; returned images are delivered directly to your visual input. Servers: ' +
+    return this.clients.size ? [{name: 'mcp', description: 'Call MCP tools. First list a server, then call a listed tool with arguments matching its full schema. Calls require permission. Browser interactions and screenshots use the local playwright server; returned images are delivered directly to your visual input. ' +
+      (this.clients.has('playwright') ? CLIP_HINT + ' ' : '') + 'Servers: ' +
       Object.keys(this.servers).filter(name => this.clients.has(name)).join(', '), parameters: z.toJSONSchema(mcpParametersSchema)}] : [];
   }
   /** Scheduling hint only. Unknown tools stay serialized and no hint bypasses approval. */
@@ -131,7 +147,10 @@ export class Mcp {
     let cursor: string | undefined;
     for (let page = 0; page < 16; page++) {
       const response = listSchema.parse(await client.request('tools/list', cursor ? {cursor} : {}, signal));
-      tools.push(...response.tools);
+      for (const tool of response.tools) {
+        if (server === 'playwright' && tool.name === SCREENSHOT) tool.inputSchema = screenshotSchema(tool.inputSchema);
+        tools.push(tool);
+      }
       if (tools.length > 256 || new Set(tools.map(tool => tool.name)).size !== tools.length) throw new Error('MCP tool catalog too large or has duplicate names');
       if (!response.nextCursor) {this.catalogs.set(server, tools); return tools;}
       if (cursors.has(response.nextCursor)) throw new Error('Duplicate MCP pagination cursor');
@@ -139,7 +158,7 @@ export class Mcp {
     }
     throw new Error('MCP pagination exceeds 16 pages');
   }
-  async execute(call: ToolCall, context: ActorContext): Promise<ToolResult> {
+  async execute(call: ToolCall, context: ActorContext, audit?: (run: () => Promise<ToolResult>) => Promise<ToolResult>): Promise<ToolResult> {
     try {
       context.signal.throwIfAborted();
       if (call.name !== 'mcp') throw new Error('Unknown extension tool. Use mcp with a server and action "list" before selecting a tool.');
@@ -187,29 +206,44 @@ export class Mcp {
         tool.validator = compiler.compile(tool.inputSchema);
       }
       const validator = tool.validator;
-      if (args.server === 'playwright') {
-        if (navigatesToSvg(args.tool, args.arguments)) return {text: SVG_NAVIGATION_TEXT, isError: true};
-        const owner = context.ownerId ?? DIRECTOR_ID;
-        const redirected = scratchOutputArguments(args.arguments, getActorScratchpadDir(this.cwd, context.sessionId, owner));
-        if (redirected !== args.arguments) {args.arguments = redirected as typeof args.arguments; await ensureActorScratchpadDir(this.cwd, context.sessionId, owner);}
+      const playwright = args.server === 'playwright';
+      if (playwright && navigatesToSvg(args.tool, args.arguments)) return {text: SVG_NAVIGATION_TEXT, isError: true};
+      const scratch = getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId ?? DIRECTOR_ID);
+      if (playwright && args.tool !== RUN_CODE) {
+        // run_code's filename names an input script, not an output.
+        args.arguments = scratchOutputArguments(args.arguments, scratch) as typeof args.arguments;
       }
       if (!validator(args.arguments)) throw new Error('MCP arguments do not satisfy the full schema: ' + JSON.stringify(validator.errors));
+      const clip = playwright && args.tool === SCREENSHOT && args.arguments.clip !== undefined ? clippedScreenshot(args.arguments, scratch) : undefined;
       const allowed = await this.approve({source: 'mcp', action: 'call', server: args.server, tool: args.tool, callId: call.id,
         arguments: args.arguments, inputSchema: tool.inputSchema}, context);
       context.signal.throwIfAborted();
       if (!allowed) return {text: `Permission denied for ${args.server}/${args.tool}. ${PERMISSION_DENIED}`, isError: true, disposition: 'denied'};
       context.startTool?.();
-      const result = resultSchema.parse(await client.request('tools/call', {name: args.tool, arguments: args.arguments}, context.signal));
-      const images: ImageBlock[] = result.content.filter(block => block.type === 'image').map(block => imageSchema.parse(block));
-      const text = collapseRepeatedLines(result.content.map(block => block.type === 'text' ? block.text ?? ''
-        : block.type === 'image' ? '[Image: ' + block.mimeType + ']' : '[' + block.type + ' content]').join('\n')) +
-        (result.structuredContent ? '\n' + JSON.stringify(result.structuredContent) : '');
-      if (args.server === 'playwright' && !result.isError && !images.length) {
-        const image = await savedPlaywrightImage(text, args.arguments.filename, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId ?? DIRECTOR_ID));
-        if (image) images.push(image);
-      }
-      return {text: text.length > 64_000 ? text.slice(0, 64_000) + '\n[MCP output truncated]' : text,
-        isError: result.isError ?? false, ...(images.length ? {images} : {}), ...(tool.annotations?.readOnlyHint ? {observedOnly: true as const} : {})};
+      const request = clip ? {name: RUN_CODE, arguments: {code: clip.code}} : {name: args.tool, arguments: args.arguments};
+      const invoke = async () => toolResult(await client.request('tools/call', request, context.signal), tool.annotations?.readOnlyHint);
+      if (!playwright) return await invoke();
+      let queue = this.pageActions.get(client);
+      if (!queue) {queue = new Semaphore(() => 1); this.pageActions.set(client, queue);}
+      const release = await queue.acquire(context.signal);
+      try {
+        await ensureActorScratchpadDir(this.cwd, context.sessionId, context.ownerId ?? DIRECTOR_ID);
+        const before = await snapshotImages(scratch);
+        const run = async () => {
+          try {return await invoke();}
+          catch (error) {return {isError: true, text: error instanceof Error ? error.message : 'Playwright call failed.'};}
+        };
+        // Only actor-authored code needs the workspace audit. The fixed clip adapter writes one scratch file.
+        let result: ToolResult;
+        if (args.tool !== RUN_CODE) result = await run();
+        else if (audit) result = await audit(run);
+        else {
+          const finish = await beginWorkspaceAudit(this.cwd);
+          result = await finish(await run());
+        }
+        if (clip && !result.isError) result.text = '### Result\n- [Screenshot of region](' + clip.path + ')';
+        return await attachPlaywrightImages(result, before, this.cwd, scratch, args.tool, clip?.path ?? args.arguments.filename);
+      } finally {release();}
     } catch (error) {
       return {text: error instanceof z.ZodError ? MCP_INVALID_TEXT + ': ' + zodCause(error) + '. The server returned data that LOGOX cannot read. Use another tool or report the server error to the user.'
         : error instanceof Error ? error.message : 'MCP execution failed. Use another available tool or report the server failure to the user.', isError: true};
