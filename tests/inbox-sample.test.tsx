@@ -50,12 +50,15 @@ test('the seeded inbox sample resumes with the plan, the held reports and the qu
       const lines = output.lines;
       const edge = lines.findIndex(line => line.startsWith('─── Inbox'));
       assert.ok(edge > 0, 'the Inbox rule is on screen:\n' + lines.join('\n'));
-      assert.match(lines[edge]!, /^─── Inbox · held for Logox · auto-sends when Aletheia finishes ─+ Send all ───$/u);
-      assert.match(lines[edge + 2]!, /Techne · report · Pelican ride animation engine · \d+ tool uses? · \S+\s+Send now\s*$/u);
-      assert.match(lines[edge + 1]!, /Kalon · report · \+1 · SVG rig · \d+ tool uses? · \S+\s+Send now\s*$/u);
-      assert.match(lines[edge + 3]!, /Kalon · message · Palette decision\s+Send now\s*$/u);
-      assert.match(lines[edge + 4]!, /^─+$/u);
-      assert.match(lines[edge + 5]!, /^❯ When the review is done, also check the page at 800px wide\.\s+Restored · Send\s+×$/u);
+      assert.match(lines[edge]!, /^─── Inbox · held for Logox · auto-sends when Aletheia finishes ─+ Send all ───+$/u);
+      // Kalon's rework is its own row titled by its own task; with four inbox rows the list scrolls to its end (the rig row sits above).
+      assert.deepEqual(app.mailbox.items('logox').map(item => item.kind + ' ' + item.title), ['report SVG rig', 'report Pelican ride animation engine', 'report Split the leg pivots', 'message Palette decision']);
+      assert.match(lines[edge + 1]!, /Techne · report · Pelican ride animation engine · \d+ tool uses? · \S+\s+Send now\s*$/u);
+      assert.match(lines[edge + 2]!, /Kalon · report · Split the leg pivots · \d+ tool uses? · \S+\s+Send now\s*┃?$/u);
+      assert.match(lines[edge + 3]!, /Kalon · message · Palette decision\s+Send now\s*┃?$/u);
+      assert.match(lines[edge + 4]!, /^─+┃?$/u);
+      assert.match(lines[edge + 5]!, /^❯ When the review is done, also check the page at 800px wide\.\s+Restored · Send\s+×┃?$/u);
+      assert.ok(!lines.slice(edge, edge + 6).some(line => /· \+\d/.test(line)), 'no report is counted');
       assert.equal(calls.length, 0);
       const plan = app.plans.plans()[0]!;
       assert.deepEqual(plan.nodes.map(node => [node.id, node.owner, node.status]).map(([id, owner]) => [id, owner]), [['1', 'kalon'], ['2', 'techne'], ['3', 'aletheia']]);
@@ -69,11 +72,11 @@ test('the seeded inbox sample resumes with the plan, the held reports and the qu
       assert.ok(open >= 0, 'Alt+T unfolds the newest row');
       process.stdout.write('----- Alt+T: the newest row (the queued message) unfolded -----\n' + after.slice(after.findIndex(line => line.startsWith('─── Inbox'))).join('\n') + '\n');
       await act(async () => {input.write('\x1bt');}); await flush();
-      const kalonRow = output.lines.findIndex(line => /Kalon · report/.test(line));
+      const kalonRow = output.lines.findIndex(line => /Kalon · report · Split the leg pivots/.test(line));
       await act(async () => {input.write('\x1b[<0;12;' + (kalonRow + 1) + 'M\x1b[<0;12;' + (kalonRow + 1) + 'm');}); await flush();
       const opened = output.lines, start = opened.findIndex(line => line.startsWith('─── Inbox'));
-      assert.ok(opened.some(line => /^│ \s*1\/2 · \d\d:\d\d:\d\d/.test(line)) && opened.some(line => /^│ \s*2\/2 · \d\d:\d\d:\d\d/.test(line)), 'the +1 row lists both reports');
-      process.stdout.write('----- click on the Kalon row (report +1): unfolded in the Inbox -----\n' + opened.slice(start).join('\n') + '\n');
+      assert.ok(opened.some(line => /^│ .*thigh/.test(line)) && !opened.some(line => /^│ \s*\d\/\d · /.test(line)), 'the rework row opens its own report alone');
+      process.stdout.write('----- click on the Kalon rework row: unfolded in the Inbox -----\n' + opened.slice(start).join('\n') + '\n');
     } finally {
       await act(async () => {instance?.unmount();}); await instance?.waitUntilExit();
       await app.close();

@@ -20,10 +20,10 @@ export function formatQuestionEnvelope(from: string, body: string): string {
   return QUESTION_START + '. Answer with SendMessage type "reply" to ' + from + ' once you can, and before you finish.]\n' + body;
 }
 
-/** [Report from <sender>[ · +N][ · <title>]] followed by LF and the verbatim report. */
-export function formatReportEnvelope(input: {from: string; title: string; supplements: number; body: string}): string {
+/** [Report from <sender>[ · <task title>]] followed by LF and the verbatim report. */
+export function formatReportEnvelope(input: {from: string; title: string; body: string}): string {
   const title = headingField(input.title);
-  return '[Report from ' + input.from + (input.supplements ? ' · +' + input.supplements : '') + (title ? ' · ' + title : '') + ']\n' + input.body;
+  return '[Report from ' + input.from + (title ? ' · ' + title : '') + ']\n' + input.body;
 }
 
 interface EventHeader {
@@ -114,7 +114,6 @@ export interface PeerEnvelope {
   readonly ask: boolean;
   readonly interrupt: boolean;
   readonly report: boolean;
-  readonly supplements: number;
   readonly body: string;
 }
 
@@ -129,12 +128,11 @@ export function parsePeerEnvelope(text: string): PeerEnvelope {
   const afterQuestion = question ? afterHeadingLine(rest, question.end) : undefined;
   rest = afterQuestion ?? rest;
   const report = header?.kind === 'report';
-  const plus = report ? /^\+(\d+)(?: · |$)/u.exec(header.summary ?? '') : null;
-  const summary = (plus ? header?.summary?.slice(plus[0].length) : header?.summary)?.trim();
+  const summary = header?.summary?.trim();
   return {
     ...(header?.from ? {from: header.from} : {}), ...(summary ? {summary} : {}),
     broadcast: header?.kind === 'broadcast', ask: afterQuestion !== undefined, interrupt: header?.kind === 'interrupt',
-    report, supplements: plus ? Number(plus[1]) : 0, body: rest.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd(),
+    report, body: rest.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd(),
   };
 }
 
@@ -161,7 +159,7 @@ export function parseTeamEnvelope(text: string): {from?: string; title?: string;
 export function parseWakeEnvelope(text: string): PeerEnvelope {
   const {from, title, body} = parseTeamEnvelope(text);
   return {...(from ? {from} : {}), ...(title ? {summary: title} : {}), broadcast: false, interrupt: false,
-    report: false, supplements: 0, ask: text.split('\n').some(line => questionHeading(line.trim()) !== undefined), body};
+    report: false, ask: text.split('\n').some(line => questionHeading(line.trim()) !== undefined), body};
 }
 
 /** A passive inform's heading can share its line with the body. Reports are handled separately. */

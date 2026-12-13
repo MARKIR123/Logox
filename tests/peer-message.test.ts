@@ -21,8 +21,8 @@ test('collaboration envelope formatting pins the model input and display report 
   assert.equal(formatPeerEnvelope({kind: 'interrupt', from: 'kalon'}, 'Stop.'), '[Interrupt from kalon]\nStop.');
   assert.equal(formatQuestionEnvelope('techne', 'Warm or cold?'),
     '[Question for you. Answer with SendMessage type "reply" to techne once you can, and before you finish.]\nWarm or cold?');
-  assert.equal(formatReportEnvelope({from: 'kalon', title: 'Art]\r\n ready', supplements: 2, body: 'Done.'}), '[Report from kalon · +2 · Art ready]\nDone.');
-  assert.equal(formatReportEnvelope({from: 'kalon', title: '', supplements: 0, body: ''}), '[Report from kalon]\n');
+  assert.equal(formatReportEnvelope({from: 'kalon', title: 'Art]\r\n ready', body: 'Done.'}), '[Report from kalon · Art ready]\nDone.');
+  assert.equal(formatReportEnvelope({from: 'kalon', title: '', body: ''}), '[Report from kalon]\n');
   assert.equal(formatEventHeader({id: 'e1', kind: 'help', source: 'techne', sourceActivityId: 'a1', rootActivityId: 'r1'}),
     '[Event e1; help; source techne; activity a1; root r1]');
   assert.equal(formatEventHeader({id: 'e1', kind: 'collaboration', source: 'techne'}),
@@ -34,11 +34,11 @@ test('formatted peer, question, report and event data round-trip', () => {
   for (const kind of ['message', 'broadcast', 'interrupt'] as const) {
     const text = formatPeerEnvelope({kind, from: 'techne', summary: 'Palette'}, formatQuestionEnvelope('techne', body));
     assert.deepEqual(parsePeerEnvelope(text), {from: 'techne', summary: 'Palette', broadcast: kind === 'broadcast', interrupt: kind === 'interrupt',
-      ask: true, report: false, supplements: 0, body});
+      ask: true, report: false, body});
   }
-  const report = formatReportEnvelope({from: 'techne', title: 'Rig', supplements: 1, body});
+  const report = formatReportEnvelope({from: 'techne', title: 'Rig', body});
   assert.ok(isReportEnvelope(report));
-  assert.deepEqual(parsePeerEnvelope(report), {from: 'techne', summary: 'Rig', broadcast: false, interrupt: false, ask: false, report: true, supplements: 1, body});
+  assert.deepEqual(parsePeerEnvelope(report), {from: 'techne', summary: 'Rig', broadcast: false, interrupt: false, ask: false, report: true, body});
   const first = {id: 'e1', kind: 'collaboration', source: 'techne', rootActivityId: 'r1'}, second = {id: 'e2', kind: 'help', source: 'kalon'};
   const firstHeader = formatEventHeader(first), secondHeader = formatEventHeader(second);
   assert.deepEqual(parseEventHeader(firstHeader), first);
@@ -67,15 +67,15 @@ test('envelope readers share one grammar: the team feed reads a broadcast headin
 
 test('parsePeerEnvelope reads the envelope lines and leaves the text', () => {
   assert.deepEqual(parsePeerEnvelope('[Message from techne · Shell ready]\nindex.html is on disk.'),
-    {from: 'techne', summary: 'Shell ready', broadcast: false, ask: false, interrupt: false, report: false, supplements: 0, body: 'index.html is on disk.'});
+    {from: 'techne', summary: 'Shell ready', broadcast: false, ask: false, interrupt: false, report: false, body: 'index.html is on disk.'});
   assert.deepEqual(parsePeerEnvelope('[Broadcast from Logox]\r\nStop touching src/a.ts.\r\n'),
-    {from: 'logox', broadcast: true, ask: false, interrupt: false, report: false, supplements: 0, body: 'Stop touching src/a.ts.'});
+    {from: 'logox', broadcast: true, ask: false, interrupt: false, report: false, body: 'Stop touching src/a.ts.'});
   const ask = parsePeerEnvelope(`[Message from techne · Palette?]\n${QUESTION}\nWarm or cold?\n\nSecond paragraph.`);
   assert.equal(ask.ask, true);
   assert.equal(ask.summary, 'Palette?');
   assert.equal(ask.body, 'Warm or cold?\n\nSecond paragraph.');
   assert.equal(parsePeerEnvelope('[Interrupt from logox]\nStop now.').interrupt, true);
-  assert.deepEqual(parsePeerEnvelope('plain text, no envelope'), {broadcast: false, ask: false, interrupt: false, report: false, supplements: 0, body: 'plain text, no envelope'});
+  assert.deepEqual(parsePeerEnvelope('plain text, no envelope'), {broadcast: false, ask: false, interrupt: false, report: false, body: 'plain text, no envelope'});
   assert.equal(parsePeerEnvelope(`${QUESTION}\nBare question`).ask, true);
   // Brackets inside the text are not an envelope.
   assert.equal(parsePeerEnvelope('[Message from kalon]\n[Message from techne]\nquoted').body, '[Message from techne]\nquoted');
@@ -210,7 +210,7 @@ test('in the Director window an actor card right after a released report opens w
   store.activities.create({sessionId: 's', activityId: 'al', ownerId: 'aletheia', kind: 'actor', title: 'Review', taskTitle: 'Review', status: 'running', stage: 'x', detail: '', inputKind: 'director', rootActivityId: 'run'});
   store.message('s', 'aletheia', 'user', 'Review the frames.', {activityId: 'al', inputKind: 'director', source: 'logox'});
   const text = plain(buildStageRows(store.getSnapshot(), 's', 'logox', 80, {[motion + '-more']: true}, null));
-  const body = text.indexOf('The motion layer is done.'), card = text.findIndex(line => line.includes(cast.aletheia!.name) && line.includes('Review'));
+  const body = text.indexOf('The motion layer is done.'), card = text.findIndex(line => !line.startsWith(cast.logox!.name) && line.includes(cast.aletheia!.name) && line.includes('Review'));
   assert.ok(body > 0 && card > body, text.join('\n'));
   assert.deepEqual(text.slice(body + 1, card), ['', cast.logox!.name], 'Logox resumes before the folded card');
 });

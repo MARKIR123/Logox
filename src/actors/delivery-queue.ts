@@ -137,7 +137,7 @@ export class DeliveryQueue {
       await this.save(this.records.map(item => ids.has(item.id) ? {...item, status: 'delivered', recipientActivityId: activityId, deliveredAt} : item));
       return {messages, humanInputs: selected.filter(item => item.kind === 'human_steer').map(item => item.text),
         userOrDirector: fresh.some(item => item.kind === 'human_steer' || isDirector(item.source)), notes: fresh.filter(item => item.passive),
-        reports: reportBlocks(fresh.filter(item => item.kind === 'report'), this.records), notices};
+        reports: reportBlocks(fresh.filter(item => item.kind === 'report')), notices};
     });
   }
   settle(activityId: string, status: string): Promise<void> {

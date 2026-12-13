@@ -58,14 +58,14 @@ const edgeLine = (f: Awaited<ReturnType<typeof fixture>>) => f.output.lines.find
 const roleActivity = (ownerId: string, status: string, rootActivityId = 'root') => ({activityId: ownerId + '-' + status, ownerId, status, rootActivityId}) as never;
 
 test('the Inbox rule carries the title and Send all (from two items); inbox rows sit above the user\'s own rows, split by a plain rule', {timeout: 10000}, async () => {
-  const f = await fixture([item('r1', {bodies: ['one', 'two'], time: Date.now() + 5000}), item('m1', {from: 'kalon', kind: 'message', title: 'heads up', time: Date.now() + 9000})], 24, ['my queued message']);
+  const f = await fixture([item('r1', {time: Date.now() + 5000}), item('m1', {from: 'kalon', kind: 'message', title: 'heads up', time: Date.now() + 9000})], 24, ['my queued message']);
   try {
     const edge = edgeLine(f)!;
     assert.match(edge, /^─── Inbox · held for Logox · delivered at Logox's next step ─+ Send all ───$/u);
     const r = f.row('Techne · '), m = f.row('Kalon · '), q = f.row('my queued message');
     assert.ok(f.row('─── Inbox') + 1 === r && m === r + 1 && q === m + 2, 'edge, the two inbox rows, a rule, then the queued row');
     assert.match(f.output.lines[m + 1]!, /^─+$/u, 'a plain rule separates the groups');
-    assert.match(f.output.lines[r]!, /^\S+ Techne · report · \+1 · Fix the parser\s+Send now\s*$/u, 'the header of the released block, as in the timeline');
+    assert.match(f.output.lines[r]!, /^\S+ Techne · report · Fix the parser\s+Send now\s*$/u, 'the header of the released block, as in the timeline');
     assert.match(f.output.lines[m]!, /^\S+ Kalon · message · heads up\s+Send now\s*$/u);
     assert.doesNotMatch(f.output.lines[r]!, /×/); assert.doesNotMatch(f.output.lines[m]!, /×/);
     assert.match(f.output.lines[q]!, /^❯ my queued message\s+Queued · Send now\s+×$/u, 'the user\'s row keeps its controls; folded and not hovered it shows no fold mark');
@@ -73,12 +73,12 @@ test('the Inbox rule carries the title and Send all (from two items); inbox rows
 });
 
 test('one inbox item has no Send all; Send now and Send all release through the mailbox source', {timeout: 10000}, async () => {
-  const f = await fixture([item('r1', {bodies: ['one', 'two']})]);
+  const f = await fixture([item('r1')]);
   try {
     assert.match(edgeLine(f)!, /^─── Inbox · held for Logox · .*─+$/u); assert.doesNotMatch(edgeLine(f)!, /Send all/);
     const r = f.row('Techne · ');
     await f.click(f.output.lines[r]!.indexOf('Send now') + 2, r);
-    assert.deepEqual(f.mock.sent, [['logox', ['r1', 'r1:1']]], 'Send now releases every report of the merged row');
+    assert.deepEqual(f.mock.sent, [['logox', ['r1']]], 'Send now releases the row\'s report');
     assert.equal(f.row('body of'), -1, 'Send now does not unfold the row');
     f.mock.set([item('r1'), item('m1', {kind: 'message', from: 'kalon', title: 'note'})]); await f.flush();
     const all = f.row('Send all');
@@ -103,21 +103,6 @@ test('a row click unfolds it in place like the released block in the timeline: t
     await f.click(8, f.row('Techne · '));
     await f.key('\x1b'); await new Promise(resolve => setTimeout(resolve, 80)); await f.flush();
     assert.equal(f.row('row 4'), -1, 'Esc folds every open row');
-  } finally {await f.close();}
-});
-
-test('an open merged row lists each report in time order under 1/2, 2/2; Send now on its row releases every report', {timeout: 10000}, async () => {
-  const f = await fixture([item('r1', {bodies: ['first report text', 'second report text']})], 30);
-  try {
-    await f.click(8, f.row('Techne · '));
-    const a = f.row('first report text'), b = f.row('second report text');
-    assert.ok(a > f.row('Techne · ') && b > a, 'time order');
-    assert.ok(f.row('1/2 · ') >= 0 && f.row('2/2 · ') >= 0, 'each report is labelled');
-    const r = f.row('Techne · ');
-    await f.click(f.output.lines[r]!.indexOf('Send now') + 2, r);
-    assert.deepEqual(f.mock.sent, [['logox', ['r1', 'r1:1']]]);
-    f.mock.set([]); await f.flush();
-    assert.equal(f.row('first report text'), -1, 'a sent row leaves with its body');
   } finally {await f.close();}
 });
 

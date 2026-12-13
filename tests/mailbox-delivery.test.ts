@@ -18,28 +18,25 @@ const note = (id: string, ownerId: string, from = 'kalon', summary = 'FYI'): Del
   passive: true, text: `[Message from ${from} · ${summary}]\nthe note ${id}`});
 const stored = (id: string, input: DeliveryInput, time: number): Delivery => deliverySchema.parse({...input, id, sessionId: 's', time, status: 'pending'});
 
-test('the mailbox shows held reports and passive informs of one owner, oldest first, merging supplements of one plan node', () => {
+test('the mailbox shows held reports and passive informs of one owner, oldest first, one row per report even on the same plan node', () => {
   const items = mailboxItems([
     stored('r1', reportInput('r1'), 10), stored('n1', note('n1', 'logox'), 20), stored('r2', reportInput('r2'), 30),
     stored('other', reportInput('other', {planNode: 'n2', title: 'Other task'}), 40), stored('c1', note('c1', 'techne'), 50),
     {...stored('done', reportInput('done'), 5), status: 'delivered' as const},
   ], 'logox');
   assert.deepEqual(items.map(item => [item.kind, item.from, item.title, item.entries.length]), [
-    ['report', 'techne', 'Fix the parser', 2], ['message', 'kalon', 'FYI', 1], ['report', 'techne', 'Other task', 1]]);
-  assert.deepEqual(items[0]!.entries.map(entry => entry.id), ['r1', 'r2'], 'supplements read in time order');
+    ['report', 'techne', 'Fix the parser', 1], ['message', 'kalon', 'FYI', 1], ['report', 'techne', 'Fix the parser', 1], ['report', 'techne', 'Other task', 1]]);
+  assert.deepEqual(items.filter(item => item.kind === 'report').map(item => item.id), ['r1', 'r2', 'other'], 'each report stands alone, in time order');
   assert.ok(!items[0]!.entries[0]!.body.includes('Runtime record'), 'the runtime record is not part of the body');
   assert.deepEqual(mailboxItems([stored('c1', note('c1', 'techne'), 50)], 'techne').map(item => item.entries[0]!.body), ['the note c1']);
   assert.equal(mailboxItems([stored('r1', reportInput('r1'), 1)], 'techne').length, 0, 'only the owner sees it');
 });
 
-test('report blocks tag supplements, also across drains', () => {
-  const first = {...stored('r1', reportInput('r1'), 10), status: 'delivered' as const, deliveredAt: 100}, second = stored('r2', reportInput('r2'), 20), third = stored('r3', reportInput('r3'), 25);
-  const all = [first, second, third];
-  assert.deepEqual(reportBlocks([first], all).map(block => block.supplements), [0], 'the original has no tag');
-  assert.deepEqual(reportBlocks([second, third], all).map(block => block.supplements), [2], 'a later pair is +2 after the original');
-  assert.deepEqual(reportBlocks([second], all).map(block => block.supplements), [1]);
-  assert.match(formatReportEnvelope({from: 'techne', title: 'Fix', supplements: 1, body: 'b'}), /^\[Report from techne · \+1 · Fix\]\nb$/);
-  assert.equal(reportBlocks([stored('x', reportInput('x', {planNode: undefined as never}), 1), stored('y', reportInput('y', {planNode: undefined as never}), 2)], []).length, 2, 'reports without a node never merge');
+test('report blocks: one per report, titled by its own task, never merged or counted', () => {
+  const blocks = reportBlocks([stored('r3', reportInput('r3', {title: 'Rework the parser'}), 25), stored('r2', reportInput('r2'), 20)]);
+  assert.deepEqual(blocks.map(block => [block.id, block.title]), [['r2', 'Fix the parser'], ['r3', 'Rework the parser']], 'same node, two blocks, time order');
+  assert.ok(blocks.every(block => !block.body.includes('---') && !block.body.includes('Runtime record')), 'one body each, no runtime record');
+  assert.match(formatReportEnvelope({from: 'techne', title: 'Fix', body: 'b'}), /^\[Report from techne · Fix\]\nb$/);
 });
 
 const respond = (requests: ModelRequest[]): Provider['respond'] => async request => {requests.push(request); return {stop: 'complete' as const, message: {role: 'assistant' as const, text: 'Completed the requested work.'}};};
@@ -69,16 +66,16 @@ test('Send now on an idle Director wakes it with the released report; the report
     await app.ensemble.deliveries.enqueue(reportInput('r1')); await app.ensemble.deliveries.enqueue(reportInput('r2'));
     await app.ensemble.deliveries.enqueue(note('n1', 'logox'));
     const items = app.mailbox.items('logox');
-    assert.deepEqual(items.map(item => item.kind + ':' + item.entries.length), ['report:2', 'message:1']);
-    await app.mailbox.send('logox', items[0]!.entries.map(entry => entry.id));
+    assert.deepEqual(items.map(item => item.kind + ':' + item.entries.length), ['report:1', 'report:1', 'message:1'], 'one row per report');
+    await app.mailbox.send('logox', items.filter(item => item.kind === 'report').map(item => item.id));
     await idle(app);
     assert.ok(requests.some(request => request.messages.some(message => message.text.includes('item one of r1') && message.text.includes('item one of r2'))), 'the Director read both reports');
     assert.equal(app.mailbox.items('logox').length, 0, 'the wake-up also reads the inform waiting in the same inbox');
     const live = blocks(app);
-    assert.equal(live.length, 1, 'merged reports are one block');
-    assert.match(live[0]!, /^\[Report from techne · \+1 · Fix the parser\]/);
+    assert.equal(live.length, 2, 'one block per report, never merged');
+    assert.ok(live.every(block => /^\[Report from techne · Fix the parser\]/.test(block) && !block.includes('---')), 'each titled by its own task, no count');
     const text = directorText(app);
-    assert.match(text, /Techne · report · \+1 · Fix the parser/);
+    assert.match(text, /Techne · report · Fix the parser/); assert.doesNotMatch(text, /· \+\d/);
     assert.doesNotMatch(text, /item one|item three/, 'folded to the header row alone');
     assert.doesNotMatch(text, /more lines/);
     assert.match(directorText(app, true), /item three/, 'the body shows once the block is open');
@@ -86,23 +83,23 @@ test('Send now on an idle Director wakes it with the released report; the report
     const again = await f.open();
     try {
       assert.deepEqual(blocks(again), live, 'the restored session draws the same block');
-      assert.match(directorText(again), /Techne · report · \+1 · Fix the parser/);
+      assert.match(directorText(again), /Techne · report · Fix the parser/);
       assert.equal(again.mailbox.items('logox').length, 0);
     } finally {await again.close();}
   } finally {await rm(f.cwd, {recursive: true, force: true});}
 });
 
-test('a later supplement released after the original is its own block tagged +1', {timeout: 20000}, async () => {
+test('a rework report released after the original is its own block titled by its own task', {timeout: 20000}, async () => {
   const requests: ModelRequest[] = [], f = await fixture(requests), app = await f.open();
   try {
     await app.ensemble.deliveries.enqueue(reportInput('r1'));
     await app.mailbox.send('logox'); await idle(app);
-    await app.ensemble.deliveries.enqueue(reportInput('r2'));
+    await app.ensemble.deliveries.enqueue(reportInput('r2', {title: 'Rework the parser'}));
     await app.mailbox.send('logox'); await idle(app);
     const texts = blocks(app);
     assert.equal(texts.length, 2);
     assert.match(texts[0]!, /^\[Report from techne · Fix the parser\]/);
-    assert.match(texts[1]!, /^\[Report from techne · \+1 · Fix the parser\]/);
+    assert.match(texts[1]!, /^\[Report from techne · Rework the parser\]/);
   } finally {await f.close(app);}
 });
 

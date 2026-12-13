@@ -14,7 +14,7 @@
  * What `--resume` shows afterwards:
  *   - an open plan with three nodes: 1 Kalon (SVG art), 2 Techne (engine), 3 Aletheia (review);
  *   - one Director round that dispatched Kalon and Techne (real actor cards with tool calls: Read, Edit, Shell, Browser with a screenshot);
- *   - Techne finished, its report held in the inbox; Kalon finished twice on node 1 (report + supplement: one row with `+1`);
+ *   - Techne finished, its report held in the inbox; Kalon finished twice on node 1 (the rig, then the leg-pivot rework: two rows, each titled by its own task);
  *   - Aletheia's review dispatch still open (restored paused), so the inbox rule reads `auto-sends when Aletheia finishes`;
  *   - one passive inform from Kalon to Logox (a `message` row) and one queued message of the user (it comes back as `Restored · Send`).
  * After a restart the held reports of a root with open work stay held (Aletheia's review was paused by the restart and counts as open), so the Inbox reads `auto-sends when Aletheia finishes`.
@@ -116,8 +116,8 @@ const REPORTS = {
     '- Palette: sunset gradient sky (`#FFB36B` to `#7A3E65`), dark road, cream pelican; the colours sit in `:root` custom properties.',
     '- A comment block at the top of the file lists every id with its anchor coordinates.',
   ].join('\n')},
-  kalonAgain: {title: 'SVG rig', body: [
-    'Supplement to the rig report: after Techne asked for a pivot wrapper, the legs are now split into `.thigh` and `.shin` groups.',
+  kalonAgain: {title: 'Split the leg pivots', body: [
+    'After Techne asked for a pivot wrapper, the legs are now split into `.thigh` and `.shin` groups.',
     '',
     '- `#leg-near` and `#leg-far` each contain two groups with their pivots at the hip and the knee.',
     '- The artwork is unchanged; only the grouping moved.',
@@ -173,7 +173,7 @@ export async function seedInboxSample({dir = DEFAULT_DIR, home = homedir(), forc
         {ownerId: 'techne', title: 'Pelican ride animation engine', node: '2', prompt: 'Add the motion layer to pelican-bike.html: wheels, crank, legs with IK, scrolling road.', owns: ['pelican-bike.html']}]},
       result: `Dispatched 2 tasks (batch ${ID.batch1}):\n- kalon ${ID.kalon} (node 1)\n- techne ${ID.techne} (node 2)`, elapsedMs: 60}),
     ...toolEntries({...dir_, time: at(1500), stage: 'Send Kalon back to split the legs', name: 'Actor', title: 'Actor · Kalon',
-      args: {tasks: [{ownerId: 'kalon', title: 'SVG rig', node: '1', prompt: 'Techne needs pivot groups: split each leg into .thigh and .shin groups with pivots at the hip and the knee.', owns: ['pelican-bike.html']}]},
+      args: {tasks: [{ownerId: 'kalon', title: 'Split the leg pivots', node: '1', prompt: 'Techne needs pivot groups: split each leg into .thigh and .shin groups with pivots at the hip and the knee.', owns: ['pelican-bike.html']}]},
       result: `Dispatched 1 task (batch ${ID.batch2}):\n- kalon ${ID.kalonAgain} (node 1)`, elapsedMs: 50}),
     ...toolEntries({...dir_, time: at(1620), stage: 'Queue the browser review', name: 'Actor', title: 'Actor · Aletheia',
       args: {tasks: [{ownerId: 'aletheia', title: 'Browser review', node: '3', prompt: 'Open pelican-bike.html in a real browser, check several frames and list every visible defect.'}]},
@@ -196,7 +196,7 @@ export async function seedInboxSample({dir = DEFAULT_DIR, home = homedir(), forc
       result: 'Exit code: 0\n5 groups', elapsedMs: 410}),
     replyEntry({...kalon1, time: at(330), text: `Actor kalon activity ${ID.kalon} (completed)\n` + REPORTS.kalon.body}),
   ];
-  // ---- Kalon: the supplement on the same node
+  // ---- Kalon: the rework on the same node (its own dispatch, card and report)
   const kalon2 = {...base, ownerId: 'kalon', activityId: ID.kalonAgain};
   const kalonLedger2 = [
     userEntry({...kalon2, time: at(1510), text: 'Techne needs pivot groups: split each leg into .thigh and .shin groups with pivots at the hip and the knee.', source: 'logox', inputKind: 'director'}),

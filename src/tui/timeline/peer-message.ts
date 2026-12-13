@@ -22,7 +22,7 @@ export function incomingEnvelopes(message: Pick<Message, 'id' | 'text' | 'ownerI
 
 /** The dim words after the sender: `report` (and `+N`), `broadcast` or `ask`, then `interrupt`. */
 export function peerTags(peer: PeerEnvelope, interrupt = false): string[] {
-  return [...(peer.report ? ['report', ...(peer.supplements ? ['+' + peer.supplements] : [])] : peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []),
+  return [...(peer.report ? ['report'] : peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []),
     ...(interrupt || peer.interrupt ? ['interrupt'] : [])];
 }
 

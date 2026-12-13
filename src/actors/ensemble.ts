@@ -548,7 +548,7 @@ export class EnsembleRuntime<Id extends string> {
     }
     if (reports.length) {
       if (reports.some(report => report.status !== 'completed')) task.prompt = RESUMED_AFTER_STOP + '\n\n' + task.prompt;
-      task.dependencyReports = reports.map(report => ({from: report.ownerId, text: formatReportEnvelope({from: report.ownerId, supplements: 0,
+      task.dependencyReports = reports.map(report => ({from: report.ownerId, text: formatReportEnvelope({from: report.ownerId,
         title: (report.title || report.id) + (report.status === 'completed' ? '' : ' · ' + report.status), body: report.text.slice(0, DEPENDENCY_REPORT_LIMIT)})}));
     }
     this.store.activities.update(this.sessionId, task.activityId, {stage: 'Waiting to enter'});

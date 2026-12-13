@@ -157,7 +157,7 @@ function blockLines(entryId: string, builder: ReturnType<typeof createBuilder>, 
 
 /**
  * A mailbox row drawn exactly like the released block it becomes in the timeline (`pushPeerMessage`): the sender's glyph on the rail, `Sender · kind · +N ·
- * title · stats` as the header, and, open, the Markdown body (several reports of one row under `1/N` labels). The whole block is one control as there:
+ * title · stats` as the header, and, open, the Markdown body. The whole block is one control as there:
  * hovering lights the header text and shows the fold mark (never a background), a click anywhere folds or unfolds it, and open it keeps the expanded tint. Only `Send now` at the header's right end is extra.
  */
 function inboxBlock(entry: Extract<PendingEntry, {kind: 'mailbox'}>, input: PendingListInput): PendingLine[] {
@@ -166,10 +166,10 @@ function inboxBlock(entry: Extract<PendingEntry, {kind: 'mailbox'}>, input: Pend
   const lit = hover?.id === entry.id && hover.control !== 'send';
   const summary = input.summaries.get(entry.id) ?? '';
   const SEND = 'Send now', sendCols = width >= 36 ? 3 + stringWidth(SEND) + 1 : 0, sendAt = width - 1 - stringWidth(SEND);
-  const bodies = item.entries.map((one, index) => item.entries.length > 1 ? `**${index + 1}/${item.entries.length}** · ${TIME.format(one.time)}\n\n${one.body.trim() || '(empty)'}` : one.body.trim() || '(empty)');
+  const body = item.entries.map(one => one.body.trim() || '(empty)').join('\n\n');
   const builder = createBuilder(width - sendCols, lit ? expanderId(entry.id) : null, roles, windowColor);
-  pushPeerMessage(builder, {id: entry.id, from: item.from, roles, tags: [item.kind, ...(item.entries.length > 1 ? ['+' + (item.entries.length - 1)] : [])],
-    summary: item.title.replace(/\s+/g, ' ') + (summary ? ' · ' + summary : ''), body: bodies.join('\n\n'), expanded: input.open.has(entry.id)});
+  pushPeerMessage(builder, {id: entry.id, from: item.from, roles, tags: [item.kind],
+    summary: item.title.replace(/\s+/g, ' ') + (summary ? ' · ' + summary : ''), body, expanded: input.open.has(entry.id)});
   return blockLines(entry.id, builder, width, lit, {cols: sendCols,
     segments: sendCols ? [{text: '   ', color: palette.muted}, {text: SEND, ...look(hovered('send'), windowColor, palette.fg), control: 'send'}, {text: ' ', color: palette.muted}] : [],
     hits: [{x0: 0, x1: sendCols ? sendAt - 1 : width, control: 'open', id: entry.id}, ...(sendCols ? [{x0: sendAt, x1: sendAt + stringWidth(SEND), control: 'send' as const, id: entry.id}] : [])]});
@@ -285,7 +285,6 @@ export function pendingLayout(input: PendingListInput, room: number, cap: number
   return {height, folded, window: pendingWindow(list, height, scroll, {reveal, bar})};
 }
 
-const TIME = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 /** The control under screen column `x` of `line`. */
 export function pendingHitAt(line: PendingLine | undefined, x: number): PendingHit | undefined {
   return line?.hits.find(hit => x >= hit.x0 && x < hit.x1);
