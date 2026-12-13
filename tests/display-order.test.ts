@@ -49,7 +49,8 @@ test('user message header is `❯ <user>` with no recipient, in the Director and
 // 2. how an activity started decides how its opening input shows
 test('a folded Logox brief opens the actor card without repeating Kalon before thinking and tools', () => {
   const store = new RuntimeStore();
-  store.activities.create({sessionId: 's', activityId: 'art', ownerId: 'kalon', kind: 'actor', title: 'Pelican', taskTitle: 'Pelican', status: 'running', stage: '', detail: '', inputKind: 'director'});
+  store.activities.create({sessionId: 's', activityId: 'art', ownerId: 'kalon', kind: 'actor', title: 'Pelican', taskTitle: 'Pelican', status: 'running', stage: '', detail: '', inputKind: 'director',
+    acceptance: ['wheels turn', 'no gaps'], ownedFiles: ['src/art.svg']});
   const brief = store.message('s', 'kalon', 'user', 'Draw the **wheels**.\n\nPlan context:\n1 Pelican <- your task', {activityId: 'art', inputKind: 'director', source: 'logox'});
   const steps = new Steps(store, {sessionId: 's', ownerId: 'kalon', activityId: 'art'});
   const thought = steps.thinking();
@@ -66,13 +67,13 @@ test('a folded Logox brief opens the actor card without repeating Kalon before t
   const card = open.findIndex(row => row.action?.kind === 'actor_summary');
   const header = open[card + 1]!;
   assert.equal(header.messageId, brief, texts(open).join('\n'));
-  assert.match(rowText(header), /^◈ Logox · Pelican ▸/);
+  assert.match(rowText(header), /^» Assignment · from Logox · 2 checks · owns art\.svg ▸/, 'the assignment row carries what the title does not');
   const title = open[card]!;
   assert.match(rowText(title), /^✧ Kalon · Pelican/);
   const printed = (index: number) => encodeRow(open[index]!, index, null, 100).replace(/\x1b\[[\d;]*m/g, '');
   assert.match(printed(card), /^│ ✧ Kalon/);
-  assert.match(printed(card + 1), /^│ ◈ Logox/);
-  assert.equal(printed(card + 1).indexOf('◈'), printed(card).indexOf('✧'),
+  assert.match(printed(card + 1), /^│ » Assignment/);
+  assert.equal(printed(card + 1).indexOf('»'), printed(card).indexOf('✧'),
     'the brief and card glyphs share the same column');
   assert.equal(header.action?.foldId, brief + '-more');
   assert.ok(header.hits?.some(hit => hit.action.kind === 'actor_summary'));
@@ -84,7 +85,9 @@ test('a folded Logox brief opens the actor card without repeating Kalon before t
     const rows = view(who, {art: true, [brief + '-more']: true});
     assert.equal(count(rows, 'Draw the wheels.'), 1);
     assert.equal(count(rows, 'Plan context'), 0);
-    assert.equal(count(rows, 'Logox · Pelican'), 1);
+    // The recipient reads the brief as a chat message from Logox; in Logox's own timeline it is the card's assignment row.
+    assert.equal(count(rows, 'Logox · Pelican'), who === 'kalon' ? 1 : 0);
+    assert.equal(count(rows, 'Assignment · from Logox'), who === 'kalon' ? 0 : 1);
     if (who === 'kalon') {
       const index = rows.findIndex(row => row.messageId === thought);
       assert.equal(rows[index - 1]!.text.trim(), 'Kalon');

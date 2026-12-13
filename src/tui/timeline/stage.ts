@@ -7,7 +7,7 @@ import {perf} from '../../runtime/perf.js';
 import {type Interaction, type Message, type RuntimeSnapshot, type Step} from '../../runtime/contracts.js';
 import {hiddenOutageNotices, isOutageWake} from '../../runtime/outage.js';
 import type {RetryNotice} from '../../runtime/retry-notice.js';
-import {dispatchTags, dispatchTitle} from './actor-dispatch.js';
+import {assignmentBlock, assignmentMeta, dispatchTags, dispatchTitle} from './actor-dispatch.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
 import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
@@ -1357,8 +1357,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const kind = inputKind(message);
       return kind === 'director' || kind === 'unknown' && !activity.inputKind;
     });
-    const brief = input && assignment(input, activity);
-    const mainTitle = brief?.summary ?? dispatchTitle(activity, undefined, roles);
+    const sent = input && assignment(input, activity);
+    const brief = sent && assignmentBlock(sent, assignmentMeta(activity, sent.from, activities, roles), roles);
+    const mainTitle = sent?.summary ?? dispatchTitle(activity, undefined, roles);
     const title = override && override !== mainTitle && (isWorking(activity.status) || activity.status === 'paused')
       ? mainTitle + ' · ' + override : mainTitle;
     return {builder, activity, roles, railColor: viewColor, title, brief, tag: tags.get(activity.activityId), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),

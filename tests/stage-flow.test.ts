@@ -34,7 +34,7 @@ test('one actor card per batch follows the running task and exposes independent 
     const expanded = rows({[id]: true});
     const header = expanded.findIndex(row => row.messageId === id);
     const brief = expanded[header + 1]!;
-    assert.equal((brief.displayText ?? brief.text).trim(), '◈ Logox · ' + title);
+    assert.equal((brief.displayText ?? brief.text).trim(), '» Assignment · from Logox');
   }
   const queue = rows({}, 'polish-task-detail').find(row => row.messageId === 'polish-task-detail')!;
   assert.match(queue.text, /Next: Polish animation \(after Kalon, Aletheia\)/);
@@ -218,7 +218,7 @@ test('each resume shows its own instruction and leaves the original goal intact'
       '\nFirst check your own history summary.', {activityId, inputKind: 'director'});
   }
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {'resume-again': true, [last + '-more']: true}, null);
-  assert.match(rows.find(row => row.messageId === last)!.displayText!, /^◈ Logox/);
+  assert.match(rows.find(row => row.messageId === last)!.displayText!, /^» Assignment · from Logox/);
   assert.deepEqual(rows.filter(row => row.messageId?.endsWith('-body')).map(row => row.text), ['Continue resume-again']);
   const original = buildStageRows(store.getSnapshot(), 's', 'logox', 40, {original: true, [first + '-more']: true}, null);
   const goalRows = original.filter(row => row.messageId === first + '-body');
@@ -241,5 +241,5 @@ test('actor goal lookup safely handles foreign owners, broken links, missing inp
   }, null);
   assert.equal(rows.find(row => row.messageId === own + '-body')!.text, '自己的正式目标');
   assert.equal(rows.find(row => row.messageId === broken + '-body')!.text, '断链后的正式目标');
-  assert.equal(rows.filter(row => row.displayText?.startsWith('◈ Logox · ')).length, 2, 'missing input never invents a brief');
+  assert.equal(rows.filter(row => row.displayText?.startsWith('» Assignment · ')).length, 2, 'missing input never invents a brief');
 });

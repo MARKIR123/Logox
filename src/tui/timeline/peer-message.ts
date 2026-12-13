@@ -41,7 +41,7 @@ export interface PeerBlock {
   /** Draw in the nested form (sender glyph beside the header, a sender-coloured `│ ` bar beside the body) on a frame that is not itself nested: the card's header frame, so the block sits at the actor's own level. */
   readonly breakout?: boolean | undefined;
   readonly roles?: ActorStyles | undefined;
-  /** Replaces the actor identity of `from` (the person typing to an actor: their name, `❯` and the user colour). */
+  /** Replaces the actor identity of `from` (the person typing to an actor: their name, `❯` and the user colour; an assignment row: `» Assignment` in the sender's colour). */
   readonly speaker?: {readonly name: string; readonly glyph: string; readonly color: string} | undefined;
   /**
    * A `speaker` block that folds like a peer's (fold mark, tint, a click toggles; the title takes the whole header row). An empty `speaker.name` leaves the name out:

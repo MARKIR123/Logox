@@ -1,5 +1,32 @@
 import type {Activity} from '../../runtime/contracts.js';
-import type {ActorStyles} from '../appearance/actor-style.js';
+import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
+import type {PeerBlock} from './peer-message.js';
+
+/** Lead glyph of the assignment row: a hand-over, neither a tool card (`▮`) nor a speaker. One cell in Cascadia Mono and Consolas. */
+export const ASSIGNMENT_GLYPH = '»';
+const clip = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + '…' : text;
+
+/**
+ * What an assignment carries besides its title (the card's own title): who sent it, how many acceptance checks, the files it owns and the tasks it waits for.
+ * Records without those fields give the sender alone.
+ */
+export function assignmentMeta(activity: Activity, from: string, activities: ReadonlyMap<string, Activity>, roles: ActorStyles): string[] {
+  const files = activity.ownedFiles ?? [];
+  const waits = (activity.after ?? []).map(id => activities.get(id)).flatMap(item => item ? [clip(item.taskTitle ?? item.title, 24)] : []);
+  return [`from ${ownerStyle(from, roles)?.name ?? from}`,
+    ...(activity.acceptance?.length ? [activity.acceptance.length === 1 ? '1 check' : `${activity.acceptance.length} checks`] : []),
+    ...(files.length ? [`owns ${files[0]!.split(/[\\/]/).pop()}${files.length > 1 ? ` +${files.length - 1}` : ''}`] : []),
+    ...(waits.length ? [`after ${waits.join(', ')}`] : [])];
+}
+
+/**
+ * The assignment inside an actor's card in the Director's timeline: one `» Assignment · from Logox · 4 checks · owns x ▸` row in the sender's colour that opens
+ * to the brief, drawn by `peer-message.ts:pushPeerMessage`. It is the card's origin, not a speaker turn, so the work after it needs no name. The actor's own
+ * window shows the same brief as a chat message instead (`stage.ts:buildStageRows`): there it is a message to the reader.
+ */
+export function assignmentBlock(brief: PeerBlock, meta: readonly string[], roles: ActorStyles): PeerBlock {
+  return {...brief, tags: [], summary: meta.join(' · '), fold: true, speaker: {name: 'Assignment', glyph: ASSIGNMENT_GLYPH, color: ownerColor(brief.from, roles)}};
+}
 
 /** Only a fresh dispatch to an existing plan node advances its rework number. */
 export function dispatchTags(activities: ReadonlyMap<string, Activity>): Map<string, string> {

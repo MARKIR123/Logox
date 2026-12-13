@@ -96,9 +96,9 @@ test('whole group title row hovers and toggles, trailing blanks and other rows d
 test('an in-card dispatch uses the sender glyph and peer fold hit', () => {
   const f = fixture('kalon'); standard(f);
   const rows = f.rows(100, {a: true});
-  const row = rows.find(r => /Logox · Pelican animation/.test(text(r)))!;
+  const row = rows.find(r => /Assignment · from Logox/.test(text(r)))!;
   assert.ok(!text(row).includes('▮'));
-  assert.match(text(row), /^◈ Logox · Pelican animation/);
+  assert.match(text(row), /^» Assignment · from Logox/);
   const end = row.gutterCols + stringWidth(row.text.trimEnd());
   assert.equal(hoveredCardAt(row, end - 1), row.messageId + '-more');
   assert.equal(actionAt(row, end - 1)?.kind, 'toggle_fold');
