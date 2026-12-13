@@ -10,6 +10,8 @@ interface Score {
   session: {label: string; others: {id: string}[]; wallMs: number | null};
   roots: {finalReports: number; wakes: number; lateWakes: number; lateWakeReports: number; wallMs: number | null; usage: {input: number} | null}[];
   stages: Record<string, {turns: number; withStage: number; share: number | null; distinct: number | null}>;
+  efficiency: Record<string, {turns: number; contextMean: number | null; contextMax: number; reasoning: number; replayed: number; replayShare: number | null;
+    modelWaitMs: number; toolMs: number; browserCalls: number; streaks: number; longestStreak: number; cycles: number; cycleTurnsMedian: number | null}>;
   toolCalls: Record<string, {turns: number; toolTurns: number; calls: number; mean: number | null; meanToolTurn: number | null; single: number; multi: number; multiShare: number | null; max: number; histogram: Record<string, number>}>;
   roundClosing: Record<string, {rounds: number; inline: number; followUp: number; missing: number; legacy: number}>;
   roundSummaries: Record<string, {rounds: number; model: number; runtime: number; failed: number; interrupted: number; reply: number; modelShare: number | null}>;
@@ -177,6 +179,36 @@ test('Cost reports tokens and cost per actor, per root task and in total when le
     assert.match(table, /tokens in [/] out +1200 [/] 120/);
     assert.match(table, /techne cost +2[.]5000 USD/);
     assert.match(table, /root #1 cost +6[.]0000 USD/);
+  } finally {
+    await rm(root, {recursive: true, force: true});
+  }
+});
+
+test('Efficiency: context size, replayed reasoning (reset when the context shrinks), model wait vs tool time, single-browser streaks and edit-to-check cycles', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
+  try {
+    const dir = join(root, 'proj', '.logox', 'state', 'sessions', SESSION);
+    await mkdir(join(dir, 'subagents'), {recursive: true});
+    clock = 1_000_000;
+    const browser = (tool: string) => call('mcp', {server: 'playwright', action: 'call', tool});
+    const turn = (input: number, reasoning: number, calls: ReturnType<typeof call>[]) => ({...assistant('techne', 'a1', '', calls), usage: {input, output: 10, reasoning}});
+    const done = (ms: number) => ({...tool('techne', 'a1', 'mcp', 'ok'), step: {elapsedMs: ms}});
+    await writeFile(join(dir, 'director.jsonl'), jsonl([human('Build a page')]));
+    await writeFile(join(dir, 'subagents', 'techne.jsonl'), jsonl([
+      turn(1000, 100, [call('Edit', {file_path: 'a.html'})]), done(200),
+      turn(1200, 100, [browser('browser_navigate')]), done(300),
+      turn(1400, 0, [browser('browser_evaluate')]), done(300),
+      turn(1500, 0, [browser('browser_take_screenshot')]), done(300),
+      turn(600, 50, [call('Shell', {command: 'ls'})]), done(100),
+    ]));
+    const e = scorer.scoreSession(dir).efficiency['techne']!;
+    assert.deepEqual({turns: e.turns, contextMean: e.contextMean, contextMax: e.contextMax, reasoning: e.reasoning}, {turns: 5, contextMean: 1140, contextMax: 1500, reasoning: 250});
+    assert.equal(e.replayed, 0 + 100 + 200 + 200 + 0, 'each turn carries the earlier reasoning; the shrunk context starts over');
+    assert.equal(e.toolMs, 1200);
+    assert.equal(e.modelWaitMs, 4 * 1000, 'from the record before each assistant turn (the first has none)');
+    assert.deepEqual([e.browserCalls, e.streaks, e.longestStreak], [3, 1, 3]);
+    assert.deepEqual([e.cycles, e.cycleTurnsMedian], [1, 3], 'the edit, then three turns to the screenshot');
+    assert.match(scorer.renderTable([scorer.scoreSession(dir)]), /techne reasoning out [/] replayed share of input +250 [/] 9%/);
   } finally {
     await rm(root, {recursive: true, force: true});
   }

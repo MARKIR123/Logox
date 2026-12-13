@@ -51,6 +51,13 @@
 //   Cache          From `requests/<actor>.fingerprints.jsonl` (always-on request fingerprints; definitions in scripts/cache-analysis.mjs, full report
 //                  from scripts/cache-report.mjs): per actor the pure-append share of consecutive task requests, cache-read share of input and
 //                  miss classes (prefix changed / idle / fields changed / unexplained). Sessions without the files print n/a.
+//   Efficiency     Per actor, from assistant and tool ledger records. Context: mean and max request input (usage.input, cache included).
+//                  Reasoning: reasoning tokens produced (usage.reasoning) and the replayed-reasoning share of input, an upper-bound estimate:
+//                  each turn carries the reasoning of the actor's earlier turns (a new task keeps them while the cache is warm), reset when input drops by a fifth or more (a fold,
+//                  compaction or thinking cut). Model wait: time from the record before an assistant record to it (gaps over 10 minutes skipped);
+//                  tool time: tool records' step.elapsedMs. Browser: Playwright calls (`mcp` with a `browser_*` tool) and BrowserCheck calls;
+//                  a single-browser streak is 3 or more consecutive turns whose only call is one browser call (count and longest).
+//                  Edit-to-check: an Edit/Write call to the first later screenshot or BrowserCheck call; turns per cycle (median).
 //   Interruptions  User interrupts = activities with stopReason `user` or `interrupted`; Director stops = activities stopped with
 //                  `director_cancel` plus CancelActor calls (reported side by side); interventions = inputs of kind `collaboration_interrupt`.
 import {existsSync, readdirSync, readFileSync, statSync} from 'node:fs';
@@ -116,7 +123,7 @@ function loadLedgers(dir) {
       records.push({actor: raw.ownerId ?? name, role: raw.role ?? message.role, activityId: raw.activityId, time: raw.time,
         text: typeof text === 'string' ? text : '', toolCalls: Array.isArray(message.toolCalls) ? message.toolCalls : [], memoryOnly: message.memoryOnly === true,
         stage: typeof message.stage === 'string' ? message.stage : undefined, name: message.name, isError: message.isError === true,
-        usage: raw.usage ?? message.usage, inputKind: raw.inputKind});
+        usage: raw.usage ?? message.usage, inputKind: raw.inputKind, elapsedMs: typeof raw.step?.elapsedMs === 'number' ? raw.step.elapsedMs : undefined});
     }
   }
   return records;
@@ -213,6 +220,51 @@ export function scoreSession(dir, {others = []} = {}) {
     entry.histogram = Object.fromEntries(Object.entries(entry.histogram).sort((a, b) => Number(a[0]) - Number(b[0])));
   }
   toolCalls.total = toolCallsTotal;
+
+  // 2c. Efficiency per actor: context size, replayed reasoning, model wait vs tool time, browser streaks, edit-to-check cycles.
+  const isBrowser = call => call.name === 'BrowserCheck' || call.name === 'mcp' && /^browser_/.test(String(parseArgs(call.arguments).tool ?? ''));
+  const isCheck = call => call.name === 'BrowserCheck' || call.name === 'mcp' && parseArgs(call.arguments).tool === 'browser_take_screenshot';
+  const efficiency = {};
+  const byActorRecords = new Map();
+  for (const record of records) {if (!byActorRecords.has(record.actor)) byActorRecords.set(record.actor, []); byActorRecords.get(record.actor).push(record);}
+  for (const [actor, list] of byActorRecords) {
+    const entry = {turns: 0, inputTurns: 0, contextMean: null, contextMax: 0, reasoning: 0, replayed: 0, input: 0, replayShare: null,
+      modelWaitMs: 0, toolMs: 0, browserCalls: 0, streaks: 0, longestStreak: 0, cycles: 0, cycleTurnsMedian: null};
+    const cycleTurns = [];
+    let carried = 0, lastInput = null;
+    let streak = 0, openCycle = null;
+    const closeStreak = () => {if (streak >= 3) entry.streaks++; entry.longestStreak = Math.max(entry.longestStreak, streak); streak = 0;};
+    list.forEach((record, index) => {
+      if (record.role === 'tool' && typeof record.elapsedMs === 'number') entry.toolMs += record.elapsedMs;
+      if (record.role !== 'assistant') return;
+      entry.turns++;
+      const previous = list[index - 1];
+      if (previous && previous.role !== 'assistant' && typeof previous.time === 'number' && typeof record.time === 'number') {
+        const gap = record.time - previous.time;
+        if (gap >= 0 && gap <= 600000) entry.modelWaitMs += gap;
+      }
+      const usage = record.usage ?? {};
+      if (typeof usage.input === 'number') {
+        if (lastInput !== null && usage.input < lastInput * 0.8) carried = 0;
+        lastInput = usage.input;
+        entry.inputTurns++; entry.input += usage.input; entry.contextMax = Math.max(entry.contextMax, usage.input);
+        entry.replayed += Math.min(carried, usage.input);
+        if (typeof usage.reasoning === 'number') {entry.reasoning += usage.reasoning; carried += usage.reasoning;}
+      }
+      const calls = record.toolCalls;
+      entry.browserCalls += calls.filter(isBrowser).length;
+      if (calls.length === 1 && isBrowser(calls[0])) streak++; else closeStreak();
+      if (openCycle !== null) openCycle++;
+      if (openCycle !== null && calls.some(isCheck)) {cycleTurns.push(openCycle); openCycle = null;}
+      if (openCycle === null && calls.some(call => call.name === 'Edit' || call.name === 'Write') && !calls.some(isCheck)) openCycle = 0;
+    });
+    closeStreak();
+    entry.contextMean = entry.inputTurns ? Math.round(entry.input / entry.inputTurns) : null;
+    entry.replayShare = entry.inputTurns ? rate(entry.replayed, entry.input) : null;
+    entry.cycles = cycleTurns.length;
+    if (cycleTurns.length) {const sorted = [...cycleTurns].sort((a, b) => a - b); entry.cycleTurnsMedian = sorted[sorted.length >> 1];}
+    efficiency[actor] = entry;
+  }
 
   // 3. Round closing per actor activity.
   const closing = {};
@@ -378,7 +430,7 @@ export function scoreSession(dir, {others = []} = {}) {
     : basename(data) === '.logox' ? basename(dirname(data)) : id.slice(0, 8);
   return {session: {id, project, label: project, dir, wallMs, actors, others}, roots,
     finalReports: {total: sum(roots.map(root => root.finalReports))},
-    stages, toolCalls, roundClosing: closing, roundSummaries, failures, writes, preview, messaging, automa: automaStats, usage, cache, interruptions, missing};
+    stages, toolCalls, efficiency, roundClosing: closing, roundSummaries, failures, writes, preview, messaging, automa: automaStats, usage, cache, interruptions, missing};
 }
 
 const na = 'n/a';
@@ -413,6 +465,14 @@ export function flatten(score) {
   for (const [actor, entry] of Object.entries(score.toolCalls)) {
     add('Tool calls', actor + ' calls/turn (tool turns)', entry.mean === null ? na : entry.mean.toFixed(2) + ' (' + (entry.meanToolTurn === null ? na : entry.meanToolTurn.toFixed(2)) + ')');
     add('Tool calls', actor + ' turns 0/1/2+ (max)', [entry.histogram['0'] ?? 0, entry.single, entry.multi].join('/') + ' of ' + entry.turns + ' (max ' + entry.max + ')');
+  }
+  for (const [actor, entry] of Object.entries(score.efficiency ?? {})) {
+    if (!entry.turns) continue;
+    add('Efficiency', actor + ' context mean / max', entry.contextMean === null ? na : entry.contextMean + ' / ' + entry.contextMax);
+    add('Efficiency', actor + ' reasoning out / replayed share of input', entry.inputTurns ? entry.reasoning + ' / ' + pct(entry.replayShare) : na);
+    add('Efficiency', actor + ' model wait / tool time', duration(entry.modelWaitMs) + ' / ' + duration(entry.toolMs));
+    add('Efficiency', actor + ' browser calls / single streaks (longest)', entry.browserCalls + ' / ' + entry.streaks + ' (' + entry.longestStreak + ')');
+    add('Efficiency', actor + ' edit-to-check cycles (median turns)', entry.cycles + ' (' + num(entry.cycleTurnsMedian) + ')');
   }
   for (const [actor, entry] of Object.entries(score.roundClosing)) {
     add('Round closing', actor + ' inline/followUp/missing/legacy', [entry.inline, entry.followUp, entry.missing, entry.legacy].join('/') + ' of ' + entry.rounds);
