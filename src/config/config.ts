@@ -243,11 +243,11 @@ function merge(left: Record<string, unknown>, right: Record<string, unknown>): R
   }
   return result;
 }
-/** `/settings` choices that live beside the TOML files (`~/.logox/kernel-preferences.json`); the keys are the `[kernel]` keys they override, plus `cliff_compaction`, which overrides `[context] cliff_compaction`. */
+/** `/settings` choices that live beside the TOML files (`~/.logox/kernel-preferences.json`); the keys are the `[kernel]` keys they override, plus `cliff_compaction`, which overrides `[context] cliff_compaction`, and `script`, which overrides `[tools] script`. */
 export const kernelPreferenceSchema = z.strictObject({
   version: z.literal(1), cliff_compaction: z.boolean().optional(), cache_keepalive: z.boolean().optional(),
   shell_auto_background_seconds: z.number().nonnegative().max(3600).optional(),
-  check_after_minutes: z.number().nonnegative().max(24 * 60).optional(),
+  check_after_minutes: z.number().nonnegative().max(24 * 60).optional(), script: z.boolean().optional(),
   // Discard the retired preference without weakening validation of unrelated keys.
   away_keepalive_minutes: z.unknown().optional(),
 }).transform(({away_keepalive_minutes: _retired, ...current}) => current);
@@ -336,6 +336,7 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
   try {
     const kernel = await new StateFile(join(home, '.logox', 'kernel-preferences.json'), kernelPreferenceSchema).read();
     if (kernel?.cliff_compaction !== undefined) raw = merge(raw, {context: {cliff_compaction: kernel.cliff_compaction}});
+    if (kernel?.script !== undefined) raw = merge(raw, {tools: {script: kernel.script}});
     if (kernel) raw = merge(raw, {kernel: {...(kernel.cache_keepalive !== undefined ? {cache_keepalive: kernel.cache_keepalive} : {}),
       ...(kernel.shell_auto_background_seconds !== undefined ? {shell_auto_background_seconds: kernel.shell_auto_background_seconds} : {}),
       ...(kernel.check_after_minutes !== undefined ? {check_after_minutes: kernel.check_after_minutes} : {})}});

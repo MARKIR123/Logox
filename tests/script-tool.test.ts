@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -37,6 +37,18 @@ test('Script defaults off, follows config and has stable sorted schema declarati
   assert.match(descriptions.Script, /"-A"\?: number/);
   assert.doesNotMatch(descriptions.Script, /run_in_background/);
   assert.equal(schemas.Script.safeParse(script('return 1', 601)).success, false);
+});
+
+test('the /settings Script switch is saved beside the TOML files and read live by the registry', async t => {
+  const cwd = await workspace(t);
+  await mkdir(join(cwd, '.logox'), {recursive: true});
+  await writeFile(join(cwd, '.logox', 'kernel-preferences.json'), JSON.stringify({version: 1, script: true}));
+  assert.equal((await loadConfig(cwd, {}, {}, cwd, cwd)).tools.script, true);
+  let enabled = false;
+  const registry = new ToolRegistry(cwd, cwd, undefined, () => enabled);
+  assert.ok(!registry.getToolsForActor('logox').some(tool => tool.name === 'Script'));
+  enabled = true;
+  assert.ok(registry.getToolsForActor('logox').some(tool => tool.name === 'Script'));
 });
 
 test('QuickJS is fresh and has no host globals, forbidden tools or background commands', async t => {

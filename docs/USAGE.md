@@ -151,7 +151,7 @@ name = "local"
 
 ### 用 Script 串联工具
 
-在用户或项目的 `.logox/config.toml` 中加入以下设置，重启后生效。默认关闭。
+默认关闭。在 `/settings` 的 Runtime 分组打开“Script tool (code mode)”，从下一次请求起生效，保存在 `~/.logox/kernel-preferences.json`，优先于配置文件。也可以在用户或项目的 `.logox/config.toml` 中设置（重启后生效）：
 
 ```toml
 [tools]

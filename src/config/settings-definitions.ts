@@ -26,10 +26,10 @@ export interface SettingsEnv {
   permissionMode(): string;
   permissionModes(): readonly string[];
   savePermissionMode(mode: string): Promise<void>;
-  /** The `[kernel]` options in effect (`cache_keepalive`, `shell_auto_background_seconds`, `check_after_minutes`). */
-  kernel(): {readonly cliffCompaction: boolean; readonly cacheKeepalive: boolean; readonly shellAutoBackgroundSeconds: number; readonly checkAfterMinutes: number};
+  /** The runtime switches in effect (`[kernel]` `cache_keepalive`, `shell_auto_background_seconds`, `check_after_minutes`; `[context] cliff_compaction`; `[tools] script`). */
+  kernel(): {readonly cliffCompaction: boolean; readonly cacheKeepalive: boolean; readonly shellAutoBackgroundSeconds: number; readonly checkAfterMinutes: number; readonly script: boolean};
   /** Persists a kernel option (`~/.logox/kernel-preferences.json`, which wins over the TOML files) and applies it to the running session. */
-  saveKernel(patch: {readonly cliffCompaction?: boolean; readonly cacheKeepalive?: boolean; readonly shellAutoBackgroundSeconds?: number; readonly checkAfterMinutes?: number}): Promise<void>;
+  saveKernel(patch: {readonly cliffCompaction?: boolean; readonly cacheKeepalive?: boolean; readonly shellAutoBackgroundSeconds?: number; readonly checkAfterMinutes?: number; readonly script?: boolean}): Promise<void>;
 }
 
 export interface SettingDefinition {
@@ -168,6 +168,10 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     description: 'Prosoche notifies the Director when a companion has worked this many minutes (waiting excluded) without progress, then again at double that; nothing is ever stopped, 0 never. [kernel] check_after_minutes',
     read: env => env.kernel().checkAfterMinutes,
     write: (env, value) => env.saveKernel({checkAfterMinutes: Number(value)})},
+  {key: 'script', label: 'Script tool (code mode)', group: 'runtime', kind: 'boolean', default: false,
+    description: 'Let actors run a sandboxed JavaScript script that chains tool calls in one request; every nested call still passes permissions. Applies from the next request. [tools] script',
+    read: env => env.kernel().script,
+    write: (env, value) => env.saveKernel({script: value === true})},
 ];
 const byKey = new Map(settingDefinitions.map(definition => [definition.key, definition]));
 export function settingDefinition(key: string): SettingDefinition | undefined {return byKey.get(key);}

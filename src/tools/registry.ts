@@ -22,10 +22,12 @@ export class ToolRegistry {
   private readonly userOverrides = new Map<string, UserToolConfig>();
   private readonly categories: ReadonlyMap<string, string>;
   constructor(readonly projectDir = process.cwd(), readonly userHomeDir = homedir(),
-    toolsDirectory = defaultToolsDirectory(), readonly scriptEnabled = false) {
+    toolsDirectory = defaultToolsDirectory(), private readonly script: boolean | (() => boolean) = false) {
     this.categories = readToolCategories(toolsDirectory);
     for (const item of builtinToolRegistrations()) this.register(item.metadata, item.definition);
   }
+  /** Read on every resolve, so `/settings` switches the Script tool for the next request. */
+  get scriptEnabled(): boolean {return typeof this.script === 'function' ? this.script() : this.script;}
   private canonical(name: string): string {
     return canonicalToolName(name) ?? [...this.registrations.keys()].find(key => key.toLowerCase() === name.toLowerCase()) ?? name;
   }
