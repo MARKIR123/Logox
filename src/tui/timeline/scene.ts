@@ -987,8 +987,8 @@ export function appendActorCard(
     renderQueue?(inlineFrame: FrameWrap): void;
     /** The last row(s) of the card, folded or open (the `⎿ Done · …` result row of a folded ended actor card, the anamnesis corners). `headFrame` is the header's frame: the corner hangs from the header, outside the inline timeline's rail. */
     renderFooter?(headFrame: FrameWrap): void;
-    /** An ended card's result. Folded, `renderFooter` draws the `⎿` corner under the header; open, there is no corner at the bottom: `text` (`Done · 97 tool uses · 16m56s`) replaces the status word in the header's right side
-     *  (error colour when `error`), and `corner` (a failed reason) hangs directly under the header, above the body. */
+    /** An ended card's result. Folded, `renderFooter` draws the `⎿` corner under the header; open, `text` (`Done · 97 tool uses · 16m56s`) replaces the status word in the header's right side
+     *  (error colour when `error`), and `corner` (a failed reason) closes the card under its body: the `⎿` corner is always where the rail ends. */
     result?: {readonly text: string; readonly error?: boolean; corner?(headFrame: FrameWrap): void};
   },
 ) {
@@ -1040,8 +1040,9 @@ export function appendActorCard(
     opts.stop ? {state: opts.stop, windowColor: ownerClr, action: {kind: 'stop_actor', foldId: opts.activityId ?? opts.id, owner: opts.owner}} : undefined,
   );
   if (opts.open) {
-    resultText?.corner?.(headFrame);
     opts.renderBody(inlineFrame, ownerClr, action, headFrame);
+    // The `⎿` corner is where the rail ends: open, a failure reason closes the card under its body (folded, it hangs right under the header).
+    resultText?.corner?.(headFrame);
   }
   opts.renderFooter?.(headFrame);
   const queueStart = builder.rows.length;

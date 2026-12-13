@@ -389,11 +389,12 @@ export interface CornerFault {
  * the full reason (12 rows, shared expander). A corner that cannot expand is plain text: no arrow, no hover. The hover takes `hoverColor`, the hover colour of the row the
  * corner hangs under (an actor card's is the actor's colour; default the host frame's surface, a tool row's); `Error` keeps its colour (it names the failure); the rest of the row takes the hover look.
  */
-export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block: {id: string; fault: CornerFault; expanded: boolean; bodyExpanded: boolean; frame?: FrameWrap | undefined; hoverColor?: string | undefined}): void {
+export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block: {id: string; fault: CornerFault; expanded: boolean; bodyExpanded: boolean; frame?: FrameWrap | undefined; hoverColor?: string | undefined;
+  /** The rail's colour when the corner ends an open card's rail (`corner-core.ts:pushCornerRow`). */ railEnd?: string | undefined}): void {
   const f = hostFrame(builder, block.frame), tone = block.fault.tone === 'error' ? palette.error : palette.muted;
   const lines = block.fault.lines.map(line => line.replace(/\s+$/, '')).filter(line => line.trim());
   const headline = (lines[0] ?? '').replace(/\s+/g, ' ').trim(), label = block.fault.label;
-  const room = f.innerWidth - stringWidth(lead()) - stringWidth(label) - 3 - FOLD_MARK_COLS - 1;
+  const room = f.innerWidth - stringWidth(lead(block.railEnd)) - stringWidth(label) - 3 - FOLD_MARK_COLS - 1;
   const collapsible = lines.length > 1 || (headline !== '' && stringWidth(headline) > room);
   const expanded = collapsible && block.expanded, foldId = faultFoldId(block.id);
   const hovered = collapsible && builder.hoveredFoldId === foldId;
@@ -407,7 +408,7 @@ export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block
   }
   if (collapsible) pieces.push(foldMark(expanded, hovered, windowColor));
   const first = builder.rows.length;
-  const drawn = pushCornerRow(builder, foldId, pieces, f);
+  const drawn = pushCornerRow(builder, foldId, pieces, f, block.railEnd);
   if (collapsible) {
     const action: SceneAction = {kind: 'toggle_fold', foldId}, hoverColor = block.hoverColor ?? f.surfaceColor;
     for (let index = first; index < builder.rows.length; index++) {
@@ -415,5 +416,5 @@ export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block
       builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}], ...(hoverColor ? {hoverColor} : {})});
     }
   }
-  if (expanded) pushToolBody(builder, foldId, f.surfaceColor ?? builder.surfaceColor, indented(f, CORNER_INDENT + 2), {lines: lines.map(prose => ({prose, color: tone}))}, block.bodyExpanded);
+  if (expanded) pushToolBody(builder, foldId, f.surfaceColor ?? builder.surfaceColor, indented(f, (block.railEnd ? 0 : CORNER_INDENT) + 2), {lines: lines.map(prose => ({prose, color: tone}))}, block.bodyExpanded);
 }

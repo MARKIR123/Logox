@@ -44,7 +44,7 @@ test('Actor 失败：Director 的任务卡只显示标题与状态，原因与�
   const store = task();
   const reason = '模型流连接中断：连接被关闭（UND_ERR_SOCKET）';
   store.activities.update('s', 'a', {status: 'failed', stage: '执行失败', detail: '失败原因：' + reason + '\n完整故障详情',
-    summary: {title: '执行失败，需继续处理', report: '已经完成的工作报告', source: 'local'}});
+    summary: {title: '执行失败，需继续处理', report: 'Goal: 原始目标\nStatus: Failed; needs further handling\nReply: 已经完成的工作报告', source: 'local'}});
   const director = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {a: false}, null);
   assert.ok(director.some(row => row.messageId === 'a' && row.text.includes('执行失败，需继续处理') && row.text.includes('Failed')));
   assert.ok(!director.some(row => row.messageId === 'a' && row.text.includes(reason)), 'folded header keeps title + status only');
@@ -56,6 +56,7 @@ test('Actor 失败：Director 的任务卡只显示标题与状态，原因与�
   assert.equal(expanded.split(reason).length, 2, 'the reason shows once');
   assert.match(expanded, /完整故障详情/);
   assert.match(opened, /已经完成的工作报告/);
+  assert.doesNotMatch(opened, /Goal: 原始目标/, 'a runtime report adds only its reply');
   const own = buildStageRows(store.getSnapshot(), 's', 'techne', 100, {}, null);
   assert.ok(!own.some(row => row.action?.kind === 'actor_summary'), 'the own window has no task card');
   assert.equal(own.filter(row => row.text.includes(reason)).length, 1, 'the reason shows once');

@@ -5,6 +5,8 @@ import type {PeerBlock} from './peer-message.js';
 /** Lead glyph of the assignment row: a hand-over, neither a tool card (`▮`) nor a speaker. One cell in Cascadia Mono and Consolas. */
 export const ASSIGNMENT_GLYPH = '»';
 const clip = (text: string, max: number) => text.length > max ? text.slice(0, max - 1) + '…' : text;
+/** A file shows by its name; a pattern (`js/**`, `src/*.ts`) shows whole, since its last part alone says nothing. */
+const ownedLabel = (path: string): string => /[*?[{]/.test(path) ? clip(path.replace(/\\/g, '/'), 32) : path.split(/[\\/]/).pop() || path;
 
 /**
  * What an assignment carries besides its title (the card's own title): who sent it, how many acceptance checks, the files it owns and the tasks it waits for.
@@ -15,7 +17,7 @@ export function assignmentMeta(activity: Activity, from: string, activities: Rea
   const waits = (activity.after ?? []).map(id => activities.get(id)).flatMap(item => item ? [clip(item.taskTitle ?? item.title, 24)] : []);
   return [`from ${ownerStyle(from, roles)?.name ?? from}`,
     ...(activity.acceptance?.length ? [activity.acceptance.length === 1 ? '1 check' : `${activity.acceptance.length} checks`] : []),
-    ...(files.length ? [`owns ${files[0]!.split(/[\\/]/).pop()}${files.length > 1 ? ` +${files.length - 1}` : ''}`] : []),
+    ...(files.length ? [`owns ${ownedLabel(files[0]!)}${files.length > 1 ? ` +${files.length - 1}` : ''}`] : []),
     ...(waits.length ? [`after ${waits.join(', ')}`] : [])];
 }
 

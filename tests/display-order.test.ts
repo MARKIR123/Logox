@@ -205,15 +205,17 @@ test('an open ended card carries its result in the header; none at the bottom', 
   assert.ok(folded.some(text => text.includes('⎿ Done · 1 tool use · 12s')) && /Completed(?! ▸)/.test(folded.join('\n')));
 });
 
-test('an open failed card: `Failed` in the header, the reason corner directly under it, still expandable', () => {
+test('an open failed card: `Failed` in the header, the reason corner closes the card where its rail ends, still expandable', () => {
   const f = fixture();
   f.call('Read', {file_path: 'a.ts'});
   f.end('failed', 'Failure reason: provider quota exhausted\nsecond line of detail');
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
   assert.ok(/Pelican ▾\s+Failed$/.test(lines.find(text => text.startsWith('⊞ Techne'))!), lines.join('\n'));
   const head = lines.findIndex(text => text.startsWith('⊞ Techne'));
-  assert.ok(lines[head + 1]!.includes('⎿ Failed · provider quota exhausted'), lines.join('\n'));
-  assert.equal(lines.filter(text => text.includes('⎿ Failed')).length, 1, 'never repeated at the bottom');
+  const corner = lines.findIndex(text => text.includes('⎿ Failed · provider quota exhausted'));
+  assert.ok(corner > lines.findIndex(text => text.includes('Read')), 'the corner comes after the body\n' + lines.join('\n'));
+  assert.ok(lines.slice(head + 1, corner).every(text => text.startsWith('│')), 'the rail runs unbroken from the header to the corner\n' + lines.join('\n'));
+  assert.equal(lines.filter(text => text.includes('⎿ Failed')).length, 1, 'drawn once');
   const open = texts(f.view('logox', {ta: true, [faultFoldId(resultId('ta'))]: true}));
   assert.ok(open.some(text => text.includes('second line of detail')), open.join('\n'));
   const color = rows[head]!.segments!.find(segment => segment.text.includes('Failed'))?.color;

@@ -21,16 +21,16 @@ export function indented(frame: FrameWrap, cols: number): FrameWrap {
   return {...frame, leftSegments: [...frame.leftSegments, {text: ' '.repeat(gap), ...(frame.bg ? {bg: frame.bg} : {})}], leftCols: frame.leftCols + gap, innerWidth: frame.innerWidth - gap};
 }
 
-export const lead = () => ' '.repeat(CORNER_INDENT) + CORNER + ' ';
+export const lead = (railEnd?: string) => (railEnd ? '' : ' '.repeat(CORNER_INDENT)) + CORNER + ' ';
 
 /**
- * One dim corner row: `  ⎿ <text>`. `pieces` after the lead are drawn as given (default dim), clipped to one row.
+ * One dim corner row: `  ⎿ <text>`; with `railEnd` (the rail's colour) the corner sits in the rail column, unindented, as the end of a card's rail. `pieces` after the lead are drawn as given (default dim), clipped to one row.
  * Used under a tool row (`Auto-approved · reason`) and at the end of an actor card (`Done · 3 tool uses · 12s`).
  * Returns the cells the row draws from its left edge (lead and clipped pieces, fold-mark cells included), so a caller builds the hit region from what was drawn.
  */
-export function pushCornerRow(builder: Builder, id: string, pieces: readonly SceneSegment[], frame?: FrameWrap): number {
+export function pushCornerRow(builder: Builder, id: string, pieces: readonly SceneSegment[], frame?: FrameWrap, railEnd?: string): number {
   const f = hostFrame(builder, frame);
-  const room = Math.max(1, f.innerWidth - stringWidth(lead()));
+  const room = Math.max(1, f.innerWidth - stringWidth(lead(railEnd)));
   let used = 0;
   const fitted: SceneSegment[] = [];
   for (const piece of pieces) {
@@ -38,8 +38,8 @@ export function pushCornerRow(builder: Builder, id: string, pieces: readonly Sce
     if (!text) break;
     fitted.push({...piece, text}); used += stringWidth(text);
   }
-  builder.pushFramedLine(id, f.surfaceColor ?? builder.surfaceColor, [{text: lead(), color: faintColor()}, ...fitted.map(piece => ({color: palette.muted, ...piece}))], f);
-  return stringWidth(lead()) + used;
+  builder.pushFramedLine(id, f.surfaceColor ?? builder.surfaceColor, [{text: lead(railEnd), color: railEnd ?? faintColor()}, ...fitted.map(piece => ({color: palette.muted, ...piece}))], f);
+  return stringWidth(lead(railEnd)) + used;
 }
 
 /** `Label · detail · detail` as one dim corner row. */

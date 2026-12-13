@@ -7,7 +7,7 @@ import {uiSettings} from '../../../config/ui-settings.js';
 import {basename} from 'node:path';
 import type {Activity, Interaction, Message} from '../../../runtime/contracts.js';
 import {briefCheckClock, type LiveStatus} from '../../../tui/timeline/live-status.js';
-import {faintColor} from '../../../tui/appearance/colors.js';
+import {faintColor, quietRail} from '../../../tui/appearance/colors.js';
 import type {ThinkingRequest} from '../../../tui/timeline/thinking-groups.js';
 import {type ActorStyles} from '../../../tui/appearance/actor-style.js';
 import type {ToolFrame} from '../../ui-types.js';
@@ -87,14 +87,14 @@ export function renderActivity(context: ActorActivityContext): void {
     renderQueue(inlineFrame) {
       pushTaskCards(context.otherTasks, inlineFrame);
     }});
-  /** An open ended card shows its result in the header (`Done · 97 tool uses · 16m56s`, `Failed` in the error colour); a failed reason hangs directly under the header, still expandable. */
+  /** An open ended card shows its result in the header (`Done · 97 tool uses · 16m56s`, `Failed` in the error colour); a failed reason closes the card under its body, still expandable. */
   function openResult(): Pick<Parameters<typeof appendActorCard>[1], 'result'> {
     const parts = resultParts(context);
     if (!parts) return {};
     if (activity.status !== 'failed') return {result: {text: parts.join(' · ')}};
     const id = resultId(activity.activityId);
     return {result: {text: 'Failed', error: true, corner: headFrame => pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)},
-      expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor})}};
+      expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor, railEnd: quietRail(roleColor)})}};
   }
   function pushTaskCards(tasks: ActorActivityContext['otherTasks'], inlineFrame: ToolFrame): void {
     for (const {detail, label} of tasks ?? []) {
@@ -194,9 +194,11 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   const reply = (wrapped?.[1] ?? activity.summary?.report ?? '').trim();
   const deliveredInTranscript = activity.status === 'completed' && !!reply &&
     messages.some(m => m.role === 'assistant' && !m.kind && stripNarration(m.text).includes(reply));
-  if (activity.summary && !deliveredInTranscript) {
-    const summary = activity.summary;
-    speaking(activity.activityId + '-summary', () => builder.pushMarkdown(activity.activityId + '-summary', summary.report, color, actorTreeFrame, roleColor));
+  // A report the runtime put together (`source: local`: `Goal/Status/Reply` after a failure or stop) only adds its reply: the goal is the assignment row, the
+  // status is the header and the `⎿` corner.
+  const shown = activity.summary?.source === 'local' ? (wrapped ? reply : '') : activity.summary?.report ?? '';
+  if (shown && !deliveredInTranscript) {
+    speaking(activity.activityId + '-summary', () => builder.pushMarkdown(activity.activityId + '-summary', shown, color, actorTreeFrame, roleColor));
   }
   stage.finish(() => context.renderThinking?.(messages.filter(message => message.kind === 'thinking'), actorTreeFrame, activity.activityId, activity.ownerId));
   // A failed activity's reason is not repeated here: it lives only in the card's closing `⎿ Failed · <reason>` corner (`renderFooter`).

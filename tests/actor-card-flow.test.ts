@@ -23,10 +23,12 @@ test('a wrapped report is not repeated when its reply is in the transcript, and 
   assert.equal(rows.filter(row => row.text.includes('The page is polished.')).length, 1);
 });
 
-test('a report with no delivering message closes the card after the transcript', () => {
-  const rows = card('Goal: Polish it\nStatus: Failed; needs further handling', 'local', ['⏵ Polishing\nWorking.'], 'failed');
-  const report = indexOf(rows, 'Status: Failed');
-  assert.ok(report > indexOf(rows, 'Working.'), 'report comes after the transcript');
+test('a report with no delivering message closes the card after the transcript; a runtime report adds only its reply', () => {
+  const rows = card('Goal: Polish it\nStatus: Failed; needs further handling\nReply: Half of it polished.', 'local', ['⏵ Polishing\nWorking.'], 'failed');
+  assert.ok(indexOf(rows, 'Half of it polished.') > indexOf(rows, 'Working.'), 'the reply comes after the transcript');
+  assert.ok(!rows.some(row => /Goal: Polish it|Status: Failed/.test(row.text)), 'the goal is the assignment row, the status the header and corner');
+  const bare = card('Goal: Polish it\nStatus: Failed; needs further handling\nNo complete assistant reply.', 'local', ['⏵ Polishing\nWorking.'], 'failed');
+  assert.ok(!bare.some(row => /Goal:|No complete assistant reply/.test(row.text)), 'a runtime report without a reply adds nothing');
 });
 
 test('every row of an actor card hangs off the same col-0 rail', () => {
