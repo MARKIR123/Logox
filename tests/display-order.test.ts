@@ -67,14 +67,13 @@ test('a folded Logox brief opens the actor card without repeating Kalon before t
   const card = open.findIndex(row => row.action?.kind === 'actor_summary');
   const header = open[card + 1]!;
   assert.equal(header.messageId, brief, texts(open).join('\n'));
-  assert.match(rowText(header), /^» Assignment · from Logox · 2 checks · owns art\.svg ▸/, 'the assignment row carries what the title does not');
+  assert.match(rowText(header), /^│ » Assignment · from Logox · 2 checks · owns art\.svg ▸/, 'the assignment row carries what the title does not');
   const title = open[card]!;
   assert.match(rowText(title), /^✧ Kalon · Pelican/);
   const printed = (index: number) => encodeRow(open[index]!, index, null, 100).replace(/\x1b\[[\d;]*m/g, '');
   assert.match(printed(card), /^│ ✧ Kalon/);
-  assert.match(printed(card + 1), /^│ » Assignment/);
-  assert.equal(printed(card + 1).indexOf('»'), printed(card).indexOf('✧'),
-    'the brief and card glyphs share the same column');
+  assert.match(printed(card + 1), /^│ │ » Assignment/);
+  assert.ok(printed(card + 1).indexOf('»') > printed(card).indexOf('✧'), 'the assignment row sits inside the card rail, with the work it starts');
   assert.equal(header.action?.foldId, brief + '-more');
   assert.ok(header.hits?.some(hit => hit.action.kind === 'actor_summary'));
   assert.equal(count(open.slice(card), 'Kalon'), 1);

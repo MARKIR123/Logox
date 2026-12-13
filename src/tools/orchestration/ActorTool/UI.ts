@@ -135,7 +135,8 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   // The blocks that break out to the card's header level (a peer's or the person's words) and the actor's speaker header that resumes after one.
   // Inside a nested task card there is no header level to break out to, so they stay in the frame they are given.
   const incomingFrame = breakout ?? actorTreeFrame, breakoutOpts = breakout ? {breakout: true} : {};
-  if (context.brief) pushPeerMessage(builder, {...context.brief, frame: incomingFrame, ...breakoutOpts});
+  // The assignment row is the card's origin, drawn inside the rail with the work it starts (not broken out like a speaker).
+  if (context.brief) pushPeerMessage(builder, {...context.brief, frame: actorTreeFrame});
   for (const request of context.pending.filter(item => item.kind === 'permission')) context.renderInteraction(request, actorTreeFrame);
   const stage = speakerBlocks(builder, {roles, frame: incomingFrame, breakout: !!breakout});
   stage.begin(activity.ownerId);

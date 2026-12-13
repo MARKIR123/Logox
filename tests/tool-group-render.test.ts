@@ -98,7 +98,7 @@ test('an in-card dispatch uses the sender glyph and peer fold hit', () => {
   const rows = f.rows(100, {a: true});
   const row = rows.find(r => /Assignment · from Logox/.test(text(r)))!;
   assert.ok(!text(row).includes('▮'));
-  assert.match(text(row), /^» Assignment · from Logox/);
+  assert.match(text(row), /^│ » Assignment · from Logox/);
   const end = row.gutterCols + stringWidth(row.text.trimEnd());
   assert.equal(hoveredCardAt(row, end - 1), row.messageId + '-more');
   assert.equal(actionAt(row, end - 1)?.kind, 'toggle_fold');
