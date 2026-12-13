@@ -201,6 +201,7 @@ test('in the Director window a released report is a receipt: it stands apart lik
   assert.equal(text[head + 1]!.trim(), '⎿ The art is on disk.', 'folded: one corner row with its first sentence');
   assert.ok(!rows[head - 1]!.railColor && rows[head - 1]!.tone === 'spacer', 'the blank row between speaker blocks is plain (no rail)');
   assert.equal(text.some(line => line.includes('art line')), false);
+  assert.equal(rows[head + 1]!.railColor, cast.kalon!.color, 'the corner row keeps the sender\'s rail, not the window\'s');
   const open = plain(buildStageRows(store.getSnapshot(), 's', 'logox', 80, {[report + '-more']: true}, null));
   const close = open.findIndex(line => line.trim() === '⎿ Go to card');
   assert.ok(close > open.indexOf('art line 8'), 'open: the body reads in place and the corner moves under it');

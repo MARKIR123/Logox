@@ -157,7 +157,7 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
     if (block.expanded && goto) pieces.push(...pieces.length ? [sep] : [], {text: 'Go to card', ...hoverStyle(builder.hoveredFoldId === goto, color, {color: palette.muted})});
     if (pieces.length) {
       leadAt = builder.rows.length;
-      const drawn = pushCornerRow(builder, block.id + '-receipt', pieces, frame);
+      const drawn = pushCornerRow(builder, block.id + '-receipt', pieces, {...frame, surfaceColor: color}); // the sender's rail, like its body and lead-in rows
       const row = builder.rows[leadAt]!;
       if (block.expanded && goto) gotoSpan = {startCol: row.gutterCols + drawn - stringWidth('Go to card'), endCol: row.gutterCols + drawn};
     }
