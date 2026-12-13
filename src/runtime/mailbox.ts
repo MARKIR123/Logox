@@ -66,6 +66,8 @@ export function mailboxItems(deliveries: readonly Delivery[], ownerId: string): 
 /** A report as the Director's timeline draws it: one block per report, titled by its own task. */
 export interface ReportBlock {
   readonly id: string;
+  /** The activity the report is about (`Delivery.sourceActivityId`). */
+  readonly activityId?: string;
   readonly from: string;
   readonly title: string;
   readonly body: string;
@@ -74,7 +76,7 @@ export interface ReportBlock {
 /** The blocks for `group`, reports that reached the Director in one drain, in time order. */
 export function reportBlocks(group: readonly Delivery[]): ReportBlock[] {
   return [...group].filter(item => item.kind === 'report').sort((a, b) => a.time - b.time)
-    .map(item => ({id: item.id, from: item.source.toLowerCase(), title: reportTitle(item), body: reportBody(item)}));
+    .map(item => ({id: item.id, ...(item.sourceActivityId ? {activityId: item.sourceActivityId} : {}), from: item.source.toLowerCase(), title: reportTitle(item), body: reportBody(item)}));
 }
 
 /** What the TUI reads and does with the mailbox of an actor's window (`src/application.ts` wires it to the delivery queue and `ActorServices.releaseMailbox`). */

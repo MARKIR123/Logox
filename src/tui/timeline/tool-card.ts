@@ -62,6 +62,11 @@ export interface ToolView {
   readonly quietFault?: boolean;
   /** Color of the leading `▮` (a console with errors is red, a cancelled or skipped call muted); defaults to the state color. */
   readonly markColor?: string;
+  /**
+   * Rows read under the header while the card is folded (a message between actors: its words, not a click away). With `whole` they are the entire result,
+   * so the card does not fold at all; otherwise they are a faint one-line lead-in and opening shows the body.
+   */
+  readonly preview?: {readonly lines: (width: number) => readonly ToolLine[]; readonly whole: boolean};
 }
 export interface ToolCardOptions {
   readonly title: string;
@@ -320,7 +325,8 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
     ...(view?.summary?.length ? {summarySegments: view.summary} : {}),
     ...(expandedSummary !== undefined ? {expandedSummarySegments: expandedSummary} : {}),
     ...(view?.quietFault ? {faultLabel: ''} : {}),
-    ...(view?.fixed ? {fixed: true} : {}),
+    ...(view?.fixed || view?.preview?.whole ? {fixed: true} : {}),
+    ...(view?.preview ? {renderAfterHeader: (inner: ToolFrame) => pushToolBody(builder, message.id + '-preview', accent, indented(inner as FrameWrap, CORNER_INDENT), {lines: view!.preview!.lines}, false)} : {}),
     ...(step ? {step} : {}),
     ...(stoppable ? {stop: {...stoppable, action: {kind: 'stop_actor', foldId: message.id, owner: message.ownerId}}} : {}),
     ...(frame ? {parentFrame: frame} : {}),

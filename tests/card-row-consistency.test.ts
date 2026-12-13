@@ -42,9 +42,9 @@ const cases: Case[] = [
   }, find: rows => rows.find(r => /[A-Z][\w' -]* \d+ (?:pattern|file)/.test(r.displayText ?? r.text))},
   {name: 'SendMessage', build({steps, advance, surface}) {
     // Actor-to-actor messages stay out of the Director's timeline, so the actor addresses the Director here.
-    const id = steps.tool({id: 'send1', name: 'SendMessage', arguments: JSON.stringify({to: surface === 'kalon' ? 'logox' : 'techne', summary: 'Hand off', message: 'Palette is ready'})});
+    const id = steps.tool({id: 'send1', name: 'SendMessage', arguments: JSON.stringify({to: surface === 'kalon' ? 'logox' : 'techne', summary: 'Hand off', message: 'Palette is ready. '.repeat(20)})});
     steps.start(id); advance(500); steps.finish(id, 'completed', 'SendMessage\nQueued');
-  }, find: rows => rows.find(r => /SendMessage to/.test(r.displayText ?? r.text))},
+  }, find: rows => rows.find(r => /Inform → /.test(r.displayText ?? r.text))},
 ];
 
 interface Cell {readonly ch: string; readonly color: string | undefined; readonly sep: boolean; readonly key: string | undefined}

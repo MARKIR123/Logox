@@ -96,7 +96,7 @@ test('tool row: the approval model\'s verdict shows as a corner row; rule and hu
 // ---------------------------------------------------------------- 3. speaker turns
 const headers = (rows: readonly SceneRow[], name: string) => texts(rows).map((text, index) => ({text: text.trim(), index})).filter(item => item.text === name).map(item => item.index);
 
-test('actor window: the actor\'s next rows after an incoming peer message (a folded header row) start with its own speaker header, once', () => {
+test('actor window: the actor\'s next rows after an incoming peer message start with its own speaker header, once', () => {
   const f = team();
   f.call('techne', 'Read', {file_path: 'a.ts'});
   f.incoming('techne', 'kalon', '[Message from kalon · palette]\nUse the warm one.');
@@ -104,7 +104,8 @@ test('actor window: the actor\'s next rows after an incoming peer message (a fol
   f.call('techne', 'Shell', {command: 'echo done'});
   const rows = f.view('techne'), at = headers(rows, 'Techne'), lines = texts(rows);
   assert.equal(at.length, 2, lines.join('\n'));
-  assert.ok(at[0]! < lines.findIndex(text => text.includes('Kalon · palette')) && lines.findIndex(text => text.includes('Kalon · palette')) < at[1]!);
+  const peer = lines.findIndex(text => text.includes('Kalon → Techne · palette'));
+  assert.ok(at[0]! < peer && peer < at[1]!, lines.join('\n'));
   assert.ok(lines.slice(at[1]!).some(text => text.includes('echo done')), 'the second header is followed by the actor\'s tool row');
   assert.ok(rows[at[1]!]!.railGlyph, 'same header as the round start');
   f.call('techne', 'Read', {file_path: 'c.ts'});
@@ -141,9 +142,9 @@ test('SendMessage: the reply hangs under its ask card; the incoming copy is not 
   f.call('kalon', 'SendMessage', {to: 'techne', type: 'reply', message: 'Yes, ready at assets/art.png'});
   f.incoming('techne', 'kalon', '[Message from kalon · ready]\nYes, ready at assets/art.png');
   const rows = f.view('techne'), lines = texts(rows);
-  assert.match(lines.find(text => text.includes('SendMessage to'))!, /SendMessage to ✧ Kalon · Art ready\? · ask · answered/);
+  assert.match(lines.find(text => text.includes('Ask → '))!, /Ask → ✧ Kalon · Art ready\? · answered/);
   const header = lines.findIndex(text => /⎿ ✧ Kalon · reply/.test(text));
-  assert.ok(header > lines.findIndex(text => text.includes('SendMessage to')), 'under the ask');
+  assert.ok(header > lines.findIndex(text => text.includes('Ask → ')), 'under the ask');
   assert.match(lines[header + 1]!, /Yes, ready at assets\/art\.png/);
   assert.equal(lines.filter(text => text.includes('Yes, ready at assets/art.png')).length, 1, 'once: no separate chat block');
   assert.equal(peerBlocks(rows, 'Kalon').length, 0);

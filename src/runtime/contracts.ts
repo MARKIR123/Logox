@@ -183,6 +183,8 @@ export interface Message {
   readonly networkNotice?: NetworkNotice;
   /** Partial reply streamed by a dropped retry attempt; folded into that attempt's retry row in the timeline. */
   readonly droppedByAttempt?: string;
+  /** On a released report (`[Report from …]`): the activity it reports on, whose state and recorded changes the receipt shows and whose card it links to. */
+  readonly reportOf?: string;
 }
 
 /** The recorded call, or the tool name and arguments held in the message text. */

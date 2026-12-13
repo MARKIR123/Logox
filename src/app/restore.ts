@@ -204,7 +204,7 @@ export async function replaySession(deps: ReplayDeps) {
       // The reports this entry delivered come back as the same foldable blocks the live drain drew (`ensemble.ts`).
       if (entry.role === 'user' && isDirector(entry.ownerId) && entry.deliveryIds?.length) {
         const group = deliveries.filter(item => item.kind === 'report' && entry.deliveryIds!.includes(item.id));
-        if (group.length) for (const block of reportBlocks(group)) store.message(session, entry.ownerId, 'user', formatReportEnvelope(block), {...origin, source: block.from, inputKind: 'collaboration'});
+        if (group.length) for (const block of reportBlocks(group)) store.message(session, entry.ownerId, 'user', formatReportEnvelope(block), {...origin, source: block.from, inputKind: 'collaboration', ...(block.activityId ? {reportOf: block.activityId} : {})});
       }
     }
   });

@@ -179,49 +179,54 @@ function conversation() {
   return {store, send, view};
 }
 
-test('SendMessage: an ask shows `ask · awaiting reply` and `Q`; once answered the card says `answered` with Q then A', () => {
+test('SendMessage: the row names the kind and the recipient; a short ask reads whole under it with its state; once answered it says so and the reply hangs under it', () => {
   const f = conversation();
   const ask = f.send('techne', {to: 'kalon', type: 'ask', message: 'Is the art ready?'});
-  let rows = f.view('techne', {[ask]: true});
+  let rows = f.view('techne');
   let header = rows.find(row => row.messageId === ask)!;
-  assert.match(rowText(header), /^▮ SendMessage to ✧ Kalon · ask · awaiting reply/);
+  assert.match(rowText(header), /^▮ Ask → ✧ Kalon · awaiting reply/);
   const target = header.segments!.find(segment => segment.text === '✧ Kalon')!;
   assert.equal(target.color, cast.kalon.color);
   assert.equal(target.bold, true);
-  assert.deepEqual(texts(rows).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim()), ['Q  Is the art ready?']);
-  assert.equal(rows.find(row => /Q {2}Is the/.test(rowText(row)))!.segments!.find(segment => segment.text.startsWith('Q'))!.color, faintColor(), 'labels are faint');
+  const at = rows.indexOf(header);
+  assert.equal(rowText(rows[at + 1]!).trim(), 'Is the art ready?', 'a short message is read under its row, never a click away');
+  assert.ok(!texts(rows).some(row => /^\s+[QA]  /.test(row)), 'no Q label on a message read whole');
+  assert.ok(!/[▸▾]/.test(rowText(header)), 'a message read whole does not fold');
 
   f.send('kalon', {to: 'techne', type: 'reply', message: 'Yes, ready at assets/art.png'});
-  rows = f.view('techne', {[ask]: true});
+  rows = f.view('techne');
   header = rows.find(row => row.messageId === ask)!;
-  assert.match(rowText(header), /· ask · answered/);
-  // The answer is no `A` row any more: it hangs under the ask as a corner block (`tests/corner-rows.test.ts`).
-  assert.deepEqual(texts(rows).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim()), ['Q  Is the art ready?']);
-  assert.ok(texts(rows).some(row => /^\s+⎿ ✧ Kalon · reply/.test(row)));
+  assert.match(rowText(header), /· answered/);
+  assert.ok(texts(rows).some(row => /^\s+⎿ ✧ Kalon · reply/.test(row)), 'the reply hangs under the ask');
 });
 
-test('SendMessage: the replier\'s card shows the original question before its own answer; a follow-up ask is labelled `ask`', () => {
+test('SendMessage: a long message folds to its row and a faint lead-in; open, a reply shows the question it answers before its own answer', () => {
   const f = conversation();
   f.send('techne', {to: 'kalon', type: 'ask', message: 'Is the art ready?'});
-  const reply = f.send('kalon', {to: 'techne', type: 'reply', message: 'Almost, one more pass.'});
-  const rows = f.view('kalon', {[reply]: true});
-  assert.match(rowText(rows.find(row => row.messageId === reply)!), /^▮ SendMessage to ⊞ Techne · reply/);
-  assert.deepEqual(texts(rows).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim()), ['Q  Is the art ready?', 'A  Almost, one more pass.']);
+  const reply = f.send('kalon', {to: 'techne', type: 'reply', message: 'This is a long question about the rig, its pivots and the palette, written out in enough words to need more than two rows at this width. '.repeat(2)});
+  const folded = f.view('kalon');
+  const header = folded.find(row => row.messageId === reply)!, lead = folded[folded.indexOf(header) + 1]!;
+  assert.match(rowText(header), /^▮ Reply → ⊞ Techne/);
+  assert.match(rowText(lead), /^\s+This is a long question .*…$/, 'one faint row says how it starts');
+  const open = f.view('kalon', {[reply]: true});
+  assert.deepEqual(texts(open).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim().slice(0, 22)), ['Q  Is the art ready?', 'A  This is a long ques']);
 
   const g = conversation();
   g.send('techne', {to: 'kalon', type: 'ask', message: 'Which palette?'});
-  const follow = g.send('kalon', {to: 'techne', type: 'ask', message: 'Warm or cold?'});
+  const follow = g.send('kalon', {to: 'techne', type: 'ask', message: 'This is a long question about the rig, its pivots and the palette, written out in enough words to need more than two rows at this width. '.repeat(2)});
   const followRows = g.view('kalon', {[follow]: true});
-  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /· ask(?: ▾)?(?:\s*$| · \d+s)/);
-  assert.deepEqual(texts(followRows).filter(row => /^\s+Q  /.test(row)).map(row => row.trim()), ['Q  Which palette?', 'Q  Warm or cold?']);
+  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /^▮ Ask → ⊞ Techne(?: ▾)?(?:\s*$| · \d+s)/, 'a follow-up ask carries no state of its own');
+  assert.deepEqual(texts(followRows).filter(row => /^\s+Q  /.test(row)).map(row => row.trim().slice(0, 18).trimEnd()), ['Q  Which palette?', 'Q  This is a long']);
 });
 
-test('SendMessage: an inform shows its text; pairing follows the runtime rule (a reply closes every open ask between the pair)', () => {
+test('SendMessage: an inform reads its text under the row; pairing follows the runtime rule (a reply closes every open ask between the pair)', () => {
   const f = conversation();
   const inform = f.send('techne', {to: 'kalon', message: 'FYI the rig is merged.'});
-  const rows = f.view('techne', {[inform]: true});
-  assert.match(rowText(rows.find(row => row.messageId === inform)!), /^▮ SendMessage to ✧ Kalon · inform/);
+  const rows = f.view('techne');
+  assert.match(rowText(rows.find(row => row.messageId === inform)!), /^▮ Inform → ✧ Kalon/);
   assert.ok(texts(rows).some(row => row.trim() === 'FYI the rig is merged.'));
+  const all = f.send('techne', {to: 'all', message: 'Freeze the shell.'});
+  assert.match(rowText(f.view('techne').find(row => row.messageId === all)!), /^▮ Broadcast → all/);
 
   const g = conversation();
   const a = g.send('techne', {to: 'kalon', type: 'ask', message: 'First?'});
@@ -233,18 +238,17 @@ test('SendMessage: an inform shows its text; pairing follows the runtime rule (a
   assert.equal(pairs.get(r)?.question, 'Second?');
 });
 
-test('SendMessage: the Director timeline shows a peer message as a tool row in the sender\'s card, folded to one row', () => {
+test('SendMessage: in the Director timeline a send is its own row in the sender\'s card (never folded into a tool group), its short text read under it', () => {
   const f = conversation();
   const peer = f.send('techne', {to: 'kalon', type: 'ask', message: 'PEER_QUESTION'});
   const toLogox = f.send('kalon', {to: 'logox', type: 'inform', message: 'For the Director'});
   const logox = f.view('logox', {ka: true, ta: true});
   const sent = logox.filter(row => row.messageId === peer);
   assert.equal(sent.length, 1, 'the sender\'s card keeps the send as one row\n' + texts(logox).join('\n'));
-  assert.match(rowText(sent[0]!), /▮ SendMessage to ✧ Kalon · ask/);
-  assert.ok(!joined(logox).includes('PEER_QUESTION'), 'folded: the text is not drawn by the sender row');
-  assert.ok(joined(f.view('logox', {ka: true, ta: true, [peer]: true})).includes('PEER_QUESTION'), 'open: the row shows the text');
+  assert.match(rowText(sent[0]!), /▮ Ask → ✧ Kalon/);
+  assert.ok(joined(logox).includes('PEER_QUESTION'), 'a short message is read under its row');
   assert.ok(logox.some(row => row.messageId === toLogox), 'addressed to Logox: shown');
-  assert.ok(f.view('techne', {[peer]: true}).some(row => row.messageId === peer), 'the sender\'s own window shows it');
+  assert.ok(f.view('techne').some(row => row.messageId === peer), 'the sender\'s own window shows it');
 
   const director = conversation();
   const fromLogox = (() => {
@@ -254,7 +258,7 @@ test('SendMessage: the Director timeline shows a peer message as a tool row in t
     steps.start(id); steps.finish(id, 'completed', 'SendMessage\nDelivered.');
     return id;
   })();
-  assert.ok(director.view('logox', {[fromLogox]: true}).some(row => row.messageId === fromLogox), 'sent by Logox: shown');
+  assert.ok(director.view('logox').some(row => row.messageId === fromLogox), 'sent by Logox: shown');
 });
 
 // ---------------------------------------------------------------- AskUserQuestion

@@ -37,6 +37,7 @@ import {pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
 import {pushCornerFault, pushCornerText} from './corner-row.js';
 import {incomingEnvelopes, peerTags, pushPeerMessage} from './peer-message.js';
+import {reportReceipt} from './report-receipt.js';
 import {speakerBlocks} from './speaker-blocks.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
@@ -901,8 +902,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !isWakeBatch(message.text)) {
         // A peer message inside an actor card reads like a chat message, with the same anatomy as in the recipient's own window.
         const peer = parsePeerEnvelope(message.text);
-        pushPeerMessage(chunk, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(),
-          tags: [...(peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []), ...(peer.interrupt ? ['interrupt'] : [])],
+        pushPeerMessage(chunk, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), to: peer.broadcast ? 'all' : message.ownerId,
+          tags: [...(peer.ask ? ['ask'] : []), ...(peer.interrupt ? ['interrupt'] : [])],
           summary: peer.summary, body: peer.body, expanded: open(expanderId(message.id)), frame, roles});
       } else if (message.role === 'assistant' || (message.role === 'user' && inputKind(message) === 'collaboration')) {
         // The model's own intent line is a faint one-line heading above that reply's text and tools; the runtime's fallback label never reaches here.
@@ -1618,8 +1619,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (collaboration) {
         for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
           stage.incoming(() => pushPeerMessage(builder, {
-            id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), tags: peerTags(peer, interrupt),
+            id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), to: peer.report ? undefined : peer.broadcast ? 'all' : message.ownerId, tags: peerTags(peer, interrupt),
             summary: peer.summary, body: peer.body, expanded: open(expanderId(id)), roles,
+            // A released report reads as a delivery receipt of the activity it reports on.
+            ...(peer.report && message.reportOf ? {report: reportReceipt(activities.get(message.reportOf), snapshot.messages, peer.body)} : {}),
           }));
         }
         continue;

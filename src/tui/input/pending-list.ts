@@ -168,7 +168,7 @@ function inboxBlock(entry: Extract<PendingEntry, {kind: 'mailbox'}>, input: Pend
   const SEND = 'Send now', sendCols = width >= 36 ? 3 + stringWidth(SEND) + 1 : 0, sendAt = width - 1 - stringWidth(SEND);
   const body = item.entries.map(one => one.body.trim() || '(empty)').join('\n\n');
   const builder = createBuilder(width - sendCols, lit ? expanderId(entry.id) : null, roles, windowColor);
-  pushPeerMessage(builder, {id: entry.id, from: item.from, roles, tags: [item.kind],
+  pushPeerMessage(builder, {id: entry.id, from: item.from, roles, tags: [item.kind], compact: true,
     summary: item.title.replace(/\s+/g, ' ') + (summary ? ' · ' + summary : ''), body, expanded: input.open.has(entry.id)});
   return blockLines(entry.id, builder, width, lit, {cols: sendCols,
     segments: sendCols ? [{text: '   ', color: palette.muted}, {text: SEND, ...look(hovered('send'), windowColor, palette.fg), control: 'send'}, {text: ' ', color: palette.muted}] : [],

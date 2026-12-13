@@ -212,6 +212,11 @@ export function isNeutral(message: Message): boolean {
   return message.role === 'assistant' && !message.kind && !message.text.trim(); // a reply that is only a `⏵` line draws a step heading, so it ends a run
 }
 
+/** A message between actors (the sender's `SendMessage`): collaboration the reader follows, so it never folds into a run of tool calls; it ends the run like a step heading. */
+export function standsAlone(message: Message): boolean {
+  return message.kind === 'tool' && messageToolCall(message)?.name === 'SendMessage';
+}
+
 const imageExtensions = /.(?:png|jpe?g|gif|webp)$/i;
 /** A Read of an image file: the screenshot an actor just took, or any picture it looked at. */
 export function imageReadPath(message: Message): string | undefined {
@@ -431,7 +436,7 @@ export function groupTimeline(messages: readonly Message[], opts: {live?: boolea
       if (run.length) pending.push(message); else out.push({type: 'message', message});
       continue;
     }
-    if (message.kind === 'tool') {
+    if (message.kind === 'tool' && !standsAlone(message)) {
       if (run.length && run[0]!.ownerId !== message.ownerId) close(true);
       run.push(...pending, message);
       pending = [];

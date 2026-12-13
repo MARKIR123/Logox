@@ -98,6 +98,12 @@ export function toolUses(messages: readonly Message[], ownerId: string): number 
   return messages.filter(message => (message.kind === 'tool' || (message.role as string) === 'tool') && message.step?.call && message.ownerId === ownerId).length;
 }
 
+/** Messages the activity's owner sent to teammates (`SendMessage` calls that went through): the collaboration a folded card counts. */
+export function sentMessages(messages: readonly Message[], ownerId: string): number {
+  return messages.filter(message => message.kind === 'tool' && message.ownerId === ownerId && message.step?.call?.name === 'SendMessage'
+    && message.step.state === 'completed' && !message.step.disposition).length;
+}
+
 /** The failure text of an activity as rows: the first is the one-row reason (`Failure reason:` prefix dropped). */
 export function failureLines(detail: string): string[] {
   return detail.split(/\r?\n/).map(line => line.replace(/^Failure reason:\s*/i, '').trim()).filter(Boolean);
@@ -107,7 +113,8 @@ export function resultParts(context: Pick<ActorActivityContext, 'activity' | 'me
   const {activity} = context;
   if (activity.status === 'completed') {
     const uses = toolUses(context.messages, activity.ownerId), elapsed = activity.startedAt !== undefined && activity.finishedAt !== undefined ? formatElapsed(activity.finishedAt - activity.startedAt) : '';
-    return ['Done', ...(uses ? [uses === 1 ? '1 tool use' : uses + ' tool uses'] : []), ...(elapsed ? [elapsed] : [])];
+    const sent = sentMessages(context.messages, activity.ownerId);
+    return ['Done', ...(uses ? [uses === 1 ? '1 tool use' : uses + ' tool uses'] : []), ...(sent ? [sent === 1 ? '1 msg' : sent + ' msgs'] : []), ...(elapsed ? [elapsed] : [])];
   }
   if (activity.status === 'failed') {
     const reason = failureLines(activity.detail)[0];
@@ -163,7 +170,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     } else if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration' || (message.inputKind === 'actor' && isWakeBatch(message.text))) {
       // A peer message reads like a chat message, exactly as in the recipient's own window (`pushPeerMessage`), inline between the tool rows.
       for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
-        stage.incoming(() => pushPeerMessage(builder, {id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), tags: peerTags(peer, interrupt),
+        stage.incoming(() => pushPeerMessage(builder, {id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), to: peer.report ? undefined : peer.broadcast ? 'all' : message.ownerId, tags: peerTags(peer, interrupt),
           summary: peer.summary, body: peer.body, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: incomingFrame, ...breakoutOpts, roles}));
       }
     } else if (message.role === 'user') {

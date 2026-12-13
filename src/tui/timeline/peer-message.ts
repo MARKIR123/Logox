@@ -2,12 +2,13 @@ import {expanderId, peerBlockId, peerBodyId} from './fold-id.js';
 import {cast} from '../../actors/ensemble.js';
 import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
-import {expandedTint, quietRail} from '../appearance/colors.js';
+import {expandedTint, faintColor, quietRail} from '../appearance/colors.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {contentSpan, patchRow, tintHits, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
-import {pushExpander, TOOL_BODY_LINES} from './tool-card.js';
+import {pushExpander, TOOL_BODY_LINES, wrapText} from './tool-card.js';
+import {pushCornerRow} from './corner-core.js';
 import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents, type PeerEnvelope} from '../../runtime/envelope.js';
 import {inputKind} from '../../runtime/provenance.js';
 import type {Message} from '../../runtime/contracts.js';
@@ -20,10 +21,34 @@ export function incomingEnvelopes(message: Pick<Message, 'id' | 'text' | 'ownerI
     peer: wake ? parseWakeEnvelope(envelope) : parsePeerEnvelope(envelope), interrupt: kind === 'collaboration_interrupt'}));
 }
 
-/** The dim words after the sender: `report` (and `+N`), `broadcast` or `ask`, then `interrupt`. */
+/** The dim words after the sender and recipient: `report` or `ask`, then `interrupt` (a broadcast says so by its recipient, `→ all`). */
 export function peerTags(peer: PeerEnvelope, interrupt = false): string[] {
-  return [...(peer.report ? ['report'] : peer.broadcast ? ['broadcast'] : peer.ask ? ['ask'] : []),
+  return [...(peer.report ? ['report'] : peer.ask ? ['ask'] : []),
     ...(interrupt || peer.interrupt ? ['interrupt'] : [])];
+}
+
+/** Rows a message between actors takes at most to be read whole, never folded (the sender's `SendMessage` row uses the same limit). */
+export const SHORT_PEER_ROWS = 2;
+/** A body read whole where it lands: plain prose of at most `SHORT_PEER_ROWS` rows at `width` (no code, table or heading, which need their own layout). */
+export function isShortMessage(body: string, width: number): boolean {
+  const text = body.trim();
+  if (!text || /^\s*(?:```|\||#{1,6}\s)/m.test(text)) return false;
+  return wrapText(text, Math.max(8, width)).length <= SHORT_PEER_ROWS;
+}
+
+/**
+ * A released report drawn as a delivery, not as chat: `Sender · Report · <task>` with the activity's end state docked right, and one `⎿` row under it with the
+ * report's first sentence and what the runtime recorded (files and their line counts, failed calls). Open, the body reads in place and the `⎿` row closes it
+ * with the facts and `Go to card`, which scrolls to the card of the activity.
+ */
+export interface ReportReceipt {
+  /** `Done` / `Failed` / `Stopped` and its colour; empty while the activity is unknown. */
+  readonly status: {readonly text: string; readonly color: string};
+  readonly conclusion: string;
+  /** Runtime-measured facts, already joined (`pelican.svg +412 −0 · 1 failed call`); empty when nothing was recorded. */
+  readonly facts: string;
+  /** The activity id: its card's header row, the target of `Go to card`. */
+  readonly card?: string | undefined;
 }
 
 export interface PeerBlock {
@@ -31,6 +56,8 @@ export interface PeerBlock {
   readonly id: string;
   /** Sender actor id. */
   readonly from: string;
+  /** Recipient: an actor id, or `all` for a broadcast. Drawn `Sender → Recipient` so a message never relies on which window it is read in. */
+  readonly to?: string | undefined;
   /** Dim words after the sender: `ask`, `broadcast`, `interrupt` (joined with ` · `). */
   readonly tags: readonly string[];
   readonly summary?: string | undefined;
@@ -48,6 +75,10 @@ export interface PeerBlock {
    * the glyph on the rail says whose words these are (the user's queued messages in the Inbox list).
    */
   readonly fold?: boolean | undefined;
+  /** One row per item (the Inbox list): no lead-in row under a folded header. */
+  readonly compact?: boolean | undefined;
+  /** Draw as a report receipt (`ReportReceipt`) instead of a chat block. */
+  readonly report?: ReportReceipt | undefined;
 }
 
 /**
@@ -73,7 +104,13 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const pieces: SceneSegment[] = block.speaker?.name === '' ? [] : [
     {text: style?.name ?? block.from, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0},
   ];
-  const folding = (!block.speaker || block.fold === true) && block.body.trim().length > 0;
+  if (block.to && pieces.length) {
+    const target = block.to === 'all' ? undefined : ownerStyle(block.to, roles);
+    pieces.push({text: ' → ', color: palette.muted}, {text: target?.name ?? block.to, color: block.to === 'all' ? palette.muted : ownerColor(block.to, roles), selectionKey: block.id + ':to', selectionOffset: 0});
+  }
+  // A short message between actors (it has a recipient) is read where it lands: no fold, no click (`isShortMessage`). A brief, a report and anything longer fold to the header.
+  const short = Boolean(block.to) && !block.speaker && !block.tags.includes('report') && isShortMessage(block.body, frame.innerWidth);
+  const folding = (!block.speaker || block.fold === true) && block.body.trim().length > 0 && !short;
   const title = block.summary ?? (folding ? block.body.split('\n').map(line => line.trim()).find(Boolean) : undefined);
   // The block is the sender's own (its rail, bar and band are the sender's colour), so its hover lights in the sender's colour, not the hosting window's.
   const foldId = expanderId(block.id), lit = folding && builder.hoveredFoldId === foldId;
@@ -81,13 +118,18 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
     if (pieces.length) pieces.push({text: SEPARATOR, color: palette.muted, separator: true});
     pieces.push({text, ...hoverStyle(lit, color, {color: palette.muted})});
   };
-  block.tags.forEach(push);
+  if (block.report) pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text: 'Report', ...hoverStyle(lit, color, {color: palette.fg}), bold: true});
+  block.tags.filter(tag => !(block.report && tag === 'report')).forEach(push);
   if (title) {
     // A folding speaker block clips its title to the room the row has left; the others keep a fixed reserve for the stats a peer header carries.
     const taken = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0) + (pieces.length ? SEPARATOR.length : 0);
     push(clipLine(title.replace(/\s+/g, ' '), block.fold ? Math.max(1, frame.innerWidth - taken - FOLD_MARK_COLS) : Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS)));
   }
   if (folding) pieces.push(foldMark(block.expanded, lit, color));
+  const headCols = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
+  // A receipt docks the activity's end state at the right edge, like a card's status.
+  const status = block.report?.status.text;
+  if (status && headCols + 1 + stringWidth(status) <= headerFrame.innerWidth) pieces.push({text: ' '.repeat(headerFrame.innerWidth - headCols - stringWidth(status))}, {text: status, color: block.report!.status.color});
   const headerAt = builder.rows.length;
   builder.pushFramedLine(block.id, color, pieces, headerFrame);
   if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
@@ -96,14 +138,43 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
     return;
   }
   if (block.expanded) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
+  // Folded, a faint lead-in row says how it starts (the first body line the title does not already say), so a message is never just a subject line.
+  // A report's is its `⎿` row: the first sentence and the recorded facts.
+  const lead = block.expanded || block.speaker || block.report || block.compact ? undefined : block.body.split('\n').map(line => line.trim()).filter(Boolean).find(line => line !== title?.trim());
+  let leadAt = builder.rows.length;
+  if (lead) {
+    // `…` says there is more: the lead-in was clipped, or the body goes on past it.
+    const flat = lead.replace(/\s+/g, ' '), room = Math.max(1, frame.innerWidth - 2), clipped = clipLine(flat, room);
+    const more = clipped !== flat || block.body.trim().replace(/\s+/g, ' ') !== flat;
+    builder.pushFramedLine(block.id + '-lead', color, [{text: more && !clipped.endsWith("…") ? clipped.trimEnd() + " …" : clipped, color: faintColor()}], frame);
+  }
+  const receipt = block.report, goto = receipt?.card ? block.id + '-card' : undefined;
+  let gotoSpan: {startCol: number; endCol: number} | undefined;
+  if (receipt) {
+    const sep: SceneSegment = {text: SEPARATOR, color: palette.muted, separator: true};
+    const parts = block.expanded ? [receipt.facts] : [receipt.conclusion, receipt.facts];
+    const pieces = parts.filter(Boolean).flatMap((part, index): SceneSegment[] => [...index ? [sep] : [], {text: part, color: index === 0 && !block.expanded ? palette.fg : palette.muted}]);
+    if (block.expanded && goto) pieces.push(...pieces.length ? [sep] : [], {text: 'Go to card', ...hoverStyle(builder.hoveredFoldId === goto, color, {color: palette.muted})});
+    if (pieces.length) {
+      leadAt = builder.rows.length;
+      const drawn = pushCornerRow(builder, block.id + '-receipt', pieces, frame);
+      const row = builder.rows[leadAt]!;
+      if (block.expanded && goto) gotoSpan = {startCol: row.gutterCols + drawn - stringWidth('Go to card'), endCol: row.gutterCols + drawn};
+    }
+  }
+  const leadRow = (index: number) => (lead || (receipt && !block.expanded)) && index === leadAt;
   // The band is the block's own columns: inside a card it starts after the card's frame segments and stops before its right edge; at top level it takes the rail cell too.
   // The header answers from the sender to the end of its fold mark (`contentSpan`); open, the body's text is read, not clicked, and its blank tint closes it (`tintHits`).
   const action: SceneAction = {kind: 'toggle_fold', foldId};
-  const span = contentSpan(builder.rows[headerAt]!, pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0));
+  const span = contentSpan(builder.rows[headerAt]!, headCols);
   const band = {color: expandedTint(color, (block.frame?.depth ?? 0) + 1), from: outer.leftCols, to: outer.leftCols + outer.innerWidth, rail: !block.frame, open: block.expanded};
   for (let index = headerAt; index < builder.rows.length; index++) {
     const row = builder.rows[index]!;
+    // The lead-in row is part of the folded header: it lights and opens with it. An open receipt's `Go to card` is its own control.
+    const jump = gotoSpan && index === leadAt ? [{...gotoSpan, action: {kind: 'jump_message', value: receipt!.card!} as SceneAction}] : [];
+    if (jump.length) {builder.rows[index] = patchRow(row, {hover: {foldId: goto!, ...gotoSpan!}, hits: [...jump, ...tintHits(contentSpan(row), band.from, band.to, action)], band}); continue;}
     builder.rows[index] = patchRow(row, index === headerAt ? {action, hover: {foldId, ...span}, hits: [{...span, action}, ...block.expanded ? tintHits(span, band.from, band.to, action) : []], band, ...(block.expanded ? {foldHead: foldId} : {})}
+      : leadRow(index) ? {hover: {foldId, ...contentSpan(row)}, hits: [{...contentSpan(row), action}], band}
       : {hits: [...row.hits ?? [], ...block.expanded ? tintHits(contentSpan(row), band.from, band.to, action) : []], band});
   }
 }

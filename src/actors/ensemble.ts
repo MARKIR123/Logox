@@ -674,7 +674,7 @@ export class EnsembleRuntime<Id extends string> {
         // Inbox notes reach the recipient's window when it reads them (the Director's view hides peer input).
         if (!isDirector(ownerId)) for (const note of received.notes) this.store.message(this.sessionId, ownerId, 'user', note.text, {activityId, source: note.source, inputKind: 'collaboration'});
         // Reports reach the Director's timeline as foldable blocks (a companion's own window shows no reports); a restore draws the same ones from the ledger.
-        if (isDirector(ownerId)) for (const block of received.reports) this.store.message(this.sessionId, ownerId, 'user', formatReportEnvelope(block), {activityId, source: block.from, inputKind: 'collaboration'});
+        if (isDirector(ownerId)) for (const block of received.reports) this.store.message(this.sessionId, ownerId, 'user', formatReportEnvelope(block), {activityId, source: block.from, inputKind: 'collaboration', ...(block.activityId ? {reportOf: block.activityId} : {})});
         // A runtime notice (prosoche check, Shell job) is drawn as its own dim row in the window of its recipient, the same row a restore draws from the ledger.
         for (const item of received.notices) this.store.message(this.sessionId, ownerId, 'user', item.text, {activityId, source: item.source, inputKind: 'collaboration', notice: item.notice});
         inboundUserOrDirector = received.userOrDirector;

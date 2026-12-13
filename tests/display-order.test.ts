@@ -109,12 +109,10 @@ test('a peer message that started the round is the peer\'s chat block with the r
   const f = fixture({kind: 'collaboration'});
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
   assert.equal(count(rows, 'Logox · Pelican'), 0, lines.join('\n'));
-  // Folded it is its header alone; opened, its body shows once.
-  const head = lines.findIndex(text => /^✧ Kalon · Anchor group$/.test(text.trim()));
+  // A short message reads whole under its `Sender → Recipient` header, once.
+  const head = lines.findIndex(text => /^✧ Kalon → Techne · Anchor group$/.test(text.trim()));
   assert.ok(head >= 0, lines.join('\n'));
-  assert.equal(count(rows, 'Kalon here, art is ready.'), 0);
-  const fold = (rows[head]!.action as {foldId: string}).foldId;
-  assert.equal(count(f.view('logox', {ta: true, [fold]: true}), 'Kalon here, art is ready.'), 1);
+  assert.equal(count(rows, 'Kalon here, art is ready.'), 1);
   assert.ok(!lines.some(text => /\bpeer\b/.test(text)), lines.join('\n'));
 });
 
@@ -152,8 +150,7 @@ test('inside a card a peer block breaks out to the header column with its own ra
   f.call('Read', {file_path: 'a.ts'});
   f.store.message('s', 'techne', 'user', '[Message from kalon · Anchor group]\nKalon here, art is ready.', {activityId: 'ta', inputKind: 'collaboration', source: 'kalon'});
   f.call('Shell', {command: 'echo done'});
-  const folded = f.view('logox', {ta: true}), at = texts(folded).findIndex(text => text.startsWith('✧ Kalon'));
-  const rows = f.view('logox', {ta: true, [(folded[at]!.action as {foldId: string}).foldId]: true}), lines = texts(rows);
+  const rows = f.view('logox', {ta: true}), lines = texts(rows);
   const header = lines.findIndex(text => text.startsWith('⊞ Techne ·')), peer = lines.findIndex(text => text.startsWith('✧ Kalon'));
   assert.ok(peer > header, lines.join('\n'));
   assert.ok(lines[peer + 1]!.startsWith('│ Kalon here'), 'the body hangs under the peer header in the same column\n' + lines.join('\n'));

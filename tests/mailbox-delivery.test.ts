@@ -60,7 +60,7 @@ const directorText = (app: App, open = false) => {
   return buildStageRows(app.store.getSnapshot(), 's', 'logox', 100, folds, null).map(row => row.text).join('\n');
 };
 
-test('Send now on an idle Director wakes it with the released report; the report is a header-only folded block in the timeline and after a restore', {timeout: 20000}, async () => {
+test('Send now on an idle Director wakes it with the released report; the report is a folded block in the timeline and after a restore', {timeout: 20000}, async () => {
   const requests: ModelRequest[] = [], f = await fixture(requests), app = await f.open();
   try {
     await app.ensemble.deliveries.enqueue(reportInput('r1')); await app.ensemble.deliveries.enqueue(reportInput('r2'));
@@ -76,7 +76,8 @@ test('Send now on an idle Director wakes it with the released report; the report
     assert.ok(live.every(block => /^\[Report from techne · Fix the parser\]/.test(block) && !block.includes('---')), 'each titled by its own task, no count');
     const text = directorText(app);
     assert.match(text, /Techne · report · Fix the parser/); assert.doesNotMatch(text, /· \+\d/);
-    assert.doesNotMatch(text, /item one|item three/, 'folded to the header row alone');
+    assert.match(text, /^- item one of r1 …$/m, 'folded: one faint lead-in row');
+    assert.doesNotMatch(text, /item three/, 'and no more of the body');
     assert.doesNotMatch(text, /more lines/);
     assert.match(directorText(app, true), /item three/, 'the body shows once the block is open');
     await app.close();
