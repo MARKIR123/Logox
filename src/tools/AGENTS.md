@@ -16,6 +16,7 @@ categories:
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Script sandbox, child dispatch and nested cards | `ScriptTool/ScriptTool.ts:executeScript()` | `ScriptTool/script-worker.ts`, `ScriptTool/prompt.ts:scriptDescription()`, `ScriptTool/UI.ts`, `src/kernel/tool-batch.ts:dispatch()` |
 | Trace a core tool call (validate, permission, run) | `index.ts:Tools.execute()` | `index.ts:validateToolCall()`, `src/permissions/guard.ts` |
 | Trace an actor-facing tool (Actor, SendMessage, ListActors...) | `src/actors/services.ts:ActorServices.execute()` | `src/actors/services.ts:serviceTools`, `src/actors/collaboration.ts` |
 | Change which actors see a tool, or how it loads | `metadata.ts:toolMetadataSchema` | `registry.ts:ToolRegistry.resolveForActor()`, `metadata.ts:isToolAllowedForActor()` |
@@ -95,6 +96,7 @@ categories:
 
 ## 4. Hard Boundaries
 
+- **Script is opt-in and grants no authority**. `[tools] script` defaults off. The disposable QuickJS worker exchanges JSON only. The host checks the allowlist and budgets before re-entering the actor's current validation and dispatch path with the same worker grant. Nested Shell stays foreground. The ledger step keeps full child rows, while the tool message carries only logs, return value and explicit images. Enforced by `tests/script-tool.test.ts`.
 - **Web tools run as the caller**: `index.ts:Tools.execute()` checks `web_search` and `web_fetch` permissions under the actor or the worker's dispatcher. The request and worker tool lists omit WebSearch when the current backend policy cannot search. `WebFetchTool/http.ts:WebFetchClient` pins checked DNS addresses and reports cross-host redirects. Local or private addresses require a matching origin from the human's current task. Full readable text stays in the caller's scratchpad under `tool-results/`. Enforced by `tests/web-tools.test.ts`, `tests/tools-claude-alignment.test.ts`.
 - **HTML parsing stays off the startup path**: `WebFetchTool/http.ts:WebFetchClient` imports the HTML reader only for an HTML response. `WebSearchTool/backends.ts` loads its DOM parser only for DuckDuckGo Lite. Verify with a bundle startup import audit. *Unenforced*.
 - **Model-facing fields never use `.default()`**: defaulted fields become `required` in the JSON schema. Partially enforced: `tests/tool-parameter-alignment.test.ts` asserts the `required` list of the core tools; other tools are *Unenforced*.

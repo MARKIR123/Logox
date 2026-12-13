@@ -35,6 +35,9 @@ dream = true # Review the session into long-term memory records after dream_idle
 recap_idle_minutes = 5
 dream_idle_minutes = 30
 
+[tools]
+script = false # Allow actors to combine tool calls in one isolated JavaScript function.
+
 [kernel]
 max_iterations = 0 # Unlimited round trips; cancellation still applies.
 max_retries = 3

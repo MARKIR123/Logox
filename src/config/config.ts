@@ -94,6 +94,7 @@ const schema = z.object({
   permissions: z.object({mode: z.enum(['default', 'auto', 'creative']).default('auto'), readonly_concurrency: z.number().int().min(1).max(8).default(4)}).default({mode: 'auto', readonly_concurrency: 4}),
   mcp: z.object({playwright: z.boolean().default(true), servers: z.record(z.string().min(1), mcpServerSchema).default({})})
     .default({playwright: true, servers: {}}),
+  tools: z.strictObject({script: z.boolean().default(false)}).default({script: false}),
   hooks: hooksSchema.default({enabled: false, timeout_s: 5, entries: []}),
   context: contextPolicySchema.default({keep_recent_rounds: 2, keep_recent_tools: 2, reserve_tokens: 32768, high_watermark_ratio: 0.8, low_watermark_ratio: 0.5, cliff_compaction: true}),
   models: z.record(z.string(), capacitySchema).default({}),

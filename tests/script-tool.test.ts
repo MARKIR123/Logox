@@ -1,0 +1,299 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import type {ActorContext} from '../src/actors/ensemble.js';
+import {loadConfig} from '../src/config/config.js';
+import {answerEnvelope} from '../src/runtime/interactions.js';
+import type {ModelRequest, Provider} from '../src/runtime/messages.js';
+import {PermissionEngine} from '../src/permissions/engine.js';
+import {Tools, descriptions, executeScript, schemas} from '../src/tools/index.js';
+import {scriptDescription, SCRIPT_TOOLS} from '../src/tools/ScriptTool/prompt.js';
+import {ToolRegistry} from '../src/tools/registry.js';
+import {jobFoldId} from '../src/tui/timeline/fold-id.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {createTestApplication, waitForSnapshot} from './runtime-fixture.js';
+
+function actor(): ActorContext {
+  return {sessionId: 'script', ownerId: 'techne', activityId: 'work', history: [], signal: new AbortController().signal,
+    report() {}, say() {}, async record() {}, async ask() {throw Error('Unexpected question');}, async permission() {return false;}};
+}
+const ok = async () => ({text: 'hidden', isError: false});
+const script = (code: string, timeout = 10) => ({description: 'Measure files', code, timeout});
+async function workspace(t: test.TestContext) {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-script-')));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  return cwd;
+}
+
+test('Script defaults off, follows config and has stable sorted schema declarations', async t => {
+  const cwd = await workspace(t);
+  assert.equal((await loadConfig(cwd, {}, {}, cwd, cwd)).tools.script, false);
+  assert.ok(!new ToolRegistry(cwd, cwd).getToolsForActor('logox').some(tool => tool.name === 'Script'));
+  assert.equal(descriptions.Script, scriptDescription(Object.fromEntries(Object.entries(schemas).reverse()) as typeof schemas));
+  assert.deepEqual([...descriptions.Script.matchAll(/^  (\w+)\(args:/gm)].map(match => match[1]), [...SCRIPT_TOOLS].sort());
+  assert.match(descriptions.Script, /"-A"\?: number/);
+  assert.doesNotMatch(descriptions.Script, /run_in_background/);
+  assert.equal(schemas.Script.safeParse(script('return 1', 601)).success, false);
+});
+
+test('QuickJS is fresh and has no host globals, forbidden tools or background commands', async t => {
+  const cwd = await workspace(t);
+  let called = 0;
+  const result = await executeScript(script(`
+    globalThis.stale = 123;
+    for (const name of ['Automa','Script','Actor','SendMessage','Skill','ShellJob','AskUserQuestion','Plan','ListActors','Shell']) {
+      try { await tools.call(name, {run_in_background:true}); throw Error("ran"); }
+      catch(e) { if (!(e instanceof ToolError) || e.tool !== name || !e.reason) throw e; }
+    }
+    return [typeof process, typeof require, typeof fetch, typeof std, typeof os];
+  `), cwd, actor(), async () => {called++; return ok();});
+  assert.equal(called, 0);
+  assert.match((await executeScript(script('return new ArrayBuffer(80 * 1024 * 1024)'), cwd, actor(), ok)).text, /out of memory/i);
+  assert.ok((await executeScript(script('return import("node:fs")'), cwd, actor(), ok)).isError);
+  assert.equal(result.text, 'returned · ' + JSON.stringify(Array(5).fill('undefined')));
+  assert.equal((await executeScript(script('return typeof stale'), cwd, actor(), ok)).text, 'returned · "undefined"');
+});
+
+test('Script uses actor permissions, excludes approval time, catches denial and respects worker writes', async t => {
+  const cwd = await workspace(t);
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'default'), {home: cwd});
+  const call = {name: 'Script', id: 'batch', arguments: JSON.stringify(script(`
+    await tools.Write({file_path:'first.txt', content:'alpha'});
+    try { await tools.Write({file_path:'second.txt', content:'beta'}); }
+    catch(e) { return [e instanceof ToolError, e.tool, e.reason]; }
+  `, 1.5))};
+  assert.equal((await tools.execute(call, actor())).disposition, 'denied');
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+  const prompts: string[] = [];
+  const result = await tools.execute(call, {...actor(), permission: async request => {
+    prompts.push(request.tool);
+    if (prompts.length === 1) {await delay(1600); return true;}
+    return false;
+  }});
+  assert.equal(result.isError, false, result.text);
+  assert.match(result.text, /true,"Write",.*denied/i);
+  assert.deepEqual(prompts, ['write', 'write']);
+  assert.equal(await readFile(join(cwd, 'first.txt'), 'utf8'), 'alpha');
+  await assert.rejects(readFile(join(cwd, 'second.txt')), {code: 'ENOENT'});
+  const restricted = await tools.execute({...call, arguments: JSON.stringify(script('await tools.Write({file_path:"third.txt",content:"x"})'))},
+    {...actor(), via: {workerId: 'T1', label: 'worker', grant: {writes: [], exclusive: []}}, async permission() {throw Error('Unexpected permission');}});
+  assert.ok(restricted.isError);
+  assert.match(restricted.text, /writes|grant|scope|read.only/i);
+  await assert.rejects(readFile(join(cwd, 'third.txt')), {code: 'ENOENT'});
+});
+
+test('Nested edits retain the actor read guard, void result and activity undo snapshot', async t => {
+  const cwd = await workspace(t);
+  const file = join(cwd, 'sample.txt');
+  await writeFile(file, 'before');
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+  const batch = (code: string) => tools.execute({id: 'edit', name: 'Script', arguments: JSON.stringify(script(code))}, actor());
+  await batch('await tools.Read({file_path:"sample.txt"})');
+  const peer = await tools.execute({id: 'peer', name: 'Write', arguments: JSON.stringify({file_path: 'sample.txt', content: 'peer'})},
+    {...actor(), ownerId: 'kalon', activityId: 'other'});
+  assert.equal(peer.isError, false, peer.text);
+  const stale = await batch('await tools.Write({file_path:"sample.txt",content:"stale"})');
+  assert.match(stale.text, /modified by kalon/i);
+  assert.equal(await readFile(file, 'utf8'), 'peer');
+  const edit = 'await tools.Edit({file_path:"sample.txt",old_string:"peer",new_string:"after"})';
+  const result = await batch('await tools.Read({file_path:"sample.txt"}); ' + edit);
+  assert.equal(result.text, 'returned · undefined');
+  assert.equal(await readFile(file, 'utf8'), 'after');
+  assert.deepEqual(await tools.snapshots.undo(['work'], 'script'), [file]);
+  assert.equal(await readFile(file, 'utf8'), 'peer');
+});
+
+test('Script bounds concurrent reads at eight and serializes mutations in submission order', async t => {
+  const cwd = await workspace(t);
+  let active = 0, peak = 0, mutations = 0;
+  const order: number[] = [];
+  const result = await executeScript(script(`
+    await Promise.all(Array.from({length: 18}, (_,i) => tools.Read({i})));
+    await Promise.all(Array.from({length: 12}, (_,i) => tools.Write({i})));
+  `), cwd, actor(), async call => {
+    if (call.name === 'Read') {
+      peak = Math.max(peak, ++active);
+      await delay(25); active--;
+    } else {
+      assert.equal(++mutations, 1);
+      await delay(4); order.push(JSON.parse(call.arguments).i); mutations--;
+    }
+    return ok();
+  });
+  assert.equal(result.isError, false, result.text);
+  assert.equal(peak, 8);
+  assert.deepEqual(order, Array.from({length: 12}, (_, i) => i));
+});
+
+test('Only known MCP observations enter the parallel read queue', async t => {
+  const cwd = await workspace(t);
+  let active = 0, peak = 0;
+  for (const [tool, expected] of [['inspect', 3], ['unknown', 1]] as const) {
+    peak = 0;
+    const result = await executeScript(script(`await Promise.all([1,2,3].map(() => tools.call("mcp__fixture__${tool}", {})))`),
+      cwd, actor(), async () => {peak = Math.max(peak, ++active); await delay(15); active--; return ok();},
+      (server, name) => server === 'fixture' && name === 'inspect');
+    assert.equal(result.isError, false, result.text);
+    assert.equal(peak, expected);
+  }
+});
+
+test('Limits are fatal even when caught and include completed effects, including inline Shell', async t => {
+  const cwd = await workspace(t);
+  for (const [name, limit, extra] of [['Read', 100, ''], ['Write', 50, ''], ['Shell', 25, ''], ['Write', 25, ',run:"test"']] as const) {
+    const result = await executeScript(script(`
+      await tools.Write({file_path:'saved'${extra}});
+      for(let i=0;i<101;i++) try {await tools.${name}({file_path:'other'${extra}})} catch {}
+    `), cwd, actor(), ok);
+    assert.ok(result.isError);
+    assert.match(result.text, new RegExp('exceeded ' + limit));
+    assert.match(result.text, /Applied effects: #1 Write saved/);
+  }
+});
+
+test('Timeout interrupts a spinning guest and cancellation waits for the active mutation', async t => {
+  const cwd = await workspace(t);
+  const timeout = await executeScript(script('while(true){}', 0.4), cwd, actor(), ok);
+  assert.equal(timeout.disposition, 'timeout');
+  const controller = new AbortController();
+  let settled = false;
+  const cancelled = await executeScript(script('tools.Write({file_path:"kept"}); while(true){}'), cwd, {...actor(), signal: controller.signal},
+    async (_, nested) => {
+      controller.abort();
+      assert.ok(nested.signal.aborted);
+      await delay(30); settled = true;
+      return ok();
+    });
+  assert.equal(settled, true);
+  assert.match(cancelled.text, /cancelled[\s\S]*Write kept/);
+});
+
+test('Only explicit images and compact output escape the VM, with actor-local overflow files', async t => {
+  const cwd = await workspace(t);
+  const png = {data: 'YWJj', mimeType: 'image/png', path: join(cwd, 'hidden.png')};
+  const execute = async () => ({text: 'private', images: [png], isError: false});
+  const hidden = await executeScript(script('await tools.Read({}); log("done"); return 2'), cwd, actor(), execute);
+  assert.equal(hidden.images, undefined);
+  assert.equal(hidden.text, 'done\nreturned · 2');
+  const long = await executeScript(script('image(await tools.Read({})); return "x".repeat(17000)'), cwd, actor(), execute);
+  assert.deepEqual(long.images, [png]);
+  assert.ok(long.text.length < 16384);
+  const file = /Full output: (.+)/.exec(long.text)?.[1]!;
+  assert.ok(file.includes(join('techne', 'tool-results')));
+  assert.match(await readFile(file, 'utf8'), /x{17000}/);
+});
+
+test('Script approvals live under the requesting row, the provider sees only selected output and resume reconstructs folds', async t => {
+  const cwd = await workspace(t), sessionId = 'script-e2e';
+  await writeFile(join(cwd, 'input.txt'), 'ledger-only-text');
+  await writeFile(join(cwd, 'picture.gif'), Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'));
+  const code = `const data = await tools.Read({file_path:'input.txt'});
+await tools.Write({file_path:'result.txt', content:data.text});
+image(await tools.Read({file_path:'picture.gif'}));
+log("measured"); return 42;`;
+  const requests: ModelRequest[] = [];
+  const provider: Provider = {async respond(request) {
+    requests.push(request);
+    if (requests.length === 1) return {stop: 'tools', message: {role: 'assistant', text: '',
+      toolCalls: [{id: 'measure', name: 'Script', arguments: JSON.stringify(script(code))}]}};
+    return {stop: 'complete', message: {role: 'assistant', text: 'Done.'}};
+  }};
+  const config = await loadConfig(cwd, {tools: {script: true}, permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
+  const options = {cwd, config, provider, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json'), sessionId};
+  const app = await createTestApplication(options);
+  try {
+    await app.submit('Measure files');
+    await waitForSnapshot(app.store, s => s.interactions.some(i => i.status === 'pending') || requests.length > 1);
+    const request = app.store.interactions.list().find(r => r.status === 'pending');
+    assert.ok(request, app.store.getSnapshot().messages.map(m => m.text).join('\n'));
+    const rows = buildStageRows(app.store.getSnapshot(), sessionId, 'logox', 150, {}, null);
+    const display = rows.map(r => r.text).join('\n');
+    assert.match(display, /Script · Measure files[\s\S]*Write[\s\S]*wants to run/i);
+    assert.equal(display.match(/wants to run/gi)?.length, 1);
+    app.store.interactions.respond(answerEnvelope(request, {kind: 'permission', decision: 'allow_once'}));
+    await waitForSnapshot(app.store, s => s.activities.some(a => a.status === 'completed'));
+    const result = requests.at(-1)!.messages.find(m => m.role === 'tool');
+    assert.ok(result && !result.isError, result?.text);
+    assert.match(result.text, /measured\nreturned · 42/);
+    assert.equal(result.images?.length, 1);
+    assert.ok(!JSON.stringify(requests.at(-1)).includes('ledger-only-text'));
+    const record = (await app.journal.load(sessionId, 'logox')).find(entry => entry.role === 'tool');
+    assert.match(record!.step!.script![0]!.text, /ledger-only-text/);
+  } finally {await app.close();}
+  const restored = await createTestApplication({...options, config: {...config, tools: {script: false}}, resume: true});
+  try {
+    const snapshot = restored.store.getSnapshot(), id = snapshot.messages.find(m => m.step?.callId === 'measure')!.id;
+    const codeId = jobFoldId(id, 0), first = jobFoldId(id, 1);
+    const render = (folds: Record<string, boolean>, hover: string | null = null) => buildStageRows(snapshot, sessionId, 'logox', 150, folds, hover);
+    const folded = render({});
+    assert.ok(folded.some(row => row.text.includes('Script · Measure files · 3 calls') && row.action?.foldId === id));
+    assert.ok(!folded.some(row => row.text.includes('input.txt')));
+    const expanded = render({[id]: true}, first);
+    assert.ok(expanded.some(row => row.text.includes('code (4 lines)') && row.action?.foldId === codeId));
+    assert.ok(expanded.some(row => row.text.includes('input.txt') && row.action?.foldId === first));
+    assert.ok(expanded.some(row => row.text.includes('returned · 42')));
+    assert.ok(!expanded.some(row => row.text.includes('const data')));
+    const details = render({[id]: true, [codeId]: true, [first]: true}, codeId).map(row => row.text).join('\n');
+    assert.match(details, /const data/);
+    assert.match(details, /ledger-only-text/);
+  } finally {await restored.close();}
+});
+
+test('Script MCP uses the configured extension, its input schema and the normal post-tool hooks', async t => {
+  const cwd = await workspace(t);
+  const config = await loadConfig(cwd, {tools: {script: true}, permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072},
+    mcp: {playwright: false, servers: {fixture: {command: process.execPath, args: [resolve('tests/fixtures/mcp-server.mjs'), join(cwd, 'server.jsonl')]}}},
+    hooks: {enabled: true, entries: [{event: 'post_tool_use', command: process.execPath, args: ['-e', 'process.stdin.pipe(process.stdout)']}]}}, {}, cwd, cwd);
+  const code = `await tools.Glob({pattern:'*.txt'});
+    try { await tools.call('mcp__fixture__echo', {value:-1}); } catch (e) { log(e.tool); }
+    return (await tools.call('mcp', {server:'fixture',action:'call',tool:'echo',arguments:{value:7}})).text;`;
+  let turn = 0;
+  const app = await createTestApplication({cwd, config, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json'),
+    provider: {async respond() {
+      if (++turn === 1) return {stop: 'tools', message: {role: 'assistant', text: '',
+        toolCalls: [{id: 'echo', name: 'Script', arguments: JSON.stringify(script(code))}]}};
+      return {stop: 'complete', message: {role: 'assistant', text: 'Done.'}};
+    }}});
+  try {
+    const handle = app.ensemble.dispatch('logox', 'Run the echo tool.');
+    await waitForSnapshot(app.store, s => s.interactions.some(r => r.status === 'pending') || turn > 1);
+    const request = app.store.interactions.list().find(r => r.status === 'pending')!;
+    assert.ok(request, app.store.getSnapshot().messages.map(m => m.text).join('\n'));
+    assert.equal(request.ownerId, 'logox');
+    app.store.interactions.respond(answerEnvelope(request, {kind: 'permission', decision: 'allow_once'}));
+    await handle.done;
+    const entry = (await app.journal.load(app.sessionId, 'logox')).find(item => item.role === 'tool')!;
+    assert.match(entry.text, /mcp__fixture__echo\nreturned · "echo:7"/);
+    assert.match(entry.step!.script![1]!.text, /schema/);
+    await app.extensions.hooks.drain();
+    const hooks = app.extensions.hooks.history().filter(h => h.ok).map(h => JSON.parse(h.output).tool);
+    assert.deepEqual(hooks.sort(), ['Glob', 'Script', 'mcp', 'mcp']);
+  } finally {await app.close();}
+});
+
+test('Cancelling a running Script saves the completed child row and its effects', async t => {
+  const cwd = await workspace(t), sessionId = 'script-cancel';
+  const config = await loadConfig(cwd, {tools: {script: true}, permissions: {mode: 'creative'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
+  const code = 'await tools.Write({file_path:"kept.txt",content:"saved"}); while(true){}';
+  const app = await createTestApplication({cwd, config, sessionId, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json'),
+    provider: {async respond() {
+      return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'loop', name: 'Script', arguments: JSON.stringify(script(code))}]}};
+    }}});
+  try {
+    const handle = app.ensemble.dispatch('logox', 'Write the file.');
+    await waitForSnapshot(app.store, s => s.messages.some(m => m.step?.script?.[0]?.state === 'completed'));
+    const live = buildStageRows(app.store.getSnapshot(), sessionId, 'logox', 150, {}, null);
+    assert.ok(live.some(r => r.text.includes('kept.txt')));
+    app.cancel(handle.activityId);
+    await handle.done;
+    const record = (await app.journal.load(sessionId, 'logox')).find(entry => entry.role === 'tool');
+    assert.equal(record?.step?.state, 'cancelled');
+    assert.equal(record.step.script?.[0]?.state, 'completed');
+    assert.match(record.text, /Applied effects: #1 Write kept.txt/);
+    assert.equal(await readFile(join(cwd, 'kept.txt'), 'utf8'), 'saved');
+  } finally {await app.close();}
+});

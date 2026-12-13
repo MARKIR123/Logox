@@ -23,6 +23,8 @@ export interface ToolResult {
 }
 
 export const toolAliases = {
+  Script: 'Script',
+  script: 'Script',
   LoadTools: 'LoadTools',
   loadtools: 'LoadTools',
   load_tools: 'LoadTools',

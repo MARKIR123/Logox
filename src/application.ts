@@ -177,7 +177,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   // The preferred name is application-owned; the timeline label is synced from it (renderers read the live label).
   setUserLabel(undefined);
   const profileReady = (options.profile ?? loadUserName(homeDir)).then(name => {state.userName = name; setUserLabel(name);});
-  const toolRegistry = new ToolRegistry(cwd, homeDir);
+  const toolRegistry = new ToolRegistry(cwd, homeDir, undefined, config.tools.script);
   let statusbarLoadError: string | undefined;
   // Read persisted `events.json` in parallel with startup I/O, but defer replaying it into `store` until `replaySession()`
   // merges it chronologically with the ledgers (otherwise mid-task actor notices prepend ahead of the user's first prompt).

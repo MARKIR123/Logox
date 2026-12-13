@@ -73,6 +73,8 @@ import {workerPromptHash, workerSystem, automaSchema, executeAutomaDispatch, sta
 import {WorkerHost, type AutomaEnvironment, type WebEnvironment} from './orchestration/AutomaTool/worker-host.js';
 import {BackgroundBoard, type BackgroundDispatch} from '../runtime/background-jobs.js';
 import {Semaphore} from '../kernel/semaphore.js';
+import {executeScript, scriptSchema} from './ScriptTool/ScriptTool.js';
+import {scriptDescription} from './ScriptTool/prompt.js';
 import {isReadOnlyTool} from './catalog.js';
 import {grantTools, isExclusiveCommand, pathDenial, planDispatch, type JobGrant} from './orchestration/AutomaTool/grant.js';
 import {DEFAULT_AUTOMA_PROFILE, type AutomaProfile} from './orchestration/AutomaTool/preset.js';
@@ -91,6 +93,8 @@ import {registerActiveProcess, type StopSource} from './process.js';
 
 export {
   pathArg,
+  scriptSchema,
+  executeScript,
   toolAliases,
   canonicalToolName,
   type ToolResult,
@@ -140,6 +144,7 @@ export {
 };
 
 export const schemas = {
+  Script: scriptSchema,
   LoadTools: loadToolsSchema,
   Read: readSchema,
   Skill: skillSchema,
@@ -165,6 +170,7 @@ export const schemas = {
 export type ToolName = keyof typeof schemas;
 
 export const descriptions: Record<ToolName, string> = {
+  Script: scriptDescription(schemas),
   LoadTools: LOAD_TOOLS_DESCRIPTION,
   Read: READ_DESCRIPTION,
   Skill: SKILL_DESCRIPTION,
@@ -289,6 +295,8 @@ export class Tools {
 
   /** Told the canonical path of every file a Read returned successfully (skill usage counting); an observer's failure never reaches the call. */
   onSkillRead: ((path: string, context: ActorContext) => void) | undefined;
+  /** Known remote observations can share the Script read queue. */
+  mcpReadOnly?: (server: string, name: string) => boolean;
   /** Milliseconds a foreground Shell command may run before it moves to the background (0 never); read per call so a `/settings` change applies at once. */
   shellAutoBackgroundMs: (() => number) | undefined;
   /** The skills an actor sees and their use counts, for the `Skill` tool; set by the project host. */
@@ -443,7 +451,9 @@ export class Tools {
     // A fork's tool list is its dispatcher's, so what it may not do is refused here, when it is called, not by a shorter list.
     if (context.via!.fork && ((FORK_REFUSED_TOOLS as readonly string[]).includes(name) || this.registryFor(context.sessionId)?.getMetadata(name)?.category === 'orchestration')) return FORK_REFUSAL;
     if (name === 'Automa' && ((parsed as AutomaArgs).jobs ?? []).some(job => job.fork)) return FORK_NOT_HERE;
-    if (!grantTools(grant).includes(name)) return `Tool \`${name}\` is not available to a worker. Available: ${grantTools(grant).join(', ')}.`;
+    // A fork can inherit Script. An explicit tool restriction still applies to it and to every child.
+    const granted = name === 'Script' && !grant.tools ? this.registryFor(context.sessionId)?.scriptEnabled : grantTools(grant).includes(name);
+    if (!granted) return `Tool \`${name}\` is not available to a worker. Available: ${grantTools(grant).join(', ')}.`;
     if (grant.confineToRoot && (name === 'Read' || name === 'Glob' || name === 'Grep')) {
       const root = await realpath(this.cwd);
       const target = filePathOf(parsed);
@@ -739,6 +749,15 @@ export class Tools {
         if (denial) return {text: denial, isError: true, disposition: 'denied'};
       }
 
+      if (name === 'Script') {
+        if (!registry?.scriptEnabled) return {text: 'Script is disabled.', isError: true, disposition: 'denied'};
+        context.startTool?.();
+        return await executeScript(schemas.Script.parse(parsed), this.cwd, context, context.scriptTool ?? (async (child, nested) => {
+          const valid = validateToolCall(child);
+          return valid.valid ? this.execute(child, nested) : {text: valid.error, isError: true, disposition: 'error'};
+        }), this.mcpReadOnly);
+      }
+
       if (name === 'AskUserQuestion') {
         const args = schemas.AskUserQuestion.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'ask_user', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
@@ -920,7 +939,7 @@ export class Tools {
         const run = () => executeShell(args, this.cwd, context.signal, {activityId: context.activityId, toolId: call.id, sessionId: context.sessionId, ownerId: context.ownerId,
           ...(detachedOutput ? {detachedOutput: true as const} : {}),
           logFile: join(getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), 'shell-' + logId + '.log')},
-          context.via ? 0 : this.shellAutoBackgroundMs?.() ?? 0);
+          context.via || context.inScript ? 0 : this.shellAutoBackgroundMs?.() ?? 0);
         const exec = () => context.via && isExclusiveCommand(context.via.grant, args.command) ? this.snapshots.withLock('automa-exclusive-command', run) : run();
         if (!args.run_in_background) return await this.withShellAudit(context, call.id, exec);
         // Only attribute changes up through the startup receipt. Detached activity has no bounded audit window.

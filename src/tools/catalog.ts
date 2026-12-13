@@ -4,6 +4,7 @@ import {sendMessageTool} from './coordination/SendMessageTool/SendMessageTool.js
 import type {ToolDefinition} from '../runtime/messages.js';
 import type {ToolMetadataInput, ToolMetadata} from './metadata.js';
 import {canonicalToolName} from './types.js';
+import {metadata as metaScript} from './ScriptTool/ScriptTool.js';
 import {metadata as meta0} from './ReadTool/ReadTool.js';
 import {metadata as meta1} from './WriteTool/WriteTool.js';
 import {metadata as meta2} from './EditTool/EditTool.js';
@@ -30,7 +31,7 @@ export interface ToolRegistration {metadata: ToolMetadataInput; definition: Tool
 export interface ResolvedTool {metadata: ToolMetadata; definition: ToolDefinition}
 
 export function builtinToolRegistrations(): readonly ToolRegistration[] {
-  return [meta0, meta1, meta2, meta3, meta4, meta5, metaSkill, metaShellJob, meta6, meta7, metaWebSearch, meta9, meta10, meta11, meta13, meta14, meta15, meta16, metaPlan, meta18, loadToolsMetadata].map(metadata => ({metadata, definition: metadata.name === 'SendMessage' ? sendMessageTool : {
+  return [meta0, meta1, meta2, meta3, meta4, meta5, metaSkill, metaShellJob, meta6, meta7, metaWebSearch, meta9, meta10, meta11, meta13, meta14, meta15, meta16, metaPlan, meta18, metaScript, loadToolsMetadata].map(metadata => ({metadata, definition: metadata.name === 'SendMessage' ? sendMessageTool : {
     name: metadata.name,
     description: descriptions[metadata.name as keyof typeof descriptions],
     parameters: z.toJSONSchema(schemas[metadata.name as keyof typeof schemas], {io: 'input'}),

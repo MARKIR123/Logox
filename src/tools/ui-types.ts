@@ -17,6 +17,7 @@ export interface ToolRenderContext {
   open: boolean;
   /** Fold state of ids the tool owns inside its card (for example swarm jobs). */
   isOpen?: (id: string) => boolean;
+  renderApproval?(callId: string, frame: ToolFrame): void;
   accent: string;
   /** The symbol of the actor that owns the call (a fork row of the Automa card wears it with `⑂`). */
   ownerSymbol?: string;

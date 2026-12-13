@@ -93,19 +93,22 @@ function observationOnly(run: AgentRun, call: ToolCall): boolean {
 interface SchemaError {readonly text: string; readonly plain?: true}
 
 /** Availability and argument checks for a complete batch; the message per call id is the reason it cannot run. */
-async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly ToolCall[]): Promise<Map<string, SchemaError>> {
+async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly ToolCall[], nested = false): Promise<Map<string, SchemaError>> {
   const {options} = run;
   const schemaErrors = new Map<string, SchemaError>();
   const current = options.requestBase ? await options.requestBase(run.context, {capabilities: ready.assembly.capabilities, history: run.messages}) : ready.instruction;
   for (const call of calls) {
+    if (nested && current.refuseTools) {schemaErrors.set(call.id, {text: current.refuseTools}); continue;}
     const canonical = canonicalToolName(call.name);
     const eligible = current.pool?.some(item => item.definition.name.toLowerCase() === (canonical ?? call.name).toLowerCase()) ?? true;
     const callableNow = current.tools.some(tool => tool.name.toLowerCase() === (canonical ?? call.name).toLowerCase());
-    if (!eligible || !callableNow) {
+    if (!eligible || (!callableNow && !(nested && current.pool))) {
       schemaErrors.set(call.id, {text: toolUnavailable(call.name, current.tools.map(tool => tool.name), eligible)});
       continue;
     }
-    const toolMatch = ready.base.tools.find(tool =>
+    // tools.call can address a deferred contract directly, but only within both actor pools.
+    const candidates = nested && ready.instruction.pool ? ready.instruction.pool.map(item => item.definition) : ready.base.tools;
+    const toolMatch = candidates.find(tool =>
       tool.name.toLowerCase() === call.name.toLowerCase() ||
       (canonical && canonicalToolName(tool.name) === canonical)
     );
@@ -144,6 +147,24 @@ async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly
     }
   }
   return schemaErrors;
+}
+
+/** Both provider and Script calls arrive here after validating against the actor's current contracts. */
+async function dispatch(run: AgentRun, call: ToolCall, toolContext: AgentRun['context']): Promise<ToolResult> {
+  const {options} = run;
+  const canonical = canonicalToolName(call.name);
+  const matchedExtra = options.extraTools?.find(tool =>
+    tool.name.toLowerCase() === call.name.toLowerCase() ||
+    (canonical && canonicalToolName(tool.name) === canonical)
+  );
+  if (matchedExtra && options.executeExtra) {
+    if (!run.approvalHandled.has(call.name) && !run.approvalHandled.has(matchedExtra.name)) {
+      if (!await options.tools.authorizeExtension(call, toolContext)) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
+      toolContext.startTool?.();
+    }
+    return options.executeExtra(call, toolContext);
+  }
+  return options.tools.execute(call, toolContext);
 }
 
 /**
@@ -213,18 +234,20 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
         const receipt = result.unavailable.length ? {...result, next: 'Use an offered tool or pass exact names from the current tool catalog in names.'} : result;
         return {text: JSON.stringify(receipt), isError: false, discoveredTools: [...result.loaded, ...result.alreadyLoaded]};
       }
-      const matchedExtra = options.extraTools?.find(tool =>
-        tool.name.toLowerCase() === call.name.toLowerCase() ||
-        (canonical && canonicalToolName(tool.name) === canonical)
-      );
-      if (matchedExtra && options.executeExtra) {
-        if (!run.approvalHandled.has(call.name) && !run.approvalHandled.has(matchedExtra.name)) {
-          if (!await options.tools.authorizeExtension(call, toolContext)) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
-          toolContext.startTool();
-        }
-        return options.executeExtra(call, toolContext);
+      if (canonical === 'Script') {
+        return dispatch(run, call, {...toolContext,
+          // Script times overlapping approval waits as a union and owns the children's clocks.
+          permission: context.permission, ...(context.askPermission ? {askPermission: context.askPermission} : {}),
+          reportScript: children => steps.script(id, children),
+          scriptTool: async (child, nested) => {
+            const error = (await validateBatch(run, ready, [child], true)).get(child.id);
+            if (error) return {text: error.text, isError: true, disposition: 'error'};
+            nested.signal.throwIfAborted();
+            return dispatch(run, child, nested);
+          },
+        });
       }
-      return options.tools.execute(call, toolContext);
+      return dispatch(run, call, toolContext);
     };
     for (let start = 0; start < calls.length && !repeatLimit;) {
       let end = start + 1;

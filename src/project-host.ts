@@ -109,6 +109,7 @@ export class ProjectHost {
       const tools = observeTools(new Tools(cwd, undefined, permissions, {home, dataDir: dataMigration.dataDir}), projectExtensions.hooks);
       const skillUsage = new SkillUsage({home, cwd, dataDir: dataMigration.dataDir, resources: projectExtensions.resources});
       tools.onSkillRead = (path, context) => skillUsage.read(path, context);
+      tools.mcpReadOnly = (server, name) => projectExtensions.mcp.readOnlyHint(server, name);
       tools.shellAutoBackgroundMs = () => config.kernel.shell_auto_background_seconds * 1000;
       const curator = projectExtensions.resources.curator = new SkillCurator({usage: skillUsage, resources: projectExtensions.resources,
         onError: error => host?.noticeSink('Skill curator: ' + (error instanceof Error ? error.message : 'failed'))});

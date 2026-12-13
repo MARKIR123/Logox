@@ -666,6 +666,11 @@ function pushSynopsis(target: RowBuilder, id: string, synopsis: Synopsis, isOpen
     ...(frame ? {parentFrame: frame} : {})});
 }
 
+const activeScripts = new WeakMap<RuntimeSnapshot, ReadonlySet<string>>();
+function liveScript(message: Message): boolean {
+  return !!message.step?.script && (message.step.state === 'running' || message.step.state === 'waiting');
+}
+
 export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Readonly<Record<string, boolean>>): boolean {
   const anchor = snapshot.interactions.some(request => request.status === 'pending')
     ? snapshot.activities.find(activity => activity.activityId === id && activity.kind === 'actor' && activity.batchId) : undefined;
@@ -676,7 +681,9 @@ export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Read
     return true;
   }
   if (folds[id] !== undefined) return folds[id];
-  return snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === primaryId || request.requestId === id))
+  let live = activeScripts.get(snapshot);
+  if (!live) {live = new Set(snapshot.messages.filter(liveScript).map(message => message.id)); activeScripts.set(snapshot, live);}
+  return live.has(id) || snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === primaryId || request.requestId === id))
     || uiSettings().thinkingDisplay !== 'folded' && isThinkingId(snapshot, id);
 }
 
@@ -803,7 +810,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const more = (open(bodyFold) ? 'm' : '') + (hovered === bodyFold ? 'h' : '') + (hovered === imageFoldId(message.id) ? 'i' : '')
       + (open(faultFold) ? 'f' : '') + (open(expanderId(faultFold)) ? 'F' : '') + (hovered === faultFold ? 'g' : hovered === expanderId(faultFold) ? 'G' : '')
       + (() => {const burstFold = retryBurstAt.get(message.id) && faultFoldId(retryBurstAt.get(message.id)!.id); return burstFold ? (open(burstFold) ? 'b' : '') + (open(expanderId(burstFold)) ? 'B' : '') + (hovered === burstFold ? 'c' : hovered === expanderId(burstFold) ? 'C' : '') : '';})();
-    const jobs = message.step?.swarm?.jobs;
+    // Slot zero is Script's code fold. Its other slots use the same independent folds as swarm jobs.
+    const jobs = message.step?.script ? [undefined, ...message.step.script] : message.step?.swarm?.jobs;
     if (!jobs) return more;
     const jobState = jobs.map((_, index) => {
       const id = jobFoldId(message.id, index), fault = faultFoldId(id);
@@ -849,7 +857,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const runKey = run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|') : null;
     const synopsisId = synopsisFoldId(message.id);
     const foldId = message.notice ? noticeFoldId(message.id) : message.id;
-    const isCardOpen = Boolean((message.kind || systemError) && open(message.id));
+    const isCardOpen = liveScript(message) && folds[message.id] === undefined || Boolean((message.kind || systemError) && open(message.id));
     const pair = pairs.get(message.id);
     const replyId = replyFoldId(message.id), replyKey = pair?.reply ? `${pair.reply.from}:${open(expanderId(replyId)) ? 1 : 0}${hovered === expanderId(replyId) ? 1 : 0}` : '';
     const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}:${replyKey}` : '';
@@ -858,7 +866,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const key = `${rev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === foldId ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
     let layouts = messageLayouts.get(message);
     if (!layouts) {layouts = new Map(); messageLayouts.set(message, layouts);}
-    let rows = layouts.get(key);
+    const approvals = message.step?.script && pendingPermissions.filter(item =>
+      item.kind === 'permission' && message.step!.script!.some(row => row.call.id === item.scriptCallId));
+    let rows = approvals?.length ? undefined : layouts.get(key);
     if (!rows) {
       const chunk = createBuilder(width, hovered, roles, viewColor);
       if (systemError) {
@@ -887,7 +897,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const auto = message.step?.auto;
         if (auto) chunk.leadCorner(inner => pushCornerText(chunk, message.id + '-auto', [auto.decision === 'approved' ? 'Auto-approved' : 'Auto-denied', auto.reason], inner));
         (ui.render ?? renderDefaultTool)({builder: chunk, message, ...(call ? {call} : {}),
-          ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail, ownerSymbol: isDirector(message.ownerId) ? '◈' : roles[message.ownerId]?.symbol ?? '◇',
+          ...(approvals?.length ? {renderApproval: (callId: string, parent: Frame) => {
+            for (const request of approvals) if (request.kind === 'permission' && request.scriptCallId === callId) interaction(request, parent, chunk);
+          }} : {}),
+          ...(frame ? {frame} : {}), open: !!approvals?.length || isCardOpen, isOpen: open, accent: rail, ownerSymbol: isDirector(message.ownerId) ? '◈' : roles[message.ownerId]?.symbol ?? '◇',
           ...(stoppable ? {stop} : {}), ...(pairs.has(message.id) ? {pairing: pairs.get(message.id)!} : {})});
         chunk.takeLeadCorner()?.(frame as FrameWrap);
       } else if (message.kind) chunk.pushOrdinaryCard({id: message.id, ownerId: message.ownerId, kind: 'Thinking',
@@ -921,7 +934,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       }
       rows = chunk.rows;
       if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
-      layouts.set(key, rows);
+      if (!approvals?.length) layouts.set(key, rows);
     }
     for (const row of rows) builder.rows.push(row);
   };
@@ -999,7 +1012,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         expanded: open(faultFoldId(activityId)), bodyExpanded: open(expanderId(faultFoldId(activityId))), frame: inner}),
     });
   };
-  const interaction = (request: Interaction, parent?: Frame) => {
+  const rootBuilder = builder;
+  const interaction = (request: Interaction, parent?: Frame, builder = rootBuilder) => {
     renderedRequests.add(request.requestId);
     // The focused question is rendered in the dedicated panel above the composer.
     if (request.requestId === controls.focusedQuestionId) return;
@@ -1349,7 +1363,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       ? mainTitle + ' · ' + override : mainTitle;
     return {builder, activity, roles, railColor: viewColor, title, brief, tag: tags.get(activity.activityId), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
       active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
-      messages, pending: pendingList, renderThinking,
+      messages, pending: pendingList.filter(item => item.kind !== 'permission' || !item.scriptCallId), renderThinking,
       thinking, renderMessage: body, renderInteraction: interaction};
   };
   const emittedFooters = new Set<string>(activeCheckpoint?.emittedFooters);

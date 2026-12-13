@@ -22,7 +22,7 @@ export class ToolRegistry {
   private readonly userOverrides = new Map<string, UserToolConfig>();
   private readonly categories: ReadonlyMap<string, string>;
   constructor(readonly projectDir = process.cwd(), readonly userHomeDir = homedir(),
-    toolsDirectory = defaultToolsDirectory()) {
+    toolsDirectory = defaultToolsDirectory(), readonly scriptEnabled = false) {
     this.categories = readToolCategories(toolsDirectory);
     for (const item of builtinToolRegistrations()) this.register(item.metadata, item.definition);
   }
@@ -58,7 +58,7 @@ export class ToolRegistry {
       if (previous && JSON.stringify(previous) !== JSON.stringify({metadata, definition})) throw new Error('Conflicting tool registration: ' + name);
       entries.set(name, {metadata, definition});
     }
-    return [...entries.values()].map(item => ({...item, metadata: this.getMetadata(item.metadata.name) ?? item.metadata}))
+    return [...entries.values()].filter(item => item.metadata.name !== 'Script' || this.scriptEnabled).map(item => ({...item, metadata: this.getMetadata(item.metadata.name) ?? item.metadata}))
       .filter(item => isToolAllowedForActor(item.metadata.roles, actorId))
       .sort((a, b) => a.metadata.category.localeCompare(b.metadata.category) || a.definition.name.localeCompare(b.definition.name));
   }
