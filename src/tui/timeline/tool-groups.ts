@@ -59,6 +59,7 @@ const isPlaywright = (server: string | undefined) => server !== undefined && /pl
 
 /** Name of a browser MCP call: any Playwright-server tool or any `browser_*` tool, via the generic `mcp` tool or a direct `mcp__server__tool` name. */
 function browseTool(name: string, args: Record<string, unknown>): string | undefined {
+  if (name === 'BrowserCheck') return 'browser_check';
   const lower = name.toLowerCase();
   if (lower === 'mcp') {
     const tool = text(args.tool);

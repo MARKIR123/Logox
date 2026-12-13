@@ -7,6 +7,7 @@ import type {ToolRegistration} from '../tools/catalog.js';
 import {Hooks} from './hooks.js';
 import {Mcp, type ExtensionApproval} from './mcp.js';
 import {playwrightServer} from './playwright.js';
+import {BROWSER_CHECK} from './browser-check.js';
 
 /** Project-level owner that can be handed to rebuilt sessions; closed only when the project finally shuts down. */
 export class ProjectExtensions {
@@ -27,7 +28,8 @@ export class ProjectExtensions {
 /** The configured MCP services as registry entries (category `extensions`), for request assembly and the /ensemble tool tree. */
 export function mcpRegistrations(mcp: Mcp): ToolRegistration[] {
   return mcp.definitions().map(definition => ({definition,
-    metadata: {name: definition.name, category: 'extensions', roles: 'all', terminalVisibility: 'card', description: 'Discover and call configured MCP services'}}));
+    metadata: {name: definition.name, category: 'extensions', roles: 'all', terminalVisibility: 'card',
+      description: definition.name === BROWSER_CHECK ? 'Check a page in several states in one browser call' : 'Discover and call configured MCP services'}}));
 }
 export function observeTools(tools: Tools, hooks: Hooks): Tools {
   const execute = tools.execute.bind(tools);

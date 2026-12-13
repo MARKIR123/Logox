@@ -136,6 +136,15 @@ export function browserRow(action: string, args: Record<string, unknown>, result
       return row([verb('Evaluated '), object(code || 'script')], valueView(resultValue(result), 'No result'));
     }
     case 'run_code_unsafe': return row([verb('Ran script')], valueView(resultValue(result), 'No result'));
+    case 'check': {
+      const url = text(args.url), states = Array.isArray(args.states) ? args.states.length : 1;
+      const errors = Number(/· console (\d+) errors?/.exec(result)?.[1] ?? 0);
+      const lines: ToolLine[] = result.split(/\r?\n/).slice(1).filter(line => line.trim())
+        .map(line => ({prose: line, color: line.startsWith('console error') ? palette.error : palette.muted}));
+      return row([verb('Checked '), ...(url ? linkSegments(url) : [object('page')]), sep, verb(states + (states === 1 ? ' state' : ' states')),
+        ...(errors ? [sep, {text: errors + (errors === 1 ? ' console error' : ' console errors'), color: palette.error}] : [])],
+        result ? {...(errors ? {markColor: palette.error} : {}), body: {lines, empty: 'No result'}} : {fixed: true});
+    }
     case 'tabs': return row([verb('Tabs'), ...(text(args.action) ? [sep, verb(text(args.action))] : [])], valueView(resultValue(result), 'No tabs'));
     case 'list': return row([verb('Listed browser tools')]);
     default: {

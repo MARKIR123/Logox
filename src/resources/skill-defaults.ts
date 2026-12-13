@@ -7,6 +7,10 @@ export const previousBrowserSkills: Readonly<Record<string, readonly string[]>> 
     '3aa23afaccf1e95446daa50f211e33e8d786c1a16b258c5b4adc8e9cb6932b57',
     '413acb16668b6401f6fdd31f14b3af30ab7eee618a19b5cc07ba1272f7455a78',
     '6cf28986a7b9566ec509d60cc2c6967b5284dc0644a979aa23d7239d12d96c56',
+    '9b7165c1c8fe7761e01d3cb0ceccd6c8f3a87821a39651e3e6244da76495f81f',
+    '7465893e371c773ca68a2230ddd3952fd3fa0a66ea0bcc7764d50fbb7741738a',
+    // Seeded on 2026-10-29 by a development build whose text was never committed.
+    'c57493112f893b3d6b2efc2d8e38d820a11914d5dee8094b50efcf7dd42ef745',
   ],
   'aletheia/inspection/visual-qa.md': ['55002affdc2043c42b1434f851b94a6deeda6e54e0cf91b644d24e029f9ec8fe', 'cb2886c4b7bfd2d2546a3e57b1e6805ef86f22b6dffcde98664c1dc7e9b3522b'],
   'aletheia/investigation-principles.md': ['6588f6ecd6d168bf4e6d98d21029b05b0d70a738a4be939a751684ad0e95593e'],

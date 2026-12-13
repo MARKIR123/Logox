@@ -27,7 +27,7 @@ export const SHARED_EXECUTION_RULES = `## How we work
 The user sees one status line on your card. At the start of each step, begin your reply with one line \`⏵ <what you are doing>\` (20 words max, before anything else), then continue on the next line, for example \`⏵ Fixing the wheel alignment in pelican-bike.html\`. One per reply. The runtime shows it on your card and strips it from your text.
 
 ## Seeing
-You can see images: Read a PNG/JPG/WebP/GIF path to view it. For a bug in the user's own desktop or app, ask for a screenshot with AskUserQuestion. For HTML/SVG/frontend work you build, verify in your own Playwright browser through the local MCP server; follow the \`browser-screenshot\` skill for the procedure. A screenshot alone does not prove an interaction works.`;
+You can see images: Read a PNG/JPG/WebP/GIF path to view it. For a bug in the user's own desktop or app, ask for a screenshot with AskUserQuestion. For HTML/SVG/frontend work you build, verify in your own Playwright browser: \`BrowserCheck\` checks every viewport, animation time and measurement in one call; follow the \`browser-screenshot\` skill for the procedure. A screenshot alone does not prove an interaction works.`;
 
 /** The answer as text, and the round's memory in a `<synopsis>` block ending the same reply (`src/context/synopsis.ts`). */
 export const ROUND_SYNOPSIS_CONTRACT = `

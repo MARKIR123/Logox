@@ -8,6 +8,7 @@ import {resultLines} from '../tui/timeline/tool-code.js';
 import {browserAction} from '../tui/timeline/tool-groups.js';
 import {browserRow} from './browser-ui.js';
 import {safeText} from '../tui/terminal/text.js';
+import {BROWSER_CHECK, BROWSER_CHECK_TOOL} from './browser-check.js';
 
 const sensitive = /password|passwd|secret|token|api[_-]?key|authorization|credential|cookie|private[_-]?key/i;
 const redacted = '[redacted]';
@@ -100,7 +101,7 @@ function invocation(call: ToolCall) {
   const input = parse(call.arguments);
   const args = record(input) ? input : {};
   const secrets = new Set<string>();
-  const direct = /^mcp__(.+?)__(.+)$/.exec(call.name);
+  const direct = call.name === BROWSER_CHECK ? ['', 'playwright', BROWSER_CHECK_TOOL] as const : /^mcp__(.+?)__(.+)$/.exec(call.name);
   const parameters = mask(direct ? args : record(args.arguments) ? args.arguments : {}, secrets) as Record<string, unknown>;
   const server = direct ? clip(direct[1]!, 50) : typeof args.server === 'string' ? clip(args.server, 50) : 'mcp';
   const list = !direct && args.action === 'list';

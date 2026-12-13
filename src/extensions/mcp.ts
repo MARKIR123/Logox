@@ -8,6 +8,7 @@ import type {McpServerConfig} from './config.js';
 import {McpClient} from './mcp-client.js';
 import {CLIP_HINT, RUN_CODE, SCREENSHOT, SVG_NAVIGATION_TEXT, clippedScreenshot, navigatesToSvg, scratchOutputArguments, screenshotSchema, withOutputDir} from './playwright.js';
 import {attachPlaywrightImages, snapshotImages} from './playwright-images.js';
+import {BROWSER_CHECK, BROWSER_CHECK_DESCRIPTION, BROWSER_CHECK_TOOL, browserCheckPlan, browserCheckReport, browserCheckSchema} from './browser-check.js';
 import {Semaphore} from '../kernel/semaphore.js';
 import {beginWorkspaceAudit} from '../tools/ShellTool/workspace-diff.js';
 import {ensureActorScratchpadDir, getActorScratchpadDir} from '../kernel/scratchpad.js';
@@ -84,7 +85,8 @@ export class Mcp {
   definitions(): readonly ToolDefinition[] {
     return this.clients.size ? [{name: 'mcp', description: 'Call MCP tools. First list a server, then call a listed tool with arguments matching its full schema. Calls require permission. Browser interactions and screenshots use the local playwright server; returned images are delivered directly to your visual input. ' +
       (this.clients.has('playwright') ? CLIP_HINT + ' ' : '') + 'Servers: ' +
-      Object.keys(this.servers).filter(name => this.clients.has(name)).join(', '), parameters: z.toJSONSchema(mcpParametersSchema)}] : [];
+      Object.keys(this.servers).filter(name => this.clients.has(name)).join(', '), parameters: z.toJSONSchema(mcpParametersSchema)},
+    ...(this.clients.has('playwright') ? [{name: BROWSER_CHECK, description: BROWSER_CHECK_DESCRIPTION, parameters: z.toJSONSchema(browserCheckSchema, {io: 'input'})}] : [])] : [];
   }
   /** Scheduling hint only. Unknown tools stay serialized and no hint bypasses approval. */
   readOnlyHint(server: string, name: string): boolean {
@@ -161,6 +163,7 @@ export class Mcp {
   async execute(call: ToolCall, context: ActorContext, audit?: (run: () => Promise<ToolResult>) => Promise<ToolResult>): Promise<ToolResult> {
     try {
       context.signal.throwIfAborted();
+      if (call.name === BROWSER_CHECK) return await this.browserCheck(call, context);
       if (call.name !== 'mcp') throw new Error('Unknown extension tool. Use mcp with a server and action "list" before selecting a tool.');
       let input: unknown;
       try {input = JSON.parse(call.arguments);} catch {throw new Error(invalidToolJson('mcp'));}
@@ -223,31 +226,60 @@ export class Mcp {
       const request = clip ? {name: RUN_CODE, arguments: {code: clip.code}} : {name: args.tool, arguments: args.arguments};
       const invoke = async () => toolResult(await client.request('tools/call', request, context.signal), tool.annotations?.readOnlyHint);
       if (!playwright) return await invoke();
-      let queue = this.pageActions.get(client);
-      if (!queue) {queue = new Semaphore(() => 1); this.pageActions.set(client, queue);}
-      const release = await queue.acquire(context.signal);
-      try {
-        await ensureActorScratchpadDir(this.cwd, context.sessionId, context.ownerId ?? DIRECTOR_ID);
-        const before = await snapshotImages(scratch);
-        const run = async () => {
-          try {return await invoke();}
-          catch (error) {return {isError: true, text: error instanceof Error ? error.message : 'Playwright call failed.'};}
-        };
-        // Only actor-authored code needs the workspace audit. The fixed clip adapter writes one scratch file.
-        let result: ToolResult;
-        if (args.tool !== RUN_CODE) result = await run();
-        else if (audit) result = await audit(run);
-        else {
-          const finish = await beginWorkspaceAudit(this.cwd);
-          result = await finish(await run());
-        }
+      // Only actor-authored code needs the workspace audit. The fixed clip adapter writes one scratch file.
+      return await this.onPage(client, context, scratch, async run => {
+        if (args.tool !== RUN_CODE) return await run();
+        if (audit) return await audit(run);
+        const finish = await beginWorkspaceAudit(this.cwd);
+        return await finish(await run());
+      }, invoke, (result, before) => {
         if (clip && !result.isError) result.text = '### Result\n- [Screenshot of region](' + clip.path + ')';
-        return await attachPlaywrightImages(result, before, this.cwd, scratch, args.tool, clip?.path ?? args.arguments.filename);
-      } finally {release();}
+        return attachPlaywrightImages(result, before, this.cwd, scratch, args.tool, clip?.path ?? args.arguments.filename);
+      });
     } catch (error) {
       return {text: error instanceof z.ZodError ? MCP_INVALID_TEXT + ': ' + zodCause(error) + '. The server returned data that LOGOX cannot read. Use another tool or report the server error to the user.'
         : error instanceof Error ? error.message : 'MCP execution failed. Use another available tool or report the server failure to the user.', isError: true};
     }
+  }
+  /** One page action at a time per browser; the images it saves in the actor's scratchpad come back with its result. */
+  private async onPage(client: McpClient, context: ActorContext, scratch: string, wrap: (run: () => Promise<ToolResult>) => Promise<ToolResult>,
+    invoke: () => Promise<ToolResult>, finish: (result: ToolResult, before: Awaited<ReturnType<typeof snapshotImages>>) => Promise<ToolResult>): Promise<ToolResult> {
+    let queue = this.pageActions.get(client);
+    if (!queue) {queue = new Semaphore(() => 1); this.pageActions.set(client, queue);}
+    const release = await queue.acquire(context.signal);
+    try {
+      await ensureActorScratchpadDir(this.cwd, context.sessionId, context.ownerId ?? DIRECTOR_ID);
+      const before = await snapshotImages(scratch);
+      const run = async (): Promise<ToolResult> => {
+        try {return await invoke();}
+        catch (error) {return {isError: true, text: error instanceof Error ? error.message : 'Playwright call failed.'};}
+      };
+      return await finish(await wrap(run), before);
+    } finally {release();}
+  }
+  /**
+   * `BrowserCheck`: a fixed script (`browser-check.ts:browserCheckPlan`) run as `browser_run_code_unsafe` in the actor's own browser,
+   * approved as `playwright/browser_check`. Its arguments are JSON data and its page functions run in the page, so it skips the workspace audit.
+   */
+  private async browserCheck(call: ToolCall, context: ActorContext): Promise<ToolResult> {
+    let input: unknown;
+    try {input = JSON.parse(call.arguments);} catch {throw new Error(invalidToolJson(BROWSER_CHECK));}
+    const checked = browserCheckSchema.safeParse(input);
+    if (!checked.success) throw new Error('Invalid ' + BROWSER_CHECK + ' arguments: ' + zodCause(checked.error) + '.');
+    const client = this.clientFor('playwright', context.ownerId, context.sessionId);
+    if (!client) throw new Error('The playwright MCP server is disabled, so ' + BROWSER_CHECK + ' cannot run. Ask the user to enable it.');
+    const scratch = getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId ?? DIRECTOR_ID);
+    const plan = browserCheckPlan(checked.data, scratch);
+    const allowed = await this.approve({source: 'mcp', action: 'call', server: 'playwright', tool: BROWSER_CHECK_TOOL, callId: call.id,
+      arguments: input as Record<string, z.infer<ReturnType<typeof z.json>>>, inputSchema: z.toJSONSchema(browserCheckSchema, {io: 'input'}) as Record<string, z.infer<ReturnType<typeof z.json>>>}, context);
+    context.signal.throwIfAborted();
+    if (!allowed) return {text: 'Permission denied for playwright/' + BROWSER_CHECK_TOOL + '. ' + PERMISSION_DENIED, isError: true, disposition: 'denied'};
+    context.startTool?.();
+    const invoke = async () => toolResult(await client.request('tools/call', {name: RUN_CODE, arguments: {code: plan.code}}, context.signal));
+    return await this.onPage(client, context, scratch, run => run(), invoke, (result, before) => {
+      if (!result.isError) result = {...result, text: browserCheckReport(result.text) ?? result.text};
+      return attachPlaywrightImages(result, before, this.cwd, scratch, RUN_CODE, undefined);
+    });
   }
   async close(): Promise<void> {await Promise.all([...this.clients.values()].map(client => client.close())); this.catalogs.clear();}
 }
