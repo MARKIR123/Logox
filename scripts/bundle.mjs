@@ -20,6 +20,7 @@ const cjsShimBanner =
 const external = [
   '@vscode/ripgrep',
   '@playwright/mcp',
+  'quickjs-emscripten',
   'undici',
   'ajv',
   'ajv-formats',
@@ -33,6 +34,7 @@ const external = [
 //    Also emit a tiny tui-entry.js entrypoint sharing the same chunks for offline TUI cold-start benchmarks.
 await build({
   entryPoints: {
+    'script-worker': join(root, 'src', 'tools', 'ScriptTool', 'script-worker.ts'),
     cli: join(root, 'src', 'cli.tsx'),
     'tui-entry': join(root, 'src', 'tui', 'application.tsx'),
     'app-entry': join(root, 'src', 'application.ts'),

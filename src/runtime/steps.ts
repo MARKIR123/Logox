@@ -121,6 +121,11 @@ export class Steps {
       this.phase(previous.state === 'running' && step.title === 'Thinking' ? 'model' : 'tool');
     };
   }
+  script(id: string, script: NonNullable<Step['script']>): void {
+    const updated = {...this.get(id), script};
+    this.stepsCache.set(id, updated);
+    this.store.updateMessage(id, {step: updated});
+  }
   swarm(id: string, swarm: NonNullable<Step['swarm']>): void {
     const step = this.get(id);
     // A background dispatch keeps publishing after its tool step has ended (the step returned a receipt at once).

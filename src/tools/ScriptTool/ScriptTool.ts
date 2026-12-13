@@ -1,0 +1,191 @@
+import {randomUUID} from 'node:crypto';
+import {Worker} from 'node:worker_threads';
+import {z} from 'zod';
+import type {ActorContext} from '../../actors/ensemble.js';
+import {Semaphore} from '../../kernel/semaphore.js';
+import {persistedIndex, persistToolOutput, settleToolResults} from '../../kernel/scratchpad.js';
+import type {ScriptCall} from '../../runtime/contracts.js';
+import type {ImageBlock, ToolCall} from '../../runtime/messages.js';
+import {diagnoseToolError} from '../diagnostics.js';
+import type {ToolMetadataInput} from '../metadata.js';
+import type {ToolResult} from '../types.js';
+import {SCRIPT_TOOLS} from './prompt.js';
+
+export const metadata: ToolMetadataInput = {name: 'Script', category: 'core', roles: 'all', terminalVisibility: 'card'};
+export const scriptSchema = z.strictObject({
+  description: z.string().trim().min(1).describe('One sentence summarizing the work'),
+  code: z.string().min(1).describe('Async JavaScript function body'),
+  timeout: z.number().positive().max(600).optional().describe('Seconds, excluding approval waits (default 120)'),
+});
+
+interface Request {id: number; name: string; args: string}
+const outputSchema = z.object({error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
+  images: z.array(z.tuple([z.number().int(), z.number().int()]))});
+type Output = z.infer<typeof outputSchema>;
+const reads = new Set(['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch']);
+
+/** Only the main thread decides what can execute. MCP aliases enter the same mcp contract as direct calls. */
+function resolveCall({name, args}: Request): ToolCall {
+  const remote = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (remote || name.startsWith('browser_')) {
+    return {id: randomUUID(), name: 'mcp', arguments: JSON.stringify({server: remote?.[1] ?? 'playwright',
+      action: 'call', tool: remote?.[2] ?? name, arguments: JSON.parse(args)})};
+  }
+  return {id: randomUUID(), name, arguments: args};
+}
+
+export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: string, context: ActorContext,
+  execute: NonNullable<ActorContext['scriptTool']>, mcpReadOnly?: (server: string, name: string) => boolean): Promise<ToolResult> {
+  context.signal.throwIfAborted();
+  const stop = new Int32Array(new SharedArrayBuffer(4));
+  context.reportScript?.([]);
+  const worker = new Worker(new URL('./script-worker.js', import.meta.url), {
+    workerData: {code: input.code, names: SCRIPT_TOOLS, stop}, execArgv: [],
+  });
+  const controller = new AbortController(), {signal} = controller;
+  const rows: ScriptCall[] = [], pictures = new Map<number, ImageBlock[]>(), tasks: Promise<void>[] = [];
+  const mutations = new Semaphore(() => 1), observations = new Semaphore(() => 8);
+  const applied: string[] = [], changed = new Set<string>();
+  let calls = 0, writes = 0, shells = 0, workspaceWrite = false, failure: string | undefined, timedOut = false;
+  let remaining = (input.timeout ?? 120) * 1000, started = performance.now(), waits = 0;
+  let timer: NodeJS.Timeout, resumeParent: (() => void) | undefined;
+  let done!: (value: Output | undefined) => void;
+  const finished = new Promise<Output | undefined>(resolve => {done = resolve;});
+  function fail(reason: string) {
+    if (signal.aborted) return;
+    failure = reason;
+    Atomics.store(stop, 0, 1);
+    controller.abort();
+    done(undefined);
+  }
+  const cancel = () => fail('Script cancelled.');
+  function arm() {
+    started = performance.now();
+    timer = setTimeout(() => {timedOut = true; fail('Script timed out.');}, Math.max(0, remaining));
+  }
+  // Count the union of simultaneous permission waits once, including automatic review.
+  function pause(reason: string) {
+    if (++waits === 1) {
+      clearTimeout(timer);
+      remaining -= performance.now() - started;
+      resumeParent = context.wait?.(reason);
+    }
+    return () => {
+      if (--waits === 0) {resumeParent?.(); if (!signal.aborted) arm();}
+    };
+  }
+
+  async function submit(request: Request) {
+    const {id} = request, call = resolveCall(request), {name} = call;
+    const args = JSON.parse(call.arguments);
+    const allowed = (SCRIPT_TOOLS as readonly string[]).includes(name) || (name === 'mcp' && !context.via);
+    const remoteRead = name === 'mcp' && (args?.action === 'list' || args?.action === 'call' && mcpReadOnly?.(args.server, args.tool));
+    const mutating = allowed && !reads.has(name) && !remoteRead;
+    const run = (name === 'Write' || name === 'Edit') && typeof args?.run === 'string';
+    calls += 1 + Number(run);
+    writes += Number(mutating) + Number(run);
+    shells += Number(name === 'Shell' || run);
+    if (calls > 100) return fail('Script exceeded 100 calls.');
+    if (shells > 25) return fail('Script exceeded 25 Shell commands.');
+    if (writes > 50) return fail('Script exceeded 50 mutations.');
+    const index = rows.length;
+    function update(patch: Partial<ScriptCall>) {
+      rows[index] = {...rows[index]!, ...patch};
+      context.reportScript?.([...rows]);
+    }
+    update({call, state: 'queued', text: '', elapsedMs: 0});
+    const elapsed = () => {
+      const row = rows[index]!;
+      return row.elapsedMs + (row.runningSince === undefined ? 0 : Math.max(0, Date.now() - row.runningSince));
+    };
+    const start = () => update({state: 'running', runningSince: Date.now(), waiting: undefined});
+    const wait = (reason: string) => {
+      const resume = pause(reason);
+      update({state: 'waiting', elapsedMs: elapsed(), runningSince: undefined, waiting: reason});
+      return () => {resume(); start();};
+    };
+    async function approval<T>(op: () => Promise<T>) {
+      const resume = wait('Awaiting permission');
+      try {return await op();} finally {resume();}
+    }
+    const nested: ActorContext = {...context, signal, inScript: true, wait,
+      startTool() {if (rows[index]!.state !== 'running') start();},
+      autoReviewed: auto => update({auto}),
+      permission: input => approval(() => context.permission({...input, scriptCallId: call.id}, signal)),
+      ...(context.askPermission ? {askPermission: input => approval(() => context.askPermission!({...input, scriptCallId: call.id}, signal))} : {}),
+    };
+    let result: ToolResult, release: (() => void) | undefined, ran = false;
+    try {
+      release = await (mutating ? mutations : observations).acquire(signal);
+      signal.throwIfAborted();
+      start();
+      if (!allowed) result = {text: 'Tool is not callable from Script: ' + name, isError: true, disposition: 'denied'};
+      else if (name === 'Shell' && (args?.run_in_background || args?.wake !== undefined)) {
+        result = {text: 'Background commands are not available in Script.', isError: true, disposition: 'denied'};
+      } else {
+        result = diagnoseToolError(call, await execute(call, nested));
+        ran = !result.isError || !!result.workspaceWrite || !!result.changedFiles?.length;
+      }
+    } catch (error) {
+      result = {text: signal.aborted ? 'Tool cancelled.' : String(error), isError: true, disposition: 'error'};
+    } finally {release?.();}
+    workspaceWrite ||= !!result.workspaceWrite;
+    for (const file of result.changedFiles ?? []) changed.add(file);
+    if (mutating && ran && (!result.observedOnly || result.workspaceWrite)) {
+      applied.push('#' + id + ' ' + name + ' ' + String(args?.file_path ?? args?.path ?? args?.command ?? args?.tool ?? '').slice(0, 160));
+    }
+    const [saved] = await settleToolResults([{callId: call.id, tool: name, arguments: call.arguments, text: result.text, images: result.images}],
+      cwd, context.sessionId, context.ownerId);
+    const images = saved!.images;
+    if (images) pictures.set(id, images);
+    update({state: result.isError ? signal.aborted ? 'cancelled' : 'failed' : 'completed',
+      elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition: result.disposition,
+      ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});
+    if (!ended && !signal.aborted) worker.postMessage({id, reply: JSON.stringify(result.isError ? {id, error: saved!.text}
+      : {id, result: {text: saved!.text, images: images?.map(({mimeType, path}) => ({mimeType, path}))}})});
+  }
+
+  let output: Output | undefined, ended = false;
+  context.signal.addEventListener('abort', cancel, {once: true});
+  if (context.signal.aborted) cancel();
+  else arm();
+  worker.on('error', error => fail(error instanceof Error ? error.message : String(error)));
+  worker.on('exit', code => {if (!ended) fail('Script worker exited (' + code + ').');});
+  worker.on('message', (message: Request | {output: string} | {error: string}) => {
+    if (ended || signal.aborted) return;
+    if ('error' in message) return fail(message.error);
+    if ('output' in message) {
+      try {
+        const value = outputSchema.parse(JSON.parse(message.output));
+        ended = true;
+        done(value);
+        if (value.error !== undefined) fail(value.error);
+      } catch (error) {fail(String(error));}
+    } else tasks.push(submit(message).catch(error => fail(String(error))));
+  });
+  try {
+    output = await finished;
+    ended = true;
+    Atomics.store(stop, 0, 1);
+    await Promise.all([worker.terminate(), ...tasks]);
+  } finally {
+    clearTimeout(timer!);
+    context.signal.removeEventListener('abort', cancel);
+  }
+  const images: ImageBlock[] = [], selected = new Set<ImageBlock>();
+  for (const [id, index] of output?.images ?? []) {
+    const image = pictures.get(id)?.[index];
+    if (image && !selected.has(image)) {images.push(image); selected.add(image);}
+  }
+  const lines = output?.logs ?? [];
+  if (output?.returned !== undefined) lines.push('returned · ' + JSON.stringify(output.returned));
+  if (failure !== undefined) lines.unshift(failure, 'Applied effects: ' + (applied.join(', ') || 'none'));
+  // Even a void function has a result row: empty ledger texts are omitted during replay.
+  let text = lines.join('\n') || 'returned · undefined';
+  if (text.length > 16_384) {
+    try {text = persistedIndex(text, await persistToolOutput(text, cwd, context.sessionId, context.ownerId), {tool: 'Script'});}
+    catch {text = text.slice(0, 16_000) + '\nOutput truncated: could not save the full result.';}
+  }
+  return {text, isError: failure !== undefined, ...(timedOut ? {disposition: 'timeout'} : {}),
+    ...(workspaceWrite ? {workspaceWrite: true} : {}), ...(changed.size ? {changedFiles: [...changed]} : {}), ...(images.length ? {images} : {})};
+}

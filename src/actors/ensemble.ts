@@ -5,11 +5,12 @@ import type {JobGrant} from '../tools/orchestration/AutomaTool/grant.js';
 import type {ParentTurn} from '../tools/orchestration/AutomaTool/fork.js';
 import {formatFailureDetail} from '../providers/http.js';
 import {stripNarration} from '../runtime/narration.js';
+import type {ToolResult} from '../tools/types.js';
 import type {AutomaSwarm} from '../runtime/contracts.js';
 import {randomUUID} from 'node:crypto';
 import {RuntimeStore} from '../runtime/store.js';
 import {immutable, type InteractionInput, type InteractionOutcome, type Step, type TaskProgressSnapshot, type TaskOriginData} from '../runtime/contracts.js';
-import {repairToolResults, type ImageBlock, type ModelMessage, type TurnUsage} from '../runtime/messages.js';
+import {repairToolResults, type ImageBlock, type ToolCall, type ModelMessage, type TurnUsage} from '../runtime/messages.js';
 import {loadReferencedImages} from '../context/images.js';
 import {summarizeRound, type RoundRecord, type RoundSummary, type RoundStatus} from '../context/contracts.js';
 import {omitInternalToolPairs, type TaskDelivery} from '../context/round-memory.js';
@@ -73,6 +74,10 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   /** Stops an unattended run once a tool loop reaches its limit. Interactive contexts omit it. */
   onRepeatLimit?(reason: string): void;
   startTool?(): void;
+  reportScript?(calls: NonNullable<Step['script']>): void;
+  /** The active kernel's validation and dispatch, including its MCP extension. */
+  scriptTool?(call: ToolCall, context: ActorContext): Promise<ToolResult>;
+  readonly inScript?: boolean;
   reportSwarm?(swarm: AutomaSwarm): void;
   /** The `auto` approval model decided the running call (set by the kernel per call; absent in a worker's context). */
   autoReviewed?(verdict: {readonly decision: 'approved' | 'denied'; readonly reason: string}): void;
@@ -99,9 +104,9 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   say(text: string): void;
   record(message: ModelMessage, step?: Step, usage?: TurnUsage): Promise<void>;
   ask(input: Omit<Extract<InteractionInput, {kind: 'question'}>, 'sessionId' | 'activityId' | 'ownerId'>): Promise<InteractionOutcome>;
-  permission(input: Omit<Extract<InteractionInput, {kind: 'permission'}>, 'sessionId' | 'activityId' | 'ownerId'>): Promise<boolean>;
+  permission(input: Omit<Extract<InteractionInput, {kind: 'permission'}>, 'sessionId' | 'activityId' | 'ownerId'>, operation?: AbortSignal): Promise<boolean>;
   /** Like `permission`, but returns the user's full answer (grant scope, denial note). Absent in minimal contexts; callers fall back to `permission`. */
-  askPermission?(input: Omit<Extract<InteractionInput, {kind: 'permission'}>, 'sessionId' | 'activityId' | 'ownerId'>): Promise<PermissionAnswer>;
+  askPermission?(input: Omit<Extract<InteractionInput, {kind: 'permission'}>, 'sessionId' | 'activityId' | 'ownerId'>, operation?: AbortSignal): Promise<PermissionAnswer>;
 }
 export interface PermissionAnswer {readonly decision: 'allow_once' | 'allow_session' | 'allow_project' | 'deny'; readonly note?: string}
 export type ActorExecutor<Id extends string = ActorId> = (prompt: string, context: ActorContext<Id>) => Promise<void>;
@@ -625,10 +630,10 @@ export class EnsembleRuntime<Id extends string> {
       try {await this.options.settled(activityId, status);}
       catch {this.store.message(this.sessionId, ownerId, 'notice', 'Failed to save collaboration wrap-up checkpoint', {activityId});}
     };
-    const request = async (input: InteractionInput): Promise<InteractionOutcome> => {
+    const request = async (input: InteractionInput, operation = signal): Promise<InteractionOutcome> => {
       signal.throwIfAborted();
       update('waiting_input', input.kind === 'permission' ? 'Awaiting permission' : 'Awaiting answer');
-      const waiting = this.store.interactions.open(input, signal);
+      const waiting = this.store.interactions.open(input, operation);
       try {await checkpoint('waiting_input'); return await waiting.result; }
       finally {
         if (!signal.aborted) update('running', 'Continuing');
@@ -711,14 +716,14 @@ export class EnsembleRuntime<Id extends string> {
         report: (stage, detail) => { signal.throwIfAborted(); update('running', stage, detail); },
         say: text => { signal.throwIfAborted(); output.push(text); this.store.message(this.sessionId, ownerId, 'assistant', text, {activityId}); },
         ask: input => request({...identity, ...input}),
-        askPermission: async input => {
-          const result = await request({...identity, ...input});
+        askPermission: async (input, operation) => {
+          const result = await request({...identity, ...input}, operation);
           signal.throwIfAborted();
           if (result.status !== 'answered' || result.response.kind !== 'permission') return {decision: 'deny'};
           return {decision: result.response.decision, ...(result.response.note ? {note: result.response.note} : {})};
         },
-        permission: async input => {
-          const result = await request({...identity, ...input});
+        permission: async (input, operation) => {
+          const result = await request({...identity, ...input}, operation);
           signal.throwIfAborted();
           return result.status === 'answered' && result.response.kind === 'permission' && result.response.decision !== 'deny';
         },

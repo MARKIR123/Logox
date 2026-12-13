@@ -125,6 +125,8 @@ export const interactionInputSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     ...identity, kind: z.literal('permission'), title: z.string().min(1),
+    /** Place this approval under its own nested Script row. */
+    scriptCallId: id.optional(),
     tool: id, arguments: z.record(z.string(), z.json()), reason: z.string().min(1),
     /** Permission mode in force, shown faint on the card. */
     mode: z.string().min(1).optional(),
@@ -230,8 +232,18 @@ const automaContextSignalSchema = z.strictObject({mode: z.enum(['shadow', 'on'])
   batches: z.number().int().min(2), threshold: z.number().int().positive(), tier: z.enum(['tiered', 'untiered']),
   contextTokens: z.number().nonnegative(), dispatcherModel: z.string(), readModel: z.string()});
 export type AutomaContextSignal = z.infer<typeof automaContextSignalSchema>;
+const autoReviewSchema = z.strictObject({decision: z.enum(['approved', 'denied']), reason: z.string().max(1000)});
+const dispositionSchema = z.enum(['denied', 'error', 'skipped', 'timeout']);
+const scriptCallSchema = z.strictObject({
+  call: toolCallSchema, text: z.string(), state: z.enum(['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled']),
+  elapsedMs: z.number().nonnegative(), runningSince: z.number().optional(), waiting: z.string().optional(),
+  auto: autoReviewSchema.optional(), disposition: dispositionSchema.optional(), images: z.array(z.string()).optional(),
+});
+export type ScriptCall = z.infer<typeof scriptCallSchema>;
 export const stepSchema = z.strictObject({title: z.string(), callId: z.string().optional(), call: toolCallSchema.optional(),
   swarm: automaSwarmSchema.optional(),
+  /** Ledger/UI only. The provider receives the outer Script tool result. */
+  script: z.array(scriptCallSchema).optional(),
   /** Observation saved with the crossing tool result, outside model history. */
   automaContextSignal: automaContextSignalSchema.optional(),
   /** Live only: the tool call this request is still streaming arguments for. Never kept on a finished step. */
@@ -247,8 +259,8 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   /** Terminal cause after retries when the last error has no provider retry metadata. */
   retryFailureReason: z.string().optional(),
   /** The `auto` approval model decided this call (`src/permissions/guard.ts`); rule decisions and the human's answers leave it unset. Drawn as a `⎿ Auto-approved · <reason>` row under the tool row. */
-  auto: z.strictObject({decision: z.enum(['approved', 'denied']), reason: z.string().max(1000)}).optional(),
-  stage: stepStageSchema.optional(), disposition: z.enum(['denied', 'error', 'skipped', 'timeout']).optional(),
+  auto: autoReviewSchema.optional(),
+  stage: stepStageSchema.optional(), disposition: dispositionSchema.optional(),
   /**
    * A reply that went through model-facing self-heal (text tool call, thinking-only turn, output limit, reasoning cap) and then worked: set on the thinking step of the turn that
    * worked, cumulative over the episode (`episode` numbers it). The timeline draws it as one `◌ Recovered <what> after N retries` row (`details` unfold from it); while the

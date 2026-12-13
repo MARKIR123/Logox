@@ -70,6 +70,10 @@ export class Mcp {
     return this.clients.size ? [{name: 'mcp', description: 'Call MCP tools. First list a server, then call a listed tool with arguments matching its full schema. Calls require permission. Browser interactions and screenshots use the local playwright server; returned images are delivered directly to your visual input. Servers: ' +
       Object.keys(this.servers).filter(name => this.clients.has(name)).join(', '), parameters: z.toJSONSchema(mcpParametersSchema)}] : [];
   }
+  /** Scheduling hint only. Unknown tools stay serialized and no hint bypasses approval. */
+  readOnlyHint(server: string, name: string): boolean {
+    return this.catalogs.get(server)?.find(tool => tool.name === name)?.annotations?.readOnlyHint === true;
+  }
   /** Enabled servers with the tool catalogs fetched so far (a server is listed on first use); read-only, for /ensemble. */
   folders() {
     return Object.keys(this.servers).filter(name => this.clients.has(name)).map(server => {

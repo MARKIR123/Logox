@@ -53,6 +53,7 @@
     "jpeg-js": "0.4.4",
     "linkedom": "^0.18.15",
     "pngjs": "7.0.0",
+    "quickjs-emscripten": "0.32.0",
     "react": "19.3.0",
     "smol-toml": "1.9.1",
     "string-width": "8.3.0",
