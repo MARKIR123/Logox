@@ -167,6 +167,8 @@ test('MCP diagnostics: direct mcp__ names reuse the same rules and unrelated err
 });
 
 test('Playwright diagnostics name the next call for stale elements and a disconnected session', () => {
+  const script = diagnoseToolError(mcpCall('browser_run_code_unsafe'), {isError: true, text: '### Error\nSyntaxError: Unexpected token'});
+  assert.match(script.text, /arguments\.code/);
   const stale = diagnoseToolError(mcpCall('browser_click'), {isError: true, text: '### Error\nError: Element ref e12 not found'});
   assert.match(stale.text, /Element ref e12 not found.*browser_snapshot.*exact element reference/s);
   const disconnected = diagnoseToolError(mcpCall('browser_click'), {isError: true, text: '### Error\nError: Target page, context or browser has been closed'});

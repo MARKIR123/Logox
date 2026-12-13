@@ -5,6 +5,7 @@ import {mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {getActorScratchpadDir} from '../src/kernel/scratchpad.js';
 import {loadConfig} from '../src/config/config.js';
 import {ProjectExtensions} from '../src/extensions/runtime.js';
 import {navigatesToSvg, playwrightServer, scratchOutputArguments, withOutputDir} from '../src/extensions/playwright.js';
@@ -60,8 +61,7 @@ test('local Playwright preserves page state and returns screenshots while offlin
     const resumed = await invoke('browser_snapshot');
     assert.match(resumed.text, /Running/);
     await invoke('browser_close');
-    const args = extensions.mcp.servers.playwright!.args;
-    const output = args[args.indexOf('--output-dir') + 1]!;
+    const output = getActorScratchpadDir(cwd, context.sessionId, context.ownerId);
     const screenshots = (await readdir(output)).filter(file => file.endsWith('.png'));
     assert.ok(screenshots.length);
     console.log('Browser evidence: ' + join(output, screenshots[0]!));

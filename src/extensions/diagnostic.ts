@@ -50,7 +50,7 @@ export function diagnoseMcp(args: Record<string, unknown>, rawError: string): st
   if (server === 'playwright' && tool === 'browser_close') {
     return `${base}. Call browser_tabs with action "list" to confirm whether a page is still open before retrying browser_close.`;
   }
-  if (server === 'playwright' && /^(?:browser_evaluate|browser_run_code)$/.test(tool) &&
+  if (server === 'playwright' && /^(?:browser_evaluate|browser_run_code(?:_unsafe)?)$/.test(tool) &&
     /(?:SyntaxError|ReferenceError|TypeError|unexpected token|already defined)/i.test(rawError)) {
     return `${base}. Fix the error in ${tool === 'browser_evaluate' ? 'arguments.function' : 'arguments.code'}. Use browser_snapshot first if the code depends on the current page.`;
   }

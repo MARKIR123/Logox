@@ -30,7 +30,7 @@ export function resultSections(result: string): Map<string, string> {
   const close = () => {if (lines.length || name) sections.set(name, lines.join('\n').trim()); lines = [];};
   for (const line of result.split(/\r?\n/)) {
     const heading = /^###\s+(.+?)\s*$/.exec(line);
-    if (heading) {close(); name = heading[1]!; continue;}
+    if (heading) {close(); name = heading[1]!.replace(/^Snapshot r\d+$/, 'Snapshot'); continue;}
     lines.push(line);
   }
   close();

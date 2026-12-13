@@ -98,7 +98,7 @@ test('Browser: opening, inspecting, interacting, screenshotting and closing read
     f.call('mcp', pw('browser_type', {element: 'Name field', text: 'Ada'})),
     f.call('mcp', pw('browser_press_key', {key: 'Enter'})),
     f.call('mcp', pw('browser_take_screenshot'), '### Result\n[Screenshot of viewport](/tmp/shot-1.png)'),
-    f.call('mcp', pw('browser_snapshot'), '### Page\n- Page URL: https://example.com/app\n- Page Title: App\n### Snapshot\n```yaml\n- button "START" [ref=e3]\n- text: Running\n```'),
+    f.call('mcp', pw('browser_snapshot'), '### Page\n- Page URL: https://example.com/app\n- Page Title: App\n### Snapshot r2\n```yaml\n- button "START" [ref=e3]\n- text: Running\n```'),
     f.call('mcp', pw('browser_console_messages'), '### Result\nTotal messages: 3 (Errors: 2, Warnings: 0)\n[ERROR] Boom @ http://x/a.js:1\n[ERROR] Again\n[LOG] fine'),
     f.call('mcp', pw('browser_evaluate', {function: '() => document.title'}), '### Result\n"App"'),
     f.call('mcp', pw('browser_wait_for', {text: 'Done'})),
