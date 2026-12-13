@@ -233,14 +233,16 @@ test('SendMessage: an inform shows its text; pairing follows the runtime rule (a
   assert.equal(pairs.get(r)?.question, 'Second?');
 });
 
-test('SendMessage: actor-to-actor messages stay out of the Director timeline unless Logox sends or receives', () => {
+test('SendMessage: the Director timeline shows a peer message as a tool row in the sender\'s card, folded to one row', () => {
   const f = conversation();
-  const peer = f.send('techne', {to: 'kalon', type: 'ask', message: 'PEER_ONLY_QUESTION'});
+  const peer = f.send('techne', {to: 'kalon', type: 'ask', message: 'PEER_QUESTION'});
   const toLogox = f.send('kalon', {to: 'logox', type: 'inform', message: 'For the Director'});
-  const open = {ka: true, ta: true, [peer]: true, [toLogox]: true};
-  const logox = f.view('logox', open);
-  assert.ok(!joined(logox).includes('PEER_ONLY_QUESTION'), 'hidden from the main timeline');
-  assert.ok(!logox.some(row => row.messageId === peer));
+  const logox = f.view('logox', {ka: true, ta: true});
+  const sent = logox.filter(row => row.messageId === peer);
+  assert.equal(sent.length, 1, 'the sender\'s card keeps the send as one row\n' + texts(logox).join('\n'));
+  assert.match(rowText(sent[0]!), /▮ SendMessage to ✧ Kalon · ask/);
+  assert.ok(!joined(logox).includes('PEER_QUESTION'), 'folded: the text is not drawn by the sender row');
+  assert.ok(joined(f.view('logox', {ka: true, ta: true, [peer]: true})).includes('PEER_QUESTION'), 'open: the row shows the text');
   assert.ok(logox.some(row => row.messageId === toLogox), 'addressed to Logox: shown');
   assert.ok(f.view('techne', {[peer]: true}).some(row => row.messageId === peer), 'the sender\'s own window shows it');
 

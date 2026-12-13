@@ -42,15 +42,6 @@ export function sendFacts(message: Message): SendFacts | undefined {
   return result;
 }
 
-/**
- * Actor-to-actor conversations stay out of the Director's timeline: only messages the Director sends or receives are shown there.
- * (Every actor's own window still shows what that actor sent.)
- */
-export function hiddenFromView(message: Message, view: string): boolean {
-  if (!isDirector(view) || !isSend(message)) return false;
-  const facts = sendFacts(message);
-  return Boolean(facts) && !isDirector(facts!.sender) && !isDirector(facts!.to);
-}
 
 /**
  * Pairs asks with their replies the way the runtime does (`AskBoard.answer`): a reply from B to A closes every open ask

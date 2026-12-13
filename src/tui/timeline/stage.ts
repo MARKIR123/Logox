@@ -22,7 +22,7 @@ import {expandedTint, faintColor, windowAccent} from '../appearance/colors.js';
 import wrapAnsi from 'wrap-ansi';
 import {getToolUI, isVisibleToolMessage} from '../../tools/ui-registry.js';
 import {resultParts} from '../../tools/orchestration/ActorTool/UI.js';
-import {hiddenFromView, pairSendMessages} from '../../tools/coordination/SendMessageTool/pairing.js';
+import {pairSendMessages} from '../../tools/coordination/SendMessageTool/pairing.js';
 import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {type ScrollerIndex, type ScrollerRound} from './scroller-geometry.js';
@@ -296,7 +296,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const humanRounds = isDirector(view) ? new Set(sessionActivityList.filter(item => item.kind === 'actor' && item.inputKind === 'human').map(item => item.activityId)) : new Set<string>();
   const visible = sessionMessages.filter(message => (isDirector(view) || message.ownerId === view) &&
     !(message.activityId && humanRounds.has(message.activityId)) &&
-    isTimelineMessage(message) && isVisibleToolMessage(message) && !hiddenFromView(message, view) &&
+    isTimelineMessage(message) && isVisibleToolMessage(message) &&
     !(message.role === 'system' && message.ownerId === 'anamnesis') &&
     !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor'));
   const sessionActivities = new Map(sessionActivityList.map(item => [item.activityId, item]));

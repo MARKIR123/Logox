@@ -161,15 +161,15 @@ test('SendMessage: inside the sender\'s card in the Director timeline the same r
   assert.ok(lines.some(text => /⎿ ⊞ Techne · reply/.test(text)));
 });
 
-test('SendMessage: with the ask card absent from the view the reply stays a chat block', () => {
+test('SendMessage: in the Director timeline an actor-to-actor ask keeps its reply underneath, never repeated as a chat block', () => {
   const f = team();
   f.call('techne', 'SendMessage', {to: 'kalon', type: 'ask', message: 'Is the art ready?'});
   f.call('kalon', 'SendMessage', {to: 'techne', type: 'reply', message: 'Yes, ready at assets/art.png'});
   f.incoming('techne', 'kalon', '[Message from kalon · ready]\nYes, ready at assets/art.png');
-  // Actor-to-actor asks are hidden from the Director timeline: the open card shows the chat block.
+  // The asker's card shows the ask as a tool row, the reply hangs under it, and the delivered copy of the reply is not drawn again.
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
-  assert.ok(!lines.some(text => text.includes('⎿ ✧ Kalon · reply')));
-  assert.equal(peerBlocks(rows, 'Kalon').length, 1, lines.join('\n'));
+  assert.ok(lines.some(text => text.includes('⎿ ✧ Kalon · reply')), lines.join('\n'));
+  assert.equal(peerBlocks(rows, 'Kalon').length, 0, lines.join('\n'));
 });
 
 test('SendMessage: two asks to two actors each get their own reply underneath', () => {
