@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
+import fs, {mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -115,6 +116,37 @@ test('空v2锁可完成中断清理；无身份旧锁、损坏身份均保留且
     await assert.rejects(acquireFileLock(path), /identity unreadable/);
     assert.equal(await readFile(join(path + '.lock-v2', 'owner-broken.json'), 'utf8'), 'broken');
   } finally {await rm(root, {recursive: true, force: true});}
+});
+
+test('Windows lock handoff retries a denied directory scan and marker read without replacing a live owner', {skip: process.platform !== 'win32'}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-lock-handoff-')), path = join(root, 'state.json');
+  const release = await acquireFileLock(path), directory = path + '.lock-v2';
+  const owner = (await readdir(directory))[0]!;
+  let denied = 0;
+  const scan = fs.readdir, read = fs.readFile;
+  try {
+    t.mock.method(fs, 'readdir', async (target: string) => {
+      if (target === directory && denied === 0) {denied++; throw Object.assign(new Error('handoff'), {code: 'EPERM'});}
+      return scan(target);
+    });
+    t.mock.method(fs, 'readFile', async (target: string, encoding: BufferEncoding) => {
+      if (target === join(directory, owner) && denied === 1) {
+        denied++;
+        assert.deepEqual(await scan(directory), [owner]);
+        await release();
+        throw Object.assign(new Error('handoff'), {code: 'EACCES'});
+      }
+      return read(target, encoding);
+    });
+    syncBuiltinESMExports();
+    const next = await acquireFileLock(path);
+    try {assert.equal(denied, 2); assert.notEqual((await scan(directory))[0], owner);}
+    finally {await next();}
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await rm(root, {recursive: true, force: true});
+  }
 });
 
 test('并发保存反复交接空锁目录，Windows竞争不会中断保存或同时进入', async () => {

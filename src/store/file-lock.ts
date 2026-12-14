@@ -30,10 +30,16 @@ async function removeOwner(directory: string, owner: Owner): Promise<void> {
   try {await rmdir(directory);}
   catch (error) {if (!['ENOENT', 'ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES'].includes(code(error) ?? '')) throw error;}
 }
-async function reclaim(directory: string): Promise<void> {
+// During Windows directory handoff the old directory or marker may be pending
+// deletion. Leave it untouched and retry through the bounded acquisition loop.
+function handoffRace(error: unknown, retry: boolean): boolean {
+  const failure = code(error);
+  return failure === 'ENOENT' || (retry && process.platform === 'win32' && (failure === 'EPERM' || failure === 'EACCES'));
+}
+async function reclaim(directory: string, retry: boolean): Promise<void> {
   let entries: string[];
   try {entries = await readdir(directory);}
-  catch (error) {if (code(error) === 'ENOENT') return; throw error;}
+  catch (error) {if (handoffRace(error, retry)) return; throw error;}
   if (!entries.length) {
     // Only fully prepared, nonempty directories are published by this protocol.
     try {await rmdir(directory);}
@@ -48,7 +54,7 @@ async function reclaim(directory: string): Promise<void> {
   let owner: Owner;
   try {owner = ownerSchema.parse(JSON.parse(await readFile(join(directory, entries[0]!), 'utf8')));}
   catch (error) {
-    if (code(error) === 'ENOENT') return;
+    if (handoffRace(error, retry)) return;
     throw new Error('State lock identity unreadable; lock preserved: ' + directory);
   }
   if (entries[0] !== marker(owner)) throw new Error('State lock identity mismatch; lock preserved: ' + directory);
@@ -73,13 +79,14 @@ export async function acquireFileLock(path: string): Promise<() => Promise<void>
   await mkdir(candidate);
   try {
     await writeFile(join(candidate, marker(owner)), JSON.stringify(owner), {flag: 'wx'});
-    for (let attempt = 0; attempt < 80; attempt++) {
+    const attempts = 80;
+    for (let attempt = 0; attempt < attempts; attempt++) {
       try {
         await rename(candidate, directory);
         return () => removeOwner(directory, owner);
       } catch (error) {
         if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(code(error) ?? '')) throw error;
-        await reclaim(directory);
+        await reclaim(directory, attempt + 1 < attempts);
         await delay(25);
       }
     }
