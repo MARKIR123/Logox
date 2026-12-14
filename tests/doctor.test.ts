@@ -49,14 +49,3 @@ test('detectCredentials checks environment and auth files safely', () => {
   assert.equal(typeof result.dotEnvFound, 'boolean');
   assert.ok(Array.isArray(result.authStorageFound));
 });
-
-test('runDoctorChecks warns about a retired ~/.logox-ts directory', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'logox-doctor-home-'));
-  try {
-    assert.equal(runDoctorChecks(process.cwd(), home).checks.some(c => c.name === 'Legacy Directory'), false);
-    await mkdir(join(home, '.logox-ts'));
-    const check = runDoctorChecks(process.cwd(), home).checks.find(c => c.name === 'Legacy Directory');
-    assert.equal(check?.status, 'warn');
-    assert.equal(check?.message, 'Legacy ~/.logox-ts directory found; it is no longer read. Move anything you need into ~/.logox and delete it.');
-  } finally {await rm(home, {recursive: true, force: true});}
-});

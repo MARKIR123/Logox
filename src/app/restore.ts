@@ -61,7 +61,7 @@ export interface ReplayDeps extends RecoveredSession {
 
 export async function replaySession(deps: ReplayDeps) {
   const {session, journal, store, ensemble, actors, actorServices, notice, checkpoints, owners, savedModels} = deps;
-  // Restore the actual model messages; legacy TS demo ledgers remain readable, and tools are not re-executed.
+  // Restore the recorded messages without re-executing tools.
   const savedRounds = new Map<string, Awaited<ReturnType<Journal['rounds']>>[number]>();
   // Nothing runs after a restart: Director dispatches that never started come back as a paused batch, human requests that never started as held
   // messages, and everything else that was in flight is marked interrupted.

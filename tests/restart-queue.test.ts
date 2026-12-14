@@ -147,14 +147,14 @@ test('resuming the batch without resuming the interrupted blocker cancels the de
   } finally {await rm(root, {recursive: true, force: true});}
 });
 
-test('legacy cancellations without a verified stop time cannot be resumed', {timeout: 10000}, async () => {
+test('cancellations without a verified stop time cannot be resumed', {timeout: 10000}, async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-test-restart-'));
   try {
     const l = await lifetime(root, async () => {});
     try {
       const base = {ownerId: 'kalon', prompt: 'x', source: 'logox', inputKind: 'director' as const, rootActivityId: 'old-root', time: 1};
-      await l.journal.checkpoint('s', {...base, activityId: 'stopped-by-user', status: 'cancelled', stopReason: 'user'});
-      await l.journal.checkpoint('s', {...base, activityId: 'stopped-by-director', status: 'cancelled', stopReason: 'director_cancel'});
+      await l.journal.checkpoint('s', {...base, activityId: 'stopped-by-user', status: 'cancelled', stopReason: 'cancelled_by_user'});
+      await l.journal.checkpoint('s', {...base, activityId: 'stopped-by-director', status: 'cancelled', stopReason: 'cancelled_by_director'});
       await l.journal.checkpoint('s', {...base, activityId: 'cut-by-restart', status: 'cancelled', stopReason: 'interrupted'});
       const results: string[] = [];
       await l.drive(async (context, services) => {

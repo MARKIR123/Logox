@@ -5,7 +5,7 @@ import {Steps} from '../src/runtime/steps.js';
 import type {AutomaSwarm} from '../src/runtime/contracts.js';
 import {projectDelegations} from '../src/runtime/delegations.js';
 import {statusText} from '../src/commands/tasks-page.js';
-import {stopReasonFor, normalizeStopReason} from '../src/runtime/stop-reason.js';
+import {stopReasonFor} from '../src/runtime/stop-reason.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
 
@@ -54,11 +54,10 @@ test('/tasks projects waiting, skipped and delivered background jobs', () => {
   assert.deepEqual(projectDelegations({snapshot: settled.getSnapshot(), sessionId: 's'}).find(node => node.jobId === 'T2')!.blockedBy, []);
 });
 
-test('The skipped outcome has its own stop reason, read from old and new records alike', () => {
+test('The skipped outcome has its own stop reason', () => {
   assert.equal(stopReasonFor({status: 'skipped'}), 'dependency_unmet');
-  assert.equal(normalizeStopReason('dependency_unmet'), 'dependency_unmet');
-  const old = projectDelegations({snapshot: fixture({name: 'work crew', jobs: [job('T1', 'skipped', {summary: 'Not started: T0 ended failed.'})]}, true).store.getSnapshot(), sessionId: 's'});
-  assert.equal(old.find(node => node.jobId === 'T1')!.stopReason, 'dependency_unmet', 'a job without a stored reason is read from its state');
+  const projected = projectDelegations({snapshot: fixture({name: 'work crew', jobs: [job('T1', 'skipped', {summary: 'Not started: T0 ended failed.'})]}, true).store.getSnapshot(), sessionId: 's'});
+  assert.equal(projected.find(node => node.jobId === 'T1')!.stopReason, 'dependency_unmet', 'a job without a stored reason is read from its state');
 });
 
 test('The card of a background dispatch keeps counting after its tool step ended: waiting, not delivered, skipped', () => {

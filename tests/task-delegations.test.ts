@@ -98,16 +98,16 @@ test('rows list the latest root first with children below it, earlier roots afte
   assert.deepEqual(rows.map(row => [row.node.id, row.depth]), [['root', 0], ['tech', 1], ['kal', 1], ['late', 1], ['old', 0]]);
 });
 
-test('older records without the new fields project: no stop reason, no duration, a legacy cause word is read as an outcome', () => {
+test('delegations keep recorded outcomes and derive missing results from terminal status', () => {
   const store = new RuntimeStore();
-  store.activities.create({...base, activityId: 'root', ownerId: 'logox', kind: 'director', title: 'Old round', status: 'running', rootActivityId: 'root'});
-  store.activities.create({...base, activityId: 'a', ownerId: 'techne', kind: 'actor', title: 'Techne', status: 'cancelled', stage: 'Interrupted', stopReason: 'user', rootActivityId: 'root', parentActivityId: 'root'});
+  store.activities.create({...base, activityId: 'root', ownerId: 'logox', kind: 'director', title: 'Round', status: 'running', rootActivityId: 'root'});
+  store.activities.create({...base, activityId: 'a', ownerId: 'techne', kind: 'actor', title: 'Techne', status: 'cancelled', stage: 'Interrupted', stopReason: 'cancelled_by_user', rootActivityId: 'root', parentActivityId: 'root'});
   store.activities.create({...base, activityId: 'b', ownerId: 'kalon', kind: 'actor', title: 'Kalon', status: 'failed', stage: 'Failed', rootActivityId: 'root', parentActivityId: 'root'});
   const nodes = project(store);
-  assert.equal(byId(nodes, 'a').stopReason, 'cancelled_by_user', 'the old cause word maps to the outcome');
+  assert.equal(byId(nodes, 'a').stopReason, 'cancelled_by_user');
   assert.equal(byId(nodes, 'b').stopReason, 'error', 'a settled activity without the field gets the outcome its status implies');
   assert.equal(byId(nodes, 'b').durationMs, undefined);
-  // A stored record with none of the new fields still parses.
+  // The projection does not add fields to the stored activity.
   const parsed = activitySchema.parse({sessionId: 's', activityId: 'x', ownerId: 'techne', kind: 'actor', title: 't', status: 'completed', stage: '', detail: '', version: 1});
   assert.equal(parsed.stopReason, undefined);
 });

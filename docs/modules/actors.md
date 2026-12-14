@@ -16,7 +16,7 @@ Logox 里的工作由几个角色分担：Logox 负责协调，Aletheia 调查�
 3. 运行时从用户目录读取母本，再叠加项目覆盖。
 4. `npm run sync:profiles` 会强制替换角色目录，只用于开发，使用前请先备份。
 
-升级时唯一会被自动更新的是 `compression.md`，且仅当内容与已知的旧默认版本完全一致；自定义内容、人设、配置和模型绑定都不动。除目录档案外，也支持带 YAML frontmatter 的单个 Markdown 文件，例如项目 `.logox/actors/scout.md`：
+除目录档案外，也支持带 YAML frontmatter 的单个 Markdown 文件，例如项目 `.logox/actors/scout.md`：
 
 ```markdown
 ---

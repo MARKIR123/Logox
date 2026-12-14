@@ -42,9 +42,8 @@ export function reportBody(delivery: Pick<Delivery, 'text' | 'source'>): string 
   const record = body.indexOf('\n\n' + RUNTIME_RECORD_LABELS.header(delivery.source));
   return reportText((record >= 0 ? body.slice(0, record) : body).trim());
 }
-/** The task title of a stored report: the field the runtime wrote, else the `Title:` line of an older record. */
 export function reportTitle(delivery: Pick<Delivery, 'text' | 'title'>): string {
-  return delivery.title ?? /^Title: (.*)$/m.exec(delivery.text)?.[1]?.trim() ?? firstLine(delivery.text);
+  return delivery.title ?? firstLine(delivery.text);
 }
 /** What waits for `ownerId`, oldest first: held reports and passive informs, one row each. */
 export function mailboxItems(deliveries: readonly Delivery[], ownerId: string): MailboxItem[] {

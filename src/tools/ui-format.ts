@@ -273,7 +273,7 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, isCompl
     return `SendMessage to ${targetLabel}${descStr} · ${mode}`;
   }
 
-  return fallbackTitle ?? legacyToolTitle(call);
+  return fallbackTitle ?? defaultToolTitle(call);
 }
 
 /** Formats card body for opened tools: limits long reads to 20 lines, presents image metadata and git diffs. */
@@ -406,7 +406,7 @@ export function formatToolSummary(toolName: string, rawText: string): string | u
 }
 
 /** Compatibility for callers without a tool-specific UI adapter. */
-export const legacyToolTitle = (call: ToolCall): string => formatToolTitle(call, ['file_path', 'path', 'command', 'tool', 'to', 'actor', 'ownerId', 'name', 'url']);
+export const defaultToolTitle = (call: ToolCall): string => formatToolTitle(call, ['file_path', 'path', 'command', 'tool', 'to', 'actor', 'ownerId', 'name', 'url']);
 
 /** The card title without outcome parts (those belong to the summary): `Read(path)`, `Edit · intent (path)`, `Shell(command)`. */
 export function baseCardTitle(call: ToolCall, fallbackTitle?: string): string {

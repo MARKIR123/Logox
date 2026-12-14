@@ -17,7 +17,7 @@ const report = await import(new URL('../../scripts/cache-report.mjs', import.met
 async function withSession<T>(rows: unknown[], run: (dir: string, root: string) => Promise<T>): Promise<T> {
   const root = await mkdtemp(join(tmpdir(), 'logox-cache-report-'));
   try {
-    const dir = join(root, 'proj', '.logox', 'state', 'sessions', 's1');
+    const dir = join(root, 'proj', 'state', 'sessions', 's1');
     await mkdir(dir, {recursive: true});
     await writeFile(join(dir, 'director.jsonl'), '');
     await writeFingerprints(dir, 'techne', rows);
@@ -116,7 +116,7 @@ test('a non-zero read far below the kept prefix is annotated, in the table and i
     const text = capture(() => report.main([dir]));
     assert.match(text.text, /read stops at ~1000 tok/);
     assert.ok(!/read stops at ~9000/.test(text.text));
-    const json = JSON.parse(capture(() => report.main([join(root, 'proj', '.logox'), '--json'])).text) as {actors: Record<string, {pairs: {readStopsAt: number | null; keptTokens: number}[]}>};
+    const json = JSON.parse(capture(() => report.main([join(root, 'proj'), '--json'])).text) as {actors: Record<string, {pairs: {readStopsAt: number | null; keptTokens: number}[]}>};
     assert.equal(json.actors['techne']!.pairs[0]!.readStopsAt, 1000);
     assert.equal(json.actors['techne']!.pairs[0]!.keptTokens, 3300, 'tools 100 + system 200 + one 3000-token block');
   });
@@ -152,7 +152,7 @@ test('cache-report prints a readable table and --json machine data, and refuses 
     assert.equal(rowCount(capture(() => report.main([dir, '--all'])).text), 5);
     const projectDir = capture(() => report.main([join(root, 'proj')]));
     assert.match(projectDir.text, /\[techne\]/, 'a project directory resolves to its newest session');
-    const json = JSON.parse(capture(() => report.main([join(root, 'proj', '.logox'), '--json'])).text) as {actors: Analysis};
+    const json = JSON.parse(capture(() => report.main([join(root, 'proj'), '--json'])).text) as {actors: Analysis};
     assert.equal(json.actors['techne']!.summary.missCount, 4);
     assert.equal(json.actors['techne']!.pairs.length, 5);
     await rm(join(dir, 'requests'), {recursive: true});

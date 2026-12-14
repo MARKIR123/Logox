@@ -1,9 +1,6 @@
 import {homedir} from 'node:os';
 import {join, resolve} from 'node:path';
 
-/** The runtime entries that live in a project's data folder (relative names, mirrored by the old `<project>/.logox/` layout). */
-export const PROJECT_DATA_ENTRIES = ['state', 'snapshots', 'permissions.json', 'demo'] as const;
-
 /** An absolute project path as a folder name: every character outside `[A-Za-z0-9]` becomes `-` (`G:\hz\Logox` -> `G--hz-Logox`, `/home/a/b` -> `-home-a-b`). */
 export function projectKey(absolutePath: string): string {
   return absolutePath.replace(/[^A-Za-z0-9]/g, '-');

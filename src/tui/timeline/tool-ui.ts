@@ -21,7 +21,8 @@ export function defaultView(call: ToolCall | undefined, result: string): ToolVie
 /** The default card for tools without a UI of their own: the shared anatomy with arguments and the rendered result. */
 export function renderDefaultTool(context: ToolRenderContext): void {
   const call = context.call ?? messageToolCall(context.message);
-  renderToolCard(context, {title: call ? cardTitle(context, call) : context.message.step?.title ?? 'Tool', view: result => defaultView(call, result)});
+  const title = call ? cardTitle(context, call) : context.message.step?.title ?? context.message.text.split('\n', 1)[0];
+  renderToolCard(context, {title: title || 'Tool', view: result => defaultView(call, result)});
 }
 
 

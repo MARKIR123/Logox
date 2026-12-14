@@ -40,7 +40,7 @@ test('the transcript keeps what people said and what was answered; tools collaps
     result('logox', 'Read', 'file contents that must not appear'),
     calling('logox', 'Shell', {command: 'npm   test\n-- --watch'}),
     result('logox', 'Shell', 'x'.repeat(500), true),
-    calling('logox', '_FinishRound', {title: 'internal', summary: 'internal'}),
+    calling('logox', 'CustomTool', {title: 'Check result'}),
     {...base('logox'), role: 'assistant' as const, text: 'call(Read)', message: {role: 'assistant' as const, text: 'call(Read)', textToolCall: true as const}},
     said('logox', 'Fixed.'),
   ]}];
@@ -48,8 +48,9 @@ test('the transcript keeps what people said and what was answered; tools collaps
   assert.deepEqual(lines.slice(0, 3), ['[logox · user] Please fix the parser.', '[logox · assistant] The parser lives in src/parse.ts.', '[logox · tool] Read src/parse.ts']);
   assert.equal(lines[3], '[logox · tool] Shell npm test -- --watch');
   assert.equal(lines[4], '[logox · tool error] ' + 'x'.repeat(ERROR_CAP) + '…');
-  assert.equal(lines[5], '[logox · assistant] Fixed.');
-  assert.equal(lines.length, 6, lines.join('\n'));
+  assert.equal(lines[5], '[logox · tool] CustomTool Check result');
+  assert.equal(lines[6], '[logox · assistant] Fixed.');
+  assert.equal(lines.length, 7, lines.join('\n'));
 });
 
 test('caps: a message is cut at 2000 characters with a marker, an argument at 120, the whole transcript keeps its newest part and says so', () => {

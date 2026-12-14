@@ -26,15 +26,11 @@ import {UI as GitStatus} from './protocol/_GitStatusTool/UI.js';
 import {UI as Automa} from './orchestration/AutomaTool/UI.js';
 import {UI as Plan} from './coordination/PlanTool/UI.js';
 import {UI as Mcp} from '../extensions/UI.js';
-import {callLabel, hiddenToolUI} from '../tui/timeline/tool-ui.js';
-import {LEGACY_FINISH_ROUND} from '../context/round-memory.js';
 
 export const toolUIs: Readonly<Record<string, ToolUI>> = {
   Read, Write, Edit, Glob, Grep, Skill, Script, Shell, ShellJob, AskUserQuestion, WebFetch, WebSearch, Actor, CraftActor, ReadActor,
   ListActors, CancelActor, SendMessage, Plan, Automa,
   _GitStatus: GitStatus, LoadTools, mcp: Mcp,
-  // Old ledgers still hold calls to the retired `_FinishRound`: restored, they stay as hidden as they always were.
-  [LEGACY_FINISH_ROUND]: hiddenToolUI({visibility: 'hidden', title: () => ''}, callLabel(LEGACY_FINISH_ROUND, [])),
 };
 const lowercase = new Map(Object.entries(toolUIs).map(([name, ui]) => [name.toLowerCase(), ui]));
 const fallback = createToolUI();

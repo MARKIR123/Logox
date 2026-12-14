@@ -4,7 +4,7 @@ import {ExecutionRecoveryError} from '../src/kernel/execution-recovery.js';
 import {ProviderError} from '../src/providers/http.js';
 import {ActorRecovery, faultKey} from '../src/actors/recovery.js';
 import {restartStopped} from '../src/actors/restart.js';
-import {DIAGNOSTIC_LIMIT, diagnosticOf, isDeliberateStop, normalizeStopReason, stopReasonFor, STOP_REASONS} from '../src/runtime/stop-reason.js';
+import {DIAGNOSTIC_LIMIT, diagnosticOf, isDeliberateStop, stopReasonSchema, stopReasonFor, STOP_REASONS} from '../src/runtime/stop-reason.js';
 import {actorCall, barrier, delegationFixture} from './delegation-fixture.js';
 
 test('every vocabulary maps to the one outcome in one place', () => {
@@ -16,7 +16,6 @@ test('every vocabulary maps to the one outcome in one place', () => {
     ['a graceful quit', {status: 'cancelled', cause: 'shutdown'}, 'shutdown'],
     ['a crash recovery', {status: 'cancelled', cause: 'interrupted'}, 'interrupted'],
     ['a cancel with no known cause', {status: 'cancelled'}, 'interrupted'],
-    ['an outcome value passes through', {status: 'cancelled', cause: 'cancelled_by_director'}, 'cancelled_by_director'],
     ['any other failure', {status: 'failed', error: new Error('boom')}, 'error'],
     ['a provider error', {status: 'failed', error: new ProviderError('down', true, 'temporary')}, 'error'],
     ['an Automa stall', {status: 'failed', stalled: true}, 'stalled'],
@@ -32,12 +31,11 @@ test('every vocabulary maps to the one outcome in one place', () => {
   assert.deepEqual([...STOP_REASONS], ['completed', 'cancelled_by_user', 'cancelled_by_director', 'interrupted', 'shutdown', 'error', 'max_tokens', 'refusal', 'stalled', 'dependency_unmet']);
 });
 
-test('stored values are read in both vocabularies', () => {
-  assert.deepEqual(['user', 'director_cancel', 'shutdown', 'interrupted', 'completed', 'stalled', 'nonsense', undefined].map(value => normalizeStopReason(value)),
-    ['cancelled_by_user', 'cancelled_by_director', 'shutdown', 'interrupted', 'completed', 'stalled', undefined, undefined]);
+test('only terminal outcomes are valid on disk', () => {
+  for (const cause of ['user', 'director_cancel']) assert.equal(stopReasonSchema.safeParse(cause).success, false);
+  for (const reason of STOP_REASONS) assert.equal(stopReasonSchema.parse(reason), reason);
   assert.equal(restartStopped({status: 'cancelled', stopReason: 'interrupted'}), true);
   assert.equal(restartStopped({status: 'cancelled', stopReason: 'shutdown'}), true);
-  assert.equal(restartStopped({status: 'cancelled', stopReason: 'user'}), false);
   assert.equal(restartStopped({status: 'cancelled', stopReason: 'cancelled_by_user'}), false);
   assert.equal(restartStopped({status: 'failed', stopReason: 'shutdown'}), false);
   assert.deepEqual(['cancelled_by_user', 'shutdown', 'error', 'completed'].map(value => isDeliberateStop(value as never)), [true, true, false, false]);
@@ -73,18 +71,18 @@ test('recovery classifies by the stop reason, not by the wording of the error', 
   assert.equal(faultKey(new ProviderError('x', true, 'temporary'), 'max_tokens'), 'stop:max_tokens', 'a named class wins over the provider category');
 });
 
-test('an old journal without the field loads, and a checkpoint keeps the new reason and diagnostic', async () => {
+test('a checkpoint keeps the current reason and diagnostic when provided', async () => {
   const f = await delegationFixture(async () => {});
   try {
     const base = {ownerId: 'techne', prompt: 'p', source: 'logox', time: 1};
-    await f.journal.checkpoint('s', {...base, activityId: 'old-none', status: 'failed'});
-    await f.journal.checkpoint('s', {...base, activityId: 'old-user', status: 'cancelled', stopReason: 'user'});
-    await f.journal.checkpoint('s', {...base, activityId: 'new', status: 'failed', stopReason: 'max_tokens', diagnostic: 'cut off'});
+    await f.journal.checkpoint('s', {...base, activityId: 'no-reason', status: 'failed'});
+    await f.journal.checkpoint('s', {...base, activityId: 'cancel', status: 'cancelled', stopReason: 'cancelled_by_user'});
+    await f.journal.checkpoint('s', {...base, activityId: 'cutoff', status: 'failed', stopReason: 'max_tokens', diagnostic: 'cut off'});
     const tasks = await f.journal.tasks('s');
     const by = (id: string) => tasks.find(task => task.activityId === id)!;
-    assert.deepEqual([by('old-none').stopReason, by('old-none').diagnostic], [undefined, undefined]);
-    assert.equal(normalizeStopReason(by('old-user').stopReason), 'cancelled_by_user');
-    assert.deepEqual([by('new').stopReason, by('new').diagnostic], ['max_tokens', 'cut off']);
+    assert.deepEqual([by('no-reason').stopReason, by('no-reason').diagnostic], [undefined, undefined]);
+    assert.equal(by('cancel').stopReason, 'cancelled_by_user');
+    assert.deepEqual([by('cutoff').stopReason, by('cutoff').diagnostic], ['max_tokens', 'cut off']);
   } finally {await f.close();}
 });
 

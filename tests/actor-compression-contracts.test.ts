@@ -7,18 +7,9 @@ import {createTestApplication as createApplication} from './runtime-fixture.js';
 import {loadConfig} from '../src/config/config.js';
 import {ActorCatalog} from '../src/actors/catalog.js';
 import {builtinActors} from '../src/actors/builtins.js';
-import {acquireFileLock} from '../src/store/file-lock.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
-import {legacyCompression} from './compression-fixture.js';
 
 const grammar = 'T<number>|<title>|<summary>|<start>-<end>';
-async function migration() {
-  const path = '../src/actors/compression-migration.js';
-  const value = await import(path).catch(() => undefined);
-  assert.equal(typeof value?.refreshShippedCompression, 'function', 'Managed default compression migration must exist');
-  return value.refreshShippedCompression as (path: string, id: string, expected: string) => Promise<'updated' | 'preserved'>;
-}
-
 test('each actual role request receives one common memory contract and one resident focus', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-compression-contract-'));
   const seen: ModelRequest[] = [];
@@ -45,36 +36,7 @@ test('each actual role request receives one common memory contract and one resid
   } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
 });
 
-test('only unchanged shipped defaults migrate; custom and concurrently edited content remains intact', async () => {
-  const refresh = await migration();
-  const root = await mkdtemp(join(tmpdir(), 'logox-compression-migration-'));
-  try {
-    for (const role of builtinActors) {
-      const path = join(root, role.id, 'compression.md');
-      await mkdir(join(root, role.id), {recursive: true});
-      const old = legacyCompression[role.id]!;
-      await writeFile(path, old);
-      assert.equal(await refresh(path, role.id, old), 'updated');
-      assert.equal((await readFile(path, 'utf8')).trim(), role.compression);
-      await writeFile(path, 'Custom memory focus\n');
-      assert.equal(await refresh(path, role.id, 'Custom memory focus\n'), 'preserved');
-      assert.equal(await readFile(path, 'utf8'), 'Custom memory focus\n');
-      await writeFile(path, old);
-      const release = await acquireFileLock(path);
-      let pending: Promise<'updated' | 'preserved'>;
-      try {
-        pending = refresh(path, role.id, old);
-        await writeFile(path, 'User edited while migration waited\n');
-      } finally {await release();}
-      assert.equal(await pending!, 'preserved');
-      assert.equal(await readFile(path, 'utf8'), 'User edited while migration waited\n');
-      assert.equal(await refresh(join(root, 'absent.md'), role.id, old), 'preserved');
-      assert.equal(await refresh(path, 'custom-actor', old), 'preserved');
-    }
-  } finally {await rm(root, {recursive: true, force: true});}
-});
-
-test('catalog refresh leaves persona, configuration, custom focus and model bindings byte-identical', async () => {
+test('catalog loading leaves persona, configuration, custom focus and model bindings byte-identical', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-compression-catalog-'));
   try {
     const actors = join(root, '.logox', 'actors');
@@ -87,7 +49,7 @@ test('catalog refresh leaves persona, configuration, custom focus and model bind
       for (const [name, content] of [['config.yaml', config], ['persona.md', persona]]) {
         const path = join(directory, name!); before.set(path, content!); await writeFile(path, content!);
       }
-      await writeFile(join(directory, 'compression.md'), role.id === 'kalon' ? 'Custom design memory' : legacyCompression[role.id]!);
+      await writeFile(join(directory, 'compression.md'), role.id === 'kalon' ? 'Custom design memory' : role.compression!);
     }
     const modelPath = join(root, '.logox', 'actor-models.json');
     await writeFile(modelPath, JSON.stringify({techne: {provider: 'fixture', model: 'custom'}}));

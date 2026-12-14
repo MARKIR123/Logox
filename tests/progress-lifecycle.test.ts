@@ -25,13 +25,10 @@ test('independent and parent-linked Actor turns start without the previous label
   } finally {await ensemble.close(); await rm(directory, {recursive: true, force: true});}
 });
 
-test('resuming a persisted legacy checkpoint keeps its old milestones untouched', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'logox-legacy-label-'));
+test('resuming a checkpoint preserves its activity label and detail', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'logox-label-'));
   const journal = new Journal(directory), store = new RuntimeStore();
-  const progress = {planned: true, revision: 2, activeStageId: 'verify', revisions: [], stages: [
-    {id: 'build', title: 'Build', purpose: 'Create layout', activeForm: 'Building', status: 'completed' as const, result: 'UNVERIFIED_OLD_CLAIM'},
-    {id: 'verify', title: 'Verify', purpose: 'Compare images', activeForm: 'Comparing screenshots', status: 'in_progress' as const},
-  ]};
+  const progress = {label: 'Comparing screenshots', detail: 'Compare images'};
   await journal.checkpoint('s', {activityId: 'old', ownerId: 'techne', prompt: 'Inspect layout', source: 'logox', status: 'failed', time: Date.now(), progress});
   const ensemble = new Ensemble('s', store, journal, async (_prompt, context) => {
     assert.deepEqual(context.progress, progress, 'the context carries the persisted checkpoint as stored');

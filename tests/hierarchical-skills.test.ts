@@ -109,42 +109,16 @@ test('Hierarchical Skills: project-level skill overrides built-in skill with sam
   }
 });
 
-test('Only unchanged shipped browser skills are refreshed during seeding', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'logox-skill-migration-'));
+test('seeding leaves existing files in the user directory untouched', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-seed-'));
   try {
-    const builtin = join(root, 'builtin'), user = join(root, 'home', 'skills');
-    await mkdir(join(builtin, 'public'), {recursive: true});
-    await mkdir(join(user, 'public'), {recursive: true});
-    const original = await readFile(new URL('../../tests/fixtures/browser-screenshot-v1.md', import.meta.url), 'utf8');
-    const replacement = '---\nname: browser-screenshot\ndescription: Playwright browser verification\n---\nUse the local Playwright MCP session.\n';
-    const target = join(user, 'public', 'browser-screenshot.md');
-    await writeFile(join(builtin, 'public', 'browser-screenshot.md'), replacement);
-    await writeFile(target, original.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'));
+    const {ensureUserSkillsSeeded} = await import('../src/resources/manager.js');
+    const user = join(root, 'user'), builtin = join(root, 'builtin');
+    for (const path of [user, builtin]) await mkdir(path, {recursive: true});
+    await writeFile(join(user, 'browser.md'), 'user copy');
+    await writeFile(join(builtin, 'browser.md'), 'shipped copy');
     await ensureUserSkillsSeeded(user, builtin);
-    assert.equal((await readFile(target, 'utf8')).replace(/\r\n/g, '\n'), replacement.replace(/\r\n/g, '\n'));
-    await writeFile(target, original + '\nUser-specific workflow.\n');
-    await ensureUserSkillsSeeded(user, builtin);
-    assert.equal(await readFile(target, 'utf8'), original + '\nUser-specific workflow.\n');
-  } finally {await rm(root, {recursive: true, force: true});}
-});
-
-test('A retired shipped skill is removed from the user root only while unmodified', async () => {
-  const {retiredBuiltinSkills} = await import('../src/resources/skill-defaults.js');
-  const {createHash} = await import('node:crypto');
-  const root = await mkdtemp(join(tmpdir(), 'logox-skill-retire-'));
-  try {
-    const builtin = join(root, 'builtin'), user = join(root, 'home', 'skills');
-    await mkdir(builtin, {recursive: true});
-    await mkdir(join(user, 'kalon', 'color'), {recursive: true});
-    const rel = 'kalon/color/morandi-palette.md', shipped = 'shipped morandi\n', target = join(user, 'kalon', 'color', 'morandi-palette.md');
-    const hash = createHash('sha256').update(shipped).digest('hex');
-    (retiredBuiltinSkills as Record<string, string[]>)[rel] = [...(retiredBuiltinSkills[rel] ?? []), hash];
-    await writeFile(target, shipped.replace(/\n/g, '\r\n'));
-    await ensureUserSkillsSeeded(user, builtin);
-    assert.equal(existsSync(target), false, 'an unmodified seeded copy is removed');
-    await writeFile(target, shipped + 'My own notes.\n');
-    await ensureUserSkillsSeeded(user, builtin);
-    assert.equal(existsSync(target), true, 'an edited copy is the user\'s and stays');
+    assert.equal(await readFile(join(user, 'browser.md'), 'utf8'), 'user copy');
   } finally {await rm(root, {recursive: true, force: true});}
 });
 

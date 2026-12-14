@@ -154,7 +154,7 @@ test('reasoning_soft_cap resolves model over active provider over named provider
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
-test('old thinking-guard steps load without retaining the retired metadata', async () => {
+test('unknown step fields require explicit ledger diagnosis', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-reasoning-old-ledger-'));
   try {
     const journal = new Journal(cwd);
@@ -162,9 +162,8 @@ test('old thinking-guard steps load without retaining the retired metadata', asy
       message: {role: 'assistant', text: '', reasoning: 'Old reasoning'},
       step: {title: 'Thinking', state: 'completed', elapsedMs: 20, thinkingGuard: {stage: 3, action: 'downgrade'}}};
     await writeFile(journal.path('s', 'techne'), JSON.stringify(raw) + '\n');
-    const [entry] = await journal.load('s', 'techne');
-    assert.deepEqual(entry?.message, raw.message);
-    assert.deepEqual(entry?.step, {title: 'Thinking', state: 'completed', elapsedMs: 20});
+    await assert.rejects(journal.load('s', 'techne'));
+    assert.ok((await journal.inspect('s', 'techne')).issue);
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 

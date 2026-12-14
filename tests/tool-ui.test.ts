@@ -10,7 +10,7 @@ import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {timelineRows} from '../src/tui/timeline/viewport.js';
 import {cast} from '../src/actors/ensemble.js';
 import {formatToolSummary, formatToolCardTitle, formatToolCardBody} from '../src/tools/ui-format.js';
-import type {Interaction} from '../src/runtime/contracts.js';
+import {messageToolCall, type Interaction} from '../src/runtime/contracts.js';
 
 async function registry() {
   const path = '../src/tools/ui-registry.js';
@@ -31,6 +31,12 @@ test('all built-in and collaboration tool names resolve to explicitly owned pres
   const fallback = getToolUI('ExternalTool');
   assert.equal(fallback.visibility, 'visible');
   assert.equal(fallback.title({id: 'x', name: 'ExternalTool', arguments: '{}'}), 'ExternalTool');
+});
+
+test('plain tool output never becomes a synthetic call or provides its arguments', () => {
+  const store = new RuntimeStore();
+  store.message('s', 'logox', 'notice', 'Read\n{"file_path":"display-only"}', {kind: 'tool'});
+  assert.equal(messageToolCall(store.getSnapshot().messages[0]!), undefined);
 });
 
 test('tool-owned titles retain intention and relevant arguments', async () => {
@@ -56,16 +62,16 @@ test('tool-owned titles retain intention and relevant arguments', async () => {
   assert.equal(formatToolSummary('Shell', 'Exit code: 1\nCommand failed'), 'Exit code: 1');
 });
 
-test('internal finalization leaves no visible card or selectable surface in any state short of failure', () => {
+test('a silent repository query leaves no visible card or selectable surface in any state short of failure', () => {
   for (const state of ['queued', 'running', 'waiting', 'completed', 'cancelled'] as const) {
     const store = new RuntimeStore();
     store.message('s', 'logox', 'assistant', 'Normal answer');
-    const hidden = store.message('s', 'logox', 'notice', '_FinishRound\nprivate memory metadata', {
-      kind: 'tool', step: {title: '_FinishRound', state, elapsedMs: 0},
+    const hidden = store.message('s', 'logox', 'notice', '_GitStatus\nrepository metadata', {
+      kind: 'tool', step: {title: '_GitStatus', call: {id: 'git', name: '_GitStatus', arguments: '{}'}, state, elapsedMs: 0},
     });
     const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {[hidden]: true}, hidden);
     assert.ok(rows.some(row => row.text.includes('Normal answer')));
-    assert.ok(rows.every(row => row.messageId !== hidden && !row.text.includes('_FinishRound') && !row.text.includes('private memory')));
+    assert.ok(rows.every(row => row.messageId !== hidden && !row.text.includes('_GitStatus') && !row.text.includes('repository')));
     assert.ok(rows.every(row => row.action?.foldId !== hidden && !row.hits?.some(hit => hit.action.foldId === hidden)));
   }
 });
@@ -73,13 +79,13 @@ test('internal finalization leaves no visible card or selectable surface in any 
 test('fallback timeline omits hidden tool metadata before selection and wrapping', () => {
   const store = new RuntimeStore();
   store.message('s', 'logox', 'assistant', 'Normal answer');
-  const hidden = store.message('s', 'logox', 'notice', '_FinishRound\nPRIVATE_METADATA_VALIDATION_ERROR', {
-    kind: 'tool', step: {title: '_FinishRound', state: 'failed', elapsedMs: 0},
+  const hidden = store.message('s', 'logox', 'notice', '_GitStatus\nPRIVATE_METADATA_VALIDATION_ERROR', {
+    kind: 'tool', step: {title: '_GitStatus', call: {id: 'git', name: '_GitStatus', arguments: '{}'}, state: 'failed', elapsedMs: 0},
   });
   for (const width of [12, 80]) {
     const rows = timelineRows(store.getSnapshot().messages, width);
     assert.ok(rows.some(row => row.text.includes('Normal')));
-    assert.ok(rows.every(row => !row.messageId.startsWith(hidden) && !row.text.includes('_Finish') && !row.text.includes('PRIVATE_')));
+    assert.ok(rows.every(row => !row.messageId.startsWith(hidden) && !row.text.includes('_Git') && !row.text.includes('PRIVATE_')));
   }
 });
 

@@ -23,12 +23,6 @@ export type ThemeOverrides = ThemeDefinitions;
 export const hexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 export const themeColorValueSchema = z.string().regex(/^(?:#[0-9a-fA-F]{6}|\$[a-zA-Z][a-zA-Z0-9]*)$/);
 const colorKeys = new Set<string>(themeColorKeys);
-/** Colour keys of the retired light dream card. Theme files that still carry them load unchanged: the keys are accepted, ignored and never written. */
-export const RETIRED_THEME_KEYS = ['dreamCollapsed', 'dreamExpanded', 'dreamText', 'dreamMuted', 'dream_collapsed', 'dream_expanded'] as const;
-const retiredKeys = new Set<string>(RETIRED_THEME_KEYS);
-export function isRetiredThemeKey(key: string): boolean {
-  return retiredKeys.has(key);
-}
 export function isThemeColorKey(key: string): boolean {
   return colorKeys.has(key);
 }

@@ -77,7 +77,7 @@ test('ModelPool caches discovered models to disk and reads cache on startup', as
   }
 });
 
-test('ModelPool hydrates stale cached windows from registry capacity and drops legacy fabricated 128k fallbacks', async () => {
+test('ModelPool hydrates stale cached windows from registry capacity and preserves measured limits for unknown models', async () => {
   const tempDir = await mkdtemp(join(tmpdir(), 'logox-pool-hydrate-'));
   const cachePath = join(tempDir, 'models-store.json');
   try {
@@ -100,7 +100,8 @@ test('ModelPool hydrates stale cached windows from registry capacity and drops l
     const rows = pool.snapshot();
     assert.equal(rows.find(m => m.id === 'deepseek-flash')?.window, 1000000);
     assert.equal(rows.find(m => m.id === 'global:deepseek-v4.1-flash')?.window, 1048576);
-    assert.equal(rows.find(m => m.id === 'global:unknown-model')?.window, undefined);
+    const unknown = rows.find(m => m.id === 'global:unknown-model');
+    assert.deepEqual([unknown?.window, unknown?.maxOutput], [128000, 16384]);
   } finally {
     await rm(tempDir, {recursive: true, force: true});
   }

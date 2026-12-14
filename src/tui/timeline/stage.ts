@@ -933,7 +933,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         });
       } else if (run && run.length > 1) {
         renderEditRun({builder: chunk, message, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, run);
-      } else if (message.kind === 'tool' || (message.role as string) === 'tool') {
+      } else if (message.kind === 'tool') {
         const call = messageToolCall(message);
         const ui = getToolUI(call?.name ?? '');
         // The `auto` approval model decided this call: one dim corner row says so under the tool row (rule and human decisions leave no mark).
@@ -1036,7 +1036,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     if (activity.status === 'cancelled') {
       const detail = activity.detail.trim();
-      const byDirector = activity.stopReason === 'cancelled_by_director' || activity.stopReason === 'director_cancel' ||
+      const byDirector = activity.stopReason === 'cancelled_by_director' ||
         (!activity.stopReason && /director/i.test(detail));
       const label = byDirector ? 'Stopped by Director' : 'Stopped by user';
       const hideDetail = !detail || /^(?:Stopped|Cancelled)(?:\s+by\s+.*)?\.?$/i.test(detail) ||
@@ -1141,7 +1141,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   let round: Round | null = null;
   let lastUserTime: number | undefined;
   // 'UpdateTaskProgress' stays for ledgers saved before the tool was removed.
-  const hiddenSteps = ['LoadTools', '_FinishRound', '_GitStatus', 'UpdateTaskProgress', 'Actor'];
+  const hiddenSteps = ['LoadTools', '_GitStatus', 'UpdateTaskProgress', 'Actor'];
   let finalRound = false;
   const describeRound = (r: Round): TurnActivity | undefined => {
     const thinkingNow = r.messages.some(m => m.kind === 'thinking' && m.step?.state === 'running');

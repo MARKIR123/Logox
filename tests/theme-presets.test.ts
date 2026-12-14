@@ -91,30 +91,12 @@ test('merged logox-dark preserves old mist colors and adds composer aliases with
   assert.equal(palette.cardCollapsed, '#242B3A', 'The old mist explicit card color is not a new alias');
 }));
 
-test('legacy selections resolve to the merged default without adding a preset', () => withThemeHome(() => {
-  assert.equal(resolveTheme('Logox Dark')?.name, DEFAULT_THEME);
-  for (const name of legacyNames) {
-    assert.equal(resolveTheme(name)?.name, DEFAULT_THEME, name);
-    assert.deepEqual(applyThemePreset(name), mergedPalette, name);
-  }
-  assert.equal(resolveTheme('nope'), undefined);
-  assert.deepEqual(listThemes().map(theme => theme.name), builtinNames);
+test('a removed theme name does not resolve to a different theme', () => withThemeHome(() => {
+  loadThemePresets();
+  for (const name of legacyNames) assert.equal(resolveTheme(name), undefined);
 }));
 
-test('legacy base aliases inherit the merged default and resolve color references after child overlays', () => withThemeHome(home => {
-  const dir = userThemeDir(home);
-  for (const [index, base] of legacyNames.entries()) {
-    writeFileSync(join(dir, 'legacy-child-' + index + '.json'), JSON.stringify({base, colors: {fg: '#102030', panelLabel: '$muted'}}));
-  }
-  const themes = loadThemePresets(home);
-  assert.deepEqual(themeIssues(), []);
-  assert.equal(themes.some(theme => theme.name === 'mist-dark'), false);
-  for (const index of legacyNames.keys()) {
-    assert.deepEqual(applyThemePreset('legacy-child-' + index), {...mergedPalette, fg: '#102030', selectionFg: '#102030', composerFg: '#102030', panelLabel: '#969EB0'});
-  }
-}));
-
-test('real user mist-dark files beat compatibility aliases and remain byte-for-byte unchanged', () => withThemeHome(home => {
+test('user theme names accept display spellings and remain byte-for-byte unchanged', () => withThemeHome(home => {
   const dir = userThemeDir(home), path = join(dir, 'mist-dark.json');
   const bytes = Buffer.from('{\r\n  "base": "logox-dark",\r\n  "colors": {"accent": "#112233", "fg": "#F0F0F0"}\r\n}\r\n');
   writeFileSync(path, bytes);
@@ -135,28 +117,6 @@ test('real user mist-dark files beat compatibility aliases and remain byte-for-b
   assert.deepEqual(readFileSync(path), bytes);
 }));
 
-test('broken user legacy themes fall back to the merged default and preserve their children and bytes', () => withThemeHome(home => {
-  const dir = userThemeDir(home), path = join(dir, 'mist-dark.json');
-  for (const [index, base] of legacyNames.entries()) {
-    writeFileSync(join(dir, 'a-child-' + index + '.json'), JSON.stringify({base, colors: {accent: '#123456'}}));
-  }
-  for (const broken of ['{not json', '{"colors":{"accent":"blue"}}', '{"base":"missing-parent"}', '{"colors":{"fg":"$notAColor"}}', '{"colors":{"fg":"$muted","muted":"$fg"}}']) {
-    writeFileSync(path, broken);
-    const themes = loadThemePresets(home);
-    assert.equal(themes.some(theme => theme.name === 'mist-dark'), false, broken);
-    assert.ok(themeIssues().some(issue => issue.file === path), broken);
-    for (const name of legacyNames) {
-      assert.equal(resolveTheme(name)?.name, DEFAULT_THEME, name);
-      assert.deepEqual(applyThemePreset(name), mergedPalette, name);
-    }
-    for (const index of legacyNames.keys()) {
-      assert.ok(themes.some(theme => theme.name === 'a-child-' + index), broken);
-      assert.deepEqual(applyThemePreset('a-child-' + index), {...mergedPalette, accent: '#123456'});
-    }
-    assert.equal(readFileSync(path, 'utf8'), broken);
-  }
-}));
-
 test('broken user theme files are skipped instead of aborting startup', () => withThemeHome(home => {
   const dir = userThemeDir(home);
   writeFileSync(join(dir, 'broken.json'), '{not json');
@@ -167,12 +127,12 @@ test('broken user theme files are skipped instead of aborting startup', () => wi
   assert.ok(themeIssues().length >= 2);
 }));
 
-test('the retired dream card keys in a user theme are accepted and ignored: no issue, never resolved, never written back', () => withThemeHome(home => {
+test('unknown theme keys are reported and left untouched', () => withThemeHome(home => {
   const dir = userThemeDir(home), path = join(dir, 'old-dream.json');
   const text = JSON.stringify({base: 'logox-dark', colors: {accent: '#123456', dreamCollapsed: '#C9D3E4', dreamExpanded: '#E4EAF5', dreamText: '#22262E', dreamMuted: '#55606F', dream_collapsed: '#101010', dream_expanded: '#202020'}});
   writeFileSync(path, text);
   const themes = loadThemePresets(home);
-  assert.deepEqual(themeIssues(), []);
+  assert.ok(themeIssues().some(issue => issue.message.includes('unknown color key')));
   const theme = themes.find(item => item.name === 'old-dream')!;
   assert.deepEqual(theme.colors, {accent: '#123456'}, 'the retired keys are dropped on load');
   const resolved = applyThemePreset('old-dream');

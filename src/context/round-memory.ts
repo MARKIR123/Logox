@@ -11,27 +11,12 @@ import {stripNarration} from '../runtime/narration.js';
 export const ROUND_TITLE_TOKENS = 30;
 export const ROUND_SUMMARY_TOKENS = 200;
 
-/**
- * Sessions written before the synopsis closed rounds with a hidden `_FinishRound` call. The tool is gone, but those ledgers still hold
- * its calls and empty results: readers recognise them by this name and keep them out of requests, the timeline and transcripts.
- */
-export const LEGACY_FINISH_ROUND = '_FinishRound';
-export const isLegacyFinishRound = (name: string): boolean => name.toLowerCase() === LEGACY_FINISH_ROUND.toLowerCase();
-
-const memoryBody = z.strictObject({
+export const roundMemorySchema = z.strictObject({
   title: z.string().min(1),
   summary: z.string(),
-  source: z.enum(['model', 'runtime', 'legacy']),
+  source: z.enum(['model', 'runtime']),
 });
-/** Records written before the two-field shape hold `outcome`, `verification` and `carryForward`; reading joins them into `summary` and never rewrites the file. */
-const legacyMemory = (value: unknown): unknown => {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || 'summary' in value) return value;
-  const {outcome, verification, carryForward, ...rest} = value as Record<string, unknown>;
-  const parts = [outcome, verification, ...Array.isArray(carryForward) ? carryForward : []].filter((part): part is string => typeof part === 'string' && part.trim() !== '');
-  return {...rest, summary: parts.map(part => part.trim()).join('; ')};
-};
-export const roundMemorySchema = z.preprocess(legacyMemory, memoryBody);
-export type RoundMemory = z.infer<typeof memoryBody>;
+export type RoundMemory = z.infer<typeof roundMemorySchema>;
 export const taskDeliverySchema = z.strictObject({title: z.string().min(1).max(120), text: z.string().min(1)});
 export type TaskDelivery = z.infer<typeof taskDeliverySchema>;
 
@@ -133,21 +118,15 @@ export function withoutSynopses(messages: readonly ModelMessage[]): ModelMessage
   });
 }
 
-/** Legacy `_FinishRound` calls, their results and the closing follow-ups of old sessions (`memoryOnly`) never reach a request. */
-export function omitInternalToolPairs(messages: readonly ModelMessage[]): ModelMessage[] {
-  const omitted = new Set(messages.flatMap(message => message.role === 'assistant'
-    ? (message.toolCalls ?? []).filter(call => isLegacyFinishRound(call.name)).map(call => call.id) : []));
-  const projected: ModelMessage[] = [];
+/** A synopsis-only follow-up has no visible text. Keep any calls and their signatures paired with their results. */
+export function withoutMemoryOnlyText(messages: readonly ModelMessage[]): ModelMessage[] {
+  const result: ModelMessage[] = [];
   for (const message of messages) {
-    if (message.role === 'tool' && (omitted.has(message.callId) || isLegacyFinishRound(message.name))) continue;
-    if (message.role !== 'assistant') {projected.push(message); continue;}
-    if (!message.memoryOnly && !message.toolCalls?.some(call => omitted.has(call.id))) {projected.push(message); continue;}
-    const {toolCalls, memoryOnly, ...body} = message;
-    const rest = memoryOnly ? {...body, text: ''} : body;
-    const retained = (toolCalls ?? []).filter(call => !omitted.has(call.id));
-    if (retained.length) projected.push({...rest, toolCalls: retained});
-    else if (rest.text.trim()) projected.push(rest);
+    if (message.role !== 'assistant' || !message.memoryOnly) result.push(message);
+    else if (message.toolCalls?.length) {
+      const {memoryOnly, ...body} = message;
+      result.push({...body, text: ''});
+    }
   }
-  return projected;
+  return result;
 }
-

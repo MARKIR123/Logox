@@ -1,14 +1,13 @@
 import {isQueuedOrPaused, isUnfinished, isUnsuccessful} from '../runtime/activity-status.js';
 import {isDirector} from '../runtime/director-id.js';
 import {inputKind} from '../runtime/provenance.js';
-import {normalizeStopReason} from '../runtime/stop-reason.js';
 import type {TaskCheckpoint} from '../store/journal.js';
 import type {RoundStatus} from '../context/contracts.js';
 import type {TaskOrigin} from './ensemble.js';
 
 /** A checkpoint a restart cut short (a hard exit leaves `interrupted`, a graceful quit `shutdown`); never a user stop. */
 export const restartStopped = (task: Pick<TaskCheckpoint, 'status' | 'stopReason'>): boolean =>
-  task.status === 'cancelled' && (normalizeStopReason(task.stopReason) === 'interrupted' || normalizeStopReason(task.stopReason) === 'shutdown');
+  task.status === 'cancelled' && (task.stopReason === 'interrupted' || task.stopReason === 'shutdown');
 export interface RestartPlan {
   /** Director dispatches that never started: restored as a paused batch. */
   restore: TaskCheckpoint[];

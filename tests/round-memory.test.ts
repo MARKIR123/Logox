@@ -115,9 +115,6 @@ test('validated legacy sidecars beginning at injected input retain completed sta
 
 /** A reply that closes its round: the text followed by the synopsis block that becomes the round memory. */
 const closed = (text: string, title = 'Fixed cancellation cleanup', summary = 'Round outcome.') => text + '\n\n' + synopsisBlock({title, summary});
-/** The call an old session recorded before the synopsis replaced the hidden round tool. */
-const legacyCall = (id = 'finish') => ({id, name: '_FinishRound', arguments: JSON.stringify({title: 'Fixed cancellation cleanup', summary: 'Round outcome.'})});
-
 test('round indexes use four compact columns and sanitise separators', async () => {
   const {formatRoundIndex} = await memoryModule();
   assert.equal(formatRoundIndex({ordinal: 42, title: 'Fixed cancellation cleanup', summary: 'Release now waits for exit; tests passed', start: 120, end: 158}),
@@ -157,25 +154,15 @@ test('a synopsis becomes the round memory: title falls back, text is capped, a r
   assert.equal(await import('../src/tools/index.js').then(module => module.toolDefinitions.some(tool => tool.name === '_FinishRound')), false, 'the retired round tool is not offered');
 });
 
-test('replay omits legacy _FinishRound pairs without losing normal text, business calls or signatures', async () => {
-  const {omitInternalToolPairs} = await memoryModule();
-  const messages: ModelMessage[] = [
-    {role: 'user', text: 'Inspect the source'},
-    {role: 'assistant', text: 'Visible answer', reasoning: 'preserved protocol reasoning', signature: 'signature', toolCalls: [
-      {id: 'read', name: 'Read', arguments: '{"file_path":"app.ts"}'}, legacyCall(),
-    ]},
-    {role: 'tool', callId: 'read', name: 'Read', text: 'Source content', isError: false},
-    {role: 'tool', callId: 'finish', name: '_FinishRound', text: '', isError: false},
-    {role: 'assistant', text: '', toolCalls: [legacyCall('empty')]},
-    {role: 'tool', callId: 'empty', name: '_FinishRound', text: 'Invalid metadata', isError: true},
-  ];
-  const original = JSON.stringify(messages);
-  const projected = normalizeMessages(omitInternalToolPairs(messages));
-  assert.equal(projected.length, 3);
-  assert.deepEqual(projected[1], {...messages[1], toolCalls: [{id: 'read', name: 'Read', arguments: '{"file_path":"app.ts"}'}]});
-  assert.deepEqual(projected[2], messages[2]);
-  assert.equal(JSON.stringify(messages), original);
-  assert.ok(!JSON.stringify(projected).includes('_FinishRound'));
+test('memory-only follow-ups keep their tool calls and signatures without exposing text', async () => {
+  const {withoutMemoryOnlyText} = await memoryModule();
+  const call = {id: 'read', name: 'Read', arguments: '{}'};
+  assert.deepEqual(withoutMemoryOnlyText([
+    {role: 'assistant', text: 'summary', memoryOnly: true},
+    {role: 'assistant', text: 'summary', memoryOnly: true, toolCalls: [call], signature: 's'},
+    {role: 'tool', name: 'Read', callId: 'read', text: 'ok', isError: false},
+  ]), [{role: 'assistant', text: '', toolCalls: [call], signature: 's'},
+    {role: 'tool', name: 'Read', callId: 'read', text: 'ok', isError: false}]);
 });
 
 test('durable closure covers the whole activity and stores report separately from memory', async () => {
@@ -244,28 +231,10 @@ test('the round title is the synopsis title, never a stage line or a parenthetic
   } finally {await rm(root, {recursive: true, force: true});}
 });
 
-test('a record saved with outcome, verification and carryForward still loads and renders as one summary', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'logox-legacy-memory-'));
-  try {
-    const journal = new Journal(root), identity = {version: 1 as const, sessionId: 's', ownerId: 'techne', activityId: 'closed'};
-    await journal.append({...identity, role: 'user', inputKind: 'director', text: 'Fix it'});
-    await journal.append({...identity, role: 'assistant', text: closed('Done'), message: {role: 'assistant', text: closed('Done')}});
-    await journal.finishRecord('s', 'techne', 'closed', 'completed');
-    const file = journal.path('s', 'techne') + '.rounds.json';
-    const saved = JSON.parse(await readFile(file, 'utf8')) as Array<{memory: unknown}>;
-    saved[0]!.memory = {title: 'Old title', outcome: 'Fixed cleanup.', verification: 'Targeted tests passed', carryForward: ['Windows unverified', 'Docs pending'], source: 'model'};
-    await writeFile(file, JSON.stringify(saved));
-    await journal.append({...identity, activityId: 'open', role: 'user', text: 'Continue'});
-    const before = await readFile(file, 'utf8');
-    const entries = await journal.load('s', 'techne');
-    assert.deepEqual((await journal.rounds('s', 'techne', entries))[0]!.memory,
-      {title: 'Old title', summary: 'Fixed cleanup.; Targeted tests passed; Windows unverified; Docs pending', source: 'model'});
-    const contexts = new ContextManager({journal, maxOutput: 512, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0}),
-      model: () => ({identity: 'fixture', window: 131072}), summarizer: () => {throw new Error('No summary request needed');}});
-    const {request} = await contexts.prepare({sessionId: 's', ownerId: 'techne', activityId: 'open'}, {system: '', tools: []}, new AbortController().signal, true);
-    assert.ok(request.messages.some(message => message.text === 'T1|Old title|Fixed cleanup.; Targeted tests passed; Windows unverified; Docs pending|1-2'), JSON.stringify(request.messages));
-    assert.equal(await readFile(file, 'utf8'), before, 'old files are never rewritten by reading');
-  } finally {await rm(root, {recursive: true, force: true});}
+test('round memory requires a current summary and source', async () => {
+  const {roundMemorySchema} = await memoryModule();
+  assert.equal(roundMemorySchema.safeParse({title: 'Task', outcome: 'done', source: 'model'}).success, false);
+  assert.equal(roundMemorySchema.safeParse({title: 'Task', summary: 'done', source: 'legacy'}).success, false);
 });
 
 test('runtime-written rounds open with [interrupted], [failed] or [runtime] and list only ledger facts', async () => {

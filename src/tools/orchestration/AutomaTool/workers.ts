@@ -25,7 +25,7 @@ export interface IdleWorker {
   readonly ownerId: string;
   readonly activityId: string;
   readonly workerId: string;
-  /** The optional short handle the dispatcher gave it (`scout`); unique among the dispatcher's live and parked workers. Absent for an unnamed worker and for workers parked by older versions. */
+  /** The optional short handle the dispatcher gave it (`scout`); unique among the dispatcher's live and parked workers. Absent for an unnamed worker. */
   readonly name?: string | undefined;
   readonly grant: JobGrant;
   readonly system: string;
@@ -33,15 +33,15 @@ export interface IdleWorker {
   readonly preferred: string | undefined;
   readonly route?: WorkerRoute;
   readonly vision: boolean;
-  /** What the worker's definition was when its last job ran (`runtime/definition-fingerprint.ts`); a continue compares it with the current one. Absent for workers parked by older versions. */
+  /** What the worker's definition was when its last job ran (`runtime/definition-fingerprint.ts`); a continue compares it with the current one. */
   readonly fingerprint?: string | undefined;
-  /** How its last job ended and the result block the dispatcher got, so a job that follows this worker (`after`) can start from it. Absent for workers parked by older versions. */
+  /** How its last job ended and the result block the dispatcher got, so a job that follows this worker (`after`) can start from it. */
   readonly last?: WorkerResult | undefined;
   /** `fork`: a copy of its dispatcher; `messages` then hold only what follows `fork.prefix`. */
   readonly kind?: 'fork' | undefined;
   /** A fork's request frame and the messages sent before its own, kept in memory (shared by the forks of a dispatch); lost on a restart, after which the fork cannot be continued. */
   readonly fork?: ForkBase | undefined;
-  /** Omitted by older parked workers and by hosts without a persistable selection. */
+  /** Omitted by hosts without a persistable selection. */
   readonly binding?: ResolvedAutomaModel['binding'];
   /** Undefined while parked. */
   messages: ModelMessage[] | undefined;

@@ -22,7 +22,7 @@ const slug = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
 /** Folder names that say nothing about what is inside. */
 const GENERIC_CATEGORIES: ReadonlySet<string> = new Set(['learned', 'misc', 'notes', 'general', 'other', 'others', 'stuff', 'tmp', 'temp', 'skills', 'new', 'various', 'common', 'untitled', 'default']);
 const oneLine = (max: number) => z.string().trim().min(1).max(max).refine(value => !/[\r\n]/.test(value), 'One line only');
-/** `scope` is intentionally omitted: non-strict `z.object` leniently ignores it from older answers while the runtime always creates at project scope. */
+/** The runtime creates learned skills in the project. Only promotion can put one in the user library. */
 const createSchema = z.object({
   op: z.literal('create'), actor: z.enum(SKILL_ACTORS),
   category: slug.refine(value => !GENERIC_CATEGORIES.has(value), 'A category must say what is inside'), name: slug,

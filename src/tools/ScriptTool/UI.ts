@@ -5,7 +5,7 @@ import {jobFoldId, expanderId} from '../../tui/timeline/fold-id.js';
 import {pushToolBody, resultText} from '../../tui/timeline/tool-card.js';
 import {codeLines} from '../../tui/timeline/tool-code.js';
 import {messageToolCall, renderDefaultTool} from '../../tui/timeline/tool-ui.js';
-import {callArgs, legacyToolTitle} from '../ui-format.js';
+import {callArgs, defaultToolTitle} from '../ui-format.js';
 import {getToolUI} from '../ui-registry.js';
 import type {ToolUI} from '../ui-types.js';
 
@@ -39,7 +39,7 @@ export const UI: ToolUI = {
           const render = getToolUI(nested.name).render ?? renderDefaultTool;
           render({...context, frame: inner, open: !!isOpen?.(childId), call: nested,
             message: {...message, id: childId, text: nested.name + '\n' + child.text,
-              step: {...child, title: legacyToolTitle(nested), callId: nested.id}}});
+              step: {...child, title: defaultToolTitle(nested), callId: nested.id}}});
           builder.takeLeadCorner()?.(inner);
           context.renderApproval?.(nested.id, inner);
         }

@@ -1,13 +1,12 @@
 // The recovery menu of a Director notice: which verbs are valid for a failed or suspect activity right now, each with its exact arguments.
 // Pure: callers decide the facts (`resumeVerdict()` shares the checks the `Actor` tool applies to `resumeTask`), the template lives in `prompts/runtime/director.ts`.
 import {isUnfinished, isUnsuccessful} from '../runtime/activity-status.js';
-import {normalizeStopReason} from '../runtime/stop-reason.js';
 import type {TaskCheckpoint} from '../store/journal.js';
 import {recoveryOptionsBlock, type RecoveryOption} from '../prompts/runtime/director.js';
 
 /** A failed or cancelled task the human or Director stopped on purpose: it resumes only after a later human instruction. */
 export const deliberateResume = (task: Pick<TaskCheckpoint, 'status' | 'stopReason'>): boolean => isUnsuccessful(task.status) &&
-  ['cancelled_by_user', 'cancelled_by_director'].includes(normalizeStopReason(task.stopReason) ?? '');
+  (task.stopReason === 'cancelled_by_user' || task.stopReason === 'cancelled_by_director');
 
 /** The first activity of the continuation chain `id` belongs to. */
 export function resumeSource(saved: ReadonlyMap<string, Pick<TaskCheckpoint, 'resumeTaskId'>>, id: string): string {

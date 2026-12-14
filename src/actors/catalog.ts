@@ -7,7 +7,6 @@ import {withFileLock} from '../store/file-lock.js';
 import {builtinActors} from './builtins.js';
 import {actorIdSchema, parseActor, parseActorProfile, serializeActor, mergeActorPromptLayer, type ActorDefinition} from './definitions.js';
 import {ActorModelStorage} from './actor-models-storage.js';
-import {refreshShippedCompression} from './compression-migration.js';
 
 export interface ActorIssue {readonly path: string; readonly reason: string}
 export interface ActorSnapshot {readonly definitions: readonly ActorDefinition[]; readonly issues: readonly ActorIssue[]; readonly revision: number}
@@ -118,20 +117,11 @@ export class ActorCatalog {
               const decoder = new TextDecoder('utf-8', {fatal: true});
               const config = decoder.decode(configRaw);
               const persona = decoder.decode(personaRaw);
-              let compression = compressionRaw ? decoder.decode(compressionRaw) : undefined;
+              const compression = compressionRaw ? decoder.decode(compressionRaw) : undefined;
               const execution = executionRaw ? decoder.decode(executionRaw) : undefined;
               const collaboration = collaborationRaw ? decoder.decode(collaborationRaw) : undefined;
-              let actor = parseActorProfile({config, persona, compression, execution, collaboration});
+              const actor = parseActorProfile({config, persona, compression, execution, collaboration});
               if (entry.name !== actor.id) throw new Error('Directory name must match the actor id');
-              if (compression !== undefined) {
-                const outcome = await refreshShippedCompression(compressionPath, actor.id, compression);
-                if (outcome === 'updated') {
-                  await assertActorPath(compressionPath);
-                  try {compression = decoder.decode(await readFile(compressionPath));}
-                  catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; compression = undefined;}
-                  actor = parseActorProfile({config, persona, compression, execution, collaboration});
-                }
-              }
               return {actor};
             } catch (error) {
               return {issue: {path: actorDir, reason: error instanceof Error ? error.message : 'Load failed'}};

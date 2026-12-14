@@ -216,7 +216,7 @@ test('resumeTask from a new root resumes a handed-off failure and refuses unveri
   });
   try {
     const human = f.ensemble.dispatch('logox', 'Next human goal', 'logox', {inputKind: 'human'}); await started.promise;
-    for (const [id, stopReason] of [['delivered', undefined], ['stopped', 'user'], ['unknown', undefined]] as const) {
+    for (const [id, stopReason] of [['delivered', undefined], ['stopped', 'cancelled_by_user'], ['unknown', undefined]] as const) {
       await f.journal.checkpoint('s', {activityId: id, ownerId: 'techne', rootActivityId: 'earlier-root', inputKind: 'director', source: 'logox',
         prompt: 'Original task', status: 'failed', time: 1, ...(stopReason ? {stopReason} : {})});
     }

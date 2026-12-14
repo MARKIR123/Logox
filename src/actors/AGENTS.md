@@ -23,7 +23,6 @@
 | Change how profiles are discovered, merged or validated | `catalog.ts:ActorCatalog.reload()` | `definitions.ts:mergeActorPromptLayer()`, `definitions.ts:parseActorProfile()` |
 | Fix a missing or corrupt shipped profile at startup | `profiles.ts:assertActorProfiles()` | `profiles.ts:seedActorProfiles()`, `scripts/install-actor-profiles.mjs` |
 | Persist an actor's default model | `actor-models-storage.ts` | `management.ts`, `~/.logox/actor-models.json` |
-| Refresh a shipped `compression.md` default | `compression-migration.ts:refreshShippedCompression()` | `compression-migration.ts:shippedFingerprints` |
 | Change when the Director is asked to look at long-running companion work (work time, checkpoints, stuck signals, notice) | `prosoche.ts:Prosoche` | `prosoche.ts:checkActivity()`, `../prompts/runtime/director.ts:prosocheNotice()`, `src/config/config.ts` (`[kernel] check_after_minutes`), `src/application.ts` (wiring), `tests/prosoche.test.ts` |
 | Decide whether an idle actor is certain to wake (cache keep-alive), or whether the owner waits on peers, holds unfinished work or has dispatched work open | `facts.ts:certainToWake()` | `facts.ts:cacheWait()`, `facts.ts:settledForHarvest()`, `facts.ts:waitsOnPeers()`, `facts.ts:holdsUnfinished()`, `facts.ts:hasDispatchedWork()`, `facts.ts:runsTaskModel()`, `facts.ts:openWork()`, `src/app/request.ts` (`keepAlive`), `src/kernel/cache-keepalive.ts:CacheKeeper` |
 | Change how `CraftActor` recruits (confirm page, scope, write) | `management.ts:ActorManagement.craftActor()` | `../tools/orchestration/CraftActorTool/confirm.ts:craftConfirmPage()`, `catalog.ts:ActorCatalog.write()`, `../resources/builtin-skills/logox/workflows/craft-actor.md` |
@@ -35,8 +34,6 @@
 2. Add a `role('<id>', ...)` entry to `builtins.ts:builtinActors`. The last-but-one argument is `keep_recent_tools`; the last is the skill list.
 3. Add the id to `profiles.ts:BUILTIN_ACTOR_IDS` so seeding and `assertActorProfiles()` include it.
 4. Add a `cast` entry in `ensemble.ts`; `ActorId` is derived from its keys.
-5. Add the SHA-256 of the new `compression.md` (CRLF normalized to LF) to `compression-migration.ts:shippedFingerprints`. Without it `refreshShippedCompression()` always returns `preserved`.
-6. Run `npm run sync:profiles` to force the development copy into `~/.logox/actors`.
 - Tests: `tests/actor-color-source.test.ts` (asserts the builtin id list), `tests/prompt-architecture.test.ts` (asserts the seeded id list), `tests/actor-compression-contracts.test.ts`.
 
 ### Add a field to the actor definition

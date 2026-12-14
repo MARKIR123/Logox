@@ -44,8 +44,7 @@ const riding = {id: 'riding', title: '理顺骑行动作', purpose: '核对车�
 function fixture() {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'techne', kind: 'actor', title: '完成鹈鹕骑车动画',
-    status: 'running', stage: '处理中', detail: '', progress: {planned: true, revision: 1, activeStageId: riding.id,
-      stages: [{...skeleton, status: 'completed', result: '已生成可运行文件'}, {...riding, status: 'in_progress'}], revisions: []}});
+    status: 'running', stage: '处理中', detail: '', progress: {label: riding.activeForm, detail: riding.purpose}});
   store.message('s', 'techne', 'user', '制作动画', {activityId: 'a', inputKind: 'director'});
   let current = skeleton, now = 100;
   const steps = new Steps(store, {sessionId: 's', activityId: 'a', ownerId: 'techne'}, () => now, () => current);
@@ -57,13 +56,13 @@ function fixture() {
   return {store, steps, first, second, tool, now: () => now};
 }
 
-test('the card shows the live state, never the label of a legacy stage snapshot, and legacy snapshots create no body headings', () => {
+test('the card shows live state without repeating progress labels as headings', () => {
   const f = fixture();
   for (const view of ['logox', 'techne']) {
     const rows = buildStageRows(f.store.getSnapshot(), 's', view, 99, {a: true}, null);
     assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /Thinking/, 'an open card (and an actor\'s own window) never repeats the live state');
     if (view === 'logox') assert.match(buildStageRows(f.store.getSnapshot(), 's', view, 99, {}, null).find(row => row.messageId === 'a')!.text, /完成鹈鹕骑车动画 · Thinking/, 'folded: a request is generating, the thinking state');
-    assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /正在核对骑行动作/, 'the legacy active-stage label is no longer a subtitle');
+    assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /正在核对骑行动作/, 'progress is not a subtitle');
     assert.ok(!rows.some(row => /\d\/\d/.test(row.text)));
     assert.equal(rows.filter(row => row.messageId.endsWith('-stage')).length, 0);
     assert.equal(rows.filter(row => /^(?:[·▸▾] )?Thinking|^Thought/.test(row.text) && row.messageId === f.first).length, 1, 'one live thinking row, no per-request rows');
@@ -114,7 +113,7 @@ test('runtime dispositions control Denied and Error styling without marking succ
   assert.notDeepEqual(decorateRow(running, f.now()).segments, decorateRow(running, f.now() + 320).segments);
 });
 
-test('recovery uses runtime status and terminal titles use reports without inventing legacy stages', () => {
+test('recovery uses runtime status and terminal titles use reports without extra headings', () => {
   const f = fixture();
   for (const stage of ['Resuming', 'Adjusting']) {
     f.store.activities.update('s', 'a', {stage});
@@ -162,10 +161,10 @@ test('progress labels never draw on the card; the live state appears only while 
   }
 });
 
-test('legacy progress and empty completed Thinking never leave a heading before a Director reply', () => {
+test('progress and empty completed Thinking never leave a heading before a Director reply', () => {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'logox', kind: 'director', title: 'Logox', status: 'completed', stage: 'Done', detail: '',
-    progress: {planned: true, revision: 1, activeStageId: riding.id, stages: [{...riding, status: 'in_progress'}], revisions: []}});
+    progress: {label: riding.activeForm, detail: riding.purpose}});
   const steps = new Steps(store, {sessionId: 's', activityId: 'a', ownerId: 'logox'}, () => 100, () => riding);
   const empty = steps.thinking(); steps.finish(empty, 'completed');
   store.message('s', 'logox', 'assistant', 'A normal conversational reply.', {activityId: 'a'});

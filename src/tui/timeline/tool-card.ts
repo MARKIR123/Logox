@@ -21,6 +21,10 @@ export const TOOL_BODY_LINES = 12;
 
 /** One rendered body row. `segments` rows are clipped to the card width, `prose` rows wrap and stay selectable. */
 export interface ToolLine {
+  /** The next display row continues this line without a newline when copied. */
+  readonly softWrap?: boolean;
+  /** Soft-wrapped rows share one selection identity. */
+  readonly sourceLine?: number;
   readonly segments?: readonly SceneSegment[];
   /** Action spans relative to the first cell of a fitted line. */
   readonly links?: readonly {start: number; end: number; action: SceneAction}[];
@@ -88,14 +92,12 @@ export function resultText(message: Message): string {
   return rest.join('\n');
 }
 
-/** The card title: built from the structured call, or the recorded step title for legacy messages without one. */
 export function cardTitle(context: ToolRenderContext, call: ToolCall): string {
   return messageCardTitle(context.message, call);
 }
 /** The same title from a message alone, for surfaces that name a running call without rendering its card (the actor card subtitle). */
 export function messageCardTitle(message: Message, call: ToolCall): string {
-  const step = message.step;
-  return step?.call ? baseCardTitle(call, step.title) : step?.title ?? baseCardTitle(call);
+  return baseCardTitle(call, message.step?.title);
 }
 
 /** Tools whose single call can be stopped without ending the owner's step: they run a registered child process (`src/tools/process.ts:killActiveProcess`). */
@@ -175,6 +177,10 @@ export function pushToolLine(builder: ReturnType<typeof createBuilder>, id: stri
     : clipSegments(line.segments ?? [], frame.innerWidth);
   const first = builder.rows.length;
   builder.pushFramedLine(id, accent, segments, frame, target?.action, line.bg);
+  if (line.softWrap) {
+    const last = builder.rows.length - 1;
+    builder.rows[last] = patchRow(builder.rows[last]!, {softWrap: true});
+  }
   if (line.slot) {
     const image = line.slot(frame.bg);
     for (let index = first; index < builder.rows.length; index++) builder.rows[index] = patchRow(builder.rows[index]!, {image});
@@ -220,7 +226,7 @@ export function pushToolBody(builder: ReturnType<typeof createBuilder>, id: stri
   // Expanded bodies end with `… show less` (Shell's tail mode keeps its toggle above the lines).
   if (body.tail && collapsible) pushExpander(builder, id, accent, frame, hidden, expanded ? 'less' : unit);
   const offset = body.tail ? lines.length - shown.length : 0;
-  shown.forEach((line, index) => pushToolLine(builder, `${id}-b-${index + offset}`, accent, frame, line));
+  shown.forEach((line, index) => pushToolLine(builder, `${id}-b-${line.sourceLine ?? index + offset}`, accent, frame, line));
   if (!body.tail && collapsible) pushExpander(builder, id, accent, frame, hidden, expanded ? 'less' : unit);
 }
 
@@ -303,9 +309,7 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   const done = state === undefined || state === 'completed';
   const result = resultText(message);
   let view: ToolView | undefined;
-  // Legacy records carry no structured call: their text is all there is, shown as plain output.
-  if (!step?.call) view = result.trim() ? {body: {lines: result.replace(/\s+$/, '').split('\n').map(prose => ({prose, color: palette.muted}))}} : undefined;
-  else if (failed && !options.handlesFailure) view = failureView(result, {state: step?.state, disposition: step?.disposition});
+  if (failed && !options.handlesFailure) view = failureView(result, {state: step?.state, disposition: step?.disposition});
   else if (done || (failed && options.handlesFailure)) view = options.view?.(result);
   const fault = view?.fault && options.faultLabel && view.fault.label === 'Error' ? {...view.fault, label: options.faultLabel} : view?.fault;
   const expanded = context.isOpen?.(expanderId(message.id)) ?? false;

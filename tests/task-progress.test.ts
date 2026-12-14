@@ -5,19 +5,16 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Ensemble, type ActorContext} from '../src/actors/ensemble.js';
 import {RuntimeStore} from '../src/runtime/store.js';
-import {currentTaskProgress, taskProgressSchema} from '../src/runtime/contracts.js';
+import {activityProgressSchema} from '../src/runtime/contracts.js';
 import {Journal, type HistoryStore} from '../src/store/journal.js';
 
 const legacyStage = {id: 'verify', title: 'Verify layout', purpose: 'Inspect screenshots', activeForm: 'Comparing screenshots', status: 'in_progress' as const};
 const legacy = {planned: true, revision: 1, activeStageId: 'verify', stages: [legacyStage], revisions: []};
 
-test('legacy milestone checkpoints remain readable and read as a current label without being rewritten', () => {
-  const parsed = taskProgressSchema.parse(legacy);
-  assert.deepEqual(parsed, legacy, 'Do not rewrite old history during schema parsing');
-  assert.deepEqual(currentTaskProgress(parsed), {label: 'Comparing screenshots', detail: 'Inspect screenshots'});
-  assert.deepEqual(parsed, legacy);
-  assert.deepEqual(currentTaskProgress(taskProgressSchema.parse({label: 'Reading layout', stageHistory: ['Reading layout']})), {label: 'Reading layout', stageHistory: ['Reading layout']});
-  assert.equal(currentTaskProgress(undefined), undefined);
+test('task progress accepts the current label and rejects milestone records', () => {
+  assert.equal(activityProgressSchema.safeParse(legacy).success, false);
+  assert.equal(activityProgressSchema.safeParse({label: 'Reading layout', stageHistory: []}).success, false);
+  assert.deepEqual(activityProgressSchema.parse({label: 'Reading layout'}), {label: 'Reading layout'});
 });
 
 test('new turns and parent-linked follow-ups do not inherit progress; explicit resume does', async () => {

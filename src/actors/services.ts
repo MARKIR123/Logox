@@ -70,7 +70,6 @@ import {checkpointOrigin, restartStopped} from './restart.js';
 import type {TaskCheckpoint} from '../store/journal.js';
 import {deliveryPriority, deliverySchema, type Delivery} from '../runtime/delivery.js';
 import {inputKind, type RuntimeNotice} from '../runtime/provenance.js';
-import {normalizeStopReason} from '../runtime/stop-reason.js';
 import {definitionChangeNote, definitionChanges, definitionFingerprint} from '../runtime/definition-fingerprint.js';
 import {dispatchGraph, earlierTasks} from './dispatch-graph.js';
 import {invalidToolJson, PERMISSION_DENIED, toolArgumentsObject, toolUnavailable} from '../tools/tool-errors.js';
@@ -248,7 +247,7 @@ export class ActorServices {
     // Older direct tasks did not stage a handoff. Their terminal interruption marker is still ordered in the ledger.
     return (await this.options.journal.load(this.options.sessionId, task.ownerId)).findLast(entry =>
       entry.activityId === task.activityId && entry.message?.role === 'context' && entry.message.kind === 'interruption' &&
-      entry.message.data?.by === (normalizeStopReason(task.stopReason) === 'cancelled_by_user' ? 'user' : 'director'))?.time;
+      entry.message.data?.by === (task.stopReason === 'cancelled_by_user' ? 'user' : 'director'))?.time;
   }
   async execute(call: ToolCall, context: ActorContext): Promise<ToolResult> {
     let input: unknown;
@@ -325,7 +324,7 @@ export class ActorServices {
               humanInputs ??= this.options.journal.load(context.sessionId, DIRECTOR_ID).then(entries => entries.flatMap(entry =>
                 entry.activityId === context.activityId && entry.role === 'user' && entry.inputKind === 'human' && entry.time !== undefined ? [entry.time] : []));
               if (stoppedAt === undefined || !(await humanInputs).some(time => time > stoppedAt)) {
-                throw new Error(actorResumeUserStop(stop.activityId, stop.ownerId, normalizeStopReason(stop.stopReason) === 'cancelled_by_director', stoppedAt !== undefined));
+                throw new Error(actorResumeUserStop(stop.activityId, stop.ownerId, stop.stopReason === 'cancelled_by_director', stoppedAt !== undefined));
               }
               authorizedStop = true;
             }

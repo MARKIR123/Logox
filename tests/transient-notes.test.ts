@@ -178,10 +178,10 @@ test('Automa volume starts over for user and Director messages, and carries thro
 test('the projection drops only answered transient notes and compaction does not bring them back', () => {
   const note = createRuntimeContextMessage('reminder', 'Retry.', {activityId: 'a', slot: 'x'});
   const other = createRuntimeContextMessage('task-state', 'Keep.', {activityId: 'a', slot: 'y'});
-  const legacy = modelMessageSchema.parse({role: 'context', kind: 'recovery', text: 'Old.', data: {activityId: 'a', slot: 'z'}});
-  const history: ModelMessage[] = [{role: 'user', text: 'Go'}, note, legacy, other, {role: 'assistant', text: 'ok'}, {role: 'user', text: 'More'}, note];
+  assert.equal(modelMessageSchema.safeParse({role: 'context', kind: 'recovery', text: 'Old.'}).success, false);
+  const history: ModelMessage[] = [{role: 'user', text: 'Go'}, note, other, {role: 'assistant', text: 'ok'}, {role: 'user', text: 'More'}, note];
   const projected = withoutAnsweredTransient(history);
-  assert.deepEqual(projected, [history[0], other, history[4], history[5], note], 'a legacy recovery record is transient too');
+  assert.deepEqual(projected, [history[0], other, history[3], history[4], note]);
   assert.deepEqual(withoutAnsweredTransient(projected), projected, 'idempotent');
   assert.deepEqual(retainRuntimeContext(history, 'a').map(message => message.kind), ['task-state'], 'compaction keeps no recovery note');
 });

@@ -1,3 +1,4 @@
+import {isPrintableAscii, wrapSegments} from './segments.js';
 import {cardRowId, copyTargetId, isFaultFold} from './fold-id.js';
 import {isDirector} from '../../runtime/director-id.js';
 import type {Step} from '../../runtime/contracts.js';
@@ -266,72 +267,6 @@ export function insetFrame(parent: FrameWrap, bg: string | undefined, left = 2, 
   };
 }
 
-function isPrintableAscii(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 0x20 || code > 0x7e) return false;
-  }
-  return true;
-}
-function glyphWidth(glyph: string): number {
-  return stringWidth(glyph);
-}
-function textWidth(text: string): number {
-  return stringWidth(text);
-}
-
-// Preserve segment styling while wrapping at display-cell boundaries.
-function wrapSegments(segments: readonly SceneSegment[], width: number): SceneSegment[][] {
-  const lines: SceneSegment[][] = [[]];
-  let used = 0;
-  const pushMerged = (line: SceneSegment[], segment: SceneSegment, text: string, selectionOffset: number) => {
-    const last = line.length > 0 ? line[line.length - 1] : undefined;
-    if (last && last.color === segment.color && last.bg === segment.bg && last.bold === segment.bold && last.italic === segment.italic && last.underline === segment.underline && last.separator === segment.separator && last.selectionKey === segment.selectionKey) {
-      (last as {text: string}).text += text;
-    } else line.push({...segment, text, selectionOffset});
-  };
-  for (const segment of segments) {
-    const clean = safeText(segment.text);
-    if (!clean) continue;
-    let offset = segment.selectionOffset ?? 0;
-    if (!clean.includes('\n')) {
-      const segWidth = stringWidth(clean);
-      if (used + segWidth <= width) {
-        pushMerged(lines[lines.length - 1]!, segment, clean, offset);
-        used += segWidth;
-        continue;
-      }
-      if (isPrintableAscii(clean)) {
-        let pos = 0;
-        while (pos < clean.length) {
-          if (used >= width && used > 0) {lines.push([]); used = 0;}
-          const room = Math.max(1, width - used);
-          const take = Math.min(room, clean.length - pos);
-          pushMerged(lines[lines.length - 1]!, segment, clean.slice(pos, pos + take), offset + pos);
-          used += take;
-          pos += take;
-        }
-        continue;
-      }
-    }
-    for (const {segment: part} of segmenter.segment(clean)) {
-      if (part === '\n') {
-        lines.push([]); used = 0;
-        offset += part.length;
-        continue;
-      }
-      const partWidth = glyphWidth(part);
-      if (used > 0 && used + partWidth > width) {
-        lines.push([]); used = 0;
-      }
-      pushMerged(lines[lines.length - 1]!, segment, part, offset);
-      offset += part.length;
-      used += partWidth;
-    }
-  }
-  return lines;
-}
-
 interface FramedCellSpec {
   readonly id: string;
   readonly lineIndex: number;
@@ -353,7 +288,7 @@ function computeFramedSelectionCells(spec: FramedCellSpec): readonly ContentCell
   // Gutter segments (0..leftCount-1) advance the display column but produce no selectable cells;
   // trailing padding and right frame margins (leftCount + innerCount..) are also excluded.
   for (let partIndex = 0; partIndex < leftCount; partIndex++) {
-    column += textWidth(segments[partIndex]!.text);
+    column += stringWidth(segments[partIndex]!.text);
   }
   const contentEnd = leftCount + innerCount;
   for (let partIndex = leftCount; partIndex < contentEnd; partIndex++) {
@@ -367,7 +302,7 @@ function computeFramedSelectionCells(spec: FramedCellSpec): readonly ContentCell
       }
     } else {
       for (const {segment: glyph} of segmenter.segment(text)) {
-        const w = Math.max(1, glyphWidth(glyph));
+        const w = Math.max(1, stringWidth(glyph));
         selectionCells.push({column, width: w, key, offset: fieldOffset});
         column += w; fieldOffset += glyph.length;
       }
@@ -546,7 +481,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const baseOffset = offset;
       for (let i = 0; i < innerCount; i++) {
         const t = inner[i]!.text;
-        used += textWidth(t);
+        used += stringWidth(t);
         text += t;
         offset += t.length;
       }
@@ -658,7 +593,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const lines = layoutMarkdown(text, f.innerWidth, true);
     for (let line = 0; line < lines.length; line++) {
       const value = lines[line]!;
-      const padStr = needPad ? ' '.repeat(Math.max(0, f.innerWidth - textWidth(value.text))) : '';
+      const padStr = needPad ? ' '.repeat(Math.max(0, f.innerWidth - stringWidth(value.text))) : '';
       const suffixSegments = needPad ? [f.bg ? {text: padStr, bg: f.bg} : {text: padStr}, ...f.rightSegments] : undefined;
       // A block's one `Copy` sits on its top rule and only the button lights on hover (`ownHover`): the rule stays quiet. A table has no rules: its rows are one
       // hover region, and `Copy` is drawn over its top border while that region is hovered.
@@ -686,7 +621,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         value.sourceBlock, f.bg, prefixSegments, suffixSegments,
       ) as unknown as SceneRow;
       if (value.hoverKey !== undefined && copyId) {
-        const hover = {foldId: copyId, startCol: gutterCols, endCol: gutterCols + textWidth(value.text)};
+        const hover = {foldId: copyId, startCol: gutterCols, endCol: gutterCols + stringWidth(value.text)};
         if (value.copy && shown) {
           const startCol = gutterCols + value.copy.startCol, endCol = gutterCols + value.copy.endCol;
           rows.push(patchRow(row, {hover, hits: [{startCol, endCol, action: {kind: 'copy_text', value: value.copy.text, label: value.copy.label}}], ownHover: true}));

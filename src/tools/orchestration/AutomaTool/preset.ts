@@ -13,23 +13,7 @@ export const automaStyleSchema = z.strictObject({
   flavor: z.string().trim().min(1).max(800).optional(),
 });
 
-/** Accepts the retired `default_preset` / `presets` shape: grants (`tools`, `commands`) are dropped, `exclusive` moves to the profile. */
-function migrateLegacyProfile(value: unknown): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const raw = {...(value as Record<string, unknown>)};
-  if (raw.presets === undefined || raw.styles !== undefined) return raw;
-  const exclusive = new Set<string>(Array.isArray(raw.exclusive) ? raw.exclusive.filter((item): item is string => typeof item === 'string') : []);
-  const styles: Record<string, unknown> = {};
-  for (const [name, preset] of Object.entries(raw.presets as Record<string, unknown>)) {
-    const item = preset && typeof preset === 'object' ? preset as Record<string, unknown> : {};
-    if (Array.isArray(item.exclusive)) for (const command of item.exclusive) if (typeof command === 'string') exclusive.add(command);
-    styles[name] = {...(item.model !== undefined ? {model: item.model} : {}), ...(item.flavor !== undefined ? {flavor: item.flavor} : {})};
-  }
-  const {presets: _presets, default_preset, ...rest} = raw;
-  return {...rest, ...(default_preset !== undefined ? {default_style: default_preset} : {}), styles, ...(exclusive.size ? {exclusive: [...exclusive]} : {})};
-}
-
-export const automaProfileSchema = z.preprocess(migrateLegacyProfile, z.strictObject({
+export const automaProfileSchema = z.strictObject({
   name: inline,
   /** The style the runtime uses unless a dispatch names another. */
   default_style: inline,
@@ -40,7 +24,7 @@ export const automaProfileSchema = z.preprocess(migrateLegacyProfile, z.strictOb
   exclusive: z.array(inline).max(32).optional(),
   styles: z.record(inline, automaStyleSchema),
 }).refine(profile => Object.hasOwn(profile.styles, profile.default_style) && (!profile.write_style || Object.hasOwn(profile.styles, profile.write_style)),
-  'default_style and write_style must name entries in styles'));
+  'default_style and write_style must name entries in styles');
 
 export type AutomaStyle = z.infer<typeof automaStyleSchema>;
 export type AutomaProfile = z.output<typeof automaProfileSchema>;

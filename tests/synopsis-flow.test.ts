@@ -149,32 +149,6 @@ test('a follow-up that repeats the answer shows only its synopsis, before and af
   } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
 });
 
-test('a session written with the retired _FinishRound restores with its calls, results and follow-ups hidden, and never sends them', async () => {
-  const cwd = await mkdtemp(join(tmpdir(), 'logox-synopsis-legacy-'));
-  const seen: ModelRequest[] = [];
-  const provider: Provider = {async respond(request) {seen.push(request); return {message: {role: 'assistant', text: 'Fresh answer'}, stop: 'complete'};}};
-  const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
-  const options = {cwd, sessionId: 's', config, env: {}, provider, authPath: join(cwd, 'auth.json'), resourceOptions: {home: cwd, boundary: cwd}};
-  let app = await createApplication(options);
-  try {
-    const identity = {version: 1 as const, sessionId: 's', ownerId: 'logox', activityId: 'old'};
-    const put = (message: ModelMessage) => app.journal.append({...identity, role: message.role, text: message.text, message});
-    await app.journal.append({...identity, role: 'user', inputKind: 'human', text: 'Old question'});
-    await put({role: 'assistant', text: 'Old answer'});
-    await put({role: 'context', kind: 'finalizer', text: '# Round closure\nReply with one _FinishRound call.'} as ModelMessage);
-    await put({role: 'assistant', text: 'OLD_REPAIR_TEXT', memoryOnly: true, toolCalls: [{id: 'old-finish', name: '_FinishRound', arguments: '{"title":"Old","summary":"OLD_SUMMARY"}'}]});
-    await put({role: 'tool', callId: 'old-finish', name: '_FinishRound', text: '', isError: false});
-    await app.close(); app = await createApplication(options);
-    const rows = buildStageRows(app.store.getSnapshot(), 's', 'logox', 90, {}, null).map(row => row.text).join('\n');
-    assert.ok(rows.includes('Old answer') && !rows.includes('_FinishRound') && !rows.includes('OLD_REPAIR_TEXT'));
-    await app.ensemble.dispatch('logox', 'New question').done;
-    const history = JSON.stringify(seen[0]!.messages);
-    assert.ok(history.includes('Old answer'));
-    assert.ok(!history.includes('_FinishRound') && !history.includes('OLD_REPAIR_TEXT') && !history.includes('OLD_SUMMARY') && !history.includes('Round closure'));
-    assert.ok(!seen[0]!.tools.some(tool => tool.name === '_FinishRound'));
-  } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
-});
-
 test('the timeline folds a synopsis under the reply and opens it on demand', () => {
   const store = new RuntimeStore();
   const id = store.message('s', 'logox', 'assistant', ANSWER + '\n\n' + SYNOPSIS);

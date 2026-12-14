@@ -1,6 +1,7 @@
 import {structuredPatch} from 'diff';
 import type {SceneSegment} from './scene.js';
-import {linkSegments, textLines, type ToolLine} from './tool-card.js';
+import {wrapSegments} from './segments.js';
+import {linkSegments, type ToolLine} from './tool-card.js';
 import {palette} from '../appearance/theme.js';
 import {faintColor} from '../appearance/colors.js';
 import {layoutMarkdown} from './markdown.js';
@@ -131,5 +132,18 @@ export function diffLines(hunks: ReturnType<typeof structuredPatch>['hunks'], of
 const MARKDOWN = /^#{1,6}\s+\S|^\s*(?:[-*+]|\d+\.)\s+\S|^```|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]+\)|^\s*\|.+\|\s*$/m;
 /** Result text rendered for a card: Markdown through the Markdown layout when it looks like Markdown, otherwise muted wrapped text. Links are underlined either way. */
 export function resultLines(text: string, width: number): ToolLine[] {
-  return MARKDOWN.test(text) ? markdownLines(text, width) : textLines(text, width);
+  if (MARKDOWN.test(text)) return markdownLines(text, width);
+  // A selection belongs to the original line, regardless of how many screen rows it occupies.
+  const rows: ToolLine[] = [];
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    let offset = 0;
+    const parts = linkSegments(line, {color: palette.muted}).map(part => {
+      const selectionOffset = offset;
+      offset += part.text.length;
+      return {...part, selectionOffset};
+    });
+    const wrapped = wrapSegments(parts, Math.max(1, width));
+    wrapped.forEach((segments, i) => rows.push({segments, sourceLine: index, softWrap: i < wrapped.length - 1}));
+  }
+  return rows;
 }

@@ -53,10 +53,9 @@ test('new project config reads canonical global preferences and ignores the reti
     await writeFile(stored, JSON.stringify({version: 1, provider: 'openai', model: 'project-model', effort: 'auto'}));
     assert.equal((await loadConfig(cwd, {}, {}, home, cwd)).provider.model, 'project-model');
     await rm(stored);
-    // The in-project location of older versions is still read until the startup move has run.
     await mkdir(join(cwd, '.logox', 'state'), {recursive: true});
     await writeFile(join(cwd, '.logox', 'state', 'model-preferences.json'), JSON.stringify({version: 1, provider: 'openai', model: 'older-project-model', effort: 'auto'}));
-    assert.equal((await loadConfig(cwd, {}, {}, home, cwd)).provider.model, 'older-project-model');
+    assert.notEqual((await loadConfig(cwd, {}, {}, home, cwd)).provider.model, 'older-project-model');
     await rm(join(cwd, '.logox', 'state', 'model-preferences.json'));
     await rm(join(home, '.logox', 'model-preferences.json'));
     assert.notEqual((await loadConfig(cwd, {}, {}, home, cwd)).provider.model, 'old-model');

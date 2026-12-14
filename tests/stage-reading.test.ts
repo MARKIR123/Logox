@@ -44,7 +44,7 @@ test('正式舞台渲染 Markdown，软折行复制屏幕文字，用户和工�
   const source = '# 中文标题🙂\n- **第一项** 和 `代码`\n1. 第二项\n> 引用\n[链接](https://example.com)\n```ts\n\tconst value = "中文👩‍💻";\n```';
   const id = store.message('s', 'logox', 'assistant', source);
   const user = store.message('s', 'logox', 'user', '# 用户原文');
-  const tool = store.message('s', 'logox', 'assistant', '# 工具原文', {kind: 'tool'});
+  const tool = store.message('s', 'logox', 'notice', '# 工具原文', {kind: 'tool'});
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 18, {[tool]: true}, null);
   const body = rows.filter(row => row.messageId === id);
   assert.equal(body[0]?.text, '中文标题🙂');
@@ -55,7 +55,7 @@ test('正式舞台渲染 Markdown，软折行复制屏幕文字，用户和工�
   assert.equal(extractSelection(body, {anchor: {x: 0, y: 0}, focus: {x: 100, y: body.length - 1}}), '中文标题🙂\n• 第一项 和 代码\n1. 第二项\n│ 引用\n链接 (https://example.com)\n── ts ─── Copy ─\n    const value = "中文👩‍💻";\n────────────────');
   assert.equal(store.getSnapshot().messages[0]?.text, source);
   assert.ok(rows.some(row => row.messageId === user && row.text === '# 用户原文'));
-  assert.ok(rows.some(row => row.text.includes('# 工具原文')), 'a legacy tool record keeps its text as the card title');
+  assert.ok(rows.some(row => row.text.includes('# 工具原文')), 'a plain tool heading keeps its literal text');
   const emphasis = body.findIndex(row => row.text.includes('第一项'));
   assert.equal(extractSelection(body, {anchor: {x: 4, y: emphasis}, focus: {x: 9, y: emphasis}}), '第一项');
 });

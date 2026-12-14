@@ -140,7 +140,7 @@ test('a real request ends the stretch and starts a fresh cost count', withClock(
   assert.equal(f.clock.lastRefresh(who), Date.now(), 'the keeper remembers when the cache was last refreshed');
 }));
 
-test('the retired away setting is ignored in TOML and preferences without losing the master switch', async () => {
+test('invalid saved kernel settings leave the configured master switch in effect', async () => {
   const home = await mkdtemp(join(tmpdir(), 'logox-away-')), cwd = await mkdtemp(join(tmpdir(), 'logox-away-cwd-'));
   try {
     const warnings: string[] = [], quiet = (message: string) => {warnings.push(message);};
@@ -152,9 +152,9 @@ test('the retired away setting is ignored in TOML and preferences without losing
     await writeFile(join(home, '.logox', 'kernel-preferences.json'), JSON.stringify({version: 1, away_keepalive_minutes: 15, cache_keepalive: false}));
     const saved = (await loadConfig(cwd, {}, {}, home, undefined, quiet)).kernel;
     assert.equal('away_keepalive_minutes' in saved, false);
-    assert.equal(saved.cache_keepalive, false);
-    assert.deepEqual(warnings, []);
-    assert.deepEqual(kernelPreferenceSchema.parse({version: 1, away_keepalive_minutes: -5}), {version: 1});
+    assert.equal(saved.cache_keepalive, true);
+    assert.ok(warnings.some(message => message.includes('kernel settings')));
+    assert.equal(kernelPreferenceSchema.safeParse({version: 1, away_keepalive_minutes: -5}).success, false);
     assert.equal(kernelPreferenceSchema.safeParse({version: 1, unknown: 1}).success, false);
   } finally {await rm(home, {recursive: true, force: true}); await rm(cwd, {recursive: true, force: true});}
 });

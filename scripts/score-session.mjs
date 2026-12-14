@@ -4,11 +4,10 @@
 //   node scripts/score-session.mjs <path> [<path> ...] [--json]
 //
 // <path> is a session directory (state/sessions/<id>/), a project directory (its data folder
-// ~/.logox/projects/<key>/ is found from the path; the newest session is scored, the others are listed), a project data folder, or a
-// project `.logox` directory or sessions folder of the older in-project layout. Several paths print one comparison table, one column per session.
+// ~/.logox/projects/<key>/ is found from the path; the newest session is scored, the others are listed), or a project data folder. Several paths print one comparison table, one column per session.
 //
 // Data read (all optional; a metric whose data is missing prints `n/a`):
-//   tasks.json            activities: owner, status, error, parent/root ids, coordinationWake, stopReason, progress.stageHistory
+//   tasks.json            activities: owner, status, error, parent/root ids, coordinationWake, stopReason
 //   events.json           system events (model_error, ...)
 //   deliveries.json       actor-to-actor messages with receipts
 //   director.jsonl        Director ledger; subagents/<actor>.jsonl actor ledgers (assistant / tool / user / context records)
@@ -16,7 +15,7 @@
 //
 // Metric definitions (also repeated next to the code that computes each one):
 //   Root task      A human request (activity whose rootActivityId is itself, inputKind `human`) and every activity that has it as root.
-//   Report-like    A Director assistant message that carries no tool call (old sessions: none but `_FinishRound`) and whose trimmed text is at least
+//   Report-like    A Director assistant message that carries no tool call and whose trimmed text is at least
 //                  60 characters with markdown structure (bold, link, list item, heading) or at least 400 characters. Plain status
 //                  narration ("the team is still working") and messages that also dispatch or message teammates are not report-like.
 //   Final reports  Report-like Director messages per root task (ideal 1).
@@ -29,7 +28,7 @@
 //                  multi-call turns (`multi`, >=2 calls), multi-call share of tool-calling turns (`multiShare`), `max`, and exact `histogram` by call count.
 //   Round closing  Per actor activity (round) that has assistant turns: `inline` = a delivered reply ends with a `<synopsis>` block;
 //                  `followUp` = only the closing follow-up (`memoryOnly`) brought one; `missing` = no synopsis at all (the runtime wrote the
-//                  record); `legacy` = an old session that closed through the retired `_FinishRound` call.
+//                  record).
 //   Round summary  Per actor, from `director.rounds.json` and `subagents/<actor>.rounds.json`: how each closed round's summary was written.
 //                  A report opening with `[runtime]`, `[failed]`, `[interrupted]` or `[reply]` was written by the runtime (counted by that
 //                  marker); any other report was written by the model. Model share = model-written / all rounds, also in total.
@@ -46,7 +45,7 @@
 //                  records, per actor, per root task (by the record's activity) and in total. Sessions without it print n/a.
 //                  Also counted: Automa worker turns (`usage` on automa.jsonl `message` events, attributed to the dispatching actor and its
 //                  activity) and summary/compaction/approval calls (session-level usage.jsonl, attributed to the owner's latest activity).
-//                  Per actor they also get their own rows (automa, compaction, approval). A project total (a project directory, its data folder or an older `.logox` directory) sums every session in it and lists them.
+//                  Per actor they also get their own rows (automa, compaction, approval). A project total (a project directory or its data folder) sums every session in it and lists them.
 //   Wall time      Root task: first ledger record under the root to the last record (any actor or Automa worker) under that root.
 //   Cache          From `requests/<actor>.fingerprints.jsonl` (always-on request fingerprints; definitions in scripts/cache-analysis.mjs, full report
 //                  from scripts/cache-report.mjs): per actor the pure-append share of consecutive task requests, cache-read share of input and
@@ -129,12 +128,10 @@ function loadLedgers(dir) {
   return records;
 }
 
-/** No business call: none at all, or (old sessions) only the retired `_FinishRound`. */
-const onlyFinish = message => message.toolCalls.every(call => call.name === '_FinishRound');
 /** A `<synopsis>` block opening a line and ending the text (the runtime's rule, `src/context/synopsis.ts`, without its fence handling). */
 const endsWithSynopsis = text => /(?:^|\n)[ \t]*<synopsis\b[^>\n]*>(?:(?!<\/synopsis\s*>)[\s\S])*(?:<\/synopsis\s*>\s*)?$/i.test(text);
 const reportLike = message => {
-  if (!onlyFinish(message)) return false;
+  if (message.toolCalls.length) return false;
   const text = message.text.trim();
   return text.length >= 400 || (text.length >= 60 && /\*\*|\]\(|^\s*[-*] |^#{1,4} |\n\d+\. /m.test(text));
 };
@@ -186,16 +183,12 @@ export function scoreSession(dir, {others = []} = {}) {
     const found = [message.stage, ...[...message.text.matchAll(/^\s*⏵\s*(.+)$/gm)].map(match => match[1])].filter(Boolean);
     if (found.length) {entry.withStage++; stagesRecorded = true; for (const name of found) entry.names.add(name.trim());}
   }
-  for (const task of tasks) {
-    const history = task.progress?.stageHistory;
-    if (Array.isArray(history) && history.length && stages[task.ownerId]) {stagesRecorded = true; for (const name of history) stages[task.ownerId].names.add(String(name).trim());}
-  }
   for (const entry of Object.values(stages)) {
     entry.share = stagesRecorded ? rate(entry.withStage, entry.turns) : null;
     entry.distinct = stagesRecorded ? entry.names.size : null;
     delete entry.names;
   }
-  if (!stagesRecorded) missing.push('stage lines: no assistant record has a `stage` or a ⏵ line and tasks.json has no progress.stageHistory (older build)');
+  if (!stagesRecorded) missing.push('stage lines: no assistant record has a `stage` or a ⏵ line');
 
   // 2b. Tool calls per assistant turn per actor (and in total).
   const newToolCalls = () => ({turns: 0, toolTurns: 0, calls: 0, mean: null, meanToolTurn: null, single: 0, multi: 0, multiShare: null, max: 0, histogram: {}});
@@ -275,10 +268,9 @@ export function scoreSession(dir, {others = []} = {}) {
     rounds.get(key).messages.push(message);
   }
   for (const {actor, messages} of rounds.values()) {
-    const entry = closing[actor] ??= {rounds: 0, inline: 0, followUp: 0, missing: 0, legacy: 0};
+    const entry = closing[actor] ??= {rounds: 0, inline: 0, followUp: 0, missing: 0};
     entry.rounds++;
-    if (messages.some(message => message.toolCalls.some(call => call.name === '_FinishRound'))) entry.legacy++;
-    else if (messages.some(message => !message.memoryOnly && endsWithSynopsis(message.text))) entry.inline++;
+    if (messages.some(message => !message.memoryOnly && endsWithSynopsis(message.text))) entry.inline++;
     else if (messages.some(message => message.memoryOnly && endsWithSynopsis(message.text))) entry.followUp++;
     else entry.missing++;
   }
@@ -423,11 +415,11 @@ export function scoreSession(dir, {others = []} = {}) {
   const cache = cacheAnalysis ? {recorded: true, byActor: Object.fromEntries(Object.entries(cacheAnalysis).map(([actor, {summary}]) => [actor, summary]))} : {recorded: false, byActor: {}};
   if (!cache.recorded) missing.push('cache: no requests/<actor>.fingerprints.jsonl (sessions recorded before request fingerprints, or kernel.request_fingerprints = false)');
 
-  // dir is ~/.logox/projects/<key>/state/sessions/<id> for real runs (older runs: <project>/.logox/state/sessions/<id>); a bare session directory falls back to its id.
+  // dir is ~/.logox/projects/<key>/state/sessions/<id> for real runs; a bare session directory falls back to its id.
   const id = basename(dir);
   const data = dirname(dirname(dirname(dir)));
   const project = basename(dirname(data)) === 'projects' ? basename(data)
-    : basename(data) === '.logox' ? basename(dirname(data)) : id.slice(0, 8);
+    : id.slice(0, 8);
   return {session: {id, project, label: project, dir, wallMs, actors, others}, roots,
     finalReports: {total: sum(roots.map(root => root.finalReports))},
     stages, toolCalls, efficiency, roundClosing: closing, roundSummaries, failures, writes, preview, messaging, automa: automaStats, usage, cache, interruptions, missing};
@@ -475,7 +467,7 @@ export function flatten(score) {
     add('Efficiency', actor + ' edit-to-check cycles (median turns)', entry.cycles + ' (' + num(entry.cycleTurnsMedian) + ')');
   }
   for (const [actor, entry] of Object.entries(score.roundClosing)) {
-    add('Round closing', actor + ' inline/followUp/missing/legacy', [entry.inline, entry.followUp, entry.missing, entry.legacy].join('/') + ' of ' + entry.rounds);
+    add('Round closing', actor + ' inline/followUp/missing', [entry.inline, entry.followUp, entry.missing].join('/') + ' of ' + entry.rounds);
   }
   for (const [actor, entry] of Object.entries(score.roundSummaries)) {
     add('Round summaries', actor + ' model/runtime/failed/interrupted/reply', [entry.model, entry.runtime, entry.failed, entry.interrupted, entry.reply].join('/') + ' of ' + entry.rounds);
@@ -569,7 +561,7 @@ function projectSessions(path, home = homedir()) {
     .filter(dir => existsSync(join(dir, 'director.jsonl')) || existsSync(join(dir, 'tasks.json'))).sort();
 }
 
-/** Sums the usage of every session of a project (given as the project directory, its data folder or an older `.logox` directory); null for a session directory. */
+/** Sums the usage of every session of a project (given as the project directory, its data folder); null for a session directory. */
 export function projectUsage(path, home = homedir()) {
   const dirs = projectSessions(path, home);
   if (!dirs) return null;
@@ -597,7 +589,7 @@ function renderProject(project) {
 export function main(argv) {
   const paths = argv.filter(arg => !arg.startsWith('--'));
   if (!paths.length || argv.includes('--help')) {
-    console.error('Usage: node scripts/score-session.mjs <path> [<path> ...] [--json]\n  <path>: a session directory, a project directory or its data folder (~/.logox/projects/<key>), or an older project .logox directory (newest session).');
+    console.error('Usage: node scripts/score-session.mjs <path> [<path> ...] [--json]\n  <path>: a session directory, a project directory or its data folder (~/.logox/projects/<key>) (newest session).');
     return paths.length ? 0 : 2;
   }
   const scores = paths.map(path => {const {dir, others} = resolveSession(path); return scoreSession(dir, {others});});

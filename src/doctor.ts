@@ -234,15 +234,6 @@ export function runDoctorChecks(cwd = process.cwd(), home = homedir()): DoctorRe
     ...(existsSync(join(cwd, '.logox', 'state')) ? {detail: 'Older runtime state still sits in ' + join(cwd, '.logox') + '; it moves to the folder above the next time Logox starts here.'} : {}),
   });
 
-  // 8. Retired legacy directory
-  if (existsSync(join(home, '.logox-ts'))) {
-    checks.push({
-      name: 'Legacy Directory',
-      status: 'warn',
-      message: 'Legacy ~/.logox-ts directory found; it is no longer read. Move anything you need into ~/.logox and delete it.',
-    });
-  }
-
   const allPassed = checks.every(c => c.status !== 'fail');
   return {checks, allPassed};
 }

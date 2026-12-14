@@ -2,7 +2,7 @@ import {isQueuedOrPaused, isWorking} from '../../../runtime/activity-status.js';
 import {DIRECTOR_ID} from '../../../runtime/director-id.js';
 import {z} from 'zod';
 import type {ToolResult} from '../../types.js';
-import {currentTaskProgress, type ActivityStatus, type RuntimeSnapshot} from '../../../runtime/contracts.js';
+import {type ActivityStatus, type RuntimeSnapshot} from '../../../runtime/contracts.js';
 import {heldProgress, toolFacts} from '../../../actors/facts.js';
 import type {Delivery} from '../../../runtime/delivery.js';
 
@@ -47,7 +47,7 @@ export function executeListActors(_args: ListActorsArgs, context: {
       } : {})};
     }
     const state = {...base, status: 'busy' as const, activityStatus: active.status, stage: active.stage || active.status};
-    const label = currentTaskProgress(active.progress)?.label;
+    const label = active.progress?.label;
     return {...state, activityId: active.activityId, ...(active.taskTitle ? {taskTitle: active.taskTitle} : {}),
       queuedCount: activities.filter(activity => activity.status === 'queued').length, ...(label ? {selfReportedLabel: label} : {}),
       ...(active.ownedFiles?.length ? {ownedFiles: active.ownedFiles} : {}), ...(active.status === 'paused' && active.batchId ? {batchId: active.batchId} : {}),

@@ -9,7 +9,7 @@ import {createTestApplication} from './runtime-fixture.js';
 import {ContextManager, type ContextOptions} from '../src/context/manager.js';
 import {formatPlanDigest} from '../src/context/round-memory.js';
 import {estimateText} from '../src/context/budget.js';
-import {contextPolicySchema, loadConfig, modelSettings, RETIRED_CONTEXT_KEYS} from '../src/config/config.js';
+import {contextPolicySchema, loadConfig, modelSettings} from '../src/config/config.js';
 import {cacheLifetimeMs, LONG_CACHE_MS, SHORT_CACHE_MS} from '../src/providers/cache.js';
 import {builtinActors} from '../src/actors/builtins.js';
 import {parseActor, serializeActor} from '../src/actors/definitions.js';
@@ -474,7 +474,7 @@ test('cacheLifetimeMs returns configured and Anthropic lifetimes without estimat
   assert.equal(cacheLifetimeMs({kind: 'openai_compat', cacheTtlMs: 1_800_000}, {cacheRetention: {role: 'long'}}), 1_800_000);
 });
 
-test('config files that still carry the retired context keys load; cache_ttl_seconds follows the cache_retention cascade', async () => {
+test('cache_ttl_seconds follows the cache_retention cascade', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'logox-retired-keys-')));
   try {
     await mkdir(join(home, '.logox'), {recursive: true});
@@ -486,7 +486,6 @@ test('config files that still carry the retired context keys load; cache_ttl_sec
     ].join('\n'));
     const config = await loadConfig(home, {}, {}, home, home);
     assert.equal(config.context.keep_recent_rounds, 3);
-    for (const key of RETIRED_CONTEXT_KEYS) assert.equal(Object.hasOwn(config.context, key), false, key + ' is ignored');
     assert.equal(modelSettings(config).cacheTtlMs, 120_000, 'the provider table beats the providers entry');
     const declared = await loadConfig(home, {models: {'gw/m': {cache_ttl_seconds: 30}}}, {}, home, home);
     assert.equal(modelSettings(declared).cacheTtlMs, 30_000, 'the model entry is the most specific');
@@ -497,13 +496,11 @@ test('config files that still carry the retired context keys load; cache_ttl_sec
   } finally {await rm(home, {recursive: true, force: true});}
 });
 
-test('actor profiles that still carry the retired context keys parse', () => {
+test('actor profiles reject unknown context keys', () => {
   const role = builtinActors[1]!;
   const text = serializeActor(role).replace('\ncontext:\n', '\ncontext:\n  keep_index_lines: 5\n  task_end_floor_ratio: 0.3\n  compact_accept_ratio: 0.9\n');
   assert.ok(text.includes('keep_index_lines: 5'));
-  const parsed = parseActor(text);
-  assert.equal(parsed.id, role.id);
-  for (const key of RETIRED_CONTEXT_KEYS) assert.equal(Object.hasOwn(parsed.context, key), false);
+  assert.throws(() => parseActor(text), /Unknown context field: keep_index_lines/);
   assert.throws(() => parseActor(text.replace('keep_index_lines: 5', 'bogus_key: 5')), /Unknown context field: bogus_key/);
 });
 

@@ -731,11 +731,8 @@ test('Shipped styles come from the profiles and pick the flavour, model and excl
   } finally {await done();}
 });
 
-test('A legacy presets profile still loads: grants are dropped, models and exclusive commands survive', () => {
-  const parsed = automaProfileSchema.parse({name: 'x', default_preset: 'scout', model: 'haiku', presets: {scout: {tools: 'read'}, edit: {tools: 'write', commands: ['npm test'], exclusive: ['npm test'], model: 'sonnet'}}});
-  assert.equal(parsed.default_style, 'scout');
-  assert.deepEqual(parsed.styles, {scout: {}, edit: {model: 'sonnet'}});
-  assert.deepEqual(parsed.exclusive, ['npm test']);
+test('worker profiles require the current styles contract', () => {
+  assert.equal(automaProfileSchema.safeParse({name: 'x', default_preset: 'scout', presets: {scout: {}}}).success, false);
 });
 
 test('Paths are canonicalised before every scope comparison: spellings, case and slashes compare equal', async () => {

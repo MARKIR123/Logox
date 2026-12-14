@@ -1,8 +1,7 @@
 /**
  * The team event stream: every dispatch and every reply of the team as one ordered list, a pure projection of the runtime snapshot (and the pending
  * deliveries), never stored. The task sidebar's Team tab (`src/tui/panels/team-sidebar.ts`) draws it, the session hub and the headless report carry it, and the
- * graph with replay of a later step reads the same events and the same selected index. Records from older sessions lack the newer optional fields and
- * project without them; an event with no timestamp takes the time of the message record it sits at.
+ * graph with replay of a later step reads the same events and the same selected index. An event with no timestamp takes the time of the message record it sits at.
  *
  * Where each kind comes from:
  *  - `user`: a human message (`inputKind` human) in any window; `to` is the window's owner.
@@ -241,7 +240,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------ order
-  // A record without a time takes the time of the nearest earlier message record, so older sessions keep their record order.
+  // A record without a time takes the time of the nearest earlier message record to preserve message order.
   const known: number[] = [];
   let carried = 0;
   for (const message of messages) {if (message.time !== undefined) carried = message.time; known.push(carried);}

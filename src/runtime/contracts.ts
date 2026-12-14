@@ -4,7 +4,7 @@ import {toolCallSchema, type ToolCall} from './messages.js';
 import {inputKindSchema, type InputKind, type RuntimeNotice} from './provenance.js';
 import type {SystemEvent, SystemPresentation} from './system-events.js';
 import {retryInfoSchema, type NetworkNotice} from './retry-notice.js';
-import {stopReasonSchema, storedStopSchema} from './stop-reason.js';
+import {stopReasonSchema} from './stop-reason.js';
 
 const id = z.string().trim().min(1);
 export const taskOriginSchema = z.object({parentActivityId: id.optional(), rootActivityId: id.optional(), batchId: id.optional(),
@@ -18,11 +18,11 @@ export const taskOriginSchema = z.object({parentActivityId: id.optional(), rootA
   /** The Director's first dispatch of a new round reopens the previous act of the team stage instead of opening a new one (`src/runtime/team-acts.ts`); only a Director's dispatch carries it. */
   continueAct: z.boolean().optional(), dispatchDepth: z.number().int().nonnegative().optional(), grantExecution: z.boolean().optional(),
   inputKind: inputKindSchema.optional(), authorization: z.array(z.string()).max(8).optional(),
-  /** How the work ended (`stop-reason.ts`); while a task is stopping it briefly holds the cause word (`user`, `director_cancel`), and older sessions keep those words. */
-  stopReason: storedStopSchema.optional(),
+  /** How the work ended (`stop-reason.ts`). */
+  stopReason: stopReasonSchema.optional(),
   /** What went wrong, when an error ended the work: one short line, no secrets (`stop-reason.ts:diagnosticOf`). */
   diagnostic: z.string().max(300).optional(),
-  /** What the actor's definition was when this work started (`src/actors/fingerprint.ts`); a resume compares it with the current one. Absent in older sessions. */
+  /** What the actor's definition was when this work started (`src/actors/fingerprint.ts`); a resume compares it with the current one. */
   fingerprint: z.string().max(400).optional(),
   recovery: z.strictObject({key: id, attempt: z.number().int().nonnegative(), exhausted: z.boolean().optional(),
     actorTask: z.strictObject({ownerId: id, activityId: id}).optional()}).optional()});
@@ -38,40 +38,11 @@ export type ActivityStatus = z.infer<typeof activityStatusSchema>;
 export const stepStageSchema = z.strictObject({id, title: z.string().trim().min(1).max(120),
   purpose: z.string().trim().min(1).max(1000), activeForm: z.string().trim().min(1).max(160)});
 export type StepStage = z.infer<typeof stepStageSchema>;
-const taskStageSchema = stepStageSchema.extend({status: z.enum(['pending', 'in_progress', 'completed', 'skipped']),
-  result: z.string().trim().min(1).max(2000).optional(), reason: z.string().trim().min(1).max(1000).optional()})
-  .superRefine((stage, ctx) => {
-    if (stage.status === 'completed' && !stage.result) ctx.addIssue({code: 'custom', message: 'A completed stage must report actual results'});
-    if (stage.status === 'skipped' && !stage.reason) ctx.addIssue({code: 'custom', message: 'A skipped stage must state a reason'});
-  });
-const legacyTaskProgressSchema = z.strictObject({planned: z.boolean(), revision: z.number().int().nonnegative(),
-  stages: z.array(taskStageSchema).max(32), activeStageId: id.optional(),
-  revisions: z.array(z.strictObject({revision: z.number().int().positive(), time: z.number(), stages: z.array(taskStageSchema).max(32),
-    activeStageId: id.optional()}))})
-  .superRefine((progress, ctx) => {
-    const ids = progress.stages.map(stage => stage.id), active = progress.stages.filter(stage => stage.status === 'in_progress');
-    if (new Set(ids).size !== ids.length) ctx.addIssue({code: 'custom', message: 'Stage IDs must be unique'});
-    if (active.length > 1 || active[0]?.id !== progress.activeStageId) ctx.addIssue({code: 'custom', message: 'Only one stage can be active at a time'});
-    if (!progress.planned && progress.stages.length > 0) ctx.addIssue({code: 'custom', message: 'Stages cannot exist without a registered plan'});
-  });
-/** How many declared stages an activity's progress keeps (read from older ledgers; no longer written). */
-export const STAGE_HISTORY_LIMIT = 30;
 export const activityProgressSchema = z.strictObject({
   label: z.string().trim().min(1).max(160).regex(/^[^\r\n]+$/, 'Use a single-line activity label'),
   detail: z.string().trim().min(1).max(1000).optional(),
-  /** The stages older sessions declared, oldest first. Legacy: parsed and ignored, never written. */
-  stageHistory: z.array(z.string().max(160)).max(STAGE_HISTORY_LIMIT).optional(),
 });
 export type ActivityProgress = z.infer<typeof activityProgressSchema>;
-// Legacy milestones remain readable as historical data, never rewritten on load.
-export const taskProgressSchema = z.union([activityProgressSchema, legacyTaskProgressSchema]);
-export type TaskProgressSnapshot = z.infer<typeof taskProgressSchema>;
-export function currentTaskProgress(progress: TaskProgressSnapshot | undefined): ActivityProgress | undefined {
-  if (!progress) return undefined;
-  if ('label' in progress) return progress;
-  const stage = progress.stages.find(stage => stage.id === progress.activeStageId);
-  return stage ? {label: stage.activeForm, detail: stage.purpose} : undefined;
-}
 export const taskModelSchema = z.strictObject({
   initial: z.strictObject({provider: id, model: id, effort: effortSchema.optional()}), actual: z.strictObject({provider: id, model: id, effort: effortSchema.optional()}),
   inherited: z.boolean(), switched: z.boolean(), phase: z.enum(['started', 'confirming', 'ready', 'completed', 'failed', 'cancelled']),
@@ -86,11 +57,11 @@ export const activitySchema = z.strictObject({
   retrySince: z.number().optional(),
   retry: retryInfoSchema.optional(),
   summary: roundSummarySchema.optional(),
-  progress: taskProgressSchema.optional(),
+  progress: activityProgressSchema.optional(),
   taskModel: taskModelSchema.optional(),
   /** Wall-clock creation time (ms). Set only by Anamnesis, whose card is placed among the messages by it; other activities are placed by their messages. */
   createdAt: z.number().optional(),
-  /** Wall-clock times (ms) the activity first ran and ended, stamped by the store; absent in older sessions. */
+  /** Wall-clock times (ms) the activity first ran and ended, stamped by the store. */
   startedAt: z.number().optional(), finishedAt: z.number().optional(),
   /** On an Anamnesis harvest: the actor and the activity of the request it forked, and whether it asked for a recap or only for memory. Lets a companion's harvest hang under that activity's card instead of being a block of its own in the Director timeline. */
   harvest: z.strictObject({activityId: id, ownerId: id, kind: z.enum(['recap', 'dream'])}).optional(),
@@ -187,12 +158,9 @@ export interface Message {
   readonly reportOf?: string;
 }
 
-/** The recorded call, or the tool name and arguments held in the message text. */
+/** Display text may contain a tool result. Only the structured call carries arguments. */
 export function messageToolCall(message: Message): ToolCall | undefined {
-  if (message.step?.call) return message.step.call;
-  if (message.kind !== 'tool') return undefined;
-  const [name = '', ...body] = message.text.split('\n');
-  return {id: message.step?.callId ?? message.id, name: name.trim(), arguments: body.join('\n')};
+  return message.step?.call;
 }
 
 const automaJobStateSchema = z.strictObject({
@@ -268,8 +236,6 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
    * worked, cumulative over the episode (`episode` numbers it). The timeline draws it as one `◌ Recovered <what> after N retries` row (`details` unfold from it); while the
    * episode runs and when it fails nothing is drawn. Live and restored windows read the same field.
    */
-  /** Read and ignored: older ledgers stored self-heal text here; it is never shown (see `recovered`). */
-  note: z.string().optional(),
   recovered: z.strictObject({what: z.string().min(1).max(40), retries: z.number().int().nonnegative(), episode: z.number().int().positive(), details: z.array(z.string().max(400)).max(20).optional()}).optional(),
   /** Full plan outline after a Plan call, for the expanded timeline card while the model receives compact text. */
   planOutline: z.string().optional(),

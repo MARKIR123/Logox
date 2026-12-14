@@ -26,8 +26,8 @@ test('complete default palette comes from shipped data and legacy TOML shares it
   assert.deepEqual(Object.keys(data.colors).sort(), [...themeColorKeys].sort());
   assert.deepEqual(resolveThemeColors(), defaultPalette);
   assert.deepEqual(themeSchema.parse(undefined), {user: defaultPalette.user, accent: defaultPalette.accent});
-  assert.deepEqual(themeSchema.parse({user: '#112233', dream_collapsed: '#778899', dream_expanded: '#aabbcc'}), {user: '#112233', accent: defaultPalette.accent},
-    'the retired [theme] dream keys parse without error and are dropped');
+  assert.deepEqual(themeSchema.parse({user: '#112233', unknown_key: '#778899'}), {user: '#112233', accent: defaultPalette.accent},
+    'unrecognized keys do not become theme overrides');
 });
 
 test('aliases follow final overrides; sparse switches reset all tokens and invalid overlays are atomic', () => withPalette(() => {
@@ -54,7 +54,7 @@ test('user inheritance resolves aliases after child overlays and rejects broken 
   try {
     const dir = join(home, '.logox', 'themes'); mkdirSync(dir, {recursive: true});
     const put = (name: string, value: unknown) => writeFileSync(join(dir, name + '.json'), JSON.stringify(value));
-    put('parent', {base: 'mist-dark', colors: {selectionFg: '$fg', panelLabel: '$muted'}});
+    put('parent', {base: 'logox-dark', colors: {selectionFg: '$fg', panelLabel: '$muted'}});
     put('child', {base: 'parent', colors: {fg: '#102030', muted: '#304050'}});
     put('unknown', {colors: {fg: '$missing'}});
     put('cycle', {colors: {fg: '$muted', muted: '$fg'}});
@@ -74,26 +74,17 @@ test('invalid parent overrides fall back before alphabetically earlier children 
   const home = mkdtempSync(join(tmpdir(), 'logox-test-parent-colors-'));
   try {
     const dir = join(home, '.logox', 'themes'); mkdirSync(dir, {recursive: true});
-    writeFileSync(join(dir, 'a-child.json'), JSON.stringify({base: 'mist-dark', colors: {accent: '#123456'}}));
+    writeFileSync(join(dir, 'a-child.json'), JSON.stringify({base: 'logox-dark', colors: {accent: '#123456'}}));
     for (const parent of [{base: 'missing-parent', colors: {}}, {colors: {fg: '$notAColor'}}]) {
-      writeFileSync(join(dir, 'mist-dark.json'), JSON.stringify(parent));
+      writeFileSync(join(dir, 'logox-dark.json'), JSON.stringify(parent));
       assert.ok(loadThemePresets(home).some(theme => theme.name === 'a-child'));
       applyThemePreset('a-child'); assert.equal(palette.accent, '#123456');
       assert.equal(palette.fg, '#E8E6E0');
     }
-    // Legacy alias fallback must honor a valid canonical user override before validating children.
+    // A valid user override takes precedence over the shipped parent.
     writeFileSync(join(dir, 'logox-dark.json'), JSON.stringify({colors: {fg: '#234567'}}));
     assert.ok(loadThemePresets(home).some(theme => theme.name === 'a-child'));
     applyThemePreset('a-child'); assert.equal(palette.accent, '#123456'); assert.equal(palette.fg, '#234567');
-    // The damaged user parent may also be reached through a legacy intermediate base.
-    writeFileSync(join(dir, 'mist-dark.json'), JSON.stringify({base: 'logox-dark'}));
-    writeFileSync(join(dir, 'logox-dark.json'), JSON.stringify({colors: {fg: '$missing'}}));
-    assert.ok(loadThemePresets(home).some(theme => theme.name === 'a-child'));
-    applyThemePreset('a-child'); assert.equal(palette.accent, '#123456'); assert.equal(palette.fg, defaultPalette.fg);
-    // A parent's original bad base can hide the canonical parent until alias fallback is selected.
-    writeFileSync(join(dir, 'mist-dark.json'), JSON.stringify({base: 'missing-parent'}));
-    assert.ok(loadThemePresets(home).some(theme => theme.name === 'a-child'));
-    applyThemePreset('a-child'); assert.equal(palette.accent, '#123456'); assert.equal(palette.fg, '#E8E6E0');
   } finally {loadThemePresets(join(home, 'empty')); rmSync(home, {recursive: true, force: true});}
 }));
 

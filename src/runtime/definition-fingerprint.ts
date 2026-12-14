@@ -1,7 +1,7 @@
 /**
  * What a piece of delegated work was defined by when it started, small enough to store on the activity (a companion: its profile text and bound model) or
  * on the worker (an Automa worker: system prompt, grant and model). A resume or a `continue` compares the stored one with the current one and tells the
- * resumed work when the definition changed. Nothing here blocks a resume; an absent stored fingerprint (older sessions) means nothing is compared.
+ * resumed work when the definition changed. Nothing here blocks a resume; only compare fingerprints captured at dispatch.
  */
 import {createHash} from 'node:crypto';
 

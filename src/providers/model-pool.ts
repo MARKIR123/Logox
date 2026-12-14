@@ -48,29 +48,18 @@ export class ModelPool {
     this.models = this.models.filter(item => item.provider !== provider);
   }
 
-  /**
-   * What the pool hands out: only models of providers the attached registry lists (`names()`). This is a read-side filter over the loaded
-   * cache (primary and legacy file alike), so a registry that has not synced its store yet hides nothing permanently; stale entries
-   * leave the file when `syncProvider()` or `refresh()` next saves it.
-   */
-  /**
-   * Refreshes one cached entry's window/maxOutput from the attached registry so stale caches (or legacy fabricated
-   * 128000/16384 fallbacks for unknown models) never override config or the built-in model table.
-   */
+  /** Current registry capacity takes precedence over cached measurements. */
   private hydrate(item: DiscoveredModel): DiscoveredModel {
     if (!this.registry) return item;
     try {
       const cap = this.registry.capacity(item.provider, item.id);
       return {...item, window: cap.window, ...(cap.maxOutput ? {maxOutput: cap.maxOutput} : {})};
     } catch {
-      if (item.window === 128_000 && item.maxOutput === 16_384) {
-        const {window: _w, maxOutput: _m, ...rest} = item;
-        return rest;
-      }
       return item;
     }
   }
 
+  /** Hide unlisted providers without rewriting the cache while the registry syncs. */
   private visible(): DiscoveredModel[] {
     if (!this.registry) return this.models;
     const listed = new Set(this.registry.names());
@@ -83,18 +72,8 @@ export class ModelPool {
   }
 
   loadCacheSync(): DiscoveredModel[] {
-    // 1. Try primary models-store.json
     try {
       const content = readFileSync(this.cachePath, 'utf8');
-      const parsed = cacheSchema.parse(JSON.parse(content.replace(/^﻿/, '')));
-      this.models = parsed.models;
-      return this.models;
-    } catch {}
-
-    // 2. Try legacy models-cache.json
-    try {
-      const legacyPath = join(dirname(this.cachePath), 'models-cache.json');
-      const content = readFileSync(legacyPath, 'utf8');
       const parsed = cacheSchema.parse(JSON.parse(content.replace(/^﻿/, '')));
       this.models = parsed.models;
       return this.models;

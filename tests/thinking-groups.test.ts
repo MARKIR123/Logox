@@ -166,10 +166,11 @@ test('工具运行中呈现角色流光动效，完成恢复浅灰，异常红�
   }
 });
 
-test('旧记录逐请求展示而不猜阶段；展开工具选区跨追加和缩放保留', () => {
+test('展开工具的中英文选区跨追加和缩放保留', () => {
   const store = new RuntimeStore();
   const one = store.message('s', 'logox', 'assistant', '第一段思考', {kind: 'thinking'});
-  const tool = store.message('s', 'logox', 'notice', 'read\n可复制的工具结果 abcdefghijklmnopqrstuvwxyz', {kind: 'tool'});
+  const tool = store.message('s', 'logox', 'notice', 'Inspect\n可复制的工具结果 abcdefghijklmnopqrstuvwxyz', {kind: 'tool',
+    step: {title: 'Inspect', state: 'completed', elapsedMs: 0, call: {id: 'inspect', name: 'Inspect', arguments: '{}'}}});
   store.message('s', 'logox', 'assistant', '第二段思考', {kind: 'thinking'});
   store.message('s', 'logox', 'assistant', '正文');
   store.message('s', 'logox', 'assistant', '后续思考', {kind: 'thinking'});
@@ -181,5 +182,5 @@ test('旧记录逐请求展示而不猜阶段；展开工具选区跨追加和�
   store.message('s', 'logox', 'assistant', '追加');
   const narrow = buildStageRows(store.getSnapshot(), 's', 'logox', 25, {[one]: true, [tool]: true}, null);
   assert.equal(extractSelection(narrow, selectionRange(narrow, selected)), text);
-  assert.ok(original.messages.every(message => !message.step), '不回写旧记录');
+  assert.equal(text, '可复制的工具结果 abcd');
 });

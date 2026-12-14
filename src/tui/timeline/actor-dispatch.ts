@@ -61,10 +61,5 @@ export function dispatchTitle(activity: Activity, instruction: string | undefine
     const line = text?.trim().split('\n', 1)[0]?.trim();
     return line && line !== name && !line.startsWith(name + ' · ') && line !== role?.title ? line : undefined;
   };
-  const title = usable(activity.taskTitle);
-  if (title) return title;
-  // Older records can carry the dispatch title only in the activity or summary.
-  const legacy = usable(activity.summary?.title) ?? usable(activity.title);
-  if (!activity.inputKind && !activity.resumeTaskId && legacy) return legacy;
-  return usable(instruction) ?? legacy ?? 'Task';
+  return usable(activity.taskTitle) ?? usable(activity.summary?.title) ?? usable(activity.title) ?? usable(instruction) ?? 'Task';
 }

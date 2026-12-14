@@ -6,7 +6,7 @@ import {ProviderError} from '../providers/http.js';
 import {roleCacheRetention} from '../providers/cache.js';
 import {omitImages} from '../providers/vision-fallback.js';
 import {createRuntimeContextMessage, isTransientContext, recallNotice, withoutAnsweredTransient, type RuntimeContextMessage} from '../runtime/context-updates.js';
-import {omitInternalToolPairs, withoutSynopses} from '../context/round-memory.js';
+import {withoutMemoryOnlyText, withoutSynopses} from '../context/round-memory.js';
 import {askOwedWhileWorking, SYNOPSIS_FOLLOW_UP} from '../prompts/runtime/recovery.js';
 import {restoreBrokenReadStubs} from './read-reuse.js';
 import type {AgentAssembly, AgentRequestBase} from './agent.js';
@@ -117,8 +117,8 @@ export async function prepareRequest(run: AgentRun, buildInstruction: (assembly:
     throw new ProviderError('Task model and context budget identity mismatch; wire ContextManager.model to TaskModels.model');
   }
   const initialProjection = prepared?.request ?? {...base, messages};
-  // Hiding legacy `_FinishRound` pairs, synopses, answered reminders, answered never-executed turns and old finalizer notes saves tokens, but on an append-only protocol it is a history edit.
-  const projected = {...initialProjection, messages: [...normalizeMessages(appendOnly ? initialProjection.messages : withoutSynopses(omitInternalToolPairs(withoutAnsweredUnexecuted(withoutAnsweredTransient(initialProjection.messages)))))
+  // Hiding synopses, answered reminders, answered never-executed turns and old finalizer notes saves tokens, but on an append-only protocol it is a history edit.
+  const projected = {...initialProjection, messages: [...normalizeMessages(appendOnly ? initialProjection.messages : withoutSynopses(withoutMemoryOnlyText(withoutAnsweredUnexecuted(withoutAnsweredTransient(initialProjection.messages)))))
     .filter(message => appendOnly || message.role !== 'context' || message.kind !== 'finalizer' || state.closing && message.data?.activityId === context.activityId)
     // Sessions saved before snapshots stopped being stored still hold old copies; removing them is itself a history edit where that matters.
     .filter(message => appendOnly || message.role !== 'context' || message.data?.slot !== 'director-facts')]};

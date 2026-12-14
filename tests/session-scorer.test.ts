@@ -13,7 +13,7 @@ interface Score {
   efficiency: Record<string, {turns: number; contextMean: number | null; contextMax: number; reasoning: number; replayed: number; replayShare: number | null;
     modelWaitMs: number; toolMs: number; browserCalls: number; streaks: number; longestStreak: number; cycles: number; cycleTurnsMedian: number | null}>;
   toolCalls: Record<string, {turns: number; toolTurns: number; calls: number; mean: number | null; meanToolTurn: number | null; single: number; multi: number; multiShare: number | null; max: number; histogram: Record<string, number>}>;
-  roundClosing: Record<string, {rounds: number; inline: number; followUp: number; missing: number; legacy: number}>;
+  roundClosing: Record<string, {rounds: number; inline: number; followUp: number; missing: number}>;
   roundSummaries: Record<string, {rounds: number; model: number; runtime: number; failed: number; interrupted: number; reply: number; modelShare: number | null}>;
   failures: {failedTasks: number; emptyReplyFailures: number; modelErrorEvents: number};
   writes: {refusals: number; savedRecorded: number};
@@ -75,7 +75,7 @@ async function writeSession(dir: string, withUsage = false): Promise<void> {
     {...assistant('techne', 'tech', SYNOPSIS), message: {role: 'assistant', text: SYNOPSIS, memoryOnly: true}},
   ];
   const kalon = [assistant('kalon', 'kal', 'Drawing.\n\n' + SYNOPSIS, [], 'Draw the scene')];
-  const wake1 = [assistant('logox', 'wake1', REPORT), assistant('logox', 'wake1', '', [call('_FinishRound', {title: 'final'})])];
+  const wake1 = [assistant('logox', 'wake1', REPORT), assistant('logox', 'wake1', '', [call('Read', {file_path: 'summary.md'})])];
   const wake2 = [assistant('logox', 'wake2', REPORT)];
   await writeFile(join(dir, 'director.jsonl'), jsonl(priced([...director, ...wake1, ...wake2])));
   await writeFile(join(dir, 'subagents', 'techne.jsonl'), jsonl(priced(techne)));
@@ -85,7 +85,7 @@ async function writeSession(dir: string, withUsage = false): Promise<void> {
   const task = (activityId: string, ownerId: string, extra: Record<string, unknown>) => ({activityId, ownerId, prompt: 'p', source: 'x', status: 'completed', time: 1, rootActivityId: ROOT, ...extra});
   await writeFile(join(dir, 'tasks.json'), JSON.stringify([
     {...task(ROOT, 'logox', {inputKind: 'human', prompt: 'Build a page'})},
-    task('tech', 'techne', {parentActivityId: ROOT, inputKind: 'director', progress: {label: 'Build', stageHistory: ['Build the page', 'Polish']}}),
+    task('tech', 'techne', {parentActivityId: ROOT, inputKind: 'director', progress: {label: 'Build'}}),
     task('kal', 'kalon', {parentActivityId: ROOT, inputKind: 'director', status: 'failed', error: 'Model returned only thinking or an empty reply and delivered nothing for the current step'}),
     task('wake1', 'logox', {parentActivityId: 'tech', inputKind: 'actor', coordinationWake: true}),
     task('wake2', 'logox', {parentActivityId: 'kal', inputKind: 'actor', coordinationWake: true}),
@@ -99,7 +99,7 @@ async function writeSession(dir: string, withUsage = false): Promise<void> {
 test('scoreSession computes the workflow metrics of a synthetic session', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
   try {
-    const dir = join(root, 'project', '.logox', 'state', 'sessions', SESSION);
+    const dir = join(root, 'projects', 'project', 'state', 'sessions', SESSION);
     await writeSession(dir);
     const score = scorer.scoreSession(dir);
     assert.equal(score.session.label, 'project');
@@ -112,10 +112,10 @@ test('scoreSession computes the workflow metrics of a synthetic session', async 
     assert.deepEqual(score.toolCalls['kalon'], {turns: 1, toolTurns: 0, calls: 0, mean: 0, meanToolTurn: null, single: 0, multi: 0, multiShare: null, max: 0, histogram: {'0': 1}});
     assert.deepEqual(score.toolCalls['total'], {turns: 12, toolTurns: 6, calls: 9, mean: 9 / 12, meanToolTurn: 1.5, single: 5, multi: 1, multiShare: 1 / 6, max: 4, histogram: {'0': 6, '1': 5, '4': 1}});
     assert.equal(score.stages['techne']?.withStage, 1);
-    assert.equal(score.stages['techne']?.distinct, 2, 'stage history from tasks.json joins the ledger stage');
-    assert.deepEqual(score.roundClosing['techne'], {rounds: 1, inline: 0, followUp: 1, missing: 0, legacy: 0});
-    assert.deepEqual(score.roundClosing['kalon'], {rounds: 1, inline: 1, followUp: 0, missing: 0, legacy: 0});
-    assert.deepEqual(score.roundClosing['logox'], {rounds: 3, inline: 0, followUp: 0, missing: 2, legacy: 1}, 'wake1 closed through the retired _FinishRound');
+    assert.equal(score.stages['techne']?.distinct, 1);
+    assert.deepEqual(score.roundClosing['techne'], {rounds: 1, inline: 0, followUp: 1, missing: 0});
+    assert.deepEqual(score.roundClosing['kalon'], {rounds: 1, inline: 1, followUp: 0, missing: 0});
+    assert.deepEqual(score.roundClosing['logox'], {rounds: 3, inline: 0, followUp: 0, missing: 3});
     assert.deepEqual(score.roundSummaries['logox'], {rounds: 3, model: 1, runtime: 1, failed: 0, interrupted: 0, reply: 1, modelShare: 1 / 3});
     assert.deepEqual(score.roundSummaries['techne'], {rounds: 3, model: 1, runtime: 0, failed: 1, interrupted: 1, reply: 0, modelShare: 1 / 3});
     assert.deepEqual(score.roundSummaries['total'], {rounds: 6, model: 2, runtime: 1, failed: 1, interrupted: 1, reply: 1, modelShare: 1 / 3});
@@ -136,15 +136,15 @@ test('scoreSession computes the workflow metrics of a synthetic session', async 
   }
 });
 
-test('resolveSession picks the newest session of a .logox directory and renderTable compares sessions', async () => {
+test('resolveSession picks the newest session of a project data directory and renderTable compares sessions', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
   try {
-    const sessions = join(root, 'proj', '.logox', 'state', 'sessions');
+    const sessions = join(root, 'projects', 'proj', 'state', 'sessions');
     await writeSession(join(sessions, 'old'));
     await writeSession(join(sessions, 'new'));
     const past = new Date(Date.now() - 3_600_000);
     for (const file of ['director.jsonl', 'tasks.json']) await utimes(join(sessions, 'old', file), past, past);
-    const found = scorer.resolveSession(join(root, 'proj', '.logox'));
+    const found = scorer.resolveSession(join(root, 'projects', 'proj'));
     assert.ok(found.dir.endsWith('new'));
     assert.deepEqual(found.others.map(item => item.id), ['old']);
     assert.ok(scorer.resolveSession(join(sessions, 'old')).dir.endsWith('old'));
@@ -167,7 +167,7 @@ test('resolveSession picks the newest session of a .logox directory and renderTa
 test('Cost reports tokens and cost per actor, per root task and in total when ledgers carry usage', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
   try {
-    const dir = join(root, 'proj', '.logox', 'state', 'sessions', SESSION);
+    const dir = join(root, 'projects', 'proj', 'state', 'sessions', SESSION);
     await writeSession(dir, true);
     const score = scorer.scoreSession(dir);
     assert.deepEqual(score.usage.total, {turns: 12, input: 1200, output: 120, cacheRead: 480, cacheWrite: 0, cost: 6, costTurns: 12});
@@ -187,7 +187,7 @@ test('Cost reports tokens and cost per actor, per root task and in total when le
 test('Efficiency: context size, replayed reasoning (reset when the context shrinks), model wait vs tool time, single-browser streaks and edit-to-check cycles', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
   try {
-    const dir = join(root, 'proj', '.logox', 'state', 'sessions', SESSION);
+    const dir = join(root, 'projects', 'proj', 'state', 'sessions', SESSION);
     await mkdir(join(dir, 'subagents'), {recursive: true});
     clock = 1_000_000;
     const browser = (tool: string) => call('mcp', {server: 'playwright', action: 'call', tool});
@@ -222,24 +222,24 @@ test('a project directory resolves to its data folder under the home; the data f
     await writeSession(join(data, 'state', 'sessions', 'b'), true);
     assert.deepEqual([scorer.resolveSession(project, home).dir, ...scorer.resolveSession(project, home).others.map(item => item.id)].map(item => item.split(/[\\/]/).at(-1)).sort(), ['a', 'b']);
     assert.equal(scorer.resolveSession(data).dir.startsWith(join(data, 'state', 'sessions')), true, 'the data folder given directly');
-    assert.equal(scorer.resolveSession(join(project, '.logox'), home).dir.startsWith(join(data, 'state', 'sessions')), true, 'a .logox folder maps to its project');
+    assert.throws(() => scorer.resolveSession(join(project, '.logox'), home), /No LOGOX session/);
     assert.equal(scorer.scoreSession(join(data, 'state', 'sessions', 'a')).session.label, projectKey(project), 'the label is the folder key');
     assert.equal(scorer.projectUsage(project, home)?.sessions.length, 2);
     await writeSession(join(root, 'old', '.logox', 'state', 'sessions', 'x'));
-    assert.ok(scorer.resolveSession(join(root, 'old'), home).dir.endsWith('x'), 'older layout');
+    assert.throws(() => scorer.resolveSession(join(root, 'old'), home), /No LOGOX session/);
   } finally {
     await rm(root, {recursive: true, force: true});
   }
 });
 
-test('projectUsage sums every session of a .logox directory and keeps n/a sessions out of the total', async () => {
+test('projectUsage sums every session of a project data directory and keeps n/a sessions out of the total', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
   try {
-    const sessions = join(root, 'proj', '.logox', 'state', 'sessions');
+    const sessions = join(root, 'projects', 'proj', 'state', 'sessions');
     await writeSession(join(sessions, 'a'), true);
     await writeSession(join(sessions, 'b'), true);
     await writeSession(join(sessions, 'legacy'));
-    const project = scorer.projectUsage(join(root, 'proj', '.logox'));
+    const project = scorer.projectUsage(join(root, 'projects', 'proj'));
     assert.ok(project);
     assert.deepEqual(project.sessions.map(item => item.id), ['a', 'b', 'legacy']);
     assert.equal(project.recorded, 2);
@@ -249,7 +249,7 @@ test('projectUsage sums every session of a .logox directory and keeps n/a sessio
     assert.equal(scorer.projectUsage(join(sessions, 'a')), null, 'a session directory is not a project');
     const logged: string[] = [], log = console.log;
     console.log = (text: string) => {logged.push(text);};
-    try {scorer.main([join(root, 'proj', '.logox')]);} finally {console.log = log;}
+    try {scorer.main([join(root, 'projects', 'proj')]);} finally {console.log = log;}
     const printed = logged.join(String.fromCharCode(10));
     assert.ok(printed.includes("[Project total] 3 sessions, 2 with usage data"));
     assert.match(printed, /legacy +n[/]a/);
@@ -262,7 +262,7 @@ test('projectUsage sums every session of a .logox directory and keeps n/a sessio
 test('the partial-cost note names the unpriced model ids with their turn counts', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
   try {
-    const dir = join(root, 'proj', '.logox', 'state', 'sessions', SESSION);
+    const dir = join(root, 'projects', 'proj', 'state', 'sessions', SESSION);
     await writeSession(dir, true);
     const bare = (model: string) => ({input: 10, output: 1, cacheRead: 0, cacheWrite: 0, provider: 'antigravity', model});
     await writeFile(join(dir, 'usage.jsonl'), jsonl([
@@ -280,7 +280,7 @@ test('the partial-cost note names the unpriced model ids with their turn counts'
 test('Automa worker turns and summary calls count toward actor, root and project totals with their own rows', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
   try {
-    const dir = join(root, 'proj', '.logox', 'state', 'sessions', SESSION);
+    const dir = join(root, 'projects', 'proj', 'state', 'sessions', SESSION);
     await writeSession(dir, true);
     const usage = (input: number, output: number, cost: number) => ({input, output, cacheRead: 0, cacheWrite: 0, provider: 'p', model: 'm', cost, currency: 'USD'});
     await appendFile(join(dir, 'subagents', 'automa.jsonl'), jsonl([{time: tick(), parentActivityId: ROOT, principal: 'logox', event: 'message', usage: usage(60, 6, 0.25)}]));
@@ -295,7 +295,7 @@ test('Automa worker turns and summary calls count toward actor, root and project
     assert.match(table, /logox automa in [/] out [/] cache +60 [/] 6 [/] 0[+]0/);
     assert.match(table, /techne compaction cost +0[.]1000 USD/);
     assert.match(table, /logox automa cost +0[.]2500 USD/);
-    assert.equal(scorer.projectUsage(join(root, 'proj', '.logox'))?.total.input, 1310);
+    assert.equal(scorer.projectUsage(join(root, 'projects', 'proj'))?.total.input, 1310);
   } finally {
     await rm(root, {recursive: true, force: true});
   }
@@ -304,7 +304,7 @@ test('Automa worker turns and summary calls count toward actor, root and project
 test('the Cache section reports pure-append share and miss classes from request fingerprints, and n/a without them', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
   try {
-    const dir = join(root, 'proj', '.logox', 'state', 'sessions', SESSION);
+    const dir = join(root, 'projects', 'proj', 'state', 'sessions', SESSION);
     await writeSession(dir);
     const without = scorer.scoreSession(dir);
     assert.equal(without.cache.recorded, false);
@@ -329,7 +329,7 @@ test('the Cache section reports pure-append share and miss classes from request 
 test('cache keep-alive calls get their own row per actor', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-scorer-'));
   try {
-    const dir = join(root, 'proj', '.logox', 'state', 'sessions', SESSION);
+    const dir = join(root, 'projects', 'proj', 'state', 'sessions', SESSION);
     await writeSession(dir, true);
     const usage = {input: 90, output: 1, cacheRead: 90, cacheWrite: 0, provider: 'p', model: 'm', cost: 0.02, currency: 'USD'};
     await writeFile(join(dir, 'usage.jsonl'), jsonl([{version: 1, time: tick(), ownerId: 'logox', category: 'keepalive', usage}]));

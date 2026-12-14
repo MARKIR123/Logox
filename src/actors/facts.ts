@@ -1,7 +1,7 @@
 import {isFinished, isOpen, isRunnable, isUnfinished, isWorking} from '../runtime/activity-status.js';
 import type {AskBoard} from '../runtime/asks.js';
 import {isDirector} from '../runtime/director-id.js';
-import {currentTaskProgress, type Activity, type RuntimeSnapshot} from '../runtime/contracts.js';
+import {type Activity, type RuntimeSnapshot} from '../runtime/contracts.js';
 import type {Delivery} from '../runtime/delivery.js';
 import {ENSEMBLE_RECORD_HEADER, reportProgress, TEAMMATES_FOOTER, TEAMMATES_HEADER} from '../prompts/runtime/director.js';
 

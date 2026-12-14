@@ -13,7 +13,7 @@ import {supersededReads} from './supersession.js';
 import {clampText, summarizeRound, memoryFocusInstruction, HISTORY_MEMO_INSTRUCTION, type ContextState, type FoldEvent, type ModelCapacity, type PendingFold, type RoundRecord} from './contracts.js';
 import {PROGRESS_FORK_INSTRUCTION, restoredFilesText, supersededReadText} from '../prompts/compaction.js';
 import {RESTORE_LOW_FRACTION, RESTORE_TOTAL_TOKENS, restoreCandidates, snapshotFiles, type RestoredRead} from './file-restore.js';
-import {ROUND_MARKERS, formatRoundIndex, omitInternalToolPairs, isLegacyFinishRound} from './round-memory.js';
+import {ROUND_MARKERS, formatRoundIndex, withoutMemoryOnlyText} from './round-memory.js';
 import {canonicalToolName} from '../tools/types.js';
 import {retainDiscoveryPairs, extractDiscoveredToolNames} from '../tools/discovery.js';
 import {contextSnapshot, retainRuntimeContext} from './continuity.js';
@@ -115,9 +115,9 @@ function toolPairs(entries: readonly HistoryEntry[]): Pair[] {
   entries.forEach((entry, index) => {
     const value = message(entry);
     if (value.role === 'assistant' && !value.contextExcluded && !value.toolsExcluded) for (const call of value.toolCalls ?? []) {
-      if (!isLegacyFinishRound(call.name)) pending.set(call.id, {callIndex: index, call});
+      pending.set(call.id, {callIndex: index, call});
     }
-    if (value.role === 'tool' && !isLegacyFinishRound(value.name)) {
+    if (value.role === 'tool') {
       const pair = pending.get(value.callId);
       if (pair) {pairs.push({...pair, resultIndex: index}); pending.delete(value.callId);}
     }
@@ -433,8 +433,8 @@ export class ContextManager {
         const activityOrdinal = activityIds.indexOf(entries[round.start]?.activityId ?? '') + 1;
         output.push({role: 'assistant', text: formatRoundIndex({
           ordinal: round.record?.ordinal ?? (activityOrdinal || rounds.indexOf(round) + 1),
-          title: memory && memory.source !== 'legacy' ? memory.title : summary.title,
-          summary: memory && memory.source !== 'legacy' ? memory.summary : [round.record?.status === 'completed' ? '' : ROUND_MARKERS[round.record?.status ?? 'failed'], 'Legacy record; inspect evidence before relying on its claims.', summary.report].filter(Boolean).join(' '),
+          title: memory ? memory.title : summary.title,
+          summary: memory ? memory.summary : [round.record?.status === 'completed' ? '' : ROUND_MARKERS[round.record?.status ?? 'failed'], summary.report].filter(Boolean).join(' '),
           start: lines.start, end: lines.end,
         })});
         retain(round.start, round.end, true);
@@ -442,13 +442,13 @@ export class ContextManager {
       }
       if (candidate.restored?.length && restoreAt !== undefined && end >= entries.length) output.splice(restoreAt, 0, {role: 'assistant', text: restoredFilesText(candidate.restored)});
       // Reasoning and signatures belong to the provider protocol; fold whole rounds without stripping required fields.
-      return normalizeMessages(omitInternalToolPairs(output));
+      return normalizeMessages(withoutMemoryOnlyText(output));
     };
     const requestFor = (candidate: ContextState): ModelRequest => {
       const ledger = journal.path(identity.sessionId, identity.ownerId);
       const coordinates = (candidate.folded.length || candidate.memo)
         ? [createRuntimeContextMessage('ledger', `Round ledger (${identity.ownerId}): ${ledger}`)] : [];
-      return {...base, messages: [...projected(candidate), ...omitInternalToolPairs(anchors), ...coordinates]};
+      return {...base, messages: [...projected(candidate), ...withoutMemoryOnlyText(anchors), ...coordinates]};
     };
     return {model, journal, policy, marks, entries, rounds, pairs, sourceMessages, closed, protectedPairs, projected, requestFor, state, empty, base};
   }

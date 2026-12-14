@@ -1,7 +1,7 @@
 # Module: Test Suite (`tests/`)
 
 ## 1. Scope
-- **Owns**: All `tests/*.test.ts(x)` files, the shared helpers `runtime-fixture.ts`, `wait-for.ts`, `tool-fixture.ts`, `terminal-screen.ts`, `compression-fixture.ts`, `delegation-fixture.ts` (an ensemble with `ActorServices` over a temp directory, used by the `task-stop-reason`, `task-resume-identity` tests), and `fixtures/` (MCP server, permission worker, shipped-skill snapshot).
+- **Owns**: All `tests/*.test.ts(x)` files, the shared helpers `runtime-fixture.ts`, `wait-for.ts`, `tool-fixture.ts`, `terminal-screen.ts`, `delegation-fixture.ts` (an ensemble with `ActorServices` over a temp directory, used by the `task-stop-reason`, `task-resume-identity` tests), and `fixtures/` (MCP server, permission worker, shipped-skill snapshot).
 - **Design principles**: every test and engineering-practice change follows [docs/DESIGN-PRINCIPLES.md](../docs/DESIGN-PRINCIPLES.md#工程实践).
 - **Does not own**: Production code under test; each subsystem signpost links back here for its group. Live provider, OAuth, real-terminal and headed-browser checks are manual (see section 6).
 - Tests compile with `tsc` to `dist/tests/`; run the compiled JavaScript there. The build is a prerequisite, not part of the fast run.
@@ -31,7 +31,7 @@ The tools group also runs `node --test dist/tests/script-tool.test.js dist/tests
 
 Request fingerprints and the cache report (`src/providers/fingerprint.ts`, `scripts/cache-report.mjs`) belong to the providers group: `provider-fingerprint.test.ts` (builder, labels, integration with the off switch) and `provider-cache-report.test.ts` (miss classification from synthetic files built by `fingerprint-fixture.ts`); the scorer's `[Cache]` section is covered in `session-scorer.test.ts`.
 
-Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files (`runtime-fixture.ts`, `terminal-screen.ts`, `compression-fixture.ts`, `fingerprint-fixture.ts`) are not tests and match no `*.test.js` glob.
+Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files (`runtime-fixture.ts`, `terminal-screen.ts`, `fingerprint-fixture.ts`) are not tests and match no `*.test.js` glob.
 
 ## 3. Common Changes
 - Run `node scripts/perf/bench-session-browser.mjs` after building to compare first and repeated catalog reads with complete ledger diagnosis in an isolated project.

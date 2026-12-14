@@ -26,7 +26,6 @@
 import {isDirector} from './director-id.js';
 import type {RuntimeSnapshot} from './contracts.js';
 import {AUTOMA_OWNER, PLAN_USER, type DerivedNode, type NodeStatus} from './plan.js';
-import {normalizeStopReason} from './stop-reason.js';
 import type {TaskGraph} from './task-graph.js';
 import type {TeamEvent} from './team-events.js';
 import {stageAt, type StageActor, type StageCard, type StageSnapshot} from './team-stage.js';
@@ -36,7 +35,7 @@ export function directorCloses(snapshot: RuntimeSnapshot, sessionId: string): nu
   const times: number[] = [];
   for (const activity of snapshot.activities) {
     if (activity.sessionId !== sessionId || !isDirector(activity.ownerId) || activity.kind !== 'director' || activity.status !== 'completed' || activity.finishedAt === undefined) continue;
-    const stop = normalizeStopReason(activity.stopReason);
+    const stop = activity.stopReason;
     if (stop === undefined || stop === 'completed') times.push(activity.finishedAt);
   }
   return times.sort((a, b) => a - b);

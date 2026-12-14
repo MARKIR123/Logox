@@ -87,18 +87,15 @@ test('a record owns its endpoint, template-based or not; the template supplies o
   } finally {await f.done();}
 });
 
-test('the removed openai-compatible template is a silent alias of openai in config', async () => {
+test('the removed openai-compatible template requires an explicit provider definition', async () => {
   const f = await fixture();
   try {
     assert.ok(!templateNames().includes('openai-compatible'));
-    const legacy = await loadConfig(f.root, {provider: {name: 'openai-compatible', model: 'gpt-5.5'}, models: {'openai-compatible/gpt-5.5': {context_window: 123456}}}, {}, f.root, f.root);
-    assert.equal(legacy.provider.name, 'openai');
-    assert.equal(legacy.models['openai/gpt-5.5']?.context_window, 123456);
-    assert.equal(modelSettings(legacy, {}).baseUrl, presets.openai!.base_url);
+    const unknown = await loadConfig(f.root, {provider: {name: 'openai-compatible', model: 'gpt-5.5'}}, {}, f.root, f.root);
+    assert.throws(() => modelSettings(unknown, {}), /Unknown provider/);
     const custom = await loadConfig(f.root, {provider: {name: 'openai-compatible', model: 'x', base_url: 'https://own.invalid/v1'}}, {}, f.root, f.root);
     assert.equal(custom.provider.name, 'openai-compatible', 'a provider with its own address is not an alias');
     assert.equal((await loadConfig(f.root, {}, {}, f.root, f.root)).provider.name, 'openai', 'the fresh-install default is openai');
-    assert.equal(modelSettings({...legacy, provider: {...legacy.provider, name: 'openai-compatible'}}, {}).baseUrl, presets.openai!.base_url, 'a stale binding still resolves');
   } finally {await f.done();}
 });
 
@@ -225,9 +222,9 @@ test('a listed provider that is offline keeps its cached models through refresh,
   } finally {await f.done();}
 });
 
-test('the legacy models-cache.json gets the same read-side filter', async () => {
+test('model discovery ignores a sibling models-cache.json', async () => {
   const f = await poolFixture({file: 'models-cache.json'});
   try {
-    assert.deepEqual(f.pool.snapshot().map(item => item.provider), ['deepseek']);
+    assert.deepEqual(f.pool.snapshot(), []);
   } finally {await f.done();}
 });

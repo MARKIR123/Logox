@@ -6,7 +6,7 @@ import {z} from 'zod';
 import type {AutomaEnvironment} from './worker-host.js';
 import type {AutomaSwarm, AutomaJobState} from '../../../runtime/contracts.js';
 import {definitionChangeNote, definitionChanges, definitionFingerprint} from '../../../runtime/definition-fingerprint.js';
-import {stopReasonFor, type StopReasonCode} from '../../../runtime/stop-reason.js';
+import {stopReasonFor, type StopCause, type StopReasonCode} from '../../../runtime/stop-reason.js';
 import type {ModelMessage, ModelTurn, ToolCall, ToolDefinition, TurnUsage} from '../../../runtime/messages.js';
 import {ensureActorScratchpadDir, getActorScratchpadDir} from '../../../kernel/scratchpad.js';
 import {promptCacheKey} from '../../../kernel/request.js';
@@ -307,7 +307,7 @@ export interface DispatchOptions {
   /** Hash of the worker contract and project rules as they are now (the style flavour and the shared context are not part of it); stored on new workers and compared when a worker is continued. */
   readonly promptHash?: string | undefined;
   /** Why the dispatcher is being stopped, once it is (the runtime's cause word); a job that ends cancelled reports it as its stop reason. */
-  stopCause?(): string | undefined;
+  stopCause?(): StopCause | undefined;
   /** Read-only calls of one worker turn that run side by side (`permissions.readonly_concurrency`). */
   readonly readonlyConcurrency?: number;
   /** True for a call that only observes (`catalog.ts:isReadOnlyTool`); supplied by `Tools`, which may import the catalog. */

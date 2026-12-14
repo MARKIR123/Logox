@@ -50,8 +50,6 @@ export const catalogSchema = z.object({
   aliases: z.record(z.string().min(1), z.string().min(1)).default({}),
   subscription: z.boolean().optional(),
 }).strict();
-/** Context keys of earlier versions. Config files and actor profiles that still carry them load unchanged: the keys are accepted and ignored. */
-export const RETIRED_CONTEXT_KEYS = ['keep_index_lines', 'task_end_floor_ratio', 'compact_accept_ratio', 'round_memory'] as const;
 export const contextPolicySchema = z.object({
   keep_recent_rounds: z.number().int().nonnegative().default(2),
   keep_recent_tools: z.number().int().nonnegative().default(2),
@@ -67,14 +65,13 @@ export const contextPolicySchema = z.object({
 }).refine(policy => !policy.max_budget_tokens || !policy.target_budget_tokens || policy.target_budget_tokens < policy.max_budget_tokens,
   'target_budget_tokens must be less than max_budget_tokens');
 export type ContextPolicy = z.infer<typeof contextPolicySchema>;
-const legacyThemeDefaults = {user: defaultPalette.user, accent: defaultPalette.accent};
-/** `[theme]` keeps `user` and `accent`. The retired `dream_collapsed` / `dream_expanded` (the old light dream card) are accepted and dropped on load like any unknown key; they are never read or written. */
+const themeDefaults = {user: defaultPalette.user, accent: defaultPalette.accent};
 export const themeSchema = z.object({
-  user: hexColorSchema.default(legacyThemeDefaults.user),
-  accent: hexColorSchema.default(legacyThemeDefaults.accent),
-}).default(legacyThemeDefaults);
+  user: hexColorSchema.default(themeDefaults.user),
+  accent: hexColorSchema.default(themeDefaults.accent),
+}).default(themeDefaults);
 export type ThemeConfig = z.infer<typeof themeSchema>;
-/** `[automa]`: how wide one dispatch may be and how many workers run at once. `max_parallel` is the older key, still the default concurrency of a dispatch. */
+/** `[automa]`: how wide one dispatch may be and how many workers run at once. `max_parallel` is the default concurrency of a dispatch. */
 export const automaConfigSchema = z.object({
   context_signal: z.enum(['off', 'shadow', 'on']).default('shadow'),
   /** Jobs of one dispatch that run at once when the call and the style set no `parallel`. */
@@ -121,8 +118,7 @@ const schema = z.object({
   automa: automaConfigSchema.prefault({}),
   /**
    * Anamnesis, the memory keeper: `recap` writes a note for the returning user, `dream` keeps memory and learned skills. Both run only as a harvest of an actor's
-   * prompt cache just before it expires; the switches gate the parts of that harvest. `recap_idle_minutes` and `dream_idle_minutes` of earlier versions
-   * (the retired idle clocks) are accepted and ignored.
+   * prompt cache just before it expires; the switches gate the parts of that harvest.
    */
   anamnesis: z.object({
     recap: z.boolean().default(true),
@@ -212,12 +208,6 @@ export const presets: Record<string, {kind: ModelSettings['kind']; base_url: str
   antigravity: {kind: 'openai_compat', base_url: 'http://127.0.0.1:8045/v1', model_kinds: {'claude-*': 'anthropic'}, description: 'Local Antigravity proxy on port 8045', listed: false},
   anthropic: {kind: 'anthropic', base_url: 'https://api.anthropic.com/v1', api_key_env: 'ANTHROPIC_API_KEY', description: 'Anthropic Claude API'},
 };
-/**
- * Names that older configs and saved selections may still use for a template. They are never listed; they resolve to the template's endpoint values
- * (`openai-compatible` was a duplicate of `openai`). A provider the user defined under such a name (with its own `base_url` or a `[providers.<name>]` entry) is not an alias.
- */
-export const legacyTemplateNames: Record<string, string> = {'openai-compatible': 'openai'};
-function templateName(name: string, defined: boolean): string {return !defined && Object.hasOwn(legacyTemplateNames, name) ? legacyTemplateNames[name]! : name;}
 /** Every listed template name, whether or not the user set it up. Entries with `listed: false` are known endpoints only (see `presets`). */
 export function templateNames(): string[] {return Object.entries(presets).filter(([, template]) => template.listed !== false).map(([name]) => name);}
 /** Template-declared catalog namespace: `openai-auth` shares the `openai` capacity table and reasoning protocol. */
@@ -248,9 +238,7 @@ export const kernelPreferenceSchema = z.strictObject({
   version: z.literal(1), cliff_compaction: z.boolean().optional(), cache_keepalive: z.boolean().optional(),
   shell_auto_background_seconds: z.number().nonnegative().max(3600).optional(),
   check_after_minutes: z.number().nonnegative().max(24 * 60).optional(), script: z.boolean().optional(),
-  // Discard the retired preference without weakening validation of unrelated keys.
-  away_keepalive_minutes: z.unknown().optional(),
-}).transform(({away_keepalive_minutes: _retired, ...current}) => current);
+});
 export type KernelPreference = z.infer<typeof kernelPreferenceSchema>;
 export async function loadConfig(cwd: string, overrides: Record<string, unknown> = {},
   env: NodeJS.ProcessEnv = process.env, home = homedir(), projectBoundary?: string,
@@ -317,8 +305,6 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
   try {
     const prefPaths = [
       join(projectDataDir(await realpath(cwd).catch(() => cwd), home), 'state', 'model-preferences.json'),
-      // The location before the project data folder existed; read until the startup move has run.
-      join(cwd, '.logox', 'state', 'model-preferences.json'),
       join(home, '.logox', 'model-preferences.json'),
     ];
     let previous: z.infer<typeof preferenceSchema> | undefined;
@@ -365,17 +351,7 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
     cursor[path.at(-1)!] = ['name', 'model', 'base_url', 'api_key_env', 'kind', 'default_model', 'auth_file', 'auth_provider'].includes(path.at(-1)!) ? value : /^(true|false)$/.test(value) ? value === 'true' : /^\d+(\.\d+)?$/.test(value) ? Number(value) : value;
     environment = merge(environment, update);
   }
-  return withLegacyNames(schema.parse(merge(merge(raw, environment), overrides)));
-}
-/** Resolves a legacy template name in the selection (and its declared `[models]` keys) to the template it duplicated; silent, never listed. */
-function withLegacyNames(config: Config): Config {
-  const name = config.provider.name;
-  const alias = templateName(name, Boolean(config.provider.base_url || config.providers[name]));
-  const models = Object.fromEntries(Object.entries(config.models).map(([key, value]) => {
-    const [provider] = key.split('/', 1);
-    return provider !== undefined && Object.hasOwn(legacyTemplateNames, provider) && !config.providers[provider] ? [legacyTemplateNames[provider] + key.slice(provider.length), value] : [key, value];
-  }));
-  return {...config, models: {...models, ...config.models}, provider: alias === name ? config.provider : {...config.provider, name: alias}};
+  return schema.parse(merge(merge(raw, environment), overrides));
 }
 /** Known output capacity from explicit config, non-inferred catalog rows, built-in table and name heuristics (never low-confidence inferred rows). */
 export function resolveKnownMaxOutput(options: {
@@ -420,7 +396,7 @@ export function resolveMaxTokens(options: {
 
 export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.env): ModelSettings {
   const provider = config.provider;
-  const template = templateName(provider.name, Boolean(provider.base_url || config.providers[provider.name]));
+  const template = provider.name;
   const selected = config.providers[provider.name] ?? presets[template];
   if (!selected && !provider.base_url) throw new Error('Unknown provider: ' + provider.name);
   const baseUrl = provider.base_url ?? selected!.base_url;

@@ -6,7 +6,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {modelMessageSchema, turnUsageSchema, type ModelMessage} from '../runtime/messages.js';
-import {taskOriginSchema, stepSchema, taskProgressSchema, type TaskProgressSnapshot} from '../runtime/contracts.js';
+import {taskOriginSchema, stepSchema, activityProgressSchema, type ActivityProgress} from '../runtime/contracts.js';
 import {inputKindSchema, runtimeNoticeSchema} from '../runtime/provenance.js';
 import {deliverySchema, type Delivery} from '../runtime/delivery.js';
 import {systemEventSchema, type SystemEvent} from '../runtime/system-events.js';
@@ -18,14 +18,11 @@ import {runtimeRoundSummary, synopsisRoundMemory, type RoundMemory} from '../con
 import {parseSynopsis} from '../context/synopsis.js';
 import {atomicWrite} from '../tools/snapshots.js';
 
-// Retired step metadata is accepted on read so existing sessions still load.
-const journalStepSchema = stepSchema.extend({thinkingGuard: z.unknown().optional()})
-  .transform(({thinkingGuard: _retired, ...step}) => step);
 const entrySchema = z.strictObject({
   version: z.literal(1), sessionId: z.string(), ownerId: z.string(),
   role: z.enum(['user', 'assistant', 'tool', 'context']), text: z.string(),
   time: z.number().optional(), message: modelMessageSchema.optional(), activityId: z.string().optional(), source: z.string().optional(),
-  inputKind: inputKindSchema.optional(), notice: runtimeNoticeSchema.optional(), step: journalStepSchema.optional(), deliveryIds: z.array(z.string()).optional(),
+  inputKind: inputKindSchema.optional(), notice: runtimeNoticeSchema.optional(), step: stepSchema.optional(), deliveryIds: z.array(z.string()).optional(),
   usage: turnUsageSchema.optional(),
   /** On an activity's first user entry: the activity id that opened the round this activity continues (a Director round that stayed open) or joins (a companion aside absorbed into its last round). Absent when the activity starts its own round. */
   roundId: z.string().optional(),
@@ -45,7 +42,7 @@ const taskSchema = z.strictObject({activityId: z.string(), ownerId: z.string(), 
   status: z.enum(['queued', 'running', 'waiting_input', 'paused', 'completed', 'failed', 'cancelled']), time: z.number(),
   stoppedAt: z.number().optional(),
   ...taskOriginSchema.shape,
-  progress: taskProgressSchema.optional(),
+  progress: activityProgressSchema.optional(),
   handoff: deliverySchema.optional(),
   error: z.string().max(2048).optional()});
 export const collaborationSchema = z.strictObject({
@@ -77,7 +74,7 @@ export interface HistoryStore {
   checkpoint?(sessionId: string, task: TaskCheckpoint): Promise<void>;
   /** Hides every persisted trace of a recalled activity (branch-hides any ledger entries, removes its checkpoint and system events). */
   excludeActivity?(sessionId: string, ownerId: string, activityId: string): Promise<void>;
-  progress?(sessionId: string, ownerId: string, activityId: string): Promise<TaskProgressSnapshot | undefined>;
+  progress?(sessionId: string, ownerId: string, activityId: string): Promise<ActivityProgress | undefined>;
   activeTasks?(sessionId: string): Promise<TaskCheckpoint[]>;
   loadDeliveries?(sessionId: string): Promise<readonly Delivery[]>;
   saveDeliveries?(sessionId: string, deliveries: readonly Delivery[]): Promise<void>;
@@ -302,7 +299,7 @@ export class Journal implements HistoryStore {
     const branch = await this.branch(sessionId);
     return (await this.tasks(sessionId)).filter(task => !branch.excludedTasks.includes(task.activityId));
   }
-  async progress(sessionId: string, ownerId: string, activityId: string): Promise<TaskProgressSnapshot | undefined> {
+  async progress(sessionId: string, ownerId: string, activityId: string): Promise<ActivityProgress | undefined> {
     return (await this.activeTasks(sessionId)).find(task => task.ownerId === ownerId && task.activityId === activityId)?.progress;
   }
   async loadDeliveries(sessionId: string): Promise<readonly Delivery[]> {
@@ -452,12 +449,12 @@ export class Journal implements HistoryStore {
     const answer = stripLeadingActionLines(delivering ? answerOf(delivering) : '');
     const dispatch = !isDirector(ownerId) && entries[start]?.inputKind === 'director';
     const final = dispatch ? reportText(answer) : answer;
-    const legacy = summarizeRound(final === answer ? messages : messages.map(message =>
+    const summaryFromMessages = summarizeRound(final === answer ? messages : messages.map(message =>
       message === delivering ? {...message, text: final} : message), status);
     // The round's memory is the last synopsis written in it: ending the closing reply, or the closing follow-up's (`memoryOnly`) when that reply had none.
     const written = messages.findLast(message => message.role === 'assistant' && !message.contextExcluded && !message.textToolCall && synopsisRoundMemory(message.text));
-    const accepted = status === 'completed' && !reply && written ? synopsisRoundMemory(written.text, legacy.title) : undefined;
-    const replyTitle = placement.title?.trim() || (legacy.source === 'model' ? legacy.title : legacy.title && legacy.title !== 'Completed' ? legacy.title : 'Reply');
+    const accepted = status === 'completed' && !reply && written ? synopsisRoundMemory(written.text, summaryFromMessages.title) : undefined;
+    const replyTitle = placement.title?.trim() || (summaryFromMessages.source === 'model' ? summaryFromMessages.title : summaryFromMessages.title && summaryFromMessages.title !== 'Completed' ? summaryFromMessages.title : 'Reply');
     const memory: RoundMemory = accepted ?? {
       title: reply && status === 'completed' ? replyTitle : status === 'completed' ? 'Round completed without structured memory' : status === 'cancelled' ? deliberateStopLabel(messages) ?? 'Execution cancelled' : 'Execution failed',
       summary: runtimeRoundSummary(messages, status, reply),
@@ -465,8 +462,8 @@ export class Journal implements HistoryStore {
     };
     // The synopsis title names the round; only a stage line or a parenthetical aside falls back to the text-derived one.
     const modelTitle = accepted?.title.trim();
-    const summary: RoundSummary = accepted ? {title: modelTitle && !isActionLine(modelTitle) ? modelTitle : legacy.title, report: final.slice(0, 2000) || 'Round completed.', source: 'model'} : legacy;
-    // A record rewritten for the same round keeps its ordinal; a new round takes the next number after the highest one saved and after every round the ledger opened before it (old records counted activities).
+    const summary: RoundSummary = accepted ? {title: modelTitle && !isActionLine(modelTitle) ? modelTitle : summaryFromMessages.title, report: final.slice(0, 2000) || 'Round completed.', source: 'model'} : summaryFromMessages;
+    // A record rewritten for the same round keeps its ordinal; a new round takes the next number after the highest one saved and after every round the ledger opened before it.
     const raw = await this.loadRaw(sessionId, ownerId);
     const rawStart = this.lineMaps.get(this.path(sessionId, ownerId))?.[start] ?? start;
     const earlier = new Set(raw.slice(0, rawStart).flatMap(entry => entry.role === 'user' && (entry.roundId ?? entry.activityId) ? [(entry.roundId ?? entry.activityId)!] : []));

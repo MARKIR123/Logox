@@ -1,8 +1,6 @@
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
-import {lstat, open, readdir, realpath, mkdir, readFile, writeFile, rm} from 'node:fs/promises';
+import {lstat, open, readdir, realpath, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {previousBrowserSkills, retiredBuiltinSkills} from './skill-defaults.js';
 import {homedir} from 'node:os';
 import {basename, dirname, join, resolve, relative} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -72,18 +70,7 @@ export async function ensureUserSkillsSeeded(userSkillsDir: string, builtinSkill
         await mkdir(dirname(target), {recursive: true});
         try {await writeFile(target, await readFile(file), {flag: 'wx'});}
         catch (error) {if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;}
-      } else {
-        const previous = previousBrowserSkills[rel.replaceAll('\\', '/')];
-        if (!previous || (await lstat(target)).isSymbolicLink()) continue;
-        const current = (await readFile(target, 'utf8')).replace(/\r\n/g, '\n').replace(/\r/g, '');
-        if (previous.includes(createHash('sha256').update(current).digest('hex'))) await writeFile(target, await readFile(file));
       }
-    }
-    for (const [rel, hashes] of Object.entries(retiredBuiltinSkills)) {
-      const target = join(userSkillsDir, rel);
-      if (!existsSync(target) || (await lstat(target)).isSymbolicLink()) continue;
-      const current = (await readFile(target, 'utf8')).replace(/\r\n/g, '\n').replace(/\r/g, '');
-      if (hashes.includes(createHash('sha256').update(current).digest('hex'))) await rm(target);
     }
   } catch {}
 }

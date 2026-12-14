@@ -15,7 +15,7 @@ export const runtimeNoticeSchema = z.strictObject({kind: z.enum(['prosoche', 'sh
 export type RuntimeNotice = z.infer<typeof runtimeNoticeSchema>;
 export interface InputIdentity {readonly ownerId: string; readonly source?: string | undefined; readonly inputKind?: InputKind | undefined}
 
-/** Old records are interpreted in memory. Missing provenance never grants human authority. */
+/** Live dispatches may specify the sender alone. Without a sender or an explicit kind, the input has no human authority. */
 export function inputKind(input: InputIdentity): InputKind {
   if (input.inputKind) return input.inputKind;
   if (input.source === 'direct' || input.ownerId === DIRECTOR_ID && input.source === DIRECTOR_ID) return 'human';

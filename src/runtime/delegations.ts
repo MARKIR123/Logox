@@ -2,13 +2,13 @@
  * The delegation record: who delegated what to whom, what it waits on, and how it ended, as a pure projection of a runtime snapshot. Nothing here is
  * stored or written to a journal; the activities (their origin fields, `stopReason`, timings and summary) and the Automa swarm states of their tool
  * messages are the records, and this function reads them again whenever the store changes. `/tasks` (`src/commands/tasks-page.ts`) and the headless
- * report (`src/headless.ts`) both read it, so they cannot disagree. Records from older sessions lack the newer optional fields and project without them.
+ * report (`src/headless.ts`) both read it, so they cannot disagree.
  */
 import {actorAttempts, isFinished, isUnfinished} from './activity-status.js';
 import type {Activity, ActivityStatus, AutomaJobState, RuntimeSnapshot} from './contracts.js';
 import {isDirector} from './director-id.js';
 import {isEchoedEnvelope} from './envelope.js';
-import {normalizeStopReason, type StopReasonCode} from './stop-reason.js';
+import type {StopReasonCode} from './stop-reason.js';
 
 export type DelegationKind = 'director' | 'actor' | 'automa';
 export type JobState = AutomaJobState['state'];
@@ -152,7 +152,7 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
       : activity.status === 'queued' ? blockedBy.length ? {kind: 'blocked' as const, text: 'blocked by ' + blockedBy.map(id => byId.get(id)?.ownerId ?? id).join(', ')}
         : {kind: 'queued' as const, text: activity.stage.startsWith('Waiting on ') ? activity.stage.replace(/^Waiting on /, 'queued behind ') : 'queued'}
       : undefined;
-    const stop = normalizeStopReason(activity.stopReason);
+    const stop = activity.stopReason;
     const settled = isFinished(activity.status);
     const finalStop = settled ? stop ?? (activity.status === 'completed' ? 'completed' : activity.status === 'failed' ? 'error' : 'interrupted') : undefined;
     const recorded = activity.summary ?? (isDirector(activity.ownerId) ? continued.get(activity.activityId)?.summary : undefined);

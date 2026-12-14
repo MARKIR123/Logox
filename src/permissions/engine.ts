@@ -105,7 +105,7 @@ export class PermissionEngine {
   private async readProject() {
     let raw: string;
     try {raw = await readFile(this.file, 'utf8');} catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error;}
-    const saved = z.strictObject({root: z.string(), mode: permissionModeSchema.optional(), rules: z.array(permissionRuleSchema)}).parse(JSON.parse(raw));
+    const saved = z.strictObject({root: z.string(), rules: z.array(permissionRuleSchema)}).parse(JSON.parse(raw));
     const currentRoot = await realpath(this.root);
     const samePath = process.platform === 'win32'
       ? saved.root.toLowerCase() === currentRoot.toLowerCase()
@@ -136,10 +136,8 @@ export class PermissionEngine {
   async load(): Promise<void> {
     const saved = await this.readProject(), user = await this.readUser();
     this.rules = [...saved?.rules ?? [], ...user];
-    // Remembered mode, highest first: the user-level file, then a mode an older version saved in this project's rule file (read only; never written again), then the configured mode.
     const remembered = await this.modeStore?.read().catch(() => undefined);
     if (remembered) this.mode = remembered.mode;
-    else if (saved?.mode) this.mode = saved.mode;
   }
   snapshot(sessionId?: string): readonly PermissionRule[] {
     return [...this.of('session', sessionId), ...this.of('project'), ...this.of('user')].map(rule => ({...rule}));
@@ -192,12 +190,10 @@ export class PermissionEngine {
           const saved = await this.readProject();
           const applied = new Map<string, number>();
           const next = change(this.drain(saved?.rules ?? [], applied));
-          // A mode an older version saved here is carried along untouched; this file never receives a new one.
-          const nextMode = saved?.mode;
           if (JSON.stringify(next) !== JSON.stringify(saved?.rules ?? [])) {
             const temporary = this.file + '.' + randomUUID() + '.tmp';
             try {
-              await writeFile(temporary, JSON.stringify({root: await realpath(this.root), ...nextMode ? {mode: nextMode} : {}, rules: next}, null, 2) + '\n', {flag: 'wx', mode: 0o600});
+              await writeFile(temporary, JSON.stringify({root: await realpath(this.root), rules: next}, null, 2) + '\n', {flag: 'wx', mode: 0o600});
               await rename(temporary, this.file);
             } finally {await rm(temporary, {force: true});}
           }

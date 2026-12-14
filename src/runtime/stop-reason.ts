@@ -1,28 +1,16 @@
 /**
  * The one outcome vocabulary of delegated work. Activities, task checkpoints, Automa jobs, Director reports, failure notices, the delegation record and the
  * headless report all say how work ended with one of these values, and every other vocabulary (the stop cause the runtime tracks while a task runs, a Finish
- * `failed`, an Automa stall, a provider refusal, a length stop) is mapped to it here and nowhere else. Older ledgers hold the cause words (`user`,
- * `director_cancel`) in the same field: `normalizeStopReason()` reads them.
+ * `failed`, an Automa stall, a provider refusal, a length stop) is mapped to it here and nowhere else.
  */
 import {z} from 'zod';
 
 export const STOP_REASONS = ['completed', 'cancelled_by_user', 'cancelled_by_director', 'interrupted', 'shutdown', 'error', 'max_tokens', 'refusal', 'stalled', 'dependency_unmet'] as const;
 export const stopReasonSchema = z.enum(STOP_REASONS);
 export type StopReasonCode = z.infer<typeof stopReasonSchema>;
-/** The cause words older sessions stored in `stopReason` and the runtime still tracks while a task runs. */
-export const legacyStopSchema = z.enum(['user', 'shutdown', 'interrupted', 'director_cancel']);
-export type StopCause = z.infer<typeof legacyStopSchema>;
-/** What a stored `stopReason` may hold: the outcome vocabulary, or an older cause word. */
-export const storedStopSchema = z.union([stopReasonSchema, legacyStopSchema]);
-export type StoredStop = z.infer<typeof storedStopSchema>;
-
-const LEGACY: Readonly<Record<StopCause, StopReasonCode>> = {user: 'cancelled_by_user', director_cancel: 'cancelled_by_director', shutdown: 'shutdown', interrupted: 'interrupted'};
-/** A stored value, new or old, as an outcome; undefined when there is none. */
-export function normalizeStopReason(value: string | undefined): StopReasonCode | undefined {
-  if (!value) return undefined;
-  if ((STOP_REASONS as readonly string[]).includes(value)) return value as StopReasonCode;
-  return LEGACY[value as StopCause];
-}
+/** In-flight cancellation causes are converted before persistence. */
+export type StopCause = 'user' | 'shutdown' | 'interrupted' | 'director_cancel';
+const causes: Readonly<Record<StopCause, StopReasonCode>> = {user: 'cancelled_by_user', director_cancel: 'cancelled_by_director', shutdown: 'shutdown', interrupted: 'interrupted'};
 
 /** True for the outcomes in which someone or something deliberately ended the work (as against a failure). */
 export const isDeliberateStop = (reason: StopReasonCode | undefined): boolean => reason === 'cancelled_by_user' || reason === 'cancelled_by_director' || reason === 'shutdown' || reason === 'interrupted';
@@ -40,8 +28,7 @@ function refused(error: unknown): boolean {
 export interface StopInput {
   /** The activity's final status: `completed`, `failed` or `cancelled`; `skipped` is an Automa job that never started because a job it follows did not end done. */
   readonly status: 'completed' | 'failed' | 'cancelled' | 'skipped';
-  /** The stop cause the runtime tracked while the task ran (`user`, `director_cancel`, `shutdown`, `interrupted`); a new outcome value is accepted too. */
-  readonly cause?: string | undefined;
+  readonly cause?: StopCause | undefined;
   /** What ended a failed task. */
   readonly error?: unknown;
   /** A model turn that ended on the output limit. */
@@ -53,7 +40,7 @@ export interface StopInput {
 export function stopReasonFor(input: StopInput): StopReasonCode {
   if (input.status === 'completed') return 'completed';
   if (input.status === 'skipped') return 'dependency_unmet';
-  if (input.status === 'cancelled') return normalizeStopReason(input.cause) ?? 'interrupted';
+  if (input.status === 'cancelled') return input.cause ? causes[input.cause] : 'interrupted';
   if (input.stalled) return 'stalled';
   if (input.length) return 'max_tokens';
   const kind = executionKind(input.error);

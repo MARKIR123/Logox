@@ -1,14 +1,13 @@
 /**
  * Project-level services shared by every session of one project: identity/config, provider registry, journal, actors, the
  * permission engine, usage, extensions and the tool set. A session runtime is built on top by `createSessionApplication`;
- * the legacy single-session adapter and `SessionHub` use the same host so their wiring cannot drift.
+ * the terminal and `SessionHub` use the same host so their wiring cannot drift.
  *
  * The host owns only project-wide state. Session state (runtime store, queue, timers, tools registrations) belongs to the
  * session application and is released with it.
  */
 import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
-import {realpath} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {z} from 'zod';
 import {ActorCatalog} from './actors/catalog.js';
@@ -16,11 +15,10 @@ import {assertActorProfiles, seedActorProfiles} from './actors/profiles.js';
 import {loadConfig} from './config/config.js';
 import {StatusbarPreferences} from './config/statusbar-preferences.js';
 import {loadUserName} from './config/user-profile.js';
-import {migrateProjectData} from './store/project-migration.js';
+import {projectDataDir} from './config/project-data.js';
 import {ProviderRegistry} from './providers/registry.js';
 import {AuthStorage} from './providers/auth.js';
 import {CustomProviderStorage} from './providers/custom-storage.js';
-import {migrateOpenAiAccount} from './providers/account-migration.js';
 import {Journal} from './store/journal.js';
 import {SessionManager} from './store/sessions.js';
 import {Tools} from './tools/tools.js';
@@ -47,11 +45,11 @@ export interface HostSessionOptions {
   interactive?: boolean;
 }
 
-/** Everything one session needs from the project, plus the legacy session factory. */
+/** Everything one session needs from the project, plus the session factory. */
 export class ProjectHost {
   private closed = false;
   private closeTask: Promise<void> | undefined;
-  /** Diagnostics emitted before a session exists (migration, extensions, usage). */
+  /** Diagnostics emitted before a session exists (extensions, usage). */
   noticeSink: (text: string) => void = () => {};
   private constructor(
     readonly options: ApplicationOptions,
@@ -78,25 +76,21 @@ export class ProjectHost {
 
   static async open(options: ApplicationOptions, factory: SessionApplicationFactory): Promise<ProjectHost> {
     const home = options.resourceOptions?.home ?? homedir();
-    // Before anything reads state: runtime state written under `<project>/.logox/` by older versions moves to the project data folder.
-    const dataMigration = await migrateProjectData({project: await realpath(options.cwd), home});
-    const manager = await SessionManager.open(options.cwd, {dataDir: dataMigration.dataDir}), cwd = manager.project;
+    const manager = await SessionManager.open(options.cwd, {home}), cwd = manager.project;
+    const dataDir = projectDataDir(cwd, home);
     if (options.sessionId !== undefined && !options.sessionId.trim()) throw new Error('Session ID must not be empty');
     let registry: ProviderRegistry | undefined, extensions: ProjectExtensions | undefined, usage: UsageLedger | undefined;
     let host: ProjectHost | undefined;
     try {
       const auth = new AuthStorage(options.authPath ?? join(home, '.logox', 'auth.json')), customStorage = new CustomProviderStorage(join(home, '.logox', 'custom-providers.json'));
-      // Before the config reads the saved selection: the account sign-in used to live under the provider `openai`.
-      const migration = await migrateOpenAiAccount({auth, customStorage, home, project: cwd, dataDir: dataMigration.dataDir}).catch(() => undefined);
       const config = options.config ?? await loadConfig(cwd, {}, options.env ?? process.env, options.resourceOptions?.home, options.resourceOptions?.boundary);
       const providers = registry = new ProviderRegistry(config, options.env ?? process.env, options.fetcher, auth, customStorage);
       const journal = new Journal(join(manager.directory, 'sessions'));
       const actors = new ActorCatalog(cwd, options.resourceOptions?.home ? {home} : {});
       const preferences = new StateFile(join(manager.directory, 'model-preferences.json'), preferenceSchema);
-      const permissions = new PermissionEngine(cwd, config.permissions.mode, join(dataMigration.dataDir, 'permissions.json'),
+      const permissions = new PermissionEngine(cwd, config.permissions.mode, join(dataDir, 'permissions.json'),
         join(home, '.logox', 'user-permissions.json'), join(home, '.logox', 'permission-mode.json'));
-      const notices: string[] = [...dataMigration.notices];
-      if (migration?.notice) notices.push(migration.notice);
+      const notices: string[] = [];
       const ledger = usage = new UsageLedger(join(manager.directory, 'usage'), text => host?.noticeSink(text) ?? notices.push(text));
       const approveExtension: ExtensionApproval = options.approveExtension ?? ((request, context) => {
         const tools = host?.tools;
@@ -106,8 +100,8 @@ export class ProjectHost {
       });
       const projectExtensions = extensions = options.extensions ?? new ProjectExtensions(cwd, config, options.resourceOptions, approveExtension,
         text => host?.noticeSink(text) ?? notices.push(text));
-      const tools = observeTools(new Tools(cwd, undefined, permissions, {home, dataDir: dataMigration.dataDir}), projectExtensions.hooks);
-      const skillUsage = new SkillUsage({home, cwd, dataDir: dataMigration.dataDir, resources: projectExtensions.resources});
+      const tools = observeTools(new Tools(cwd, undefined, permissions, {home, dataDir}), projectExtensions.hooks);
+      const skillUsage = new SkillUsage({home, cwd, dataDir, resources: projectExtensions.resources});
       tools.onSkillRead = (path, context) => skillUsage.read(path, context);
       tools.mcpReadOnly = (server, name) => projectExtensions.mcp.readOnlyHint(server, name);
       tools.shellAutoBackgroundMs = () => config.kernel.shell_auto_background_seconds * 1000;
@@ -122,9 +116,7 @@ export class ProjectHost {
       const ui = loadUiPreferences(home, config);
       const profile = loadUserName(home).catch(() => undefined);
       await Promise.all([
-        providers.syncCustom().then(() => {
-          if (migration?.status === 'migrated' && providers.selection().provider === 'openai') providers.select('openai-auth', config.provider.model);
-        }),
+        providers.syncCustom(),
         // Both are project files; load them even when the first session starts before a profile exists.
         (options.resourceOptions?.home && resolve(home) !== resolve(homedir()) ? seedActorProfiles(home) : assertActorProfiles(home))
           .then(() => actors.load()),
@@ -132,7 +124,7 @@ export class ProjectHost {
         statusbar.load().catch(error => {statusbarIssue = error instanceof Error ? error.message : 'Could not read statusbar preferences; using default layout.';}),
         options.extensions ? Promise.resolve() : projectExtensions.initialize(),
       ]);
-      host = new ProjectHost(options, factory, cwd, manager, dataMigration.dataDir, config, providers, journal, actors, preferences, permissions, ledger,
+      host = new ProjectHost(options, factory, cwd, manager, dataDir, config, providers, journal, actors, preferences, permissions, ledger,
         projectExtensions, tools, statusbar, ui, profile, statusbarIssue ? [...notices, statusbarIssue] : notices, options.extensions === undefined, skillUsage);
       return host;
     } catch (error) {

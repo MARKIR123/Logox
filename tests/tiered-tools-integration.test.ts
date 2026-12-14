@@ -54,7 +54,7 @@ test('agentRequestBase applies tool registry scoping for director, worker, and n
   }
 });
 
-test('isVisibleToolMessage returns false for silent tools like _GitStatus and _FinishRound', () => {
+test('isVisibleToolMessage returns false for silent tools like _GitStatus', () => {
   const readMsg: Message = {
     id: 'm1',
     sessionId: 's1',
@@ -86,22 +86,6 @@ test('isVisibleToolMessage returns false for silent tools like _GitStatus and _F
     },
   };
   assert.equal(isVisibleToolMessage(gitStatusMsg), false);
-
-  const finishRoundMsg: Message = {
-    id: 'm3',
-    sessionId: 's1',
-    ownerId: 'logox',
-    role: 'assistant',
-    text: '',
-    kind: 'tool',
-    step: {
-      title: 'Finish Round',
-      call: {id: 'c3', name: '_FinishRound', arguments: '{}'},
-      state: 'running',
-      elapsedMs: 0,
-    },
-  };
-  assert.equal(isVisibleToolMessage(finishRoundMsg), false);
 });
 
 test('Tools.execute handles _GitStatus seamlessly', async () => {

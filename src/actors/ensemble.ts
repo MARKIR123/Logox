@@ -9,11 +9,11 @@ import type {ToolResult} from '../tools/types.js';
 import type {AutomaSwarm} from '../runtime/contracts.js';
 import {randomUUID} from 'node:crypto';
 import {RuntimeStore} from '../runtime/store.js';
-import {immutable, type InteractionInput, type InteractionOutcome, type Step, type TaskProgressSnapshot, type TaskOriginData} from '../runtime/contracts.js';
+import {immutable, type InteractionInput, type InteractionOutcome, type Step, type ActivityProgress, type TaskOriginData} from '../runtime/contracts.js';
 import {repairToolResults, type ImageBlock, type ToolCall, type ModelMessage, type TurnUsage} from '../runtime/messages.js';
 import {loadReferencedImages} from '../context/images.js';
 import {summarizeRound, type RoundRecord, type RoundSummary, type RoundStatus} from '../context/contracts.js';
-import {omitInternalToolPairs, type TaskDelivery} from '../context/round-memory.js';
+import {withoutMemoryOnlyText, type TaskDelivery} from '../context/round-memory.js';
 import {storedMessage, type HistoryEntry, type HistoryStore, type RoundPlacement, type TaskCheckpoint} from '../store/journal.js';
 import {inputKind, type InputKind} from '../runtime/provenance.js';
 import {roundEffect} from '../runtime/round-scope.js';
@@ -24,7 +24,7 @@ import {UserCancelledError} from '../kernel/agent.js';
 import {killActiveProcess, killActivityProcesses, killBackgroundJobs} from '../tools/process.js';
 import {createRuntimeContextMessage, type RuntimeContextMessage} from '../runtime/context-updates.js';
 import {DIRECTOR_STOP_DEFAULT_REASON, USER_INTERRUPT_MARKER, directorStopMarker, userInterruptMarkerWithWorking} from '../prompts/runtime/interruption.js';
-import {diagnosticOf, stopReasonFor, type StopReasonCode} from '../runtime/stop-reason.js';
+import {diagnosticOf, stopReasonFor, type StopCause, type StopReasonCode} from '../runtime/stop-reason.js';
 import {RESUMED_AFTER_STOP, resumePausedPrompt} from '../tools/orchestration/ActorTool/prompt.js';
 
 import {builtinActors} from './builtins.js';
@@ -44,7 +44,7 @@ export const cast = immutable({
   kalon: {symbol: '✧', name: 'Kalon', title: 'Aesthete', color: builtinColor('kalon')},
 });
 export type ActorId = keyof typeof cast;
-export type StopReason = 'user' | 'shutdown' | 'interrupted' | 'director_cancel';
+export type StopReason = StopCause;
 
 /** The ledger marker for a deliberate stop, or nothing for shutdown and crash recovery (their wording lives in runtime recovery texts). */
 export function stopNotice(reason: StopReason | undefined, detail: string | undefined, activityId: string): RuntimeContextMessage | undefined {
@@ -64,8 +64,8 @@ export interface TaskResult<Id extends string = string> extends TaskOrigin {
   stop?: StopReasonCode; diagnostic?: string;
 }
 export interface ActorContext<Id extends string = string> extends TaskOrigin {
-  readonly progress?: TaskProgressSnapshot;
-  saveProgress?(progress: TaskProgressSnapshot): Promise<void>;
+  readonly progress?: ActivityProgress;
+  saveProgress?(progress: ActivityProgress): Promise<void>;
   readonly source?: string;
   /** Set when a stateless worker acts for this actor: permissions stay the principal's, reads never count as the principal's own. */
   readonly via?: {readonly label: string; readonly workerId: string; readonly grant: JobGrant; /** A fork: a copy of the principal, not a worker with a brief. */ readonly fork?: boolean};
@@ -136,7 +136,7 @@ interface QueuedTask<Id extends string> extends Task<Id> {
   ready: Promise<void>; done: Promise<void>; resolve(): void; stopReason?: StopReason; stopDetail?: string;
   /** How the task ended, set once when it settles; written to the checkpoint and the activity. */
   stop?: StopReasonCode; diagnostic?: string;
-  progress?: TaskProgressSnapshot;
+  progress?: ActivityProgress;
   /** Final status and full report once the task has ended; read by tasks that run `after` it. */
   outcome?: {status: RoundStatus; title: string; text: string};
   /** A dependency failed or was stopped: the task is being cancelled and never runs. */
@@ -368,7 +368,7 @@ export class EnsembleRuntime<Id extends string> {
       task.recalled = true;
       this.store.purgeActivity(this.sessionId, activityId);
     } else {
-      this.store.activities.update(this.sessionId, activityId, {stopReason: reason});
+      this.store.activities.update(this.sessionId, activityId, {stopReason: stopReasonFor({status: 'cancelled', cause: reason})});
     }
     task.controller.abort();
     const index = this.queue.indexOf(task);
@@ -470,7 +470,7 @@ export class EnsembleRuntime<Id extends string> {
   private checkpoint(task: QueuedTask<Id>, status: 'queued' | 'paused' | 'running' | 'waiting_input' | RoundStatus, error?: string): Promise<void> {
     const time = Date.now();
     return this.history.checkpoint?.(this.sessionId, {activityId: task.activityId, ownerId: task.ownerId, prompt: task.prompt, source: task.source,
-      ...this.identityOrigin(task.origin), ...(task.stop ?? task.stopReason ? {stopReason: (task.stop ?? task.stopReason)!} : {}), ...(task.diagnostic ? {diagnostic: task.diagnostic} : {}), status, time,
+      ...this.identityOrigin(task.origin), ...(task.stop ?? task.stopReason ? {stopReason: task.stop ?? stopReasonFor({status: 'cancelled', cause: task.stopReason})} : {}), ...(task.diagnostic ? {diagnostic: task.diagnostic} : {}), status, time,
       ...(status === 'cancelled' && task.stoppedAt !== undefined ? {stoppedAt: task.stoppedAt} : {}),
       ...(task.progress ? {progress: task.progress} : {}),
       ...(error ? {error: error.slice(0, 2048)} : {})}) ?? Promise.resolve();
@@ -648,7 +648,7 @@ export class EnsembleRuntime<Id extends string> {
       await checkpoint('running');
       const entries = immutable([...await this.history.load(this.sessionId, ownerId)]);
       signal.throwIfAborted();
-      for (const message of repairToolResults(omitInternalToolPairs(entries.flatMap(entry => entry.message ? [entry.message] : [])))) {
+      for (const message of repairToolResults(withoutMemoryOnlyText(entries.flatMap(entry => entry.message ? [entry.message] : [])))) {
         await this.history.append({version: 1, ...identity, role: 'tool', text: message.text, message});
       }
       joined = await this.joinedRound(ownerId, kind, origin);
@@ -706,7 +706,7 @@ export class EnsembleRuntime<Id extends string> {
           const status = this.store.activities.get(this.sessionId, activityId)?.status;
           if (status === undefined || !isWorking(status)) throw new Error('Activity is not executing; cannot update its progress label');
           await this.history.checkpoint?.(this.sessionId, {activityId, ownerId, prompt, source, ...this.identityOrigin(origin),
-            ...(task.stopReason ? {stopReason: task.stopReason} : {}), status, time: Date.now(), progress});
+            ...(task.stopReason ? {stopReason: stopReasonFor({status: 'cancelled', cause: task.stopReason})} : {}), status, time: Date.now(), progress});
           task.progress = progress;
           signal.throwIfAborted();
         },

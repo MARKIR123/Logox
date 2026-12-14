@@ -3,7 +3,7 @@ import {homedir} from 'node:os';
 import {basename, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {z} from 'zod';
-import {applyTheme, defaultPalette, isRetiredThemeKey, isThemeColorKey, resolveThemeColors, setActiveTheme, themeColorValueSchema, type ThemeOverrides, type ThemePalette} from './theme-palette.js';
+import {applyTheme, defaultPalette, isThemeColorKey, resolveThemeColors, setActiveTheme, themeColorValueSchema, type ThemeOverrides, type ThemePalette} from './theme-palette.js';
 
 /**
  * Theme palettes are data, not code: shipped JSON lives in `src/config/themes/`
@@ -44,11 +44,9 @@ const builtinDir = () => {
 
 let registry: Map<string, ThemeFile> | undefined;
 
-/** Keep old selections/bases working without publishing a duplicate built-in preset. */
 function lookupTheme(themes: ReadonlyMap<string, ThemeFile>, name: string): ThemeFile | undefined {
   const normalized = name.trim().toLowerCase().replace(/[\s_]+/g, '-');
-  return themes.get(name) ?? themes.get(normalized)
-    ?? (normalized === 'mist-dark' ? themes.get(DEFAULT_THEME) : undefined);
+  return themes.get(name) ?? themes.get(normalized);
 }
 
 function readDirectory(dir: string, strict: boolean): Map<string, ThemeFile> {
@@ -61,7 +59,6 @@ function readDirectory(dir: string, strict: boolean): Map<string, ThemeFile> {
       const parsed = themeFileSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
       const colors: Record<string, string> = {};
       for (const [key, value] of Object.entries(parsed.colors)) {
-        if (isRetiredThemeKey(key)) continue; // the old light dream card: accepted, ignored, never reported
         if (!isThemeColorKey(key)) {
           issues.push({file: path, message: 'unknown color key: ' + key});
           continue;
@@ -94,8 +91,6 @@ export function loadThemePresets(home: string = homedir()): readonly ThemeFile[]
   const orderParentsFirst = (name: string): void => {
     if (visited.has(name)) return;
     visited.add(name);
-    // A removed legacy-name override reveals the canonical default, whose own
-    // user override must be validated before any descendant sees that fallback.
     const fallback = lookupTheme(builtins, name);
     for (const base of [themes.get(name)?.base, fallback?.base, fallback && fallback.name !== name ? fallback.name : undefined]) {
       const parent = base ? lookupTheme(themes, base) : undefined;
@@ -149,10 +144,6 @@ export function themeListing(): readonly ThemeListing[] {
   return [...usable, ...failed];
 }
 
-/**
- * Resolve a selection to a theme file. Persisted preferences may still carry an
- * older display name or the retired `mist-dark` preset. Real user files win over aliases.
- */
 export function resolveTheme(name: string): ThemeFile | undefined {
   if (!registry) loadThemePresets();
   return lookupTheme(registry!, name);
