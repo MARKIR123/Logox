@@ -86,6 +86,7 @@
     "sync:profiles": "node scripts/sync-actor-profiles.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "perf": "node scripts/perf/run.mjs",
+    "perf:live": "node --expose-gc scripts/perf/bench-live-input.mjs",
     "sync:models": "node scripts/sync-model-table.mjs",
     "score:session": "node scripts/score-session.mjs"
   },
