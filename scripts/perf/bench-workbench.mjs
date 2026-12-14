@@ -1,0 +1,73 @@
+// Offline. Build first. Measure atomic usage bursts, independent writers and a full workbench.
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {mkdir, writeFile} from 'node:fs/promises';
+import {monitorEventLoopDelay} from 'node:perf_hooks';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+import {ProgramHistory, programDigest} from '../../dist/src/store/program-usage.js';
+import {createIsolatedEnv, summarize} from './utils.mjs';
+
+const run = {name: 'design/measure', revision: programDigest('return 42'), outcome: 'returned'};
+async function burst(dir, size) {
+  const windows = Array.from({length: 8}, () => new ProgramHistory(dir));
+  const start = performance.now();
+  await Promise.all(Array.from({length: size}, (_, i) =>
+    windows[i % windows.length].record('techne', 'session-' + i, true, [run])));
+  return Math.round(performance.now() - start);
+}
+
+if (process.argv[2] === '--child') {
+  await burst(process.argv[3], 64);
+} else {
+  const iso = await createIsolatedEnv('logox-workbench-', '', {seedProfiles: false});
+  try {
+    const dir = join(iso.home, 'bench-data');
+    const history = new ProgramHistory(dir);
+    let count = 0;
+    for (const size of [1, 8, 32, 64]) {
+      const ms = await burst(dir, size);
+      count += size;
+      assert.equal((await history.list())[0].returned, count);
+      console.log(JSON.stringify({windows: 8, size, ms, count}));
+    }
+    const children = await Promise.allSettled(Array.from({length: 4}, () =>
+      promisify(execFile)(process.execPath, [fileURLToPath(import.meta.url), '--child', dir], {windowsHide: true})));
+    for (const child of children) if (child.status === 'rejected') throw child.reason;
+    const saved = (await history.list())[0];
+    assert.equal(saved.returned, count + 4 * 64);
+    assert.equal(saved.workers, saved.returned);
+    console.log(JSON.stringify({processes: 4, additional: 256, total: saved.returned}));
+
+    const {loadConfig} = await import('../../dist/src/config/config.js');
+    const {createApplication} = await import('../../dist/src/application.js');
+    const cwd = iso.project, home = iso.home;
+    const programs = join(cwd, '.logox', 'programs');
+    await mkdir(programs, {recursive: true});
+    for (let i = 0; i < 128; i += 8) {
+      await Promise.all(Array.from({length: 8}, (_, n) => writeFile(join(programs, 'p' + (i + n) + '.js'), 'return 42')));
+    }
+    const config = await loadConfig(cwd, {tools: {script: true}, provider: {model: 'fixture', context_window: 8192}}, {}, cwd, home);
+    const app = await createApplication({cwd, config, resourceOptions: {home, boundary: cwd}, env: {}, authPath: join(home, 'auth.json')});
+    try {
+      for (let i = 0; i < 2; i++) {
+        await app.tools.programs.record('techne', 's', true, Array.from({length: 128}, (_, n) =>
+          ({...run, name: 'p' + n, revision: programDigest('v' + i)})));
+      }
+      const samples = [], delay = monitorEventLoopDelay({resolution: 1});
+      delay.enable();
+      for (let i = 0; i < 40; i++) {
+        const start = performance.now();
+        await app.submit('/workbench', 'techne');
+        samples.push(performance.now() - start);
+        const page = app.surfaces.getSnapshot();
+        assert.equal(page?.kind, 'page');
+        assert.ok(page.tabs[1].lines.length > 128 + 256 * 2);
+        app.surfaces.cancel();
+      }
+      delay.disable();
+      console.log(JSON.stringify({files: 128, versions: 256, opens: summarize(samples), eventLoopP99ms: delay.percentile(99) / 1e6}));
+    } finally {await app.close();}
+  } finally {await iso.cleanup();}
+}

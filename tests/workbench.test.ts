@@ -6,7 +6,7 @@ import test from 'node:test';
 import {loadConfig} from '../src/config/config.js';
 import {listPrograms} from '../src/resources/programs.js';
 import {Snapshots} from '../src/tools/snapshots.js';
-import {programDigest} from '../src/store/program-usage.js';
+import {ProgramHistory, programDigest} from '../src/store/program-usage.js';
 import {createTestApplication} from './runtime-fixture.js';
 
 async function project(t: test.TestContext) {
@@ -103,4 +103,21 @@ test('the rewind exception is limited to named programs of the current project a
     await assert.rejects(snapshots.undo([file], 'a'), /Invalid rewind path/);
     assert.equal(await readFile(path, 'utf8'), 'new');
   }
+});
+
+test('simultaneous program reports share project writes without dropping results or retaining failed queues', async t => {
+  const {cwd} = await project(t);
+  const reporters = Array.from({length: 8}, () => new ProgramHistory(cwd));
+  const run = {name: 'design/render', revision: programDigest('return 42'), outcome: 'returned' as const};
+  const emit = (i: number) => reporters[i % 8]!.record('techne', 'session-' + i, true, [run, run]);
+  await Promise.all(Array.from({length: 150}, (_, i) => emit(i)));
+  const [item] = await reporters[0]!.list();
+  assert.deepEqual([item?.returned, item?.workers, item?.acrossSessions], [150, 150, true]);
+  const path = join(cwd, 'state', 'program-usage.json');
+  await writeFile(path, 'malformed');
+  await assert.rejects(emit(0));
+  assert.equal(await readFile(path, 'utf8'), 'malformed');
+  await writeFile(path, '[]');
+  await emit(1);
+  assert.equal((await reporters[0]!.list())[0]?.returned, 1);
 });

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {join} from 'node:path';
+import {resolve} from 'node:path';
 import {z} from 'zod';
 import {StateFile} from '../config/model-preferences.js';
 
@@ -16,12 +16,48 @@ const entry = z.strictObject({
 export type ProgramUsage = z.infer<typeof entry>;
 export type ProgramRun = Pick<ProgramUsage, 'name' | 'revision'> & {outcome: 'returned' | 'threw' | 'blocked'};
 
+type Change = (items: ProgramUsage[]) => void;
+interface Pending {apply: Change; saved(): void; fail(reason: unknown): void}
+const queues = new Map<string, Pending[]>();
+
+/** A burst across windows takes a single lock. Swap the batch before awaiting
+ * I/O so arrivals during a save join the next one. Every caller still waits
+ * for its own atomic replacement, with no timer or shutdown flush. */
+async function drain(file: StateFile<ProgramUsage[]>, queue: Pending[]) {
+  try {
+    while (queue.length) {
+      const batch = queue.splice(0, 128);
+      try {
+        await file.update(current => {
+          const items = current ?? [];
+          for (const task of batch) task.apply(items);
+          return items;
+        });
+        for (const task of batch) task.saved();
+      } catch (error) {for (const task of batch) task.fail(error);}
+    }
+  } finally {queues.delete(file.path);}
+}
+
+function enqueue(file: StateFile<ProgramUsage[]>, apply: Change): Promise<void> {
+  return new Promise((saved, fail) => {
+    let queue = queues.get(file.path);
+    if (!queue) {
+      const pending: Pending[] = [];
+      queue = pending;
+      queues.set(file.path, pending);
+      queueMicrotask(() => void drain(file, pending));
+    }
+    queue.push({apply, saved, fail});
+  });
+}
+
 /** A bounded project observation log. No code, arguments, results, errors or grants.
  * One observation per Script and revision, including nested and concurrent use(). */
 export class ProgramHistory {
   private readonly file;
   constructor(dataDir: string) {
-    this.file = new StateFile(join(dataDir, 'state', 'program-usage.json'), z.array(entry).max(limit));
+    this.file = new StateFile(resolve(dataDir, 'state', 'program-usage.json'), z.array(entry).max(limit));
   }
   async list(): Promise<ProgramUsage[]> {return await this.file.read() ?? [];}
 
@@ -33,9 +69,8 @@ export class ProgramHistory {
       const key = run.name + ':' + run.revision, previous = unique.get(key);
       if (!previous || previous.outcome === 'returned' || run.outcome === 'blocked') unique.set(key, run);
     }
-    await this.file.update(current => {
-      const items = current ?? [];
-      const lastRun = Date.now();
+    const lastRun = Date.now();
+    await enqueue(this.file, items => {
       for (const {name, revision, outcome} of unique.values()) {
         const index = items.findIndex(item => item.name === name && item.owner === owner && item.revision === revision);
         const item: ProgramUsage = index < 0
@@ -50,7 +85,7 @@ export class ProgramHistory {
         }
         items.unshift(item);
       }
-      return items.slice(0, limit);
+      if (items.length > limit) items.length = limit;
     });
   }
 }
