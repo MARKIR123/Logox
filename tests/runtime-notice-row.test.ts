@@ -23,6 +23,16 @@ const sid = 'notice-session', act = 'dir-act';
 const texts = (rows: ReturnType<typeof buildStageRows>) => rows.map(row => row.text);
 const noticeRows = (rows: ReturnType<typeof buildStageRows>) => texts(rows).filter(text => /◌|Recent calls/.test(text));
 
+test('a retried wake repeats the same Prosoche event only once, distinct checks with identical labels stay visible', () => {
+  const store = new RuntimeStore();
+  const add = (activityId: string, text: string) => store.message(sid, 'logox', 'user', text, {activityId, source: 'techne', inputKind: 'collaboration', notice});
+  const first = add('failed', envelope);
+  add('retry', envelope);
+  const next = add('later', envelope.replace('e1;', 'e2;'));
+  const rows = buildStageRows(store.getSnapshot(), sid, 'logox', 100, {}, null);
+  assert.deepEqual(rows.filter(row => row.text.includes('◌')).map(row => row.messageId), [first, next]);
+});
+
 test('label is built from the check facts', () => {
   assert.equal(label, 'Prosoche · Techne 12m on "Fix the parser" · 14 calls · 2 files');
   assert.match(prosocheLabel({name: 'Techne', worked: '1h', title: 'x'.repeat(80)}, 'straggler · progressing'), /"x{47}…" · straggler/);

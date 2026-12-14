@@ -27,7 +27,7 @@ import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {type ScrollerIndex, type ScrollerRound} from './scroller-geometry.js';
 import {inputKind} from '../../runtime/provenance.js';
-import {isWakeBatch, parsePeerEnvelope} from '../../runtime/envelope.js';
+import {isWakeBatch, parseEventHeader, parsePeerEnvelope} from '../../runtime/envelope.js';
 import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
 import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
@@ -291,9 +291,19 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const sessionActivityList = snapshot.activities.filter(item => item.sessionId === sessionId);
   // A round the person started in an actor's own window (or with `@actor`) is theirs with that actor: the Director timeline draws no card for it.
   const humanRounds = isDirector(view) ? new Set(sessionActivityList.filter(item => item.kind === 'actor' && item.inputKind === 'human').map(item => item.activityId)) : new Set<string>();
+  // A failed Director wake can redeliver the same check in another activity. Keep its first position and fold id.
+  const checks = new Set<string>();
+  const firstCheck = (message: Message) => {
+    if (message.notice?.kind !== 'prosoche') return true;
+    const id = parseEventHeader(message.text.split('\n', 1)[0]!)?.id;
+    if (!id) return true;
+    if (checks.has(id)) return false;
+    checks.add(id);
+    return true;
+  };
   const visible = sessionMessages.filter(message => (isDirector(view) || message.ownerId === view) &&
     !(message.activityId && humanRounds.has(message.activityId)) &&
-    isTimelineMessage(message) && isVisibleToolMessage(message) &&
+    isTimelineMessage(message) && isVisibleToolMessage(message) && firstCheck(message) &&
     !(message.role === 'system' && message.ownerId === 'anamnesis') &&
     !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor'));
   const sessionActivities = new Map(sessionActivityList.map(item => [item.activityId, item]));
