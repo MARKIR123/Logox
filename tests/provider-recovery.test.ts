@@ -36,12 +36,16 @@ test('真实断流的错误码与已有输出保存到原任务，重启可查�
     app = await createApplication(options);
     const handle = app.ensemble.dispatch('logox', '合成任务'); await handle.done;
     assert.equal(calls, 1, '关闭重试时只请求一次，仍保存完整诊断');
-    assert.match(app.store.activities.get('diagnostic', handle.activityId)?.detail ?? '', /UND_ERR_SOCKET/);
+    // A destroyed loopback response can surface either a socket close or TCP reset.
+    const socketCode = /\b(?:UND_ERR_SOCKET|ECONNRESET)\b/;
+    const detail = app.store.activities.get('diagnostic', handle.activityId)?.detail ?? '';
+    assert.match(detail, socketCode);
+    const observed = detail.match(socketCode)![0];
     assert.ok((await app.journal.load('diagnostic', 'logox')).some(entry => entry.text === '已收到的合成进展'));
     await app.close(); app = await createApplication(options);
-    assert.match(app.store.activities.get('diagnostic', handle.activityId)?.detail ?? '', /UND_ERR_SOCKET/);
+    assert.equal(app.store.activities.get('diagnostic', handle.activityId)?.detail?.match(socketCode)?.[0], observed);
     const rows = buildStageRows(app.store.getSnapshot(), 'diagnostic', 'logox', 110, {}, null);
-    assert.equal(rows.filter(row => /UND_ERR_SOCKET/.test(row.text)).length, 1);
+    assert.deepEqual(rows.flatMap(row => row.text.match(socketCode)?.[0] ?? []), [observed]);
     assert.equal(calls, 1, '重启和展示不触发请求');
   } finally {
     await app?.close(); server.closeAllConnections();
