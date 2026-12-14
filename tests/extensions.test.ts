@@ -60,12 +60,12 @@ test('Playwright advertises a stable clip schema and approves only the requested
     return true;
   });
   const scratch = getActorScratchpadDir(f.cwd, ctx.sessionId, ctx.ownerId);
-  const list = () => mcp.execute(call({server: 'playwright', action: 'list'}), ctx);
+  const list = () => mcp.execute(call({server: 'playwright', action: 'list', tool: 'browser_take_screenshot'}), ctx);
   const shot = (args: object) => mcp.execute(call({server: 'playwright', action: 'call', tool: 'browser_take_screenshot', arguments: args}), ctx);
   const clip = {x: 0, y: 2.5, width: 100, height: 60};
   try {
     const first = await list();
-    const params = JSON.parse(first.text)[0].parameters;
+    const params = JSON.parse(first.text).inputSchema.properties;
     assert.deepEqual(params.clip.required, Object.keys(clip));
     assert.deepEqual(mcp.folders()[0]!.tools[0]!.inputSchema.properties, params);
     for (const arg of [{target: 'e1'}, {fullPage: true}]) {
@@ -139,6 +139,64 @@ test('MCP 惰性连接、分页目录、完整 schema 校验和唯一审批，�
   } finally {await mcp.close(); await mcp.close();
     const pid = (await f.events())[0]?.pid; assert.ok(pid); assert.throws(() => process.kill(pid, 0)); await f.cleanup();}
 });
+test('discovery is local, paged, scoped to enabled services and starts only the selected connection', async () => {
+  const f = await fixture('read-only');
+  const servers = Object.fromEntries(Array.from({length: 15}, (_, i) => ['studio' + i, {...f.config, description: '3D geometry', env: {TOKEN: 'not-for-the-model'}}]));
+  const mcp = new Mcp(f.cwd, {...servers, disabled: {...f.config, enabled: false}}, async () => true);
+  const a = context(), b = {...context(), sessionId: 'other'}, c = {...a, ownerId: 'kalon'};
+  const search = (offset = 0) => mcp.execute(call({action: 'servers', query: 'STUDIO geometry', offset}), a);
+  const lookup = (ctx: ActorContext, extra = {}) => mcp.execute(call({server: 'studio0', action: 'list', query: 'ECHO 回声', ...extra}), ctx);
+  try {
+    const page = await search();
+    assert.equal(page.observedOnly, true);
+    assert.doesNotMatch(page.text, /not-for-the-model|server.jsonl|command|TOKEN/);
+    const {total, items, nextOffset} = JSON.parse(page.text);
+    assert.deepEqual([total, items.length, nextOffset], [15, 12, 12]);
+    assert.equal(JSON.parse((await search(nextOffset)).text).items.length, 3);
+    assert.equal(JSON.parse((await mcp.execute(call({action: 'servers'}), a)).text).total, 15);
+    assert.ok((await lookup(a, {command: 'other'})).isError);
+    await assert.rejects(readFile(f.log));
+    const found = await Promise.all([lookup(a), lookup(a), lookup(a)]);
+    assert.ok(found.every(item => JSON.parse(item.text).total === 1 && !item.text.includes('properties')));
+    const schema = await mcp.execute(call({server: 'studio0', action: 'list', tool: 'echo'}), a);
+    assert.equal(JSON.parse(schema.text).inputSchema.properties.value.minimum, 1);
+    assert.equal((await f.events()).filter(event => event.method === 'tools/list').length, 2, 'one two-page fetch');
+    assert.equal((await f.events()).filter(event => event.pid).length, 1);
+    assert.equal(mcp.readOnlyHint('studio0', 'echo', a), true);
+    for (const other of [b, c]) {
+      assert.equal(mcp.readOnlyHint('studio0', 'echo', other), false);
+      assert.equal(mcp.folders(other)[0]!.listed, false);
+      assert.equal(mcp.status(other)[0]!.state, 'stopped');
+    }
+    await lookup(b);
+    await mcp.releaseSession(a.sessionId);
+    assert.equal(mcp.folders(a)[0]!.listed, false);
+    assert.equal(mcp.readOnlyHint('studio0', 'echo', b), true);
+    const unknown = await lookup(a, {server: 'missing'});
+    assert.doesNotMatch(unknown.text, /other|synthetic|kalon/);
+  } finally {await mcp.close(); await f.cleanup();}
+});
+
+test('refused discovery cannot start a server and oversized or deep MCP values do not cross the Script bridge', async () => {
+  const f = await fixture('structured');
+  let allowed = false;
+  const mcp = new Mcp(f.cwd, {fixture: f.config}, async request => request.action !== 'list' || allowed);
+  try {
+    const ctx = {...context(), inScript: true};
+    const denied = await mcp.execute(call({server: 'fixture', action: 'list', query: 'echo'}), ctx);
+    assert.equal(denied.disposition, 'denied');
+    assert.equal((await mcp.execute(invoke({value: 9}), ctx)).disposition, 'denied');
+    await assert.rejects(readFile(f.log));
+    allowed = true;
+    for (const value of [1, 2]) {
+      const result = await mcp.execute(invoke({value}), ctx);
+      assert.equal(result.isError, false);
+      assert.equal(result.scriptData, undefined);
+    }
+    assert.deepEqual((await mcp.execute(invoke({value: 9}), ctx)).scriptData, {value: 9, units: 'mm'});
+  } finally {await mcp.close(); await f.cleanup();}
+});
+
 test('MCP preserves image blocks alongside text', async () => {
   const f = await fixture('image');
   const mcp = new Mcp(f.cwd, {fixture: f.config}, async () => true);
@@ -232,7 +290,7 @@ test('Script returns the Playwright crop to the model and journals the workspace
   try {
     const handle = app.ensemble.dispatch('logox', 'Inspect a crop.');
     await handle.done;
-    assert.deepEqual(approved, ['browser_take_screenshot', 'browser_run_code_unsafe']);
+    assert.deepEqual(approved, ['list', 'browser_take_screenshot', 'browser_run_code_unsafe'], 'authorize the cold catalog once and every operation individually');
     const result = (await app.journal.load(app.sessionId, 'logox')).find(item => item.role === 'tool')?.message;
     assert.ok(result?.role === 'tool');
     assert.deepEqual(result.changedFiles, ['script.txt'], result.text);

@@ -103,15 +103,16 @@ function invocation(call: ToolCall) {
   const direct = /^mcp__(.+?)__(.+)$/.exec(call.name);
   const parameters = mask(direct ? args : record(args.arguments) ? args.arguments : {}, secrets) as Record<string, unknown>;
   const server = direct ? clip(direct[1]!, 50) : typeof args.server === 'string' ? clip(args.server, 50) : 'mcp';
-  const list = !direct && args.action === 'list';
-  const tool = list ? 'list' : direct ? clip(direct[2]!, 64) : typeof args.tool === 'string' ? clip(args.tool, 64) : 'call';
+  const list = !direct && (args.action === 'list' || args.action === 'servers');
+  const name = direct ? clip(direct[2]!, 64) : typeof args.tool === 'string' ? clip(args.tool, 64) : '';
+  const tool = !list ? name || 'call' : args.action === 'servers' ? 'servers' : name ? 'schema ' + name : 'list';
   return {server, tool, parameters, secrets, list};
 }
 
 /** `mcp · <server> › <tool>`; arguments and results are the body. */
 function title(call: ToolCall): string {
   const {server, tool, secrets} = invocation(call);
-  return scrub(`mcp · ${server} › ${tool}`, secrets);
+  return scrub(server === 'mcp' && tool === 'servers' ? 'mcp · servers' : `mcp · ${server} › ${tool}`, secrets);
 }
 
 const IMAGE = /^\[Image: image\/(?:png|jpeg|webp|gif)\]$/;

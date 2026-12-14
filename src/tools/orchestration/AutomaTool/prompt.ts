@@ -3,7 +3,7 @@ export const FINISH_TOOL_NAME = 'Finish';
 
 export const AUTOMA_DESCRIPTION = `Run stateless workers in parallel. Workers start from your brief, project rules and shared context. You split and verify the work, receiving one result per job.
 
-Dispatch independent slices together for parallelism. A single job can isolate context for distilled findings from four or more calls or more than 15 KB of raw output, such as a broad search, log triage or test run. Handle shorter or tightly coupled steps yourself. Worker reads do not unlock your edits, so ask for path:start-end evidence and Read only the spans you will Edit.
+Dispatch independent slices together for parallelism. Once a method works, hand off repeats with steps or a program, checks and stop conditions. Use background to keep exploring other problems. A single job can isolate context for distilled findings from four or more calls or more than 15 KB of raw output, such as a broad search, log triage or test run. Handle shorter or tightly coupled steps yourself. Worker reads do not unlock your edits, so ask for path:start-end evidence and Read only the spans you will Edit.
 
 Minimal call: {"jobs":[{"brief":"List every caller of parseConfig under src/ as path:line, and say which pass a second argument.","scope":"exact"}]}
 

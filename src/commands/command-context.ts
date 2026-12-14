@@ -123,7 +123,7 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
           ...(snapshot.guidelines.length ? [row.text('Project rules loaded from:'), ...snapshot.guidelines.map(item => row.bullet(item.path))] : [row.field('Project rules', 'none loaded')]),
           row.field('Skills', snapshot.skills.length + ' · Template commands: ' + snapshot.commands.length),
           ...snapshot.issues.map(item => row.bullet(item.kind + ': ' + item.path + ' · ' + item.reason)),
-          ...extensions.mcp.status().map(item => row.bullet('MCP ' + item.name + ': ' + item.state)),
+          ...extensions.mcp.status({sessionId: session, ownerId: pageOwner}).map(item => row.bullet('MCP ' + item.name + ': ' + item.state)),
         ];
       },
       get configLines() {

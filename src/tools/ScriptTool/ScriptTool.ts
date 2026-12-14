@@ -35,7 +35,7 @@ function resolveCall({name, args}: Request): ToolCall {
 }
 
 export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: string, context: ActorContext,
-  execute: NonNullable<ActorContext['scriptTool']>, mcpReadOnly?: (server: string, name: string) => boolean): Promise<ToolResult> {
+  execute: NonNullable<ActorContext['scriptTool']>, mcpReadOnly?: (server: string, name: string, scope: Pick<ActorContext, 'sessionId' | 'ownerId'>) => boolean): Promise<ToolResult> {
   context.signal.throwIfAborted();
   const stop = new Int32Array(new SharedArrayBuffer(4));
   context.reportScript?.([]);
@@ -80,7 +80,7 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     const args = JSON.parse(call.arguments);
     const kind = scriptKind(name);
     const allowed = !!kind || (name === 'mcp' && !context.via);
-    const remoteRead = name === 'mcp' && (args?.action === 'list' || args?.action === 'call' && mcpReadOnly?.(args.server, args.tool));
+    const remoteRead = name === 'mcp' && (args?.action === 'servers' || args?.action === 'list' || args?.action === 'call' && mcpReadOnly?.(args.server, args.tool, context));
     const mutating = allowed && kind !== 'read' && !remoteRead;
     const run = kind === 'file' && typeof args?.run === 'string';
     calls += 1 + Number(run);

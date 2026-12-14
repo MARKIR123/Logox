@@ -22,7 +22,7 @@ export interface EnsembleSources {
   readonly policy: (ownerId: string) => ContextPolicy;
   /** Tools the actor actually gets (`ToolRegistry.resolveForActor`), MCP registrations included. */
   readonly tools: (ownerId: string) => readonly ResolvedTool[];
-  readonly mcp?: () => readonly McpFolder[];
+  readonly mcp?: (ownerId: string) => readonly McpFolder[];
   readonly skills: (actor: ActorDefinition) => readonly SkillResource[];
   /** Skills the curator moved to `.archive/` that the actor would see if they were live. */
   readonly archived?: (actor: ActorDefinition) => readonly SkillResource[];
@@ -80,7 +80,7 @@ export function toolsFor(actor: ActorDefinition, sources: EnsembleSources, names
       params: toolParams(tool.definition.parameters), loading: tool.metadata.loading, roles: rolesText(tool.metadata.roles, names),
       visibility: tool.metadata.terminalVisibility, source: 'builtin'});
   }
-  for (const server of sources.mcp?.() ?? []) {
+  for (const server of sources.mcp?.(actor.id) ?? []) {
     for (const remote of server.tools) {
       result.push({name: remote.name, folder: ['mcp:' + server.server], summary: firstLine(remote.description), description: remote.description.trim(),
         params: toolParams(remote.inputSchema), loading: 'deferred', roles: 'everyone', visibility: 'card', source: 'mcp'});

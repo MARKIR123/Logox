@@ -61,15 +61,15 @@ const isPlaywright = (server: string | undefined) => server !== undefined && /pl
 function browseTool(name: string, args: Record<string, unknown>): string | undefined {
   const lower = name.toLowerCase();
   if (lower === 'mcp') {
+    if (args.action === 'list' || args.action === 'servers') return undefined;
     const tool = text(args.tool);
-    if (tool) return /^browser_/i.test(tool) || isPlaywright(text(args.server)) ? tool : undefined;
-    return isPlaywright(text(args.server)) ? text(args.action) ?? 'list' : undefined; // e.g. listing the Playwright tools
+    return tool && (/^browser_/i.test(tool) || isPlaywright(text(args.server))) ? tool : undefined;
   }
   if (lower.startsWith('mcp__') && (isPlaywright(lower.split('__')[1]) || lower.includes('__browser_'))) return lower;
   return undefined;
 }
 
-/** A browser call as the user sees it: the Playwright tool without its `browser_` prefix (`click`, `navigate`, `list`) and its arguments. */
+/** A browser call as the user sees it: the Playwright tool without its `browser_` prefix (`click`, `navigate`) and its arguments. */
 export function browserAction(call: ToolCall): {readonly action: string; readonly args: Record<string, unknown>} | undefined {
   const args = parseArgs(call.arguments);
   const tool = browseTool(call.name, args);

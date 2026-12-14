@@ -9,7 +9,7 @@ export interface ToolResult {
   text: string;
   isError: boolean;
   /** Structured child result for the JS guest only. Never part of a model message or ledger step. */
-  scriptData?: ScriptData;
+  scriptData?: ScriptData | Record<string, z.infer<ReturnType<typeof z.json>>>;
   /** First omitted source line. Survives offload independently of preview and script fields. */
   readNextOffset?: number;
   /** A file was saved before its inline command ran, even outside the workspace. */

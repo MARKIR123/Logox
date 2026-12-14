@@ -295,7 +295,7 @@ export class Tools {
   /** Told the canonical path of every file a Read returned successfully (skill usage counting); an observer's failure never reaches the call. */
   onSkillRead: ((path: string, context: ActorContext) => void) | undefined;
   /** Known remote observations can share the Script read queue. */
-  mcpReadOnly?: (server: string, name: string) => boolean;
+  mcpReadOnly?: (server: string, name: string, scope: Pick<ActorContext, 'sessionId' | 'ownerId'>) => boolean;
   /** Milliseconds a foreground Shell command may run before it moves to the background (0 never); read per call so a `/settings` change applies at once. */
   shellAutoBackgroundMs: (() => number) | undefined;
   /** The skills an actor sees and their use counts, for the `Skill` tool; set by the project host. */

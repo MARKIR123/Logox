@@ -26,7 +26,7 @@ export const PROGRAM_USAGE = 'Run a trusted project program with return use("tec
 export const WORKER_SCRIPT_DESCRIPTION = 'Fresh async JS, no Node. ' + PROGRAM_USAGE + ' Every tools.Name(args) call uses your grant. Await calls. Only return, log and image reach you.';
 
 const USAGE = `Compose tools in fresh async JS. No Node, direct I/O or shared state. Await calls. Promise.all allows 8 concurrent reads. Mutations serialize. Actor permissions apply. Limits: 100 calls, 50 mutations, 25 foreground Shell commands including Edit/Write run, 120s (max 600s) excluding approvals.
-Use result.data for processing even when text is indexed in file. Read text pages have unnumbered lines and optional nextOffset. Only log(...values), return (~16K chars) and image(result or result.images[i]) reach you. ToolError has tool, reason, disposition (denied/error/skipped/timeout) and result. fileWritten means the edit succeeded even if run failed. tools.call supports listed tools and MCP.
+Use result.data for processing even when text is indexed in file. Read text pages have unnumbered lines and optional nextOffset. Only log(...values), return (~16K chars) and image(result or result.images[i]) reach you. ToolError has tool, reason, disposition (denied/error/skipped/timeout) and result. fileWritten means the edit succeeded even if run failed. tools.call supports listed tools and MCP. MCP structuredContent up to 64 KB is available as result.data.
 `;
 
 export function scriptDescription(schemas: Record<typeof SCRIPT_TOOLS[number], z.ZodType>): string {

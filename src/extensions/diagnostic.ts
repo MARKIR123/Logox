@@ -37,7 +37,7 @@ export function diagnoseMcp(args: Record<string, unknown>, rawError: string): st
       unexpected.length ? `unexpected properties: ${unexpected.join(', ')}` : '',
       missing.length ? `missing required properties: ${missing.join(', ')}` : '',
     ].filter(Boolean).join('; ');
-    const listing = `mcp({"server":"${server || '<server>'}","action":"list"})`;
+    const listing = `mcp(${JSON.stringify({server: server || '<server>', action: 'list', ...(tool ? {tool} : {})})})`;
     return `${tool ? `Arguments for MCP tool "${tool}" are invalid` : 'MCP arguments are invalid'}${named ? ` (${named})` : ''}. Run ${listing} to read the tool's exact parameter schema, then retry with only the listed properties.`;
   }
 

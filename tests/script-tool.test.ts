@@ -380,11 +380,12 @@ log("measured"); return 42;`;
 test('Script MCP uses the configured extension, its input schema and the normal post-tool hooks', async t => {
   const cwd = await workspace(t);
   const config = await loadConfig(cwd, {tools: {script: true}, permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072},
-    mcp: {playwright: false, servers: {fixture: {command: process.execPath, args: [resolve('tests/fixtures/mcp-server.mjs'), join(cwd, 'server.jsonl')]}}},
+    mcp: {playwright: false, servers: {fixture: {command: process.execPath, args: [resolve('tests/fixtures/mcp-server.mjs'), join(cwd, 'server.jsonl'), 'structured']}}},
     hooks: {enabled: true, entries: [{event: 'post_tool_use', command: process.execPath, args: ['-e', 'process.stdin.pipe(process.stdout)']}]}}, {}, cwd, cwd);
   const code = `await tools.Glob({pattern:'*.txt'});
     try { await tools.call('mcp__fixture__echo', {value:-1}); } catch (e) { log(e.tool); }
-    return (await tools.call('mcp', {server:'fixture',action:'call',tool:'echo',arguments:{value:7}})).text;`;
+    const result = await tools.call('mcp', {server:'fixture',action:'call',tool:'echo',arguments:{value:7}});
+    return result.data.value * 2 + result.data.units;`;
   let turn = 0;
   const app = await createTestApplication({cwd, config, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json'),
     provider: {async respond() {
@@ -401,7 +402,7 @@ test('Script MCP uses the configured extension, its input schema and the normal 
     app.store.interactions.respond(answerEnvelope(request, {kind: 'permission', decision: 'allow_once'}));
     await handle.done;
     const entry = (await app.journal.load(app.sessionId, 'logox')).find(item => item.role === 'tool')!;
-    assert.match(entry.text, /mcp__fixture__echo\nreturned · "echo:7"/);
+    assert.match(entry.text, /mcp__fixture__echo\nreturned · "14mm"/);
     assert.match(entry.step!.script![1]!.text, /schema/);
     await app.extensions.hooks.drain();
     const hooks = app.extensions.hooks.history().filter(h => h.ok).map(h => JSON.parse(h.output).tool);

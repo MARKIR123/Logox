@@ -1,4 +1,4 @@
-import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
+import {DIRECTOR_ID} from '../runtime/director-id.js';
 import type {ValidateFunction} from 'ajv';
 import {z} from 'zod';
 import type {ActorContext} from '../actors/ensemble.js';
@@ -13,15 +13,21 @@ import {beginWorkspaceAudit} from '../tools/ShellTool/workspace-diff.js';
 import {ensureActorScratchpadDir, getActorScratchpadDir} from '../kernel/scratchpad.js';
 import {argumentFixes, invalidToolJson, PERMISSION_DENIED} from '../tools/tool-errors.js';
 
+const discovery = {query: z.string().trim().max(160).optional(), offset: z.number().int().nonnegative().optional()};
+const serverName = z.string().min(1);
+const toolName = z.string().min(1).max(256);
 const argsSchema = z.discriminatedUnion('action', [
-  z.strictObject({server: z.string().min(1), action: z.literal('list')}),
-  z.strictObject({server: z.string().min(1), action: z.literal('call'), tool: z.string().min(1), arguments: z.record(z.string(), z.json())}),
+  z.strictObject({action: z.literal('servers'), ...discovery}),
+  z.strictObject({action: z.literal('list'), server: serverName, ...discovery, tool: toolName.optional()}),
+  z.strictObject({action: z.literal('call'), server: serverName, tool: toolName, arguments: z.record(z.string(), z.json())}),
 ]);
 const mcpParametersSchema = z.strictObject({
-  server: z.string().min(1).describe('The MCP server name (e.g. "playwright")'),
-  action: z.enum(['list', 'call']).describe('Action to take: "list" to list available tools, or "call" to invoke a tool'),
-  tool: z.string().min(1).optional().describe('Required with action "call". Use a name from this server\'s list result. Omit with action "list".'),
-  arguments: z.record(z.string(), z.any()).optional().describe('Required with action "call". Match the listed schema, or pass {} for a tool with no inputs. Omit with action "list".'),
+  action: z.enum(['servers', 'list', 'call']).describe('servers: local directory, no connection. list: connect to one server. call: invoke a tool.'),
+  server: serverName.optional().describe('Enabled server name for list or call.'),
+  query: discovery.query.describe('Filter server or tool names and descriptions by words.'),
+  offset: discovery.offset.describe('Continue a search at nextOffset.'),
+  tool: toolName.optional().describe('Exact name. list returns its full input schema. Required for call.'),
+  arguments: z.record(z.string(), z.any()).optional().describe('For call only. Pass {} for no inputs.'),
 });
 const remoteToolSchema = z.object({name: z.string().min(1).max(256), description: z.string().max(10_000).optional(),
   inputSchema: z.record(z.string(), z.json()), annotations: z.object({readOnlyHint: z.boolean().optional()}).optional()});
@@ -62,97 +68,133 @@ export const askExtensionPermission: ExtensionApproval = (request, context) => r
   kind: 'permission', title: 'Allow this MCP tool call?', tool: 'mcp:' + request.server + ':' + request.tool,
   arguments: request.arguments, reason: 'Remote tools may modify files or access external services.',
 });
-function toolResult(raw: unknown, readOnly?: boolean): ToolResult {
+/** Keep unusually deep results out of the JS guest even when their JSON is short. */
+function withinDepth(value: unknown, remaining = 32): boolean {
+  if (!value || typeof value !== 'object') return true;
+  if (!remaining) return false;
+  for (const item of Object.values(value)) if (!withinDepth(item, remaining - 1)) return false;
+  return true;
+}
+function toolResult(raw: unknown, readOnly?: boolean, inScript?: boolean): ToolResult {
   const result = resultSchema.parse(raw);
   const images: ImageBlock[] = result.content.filter(block => block.type === 'image').map(block => imageSchema.parse(block));
+  const structured = result.structuredContent && JSON.stringify(result.structuredContent);
+  const expose = inScript && structured && Buffer.byteLength(structured) <= 64_000 && withinDepth(result.structuredContent);
   const text = collapseRepeatedLines(result.content.map(block => block.type === 'text' ? block.text ?? ''
     : block.type === 'image' ? '[Image: ' + block.mimeType + ']' : '[' + block.type + ' content]').join('\n')) +
-    (result.structuredContent ? '\n' + JSON.stringify(result.structuredContent) : '');
+    (structured ? '\n' + structured : '');
   return {text: text.length > 64_000 ? text.slice(0, 64_000) + '\n[MCP output truncated]' : text,
-    isError: result.isError ?? false, ...(images.length ? {images} : {}), ...(readOnly ? {observedOnly: true as const} : {})};
+    ...(expose ? {scriptData: result.structuredContent!} : {}), isError: result.isError ?? false, ...(images.length ? {images} : {}), ...(readOnly ? {observedOnly: true as const} : {})};
+}
+
+type Scope = Pick<ActorContext, 'sessionId' | 'ownerId'>;
+interface Connection {
+  readonly server: string;
+  readonly session: string;
+  readonly client: McpClient;
+  readonly loading: Semaphore;
+  catalog?: Map<string, RemoteTool>;
+}
+
+/** Discovery pages never cut through a schema. Only an exact lookup includes the full schema. */
+function directory(items: readonly {name: string; description?: string | undefined}[], query = '', offset = 0): ToolResult {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = words.length ? items.filter(item => {
+    const text = (item.name + ' ' + (item.description ?? '')).toLowerCase();
+    return words.every(word => text.includes(word));
+  }) : items;
+  const page = matches.slice(offset, offset + 12).map(item => ({name: item.name, description: item.description?.slice(0, 160) ?? ''}));
+  const next = offset + page.length;
+  const data = {items: page, total: matches.length, ...(next < matches.length ? {nextOffset: next} : {})};
+  return {text: JSON.stringify(data), scriptData: data, isError: false, observedOnly: true};
 }
 
 export class Mcp {
   // Keep each page action and both filesystem observations together, even during a Script fan-out.
   private readonly pageActions = new WeakMap<McpClient, Semaphore>();
-  private readonly clients = new Map<string, McpClient>();
-  private readonly catalogs = new Map<string, RemoteTool[]>();
+  private readonly connections = new Map<string, Connection>();
+  private readonly enabled: string[];
+  private readonly definitionsForModel: readonly ToolDefinition[];
+  private boundSessionId: string | undefined;
+  private closed = false;
   constructor(readonly cwd: string, readonly servers: Readonly<Record<string, McpServerConfig>>,
     private readonly approve: ExtensionApproval = askExtensionPermission) {
-    for (const [name, config] of Object.entries(servers)) if (config.enabled) this.clients.set(name, new McpClient(config, cwd));
+    this.enabled = Object.keys(servers).filter(name => servers[name]!.enabled);
+    this.definitionsForModel = this.enabled.length ? [{name: 'mcp', description: 'Discover enabled MCP servers locally. List one server with query to find tools, then list with tool for its schema. Bare list refreshes the index. Calls require permission. ' +
+      (this.enabled.includes('playwright') ? CLIP_HINT + ' ' + BATCH_HINT + ' ' : '') + 'Servers: ' +
+      (this.enabled.length <= 12 ? this.enabled.join(', ') : 'use action "servers"'), parameters: z.toJSONSchema(mcpParametersSchema)}] : [];
   }
-  definitions(): readonly ToolDefinition[] {
-    return this.clients.size ? [{name: 'mcp', description: 'Call MCP tools. First list a server, then call a listed tool with arguments matching its full schema. Calls require permission. Browser interactions and screenshots use the local playwright server; returned images are delivered directly to your visual input. ' +
-      (this.clients.has('playwright') ? CLIP_HINT + ' ' + BATCH_HINT + ' ' : '') + 'Servers: ' +
-      Object.keys(this.servers).filter(name => this.clients.has(name)).join(', '), parameters: z.toJSONSchema(mcpParametersSchema)}] : [];
+  definitions(): readonly ToolDefinition[] {return this.definitionsForModel;}
+  /** A single-session host keeps its actors across foreground switches. Concurrent hosts scope every connection by session. */
+  bindSession(sessionId: string | undefined): void {this.boundSessionId = sessionId;}
+  private key(server: string, scope: Scope) {
+    return JSON.stringify([server, this.boundSessionId === undefined ? scope.sessionId : '', scope.ownerId ?? DIRECTOR_ID]);
   }
-  /** Scheduling hint only. Unknown tools stay serialized and no hint bypasses approval. */
-  readOnlyHint(server: string, name: string): boolean {
-    return this.catalogs.get(server)?.find(tool => tool.name === name)?.annotations?.readOnlyHint === true;
+  private connection(server: string, scope: Scope): Connection {
+    const key = this.key(server, scope);
+    let entry = this.connections.get(key);
+    if (!entry) {
+      const config = this.servers[server]!;
+      const client = new McpClient(server === 'playwright'
+        ? {...config, args: withOutputDir(config.args, getActorScratchpadDir(this.cwd, scope.sessionId, scope.ownerId ?? DIRECTOR_ID))} : config, this.cwd);
+      entry = {server, session: scope.sessionId, client, loading: new Semaphore(() => 1)};
+      this.connections.set(key, entry);
+    }
+    return entry;
   }
-  /** Enabled servers with the tool catalogs fetched so far (a server is listed on first use); read-only, for /ensemble. */
-  folders() {
-    return Object.keys(this.servers).filter(name => this.clients.has(name)).map(server => {
-      const tools = this.catalogs.get(server);
-      return {server, listed: tools !== undefined, tools: (tools ?? []).map(tool => ({name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema as Record<string, unknown>}))};
+  /** Unscoped inspection is only for the host. Models and actor pages always supply their own scope. */
+  private find(server: string, scope?: Scope) {
+    if (scope) return this.connections.get(this.key(server, scope));
+    for (const entry of this.connections.values()) if (entry.server === server) return entry;
+    return undefined;
+  }
+  readOnlyHint(server: string, name: string, scope: Scope): boolean {
+    const entry = this.find(server, scope);
+    return entry?.client.status() === 'connected' && entry.catalog?.get(name)?.annotations?.readOnlyHint === true;
+  }
+  folders(scope?: Scope) {
+    return this.enabled.map(server => {
+      const entry = this.find(server, scope);
+      const tools = entry?.client.status() === 'connected' ? entry.catalog : undefined;
+      return {server, listed: tools !== undefined, tools: Array.from(tools?.values() ?? [], tool =>
+        ({name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema as Record<string, unknown>}))};
     });
   }
-  status() {
-    return Object.keys(this.servers).filter(name => this.clients.has(name)).map(name => ({name, state: this.clients.get(name)!.status()}));
+  status(scope?: Scope) {
+    return this.enabled.map(name => ({name, state: this.closed ? 'closed' : this.find(name, scope)?.client.status() ?? 'stopped'}));
   }
-  /** A legacy adapter binds the one session it drives, so its MCP processes outlive /new, /resume and /rewind as before. */
-  private boundSessionId: string | undefined;
-  bindSession(sessionId: string | undefined): void {this.boundSessionId = sessionId;}
-  /** Scoped client key: server + session + owner. The base client is only for legacy callers that name no session. */
-  private scopeKey(server: string, sessionId: string, ownerId: string): string {return server + '\0' + sessionId + '\0' + ownerId;}
-  private clientFor(server: string, ownerId?: string, sessionId?: string): McpClient | undefined {
-    const base = this.clients.get(server);
-    if (!base) return undefined;
-    if (!sessionId || this.boundSessionId !== undefined) {
-      if (!ownerId || isDirector(ownerId)) return base;
-      const legacyKey = server + ':' + ownerId;
-      let legacy = this.clients.get(legacyKey);
-      if (!legacy) {
-        const config = this.servers[server];
-        if (!config) return base;
-        legacy = new McpClient(sessionId && server === 'playwright'
-          ? {...config, args: withOutputDir(config.args, getActorScratchpadDir(this.cwd, sessionId, ownerId!))} : config, this.cwd);
-        this.clients.set(legacyKey, legacy);
-      }
-      return legacy;
-    }
-    const owner = ownerId ?? DIRECTOR_ID, key = this.scopeKey(server, sessionId, owner);
-    let scoped = this.clients.get(key);
-    if (!scoped) {
-      const config = this.servers[server];
-      if (!config) return base;
-      // A session-owned browser writes automatically named output (screenshots without a filename) to its own actor's scratchpad.
-      scoped = new McpClient(server === 'playwright'
-        ? {...config, args: withOutputDir(config.args, getActorScratchpadDir(this.cwd, sessionId, owner))} : config, this.cwd);
-      this.clients.set(key, scoped);
-    }
-    return scoped;
-  }
-  /** Closes only the clients opened for one session; other sessions keep their MCP processes. */
   async releaseSession(sessionId: string): Promise<void> {
-    const marker = '\0' + sessionId + '\0';
-    const entries = [...this.clients.entries()].filter(([key]) => key.includes(marker));
-    const results = await Promise.allSettled(entries.map(([, client]) => client.close()));
-    for (const [key] of entries) this.clients.delete(key);
-    const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason instanceof Error ? result.reason : new Error(String(result.reason))] : []);
+    const closing: Promise<void>[] = [];
+    for (const [key, entry] of this.connections) if (entry.session === sessionId) {
+      this.connections.delete(key);
+      closing.push(entry.client.close());
+    }
+    const results = await Promise.allSettled(closing);
+    const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, 'Some MCP clients of session ' + sessionId + ' did not close');
   }
+  private async catalog(entry: Connection, signal: AbortSignal, refresh = false) {
+    if (!refresh && entry.client.status() === 'connected' && entry.catalog) return entry.catalog;
+    const release = await entry.loading.acquire(signal);
+    try {
+      signal.throwIfAborted();
+      if (!refresh && entry.client.status() === 'connected' && entry.catalog) return entry.catalog;
+      delete entry.catalog;
+      entry.catalog = await this.list(entry.server, entry.client, signal);
+      return entry.catalog;
+    } finally {release();}
+  }
   private async list(server: string, client: McpClient, signal: AbortSignal) {
-    const tools: RemoteTool[] = [], cursors = new Set<string>();
+    const tools = new Map<string, RemoteTool>(), cursors = new Set<string>();
     let cursor: string | undefined;
     for (let page = 0; page < 16; page++) {
       const response = listSchema.parse(await client.request('tools/list', cursor ? {cursor} : {}, signal));
       for (const tool of response.tools) {
         if (server === 'playwright' && tool.name === SCREENSHOT) tool.inputSchema = screenshotSchema(tool.inputSchema);
-        tools.push(tool);
+        if (tools.size >= 256 || tools.has(tool.name)) throw new Error('MCP tool catalog too large or has duplicate names');
+        tools.set(tool.name, tool);
       }
-      if (tools.length > 256 || new Set(tools.map(tool => tool.name)).size !== tools.length) throw new Error('MCP tool catalog too large or has duplicate names');
-      if (!response.nextCursor) {this.catalogs.set(server, tools); return tools;}
+      if (!response.nextCursor) return tools;
       if (cursors.has(response.nextCursor)) throw new Error('Duplicate MCP pagination cursor');
       cursor = response.nextCursor; cursors.add(cursor);
     }
@@ -165,27 +207,36 @@ export class Mcp {
       let input: unknown;
       try {input = JSON.parse(call.arguments);} catch {throw new Error(invalidToolJson('mcp'));}
       const checked = argsSchema.safeParse(input);
-      if (!checked.success) throw new Error(`${MCP_INVALID_TEXT}. ${argumentFixes('mcp', checked.error.issues, input)} Use action "list" with server alone, or action "call" with server, tool and arguments.`);
+      if (!checked.success) throw new Error(`${MCP_INVALID_TEXT}. ${argumentFixes('mcp', checked.error.issues, input)} Use "servers", "list" with server, or "call" with server, tool and arguments.`);
       const args = checked.data;
-      const client = this.clientFor(args.server, context.ownerId, context.sessionId);
-      if (!client) {
-        const enabled = [...this.clients.keys()];
-        throw new Error(`MCP server ${JSON.stringify(args.server)} does not exist or is disabled. ${enabled.length ? `Set server to an enabled name (${enabled.join(', ')}) and use action "list".` : 'Use an available built-in tool or ask the user to enable the server.'}`);
+      if (this.closed) throw new Error('MCP closed');
+      if (args.action === 'servers') {
+        return directory(this.enabled.map(name => ({name, description: this.servers[name]!.description})), args.query, args.offset);
       }
-      if (args.action === 'list') {
-        context.startTool?.();
+      if (!this.enabled.includes(args.server)) throw new Error(`MCP server ${JSON.stringify(args.server)} does not exist or is disabled. Use action "servers" to find an enabled name.`);
+      if (args.action === 'list' && args.tool && (args.query !== undefined || args.offset !== undefined)) throw new Error('Use either tool or query and offset with list.');
+      const existing = this.find(args.server, context);
+      if (args.action === 'list' || existing?.client.status() !== 'connected' || !existing.catalog) {
         if (!await this.approve({source: 'mcp', action: 'list', server: args.server, tool: 'list', callId: call.id,
           arguments: {}, inputSchema: {type: 'object'}}, context)) return {text: 'MCP catalog read was not permitted. ' + PERMISSION_DENIED, isError: true, disposition: 'denied'};
         context.signal.throwIfAborted();
-        // Refresh on every explicit list so server changes are never hidden behind the cache.
-        const latest = await this.list(args.server, client, context.signal);
-        return {text: JSON.stringify(latest.map(tool => ({name: tool.name, description: tool.description?.slice(0, 500) ?? '',
-          parameters: tool.inputSchema.properties ?? {}, required: tool.inputSchema.required ?? []}))).slice(0, 64_000), isError: false, observedOnly: true};
+        if (args.action === 'list') context.startTool?.();
+        if (this.closed) throw new Error('MCP closed');
       }
-      const tools = client.status() === 'connected' ? this.catalogs.get(args.server) ?? await this.list(args.server, client, context.signal)
-        : await this.list(args.server, client, context.signal);
-      const tool = tools.find(item => item.name === args.tool);
+      const entry = this.connection(args.server, context), client = entry.client;
+      const refresh = args.action === 'list' && !args.tool && args.query === undefined && args.offset === undefined;
+      const tools = await this.catalog(entry, context.signal, refresh);
+      if (args.action === 'list' && !args.tool) {
+        return directory([...tools.values()], args.query, args.offset);
+      }
+      const tool = tools.get(args.tool!);
       if (!tool) throw new Error(`MCP tool ${JSON.stringify(args.tool)} is not in the catalog. Run ${listCall(args.server)} and use an exact tool name from the result.`);
+      if (args.action === 'list') {
+        const data = {name: tool.name, description: tool.description?.slice(0, 500) ?? '', inputSchema: tool.inputSchema};
+        const text = JSON.stringify(data);
+        if (Buffer.byteLength(text) > 64_000 || !withinDepth(data)) throw new Error('MCP tool schema exceeds the size or nesting limit.');
+        return {text, scriptData: data, isError: false, observedOnly: true};
+      }
       const dialect = tool.inputSchema.$schema;
       if (dialect !== undefined && dialect !== 'http://json-schema.org/draft-07/schema#' && dialect !== 'https://json-schema.org/draft/2020-12/schema') {
         throw new Error(`This JSON Schema dialect is not supported yet (${String(dialect)}). Use a different tool from ${listCall(args.server)} or report the server schema issue to the user.`);
@@ -221,7 +272,7 @@ export class Mcp {
       if (!allowed) return {text: `Permission denied for ${args.server}/${args.tool}. ${PERMISSION_DENIED}`, isError: true, disposition: 'denied'};
       context.startTool?.();
       const request = clip ? {name: RUN_CODE, arguments: {code: clip.code}} : {name: args.tool, arguments: args.arguments};
-      const invoke = async () => toolResult(await client.request('tools/call', request, context.signal), tool.annotations?.readOnlyHint);
+      const invoke = async () => toolResult(await client.request('tools/call', request, context.signal), tool.annotations?.readOnlyHint, context.inScript);
       if (!playwright) return await invoke();
       let queue = this.pageActions.get(client);
       if (!queue) {queue = new Semaphore(() => 1); this.pageActions.set(client, queue);}
@@ -249,5 +300,10 @@ export class Mcp {
         : error instanceof Error ? error.message : 'MCP execution failed. Use another available tool or report the server failure to the user.', isError: true};
     }
   }
-  async close(): Promise<void> {await Promise.all([...this.clients.values()].map(client => client.close())); this.catalogs.clear();}
+  async close(): Promise<void> {
+    this.closed = true;
+    const closing = Array.from(this.connections.values(), entry => entry.client.close());
+    this.connections.clear();
+    await Promise.all(closing);
+  }
 }

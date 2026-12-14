@@ -197,7 +197,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       effort: thinking.levels.length > 1 ? thinking.effort : 'unsupported', permission: permissions.skipChecks ? SKIPPED_PERMISSIONS_DESCRIPTION
         : permissions.mode + ' · ' + permissionModes[permissions.mode].description + '\nExplicit rules (still adjudicated per call): ' + permissionRules,
       directory: cwd, scratchpad: actorScratchpad, date: new Date().toISOString().slice(0, 10),
-      rules: environmentVersion(resources.prompt(policy).context), services: extensions.mcp.status().map(service => service.name + ':' + service.state).sort(),
+      rules: environmentVersion(resources.prompt(policy).context), services: extensions.mcp.status(context).map(service => service.name + ':' + service.state).sort(),
       ...(language ? {language} : {}), ...(state.userName ? {userName: state.userName} : {})}, history);
     const base = await agentRequestBase(cwd, context.ownerId, mcpRegistrations(extensions.mcp),
       resources, {prompt: role.prompt, execution: role.execution, collaboration: role.collaboration,

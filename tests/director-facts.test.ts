@@ -397,13 +397,21 @@ test('the system prompt is two cached parts for Anthropic and plain text everywh
   assert.equal(changed[0]!.text, parts[0]!.text, 'a new project or rule leaves the fixed part byte-identical');
 });
 
-test('an actor getting its own browser client does not change the tool list', () => {
-  const mcp = new Mcp(tmpdir(), {playwright: {transport: 'stdio', command: 'node', args: ['-v'], env: {}, enabled: true, description: '', timeout: 1, startup_timeout_s: 1}});
-  const before = JSON.stringify(mcp.definitions());
-  assert.match(before, /Servers: playwright"/);
-  const client = Reflect.get(mcp, 'clientFor') as (server: string, owner: string) => unknown;
-  assert.ok(Reflect.apply(client, mcp, ['playwright', 'techne']));
-  assert.equal(JSON.stringify(mcp.definitions()), before);
+test('an actor connecting to its own browser leaves the model tool prefix unchanged', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-mcp-prefix-'));
+  const mcp = new Mcp(cwd, {playwright: {transport: 'stdio', command: process.execPath,
+    args: [join(process.cwd(), 'tests/fixtures/mcp-server.mjs'), join(cwd, 'server.jsonl'), 'screenshot'],
+    env: {}, enabled: true, description: '', timeout: 3, startup_timeout_s: 3}});
+  try {
+    const before = JSON.stringify(mcp.definitions());
+    assert.match(before, /Servers: playwright"/);
+    const actor = context('task', 'techne');
+    const result = await mcp.execute({id: 'list', name: 'mcp', arguments: JSON.stringify({server: 'playwright', action: 'list'})}, actor);
+    assert.equal(result.isError, false, result.text);
+    assert.equal(mcp.status(actor)[0]!.state, 'connected');
+    assert.equal(mcp.status(context())[0]!.state, 'stopped');
+    assert.equal(JSON.stringify(mcp.definitions()), before);
+  } finally {await mcp.close(); await rm(cwd, {recursive: true, force: true});}
 });
 
 test('BorrowSkill is gone', () => {

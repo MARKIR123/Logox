@@ -95,6 +95,65 @@ test('A dispatcher with background jobs outstanding parks with no model requests
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
+test('a proven program runs on the read model while the Director investigates an independent question', {timeout: 30000}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-parallel-handoff-'));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {release = resolve;});
+  try {
+    await mkdir(join(cwd, '.logox', 'programs'), {recursive: true});
+    await writeFile(join(cwd, '.logox', 'programs', 'measure.js'), 'return input.value * 2;');
+    await writeFile(join(cwd, 'independent.txt'), 'new direction');
+    const config = await loadConfig(cwd, {...CONFIG, tools: {script: true}}, {}, cwd, cwd);
+    const program = (value: number) => ({description: 'Measure a sample', code: 'return use("measure", {value:' + value + '});'});
+    const workerRequests: string[] = [];
+    let finished = false, directorTurns = 0;
+    const fetcher: typeof fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      workerRequests.push(JSON.stringify(body.messages));
+      if (workerRequests.length === 2) await gate;
+      const first = workerRequests.length === 1;
+      const delta = {tool_calls: [{index: 0, id: first ? 'measure' : 'finish', type: 'function', function: first
+        ? {name: 'Script', arguments: JSON.stringify(program(21))}
+        : {name: 'Finish', arguments: JSON.stringify({status: 'done', summary: 'Measured 42', evidence: ['measure(21)']})}}]};
+      return new Response(sse({choices: [{index: 0, delta, finish_reason: 'tool_calls'}]}) + 'data: [DONE]\n\n',
+        {headers: {'content-type': 'text/event-stream'}});
+    };
+    const provider: Provider = {async respond(request) {
+      const transcript = text(request);
+      if (transcript.includes('<automa-result')) {finished = true; return reply('New direction and verified measurement.');}
+      switch (++directorTurns) {
+        case 1: return calls('Script', program(3));
+        case 2:
+          assert.match(transcript, /returned · 6/);
+          return calls('Automa', {mode: 'background', jobs: [{brief: 'Use program measure with value 21. Report exceptions.', scope: 'exact', route: 'read'}]});
+        case 3: return calls('Read', {file_path: 'independent.txt'});
+        default:
+          assert.match(transcript, /new direction/);
+          return reply('Investigated the independent question.');
+      }
+    }};
+    const app = await createTestApplication({cwd, resourceOptions: {home: cwd, boundary: cwd}, config, env: {},
+      authPath: join(cwd, 'auth.json'), provider, fetcher, sessionId: 'handoff'});
+    try {
+      await app.submit('/model automa read alpha/my-worker');
+      await app.submit('Verify a method, delegate the next sample and investigate the other question.');
+      const independent = () => app.store.getSnapshot().messages.some(m => m.step?.call?.name === 'Read' && m.text.includes('new direction'));
+      await waitForSnapshot(app.store, state => independent() || state.activities.some(a => a.status === 'completed' || a.status === 'failed') || state.interactions.some(i => i.status === 'pending'));
+      assert.ok(independent(), app.store.getSnapshot().messages.map(m => m.text.slice(0, 280)).join('\n'));
+      assert.equal(finished, false);
+      assert.ok(app.tools.background.open('handoff'));
+      release();
+      await waitForSnapshot(app.store, state => state.activities.some(a => a.ownerId === 'logox' && a.status === 'completed'));
+      assert.equal(finished, true);
+      assert.equal(workerRequests.length, 2);
+      assert.match(workerRequests[1]!, /returned · 42/);
+      assert.doesNotMatch(workerRequests[1]!, /new direction|return input.value/);
+      const job = projectDelegations({snapshot: app.store.getSnapshot(), sessionId: 'handoff'}).find(node => node.kind === 'automa')!;
+      assert.deepEqual([job.model, job.route, job.background, job.delivered, job.result?.summary], ['alpha/my-worker', 'read', true, true, 'Measured 42']);
+    } finally {release(); await app.close();}
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
+
 test('Cancelling the dispatcher\'s task cancels its background jobs', {timeout: 60000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-automa-bg-'));
   try {

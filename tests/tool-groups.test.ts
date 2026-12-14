@@ -30,7 +30,7 @@ test('categorizeToolMessage covers the collapsible tools', () => {
     assert.equal(categorizeToolMessage(tool('mcp', {server: 'playwright', action: 'call', tool: name})), 'browse', name);
     assert.equal(categorizeToolMessage(tool('mcp', {tool: name})), 'browse', name + ' without a server');
   }
-  assert.equal(categorizeToolMessage(tool('mcp', {server: 'playwright', action: 'list'})), 'browse', 'listing the Playwright tools');
+  assert.equal(categorizeToolMessage(tool('mcp', {server: 'playwright', action: 'list'})), undefined, 'catalog discovery is not a page action');
   assert.equal(categorizeToolMessage(tool('mcp__playwright__browser_click', {})), 'browse');
   assert.equal(categorizeToolMessage(tool('mcp', {server: 'github', action: 'call', tool: 'create_issue'})), undefined, 'other servers stay ungrouped');
   assert.equal(categorizeToolMessage(tool('mcp', {server: 'github', action: 'list'})), undefined);

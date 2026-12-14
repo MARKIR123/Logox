@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {browserAction} from '../src/tui/timeline/tool-groups.js';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import type {Step} from '../src/runtime/contracts.js';
@@ -24,6 +25,9 @@ const display = (rows: readonly {text: string}[]) => rows.map(row => row.text).j
 test('MCP titles read `mcp · server › tool`, for the generic tool and for direct mcp__server__tool names', () => {
   const title = (name: string, args: unknown) => getToolUI(name).title({id: 'x', name, arguments: JSON.stringify(args)});
   assert.equal(title('mcp', invoke('find_records', {query: 'hello', limit: 5})), 'mcp · inventory › find_records');
+  assert.equal(browserAction({id: 'search', name: 'mcp', arguments: JSON.stringify({server: 'playwright', action: 'list', tool: 'browser_click'})}), undefined);
+  assert.equal(title('mcp', {action: 'servers'}), 'mcp · servers');
+  assert.equal(title('mcp', {server: 'inventory', action: 'list', tool: 'items'}), 'mcp · inventory › schema items');
   assert.equal(title('mcp', {server: 'inventory', action: 'list'}), 'mcp · inventory › list');
   assert.equal(title('mcp__inventory__find_records', {query: 'x'}), 'mcp · inventory › find_records');
   assert.equal(getToolUI('mcp__inventory__find_records'), getToolUI('mcp'));

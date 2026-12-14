@@ -206,7 +206,7 @@ export function createPages(deps: PagesDeps) {
    * Skills tree of the viewed window (`route: 'skills'`); restoring an archived skill is the one write, and it rebuilds the snapshot.
    */
   const ensembleData = (initial?: string, route?: 'skills') => buildEnsemble({actors: () => actors.list(), cwd, home: homeDir, status: status.status, policy: id => actorServices.policy(id),
-    tools: id => toolRegistry.resolveForActor(id, mcpRegistrations(extensions.mcp)), mcp: () => extensions.mcp.folders(),
+    tools: id => toolRegistry.resolveForActor(id, mcpRegistrations(extensions.mcp)), mcp: ownerId => extensions.mcp.folders({sessionId: session, ownerId}),
     skills: actor => resources.skillsFor({actorId: actor.id, skills: actor.skills}),
     archived: actor => resources.archivedFor({actorId: actor.id, skills: actor.skills}), stale: () => resources.curator?.stale() ?? new Set<string>(),
     snapshot: () => store.getSnapshot(), usage: id => status.actorUsage(id)}, initial, route);

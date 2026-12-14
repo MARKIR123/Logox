@@ -64,6 +64,11 @@ for await (const line of createInterface({input: process.stdin})) {
     }
     if (args.mode === 'wait') continue;
     if (args.mode === 'bad') {process.stdout.write('bad-json\n'); continue;}
+    if (mode === 'structured') {
+      const value = args.value === 1 ? 'x'.repeat(65000) : args.value === 2 ? Array.from({length: 40}).reduce(x => [x], 0) : args.value;
+      respond({content: [{type: 'text', text: 'measured'}], structuredContent: {value, units: 'mm'}});
+      continue;
+    }
     if (mode === 'repeat') {
       respond({content: [{type: 'text', text: ['header', ...Array(188).fill('Error: failed to load resource'), 'mid', 'a', 'a', 'footer'].join('\n')}]});
       continue;
