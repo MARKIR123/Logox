@@ -278,12 +278,15 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   elapsedMs: z.number().nonnegative(), runningSince: z.number().optional(), waiting: z.string().optional()});
 export type Step = z.infer<typeof stepSchema>;
 export type StepEnd = 'completed' | 'failed' | 'cancelled';
+export function isOpenStep(step: Step | undefined): boolean {
+  return !!step && step.state !== 'completed' && step.state !== 'failed' && step.state !== 'cancelled';
+}
 /**
  * Closes a step that never got a terminal record: no live clock, no waiting reason. `at` bounds the time counted since it
  * started (default: now), so a step restored from an old ledger does not claim the hours since.
  */
 export function settleStep(step: Step, state: StepEnd, at = Date.now()): Step {
-  if (step.state === 'completed' || step.state === 'failed' || step.state === 'cancelled') return step;
+  if (!isOpenStep(step)) return step;
   const {runningSince, waiting: _, drafting: __, briefCheck: ___, ...rest} = step;
   return {...rest, state, elapsedMs: step.elapsedMs + (step.state === 'running' && runningSince !== undefined ? Math.max(0, at - runningSince) : 0)};
 }

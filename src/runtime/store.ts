@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
-import {Activities} from './activities.js';
+import {Activities, activityKey} from './activities.js';
 import {Interactions} from './interactions.js';
-import {immutable, settleStep, type Message, type PendingInput, type RuntimeSnapshot} from './contracts.js';
+import {immutable, isOpenStep, settleStep, type Message, type PendingInput, type RuntimeSnapshot, type Step} from './contracts.js';
 import type {SystemEvent} from './system-events.js';
 
 /** Coalescing window (ms) for streaming `appendMessage` chunks (~20 Hz). */
@@ -14,6 +14,8 @@ export class RuntimeStore {
   private readonly listeners = new Set<() => void>();
   private readonly messages: Message[] = [];
   private readonly messageIndex = new Map<string, number>();
+  // IDs survive replay sorting and in-place compaction. Finished history needs no entries.
+  private readonly openSteps = new Map<string, Set<string>>();
   private readonly pendingAppends = new Map<string, string>();
   private pending: readonly PendingInput[] = Object.freeze([]);
   private snapshot: RuntimeSnapshot = immutable({revision: 0, pending: this.pending, activities: [], interactions: [], messages: []});
@@ -101,7 +103,9 @@ export class RuntimeStore {
   message(sessionId: string, ownerId: string, role: Message['role'], text: string, origin: Pick<Message, 'activityId' | 'source' | 'kind' | 'time' | 'inputKind' | 'step' | 'notice' | 'networkNotice' | 'reportOf'> = {}): string {
     const id = randomUUID();
     this.messageIndex.set(id, this.messages.length);
-    this.messages.push(immutable({id, sessionId, ownerId, role, text, time: Date.now(), ...origin}));
+    const message = immutable({id, sessionId, ownerId, role, text, time: Date.now(), ...origin});
+    this.messages.push(message);
+    if (isOpenStep(message.step)) this.trackStep(message, true);
     this.publish('messages');
     return id;
   }
@@ -134,12 +138,23 @@ export class RuntimeStore {
       this.publishTimer.unref?.();
     }
   }
+  /** For step writers only. Within a batch the last published snapshot may be behind. */
+  currentStep(id: string): Step | undefined {
+    const index = this.messageIndex.get(id);
+    return index === undefined ? undefined : this.messages[index]?.step;
+  }
   updateMessage(id: string, patch: Partial<Pick<Message, 'text' | 'step' | 'role' | 'droppedByAttempt'>>): void {
     const index = this.messageIndex.get(id);
     if (index === undefined) throw new Error('Message not found: ' + id);
     // An explicit replacement wins over chunks already received for this ID.
     if (this.pendingAppends.has(id)) this.applyPendingAppends();
-    this.messages[index] = immutable({...this.messages[index]!, ...patch});
+    const previous = this.messages[index]!;
+    const next = immutable({...previous, ...patch});
+    this.messages[index] = next;
+    if (previous.step !== next.step) {
+      const open = isOpenStep(next.step);
+      if (isOpenStep(previous.step) !== open) this.trackStep(next, open);
+    }
     this.publish('messages');
   }
   /** Messages waiting for a busy target (shown above the composer, never in the timeline). */
@@ -180,6 +195,7 @@ export class RuntimeStore {
     for (let index = 0; index < this.messages.length; index++) {
       const message = this.messages[index]!;
       if (remove(message)) {
+        if (isOpenStep(message.step)) this.trackStep(message, false);
         this.messageIndex.delete(message.id);
         this.pendingAppends.delete(message.id);
         continue;
@@ -194,16 +210,31 @@ export class RuntimeStore {
     this.messages.length = write;
     this.publish('messages');
   }
+  private trackStep(message: Message, open: boolean): void {
+    if (!message.activityId) return;
+    const key = activityKey(message.sessionId, message.activityId);
+    const ids = this.openSteps.get(key);
+    if (open) {
+      if (ids) ids.add(message.id);
+      else this.openSteps.set(key, new Set([message.id]));
+    } else if (ids) {
+      ids.delete(message.id);
+      if (!ids.size) this.openSteps.delete(key);
+    }
+  }
   /** A finished activity owns no running step: a clock must not outlive the work it times. */
   private settleActivitySteps(sessionId: string, activityId: string, status: 'completed' | 'failed' | 'cancelled'): void {
-    this.messages.forEach((message, index) => {
-      if (message.sessionId !== sessionId || message.activityId !== activityId || !message.step) return;
-      const step = settleStep(message.step, status);
-      if (step !== message.step) {
-        this.messages[index] = immutable({...message, step});
-        this.changed.add('messages');
-      }
-    });
+    const key = activityKey(sessionId, activityId);
+    const ids = this.openSteps.get(key);
+    if (!ids) return;
+    const at = Date.now();
+    for (const id of ids) {
+      const index = this.messageIndex.get(id)!;
+      const message = this.messages[index]!;
+      this.messages[index] = immutable({...message, step: settleStep(message.step!, status, at)});
+    }
+    this.openSteps.delete(key);
+    this.changed.add('messages');
   }
   private rebuildIndex(): void {
     this.messageIndex.clear();

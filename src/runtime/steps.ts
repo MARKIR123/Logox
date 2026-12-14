@@ -1,5 +1,5 @@
 import {isFinished} from './activity-status.js';
-import type {Activity, Step} from './contracts.js';
+import {isOpenStep, type Activity, type Step} from './contracts.js';
 import type {RetryInfo} from './retry-notice.js';
 import {randomUUID} from 'node:crypto';
 import type {ToolCall} from './messages.js';
@@ -86,7 +86,7 @@ export class Steps {
     return id;
   }
   get(id: string): Step {
-    const fromStore = this.store.getSnapshot().messages.find(message => message.id === id)?.step;
+    const fromStore = this.store.currentStep(id);
     if (fromStore) {
       this.stepsCache.set(id, fromStore);
       return fromStore;
@@ -159,7 +159,9 @@ export class Steps {
     return step;
   }
   close(state: 'completed' | 'failed' | 'cancelled'): void {
-    for (const id of this.ids) if (!['completed', 'failed', 'cancelled'].includes(this.get(id).state)) this.finish(id, state);
-    this.endGroup(state);
+    this.store.batch(() => {
+      for (const id of this.ids) if (isOpenStep(this.get(id))) this.finish(id, state);
+      this.endGroup(state);
+    });
   }
 }

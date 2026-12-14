@@ -14,6 +14,79 @@ function observe(store: RuntimeStore) {
   return seen;
 }
 
+test('step writers see pending changes inside a batch while readers see only the last publication', () => {
+  const store = new RuntimeStore();
+  store.activities.create(activity);
+  let now = 10;
+  const steps = new Steps(store, work, () => now);
+  const id = steps.tool({id: 'read', name: 'Read', arguments: '{}'});
+  const initial = store.getSnapshot(), seen = observe(store);
+  store.batch(() => {
+    steps.start(id);
+    now = 20;
+    const resume = steps.wait(id, 'Approval');
+    assert.equal(steps.get(id).state, 'waiting');
+    assert.equal(steps.get(id).elapsedMs, 10);
+    now = 120;
+    resume();
+    assert.equal(steps.get(id).state, 'running');
+    now = 125;
+    steps.finish(id, 'completed');
+    assert.equal(store.getSnapshot(), initial);
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(steps.get(id).elapsedMs, 15);
+  assert.equal(initial.messages[0]!.step?.state, 'queued');
+});
+
+test('activity settlement follows live step IDs across replay, replacements, sorting, compaction and ID reuse', () => {
+  const store = new RuntimeStore();
+  const queued = {title: 'Read', state: 'queued', elapsedMs: 0} as const;
+  const origin = {activityId: 'work', step: queued};
+  store.activities.create(activity);
+  store.activities.create({...activity, sessionId: 'other'});
+  const dropped = store.message('old', 'logox', 'notice', 'Dropped', origin);
+  const peer = store.message('other', 'logox', 'notice', 'Peer', origin);
+  const a = store.message('s', 'logox', 'notice', 'A', origin);
+  const b = store.message('s', 'logox', 'notice', 'B', {activityId: 'work'});
+  const c = store.message('s', 'logox', 'notice', 'C', origin);
+  store.updateMessage(a, {step: {...queued, state: 'completed'}});
+  store.updateMessage(b, {step: {...queued, state: 'waiting', waiting: 'Approval'}});
+  store.updateMessage(c, {step: {...queued, state: 'cancelled'}});
+  store.updateMessage(c, {step: queued});
+  store.system({...work, id: 'earlier', text: 'Earlier', time: 0, presentation: 'timeline'});
+  store.clearTimeline('old');
+  const before = store.getSnapshot(), seen = observe(store);
+  store.appendMessage(b, '+');
+  store.activities.update('s', 'work', {status: 'failed'});
+  assert.equal(seen.length, 1);
+  const byId = new Map(seen[0]!.messages.map(m => [m.id, m]));
+  assert.ok(!byId.has(dropped));
+  assert.equal(byId.get(a), before.messages.find(m => m.id === a));
+  assert.equal(byId.get(peer)?.step?.state, 'queued');
+  assert.equal(byId.get(b)?.text, 'B+');
+  assert.equal(byId.get(b)?.step?.state, 'failed');
+  assert.equal(byId.get(b)?.step?.waiting, undefined);
+  assert.equal(byId.get(c)?.step?.state, 'failed');
+  store.purgeActivity('other', 'work');
+  store.activities.create({...activity, sessionId: 'other'});
+  const next = store.message('other', 'logox', 'notice', 'New', origin);
+  store.activities.update('other', 'work', {status: 'completed'});
+  assert.equal(store.getSnapshot().messages.find(m => m.id === next)?.step?.state, 'completed');
+});
+
+test('closing a group publishes its outstanding tools and group state together', () => {
+  const store = new RuntimeStore();
+  const steps = new Steps(store, work);
+  steps.thinking();
+  for (const id of ['a', 'b']) steps.tool({id, name: 'Read', arguments: '{}'});
+  const seen = observe(store);
+  steps.close('cancelled');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]!.messages[0]!.step?.groupState, 'cancelled');
+  assert.ok(seen[0]!.messages.every(m => m.step?.state === 'cancelled'));
+});
+
 test('unchanged collections stay frozen and shared across control events and step completion', () => {
   const store = new RuntimeStore();
   store.activities.create(activity);
