@@ -170,8 +170,8 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   }, session);
   // A larger Director dispatch is read by a read-only Automa-style check on the code model before any companion starts.
   actorServices.setBriefCheck((input, context) => tools.runBriefCheck(input, context));
-  // Finished workers end with their dispatcher's task: any store change may be that task settling, and the sweep is cheap while none waits.
-  store.subscribe(() => {void tools.sweepWorkers();});
+  // The shelf clock still handles idle workers. Only activity changes can settle the dispatcher.
+  store.subscribeTo(['activities'], () => {void tools.sweepWorkers();});
   const keepAlive = new CacheKeeper({
     clock: contexts.cacheClock,
     enabled: () => config.kernel.cache_keepalive, pricing: config, harvest,

@@ -41,7 +41,8 @@ export function createInput(deps: InputDeps) {
         .catch(error => {notice(error instanceof Error ? error.message : String(error), 'command_error', next.windowId);});
     });
   };
-  const stopPending = store.subscribe(settlePending);
+  const stopPending = store.subscribeTo(['pending', 'activities'], settlePending);
+  settlePending();
   const sendPendingNow = async (pendingId: string): Promise<void> => {
     const item = store.getSnapshot().pending.find(entry => entry.id === pendingId);
     if (!item || state.closed) return;

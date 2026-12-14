@@ -214,11 +214,8 @@ export async function replaySession(deps: ReplayDeps) {
   ensemble.restoreQueued(plan.restore, dependencies);
   actorServices.restoreRestart(plan.restore, dependencies.interrupted, checkpoints.filter(task => restartStopped(task) && !isDirector(task.ownerId) && inputKind(task) === 'director').map(task => task.activityId));
   // Held human messages are saved whenever the list changes (one write at a time) and come back marked restored, so they never auto-send.
-  let heldRef = store.getSnapshot().pending, heldTail: Promise<void> = Promise.resolve();
-  const stopHeld = store.subscribe(() => {
-    const next = store.getSnapshot().pending;
-    if (next === heldRef) return;
-    heldRef = next;
+  let heldTail: Promise<void> = Promise.resolve();
+  const stopHeld = store.subscribeTo(['pending'], ({pending: next}) => {
     const items = next.filter(item => item.sessionId === session).map(({restored: _restored, ...item}) => item);
     heldTail = heldTail.then(() => journal.saveHeld(session, items)).catch(() => {notice('Held messages could not be saved.', 'command_error');});
   });
