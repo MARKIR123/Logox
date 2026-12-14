@@ -2,7 +2,7 @@ import {parentPort, workerData} from 'node:worker_threads';
 import {getQuickJS, type QuickJSDeferredPromise} from 'quickjs-emscripten';
 
 const port = parentPort!;
-const {code, names, stop} = workerData as {code: string; names: string[]; stop: Int32Array};
+const {code, names, stop, programName} = workerData as {programName: RegExp; code: string; names: string[]; stop: Int32Array};
 const vm = (await getQuickJS()).newContext();
 vm.runtime.setMemoryLimit(64 * 1024 * 1024);
 vm.runtime.setMaxStackSize(512 * 1024);
@@ -50,7 +50,7 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
   }
   const invoke = async (name, args, program) => {
     if (typeof name !== 'string') throw new TypeError('Expected tool name');
-    const {id, result, disposition} = parse(await request(name, stringify(args) ?? 'null', program));
+    const {id, result, disposition, revision} = parse(await request(name, stringify(args) ?? 'null', program));
     // Returning/logging a whole legacy result must not echo the same content twice or undo text offload.
     if (result.data !== undefined) define(result, 'data', {enumerable: false});
     const items = (result.images || []).map((item, index) => {
@@ -60,7 +60,7 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
     });
     refs.set(result, items);
     if (disposition) throw new ToolError(name, disposition, result);
-    return result;
+    return program ? {id, result, revision} : result;
   };
   const call = (name, args) => invoke(name, args, 0);
   const tools = {call};
@@ -76,27 +76,45 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
   // Cache compilation only within this invocation. No result, grant or VM crosses calls.
   const programs = new Map();
   const compile = body => new AsyncFunction('tools', 'log', 'image', 'ToolError', 'use', 'input', body);
+  const join = Function.call.bind(Array.prototype.join);
+  const outcomes = Object.create(null);
   const load = async name => {
     const file = '.logox/programs/' + name + '.js';
-    const {data} = await invoke('Read', {file_path: file}, 1);
-    if (!data?.lines || data.nextOffset) throw new Error('Expected one complete text page: ' + file);
-    return compile(data.lines.join('\\n'));
+    const {id, result: {data}, revision} = await invoke('Read', {file_path: file}, 1);
+    if (!data?.lines || data.nextOffset || !revision) throw new Error('Expected one complete text page: ' + file);
+    return {id, revision, body: join(data.lines, '\\n'), program: undefined};
   };
-  const use = async (name, input = {}) => {
-    if (typeof name !== 'string' || name.length > 160 || !/^[a-z0-9_-]+(?:[/][a-z0-9_-]+)*$/.test(name))
+  const resolve = name => {
+    if (typeof name !== 'string' || name.length > 160 || !${programName}.test(name))
       throw new TypeError('Expected a program name like "metrics" or "techne/metrics"');
     let pending = programs.get(name);
     if (!pending) {
       pending = load(name).catch(error => { programs.delete(name); throw error; });
       programs.set(name, pending);
     }
-    const program = await pending;
-    return program(tools, log, image, ToolError, use, input);
+    return pending;
   };
+  const use = async (name, input = {}, expected) => {
+    const loaded = await resolve(name);
+    if (expected !== undefined && expected !== loaded.revision)
+      throw new Error('Program revision changed: ' + name + '. Expected ' + (typeof expected === 'string' && /^[a-f0-9]{64}$/.test(expected) ? expected : 'a SHA-256 digest') + ', got ' + loaded.revision + '. Review before running.');
+    const id = loaded.id;
+    try {
+      loaded.program ??= compile(loaded.body);
+      const run = loaded.program;
+      const value = await run(tools, log, image, ToolError, use, input);
+      outcomes[id] ??= 'returned';
+      return value;
+    } catch (error) {
+      if (outcomes[id] !== 'blocked') outcomes[id] = error instanceof ToolError && error.disposition === 'denied' ? 'blocked' : 'threw';
+      throw error;
+    }
+  };
+  use.revision = async name => (await resolve(name)).revision;
   const run = compile(source);
   run(tools, log, image, ToolError, use, {})
-    .then(value => finish(stringify({logs, images, returned: value})))
-    .catch(error => finish(stringify({logs, images, error: String(error)})));
+    .then(value => finish(stringify({logs, images, outcomes, returned: value})))
+    .catch(error => finish(stringify({logs, images, outcomes, error: String(error)})));
 })`));
 const source = vm.newString(code), tools = vm.newString(JSON.stringify(names));
 function pump(): void {

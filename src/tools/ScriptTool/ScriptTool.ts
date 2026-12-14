@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {Worker} from 'node:worker_threads';
 import {z} from 'zod';
 import type {ActorContext} from '../../actors/ensemble.js';
+import {programDigest, programName, type ProgramHistory, type ProgramRun} from '../../store/program-usage.js';
 import {Semaphore} from '../../kernel/semaphore.js';
 import {outputForCall, persistedIndex, persistToolOutput, settleToolResults} from '../../kernel/scratchpad.js';
 import type {ScriptCall} from '../../runtime/contracts.js';
@@ -19,7 +20,7 @@ export const scriptSchema = z.strictObject({
 });
 
 interface Request {id: number; name: string; args: string; program: boolean}
-const outputSchema = z.object({error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
+const outputSchema = z.object({outcomes: z.record(z.string(), z.enum(['returned', 'blocked', 'threw'])), error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
   images: z.array(z.tuple([z.number().int(), z.number().int()]))});
 type Output = z.infer<typeof outputSchema>;
 
@@ -35,14 +36,16 @@ function resolveCall({name, args}: Request): ToolCall {
 }
 
 export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: string, context: ActorContext,
-  execute: NonNullable<ActorContext['scriptTool']>, mcpReadOnly?: (server: string, name: string, scope: Pick<ActorContext, 'sessionId' | 'ownerId'>) => boolean): Promise<ToolResult> {
+  execute: NonNullable<ActorContext['scriptTool']>, mcpReadOnly?: (server: string, name: string, scope: Pick<ActorContext, 'sessionId' | 'ownerId'>) => boolean,
+  history?: ProgramHistory): Promise<ToolResult> {
   context.signal.throwIfAborted();
   const stop = new Int32Array(new SharedArrayBuffer(4));
   context.reportScript?.([]);
   const worker = new Worker(new URL('./script-worker.js', import.meta.url), {
-    workerData: {code: input.code, names: SCRIPT_TOOLS, stop}, execArgv: [],
+    workerData: {code: input.code, names: SCRIPT_TOOLS, stop, programName}, execArgv: [],
   });
   const controller = new AbortController(), {signal} = controller;
+  const loaded = new Map<number, Pick<ProgramRun, 'name' | 'revision'>>();
   const rows: ScriptCall[] = [], pictures = new Map<number, ImageBlock[]>(), tasks: Promise<void>[] = [];
   const mutations = new Semaphore(() => 1), observations = new Semaphore(() => 8);
   const applied: string[] = [], changed = new Set<string>();
@@ -143,9 +146,15 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
       elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition,
       ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});
     if (!ended && !signal.aborted) {
+      // Fingerprint only complete, authorized Read pages, before the guest receives them.
+      const data = result.scriptData;
+      if (request.program && name === 'Read' && !disposition && data && 'lines' in data && Array.isArray(data.lines) && !('nextOffset' in data && data.nextOffset)) {
+        const key = /^\.logox\/programs\/(.+)\.js$/.exec(args.file_path)?.[1];
+        if (key && key.length <= 160 && programName.test(key)) loaded.set(id, {name: key, revision: programDigest(data.lines.join('\n'))});
+      }
       const payload = {text: saved!.text, file: saved!.file, data: result.scriptData, fileWritten, changedFiles: result.changedFiles,
         images: images?.map(({mimeType, path}) => ({mimeType, path}))};
-      worker.postMessage({id, reply: JSON.stringify({id, result: payload, disposition})});
+      worker.postMessage({id, reply: JSON.stringify({id, result: payload, disposition, revision: loaded.get(id)?.revision})});
     }
   }
 
@@ -175,6 +184,15 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
   } finally {
     clearTimeout(timer!);
     context.signal.removeEventListener('abort', cancel);
+  }
+  if (history && output && loaded.size && !context.signal.aborted) {
+    const runs: ProgramRun[] = [];
+    for (const [id, program] of loaded) {
+      const outcome = output.outcomes[id];
+      if (outcome) runs.push({...program, outcome});
+    }
+    // Measurements cannot turn an applied operation into a retry.
+    await history.record(context.ownerId, context.sessionId, !!context.via, runs).catch(() => {});
   }
   const images: ImageBlock[] = [], selected = new Set<ImageBlock>();
   for (const [id, index] of output?.images ?? []) {

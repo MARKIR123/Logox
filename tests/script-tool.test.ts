@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {ActorContext} from '../src/actors/ensemble.js';
+import {programDigest, ProgramHistory} from '../src/store/program-usage.js';
 import {loadConfig} from '../src/config/config.js';
 import {answerEnvelope} from '../src/runtime/interactions.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
@@ -68,8 +69,10 @@ test('project programs compose, share one load per Script and reload on the next
   const result = await run('return use("techne/sum", [2,3]);');
   assert.equal(result.text, 'returned · 7');
   assert.deepEqual(calls, ['Read', 'Read']);
+  assert.deepEqual((await tools.programs.list()).map(r => [r.name, r.returned]).sort(), [['techne/add', 1], ['techne/sum', 1]]);
   await writeFile(join(dir, 'add.js'), 'return input + 2;');
   assert.equal((await run('return use("techne/sum", [2,3]);')).text, 'returned · 9');
+  assert.equal((await tools.programs.list()).length, 3);
   assert.match((await run('return use("../escape");')).text, /Expected a program name/);
   assert.deepEqual(calls, []);
   const elsewhere = join(cwd, '.logox', 'programs-other');
@@ -431,4 +434,50 @@ test('Cancelling a running Script saves the completed child row and its effects'
     assert.match(record.text, /Applied effects: #1 Write kept.txt/);
     assert.equal(await readFile(join(cwd, 'kept.txt'), 'utf8'), 'saved');
   } finally {await app.close();}
+});
+
+test('a pin covers the exact complete Read page, including a cache hit, and inspection does not count as reuse', async t => {
+  const cwd = await workspace(t);
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd, dataDir: join(cwd, 'state-root')});
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+  const dir = join(cwd, '.logox', 'programs');
+  await mkdir(dir, {recursive: true});
+  const body = 'log("executed");\r\nreturn input;';
+  await writeFile(join(dir, 'check.js'), body);
+  const revision = programDigest(body.replace('\r\n', '\n'));
+  const run = (code: string, sessionId = 'script') => tools.execute({id: 's', name: 'Script', arguments: JSON.stringify(script(code))}, {...actor(), sessionId});
+  assert.equal((await run('return use.revision("check")')).text, 'returned · "' + revision + '"');
+  assert.deepEqual(await tools.programs.list(), []);
+  const cached = await run('await use("check", 1, "' + revision + '"); for (const pin of ["", null, 0, false]) {try {await use("check", 2, pin)} catch(e) {log(String(e))}}');
+  assert.equal(cached.text.match(/executed/g)?.length, 1);
+  assert.equal(cached.text.match(/Program revision changed/g)?.length, 4);
+  assert.equal((await tools.programs.list())[0]?.acrossSessions, false);
+  await run('return use("check", "private input")', 'other-private-session');
+  assert.equal((await tools.programs.list())[0]?.acrossSessions, true);
+  await writeFile(join(dir, 'check.js'), 'throw Error("private exception")');
+  const stale = await run('return use("check", {}, "' + revision + '")');
+  assert.match(stale.text, /Program revision changed/);
+  assert.doesNotMatch(stale.text, /private exception/);
+  assert.equal((await tools.programs.list()).length, 1);
+  await run('try {await use("check")} catch {} return 1');
+  const history = await tools.programs.list();
+  assert.deepEqual(history.map(r => [r.returned, r.threw, r.blocked]), [[0, 1, 0], [2, 0, 0]]);
+  assert.doesNotMatch(JSON.stringify(history), /private|executed/);
+  const path = join(cwd, 'state-root', 'state', 'program-usage.json');
+  await writeFile(path, 'corrupt');
+  await writeFile(join(dir, 'check.js'), 'return 3');
+  assert.equal((await run('return use("check")')).text, 'returned · 3');
+  assert.equal(await readFile(path, 'utf8'), 'corrupt');
+});
+
+test('a denied child and a failed load do not count as program faults', async t => {
+  const cwd = await workspace(t), history = new ProgramHistory(cwd);
+  const run = (code: string) => executeScript(script(code), cwd, actor(), async call =>
+    call.name === 'Read' && !call.arguments.includes('missing')
+      ? {text: 'ok', isError: false, scriptData: {lines: ['return tools.Write({})']}}
+      : {text: 'no', isError: true, disposition: 'denied'}, undefined, history);
+  await run('return use("missing")');
+  assert.deepEqual(await history.list(), []);
+  await run('return use("example")');
+  assert.deepEqual((await history.list()).map(r => [r.returned, r.threw, r.blocked]), [[0, 0, 1]]);
 });

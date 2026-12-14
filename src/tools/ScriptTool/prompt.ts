@@ -22,7 +22,7 @@ function typeOf(schema: z.core.JSONSchema.JSONSchema | boolean): string {
   }
 }
 
-export const PROGRAM_USAGE = 'Run a trusted project program with return use("techne/metrics", {path:"src"}). Names use lowercase letters, digits, _ and - per segment. Glob .logox/programs/**/*.js to discover. Each file is one Read page of async JS using input, tools and use; loaded once per Script.';
+export const PROGRAM_USAGE = 'Run a trusted project program with return use("techne/metrics", {path:"src"}). Names use lowercase letters, digits, _ and - per segment. Glob .logox/programs/**/*.js to discover. Each file is one Read page of async JS using input, tools and use; loaded once per Script. Pin just that file via use(name,input,revision) from await use.revision(name); pin dependencies separately.';
 export const WORKER_SCRIPT_DESCRIPTION = 'Fresh async JS, no Node. ' + PROGRAM_USAGE + ' Every tools.Name(args) call uses your grant. Await calls. Only return, log and image reach you.';
 
 const USAGE = `Compose tools in fresh async JS. No Node, direct I/O or shared state. Await calls. Promise.all allows 8 concurrent reads. Mutations serialize. Actor permissions apply. Limits: 100 calls, 50 mutations, 25 foreground Shell commands including Edit/Write run, 120s (max 600s) excluding approvals.

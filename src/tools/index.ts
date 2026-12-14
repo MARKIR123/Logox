@@ -73,6 +73,7 @@ import {workerPromptHash, workerSystem, automaSchema, executeAutomaDispatch, sta
 import {WorkerHost, type AutomaEnvironment, type WebEnvironment} from './orchestration/AutomaTool/worker-host.js';
 import {BackgroundBoard, type BackgroundDispatch} from '../runtime/background-jobs.js';
 import {Semaphore} from '../kernel/semaphore.js';
+import {ProgramHistory} from '../store/program-usage.js';
 import {executeScript, scriptSchema} from './ScriptTool/ScriptTool.js';
 import {scriptDescription} from './ScriptTool/prompt.js';
 import {isReadOnlyTool} from './catalog.js';
@@ -279,6 +280,7 @@ export class Tools {
   readonly marks: ModelMarkStore;
   /** The user home whose `.logox/memory` folder holds user-level memory records (`permissions/paths.ts:isMemoryRecord()`). */
   private readonly home: string;
+  readonly programs: ProgramHistory;
   constructor(
     readonly cwd: string,
     private readonly report: (context: ActorContext, text: string) => void = () => {},
@@ -287,7 +289,9 @@ export class Tools {
     readonly options: {home?: string; dataDir?: string; snapshots?: Snapshots} = {}
   ) {
     const home = this.home = options.home ?? homedir();
-    this.snapshots = options.snapshots ?? new Snapshots(join(options.dataDir ?? projectDataDir(cwd, home), 'snapshots'));
+    const dataDir = options.dataDir ?? projectDataDir(cwd, home);
+    this.programs = new ProgramHistory(dataDir);
+    this.snapshots = options.snapshots ?? new Snapshots(join(dataDir, 'snapshots'));
     this.modelStorage = new ToolModelStorage(join(home, '.logox', 'tool-models.json'));
     this.marks = modelMarkStore(join(home, '.logox'));
   }
@@ -762,7 +766,7 @@ export class Tools {
       if (name === 'Script') {
         if (!registry?.scriptEnabled) return {text: 'Script is disabled.', isError: true, disposition: 'denied'};
         context.startTool?.();
-        return await executeScript(schemas.Script.parse(parsed), this.cwd, context, context.scriptTool ?? this.executeScriptChild.bind(this), this.mcpReadOnly);
+        return await executeScript(schemas.Script.parse(parsed), this.cwd, context, context.scriptTool ?? this.executeScriptChild.bind(this), this.mcpReadOnly, this.programs);
       }
 
       if (name === 'AskUserQuestion') {

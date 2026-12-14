@@ -183,6 +183,8 @@ return {count: data.paths.length, limited: data.limited};
 return use("techne/count", {pattern: "src/**/*.ts"});
 ```
 
+交给其他模型前，可以在同一段 Script 里先用 `const revision = await use.revision("techne/count")` 取摘要，再用 `const result = await use("techne/count", input, revision)` 试跑。核对结果后，把名称、摘要、输入和验收条件交给 Automa。接手方要传入收到的摘要，重新计算一个会失去核验的意义。文件变化时调用会在执行前报错。摘要取自 Read 解码并统一换行后的函数体，只覆盖这个文件，嵌套的程序需要各自指定摘要。
+
 用 Glob 查找 `.logox/programs/**/*.js`。名称可分目录，使用小写英文字母、数字、连字符和下划线。目录名用于整理，项目成员都能按原有权限使用。程序文件的实际路径必须位于当前项目的 `.logox/programs/` 内，指向目录外的链接不能用作程序。每个程序须能完整读进一页 Read，可通过 `use` 组合其他程序。程序有 `input`、`tools`、`use`、`log`、`image` 和 `ToolError`。同一段 Script 内重复调用只加载一次，下一次会读最新文件。添加程序不会修改模型工具列表。
 
 只运行信任的程序。加载经过 Read，每个子调用都按调用者的权限执行，共用该 Script 的调用次数和时限。工人调用时还会检查派工授权。程序源码不会自动发给模型，程序主动返回或记录的内容会发给模型。工人的子调用记在 `automa.jsonl`，受限的派工简报检查不提供 Script。
