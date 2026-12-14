@@ -5,6 +5,7 @@ import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import {applyUiSettings, defaultUiSettings} from '../src/config/ui-settings.js';
 import {groupTimeline, groupToolMessages, summarizeRun, LIVE_VISIBLE, type TimelineItem, type ToolGroup} from '../src/tui/timeline/tool-groups.js';
+import {palette} from '../src/tui/appearance/theme.js';
 import {runGroupRow} from '../src/tui/timeline/group-row.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {actionAt} from '../src/tui/timeline/scene.js';
@@ -41,6 +42,13 @@ test('a finished run summarizes calls, files with summed lines, Browser, screens
   assert.deepEqual(group!.summary, {calls: 8, files: [{path: 'src/a.css', added: 4, removed: 2}, {path: 'b.ts', added: 2, removed: 1}], browser: 3, shots: 1, failed: 1});
   const row = runGroupRow(group!, {id: group!.id, open: false, width: 200});
   assert.equal(row.titleSegments.map(segment => segment.text).join(''), '8 tool calls · a.css +4 −2, b.ts +2 −1 · Browser 3 · 1 screenshot · 1 failed');
+  assert.equal(row.titleSegments.find(part => part.text === ' +4')?.color, palette.diffAdded);
+  assert.equal(row.titleSegments.find(part => part.text === ' −2')?.color, palette.diffRemoved);
+  let offset = 0;
+  for (const part of row.titleSegments) {
+    assert.equal(part.selectionOffset, offset);
+    offset += part.text.length;
+  }
   assert.equal(row.titleSegments.at(-1)!.text, ' · 1 failed');
   assert.notEqual(row.titleSegments.at(-1)!.color, row.titleSegments[0]!.color, 'failed has its own colour');
   const narrow = runGroupRow(group!, {id: group!.id, open: true, width: 40}).titleSegments.map(segment => segment.text).join('');

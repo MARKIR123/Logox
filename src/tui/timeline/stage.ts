@@ -15,7 +15,7 @@ import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-sty
 import {isFailureNotice, pushNoticeRow, systemNoticeLabel} from './notice-row.js';
 import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, purposeSegments, riskSegments, targetSegments} from '../interactions/approval-view.js';
 import {palette} from '../appearance/theme.js';
-import {formatElapsed, roundFooterText} from '../appearance/animation.js';
+import {formatElapsed, formatFinishTime, roundFooterText} from '../appearance/animation.js';
 import {cast} from '../../actors/ensemble.js';
 import {appendAnamnesisCard, compactParagraphs, createBuilder, insetFrame, patchRow, resolveRailColor, type FrameWrap, type RowBuilder, type SceneAction, type SceneRow, type SceneSegment, type TurnActivity} from './scene.js';
 import {isCancellableStep, pushExpander, TOOL_BODY_LINES} from './tool-card.js';
@@ -1726,7 +1726,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         }
         const queued = source === 'human' && activity && isQueuedOrPaused(activity.status);
         const origin = steered ? 'steered' : queued ? 'Queued' : undefined;
-        pushInput(message, 'user', origin ?? '', chunk => chunk.pushTurnHeader(turnHeaderId(message.id), 'user', origin, undefined, undefined, true));
+        pushInput(message, 'user', origin ?? '', chunk => {
+          const clock = !steered && message.time && message.time > 0 ? formatFinishTime(message.time, message.time) : undefined;
+          chunk.pushTurnHeader(turnHeaderId(message.id), 'user', origin, clock, undefined, true);
+        });
         body(message);
       }, !steered);
     } else {

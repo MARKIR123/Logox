@@ -143,18 +143,20 @@ export function browserGroupRow(group: ToolGroup, opts: {id: string; open: boole
   };
 }
 
-const signed = (added: number, removed: number) => `+${added} −${removed}`;
 const leafName = (path: string) => path.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) ?? path;
 
-/** The parts of a run header after `N tool calls`, most to least expendable when the row is too narrow: files, screenshots, Browser. `failed` is separate: it never drops. */
-export function runParts(summary: RunSummary, level: number): string[] {
-  const parts: string[] = [];
+/** Keep file names separate from their counts, even when a name itself looks like a diff. */
+function runDetails(summary: RunSummary, level: number): {text: string; color: string}[] {
+  const parts: {text: string; color: string}[] = [];
   const files = level >= 3 ? [] : summary.files.slice(0, level === 0 ? 2 : 1);
-  const named = files.map(file => `${leafName(file.path)} ${signed(file.added, file.removed)}`);
-  if (named.length && summary.files.length > files.length) named.push(`+${summary.files.length - files.length} more`);
-  if (named.length) parts.push(named.join(', '));
-  if (summary.browser && level < 2) parts.push(`Browser ${summary.browser}`);
-  if (summary.shots && level < 1) parts.push(`${summary.shots} ${summary.shots === 1 ? 'screenshot' : 'screenshots'}`);
+  files.forEach((file, index) => {
+    parts.push({text: (index ? ', ' : SEP) + leafName(file.path), color: palette.muted},
+      {text: ' +' + file.added, color: file.added ? palette.diffAdded : palette.muted},
+      {text: ' −' + file.removed, color: file.removed ? palette.diffRemoved : palette.muted});
+  });
+  if (files.length && summary.files.length > files.length) parts.push({text: ', +' + (summary.files.length - files.length) + ' more', color: palette.muted});
+  if (summary.browser && level < 2) parts.push({text: SEP + 'Browser ' + summary.browser, color: palette.muted});
+  if (summary.shots && level < 1) parts.push({text: SEP + summary.shots + (summary.shots === 1 ? ' screenshot' : ' screenshots'), color: palette.muted});
   return parts;
 }
 
@@ -170,21 +172,21 @@ export function runGroupRow(group: ToolGroup, opts: {id: string; open: boolean; 
   const room = Math.max(1, opts.width - reserve - FOLD_MARK_COLS);
   const head = `${summary.calls} tool ${summary.calls === 1 ? 'call' : 'calls'}`;
   const failed = summary.failed ? `${summary.failed} failed` : '';
-  let parts: string[] = [];
-  for (let level = 0; level <= 3; level++) {
-    parts = runParts(summary, level);
-    if (stringWidth([head, ...parts, ...(failed ? [failed] : [])].join(SEP)) <= room) break;
+  let parts = runDetails(summary, 0);
+  const detailRoom = room - head.length - (failed ? SEP.length + failed.length : 0);
+  for (let level = 1; level <= 3 && stringWidth(parts.map(part => part.text).join('')) > detailRoom; level++) {
+    parts = runDetails(summary, level);
   }
   const tone = running ? palette.fg : palette.muted;
   const first = {text: head, color: tone, italic: true, selectionKey: opts.id + ':title', selectionOffset: 0};
   const titleSegments: SceneSegment[] = [first];
   let offset = head.length;
-  const add = (text: string, color: string) => {
-    titleSegments.push({text: SEP + text, color, italic: true, selectionKey: opts.id + ':title', selectionOffset: offset});
-    offset += SEP.length + text.length;
+  const append = (text: string, color: string) => {
+    titleSegments.push({text, color, italic: true, selectionKey: opts.id + ':title', selectionOffset: offset});
+    offset += text.length;
   };
-  if (parts.length) add(parts.join(SEP), palette.muted);
-  if (failed) add(failed, palette.error);
+  for (const part of parts) append(part.text, part.color);
+  if (failed) append(SEP + failed, palette.error);
   return {titleSegments, status, ...(running ? {step: runningStep(group, head)} : {})};
 }
 

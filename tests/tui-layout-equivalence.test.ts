@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {presentedSegments} from '../src/tui/timeline/row-presentation.js';
 import {encodeRow} from '../src/tui/terminal/terminal-plane.js';
 import {applyThemePreset, loadThemePresets} from '../src/config/theme-presets.js';
 import {extractSelection} from '../src/tui/timeline/viewport.js';
@@ -155,6 +156,32 @@ test('folded vs expanded Edit card shows exact summary counts and diff hunks', (
   assert.ok(expandedEditRows.length > 2, 'expanded Edit card renders diff body rows');
   const bodyText = expandedEditRows.map(r => r.text).join('\n');
   assert.ok(bodyText.includes('const y = 20;') && bodyText.includes('const w = 4;'), 'expanded Edit body contains new lines');
+});
+
+test('turn separators use only spare cells and never enter copied speaker text', () => {
+  const store = new RuntimeStore();
+  const session = 'turn-separator';
+  store.message(session, 'logox', 'user', '请检查输出', {inputKind: 'human', time: new Date(2026, 5, 5, 9, 4).getTime()});
+  store.message(session, 'logox', 'user', 'One more detail', {inputKind: 'human', source: 'steered'});
+  for (const width of [12, 24, 80, 160]) {
+    const rows = buildStageRows(store.getSnapshot(), session, 'logox', width, {}, null);
+    const y = rows.findIndex(row => row.turnStart);
+    const header = rows[y]!;
+    const display = presentedSegments(header, y, null).map(part => part.text).join('');
+    assert.equal(header.displayText?.trimEnd(), header.text);
+    const selected = presentedSegments(header, y, {anchor: {x: 0, y}, focus: {x: width, y}});
+    assert.ok(selected.filter(part => part.text.includes('─') || part.text.includes('09:04')).every(part => !part.bg));
+    assert.equal(display.length + header.gutterCols, width);
+    if (width >= 24) assert.match(display, /─{7,}  09:04$/);
+    else assert.doesNotMatch(display, /─|09:04/);
+    assert.equal(extractSelection(rows, {anchor: {x: 0, y}, focus: {x: width, y}}), header.text);
+    assert.equal(header.selectionCells?.length, header.text.length);
+    const steering = rows.filter(row => row.turnStart)[1];
+    assert.ok(steering);
+    const lines = rows.filter(row => row.messageId === steering.messageId);
+    assert.match(lines.map(row => row.text).join(''), /steered/);
+    assert.ok(lines.every(row => !row.turnMargin));
+  }
 });
 
 test('selectionCells and markdown sourceCells stay accurate for drag selection across framed, ASCII, CJK, emoji, and table rows', () => {

@@ -3,7 +3,7 @@ import {isDirector} from '../../runtime/director-id.js';
 import type {Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import wrapAnsi from 'wrap-ansi';
-import {expandedTint, faintColor, quietRail, windowAccent} from '../appearance/colors.js';
+import {expandedTint, faintColor, mixHex, quietRail, windowAccent} from '../appearance/colors.js';
 import {clipSegments, pushToolLine, type ToolLine} from './tool-card.js';
 import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {STOP_LABEL, STOPPING_LABEL, stopControl, type StopState} from './stop-control.js';
@@ -84,6 +84,8 @@ export interface SceneRow extends Row {
   readonly band?: {readonly color: string; readonly from: number; readonly to: number; readonly rail: boolean; readonly open: boolean};
   /** Marks the header of a user turn (a human message, or the Director's assignment in an actor window): the sticky header pins the latest one above the viewport. */
   readonly turnStart?: boolean;
+  /** Painted outside the speaker's content. Never repeated on the pinned question or copied. */
+  readonly turnMargin?: readonly SceneSegment[];
   /** The header of an open chat block (a released report, a peer message) whose body runs on below: while that body is in view and the header is not, the header pins at the top with its `▾` (`timeline/timeline-overlay.ts:stickyIndex`). The value is the block's fold. */
   readonly foldHead?: string;
   /** A hover fade (`timeline/timeline-overlay.ts`): the plane eases `level` from 0 to 1 while `hover.foldId === id` is hovered and back, and asks `paint` for the row's segments at each level. */
@@ -586,10 +588,25 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       }
     }
     const used = pieces.reduce((sum, s) => sum + stringWidth(s.text), 0);
-    if (clock && used + stringWidth(clock) + 2 <= contentWidth) pieces.push({text: ' '.repeat(contentWidth - used - stringWidth(clock)) + clock, color: palette.muted});
+    let turnMargin: SceneSegment[] | undefined;
+    const spare = contentWidth - used;
+    // The rule and local time occupy the right margin, outside the selectable
+    // speaker text. Never wrap the name or reserve a separate separator row.
+    if (isHuman && userTurn && clock) {
+      const ruleWidth = spare - 4 - stringWidth(clock);
+      if (ruleWidth >= 7) {
+        turnMargin = [
+          {text: '  ' + '─'.repeat(ruleWidth), color: mixHex(nameColor, palette.bg, 0.28)},
+          {text: '  ' + clock, color: palette.muted},
+        ];
+      }
+    } else if (clock && stringWidth(clock) + 2 <= spare) {
+      pieces.push({text: ' '.repeat(spare - stringWidth(clock)) + clock, color: palette.muted});
+    }
     const first = rows.length;
-    pushFramedLine(id, railColor, pieces, topFrame());
-    rows[first] = patchRow(rows[first]!, {railGlyph: whoGlyph(who, roles), ...(userTurn ? {turnStart: true} : {})});
+    const frame = topFrame();
+    pushFramedLine(id, railColor, pieces, turnMargin ? {...frame, innerWidth: used} : frame);
+    rows[first] = patchRow(rows[first]!, {railGlyph: whoGlyph(who, roles), ...(userTurn ? {turnStart: true} : {}), ...(turnMargin ? {turnMargin} : {})});
   };
 
   const pushProse: RowBuilder['pushProse'] = (id, text, railColor, tone = 'body', frame, action, color) => {
@@ -1076,10 +1093,10 @@ export function appendActorCard(
     action,
     resultText?.error ? palette.error : statusColor(shortStatus, ownerClr),
     bright ? ownerClr : palette.fg,
-    isHovered,
-    [...live.narration ? [{text: ' · ', color: palette.muted}, {text: live.narration, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':narration', selectionOffset: 0}] : [],
+    isHovered || Boolean(opts.active),
+    [...live.narration ? [{text: ' · ', color: palette.muted}, {text: live.narration, color: bright ? ownerClr : palette.muted, selectionKey: opts.id + ':narration', selectionOffset: 0}] : [],
       ...live.activity ? [{text: ' · ', color: palette.muted}, {text: live.activity, color: bright ? ownerClr : palette.fg, ...(opts.subtitle?.thinking ? {italic: true} : {}), selectionKey: opts.id + ':live', selectionOffset: 0}] : [],
-      ...live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.fg, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
+      ...live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.muted, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
       ...tagText ? [{text: tagText, color: palette.muted, selectionKey: opts.id + ':tag', selectionOffset: 0}] : []],
     {...foldMark(opts.open, isHovered, ownerClr), selectionKey: opts.id + ':fold', selectionOffset: 0},
     opts.stop ? {state: opts.stop, windowColor: ownerClr, action: {kind: 'stop_actor', foldId: opts.activityId ?? opts.id, owner: opts.owner}} : undefined,

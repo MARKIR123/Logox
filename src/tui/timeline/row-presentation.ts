@@ -178,11 +178,12 @@ function wholeGlyphs(segments: readonly SceneSegment[]): readonly SceneSegment[]
 export function presentedSegments(row: SceneRow, index: number, selection: SelectionRange | null, isHovered = false): readonly SceneSegment[] {
   const bounds = rowSelectionBounds(row, index, selection);
   const segments = wholeGlyphs(bandActive(row, isHovered) ? paintBand(rowSegments(row, isHovered), row.band!) : rowSegments(row, isHovered));
-  if (!bounds) return segments;
+  if (!bounds) return row.turnMargin ? [...segments, ...row.turnMargin] : segments;
   let column = 0;
-  return segments.flatMap(segment => {
+  const selected = segments.flatMap(segment => {
     const parts = sliceRowText(segment.text, Math.max(0, bounds[0] - column), Math.max(0, bounds[1] - column));
     column += stringWidth(segment.text);
     return [{...segment, text: parts.before}, {...segment, text: parts.selected, color: palette.selectionFg, bg: palette.selectionBg}, {...segment, text: parts.after}].filter(part => part.text);
   });
+  return row.turnMargin ? [...selected, ...row.turnMargin] : selected;
 }
