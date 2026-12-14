@@ -11,3 +11,25 @@ export function sessionQuery(input: string): SessionQuery | undefined {
   const key = input.trim().toLowerCase();
   return Object.hasOwn(queries, key) ? queries[key as keyof typeof queries] : undefined;
 }
+
+/** Only opening a local view may bypass a pending submission. Buttons in the view
+ * are separate actions and never inherit a read exemption. */
+type LocalCommand =
+  | {kind: 'query'; query: SessionQuery}
+  | {kind: 'jobs' | 'notices' | 'ensemble' | 'skills'}
+  | {kind: 'team' | 'sidebar'; argument: string};
+
+export function localCommand(input: string): LocalCommand | undefined {
+  const text = input.trim();
+  if (!text.startsWith('/')) return;
+  const query = sessionQuery(text);
+  if (query) return {kind: 'query', query};
+  switch (text.toLowerCase()) {
+    case '/jobs': return {kind: 'jobs'};
+    case '/notices': return {kind: 'notices'};
+    case '/ensemble': return {kind: 'ensemble'};
+    case '/skills': return {kind: 'skills'};
+  }
+  const view = /^\/(team|sidebar)(?:\s+([\s\S]*))?$/i.exec(text);
+  if (view) return {kind: view[1]!.toLowerCase() === 'team' ? 'team' : 'sidebar', argument: view[2] ?? ''};
+}

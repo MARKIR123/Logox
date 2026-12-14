@@ -18,7 +18,7 @@ export const scriptSchema = z.strictObject({
   timeout: z.number().positive().max(600).optional().describe('Seconds, excluding approval waits (default 120)'),
 });
 
-interface Request {id: number; name: string; args: string}
+interface Request {id: number; name: string; args: string; program: boolean}
 const outputSchema = z.object({error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
   images: z.array(z.tuple([z.number().int(), z.number().int()]))});
 type Output = z.infer<typeof outputSchema>;
@@ -109,7 +109,7 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
       const resume = wait('Awaiting permission');
       try {return await op();} finally {resume();}
     }
-    const nested: ActorContext = {...context, signal, inScript: true, wait,
+    const nested: ActorContext = {...context, signal, inScript: true, scriptProgram: request.program, wait,
       startTool() {if (rows[index]!.state !== 'running') start();},
       autoReviewed: auto => update({auto}),
       permission: input => approval(() => context.permission({...input, scriptCallId: call.id}, signal)),

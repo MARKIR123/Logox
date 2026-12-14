@@ -3,7 +3,7 @@ import type {PendingControl} from './pending-list.js';
 // draft (custom answer, approval note, question answer or the composer itself), and the pending-message controls (Send now,
 // the `×` take-back, Ctrl+T steering). Closures over `App` state, rebuilt every render exactly as the inline versions were.
 import {useRef} from 'react';
-import {sessionQuery} from '../../runtime/session-query.js';
+import {localCommand} from '../../runtime/session-query.js';
 import {isDirector} from '../../runtime/director-id.js';
 import type {Activity, Interaction, PendingInput} from '../../runtime/contracts.js';
 import type {SubmitDelivery} from '../../application.js';
@@ -58,7 +58,8 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
   const sendSceneInput = (text = draft.text, delivery: SubmitDelivery = {mode: 'queue'}) => {
     const origin = currentView;
     // A long operation (e.g. /compact) owns its submission, not the entire window.
-    const slot = JSON.stringify([origin, sessionQuery(text)]);
+    const local = localCommand(text);
+    const slot = JSON.stringify([origin, local?.kind === 'query' ? local.query : local?.kind]);
     if (!text.trim() || submitting.current.has(slot)) return;
     submitting.current.add(slot);
     setComposerMode(null);

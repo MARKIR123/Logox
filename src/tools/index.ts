@@ -841,6 +841,10 @@ export class Tools {
       const originalPath = targetPath ? resolve(this.cwd, targetPath) : this.cwd;
       const path = await resolvedPath(originalPath);
       const root = await realpath(this.cwd);
+      // Check the same canonical target the permission engine and Read use, including directory links.
+      if (context.scriptProgram && (name !== 'Read' || !inside(join(root, '.logox', 'programs'), path))) {
+        return {isError: true, disposition: 'denied', text: 'Project programs must resolve inside .logox/programs/.'};
+      }
       if ([path, ...(targetPath ? [resolve(this.cwd, targetPath)] : [])].some(c => c.split(/[\\/]/).some(part => part.toLowerCase() === 'legacy'))) {
         throw new Error('Project conventions forbid reading or modifying legacy materials');
       }

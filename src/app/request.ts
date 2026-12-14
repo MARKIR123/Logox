@@ -130,18 +130,20 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       dispatcherPrice: tools.marks.price(dispatcher.provider, dispatcher.model), readPrice: tools.marks.price(read.provider, read.model)};
   };
   tools.setAutomaEnvironment({
-    resolveModel: (preferred, vision, route, effort) => {
-      const chosen = chooseWorker(route, preferred);
+    resolveModel: (preferred, vision, route, effort, binding) => {
+      const chosen = binding ?? chooseWorker(route, preferred);
       // The one switch besides the route: a job that must look at images leaves a model that cannot see them for the vision fallback (when it can).
-      const fallback = vision && !tools.marks.vision(chosen.provider, chosen.model) ? tools.modelStorage.get(AUTOMA_VISION_KEY) : undefined;
+      const fallback = !binding && vision && !tools.marks.vision(chosen.provider, chosen.model) ? tools.modelStorage.get(AUTOMA_VISION_KEY) : undefined;
       const switched = Boolean(fallback && tools.marks.vision(fallback.provider, fallback.model));
       const used = switched ? fallback! : chosen;
       const requestedEffort = effort === 'low'
         ? minimalThinkingEffort(registry.configuredSettings(used.provider, used.model).thinkingLevels) ?? 'low'
         : effort ?? used.effort;
       const candidate = registry.candidate(used.provider, used.model, requestedEffort);
+      const actual = binding?.route ?? (switched ? 'vision' : route);
       return {provider: candidate.provider(), model: used.provider + '/' + used.model,
-        vision: tools.marks.vision(used.provider, used.model), route: switched ? 'vision' as const : route};
+        vision: tools.marks.vision(used.provider, used.model), route: actual,
+        binding: {provider: used.provider, model: used.model, effort: requestedEffort, route: actual}};
     },
     profile: ownerId => actors.find(ownerId)?.automa,
     actorName: ownerId => actors.find(ownerId)?.name,

@@ -78,6 +78,8 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   /** The active kernel's validation and dispatch, including its MCP extension. */
   scriptTool?(call: ToolCall, context: ActorContext): Promise<ToolResult>;
   readonly inScript?: boolean;
+  /** Only the internal use() loader sets this on its ordinary Read child. */
+  readonly scriptProgram?: boolean;
   reportSwarm?(swarm: AutomaSwarm): void;
   /** The `auto` approval model decided the running call (set by the kernel per call; absent in a worker's context). */
   autoReviewed?(verdict: {readonly decision: 'approved' | 'denied'; readonly reason: string}): void;

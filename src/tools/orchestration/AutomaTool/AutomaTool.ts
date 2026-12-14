@@ -35,7 +35,7 @@ import {grantTools, titleFrom, type JobGrant, type PlannedJob} from './grant.js'
 import {AUTOMA_RETAINED_INPUT_LIMIT, type IdleWorker, type WorkerShelf} from './workers.js';
 import {Semaphore} from '../../../kernel/semaphore.js';
 import {finishSchema, parseFinish, type FinishArgs} from './finish.js';
-import {WORKER_ROUTES, type AutomaRoute} from './preset.js';
+import {WORKER_ROUTES, type AutomaModelChoice, type AutomaRoute} from './preset.js';
 import {AUTOMA_FINISH_ACCEPTED, AUTOMA_FINISH_ALONE, AUTOMA_FINISH_REFUSED_SUMMARY, AUTOMA_NO_TOOL_REMINDER, AUTOMA_STALLED_SUMMARY, FINISH_DESCRIPTION, FINISH_TOOL_NAME, FORK_PLAIN_END_NOTE, forkCacheNote, queuedForksLine, queuedJobsLine} from './prompt.js';
 import {forkOpening, type ForkBase} from './fork.js';
 
@@ -45,7 +45,8 @@ const FORK_CACHE_NOTE_BELOW = 50;
 export const AUTOMA_SCOPES = ['exact', 'bounded', 'open'] as const;
 export type AutomaScope = typeof AUTOMA_SCOPES[number];
 
-const workerRoute = ({job, grant}: PlannedJob) => job.route ?? (grant.writes.length ? 'code' : 'read');
+const defaultRoute = (grant: JobGrant) => grant.writes.length ? 'code' as const : 'read' as const;
+const workerRoute = ({job, grant}: PlannedJob) => job.route ?? defaultRoute(grant);
 
 const automaJobSchema = z.strictObject({
   route: z.enum(WORKER_ROUTES).optional().describe('Optional model choice independent of writes: read for routine work, code for harder work'),
@@ -265,6 +266,8 @@ export interface ResolvedAutomaModel {
   readonly model: string;
   readonly vision?: boolean;
   readonly route?: AutomaRoute;
+  /** Serializable identity only. Recreate the provider using current credentials on each dispatch. */
+  readonly binding?: AutomaModelChoice & {readonly route: AutomaRoute};
 }
 
 export interface WrittenFile {readonly path: string; readonly before: Buffer | null; readonly after: Buffer}
@@ -606,8 +609,10 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     let change: string | undefined, fingerprint: string | undefined;
     try {
       // A fork never routes: it runs on its dispatcher's own model and effort, and sees images when that model did.
+      const requested = workerRoute(planned);
+      const binding = idle && requested === (idle.route ?? defaultRoute(idle.grant)) ? idle.binding : undefined;
       const resolved: ResolvedAutomaModel = forkBase ? {provider: forkBase.provider, model: forkBase.model, vision: forkBase.vision}
-        : options.resolveModel(idle ? idle.preferred : planned.model, idle ? idle.vision : planned.job.vision, workerRoute(planned));
+        : options.resolveModel(idle ? idle.preferred : planned.model, idle ? idle.vision : planned.job.vision, requested, undefined, binding);
       // A worker continued after its definition changed still continues; it and its dispatcher are told once (the fingerprint is renewed below).
       fingerprint = definitionFingerprint({...(options.promptHash !== undefined ? {prompt: [options.promptHash]} : {}), grant: [JSON.stringify([grant.writes, grant.exclusive, grant.tools ?? null])], model: resolved.model});
       const changes = idle && fingerprint ? definitionChanges(idle.fingerprint, fingerprint) : [];
@@ -619,7 +624,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
       const text = isFork && !idle ? forkOpening(planned.job.title, jobText) : jobText;
       const messages: ModelMessage[] = idle ? [...await options.workers.messages(idle), {role: 'user', text: change ? change + '\n\n' + text : text}] : [{role: 'user', text}];
       modelName = resolved.model;
-      route = resolved.route ?? workerRoute(planned);
+      route = resolved.route ?? requested;
       states[index] = {...states[index]!, model: modelName, ...(isFork ? {} : {route})};
       publish();
       // A vision job never runs on a model that cannot see images: this job is refused, the others of the dispatch still run.
@@ -697,7 +702,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
       // Whatever the outcome, a worker that ended through the loop (Finish, or the stall rule) stays on the shelf with its history.
       const shelve: Omit<IdleWorker, 'last'> = {id, sessionId: options.sessionId, ownerId: options.principal, activityId: options.activityId, workerId, ...(planned.job.name ? {name: planned.job.name} : {}), grant, system: planned.system,
         ...(planned.job.route ? {route: planned.job.route} : {}),
-        preferred: idle ? idle.preferred : planned.model, vision: idle ? idle.vision : Boolean(planned.job.vision), resolved, messages, lastInput, idleSince: Date.now(), busy: false,
+        preferred: idle ? idle.preferred : planned.model, vision: idle ? idle.vision : Boolean(planned.job.vision), binding: resolved.binding, messages, lastInput, idleSince: Date.now(), busy: false,
         ...(fingerprint ? {fingerprint} : {}), ...(forkBase ? {kind: 'fork' as const, fork: forkBase} : {})};
       const large = idle && !isFork && lastInput >= AUTOMA_RETAINED_INPUT_LIMIT ? LARGE_CONTEXT_NOTE : undefined;
       const share = cacheShare[index];

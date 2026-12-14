@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -72,6 +72,15 @@ test('project programs compose, share one load per Script and reload on the next
   assert.equal((await run('return use("techne/sum", [2,3]);')).text, 'returned · 9');
   assert.match((await run('return use("../escape");')).text, /Expected a program name/);
   assert.deepEqual(calls, []);
+  const elsewhere = join(cwd, '.logox', 'programs-other');
+  await mkdir(elsewhere);
+  await writeFile(join(elsewhere, 'outside.js'), 'return 456;');
+  await symlink(elsewhere, join(dir, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  const denied = await run('return use("techne/link/outside");');
+  assert.equal(denied.isError, true);
+  assert.match(denied.text, /must resolve inside/);
+  assert.deepEqual(calls, ['Read']);
+  assert.match((await run('return (await tools.Read({file_path: ".logox/programs-other/outside.js"})).data.lines[0]')).text, /return 456/);
   await writeFile(join(dir, 'add.js'), 'return 123;\n'.repeat(2005));
   assert.match((await run('return use("techne/add");')).text, /one complete text page/);
 });

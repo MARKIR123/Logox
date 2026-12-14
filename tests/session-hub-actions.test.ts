@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {createSessionHub} from '../src/session-hub.js';
 import {loadConfig} from '../src/config/config.js';
 import {waitFor} from './wait-for.js';
+import {startBackgroundProcess, killBackgroundJobs} from '../src/tools/process.js';
 import type {Provider} from '../src/runtime/messages.js';
 import type {Activity, Interaction} from '../src/runtime/contracts.js';
 
@@ -25,6 +26,24 @@ async function fixture(provider: Provider, mode: 'default' | 'creative' = 'defau
 }
 const pending = (items: readonly Interaction[]) => items.find(item => item.kind === 'permission' && item.status === 'pending');
 const openActivity = (items: readonly Activity[]) => items.find(item => ['running', 'waiting_input'].includes(item.status));
+
+test('job list, log and stop stay in the addressed session', async () => {
+  const f = await fixture(scripted('unused'));
+  const [a, b] = await Promise.all([f.hub.create(), f.hub.create()]);
+  try {
+    const job = await startBackgroundProcess(process.execPath, ['-e', 'console.log("job-ready");setTimeout(()=>{},30000)'],
+      f.cwd, {sessionId: a.id, ownerId: 'logox'}, 50);
+    await waitFor(() => job.tail, tail => tail.includes('job-ready'), {label: 'background output'});
+    assert.deepEqual((await f.hub.jobs(a.id)).map(item => item.id), [job.id]);
+    assert.deepEqual(await f.hub.jobs(b.id), []);
+    assert.equal(await f.hub.jobLog(b.id, job.id), undefined);
+    assert.equal(await f.hub.stopJob(b.id, job.id), false);
+    assert.match((await f.hub.jobLog(a.id, job.id))!, /job-ready/);
+    assert.equal(await f.hub.stopJob(a.id, job.id), true);
+    assert.equal(await f.hub.stopJob(a.id, job.id), false);
+    assert.equal((await f.hub.jobs(a.id))[0]?.state, 'stopped');
+  } finally {killBackgroundJobs(undefined, a.id); await f.cleanup();}
+});
 
 test('approvals and answers are addressed to their session; a project rule re-evaluates every session', async () => {
   const f = await fixture(scripted('node -e "process.exit(0)"'));

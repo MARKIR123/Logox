@@ -189,7 +189,7 @@ test('Persistence: a parked worker keeps its name, can be continued by it after 
 
 test('Persistence: a record parked without a name loads, and a named one round-trips through the shelf', async () => {
   const base: Omit<IdleWorker, 'id' | 'name'> = {sessionId: 's', ownerId: 'techne', activityId: 'act', workerId: 'w', grant: {writes: [], exclusive: []}, system: 'sys', preferred: undefined, vision: false,
-    resolved: undefined, messages: [{role: 'user', text: 'hi'}], lastInput: 1, idleSince: 0, busy: false};
+    messages: [{role: 'user', text: 'hi'}], lastInput: 1, idleSince: 0, busy: false};
   const shelf = new WorkerShelf();
   shelf.configure({dir: sessionId => join(root, 'round-trip', sessionId)});
   await shelf.retain({...base, id: 'T1', name: 'scout'});

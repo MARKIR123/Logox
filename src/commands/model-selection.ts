@@ -233,7 +233,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
     const message = key === AUTOMA_VISION_KEY ? (chosen ? 'Automa vision fallback set to: ' + shown : 'Automa has no vision fallback.')
       : 'Automa ' + (key === AUTOMA_READ_KEY ? 'read' : 'code') + ' model set to' + (chosen ? ': ' + shown : ' auto');
     const changed = before?.provider !== chosen?.provider || before?.model !== chosen?.model || before?.effort !== chosen?.effort;
-    receipt(message + (changed && isEnsembleBusy() ? ' Continued jobs may lose cache reuse.' : ''), 'status', undefined, source);
+    receipt(message + (changed && isEnsembleBusy() ? ' Existing workers keep their model. Cache reuse and latency may change for new workers.' : ''), 'status', undefined, source);
   };
   /**
    * The model list of one Automa row: the list every actor's model picker shows (`bindingChoices`) with the row's own first item and filter.
@@ -253,7 +253,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
     };
     await openLevel({
       title: row === 'read' ? 'Select Read Model for Automa' : row === 'worker' ? 'Select Code Model for Automa' : 'Select Vision Fallback for Automa',
-      description: (row === 'read' ? 'Default without writes · Switching may lose worker cache · ' : row === 'worker' ? 'Default with writes · Switching may lose worker cache · '
+      description: (row === 'read' ? 'Default without writes · New workers only · ' : row === 'worker' ? 'Default with writes · New workers only · '
         : 'Used for jobs marked vision when their model cannot see images; Esc to go back · ') + MARKS_HINT,
       current: choices.current,
       ...(poolModels.length > 0 ? {items: list(poolModels)} : {}),

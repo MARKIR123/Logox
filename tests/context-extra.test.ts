@@ -65,7 +65,28 @@ test('手动扬弃运行期间阻止新输入和切换，取消/关闭解除汇�
         assert.ok(app.surfaces.getSnapshot(), command);
         app.surfaces.cancel();
       }
+      const switches: string[] = [];
+      const unsubscribe = app.surfaces.subscribeSidebar((mode, tab) => switches.push(tab + '/' + mode));
+      await app.submit('/jobs');
+      const jobs = app.surfaces.getSnapshot();
+      assert.equal(jobs?.kind, 'picker');
+      await app.submit('/sidebar usage show');
+      await app.submit('/team hide');
+      assert.equal(app.surfaces.getSnapshot()?.id, jobs?.id);
+      assert.deepEqual(switches, ['usage/show', 'team/hide']);
+      unsubscribe();
+      await app.submit('/notices');
+      assert.equal(app.surfaces.getSnapshot()?.kind, 'notices');
+      for (const command of ['/ensemble', '/skills']) {
+        await app.submit(command);
+        const pane = app.surfaces.getSnapshot();
+        assert.ok(pane?.kind === 'ensemble');
+        assert.match((await app.surfaces.ensembleRestore(pane.id, 'test')).message, /Context is compacting/);
+        assert.match((await app.surfaces.ensembleEdit(pane.id, 'test')).message, /Context is compacting/);
+        await assert.rejects(app.surfaces.ensembleModel(pane.id, 'logox'), /Context is compacting/);
+      }
       assert.equal(calls, 1);
+      await assert.rejects(app.submit('/jobs stop'), /Context is compacting/);
       await assert.rejects(app.submit('/usage extra'), /Context is compacting/);
       await assert.rejects(app.submit('新的任务'), /(?:正在整理|Context is compacting)/);
       await assert.rejects(app.submit('/model other'), /(?:正在整理|Context is compacting)/);

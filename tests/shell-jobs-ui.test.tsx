@@ -90,6 +90,25 @@ test('/jobs lists running jobs first, Enter shows the whole log, Stop job stops 
   assert.match(result.text, /\/tmp\/job\.log/);
 });
 
+test('a delayed job log cannot replace a newer pane, even a second jobs picker', async () => {
+  const surfaces = new CommandSurfaces(() => {});
+  const jobs = fakeJobs([view({id: 'one'})]);
+  let finish!: (text: string) => void;
+  const pending = new Promise<string>(resolve => {finish = resolve;});
+  const command = createJobsCommand({surfaces, shellJobs: {...jobs, log: () => pending}});
+  await command.open();
+  const old = surfaces.getSnapshot()!;
+  const loading = surfaces.choose(old.id, 'one');
+  surfaces.close();
+  await command.open();
+  const next = surfaces.getSnapshot()!;
+  assert.notEqual(old.id, next.id);
+  finish('late log');
+  await loading;
+  assert.equal(surfaces.getSnapshot()?.id, next.id);
+  surfaces.close();
+});
+
 test('jobItems words a finished job with its exit and the last output line', () => {
   const items = jobItems([view({id: 'job-9', state: 'exited', exitCode: 0, endedAt: Date.now(), startedAt: Date.now() - 3000, tail: 'done\nall good'})]);
   assert.match(items[0]!.description!, /^exited 0 · 3s/);

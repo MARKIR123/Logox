@@ -17,6 +17,7 @@ import type {ApplicationOptions} from './application.js';
 import {createSessionApplication} from './application.js';
 import type {SessionQuery} from './runtime/session-query.js';
 import type {QueryPage} from './application-commands.js';
+import type {ShellJobView} from './app/shell-jobs.js';
 import type {SessionLease} from './store/sessions.js';
 import {PLAN_USER, type DerivedPlan, type PlanOp} from './runtime/plan.js';
 import type {PlanApply} from './store/plans.js';
@@ -85,6 +86,10 @@ export interface SessionHub {
   submit(id: string, text: string, source?: string, delivery?: SubmitDelivery): Promise<void>;
   /** Read the same structured rows as the terminal, without opening or dismissing a pane. */
   query(id: string, query: SessionQuery, owner?: string): Promise<QueryPage>;
+  /** Session-scoped job views, with no terminal selection or pane changes. */
+  jobs(id: string): Promise<readonly ShellJobView[]>;
+  jobLog(id: string, jobId: string): Promise<string | undefined>;
+  stopJob(id: string, jobId: string): Promise<boolean>;
   respond(id: string, response: InteractionResponse): {ok: true} | {ok: false; reason: string};
   /** Cancels one activity of that session; false when the id is not an activity of it. */
   cancel(id: string, activityId: string): boolean;
@@ -435,6 +440,9 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
       publish();
     },
     async query(id, query, owner) {return (await ready(id)).app!.query(query, owner);},
+    async jobs(id) {return (await ready(id)).app!.shellJobs.list();},
+    async jobLog(id, jobId) {return (await ready(id)).app!.shellJobs.log(jobId);},
+    async stopJob(id, jobId) {return (await ready(id)).app!.shellJobs.stop(jobId);},
     async submit(id, text, source = DIRECTOR_ID, delivery: SubmitDelivery = {mode: 'queue'}) {
       const entry = await ready(id);
       const raw = text.trim();

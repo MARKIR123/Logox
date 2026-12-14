@@ -17,7 +17,8 @@ export interface AutomaEnvironment {
    * With `vision` set (a job marked `vision: true`) a model that cannot see images is replaced by the vision fallback;
    * the result's `vision` says whether the returned model can see images and `route` which route it came from.
    */
-  resolveModel(preferred: string | undefined, vision: boolean | undefined, route: WorkerRoute, effort?: ThinkingEffort): ResolvedAutomaModel;
+  resolveModel(preferred: string | undefined, vision: boolean | undefined, route: WorkerRoute, effort?: ThinkingEffort,
+    binding?: ResolvedAutomaModel['binding']): ResolvedAutomaModel;
   profile?(ownerId: string): AutomaProfile | undefined;
   actorName?(ownerId: string): string | undefined;
   /** Jobs of one dispatch that run at once by default (`[automa] max_parallel`). */

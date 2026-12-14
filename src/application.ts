@@ -76,7 +76,7 @@ import {createRequestAssembly} from './app/request.js';
 import {createPlans} from './app/plans.js';
 import {createInput} from './app/input.js';
 import {createSubmit} from './app/submit.js';
-import {sessionQuery, type SessionQuery} from './runtime/session-query.js';
+import {localCommand, type SessionQuery} from './runtime/session-query.js';
 import {queryPage} from './application-commands.js';
 import {createAnamnesis, type AnamnesisAppOptions} from './app/anamnesis.js';
 import {recoverCheckpoints, replaySession} from './app/restore.js';
@@ -503,7 +503,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const submitCommand = createSubmit({session, cwd, homeDir, state, env: options.env ?? process.env, resourceOptions: options.resourceOptions, store, journal,
     surfaces, authentication, ensemble, permissions, tools, toolRegistry, actors, actorServices, plans, resources, contexts, registry, modelPool, owners,
     memory: {prompt: anamnesis.lifecycle.memoryPrompt, refresh: anamnesis.lifecycle.refreshMemory}, anamnesis: anamnesis.api, ...(options.editFile ? {editFile: options.editFile} : {}), shellJobs, profileReady, signal: commands.signal, notice, receipt, queryResult, input, modelSelection, providers, pages, buildContext,
-    sessionCommand: options.sessionCommand, requireIdle});
+    sessionCommand: options.sessionCommand, requireIdle, foregroundSubmitted: () => anamnesis.lifecycle.foregroundSubmitted()});
   return {
     sendPendingNow: input.sendPendingNow, discardPending: input.discardPending,
     /** The mailbox rows of the pending list (held reports, passive informs) and the early release behind `Send now` / `Send all`. */
@@ -588,7 +588,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     async submit(raw: string, source = DIRECTOR_ID, inputDelivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {
       // The user spoke: a running recap or dream stops (and applies nothing) before the task starts.
       // A `/fold` click on a harvest notice is not a message: it never stops a harvest.
-      if (raw.trim() && !sessionQuery(raw) && !/^\/fold(\s|$)/.test(raw.trim())) await anamnesis.lifecycle.foregroundSubmitted();
+      if (raw.trim() && !localCommand(raw) && !/^\/fold(\s|$)/.test(raw.trim())) await anamnesis.lifecycle.foregroundSubmitted();
       await submitCommand(raw, source, inputDelivery);
     },
   };

@@ -41,8 +41,8 @@ export interface IdleWorker {
   readonly kind?: 'fork' | undefined;
   /** A fork's request frame and the messages sent before its own, kept in memory (shared by the forks of a dispatch); lost on a restart, after which the fork cannot be continued. */
   readonly fork?: ForkBase | undefined;
-  /** Undefined after a restart, until the next continue resolves it again. */
-  resolved: ResolvedAutomaModel | undefined;
+  /** Omitted by older parked workers and by hosts without a persistable selection. */
+  readonly binding?: ResolvedAutomaModel['binding'];
   /** Undefined while parked. */
   messages: ModelMessage[] | undefined;
   lastInput: number;
@@ -60,6 +60,7 @@ export interface ShelfSettings {
 }
 
 interface ParkedFile {
+  readonly binding?: ResolvedAutomaModel['binding'];
   readonly id: string; readonly sessionId: string; readonly ownerId: string; readonly activityId: string; readonly workerId: string; readonly name?: string;
   readonly route?: WorkerRoute;
   readonly grant: JobGrant; readonly system: string; readonly preferred?: string; readonly vision: boolean; readonly fingerprint?: string; readonly lastInput: number;
@@ -185,7 +186,7 @@ export class WorkerShelf {
       const data = JSON.parse(await readFile(path, 'utf8')) as ParkedFile;
       if (data.id !== id || data.ownerId !== ownerId || data.sessionId !== sessionId) return undefined;
       const entry: IdleWorker = {id, sessionId, ownerId, activityId, workerId: data.workerId, ...(data.name ? {name: data.name} : {}), grant: data.grant, system: data.system, preferred: data.preferred,
-        ...(data.route ? {route: data.route} : {}), vision: data.vision, ...(data.fingerprint ? {fingerprint: data.fingerprint} : {}), ...(data.last ? {last: data.last} : {}), ...(data.kind ? {kind: data.kind} : {}), resolved: undefined, messages: undefined, lastInput: data.lastInput, idleSince: this.settings.now(), busy: false};
+        ...(data.route ? {route: data.route} : {}), vision: data.vision, ...(data.fingerprint ? {fingerprint: data.fingerprint} : {}), ...(data.last ? {last: data.last} : {}), ...(data.kind ? {kind: data.kind} : {}), binding: data.binding, messages: undefined, lastInput: data.lastInput, idleSince: this.settings.now(), busy: false};
       this.entries.set(this.key(sessionId, id), entry);
       this.arm();
       return entry;
@@ -219,7 +220,7 @@ export class WorkerShelf {
     if (!entry.messages) return;
     const path = this.file(entry.sessionId, entry.activityId, entry.id);
     const data: ParkedFile = {id: entry.id, sessionId: entry.sessionId, ownerId: entry.ownerId, activityId: entry.activityId, workerId: entry.workerId, ...(entry.name ? {name: entry.name} : {}),
-      grant: entry.grant, system: entry.system, ...(entry.preferred !== undefined ? {preferred: entry.preferred} : {}), ...(entry.route ? {route: entry.route} : {}), vision: entry.vision, ...(entry.fingerprint ? {fingerprint: entry.fingerprint} : {}),
+      grant: entry.grant, system: entry.system, binding: entry.binding, ...(entry.preferred !== undefined ? {preferred: entry.preferred} : {}), ...(entry.route ? {route: entry.route} : {}), vision: entry.vision, ...(entry.fingerprint ? {fingerprint: entry.fingerprint} : {}),
       ...(entry.last ? {last: entry.last} : {}), ...(entry.kind ? {kind: entry.kind} : {}), lastInput: entry.lastInput, messages: entry.messages};
     await mkdir(join(path, '..'), {recursive: true});
     const temporary = path + '.' + randomUUID().slice(0, 8) + '.tmp';

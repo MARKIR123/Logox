@@ -34,7 +34,7 @@ Request fingerprints and the cache report (`src/providers/fingerprint.ts`, `scri
 Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files (`runtime-fixture.ts`, `terminal-screen.ts`, `compression-fixture.ts`, `fingerprint-fixture.ts`) are not tests and match no `*.test.js` glob.
 
 ## 3. Common Changes
-- For live commands, exercise both the terminal (`tests/input-queue-ui.test.tsx`) and application (`tests/context-extra.test.ts`, `tests/model-preferences-usage.test.ts`), plus the embedded adapter (`tests/session-hub-actions.test.ts`). Worker model choice and program reuse are covered by `tests/automa-workers.test.ts` and `tests/script-tool.test.ts`.
+- For live commands, exercise both the terminal (`tests/input-queue-ui.test.tsx`) and application (`tests/context-extra.test.ts`, `tests/model-preferences-usage.test.ts`), plus the embedded adapter (`tests/session-hub-actions.test.ts`). Cover late log reads in `tests/shell-jobs-ui.test.tsx`. Worker model choice and program reuse are covered by `tests/automa-workers.test.ts`, `tests/tools-automa-integration.test.ts` and `tests/script-tool.test.ts`.
 ### Add a test file
 1. Create `tests/<name>.test.ts` (or a tsx file for Ink). Name it with the prefix of its group so the group glob picks it up; a file that matches no glob in section 2 needs a new glob or group row in this file.
 2. Import from `../src/...js` with `node:test` and `node:assert/strict`. The compiled file lands in `dist/tests/` after `npm run build`.

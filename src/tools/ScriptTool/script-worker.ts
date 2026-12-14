@@ -11,7 +11,7 @@ vm.runtime.setInterruptHandler(() => Atomics.load(stop, 0) !== 0);
 // The bridge only exchanges JSON strings. Keep the resolver and the full image data outside the guest.
 const pending = new Map<number, QuickJSDeferredPromise>();
 let sequence = 0, volume = 0;
-const request = vm.newFunction('request', (name, args) => {
+const request = vm.newFunction('request', (name, args, program) => {
   if (++sequence > 100) {
     if (sequence === 101) port.postMessage({error: 'Script exceeded 100 calls.'});
     throw new Error('Call limit exceeded.');
@@ -24,7 +24,7 @@ const request = vm.newFunction('request', (name, args) => {
   }
   const deferred = vm.newPromise();
   pending.set(sequence, deferred);
-  port.postMessage({id: sequence, name: tool, args: input});
+  port.postMessage({id: sequence, name: tool, args: input, program: vm.getNumber(program!) === 1});
   return deferred.handle;
 });
 let completed = false;
@@ -48,9 +48,9 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
       this.result = result;
     }
   }
-  const call = async (name, args) => {
+  const invoke = async (name, args, program) => {
     if (typeof name !== 'string') throw new TypeError('Expected tool name');
-    const {id, result, disposition} = parse(await request(name, stringify(args) ?? 'null'));
+    const {id, result, disposition} = parse(await request(name, stringify(args) ?? 'null', program));
     // Returning/logging a whole legacy result must not echo the same content twice or undo text offload.
     if (result.data !== undefined) define(result, 'data', {enumerable: false});
     const items = (result.images || []).map((item, index) => {
@@ -62,6 +62,7 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
     if (disposition) throw new ToolError(name, disposition, result);
     return result;
   };
+  const call = (name, args) => invoke(name, args, 0);
   const tools = {call};
   for (const name of parse(names)) tools[name] = args => call(name, args);
   const log = (...values) => { logs.push(values.map(x => typeof x === 'string' ? x : stringify(x)).join(' ')); };
@@ -77,7 +78,7 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
   const compile = body => new AsyncFunction('tools', 'log', 'image', 'ToolError', 'use', 'input', body);
   const load = async name => {
     const file = '.logox/programs/' + name + '.js';
-    const {data} = await call('Read', {file_path: file});
+    const {data} = await invoke('Read', {file_path: file}, 1);
     if (!data?.lines || data.nextOffset) throw new Error('Expected one complete text page: ' + file);
     return compile(data.lines.join('\\n'));
   };

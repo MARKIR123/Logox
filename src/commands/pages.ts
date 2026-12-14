@@ -210,13 +210,25 @@ export function createPages(deps: PagesDeps) {
     skills: actor => resources.skillsFor({actorId: actor.id, skills: actor.skills}),
     archived: actor => resources.archivedFor({actorId: actor.id, skills: actor.skills}), stale: () => resources.curator?.stale() ?? new Set<string>(),
     snapshot: () => store.getSnapshot(), usage: id => status.actorUsage(id)}, initial, route);
-  const openEnsemble = (initial?: string, route?: 'skills') => {
+  const openEnsemble = (initial: string, route: 'skills' | undefined, beforeChange: () => Promise<string | undefined>) => {
     const data = ensembleData(initial, route);
     surfaces.openEnsemble(data, {
-      model: async id => {const actor = actors.find(id); if (!actor) return; if (isDirector(actor.id)) modelSelection.openModels(actor.name); else await actorServices.management.openDefaultModel(actor.id, surfaces);},
-      edit: path => openInEditor(path),
+      model: async id => {
+        const reason = await beforeChange();
+        if (reason) throw new Error(reason);
+        const actor = actors.find(id);
+        if (!actor) return;
+        if (isDirector(actor.id)) modelSelection.openModels(actor.name);
+        else await actorServices.management.openDefaultModel(actor.id, surfaces);
+      },
+      edit: async path => {
+        const reason = await beforeChange();
+        return reason ? {ok: false, message: reason} : openInEditor(path);
+      },
       // The curator moves the file back, restarts its idle clock, counts the restore and (second time) posts the pin suggestion through `onRestored`.
       restore: async name => {
+        const reason = await beforeChange();
+        if (reason) return {ok: false, message: reason};
         if (!resources.curator) return {ok: false, message: 'Skill archive is not available.'};
         try {
           await resources.curator.restore(name);

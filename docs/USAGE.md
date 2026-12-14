@@ -68,7 +68,9 @@
 - `/theme`：主题页，带实时预览和可读性检查；详见下文“主题页”。
 - `/settings`：按分组列出外观、启动页和对话偏好，并可进入状态栏、权限、模型与价格、快捷键页面（`/animations` 是旧别名）。详见下文“设置页”。
 - `/config`：只读的生效配置，包括当前模型、思考档位、Base URL 和执行限制。
-任务运行、整理上下文、重载资源或保存设置时，仍可提交 `/status`、`/usage`（`/cost`）、`/config` 和 `/help`（`/commands`）。这些查询不会中断后台记忆整理。登录和切换会话时请先完成当前操作。
+任务运行、整理上下文、重载资源或保存设置时，仍可提交 `/status`、`/usage`（`/cost`）、`/config` 和 `/help`（`/commands`）。还可以用 `/jobs` 看后台任务和日志、用 `/notices` 看通知、用 `/ensemble` 和 `/skills` 查看角色与技能、用 `/team` 和 `/sidebar` 切换侧栏。打开这些视图不会中断后台记忆整理。登录和切换会话时请先完成当前操作。
+
+查看和操作分开处理。比如正在压缩上下文时，仍能查看角色资料，修改模型、编辑文件或恢复归档技能要等压缩结束。停止后台任务只对当前会话里仍在运行的目标生效。
 
 在任务运行期间，可以用 `/model` 或 `/effort` 改同一服务商下的默认模型或思考档位。已开始的角色任务沿用各自的模型，新任务采用新设置。变更可能影响缓存命中和响应速度。切换服务商、撤销文件等操作仍需等任务结束。
 
@@ -183,7 +185,7 @@ return {count: data.paths.length, limited: data.limited};
 return use("techne/count", {pattern: "src/**/*.ts"});
 ```
 
-用 Glob 查找 `.logox/programs/**/*.js`。名称可分目录，使用小写英文字母、数字、连字符和下划线。目录名用于整理，项目成员都能按原有权限使用。每个程序须能完整读进一页 Read，可通过 `use` 组合其他程序。程序有 `input`、`tools`、`use`、`log`、`image` 和 `ToolError`。同一段 Script 内重复调用只加载一次，下一次会读最新文件。添加程序不会修改模型工具列表。
+用 Glob 查找 `.logox/programs/**/*.js`。名称可分目录，使用小写英文字母、数字、连字符和下划线。目录名用于整理，项目成员都能按原有权限使用。程序文件的实际路径必须位于当前项目的 `.logox/programs/` 内，指向目录外的链接不能用作程序。每个程序须能完整读进一页 Read，可通过 `use` 组合其他程序。程序有 `input`、`tools`、`use`、`log`、`image` 和 `ToolError`。同一段 Script 内重复调用只加载一次，下一次会读最新文件。添加程序不会修改模型工具列表。
 
 只运行信任的程序。加载经过 Read，每个子调用都按调用者的权限执行，共用该 Script 的调用次数和时限。工人调用时还会检查派工授权。程序源码不会自动发给模型，程序主动返回或记录的内容会发给模型。工人的子调用记在 `automa.jsonl`，受限的派工简报检查不提供 Script。
 
@@ -468,7 +470,7 @@ Logox 向角色正式派工后，各角色的结果通过持久化的优先队�
 - **拒绝与重复调用**：只有两种情况会整体拒绝：`writes` 写成整个工作区，或作业之间的 `writes` 重叠；错误信息给出具体的修正办法，例如"只读工作不需要 `writes`，去掉它"。被拒绝后，完全相同的调用（规范化之后）会立即得到同样的回答，不再规划或运行。
 - **回执**：每个工人按固定结构收尾：`Verdict`（结论，必须能由证据推出）、`Evidence`（`path:line`，或命令加关键输出）、`Not verified`（没有核实或做不到的部分），总计不超过 600 字，超出部分按整行截断并注明。回执紧凑地显示这三段，并附 `changed`（运行时对真实写入的测量，含增删行数，不采信工人自述；不包含 Shell 命令改动的文件）、`ran`（运行过的命令）和 `denied`（被拒绝的调用）。
 - **工人怎么收尾**：用 `Finish` 交回结构化结果（状态 `done` / `blocked` / `failed`、摘要、证据、未验证项；`blocked` 时附上需要回答的问题），或者直接用不带工具调用的纯文本回复收尾：这段文字（最多 2000 字符）就是摘要，状态记为 `done`。`Finish` 的参数宽进：未知字段丢弃，超长内容截断，`blocked` 没写问题时用摘要当问题；只有状态无效或摘要为空才被拒绝并说明改法，连续两次被拒绝则作业以 `failed` 结束，不会无限重试。既没有工具调用也没有文字的回复会得到一次提醒，连续三次则以 `failed` 结束（`The worker stopped without a result.`）。
-- **续跑工人**：每个作业派出时得到一个好读的 id：派遣者名字的首字母加该会话里的计数，例如 `T1`、`T2`（Techne）、`K1`（Kalon）、`L1`（Logox）；首字母无法取得时用 `A<n>`。id 写在回执的 `<automa-result id="T1" …>` 里，也显示在作业卡片上。作业以 `done`、`blocked` 或 `failed` 结束后，工人并不销毁，而是带着完整的上下文保持空闲，不需要 `keep`：派遣者用 `continue: "<id>"` 加新的 `brief`（例如回答 `blocked` 工人提出的问题，或让它按反馈继续改）续跑。续跑的工人沿用原来的 `writes` 和系统提示，默认沿用上次选择的模型路线。续跑时可指定新的 `route`，若实际模型发生改变会有提醒，可能需要重建缓存。分身始终跟随派遣者，不接受 `route`。新的 brief 作为下一条用户消息送入，收尾方式不变，回执沿用同一个 id。`keep` 保留为兼容字段：写了也没有效果，回执里附 `keep is no longer needed: every finished worker can be continued.`。
+- **续跑工人**：每个作业派出时得到一个好读的 id：派遣者名字的首字母加该会话里的计数，例如 `T1`、`T2`（Techne）、`K1`（Kalon）、`L1`（Logox）；首字母无法取得时用 `A<n>`。id 写在回执的 `<automa-result id="T1" …>` 里，也显示在作业卡片上。作业以 `done`、`blocked` 或 `failed` 结束后，工人并不销毁，而是带着完整的上下文保持空闲，不需要 `keep`：派遣者用 `continue: "<id>"` 加新的 `brief`（例如回答 `blocked` 工人提出的问题，或让它按反馈继续改）续跑。续跑的工人沿用原来的 `writes` 和系统提示，默认沿用上次实际调用的提供商和模型。修改 `/model automa read` 或 `/model automa code` 后，新工人用新配置，已有工人续跑时仍用原模型，包括停放后恢复的工人。需要换路线时可显式指定另一条 `route`。实际模型改变时，回执会提醒可能需要重建缓存。旧版停放记录没有保存具体模型，首次恢复时按当前设置选择。分身始终跟随派遣者，不接受 `route`。新的 brief 作为下一条用户消息送入，收尾方式不变，回执沿用同一个 id。`keep` 保留为兼容字段：写了也没有效果，回执里附 `keep is no longer needed: every finished worker can be continued.`。
 - **工人的停放与结束**：空闲工人的上下文达到 64000 输入 token，或空闲满 10 分钟，会写到 `state/sessions/<sessionId>/subagents/automa/<activityId>/<id>.json`（原子写入）并从内存释放；`continue` 时从文件复活，超过 64000 的上下文照样可以续跑，只是回执会提醒 `Note: this worker's context is large; a fresh job with a short brief is cheaper.`。派遣者的任务（活动）结束时，它名下所有空闲和已停放的工人一并结束，文件随之删除；也可以用 `release: ["T2"]` 立刻结束。对已结束或不存在的 id 续跑会被拒绝：`Worker T2 is closed or unknown; dispatch a new job.`。进程重启后，仍未结束的任务里的工人不会被自动恢复，但如果它已停放到文件，仍可用 `continue` 复活；没有文件的 id 视为已结束。
 - **工人名字（`name`，可选）**：作业上可以写一个短名字，方便之后续跑或引用：小写 kebab-case，1–24 个字符，匹配 `^[a-z][a-z0-9-]*$`（例如 `scout`、`palette`、`api-tests`），不能长得像 id（`t1`）。名字在同一派遣者的存活和已停放工人（以及仍在运行的后台作业）里必须唯一：重名会整次调用被拒绝，并给出修法（换一个名字，或 `continue` 那个已有的工人）；同一次调用里两个作业重名也一样；不同派遣者可以用同一个名字，被同一次调用 `release` 的工人名字立刻可用。分身也可以起名。凡是接受 id 的地方（`continue`、`after`、`wait`、`release`）都可以写名字，不分大小写，id 照常可用；续跑的工人沿用自己的名字（`continue` 作业上再写 `name` 会被忽略并附一句说明）。名字随工人一起存进停放文件，重启后仍可用名字续跑，没有名字的旧记录照常加载。名字显示在：回执 `<automa-result id="T1" name="scout" …>`、Automa 卡片的作业行（`T1 · scout · 标题`，窗口窄时先截标题，名字保留）、`/tasks` 委派详情的 Worker 行（`T1 · scout`）、任务图中该工人的节点（`scout · 标题`）、团队流和舞台（舞台用名字，没有名字用标题）和 `logox -p` 的 delegations JSON（`name`）。不起名的工人不会自动得到名字，仍显示 id 和标题。
 - **作业之间的顺序（`after`）**：作业上的 `after`（最多 8 项）写它要等的作业：本次调用里的 id（`T1`，按调用顺序分配，所以派遣者可以提前写出）、1 起的位置（`"#2"`）、完全相同的 `title`，或本任务里还留着的、之前结果给过 id 的工人。没有 `after` 的作业立即开始（仍受 `max_running` 与 `parallel` 限制）；有 `after` 的作业等它点名的作业都以 `done` 结束才开始，开始时它的第一条消息在简报之后多一段 `Results of the jobs this one follows:`，里面是每个前置作业的 `<automa-result>`（摘要、证据、`Not verified`、`Changed`、`Ran`，没有 `Trust:` 行，也没有对话记录）。等待中的作业不占 `max_running` 名额，也不占 `parallel` 的位置，卡片和 `/tasks` 里显示为 `waiting`（`/tasks` 的 `blockedBy` 列出还没结束的前置作业）。前置作业以 `blocked`、`failed`、`cancelled` 或 `denied` 结束时，依赖它的作业（包括间接依赖）不会开始，状态为 `skipped`，结束原因 `dependency_unmet`，结果块写 `Not started: <id> ended <status>.`；跳过的作业没有工人，不能 `continue`。派遣者回答前置作业并续跑它之后，再派一次依赖它的作业即可（例如同一次调用里 `continue: "T1"` 加一个 `after: ["T1"]` 的新作业）。`writes` 的互不重叠只检查可能同时运行的作业：有 `after` 路径（任一方向、含间接）相连的作业按顺序执行，可以写同一批文件。引用不存在的作业、别的派遣者的工人、有歧义的标题、环（会写出环的路径，如 `T1 → T2 → T1`），或作业数超过 `max_per_dispatch`，整次调用被拒绝并给出修正办法；被拒绝的调用不消耗 id。默认的 `wait` 模式下工具在整张图都结束后才返回。

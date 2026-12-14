@@ -72,7 +72,7 @@
 - Tests: `tests/statusbar-modules.test.ts` (iterates `statusbarIds`), `tests/statusbar-customization.test.tsx`
 
 ### Add a slash command
-For a purely local read, add the exact aliases in `src/runtime/session-query.ts:sessionQuery()` and the page in `src/application-commands.ts:createCommandTabsFor()`. The composer has a separate submission slot per query. Keep editable pages and commands with arguments out of that set. See `tests/input-queue-ui.test.tsx`.
+For a purely local read, add the exact aliases in `src/runtime/session-query.ts:sessionQuery()` and the page in `src/application-commands.ts:createCommandTabsFor()`. The composer has a separate submission slot per query or local view. Keep editable pages and commands with arguments out of the query set. `src/runtime/session-query.ts:localCommand()` distinguishes opening a view from invoking its actions. Sidebar toggles preserve the active pane. See `tests/input-queue-ui.test.tsx`.
 1. Add an entry to `commandCatalog` in `src/commands.ts` (`name`, `usage`, `description`, `argument`). Completion, `/help` and the reserved-name check for custom commands all read this list.
 2. Handle it in `src/app/submit.ts:createSubmit`: simple actions are an `if (text === '/name')` branch in the command dispatcher (near `/help`, `/skills`, `/reload`); tabbed pages are added to `src/application-commands.ts:createCommandTabsFor()`.
 3. Report through the existing receipt or surface helpers with an explicit `presentation`; never classify text in a renderer.

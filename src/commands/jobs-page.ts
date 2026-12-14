@@ -33,20 +33,24 @@ export function jobItems(jobs: readonly ShellJobView[], now = Date.now()): Picke
 
 export function createJobsCommand(deps: {surfaces: CommandSurfaces; shellJobs: ShellJobs}) {
   const {surfaces, shellJobs} = deps;
-  let following: (() => void) | undefined;
   const open = async (): Promise<void> => {
     const current = surfaces.getSnapshot();
     if (current?.kind === 'picker' && current.title === JOBS_TITLE) return;
     if (current) surfaces.close();
-    // The page follows the jobs while it is open, and lets go when something else has replaced it.
-    following?.();
-    const stop = following = shellJobs.subscribe(() => {if (!surfaces.setPickerItems(JOBS_TITLE, jobItems(shellJobs.list()))) {stop(); if (following === stop) following = undefined;}});
+    // This picker owns both the subscription and any log read in flight.
+    let closed = false;
     await surfaces.openPicker({title: JOBS_TITLE, description: 'Enter shows the full log · Esc back', current: '', items: jobItems(shellJobs.list()), emptyText: NO_JOBS_TEXT},
-      async () => ({items: jobItems(shellJobs.list())}),
+      async signal => {
+        if (signal.aborted) return {items: []};
+        const stop = shellJobs.subscribe(() => surfaces.setPickerItems(JOBS_TITLE, jobItems(shellJobs.list())));
+        signal.addEventListener('abort', () => {closed = true; stop();}, {once: true});
+        return {items: jobItems(shellJobs.list())};
+      },
       async id => {
         const job = shellJobs.list().find(item => item.id === id);
         if (!job) throw new Error('That job is no longer listed.');
         const log = await shellJobs.log(id);
+        if (closed) return {};
         const header = [job.command, jobState(job, Date.now()), job.logPath ? 'Log file: ' + job.logPath : 'No log file was written.', ''].join('\n');
         surfaces.close();
         surfaces.openResult('Job ' + job.id + ' · ' + job.actor, header + (log?.trim() ? log : '(no output)'));

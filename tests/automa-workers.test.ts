@@ -106,6 +106,28 @@ test('explicit worker route survives parking and a change of route never widens 
   } finally {await done();}
 });
 
+test('a restarted shelf restores the actual vision binding, but an explicit reroute selects again', async () => {
+  const {tools, cwd, done} = await project();
+  try {
+    const provider: AutomaProvider = {async respond() {return finished({input: AUTOMA_RETAINED_INPUT_LIMIT, output: 1});}};
+    const workerDir = nextDir();
+    const binding = {provider: 'mock', model: 'visual/v1', effort: 'high', route: 'vision'} as const;
+    tools.setAutomaEnvironment(environment(provider, {workerDir, resolveModel: () =>
+      ({provider, model: 'mock/visual/v1', vision: true, route: 'vision', binding})}));
+    await tools.execute(dispatch({jobs: [job('inspect', {vision: true, route: 'read'})]}), principal());
+    const restarted = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
+    const selections: unknown[] = [];
+    restarted.setAutomaEnvironment(environment(provider, {workerDir, resolveModel: (_, __, route, ___, pinned) => {
+      selections.push(pinned);
+      return {provider, model: 'mock/' + (pinned?.model ?? 'other'), route: pinned?.route ?? route, vision: true, ...(pinned ? {binding: pinned} : {})};
+    }}));
+    const next = (extra = {}) => restarted.execute(dispatch({jobs: [job('continue', {continue: 'T1', ...extra})]}), principal());
+    assert.match((await next()).text, /mock\/visual\/v1/);
+    assert.match((await next({route: 'code'})).text, /mock\/other/);
+    assert.deepEqual(selections, [binding, undefined]);
+  } finally {await done();}
+});
+
 test('Parking: by size at once, by idle time with the injected clock; continue revives from the file; the file is atomic and named by task and id', async () => {
   const {tools, done} = await project();
   try {

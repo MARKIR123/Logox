@@ -8,6 +8,41 @@ import {markInterruptedJobs} from '../src/tools/orchestration/AutomaTool/AutomaT
 import {createTestApplication, projectData, waitForSnapshot} from './runtime-fixture.js';
 import type {Provider} from '../src/runtime/messages.js';
 
+test('rebinding a route affects new workers, while a continued worker keeps its actual model until rerouted', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-worker-binding-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  const models = ['director', 'daily', 'other', 'builder'];
+  const config = await loadConfig(cwd, {provider: {name: 'alpha', model: 'director'},
+    providers: {alpha: {base_url: 'http://127.0.0.1:7777/v1'}}, models: Object.fromEntries(models.map(name => ['alpha/' + name, {context_window: 131072}]))}, {}, cwd, cwd);
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({data: models.map(id => ({id}))});
+    calls.push(JSON.parse(String(init?.body)).model);
+    const delta = {tool_calls: [{index: 0, id: 'w' + calls.length, type: 'function',
+      function: {name: 'Finish', arguments: JSON.stringify({status: 'done', summary: 'checked'})}}]};
+    return new Response('data: ' + JSON.stringify({choices: [{index: 0, delta, finish_reason: 'tool_calls'}]}) + '\n\ndata: [DONE]\n\n',
+      {headers: {'content-type': 'text/event-stream'}});
+  };
+  const jobs = [{}, {continue: 'L1'}, {continue: 'L1', route: 'code'}, {}];
+  let turn = 0;
+  const provider: Provider = {async respond() {
+    if (turn === 1) await app.submit('/model automa read alpha/other');
+    if (turn >= jobs.length) return {stop: 'complete', message: {role: 'assistant', text: 'Done.'}};
+    const job = {...jobs[turn++], brief: 'Check a detail.', scope: 'exact'};
+    return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{name: 'Automa', id: 'd' + turn, arguments: JSON.stringify({jobs: [job]})}]}};
+  }};
+  const app = await createTestApplication({cwd, config, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json'), provider, fetcher, sessionId: 'binding'});
+  try {
+    await app.submit('/model automa read alpha/daily');
+    await app.submit('/model automa code alpha/builder');
+    await app.submit('Start');
+    await waitForSnapshot(app.store, s => s.activities.length > 0 && s.activities.every(a => ['failed', 'completed'].includes(a.status)));
+    assert.deepEqual(calls, ['daily', 'daily', 'builder', 'other']);
+    const displayed = app.store.getSnapshot().messages.flatMap(m => m.step?.swarm?.jobs.map(j => j.model) ?? []);
+    assert.deepEqual(displayed, calls.map(id => 'alpha/' + id));
+  } finally {await app.close();}
+});
+
 /** A real application: the Director is scripted, and the worker goes through the production registry, gate and HTTP client against a fake endpoint. */
 test('A real application runs a dispatch end to end: gate, permissions, live swarm, journal and usage', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-automa-app-'));

@@ -12,7 +12,7 @@ import type {ActorCatalog} from '../actors/catalog.js';
 import type {DynamicEnsemble} from '../actors/ensemble.js';
 import type {ActorServices} from '../actors/services.js';
 import {createCommandTabsFor, queryPage} from '../application-commands.js';
-import {sessionQuery} from '../runtime/session-query.js';
+import {localCommand} from '../runtime/session-query.js';
 import type {SubmitDelivery} from '../runtime/delivery.js';
 import {submitDeliverySchema} from '../runtime/delivery.js';
 import type {CommandContextBuilder} from '../commands/command-context.js';
@@ -81,6 +81,7 @@ export interface SubmitDeps {
   buildContext: CommandContextBuilder;
   sessionCommand(text: string): Promise<boolean>;
   requireIdle(): void;
+  foregroundSubmitted(): Promise<void>;
 }
 
 export function createSubmit(deps: SubmitDeps) {
@@ -102,19 +103,30 @@ export function createSubmit(deps: SubmitDeps) {
       return 'Provider check succeeded: ' + selection.provider + ' / ' + selection.model + '\n' + result.text + '\nLatency: ' + result.elapsedMs + ' ms';
     });
   };
+  function busyReason(): string | undefined {
+    if (state.permissionTask) return 'Permissions are saving, please wait...';
+    if (modelSelection.isSelecting()) return 'Model settings are saving, please try again shortly...';
+    if (state.reloadTask) return 'Resources are reloading, please wait...';
+    if (state.compactTask) return 'Context is compacting, please wait or cancel...';
+    return undefined;
+  }
+  async function beforeEnsembleChange() {
+    const blocked = busyReason();
+    if (blocked) return blocked;
+    await deps.foregroundSubmitted();
+    return state.closed ? 'The session is closed.' : busyReason();
+  }
   return async function submit(raw: string, source: string, inputDelivery: SubmitDelivery): Promise<void> {
     const text = raw.trim();
     if (!text || state.closed) return;
     const delivery = submitDeliverySchema.parse(inputDelivery);
     if (delivery.mode === 'steer' && /^[@/]/.test(text)) throw new InputRejected('Steering cannot execute commands or actor-routing syntax. Use Queue instead.');
-    const query = sessionQuery(text);
-    if (!query) {
-      if (state.permissionTask) throw new InputRejected('Permissions are saving, please wait...');
-      if (modelSelection.isSelecting()) throw new InputRejected('Model settings are saving, please try again shortly...');
-      if (state.reloadTask) throw new InputRejected('Resources are reloading, please wait...');
-      if (state.compactTask) throw new InputRejected('Context is compacting, please wait or cancel...');
-    }
+    const local = localCommand(text);
+    const blocked = !local && busyReason();
+    if (blocked) throw new InputRejected(blocked);
     if (authentication.getSnapshot()) throw new InputRejected('Authentication is in progress, please complete or cancel first');
+    // Sidebar visibility belongs to the terminal. It never replaces the current pane.
+    if (local?.kind === 'team' || local?.kind === 'sidebar') return tasksCommand[local.kind](local.argument);
     const previousSurface = surfaces.getSnapshot();
     if (previousSurface) {
       if (text.startsWith('/') || previousSurface.kind === 'result' && previousSurface.ownerId && previousSurface.ownerId !== source) {
@@ -124,7 +136,14 @@ export function createSubmit(deps: SubmitDeps) {
       }
     }
     state.commandOwner = source;
-    if (query) {
+    if (local?.kind === 'notices') return surfaces.openNotices();
+    if (local?.kind === 'jobs') return jobsCommand.open();
+    if (local?.kind === 'ensemble' || local?.kind === 'skills') {
+      state.pageOwner = source;
+      return pages.openEnsemble(source, local.kind === 'skills' ? 'skills' : undefined, beforeEnsembleChange);
+    }
+    if (local?.kind === 'query') {
+      const {query} = local;
       const page = queryPage(buildContext, query, source);
       if (query === 'help') receipt(page.tabs[0]!.lines.join('\n'), 'panel', page.title, source);
       else {
@@ -213,15 +232,7 @@ export function createSubmit(deps: SubmitDeps) {
     }
     state.pageOwner = source;
     if (text === '/settings' || text === '/animations') {pages.openSettings(); return;}
-    if (text === '/ensemble') {pages.openEnsemble(source); return;}
-    if (text === '/skills') {pages.openEnsemble(source, 'skills'); return;}
     if (text === '/theme') {pages.openTheme(); return;}
-    if (text === '/notices') {surfaces.openNotices(); return;}
-    if (text === '/jobs') {await jobsCommand.open(); return;}
-    const teamArgs = /^\/team(?:\s+([\s\S]*))?$/i.exec(text);
-    if (teamArgs) {await tasksCommand.team(teamArgs[1] ?? ''); return;}
-    const sidebarArgs = /^\/sidebar(?:\s+([\s\S]*))?$/i.exec(text);
-    if (sidebarArgs) {await tasksCommand.sidebar(sidebarArgs[1] ?? ''); return;}
     const anamnesisArgs = /^\/anamnesis(?:\s+([\s\S]*))?$/i.exec(text);
     if (anamnesisArgs) {await anamnesisCommand.command(anamnesisArgs[1] ?? '', source); return;}
     const pageSpec = createCommandTabsFor(text, buildContext());
