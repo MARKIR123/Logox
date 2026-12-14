@@ -8,6 +8,7 @@ import type {TeamEvent} from '../runtime/team-events.js';
 import type {ActorDetail} from '../runtime/team-stage.js';
 import type {ResultLine, CommandOrigin, CommandSurface, CommandTab, CommandToggle, CommandResult, ItemMarks, MarkChange, PickerItem, SettingsItem, SettingsPageLink, SettingsSubPage, ThemePageData} from '../runtime/command-surface.js';
 export type PickerSpec = Pick<Extract<CommandSurface, {kind: 'picker'}>, 'title' | 'description' | 'current'> & {
+  readonly layout?: 'sessions';
   /** Shown instead of the search box when the list loads empty; say what to do next. */
   readonly emptyText?: string;
   readonly focus?: string;

@@ -7,6 +7,7 @@ import {PassThrough} from 'node:stream';
 import {act} from 'react';
 import {createTerminalApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
+import {sessionList} from '../src/tui/panels/session-picker.js';
 import {ApplicationStage} from '../src/tui/application.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -65,10 +66,19 @@ test('terminal keeps a live writer in the background, isolates grants and blocks
     assert.equal(app.getBackgroundWaiting(), 1);
     await app.submit('/resume');
     assert.equal(item(app, 'first').description, 'Needs approval');
+    const beforeCancel = picker(app);
+    const browse = t.mock.method(app.sessions, 'browse');
+    const text = a.store.message('first', 'logox', 'assistant', 'Stream');
+    for (let i = 0; i < 30; i++) {a.store.appendMessage(text, '.'); a.store.flush();}
+    await Promise.resolve();
+    assert.equal(picker(app), beforeCancel);
     a.store.interactions.cancel(ticket.requestId, 'Done');
     a.store.flush();
     assert.equal(app.getBackgroundWaiting(), 0);
-    await app.submit('/resume');
+    await Promise.resolve();
+    assert.equal(picker(app).id, beforeCancel.id);
+    assert.deepEqual(picker(app).items.map(entry => entry.id), beforeCancel.items.map(entry => entry.id));
+    assert.equal(browse.mock.callCount(), 0);
     const running = item(app, 'first');
     assert.equal(running.description, 'Running');
     assert.ok(!running.deletable && !running.editable);
@@ -87,11 +97,13 @@ test('terminal keeps a live writer in the background, isolates grants and blocks
     await waitFor(f.calls, calls => calls === 2);
     await waitFor(b.isBusy, busy => !busy);
     assert.equal(a.isBusy(), true);
+    await app.submit('/resume');
+    assert.equal(item(app, 'first').session?.state, 'running');
     f.gate.resolve();
     await waitFor(a.isBusy, busy => !busy);
     assert.equal(a.store.getSnapshot().activities[0]?.status, 'completed');
     assert.equal(b.store.getSnapshot().activities[0]?.status, 'completed');
-    await app.submit('/resume');
+    await waitFor(() => item(app, 'first').editable, editable => editable === true, {label: 'completed session becomes closable in place'});
     await app.surfaces.editItem(picker(app).id, item(app, 'first').id);
     assert.equal(picker(app).title, 'Close Session');
     await app.surfaces.choose(picker(app).id, 'close');
@@ -103,6 +115,21 @@ test('terminal keeps a live writer in the background, isolates grants and blocks
     await app.close();
     for (const id of ['first', b.sessionId]) await (await app.sessions.acquire(id)).release();
   } finally {await f.cleanup();}
+});
+
+test('sessions use one identity across fixed scopes, filter by ID and title, and exclude the new action from counts', () => {
+  const items = [
+    {id: 'a', label: '工具优化', detail: 'a-123', session: {state: 'approval'}},
+    {id: 'b', label: '工具升级', detail: 'b-345', session: {state: 'open'}},
+    {id: 'c', label: 'Last week', detail: 'c-789', session: {state: 'history'}},
+    {id: 'new', label: 'New session', session: {state: 'new'}},
+  ] as const;
+  assert.deepEqual(sessionList(items, 'All', '').counts, {All: 3, Open: 2, Waiting: 1, History: 1});
+  assert.deepEqual(sessionList(items, 'Open', '工具 A-1').matches, [items[0]]);
+  assert.equal(sessionList(items, 'Waiting', '').matches[0], items[0]);
+  assert.equal(sessionList(items, 'History', '').matches[0], items[2]);
+  assert.equal(sessionList(items, 'Waiting', 'unknown').matches.length, 0);
+  assert.equal(sessionList(items, 'All', 'unknown').matches.length, 0);
 });
 
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
@@ -118,13 +145,36 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     await press('first draft');
     await press('\x12');
     await act(async () => {await waitFor(() => app.surfaces.getSnapshot(), surface => surface?.kind === 'picker' && surface.status === 'ready');});
-    const blank = picker(app).items.find(entry => JSON.parse(entry.id)[1] === 'new')!;
-    await act(async () => {await app.surfaces.choose(picker(app).id, blank.id);});
+    await instance!.waitUntilRenderFlush();
+    assert.ok(visible('Current project') && visible('Waiting 0') && visible('Ctrl+N New'), output.lines.join('\n'));
+    const first = app.activeSession();
+    await press('\x0e');
+    await act(async () => {await waitFor(() => app.sessionId, id => id !== 'first');});
     const second = app.sessionId;
     assert.notEqual(second, 'first');
     await press('second draft');
     assert.ok(visible('second draft') && !visible('first draft'));
-    await act(async () => {await app.submit('/resume first');});
+    await act(async () => {await app.submit('/resume');});
+    await instance!.waitUntilRenderFlush();
+    assert.ok(visible('ID first'), output.lines.join('\n'));
+    await press('\t');
+    await press('\t');
+    assert.ok(visible('No sessions need input.'), output.lines.join('\n'));
+    await act(async () => {
+      first.store.interactions.open({kind: 'permission', sessionId: 'first', activityId: 'a', ownerId: 'logox', title: 'Check', tool: 'Read', arguments: {}, reason: 'Review'});
+      first.store.flush();
+    });
+    await instance!.waitUntilRenderFlush();
+    assert.ok(visible('Waiting 1') && visible('Approval') && visible('ID first'), output.lines.join('\n'));
+    await act(async () => {output.resize(40, 13);});
+    await instance!.waitUntilRenderFlush();
+    assert.ok(visible('Waiting 1') && visible('Approval'), output.lines.join('\n'));
+    await press('zzz');
+    assert.ok(visible('No matches'), output.lines.join('\n'));
+    await press('\x15');
+    await act(async () => {output.resize(112, 25);});
+    await press('\r');
+    await act(async () => {await waitFor(() => app.sessionId, id => id === 'first'); first.store.interactions.close(); first.store.flush();});
     await instance!.waitUntilRenderFlush();
     assert.ok(visible('first draft') && !visible('second draft'));
     await act(async () => {await app.submit('/resume ' + second);});

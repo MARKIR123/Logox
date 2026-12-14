@@ -22,10 +22,11 @@ export function screenHeights({loginState, loginFolded, surface, screenRows, inp
           : 8,
       )
     : 0;
-  const groupedPicker = surface?.kind === 'picker' && new Set(surface.items.map(item => item.group).filter(Boolean)).size > 1;
-  const pickerListRows = surface?.kind === 'picker' ? Math.min(6, surface.items.length) * (surface.items.some(item => item.detail) ? 2 : 1) : 0;
-  const pickerHasEffort = surface?.kind === 'picker' && surface.items.some(item => (item.effortLevels?.length ?? 0) > 0);
-  const pickerHeight = surface?.kind === 'picker'
+  const sessions = surface?.kind === 'picker' && surface.layout === 'sessions';
+  const groupedPicker = !sessions && surface?.kind === 'picker' && new Set(surface.items.map(item => item.group).filter(Boolean)).size > 1;
+  const pickerListRows = !sessions && surface?.kind === 'picker' ? Math.min(6, surface.items.length) * (surface.items.some(item => item.detail) ? 2 : 1) : 0;
+  const pickerHasEffort = !sessions && surface?.kind === 'picker' && surface.items.some(item => (item.effortLevels?.length ?? 0) > 0);
+  const pickerHeight = sessions ? Math.min(screenRows, Math.max(10, Math.min(26, surface.items.length + 7, Math.ceil(screenRows * 0.72)))) : surface?.kind === 'picker'
     ? Math.min(screenRows, (groupedPicker ? (pickerHasEffort ? 10 : 8) : (pickerHasEffort ? 7 : 5)) + pickerListRows)
     : 0;
   const fixedHeight = pickerHeight || (loginState && !loginFolded ? loginHeight : (loginFolded ? loginHeight : 0) + inputHeight + pendingHeight + hairlineHeight + footerHeight + menuHeight);

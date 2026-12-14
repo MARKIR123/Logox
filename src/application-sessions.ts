@@ -1,3 +1,4 @@
+import {resumeTitle, sessionItemId, sessionRows} from './app/session-browser.js';
 import {createSessionPool, sessionPersistence} from './app/session-pool.js';
 import {sessionQuery} from './runtime/session-query.js';
 import {DIRECTOR_ID} from './runtime/director-id.js';
@@ -23,7 +24,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   }
   bind(sessionId);
   const owners = (id: string) => host.owners(id);
-  let current: SessionApplication;
+  let current: SessionApplication, previousSessionId: string | undefined;
   const earlyNotices: string[] = [...host.notices];
   const diagnose = (text: string) => {if (current) current.systemNotice(text); else earlyNotices.push(text);};
   host.noticeSink = diagnose;
@@ -81,6 +82,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   }
   function select(next: SessionApplication, nextLease: SessionLease) {
     attach(next, nextLease);
+    if (pool && current.sessionId !== next.sessionId) previousSessionId = current.sessionId;
     current = next; lease = nextLease;
     bind(next.sessionId);
     current.activate(); publish();
@@ -104,6 +106,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
         if (open === current) return;
         if (pool.live.get(id)?.state !== 'open') throw new InputRejected('Close the failed session before reopening it.');
         if (open.isPersistent()) await manager.remember(id);
+        previousSessionId = current.sessionId;
         current = open; lease = pool.lease(id);
         publish();
         return;
@@ -226,30 +229,13 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   }
   async function openResume(): Promise<void> {
     const source = current;
-    await source.surfaces.replacePicker({title: 'Resume Session', description: 'Current project · Search by title or ID', current: JSON.stringify([source.sessionId, false]),
+    const alternate = previousSessionId && pool?.get(previousSessionId);
+    await source.surfaces.replacePicker({title: resumeTitle, description: 'Current project · Search by title or ID', current: sessionItemId(source.sessionId),
+      ...(pool ? {layout: 'sessions' as const} : {}), ...(alternate ? {focus: sessionItemId(alternate.sessionId)} : {}),
       emptyText: 'No saved sessions for this project yet. Keep working; sessions are saved as you go, then use /resume again.'},
       async signal => {
         const {sessions, issues} = await manager.browse(signal);
-        const date = new Intl.DateTimeFormat('en-US', {month: 'short', day: 'numeric', year: 'numeric'});
-        const time = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit'});
-        const today = date.format(Date.now());
-        const titles = new Map(sessions.map(info => [info.id, info.title]));
-        const opened = pool ? [...pool.sessions()].map(app => {
-          const state = app.store.getSnapshot();
-          const pending = state.interactions.find(item => item.status === 'pending');
-          const busy = hasWork(app);
-          const status = pending ? pending.kind === 'permission' ? 'Needs approval' : 'Needs input' : busy ? 'Running' : 'Open';
-          const active = app === source;
-          return {id: JSON.stringify([app.sessionId, false]), editable: !active && !busy,
-            label: titles.get(app.sessionId) ?? (app.isPersistent() ? 'New session' : 'Temporary session') + ' · ' + app.sessionId.slice(0, 8),
-            detail: app.sessionId, description: (active ? 'Current · ' : '') + status};
-        }) : [];
-        const items = sessions.filter(info => !pool?.get(info.id)).map(info => {
-          const day = date.format(info.updated);
-          return {id: JSON.stringify([info.id, false]), deletable: info.id !== source.sessionId,
-            label: info.title, detail: info.id, description: day === today ? time.format(info.updated) : day};
-        });
-        return {items: [...opened, ...items, {id: JSON.stringify([randomUUID(), 'new']), label: 'New temporary session', description: 'Saved only after the first real task'}], warning: issues.join('\n')};
+        return {items: sessionRows(source, sessions, pool ? [...pool.sessions()] : [], hasWork, signal), warning: issues.join('\n')};
       }, async value => {
         const [id, mode] = z.tuple([z.string(), z.union([z.literal(false), z.literal('new')])]).parse(JSON.parse(value));
         assertCurrent(source);

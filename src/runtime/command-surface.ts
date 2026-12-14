@@ -5,7 +5,12 @@ import type {EnsembleData} from './ensemble-view.js';
 import type {AnamnesisData} from './anamnesis-view.js';
 
 /** The command surface carries public data only; credentials and business callbacks never enter the snapshot. */
-export interface PickerItem {readonly id: string; readonly label: string; readonly description?: string | undefined; readonly disabled?: boolean | undefined; readonly deletable?: boolean | undefined; readonly editable?: boolean | undefined; readonly color?: string | undefined; readonly effort?: string | undefined; readonly effortLevels?: readonly string[] | undefined; readonly group?: string | undefined;
+export interface SessionRow {
+  readonly state: 'open' | 'running' | 'approval' | 'question' | 'history' | 'new';
+  readonly updated?: number;
+  readonly created?: number;
+}
+export interface PickerItem {readonly session?: SessionRow; readonly id: string; readonly label: string; readonly description?: string | undefined; readonly disabled?: boolean | undefined; readonly deletable?: boolean | undefined; readonly editable?: boolean | undefined; readonly color?: string | undefined; readonly effort?: string | undefined; readonly effortLevels?: readonly string[] | undefined; readonly group?: string | undefined;
   /** A second, muted line under the row (a record's description); rows of such a list take two lines. */
   readonly detail?: string | undefined;
   /** `warning` draws the right-hand text in the warning colour (a value that needs attention). */
@@ -52,7 +57,7 @@ export type ResultTone = 'title' | 'strong' | 'pass' | 'warn' | 'fail' | 'muted'
 export interface ResultLine {readonly text: string; readonly tone?: ResultTone | undefined}
 export interface CommandOrigin {readonly sessionId: string; readonly ownerId: string}
 export type CommandSurface = Partial<CommandOrigin> & (
-  | {readonly id: string; readonly kind: 'picker'; readonly title: string; readonly description: string;
+  | {readonly id: string; readonly kind: 'picker'; readonly layout?: 'sessions'; readonly title: string; readonly description: string;
       readonly items: readonly PickerItem[]; readonly current: string; readonly status: 'loading' | 'ready' | 'saving'; readonly error: string; readonly deleteLabel?: string; readonly editLabel?: string; readonly customNumber?: 'tokens'; readonly emptyText?: string;
       /** The row highlighted when the list opens, without the `current` mark (a page that reopens on the row it just changed). */
       readonly focus?: string;

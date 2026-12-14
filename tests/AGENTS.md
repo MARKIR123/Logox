@@ -35,7 +35,7 @@ Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files 
 
 ## 3. Common Changes
 - Run `node scripts/perf/bench-session-browser.mjs` after building to compare first and repeated catalog reads with complete ledger diagnosis in an isolated project.
-- For terminal switching, run `tests/session-terminal.test.tsx`. Hold one provider call open, complete a second session, check permissions, background prompts and writer leases, then exercise Ctrl+R and draft restoration through Ink.
+- For terminal switching, run `tests/session-terminal.test.tsx`. Hold one provider call open, complete a second session, check permissions, background prompts and writer leases, then exercise Ctrl+R, Ctrl+N, the Waiting filter, narrow layouts and draft restoration through Ink. Verify that a status change updates an open list without another browse and plain text never refreshes it.
 - For session browsing, check that previews leave blank metadata intact and diagnose only a chosen session (`tests/session-lifecycle.test.ts`, `tests/sessions.test.ts`). Plain assistant deltas must still reach the session without reprojecting every team's feed (`tests/session-hub.test.ts`).
 - For live commands, exercise both the terminal (`tests/input-queue-ui.test.tsx`) and application (`tests/context-extra.test.ts`, `tests/model-preferences-usage.test.ts`), plus the embedded adapter (`tests/session-hub-actions.test.ts`). Cover late log reads in `tests/shell-jobs-ui.test.tsx`. Worker model choice and program reuse are covered by `tests/automa-workers.test.ts`, `tests/tools-automa-integration.test.ts` and `tests/script-tool.test.ts`.
 ### Add a test file
