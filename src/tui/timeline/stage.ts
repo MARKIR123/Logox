@@ -1746,6 +1746,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     result = lead ? assembled.slice(lead) : assembled;
   }
   const prefixBase = activeCheckpoint ? activeCheckpoint.rows.length : 0;
+  // A resumed builder numbers its gaps from zero. Use final timeline positions
+  // for generated spacers, without changing cached rows or named separators.
+  for (let i = prefixBase; i < result.length; i++) {
+    const row = result[i]!;
+    if (row.tone === 'spacer' && /^spacer-\d+$/.test(row.messageId) && row.messageId !== 'spacer-' + i) {
+      result[i] = patchRow(row, {messageId: 'spacer-' + i});
+    }
+  }
   const mapRawIdx = (rawIdx: number): number => {
     return Math.max(0, Math.min(Math.max(0, result.length - 1), prefixBase + rawIdx - lead));
   };
