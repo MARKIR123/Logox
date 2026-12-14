@@ -31,7 +31,7 @@ import {editSchema} from '../../EditTool/EditTool.js';
 import {EDIT_DESCRIPTION} from '../../EditTool/prompt.js';
 import {shellSchema} from '../../ShellTool/ShellTool.js';
 import {SHELL_DESCRIPTION} from '../../ShellTool/prompt.js';
-import {programName} from '../../../store/program-usage.js';
+import {maxProgramPins, programName} from '../../../store/program-usage.js';
 import {grantTools, titleFrom, type JobGrant, type PlannedJob} from './grant.js';
 import {AUTOMA_RETAINED_INPUT_LIMIT, type IdleWorker, type WorkerShelf} from './workers.js';
 import {Semaphore} from '../../../kernel/semaphore.js';
@@ -58,7 +58,7 @@ const automaJobSchema = z.strictObject({
   acceptance: z.array(z.string().min(1).max(300)).min(1).max(8).optional().describe('Checks that define done'),
   writes: z.array(z.string().min(1)).min(1).max(64).optional().describe('Workspace paths or globs the job may edit'),
   pins: z.array(z.strictObject({name: z.string().max(160).regex(programName), revision: z.string().regex(/^[a-f0-9]{64}$/)}))
-    .min(1).max(16).optional().describe('Restrict use() to these files and their use.revision digests. Include dependencies. Continues inherit pins.'),
+    .min(1).max(maxProgramPins).optional().describe('Use the trial Script’s use.pins() to restrict program loads. Continues inherit pins.'),
   keep: z.boolean().optional().describe('No longer needed and ignored: every finished worker can be continued'),
   continue: z.string().min(1).optional().describe('Finished worker id from this task'),
   vision: z.boolean().optional().describe('True when the job needs to inspect images'),

@@ -2,7 +2,7 @@ import {parentPort, workerData} from 'node:worker_threads';
 import {getQuickJS, type QuickJSDeferredPromise} from 'quickjs-emscripten';
 
 const port = parentPort!;
-const {code, names, stop, programName} = workerData as {programName: RegExp; code: string; names: string[]; stop: Int32Array};
+const {code, names, stop, programName, maxProgramPins} = workerData as {maxProgramPins: number; programName: RegExp; code: string; names: string[]; stop: Int32Array};
 const vm = (await getQuickJS()).newContext();
 vm.runtime.setMemoryLimit(64 * 1024 * 1024);
 vm.runtime.setMaxStackSize(512 * 1024);
@@ -94,21 +94,35 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
     }
     return pending;
   };
+  const revisions = Object.create(null);
+  let running = 0, failed = false;
   const use = async (name, input = {}, expected) => {
-    const loaded = await resolve(name);
-    if (expected !== undefined && expected !== loaded.revision)
-      throw new Error('Program revision changed: ' + name + '. Expected ' + (typeof expected === 'string' && /^[a-f0-9]{64}$/.test(expected) ? expected : 'a SHA-256 digest') + ', got ' + loaded.revision + '. Review before running.');
-    const id = loaded.id;
+    running++;
+    let id;
     try {
+      const loaded = await resolve(name);
+      if (expected !== undefined && expected !== loaded.revision)
+        throw new Error('Program revision changed: ' + name + '. Expected ' + (typeof expected === 'string' && /^[a-f0-9]{64}$/.test(expected) ? expected : 'a SHA-256 digest') + ', got ' + loaded.revision + '. Review before running.');
+      id = loaded.id;
       loaded.program ??= compile(loaded.body);
       const run = loaded.program;
       const value = await run(tools, log, image, ToolError, use, input);
       outcomes[id] ??= 'returned';
+      revisions[name] = loaded.revision;
       return value;
     } catch (error) {
-      if (outcomes[id] !== 'blocked') outcomes[id] = error instanceof ToolError && error.disposition === 'denied' ? 'blocked' : 'threw';
+      failed = true;
+      if (id !== undefined && outcomes[id] !== 'blocked') outcomes[id] = error instanceof ToolError && error.disposition === 'denied' ? 'blocked' : 'threw';
       throw error;
-    }
+    } finally {running--;}
+  };
+  // Never hand out a partial dependency set, even if the caller caught a failing outer use().
+  use.pins = () => {
+    if (running) throw new Error('Await every use() before exporting pins.');
+    if (failed) throw new Error('A program failed. Run a clean trial before exporting pins.');
+    const names = Object.keys(revisions).sort();
+    if (names.length > ${maxProgramPins}) throw new Error('Too many program pins. Split the trial.');
+    return names.map(name => ({name, revision: revisions[name]}));
   };
   use.revision = async name => (await resolve(name)).revision;
   const run = compile(source);

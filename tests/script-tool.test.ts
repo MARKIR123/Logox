@@ -525,3 +525,25 @@ test('Automa pins survive continue, gate nested programs and accept the reviewed
   assert.match(last(), /returned · 9/);
   assert.equal((await tools.programs.list()).find(item => item.name === 'leaf')?.workers, 1);
 });
+
+test('trial pins cover only completed calls, with no partial exports or hidden tool calls', async t => {
+  const cwd = await workspace(t);
+  const sources: Record<string, string> = {
+    outer: 'return Promise.all([use("child"), use("child")]);',
+    child: 'return 1;',
+    broken: 'await use("child"); throw Error("not ready");',
+    unused: 'return 2;',
+  };
+  const loads: string[] = [];
+  const run = (code: string) => executeScript(script(code), cwd, actor(), async call => {
+    const file = JSON.parse(call.arguments).file_path.split('/').at(-1).slice(0, -3);
+    loads.push(file);
+    return {text: 'read', isError: false, scriptData: {lines: [sources[file]!]}};
+  });
+  const result = await run('await use.revision("unused"); const pending = use("outer"); try {use.pins()} catch(e) {log(String(e))} await pending; use.pins()[0].name = "tampered"; return use.pins()');
+  assert.deepEqual(loads, ['unused', 'outer', 'child']);
+  assert.match(result.text, /Await every use/);
+  assert.deepEqual(JSON.parse(result.text.split('returned · ')[1]!), ['child', 'outer'].map(name => ({name, revision: programDigest(sources[name]!)})));
+  assert.match((await run('try {await use("broken")} catch {} return use.pins()')).text, /clean trial/);
+  assert.equal((await run('return use("outer")')).text, 'returned · [1,1]');
+});

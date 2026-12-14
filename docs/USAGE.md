@@ -188,9 +188,18 @@ return use("techne/count", {pattern: "src/**/*.ts"});
 
 可用 `/undo` 恢复最近一次有文件改动的任务，包括同一任务改过的其他文件。恢复前会检查后续改动，历史摘要不能用于单独还原某个文件。
 
-交给其他模型前，可以在同一段 Script 里先用 `const revision = await use.revision("techne/count")` 取摘要，再用 `const result = await use("techne/count", input, revision)` 试跑。核对结果后，把名称、摘要、输入和验收条件交给 Automa。接手方要传入收到的摘要，重新计算一个会失去核验的意义。文件变化时调用会在执行前报错。摘要取自 Read 解码并统一换行后的函数体，只覆盖这个文件，嵌套的程序需要各自指定摘要。
+要让另一个模型复用已经试过的程序，先在 Script 里用一份已知输入试跑。把结果与预期核对后，就可以把返回的 pins 数组原样交给 Automa 新任务的同名字段。可以同时在前台探索下一个问题。
 
-Automa 可以直接约束接手方能通过 `use()` 加载的版本。在新任务的 job 里加 `pins: [{name: "techne/count", revision}]`，其中 revision 是试跑时取得的 64 位小写摘要。可以列 1 到 16 个不同程序，嵌套依赖也要列出。接手方直接用 `use("techne/count", input)`，运行时会核验。继续同一个 worker 会沿用这份名单，换版本要发新任务。约束只管程序加载，其他工具仍按原任务权限执行。省略 pins 时允许普通的按名复用。
+```js
+const result = await use("techne/count", {pattern: "src/**/*.ts"});
+return {result, pins: use.pins()};
+```
+
+`use.pins()` 收集本次 Script 实际跑过的程序名和版本摘要，包含嵌套调用，最多 16 个。只查摘要不计入。调用未结束或有程序报错时不导出，修复后重新试跑。只有主动输出才会把名单送进模型上下文。试跑没走过的分支可能有其他依赖，接手方遇到名单外程序会被拦下。
+
+Automa 的 `jobs[].pins` 一旦指定就必须包含 1 到 16 个不重复的程序。接手方照常调用 `use("techne/count", input)`，运行时负责核对授权读取的实际内容。继续同一个 worker 会沿用名单，换版本需发新任务。约束只管程序加载，其他工具仍按原任务权限执行。省略 pins 时允许按名复用。
+
+只想核验单个文件时，可以用 `await use.revision("techne/count")` 获取摘要，在另一次调用里用 `use("techne/count", input, revision)` 指定这份摘要。版本按 Read 解码、统一换行后的函数体计算。文件变化时调用会在执行前报错，单文件摘要不覆盖依赖。
 
 用 Glob 查找 `.logox/programs/**/*.js`。名称可分目录，使用小写英文字母、数字、连字符和下划线。目录名用于整理，项目成员都能按原有权限使用。程序文件的实际路径必须位于当前项目的 `.logox/programs/` 内，指向目录外的链接不能用作程序。每个程序须能完整读进一页 Read，可通过 `use` 组合其他程序。程序有 `input`、`tools`、`use`、`log`、`image` 和 `ToolError`。同一段 Script 内重复调用只加载一次，下一次会读最新文件。添加程序不会修改模型工具列表。
 

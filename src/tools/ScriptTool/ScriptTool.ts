@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {Worker} from 'node:worker_threads';
 import {z} from 'zod';
 import type {ActorContext} from '../../actors/ensemble.js';
-import {programDigest, programName, type ProgramHistory, type ProgramRun} from '../../store/program-usage.js';
+import {maxProgramPins, programDigest, programName, type ProgramHistory, type ProgramRun} from '../../store/program-usage.js';
 import {Semaphore} from '../../kernel/semaphore.js';
 import {outputForCall, persistedIndex, persistToolOutput, settleToolResults} from '../../kernel/scratchpad.js';
 import type {ScriptCall} from '../../runtime/contracts.js';
@@ -42,7 +42,7 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
   const stop = new Int32Array(new SharedArrayBuffer(4));
   context.reportScript?.([]);
   const worker = new Worker(new URL('./script-worker.js', import.meta.url), {
-    workerData: {code: input.code, names: SCRIPT_TOOLS, stop, programName}, execArgv: [],
+    workerData: {code: input.code, names: SCRIPT_TOOLS, stop, programName, maxProgramPins}, execArgv: [],
   });
   const controller = new AbortController(), {signal} = controller;
   const loaded = new Map<number, Pick<ProgramRun, 'name' | 'revision'>>();

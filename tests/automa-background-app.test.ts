@@ -122,12 +122,12 @@ test('a proven program runs on the read model while the Director investigates an
       const transcript = text(request);
       if (transcript.includes('<automa-result')) {finished = true; return reply('New direction and verified measurement.');}
       switch (++directorTurns) {
-        case 1: return calls('Script', {description: 'Test and identify measure', code: 'log(await use.revision("measure")); return use("measure",{value:3})'});
+        case 1: return calls('Script', {description: 'Test and identify measure', code: 'const n = await use("measure",{value:3}); log(use.pins()); return n'});
         case 2:
           assert.match(transcript, /returned · 6/);
-          const revision = transcript.match(/[a-f0-9]{64}/)?.[0];
-          assert.ok(revision);
-          return calls('Automa', {mode: 'background', jobs: [{pins: [{name: 'measure', revision}], brief: 'Use program measure with value 21. Report exceptions.', scope: 'exact', route: 'read'}]});
+          const exported = transcript.match(/\[\{"name":"measure","revision":"[a-f0-9]{64}"\}\]/)?.[0];
+          assert.ok(exported);
+          return calls('Automa', {mode: 'background', jobs: [{pins: JSON.parse(exported), brief: 'Use program measure with value 21. Report exceptions.', scope: 'exact', route: 'read'}]});
         case 3: return calls('Read', {file_path: 'independent.txt'});
         default:
           assert.match(transcript, /new direction/);

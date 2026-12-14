@@ -22,7 +22,7 @@ function typeOf(schema: z.core.JSONSchema.JSONSchema | boolean): string {
   }
 }
 
-export const PROGRAM_USAGE = 'Run a trusted project program with return use("techne/metrics", {path:"src"}). Names use lowercase letters, digits, _ and - per segment. Glob .logox/programs/**/*.js to discover. Each file is one Read page of async JS using input, tools and use; loaded once per Script. Pin just that file via use(name,input,revision) from await use.revision(name); pin dependencies separately.';
+export const PROGRAM_USAGE = 'Run a trusted project program with return use("techne/metrics", {path:"src"}). Names use lowercase letters, digits, _ and - per segment. Glob .logox/programs/**/*.js to discover. Each file is one Read page of async JS using input, tools and use; loaded once per Script. Pin one file via use(name,input,revision) from await use.revision(name).';
 export const WORKER_SCRIPT_DESCRIPTION = 'Fresh async JS, no Node. ' + PROGRAM_USAGE + ' Every tools.Name(args) call uses your grant. Await calls. Only return, log and image reach you.';
 
 const USAGE = `Compose tools in fresh async JS. No Node, direct I/O or shared state. Await calls. Promise.all allows 8 concurrent reads. Mutations serialize. Actor permissions apply. Limits: 100 calls, 50 mutations, 25 foreground Shell commands including Edit/Write run, 120s (max 600s) excluding approvals.
@@ -39,6 +39,6 @@ export function scriptDescription(schemas: Record<typeof SCRIPT_TOOLS[number], z
     const data = Object.hasOwn(dataSchemas, name) ? dataSchemas[name as keyof typeof dataSchemas] : undefined;
     return '  ' + name + '(args: ' + typeOf(input) + '): R' + (data ? '<' + typeOf(z.toJSONSchema(data)) + '>' : '');
   });
-  return [USAGE + PROGRAM_USAGE + '\n' + 'type R<T=unknown> = Promise<' + typeOf(z.toJSONSchema(result)) + ' & {data?: T}>', 'declare const tools: {', ...signatures,
+  return [USAGE + PROGRAM_USAGE + ' After a clean trial return use.pins() for Automa (includes executed dependencies).\n' + 'type R<T=unknown> = Promise<' + typeOf(z.toJSONSchema(result)) + ' & {data?: T}>', 'declare const tools: {', ...signatures,
     '  call(name: string, args: object): R', '}'].join('\n');
 }

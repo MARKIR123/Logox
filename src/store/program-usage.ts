@@ -3,6 +3,7 @@ import {resolve} from 'node:path';
 import {z} from 'zod';
 import {StateFile} from '../config/model-preferences.js';
 
+export const maxProgramPins = 16;
 export const programName = /^[a-z0-9_-]+(?:[/][a-z0-9_-]+)*$/;
 export const programDigest = (source: string) => createHash('sha256').update(source).digest('hex');
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
