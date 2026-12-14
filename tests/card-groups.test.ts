@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
+import {teamEvents} from '../src/runtime/team-events.js';
+import {reportSummary} from '../src/tui/input/pending-list.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 
 test('a titleless rework shows its own brief instead of repeating the actor and persona', () => {
@@ -54,6 +56,18 @@ test('a resume chain keeps one assignment and anchor, with the latest controls a
     {inputKind: 'collaboration', source: 'techne', reportOf: 'a3'});
   const done = f.rows({[receipt + '-more']: true});
   assert.ok(done.some(row => row.hits?.some(hit => hit.action.kind === 'jump_message' && hit.action.value === 'a1')));
+});
+
+test('a resumed report counts both work periods in the inbox and keeps the original task title in the team feed', () => {
+  const f = fixture();
+  f.task('a1', 'failed', {startedAt: 1000, finishedAt: 4000, batchId: 'first'});
+  f.task('a2', 'completed', {startedAt: 6000, finishedAt: 11000, batchId: 'retry', resumeTaskId: 'a1', taskTitle: undefined, title: '[Resuming interrupted Actor task]'});
+  const snapshot = f.store.getSnapshot();
+  const events = teamEvents({snapshot, sessionId: 's'});
+  assert.equal(events.find(event => event.id === 'assign:a2')?.text, 'Fix parser');
+  assert.equal(reportSummary({kind: 'report', id: 'r', title: 'Result', ownerId: 'logox', from: 'techne', time: 12000,
+    entries: [{id: 'r', time: 12000, activityId: 'a2', body: 'Fixed.'}]}, snapshot), '8s');
+  assert.ok(f.rows().some(row => row.text.includes('Done · 8s')));
 });
 
 test('only reworks of the same plan, node and actor advance the rework number', () => {
