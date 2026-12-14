@@ -839,9 +839,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   };
   const seen = new Set<string>();
   type Frame = Parameters<typeof insetFrame>[0];
+  const defaultFolds = !hasAnyPending && thinkingDisplay === 'folded' && !Object.keys(folds).length;
   const open = (id: string) => hasAnyPending
     ? stageFoldOpen(snapshot, id, folds)
-    : folds[id] !== undefined ? folds[id]! : thinkingDisplay !== 'folded' && thinking.has(id);
+    : !defaultFolds && (folds[id] ?? (thinkingDisplay !== 'folded' && thinking.has(id)));
   // Tool-owned nested folds (swarm jobs) change a message layout without changing the message.
   const nestedKey = (message: Message): string => {
     // A tool body's `… N more lines` expander is a fold of its own (`<id>-more`) that also changes the layout.

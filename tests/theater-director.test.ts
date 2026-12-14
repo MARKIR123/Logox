@@ -10,6 +10,19 @@ const event = (fields: Partial<TeamEvent> & Pick<TeamEvent, 'kind' | 'id'>): Tea
 });
 const cues = ({playing, queue}: DirectorState): readonly Cue[] => playing ? [playing.cue, ...queue] : queue;
 
+test('animation ticks reuse the event index and new deliveries leave previous frames intact', () => {
+  const history = [event({id: 'past', kind: 'message', to: ['techne']})];
+  const initial = initialDirector(facts({}, history), 0);
+  const tick = stepDirector(initial, facts({}, history), 1);
+  assert.equal(tick.seen, initial.seen);
+  const next = event({id: 'new', kind: 'message', to: ['kalon']});
+  const update = stepDirector(tick, facts({}, [...history, next, next]), 2);
+  assert.equal(initial.seen.has('new'), false);
+  assert.deepEqual([...update.seen], ['past', 'new']);
+  assert.equal(cues(update).filter(cue => cue.kind === 'letter').length, 1);
+  assert.equal(stepDirector(update, facts({}, [next]), 3).seen, update.seen);
+});
+
 test('all actors start idle and batch assignment hands off cards at their slots', () => {
   const live = facts({logox: {status: 'running'}, techne: {status: 'running'}, kalon: {status: 'running'}}, [
     event({id: 'batch', kind: 'assign', to: ['techne', 'kalon']}),

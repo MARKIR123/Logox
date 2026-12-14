@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import stringWidth from 'string-width';
 import {clipEllipsis, clipLine, displayWidth, segmenter, wrapCells} from '../src/tui/terminal/text.js';
 
 const graphemes = (text: string) => [...segmenter.segment(text)].map(part => part.segment);
@@ -14,6 +15,19 @@ test('displayWidth counts CJK and emoji as two cells', () => {
   assert.equal(displayWidth('你好'), 4);
   assert.equal(displayWidth('👍'), 2);
   assert.equal(displayWidth(''), 0);
+});
+
+test('independent terminal cells and mixed complex text match string-width', () => {
+  for (const [start, end] of [[0x2500, 0x257f], [0x3000, 0x3002], [0x4e00, 0x9fff], [0xff01, 0xff60]] as const) {
+    for (let code = start; code <= end; code++) {
+      const text = String.fromCharCode(code);
+      assert.equal(displayWidth(text), stringWidth(text), text);
+    }
+  }
+  for (const tail of ['a', '\u0301', '✈️', '👨‍👩‍👧', '0️⃣', '가', '\x1b[1mHi\x1b[0m', '\t', '\ud800']) {
+    const text = '框─┬中文，。｜'.repeat(10) + tail;
+    assert.equal(displayWidth(text), stringWidth(text), tail);
+  }
 });
 
 test('clipLine never splits a wide character and strips control characters', () => {

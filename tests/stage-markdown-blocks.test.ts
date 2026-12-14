@@ -16,6 +16,31 @@ import type {ShellContext} from '../src/tui/input/shell-context.js';
 const texts = (source: string, width: number, copy = true) => layoutMarkdown(source, width, copy).map(row => row.text);
 const copyOf = (source: string, width: number) => layoutMarkdown(source, width, true).find(row => row.copy)?.copy;
 
+test('long mixed lines keep grapheme source offsets and the Copy hit area at different widths', () => {
+  const code = '表格─┬，Ａ。e\u0301👩‍💻'.repeat(12);
+  const opening = '```ts\n';
+  const source = opening + code + '\n```';
+  for (const width of [10, 17, 80, 137]) {
+    const rows = layoutMarkdown(source, width, true);
+    const rule = rows[0]!;
+    assert.equal(stringWidth(rule.text), width);
+    assert.equal(rule.copy?.startCol, stringWidth(rule.text.slice(0, -7)));
+    assert.equal(rule.copy?.text, code);
+    const lines = rows.slice(1, -1);
+    assert.equal(lines.map(line => line.text).join(''), code);
+    for (const line of lines) {
+      let column = 0;
+      for (const cell of line.cells) {
+        assert.equal(cell.column, column);
+        assert.equal(cell.width, stringWidth(source.slice(cell.start, cell.end)));
+        column += cell.width;
+      }
+      assert.equal(column, stringWidth(line.text));
+      assert.ok(column <= width);
+    }
+  }
+});
+
 test('a closed code fence gets a full-width top rule with Copy at its right end and copies the code without fences', () => {
   const rows = layoutMarkdown('before\n```ts\nconst a = 1;\nlet b;\n```\nafter', 30, true);
   assert.equal(rows[1]!.text, '── ts ' + '─'.repeat(17) + ' Copy ─');

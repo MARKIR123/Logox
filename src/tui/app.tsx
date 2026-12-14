@@ -339,10 +339,10 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     activity.sessionId === sessionId && activity.kind !== 'anamnesis' &&
     (isDirector(currentView) || activity.ownerId === currentView)
   ), [snapshot.activities, sessionId, currentView]);
-  const activity = activities.find(item => item.activityId === selectedActivityId) ??
+  const activity = useMemo(() => (selectedActivityId ? activities.find(item => item.activityId === selectedActivityId) : undefined) ??
     activities.find(item => item.status === 'waiting_input') ??
     activities.findLast(item => isRunnable(item.status) || item.status === 'paused') ??
-    activities.at(-1);
+    activities.at(-1), [activities, selectedActivityId]);
 
   const visibleMessages = useMemo(() => snapshot.messages.filter(message =>
     message.sessionId === sessionId &&

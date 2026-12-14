@@ -444,7 +444,8 @@ export async function createSessionApplication(options: SessionApplicationOption
   // `Notify when done`: a bell or OSC 9 notification when a stretch of work longer than 30 s ends (see `tui/terminal/notify.ts`).
   const roundNotifier = new RoundNotifier({sessionId: session, mode: () => uiSettings().notify, focused: terminalFocus,
     write: data => {if (interactive && process.stdout.isTTY) process.stdout.write(data);}});
-  const stopNotifier = store.subscribe(() => {roundNotifier.observe(store.getSnapshot());});
+  roundNotifier.observe(store.getSnapshot());
+  const stopNotifier = store.subscribeTo(['activities'], snapshot => {roundNotifier.observe(snapshot);});
   const approvalModel = createApprovalModel({
     binding: () => tools.modelStorage.get(APPROVAL_MODEL_KEY),
     session: () => {const selected = registry.selection(); return {provider: options.provider ?? registry.provider(), model: JSON.stringify([selected.provider, selected.model])};},
@@ -490,8 +491,8 @@ export async function createSessionApplication(options: SessionApplicationOption
   for (const issue of resources.snapshot().issues) notice('Resource failed to load: ' + issue.path + ' · ' + issue.reason, 'command_error');
   const terminal = new Set(checkpoints.filter(task => isUnsuccessful(task.status)).map(task => task.activityId));
   const recalledActivities = new Set<string>();
-  const stopSystemUpdates = store.subscribe(() => {
-    for (const activity of store.getSnapshot().activities) {
+  const stopSystemUpdates = store.subscribeTo(['activities'], snapshot => {
+    for (const activity of snapshot.activities) {
       if (!isUnsuccessful(activity.status) || terminal.has(activity.activityId)) continue;
       terminal.add(activity.activityId);
       if (isOutageWake(activity) || activity.kind === 'anamnesis' || recalledActivities.has(activity.activityId)) continue;

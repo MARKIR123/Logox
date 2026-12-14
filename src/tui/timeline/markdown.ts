@@ -147,11 +147,13 @@ class LazyMarkdownLine implements MarkdownLine {
 
 function wrapPieces(source: string, pieces: readonly Piece[], width: number, offset: number, sourceEnd: number): MarkdownLine[] {
   const spec: WrapCellSpec = {source, pieces, width, offset, sourceEnd};
+  let singleWidth: number | undefined;
   if (pieces.length === 1) {
     const piece = pieces[0]!;
     const text = piece.text;
-    if (!text.includes('\t') && stringWidth(text) <= width) {
-      return [new LazyMarkdownLine(text, [piece], offset, sourceEnd, false, spec, 0)];
+    if (!text.includes('\t')) {
+      singleWidth = stringWidth(text);
+      if (singleWidth <= width) return [new LazyMarkdownLine(text, [piece], offset, sourceEnd, false, spec, 0)];
     }
   }
   const rows: MarkdownLine[] = [];
@@ -170,7 +172,7 @@ function wrapPieces(source: string, pieces: readonly Piece[], width: number, off
   for (const piece of pieces) {
     const text = piece.text;
     if (!text.includes('\t')) {
-      const pieceW = stringWidth(text);
+      const pieceW = singleWidth ?? stringWidth(text);
       if (used + pieceW <= width) {
         appendPiece(piece, text);
         used += pieceW;
@@ -266,7 +268,8 @@ function ruleRow(label: string, width: number, payload: string | undefined, star
   if (payload !== undefined && width >= MIN_COPY_WIDTH) {
     const labelled = head + 1 + tail <= width;
     const left = labelled ? '── ' + label + ' ' + '─'.repeat(width - head - tail) : '─'.repeat(width - tail);
-    const startCol = stringWidth(left);
+    // Both variants pad the left side with single-cell rule glyphs.
+    const startCol = width - tail;
     return {text: left + RULE_TAIL, pieces: [{text: left, muted: true}, {text: RULE_TAIL.slice(0, -1), button: true}, {text: '─', muted: true}],
       cells: labelled ? [{column: 0, width: head, start, end}] : [], start, end, softWrap: false, sourceBlock: {start, end},
       copy: {startCol, endCol: startCol + tail - 1, text: payload, label, key: start}};

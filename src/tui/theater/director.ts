@@ -47,6 +47,8 @@ export interface DirectorState {
   readonly playing?: {readonly cue: Cue; readonly since: number};
   readonly onStage: Readonly<Record<string, OnStage>>;
   readonly seen: ReadonlySet<string>;
+  /** TeamStream shares the same event array across clock ticks and unrelated updates. */
+  readonly observedEvents?: StageFacts['events'];
   /** Outstanding worker refs by dispatcher, including helpers beyond the display cap. */
   readonly helpers?: ReadonlyMap<string, ReadonlySet<string>>;
   readonly observed?: StageFacts['actors'];
@@ -138,7 +140,8 @@ export function initialDirector(facts: StageFacts, now: number): DirectorState {
     }
   }
   const act = targets.size || active(facts.actors[DIRECTOR_ID]) ? targets : undefined;
-  return {queue: [], onStage, seen: new Set(facts.events.map(event => event.id)), helpers, observed: facts.actors, ...(act && {act})};
+  return {queue: [], onStage, seen: new Set(facts.events.map(event => event.id)), observedEvents: facts.events,
+    helpers, observed: facts.actors, ...(act && {act})};
 }
 
 function cueApplies(cue: Cue, actors: StageFacts['actors']): boolean {
@@ -203,14 +206,15 @@ function stagePoses(state: DirectorState, facts: StageFacts, queue: readonly Cue
 
 export function stepDirector(state: DirectorState, facts: StageFacts, now: number, paused = false): DirectorState {
   let queue = [...state.queue];
-  const seen = new Set(state.seen);
+  let added: Set<string> | undefined;
   const helpers = new Map(state.helpers);
   let act = state.act;
   // Recheck an act's pending curtain after new events and activity changes.
   if (act && queue.at(-1)?.kind === 'curtain') queue.pop();
-  for (const event of facts.events) {
-    if (seen.has(event.id)) continue;
-    seen.add(event.id);
+  if (state.observedEvents !== facts.events) for (const event of facts.events) {
+    if ((added ?? state.seen).has(event.id)) continue;
+    added ??= new Set(state.seen);
+    added.add(event.id);
     switch (event.kind) {
       case 'assign': {
         const actors = [...new Set(event.to)];
@@ -294,7 +298,8 @@ export function stepDirector(state: DirectorState, facts: StageFacts, now: numbe
     }
   }
   const onStage = stagePoses(state, facts, queue, playing, now);
-  return {queue, onStage, seen, helpers, observed: facts.actors, ...(act && {act}), ...(playing && {playing})};
+  return {queue, onStage, seen: added ?? state.seen, observedEvents: facts.events,
+    helpers, observed: facts.actors, ...(act && {act}), ...(playing && {playing})};
 }
 
 const FRAME_MS = 80;

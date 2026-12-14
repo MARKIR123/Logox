@@ -5,25 +5,32 @@ export const segmenter = new Intl.Segmenter('zh', {granularity: 'grapheme'});
 const widthCache = new Map<string, number>();
 const WIDTH_CACHE_MAX = 4096;
 
-/** Fast terminal display width matching `string-width`: O(n) printable-ASCII fast path + bounded cache for short non-ASCII strings. */
+/** Measure only independent cells here. Any combining mark, surrogate, escape
+ * or other unfamiliar character sends the entire string through string-width. */
 export function displayWidth(text: string): number {
   const len = text.length;
-  if (len === 0) return 0;
-  let ascii = true;
+  let cells = len;
   for (let i = 0; i < len; i++) {
     const c = text.charCodeAt(i);
-    if (c < 0x20 || c > 0x7e) {ascii = false; break;}
+    if (c >= 0x20 && c <= 0x7e) continue;
+    if (c >= 0x2500 && c <= 0x257f) continue; // Box drawing, ambiguous width is narrow.
+    if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0xff01 && c <= 0xff60) || (c >= 0x3000 && c <= 0x3002)) {
+      cells++;
+      continue;
+    }
+    return measuredWidth(text);
   }
-  if (ascii) return len;
-  if (len <= 64) {
-    const cached = widthCache.get(text);
-    if (cached !== undefined) return cached;
-    const width = stringWidth(text);
-    if (widthCache.size >= WIDTH_CACHE_MAX) widthCache.clear();
-    widthCache.set(text, width);
-    return width;
-  }
-  return stringWidth(text);
+  return cells;
+}
+
+function measuredWidth(text: string): number {
+  if (text.length > 64) return stringWidth(text);
+  const cached = widthCache.get(text);
+  if (cached !== undefined) return cached;
+  const width = stringWidth(text);
+  if (widthCache.size >= WIDTH_CACHE_MAX) widthCache.clear();
+  widthCache.set(text, width);
+  return width;
 }
 
 /** Plain terminal text excludes control sequences; styling belongs to the renderer. */
