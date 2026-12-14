@@ -203,7 +203,15 @@ test('Plan card is live: it draws the plan as it stands now, companion steps and
 
     // Close once everything is settled: the same card says so.
     await call('c5', {ops: [{op: 'accept', id: '1', evidence: ['done']}, {op: 'accept', id: '2', evidence: ['done']}]});
-    await call('c6', {op: 'close'});
+    // A board edit outside the transcript must invalidate the live card even on a patched snapshot.
+    const reply = store.message('s', 'logox', 'assistant', 'Finishing', {activityId: 'main'});
+    rows();
+    store.appendMessage(reply, ' up.');
+    store.flush();
+    assert.doesNotMatch(rowText(rows().find(r => r.messageId === created.id)!), /closed/);
+    const sameSnapshot = store.getSnapshot();
+    await executePlan({op: 'close'} as never, {caller: 'logox', board});
+    assert.equal(store.getSnapshot(), sameSnapshot);
     assert.match(rowText(rows().find(r => r.messageId === created.id)!), /closed/);
     assert.ok(!ids(all.map(rowText).join('\n')), 'no internal ids');
   } finally {setLivePlans(undefined); rmSync(dir, {recursive: true, force: true});}

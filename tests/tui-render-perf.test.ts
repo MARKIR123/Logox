@@ -146,6 +146,33 @@ test('buildStageRows reuses cached settled rows, tool groups, actor cards, and r
   assert.ok(rows2.some(row => row.text.includes('Summary line 2 with more details.')));
 });
 
+test('interleaved streaming projections match a fresh render across actor windows', () => {
+  const store = new RuntimeStore();
+  const sessionId = 'parallel-streams';
+  const ids = ['logox', 'techne'].map((ownerId, i) => {
+    const activityId = 'work-' + ownerId;
+    store.activities.create({sessionId, activityId, ownerId, kind: i ? 'actor' : 'director', inputKind: 'human',
+      title: 'Review', status: 'running', stage: 'Replying', detail: ''});
+    store.message(sessionId, ownerId, 'user', 'Review it', {activityId, inputKind: 'human'});
+    return store.message(sessionId, ownerId, 'assistant', ownerId + ' reply', {activityId});
+  });
+  const draw = (snapshot: ReturnType<typeof store.getSnapshot>, view: string) =>
+    buildStageRows(snapshot, sessionId, view, 90, {}, null).map(row => row.text);
+  const frames = [];
+  for (let n = 0; n < 12; n++) {
+    store.appendMessage(ids[n % 2]!, ' part' + n);
+    if (n % 3 === 0) store.appendMessage(ids[1]!, ' extra');
+    store.flush();
+    const snapshot = store.getSnapshot();
+    for (const view of n % 2 ? ['techne', 'logox'] : ['logox', 'techne']) {
+      const rows = draw(snapshot, view);
+      assert.match(rows.join(' '), new RegExp(view + ' reply'));
+      frames.push({snapshot, view, rows});
+    }
+  }
+  for (const {snapshot, view, rows} of frames) assert.deepEqual(rows, draw(structuredClone(snapshot), view));
+});
+
 test('incremental layoutMarkdown matches a cold parse on every streamed prefix including tables and fences', () => {
   const sample = [
     '# Heading 标题',

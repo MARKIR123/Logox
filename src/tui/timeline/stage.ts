@@ -195,7 +195,9 @@ interface RetryBurst {
 }
 interface StageProjection {
   readonly messages: readonly Message[];
-  readonly candidates: readonly Message[];
+  /** A prefix checkpoint needs identity only. Never retain a chain of prior projections. */
+  readonly identity: symbol;
+  readonly liveCards: readonly Message[];
   readonly staged: ReadonlyMap<string, readonly Message[]>;
   readonly activities: ReadonlyMap<string, ActorActivity>;
   readonly actorsByRoot: ReadonlyMap<string, readonly ActorActivity[]>;
@@ -220,7 +222,7 @@ interface StageProjection {
   readonly absorbed: ReadonlySet<string>;
   readonly editRuns: ReadonlyMap<string, EditRun>;
   readonly editAbsorbed: ReadonlySet<string>;
-  readonly patchedFrom?: {readonly base: StageProjection; readonly minChangedIndex: number};
+  readonly patchedFrom?: {readonly base: symbol; readonly minChangedIndex: number};
 }
 /**
  * Pairs retry notices with the interrupted request attempts they announced, suppresses stale retry notices from
@@ -560,7 +562,12 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       }
     }
   }
-  return {messages, candidates, staged, activities, actorsByRoot, tags, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
+  const liveCards = messages.filter(message => {
+    if (message.kind !== 'tool') return false;
+    const name = messageToolCall(message)?.name;
+    return name && getToolUI(name).layoutKey;
+  });
+  return {messages, identity: Symbol(), liveCards, staged, activities, actorsByRoot, tags, anamnesisNotes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
 }
 /**
  * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
@@ -577,29 +584,28 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
     if (a.id !== b.id || a.sessionId !== b.sessionId || a.ownerId !== b.ownerId || a.role !== b.role || a.kind !== b.kind ||
         a.activityId !== b.activityId || a.step !== b.step || a.inputKind !== b.inputKind || a.systemPresentation !== b.systemPresentation ||
         a.droppedByAttempt !== b.droppedByAttempt) return undefined;
-    if (a.role !== 'assistant') return undefined;
+    if (a.role !== 'assistant' || (a.kind && a.kind !== 'thinking')) return undefined;
     if (Boolean(a.text.trim()) !== Boolean(b.text.trim())) return undefined;
     changed.push({oldMsg: a, newMsg: b});
   }
   if (!changed.length) return prev.projection;
   const relevant = changed.filter(({newMsg}) => newMsg.sessionId === sessionId && (isDirector(view) || newMsg.ownerId === view));
   if (!relevant.length) return prev.projection;
-  const replacements = new Map(relevant.map(({oldMsg, newMsg}) => [oldMsg.id, newMsg]));
+  // Each list contains the snapshot's original messages at most once. Appends
+  // usually touch its tail, so search backward and copy only affected lists.
   let minChangedIndex = Infinity;
-  const replaceList = (list: readonly Message[], trackMin = false): Message[] => {
+  const replaceList = (list: readonly Message[], trackMin = false): readonly Message[] => {
     let copy: Message[] | undefined;
-    for (let i = 0; i < list.length; i++) {
-      const replacement = replacements.get(list[i]!.id);
-      if (replacement) {
-        if (trackMin && i < minChangedIndex) minChangedIndex = i;
-        copy ??= [...list];
-        copy[i] = replacement;
-      }
+    for (const {oldMsg, newMsg} of relevant) {
+      const i = list.lastIndexOf(oldMsg);
+      if (i < 0) continue;
+      if (trackMin && i < minChangedIndex) minChangedIndex = i;
+      copy ??= [...list];
+      copy[i] = newMsg;
     }
-    return copy ?? (list as Message[]);
+    return copy ?? list;
   };
   const messages = replaceList(prev.projection.messages, true);
-  const candidates = replaceList(prev.projection.candidates);
   let grouped: Map<string, readonly Message[]> | undefined;
   let staged: Map<string, readonly Message[]> | undefined;
   let thinking: Map<string, ThinkingRequest> | undefined;
@@ -633,11 +639,11 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
   return {
     ...prev.projection,
     messages,
-    candidates,
+    identity: Symbol(),
     grouped: grouped ?? prev.projection.grouped,
     staged: staged ?? prev.projection.staged,
     thinking: thinking ?? prev.projection.thinking,
-    patchedFrom: {base: prev.projection, minChangedIndex},
+    patchedFrom: {base: prev.projection.identity, minChangedIndex},
   };
 }
 function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: string, toolOutput: 'concise' | 'verbose'): StageProjection {
@@ -692,10 +698,9 @@ export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Read
 }
 
 /** What the live tool cards of the visible messages draw from (a Plan card: the plan as it stands now). Part of the cache key of every row, so a card refreshes exactly when that state changes; empty when no card is live (a short hash, since it joins every key). */
-function liveCardState(messages: readonly Message[]): string {
+function liveCardState(liveCards: readonly Message[]): string {
   let state = '';
-  for (const message of messages) {
-    if (message.kind !== 'tool') continue;
+  for (const message of liveCards) {
     const name = messageToolCall(message)?.name;
     const key = name ? getToolUI(name).layoutKey?.(message) : undefined;
     if (key) state += message.id + '|' + key + '|';
@@ -717,7 +722,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
   const {messages, staged, activities, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, grouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
-  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(messages) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
+  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(projection.liveCards) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
   const thinkingDisplay = ui.thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
   const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
@@ -746,7 +751,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
               !hoverUnchanged(entry.hovered, hovered, cp.hoverIds) ||
               entry.pendingCount !== 0 || entry.groupedOutageCount !== 0 || entry.notesCount !== notes.length ||
               !entry.controlsEmpty || !shallowEqualBoolMap(entry.folds, folds)) continue;
-          if (projection.patchedFrom?.base === entry.projection && projection.patchedFrom.minChangedIndex >= cp.splitIdx) {
+          if (projection.patchedFrom?.base === entry.projection.identity && projection.patchedFrom.minChangedIndex >= cp.splitIdx) {
             activeCheckpoint = cp;
             break;
           }
