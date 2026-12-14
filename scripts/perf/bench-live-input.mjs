@@ -1,4 +1,4 @@
-// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --stress --quick].
+// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --stress --theater --quick].
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -16,6 +16,7 @@ import {buildStageRows} from '../../dist/src/tui/timeline/stage.js';
 import {TerminalScreen} from '../../dist/tests/terminal-screen.js';
 import {createIsolatedEnv, MockInput, percentile, populateTimelineStore, summarize} from './utils.mjs';
 
+const theater = process.argv.includes('--theater');
 const quick = process.argv.includes('--quick');
 const stress = process.argv.includes('--stress');
 const keyInterval = stress ? 110 : 55;
@@ -122,7 +123,7 @@ async function run(history, streams, kibPerSec) {
     app = await createApplication({cwd: iso.project, config, resourceOptions: {home: iso.home, boundary: iso.home},
       env: iso.env, authPath: join(iso.home, '.logox', 'auth.json'), provider: {async respond() {throw new Error('Unexpected model request');}}});
     const {sessionId, store} = app;
-    applyUiSettings({...defaultUiSettings, theater: 'off'});
+    applyUiSettings({...defaultUiSettings, theater: theater ? 'always' : 'off', theaterGraphics: 'halfblock'});
     const loaded = populateTimelineStore(store, sessionId, history, buildStageRows, columns - 3);
     const live = ['logox', 'techne', 'kalon', 'aletheia'].slice(0, streams).map((ownerId, i) => {
       const activityId = 'live-' + ownerId;
@@ -182,14 +183,20 @@ async function run(history, streams, kibPerSec) {
     frames.length = 0;
     global.gc?.();
     const heapDeltaMiB = global.gc ? round((process.memoryUsage().heapUsed - heap) / 1048576) : null;
-    const summaries = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line).renders?.stage_rows).filter(Boolean);
-    assert.ok(summaries.length, 'No timeline measurements recorded');
-    const count = summaries.reduce((n, s) => n + s.count, 0);
-    const sumMs = round(summaries.reduce((n, s) => n + s.sumMs, 0));
-    return {history, streams, loaded, chunks, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
+    const summaries = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line).renders).filter(Boolean);
+    const metric = name => {
+      const buckets = summaries.map(summary => summary[name]).filter(Boolean);
+      const count = buckets.reduce((n, s) => n + s.count, 0);
+      const sumMs = round(buckets.reduce((n, s) => n + s.sumMs, 0));
+      return {count, sumMs, meanMs: count ? round(sumMs / count) : 0, maxMs: Math.max(0, ...buckets.map(s => s.maxMs))};
+    };
+    const stage = metric('stage_rows'), plane = metric('plane_flush'), perch = metric('theater_perch');
+    assert.ok(stage.count && plane.count, 'Missing timeline or compositor measurements');
+    assert.equal(perch.count > 0, theater, 'Theater visibility did not match the requested scenario');
+    return {history, streams, loaded, chunks, theater, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
       gc: {...distribution(pauses.map(e => e.ms)), major: pauses.filter(e => e.major).length},
       loopP99: round(loop.percentile(99) / 1e6), loopMax: round(loop.max / 1e6),
-      stage: {count, sumMs, meanMs: round(sumMs / count)}, heapDeltaMiB};
+      stage, plane, perch, heapDeltaMiB};
   } finally {
     observer.disconnect();
     loop.disable();
@@ -208,6 +215,6 @@ async function run(history, streams, kibPerSec) {
 
 const scenarios = stress ? [[5000, 4, 0], [5000, 4, 256]] : [[80, 1, 0], [80, 4, 0], [5000, 1, 0], [5000, 4, 0]];
 for (const [history, streams, kibPerSec] of scenarios) {
-  console.error('Live input: ' + history + ' rows, ' + streams + ' streams, ' + (kibPerSec ? kibPerSec + ' KiB/s' : 'immediate writes'));
+  console.error('Live input' + (theater ? ' (half-block theater)' : '') + ': ' + history + ' rows, ' + streams + ' streams, ' + (kibPerSec ? kibPerSec + ' KiB/s' : 'immediate writes'));
   console.log(JSON.stringify(await run(history, streams, kibPerSec)));
 }

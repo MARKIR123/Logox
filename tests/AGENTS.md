@@ -73,6 +73,6 @@ Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files 
 - **Used by**: `package.json` (`npm test` runs `check:docs`, `build`, then the full suite), developers and agents verifying a change; subsystem signposts link here for their group commands.
 
 ## 6. Verification & Gaps
-- `scripts/perf/bench-live-input.mjs` replays timestamped output with `tests/terminal-screen.ts:TerminalScreen` after measurement. Check full drafts and final stream text. Run `npm run perf:live -- --stress` to include simulated output backpressure. Compare repeated runs on the same machine. Keep timing thresholds out of unit tests.
+- `scripts/perf/bench-live-input.mjs` replays timestamped output with `tests/terminal-screen.ts:TerminalScreen` after measurement. Check full drafts and final stream text. Run `npm run perf:live -- --stress` to include simulated output backpressure. Append `--theater` to measure the half-block perch under the same load. Compare repeated runs on the same machine. Keep timing thresholds out of unit tests.
 - Fast run: pick the group row in section 2. Before concluding a change: `npm run check`, then the full run in section 2.
 - Not covered offline: live provider and model compliance; real-terminal rendering (true color, CJK width, mouse, resize); interactive OAuth; headed Playwright (`tests/playwright-browser.test.ts` is skipped without installed browsers); heavy multi-process `.lock-v2` contention and long-horizon loops.
