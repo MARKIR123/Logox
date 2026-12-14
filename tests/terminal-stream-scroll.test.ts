@@ -68,3 +68,97 @@ test('partial scroll falls back on composer reflow, preview changes and viewport
     assert.deepEqual(warm.grid, render(undefined, after).grid);
   }
 });
+
+function theater(start: number, top: number, changed: boolean): PlaneFrame {
+  const base = frame(start, 9);
+  const rows = base.rows.map((row, i) => {
+    if (i !== 8) return row;
+    const segments = [
+      {text: '中🙂', color: '#eeeeff'},
+      {text: changed ? '⋄' : '·', bold: true, color: '#123456', bg: '#345678'},
+      ...(changed ? [{text: 'G', color: '#abcdef', bg: '#456789', bold: true}, {text: 'o'}] : [{text: 'Go'}]),
+      {text: '   Running', color: '#667788'},
+    ];
+    return {...row, text: segments.map(s => s.text).join(''), segments};
+  });
+  return {...base, rows,
+    scroller: {x: 16, width: 2, hovered: false, paint: () => ({
+      lines: rows.map((_, i) => [{text: ' '}, {text: i % 2 ? '┃' : '•',
+        color: i % 2 ? '#334455' : '#8899aa', bg: '#112233', bold: true}]),
+    })},
+    perch: {animate: () => ({sprites: [], busy: false, cells: [
+      {x: 0, y: top, text: '▀', color: '#447788', bg: '#223344'},
+      {x: 1, y: top, text: '▄', color: '#447788', bg: '#223344'},
+      {x: 5, y: 8, text: '▀', color: '#ff4422'},
+      {x: 12, y: 8, text: '▄', color: '#aa4422'},
+    ]})},
+  };
+}
+
+test('streaming scroll stops above the old perch, repairs exposed marks and follows a lifted actor', () => {
+  for (const [delta, top] of [[1, 7], [2, 5], [1, 0]] as const) {
+    const next = theater(delta, top, true);
+    const warm = render(theater(0, 7, false), next);
+    assert.ok(warm.ansi.includes('\x1b[1;7r\x1b[' + delta + 'S\x1b[r'));
+    assert.deepEqual(warm.grid, render(undefined, next).grid);
+    if (delta === 1) {
+      // The same track mark resets and sets its complete style only once for three rows.
+      assert.ok(warm.ansi.includes('\x1b[0m\x1b[38;2;51;68;85m\x1b[48;2;17;34;51m\x1b[1m\x1b[2;18H┃\x1b[4;18H┃\x1b[6;18H┃'));
+    }
+  }
+  const next = theater(1, 7, true);
+  const lifted = render(theater(0, 0, false), next);
+  assert.doesNotMatch(lifted.ansi, /\x1b\[\d+S/);
+  assert.deepEqual(lifted.grid, render(undefined, next).grid);
+});
+
+test('equal-width status patches preserve wide prefixes and only repaint overlapping half blocks', () => {
+  const next = theater(0, 7, true);
+  const warm = render(theater(0, 7, false), next);
+  assert.deepEqual(warm.grid, render(undefined, next).grid);
+  assert.ok(warm.ansi.includes('\x1b[9;5H\x1b[0m\x1b[38;2;18;52;86m\x1b[48;2;52;86;120m\x1b[1m⋄'));
+  assert.ok(warm.ansi.includes('▀'));
+  assert.ok(!warm.ansi.includes('Running') && !warm.ansi.includes('▄'));
+});
+
+test('stationary tail cards still update when the shortened region would be too small to scroll', () => {
+  function cards(start: number, top = 6) {
+    const base = frame(start, 9);
+    const rows = base.rows.map((row, i) => {
+      if (i < top) return row;
+      const text = i === 7 && start ? 'Completed' : 'Streaming';
+      return {...row, messageId: 'actor-' + i, animation: {active: true}, text, segments: [{text}]};
+    });
+    return {...base, rows};
+  }
+  for (const delta of [1, 2, 6, 7]) {
+    const warm = render(cards(0), cards(delta));
+    if (delta < 6) assert.ok(warm.ansi.includes('\x1b[1;6r\x1b[' + delta + 'S\x1b[r'));
+    else assert.doesNotMatch(warm.ansi, /\x1b\[\d+S/);
+    assert.ok(warm.grid.lines[7]!.includes('Completed'));
+    assert.deepEqual(warm.grid, render(undefined, cards(delta)).grid);
+  }
+  for (const [from, to] of [[0, 0], [1, 1], [5, 6], [6, 5]] as const) {
+    const next = cards(1, to);
+    const warm = render(cards(0, from), next);
+    if (to < 2) assert.doesNotMatch(warm.ansi, /\x1b\[1;\d+r|\x1b\[\d+S/);
+    assert.deepEqual(warm.grid, render(undefined, next).grid);
+  }
+});
+
+test('width changes repaint the row and style boundaries never split a grapheme', () => {
+  const sample = (a: string, b: string) => {
+    const base = frame(0, 9);
+    const segments = [{text: a}, {text: b, color: '#123456'}, {text: ' end'}];
+    const row = {...base.rows[0]!, text: a + b + ' end', segments};
+    return {...base, rows: [row, ...base.rows.slice(1)]};
+  };
+  for (const [a, b, c] of [['A', 'x', '中'], ['e', '\u0301x', '\u0301y'], ['👩', '\u200d💻a', '\u200d💻b']] as const) {
+    const next = sample(a, c);
+    const warm = render(sample(a, b), next);
+    if (a === 'A') assert.ok(warm.ansi.includes(' end'));
+    assert.ok(warm.grid.lines[0]!.startsWith(a + c + ' end'));
+    assert.ok(warm.grid.lines[0]!.includes('│'));
+    assert.deepEqual(warm.grid, render(undefined, next).grid);
+  }
+});

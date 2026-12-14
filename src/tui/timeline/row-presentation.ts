@@ -155,9 +155,29 @@ function paintBand(segments: readonly SceneSegment[], band: NonNullable<SceneRow
   return out;
 }
 
+// Never emit SGR inside a grapheme. Two separately styled halves of a ZWJ
+// emoji can otherwise occupy four cells while the row reserves only two.
+// The first code point owns the style of the whole cluster.
+function wholeGlyphs(segments: readonly SceneSegment[]): readonly SceneSegment[] {
+  if (segments.length < 2 || !segments.some((part, i) => i > 0 && part.text.charCodeAt(0) > 127)) return segments;
+  const text = segments.map(part => part.text).join('');
+  const parts = glyphs.segment(text);
+  let offset = 0, start = 0, result: SceneSegment[] | undefined;
+  for (const [i, part] of segments.entries()) {
+    offset += part.text.length;
+    if (offset <= start) continue;
+    const cluster = offset < text.length ? parts.containing(offset) : undefined;
+    const end = cluster && cluster.index < offset ? cluster.index + cluster.segment.length : offset;
+    if (end !== offset && !result) result = segments.slice(0, i);
+    if (result) result.push(end - start === part.text.length && end === offset ? part : {...part, text: text.slice(start, end)});
+    start = end;
+  }
+  return result ?? segments;
+}
+
 export function presentedSegments(row: SceneRow, index: number, selection: SelectionRange | null, isHovered = false): readonly SceneSegment[] {
   const bounds = rowSelectionBounds(row, index, selection);
-  const segments = bandActive(row, isHovered) ? paintBand(rowSegments(row, isHovered), row.band!) : rowSegments(row, isHovered);
+  const segments = wholeGlyphs(bandActive(row, isHovered) ? paintBand(rowSegments(row, isHovered), row.band!) : rowSegments(row, isHovered));
   if (!bounds) return segments;
   let column = 0;
   return segments.flatMap(segment => {

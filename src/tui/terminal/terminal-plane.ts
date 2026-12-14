@@ -102,6 +102,12 @@ function clipEncoded(text: string, width: number): string {
   let result = '', used = 0;
   for (const token of text.matchAll(/\x1b\[[\d;]*m|[^\x1b]+/g)) {
     if (token[0].startsWith('\x1b')) {result += token[0]; continue;}
+    if (/^[\x20-\x7e]+$/.test(token[0])) {
+      const available = width - used;
+      if (token[0].length > available) return result + token[0].slice(0, available) + reset;
+      result += token[0]; used += token[0].length;
+      continue;
+    }
     for (const {segment} of graphemes.segment(token[0])) {
       const size = glyphWidth(segment);
       if (used + size > width) return result + reset;
@@ -130,6 +136,67 @@ export function encodeRow(raw: Row, index: number, selection: SelectionRange | n
   const result = clipEncoded(rail + body + reset, width);
   if (cacheable) encoded.set(raw, {revision: themeRevision(), width, text: result});
   return result;
+}
+
+// encodeRow emits independently reset runs. A spinner and shimmer can
+// change the run boundaries while their total width stays fixed. Leave
+// the suffix (and any theater cells covering it) intact.
+const runBoundary = reset + reset;
+const sgr = /\x1b\[[\d;]*m/g;
+function rowPatch(before: string, after: string) {
+  if (!before || !after) return;
+  const old = before.split(runBoundary), next = after.split(runBoundary);
+  let first = 0, end = next.length, oldEnd = old.length;
+  while (first < end && next[first] === old[first]) first++;
+  while (end > first && oldEnd > first && next[end - 1] === old[oldEnd - 1]) {end--; oldEnd--;}
+  if (first === end || (first === 0 && end === next.length)) return;
+  const prefix = next.slice(0, first).join('').replace(sgr, '');
+  const body = next.slice(first, end).join(runBoundary);
+  const text = body.replace(sgr, '');
+  if (!text) return;
+  const was = old.slice(first, oldEnd).join('').replace(sgr, '');
+  const width = stringWidth(text);
+  if (!width || (was !== text && stringWidth(was) !== width)) return;
+  const suffix = next.slice(end).join('').replace(sgr, '');
+  const safe = (value: string) => {
+    const plain = prefix + value + suffix;
+    if (/[\x00-\x1f\x7f-\x9f]/.test(plain)) return false;
+    const parts = graphemes.segment(plain);
+    const boundary = (i: number) => i === 0 || i === plain.length || parts.containing(i)?.index === i;
+    return boundary(prefix.length) && boundary(prefix.length + value.length);
+  };
+  if (!safe(text) || (was !== text && !safe(was))) return;
+  const left = stringWidth(prefix);
+  return {left, right: left + width, ansi: reset + body + reset};
+}
+
+// Dense scrollers alternate a handful of marks. After SU many rows need
+// the same substitution. Set its complete style once, then address each
+// occurrence. The cache lives for just this frame.
+function scrollerPatches(x: number, width: number) {
+  const groups = new Map<string, {style: string; text: string; column: number; rows: number[]} | null>();
+  return {
+    add(y: number, before: string, after: string) {
+      const key = before + '\0' + after;
+      let group = groups.get(key);
+      if (group === undefined) {
+        const patch = rowPatch(before, after);
+        const run = patch && patch.right <= width && /^((?:\x1b\[[\d;]*m)+)([^\x1b]+)(?:\x1b\[0m)+$/.exec(patch.ansi);
+        group = patch && run ? {style: run[1]!, text: run[2]!, column: x + patch.left + 1, rows: []} : null;
+        groups.set(key, group);
+      }
+      group?.rows.push(y + 1);
+      return Boolean(group);
+    },
+    paint(chunks: string[]) {
+      for (const group of groups.values()) {
+        if (!group) continue;
+        chunks.push(group.style);
+        for (const row of group.rows) chunks.push(`\x1b[${row};${group.column}H${group.text}`);
+        chunks.push(reset);
+      }
+    },
+  };
 }
 
 interface BandCell {readonly text: string; readonly style: string}
@@ -553,17 +620,32 @@ export class TerminalPlane {
     const previous = this.previous;
     const sameBase = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width);
     let shifted = this.previousLines, scrolled = 0, reuseColumns = false;
+    let scrollHeight = frame.height;
     const delta = previous ? frame.start - previous.start : 0;
     if (sameBase && delta && Math.abs(delta) < frame.height) {
-      const count = frame.height - Math.abs(delta);
       // A growing last line often wraps before its old text is complete. Scroll
       // the unchanged body and let the normal row diff repair the edited lines.
       // SU moves full physical rows. Only reuse the columns at stable geometry
       // without graphics, overlays or a shorter scroller sharing those rows.
-      const streamScroll = frame.streaming === true && delta > 0 && !frame.perch && !previous!.perch &&
+      const streamScroll = frame.streaming === true && delta > 0 && !this.perchSprites.length &&
         !frame.band && !previous!.band && !this.shown.length && !this.overlayShown &&
         !scroller?.hovered && !this.previousScrollerOverlay &&
         (!scroller || (this.displayedScrollerHeight === frame.height && (scroller.height ?? frame.height) === frame.height));
+      // Only the old pixels are on screen. Keep even a lifted critter outside
+      // the margins. Its next pose is composited after the underlying text.
+      if (streamScroll) {
+        for (const cell of this.perchCells.values()) scrollHeight = Math.min(scrollHeight, cell.y);
+        // Keep a stationary tail outside SU too. An animated row can change
+        // color or text in place. Its identity only guides the margin, never
+        // whether it is painted.
+        while (scrollHeight > 0) {
+          const i = scrollHeight - 1;
+          const row = frame.rows[i] as SceneRow | undefined, old = previous!.rows[i];
+          if (lines[i] !== shifted[i] && !(row?.animation && old?.messageId === row.messageId && old.line === row.line)) break;
+          scrollHeight--;
+        }
+      }
+      const count = scrollHeight - Math.abs(delta);
       let matches = 0, aligned = 0, stationary = 0;
       // Floating controls (the jump chip, the sticky message) stay where they are while the content moves: they never count against a scroll, and are repainted afterwards where they differ.
       const floating = (rows: readonly Row[], index: number) => Boolean((rows[index] as SceneRow | undefined)?.glow);
@@ -574,12 +656,15 @@ export class TerminalPlane {
         if (streamScroll && equal) aligned++;
       }
       if (streamScroll && matches < count) {
-        for (let i = 0; i < frame.height; i++) if (lines[i] === shifted[i]) stationary++;
+        for (let i = 0; i < scrollHeight; i++) if (lines[i] === shifted[i]) stationary++;
       }
-      if (matches === count || (streamScroll && aligned > count / 2 && aligned > stationary + 1)) {
+      if (count > 0 && (matches === count || (streamScroll && aligned > count / 2 && aligned > stationary + 1))) {
         scrolled = delta;
         reuseColumns = streamScroll;
-        shifted = delta > 0 ? [...shifted.slice(delta), ...Array<string>(delta).fill('')] : [...Array<string>(-delta).fill(''), ...shifted.slice(0, delta)];
+        const moved = shifted.slice();
+        if (delta > 0) moved.copyWithin(0, delta, scrollHeight).fill('', count, scrollHeight);
+        else moved.copyWithin(-delta, 0, count).fill('', 0, -delta);
+        shifted = moved;
       }
     }
     // Sixel pictures: any that moved, scrolled or lost a repainted row are blanked by repainting their rows (cell text overwrites pixels), then drawn again.
@@ -606,7 +691,7 @@ export class TerminalPlane {
     };
     const streamingActive = performance.now() - this.lastStreamAt < STREAM_ACTIVE_WINDOW_MS;
     const minPerchGap = streamingActive ? Math.max(STREAM_THEATER_MS, frame.perch?.frameMs ?? 100) : frame.perch?.frameMs ?? 0;
-    const halfblockUnderlayDirty = this.perchCells.size > 0 && (scrolled !== 0 || !sameBase || [...this.perchCells.values()].some(cell =>
+    const halfblockUnderlayDirty = this.perchCells.size > 0 && ((scrolled !== 0 && !reuseColumns) || !sameBase || [...this.perchCells.values()].some(cell =>
       this.ink.intersects(cell.y, cell.x, 1) || cell.y < lines.length && (lines[cell.y] !== shifted[cell.y] || forced.has(cell.y))));
     const reusePerch = Boolean(
       frame.perch &&
@@ -689,11 +774,12 @@ export class TerminalPlane {
     // The terminal scroll operation may have carried old overlays with the text.
     const damage = (y: number) => {
       forced.add(y);
-      if (scrolled && y < frame.height && y - scrolled >= 0 && y - scrolled < frame.height) forced.add(y - scrolled);
+      if (scrolled && y < scrollHeight && y - scrolled >= 0 && y - scrolled < scrollHeight) forced.add(y - scrolled);
     };
     // Ink has already written its own new text. Only restore vacated spans, and only redraw
     // overlays touched by Ink or that restoration. History damage still goes through the row model.
     const vacated = new Map<number, {left: number; right: number}>();
+    const rowDamage = new Map<number, {left: number; right: number}>();
     const uncover = (y: number, x: number, width: number) => {
       if (y < frame.height) {damage(y); return;}
       const span = vacated.get(y);
@@ -701,7 +787,7 @@ export class TerminalPlane {
       else vacated.set(y, {left: x, right: x + width});
     };
     for (const [key, before] of this.perchCells) {
-      if (scrolled || !perchCells.has(key)) uncover(before.y, before.x, glyphWidth(before.text));
+      if ((scrolled && !reuseColumns) || !perchCells.has(key)) uncover(before.y, before.x, glyphWidth(before.text));
       if (before.y < frame.height && this.ink.intersects(before.y, before.x, 1)) damage(before.y);
     }
     for (const before of this.perchSprites) {
@@ -738,21 +824,30 @@ export class TerminalPlane {
       chunks.push(clearBand(oldBand, clearBg));
       this.bandLines = []; this.bandShown = [];
     }
-    if (scrolled) chunks.push(reset + clearBg + `\x1b[1;${frame.height}r\x1b[${Math.abs(scrolled)}${scrolled > 0 ? 'S' : 'T'}\x1b[r` + reset);
+    if (scrolled) chunks.push(reset + clearBg + `\x1b[1;${scrollHeight}r\x1b[${Math.abs(scrolled)}${scrolled > 0 ? 'S' : 'T'}\x1b[r` + reset);
+    const marks = reuseColumns && scrolled && scroller && !scrollerOverlay && !perchSprites.length &&
+      scroller.x >= frame.width && (!side || side.x >= scroller.x + scroller.width)
+      ? scrollerPatches(scroller.x, scroller.width) : undefined;
     let paintedRows = 0;
     for (let i = 0; i < Math.max(lines.length, sideLines.length); i++) {
       // A newly exposed blank row has already been cleared by SU/SD.
       const historyDirty = i < lines.length && (!(same && lines[i] === shifted[i]) || forced.has(i));
-      if (historyDirty) repainted.add(i);
       const rowHasScroller = scroller !== undefined && i < scrollerHeight;
       // Compare with the row SU actually moved here. Newly exposed rows
       // have no source and must be painted even when the sidebar is static.
-      const source = i + scrolled;
-      const repaintColumns = !same || (scrolled !== 0 && (!reuseColumns || source >= frame.height));
+      const moved = scrolled !== 0 && i < scrollHeight;
+      const source = moved ? i + scrolled : i;
+      const repaintColumns = !same || (moved && (!reuseColumns || source >= scrollHeight));
       const scrollerDirty = rowHasScroller && (repaintColumns || forced.has(i) || scrollerLines[i] !== this.previousScroller[source]);
       const sideDirty = side !== undefined && (repaintColumns || sideLines[i] !== this.previousSide[source]);
       // Paint the canvas fill explicitly. On rows where the scroller draws, pad up to `scroller.x`; on rows below `scrollerHeight` (e.g., theater perch rows), pad across full `paneSpan` so moving Sixel sprites in columns `scroller.x..paneSpan-1` are completely erased.
-      if (historyDirty) {
+      const patch = historyDirty && same && !moved && !forced.has(i) && !scrollerOverlay &&
+        !this.shown.length && !this.overlayShown && !perchSprites.length && rowPatch(shifted[i]!, lines[i]!);
+      if (patch) {
+        chunks.push(`\x1b[${i + 1};${patch.left + 1}H${patch.ansi}`);
+        rowDamage.set(i, patch);
+      } else if (historyDirty) {
+        repainted.add(i);
         if (side || scroller || fillBg) {
           const used = stringWidth(lines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
           const clearTo = rowHasScroller ? scroller!.x : (side?.x ?? paneSpan);
@@ -762,7 +857,9 @@ export class TerminalPlane {
           chunks.push(`\x1b[${i + 1};1H${reset}${clearBg}\x1b[2K${lines[i]}${reset}`);
         }
       }
-      if (scrollerDirty && scroller) {
+      const mark = scrollerDirty && moved && !repaintColumns && !forced.has(i) &&
+        marks?.add(i, this.previousScroller[source]!, scrollerLines[i]!);
+      if (scrollerDirty && scroller && !mark) {
         const scrollerUsed = stringWidth(scrollerLines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
         const scrollerPad = Math.max(0, scroller.width - scrollerUsed);
         chunks.push(`\x1b[${i + 1};${scroller.x + 1}H${reset}${scrollerLines[i]}${scrollerPad ? clearBg + ' '.repeat(scrollerPad) : ''}${reset}`);
@@ -779,6 +876,7 @@ export class TerminalPlane {
       }
       if (historyDirty || scrollerDirty || sideDirty) paintedRows++;
     }
+    marks?.paint(chunks);
     if (scrollerOverlay && scrollerOverlayLines) {
       for (let j = 0; j < scrollerOverlayLines.length; j++) {
         const y = scrollerOverlay.y + j;
@@ -834,13 +932,18 @@ export class TerminalPlane {
       }
     }
     const overwritten = (y: number, x: number, width: number) => {
-      const span = vacated.get(y);
+      const span = vacated.get(y) ?? rowDamage.get(y);
       return repainted.has(y) || this.ink.intersects(y, x, width) || !!span && x < span.right && x + width > span.left;
     };
+    let cursorX = -1, cursorY = -1, style = '';
     for (const [key, cell] of perchCells) {
-      if (overwritten(cell.y, cell.x, glyphWidth(cell.text)) || !sameCell(this.perchCells.get(key), cell)) {
-        chunks.push(`\x1b[${cell.y + 1};${cell.x + 1}H${cell.style}${cell.text}`);
-      }
+      const width = glyphWidth(cell.text);
+      if (!overwritten(cell.y, cell.x, width) && sameCell(this.perchCells.get(key), cell)) continue;
+      if (cursorY !== cell.y || cursorX !== cell.x) chunks.push(`\x1b[${cell.y + 1};${cell.x + 1}H`);
+      if (style !== cell.style) {chunks.push(cell.style); style = cell.style;}
+      chunks.push(cell.text);
+      cursorX = cell.x + width;
+      cursorY = cell.y;
     }
     const perchDrawn: Placed[] = [];
     for (const [i, {spot, data}] of perchReady.entries()) {
