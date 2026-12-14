@@ -1,20 +1,21 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, readFile, writeFile, unlink, readdir, realpath} from 'node:fs/promises';
 import {atomicWrite} from './atomic-write.js';
-import {dirname, join, resolve} from 'node:path';
+import {dirname, join, relative, resolve} from 'node:path';
 import {z} from 'zod';
+import {programName} from '../store/program-usage.js';
 import {FileViews, type LineRange} from './file-views.js';
 
 const snapshotSchema = z.object({
   id: z.string(), activityId: z.string(), path: z.string(), time: z.number(),
-  /** The session whose writer produced this record; absent on records written before sessions were isolated. */
+  /** The session whose writer produced this record; standalone tool hosts can omit it. */
   sessionId: z.string().optional(),
   before: z.string().regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/).nullable(), afterHash: z.string().regex(/^[a-f0-9]{64}$/),
 });
 type Snapshot = z.infer<typeof snapshotSchema>;
 export interface RestoreResult {success: boolean; restored: string[]; failed: string[]; error?: string}
 function hash(bytes: Uint8Array): string {return createHash('sha256').update(bytes).digest('hex');}
-/** Observer and writer identity is `(sessionId, ownerId)`; an absent session is the legacy default. */
+/** Observer and writer identity is `(sessionId, ownerId)`; standalone tool hosts can omit the session. */
 function identity(sessionId: string | undefined, ownerId: string): string {return (sessionId ?? '') + '\0' + ownerId;}
 export async function bytesOrMissing(path: string): Promise<Buffer | null> {
   try {return await readFile(path);}
@@ -32,12 +33,9 @@ export class Snapshots {
   private readonly writeListeners = new Map<string, (file: {path: string; before: Buffer | null; after: Buffer}) => void>();
   /** What each actor has seen of each file: the base of change notes and of the Edit guard. */
   readonly views = new FileViews();
-  constructor(private readonly directory: string) {}
+  constructor(private readonly directory: string, private readonly projectRoot?: string) {}
   private belongs(recordSessionId: string | undefined, sessionId: string | undefined): boolean {
-    // A caller without a session is the legacy single-session adapter: it owns one session and sees its records.
-    if (sessionId === undefined) return true;
-    // Records written before session identity existed remain visible to that scoped session as well.
-    return recordSessionId === sessionId || recordSessionId === undefined;
+    return sessionId === undefined || recordSessionId === sessionId;
   }
   /** Reports each write made under `(sessionId, ownerId)`, measured here at the write itself rather than taken from the writer's account. */
   trackWrites(ownerId: string, listener: (file: {path: string; before: Buffer | null; after: Buffer}) => void, sessionId?: string): () => void {
@@ -169,11 +167,22 @@ export class Snapshots {
     if (bytes === null) await unlink(path); else await atomicWrite(path, bytes, {durable: true});
   }
   private async validatePath(path: string): Promise<void> {
-    if (resolve(path) !== path || path.split(/[\\/]/).some(part => ['.logox', '.git', 'legacy'].includes(part.toLowerCase()))) throw new Error('Invalid rewind path: ' + path);
+    const segments = path.split(/[\\/]/).map(part => part.toLowerCase());
+    const invalid = () => new Error('Invalid rewind path: ' + path);
+    if (resolve(path) !== path || segments.includes('.git') || segments.includes('legacy')) throw invalid();
+    if (segments.includes('.logox')) {
+      // Only named JS bodies in this project's program directory may be restored.
+      // User settings, other projects, credentials and internal state stay excluded.
+      if (!this.projectRoot) throw invalid();
+      const directory = join(await realpath(this.projectRoot), '.logox', 'programs');
+      const file = relative(directory, path).replaceAll('\\', '/');
+      if (!file.endsWith('.js') || file.length > 163 || !programName.test(file.slice(0, -3))) throw invalid();
+    }
     let candidate = path;
     for (;;) {
       try {
-        if ((await realpath(candidate)).toLowerCase() !== candidate.toLowerCase()) throw new Error('Rewind path was rewritten by a link: ' + path);
+        const actual = await realpath(candidate);
+        if (process.platform === 'win32' ? actual.toLowerCase() !== candidate.toLowerCase() : actual !== candidate) throw new Error('Rewind path was rewritten by a link: ' + path);
         return;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

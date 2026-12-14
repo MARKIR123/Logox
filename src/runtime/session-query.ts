@@ -2,7 +2,7 @@
  * a template, a command with arguments or a settings editor must not enter this lane. */
 const queries = {
   '/status': 'status', '/config': 'config', '/help': 'help', '/commands': 'help',
-  '/usage': 'usage', '/cost': 'usage',
+  '/workbench': 'workbench', '/usage': 'usage', '/cost': 'usage',
 } as const;
 
 export type SessionQuery = typeof queries[keyof typeof queries];

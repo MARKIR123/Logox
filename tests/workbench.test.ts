@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {loadConfig} from '../src/config/config.js';
+import {listPrograms} from '../src/resources/programs.js';
+import {Snapshots} from '../src/tools/snapshots.js';
+import {programDigest} from '../src/store/program-usage.js';
+import {createTestApplication} from './runtime-fixture.js';
+
+async function project(t: test.TestContext) {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-workbench-')));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  const dir = join(cwd, '.logox', 'programs');
+  await mkdir(join(dir, 'design'), {recursive: true});
+  await writeFile(join(dir, 'design', 'render.js'), 'return "private source"');
+  return {cwd, dir};
+}
+
+test('program discovery is bounded, skips links and ignores invalid names', async t => {
+  const {cwd, dir} = await project(t);
+  const elsewhere = join(cwd, 'elsewhere');
+  await mkdir(elsewhere);
+  await writeFile(join(elsewhere, 'outside.js'), '');
+  await symlink(elsewhere, join(dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(join(dir, 'not valid.js'), '');
+  assert.deepEqual(await listPrograms(cwd), {names: ['design/render'], partial: false});
+  await Promise.all(Array.from({length: 130}, (_, n) => writeFile(join(dir, 'file-' + n + '.js'), '')));
+  const page = await listPrograms(cwd);
+  assert.equal(page.names.length, 128);
+  assert.equal(page.partial, true);
+});
+
+test('workbench exposes only scoped metadata, leaves MCP cold and cannot replace a newer surface', async t => {
+  const {cwd} = await project(t);
+  const marker = join(cwd, 'started');
+  const config = await loadConfig(cwd, {tools: {script: true}, provider: {model: 'fixture', context_window: 24000},
+    mcp: {playwright: false, servers: {design: {command: process.execPath,
+      args: ['-e', 'require("fs").writeFileSync(process.argv[1], "started")', marker, 'private argument'], env: {TOKEN: 'private value'}}}}},
+    {}, cwd, cwd);
+  const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json')});
+  try {
+    const revision = programDigest('run');
+    await app.tools.programs.record('techne', 'other', true, [{name: 'design/render', revision, outcome: 'returned'}]);
+    const before = app.store.getSnapshot().messages.length;
+    await app.submit('/workbench', 'techne');
+    const page = app.surfaces.getSnapshot();
+    assert.ok(page?.kind === 'page');
+    assert.equal(page.title, 'Workbench · techne');
+    assert.deepEqual(page.tabs.map(tab => tab.id), ['overview', 'programs', 'knowledge', 'tools']);
+    const text = page.tabs.flatMap(tab => tab.lines).join('\n');
+    assert.match(text, /design: stopped/);
+    assert.match(text, /design\/render/);
+    assert.match(text, /1 via Automa/);
+    assert.ok(text.includes(revision.slice(0, 12)));
+    assert.doesNotMatch(JSON.stringify(page), /private (argument|value|source)/);
+    assert.equal(app.store.getSnapshot().messages.length, before);
+    app.surfaces.cancel();
+    await app.submit('/workbench', 'logox');
+    assert.ok(!JSON.stringify(app.surfaces.getSnapshot()).includes(revision.slice(0, 12)));
+    app.surfaces.cancel();
+    const old = app.submit('/workbench');
+    await app.submit('/status');
+    await old;
+    const active = app.surfaces.getSnapshot();
+    assert.ok(active?.kind === 'page' && active.initialTab === 'status');
+    await assert.rejects(readFile(marker), {code: 'ENOENT'});
+  } finally {await app.close();}
+});
+
+test('a program edit can be undone through the session and never reverts a later external edit', async t => {
+  const {cwd, dir} = await project(t);
+  const path = join(dir, 'design', 'render.js');
+  const config = await loadConfig(cwd, {tools: {script: true}, permissions: {mode: 'creative'}, provider: {model: 'fixture', context_window: 24000}}, {}, cwd, cwd);
+  let turn = 0;
+  const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json'),
+    provider: {async respond() {
+      if (++turn % 2 === 1) return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'edit-' + turn, name: 'Script',
+        arguments: JSON.stringify({description: 'Update program', code: 'const file_path = ".logox/programs/design/render.js"; await tools.Read({file_path}); return tools.Write({file_path,content:"return 42"})'})}]}};
+      return {stop: 'complete', message: {role: 'assistant', text: 'Done.'}};
+    }}});
+  try {
+    for (const external of [false, true]) {
+      await app.ensemble.dispatch('logox', 'Edit the program.').done;
+      assert.equal(await readFile(path, 'utf8'), 'return 42');
+      if (external) await writeFile(path, 'return 77');
+      if (external) await assert.rejects(app.submit('/undo'), /later modifications/);
+      else await app.submit('/undo');
+      assert.equal(await readFile(path, 'utf8'), external ? 'return 77' : 'return "private source"');
+      app.surfaces.cancel();
+    }
+  } finally {await app.close();}
+});
+
+test('the rewind exception is limited to named programs of the current project and session', async t => {
+  const {cwd} = await project(t);
+  const snapshots = new Snapshots(join(cwd, 'snapshots'), cwd);
+  for (const file of ['.logox/config.toml', '.logox/programs/oops.json', '.logox/programs/Bad.js', 'other/.logox/programs/file.js']) {
+    const path = join(cwd, file);
+    await snapshots.apply(path, null, Buffer.from('new'), file, new AbortController().signal, 'logox', 'a');
+    assert.deepEqual(await snapshots.undo([file], 'b'), []);
+    await assert.rejects(snapshots.undo([file], 'a'), /Invalid rewind path/);
+    assert.equal(await readFile(path, 'utf8'), 'new');
+  }
+});

@@ -291,7 +291,7 @@ export class Tools {
     const home = this.home = options.home ?? homedir();
     const dataDir = options.dataDir ?? projectDataDir(cwd, home);
     this.programs = new ProgramHistory(dataDir);
-    this.snapshots = options.snapshots ?? new Snapshots(join(dataDir, 'snapshots'));
+    this.snapshots = options.snapshots ?? new Snapshots(join(dataDir, 'snapshots'), cwd);
     this.modelStorage = new ToolModelStorage(join(home, '.logox', 'tool-models.json'));
     this.marks = modelMarkStore(join(home, '.logox'));
   }

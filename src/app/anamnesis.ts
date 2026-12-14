@@ -94,9 +94,11 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
   const recallSection = memorySection({projectMemoryDir: folders.project, userMemoryDir: folders.user, records: [], recall: true});
   let section = '', recallReady = false;
   const shown = new Map<string, string>();
+  let memoryIndex: Pick<MemoryRecord, 'scope' | 'type' | 'name'>[] = [];
   const rebuild = async () => {
     let records: readonly MemoryRecord[] = [];
     try {records = await memory.list();} catch {records = [];}
+    memoryIndex = records.map(({scope, type, name}) => ({scope, type, name}));
     section = memorySection({projectMemoryDir: folders.project, userMemoryDir: folders.user, records});
   };
   const refreshMemory = async () => {
@@ -424,6 +426,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     noteDraft: () => service.noteDraft(),
     foregroundSubmitted: () => service.foregroundSubmitted(),
     /** The latest memory section (session start, /reload, user edits). */
+    memoryIndex: () => memoryIndex,
     memoryPrompt: () => section,
     /** The memory section for one actor's request: the fixed recall section, or a per-actor listing re-read only once its prompt cache expired. */
     async memoryPromptFor(ownerId: string, cacheExpired: boolean): Promise<string> {

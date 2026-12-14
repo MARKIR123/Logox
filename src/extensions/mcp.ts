@@ -160,6 +160,11 @@ export class Mcp {
         ({name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema as Record<string, unknown>}))};
     });
   }
+  /** Local counts without copying the catalog or starting a transport. */
+  inventory(scope: Scope) {
+    return this.status(scope).map(item => ({...item,
+      count: item.state === 'connected' ? this.find(item.name, scope)?.catalog?.size : undefined}));
+  }
   status(scope?: Scope) {
     return this.enabled.map(name => ({name, state: this.closed ? 'closed' : this.find(name, scope)?.client.status() ?? 'stopped'}));
   }

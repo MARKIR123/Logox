@@ -8,10 +8,12 @@ import type {CommandContextBuilder} from './commands/command-context.js';
 export interface QueryPage {readonly title: string; readonly tabs: readonly CommandTab[]; readonly initialTab: string}
 
 /** A detached page of structured rows. Does not change focus, selection or the current command surface. */
-export function queryPage(build: CommandContextBuilder, query: SessionQuery, owner: string): QueryPage {
+export function queryPage(build: CommandContextBuilder, query: SessionQuery, owner: string): QueryPage | Promise<QueryPage> {
   const command = '/' + query;
   if (sessionQuery(command) !== query) throw new Error('Unknown session query');
-  const page = createCommandTabsFor(command, build(owner));
+  const context = build(owner);
+  if (query === 'workbench' && context.workbench) return context.workbench();
+  const page = createCommandTabsFor(command, context);
   if (!page) throw new Error('Unknown session query');
   return page;
 }
@@ -19,6 +21,7 @@ export function queryPage(build: CommandContextBuilder, query: SessionQuery, own
 export interface ApplicationCommandContext {
   readonly session: string;
   readonly pageOwner: string;
+  workbench?(): Promise<QueryPage>;
   readonly permissions: {
     readonly mode: string;
     readonly description: string;

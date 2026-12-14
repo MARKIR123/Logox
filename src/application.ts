@@ -435,7 +435,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   surfaces.sidebarTabsStore = {get: () => ({open: ui.get().sidebarTabs, active: ui.get().sidebarActive}), set: tabs => {void ui.save({sidebarTabs: [...tabs.open], sidebarActive: tabs.active}).catch(() => {});}};
   const providersPage = createProvidersPage({registry, modelPool, management: providers, signal: commands.signal, selection: modelSelection.current,
     isEnsembleBusy: () => ensemble.isBusy(), commandOwner: () => state.commandOwner, refreshPage: () => pages.refreshCurrentPage()});
-  const buildContext = createCommandContext({session, config, state, store, permissions, tools, statusbar, extensions, contexts, taskModels,
+  const buildContext = createCommandContext({session, cwd, homeDir, toolRegistry, memoryIndex: anamnesis.lifecycle.memoryIndex, config, state, store, permissions, tools, statusbar, extensions, contexts, taskModels,
     status: sessionStatus, actors, providersPage, selection: modelSelection.current});
   const pages = createPages({session, cwd, homeDir, config, state, store, surfaces, statusbar, permissions, ui, actors, actorServices, toolRegistry,
     extensions, registry, modelPool, modelSelection, providersPage, status: sessionStatus, buildContext, profileReady});

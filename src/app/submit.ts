@@ -12,6 +12,7 @@ import type {ActorCatalog} from '../actors/catalog.js';
 import type {DynamicEnsemble} from '../actors/ensemble.js';
 import type {ActorServices} from '../actors/services.js';
 import {createCommandTabsFor, queryPage} from '../application-commands.js';
+import {workbenchTitle} from '../commands/workbench.js';
 import {localCommand} from '../runtime/session-query.js';
 import type {SubmitDelivery} from '../runtime/delivery.js';
 import {submitDeliverySchema} from '../runtime/delivery.js';
@@ -145,6 +146,21 @@ export function createSubmit(deps: SubmitDeps) {
     if (local?.kind === 'query') {
       const {query} = local;
       const page = queryPage(buildContext, query, source);
+      if (page instanceof Promise) {
+        // Claim a surface synchronously. A late result cannot reopen it or replace a newer command.
+        state.pageOwner = source;
+        state.activeCommandPage = '';
+        surfaces.openPage(workbenchTitle(source), [{id: 'overview', title: 'Overview', lines: ['Loading project files…']}], 'overview');
+        const loading = surfaces.getSnapshot();
+        try {
+          const ready = await page;
+          if (surfaces.getSnapshot() === loading && !signal.aborted) surfaces.updatePage(ready.tabs);
+        } catch (error) {
+          if (surfaces.getSnapshot() === loading) surfaces.close();
+          throw error;
+        }
+        return;
+      }
       if (query === 'help') receipt(page.tabs[0]!.lines.join('\n'), 'panel', page.title, source);
       else {
         state.pageOwner = source;

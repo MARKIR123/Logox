@@ -27,8 +27,9 @@ import type {Tools} from '../tools/tools.js';
 import {palette} from '../tui/appearance/theme.js';
 import type {ProvidersPage} from './providers-page.js';
 import {row} from './tab-rows.js';
+import {workbenchPage, type WorkbenchSources} from './workbench.js';
 
-export interface CommandContextDeps {
+export interface CommandContextDeps extends WorkbenchSources {
   session: string; config: Config; state: SessionState;
   store: RuntimeStore; permissions: PermissionEngine; tools: Tools; statusbar: StatusbarPreferences; extensions: ProjectExtensions;
   contexts: ContextManager; taskModels: TaskModels; status: Pick<SessionStatus, 'status' | 'sessionUsageRecords' | 'options'>;
@@ -75,6 +76,7 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
     return {
       session,
       pageOwner,
+      workbench: () => workbenchPage(deps, pageOwner, current()),
       get permissions() {return {
         mode: permissions.mode,
         description: permissionModes[permissions.mode].description,
