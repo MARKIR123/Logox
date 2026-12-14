@@ -481,3 +481,47 @@ test('a denied child and a failed load do not count as program faults', async t 
   await run('return use("example")');
   assert.deepEqual((await history.list()).map(r => [r.returned, r.threw, r.blocked]), [[0, 0, 1]]);
 });
+
+test('Automa pins survive continue, gate nested programs and accept the reviewed version after undo', async t => {
+  const cwd = await workspace(t);
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
+  const dir = join(cwd, '.logox', 'programs'), path = join(dir, 'leaf.js');
+  await mkdir(dir, {recursive: true});
+  const main = 'return use("leaf")', leaf = 'return 9';
+  await writeFile(join(dir, 'main.js'), main);
+  await writeFile(path, leaf);
+  const pins = [{name: 'main', revision: programDigest(main)}, {name: 'leaf', revision: programDigest(leaf)}];
+  const requests: ModelRequest[] = [];
+  tools.setAutomaEnvironment({workerDir: () => join(cwd, 'workers'), journalPath: () => join(cwd, 'jobs.jsonl'),
+    resolveModel: (_, __, route) => ({model: 'mock/' + route, route, provider: {async respond(request) {
+      requests.push(request);
+      return requests.length % 2
+        ? {message: {role: 'assistant', text: '', toolCalls: [{id: 'use-' + requests.length, name: 'Script', arguments: JSON.stringify(script('return use("main")'))}]}, stop: 'tools'}
+        : {message: {role: 'assistant', text: 'checked'}, stop: 'complete'};
+    }}})});
+  const dispatch = (job: object) => tools.execute({id: 'dispatch', name: 'Automa', arguments: JSON.stringify({jobs: [{brief: 'probe', scope: 'exact', ...job}]})}, actor());
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, false));
+  assert.match((await dispatch({pins})).text, /require Script and Read/);
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+  for (const invalid of [[], {}, null, [{name: 'main', revision: ''}], [{...pins[0], name: '../escape'}], [...pins, pins[0]]]) {
+    assert.equal((await dispatch({pins: invalid})).isError, true);
+  }
+  assert.equal(requests.length, 0);
+  const last = () => requests.at(-1)?.messages.at(-1)?.text ?? '';
+  const partial = await dispatch({pins: [pins[0]]});
+  assert.match(last(), /Program not pinned/);
+  const id = /<automa-result id="([^"]+)"/.exec(partial.text)?.[1];
+  assert.ok(id, partial.text);
+  assert.match((await dispatch({continue: id, pins})).text, /inherit program pins/);
+  await dispatch({continue: id});
+  assert.match(last(), /Program not pinned/);
+  await tools.snapshots.apply(path, Buffer.from(leaf), Buffer.from('throw Error("unreviewed")'), 'edit', actor().signal, 'techne', 'script');
+  await dispatch({pins});
+  assert.match(last(), /Program changed since dispatch/);
+  assert.doesNotMatch(last(), /unreviewed/);
+  assert.ok(!(await tools.programs.list()).some(item => item.name === 'leaf'));
+  assert.deepEqual(await tools.snapshots.undo(['edit'], 'script'), [path]);
+  await dispatch({pins});
+  assert.match(last(), /returned · 9/);
+  assert.equal((await tools.programs.list()).find(item => item.name === 'leaf')?.workers, 1);
+});

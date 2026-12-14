@@ -550,6 +550,12 @@ export class Tools {
       scratch: getActorScratchpadDir(this.cwd, sessionId, ownerId), system: workerSystem(rules, args.context),
       holder: pattern => this.patternHolder(ownerId, pattern, sessionId)});
     if (!plan.ok) return refuseAndRemember(plan.error);
+    if (plan.jobs.some(job => job.grant.pins)) {
+      const tools = this.registryFor(sessionId)?.getToolsForActor(ownerId);
+      if (!tools?.some(item => item.name === 'Script') || !tools.some(item => item.name === 'Read')) {
+        return refuse('Program pins require Script and Read for the dispatcher.');
+      }
+    }
     this.host.starting.add(key);
     const dispatchKey = this.host.nextDispatchKey(sessionId, ownerId);
     this.host.dispatches.set(dispatchKey, {sessionId, ownerId, files: plan.jobs.flatMap(job => job.denial ? [] : job.grant.writes)});

@@ -82,6 +82,9 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     const {id} = request, call = resolveCall(request), {name} = call;
     const args = JSON.parse(call.arguments);
     const kind = scriptKind(name);
+    const key = request.program && name === 'Read' ? /^\.logox\/programs\/(.+)\.js$/.exec(args?.file_path)?.[1] : undefined;
+    const pins = context.via?.grant.pins;
+    const pin = key && pins?.find(item => item.name === key);
     const allowed = !!kind || (name === 'mcp' && !context.via);
     const remoteRead = name === 'mcp' && (args?.action === 'servers' || args?.action === 'list' || args?.action === 'call' && mcpReadOnly?.(args.server, args.tool, context));
     const mutating = allowed && kind !== 'read' && !remoteRead;
@@ -123,7 +126,11 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
       release = await (mutating ? mutations : observations).acquire(signal);
       signal.throwIfAborted();
       start();
-      if (!allowed) result = {text: 'Tool is not callable from Script: ' + name, isError: true, disposition: 'denied'};
+      if (request.program && (!key || key.length > 160 || !programName.test(key))) {
+        result = {text: 'Invalid project program name.', isError: true, disposition: 'denied'};
+      } else if (request.program && pins && !pin) {
+        result = {text: 'Program not pinned for this job. Allowed: ' + pins.map(item => item.name).join(', '), isError: true, disposition: 'denied'};
+      } else if (!allowed) result = {text: 'Tool is not callable from Script: ' + name, isError: true, disposition: 'denied'};
       else if (kind === 'shell' && (args?.run_in_background || args?.wake !== undefined)) {
         result = {text: 'Background commands are not available in Script.', isError: true, disposition: 'denied'};
       } else {
@@ -132,6 +139,15 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     } catch (error) {
       result = {text: signal.aborted ? 'Tool cancelled.' : String(error), isError: true, disposition: 'error'};
     } finally {release?.();}
+    // Check the exact authorized page before sending any source to the VM.
+    // A Script caches that page for its lifetime. Every nested load crosses here too.
+    const data = result.scriptData;
+    if (key && !failureDisposition(result) && data && 'lines' in data && Array.isArray(data.lines) && !('nextOffset' in data && data.nextOffset)) {
+      const revision = programDigest(data.lines.join('\n'));
+      if (pin && pin.revision !== revision) {
+        result = {text: 'Program changed since dispatch: ' + key + '. Ask the dispatcher to review the new revision.', isError: true, disposition: 'denied'};
+      } else loaded.set(id, {name: key, revision});
+    }
     workspaceWrite ||= !!result.workspaceWrite;
     for (const file of result.changedFiles ?? []) changed.add(file);
     const fileWritten = result.fileWritten || result.workspaceWrite;
@@ -146,12 +162,6 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
       elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition,
       ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});
     if (!ended && !signal.aborted) {
-      // Fingerprint only complete, authorized Read pages, before the guest receives them.
-      const data = result.scriptData;
-      if (request.program && name === 'Read' && !disposition && data && 'lines' in data && Array.isArray(data.lines) && !('nextOffset' in data && data.nextOffset)) {
-        const key = /^\.logox\/programs\/(.+)\.js$/.exec(args.file_path)?.[1];
-        if (key && key.length <= 160 && programName.test(key)) loaded.set(id, {name: key, revision: programDigest(data.lines.join('\n'))});
-      }
       const payload = {text: saved!.text, file: saved!.file, data: result.scriptData, fileWritten, changedFiles: result.changedFiles,
         images: images?.map(({mimeType, path}) => ({mimeType, path}))};
       worker.postMessage({id, reply: JSON.stringify({id, result: payload, disposition, revision: loaded.get(id)?.revision})});

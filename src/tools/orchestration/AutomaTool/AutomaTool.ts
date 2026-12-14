@@ -31,6 +31,7 @@ import {editSchema} from '../../EditTool/EditTool.js';
 import {EDIT_DESCRIPTION} from '../../EditTool/prompt.js';
 import {shellSchema} from '../../ShellTool/ShellTool.js';
 import {SHELL_DESCRIPTION} from '../../ShellTool/prompt.js';
+import {programName} from '../../../store/program-usage.js';
 import {grantTools, titleFrom, type JobGrant, type PlannedJob} from './grant.js';
 import {AUTOMA_RETAINED_INPUT_LIMIT, type IdleWorker, type WorkerShelf} from './workers.js';
 import {Semaphore} from '../../../kernel/semaphore.js';
@@ -56,6 +57,8 @@ const automaJobSchema = z.strictObject({
   scope: z.enum(AUTOMA_SCOPES),
   acceptance: z.array(z.string().min(1).max(300)).min(1).max(8).optional().describe('Checks that define done'),
   writes: z.array(z.string().min(1)).min(1).max(64).optional().describe('Workspace paths or globs the job may edit'),
+  pins: z.array(z.strictObject({name: z.string().max(160).regex(programName), revision: z.string().regex(/^[a-f0-9]{64}$/)}))
+    .min(1).max(16).optional().describe('Restrict use() to these files and their use.revision digests. Include dependencies. Continues inherit pins.'),
   keep: z.boolean().optional().describe('No longer needed and ignored: every finished worker can be continued'),
   continue: z.string().min(1).optional().describe('Finished worker id from this task'),
   vision: z.boolean().optional().describe('True when the job needs to inspect images'),
@@ -380,6 +383,7 @@ function jobMessage(planned: PlannedJob, scratch: string, resumed: boolean, prio
   // The results of the jobs this one follows (summary, evidence, not verified, changed, ran): their reports, never their transcripts.
   const followed = prior.length ? ['', PRIOR_RESULTS_HEADING, ...prior.map(block => block.split('\n').filter(line => !line.startsWith('Trust:')).join('\n'))] : [];
   return [job.brief, ...followed, '', 'Scope: ' + SCOPE_GLOSS[job.scope ?? 'bounded'],
+    ...(grant.pins ? ['Script use() limited to pinned files: ' + grant.pins.map(pin => pin.name).join(', ') + '. Revisions checked automatically.'] : []),
     ...(job.acceptance?.length ? ['', 'Acceptance:', ...job.acceptance.map(check => '- ' + check)] : []),
     ...(resumed ? [] : ['', 'Grant:',
       '- read: anything your dispatcher can read',
@@ -614,7 +618,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
       const resolved: ResolvedAutomaModel = forkBase ? {provider: forkBase.provider, model: forkBase.model, vision: forkBase.vision}
         : options.resolveModel(idle ? idle.preferred : planned.model, idle ? idle.vision : planned.job.vision, requested, undefined, binding);
       // A worker continued after its definition changed still continues; it and its dispatcher are told once (the fingerprint is renewed below).
-      fingerprint = definitionFingerprint({...(options.promptHash !== undefined ? {prompt: [options.promptHash]} : {}), grant: [JSON.stringify([grant.writes, grant.exclusive, grant.tools ?? null])], model: resolved.model});
+      fingerprint = definitionFingerprint({...(options.promptHash !== undefined ? {prompt: [options.promptHash]} : {}), grant: [JSON.stringify([grant.writes, grant.exclusive, grant.tools ?? null, grant.pins ?? null])], model: resolved.model});
       const changes = idle && fingerprint ? definitionChanges(idle.fingerprint, fingerprint) : [];
       change = definitionChangeNote(id, changes);
 

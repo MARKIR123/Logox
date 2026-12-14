@@ -122,10 +122,12 @@ test('a proven program runs on the read model while the Director investigates an
       const transcript = text(request);
       if (transcript.includes('<automa-result')) {finished = true; return reply('New direction and verified measurement.');}
       switch (++directorTurns) {
-        case 1: return calls('Script', program(3));
+        case 1: return calls('Script', {description: 'Test and identify measure', code: 'log(await use.revision("measure")); return use("measure",{value:3})'});
         case 2:
           assert.match(transcript, /returned · 6/);
-          return calls('Automa', {mode: 'background', jobs: [{brief: 'Use program measure with value 21. Report exceptions.', scope: 'exact', route: 'read'}]});
+          const revision = transcript.match(/[a-f0-9]{64}/)?.[0];
+          assert.ok(revision);
+          return calls('Automa', {mode: 'background', jobs: [{pins: [{name: 'measure', revision}], brief: 'Use program measure with value 21. Report exceptions.', scope: 'exact', route: 'read'}]});
         case 3: return calls('Read', {file_path: 'independent.txt'});
         default:
           assert.match(transcript, /new direction/);
@@ -146,7 +148,11 @@ test('a proven program runs on the read model while the Director investigates an
       await waitForSnapshot(app.store, state => state.activities.some(a => a.ownerId === 'logox' && a.status === 'completed'));
       assert.equal(finished, true);
       assert.equal(workerRequests.length, 2);
+      assert.match(workerRequests[0]!, /pinned files: measure/);
       assert.match(workerRequests[1]!, /returned · 42/);
+      const history = await app.tools.programs.list();
+      assert.deepEqual(history.map(run => [run.name, run.returned, run.workers]), [['measure', 2, 1]]);
+      assert.ok(!workerRequests[0]!.includes(history[0]!.revision));
       assert.doesNotMatch(workerRequests[1]!, /new direction|return input.value/);
       const job = projectDelegations({snapshot: app.store.getSnapshot(), sessionId: 'handoff'}).find(node => node.kind === 'automa')!;
       assert.deepEqual([job.model, job.route, job.background, job.delivered, job.result?.summary], ['alpha/my-worker', 'read', true, true, 'Measured 42']);

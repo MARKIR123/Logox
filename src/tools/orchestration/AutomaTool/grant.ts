@@ -11,6 +11,8 @@ import {nameProblem, nameTaken, nameTwice, refKey} from './names.js';
  * write the dispatcher's own scratchpad): the workspace paths it may edit. It only narrows; the permission engine still judges every call.
  */
 export interface JobGrant {
+  /** If supplied, every use() in this worker must load a listed revision. */
+  readonly pins?: readonly {readonly name: string; readonly revision: string}[];
   /** Workspace-relative paths or globs the job may edit. */
   readonly writes: readonly string[];
   /** Command prefixes that run one at a time across jobs (shared build artifacts). */
@@ -72,6 +74,7 @@ export interface AutomaJobArgs {
   readonly acceptance?: readonly string[] | undefined;
   /** Workspace paths or globs this job may edit; absent means read-only. */
   readonly writes?: readonly string[] | undefined;
+  readonly pins?: JobGrant['pins'];
   /** Accepted for compatibility and ignored: every finished worker can be continued. */
   readonly keep?: boolean | undefined;
   /** Id of a finished worker of this dispatcher's current task to continue; a closed or unknown id refuses the call. */
@@ -213,7 +216,9 @@ export function planDispatch(input: {
     if (job.route && (job.fork || resume && input.retained.find(item => item.id === resume)?.fork)) {
       return refuse('A fork uses the dispatcher model. Omit route or dispatch a fresh worker without fork.');
     }
+    if (job.pins && new Set(job.pins.map(pin => pin.name)).size !== job.pins.length) return refuse('Duplicate program pin. Specify one revision per name.');
     if (resume) {
+      if (job.pins) return refuse('Continuations inherit program pins. Omit pins or start a new worker.');
       const instance = input.retained.find(item => item.id === resume)!;
       if (!job.route && instance.route) job.route = instance.route;
       if (job.writes) notes.push(`Worker "${resume}" keeps the writes it was created with; \`writes\` on "${job.title}" was ignored.`);
@@ -232,7 +237,7 @@ export function planDispatch(input: {
       if (!writes.includes(found.pattern)) writes.push(found.pattern);
     }
     const {writes: _given, keep: _keep, fork, ...rest} = job;
-    const grant: JobGrant = {writes, exclusive: profile.exclusive ?? []};
+    const grant: JobGrant = {writes, exclusive: profile.exclusive ?? [], ...(job.pins ? {pins: job.pins} : {})};
     planned.push({job: {...rest, ...(fork ? {fork: true} : {}), ...(writes.length ? {writes} : {})}, grant, system, ...(fork ? {fork: true} : {model: style.model ?? profile.model}), ...coordinate(heldBy(writes))});
   }
   const sequence = resolveAfter(planned.map((item, index) => ({id: input.ids?.[index] ?? '#' + (index + 1), title: item.job.title, name: item.job.name, after: item.job.after})),
