@@ -8,7 +8,7 @@ import {summarizeRun} from './tool-groups.js';
 /** Files the receipt names before it counts the rest. */
 const NAMED_FILES = 2;
 const STATUS: Partial<Record<Activity['status'], {text: string; tone: 'muted' | 'error'}>> = {
-  completed: {text: 'Done', tone: 'muted'}, failed: {text: 'Failed', tone: 'error'}, cancelled: {text: 'Stopped', tone: 'muted'},
+  failed: {text: 'Failed', tone: 'error'}, cancelled: {text: 'Stopped', tone: 'muted'},
 };
 
 /** The report's first sentence as plain text (inline code and emphasis marks dropped), for the one-row conclusion. */

@@ -199,10 +199,10 @@ test('an open ended card carries its result in the header; none at the bottom', 
   f.call('Read', {file_path: 'a.ts'});
   f.end('completed');
   const open = texts(f.view('logox', {ta: true}));
-  assert.ok(/^⊞ Techne · Pelican ▾\s+Done · 1 tool use · 12s$/.test(open.find(text => text.startsWith('⊞ Techne'))!), open.join('\n'));
+  assert.ok(/^⊞ Techne · Pelican ▾\s+1 tool use · 12s$/.test(open.find(text => text.startsWith('⊞ Techne'))!), open.join('\n'));
   assert.ok(!open.some(text => text.includes('⎿ Done')));
   const folded = texts(f.view('logox'));
-  assert.ok(folded.some(text => text.includes('⎿ Done · 1 tool use · 12s')) && /Completed(?! ▸)/.test(folded.join('\n')));
+  assert.ok(folded.some(text => text.includes('⎿ Done · 1 tool use · 12s')) && !/Completed/.test(folded.join('\n')));
 });
 
 test('an open failed card: `Failed` in the header, the reason corner closes the card where its rail ends, still expandable', () => {

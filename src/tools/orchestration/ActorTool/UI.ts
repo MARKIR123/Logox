@@ -60,7 +60,7 @@ export function renderActivity(context: ActorActivityContext): void {
   const color = builder.surfaceColor;
   const roleColor = ownerColor(activity.ownerId, roles);
   appendActorCard(builder, {id: activity.activityId, owner: activity.ownerId, roles,
-    task: context.title, ...(context.tag ? {tag: context.tag} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart, thinking: context.live.thinking}} : {}), status: context.status, active: context.active, open: context.open,
+    task: context.title, ...(context.tag ? {tag: context.tag} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart, thinking: context.live.thinking}} : {}), status: activity.status === 'completed' ? '' : context.status, active: context.active, open: context.open,
     ...(isUnfinished(activity.status) ? {stop: context.stop} : {}),
     renderBody(inlineFrame, _color, _action, outer) {
       renderDetails(context, inlineFrame, color, roleColor, outer);
@@ -82,11 +82,11 @@ export function renderActivity(context: ActorActivityContext): void {
       }
     },
     ...openResult()});
-  /** An open ended card shows its result in the header (`Done · 97 tool uses · 16m56s`, `Failed` in the error colour); a failed reason closes the card under its body, still expandable. */
+  /** An open ended card shows its result in the header (`97 tool uses · 16m56s`, `Failed` in the error colour); a failed reason closes the card under its body, still expandable. */
   function openResult(): Pick<Parameters<typeof appendActorCard>[1], 'result'> {
     const parts = resultParts(context);
     if (!parts) return {};
-    if (activity.status !== 'failed') return {result: {text: parts.join(' · ')}};
+    if (activity.status !== 'failed') return {result: {text: (activity.status === 'completed' ? parts.slice(1) : parts).join(' · ')}};
     const id = resultId(activity.activityId);
     return {result: {text: 'Failed', error: true, corner: headFrame => pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)},
       expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor, railEnd: quietRail(roleColor)})}};

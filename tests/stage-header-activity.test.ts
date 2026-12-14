@@ -183,7 +183,7 @@ test('actor card subtitle: layer 1 from events, the reply\'s own ⏵ line on top
   store.message('s', 'kalon', 'assistant', 'Plain reply.', {activityId: 'k'});
   assert.ok(!/Tracing/.test(card()));
   steps.close('completed'); store.activities.update('s', 'k', {status: 'completed'});
-  assert.match(card(), /Kalon · Rig the pedals\s+Completed/, 'an ended card shows its main title only');
+  assert.match(card(), /Kalon · Rig the pedals\s*$/, 'an ended card shows its main title only');
   assert.ok(!/Tracing|Thinking|Shell/.test(card()));
 });
 

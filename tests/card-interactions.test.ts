@@ -53,7 +53,7 @@ test('a card answers over its content: folded, the header up to its fold mark; o
   for (const row of [head, body]) {
     assert.ok(row.segments!.some(segment => segment.bg), 'open rows carry the tint');
     assert.equal(actionAt(row, row.gutterCols + 70)?.foldId, id, 'blank tint closes it');
-    assert.equal(hoveredCardAt(row, row.gutterCols + 70), id, 'and lights the card it closes');
+    assert.equal(hoveredCardAt(row, row.gutterCols + 70), null, 'blank tint never lights the header');
   }
   assert.equal(actionAt(head, head.gutterCols)?.foldId, id, 'header text toggles it');
   assert.equal(hoveredCardAt(head, head.gutterCols), id, 'the open header lights where it clicks');

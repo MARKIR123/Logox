@@ -197,7 +197,7 @@ test('in the Director window a released report is a receipt: it stands apart lik
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null), text = plain(rows);
   const head = text.findIndex(line => line.startsWith(`${cast.kalon!.name} · Report · Static art`));
   assert.ok(head > 0 && text[head - 1] === '', 'a blank row before the report');
-  assert.match(text[head]!, /^Kalon · Report · Static art\s+Done$/u, 'the task title, its end state docked right');
+  assert.match(text[head]!, /^Kalon · Report · Static art$/u, 'successful reports need no state label');
   assert.equal(text[head + 1]!.trim(), '⎿ The art is on disk.', 'folded: one corner row with its first sentence');
   assert.ok(!rows[head - 1]!.railColor && rows[head - 1]!.tone === 'spacer', 'the blank row between speaker blocks is plain (no rail)');
   assert.equal(text.some(line => line.includes('art line')), false);

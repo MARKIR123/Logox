@@ -37,14 +37,14 @@ function team(options: {finish?: 'completed' | 'failed' | 'cancelled' | undefine
 }
 
 // ---------------------------------------------------------------- 1. result row of an actor card
-test('actor card: a completed activity ends with `⎿ Done · N tool uses · elapsed`, folded and open; running shows none', () => {
+test('actor card: a completed activity ends with `⎿ Done · N tool uses · elapsed` folded and only the counts open; running shows none', () => {
   const f = team();
   f.call('techne', 'Read', {file_path: 'a.ts'}); f.call('techne', 'Shell', {command: 'ls'});
   assert.deepEqual(corner(f.view('logox')), [], 'a running card has no result row');
   f.end('ta', 'completed');
   const opened = texts(f.view('logox', {ta: true}));
   assert.deepEqual(corner(f.view('logox', {ta: true})), [], 'an open card has no corner at the bottom');
-  assert.ok(opened.some(text => / ▾\s+Done · 2 tool uses · 12s$/.test(text)), 'its result is in the header');
+  assert.ok(opened.some(text => / ▾\s+2 tool uses · 12s$/.test(text)), 'its result is in the header');
   for (const open of [false]) {
     const rows = f.view('logox', {ta: open});
     assert.deepEqual(corner(rows), ['⎿ Done · 2 tool uses · 12s'], open ? 'open' : 'folded');

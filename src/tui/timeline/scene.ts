@@ -93,7 +93,7 @@ export interface SceneRow extends Row {
   readonly suffixSegments?: readonly SceneSegment[];
   readonly segments?: readonly SceneSegment[];
   readonly action?: SceneAction;
-  readonly hits?: readonly {readonly startCol: number; readonly endCol: number; readonly action: SceneAction}[];
+  readonly hits?: readonly {readonly startCol: number; readonly endCol: number; readonly action: SceneAction; readonly clickOnly?: boolean}[];
   readonly animation?: {readonly step?: Step; readonly thinking?: boolean;
     /** A folded actor card's live activity (segment key `:live`) shimmers like the card's own running row. */ readonly live?: boolean; readonly highlighted?: boolean; readonly actorBg?: string; readonly actorColor?: string; readonly active?: boolean; readonly open?: boolean; readonly frames?: readonly string[] | undefined; readonly clockStart?: number | undefined};
   readonly controls?: readonly {readonly startCol: number; readonly endCol: number; readonly action: SceneAction; readonly disabled?: boolean}[];
@@ -949,13 +949,13 @@ export function actionAt(row: SceneRow | undefined, x: number): SceneAction | un
 
 /**
  * The blank tint of an open card's row between `from` and `to`: the cells before and after `content` (a row's `contentSpan`, or a header's span up to its
- * fold mark; a blank row is all tint). A click there closes the card; body text itself stays inert so reading never folds it. `hoveredCardAt` lights the card from the same hits, so what lights is what clicks.
+ * fold mark; a blank row is all tint). A click there closes the card; body text itself stays inert so reading never folds it. These hits never light the header.
  */
-export function tintHits(text: {startCol: number; endCol: number}, from: number, to: number, action: SceneAction): {startCol: number; endCol: number; action: SceneAction}[] {
-  const hits: {startCol: number; endCol: number; action: SceneAction}[] = [];
-  if (text.startCol > from) hits.push({startCol: from, endCol: Math.min(text.startCol, to), action});
+export function tintHits(text: {startCol: number; endCol: number}, from: number, to: number, action: SceneAction): NonNullable<SceneRow['hits']> {
+  const hits: NonNullable<SceneRow['hits']>[number][] = [];
+  if (text.startCol > from) hits.push({startCol: from, endCol: Math.min(text.startCol, to), action, clickOnly: true});
   const after = Math.max(text.endCol, from);
-  if (to > after) hits.push({startCol: after, endCol: to, action});
+  if (to > after) hits.push({startCol: after, endCol: to, action, clickOnly: true});
   return hits;
 }
 
@@ -973,9 +973,8 @@ export function contentSpan(row: Pick<SceneRow, 'gutterCols' | 'text'>, cols?: n
 
 export function hoveredCardAt(row: SceneRow | undefined, x: number): string | null {
   if (row?.hover && x >= row.hover.startCol && x < row.hover.endCol) return row.hover.foldId;
-  // The blank tint of an open card (`tintHits`) lights the card it closes.
   const hit = row?.controls?.some(item => x >= item.startCol && x < item.endCol) ? undefined : row?.hits?.find(item => x >= item.startCol && x < item.endCol);
-  return hit && FOLD_KINDS.has(hit.action.kind) && hit.action.foldId ? hit.action.foldId : null;
+  return hit && !hit.clickOnly && FOLD_KINDS.has(hit.action.kind) && hit.action.foldId ? hit.action.foldId : null;
 }
 
 /**
@@ -1029,7 +1028,7 @@ export function appendActorCard(
     renderBody(frame: FrameWrap, actorColor: string, bodyAction: SceneAction, outer: FrameWrap): void;
     /** The last row(s) of the card, folded or open (the `⎿ Done · …` result row of a folded ended actor card, the anamnesis corners). `headFrame` is the header's frame: the corner hangs from the header, outside the inline timeline's rail. */
     renderFooter?(headFrame: FrameWrap): void;
-    /** An ended card's result. Folded, `renderFooter` draws the `⎿` corner under the header; open, `text` (`Done · 97 tool uses · 16m56s`) replaces the status word in the header's right side
+    /** An ended card's result. Folded, `renderFooter` draws the `⎿` corner under the header; open, `text` (`97 tool uses · 16m56s`) replaces the status word in the header's right side
      *  (error colour when `error`), and `corner` (a failed reason) closes the card under its body: the `⎿` corner is always where the rail ends. */
     result?: {readonly text: string; readonly error?: boolean; corner?(headFrame: FrameWrap): void};
   },
