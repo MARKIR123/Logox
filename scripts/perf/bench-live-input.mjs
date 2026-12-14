@@ -1,8 +1,9 @@
-// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --quick].
+// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --stress --quick].
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {monitorEventLoopDelay, performance} from 'node:perf_hooks';
+import {constants, monitorEventLoopDelay, performance, PerformanceObserver} from 'node:perf_hooks';
+import {Writable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createElement} from 'react';
 import {createApplication} from '../../dist/src/application.js';
@@ -13,34 +14,87 @@ import {ApplicationStage} from '../../dist/src/tui/application.js';
 import {renderTerminal} from '../../dist/src/tui/terminal/terminal.js';
 import {buildStageRows} from '../../dist/src/tui/timeline/stage.js';
 import {TerminalScreen} from '../../dist/tests/terminal-screen.js';
-import {createIsolatedEnv, MockInput, MockOutput, populateTimelineStore, summarize} from './utils.mjs';
+import {createIsolatedEnv, MockInput, percentile, populateTimelineStore, summarize} from './utils.mjs';
 
 const quick = process.argv.includes('--quick');
-const keys = 'abcdefghijklmnopqrstuvwxyz0123456789abcd'.slice(0, quick ? 10 : 40);
+const stress = process.argv.includes('--stress');
+const keyInterval = stress ? 110 : 55;
+const keys = 'abcdefghijklmnopqrstuvwxyz0123456789abcd'.repeat(3).slice(0, quick ? 10 : stress ? 100 : 40);
 const prefix = 'z7q-';
 const columns = 140, rows = 44;
-const pieces = ['stream ', '文字', ' output ', 'item ', 'delta ', 'line\n'];
+const pieces = stress
+  ? ['流式输出期间', '长行自动换行', ' code ', 'abcdefghijklmno'.repeat(3), '中英混排', '👩‍💻', ' 连续追加']
+  : ['stream ', '文字', ' output ', 'item ', 'delta ', 'line\n'];
 const round = n => +n.toFixed(2);
 const waitUntil = async due => {
   const ms = due - performance.now();
   if (ms > 0) await delay(ms);
 };
 
+function distribution(values, unit = 'ms') {
+  return {...summarize(values, unit), p99: round(percentile([...values].sort((a, b) => a - b), 0.99))};
+}
+
+// Keep Writable's FIFO and drain semantics. Measure at the write callback,
+// including time spent behind earlier writes. Empty flush markers are not frames.
+class TimedOutput extends Writable {
+  isTTY = true;
+  columns = columns;
+  rows = rows;
+  frames = [];
+  constructor(kibPerSec) {
+    super({highWaterMark: 16 * 1024});
+    this.kibPerSec = kibPerSec;
+  }
+  _write(chunk, _encoding, done) {
+    if (!this.kibPerSec || !chunk.length) return done();
+    setTimeout(done, Math.ceil(1000 * chunk.length / (this.kibPerSec * 1024)));
+  }
+  write(chunk, encoding, callback) {
+    if (typeof encoding === 'function') {callback = encoding; encoding = undefined;}
+    if (!chunk.length) return super.write(chunk, encoding, callback);
+    const frame = {sent: performance.now(), chunk: chunk.toString(), bytes: Buffer.byteLength(chunk), queued: this.writableLength};
+    this.frames.push(frame);
+    const accepted = super.write(chunk, encoding, error => {
+      frame.at = performance.now();
+      callback?.(error);
+    });
+    frame.blocked = !accepted;
+    return accepted;
+  }
+}
+
+function outputStats(frames, start, end) {
+  const writes = frames.filter(f => f.sent >= start && f.sent <= end);
+  const paints = writes.filter(f => f.chunk.includes('\x1b[?2026h'));
+  assert.ok(paints.length > 1, 'No synchronized terminal frames');
+  return {
+    bytes: writes.reduce((sum, f) => sum + f.bytes, 0),
+    backpressure: writes.filter(f => f.blocked).length,
+    queuedBytes: distribution(writes.map(f => f.queued), 'bytes'),
+    frameBytes: distribution(paints.map(f => f.bytes), 'bytes'),
+    frameGap: distribution(paints.slice(1).map((f, i) => f.at - paints[i].at)),
+    writeMs: distribution(paints.map(f => f.at - f.sent)),
+  };
+}
+
 // Replay outside the measured interval. A letter in a streaming reply is not a key echo.
 // Multiple keystrokes can be presented in one frame. Charge each to its first visible frame.
 function echoes(frames, presses) {
   const screen = new TerminalScreen();
   screen.resize(columns, rows);
-  const latency = [], total = [];
+  const latency = [], total = [], generated = [];
   let draft = '';
-  for (const [at, chunk] of frames) {
+  for (const {at, sent, chunk} of frames) {
+    assert.ok(Number.isFinite(at), 'Output did not finish before replay');
     screen.write(chunk);
     screen.text = '';
     if (at < presses[0].at) continue;
     draft = screen.lines.slice(-8).find(line => line.includes(prefix)) ?? '';
     while (latency.length < presses.length && draft.includes(prefix + keys.slice(0, latency.length + 1))) {
       const press = presses[latency.length];
-      assert.ok(at >= press.at);
+      assert.ok(sent >= press.at, 'Echo predates input');
+      generated.push(sent - press.at);
       latency.push(at - press.at);
       total.push(at - press.due);
     }
@@ -48,14 +102,16 @@ function echoes(frames, presses) {
   screen.destroy();
   assert.ok(draft.includes(prefix + keys), 'Incomplete final composer draft: ' + draft);
   assert.equal(latency.length, presses.length);
-  return {echo: summarize(latency), scheduledEcho: summarize(total)};
+  return {toWrite: distribution(generated), echo: distribution(latency), scheduledEcho: distribution(total)};
 }
 
-async function run(history, streams) {
+async function run(history, streams, kibPerSec) {
   const iso = await createIsolatedEnv('logox-live-input-');
-  const input = new MockInput(), output = new MockOutput(columns, rows);
+  const input = new MockInput(), output = new TimedOutput(kibPerSec);
   const loop = monitorEventLoopDelay({resolution: 1});
-  const frames = [], presses = [];
+  const presses = [], gc = [];
+  const observe = entries => {for (const e of entries) gc.push({start: e.startTime, ms: e.duration, major: e.detail.kind === constants.NODE_PERFORMANCE_GC_MAJOR});};
+  const observer = new PerformanceObserver(list => observe(list.getEntries()));
   const oldLog = process.env.LOGOX_PERF_FILE;
   const log = join(iso.root, 'perf.jsonl');
   process.env.LOGOX_PERF_FILE = log;
@@ -75,7 +131,6 @@ async function run(history, streams) {
         ...(i ? {parentActivityId: 'live-logox', rootActivityId: 'live-logox', batchId: 'live-batch', inputKind: 'director'} : {inputKind: 'human'})});
       return {id: store.message(sessionId, ownerId, 'assistant', 'Live: ', {activityId}), text: 'Live: '};
     });
-    output.onWrite = chunk => frames.push([performance.now(), chunk]);
     instance = renderTerminal(createElement(ApplicationStage, {application: app}), {
       stdout: output, stderr: output, stdin: input, interactive: true, alternateScreen: true,
       incrementalRendering: true, maxFps: 60, patchConsole: false, exitOnCtrlC: false,
@@ -88,12 +143,13 @@ async function run(history, streams) {
     const heap = process.memoryUsage().heapUsed;
     perf.configure(true);
     loop.enable();
+    observer.observe({entryTypes: ['gc']});
     const start = performance.now();
-    const duration = keys.length * 55 + 250, chunks = Math.floor(duration * 0.15);
+    const duration = keys.length * keyInterval + 250, chunks = Math.floor(duration * 0.15);
     await Promise.all([
       (async () => {
         for (let i = 0; i < keys.length; i++) {
-          const due = start + 100 + i * 55;
+          const due = start + 100 + i * keyInterval;
           await waitUntil(due);
           presses.push({due, at: performance.now()});
           input.write(keys[i]);
@@ -102,7 +158,7 @@ async function run(history, streams) {
       ...live.map(async (stream, index) => {
         for (let n = 0; n < chunks; n++) {
           await waitUntil(start + n * 1000 / 150 + index);
-          const piece = pieces[(n + index) % pieces.length];
+          const piece = stress && n % 20 === 19 ? '\n' : pieces[(n + index) % pieces.length];
           stream.text += piece;
           store.appendMessage(stream.id, piece);
         }
@@ -110,11 +166,17 @@ async function run(history, streams) {
     ]);
     store.flush();
     await instance.waitUntilRenderFlush();
+    const end = performance.now();
     loop.disable();
+    observe(observer.takeRecords());
+    observer.disconnect();
     perf.configure(false);
     await delay(100);
     await instance.waitUntilRenderFlush();
-    output.onWrite = null;
+    const frames = output.frames;
+    output.frames = [];
+    const writes = outputStats(frames, start, end);
+    const pauses = gc.filter(e => e.start >= start && e.start < end);
     for (const stream of live) assert.equal(store.getSnapshot().messages.find(m => m.id === stream.id)?.text, stream.text);
     const samples = echoes(frames, presses);
     frames.length = 0;
@@ -124,9 +186,12 @@ async function run(history, streams) {
     assert.ok(summaries.length, 'No timeline measurements recorded');
     const count = summaries.reduce((n, s) => n + s.count, 0);
     const sumMs = round(summaries.reduce((n, s) => n + s.sumMs, 0));
-    return {history, streams, loaded, chunks, ...samples, loopP99: round(loop.percentile(99) / 1e6),
+    return {history, streams, loaded, chunks, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
+      gc: {...distribution(pauses.map(e => e.ms)), major: pauses.filter(e => e.major).length},
+      loopP99: round(loop.percentile(99) / 1e6), loopMax: round(loop.max / 1e6),
       stage: {count, sumMs, meanMs: round(sumMs / count)}, heapDeltaMiB};
   } finally {
+    observer.disconnect();
     loop.disable();
     perf.configure(false);
     if (oldLog === undefined) delete process.env.LOGOX_PERF_FILE;
@@ -141,9 +206,8 @@ async function run(history, streams) {
   }
 }
 
-for (const history of [80, 5000]) {
-  for (const streams of [1, 4]) {
-    console.error('Live input: ' + history + ' rows, ' + streams + ' streams');
-    console.log(JSON.stringify(await run(history, streams)));
-  }
+const scenarios = stress ? [[5000, 4, 0], [5000, 4, 256]] : [[80, 1, 0], [80, 4, 0], [5000, 1, 0], [5000, 4, 0]];
+for (const [history, streams, kibPerSec] of scenarios) {
+  console.error('Live input: ' + history + ' rows, ' + streams + ' streams, ' + (kibPerSec ? kibPerSec + ' KiB/s' : 'immediate writes'));
+  console.log(JSON.stringify(await run(history, streams, kibPerSec)));
 }
