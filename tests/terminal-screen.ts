@@ -7,12 +7,13 @@ export class TerminalScreen extends Writable {
   columns = 80;
   rows = 24;
   text = '';
-  private cells: string[][] = [];
+  private cells: Array<Array<{text: string; fg: string | undefined}>> = [];
+  private fg: string | undefined;
   private backgrounds: (string | undefined)[][] = [];
   private bg: string | undefined;
   private x = 0;
   private y = 0;
-  private saved: {x: number; y: number; bg?: string} = {x: 0, y: 0};
+  private saved: {x: number; y: number; bg?: string; fg?: string} = {x: 0, y: 0};
   private top = 0;
   private marginBottom: number | undefined;
   private get bottom(): number {return this.marginBottom ?? this.rows - 1;}
@@ -20,7 +21,8 @@ export class TerminalScreen extends Writable {
     this.columns = columns; this.rows = rows; this.cells = []; this.backgrounds = []; this.x = 0; this.y = 0; this.marginBottom = undefined;
     this.emit('resize');
   }
-  get lines(): readonly string[] {return Array.from({length: this.rows}, (_, index) => (this.cells[index] ?? []).join('').trimEnd());}
+  get lines(): readonly string[] {return Array.from({length: this.rows}, (_, index) => (this.cells[index] ?? []).map(cell => cell.text).join('').trimEnd());}
+  get foregroundColors(): readonly (readonly (string | undefined)[])[] {return this.cells.map(row => row.map(cell => cell.fg));}
   get backgroundColors(): readonly (readonly (string | undefined)[])[] {return this.backgrounds;}
   get cursorPosition(): {readonly x: number; readonly y: number} {return {x: this.x, y: this.y};}
   private scroll(count: number): void {
@@ -35,8 +37,8 @@ export class TerminalScreen extends Writable {
     const tokens = /\x1b\][^\x07]*(?:\x07)|\x1b\[([\d;?]*)([ -/]*)([@-~])|\x1b([78])|[^\x1b]+/g;
     for (const token of value.matchAll(tokens)) {
       if (token[0].startsWith('\x1b]')) continue;
-      if (token[4] === '7') {this.saved = {x: this.x, y: this.y, ...(this.bg ? {bg: this.bg} : {})}; continue;}
-      if (token[4] === '8') {this.x = this.saved.x; this.y = this.saved.y; this.bg = this.saved.bg; continue;}
+      if (token[4] === '7') {this.saved = {x: this.x, y: this.y, ...(this.bg ? {bg: this.bg} : {}), ...(this.fg ? {fg: this.fg} : {})}; continue;}
+      if (token[4] === '8') {this.x = this.saved.x; this.y = this.saved.y; this.bg = this.saved.bg; this.fg = this.saved.fg; continue;}
       if (token[3]) {
         const args = token[1]!.split(';').map(Number), n = args[0] || 1;
         switch (token[3]) {
@@ -54,8 +56,13 @@ export class TerminalScreen extends Writable {
           case 'm':
             for (let i = 0; i < args.length; i++) {
               if (args[i] === 0 || args[i] === 49) this.bg = undefined;
-              else if (args[i] === 48 && args[i + 1] === 2) {this.bg = '#' + args.slice(i + 2, i + 5).map(value => value.toString(16).padStart(2, '0')).join(''); i += 4;}
-              else if ((args[i] === 38 || args[i] === 48) && args[i + 1] === 2) i += 4;
+              if (args[i] === 0 || args[i] === 39) this.fg = undefined;
+              if ((args[i] === 38 || args[i] === 48) && args[i + 1] === 2) {
+                const color = '#' + args.slice(i + 2, i + 5).map(value => value.toString(16).padStart(2, '0')).join('');
+                if (args[i] === 38) this.fg = color;
+                else this.bg = color;
+                i += 4;
+              }
             }
             break;
           case 'S': this.scroll(n); break;
@@ -73,10 +80,10 @@ export class TerminalScreen extends Writable {
         const width = stringWidth(segment);
         const row = this.cells[this.y] ??= [];
         const backgrounds = this.backgrounds[this.y] ??= [];
-        while (row.length < this.x) row.push(' ');
-        row[this.x] = segment;
+        while (row.length < this.x) row.push({text: ' ', fg: undefined});
+        row[this.x] = {text: segment, fg: this.fg};
         backgrounds[this.x] = this.bg;
-        for (let i = 1; i < width; i++) {row[this.x + i] = ''; backgrounds[this.x + i] = this.bg;}
+        for (let i = 1; i < width; i++) {row[this.x + i] = {text: '', fg: this.fg}; backgrounds[this.x + i] = this.bg;}
         this.x += width;
       }
     }

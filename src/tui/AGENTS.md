@@ -181,5 +181,6 @@ For a purely local read, add the exact aliases in `src/runtime/session-query.ts:
 ## 6. Verification & Gaps
 - Fast run: `node --test dist/tests/tui*.test.js dist/tests/command-*.test.js dist/tests/statusbar-*.test.js dist/tests/settings-interaction.test.js dist/tests/theme-*.test.js dist/tests/color-literals.test.js dist/tests/fullscreen-*.test.js dist/tests/question-*.test.js dist/tests/login-*.test.js dist/tests/stage-*.test.js dist/tests/actor-pills*.test.js`
 - Run Ink tests with `NODE_ENV=development`.
-- After building, `npm run perf:live` measures concurrent streaming and keyboard echo through the terminal compositor. Use `npm run perf:live -- --quick` for a smoke run.
+- After building, `npm run perf:live` measures concurrent streaming and keyboard echo through the terminal compositor. Add `-- --quick` for a smoke run or `-- --stress` to compare immediate writes with a simulated 256 KiB/s sink. Compare write submission and completion separately.
+- Streaming can shift a mostly unchanged viewport up and repair edited lines. A terminal scroll moves full rows, including sidebar and scroller cells. Compare those columns with the shifted source only at stable geometry, repaint exposed cells and preserve the composer cursor. See `tests/terminal-stream-scroll.test.ts`. Compare checkpointed rows, spacer positions and scroll anchors with fresh builds in `tests/tui-stream-differential.test.ts`.
 - Not covered offline: real-terminal rendering (true color, CJK width, Nerd Font glyphs, mouse SGR, resize); live provider and OAuth flows.

@@ -552,19 +552,33 @@ export class TerminalPlane {
     const paneSpan = scroller ? Math.max(frame.width, scroller.x + scroller.width) : frame.width;
     const previous = this.previous;
     const sameBase = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width);
-    let shifted = [...this.previousLines], scrolled = 0;
+    let shifted = this.previousLines, scrolled = 0, reuseColumns = false;
     const delta = previous ? frame.start - previous.start : 0;
     if (sameBase && delta && Math.abs(delta) < frame.height) {
       const count = frame.height - Math.abs(delta);
-      let matches = 0;
+      // A growing last line often wraps before its old text is complete. Scroll
+      // the unchanged body and let the normal row diff repair the edited lines.
+      // SU moves full physical rows. Only reuse the columns at stable geometry
+      // without graphics, overlays or a shorter scroller sharing those rows.
+      const streamScroll = frame.streaming === true && delta > 0 && !frame.perch && !previous!.perch &&
+        !frame.band && !previous!.band && !this.shown.length && !this.overlayShown &&
+        !scroller?.hovered && !this.previousScrollerOverlay &&
+        (!scroller || (this.displayedScrollerHeight === frame.height && (scroller.height ?? frame.height) === frame.height));
+      let matches = 0, aligned = 0, stationary = 0;
       // Floating controls (the jump chip, the sticky message) stay where they are while the content moves: they never count against a scroll, and are repainted afterwards where they differ.
       const floating = (rows: readonly Row[], index: number) => Boolean((rows[index] as SceneRow | undefined)?.glow);
       for (let i = 0; i < count; i++) {
         const now = i + Math.max(0, -delta), then = i + Math.max(0, delta);
-        if (floating(frame.rows, now) || floating(previous!.rows, then) || lines[now] === shifted[then]) matches++;
+        const equal = lines[now] === shifted[then];
+        if (equal || floating(frame.rows, now) || floating(previous!.rows, then)) matches++;
+        if (streamScroll && equal) aligned++;
       }
-      if (matches === count) {
+      if (streamScroll && matches < count) {
+        for (let i = 0; i < frame.height; i++) if (lines[i] === shifted[i]) stationary++;
+      }
+      if (matches === count || (streamScroll && aligned > count / 2 && aligned > stationary + 1)) {
         scrolled = delta;
+        reuseColumns = streamScroll;
         shifted = delta > 0 ? [...shifted.slice(delta), ...Array<string>(delta).fill('')] : [...Array<string>(-delta).fill(''), ...shifted.slice(0, delta)];
       }
     }
@@ -731,9 +745,12 @@ export class TerminalPlane {
       const historyDirty = i < lines.length && (!(same && lines[i] === shifted[i]) || forced.has(i));
       if (historyDirty) repainted.add(i);
       const rowHasScroller = scroller !== undefined && i < scrollerHeight;
-      // The scroll moves the side and scroller columns with the rows, so every line in them is painted again after one; otherwise only changed lines (or damaged Sixel/overlay rows) are.
-      const scrollerDirty = rowHasScroller && (scrolled !== 0 || !same || forced.has(i) || scrollerLines[i] !== this.previousScroller[i]);
-      const sideDirty = side !== undefined && (scrolled !== 0 || !same || sideLines[i] !== this.previousSide[i]);
+      // Compare with the row SU actually moved here. Newly exposed rows
+      // have no source and must be painted even when the sidebar is static.
+      const source = i + scrolled;
+      const repaintColumns = !same || (scrolled !== 0 && (!reuseColumns || source >= frame.height));
+      const scrollerDirty = rowHasScroller && (repaintColumns || forced.has(i) || scrollerLines[i] !== this.previousScroller[source]);
+      const sideDirty = side !== undefined && (repaintColumns || sideLines[i] !== this.previousSide[source]);
       // Paint the canvas fill explicitly. On rows where the scroller draws, pad up to `scroller.x`; on rows below `scrollerHeight` (e.g., theater perch rows), pad across full `paneSpan` so moving Sixel sprites in columns `scroller.x..paneSpan-1` are completely erased.
       if (historyDirty) {
         if (side || scroller || fillBg) {
