@@ -12,7 +12,7 @@ import type {ActorCatalog} from '../actors/catalog.js';
 import type {DynamicEnsemble} from '../actors/ensemble.js';
 import type {ActorServices} from '../actors/services.js';
 import {createCommandTabsFor, queryPage} from '../application-commands.js';
-import {workbenchTitle} from '../commands/workbench.js';
+import {workbenchFrame} from '../commands/workbench.js';
 import {localCommand} from '../runtime/session-query.js';
 import type {SubmitDelivery} from '../runtime/delivery.js';
 import {submitDeliverySchema} from '../runtime/delivery.js';
@@ -150,7 +150,8 @@ export function createSubmit(deps: SubmitDeps) {
         // Claim a surface synchronously. A late result cannot reopen it or replace a newer command.
         state.pageOwner = source;
         state.activeCommandPage = '';
-        surfaces.openPage(workbenchTitle(source), [{id: 'overview', title: 'Overview', lines: ['Loading project files…']}], 'overview');
+        const frame = workbenchFrame(source);
+        surfaces.openPage(frame.title, frame.tabs, frame.initialTab);
         const loading = surfaces.getSnapshot();
         try {
           const ready = await page;

@@ -301,8 +301,8 @@ const hiddenCases: [string, Record<string, unknown>, string][] = [
 ];
 for (const [name, args, label] of hiddenCases) {
   test(`${name}: nothing on success; one quiet row (red mark, muted title, red reason) on failure`, () => {
-    const ok = toolFixture(name, args, 'fine').rows();
-    assert.ok(!ok.some(row => row.messageId.startsWith('c1') || rowText(row).includes(label)), name + ' draws nothing: ' + joined(ok));
+    const success = toolFixture(name, args, 'fine'), ok = success.rows();
+    assert.ok(!ok.some(row => row.messageId.startsWith(success.id) || rowText(row).includes(label)), name + ' draws nothing: ' + joined(ok));
     const bad = toolFixture(name, args, 'Unknown actor kalon', 'failed');
     const rows = bad.rows({[bad.id]: false});
     const hits = rows.filter(row => rowText(row).includes(label));

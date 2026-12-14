@@ -8,6 +8,7 @@ import {act, type ReactElement} from 'react';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
+import {workbenchFrame} from '../src/commands/workbench.js';
 import {commandCatalog} from '../src/commands.js';
 import {commandSuggestions} from '../src/tui/commands/completion.js';
 import {emptyCommandContext} from '../src/commands.js';
@@ -164,5 +165,29 @@ test('/usage tab bar and rows take the mouse: click switches Session and Plan, w
     await send(0, sessionX + 1, barY, 'press'); await send(0, sessionX + 1, barY, 'release');
     await send(0, 5, 5, 'wheel_down'); await send(0, 5, 5, 'wheel_down');
     assert.doesNotMatch(output.lines.join('\n'), /Session total/, 'the wheel scrolls the long Session tab');
+  } finally {await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();}
+});
+
+test('workbench keeps keyboard focus when a slow scan resolves after the first frame', async () => {
+  const input = new Input(), output = new TerminalScreen(); output.columns = 80; output.rows = 16;
+  const page = (frame: ReturnType<typeof workbenchFrame>) =>
+    <TabbedPage {...frame} width={80} height={16} y={0} onClose={() => {}}/>;
+  let instance!: ReturnType<typeof render>;
+  await act(async () => {instance = render(page(workbenchFrame('techne')), {stdin: input, stdout: output, stderr: output,
+    interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
+  const flush = async () => {await act(async () => {await instance.waitUntilRenderFlush();});};
+  try {
+    await flush();
+    assert.match(output.lines.join('\n'), /Loading project files/);
+    await act(async () => {input.write('\x1b[C'); await delay(5);});
+    await flush();
+    await act(async () => {instance.rerender(page(workbenchFrame('techne', {overview: ['Environment'], programs: ['design/render'],
+      knowledge: ['Shared memory'], tools: ['MCP']})));});
+    await flush();
+    assert.match(output.lines.join('\n'), /design\/render/);
+    assert.doesNotMatch(output.lines.join('\n'), /Loading project files|Environment/);
+    await act(async () => {input.write('\x1b[C'); await delay(5);});
+    await flush();
+    assert.match(output.lines.join('\n'), /Shared memory/);
   } finally {await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();}
 });

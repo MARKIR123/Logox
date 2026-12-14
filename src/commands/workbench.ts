@@ -3,6 +3,7 @@ import type {MemoryRecord} from '../anamnesis/memory.js';
 import {mcpRegistrations} from '../extensions/runtime.js';
 import {getActorScratchpadDir} from '../kernel/scratchpad.js';
 import {listPrograms} from '../resources/programs.js';
+import type {TabLine} from '../runtime/command-surface.js';
 import type {StageStatus} from '../runtime/stage-status.js';
 import type {ToolRegistry} from '../tools/registry.js';
 import type {CommandContextDeps} from './command-context.js';
@@ -16,7 +17,15 @@ export interface WorkbenchSources {
   memoryIndex(): readonly Pick<MemoryRecord, 'scope' | 'type' | 'name'>[];
 }
 
-export const workbenchTitle = (owner: string) => 'Workbench · ' + owner;
+const sections = [
+  ['overview', 'Overview'], ['programs', 'Programs'], ['knowledge', 'Knowledge'], ['tools', 'Tools'],
+] as const;
+
+/** Keep tab identity and keyboard focus stable even if a directory scan spans frames. */
+export function workbenchFrame(owner: string, content?: Record<typeof sections[number][0], readonly TabLine[]>): QueryPage {
+  return {title: 'Workbench · ' + owner, initialTab: sections[0][0],
+    tabs: sections.map(([id, title]) => ({id, title, ...tabContent(content?.[id] ?? ['Loading project files…'])}))};
+}
 
 /** One explicit snapshot for a terminal or an embedded client. No prompt construction,
  * MCP discovery, transcript traversal or synchronous file reads on the render path. */
@@ -80,10 +89,5 @@ export async function workbenchPage(deps: CommandContextDeps, owner: string, sta
     ...available.map(item => row.field(item.definition.name, item.metadata.category)),
     row.muted('Open /ensemble for parameters and role details.'),
   ];
-  return {title: workbenchTitle(owner), initialTab: 'overview', tabs: [
-    {id: 'overview', title: 'Overview', ...tabContent(header)},
-    {id: 'programs', title: 'Programs', ...tabContent(programs)},
-    {id: 'knowledge', title: 'Knowledge', ...tabContent(knowledge)},
-    {id: 'tools', title: 'Tools', ...tabContent(capabilities)},
-  ]};
+  return workbenchFrame(owner, {overview: header, programs, knowledge, tools: capabilities});
 }

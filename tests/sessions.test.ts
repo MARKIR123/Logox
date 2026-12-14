@@ -134,9 +134,9 @@ test('回退跨角色轮次和文件；未来原文保留但不进入恢复后�
     await seed(j, 'first', 'future', '未来轮', 30);
     await writeFile(file, 'original');
     const signal = new AbortController().signal;
-    await snapshots.apply(file, Buffer.from('original'), Buffer.from('v1'), 'cut', signal);
-    await snapshots.apply(file, Buffer.from('v1'), Buffer.from('v2'), 'cut', signal);
-    await snapshots.apply(created, null, Buffer.from('created'), 'future', signal);
+    await snapshots.apply(file, Buffer.from('original'), Buffer.from('v1'), 'cut', signal, 'techne', 'first');
+    await snapshots.apply(file, Buffer.from('v1'), Buffer.from('v2'), 'cut', signal, 'techne', 'first');
+    await snapshots.apply(created, null, Buffer.from('created'), 'future', signal, 'logox', 'first');
     const rawBefore = await readFile(j.path('first', 'logox'), 'utf8');
     await f.app.submit('/resume first');
     await f.app.submit('/rewind'); await choose(f.app, id => id === 'cut');
@@ -162,7 +162,7 @@ test('回退保留用户漂移，失败不推进分支；未完成操作重启�
     const file = join(f.cwd, 'file.txt'), signal = new AbortController().signal;
     await seed(f.app.journal, 'first', 'target', '目标', 10);
     await writeFile(file, 'before');
-    await f.app.tools.snapshots.apply(file, Buffer.from('before'), Buffer.from('after'), 'target', signal);
+    await f.app.tools.snapshots.apply(file, Buffer.from('before'), Buffer.from('after'), 'target', signal, 'logox', 'first');
     await writeFile(file, 'user-edit');
     await f.app.submit('/rewind'); await choose(f.app);
     assert.equal(await readFile(file, 'utf8'), 'user-edit');
@@ -247,7 +247,7 @@ test('应用多文件部分失败不提交历史；原目标重试成功后才�
     const snapshots = new FailingSnapshots(join(projectDataDir(f.cwd, f.cwd), 'snapshots'));
     for (const name of ['a.txt', 'b.txt']) {
       const path = join(f.cwd, name); await writeFile(path, 'before');
-      await snapshots.apply(path, Buffer.from('before'), Buffer.from('after'), 'target', new AbortController().signal);
+      await snapshots.apply(path, Buffer.from('before'), Buffer.from('after'), 'target', new AbortController().signal, 'logox', 'first');
     }
     f.app.tools.snapshots.restore = snapshots.restore.bind(snapshots);
     await f.app.submit('/rewind'); await choose(f.app);
@@ -266,7 +266,7 @@ test('/undo 仅筛选当前会话文件，不冒充对话回退', async () => {
   try {
     const path = join(f.cwd, 'one.txt'); await writeFile(path, 'before');
     await seed(f.app.journal, 'first', 'old', '旧轮', 1);
-    await f.app.tools.snapshots.apply(path, Buffer.from('before'), Buffer.from('after'), 'old', new AbortController().signal);
+    await f.app.tools.snapshots.apply(path, Buffer.from('before'), Buffer.from('after'), 'old', new AbortController().signal, 'logox', 'first');
     await f.app.submit('/new'); await f.app.submit('/undo'); assert.equal(await readFile(path, 'utf8'), 'after');
     await f.app.submit('/resume first'); await f.app.submit('/undo'); assert.equal(await readFile(path, 'utf8'), 'before');
     assert.equal((await f.app.journal.load('first', 'logox')).length, 2);

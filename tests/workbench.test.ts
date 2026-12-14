@@ -96,6 +96,10 @@ test('a program edit can be undone through the session and never reverts a later
 test('the rewind exception is limited to named programs of the current project and session', async t => {
   const {cwd} = await project(t);
   const snapshots = new Snapshots(join(cwd, 'snapshots'), cwd);
+  const unscoped = join(cwd, 'no-session.txt');
+  await snapshots.apply(unscoped, null, Buffer.from('unscoped'), 'same-id', new AbortController().signal);
+  assert.deepEqual(await snapshots.undo(['same-id'], 'a'), []);
+  assert.equal(await readFile(unscoped, 'utf8'), 'unscoped');
   for (const file of ['.logox/config.toml', '.logox/programs/oops.json', '.logox/programs/Bad.js', 'other/.logox/programs/file.js']) {
     const path = join(cwd, file);
     await snapshots.apply(path, null, Buffer.from('new'), file, new AbortController().signal, 'logox', 'a');

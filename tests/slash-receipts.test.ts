@@ -269,7 +269,7 @@ test('undo with real snapshot changes opens a result panel without changing mode
   const activity = f.app.store.getSnapshot().activities.at(-1)!;
   const path = join(f.cwd, 'receipt-file.txt');
   await writeFile(path, 'before');
-  await f.app.tools.snapshots.apply(path, Buffer.from('before'), Buffer.from('after'), activity.activityId, new AbortController().signal);
+  await f.app.tools.snapshots.apply(path, Buffer.from('before'), Buffer.from('after'), activity.activityId, new AbortController().signal, activity.ownerId, f.app.sessionId);
   const rawBefore = await f.app.journal.loadRaw(f.app.sessionId, 'logox');
   await f.app.submit('/undo');
   assert.equal(await readFile(path, 'utf8'), 'before');
