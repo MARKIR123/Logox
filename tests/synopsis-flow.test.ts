@@ -91,6 +91,15 @@ test('a companion report delivered to the Director carries the answer without th
     const only = await journal.finishRecord('s', 'techne', 'task2', 'completed');
     assert.equal(only.delivery?.text, ANSWER);
     assert.equal(only.memory!.title, 'Wheel alignment');
+
+    const leaked = '  </parameter>\n</invoke>';
+    const last = {...identity, activityId: 'task3'};
+    await journal.append({...last, role: 'user', inputKind: 'director', text: 'Inspect the result.'});
+    await journal.append({...last, role: 'assistant', text: leaked, message: {role: 'assistant', text: leaked}});
+    const bare = await journal.finishRecord('s', 'techne', 'task3', 'completed');
+    assert.equal(bare.delivery?.text, 'No report text was provided.');
+    assert.doesNotMatch(bare.summary.report, /<\/invoke>/);
+    assert.equal((await journal.load('s', 'techne')).at(-1)?.text, leaked);
   } finally {await rm(root, {recursive: true, force: true});}
 });
 

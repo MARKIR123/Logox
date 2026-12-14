@@ -6,7 +6,7 @@
  */
 import {RUNTIME_RECORD_LABELS} from '../prompts/runtime/director.js';
 import type {Delivery} from './delivery.js';
-import {parseInformEnvelope} from './envelope.js';
+import {parseInformEnvelope, reportText} from './envelope.js';
 
 /** One delivery inside a mailbox row. */
 export interface MailboxEntry {
@@ -40,7 +40,7 @@ export function reportBody(delivery: Pick<Delivery, 'text' | 'source'>): string 
   const marker = '\nReport:\n', at = delivery.text.indexOf(marker);
   const body = at >= 0 ? delivery.text.slice(at + marker.length) : delivery.text;
   const record = body.indexOf('\n\n' + RUNTIME_RECORD_LABELS.header(delivery.source));
-  return (record >= 0 ? body.slice(0, record) : body).trim();
+  return reportText((record >= 0 ? body.slice(0, record) : body).trim());
 }
 /** The task title of a stored report: the field the runtime wrote, else the `Title:` line of an older record. */
 export function reportTitle(delivery: Pick<Delivery, 'text' | 'title'>): string {

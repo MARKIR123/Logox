@@ -1,5 +1,5 @@
 import {isFinished, isQueuedOrPaused, isWorking} from '../runtime/activity-status.js';
-import {formatPeerEnvelope, formatReportEnvelope, peerEnvelopeSummary} from '../runtime/envelope.js';
+import {formatPeerEnvelope, formatReportEnvelope, peerEnvelopeSummary, reportText} from '../runtime/envelope.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {JobGrant} from '../tools/orchestration/AutomaTool/grant.js';
 import type {ParentTurn} from '../tools/orchestration/AutomaTool/fork.js';
@@ -598,7 +598,7 @@ export class EnsembleRuntime<Id extends string> {
       const messages: ModelMessage[] = entries.map(storedMessage);
       const summary = summarizeRound(messages.filter(message => message.role !== 'assistant' || !message.memoryOnly && !message.textToolCall), status);
       const text = messages.findLast(message => message.role === 'assistant' && !message.contextExcluded && !message.memoryOnly && !message.textToolCall && stripNarration(message.text).trim())?.text;
-      if (forDelivery && !isDirector(ownerId) && origin.inputKind === 'director' && text) delivery = {title: summary.title, text: stripNarration(parseSynopsis(text).answer)};
+      if (forDelivery && !isDirector(ownerId) && origin.inputKind === 'director' && text) delivery = {title: summary.title, text: reportText(stripNarration(parseSynopsis(text).answer))};
       return summary;
     };
     /** The round this activity continues (Director) or joins (absorbed aside); decided once, when its input is recorded. */

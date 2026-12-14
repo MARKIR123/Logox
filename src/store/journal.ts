@@ -1,5 +1,6 @@
 import {isDirector} from '../runtime/director-id.js';
 import {appendFile, mkdir, readFile, stat} from 'node:fs/promises';
+import {reportText} from '../runtime/envelope.js';
 import {stripNarration} from '../runtime/narration.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
@@ -442,14 +443,17 @@ export class Journal implements HistoryStore {
     const roundId = !reply && joined && entries.some(entry => entry.role === 'user' && entry.activityId === joined) ? joined : activityId;
     const start = roundId === activityId ? own : entries.findIndex(entry => entry.activityId === roundId && entry.role === 'user');
     const messages: ModelMessage[] = entries.slice(start, end).map(storedMessage);
-    const legacy = summarizeRound(messages, status);
     // The delivered text: the last assistant reply with something to say, without a synopsis ending it; a reply that is only a synopsis delivers nothing itself.
     const replies = messages.filter(message => message.role === 'assistant' && !message.contextExcluded && !message.memoryOnly && !message.textToolCall);
     const answerOf = (message: ModelMessage) => parseSynopsis(message.text).answer;
     const closing = replies.findLast(message => stripNarration(message.text).trim());
     const delivering = closing && stripNarration(answerOf(closing)).trim() ? closing
       : replies.findLast(message => message !== closing && stripNarration(answerOf(message)).trim());
-    const final = stripLeadingActionLines(delivering ? answerOf(delivering) : '');
+    const answer = stripLeadingActionLines(delivering ? answerOf(delivering) : '');
+    const dispatch = !isDirector(ownerId) && entries[start]?.inputKind === 'director';
+    const final = dispatch ? reportText(answer) : answer;
+    const legacy = summarizeRound(final === answer ? messages : messages.map(message =>
+      message === delivering ? {...message, text: final} : message), status);
     // The round's memory is the last synopsis written in it: ending the closing reply, or the closing follow-up's (`memoryOnly`) when that reply had none.
     const written = messages.findLast(message => message.role === 'assistant' && !message.contextExcluded && !message.textToolCall && synopsisRoundMemory(message.text));
     const accepted = status === 'completed' && !reply && written ? synopsisRoundMemory(written.text, legacy.title) : undefined;
@@ -469,7 +473,7 @@ export class Journal implements HistoryStore {
     const prior = existing.find(record => record.activityId === roundId);
     const ordinal = prior?.ordinal ?? Math.max(earlier.size, ...existing.map(record => record.ordinal ?? 0)) + 1;
     const sourceLines = this.sourceLines(sessionId, ownerId, start, end);
-    const delivery = !isDirector(ownerId) && entries[start]?.inputKind === 'director' && final.trim()
+    const delivery = dispatch && final.trim()
       ? {title: summary.title, text: final} : undefined;
     const record: RoundRecord = {activityId: roundId, start, end, sourceHash: digest(entries.slice(start, end)), status, summary,
       ordinal, memory, sourceLines, ...(delivery ? {delivery} : {})};

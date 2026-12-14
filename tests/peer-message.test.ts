@@ -65,6 +65,14 @@ test('envelope readers share one grammar: the team feed reads a broadcast headin
   assert.equal(isEchoedEnvelope(broadcast), false);
 });
 
+test('report receipts drop orphan tool tags and retain the answer and literal examples', () => {
+  const report = (body: string) => parsePeerEnvelope('[Report from kalon · Art]\n' + body).body;
+  assert.equal(report('  </parameter>\n</invoke>'), 'No report text was provided.');
+  assert.equal(report('Art delivered.\n</parameter>\n</invoke>'), 'Art delivered.');
+  assert.equal(report('```xml\n</invoke>\n```'), '```xml\n</invoke>\n```');
+  assert.equal(parsePeerEnvelope('[Message from kalon]\n</invoke>').body, '</invoke>');
+});
+
 test('parsePeerEnvelope reads the envelope lines and leaves the text', () => {
   assert.deepEqual(parsePeerEnvelope('[Message from techne · Shell ready]\nindex.html is on disk.'),
     {from: 'techne', summary: 'Shell ready', broadcast: false, ask: false, interrupt: false, report: false, body: 'index.html is on disk.'});

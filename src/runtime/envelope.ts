@@ -20,6 +20,22 @@ export function formatQuestionEnvelope(from: string, body: string): string {
   return QUESTION_START + '. Answer with SendMessage type "reply" to ' + from + ' once you can, and before you finish.]\n' + body;
 }
 
+/** Tool recovery can leave orphan XML in the final answer. Keep examples in code fences and the raw ledger intact. */
+export function reportText(text: string): string {
+  if (!/<\/?(?:parameter|invoke|function_calls|tool_call)\b/i.test(text)) return text;
+  let fence = '';
+  const cleaned = text.split(/\r?\n/).filter(line => {
+    const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence)) fence = '';
+      return true;
+    }
+    return fence || !/^\s*(?:<\/?(?:parameter|invoke|function_calls|tool_call)(?:\s+name=["'][^"']+["'])?\s*>\s*)+$/i.test(line);
+  }).join('\n');
+  return cleaned.trimEnd() || 'No report text was provided.';
+}
+
 /** [Report from <sender>[ · <task title>]] followed by LF and the verbatim report. */
 export function formatReportEnvelope(input: {from: string; title: string; body: string}): string {
   const title = headingField(input.title);
@@ -129,10 +145,11 @@ export function parsePeerEnvelope(text: string): PeerEnvelope {
   rest = afterQuestion ?? rest;
   const report = header?.kind === 'report';
   const summary = header?.summary?.trim();
+  const body = rest.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
   return {
     ...(header?.from ? {from: header.from} : {}), ...(summary ? {summary} : {}),
     broadcast: header?.kind === 'broadcast', ask: afterQuestion !== undefined, interrupt: header?.kind === 'interrupt',
-    report, body: rest.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd(),
+    report, body: report ? reportText(body) : body,
   };
 }
 
