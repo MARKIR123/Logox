@@ -126,6 +126,50 @@ test('approval inside an actor card: clicking an option confirms it, clicking th
   } finally {await f.close();}
 });
 
+test('four live streams preserve the draft and explicit approval focus through settlement', {timeout: 10000}, async () => {
+  const ids: string[] = [];
+  const f = await mountStage(store => {
+    for (const ownerId of ['logox', 'techne', 'kalon', 'aletheia']) {
+      const activityId = 'live-' + ownerId;
+      store.activities.create({sessionId: 's', activityId, ownerId, kind: ownerId === 'logox' ? 'director' : 'actor',
+        title: 'Inspect ' + ownerId, status: 'running', stage: 'Replying', detail: ''});
+      ids.push(store.message('s', ownerId, 'assistant', ownerId, {activityId}));
+    }
+  }, {}, 44);
+  try {
+    const {store} = f;
+    await f.key('draft');
+    await act(async () => {
+      for (const id of ids) store.appendMessage(id, ' first');
+      store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'live-techne', ownerId: 'techne',
+        title: 'Allow edit?', tool: 'edit', arguments: {file_path: 'a.md'}, reason: 'Edit a file', mode: 'auto',
+        suggestion: {tool: 'edit', pattern: 'a.md', label: 'edits to a.md', sessionOnly: true}});
+    });
+    await f.flush();
+    assert.match(f.screen(), /wants to run · Edit/);
+    await f.key('y');
+    assert.equal(store.getSnapshot().interactions[0]?.status, 'pending');
+    assert.match(f.screen(), /❯ drafty/);
+    await f.key('\x10'); // Ctrl+P explicitly selects the pending permission.
+    await act(async () => {
+      for (const id of ids) store.appendMessage(id, ' second');
+      store.flush();
+    });
+    await f.key('s');
+    const answer = store.getSnapshot().interactions[0];
+    assert.ok(answer?.status === 'answered' && answer.response?.kind === 'permission' && answer.response.decision === 'allow_session');
+    await act(async () => {
+      for (const id of ids) store.appendMessage(id, ' last');
+      store.batch(() => {
+        for (const item of store.getSnapshot().activities) store.activities.update('s', item.activityId, {status: 'completed'});
+      });
+    });
+    await f.flush();
+    assert.match(f.screen(), /❯ drafty(?!s)/);
+    assert.ok(store.getSnapshot().messages.every(m => m.text === m.ownerId + ' first second last'));
+  } finally {await f.close();}
+});
+
 test('auto-focus, printable input returning to composer, Esc defer, and pill/notification click focusing', {timeout: 15000}, async () => {
   let ticket!: ReturnType<RuntimeStore['interactions']['open']>;
   const f = await mountStage(store => {

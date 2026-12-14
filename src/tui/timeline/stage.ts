@@ -109,6 +109,7 @@ interface StagePrefixCheckpoint {
   readonly notesPlaced: number;
   readonly prefixActivities: ReadonlyMap<string, ActorActivity>;
   readonly hoverIds: ReadonlySet<string>;
+  readonly foldIds: ReadonlySet<string>;
   readonly settledRounds: readonly ScrollerRound[];
 }
 const scrollerIndices = new WeakMap<readonly SceneRow[], ScrollerIndex>();
@@ -135,19 +136,43 @@ interface StageCacheEntry {
   readonly checkpoint?: StagePrefixCheckpoint;
 }
 
-function collectHoverIds(rows: readonly SceneRow[], into = new Set<string>()): Set<string> {
-  for (let i = 0; i < rows.length; i++) {
+// A checkpoint owns a complete prefix. An active frame only indexes its tail.
+// Never link checkpoints through previous frames.
+function indexRows(rows: readonly SceneRow[], start: number, prefix?: StagePrefixCheckpoint) {
+  const hoverIds = new Set(prefix?.hoverIds), foldIds = new Set(prefix?.foldIds);
+  for (let i = start; i < rows.length; i++) {
     const row = rows[i]!;
-    if (row.hover) into.add(row.hover.foldId);
-    if (row.action?.foldId) into.add(row.action.foldId);
-    if (row.tone !== 'spacer') into.add(row.messageId);
+    if (row.hover) hoverIds.add(row.hover.foldId);
+    if (row.action?.foldId) {
+      hoverIds.add(row.action.foldId);
+      foldIds.add(row.action.foldId);
+    }
+    if (row.tone !== 'spacer') hoverIds.add(row.messageId);
   }
-  return into;
+  return {hoverIds, foldIds};
 }
 
-function hoverUnchanged(prevHovered: string | null, nextHovered: string | null, hoverIds: ReadonlySet<string>): boolean {
+const foldIndices = new WeakMap<readonly SceneRow[], {prefix?: ReadonlySet<string>; tail: ReadonlySet<string>; ordered?: readonly string[]}>();
+/** The exact order of the rendered cards. Only navigation needs a flat list. */
+export function stageFoldIds(rows: readonly SceneRow[]): readonly string[] {
+  let index = foldIndices.get(rows);
+  if (!index) {
+    // Pending interactions bypass the stage cache. Index their rows on first navigation.
+    index = {tail: indexRows(rows, 0).foldIds};
+    foldIndices.set(rows, index);
+  }
+  if (!index.ordered) {
+    const ids = index.prefix ? [...index.prefix] : [];
+    for (const id of index.tail) if (!index.prefix?.has(id)) ids.push(id);
+    index.ordered = ids;
+  }
+  return index.ordered;
+}
+
+function hoverUnchanged(prevHovered: string | null, nextHovered: string | null, hoverIds: ReadonlySet<string>, prefix?: ReadonlySet<string>): boolean {
   if (prevHovered === nextHovered) return true;
-  return (prevHovered === null || !hoverIds.has(prevHovered)) && (nextHovered === null || !hoverIds.has(nextHovered));
+  const outside = (id: string | null) => id === null || (!hoverIds.has(id) && !prefix?.has(id));
+  return outside(prevHovered) && outside(nextHovered);
 }
 const stageCache = new Map<string, StageCacheEntry[]>();
 const MAX_STAGE_CACHE_KEYS = 8;
@@ -736,7 +761,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const entry = cachedEntries[i]!;
         if (!entry.hasLive && entry.snapshot === snapshot && entry.width === width && entry.rev === rev &&
             entry.thinkingDisplay === thinkingDisplay && entry.roles === roles &&
-            hoverUnchanged(entry.hovered, hovered, entry.hoverIds) &&
+            hoverUnchanged(entry.hovered, hovered, entry.hoverIds, entry.checkpoint?.hoverIds) &&
             entry.pendingCount === 0 && entry.controlsEmpty && shallowEqualBoolMap(entry.folds, folds)) {
           if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: entry.rows.length});
           return entry.rows;
@@ -1805,9 +1830,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         emittedFooters: [...emittedFooters].slice(0, latestBoundary.emittedFootersSize),
         notesPlaced: latestBoundary.notesPlaced,
         prefixActivities,
-        hoverIds: activeCheckpoint
-          ? collectHoverIds(cpRows.slice(activeCheckpoint.rows.length), new Set(activeCheckpoint.hoverIds))
-          : collectHoverIds(cpRows),
+        ...indexRows(cpRows, activeCheckpoint?.rows.length ?? 0, activeCheckpoint),
         settledRounds: cpRounds,
       };
     }
@@ -1822,9 +1845,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const existingIdx = entries.findIndex(item => item.width === width);
     if (existingIdx >= 0) entries.splice(existingIdx, 1);
     else if (entries.length >= MAX_STAGE_CACHE_ENTRIES) entries.shift();
-    const hoverIds = nextCheckpoint
-      ? collectHoverIds(result.slice(nextCheckpoint.rows.length), new Set(nextCheckpoint.hoverIds))
-      : collectHoverIds(result);
+    const {hoverIds, foldIds} = indexRows(result, nextCheckpoint?.rows.length ?? 0);
+    foldIndices.set(result, {tail: foldIds, ...(nextCheckpoint && {prefix: nextCheckpoint.foldIds})});
     entries.push({
       snapshot, projection, width, rev, thinkingDisplay, roles,
       folds: {...folds}, hovered, hasLive, pendingCount: pending.length,

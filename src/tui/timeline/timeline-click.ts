@@ -7,7 +7,7 @@ import type {ShellContext} from '../input/shell-context.js';
 import {runNoticeAction} from '../input/notice-actions.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import type {SceneAction, SceneRow} from './scene.js';
-import {stageFoldOpen} from './stage.js';
+import {stageFoldIds, stageFoldOpen} from './stage.js';
 import {imageState, retryImage} from '../terminal/image-source.js';
 import {osc52Clipboard} from '../terminal/clipboard.js';
 
@@ -20,14 +20,14 @@ export function activateImage(ctx: Pick<ShellContext, 'surfaces'>, path: string)
 }
 
 export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: SceneRow, event: SgrMouseEvent): void {
-  const {actorNameOf, choosePermission, commitAnswer, confirmScenePermission, confirmSceneStyle, demoScene, foldActivityId, foldIds,
+  const {actorNameOf, choosePermission, commitAnswer, confirmScenePermission, confirmSceneStyle, demoScene, foldActivityId,
       foldTimerRef, lastClickRef, pending, request, scene, setCardCursor, setEditingCustom, setFocus, setResponses, setScene,
       setSelectedActivityId, setSelectedRequestId, snapshot, stage, stopActor, switchView} = ctx;
   // The two floating controls: back to the latest output, or to the top of the user message pinned above the viewport.
   if (act.kind === 'jump_bottom') {ctx.setAnchor(null); return;}
   if (act.kind === 'jump_message' && act.value) {ctx.setAnchor({messageId: act.value, line: 0, screenOffset: 0}); return;}
   if (stage && act.foldId && act.kind !== 'stop_actor') {
-    const index = foldIds.indexOf(act.foldId);
+    const index = stageFoldIds(ctx.messageRows as readonly SceneRow[]).indexOf(act.foldId);
     if (index >= 0) setCardCursor(index);
     setSelectedActivityId(foldActivityId(act.foldId));
   }

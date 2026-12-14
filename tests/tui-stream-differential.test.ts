@@ -8,7 +8,7 @@ import {toolRunFoldId} from '../src/tui/timeline/fold-id.js';
 import {layoutMarkdown} from '../src/tui/timeline/markdown.js';
 import {decorateRow} from '../src/tui/timeline/row-presentation.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
-import {buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
+import {buildStageRows, stageFoldIds, stageScrollerIndex} from '../src/tui/timeline/stage.js';
 import {overlayView} from '../src/tui/timeline/timeline-overlay.js';
 
 const sessionId = 'four-streams';
@@ -26,6 +26,8 @@ function coldSnapshot(snapshot: RuntimeSnapshot, key: string): RuntimeSnapshot {
 }
 
 function frame(rows: readonly SceneRow[], width: number, hovered: string | null) {
+  const ordered = [...new Set(rows.flatMap(row => row.action?.foldId ? [row.action.foldId] : []))];
+  assert.deepEqual(stageFoldIds(rows), ordered);
   const encode = (row: SceneRow, i: number) =>
     encodeRow(decorateRow(row, now), i, null, width, row.hover?.foldId === hovered);
   const slice = (anchor: SceneRow | null) => {

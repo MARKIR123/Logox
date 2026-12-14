@@ -535,7 +535,6 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     scrollerVisibleMapRef.current.set(key, overflows);
     return {messageRows: built, scrollerReserve: prevReserve, contentWidth: firstWidth};
   }, [themeVersion, demoScene, stage, responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, paneWidth, timelineHeight, scrollerHeight, welcome, hoveredFoldId, roles, stageControls]);
-  const foldIds = useMemo(() => [...new Set(messageRows.flatMap(row => (row as SceneRow).action?.foldId ? [(row as SceneRow).action!.foldId!] : []))], [messageRows]);
   const foldActivityId = (id: string | undefined) => {
     if (!id) return '';
     const target = (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
@@ -775,7 +774,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   }});
   const shell: ShellContext = {
     store, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
-    activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldIds, foldActivityId, cardCursor,
+    activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldActivityId, cardCursor,
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
     interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, approvalExplicit, setApprovalExplicit, actorNameOf, confirmScenePermission,

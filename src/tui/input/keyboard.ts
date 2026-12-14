@@ -15,7 +15,7 @@ import {completionQuery} from '../commands/completion.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {osc52Clipboard, pasteClipboard} from '../terminal/clipboard.js';
 import type {SceneRow} from '../timeline/scene.js';
-import {stageFoldOpen} from '../timeline/stage.js';
+import {stageFoldIds, stageFoldOpen} from '../timeline/stage.js';
 import {imagePathAt} from '../timeline/image-thumb.js';
 import {activateImage} from '../timeline/timeline-click.js';
 import {draftSelection, emptyDraft, erase, graphemes, insert, move, moveToLineEdge, moveVertical, moveWord, navigateDraft, removeDraftSelection, selectedText} from './editor.js';
@@ -37,7 +37,7 @@ export function useKeyboard(ctx: ShellContext): void {
   useInput((input, key) => {
     const {query, focus, close, scroll, activeDraft, activities, activity, actorNameOf, cancelledInputs, cardCursor, changeResponse, choosePermission, clearSelection,
       closing, commitAnswer, complete, composerExpanded, confirmScenePermission, confirmSceneStyle, currentView, demoScene, detailMax,
-      draft, latestDrafts, edit, editableComposer, editingCustom, escArmedUntil, exitDeadline, flash, focusedStop, foldActivityId, foldIds, freeAnswer,
+      draft, latestDrafts, edit, editableComposer, editingCustom, escArmedUntil, exitDeadline, flash, focusedStop, foldActivityId, freeAnswer,
       historyFor, inlineRequest, inputColumns, inputLayout, interrupt, loginFolded, loginState, menuHeight, messageRows, moveSuggestion,
       notice, onCancel, pending, plane, questionPanel, request, response, roles, scene, selection, sendSceneInput, sessionId, setAnchor,
       setCardCursor, setCompletion, setDetailOffset, setDraft, setEditingCustom, setExpanded, setFocus, setFocusedStop, setNotice,
@@ -164,6 +164,7 @@ export function useKeyboard(ctx: ShellContext): void {
       return;
     }
     if (stage && key.ctrl && (input === 'n' || input === 'o')) {
+      const foldIds = stageFoldIds(messageRows as readonly SceneRow[]);
       if (input === 'n') {
         setComposerBlurred(true);
         const index = foldIds.length ? (cardCursor + 1) % foldIds.length : 0;
@@ -380,7 +381,9 @@ export function useKeyboard(ctx: ShellContext): void {
         return;
       }
       if (stage && key.ctrl) {
-        const selected = activities.find(item => item.activityId === foldActivityId(foldIds[cardCursor % Math.max(1, foldIds.length)]));
+        const foldIds = stageFoldIds(messageRows as readonly SceneRow[]);
+        const targetId = foldActivityId(foldIds[cardCursor % Math.max(1, foldIds.length)]);
+        const selected = activities.find(item => item.activityId === targetId);
         if (selected && Object.hasOwn(roles, selected.ownerId) && !isDirector(selected.ownerId)) switchView(selected.ownerId as ActorId);
         return;
       }

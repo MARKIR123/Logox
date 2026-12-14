@@ -64,7 +64,6 @@ export interface ShellContext {
   freeAnswer: unknown;
   scene: DemoSceneState;
   setScene: Setter<DemoSceneUi>;
-  foldIds: string[];
   foldActivityId(id: string | undefined): string;
   cardCursor: number;
   setCardCursor: Setter<number>;
