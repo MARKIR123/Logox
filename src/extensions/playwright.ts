@@ -38,6 +38,7 @@ export function scratchOutputArguments(args: Record<string, unknown>, scratchDir
 export const SCREENSHOT = 'browser_take_screenshot';
 export const RUN_CODE = 'browser_run_code_unsafe';
 export const CLIP_HINT = 'For a viewport region use browser_take_screenshot with clip: {x, y, width, height} in CSS pixels instead of target or fullPage. The result includes the image.';
+export const BATCH_HINT = 'Several states (viewports, animation times, themes) are one ' + RUN_CODE + ' call, never one call per state: its code (`async page => {...}`) loops them with page.setViewportSize, a seek, page.evaluate measurements and page.screenshot({path}) saved directly in your scratchpad; it returns the measurements and up to 12 of those images. After an edit, re-check with the same call in the same response.';
 
 const origin = {type: 'number', minimum: 0} as const;
 const size = {type: 'number', exclusiveMinimum: 0} as const;

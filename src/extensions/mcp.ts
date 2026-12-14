@@ -6,7 +6,7 @@ import type {ImageBlock, ToolCall, ToolDefinition} from '../runtime/messages.js'
 import type {ToolResult} from '../tools/tools.js';
 import type {McpServerConfig} from './config.js';
 import {McpClient} from './mcp-client.js';
-import {CLIP_HINT, RUN_CODE, SCREENSHOT, SVG_NAVIGATION_TEXT, clippedScreenshot, navigatesToSvg, scratchOutputArguments, screenshotSchema, withOutputDir} from './playwright.js';
+import {BATCH_HINT, CLIP_HINT, RUN_CODE, SCREENSHOT, SVG_NAVIGATION_TEXT, clippedScreenshot, navigatesToSvg, scratchOutputArguments, screenshotSchema, withOutputDir} from './playwright.js';
 import {attachPlaywrightImages, snapshotImages} from './playwright-images.js';
 import {Semaphore} from '../kernel/semaphore.js';
 import {beginWorkspaceAudit} from '../tools/ShellTool/workspace-diff.js';
@@ -83,7 +83,7 @@ export class Mcp {
   }
   definitions(): readonly ToolDefinition[] {
     return this.clients.size ? [{name: 'mcp', description: 'Call MCP tools. First list a server, then call a listed tool with arguments matching its full schema. Calls require permission. Browser interactions and screenshots use the local playwright server; returned images are delivered directly to your visual input. ' +
-      (this.clients.has('playwright') ? CLIP_HINT + ' ' : '') + 'Servers: ' +
+      (this.clients.has('playwright') ? CLIP_HINT + ' ' + BATCH_HINT + ' ' : '') + 'Servers: ' +
       Object.keys(this.servers).filter(name => this.clients.has(name)).join(', '), parameters: z.toJSONSchema(mcpParametersSchema)}] : [];
   }
   /** Scheduling hint only. Unknown tools stay serialized and no hint bypasses approval. */
