@@ -29,27 +29,31 @@ function fixture() {
   return {store, task, rows: (folds: Record<string, boolean> = {}) => buildStageRows(store.getSnapshot(), 's', 'logox', 120, folds, null)};
 }
 
-test('an error resume keeps both cards in place with separate briefs and reports', () => {
+test('a resume chain keeps one assignment and anchor, with the latest controls and the whole transcript', () => {
   const f = fixture();
   const first = f.task('a1', 'failed', {batchId: 'b1'});
   f.store.message('s', 'techne', 'assistant', 'First report.', {activityId: 'a1'});
   f.store.message('s', 'logox', 'assistant', 'It failed.');
-  const second = f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
-  const rows = f.rows({a2: true, [second + '-more']: true});
+  f.task('a2', 'failed', {batchId: 'b2', resumeTaskId: 'a1', taskTitle: undefined});
+  f.store.message('s', 'techne', 'assistant', 'Second attempt.', {activityId: 'a2'});
+  f.task('a3', 'running', {batchId: 'b3', resumeTaskId: 'a2', taskTitle: undefined, title: 'Techne · Builder'});
+  f.store.message('s', 'techne', 'assistant', 'Last attempt.', {activityId: 'a3'});
+  const rows = f.rows({a1: true, [first + '-more']: true});
   const headers = rows.filter(row => row.action?.kind === 'actor_summary');
-  assert.deepEqual(headers.map(row => row.action!.foldId), ['a1', 'a2']);
-  const between = rows.findIndex(row => row.text.includes('It failed.'));
-  assert.ok(rows.indexOf(headers[0]!) < between && between < rows.indexOf(headers[1]!));
-  assert.doesNotMatch(headers[0]!.text, /rework|resumed|attempt/);
-  assert.match(headers[1]!.text, /Fix parser · resumed after error/);
-  assert.equal(rows.filter(row => row.text.includes('resumed')).length, 1);
-  assert.ok(rows.some(row => row.text.includes('Brief a2')));
-  assert.ok(!rows.some(row => /First report|Brief a1/.test(row.text)));
-  const original = f.rows({a1: true, [first + '-more']: true}).map(row => row.text).join('\n');
-  assert.match(original, /Brief a1/);
-  assert.match(original, /First report/);
-  assert.match(original, /Failed · provider error/);
-  assert.doesNotMatch(original, /Brief a2/);
+  assert.deepEqual(headers.map(row => row.action!.foldId), ['a1']);
+  assert.equal(headers[0]!.action?.value, 'a3');
+  assert.match(headers[0]!.text, /Fix parser.*Running.*Stop/);
+  assert.ok(headers[0]!.controls?.some(hit => hit.action.kind === 'stop_actor' && hit.action.foldId === 'a3'));
+  const text = rows.map(row => row.text).join('\n');
+  assert.match(text, /Brief a1[\s\S]*First report[\s\S]*Second attempt[\s\S]*Last attempt[\s\S]*It failed/);
+  assert.doesNotMatch(text, /Brief a[23]|provider error|resumed|rework/);
+  const own = buildStageRows(f.store.getSnapshot(), 's', 'techne', 120, {}, null);
+  assert.doesNotMatch(own.map(row => row.text).join('\n'), /Brief a[23]|provider error/);
+  f.store.activities.update('s', 'a3', {status: 'completed'});
+  const receipt = f.store.message('s', 'logox', 'user', '[Report from techne · Fix parser]\nFixed.',
+    {inputKind: 'collaboration', source: 'techne', reportOf: 'a3'});
+  const done = f.rows({[receipt + '-more']: true});
+  assert.ok(done.some(row => row.hits?.some(hit => hit.action.kind === 'jump_message' && hit.action.value === 'a1')));
 });
 
 test('only reworks of the same plan, node and actor advance the rework number', () => {
@@ -107,7 +111,7 @@ test('leading inputs precede thinking and only the actor window needs an opening
   check(/Thought 2 times/);
 });
 
-test('a continuation that arrives after the earlier card was cached leaves that card unchanged', () => {
+test('a resume refreshes the original card in a cached prefix', () => {
   const f = fixture();
   f.store.message('s', 'logox', 'user', 'fix the parser', {inputKind: 'human'});
   f.task('a1', 'failed', {batchId: 'b1'});
@@ -118,6 +122,7 @@ test('a continuation that arrives after the earlier card was cached leaves that 
   f.task('a2', 'running', {batchId: 'b2', resumeTaskId: 'a1'});
   const rows = f.rows();
   const headers = rows.filter(row => row.action?.kind === 'actor_summary');
-  assert.deepEqual(headers.map(row => row.action!.foldId), ['a1', 'a2']);
-  assert.equal(headers[0]!.text, original.text);
+  assert.deepEqual(headers.map(row => row.action!.foldId), ['a1']);
+  assert.notEqual(headers[0]!.text, original.text);
+  assert.match(headers[0]!.text, /Running.*Stop/);
 });

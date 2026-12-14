@@ -337,6 +337,8 @@ export class ActorServices {
             roots.add(root);
             resumed.add(task.resumeTask);
             resumedSources.add(source);
+            const original = savedById.get(source) ?? previous;
+            task.title ??= original.taskTitle ?? (original.prompt.split('\n', 1)[0]?.trim().slice(0, 120) || 'Task');
             // A definition that changed since the work started does not stop the resume; the resumed task and the receipt both say so once.
             const current = this.fingerprintOf(task.ownerId);
             const changed = current ? definitionChangeNote(this.options.catalog.find(task.ownerId)?.name ?? task.ownerId, definitionChanges(previous.fingerprint, current)) : undefined;

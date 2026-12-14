@@ -2,7 +2,7 @@
  * The mailbox projection: what waits in an actor's durable inbox (`src/actors/delivery-queue.ts`) for the user to see, and how a
  * released report reads in the Director's timeline. Pure functions over `Delivery` records; nothing here stores or delivers anything.
  * A held report (`hold: 'root'`) and a passive inform (`passive`) are mailbox items. Every report is its own row and block, titled by its own task:
- * a rework or resume is a separate dispatch with its own card, so nothing merges and the reader never has to tell which part answers which task.
+ * resumed attempts share a timeline card but each delivered report still has its own receipt.
  */
 import {RUNTIME_RECORD_LABELS} from '../prompts/runtime/director.js';
 import type {Delivery} from './delivery.js';

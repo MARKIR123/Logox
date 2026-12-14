@@ -12,6 +12,44 @@ export function isUnsuccessful(status: Activity['status']): status is 'failed' |
   return isFinished(status) && status !== 'completed';
 }
 
+const chains = new WeakMap<readonly Activity[], ReadonlyMap<string, readonly Activity[]>>();
+
+/** Each explicit resume of an unsuccessful task shares one ordered list with the original dispatch. Fresh rework stays separate. */
+export function actorAttempts(activities: readonly Activity[]): ReadonlyMap<string, readonly Activity[]> {
+  const cached = chains.get(activities);
+  if (cached) return cached;
+  const byId = new Map(activities.map(item => [item.activityId, item]));
+  const attempts = new Map<string, Activity[]>();
+  for (const item of activities) {
+    if (!item.resumeTaskId || attempts.has(item.activityId)) continue;
+    const path: Activity[] = [];
+    const seen = new Set<string>();
+    let at = item;
+    while (at.kind === 'actor' && at.resumeTaskId && !attempts.has(at.activityId)) {
+      const prior = byId.get(at.resumeTaskId);
+      if (!prior || prior.kind !== 'actor' || prior.ownerId !== at.ownerId || prior.sessionId !== at.sessionId ||
+          !isUnsuccessful(prior.status) || prior === at || seen.has(prior.activityId)) break;
+      seen.add(at.activityId);
+      path.push(at);
+      at = prior;
+    }
+    if (!path.length) continue;
+    const chain = attempts.get(at.activityId) ?? [at];
+    attempts.set(at.activityId, chain);
+    for (const next of path.reverse()) {
+      chain.push(next);
+      attempts.set(next.activityId, chain);
+    }
+  }
+  chains.set(activities, attempts);
+  return attempts;
+}
+
+export function workingTime(attempts: readonly Activity[]): number {
+  return attempts.reduce((total, item) => total + (item.startedAt !== undefined && item.finishedAt !== undefined
+    ? Math.max(0, item.finishedAt - item.startedAt) : 0), 0);
+}
+
 /** Use for started work that is running or waiting for input. */
 export function isWorking(status: Activity['status']): boolean {
   return status === 'running' || status === 'waiting_input';

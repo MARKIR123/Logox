@@ -34,10 +34,11 @@ export function recordedFacts(messages: readonly Message[]): string {
 }
 
 /** The receipt of a report on `activity` (undefined when the activity is not in this session: the block then reads as a plain report). */
-export function reportReceipt(activity: Activity | undefined, messages: readonly Message[], body: string): ReportReceipt | undefined {
+export function reportReceipt(activity: Activity | undefined, messages: readonly Message[], body: string, attempts?: readonly Activity[]): ReportReceipt | undefined {
   if (!activity) return undefined;
-  const own = messages.filter(message => message.activityId === activity.activityId && message.ownerId === activity.ownerId);
+  const ids = new Set((attempts ?? [activity]).map(item => item.activityId));
+  const own = messages.filter(message => message.activityId && ids.has(message.activityId) && message.ownerId === activity.ownerId);
   const status = STATUS[activity.status];
   return {status: status ? {text: status.text, color: status.tone === 'error' ? palette.error : palette.muted} : {text: '', color: palette.muted},
-    conclusion: firstSentence(body), facts: recordedFacts(own), card: activity.activityId};
+    conclusion: firstSentence(body), facts: recordedFacts(own), card: attempts?.[0]?.activityId ?? activity.activityId};
 }

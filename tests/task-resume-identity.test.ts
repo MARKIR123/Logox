@@ -53,6 +53,7 @@ test('resuming a companion whose definition did not change adds no note', async 
     assert.doesNotMatch(receipt, /definition changed/);
     const resumedPrompt = prompts.find(prompt => prompt.startsWith('[Resuming interrupted Actor task]'))!;
     assert.ok(resumedPrompt);
+    assert.equal(f.store.getSnapshot().activities.find(activity => activity.resumeTaskId)?.taskTitle, 'Build');
     assert.doesNotMatch(resumedPrompt, /definition changed/);
   } finally {await f.close();}
 });

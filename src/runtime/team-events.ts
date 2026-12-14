@@ -174,7 +174,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
     else assigns.push({from, activities: [activity], at, seq});
   }
   for (const item of assigns) {
-    const titles = item.activities.map(activity => oneLine(activity.taskTitle ?? activity.title, 120));
+    const titles = item.activities.map(activity => oneLine(delegationById.get(activity.activityId)?.title ?? activity.taskTitle ?? activity.title, 120));
     const starts = Object.fromEntries(item.activities.flatMap<readonly [string, number | null]>(activity => activity.startedAt !== undefined && (item.at === undefined || activity.startedAt >= item.at)
       ? [[activity.activityId, activity.startedAt] as const]
       : isQueuedOrPaused(activity.status) ? [[activity.activityId, null] as const] : []));

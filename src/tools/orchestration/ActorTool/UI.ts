@@ -1,5 +1,5 @@
 import {expanderId, faultFoldId, noticeFoldId, resultId} from '../../../tui/timeline/fold-id.js';
-import {isUnfinished, isUnsuccessful} from '../../../runtime/activity-status.js';
+import {isUnfinished, isUnsuccessful, workingTime} from '../../../runtime/activity-status.js';
 import {isDirector} from '../../../runtime/director-id.js';
 import {isWakeBatch} from '../../../runtime/envelope.js';
 import {userLabel} from '../../../config/user-profile.js';
@@ -30,6 +30,7 @@ import {formatElapsed} from '../../../tui/appearance/animation.js';
 export interface ActorActivityContext {
   builder: ReturnType<typeof createBuilder>;
   activity: Activity;
+  attempts?: readonly Activity[];
   roles: ActorStyles;
   /** Rail of the surrounding surface (Director accent in the main timeline). */
   railColor?: string | undefined;
@@ -59,7 +60,8 @@ export function renderActivity(context: ActorActivityContext): void {
   const {builder, activity, roles} = context;
   const color = builder.surfaceColor;
   const roleColor = ownerColor(activity.ownerId, roles);
-  appendActorCard(builder, {id: activity.activityId, owner: activity.ownerId, roles,
+  const anchor = context.attempts?.[0]?.activityId ?? activity.activityId;
+  appendActorCard(builder, {id: anchor, ...(anchor !== activity.activityId ? {activityId: activity.activityId} : {}), owner: activity.ownerId, roles,
     task: context.title, ...(context.tag ? {tag: context.tag} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart, thinking: context.live.thinking}} : {}), status: activity.status === 'completed' ? '' : context.status, active: context.active, open: context.open,
     ...(isUnfinished(activity.status) ? {stop: context.stop} : {}),
     renderBody(inlineFrame, _color, _action, outer) {
@@ -109,10 +111,11 @@ export function failureLines(detail: string): string[] {
   return detail.split(/\r?\n/).map(line => line.replace(/^Failure reason:\s*/i, '').trim()).filter(Boolean);
 }
 
-export function resultParts(context: Pick<ActorActivityContext, 'activity' | 'messages'>): string[] | undefined {
+export function resultParts(context: Pick<ActorActivityContext, 'activity' | 'messages' | 'attempts'>): string[] | undefined {
   const {activity} = context;
   if (activity.status === 'completed') {
-    const uses = toolUses(context.messages, activity.ownerId), elapsed = activity.startedAt !== undefined && activity.finishedAt !== undefined ? formatElapsed(activity.finishedAt - activity.startedAt) : '';
+    const uses = toolUses(context.messages, activity.ownerId), attempts = context.attempts ?? [activity];
+    const elapsed = attempts.some(item => item.startedAt !== undefined && item.finishedAt !== undefined) ? formatElapsed(workingTime(attempts)) : '';
     const sent = sentMessages(context.messages, activity.ownerId);
     return ['Done', ...(uses ? [uses === 1 ? '1 tool use' : uses + ' tool uses'] : []), ...(sent ? [sent === 1 ? '1 msg' : sent + ' msgs'] : []), ...(elapsed ? [elapsed] : [])];
   }

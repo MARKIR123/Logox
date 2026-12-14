@@ -4,7 +4,7 @@
  * messages are the records, and this function reads them again whenever the store changes. `/tasks` (`src/commands/tasks-page.ts`) and the headless
  * report (`src/headless.ts`) both read it, so they cannot disagree. Records from older sessions lack the newer optional fields and project without them.
  */
-import {isFinished, isUnfinished} from './activity-status.js';
+import {actorAttempts, isFinished, isUnfinished} from './activity-status.js';
 import type {Activity, ActivityStatus, AutomaJobState, RuntimeSnapshot} from './contracts.js';
 import {isDirector} from './director-id.js';
 import {isEchoedEnvelope} from './envelope.js';
@@ -122,6 +122,7 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
   const byId = new Map(activities.map(activity => [activity.activityId, activity] as const));
   const references = new Map((input.deliveries ?? []).filter(item => item.sourceActivityId && (item.kind === 'report' || item.kind === 'failure')).map(item => [item.sourceActivityId!, item.id] as const));
   const interactions = snapshot.interactions.filter(item => item.sessionId === sessionId && item.status === 'pending');
+  const attempts = actorAttempts(snapshot.activities);
   const nodes: Delegation[] = [];
   // What each activity last said (assistant text, no reasoning), and the round summary of a Director round whose last words came from a continuation of it.
   const spoken = new Map<string, string>();
@@ -162,12 +163,14 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
     // A text that is only the input echoed back (the `Goal:` line of the fallback report, a `[Message from X · …]` envelope) says nothing about the result: the next candidate is used.
     const candidates = written ? [recorded!.title] : [withoutStatusLine(recorded?.report ?? ''), activity.diagnostic, spoken.get(activity.activityId), recorded?.title];
     const summary = oneLine(candidates.find(text => text && !isEchoedEnvelope(text)) ?? '');
+    const original = attempts.get(activity.activityId)?.[0] ?? activity;
+    const title = original.taskTitle ?? original.title;
     nodes.push({
-      id: activity.activityId, kind: isDirector(activity.ownerId) ? 'director' : 'actor', ownerId: activity.ownerId, title: activity.taskTitle ?? activity.title, status: activity.status,
+      id: activity.activityId, kind: isDirector(activity.ownerId) ? 'director' : 'actor', ownerId: activity.ownerId, title, status: activity.status,
       ...(parentId ? {parentId} : {}), rootId, children: [], blockedBy, ...(follows.length ? {after: follows} : {}), ...(activity.batchId ? {batchId: activity.batchId} : {}), ...(waiting ? {waiting} : {}),
       ...(startedAt !== undefined ? {startedAt} : {}), ...(finishedAt !== undefined ? {finishedAt} : {}), ...(durationMs !== undefined ? {durationMs} : {}),
       ...(finalStop ? {stopReason: finalStop} : {}), ...(activity.diagnostic ? {diagnostic: activity.diagnostic} : {}),
-      assignment: {title: activity.taskTitle ?? activity.title, owns: [...activity.ownedFiles ?? []], acceptance: [...activity.acceptance ?? []]},
+      assignment: {title, owns: [...activity.ownedFiles ?? []], acceptance: [...activity.acceptance ?? []]},
       ...(settled && finalStop ? {result: {summary, ...(finishedAt !== undefined ? {finishedAt} : {}), stopReason: finalStop, reportRef: references.get(activity.activityId) ?? activity.activityId, ...(written ? {final: true as const} : {})}} : {}),
       ...(activity.resumeTaskId && activity.resumeTaskId !== activity.activityId ? {resumes: activity.resumeTaskId} : {}),
     });
