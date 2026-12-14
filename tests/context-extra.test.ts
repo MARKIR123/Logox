@@ -65,6 +65,14 @@ test('手动扬弃运行期间阻止新输入和切换，取消/关闭解除汇�
         assert.ok(app.surfaces.getSnapshot(), command);
         app.surfaces.cancel();
       }
+      await app.submit('/resume');
+      const history = app.surfaces.getSnapshot();
+      assert.ok(history?.kind === 'picker' && history.status === 'ready');
+      const fresh = history.items.find(item => JSON.parse(item.id)[1] === 'new')!;
+      await app.surfaces.choose(history.id, fresh.id);
+      const guarded = app.surfaces.getSnapshot();
+      assert.ok(guarded?.kind === 'picker' && /Tasks are running/.test(guarded.error));
+      await assert.rejects(app.submit('/resume other'), /Context is compacting/);
       const switches: string[] = [];
       const unsubscribe = app.surfaces.subscribeSidebar((mode, tab) => switches.push(tab + '/' + mode));
       await app.submit('/jobs');

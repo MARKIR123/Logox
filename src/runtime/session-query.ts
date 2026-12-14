@@ -16,7 +16,7 @@ export function sessionQuery(input: string): SessionQuery | undefined {
  * are separate actions and never inherit a read exemption. */
 type LocalCommand =
   | {kind: 'query'; query: SessionQuery}
-  | {kind: 'jobs' | 'notices' | 'ensemble' | 'skills'}
+  | {kind: 'jobs' | 'notices' | 'ensemble' | 'skills' | 'sessions'}
   | {kind: 'team' | 'sidebar'; argument: string};
 
 export function localCommand(input: string): LocalCommand | undefined {
@@ -24,6 +24,7 @@ export function localCommand(input: string): LocalCommand | undefined {
   if (!text.startsWith('/')) return;
   const query = sessionQuery(text);
   if (query) return {kind: 'query', query};
+  if (text === '/resume') return {kind: 'sessions'};
   switch (text.toLowerCase()) {
     case '/jobs': return {kind: 'jobs'};
     case '/notices': return {kind: 'notices'};

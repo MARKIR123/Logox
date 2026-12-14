@@ -159,24 +159,37 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     transition = operation;
     return operation.finally(() => {transition = undefined;});
   };
+  async function resume(id: string): Promise<void> {
+    requireIdle();
+    const source = current;
+    const surface = source.surfaces.getSnapshot();
+    await manager.info(id);
+    const reports = await Promise.all((await owners(id)).map(owner => journal.inspect(id, owner)));
+    if (current !== source || source.surfaces.getSnapshot() !== surface) throw new InputRejected('The session view changed. Choose the session again.');
+    const issue = reports.find(report => report.issue)?.issue;
+    if (!issue) return change(id);
+    requireIdle();
+    await source.surfaces.replacePicker({title: 'Ledger Diagnosis', description: id + ' · ' + issue + '. The source ledger is preserved; cancelling does not switch.', current: ''},
+      async () => ({items: [{id, label: 'Recover the intact valid prefix as a new session'}]}), async selected => {await recover(selected); return {};});
+  }
   async function openResume(): Promise<void> {
-    await current.surfaces.replacePicker({title: 'Resume Session', description: 'Current project history · search by title or ID · Ctrl+X deletes the selected entry', current: JSON.stringify([current.sessionId, false]),
+    const source = current;
+    await source.surfaces.replacePicker({title: 'Resume Session', description: 'Current project · Search by title or ID', current: JSON.stringify([source.sessionId, false]),
       emptyText: 'No saved sessions for this project yet. Keep working; sessions are saved as you go, then use /resume again.'},
-      async () => {
-        const {sessions, issues} = await manager.list();
-        const items = await Promise.all(sessions.map(async info => {
-          try {
-            const reports = await Promise.all((await owners(info.id)).map(owner => journal.inspect(info.id, owner)));
-            const issue = reports.find(report => report.issue)?.issue;
-            const count = reports.reduce((sum, report) => sum + report.entries.filter(entry => entry.role === 'user').length, 0);
-            return {id: JSON.stringify([info.id, !!issue]), deletable: info.id !== current.sessionId, label: issue ? 'Recover intact prefix: ' + info.title : info.title,
-              description: info.id + ' · ' + count + ' rounds · ' + (issue ?? new Date(info.updated).toLocaleString('en-US'))};
-          } catch (error) {return {id: JSON.stringify([info.id, false]), label: info.title, description: error instanceof Error ? error.message : 'Session diagnosis failed', deletable: info.id !== current.sessionId};}
-        }));
+      async signal => {
+        const {sessions, issues} = await manager.browse(signal);
+        const date = new Intl.DateTimeFormat('en-US', {month: 'short', day: 'numeric', year: 'numeric'});
+        const time = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit'});
+        const today = date.format(Date.now());
+        const items = sessions.map(info => {
+          const day = date.format(info.updated);
+          return {id: JSON.stringify([info.id, false]), deletable: info.id !== source.sessionId,
+            label: info.title, detail: info.id, description: day === today ? time.format(info.updated) : day};
+        });
         return {items: [...items, {id: JSON.stringify([randomUUID(), 'new']), label: 'New temporary session', description: 'Saved only after the first real task'}], warning: issues.join('\n')};
       }, async value => {
-        const [id, mode] = z.tuple([z.string(), z.union([z.boolean(), z.literal('new')])]).parse(JSON.parse(value));
-        if (mode === 'new') await change(id, true); else if (mode) await recover(id); else await change(id);
+        const [id, mode] = z.tuple([z.string(), z.union([z.literal(false), z.literal('new')])]).parse(JSON.parse(value));
+        if (mode === 'new') await change(id, true); else await resume(id);
         return {};
       }, {deleteLabel: 'Delete session', onDelete: async value => {
       requireIdle();
@@ -210,17 +223,10 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       current.systemNotice('Conversation view cleared. Model context, history and files are unchanged.', 'command_result', DIRECTOR_ID, undefined, {presentation: 'status'});
       return true;
     }
-    if (text === '/resume') {requireIdle(); await openResume(); return true;}
+    if (text === '/resume') {await openResume(); return true;}
     if (text.startsWith('/resume ')) {
       const id = text.slice(8).trim(); if (!id) throw new Error('Usage: /resume [session ID]');
-      await manager.info(id);
-      const reports = await Promise.all((await owners(id)).map(owner => journal.inspect(id, owner)));
-      const issue = reports.find(report => report.issue)?.issue;
-      if (issue) {
-        requireIdle();
-        await current.surfaces.openPicker({title: 'Ledger Diagnosis', description: id + ' · ' + issue + '. The source ledger is preserved; cancelling does not switch.', current: ''},
-          async () => ({items: [{id, label: 'Recover the intact valid prefix as a new session'}]}), async selected => {await recover(selected); return {};});
-      } else await change(id);
+      await resume(id);
       return true;
     }
     if (text === '/rewind') {

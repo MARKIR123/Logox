@@ -9,6 +9,8 @@ import type {SessionHub} from '../src/session-hub.js';
 import {loadConfig} from '../src/config/config.js';
 import {finalizingProvider} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
+import {TeamStream} from '../src/runtime/team-events.js';
+import {RuntimeStore} from '../src/runtime/store.js';
 import {InputRejected} from '../src/runtime/input-rejected.js';
 import type {Provider} from '../src/runtime/messages.js';
 
@@ -30,6 +32,29 @@ async function settled(hub: SessionHub, id: string) {
 function summary(hub: SessionHub, id: string) {
   return hub.getSnapshot().sessions.find(item => item.id === id)!;
 }
+
+test('plain streamed text reaches the session without reprojecting the project team feed', async t => {
+  const f = await fixture();
+  try {
+    const session = await f.hub.create();
+    await f.hub.create();
+    const writes = t.mock.method(RuntimeStore.prototype, 'message');
+    await f.hub.submit(session.id, 'Check streaming');
+    await settled(f.hub, session.id);
+    const store = writes.mock.calls.find(call => call.arguments[0] === session.id)?.this;
+    assert.ok(store instanceof RuntimeStore);
+    const id = store.message(session.id, 'logox', 'assistant', 'Visible text');
+    const team = t.mock.method(TeamStream.prototype, 'get');
+    let updates = 0;
+    const stop = session.subscribe(() => {updates++;});
+    for (let i = 0; i < 100; i++) {store.appendMessage(id, '.'); store.flush();}
+    stop();
+    assert.equal(updates, 100);
+    assert.equal(team.mock.callCount(), 0);
+    store.message(session.id, 'logox', 'user', 'New user event', {inputKind: 'human'});
+    assert.ok(team.mock.callCount() > 0);
+  } finally {await f.cleanup();}
+});
 
 test('two sessions run side by side; views, actions and lifecycle stay per session', async () => {
   let active = 0, peak = 0;

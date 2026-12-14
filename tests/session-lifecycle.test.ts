@@ -119,6 +119,10 @@ test('旧空白清理索引保留文件；失败、排队和没有成功回复�
     await journal.checkpoint('actor-failed', {activityId: 'actor', ownerId: 'techne', prompt: '已正式提交', source: 'direct', status: 'failed', time: 5});
     await manager.touch('queued');
     await journal.checkpoint('queued', {activityId: 'queued', ownerId: 'aletheia', prompt: '尚未执行', source: 'direct', status: 'queued', time: 6});
+    const preview = await manager.browse();
+    assert.deepEqual(new Set(preview.sessions.map(info => info.id)), new Set(['actor-failed', 'queued']));
+    assert.ok(await manager.info('old-empty'), 'browsing cannot clean an index');
+    await assert.rejects(manager.browse(AbortSignal.abort()), {name: 'AbortError'});
     const catalog = await manager.list();
     assert.deepEqual(new Set(catalog.sessions.map(info => info.id)), new Set(['actor-failed', 'queued']));
     assert.equal(await manager.info('old-empty'), undefined);
@@ -192,7 +196,9 @@ test('无索引旧 TS 账本从正式用户输入识别历史，Actor 独立提�
   try {
     const manager = await SessionManager.open(f.cwd, {home: f.cwd}), journal = new Journal(join(manager.directory, 'sessions'));
     await journal.append({version: 1, sessionId: 'uncatalogued', ownerId: 'kalon', role: 'assistant', text: '先前显示信息'});
+    assert.equal((await manager.browse()).sessions.length, 0);
     await journal.append({version: 1, sessionId: 'uncatalogued', ownerId: 'kalon', role: 'user', text: '实际任务'});
+    assert.equal((await manager.browse()).sessions[0]?.title, '实际任务');
     assert.equal((await manager.list()).sessions[0]?.title, '实际任务');
     const app = await f.open({sessionId: 'actor-new'});
     await finish(app, '@techne 完成独立任务');

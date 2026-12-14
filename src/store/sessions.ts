@@ -41,34 +41,45 @@ export class SessionManager {
     if (info.id !== id || info.project !== this.project) throw new Error('Session metadata project or ID mismatch');
     return info;
   }
-  async list(): Promise<{sessions: SessionInfo[]; issues: string[]}> {
+  /** Only a title and submission marker per ledger. Never used for restore or cleanup decisions. */
+  private readonly previews = new Map<string, {stamp: string; record: IndexedJournal}>();
+  browse(signal?: AbortSignal) {return this.catalog(false, signal);}
+  list() {return this.catalog(true);}
+  private async catalog(cleanup: boolean, signal?: AbortSignal): Promise<{sessions: SessionInfo[]; issues: string[]}> {
+    signal?.throwIfAborted();
     let files: string[] = [];
     try {files = await readdir(join(this.directory, 'catalog'));}
     catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;}
-    const sessions: SessionInfo[] = [], issues: string[] = [];
+    const sessions = new Map<string, SessionInfo>(), issues: string[] = [];
     for (const file of files.filter(file => /^[a-f0-9]{64}\.json$/.test(file))) {
+      signal?.throwIfAborted();
       try {
         const info = metadataSchema.parse(JSON.parse(await readFile(join(this.directory, 'catalog', file), 'utf8')));
         if (info.project !== this.project || file !== key(info.id) + '.json') throw new Error('Project or ID mismatch');
-        if (!await this.trash.isDeleted(info.id)) sessions.push(info);
+        if (!await this.trash.isDeleted(info.id)) sessions.set(info.id, info);
       } catch {issues.push('Session index corrupt: ' + file);}
     }
-    const records = await this.journals(issues);
+    const records = await this.journals(issues, !cleanup, signal);
+    const bySession = new Map<string, IndexedJournal[]>();
     for (const record of records) {
-      if (await this.trash.isDeleted(record.sessionId)) continue;
-      const existing = sessions.find(session => session.id === record.sessionId);
+      signal?.throwIfAborted();
+      const group = bySession.get(record.sessionId);
+      if (group) group.push(record);
+      else bySession.set(record.sessionId, [record]);
+      const existing = sessions.get(record.sessionId);
       if (existing) {
         existing.updated = Math.max(existing.updated, record.updated);
         if (existing.title === 'New session' && record.title) existing.title = record.title;
         continue;
       }
-      if (record.submitted || record.uncertain) sessions.push({version: 1, id: record.sessionId, project: this.project,
+      if ((record.submitted || record.uncertain) && !await this.trash.isDeleted(record.sessionId)) sessions.set(record.sessionId, {version: 1, id: record.sessionId, project: this.project,
         created: record.created, updated: record.updated, title: record.title ?? 'Previous session'});
     }
     const visible: SessionInfo[] = [];
-    for (const info of sessions) {
-      if (await this.submitted(info.id, records, issues)) visible.push(info);
-      else {
+    for (const info of sessions.values()) {
+      signal?.throwIfAborted();
+      if (await this.submitted(info.id, bySession.get(info.id) ?? [], issues)) visible.push(info);
+      else if (cleanup) {
         // A process doing its first commit may have registered metadata but not yet written a checkpoint; clean up only unheld blank indexes.
         const lock = join(this.directory, 'locks', key(info.id) + '.lock');
         await withFileLock(lock + '.claim', async () => {
@@ -81,18 +92,24 @@ export class SessionManager {
     visible.sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
     return {sessions: visible, issues};
   }
-  private async journals(issues: string[] = []): Promise<IndexedJournal[]> {
+  private async journals(issues: string[] = [], preview = false, signal?: AbortSignal): Promise<IndexedJournal[]> {
     const directory = join(this.directory, 'sessions');
     let files: string[] = [];
     try {files = await readdir(directory);} catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;}
     const records: IndexedJournal[] = [];
-    for (const file of files.filter(file => /^[a-f0-9]{64}\.jsonl$/.test(file))) {
+    const ledgers = new Set(files.filter(file => /^[a-f0-9]{64}\.jsonl$/.test(file)));
+    if (preview) for (const file of this.previews.keys()) if (!ledgers.has(file)) this.previews.delete(file);
+    for (const file of ledgers) {
+      signal?.throwIfAborted();
       const path = join(directory, file);
       let stream: ReturnType<typeof createReadStream> | undefined, lines: ReturnType<typeof createInterface> | undefined;
       let record: IndexedJournal | undefined;
       try {
         const info = await stat(path);
-        stream = createReadStream(path, {encoding: 'utf8'});
+        const stamp = preview ? [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':') : '';
+        const cached = preview && this.previews.get(file);
+        if (cached && cached.stamp === stamp) {records.push(cached.record); continue;}
+        stream = createReadStream(path, {encoding: 'utf8', signal});
         lines = createInterface({input: stream, crlfDelay: Infinity});
         // Subscribe immediately after creating readline so line/close are not missed during other awaits.
         for await (const line of lines) {
@@ -104,8 +121,12 @@ export class SessionManager {
             record.submitted = true; record.title = entry.text.replace(/\s+/g, ' ').slice(0, 100); break;
           }
         }
-      } catch {if (record) record.uncertain = true; issues.push('Session ledger could not be fully indexed: ' + file);}
-      finally {lines?.close(); stream?.destroy();}
+        if (preview && record) this.previews.set(file, {stamp, record});
+      } catch {
+        signal?.throwIfAborted();
+        if (record) record.uncertain = true;
+        issues.push('Session ledger could not be fully indexed: ' + file);
+      } finally {lines?.close(); stream?.destroy();}
       if (record) records.push(record);
     }
     return records;

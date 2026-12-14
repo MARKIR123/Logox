@@ -78,7 +78,16 @@ test('任务等待期间拒绝切换；目标加载失败保留旧运行时和�
     throw new Error('不应继续');
   }});
   try {
+    await seed(f.app.journal, 'other', 'done', 'Another session', 1);
     await f.app.submit('等待');
+    await f.app.submit('/resume');
+    const view = f.app.surfaces.getSnapshot();
+    assert.ok(view?.kind === 'picker' && view.items.some(item => item.label === 'Another session'));
+    await choose(f.app, value => JSON.parse(value)[0] === 'other');
+    const guarded = f.app.surfaces.getSnapshot();
+    assert.ok(guarded?.kind === 'picker' && /Tasks are running/.test(guarded.error));
+    assert.equal(f.app.sessionId, 'first');
+    f.app.surfaces.cancel();
     await assert.rejects(f.app.submit('/new'), /Tasks are running/);
     await assert.rejects(f.app.submit('/resume first'), /Tasks are running/);
     await assert.rejects(f.app.submit('/clear'), /Tasks are running/);
@@ -197,7 +206,7 @@ test('多文件执行中部分失败列明结果；重试识别已恢复版本',
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
-test('坏尾行阻止追加；恢复 picker 创建完整前缀的新会话，源账本不变', async () => {
+test('坏尾行阻止追加；恢复 picker 创建完整前缀的新会话，源账本不变', async t => {
   const f = await fixture();
   try {
     const j = f.app.journal;
@@ -208,7 +217,15 @@ test('坏尾行阻止追加；恢复 picker 创建完整前缀的新会话，源
     await assert.rejects(j.append({version: 1, sessionId: 'damaged', ownerId: 'logox', role: 'user', text: '不能覆盖'}), /not fully committed/);
     await f.app.submit('/resume damaged');
     assert.equal(f.app.sessionId, 'first'); f.app.surfaces.cancel(); assert.equal(await readFile(file, 'utf8'), broken);
-    await f.app.submit('/resume'); await choose(f.app, value => JSON.parse(value)[0] === 'damaged');
+    const inspect = t.mock.method(Journal.prototype, 'inspect');
+    await f.app.submit('/resume');
+    assert.equal(inspect.mock.callCount(), 0, 'browsing never diagnoses full ledgers');
+    await choose(f.app, value => JSON.parse(value)[0] === 'damaged');
+    assert.deepEqual([...new Set(inspect.mock.calls.map(call => call.arguments[0]))], ['damaged']);
+    assert.equal(f.app.sessionId, 'first');
+    const diagnosis = f.app.surfaces.getSnapshot();
+    assert.ok(diagnosis?.kind === 'picker' && diagnosis.title === 'Ledger Diagnosis');
+    await choose(f.app, value => value === 'damaged');
     assert.notEqual(f.app.sessionId, 'damaged'); assert.notEqual(f.app.sessionId, 'first');
     assert.equal(await readFile(file, 'utf8'), broken);
     assert.ok((await f.app.journal.load(f.app.sessionId, 'logox')).some(entry => entry.text === '完整轮'));

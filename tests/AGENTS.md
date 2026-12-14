@@ -34,6 +34,8 @@ Request fingerprints and the cache report (`src/providers/fingerprint.ts`, `scri
 Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files (`runtime-fixture.ts`, `terminal-screen.ts`, `compression-fixture.ts`, `fingerprint-fixture.ts`) are not tests and match no `*.test.js` glob.
 
 ## 3. Common Changes
+- Run `node scripts/perf/bench-session-browser.mjs` after building to compare first and repeated catalog reads with complete ledger diagnosis in an isolated project.
+- For session browsing, check that previews leave blank metadata intact and diagnose only a chosen session (`tests/session-lifecycle.test.ts`, `tests/sessions.test.ts`). Plain assistant deltas must still reach the session without reprojecting every team's feed (`tests/session-hub.test.ts`).
 - For live commands, exercise both the terminal (`tests/input-queue-ui.test.tsx`) and application (`tests/context-extra.test.ts`, `tests/model-preferences-usage.test.ts`), plus the embedded adapter (`tests/session-hub-actions.test.ts`). Cover late log reads in `tests/shell-jobs-ui.test.tsx`. Worker model choice and program reuse are covered by `tests/automa-workers.test.ts`, `tests/tools-automa-integration.test.ts` and `tests/script-tool.test.ts`.
 ### Add a test file
 1. Create `tests/<name>.test.ts` (or a tsx file for Ink). Name it with the prefix of its group so the group glob picks it up; a file that matches no glob in section 2 needs a new glob or group row in this file.

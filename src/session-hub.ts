@@ -150,7 +150,7 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
   let closeAll: Promise<void> | undefined;
 
   try {
-    const listed = await manager.list();
+    const listed = await manager.browse();
     for (const info of listed.sessions) catalog.set(info.id, {title: info.title, created: info.created, updated: info.updated});
     issues = listed.issues;
   } catch (error) {
@@ -262,7 +262,15 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
       app = await host.createSession({sessionId: entry.id, sessionCommand: switchCommand, beforeTask: () => entry.persistence.save(),
         isPersistent: () => entry.persistence.saved, interactive: false});
       entry.app = app;
-      entry.stopData = app.store.subscribe(() => publish());
+      // Structural changes include user messages, tool steps and all queue and
+      // interaction changes. Pure assistant deltas go only to the session handle.
+      const store = app.store;
+      let structure = store.structureRevision;
+      entry.stopData = store.subscribe(() => {
+        if (structure === store.structureRevision) return;
+        structure = store.structureRevision;
+        publish();
+      });
       entry.stopStatus = app.subscribeStatus(() => publish());
       entry.stopPlans = app.plans.subscribe(() => publish());
       if (entry.persistence.saved) {await manager.touch(entry.id); await manager.remember(entry.id); await rememberInfo(entry);}
@@ -408,7 +416,7 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
     },
     async refresh() {
       if (closed) throw new SessionHubError('HUB_CLOSED', 'The session hub is closed');
-      const listed = await manager.list();
+      const listed = await manager.browse();
       catalog.clear();
       for (const info of listed.sessions) catalog.set(info.id, {title: info.title, created: info.created, updated: info.updated});
       issues = listed.issues;

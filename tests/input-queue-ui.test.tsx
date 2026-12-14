@@ -83,8 +83,9 @@ test('a read-only command remains usable while a long submission is pending in t
     for (let i = 0; i < 8; i++) await f.key('\x7f');
     await f.key('/usage'); await f.key('\r');
     await f.key('/jobs'); await f.key('\r');
+    await f.key('/resume'); await f.key('\r');
     await f.key('/sidebar usage show'); await f.key('\r');
-    assert.deepEqual(submissions, ['/compact', '/usage', '/jobs', '/sidebar usage show']);
+    assert.deepEqual(submissions, ['/compact', '/usage', '/jobs', '/resume', '/sidebar usage show']);
     await f.key('next draft');
     await act(async () => {release(); await accepted;}); await f.flush();
     assert.match(f.output.lines.join('\n'), /next draft/);
