@@ -22,7 +22,7 @@ async function fixture(execute: Parameters<typeof delegationFixture>[0]) {
   return {...f, plans, async close() {await f.close(); await rm(project, {recursive: true, force: true, maxRetries: 50, retryDelay: 50});}};
 }
 
-test('a continuation of a failed task inherits the plan node and gets its own card', async () => {
+test('a failed task and its continuation keep both plan links but share the original card', async () => {
   let failed = '', resumed = '';
   const f = await fixture(async (prompt, context, services) => {
     if (prompt === 'start') {
@@ -48,8 +48,10 @@ test('a continuation of a failed task inherits the plan node and gets its own ca
     assert.equal(f.store.activities.get('s', resumed)?.planNode, '1', 'the continuation inherits the node');
     assert.deepEqual(f.plans.active()!.nodes.find(node => node.id === '1')!.links.map(link => link.activityId), [failed, resumed]);
     const cards = buildStageRows(f.store.getSnapshot(), 's', 'logox', 120, {}, null).filter(row => row.action?.kind === 'actor_summary');
-    assert.deepEqual(cards.map(row => row.action!.foldId), [failed, resumed]);
-    assert.match(cards[1]!.text, / · resumed after error/);
+    assert.deepEqual(cards.map(row => row.action!.foldId), [failed]);
+    assert.equal(cards[0]!.action?.value, resumed);
+    assert.match(cards[0]!.text, /Fix parser/);
+    assert.doesNotMatch(cards[0]!.text, /resumed|rework|Failed|Completed/);
   } finally {await f.close();}
 });
 
