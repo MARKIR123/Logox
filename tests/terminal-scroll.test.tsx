@@ -25,7 +25,8 @@ test('实际会话屏幕中的表格保持内容宽度，代码框线铺满，�
   const instance = renderTerminal(<App stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, maxFps: 30, patchConsole: false, exitOnCtrlC: false});
   try {
-    for (const width of [80, 180, 24]) {
+    // A resize can erase the frame even if the new dimensions match the last commit.
+    for (const width of [80, 180, 180, 24]) {
       output.resize(width, 24);
       await delay(65); await instance.waitUntilRenderFlush();
       const top = output.lines.find(line => line.startsWith('│ ┌') || line.startsWith('▎ ┌'));

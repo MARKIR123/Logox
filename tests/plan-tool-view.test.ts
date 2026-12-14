@@ -208,11 +208,13 @@ test('Plan card is live: it draws the plan as it stands now, companion steps and
     rows();
     store.appendMessage(reply, ' up.');
     store.flush();
-    assert.doesNotMatch(rowText(rows().find(r => r.messageId === created.id)!), /closed/);
+    const delivered = rows();
+    assert.doesNotMatch(rowText(delivered.find(r => r.messageId === created.id)!), /closed/);
     const sameSnapshot = store.getSnapshot();
     await executePlan({op: 'close'} as never, {caller: 'logox', board});
     assert.equal(store.getSnapshot(), sameSnapshot);
-    assert.match(rowText(rows().find(r => r.messageId === created.id)!), /closed/);
+    const refreshed = buildStageRows(sameSnapshot, 's', 'logox', 120, {}, null, {}, undefined, {}, delivered);
+    assert.match(rowText(refreshed.find(r => r.messageId === created.id)!), /closed/);
     assert.ok(!ids(all.map(rowText).join('\n')), 'no internal ids');
   } finally {setLivePlans(undefined); rmSync(dir, {recursive: true, force: true});}
 });

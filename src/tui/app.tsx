@@ -1,6 +1,6 @@
 import {isRunnable, isUnfinished, isWorking} from '../runtime/activity-status.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
-import {useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {useCallback, useContext, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {Box, Text, useApp, useCursor, usePaste, useStdin, useStdout, useWindowSize, type DOMElement} from 'ink';
 import {TerminalPlaneContext} from './terminal/terminal.js';
 import {RuntimeStore} from '../runtime/store.js';
@@ -506,12 +506,23 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   // Scroller runs to the bottom of the timeline viewport whether theater perch is on or off (`0` in full theater).
   const scrollerHeight = timelineHeight;
   useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, theaterGraphics, theaterSize, paneWidth, currentView, sessionId]);
+  // Hand the last direct paint to the next React commit only. A later stream
+  // can replace it between render and commit, so clear only the frame we saw.
+  const streamFrame = useRef<{
+    rows: readonly SceneRow[];
+    tail: ReturnType<typeof timelineView> | null;
+    height: number;
+  } | null>(null);
+  const delivered = directPlaneStream ? streamFrame.current : null;
+  useInsertionEffect(() => {
+    if (!directPlaneStream || streamFrame.current === delivered) streamFrame.current = null;
+  });
   const {messageRows, scrollerReserve, contentWidth: timelineWidth} = useMemo(() => {
     const canShow = !welcome && timelineHeight >= 3 && scrollerHeight >= 3 && paneWidth >= 20;
     const key = sessionId + '\0' + currentView;
     const buildAt = (w: number): readonly Row[] => {
       if (demoScene) return buildDemoSceneRows(scene, w, hoveredFoldId);
-      if (stage) return buildStageRows(liveSnapshot, sessionId, currentView, w, sceneUi.folds, hoveredFoldId, responses, roles, stageControls);
+      if (stage) return buildStageRows(liveSnapshot, sessionId, currentView, w, sceneUi.folds, hoveredFoldId, responses, roles, stageControls, delivered?.rows);
       return timelineRows(visibleMessages, w);
     };
     if (!canShow) {
@@ -564,8 +575,12 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   }, [welcomeUnderPerch, timelineWelcome, splash, welcomeLines, paneWidth, timelineHeight, themeVersion]);
   // The sidebar's lines for this frame: a column of the plane beside the timeline when docked, the overlay's lines otherwise.
   const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight);
-  const view = useMemo(() => timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView, windowColor),
-    [messageRows, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
+  const view = useMemo(() => {
+    // A following viewport has no jump pill. The stage has already validated
+    // the window and width. Anchored readers always recompute their baseline.
+    if (!anchor && delivered?.rows === messageRows && delivered.height === timelineHeight && delivered.tail) return delivered.tail;
+    return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView, windowColor);
+  }, [messageRows, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
   const selection = contentSelection.current ? selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start) : null;
   const pendingY = inputY - (hairlineHeight ? 1 : 0) - pendingHeight;
   const pendingAt = (point: {x: number; y: number}) => {
@@ -804,10 +819,10 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
 
   // Direct plane streaming: mid-reply text appends update the timeline rectangle directly without a full React/Ink commit.
   const streamSyncRef = useRef({
-    sessionId, currentView, timelineWidth, folds: sceneUi.folds, hoveredFoldId, responses, roles, stageControls, pushStreamRows,
+    sessionId, currentView, timelineWidth, timelineHeight, folds: sceneUi.folds, hoveredFoldId, responses, roles, stageControls, pushStreamRows,
   });
   streamSyncRef.current = {
-    sessionId, currentView, timelineWidth, folds: sceneUi.folds, hoveredFoldId, responses, roles, stageControls, pushStreamRows,
+    sessionId, currentView, timelineWidth, timelineHeight, folds: sceneUi.folds, hoveredFoldId, responses, roles, stageControls, pushStreamRows,
   };
   useEffect(() => {
     if (!directPlaneStream) return;
@@ -826,6 +841,7 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
       const deps = streamSyncRef.current;
       const nextRows = buildStageRows(latest, deps.sessionId, deps.currentView, deps.timelineWidth, deps.folds, deps.hoveredFoldId, deps.responses, deps.roles, deps.stageControls);
       const nextView = deps.pushStreamRows(nextRows);
+      streamFrame.current = {rows: nextRows, height: deps.timelineHeight, tail: anchors.current[deps.currentView] ? null : nextView};
       if (shellRef.current) {
         shellRef.current = {...shellRef.current, messageRows: nextRows, view: nextView};
       }

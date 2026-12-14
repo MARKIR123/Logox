@@ -12,6 +12,7 @@ import {applyUiSettings, defaultUiSettings} from '../../dist/src/config/ui-setti
 import {perf} from '../../dist/src/runtime/perf.js';
 import {ApplicationStage} from '../../dist/src/tui/application.js';
 import {renderTerminal} from '../../dist/src/tui/terminal/terminal.js';
+import {TerminalPlane} from '../../dist/src/tui/terminal/terminal-plane.js';
 import {buildStageRows} from '../../dist/src/tui/timeline/stage.js';
 import {TerminalScreen} from '../../dist/tests/terminal-screen.js';
 import {createIsolatedEnv, MockInput, percentile, populateTimelineStore, summarize} from './utils.mjs';
@@ -115,6 +116,9 @@ async function run(history, streams, kibPerSec) {
   // The runtime log aggregates bounded sample windows. Keep exact percentiles for
   // the entire input interval here, without mixing in the initial history build.
   const stageMs = [], record = perf.recordRender;
+  let lastSnapshot, repeated = 0, reusedStream = 0;
+  const present = TerminalPlane.prototype.present;
+  let streamPresents = 0, otherPresents = 0;
   const observe = entries => {for (const e of entries) gc.push({start: e.startTime, ms: e.duration, major: e.detail.kind === constants.NODE_PERFORMANCE_GC_MAJOR});};
   const observer = new PerformanceObserver(list => observe(list.getEntries()));
   const oldLog = process.env.LOGOX_PERF_FILE;
@@ -153,8 +157,19 @@ async function run(history, streams, kibPerSec) {
     await instance.waitUntilRenderFlush();
     global.gc?.();
     const heap = process.memoryUsage().heapUsed;
+    TerminalPlane.prototype.present = function (frame) {
+      if (frame.streaming) streamPresents++;
+      else otherPresents++;
+      return present.call(this, frame);
+    };
     perf.recordRender = function (name, ms, detail) {
-      if (name === 'stage_rows') stageMs.push(ms);
+      if (name === 'stage_rows') {
+        stageMs.push(ms);
+        const snapshot = store.getSnapshot();
+        if (snapshot === lastSnapshot) repeated++;
+        if (detail?.reusedStream) reusedStream++;
+        lastSnapshot = snapshot;
+      }
       record.call(this, name, ms, detail);
     };
     perf.configure(true);
@@ -184,6 +199,7 @@ async function run(history, streams, kibPerSec) {
     await instance.waitUntilRenderFlush();
     const end = performance.now();
     perf.recordRender = record;
+    TerminalPlane.prototype.present = present;
     loop.disable();
     observe(observer.takeRecords());
     observer.disconnect();
@@ -213,8 +229,9 @@ async function run(history, streams, kibPerSec) {
     return {history, streams, loaded, builds, chunks, theater, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
       gc: {...distribution(pauses.map(e => e.ms)), major: pauses.filter(e => e.major).length},
       loopP99: round(loop.percentile(99) / 1e6), loopMax: round(loop.max / 1e6),
-      stage, stageLatency: distribution(stageMs), plane, perch, heapDeltaMiB};
+      stage: {...stage, repeated, reusedStream}, stageLatency: distribution(stageMs), plane: {...plane, streamPresents, otherPresents}, perch, heapDeltaMiB};
   } finally {
+    TerminalPlane.prototype.present = present;
     perf.recordRender = record;
     observer.disconnect();
     loop.disable();

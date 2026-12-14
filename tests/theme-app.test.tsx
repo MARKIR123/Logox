@@ -23,10 +23,45 @@ class Input extends PassThrough {
 class CapturedPlane extends TerminalPlane {
   captured: PlaneFrame | undefined;
   constructor() {super(() => {});}
-  override present(frame: PlaneFrame): void {this.captured = frame;}
+  override present(frame: PlaneFrame): void {super.present(frame); this.captured = frame;}
   override get rows() {return this.captured?.rows ?? [];}
   override get time() {return 100;}
 }
+
+test('typing keeps the direct streaming frame until a layout change needs a fresh paint', async () => {
+  const input = new Input(), output = new TerminalScreen(), plane = new CapturedPlane();
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'live', ownerId: 'logox', kind: 'director',
+    title: 'Reply', status: 'running', stage: 'Replying', detail: ''});
+  const id = store.message('s', 'logox', 'assistant', 'Stream probe', {activityId: 'live'});
+  const director = builtinActors.find(actor => actor.id === 'logox')!;
+  const props = {store, sessionId: 's', stage: true, getActors: () => builtinActors,
+    getStatus: () => ({ownerId: director.id, name: director.name, color: director.color, state: 'Ready', context: {tokens: 20, window: 100}}),
+    onSubmit: async () => {}, onCancel: () => {}, onClose: async () => {}};
+  let instance: ReturnType<typeof render> | undefined;
+  const flush = () => act(async () => {await instance!.waitUntilRenderFlush();});
+  try {
+    await act(async () => {instance = render(<TerminalPlaneContext.Provider value={plane}><App {...props}/></TerminalPlaneContext.Provider>,
+      {stdin: input, stdout: output, stderr: output, interactive: true, patchConsole: false, exitOnCtrlC: false});});
+    await flush();
+    await act(async () => {input.write('a');});
+    await flush();
+    await act(async () => {store.appendMessage(id, ' updated'); store.flush();});
+    const pushed = plane.captured;
+    assert.ok(pushed?.streaming && pushed.rows.some(row => row.text.includes('probe updated')));
+    await act(async () => {input.write('b');});
+    await flush();
+    assert.ok(output.lines.some(line => line.includes('ab')), 'the composer echoed both keys');
+    assert.equal(plane.captured, pushed, 'a composer-only update must not resubmit the stream');
+    await act(async () => {store.message('s', 'logox', 'assistant', 'New message');});
+    await flush();
+    assert.notEqual(plane.captured, pushed);
+    assert.ok(plane.rows.some(row => row.text.includes('New message')));
+  } finally {
+    if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
+    plane.dispose(); input.destroy(); output.destroy();
+  }
+});
 
 test('a live theme change updates the Logox title, composer and footer with stable runtime data', async () => {
   const previous = {...palette}, input = new Input(), output = new TerminalScreen(), plane = new CapturedPlane();
@@ -67,8 +102,10 @@ test('a live theme change updates the Logox title, composer and footer with stab
     assert.equal(color(), '#112233');
     assertAccent('#6699bb');
     output.text = '';
-    applyTheme({fg: '#445566', accent: '#e8b476'});
-    await act(async () => {instance!.rerender(view());});
+    await act(async () => {
+      applyTheme({fg: '#445566', accent: '#e8b476'});
+      instance!.rerender(view());
+    });
     await act(async () => {await instance!.waitUntilRenderFlush();});
     assert.equal(store.getSnapshot(), snapshot, 'No message or runtime change triggers this refresh');
     assert.equal(color(), '#445566');

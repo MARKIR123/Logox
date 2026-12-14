@@ -53,7 +53,9 @@ test('four interleaved streams match cold stage rows through tool changes, windo
   const capture = (label: string, view = 'logox', width = 96, folds: Record<string, boolean> = {}, hovered: string | null = null) => {
     store.flush();
     const snapshot = store.getSnapshot();
-    const rows = buildStageRows(snapshot, sessionId, view, width, folds, hovered);
+    const streamed = buildStageRows(snapshot, sessionId, view, width, folds, hovered);
+    const rows = buildStageRows(snapshot, sessionId, view, width, folds, hovered, {}, undefined, {}, streamed);
+    assert.equal(rows, streamed, label + ' should reuse the exact delivered frame');
     const actual = frame(rows, width, hovered);
     const key = 'cold-' + checks.length;
     // Replay only after the warm sequence so the reference builds cannot evict the caches under test.

@@ -743,7 +743,8 @@ function liveCardState(liveCards: readonly Message[]): string {
 /** Uses the demo's row builder but reads only real messages and activities. */
 export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
   folds: Readonly<Record<string, boolean>>, hovered: string | null,
-  responses: Readonly<Record<string, QuestionDraft & {readonly answers?: Readonly<Record<string, import('../../runtime/contracts.js').Answer>>}>> = {}, roles: ActorStyles = cast, controls: StageControls = {}): readonly SceneRow[] {
+  responses: Readonly<Record<string, QuestionDraft & {readonly answers?: Readonly<Record<string, import('../../runtime/contracts.js').Answer>>}>> = {}, roles: ActorStyles = cast, controls: StageControls = {},
+  streamedRows?: readonly SceneRow[]): readonly SceneRow[] {
   const perfStart = perf.active ? performance.now() : 0;
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
@@ -765,11 +766,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (pending.length === 0 && controlsEmpty) {
       for (let i = cachedEntries.length - 1; i >= 0; i--) {
         const entry = cachedEntries[i]!;
-        if (!entry.hasLive && entry.snapshot === snapshot && entry.width === width && entry.rev === rev &&
+        // Only the direct stream's just-delivered frame can satisfy a live render.
+        // Ordinary live builds still refresh clocks, and all layout checks apply to both.
+        if ((!entry.hasLive || entry.rows === streamedRows) && entry.snapshot === snapshot && entry.width === width && entry.rev === rev &&
             entry.thinkingDisplay === thinkingDisplay && entry.roles === roles &&
             hoverUnchanged(entry.hovered, hovered, entry.hoverIds, entry.checkpoint?.hoverIds) &&
             entry.pendingCount === 0 && entry.controlsEmpty && shallowEqualBoolMap(entry.folds, folds)) {
-          if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: entry.rows.length});
+          if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: entry.rows.length, reusedStream: entry.hasLive});
           return entry.rows;
         }
       }

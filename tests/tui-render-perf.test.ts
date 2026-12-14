@@ -146,6 +146,35 @@ test('buildStageRows reuses cached settled rows, tool groups, actor cards, and r
   assert.ok(rows2.some(row => row.text.includes('Summary line 2 with more details.')));
 });
 
+test('a delivered live frame is reusable only for an identical render with inactive controls', () => {
+  const store = new RuntimeStore();
+  const sessionId = 'live-frame';
+  store.activities.create({sessionId, activityId: 'live', ownerId: 'logox', kind: 'director',
+    title: 'Live', status: 'running', stage: 'Replying', detail: ''});
+  const id = store.message(sessionId, 'logox', 'assistant', 'First', {activityId: 'live'});
+  const snapshot = store.getSnapshot();
+  const build = () => buildStageRows(snapshot, sessionId, 'logox', 90, {}, null);
+  const delivered = build();
+  const adopt = (controls = {}, width = 90, folds = {}) =>
+    buildStageRows(store.getSnapshot(), sessionId, 'logox', width, folds, null, {}, undefined, controls, delivered);
+  assert.equal(adopt(), delivered);
+  assert.notEqual(adopt({stopping: new Set(['live'])}), delivered);
+  assert.notEqual(adopt({hoveredStop: 'live'}), delivered);
+  assert.notEqual(adopt({focusedStop: 'live'}), delivered);
+  assert.notEqual(adopt({focusedQuestionId: 'ask'}), delivered);
+  assert.notEqual(adopt({}, 75), delivered);
+  assert.equal(adopt(), delivered);
+  assert.notEqual(adopt({}, 90, {live: true}), delivered);
+  const fresh = build();
+  assert.notEqual(adopt(), fresh, 'another frame cannot authorize a live cache hit');
+  assert.notEqual(build(), build(), 'ordinary refreshes still update running rows');
+  const last = build();
+  store.appendMessage(id, ' and second');
+  store.flush();
+  const changed = buildStageRows(store.getSnapshot(), sessionId, 'logox', 90, {}, null, {}, undefined, {}, last);
+  assert.ok(changed.some(row => row.text.includes('and second')));
+});
+
 test('interleaved streaming projections match a fresh render across actor windows', () => {
   const store = new RuntimeStore();
   const sessionId = 'parallel-streams';

@@ -573,7 +573,8 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   };
 
   // ------------------------------------------------------------------------------------------------------------------------------ painting
-  const paintCache = useRef<{deps: readonly unknown[]; lines: SideSegment[][]} | undefined>(undefined);
+  const paintCache = useRef<{deps: readonly unknown[]; lines: SideSegment[][]; side?: PlaneSide} | undefined>(undefined);
+  const gutterCache = useRef<{deps: readonly unknown[]; side: PlaneSide} | undefined>(undefined);
   /** The lines of the panel for `height` rows (the timeline's when docked, the screen's as an overlay): the header bar, then the page of the active tab. */
   const render = (height: number): {readonly lines: readonly (readonly SideSegment[])[]; readonly side?: PlaneSide} | undefined => {
     fullHeightRef.current = height;
@@ -582,10 +583,19 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     if (!panelVisible) {
       // Closed: only the gutter column, blank except the toggle icon on its first row; `lines` is what an overlay would show (nothing).
       if (welcome || overlay) return undefined;
-      const level = fades.level('toggle'), blank: SideSegment[] = [{text: ' '.repeat(TOGGLE_GUTTER), color: palette.fg}];
+      // The plane compares the side by identity, including the collapsed gutter.
+      const level = fades.level('toggle');
+      const deps = [width, height, themeVersion, windowColor, level];
+      if (gutterCache.current && shallow(gutterCache.current.deps, deps)) {
+        const {side} = gutterCache.current;
+        return {lines: side.lines, side};
+      }
+      const blank: SideSegment[] = [{text: ' '.repeat(TOGGLE_GUTTER), color: palette.fg}];
       const icon: SideSegment[] = [{text: ' ', color: palette.fg}, {text: TOGGLE_ICON, color: lerpColor(faintColor(), windowColor, level), ...(level >= 0.5 ? {bold: true} : {})}];
       const lines = Array.from({length: height}, (_, row) => row === 0 ? icon : blank);
-      return {lines, side: {x: width - TOGGLE_GUTTER, width: TOGGLE_GUTTER, lines}};
+      const side = {x: width - TOGGLE_GUTTER, width: TOGGLE_GUTTER, lines};
+      gutterCache.current = {deps, side};
+      return {lines, side};
     }
     const layout = teamActive ? teamLayoutFor() : undefined;
     const focused = overlay || focus === 'plan';
@@ -621,7 +631,12 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     const animate = pulse && layout && Date.now() - pulse.at < PULSE_MS && selectedId(layout, teamView) === pulse.id
       ? (now: number, motion: boolean) => {const ms = now - pulse.at; return motion && ms >= 0 && ms < PULSE_MS ? {lines: paint(ms), busy: true} : {lines: paintCache.current?.lines ?? lines, busy: false};}
       : undefined;
-    return {lines, side: {x: dockX, width: dockWidth, lines, ...(animate ? {animate} : {})}};
+    if (animate) return {lines, side: {x: dockX, width: dockWidth, lines, animate}};
+    const cached = paintCache.current.side;
+    if (cached && cached.x === dockX && cached.width === dockWidth) return {lines, side: cached};
+    const side = {x: dockX, width: dockWidth, lines};
+    paintCache.current.side = side;
+    return {lines, side};
   };
 
 

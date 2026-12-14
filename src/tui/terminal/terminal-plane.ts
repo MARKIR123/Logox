@@ -322,6 +322,8 @@ export class TerminalPlane {
     this.stopImages = imageGraphics.subscribe(() => {if (this.closed) return; this.drawOverlay(); if (this.frame) this.flush();});
   }
 
+  /** Resize and clear can drop the frame independently of a React commit. */
+  get hasFrame(): boolean {return this.frame !== undefined;}
   get rows(): readonly Row[] {return this.displayedRows;}
   get time(): number {return this.clock;}
   /** Effective vertical row count the scroller currently occupies (bounded strictly inside timeline viewport rows). */

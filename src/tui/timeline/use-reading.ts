@@ -93,32 +93,64 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     side: PlaneSide | undefined;
     scrollerWidth: number;
     scrollerHeight: number;
+    scrollerHovered: boolean;
     scrollerHoverKey: string | undefined;
+    windowColor: string | undefined;
     band: PlaneBand | undefined;
     perch: PlanePerch | undefined;
     focused: boolean;
     welcomeRows: readonly Row[] | undefined;
   } | null>(null);
-  const presentRows = (rows: readonly Row[], streaming = false) => {
-    lastPresentedRef.current = null;
-    const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView, windowColor);
-    if (plane && covered()) {plane.hide(); return current;}
-    if (plane) plane.present({
+  // React and direct text updates share the same last paint. Manual scroll
+  // and pointer events still force a transfer, even between React commits.
+  const transfer = (rows: readonly Row[], current: ReadingInput['view'], range: ReadingInput['selection'], source: 'commit' | 'stream' | 'manual') => {
+    if (!plane) {
+      lastPresentedRef.current = null;
+      if (source !== 'commit') refreshReading(value => value + 1);
+      return;
+    }
+    const isCovered = Boolean(covered());
+    const motion = layout?.motion ?? true;
+    const hovered = hoveredFoldIdRef.current;
+    const scrollerHovered = Boolean(scrollerHoverRef?.current.hovered);
+    const prev = lastPresentedRef.current;
+    // Only a live magnifier can change scroller geometry on an unchanged view.
+    const activeScroller = !isCovered && scrollerHovered ? makeScroller(rows, current.start) : undefined;
+    const scrollerHoverKey = activeScroller?.hoverKey;
+    if (source === 'commit' && prev && prev.plane === plane && prev.covered === isCovered &&
+        (isCovered || (plane.hasFrame && prev.view === current && prev.width === width && prev.height === timelineHeight &&
+          prev.selection === range && prev.motion === motion && prev.hoveredFoldId === hovered &&
+          prev.side === side && prev.scrollerWidth === scrollerWidth && prev.scrollerHeight === scrollerHeight &&
+          prev.scrollerHovered === scrollerHovered && prev.scrollerHoverKey === scrollerHoverKey && prev.windowColor === windowColor &&
+          prev.band === band && prev.perch === perch &&
+          prev.focused === focused && prev.welcomeRows === welcomeRows))) {
+      return;
+    }
+    lastPresentedRef.current = {
+      plane, covered: isCovered, view: current, width, height: timelineHeight,
+      selection: range, motion, hoveredFoldId: hovered, side, scrollerWidth, scrollerHeight, scrollerHovered, scrollerHoverKey,
+      windowColor, band, perch, focused, welcomeRows,
+    };
+    if (isCovered) plane.hide();
+    else plane.present({
       ...current,
       width,
       height: timelineHeight,
-      selection: selectionInViewport(selectionRange(rows, contentSelection.current), current.start),
-      motion: layout?.motion ?? true,
-      hoveredFoldId: hoveredFoldIdRef.current,
+      selection: range,
+      motion,
+      hoveredFoldId: hovered,
       side,
-      scroller: makeScroller(rows, current.start),
+      scroller: scrollerHovered ? activeScroller : makeScroller(rows, current.start),
       band,
       perch,
       focus: focused,
-      ...(streaming ? {streaming: true} : {}),
+      ...(source === 'stream' ? {streaming: true} : {}),
       ...welcomePlane,
     });
-    else refreshReading(value => value + 1);
+  };
+  const presentRows = (rows: readonly Row[], streaming = false) => {
+    const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView, windowColor);
+    transfer(rows, current, selectionInViewport(selectionRange(rows, contentSelection.current), current.start), streaming ? 'stream' : 'manual');
     return current;
   };
   const presentReading = () => {presentRows(rowsRef.current);};
@@ -127,42 +159,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     return presentRows(nextRows, true);
   };
   // Transfer the rectangle before Ink's resetAfterCommit paints the surrounding UI.
-  useInsertionEffect(() => {
-    if (!plane) return;
-    const isCovered = Boolean(covered());
-    const motion = layout?.motion ?? true;
-    const hovered = hoveredFoldIdRef.current;
-    const scroller = isCovered ? undefined : makeScroller(messageRows, view.start);
-    const scrollerHoverKey = scroller?.hoverKey;
-    const prev = lastPresentedRef.current;
-    if (prev && prev.plane === plane && prev.covered === isCovered &&
-        (isCovered || (prev.view === view && prev.width === width && prev.height === timelineHeight &&
-          prev.selection === selection && prev.motion === motion && prev.hoveredFoldId === hovered &&
-          prev.side === side && prev.scrollerWidth === scrollerWidth && prev.scrollerHeight === scrollerHeight && prev.scrollerHoverKey === scrollerHoverKey &&
-          prev.band === band && prev.perch === perch &&
-          prev.focused === focused && prev.welcomeRows === welcomeRows))) {
-      return;
-    }
-    lastPresentedRef.current = {
-      plane, covered: isCovered, view, width, height: timelineHeight,
-      selection, motion, hoveredFoldId: hovered, side, scrollerWidth, scrollerHeight, scrollerHoverKey, band, perch, focused, welcomeRows,
-    };
-    if (isCovered) plane.hide();
-    else plane.present({
-      ...view,
-      width,
-      height: timelineHeight,
-      selection,
-      motion,
-      hoveredFoldId: hovered,
-      side,
-      scroller,
-      band,
-      perch,
-      focus: focused,
-      ...welcomePlane,
-    });
-  });
+  useInsertionEffect(() => {transfer(messageRows, view, selection, 'commit');});
   const copySelection = () => {
     const rows = rowsRef.current;
     const range = selectionRange(rows, contentSelection.current);
