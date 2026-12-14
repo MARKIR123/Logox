@@ -2,7 +2,8 @@ import type {ToolResult} from '../types.js';
 import {shellChangedFilesLine} from './prompt.js';
 import {execFile} from 'node:child_process';
 import {readdir, realpath, stat} from 'node:fs/promises';
-import {join, relative} from 'node:path';
+import {basename, dirname, join, relative} from 'node:path';
+import {collectStagingPaths} from '../atomic-write.js';
 
 /**
  * Which workspace files a foreground Shell command changed: a cheap state before and after the command, compared.
@@ -77,14 +78,29 @@ const RUNTIME_DIR = '.logox';
 /** Workspaces outside git found too large to walk: they are not walked again for the rest of the process. */
 const tooLarge = new Set<string>();
 
+const pathKey = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
+
+async function stagingKeys(cwd: string, paths: ReadonlySet<string>): Promise<Set<string>> {
+  const keys = new Set<string>();
+  for (const path of paths) {
+    // The temporary file can already be gone. Resolve only its parent for
+    // junctions, short Windows names and symlinked workspace roots.
+    const parent = await realpath(dirname(path)).catch(() => dirname(path));
+    keys.add(pathKey(relative(cwd, join(parent, basename(path))).replaceAll('\\', '/')));
+  }
+  return keys;
+}
+
 /** The workspace's state now, or undefined when it cannot be taken cheaply (no git and too many files). */
 export async function workspaceState(workspace: string): Promise<WorkspaceState | undefined> {
   // git names paths from the real work tree root: a short 8.3 path or a link to the workspace would never match them.
   const cwd = await realpath(workspace).catch(() => workspace);
-  const listed = await gitListed(cwd) ?? (tooLarge.has(cwd) ? undefined : await walk(cwd));
+  const {listing: listed, paths} = await collectStagingPaths(async () =>
+    await gitListed(cwd) ?? (tooLarge.has(cwd) ? undefined : await walk(cwd)));
   if (!listed) {tooLarge.add(cwd); return undefined;}
   // `.logox/` is the runtime's and the user's (bulletin, config, actors): what the runtime writes there during a command is never the command's.
-  const audited = listed.filter(path => !path.startsWith(RUNTIME_DIR + '/'));
+  const staged = paths.size ? await stagingKeys(cwd, paths) : undefined;
+  const audited = listed.filter(path => !path.startsWith(RUNTIME_DIR + '/') && !staged?.has(pathKey(path)));
   return new Map(await Promise.all(audited.map(async path => [path, await fingerprint(cwd, path)] as const)));
 }
 

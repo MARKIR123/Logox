@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdir, mkdtemp, rm, unlink, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, realpath, rename, rm, unlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PermissionEngine} from '../src/permissions/engine.js';
 import {Tools} from '../src/tools/tools.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {changedBetween, workspaceState} from '../src/tools/ShellTool/workspace-diff.js';
+import {atomicWrite, collectStagingPaths} from '../src/tools/atomic-write.js';
 import {buildRuntimeRecord} from '../src/actors/runtime-record.js';
 import type {ActorContext} from '../src/actors/ensemble.js';
 import type {ModelMessage} from '../src/runtime/messages.js';
@@ -18,6 +19,41 @@ const context = (ownerId: string, activityId = ownerId + '-act'): ActorContext =
 const call = (name: string, args: unknown, id = 'c') => ({id, name, arguments: JSON.stringify(args)});
 const node = (script: string) => `node -e "${script.replace(/"/g, '\\"')}"`;
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, {cwd, stdio: 'ignore'});
+
+test('a scan remembers a short-lived staging file without leaking it into later scans', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-audit-overlap-'));
+  try {
+    const {listing, paths} = await collectStagingPaths(async () => {
+      let staged = '';
+      await atomicWrite(join(cwd, 'state'), Buffer.from('ok'), {async replace(from, to) {
+        staged = from;
+        await rename(from, to);
+      }});
+      return staged;
+    });
+    assert.ok(paths.has(listing));
+    assert.ok(!(await collectStagingPaths(async () => undefined)).paths.has(listing));
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
+
+test('workspace snapshots omit only the actual staging path while a peer replaces a file', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-audit-staging-'));
+  try {
+    const userFile = 'peer.txt.tmp.' + process.pid + '.abcdef012345';
+    await writeFile(join(cwd, userFile), 'keep');
+    let staged = '';
+    await atomicWrite(join(cwd, 'peer.txt'), Buffer.from('peer'), {durable: true, async replace(from, to) {
+      staged = from;
+      const during = await workspaceState(await realpath(cwd));
+      assert.deepEqual([...during!.keys()], [userFile]);
+      await rename(from, to);
+    }});
+    const after = await workspaceState(cwd);
+    assert.deepEqual([...after!.keys()].sort(), ['peer.txt', userFile]);
+    await writeFile(staged, 'now a user file');
+    assert.equal((await workspaceState(cwd))!.size, 3);
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
 
 test('outside git the workspace is walked: created, modified and deleted files are changes, dependency folders are skipped', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-audit-walk-'));
