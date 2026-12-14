@@ -282,14 +282,18 @@ export function populateTimelineStore(store, sessionId, targetRows, buildStageRo
   // Estimate rounds needed, then check actual row count and add until >= targetRows
   const approxPerRound = 26;
   const initialRounds = Math.max(1, Math.floor(targetRows / approxPerRound));
-  for (let i = 0; i < initialRounds; i++) addRound(round++);
+  // Match session replay: publish once per batch, not once per historical message.
+  const addRounds = count => store.batch(() => {
+    for (let i = 0; i < count; i++) addRound(round++);
+  });
+  addRounds(initialRounds);
 
   if (buildStageRows) {
     let rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', width, {}, null);
     while (rows.length < targetRows) {
       const remaining = targetRows - rows.length;
       const batch = Math.max(1, Math.min(20, Math.ceil(remaining / Math.max(10, rows.length / round))));
-      for (let i = 0; i < batch; i++) addRound(round++);
+      addRounds(batch);
       rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', width, {}, null);
     }
     return {rounds: round, rows: rows.length, messages: store.getSnapshot().messages.length};

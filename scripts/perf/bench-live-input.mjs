@@ -1,4 +1,4 @@
-// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --stress --theater --quick].
+// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --stress --theater --quick --long].
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -19,6 +19,7 @@ import {createIsolatedEnv, MockInput, percentile, populateTimelineStore, summari
 const theater = process.argv.includes('--theater');
 const quick = process.argv.includes('--quick');
 const stress = process.argv.includes('--stress');
+const long = process.argv.includes('--long');
 const keyInterval = stress ? 110 : 55;
 const keys = 'abcdefghijklmnopqrstuvwxyz0123456789abcd'.repeat(3).slice(0, quick ? 10 : stress ? 100 : 40);
 const prefix = 'z7q-';
@@ -111,6 +112,9 @@ async function run(history, streams, kibPerSec) {
   const input = new MockInput(), output = new TimedOutput(kibPerSec);
   const loop = monitorEventLoopDelay({resolution: 1});
   const presses = [], gc = [];
+  // The runtime log aggregates bounded sample windows. Keep exact percentiles for
+  // the entire input interval here, without mixing in the initial history build.
+  const stageMs = [], record = perf.recordRender;
   const observe = entries => {for (const e of entries) gc.push({start: e.startTime, ms: e.duration, major: e.detail.kind === constants.NODE_PERFORMANCE_GC_MAJOR});};
   const observer = new PerformanceObserver(list => observe(list.getEntries()));
   const oldLog = process.env.LOGOX_PERF_FILE;
@@ -124,7 +128,14 @@ async function run(history, streams, kibPerSec) {
       env: iso.env, authPath: join(iso.home, '.logox', 'auth.json'), provider: {async respond() {throw new Error('Unexpected model request');}}});
     const {sessionId, store} = app;
     applyUiSettings({...defaultUiSettings, theater: theater ? 'always' : 'off', theaterGraphics: 'halfblock'});
-    const loaded = populateTimelineStore(store, sessionId, history, buildStageRows, columns - 3);
+    const builds = [];
+    const loaded = populateTimelineStore(store, sessionId, history, (...args) => {
+      const start = performance.now();
+      const rows = buildStageRows(...args);
+      builds.push({rows: rows.length, ms: round(performance.now() - start)});
+      return rows;
+    }, columns - 3);
+    assert.ok(loaded.rows >= history);
     const live = ['logox', 'techne', 'kalon', 'aletheia'].slice(0, streams).map((ownerId, i) => {
       const activityId = 'live-' + ownerId;
       store.activities.create({sessionId, ownerId, activityId, kind: i ? 'actor' : 'director',
@@ -142,6 +153,10 @@ async function run(history, streams, kibPerSec) {
     await instance.waitUntilRenderFlush();
     global.gc?.();
     const heap = process.memoryUsage().heapUsed;
+    perf.recordRender = function (name, ms, detail) {
+      if (name === 'stage_rows') stageMs.push(ms);
+      record.call(this, name, ms, detail);
+    };
     perf.configure(true);
     loop.enable();
     observer.observe({entryTypes: ['gc']});
@@ -168,6 +183,7 @@ async function run(history, streams, kibPerSec) {
     store.flush();
     await instance.waitUntilRenderFlush();
     const end = performance.now();
+    perf.recordRender = record;
     loop.disable();
     observe(observer.takeRecords());
     observer.disconnect();
@@ -192,12 +208,14 @@ async function run(history, streams, kibPerSec) {
     };
     const stage = metric('stage_rows'), plane = metric('plane_flush'), perch = metric('theater_perch');
     assert.ok(stage.count && plane.count, 'Missing timeline or compositor measurements');
+    assert.equal(stage.count, stageMs.length);
     assert.equal(perch.count > 0, theater, 'Theater visibility did not match the requested scenario');
-    return {history, streams, loaded, chunks, theater, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
+    return {history, streams, loaded, builds, chunks, theater, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
       gc: {...distribution(pauses.map(e => e.ms)), major: pauses.filter(e => e.major).length},
       loopP99: round(loop.percentile(99) / 1e6), loopMax: round(loop.max / 1e6),
-      stage, plane, perch, heapDeltaMiB};
+      stage, stageLatency: distribution(stageMs), plane, perch, heapDeltaMiB};
   } finally {
+    perf.recordRender = record;
     observer.disconnect();
     loop.disable();
     perf.configure(false);
@@ -213,7 +231,8 @@ async function run(history, streams, kibPerSec) {
   }
 }
 
-const scenarios = stress ? [[5000, 4, 0], [5000, 4, 256]] : [[80, 1, 0], [80, 4, 0], [5000, 1, 0], [5000, 4, 0]];
+const scenarios = long ? [[100000, 4, 0], [100000, 4, 256]]
+  : stress ? [[5000, 4, 0], [5000, 4, 256]] : [[80, 1, 0], [80, 4, 0], [5000, 1, 0], [5000, 4, 0]];
 for (const [history, streams, kibPerSec] of scenarios) {
   console.error('Live input' + (theater ? ' (half-block theater)' : '') + ': ' + history + ' rows, ' + streams + ' streams, ' + (kibPerSec ? kibPerSec + ' KiB/s' : 'immediate writes'));
   console.log(JSON.stringify(await run(history, streams, kibPerSec)));

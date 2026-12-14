@@ -10,6 +10,15 @@ export const STREAM_COALESCE_MS = 50;
 const EARLY_STREAM_STRUCTURE_CHARS = 200;
 type Collection = 'messages' | 'activities' | 'interactions' | 'pending';
 
+// Only consecutive, append-only publications have a shortcut. Keep both arrays weak:
+// a consumer may retain a snapshot long after the preceding one becomes obsolete.
+type Messages = RuntimeSnapshot['messages'];
+const appendSources = new WeakMap<Messages, {source: WeakRef<Messages>; indices: readonly number[]}>();
+export function appendedMessageIndices(before: Messages, after: Messages): readonly number[] | undefined {
+  const change = appendSources.get(after);
+  return change?.source.deref() === before ? change.indices : undefined;
+}
+
 export class RuntimeStore {
   private readonly listeners = new Set<() => void>();
   private readonly messages: Message[] = [];
@@ -79,7 +88,8 @@ export class RuntimeStore {
       this.publishTimer = undefined;
     }
     if (!this.changed.size && !this.pendingAppends.size) return;
-    const {applied, structural} = this.applyPendingAppends();
+    const indices: number[] | undefined = !this.changed.has('messages') && this.pendingAppends.size ? [] : undefined;
+    const {applied, structural} = this.applyPendingAppends(indices);
     if (this.changed.size || structural) this._structureRevision++;
     // One revision includes both the buffered tail and the control event.
     // Collections own frozen entries. Keep untouched arrays stable for selectors.
@@ -91,6 +101,7 @@ export class RuntimeStore {
       interactions: this.changed.has('interactions') ? this.interactions.list() : previous.interactions,
       messages: applied || this.changed.has('messages') ? Object.freeze([...this.messages]) : previous.messages,
     });
+    if (indices) appendSources.set(this.snapshot.messages, {source: new WeakRef(previous.messages), indices: Object.freeze(indices)});
     this.changed.clear();
     for (const listener of this.listeners) listener();
   }
@@ -240,13 +251,14 @@ export class RuntimeStore {
     this.messageIndex.clear();
     for (let i = 0; i < this.messages.length; i++) this.messageIndex.set(this.messages[i]!.id, i);
   }
-  private applyPendingAppends(): {applied: boolean; structural: boolean} {
+  private applyPendingAppends(indices?: number[]): {applied: boolean; structural: boolean} {
     if (this.pendingAppends.size === 0) return {applied: false, structural: false};
     let structural = false;
     for (const [id, delta] of this.pendingAppends) {
       const index = this.messageIndex.get(id);
       const message = index !== undefined ? this.messages[index] : undefined;
       if (index === undefined || !message) continue;
+      indices?.push(index);
       const before = message.text;
       const nextText = before + delta;
       // Structural metadata can change on empty->non-empty visibility (`Thinking` -> `Replying`) or while an opening `⏵` status line is still streaming.

@@ -112,6 +112,14 @@ test('four interleaved streams match cold stage rows through tool changes, windo
   capture('all streams', 'logox', 96, open);
   for (const id of streams) store.appendMessage(id, 'Ready. ');
   capture('one publish for four owners', 'logox', 96, open);
+  // The renderer can miss a publication while another window owns the screen.
+  // The last append alone must not hide earlier changes in the expanded actor.
+  store.appendMessage(streams[1]!, ' First update.');
+  store.flush();
+  store.appendMessage(streams[0]!, ' Second update.');
+  capture('skipped actor publication', 'logox', 96, open);
+  store.appendMessage(streams[2]!, ' Third update.');
+  capture('preserve another actor transcript', 'logox', 96, open);
   let seed = 0x51a7;
   const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
   for (const [index, part] of ['**bold', '** 中文🙂', '\n\n- item ', 'one\n- two', '\n\nFinal answer.'].entries()) {
@@ -133,6 +141,13 @@ test('four interleaved streams match cold stage rows through tool changes, windo
   for (const owner of ['kalon', 'techne', 'aletheia', 'logox']) {
     store.activities.update(sessionId, owner + '-live', {status: 'completed', stage: 'Completed'});
     capture('finished ' + owner, 'logox', 96, open);
+  }
+  for (const activityId of ['next', 'last']) {
+    store.activities.create({sessionId, activityId, ownerId: 'logox', kind: 'director',
+      title: activityId, status: 'completed', stage: 'Completed', detail: '', startedAt: now - 500, finishedAt: now});
+    store.message(sessionId, 'logox', 'user', 'Check ' + activityId, {activityId, inputKind: 'human'});
+    store.message(sessionId, 'logox', 'assistant', 'Reviewed.', {activityId});
+    capture('extend settled prefix ' + activityId, 'logox', 96, open);
   }
   store.purgeActivity(sessionId, 'oldest');
   assert.ok(!capture('trim prefix', 'logox', 96, open).some(row => row.text.includes('oldest')));

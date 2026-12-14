@@ -2,11 +2,36 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {RuntimeSnapshot} from '../src/runtime/contracts.js';
 import {Steps} from '../src/runtime/steps.js';
-import {RuntimeStore, STREAM_COALESCE_MS} from '../src/runtime/store.js';
+import {appendedMessageIndices, RuntimeStore, STREAM_COALESCE_MS} from '../src/runtime/store.js';
 
 const work = {sessionId: 's', ownerId: 'logox', activityId: 'work'} as const;
 const activity = {...work, kind: 'director', title: 'Inspect', status: 'running', detail: '', stage: 'Running'} as const;
 const draft = {sessionId: 's', ownerId: 'logox', windowId: 'logox', text: 'Later'};
+
+test('stream deltas apply only to the exact source list and never hide replacements or reordering', () => {
+  const store = new RuntimeStore();
+  const ids = ['a', 'b', 'c'].map(text => store.message('s', 'logox', 'assistant', text));
+  const first = store.getSnapshot().messages;
+  store.appendMessage(ids[2]!, '+');
+  store.appendMessage(ids[0]!, '.');
+  store.appendMessage(ids[2]!, '!');
+  const second = store.getSnapshot().messages;
+  const changed = appendedMessageIndices(first, second);
+  assert.deepEqual(changed, [2, 0]);
+  assert.ok(Object.isFrozen(changed));
+  assert.equal(appendedMessageIndices([...first], second), undefined);
+  store.appendMessage(ids[1]!, '*');
+  const third = store.getSnapshot().messages;
+  assert.deepEqual(appendedMessageIndices(second, third), [1]);
+  assert.equal(appendedMessageIndices(first, third), undefined);
+  store.appendMessage(ids[1]!, '-');
+  store.updateMessage(ids[2]!, {text: 'Replacement'});
+  const fourth = store.getSnapshot().messages;
+  assert.equal(appendedMessageIndices(third, fourth), undefined);
+  store.appendMessage(ids[0]!, 'a');
+  store.system({...work, id: 'earlier', time: 0, text: 'Earlier', presentation: 'timeline'});
+  assert.equal(appendedMessageIndices(fourth, store.getSnapshot().messages), undefined);
+});
 
 function observe(store: RuntimeStore) {
   const seen: RuntimeSnapshot[] = [];
