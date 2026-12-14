@@ -21,6 +21,7 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
   const {frame} = surface;
   const start = rows.length;
   let speaker: string | null = null;
+  let cardEnd = -1;
   let opening: {at: number; afterInput: boolean; spoken: boolean} | undefined;
 
   function begin(who: string) {
@@ -48,7 +49,7 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
   function gap(card: boolean) {
     const last = rows.at(-1);
     if (!last || last.tone === 'spacer' || opening?.at === rows.length) return;
-    if (last.bg || !last.action || (last.action.owner && !card)) builder.pushBlank(builder.surfaceColor);
+    if (last.bg || !last.action || (!card && (last.action.owner || rows.length === cardEnd))) builder.pushBlank(builder.surfaceColor);
   }
 
   function place(draw: Draw) {
@@ -68,6 +69,7 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
       rows.length = before;
       return;
     }
+    if (spacing === 'card') cardEnd = rows.length;
     speaker = who;
     if (opening) opening.spoken = true;
   }

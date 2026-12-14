@@ -22,6 +22,8 @@ export const TOOL_BODY_LINES = 12;
 /** One rendered body row. `segments` rows are clipped to the card width, `prose` rows wrap and stay selectable. */
 export interface ToolLine {
   readonly segments?: readonly SceneSegment[];
+  /** Action spans relative to the first cell of a fitted line. */
+  readonly links?: readonly {start: number; end: number; action: SceneAction}[];
   /** Plain text row (wrapped, selectable); drawn in `color`. */
   readonly prose?: string;
   readonly color?: string;
@@ -166,7 +168,7 @@ export function pushExpander(builder: ReturnType<typeof createBuilder>, id: stri
   }
 }
 
-function pushLine(builder: ReturnType<typeof createBuilder>, id: string, accent: string, frame: ToolFrame, line: ToolLine): void {
+export function pushToolLine(builder: ReturnType<typeof createBuilder>, id: string, accent: string, frame: ToolFrame, line: ToolLine): void {
   if (line.prose !== undefined) {builder.pushProse(id, line.prose, accent, 'body', frame, undefined, line.color); return;}
   const target = line.target;
   const segments = line.paint ? line.paint({innerWidth: frame.innerWidth, bg: frame.bg, hovered: Boolean(target && builder.hoveredFoldId === target.foldId), windowColor: frame.surfaceColor})
@@ -176,6 +178,11 @@ function pushLine(builder: ReturnType<typeof createBuilder>, id: string, accent:
   if (line.slot) {
     const image = line.slot(frame.bg);
     for (let index = first; index < builder.rows.length; index++) builder.rows[index] = patchRow(builder.rows[index]!, {image});
+  }
+  if (line.links?.length) {
+    const row = builder.rows[first]!;
+    builder.rows[first] = patchRow(row, {hits: line.links.map(({start, end, action}) =>
+      ({startCol: row.gutterCols + start, endCol: row.gutterCols + end, action}))});
   }
   if (!target) return;
   for (let index = first; index < builder.rows.length; index++) {
@@ -188,7 +195,7 @@ function pushLine(builder: ReturnType<typeof createBuilder>, id: string, accent:
 /** Body rows for a view: head, the capped lines with their expander, or the empty-state line. */
 export function pushToolBody(builder: ReturnType<typeof createBuilder>, id: string, accent: string, frame: ToolFrame, body: ToolBody, expanded: boolean): void {
   const head = typeof body.head === 'function' ? body.head(frame.innerWidth) : body.head;
-  head?.forEach((line, index) => pushLine(builder, `${id}-head-${index}`, accent, frame, line));
+  head?.forEach((line, index) => pushToolLine(builder, `${id}-head-${index}`, accent, frame, line));
   const lines = typeof body.lines === 'function' ? body.lines(frame.innerWidth) : body.lines;
   if (!lines.length) {
     if (body.empty) builder.pushFramedLine(`${id}-empty`, accent, [{text: body.empty, color: faintColor(), italic: true}], frame);
@@ -213,7 +220,7 @@ export function pushToolBody(builder: ReturnType<typeof createBuilder>, id: stri
   // Expanded bodies end with `… show less` (Shell's tail mode keeps its toggle above the lines).
   if (body.tail && collapsible) pushExpander(builder, id, accent, frame, hidden, expanded ? 'less' : unit);
   const offset = body.tail ? lines.length - shown.length : 0;
-  shown.forEach((line, index) => pushLine(builder, `${id}-b-${index + offset}`, accent, frame, line));
+  shown.forEach((line, index) => pushToolLine(builder, `${id}-b-${index + offset}`, accent, frame, line));
   if (!body.tail && collapsible) pushExpander(builder, id, accent, frame, hidden, expanded ? 'less' : unit);
 }
 
@@ -396,6 +403,7 @@ export interface CornerFault {
  * corner hangs under (an actor card's is the actor's colour; default the host frame's surface, a tool row's); `Error` keeps its colour (it names the failure); the rest of the row takes the hover look.
  */
 export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block: {id: string; fault: CornerFault; expanded: boolean; bodyExpanded: boolean; frame?: FrameWrap | undefined; hoverColor?: string | undefined;
+  body?: ToolBody;
   /** The rail's colour when the corner ends an open card's rail (`corner-core.ts:pushCornerRow`). */ railEnd?: string | undefined}): void {
   const f = hostFrame(builder, block.frame), tone = block.fault.tone === 'error' ? palette.error : palette.muted;
   const lines = block.fault.lines.map(line => line.replace(/\s+$/, '')).filter(line => line.trim());
@@ -422,5 +430,5 @@ export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block
       builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}], ...(hoverColor ? {hoverColor} : {})});
     }
   }
-  if (expanded) pushToolBody(builder, foldId, f.surfaceColor ?? builder.surfaceColor, indented(f, (block.railEnd ? 0 : CORNER_INDENT) + 2), {lines: lines.map(prose => ({prose, color: tone}))}, block.bodyExpanded);
+  if (expanded) pushToolBody(builder, foldId, f.surfaceColor ?? builder.surfaceColor, indented(f, (block.railEnd ? 0 : CORNER_INDENT) + 2), block.body ?? {lines: lines.map(prose => ({prose, color: tone}))}, block.bodyExpanded);
 }

@@ -5,7 +5,8 @@ import {Steps} from '../src/runtime/steps.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {faultFoldId, resultId} from '../src/tui/timeline/fold-id.js';
 import {encodeRow} from '../src/tui/terminal/terminal-plane.js';
-import type {SceneRow} from '../src/tui/timeline/scene.js';
+import {clickTimeline} from '../src/tui/timeline/timeline-click.js';
+import {actionAt, hoveredCardAt, type SceneRow} from '../src/tui/timeline/scene.js';
 import {userLabel} from '../src/config/user-profile.js';
 import {rowText} from './tool-fixture.js';
 
@@ -223,12 +224,12 @@ test('an open failed card: `Failed` in the header, the reason corner closes the 
 });
 
 // 6. anamnesis
-function harvested(options: {owner: string; activityId: string}) {
+function harvested(options: {owner: string; activityId: string; detail?: string}) {
   const f = fixture();
   f.call('Read', {file_path: 'a.ts'});
   f.end('completed');
   f.store.activities.create({sessionId: 's', activityId: 'h1', ownerId: 'anamnesis', kind: 'anamnesis', title: 'Anamnesis', status: 'completed', createdAt: 5000, stage: options.owner === 'techne' ? 'Techne: Saved 2 memories' : 'Recap line',
-    detail: 'Remembered in this project\'s memory\n• one (pointer): first\n• two (pointer): second', harvest: {activityId: options.activityId, ownerId: options.owner, kind: options.owner === 'techne' ? 'dream' : 'recap'}});
+    detail: options.detail ?? 'Remembered in this project\'s memory\n• one (pointer): first\n• two (pointer): second', harvest: {activityId: options.activityId, ownerId: options.owner, kind: options.owner === 'techne' ? 'dream' : 'recap'}});
   return f;
 }
 
@@ -241,10 +242,37 @@ test('a companion\'s harvest is a corner under its activity\'s card in the Direc
     assert.ok(!lines.some(text => text.includes('Harvesting') || text.includes('Techne: Saved')), 'no block of its own');
   }
   const expanded = texts(f.view('logox', {[faultFoldId('h1')]: true}));
-  assert.ok(expanded.some(text => text.includes('• two (pointer): second')), expanded.join('\n'));
+  assert.ok(expanded.some(text => text.includes('Learned 2 memories · one · two')), expanded.join('\n'));
   const own = texts(f.view('techne'));
   assert.ok(own.some(text => text.includes('Saved 2 memories')), 'the companion\'s own window draws it\n' + own.join('\n'));
   assert.ok(!texts(f.view('kalon')).some(text => text.includes('Saved 2 memories')), 'another window does not');
+});
+
+test('harvest links own their rows and leave a gap before prose even on a folded parent', () => {
+  const f = harvested({owner: 'techne', activityId: 'ta', detail: "Remembered in this project's memory\n• one (pointer): first\n• two (pointer): second\n\nLearned skills\n• build (created, project techne/testing)\nThey appear in prompts after /reload or the next start."});
+  f.store.message('s', 'logox', 'assistant', 'Following text.');
+  for (const ta of [false, true]) for (const expanded of [false, true]) {
+    const rows = f.view('logox', {ta, [faultFoldId('h1')]: expanded});
+    const after = rows.findIndex(row => row.text.includes('Following text.'));
+    assert.equal(rows[after - 1]?.tone, 'spacer', texts(rows).join('\n'));
+    const head = rows.find(row => row.text.includes('Anamnesis'))!;
+    assert.equal(actionAt(head, head.gutterCols + 4)?.foldId, faultFoldId('h1'));
+    if (!expanded) continue;
+    assert.doesNotMatch(texts(rows).join('\n'), /created, project|\/reload|pointer/);
+    for (const [label, name, id] of [['Learned 2 memories', 'two', 'project/two'], ['Learned 1 skill', 'build', 'build']] as const) {
+      const line = rows.find(row => row.text.includes(label))!;
+      assert.equal(actionAt(line, line.gutterCols), undefined);
+      assert.equal(actionAt(line, 95), undefined);
+      assert.equal(hoveredCardAt(line, line.gutterCols), null);
+      const hit = actionAt(line, line.gutterCols + line.text.indexOf(name));
+      assert.deepEqual(hit?.noticeAction, {kind: 'open-anamnesis', tab: name === 'two' ? 'memory' : 'skills', items: [id]});
+      assert.ok(line.segments?.some(segment => segment.underline && segment.text === name));
+      const opened: unknown[] = [];
+      const surfaces = {anamnesisOpener: true, requestAnamnesis: async (target: unknown) => {opened.push(target);}};
+      clickTimeline({surfaces} as never, hit!, line, {action: 'release', ctrl: true, button: 0, x: 0, y: 0});
+      assert.deepEqual(opened, [{tab: name === 'two' ? 'memory' : 'skills', items: [id], edit: true}]);
+    }
+  }
 });
 
 test('a harvest whose activity has no card shows nowhere in the Director timeline; the Director\'s own stays', () => {

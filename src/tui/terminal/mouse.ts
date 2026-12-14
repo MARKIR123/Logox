@@ -3,6 +3,7 @@ import {useStdin} from 'ink';
 import {accentFor} from '../appearance/accent.js';
 
 export interface SgrMouseEvent {
+  readonly ctrl?: boolean;
   readonly button: number; readonly x: number; readonly y: number;
   readonly action: 'press' | 'move' | 'drag' | 'release' | 'wheel_up' | 'wheel_down';
 }
@@ -12,7 +13,7 @@ export function parseSgrMouse(chunk: string): readonly SgrMouseEvent[] {
   for (const match of chunk.matchAll(sgrMouseRe)) {
     const button = Number.parseInt(match[1]!, 10), x = Math.max(0, Number.parseInt(match[2]!, 10) - 1), y = Math.max(0, Number.parseInt(match[3]!, 10) - 1);
     const action: SgrMouseEvent['action'] = button === 64 ? 'wheel_up' : button === 65 ? 'wheel_down' : match[4] === 'm' ? 'release' : (button & 32) !== 0 ? ((button & 3) === 3 ? 'move' : 'drag') : 'press';
-    events.push({button: button & 3, x, y, action});
+    events.push({button: button & 3, x, y, action, ...(button & 16 ? {ctrl: true} : {})});
   }
   return events;
 }

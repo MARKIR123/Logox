@@ -35,7 +35,7 @@ import type {StageHover, useTheater} from '../theater/use-theater.js';
 export type Setter<T> = Dispatch<SetStateAction<T>>;
 type Ref<T> = MutableRefObject<T>;
 export type FocusTarget = 'input' | 'question' | 'stop' | 'plan';
-export interface Gesture {x: number; y: number; dragged: boolean; action?: SceneAction; row?: SceneRow; lastDragX?: number; lastDragY?: number}
+export interface Gesture {ctrl?: boolean; x: number; y: number; dragged: boolean; action?: SceneAction; row?: SceneRow; lastDragX?: number; lastDragY?: number}
 
 export interface ShellContext {
   // Session, mode and external callbacks.

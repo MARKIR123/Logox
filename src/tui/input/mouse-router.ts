@@ -445,7 +445,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
         const point = contentPoint(messageRows, current.start + event.y, event.x);
         contentSelection.current = {anchor: point, focus: point};
-        gesture.current = {x: event.x, y: event.y, dragged: false, ...(act ? {action: act} : {}), ...(clickedRow ? {row: clickedRow} : {})};
+        gesture.current = {x: event.x, y: event.y, dragged: false, ...(event.ctrl ? {ctrl: true} : {}), ...(act ? {action: act} : {}), ...(clickedRow ? {row: clickedRow} : {})};
         presentReading();
         return;
       }
@@ -491,7 +491,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       gesture.current = null;
       if (!pressed.dragged) {
         contentSelection.current = null; presentReading();
-        if (pressed.action && pressed.row) clickTimeline(ctx, pressed.action, pressed.row, event);
+        if (pressed.action && pressed.row) clickTimeline(ctx, pressed.action, pressed.row, pressed.ctrl ? {...event, ctrl: true} : event);
         return;
       }
       const copied = copySelection();

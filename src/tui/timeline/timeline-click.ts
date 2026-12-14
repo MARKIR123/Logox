@@ -77,7 +77,7 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
     return;
   }
   if (act.kind === 'notice_action' && act.noticeAction) {
-    runNoticeAction(ctx, act.noticeAction);
+    runNoticeAction(ctx, act.noticeAction, event.ctrl);
     return;
   }
   if (act.kind === 'toggle_fold' && act.foldId) {

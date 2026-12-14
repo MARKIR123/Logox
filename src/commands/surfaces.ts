@@ -343,8 +343,8 @@ export class CommandSurfaces {
     return {ok: result.ok, message: result.message};
   }
   /** Opens `/anamnesis` on a specific tab and item(s) (set by `src/commands/anamnesis-page.ts:createAnamnesisCommand`; harvest notices and timeline cards call `requestAnamnesis`). */
-  anamnesisOpener: ((target: {readonly tab: 'memory' | 'skills'; readonly items: readonly string[]}) => Promise<void>) | undefined;
-  requestAnamnesis(target: {readonly tab: 'memory' | 'skills'; readonly items: readonly string[]}): Promise<void> {
+  anamnesisOpener: ((target: {readonly tab: 'memory' | 'skills'; readonly items: readonly string[]; readonly edit?: boolean}) => Promise<void>) | undefined;
+  requestAnamnesis(target: {readonly tab: 'memory' | 'skills'; readonly items: readonly string[]; readonly edit?: boolean}): Promise<void> {
     return this.anamnesisOpener ? this.anamnesisOpener(target) : Promise.resolve();
   }
   /** Opens `/anamnesis`: Memory and learned Skills as rounded cards, plus Controls. */

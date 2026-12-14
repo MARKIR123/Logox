@@ -255,6 +255,9 @@ test('tabs list memories and learned skills only (never hand-written), read stat
     assert.equal(anamnesisSurface(app).data.skills.find(item => item.name === 'run-fast')!.body, 'Run node --test directly.');
     assert.ok(app.resources.snapshot().skills.some(item => item.name === 'run-fast'), 'Resources reloaded after editing skill');
     assert.equal(edited.length, 2);
+    await app.surfaces.requestAnamnesis({tab: 'memory', items: ['project/prefers-tabs'], edit: true});
+    await app.surfaces.requestAnamnesis({tab: 'skills', items: ['run-fast'], edit: true});
+    assert.deepEqual(edited.slice(2), edited.slice(0, 2), 'Ctrl+click resolves the same files as Edit');
 
     // Persisted read state survives reopening in a brand-new application instance.
     app.surfaces.cancel();
@@ -434,8 +437,8 @@ test('one harvest notice per harvest: single-item link opens item, multi-item li
     const skillRow = rows.find(row => (row.displayText ?? row.text).includes('single-test')) as SceneRow | undefined;
     const memRow = rows.find(row => (row.displayText ?? row.text).includes('prefer-tabs')) as SceneRow | undefined;
     assert.ok(skillRow && memRow, 'harvest card renders bullets for learned skill and memory');
-    assert.deepEqual(actionAt(skillRow, skillRow.gutterCols + 2), {kind: 'notice_action', noticeAction: {kind: 'open-anamnesis', tab: 'skills', items: ['single-test']}});
-    assert.deepEqual(actionAt(memRow, memRow.gutterCols + 2), {kind: 'notice_action', noticeAction: {kind: 'open-anamnesis', tab: 'memory', items: ['project/prefer-tabs']}});
+    assert.deepEqual(actionAt(skillRow, skillRow.gutterCols + skillRow.text.indexOf('single-test')), {kind: 'notice_action', noticeAction: {kind: 'open-anamnesis', tab: 'skills', items: ['single-test']}});
+    assert.deepEqual(actionAt(memRow, memRow.gutterCols + memRow.text.indexOf('prefer-tabs')), {kind: 'notice_action', noticeAction: {kind: 'open-anamnesis', tab: 'memory', items: ['project/prefer-tabs']}});
 
     // 3. Single-item link (`1 skill`) opens `/anamnesis` on Skills tab with cursor on that item, full text open, and marks it read.
     assert.equal(skillPart.action?.kind, 'open-anamnesis');

@@ -13,7 +13,7 @@ import {type ActorStyles} from '../../../tui/appearance/actor-style.js';
 import type {ToolFrame} from '../../ui-types.js';
 import {ownerColor} from '../../../tui/appearance/actor-style.js';
 import {palette} from '../../../tui/appearance/theme.js';
-import {appendActorCard, type createBuilder, type SceneSegment} from '../../../tui/timeline/scene.js';
+import {appendActorCard, harvestLines, type createBuilder, type SceneSegment} from '../../../tui/timeline/scene.js';
 import {stepElapsed} from '../../../runtime/steps.js';
 import type {ToolCall} from '../../../runtime/messages.js';
 import type {ToolUI} from '../../ui-types.js';
@@ -77,9 +77,11 @@ export function renderActivity(context: ActorActivityContext): void {
         const parts = resultParts(context);
         if (parts) pushCornerText(builder, id, parts, headFrame);
       }
-      // A harvest of this actor's work reads as one more result of the card: `⎿ Anamnesis · dream · Saved 2 memories`, expanding to the full text.
+    },
+    renderCorners(headFrame) {
       for (const note of context.anamnesis ?? []) {
         pushCornerFault(builder, {id: note.id, fault: {label: 'Anamnesis · ' + note.kind, tone: 'muted', lines: [note.stage, ...note.detail.split('\n')]},
+          body: {lines: width => harvestLines(note.detail || note.stage, width)},
           expanded: context.isOpen?.(faultFoldId(note.id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(note.id))) ?? false, frame: headFrame, hoverColor: roleColor});
       }
     },

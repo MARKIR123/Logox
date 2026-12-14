@@ -9,7 +9,7 @@ import type {ShellContext} from './shell-context.js';
  * Runs one action. A jump needs the Director window (it shows every actor's cards and every open request): from another window the action
  * waits (`ctx.jumpLater`) for the switch and then runs again.
  */
-export function runNoticeAction(ctx: ShellContext, action: NoticeAction): void {
+export function runNoticeAction(ctx: ShellContext, action: NoticeAction, edit = false): void {
   const {surfaces, onSubmit, flash, currentView, switchView, jumpLater} = ctx;
   switch (action.kind) {
     case 'command': {
@@ -23,7 +23,7 @@ export function runNoticeAction(ctx: ShellContext, action: NoticeAction): void {
       return;
     case 'open-anamnesis':
       if (surfaces?.anamnesisOpener) {
-        void surfaces.requestAnamnesis({tab: action.tab, items: action.items})
+        void surfaces.requestAnamnesis({tab: action.tab, items: action.items, ...(edit ? {edit: true} : {})})
           .catch(error => flash(error instanceof Error ? error.message : String(error), 3500, 'error'));
       } else {
         const arg = action.items.length === 1 ? ' ' + action.items[0] : '';

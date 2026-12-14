@@ -4,7 +4,7 @@ import type {Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import wrapAnsi from 'wrap-ansi';
 import {expandedTint, faintColor, quietRail, windowAccent} from '../appearance/colors.js';
-import {clipSegments} from './tool-card.js';
+import {clipSegments, pushToolLine, type ToolLine} from './tool-card.js';
 import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {STOP_LABEL, STOPPING_LABEL, stopControl, type StopState} from './stop-control.js';
 import {hoverStyle} from '../appearance/hover.js';
@@ -1026,8 +1026,10 @@ export function appendActorCard(
     activityId?: string;
     /** `frame` is the nested inline timeline frame (depth + 1, with its non-copyable 2-col owner gutter produced by the component). */
     renderBody(frame: FrameWrap, actorColor: string, bodyAction: SceneAction, outer: FrameWrap): void;
-    /** The last row(s) of the card, folded or open (the `⎿ Done · …` result row of a folded ended actor card, the anamnesis corners). `headFrame` is the header's frame: the corner hangs from the header, outside the inline timeline's rail. */
+    /** The last row(s) of the card, folded or open (the `⎿ Done · …` result row of a folded ended actor card). `headFrame` is the header's frame: the corner hangs from the header, outside the inline timeline's rail. */
     renderFooter?(headFrame: FrameWrap): void;
+    /** Independent controls below the result, outside the parent card's hit and hover regions. */
+    renderCorners?(headFrame: FrameWrap): void;
     /** An ended card's result. Folded, `renderFooter` draws the `⎿` corner under the header; open, `text` (`97 tool uses · 16m56s`) replaces the status word in the header's right side
      *  (error colour when `error`), and `corner` (a failed reason) closes the card under its body: the `⎿` corner is always where the rail ends. */
     result?: {readonly text: string; readonly error?: boolean; corner?(headFrame: FrameWrap): void};
@@ -1122,54 +1124,56 @@ export function appendActorCard(
     const row = builder.rows[index]!, span = row.hover?.foldId === opts.id ? row.hover : contentSpan(row);
     builder.rows[index] = patchRow(row, {hover: {foldId: opts.id, startCol: span.startCol, endCol: span.endCol}, hoverColor: ownerClr});
   }
+  opts.renderCorners?.(headFrame);
 }
 
-/** An Anamnesis (dream/harvest) card: the same inline timeline as any actor card, with `palette.anamnesis` as its surface owner colour. Harvest memory and skill bullets link straight to `/anamnesis` on the matching tab and item. */
+/** Summarize the learned sections only. Recaps, removals, refusals and compaction notes stay readable. */
+export function harvestLines(detail: string, width: number, tone = palette.muted): ToolLine[] {
+  const lines: ToolLine[] = [];
+  const memory = new Map<string, string>(), skills = new Map<string, string>();
+  let section: 'project' | 'user' | 'skills' | undefined;
+  for (const raw of detail.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "Remembered in this project's memory") {section = 'project'; continue;}
+    if (line === 'Remembered in your memory (all projects)') {section = 'user'; continue;}
+    if (line === 'Learned skills') {section = 'skills'; continue;}
+    if (section === 'skills' && line.startsWith('They appear in prompts after /reload')) {section = undefined; continue;}
+    const name = section && /^•\s+([a-z0-9][a-z0-9_-]{0,63})\b/i.exec(line)?.[1];
+    if (name) {
+      if (section === 'skills') skills.set(name.toLowerCase(), name);
+      else memory.set(section + '/' + name.toLowerCase(), name);
+      continue;
+    }
+    section = undefined;
+    if (line) lines.push({prose: raw, color: tone});
+  }
+  const learned = (items: Map<string, string>, tab: 'memory' | 'skills') => {
+    if (!items.size) return;
+    const noun = tab === 'skills' ? items.size === 1 ? 'skill' : 'skills' : items.size === 1 ? 'memory' : 'memories';
+    let segments: SceneSegment[] = [{text: `Learned ${items.size} ${noun}`, color: tone}];
+    let links: NonNullable<ToolLine['links']>[number][] = [];
+    let used = stringWidth(segments[0]!.text);
+    const flush = () => {lines.push({segments, links}); segments = []; links = []; used = 0;};
+    for (const [id, name] of items) {
+      if (used && used + 3 + stringWidth(name) > width) flush();
+      if (used) {segments.push({text: SEPARATOR, color: tone}); used += 3;}
+      const start = used;
+      segments.push({text: name, color: palette.link, underline: true});
+      used += stringWidth(name);
+      links.push({start, end: Math.min(used, width), action: {kind: 'notice_action', noticeAction: {kind: 'open-anamnesis', tab, items: [id]}}});
+    }
+    flush();
+  };
+  learned(memory, 'memory');
+  learned(skills, 'skills');
+  return lines;
+}
+
+/** Standalone harvests and actor corners use the same item links. */
 export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; title: string; status: string; bodyLines: readonly string[]; open: boolean; railColor?: string; toneColor?: string}) {
   appendActorCard(builder, {id: opts.id, owner: 'anamnesis', task: opts.title, status: opts.status, open: opts.open, foldOnly: true,
-    renderBody(tree, _actorColor, action) {
-      const raw = opts.bodyLines.filter(line => line.trim()).join('\n');
-      if (!raw) return;
-      let section: 'project-memory' | 'user-memory' | 'skills' | undefined;
-      let proseBuf: string[] = [];
-      let blockIndex = 0;
-      const flushProse = () => {
-        if (!proseBuf.length) return;
-        builder.pushProse(opts.id + '-body-' + blockIndex++, proseBuf.join('\n'), builder.surfaceColor, 'body', tree, action, opts.toneColor);
-        proseBuf = [];
-      };
-      for (const line of raw.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (trimmed === "Remembered in this project's memory") {section = 'project-memory'; proseBuf.push(line); continue;}
-        if (trimmed === 'Remembered in your memory (all projects)') {section = 'user-memory'; proseBuf.push(line); continue;}
-        if (trimmed === 'Learned skills') {section = 'skills'; proseBuf.push(line); continue;}
-        if (!trimmed || trimmed.startsWith('Forgotten from ') || trimmed === 'Skill changes refused') {section = undefined; proseBuf.push(line); continue;}
-        const bullet = section && /^•\s+([a-z0-9][a-z0-9_-]{0,63})\b(.*)$/i.exec(trimmed);
-        if (bullet) {
-          flushProse();
-          const name = bullet[1]!, rest = bullet[2] ?? '';
-          const tab = section === 'skills' ? 'skills' as const : 'memory' as const;
-          const itemId = section === 'skills'
-            ? name.toLowerCase()
-            : (section === 'project-memory' ? 'project/' : 'user/') + name.toLowerCase();
-          const linkAction: SceneAction = {kind: 'notice_action', noticeAction: {kind: 'open-anamnesis', tab, items: [itemId]}};
-          const rowStart = builder.rows.length;
-          builder.pushFramedLine(
-            opts.id + '-link-' + blockIndex++,
-            builder.surfaceColor,
-            [{text: '• ', color: palette.muted}, {text: name, color: palette.link, underline: true}, ...(rest ? [{text: rest, color: palette.fg}] : [])],
-            tree,
-            linkAction,
-          );
-          const added = builder.rows[rowStart];
-          if (added) {
-            const textCols = stringWidth(added.text);
-            builder.rows[rowStart] = patchRow(added, {hits: [{startCol: added.gutterCols, endCol: added.gutterCols + textCols, action: linkAction}]});
-          }
-          continue;
-        }
-        proseBuf.push(line);
-      }
-      flushProse();
+    renderBody(tree) {
+      const lines = harvestLines(opts.bodyLines.join('\n'), tree.innerWidth, opts.toneColor ?? palette.fg);
+      lines.forEach((line, index) => pushToolLine(builder, opts.id + (line.links?.length ? '-link-' : '-body-') + index, builder.surfaceColor, tree, line));
     }});
 }

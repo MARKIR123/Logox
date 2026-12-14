@@ -178,5 +178,6 @@ test('悬停统一逻辑：默认次要色、悬停主题色、移出恢复，Ac
   assert.ok(memoryRows.every(r => !r.segments?.some(s => s.color === '#22262E' || s.bg === '#E4EAF5')), 'no light dream card colours');
   assert.equal(memoryHead.segments!.find(s => s.text.includes('Pending review'))!.color, palette.warning, 'Pending review reads as a warning');
   assert.equal(hoveredCardAt(base.find(r => r.messageId === 'main-techne'), 4), 'main-techne', 'an open card header lights where it clicks');
+  assert.ok(parseSgrMouse('\x1b[<16;8;12M\x1b[<16;8;12m').every(event => event.ctrl && event.button === 0));
   assert.deepEqual(parseSgrMouse('\x1b[<35;8;12M\x1b[<32;9;13M').map(e => e.action), ['move', 'drag']);
 });

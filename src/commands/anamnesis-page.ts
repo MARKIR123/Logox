@@ -269,7 +269,12 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
     await openPage({tab, filterItems: existing, ...(notice ? {notice} : {})});
   };
 
-  surfaces.anamnesisOpener = target => openFromItems(target.tab, target.items);
+  surfaces.anamnesisOpener = async target => {
+    if (!target.edit || target.items.length !== 1) return openFromItems(target.tab, target.items);
+    // Resolve the current file through the same store and editor as the page's Edit command.
+    const result = await actions.edit(target.tab === 'memory' ? 'memory' : 'skill', target.items[0]!);
+    if (!result.ok) throw new Error(result.message ?? 'Could not open this item.');
+  };
 
   return {
     /** `/anamnesis` opens the tabbed page; `/anamnesis recap|dream` runs now; `/anamnesis memory|skills [id]` opens that tab/item. */
