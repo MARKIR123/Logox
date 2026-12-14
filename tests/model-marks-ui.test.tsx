@@ -105,7 +105,8 @@ test('typing a search keeps the plain keys for the text; Alt+key still edits, an
     await waitFor(() => f.stored().catch(() => ({models: {}} as Stored)), file => file.models['openai/zz-big']?.tier === 4, {label: 'Alt+4'});
     await f.send('\x1bv');
     await waitFor(() => f.stored(), file => file.models['openai/zz-big']?.vision === false, {label: 'Alt+v'});
-    assert.match(f.screen(), /zz-big.* T4 ○/, 'a vision mark the user turned off is shown, in the normal colour');
+    // Persistence can finish before the terminal has painted the new mark.
+    await f.seeing(/zz-big.* T4 ○/);
     // Clear the search (Ctrl+U), then use the mouse: the tier mark cycles, the vision slot toggles, a filter cell filters.
     await f.send('\x15');
     const {x, y} = f.row('zz-fast'), markAt = f.output.lines[y]!.lastIndexOf('T2');
