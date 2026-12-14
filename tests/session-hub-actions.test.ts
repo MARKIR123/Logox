@@ -36,6 +36,14 @@ test('approvals and answers are addressed to their session; a project rule re-ev
     const askA = pending(snapA.interactions)!, askB = pending(snapB.interactions)!;
     assert.equal(askA.sessionId, a.id); assert.equal(askB.sessionId, b.id);
 
+    const page = await f.hub.query(a.id, 'status');
+    assert.equal(page.initialTab, 'status');
+    assert.ok(page.tabs[0]!.lines.some(line => line.includes(a.id)));
+    assert.ok(!JSON.stringify(page).includes(b.id));
+    assert.deepEqual(JSON.parse(JSON.stringify(page)), page);
+    assert.equal((await f.hub.query(b.id, 'usage')).title, 'Usage');
+    await assert.rejects(f.hub.query(b.id, 'permissions' as 'status'), /Unknown session query/);
+    assert.equal(pending(a.getSnapshot().interactions)?.requestId, askA.requestId);
     const answer = {kind: 'permission' as const, sessionId: a.id, activityId: askA.activityId, ownerId: askA.ownerId, requestId: askA.requestId, decision: 'allow_session' as const};
     assert.equal(f.hub.respond(b.id, answer).ok, false, 'A request cannot be answered through B');
     assert.equal(f.hub.respond(a.id, {...answer, sessionId: b.id}).ok, false, 'an answer naming another session is refused');

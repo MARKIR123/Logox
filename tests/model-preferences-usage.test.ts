@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
-import {createTestApplication as createApplication, projectData} from './runtime-fixture.js';
+import {createTestApplication as createApplication, projectData, waitForSnapshot} from './runtime-fixture.js';
 import {loadConfig, modelSettings, type Config} from '../src/config/config.js';
 import {preferenceSchema, StateFile} from '../src/config/model-preferences.js';
 import {createProvider} from '../src/providers/http.js';
@@ -72,14 +72,22 @@ test('思考及提供商 picker 确认才写入；取消、无效档位、坏文
   } finally {await app.close(); await f.cleanup();}
 });
 
-test('任务处理中拒绝思考与模型变更，取消后解除等待', async () => {
+test('运行时可改同一提供商的默认模型，正在运行的任务保持自己的模型和思考档位', async () => {
   const f = await fixture();
-  const app = await createApplication({cwd: f.cwd, resourceOptions: {home: f.cwd, boundary: f.cwd}, config: await f.load(), authPath: join(f.cwd, 'auth.json'), env: {}, provider: {
+  const app = await createApplication({cwd: f.cwd, resourceOptions: {home: f.cwd, boundary: f.cwd},
+    config: await f.load({models: {'local/first': {context_window: 131072, thinking_protocol: 'deepseek'}}}), authPath: join(f.cwd, 'auth.json'), env: {}, provider: {
     respond: async (_request, _delta, signal) => {await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once: true})); throw new Error('cancel');},
   }});
   try {
-    await app.submit('synthetic'); await assert.rejects(app.submit('/effort high'), /任务处理中|Tasks are running/); await assert.rejects(app.submit('/model second'), /任务处理中|Tasks are running/);
-    await assert.rejects(readFile(f.file), {code: 'ENOENT'});
+    await app.submit('synthetic');
+    await waitForSnapshot(app.store, snapshot => snapshot.activities.some(a => a.stage === 'Model processing'));
+    const who = {sessionId: app.sessionId, ownerId: 'logox'};
+    const effort = app.taskModels.thinking(who).effort;
+    await app.submit('/effort high'); await app.submit('/model second');
+    assert.equal(app.taskModels.selection(who).model, 'first');
+    assert.equal(app.taskModels.thinking(who).effort, effort);
+    assert.equal(app.taskModels.idleSelection('logox').model, 'second');
+    assert.equal(JSON.parse(await readFile(f.file, 'utf8')).effort, 'high');
   } finally {await app.close(); await f.cleanup();}
 });
 

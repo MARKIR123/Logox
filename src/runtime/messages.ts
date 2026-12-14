@@ -26,6 +26,8 @@ export const modelMessageSchema = z.discriminatedUnion('role', [
     discoveredTools: z.array(z.string()).readonly().optional(), images: z.array(imageBlockSchema).optional(),
     /** Workspace files a foreground Shell command changed, as the runtime saw them (`src/tools/ShellTool/workspace-diff.ts`); ledger only, never sent. */
     changedFiles: z.array(z.string()).readonly().optional(),
+    /** First line outside a partial Read. Ledger metadata for supersession, independent of the rendered preview. */
+    readNextOffset: z.number().int().positive().optional(),
     /** The call failed before it could run (invalid arguments, voided batch, truncated arguments, unknown tool, restricted tools). Ledger and projection only; never sent to a provider. */
     unexecuted: z.literal(true).optional()}),
 ]);

@@ -136,17 +136,17 @@ test('auto-focus, printable input returning to composer, Esc defer, and pill/not
       suggestion: {tool: 'shell', pattern: 'npm test', label: 'npm test *'}});
   });
   try {
-    // Status bar pill and notification line both say waiting for approval.
+    // The status mark and the longer notification both point to the pending approval.
     const statusLine = f.output.lines[f.output.rows - 2]!;
     const noteLine = f.output.lines[f.output.rows - 1]!;
-    assert.match(statusLine, /techne waiting for approval/i, 'status bar pill shows waiting for approval');
+    assert.match(statusLine, /! techne approval/i, 'status bar marks the actor awaiting approval');
     assert.match(noteLine, /Techne waiting for approval/, 'notification line shows waiting for approval');
     // Typing a printable non-shortcut character returns focus to the composer.
     await f.key('hello');
     assert.match(f.screen(), /❯ hello/, 'printable input returned focus to composer');
     assert.equal(f.store.getSnapshot().interactions[0]!.status, 'pending');
     // Clicking the status bar pill focuses the approval immediately so ↓ + Enter answers it.
-    const pillX = [...statusLine.slice(0, statusLine.toLowerCase().indexOf('techne waiting'))].length + 1;
+    const pillX = [...statusLine.slice(0, statusLine.toLowerCase().indexOf('techne approval'))].length + 1;
     await f.click(pillX, f.output.rows - 2);
     await f.key('\x1b'); // Esc defers back to composer without folding the card
     assert.match(f.screen(), /wants to run · Shell/, 'Esc defers without folding');

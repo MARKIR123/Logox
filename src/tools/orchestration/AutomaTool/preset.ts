@@ -81,8 +81,10 @@ export function chooseAutomaModel(input: {
   return family ? {provider: session.provider, model: family} : fallback();
 }
 
-/** Which model a job runs on: the read model (no `writes` grant), the code model (a `writes` grant), or the vision fallback. */
-export type AutomaRoute = 'read' | 'code' | 'vision';
+/** Dispatchers can select a configured lane. Vision is a runtime fallback only. */
+export const WORKER_ROUTES = ['read', 'code'] as const;
+export type WorkerRoute = typeof WORKER_ROUTES[number];
+export type AutomaRoute = WorkerRoute | 'vision';
 
 /**
  * The automatic worker model of a route when its `/model automa` key is unbound, decided by tier marks and catalog prices, never by guessed difficulty:

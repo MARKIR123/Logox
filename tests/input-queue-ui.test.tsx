@@ -72,6 +72,23 @@ test('stale selected tasks retain the draft and never steer another live task', 
   } finally {await f.close();}
 });
 
+test('a read-only command remains usable while a long submission is pending in the same window', async () => {
+  const store = new RuntimeStore(), submissions: string[] = [];
+  addDirector(store, 'active');
+  let release!: () => void;
+  const accepted = new Promise<void>(resolve => {release = resolve;});
+  const f = await fixture({store, onSubmit: async text => {submissions.push(text); if (text === '/compact') await accepted;}});
+  try {
+    await f.key('/compact'); await f.key('\r');
+    for (let i = 0; i < 8; i++) await f.key('\x7f');
+    await f.key('/usage'); await f.key('\r');
+    assert.deepEqual(submissions, ['/compact', '/usage']);
+    await f.key('next draft');
+    await act(async () => {release(); await accepted;}); await f.flush();
+    assert.match(f.output.lines.join('\n'), /next draft/);
+  } finally {release(); await f.close();}
+});
+
 test('steering rejects command drafts and a pending acceptance cannot duplicate submissions or erase edits', {timeout: 10000}, async () => {
   const store = new RuntimeStore(); const thinking = addDirector(store, 'director-a');
   const submissions: string[] = []; let release!: () => void;

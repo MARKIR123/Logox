@@ -2,9 +2,8 @@ import {resolve} from 'node:path';
 import type {ModelMessage, ToolCall} from '../runtime/messages.js';
 import {canonicalToolName} from '../tools/types.js';
 import {READ_UNCHANGED_STUB} from '../prompts/runtime/file-changes.js';
+import {READ_OMITTED} from '../tools/ReadTool/prompt.js';
 
-/** Last line `Read` appends when it returned fewer lines than the file has (`ReadTool.ts:executeRead`). */
-const READ_OMITTED = '(Remaining lines omitted)';
 const READ_DEFAULT_LIMIT = 2000;
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i;
 
@@ -45,8 +44,10 @@ function parseRead(call: ToolCall, result: Extract<ModelMessage, {role: 'tool'}>
   const key = readPathKey(cwd, path), selector = JSON.stringify([key, offset ?? null, limit ?? null]);
   const image = IMAGE_FILE.test(path);
   const from = image ? 1 : (offset as number | undefined) ?? 1;
-  // A read the tool truncated covers only what it returned; one that reached the end of the file covers everything after its start.
-  const to = image || !result.text.endsWith(READ_OMITTED) ? Infinity : from + ((limit as number | undefined) ?? READ_DEFAULT_LIMIT) - 1;
+  // A preview with no recorded continuation cannot prove coverage.
+  if (!image && !result.readNextOffset && result.text.startsWith('<persisted-output>')) return undefined;
+  const to = result.readNextOffset ? result.readNextOffset - 1
+    : image || !result.text.includes('\n' + READ_OMITTED) ? Infinity : from + ((limit as number | undefined) ?? READ_DEFAULT_LIMIT) - 1;
   return {callId: call.id, index, key, from, to, failed: result.isError, selector};
 }
 

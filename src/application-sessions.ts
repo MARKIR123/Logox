@@ -1,3 +1,4 @@
+import {sessionQuery} from './runtime/session-query.js';
 import {DIRECTOR_ID} from './runtime/director-id.js';
 import {InputRejected} from './runtime/input-rejected.js';
 import {randomUUID} from 'node:crypto';
@@ -308,7 +309,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
         if (closed) return;
         if (transition) throw new InputRejected('The session is switching or rewinding. Wait for it to finish.');
         if (text.startsWith('/permissions ') && await journal.pending(active.sessionId)) throw new InputRejected('Session rewind is unfinished. Use /rewind to retry first.');
-        if (text && !/^\/(new|resume|rewind|status|config|help|usage|permissions|commands|skills)(?:\s|$)/.test(text) && await journal.pending(active.sessionId)) throw new InputRejected('Session rewind is unfinished. Use /rewind to retry first.');
+        if (text && !sessionQuery(text) && !/^\/(new|resume|rewind|permissions|skills)(?:\s|$)/.test(text) && await journal.pending(active.sessionId)) throw new InputRejected('Session rewind is unfinished. Use /rewind to retry first.');
         if (transition || active !== current || closed) throw new InputRejected('The session is switching or closing. Wait for it to finish.');
         operation = active.submit(raw, source, delivery);
       } catch (error) {await active.recordError(error, source); throw error;}

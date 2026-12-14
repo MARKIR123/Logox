@@ -12,6 +12,8 @@ import {PermissionEngine} from '../src/permissions/engine.js';
 import {Tools, descriptions, executeScript, schemas} from '../src/tools/index.js';
 import {scriptDescription, SCRIPT_TOOLS} from '../src/tools/ScriptTool/prompt.js';
 import {ToolRegistry} from '../src/tools/registry.js';
+import {cleanScratchpadDir} from '../src/kernel/scratchpad.js';
+import {diagnoseToolError} from '../src/tools/diagnostics.js';
 import {jobFoldId} from '../src/tui/timeline/fold-id.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {createTestApplication, waitForSnapshot} from './runtime-fixture.js';
@@ -25,6 +27,7 @@ const script = (code: string, timeout = 10) => ({description: 'Measure files', c
 async function workspace(t: test.TestContext) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-script-')));
   t.after(() => rm(cwd, {recursive: true, force: true}));
+  t.after(() => cleanScratchpadDir(cwd, 'script'));
   return cwd;
 }
 
@@ -49,6 +52,54 @@ test('the /settings Script switch is saved beside the TOML files and read live b
   assert.ok(!registry.getToolsForActor('logox').some(tool => tool.name === 'Script'));
   enabled = true;
   assert.ok(registry.getToolsForActor('logox').some(tool => tool.name === 'Script'));
+});
+
+test('project programs compose, share one load per Script and reload on the next call', async t => {
+  const cwd = await workspace(t);
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+  const dir = join(cwd, '.logox', 'programs', 'techne');
+  await mkdir(dir, {recursive: true});
+  await writeFile(join(dir, 'sum.js'), 'const values = await Promise.all(input.map(n => use("techne/add", n)));\nreturn values.reduce((a,b) => a+b);');
+  await writeFile(join(dir, 'add.js'), 'return input + 1;');
+  const calls: string[] = [];
+  const run = (code: string) => tools.execute({id: 's', name: 'Script', arguments: JSON.stringify(script(code))},
+    {...actor(), reportScript: rows => {calls.splice(0, calls.length, ...rows.map(row => row.call.name));}});
+  const result = await run('return use("techne/sum", [2,3]);');
+  assert.equal(result.text, 'returned · 7');
+  assert.deepEqual(calls, ['Read', 'Read']);
+  await writeFile(join(dir, 'add.js'), 'return input + 2;');
+  assert.equal((await run('return use("techne/sum", [2,3]);')).text, 'returned · 9');
+  assert.match((await run('return use("../escape");')).text, /Expected a program name/);
+  assert.deepEqual(calls, []);
+  await writeFile(join(dir, 'add.js'), 'return 123;\n'.repeat(2005));
+  assert.match((await run('return use("techne/add");')).text, /one complete text page/);
+});
+
+test('an ordinary Automa worker can reuse a project program with its own grant and a compact receipt', async t => {
+  const cwd = await workspace(t);
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+  const dir = join(cwd, '.logox', 'programs');
+  await mkdir(dir, {recursive: true});
+  await writeFile(join(dir, 'probe.js'), 'try { await tools.Write({file_path:"outside.txt", content:"wrong"}); } catch(e) {return e.disposition;}');
+  const requests: ModelRequest[] = [];
+  tools.setAutomaEnvironment({workerDir: () => join(cwd, 'workers'), journalPath: () => join(cwd, 'jobs.jsonl'),
+    resolveModel: (_, __, route) => ({model: 'mock/' + route, route, provider: {async respond(request) {
+      requests.push(request);
+      return requests.length === 1
+        ? {message: {role: 'assistant', text: '', toolCalls: [{id: 'program', name: 'Script', arguments: JSON.stringify(script('return use("probe")'))}]}, stop: 'tools'}
+        : {message: {role: 'assistant', text: 'checked'}, stop: 'complete'};
+    }}})});
+  const result = await tools.execute({id: 'dispatch', name: 'Automa', arguments: JSON.stringify({jobs: [{brief: 'probe', route: 'read', scope: 'exact'}]})}, actor());
+  assert.equal(result.isError, false, result.text);
+  assert.ok(requests[0]!.tools.some(item => item.name === 'Script'));
+  assert.match(result.text, /Write outside.txt/);
+  assert.match(requests[1]!.messages.at(-1)!.text, /returned · "denied"/);
+  assert.doesNotMatch(JSON.stringify(requests[1]!.messages), /outside.txt/);
+  await assert.rejects(readFile(join(cwd, 'outside.txt')), {code: 'ENOENT'});
+  const journal = await readFile(join(cwd, 'jobs.jsonl'), 'utf8');
+  assert.match(journal, /"event":"script-child".*"name":"Write".*"disposition":"denied"/);
 });
 
 test('QuickJS is fresh and has no host globals, forbidden tools or background commands', async t => {
@@ -117,6 +168,66 @@ test('Nested edits retain the actor read guard, void result and activity undo sn
   assert.equal(await readFile(file, 'utf8'), 'after');
   assert.deepEqual(await tools.snapshots.undo(['work'], 'script'), [file]);
   assert.equal(await readFile(file, 'utf8'), 'peer');
+});
+
+test('Script composes Glob, Grep and whole-line Read pages without parsing display text or re-reading indexes', async t => {
+  const cwd = await workspace(t);
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+  await writeFile(join(cwd, 'a b.txt'), ['界'.repeat(50_000), 'x'.repeat(130_000), 'before', '17: needle: 9', ''].join('\r\n'));
+  const code = `
+    const {paths,limited} = (await tools.Glob({pattern:'*.txt'})).data;
+    const path = paths[0];
+    const counts = (await tools.Grep({pattern:'needle',path,output_mode:'count'})).data;
+    const lines = (await tools.Grep({pattern:'needle',path,output_mode:'content','-B':1,'-n':false})).data;
+    const a = await tools.call('read',{path});
+    const b = await tools.Read({file_path:path,offset:a.data.nextOffset});
+    if (JSON.stringify(a).includes('界'.repeat(3000))) throw Error('Raw page duplicated');
+    return [limited,counts.rows,lines.rows,!!a.file,a.data.lines[0].length,a.data.nextOffset,
+      b.data.lines[0].length,b.data.lines.slice(1),!!b.data.nextOffset];
+  `;
+  const result = await tools.execute({id: 'pages', name: 'Script', arguments: JSON.stringify(script(code))}, actor());
+  assert.equal(result.isError, false, result.text);
+  assert.deepEqual(JSON.parse(result.text.slice('returned · '.length)), [
+    false, [{path: 'a b.txt', count: 1}],
+    [{path: 'a b.txt', line: 3, text: 'before', context: true}, {path: 'a b.txt', line: 4, text: '17: needle: 9'}],
+    true, 50_000, 2, 130_000, ['before', '17: needle: 9', ''], false,
+  ]);
+});
+
+test('Script distinguishes a saved file from its denied follow-up and leaves the original failure receipt intact', async t => {
+  const cwd = await workspace(t);
+  const engine = new PermissionEngine(cwd, 'creative');
+  await engine.add({scope: 'session', decision: 'deny', tool: 'shell', pattern: '*'}, 'script');
+  const tools = new Tools(cwd, undefined, engine, {home: cwd});
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+  const code = `
+    try { await tools.call('write',{file_path:'kept.txt',content:'saved',run:'echo stop'}); }
+    catch(e) { log(e.tool,e.disposition,e.result.fileWritten); }
+    try { await tools.call('bash',{command:'echo stop',run_in_background:true}); }
+    catch(e) { log(e.disposition,e.reason); }
+    throw Error('ENOENT');
+  `;
+  const call = {id: 'partial', name: 'Script', arguments: JSON.stringify(script(code))};
+  const result = diagnoseToolError(call, await tools.execute(call, actor()));
+  assert.ok(result.isError);
+  assert.match(result.text, /ENOENT\nApplied effects: #1 Write kept.txt\nwrite denied true\ndenied Background commands/);
+  assert.equal(await readFile(join(cwd, 'kept.txt'), 'utf8'), 'saved');
+  assert.deepEqual(tools.permissionGuard(actor()).snapshot().map(r => r.tool), ['write', 'shell']);
+});
+
+test('Script receives raw command streams on exit and separates runner timeouts from command output', async t => {
+  const cwd = await workspace(t);
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
+  tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+  const code = `
+    try { await tools.Shell({command:'echo "Command timed out"; exit 3'}); }
+    catch(e) { log(e.disposition,e.result.data.stdout.trim(),e.result.data.exitCode); }
+    try { await tools.Shell({command:'echo start; '+${JSON.stringify(process.platform === 'win32' ? 'Start-Sleep -Milliseconds 500' : 'sleep 0.5')},timeout:0.01}); }
+    catch(e) { return e.disposition; }
+  `;
+  const result = await tools.execute({id: 'commands', name: 'Script', arguments: JSON.stringify(script(code))}, actor());
+  assert.match(result.text, /^error Command timed out [1-9]\d*\nreturned · "timeout"$/);
 });
 
 test('Script bounds concurrent reads at eight and serializes mutations in submission order', async t => {
@@ -204,7 +315,7 @@ test('Script approvals live under the requesting row, the provider sees only sel
   await writeFile(join(cwd, 'input.txt'), 'ledger-only-text');
   await writeFile(join(cwd, 'picture.gif'), Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'));
   const code = `const data = await tools.Read({file_path:'input.txt'});
-await tools.Write({file_path:'result.txt', content:data.text});
+await tools.Write({file_path:'result.txt', content:data.data.lines[0]});
 image(await tools.Read({file_path:'picture.gif'}));
 log("measured"); return 42;`;
   const requests: ModelRequest[] = [];
@@ -235,6 +346,8 @@ log("measured"); return 42;`;
     assert.ok(!JSON.stringify(requests.at(-1)).includes('ledger-only-text'));
     const record = (await app.journal.load(sessionId, 'logox')).find(entry => entry.role === 'tool');
     assert.match(record!.step!.script![0]!.text, /ledger-only-text/);
+    assert.equal(await readFile(join(cwd, 'result.txt'), 'utf8'), 'ledger-only-text');
+    assert.ok(!JSON.stringify(record).includes('scriptData'));
   } finally {await app.close();}
   const restored = await createTestApplication({...options, config: {...config, tools: {script: false}}, resume: true});
   try {

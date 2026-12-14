@@ -30,7 +30,7 @@ Logox 开发中的所有设计都遵守这里的原则，目的是让设计前�
 
 ### 4. 大内容只留路径，不留正文
 
-- 大工具输出卸载到 scratchpad 的 `tool-results/`，上下文里只留路径和摘要。
+- 大工具输出卸载到 scratchpad 的 `tool-results/`，上下文里只留路径和摘要。同一轮分组执行也共用一个预算。保存文本和图片时，重复的调用编号不能覆盖旧记录引用的文件。
 - 图片从产生起就有文件路径，超出上限或被归档后变成 `[image: <path>]` 文本。
 - 同一文件后来又读过一次，旧的那次读取缩成引用，且不会再恢复。
 - 折叠后模型会"忘记"读过的文件，再把这些文件的路径挂回去一次，防止编辑时依赖已经看不到的内容。
@@ -253,7 +253,9 @@ Automa 等临时帮手拿到的权限，只能是派它的角色已有权限的�
 
 一个工具能从哪些错误里恢复、怎么恢复，写在这个工具自己的代码里：Edit 精确匹配失败后的保守备选、参数别名归一、超时前台命令转后台、编码识别、诊断提示，都属于工具本身。内核只处理与具体工具无关的通用恢复（网络重试、参数被截断或不合法），不为某个工具写特例。
 
-落地：`src/tools/EditTool/matchers.ts`，`src/tools/EditTool/diagnostic.ts`，`src/tools/ShellTool/diagnostic.ts`，`src/tools/aliases.ts`。
+工具提供单次操作和可组合的数据。比如 Read 负责按整行分页，返回下一页的起始行。读多少页、筛选什么、是否继续编辑由 Script 里的代码决定。脚本直接使用工具产生的字段，显示文字可以单独调整。部分成功的操作要说清已经生效的步骤，避免重复执行。
+
+落地：`src/tools/EditTool/matchers.ts`，`src/tools/EditTool/diagnostic.ts`，`src/tools/ShellTool/diagnostic.ts`，`src/tools/aliases.ts`，`src/tools/ReadTool/ReadTool.ts`，`src/tools/ScriptTool/contracts.ts`。
 
 ### 3. 工具结果对模型诚实，并且先说原因
 
@@ -319,6 +321,8 @@ Director、同伴、Automa 的每次工具调用都要过权限引擎。显式�
 
 落地：`src/runtime/store.ts`，`src/headless.ts`。
 
+只读查询使用同一个入口。终端命令和图形客户端复用 `src/runtime/session-query.ts` 与 `src/application-commands.ts` 的结构化结果。查状态、用量、配置和帮助不应暂停后台整理或等候命令执行完毕。模型与思考档位由已开始的任务保留，切换默认值只影响后续任务。
+
 ### 3. 同一种格式只有一套解析
 
 同一种消息格式（汇报信封、唤醒事件、同伴消息），运行时、界面、headless 都用同一个解析函数。
@@ -367,7 +371,9 @@ Logox 自己写的项目数据（状态、撤销快照、项目权限规则）�
 
 ### 3. 按能测量的依据选模型，不靠猜难度
 
-自动选模型只能基于能测量的依据，例如 Automa 需要看图时换成能看图的模型。以后要做按任务难度自动选模型和思考强度，也必须先有可测量的依据。
+自动选模型只能基于能测量的依据，例如 Automa 需要看图时换成能看图的模型。派遣者可以根据任务需要显式选择 Automa 已配置的读取模型或代码模型。模型选择与文件授权分开，复杂的只读调查也能使用代码模型。运行时不根据简报长度、关键词或 `scope` 猜难度。工人可以直接调用其他角色已经写好的项目程序。
+
+落地见 `src/tools/orchestration/AutomaTool/AutomaTool.ts` 和 `src/tools/ScriptTool/script-worker.ts`。
 
 ### 4. 用量按实记账，估算要标明
 

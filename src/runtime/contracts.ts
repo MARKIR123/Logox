@@ -218,7 +218,7 @@ const automaJobStateSchema = z.strictObject({
   tool: z.string().optional(),
   calls: z.array(z.strictObject({name: z.string(), title: z.string(), state: z.enum(['running', 'completed', 'failed'])})),
   receipt: z.string().optional(),
-  /** The route (`read` or `code`) and model the job ran on, and how it ended (`stop-reason.ts`); set when it settles. */
+  /** The model and route once resolved. The stop reason is set when the job settles. */
   route: z.enum(['read', 'code', 'vision']).optional(), model: z.string().optional(), stopReason: stopReasonSchema.optional(),
   /** What the worker handed back through Finish, for the delegation record. */
   summary: z.string().optional(), evidence: z.array(z.string()).optional(), notVerified: z.array(z.string()).optional(), question: z.string().optional(),

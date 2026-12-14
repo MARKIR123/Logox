@@ -1,9 +1,9 @@
 export const AUTOMA_TOOL_NAME = 'Automa';
 export const FINISH_TOOL_NAME = 'Finish';
 
-export const AUTOMA_DESCRIPTION = `Run stateless workers in parallel. Each starts from your brief, project rules and shared context. Workers never see your conversation, and their raw output never enters your context. You get one result per job and own the decomposition and acceptance.
+export const AUTOMA_DESCRIPTION = `Run stateless workers in parallel. Workers start from your brief, project rules and shared context. You split and verify the work, receiving one result per job.
 
-Dispatch independent slices together for parallelism. A single job can isolate context when you only need distilled findings from about four or more calls or more than 15 KB of raw output, such as a broad search, call-chain trace, log or test-failure triage, dependency reading, or a post-edit test or rendered-page check. Handle shorter or tightly coupled steps yourself. Worker reads do not unlock your edits, so ask for path:start-end evidence and Read only the spans you will Edit.
+Dispatch independent slices together for parallelism. A single job can isolate context for distilled findings from four or more calls or more than 15 KB of raw output, such as a broad search, log triage or test run. Handle shorter or tightly coupled steps yourself. Worker reads do not unlock your edits, so ask for path:start-end evidence and Read only the spans you will Edit.
 
 Minimal call: {"jobs":[{"brief":"List every caller of parseConfig under src/ as path:line, and say which pass a second argument.","scope":"exact"}]}
 
@@ -11,7 +11,7 @@ Minimal call: {"jobs":[{"brief":"List every caller of parseConfig under src/ as 
 - \`brief\` stands alone: what to do, where, and what to report. \`acceptance\` lists the checks that define done; the worker is told to meet them and the result shows them beside its claims.
 - \`scope\` says how open the problem is, not how much work it is: \`exact\` (the change or answer is fully specified), \`bounded\` (a known goal with room for judgment), \`open\` (the cause or approach is unknown). Never mention other jobs or coordination in it.
 - \`writes\` lists workspace paths or globs the job may edit, disjoint across jobs. Leave it out for read-only work: reading, searching, commands and scratch scripts in your scratchpad need no grant.
-- Jobs without \`writes\` run on a fast read model; jobs with \`writes\` run on a stronger code model. Give a read-only job \`writes\` only if it must edit.
+- Jobs without \`writes\` default to read, others to code. Override per job with \`route: "code"\` for hard analysis or \`route: "read"\` for routine work. Only \`writes\` grants edits. Continuing keeps the route unless changed (may lose cache). Forks use your model.
 - \`after\` orders jobs: a job starts when the jobs it names (by id \`T1\`…, \`#n\` or title) are done, and receives their results. Jobs without \`after\` run in parallel; a job whose prerequisite does not finish is skipped. Ordered jobs may write the same files.
 - \`mode: "background"\` returns at once and delivers each result as a message when it is ready, so you can act on the first findings while the rest run. Use it when early results let you move on; use the default when you need all results together. \`{"wait": ["T3"]}\` waits for specific background jobs.
 - \`fork: true\` gives a slice that needs your full context a copy of this conversation. It costs more than a worker and only a few run at once.

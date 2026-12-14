@@ -6,6 +6,8 @@ import {runtimePath, searchablePath, searchExclusions} from '../../permissions/p
 import {runProcess} from '../process.js';
 import {normalizeAliases} from '../aliases.js';
 import {resolveRgPath} from './rg-path.js';
+import {contentRow, grepResult} from './results.js';
+import type {ScriptData} from '../ScriptTool/contracts.js';
 
 const grepArgs = z.strictObject({
   pattern: z.string().min(1).describe('The regular expression pattern to search for in file contents'),
@@ -83,7 +85,7 @@ async function executeJsGrep(
     regex = new RegExp(args.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
   }
   const glob = args.glob ? globRegExp(args.glob) : undefined;
-  const matches: string[] = [];
+  const matches: ScriptData<'Grep'>['rows'] = [];
 
   const searchFile = async (file: string): Promise<void> => {
     if (signal.aborted || matches.length >= headLimit) return;
@@ -96,21 +98,19 @@ async function executeJsGrep(
     }
     const lines = content.split(/\r?\n/);
     if (mode === 'files_with_matches') {
-      if (regex.test(args.multiline ? content : lines.join('\n'))) matches.push(displayPath(base, file));
+      if (regex.test(args.multiline ? content : lines.join('\n'))) matches.push({path: displayPath(base, file)});
       return;
     }
     if (mode === 'count') {
       const count = args.multiline ? (content.match(new RegExp(args.pattern, flags + 'g'))?.length ?? 0)
         : lines.reduce((total, line) => total + (new RegExp(regex.source, flags).test(line) ? 1 : 0), 0);
-      if (count) matches.push(displayPath(base, file) + ':' + count);
+      if (count) matches.push({path: displayPath(base, file), count});
       return;
     }
     for (let index = 0; index < lines.length; index++) {
       if (matches.length >= headLimit) break;
       if (!new RegExp(regex.source, flags).test(lines[index]!)) continue;
-      const lineNumber = index + 1;
-      const text = lines[index]!.trimEnd().slice(0, 2000);
-      matches.push(args['-n'] === false ? displayPath(base, file) + ': ' + text : displayPath(base, file) + ':' + lineNumber + ': ' + text);
+      matches.push(contentRow(displayPath(base, file), index + 1, lines[index]!));
     }
   };
 
@@ -131,10 +131,7 @@ async function executeJsGrep(
   if (pathStat.isFile()) await searchFile(canonicalPath);
   else await walk(canonicalPath);
 
-  return {
-    text: (matches.join('\n') || 'No matches found.') + (matches.length >= headLimit ? '\n(Display limit reached, search stopped)' : ''),
-    isError: false,
-  };
+  return grepResult(matches, matches.length >= headLimit, args['-n']);
 }
 
 function commonArgs(args: GrepArgs, includeRuntime: boolean): string[] {
@@ -168,24 +165,15 @@ export async function executeGrep(
 
   try {
     if (mode === 'content') {
-      const matchSchema = z.object({
-        type: z.literal('match'),
+      const rowSchema = z.object({
+        type: z.enum(['match', 'context']),
         data: z.object({
           path: z.object({text: z.string()}),
           line_number: z.number(),
           lines: z.object({text: z.string()}),
         }),
       });
-      const contextSchema = z.object({
-        type: z.literal('context'),
-        data: z.object({
-          path: z.object({text: z.string()}),
-          line_number: z.number(),
-          lines: z.object({text: z.string()}),
-        }),
-      });
-      const output: string[] = [];
-      let reached = false;
+      const output: ScriptData<'Grep'>['rows'] = [];
       const result = await runProcess(
         rg,
         [...commonArgs(args, includeRuntime), '--json', '--regexp', args.pattern, '--', canonicalPath],
@@ -201,60 +189,46 @@ export async function executeGrep(
           } catch {
             return true;
           }
-          const match = matchSchema.safeParse(raw);
-          const context = match.success ? undefined : contextSchema.safeParse(raw);
-          const data = match.success ? match.data.data : context?.success ? context.data.data : undefined;
-          if (!data || !searchablePath(data.path.text, includeRuntime)) return true;
+          const row = rowSchema.safeParse(raw);
+          if (!row.success) return true;
+          const {data, type} = row.data;
+          if (!searchablePath(data.path.text, includeRuntime)) return true;
           const file = resolve(cwd, data.path.text);
           const shown = displayPath(base, file);
-          const text = data.lines.text.trimEnd().slice(0, 2000);
-          if (match.success) output.push(args['-n'] === false ? shown + ': ' + text : shown + ':' + data.line_number + ': ' + text);
-          else output.push(shown + '-' + data.line_number + '- ' + text);
-          if (output.length >= headLimit) {
-            reached = true;
-            return false;
-          }
-          return true;
+          output.push(contentRow(shown, data.line_number, data.lines.text, type === 'context'));
+          return output.length < headLimit;
         }
       );
       if (result.code !== 0 && result.code !== 1) throw new Error(result.stderr || `rg search failed (exit ${result.code}). Check path with Glob and retry with a narrower pattern.`);
-      return {
-        text: (output.join('\n') || 'No matches found.') + (reached ? '\n(Display limit reached, search stopped)' : ''),
-        isError: false,
-      };
+      return grepResult(output, output.length >= headLimit, args['-n']);
     }
 
     const flag = mode === 'count' ? '--count' : '--files-with-matches';
+    // Read complete path records. The process stdout preview can discard the middle of a large listing.
+    const records: string[] = [];
     const result = await runProcess(
       rg,
-      [...commonArgs(args, includeRuntime), flag, '--regexp', args.pattern, '--', canonicalPath],
+      [...commonArgs(args, includeRuntime), flag, '--with-filename', '--regexp', args.pattern, '--', canonicalPath],
       cwd,
       signal,
       30_000,
-      64_000
+      64_000,
+      line => {
+        if (line.trim()) records.push(line.replace(/\r$/, ''));
+        return records.length < headLimit;
+      }
     );
     if (result.code !== 0 && result.code !== 1) throw new Error(result.stderr || `rg search failed (exit ${result.code}). Check path with Glob and retry with a narrower pattern.`);
-    const items: string[] = [];
-    for (const line of result.stdout.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      if (mode === 'count') {
-        const separator = line.lastIndexOf(':');
-        const file = separator > 0 ? line.slice(0, separator) : line;
-        const count = separator > 0 ? line.slice(separator + 1) : '';
-        const canonical = await realpath(resolve(cwd, file)).catch(() => undefined);
-        if (!canonical || !searchablePath(file, includeRuntime) || !searchablePath(canonical, includeRuntime) || !inside(canonicalPath, canonical)) continue;
-        items.push(displayPath(base, canonical) + ':' + count);
-      } else {
-        const canonical = await realpath(resolve(cwd, line)).catch(() => undefined);
-        if (!canonical || !searchablePath(line, includeRuntime) || !searchablePath(canonical, includeRuntime) || !inside(canonicalPath, canonical)) continue;
-        items.push(displayPath(base, canonical));
-      }
-      if (items.length >= headLimit) break;
+    const items: ScriptData<'Grep'>['rows'] = [];
+    for (const line of records) {
+      signal.throwIfAborted();
+      const separator = mode === 'count' ? line.lastIndexOf(':') : -1;
+      const file = separator > 0 ? line.slice(0, separator) : line;
+      const canonical = await realpath(resolve(cwd, file)).catch(() => undefined);
+      if (!canonical || !searchablePath(file, includeRuntime) || !searchablePath(canonical, includeRuntime) || !inside(canonicalPath, canonical)) continue;
+      items.push({path: displayPath(base, canonical), ...(separator > 0 ? {count: Number(line.slice(separator + 1))} : {})});
     }
-    return {
-      text: (items.join('\n') || 'No matches found.') + (items.length >= headLimit ? '\n(Display limit reached, search stopped)' : ''),
-      isError: false,
-    };
+    return grepResult(items, records.length >= headLimit);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || String(error).includes('ENOENT')) {
       return executeJsGrep(args, canonicalPath, cwd, includeRuntime, signal);

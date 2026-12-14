@@ -1,7 +1,9 @@
 import {z} from 'zod';
+import {dataSchemas, SCRIPT_TOOLS} from './contracts.js';
+export {SCRIPT_TOOLS};
 
-export const SCRIPT_TOOLS = ['Edit', 'Glob', 'Grep', 'Read', 'Shell', 'WebFetch', 'WebSearch', 'Write'] as const;
-const result = z.strictObject({text: z.string(), images: z.array(z.strictObject({mimeType: z.string(), path: z.string().optional()})).optional()});
+const result = z.strictObject({text: z.string(), file: z.string().optional(), fileWritten: z.boolean().optional(),
+  changedFiles: z.array(z.string()).optional(), images: z.array(z.strictObject({mimeType: z.string(), path: z.string().optional()})).optional()});
 
 // Only the JSON shapes used by the callable contracts. The executor still validates refinements.
 function typeOf(schema: z.core.JSONSchema.JSONSchema | boolean): string {
@@ -20,8 +22,11 @@ function typeOf(schema: z.core.JSONSchema.JSONSchema | boolean): string {
   }
 }
 
-const USAGE = `Run a fresh async JavaScript function body for 3+ known calls, loops, fan-out or measure-then-decide work. Use a single tool directly for one call. No Node, filesystem, network or state between scripts. Await calls. Use Promise.all for independent reads (8 parallel). Mutations run in submission order. Limits: 100 calls, 50 mutations, 25 foreground Shell commands including Write/Edit run. No background jobs. Timeout 120s, up to 600s excluding approval waits.
-Only return and log(value, ...) reach you (~16K characters, larger output saved). Use image(result) or image(result.images[i]) to include images. Failures throw ToolError with tool and reason. Actor permissions apply to every call. Use tools.call(name, args) for deferred tools or MCP, e.g. image(await tools.call("mcp", {server:"playwright",action:"call",tool:"browser_take_screenshot",arguments:{clip:{x:0,y:0,width:320,height:180}}})). No other tools.
+export const PROGRAM_USAGE = 'Run a trusted project program with return use("techne/metrics", {path:"src"}). Names use lowercase letters, digits, _ and - per segment. Glob .logox/programs/**/*.js to discover. Each file is one Read page of async JS using input, tools and use; loaded once per Script.';
+export const WORKER_SCRIPT_DESCRIPTION = 'Fresh async JS, no Node. ' + PROGRAM_USAGE + ' Every tools.Name(args) call uses your grant. Await calls. Only return, log and image reach you.';
+
+const USAGE = `Compose tools in fresh async JS. No Node, direct I/O or shared state. Await calls. Promise.all allows 8 concurrent reads. Mutations serialize. Actor permissions apply. Limits: 100 calls, 50 mutations, 25 foreground Shell commands including Edit/Write run, 120s (max 600s) excluding approvals.
+Use result.data for processing even when text is indexed in file. Read text pages have unnumbered lines and optional nextOffset. Only log(...values), return (~16K chars) and image(result or result.images[i]) reach you. ToolError has tool, reason, disposition (denied/error/skipped/timeout) and result. fileWritten means the edit succeeded even if run failed. tools.call supports listed tools and MCP.
 `;
 
 export function scriptDescription(schemas: Record<typeof SCRIPT_TOOLS[number], z.ZodType>): string {
@@ -31,8 +36,9 @@ export function scriptDescription(schemas: Record<typeof SCRIPT_TOOLS[number], z
       delete input.properties?.run_in_background;
       delete input.properties?.wake;
     }
-    return '  ' + name + '(args: ' + typeOf(input) + '): Promise<ToolResult>';
+    const data = Object.hasOwn(dataSchemas, name) ? dataSchemas[name as keyof typeof dataSchemas] : undefined;
+    return '  ' + name + '(args: ' + typeOf(input) + '): R' + (data ? '<' + typeOf(z.toJSONSchema(data)) + '>' : '');
   });
-  return [USAGE + 'type ToolResult = ' + typeOf(z.toJSONSchema(result)), 'declare const tools: {', ...signatures,
-    '  call(name: string, args: object): Promise<ToolResult>', '}'].join('\n');
+  return [USAGE + PROGRAM_USAGE + '\n' + 'type R<T=unknown> = Promise<' + typeOf(z.toJSONSchema(result)) + ' & {data?: T}>', 'declare const tools: {', ...signatures,
+    '  call(name: string, args: object): R', '}'].join('\n');
 }

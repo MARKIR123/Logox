@@ -13,6 +13,12 @@ import {diagnoseSendMessage} from './coordination/SendMessageTool/diagnostic.js'
 
 export type DiagnosticFn = (args: Record<string, unknown>, rawError: string) => string | undefined;
 
+/** Direct and nested cards, and caught Script failures, use the same classification. */
+export function failureDisposition(result: ToolResult): ToolResult['disposition'] {
+  if (!result.isError) return undefined;
+  return result.disposition ?? (/^(?:Command|MCP operation) timed out/i.test(result.text) ? 'timeout' : 'error');
+}
+
 export const diagnosticHandlers: Record<string, DiagnosticFn> = {
   Edit: diagnoseEdit,
   Read: diagnoseRead,
@@ -38,7 +44,8 @@ export function missingPath(args: Record<string, unknown>, rawError: string): st
  * [Error Context]. [Actionable Prescription].
  */
 export function diagnoseToolError(call: ToolCall, result: ToolResult): ToolResult {
-  if (!result.isError) return result;
+  // Child errors already have diagnostics. Never let text in logs replace a Script's applied-effects receipt.
+  if (!result.isError || result.disposition === 'denied' || canonicalToolName(call.name) === 'Script') return result;
 
   let args: Record<string, unknown> = {};
   try {

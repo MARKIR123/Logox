@@ -130,9 +130,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       dispatcherPrice: tools.marks.price(dispatcher.provider, dispatcher.model), readPrice: tools.marks.price(read.provider, read.model)};
   };
   tools.setAutomaEnvironment({
-    resolveModel: (preferred, vision, writes, effort) => {
-      const route = writes ? 'code' as const : 'read' as const;
-      // Two routes, decided by the grant: a job with `writes` runs on the code model, any other on the read model; an unbound key resolves to its automatic default.
+    resolveModel: (preferred, vision, route, effort) => {
       const chosen = chooseWorker(route, preferred);
       // The one switch besides the route: a job that must look at images leaves a model that cannot see them for the vision fallback (when it can).
       const fallback = vision && !tools.marks.vision(chosen.provider, chosen.model) ? tools.modelStorage.get(AUTOMA_VISION_KEY) : undefined;

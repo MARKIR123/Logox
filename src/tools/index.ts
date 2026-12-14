@@ -37,7 +37,7 @@ import {globSchema, executeGlob} from './GlobTool/GlobTool.js';
 import {GLOB_DESCRIPTION} from './GlobTool/prompt.js';
 import {grepSchema, executeGrep} from './GrepTool/GrepTool.js';
 import {GREP_DESCRIPTION} from './GrepTool/prompt.js';
-import {shellSchema, executeShell, refusedForegroundSleep, stoppedBeforeStart} from './ShellTool/ShellTool.js';
+import {shellSchema, executeShell, refusedForegroundSleep, stoppedBeforeStart, shellTimeoutResult} from './ShellTool/ShellTool.js';
 import {SHELL_DESCRIPTION, WRITE_EDIT_RUN_RESULT} from './ShellTool/prompt.js';
 import {shellJobSchema, executeShellJob} from './ShellJobTool/ShellJobTool.js';
 import {SHELL_JOB_DESCRIPTION} from './ShellJobTool/prompt.js';
@@ -439,6 +439,11 @@ export class Tools {
     return undefined;
   }
 
+  private async executeScriptChild(child: ToolCall, context: ActorContext): Promise<ToolResult> {
+    const valid = validateToolCall(child);
+    return valid.valid ? this.execute(child, context) : {text: valid.error, isError: true, disposition: 'error'};
+  }
+
   /**
    * Grant check for a worker's call. Only workspace writes are scoped here (to the job's `writes`, plus the dispatcher's own scratchpad);
    * reads and commands are left to the permission engine, which judges them under the dispatcher's name exactly as it would the dispatcher's own.
@@ -449,7 +454,7 @@ export class Tools {
     // A fork's tool list is its dispatcher's, so what it may not do is refused here, when it is called, not by a shorter list.
     if (context.via!.fork && ((FORK_REFUSED_TOOLS as readonly string[]).includes(name) || this.registryFor(context.sessionId)?.getMetadata(name)?.category === 'orchestration')) return FORK_REFUSAL;
     if (name === 'Automa' && ((parsed as AutomaArgs).jobs ?? []).some(job => job.fork)) return FORK_NOT_HERE;
-    // A fork can inherit Script. An explicit tool restriction still applies to it and to every child.
+    // Ordinary workers and forks can use Script when enabled. Restricted jobs keep their explicit tool list.
     const granted = name === 'Script' && !grant.tools ? this.registryFor(context.sessionId)?.scriptEnabled : grantTools(grant).includes(name);
     if (!granted) return `Tool \`${name}\` is not available to a worker. Available: ${grantTools(grant).join(', ')}.`;
     if (grant.confineToRoot && (name === 'Read' || name === 'Glob' || name === 'Grep')) {
@@ -520,7 +525,7 @@ export class Tools {
     const followed = followedRefs.map(idOf);
     const named = new Set([...(args.jobs ?? []).flatMap(job => job.continue ? [job.continue] : []), ...(args.release ?? []), ...followed]);
     const retained = (await Promise.all([...named].map(id => this.host.shelf.find(sessionId, ownerId, activityId, id))))
-      .flatMap(worker => worker ? [{id: worker.id, ...(worker.name ? {name: worker.name} : {}), grant: worker.grant, system: worker.system, ...(worker.kind === 'fork' ? {fork: true} : {})}] : []);
+      .flatMap(worker => worker ? [{id: worker.id, ...(worker.name ? {name: worker.name} : {}), grant: worker.grant, system: worker.system, route: worker.route, ...(worker.kind === 'fork' ? {fork: true} : {})}] : []);
     await this.host.shelf.prepare(sessionId, ownerId);
     if (this.host.starting.has(key)) return refuse('You already have an Automa dispatch in progress; wait for it to return.');
     const background = args.mode === 'background';
@@ -582,6 +587,7 @@ export class Tools {
         jobs, parallel, swarmName: profile.name, signal, ...(args.continueAct && isDirector(ownerId) ? {continueAct: true} : {}),
         cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId, released,
         resolveModel: environment.resolveModel,
+        script: !!this.registryFor(sessionId)?.scriptEnabled,
         webSearch: await this.host.webFor(sessionId)?.available(context) ?? true,
         ...(environment.retries ? {retries: environment.retries()} : {}),
         ...(environment.reasoningSoftCap ? {reasoningSoftCap: environment.reasoningSoftCap} : {}),
@@ -591,7 +597,13 @@ export class Tools {
         ...(context.stopReason ? {stopCause: context.stopReason} : {}),
         ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
         readOnly: call => isReadOnlyTool(call.name),
-        executeTool: ({workerId, grant, fork: forked}, call) => this.execute(call, {...principal, signal, via: {label: forked ? `${name}'s fork` : `${name}'s ${profile.name}`, workerId, grant, ...(forked ? {fork: true} : {})}}),
+        executeTool: ({workerId, grant, fork: forked}, call, observe) => this.execute(call, {...principal, signal,
+          scriptTool: async (child, nested) => {
+            const result = await this.executeScriptChild(child, nested);
+            await observe?.(child, result);
+            return result;
+          },
+          via: {label: forked ? `${name}'s fork` : `${name}'s ${profile.name}`, workerId, grant, ...(forked ? {fork: true} : {})}}),
         trackWrites: (workerId, listener) => this.snapshots.trackWrites(workerId, listener, sessionId),
         journalPath: environment.journalPath?.(sessionId),
         ...(reportSwarm ? {onProgress: reportSwarm} : {}),
@@ -750,10 +762,7 @@ export class Tools {
       if (name === 'Script') {
         if (!registry?.scriptEnabled) return {text: 'Script is disabled.', isError: true, disposition: 'denied'};
         context.startTool?.();
-        return await executeScript(schemas.Script.parse(parsed), this.cwd, context, context.scriptTool ?? (async (child, nested) => {
-          const valid = validateToolCall(child);
-          return valid.valid ? this.execute(child, nested) : {text: valid.error, isError: true, disposition: 'error'};
-        }), this.mcpReadOnly);
+        return await executeScript(schemas.Script.parse(parsed), this.cwd, context, context.scriptTool ?? this.executeScriptChild.bind(this), this.mcpReadOnly);
       }
 
       if (name === 'AskUserQuestion') {
@@ -918,11 +927,11 @@ export class Tools {
           : executeEdit(schemas.Edit.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, context.sessionId));
         if (write.isError) return write;
         const workspaceWrite = inside(root, path) && !isScratchpadPath(path, getScratchpadDir(this.cwd, context.sessionId)) ? {workspaceWrite: true as const} : {};
-        const file = {...write, ...workspaceWrite};
+        const file = {...write, ...workspaceWrite, fileWritten: true as const};
         if (fileRun === undefined) return file;
         // Re-enter the normal Shell path after the edit lock is released. The step id still owns permission UI, process stop and the log.
         const shell = await this.execute({id: call.id, name: 'Shell', arguments: JSON.stringify({command: fileRun})}, context);
-        return {...shell, ...workspaceWrite, text: file.text + WRITE_EDIT_RUN_RESULT + shell.text};
+        return {...shell, ...workspaceWrite, fileWritten: true, text: file.text + WRITE_EDIT_RUN_RESULT + shell.text};
       }
       if (name === 'Glob') {
         return await executeGlob(schemas.Glob.parse(parsed), path, originalPath, context.signal);
@@ -937,7 +946,7 @@ export class Tools {
         const run = () => executeShell(args, this.cwd, context.signal, {activityId: context.activityId, toolId: call.id, sessionId: context.sessionId, ownerId: context.ownerId,
           ...(detachedOutput ? {detachedOutput: true as const} : {}),
           logFile: join(getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), 'shell-' + logId + '.log')},
-          context.via || context.inScript ? 0 : this.shellAutoBackgroundMs?.() ?? 0);
+          context.via || context.inScript ? 0 : this.shellAutoBackgroundMs?.() ?? 0).catch(shellTimeoutResult);
         const exec = () => context.via && isExclusiveCommand(context.via.grant, args.command) ? this.snapshots.withLock('automa-exclusive-command', run) : run();
         if (!args.run_in_background) return await this.withWorkspaceAudit(context, exec, call.id);
         // Only attribute changes up through the startup receipt. Detached activity has no bounded audit window.

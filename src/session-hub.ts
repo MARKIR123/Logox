@@ -15,6 +15,8 @@ import type {SubmitDelivery} from './runtime/delivery.js';
 import {ProjectHost, type SessionApplication} from './project-host.js';
 import type {ApplicationOptions} from './application.js';
 import {createSessionApplication} from './application.js';
+import type {SessionQuery} from './runtime/session-query.js';
+import type {QueryPage} from './application-commands.js';
 import type {SessionLease} from './store/sessions.js';
 import {PLAN_USER, type DerivedPlan, type PlanOp} from './runtime/plan.js';
 import type {PlanApply} from './store/plans.js';
@@ -81,6 +83,8 @@ export interface SessionHub {
   subscribe(listener: () => void): () => void;
   rename(id: string, title: string): Promise<void>;
   submit(id: string, text: string, source?: string, delivery?: SubmitDelivery): Promise<void>;
+  /** Read the same structured rows as the terminal, without opening or dismissing a pane. */
+  query(id: string, query: SessionQuery, owner?: string): Promise<QueryPage>;
   respond(id: string, response: InteractionResponse): {ok: true} | {ok: false; reason: string};
   /** Cancels one activity of that session; false when the id is not an activity of it. */
   cancel(id: string, activityId: string): boolean;
@@ -430,6 +434,7 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
       if (saved) catalog.set(id, {title: saved.title, created: saved.created, updated: saved.updated});
       publish();
     },
+    async query(id, query, owner) {return (await ready(id)).app!.query(query, owner);},
     async submit(id, text, source = DIRECTOR_ID, delivery: SubmitDelivery = {mode: 'queue'}) {
       const entry = await ready(id);
       const raw = text.trim();

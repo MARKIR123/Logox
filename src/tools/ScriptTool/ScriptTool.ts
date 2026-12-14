@@ -3,13 +3,13 @@ import {Worker} from 'node:worker_threads';
 import {z} from 'zod';
 import type {ActorContext} from '../../actors/ensemble.js';
 import {Semaphore} from '../../kernel/semaphore.js';
-import {persistedIndex, persistToolOutput, settleToolResults} from '../../kernel/scratchpad.js';
+import {outputForCall, persistedIndex, persistToolOutput, settleToolResults} from '../../kernel/scratchpad.js';
 import type {ScriptCall} from '../../runtime/contracts.js';
 import type {ImageBlock, ToolCall} from '../../runtime/messages.js';
-import {diagnoseToolError} from '../diagnostics.js';
+import {diagnoseToolError, failureDisposition} from '../diagnostics.js';
 import type {ToolMetadataInput} from '../metadata.js';
-import type {ToolResult} from '../types.js';
-import {SCRIPT_TOOLS} from './prompt.js';
+import {canonicalToolName, type ToolResult} from '../types.js';
+import {scriptKind, SCRIPT_TOOLS} from './contracts.js';
 
 export const metadata: ToolMetadataInput = {name: 'Script', category: 'core', roles: 'all', terminalVisibility: 'card'};
 export const scriptSchema = z.strictObject({
@@ -22,7 +22,6 @@ interface Request {id: number; name: string; args: string}
 const outputSchema = z.object({error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
   images: z.array(z.tuple([z.number().int(), z.number().int()]))});
 type Output = z.infer<typeof outputSchema>;
-const reads = new Set(['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch']);
 
 /** Only the main thread decides what can execute. MCP aliases enter the same mcp contract as direct calls. */
 function resolveCall({name, args}: Request): ToolCall {
@@ -31,7 +30,8 @@ function resolveCall({name, args}: Request): ToolCall {
     return {id: randomUUID(), name: 'mcp', arguments: JSON.stringify({server: remote?.[1] ?? 'playwright',
       action: 'call', tool: remote?.[2] ?? name, arguments: JSON.parse(args)})};
   }
-  return {id: randomUUID(), name, arguments: args};
+  const canonical = canonicalToolName(name);
+  return {id: randomUUID(), name: canonical && scriptKind(canonical) ? canonical : name, arguments: args};
 }
 
 export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: string, context: ActorContext,
@@ -78,13 +78,14 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
   async function submit(request: Request) {
     const {id} = request, call = resolveCall(request), {name} = call;
     const args = JSON.parse(call.arguments);
-    const allowed = (SCRIPT_TOOLS as readonly string[]).includes(name) || (name === 'mcp' && !context.via);
+    const kind = scriptKind(name);
+    const allowed = !!kind || (name === 'mcp' && !context.via);
     const remoteRead = name === 'mcp' && (args?.action === 'list' || args?.action === 'call' && mcpReadOnly?.(args.server, args.tool));
-    const mutating = allowed && !reads.has(name) && !remoteRead;
-    const run = (name === 'Write' || name === 'Edit') && typeof args?.run === 'string';
+    const mutating = allowed && kind !== 'read' && !remoteRead;
+    const run = kind === 'file' && typeof args?.run === 'string';
     calls += 1 + Number(run);
     writes += Number(mutating) + Number(run);
-    shells += Number(name === 'Shell' || run);
+    shells += Number(kind === 'shell' || run);
     if (calls > 100) return fail('Script exceeded 100 calls.');
     if (shells > 25) return fail('Script exceeded 25 Shell commands.');
     if (writes > 50) return fail('Script exceeded 50 mutations.');
@@ -114,35 +115,38 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
       permission: input => approval(() => context.permission({...input, scriptCallId: call.id}, signal)),
       ...(context.askPermission ? {askPermission: input => approval(() => context.askPermission!({...input, scriptCallId: call.id}, signal))} : {}),
     };
-    let result: ToolResult, release: (() => void) | undefined, ran = false;
+    let result: ToolResult, release: (() => void) | undefined;
     try {
       release = await (mutating ? mutations : observations).acquire(signal);
       signal.throwIfAborted();
       start();
       if (!allowed) result = {text: 'Tool is not callable from Script: ' + name, isError: true, disposition: 'denied'};
-      else if (name === 'Shell' && (args?.run_in_background || args?.wake !== undefined)) {
+      else if (kind === 'shell' && (args?.run_in_background || args?.wake !== undefined)) {
         result = {text: 'Background commands are not available in Script.', isError: true, disposition: 'denied'};
       } else {
         result = diagnoseToolError(call, await execute(call, nested));
-        ran = !result.isError || !!result.workspaceWrite || !!result.changedFiles?.length;
       }
     } catch (error) {
       result = {text: signal.aborted ? 'Tool cancelled.' : String(error), isError: true, disposition: 'error'};
     } finally {release?.();}
     workspaceWrite ||= !!result.workspaceWrite;
     for (const file of result.changedFiles ?? []) changed.add(file);
-    if (mutating && ran && (!result.observedOnly || result.workspaceWrite)) {
+    const fileWritten = result.fileWritten || result.workspaceWrite;
+    if (mutating && (fileWritten || result.changedFiles?.length || !result.isError && !result.observedOnly)) {
       applied.push('#' + id + ' ' + name + ' ' + String(args?.file_path ?? args?.path ?? args?.command ?? args?.tool ?? '').slice(0, 160));
     }
-    const [saved] = await settleToolResults([{callId: call.id, tool: name, arguments: call.arguments, text: result.text, images: result.images}],
-      cwd, context.sessionId, context.ownerId);
+    const [saved] = await settleToolResults([outputForCall(call, result)], cwd, context.sessionId, context.ownerId);
     const images = saved!.images;
     if (images) pictures.set(id, images);
+    const disposition = failureDisposition(result);
     update({state: result.isError ? signal.aborted ? 'cancelled' : 'failed' : 'completed',
-      elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition: result.disposition,
+      elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition,
       ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});
-    if (!ended && !signal.aborted) worker.postMessage({id, reply: JSON.stringify(result.isError ? {id, error: saved!.text}
-      : {id, result: {text: saved!.text, images: images?.map(({mimeType, path}) => ({mimeType, path}))}})});
+    if (!ended && !signal.aborted) {
+      const payload = {text: saved!.text, file: saved!.file, data: result.scriptData, fileWritten, changedFiles: result.changedFiles,
+        images: images?.map(({mimeType, path}) => ({mimeType, path}))};
+      worker.postMessage({id, reply: JSON.stringify({id, result: payload, disposition})});
+    }
   }
 
   let output: Output | undefined, ended = false;

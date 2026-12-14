@@ -419,7 +419,9 @@ test('正式应用提供商命令统一选择，运行中拒绝切换', async ()
     await f.app.submit('/providers');
     assert.ok(f.app.surfaces.getSnapshot()?.kind === 'page');
     f.app.surfaces.cancel();
-    await assert.rejects(f.app.submit('/model different'), /(?:任务处理中|Tasks are running)/);
+    await f.app.submit('/model different');
+    assert.equal(f.app.taskModels.idleSelection('logox').model, 'different');
+    assert.equal(f.app.taskModels.selection({sessionId: f.app.sessionId, ownerId: 'aletheia'}).model, 'cloud-fixture');
     await assert.rejects(f.app.submit('/providers antigravity'), /(?:任务处理中|Tasks are running)/);
     finish!(); await task.done;
     await f.app.submit('/providers antigravity');

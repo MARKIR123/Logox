@@ -169,7 +169,7 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     read: env => env.kernel().checkAfterMinutes,
     write: (env, value) => env.saveKernel({checkAfterMinutes: Number(value)})},
   {key: 'script', label: 'Script tool (code mode)', group: 'runtime', kind: 'boolean', default: false,
-    description: 'Let actors run a sandboxed JavaScript script that chains tool calls in one request; every nested call still passes permissions. Applies from the next request. [tools] script',
+    description: 'Run sandboxed JS and project programs with existing permissions. Changing the tool list may break prompt cache reuse on the next request. [tools] script',
     read: env => env.kernel().script,
     write: (env, value) => env.saveKernel({script: value === true})},
 ];

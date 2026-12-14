@@ -275,8 +275,8 @@ async function checkRun(script: (request: {system: string; tools: readonly strin
     const step = await script(shown, requests.length - 1, signal);
     return {message: {role: 'assistant', text: '', toolCalls: [{id: 'call_' + requests.length, name: step.name, arguments: JSON.stringify(step.args)}]}, stop: 'tools', usage: {input: 7, output: 3}};
   }};
-  const asked: (boolean | undefined)[] = [], efforts: (ThinkingEffort | undefined)[] = [], charged: [string, string][] = [];
-  tools.setAutomaEnvironment({retries: () => 0, resolveModel: (_preferred, _vision, writes, effort) => {asked.push(writes); efforts.push(effort); return {provider, model: 'mock/' + (writes ? 'code' : 'read'), route: writes ? 'code' : 'read'};},
+  const asked: string[] = [], efforts: (ThinkingEffort | undefined)[] = [], charged: [string, string][] = [];
+  tools.setAutomaEnvironment({retries: () => 0, resolveModel: (_preferred, _vision, route, effort) => {asked.push(route); efforts.push(effort); return {provider, model: 'mock/' + route, route};},
     charge: (context, _usage, model) => {charged.push([context.ownerId, model]);}});
   const context: ActorContext = {sessionId: 's', activityId: 'act', ownerId: 'logox', history: [], signal: new AbortController().signal,
     report() {}, say() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};}, async permission() {throw new Error('Unexpected approval');}};
@@ -294,7 +294,7 @@ test('the check worker is read-only on the code model: it offers Read, Glob and 
     assert.deepEqual(f.requests[0]!.tools, ['Read', 'Glob', 'Grep', 'Finish']);
     assert.equal(f.requests[0]!.system, BRIEF_CHECK_SYSTEM_PROMPT);
     assert.match(String(f.requests[0]!.messages[0]!.text), /Build it per spec\.md\./);
-    assert.deepEqual([...new Set(f.asked)], [true], 'the code model is asked for');
+    assert.deepEqual([...new Set(f.asked)], ['code'], 'the code model is asked for');
     const refused = f.requests[1]!.messages.flatMap(message => message.role === 'tool' ? [message] : [])[0]!;
     assert.equal(refused.isError, true);
     assert.match(refused.text, /Tool `Write` is not available to a worker\. Available: Read, Glob, Grep\./);

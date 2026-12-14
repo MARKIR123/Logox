@@ -7,14 +7,14 @@ import {estimateRequest} from '../context/budget.js';
 import {validateToolCall, formatToolValidationError, canonicalToolName, type ToolResult} from '../tools/tools.js';
 import {extractDiscoveredToolNames, resolveToolLoad} from '../tools/discovery.js';
 import {loadToolsSchema} from '../tools/protocol/LoadToolsTool/LoadToolsTool.js';
-import {diagnoseToolError} from '../tools/diagnostics.js';
+import {diagnoseToolError, failureDisposition} from '../tools/diagnostics.js';
 import {invalidToolJson, PERMISSION_DENIED, toolArgumentsObject, toolUnavailable} from '../tools/tool-errors.js';
 import {toolProgressFingerprint} from './execution-recovery.js';
 import {isReadOnlyTool} from '../tools/catalog.js';
 import {normalizeToolInput} from '../tools/normalize.js';
 import {sendMessageSchema} from '../tools/coordination/SendMessageTool/SendMessageTool.js';
 import {AUTOMA_TOOL_NAME} from '../tools/orchestration/AutomaTool/prompt.js';
-import {settleToolResults} from './scratchpad.js';
+import {outputForCall, settleToolResults, TurnOutputBudget} from './scratchpad.js';
 import {TOOL_CANCELLED_TEXT, DIRECTOR_INTERRUPTED_TOOL_TEXT, USER_INTERRUPTED_TOOL_TEXT} from '../prompts/runtime/interruption.js';
 import {automaContextNote, LOOP_STOP_ERROR} from '../prompts/runtime/recovery.js';
 import {readUnchangedStub} from '../prompts/runtime/file-changes.js';
@@ -190,6 +190,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   // The same conditions `execute` below answers with an error before running anything; marks the stored result for the request projection.
   const neverRan = (call: ToolCall) => truncated || !!refusal || schemaErrors.has(call.id) || voidBatch;
   const completed = new Set<string>();
+  const budget = new TurnOutputBudget();
   let repeatLimit = false;
   run.pacing.beginBatch();
   const signalPolicy = !refusal && !truncated && !run.context.via && ready.definitions.some(tool => tool.name === AUTOMA_TOOL_NAME)
@@ -272,11 +273,8 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
               steps.finish(id, context.signal.aborted ? 'cancelled' : 'completed', call.name + '\n' + result.text);
               return result;
             }
-            const inferredDisposition = result.isError
-              ? result.disposition ?? (/(?:Command|MCP operation) timed out/i.test(result.text) ? 'timeout' : 'error')
-              : undefined;
             steps.finish(id, context.signal.aborted ? 'cancelled' : result.isError ? 'failed' : 'completed', call.name + '\n' + result.text,
-              inferredDisposition, result.planOutline);
+              failureDisposition(result), result.planOutline);
             return result;
           } catch (error) {
             const rawErr: ToolResult = {text: context.signal.aborted ? 'Tool cancelled.' : String(error), isError: true};
@@ -294,9 +292,8 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           return result;
         });
         // Images get files, oversized results are offloaded, and the turn's total is capped, all decided once here and stored.
-        const settledOutputs = await settleToolResults(finals.map((result, index) => ({callId: group[index]!.id, text: result.text, images: result.images,
-          tool: canonicalToolName(group[index]!.name) ?? group[index]!.name, arguments: group[index]!.arguments})),
-          options.cwd, run.context.sessionId, run.context.ownerId);
+        const settledOutputs = await settleToolResults(finals.map((result, index) => outputForCall(group[index]!, result)),
+          options.cwd, run.context.sessionId, run.context.ownerId, budget.allowance(group.length, calls.length - offset - group.length));
         for (let index = 0; index < group.length; index++) {
           const call = group[index]!, result = finals[index]!, output = settledOutputs[index]!;
           const step = steps.get(toolIds.get(call.id)!);
@@ -324,11 +321,13 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
               if (signal?.mode === 'on') text += '\n\n' + automaContextNote(signal.tokens);
             }
           }
+          budget.charge(text);
           const toolMessage: ModelMessage = {
             role: 'tool', callId: call.id, name: call.name,
             text, isError: result.isError,
             ...(result.discoveredTools ? {discoveredTools: result.discoveredTools} : {}),
             ...(result.changedFiles?.length ? {changedFiles: result.changedFiles} : {}),
+            ...(result.readNextOffset ? {readNextOffset: result.readNextOffset} : {}),
             ...(output.images ? {images: output.images} : {}),
             ...(neverRan(call) ? {unexecuted: true as const} : {}),
           };

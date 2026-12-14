@@ -3,6 +3,7 @@ import type {PendingControl} from './pending-list.js';
 // draft (custom answer, approval note, question answer or the composer itself), and the pending-message controls (Send now,
 // the `×` take-back, Ctrl+T steering). Closures over `App` state, rebuilt every render exactly as the inline versions were.
 import {useRef} from 'react';
+import {sessionQuery} from '../../runtime/session-query.js';
 import {isDirector} from '../../runtime/director-id.js';
 import type {Activity, Interaction, PendingInput} from '../../runtime/contracts.js';
 import type {SubmitDelivery} from '../../application.js';
@@ -56,8 +57,10 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
   const submitting = useRef(new Set<string>());
   const sendSceneInput = (text = draft.text, delivery: SubmitDelivery = {mode: 'queue'}) => {
     const origin = currentView;
-    if (!text.trim() || submitting.current.has(origin)) return;
-    submitting.current.add(origin);
+    // A long operation (e.g. /compact) owns its submission, not the entire window.
+    const slot = JSON.stringify([origin, sessionQuery(text)]);
+    if (!text.trim() || submitting.current.has(slot)) return;
+    submitting.current.add(slot);
     setComposerMode(null);
     setNotice('');
     const source = delivery.mode === 'steer' ? activities.find(item => item.activityId === delivery.activityId)?.ownerId ?? origin : origin;
@@ -70,7 +73,7 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
       const trimmed = text.trim();
       const mention = !demoScene ? /^@([a-z][a-z0-9_-]*)(?:\s+([\s\S]+))?$/.exec(trimmed) : null;
       if (!trimmed.startsWith('/') && (!mention || mention[2])) resetAnchor(mention ? mention[1]! : origin);
-    }, error => {flash(error instanceof Error ? error.message : String(error), 3500, 'error');}).finally(() => {submitting.current.delete(origin);});
+    }, error => {flash(error instanceof Error ? error.message : String(error), 3500, 'error');}).finally(() => {submitting.current.delete(slot);});
   };
 
   const complete = (suggestion: CommandSuggestion, execute: boolean) => {

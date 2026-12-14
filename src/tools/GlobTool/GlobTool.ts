@@ -43,8 +43,10 @@ export async function executeGlob(
     if (results.length >= 1000) break;
   }
 
+  const paths = results.sort().slice(0, 200), limited = results.length > paths.length;
   return {
-    text: results.sort().slice(0, 200).join('\n') + (results.length > 200 ? '\n(Showing first 200 items)' : ''),
+    text: paths.join('\n') + (limited ? '\n(Showing first 200 items)' : ''),
+    scriptData: {paths, limited},
     isError: false,
   };
 }

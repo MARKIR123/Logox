@@ -1,7 +1,7 @@
 import {accessSync, constants} from 'node:fs';
 import {z} from 'zod';
 import type {ToolResult} from '../types.js';
-import {ProcessStoppedError, autoBackgroundJob, runProcess, startBackgroundProcess, type JobMetadata, type StopSource} from '../process.js';
+import {ProcessStoppedError, ProcessTimeoutError, autoBackgroundJob, runProcess, startBackgroundProcess, type JobMetadata, type StopSource} from '../process.js';
 import {wakeProblem} from './wake.js';
 import {SHELL_CUT_SHORT_LINE, SHELL_SLEEP_REFUSED, SHELL_STOPPED_BY_USER, autoBackgroundedText, backgroundStartedText, shellStoppedByDirector} from './prompt.js';
 
@@ -85,6 +85,14 @@ export function refusedForegroundSleep(args: Pick<ShellArgs, 'command' | 'run_in
   return undefined;
 }
 
+/** Settle a timeout inside the workspace audit so already-written files are still measured. */
+export function shellTimeoutResult(error: unknown): ToolResult {
+  if (!(error instanceof ProcessTimeoutError)) throw error;
+  const {stdout, stderr} = error;
+  return {text: error.message + (stdout ? '\n' + stdout : '') + (stderr ? '\nStderr:\n' + stderr : ''),
+    isError: true, disposition: 'timeout', scriptData: {stdout, stderr}};
+}
+
 export async function executeShell(
   args: ShellArgs,
   cwd: string,
@@ -135,6 +143,7 @@ export async function executeShell(
   if (result.background) return {text: autoBackgroundedText(result.background, Math.round(autoBackgroundMs / 1000), result.stdout + (result.stderr ? '\nStderr:\n' + result.stderr : '')), isError: false, backgroundStarted: true};
   return {
     text: 'Exit code: ' + result.code + '\n' + result.stdout + (result.stderr ? '\nStderr:\n' + result.stderr : ''),
+    scriptData: {exitCode: result.code, stdout: result.stdout, stderr: result.stderr},
     isError: result.code !== 0,
   };
 }

@@ -76,6 +76,8 @@ import {createRequestAssembly} from './app/request.js';
 import {createPlans} from './app/plans.js';
 import {createInput} from './app/input.js';
 import {createSubmit} from './app/submit.js';
+import {sessionQuery, type SessionQuery} from './runtime/session-query.js';
+import {queryPage} from './application-commands.js';
 import {createAnamnesis, type AnamnesisAppOptions} from './app/anamnesis.js';
 import {recoverCheckpoints, replaySession} from './app/restore.js';
 import {createNotices} from './app/notices.js';
@@ -214,9 +216,11 @@ export async function createSessionApplication(options: SessionApplicationOption
     },
   });
   if (options.seedBulletin !== false) void ensureProjectBulletin(cwd);
-  // Tasks, compaction, reload, a model save or a permission save each make the session busy; a switch of model or provider waits for idle.
-  const busy = () => ensemble.isBusy() || !!state.compactTask || modelSelection.isSelecting() || !!state.reloadTask || !!state.permissionTask;
-  const requireIdle = () => {if (busy()) throw new Error('Tasks are running. Please wait for completion or cancel before switching models or providers.');};
+  const changing = () => !!state.compactTask || modelSelection.isSelecting() || !!state.reloadTask || !!state.permissionTask;
+  const busy = () => ensemble.isBusy() || changing();
+  const requireIdle = (allowActiveTasks = false) => {
+    if (changing() || !allowActiveTasks && ensemble.isBusy()) throw new Error('Tasks are running. Wait for completion or cancel before this change.');
+  };
   // The plans of this session (`<project>/.logox/plans/`): read before anything asks for them, so a resumed session finds its plan.
   const plans = createPlans({session, cwd, store, journal, actors, notice: text => notice('[Plan] ' + text, 'task_notice', DIRECTOR_ID),
     cancel: (activityId, reason) => {ensemble.cancel(activityId, 'director_cancel', reason);}});
@@ -513,6 +517,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     /** The session's background Shell jobs for the footer pill and the jobs page (`app/shell-jobs.ts`). */
     shellJobs,
     status: sessionStatus.status, isBusy: busy,
+    query: (query: SessionQuery, owner = DIRECTOR_ID) => queryPage(buildContext, query, owner),
     systemNotice: notice,
     getInputQueue: (ownerId?: string) => ({queued: ensemble.queuedInputs(ownerId), steering: deliveries.snapshot().filter(item =>
       item.kind === 'human_steer' && item.status === 'pending' && (!ownerId || item.ownerId === ownerId))}),
@@ -583,7 +588,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     async submit(raw: string, source = DIRECTOR_ID, inputDelivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {
       // The user spoke: a running recap or dream stops (and applies nothing) before the task starts.
       // A `/fold` click on a harvest notice is not a message: it never stops a harvest.
-      if (raw.trim() && !/^\/fold(\s|$)/.test(raw.trim())) await anamnesis.lifecycle.foregroundSubmitted();
+      if (raw.trim() && !sessionQuery(raw) && !/^\/fold(\s|$)/.test(raw.trim())) await anamnesis.lifecycle.foregroundSubmitted();
       await submitCommand(raw, source, inputDelivery);
     },
   };

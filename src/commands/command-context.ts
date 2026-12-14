@@ -20,6 +20,7 @@ import type {ProjectExtensions} from '../extensions/runtime.js';
 import type {PermissionEngine} from '../permissions/engine.js';
 import type {ProviderRegistry} from '../providers/registry.js';
 import type {TabLine} from '../runtime/command-surface.js';
+import type {StageStatus} from '../runtime/stage-status.js';
 import {permissionModes} from '../runtime/permission-mode.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {Tools} from '../tools/tools.js';
@@ -37,14 +38,14 @@ export interface CommandContextDeps {
   selection(): ReturnType<ProviderRegistry['selection']>;
 }
 
-export type CommandContextBuilder = () => ApplicationCommandContext;
+export type CommandContextBuilder = (owner?: string) => ApplicationCommandContext;
 
 export function createCommandContext(deps: CommandContextDeps): CommandContextBuilder {
   const {session, config, state, store, permissions, tools, statusbar, extensions, contexts, taskModels, status, providersPage, selection} = deps;
   const resources = extensions.resources;
-  const contextRows = (): TabLine[] => {
-    const identity = {sessionId: session, ownerId: state.pageOwner};
-    const reading = contexts.status(identity), shown = status.status(state.pageOwner), usage = shown.usage;
+  const contextRows = (ownerId: string, shown: StageStatus): TabLine[] => {
+    const identity = {sessionId: session, ownerId};
+    const reading = contexts.status(identity), usage = shown.usage;
     let window = 'Unknown, configure model context_window';
     try {window = String(taskModels.model(identity).window) + ' tokens';} catch {}
     const totals = (value: {input: number; output: number; cached: number} | undefined) =>
@@ -61,16 +62,20 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
   const usageInput = (): UsagePageInput => {
     const meters = contexts.sessionMeters(session), known = [DIRECTOR_ID, ...deps.actors.list().map(item => item.id).filter(id => id !== DIRECTOR_ID)];
     const ids = [...known, ...[...meters.keys()].filter(id => !known.includes(id))];
-    const times = store.getSnapshot().messages.flatMap(message => message.time === undefined ? [] : [message.time]);
+    let startedAt = opened;
+    for (const message of store.getSnapshot().messages) if (message.time !== undefined) startedAt = Math.min(startedAt, message.time);
     return {owners: ids.map(id => ({id, name: deps.actors.find(id)?.name ?? (id === 'anamnesis' ? 'Anamnesis' : id), records: meters.get(id)?.usageRecords() ?? []})), config, now: Date.now(),
-      startedAt: Math.min(opened, ...times), subscriptions: status.options.subscriptions?.() ?? new Set<string>()};
+      startedAt, subscriptions: status.options.subscriptions?.() ?? new Set<string>()};
   };
-  return (): ApplicationCommandContext => {
-    const settings = selection(), pageOwner = state.pageOwner;
+  return (pageOwner = state.pageOwner): ApplicationCommandContext => {
+    // Synchronous page builders pull only their own data. In particular a prompt or /help
+    // should never walk the transcript, price every turn or assemble provider controls.
+    let reading: StageStatus | undefined;
+    const current = () => reading ??= status.status(pageOwner);
     return {
       session,
       pageOwner,
-      permissions: {
+      get permissions() {return {
         mode: permissions.mode,
         description: permissionModes[permissions.mode].description,
         modes: Object.entries(permissionModes).map(([id, mode]) => ({id, description: mode.description})),
@@ -89,12 +94,15 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
         ],
         readonly_concurrency: config.permissions.readonly_concurrency,
         approvalTokens: status.sessionUsageRecords().filter(record => record.category === 'approval').reduce((sum, record) => sum + record.input + record.output, 0),
+      };},
+      get statusbarModules() {return statusbar.getSnapshot().modules;},
+      get statusbarAppearance() {
+        const {style, colorScheme, gaugeCells} = statusbar.getSnapshot();
+        return {style, colorScheme, gaugeCells};
       },
-      statusbarModules: statusbar.getSnapshot().modules,
-      statusbarAppearance: {style: statusbar.getSnapshot().style, colorScheme: statusbar.getSnapshot().colorScheme, gaugeCells: statusbar.getSnapshot().gaugeCells},
-      statusbarStatus: status.status(pageOwner),
-      statusLines: (() => {
-        const shown = status.status(pageOwner), snapshot = resources.snapshot(), automaModel = tools.modelStorage.get('automa');
+      get statusbarStatus() {return current();},
+      get statusLines() {
+        const shown = current(), snapshot = resources.snapshot(), automaModel = tools.modelStorage.get('automa');
         return [
           row.field('Session', session + ' · Role: ' + pageOwner),
           row.rule(),
@@ -109,7 +117,7 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
           ...(tools.modelStorage.get('automa-read') ? [row.field('Automa read model', tools.modelStorage.get('automa-read')!.provider + '/' + tools.modelStorage.get('automa-read')!.model)] : []),
           row.blank(),
           row.rule('Context & Tokens'),
-          ...contextRows(),
+          ...contextRows(pageOwner, shown),
           row.blank(),
           row.rule('Resources & Environment'),
           ...(snapshot.guidelines.length ? [row.text('Project rules loaded from:'), ...snapshot.guidelines.map(item => row.bullet(item.path))] : [row.field('Project rules', 'none loaded')]),
@@ -117,9 +125,9 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
           ...snapshot.issues.map(item => row.bullet(item.kind + ': ' + item.path + ' · ' + item.reason)),
           ...extensions.mcp.status().map(item => row.bullet('MCP ' + item.name + ': ' + item.state)),
         ];
-      })(),
-      configLines: (() => {
-        const shown = status.status(pageOwner), automaModel = tools.modelStorage.get('automa'), readModel = tools.modelStorage.get('automa-read');
+      },
+      get configLines() {
+        const settings = selection(), shown = current(), automaModel = tools.modelStorage.get('automa'), readModel = tools.modelStorage.get('automa-read');
         return [
           row.field('Provider', shown.model?.provider ?? settings.provider),
           row.field('Model', shown.model?.model || 'None selected'),
@@ -139,19 +147,19 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
           row.rule('Instructions'),
           row.text('Switch via /model or /providers; use /settings to customize themes and preferences.'),
         ];
-      })(),
-      usageLines: [
+      },
+      get usageLines() {return [
         row.field('Session', session),
         ...usageTotalRows(status.sessionUsageRecords(), config),
         row.blank(),
         row.muted('Details: /usage'),
-      ],
-      usagePage: (() => {
-        const input = usageInput(), plan = planUsageRows({...input, selected: [status.status(pageOwner).model?.provider ?? ''].filter(Boolean)});
+      ];},
+      get usagePage() {
+        const input = usageInput(), plan = planUsageRows({...input, selected: [current().model?.provider ?? ''].filter(Boolean)});
         return {session: sessionUsageRows(input), ...(plan ? {plan} : {})};
-      })(),
-      providersLines: providersPage.rows(),
-      commandsLines: [...commandHelp().split('\n').map(line => row.text(line)), ...resources.snapshot().commands.map(item => row.text('/' + item.name + ': ' + item.description))],
+      },
+      get providersLines() {return providersPage.rows();},
+      get commandsLines() {return [...commandHelp().split('\n').map(line => row.text(line)), ...resources.snapshot().commands.map(item => row.text('/' + item.name + ': ' + item.description))];},
     };
   };
 }

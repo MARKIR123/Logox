@@ -11,14 +11,14 @@ import {z} from 'zod';
 import type {ActorCatalog} from '../actors/catalog.js';
 import type {DynamicEnsemble} from '../actors/ensemble.js';
 import type {ActorServices} from '../actors/services.js';
-import {createCommandTabsFor} from '../application-commands.js';
+import {createCommandTabsFor, queryPage} from '../application-commands.js';
+import {sessionQuery} from '../runtime/session-query.js';
 import type {SubmitDelivery} from '../runtime/delivery.js';
 import {submitDeliverySchema} from '../runtime/delivery.js';
 import type {CommandContextBuilder} from '../commands/command-context.js';
 import type {ModelSelection} from '../commands/model-selection.js';
 import type {Pages} from '../commands/pages.js';
 import type {CommandSurfaces} from '../commands/surfaces.js';
-import {rowText} from '../commands/tab-rows.js';
 import {loadConfig} from '../config/config.js';
 import {effortSchema} from '../config/model-preferences.js';
 import {markOnboardingDone, markOnboardingSkipped, ONBOARDING_VERSION} from '../config/onboarding-preferences.js';
@@ -75,7 +75,7 @@ export interface SubmitDeps {
   notice: Notice; receipt: Receipt;
   queryResult(owner: string, title: string, query: () => Promise<string | {text: string; lines: readonly ResultLine[]} | undefined>): Promise<void>;
   input: Pick<InputDelivery, 'beginTask' | 'dispatchInput' | 'ownerIsBusy'>;
-  modelSelection: Pick<ModelSelection, 'isSelecting' | 'saveSelection' | 'saveEffort' | 'openThinking' | 'openModels' | 'modelCommand' | 'typedBinding' | 'rememberProvider' | 'markedList' | 'current'>;
+  modelSelection: Pick<ModelSelection, 'isSelecting' | 'saveSelection' | 'saveEffort' | 'impact' | 'openThinking' | 'openModels' | 'modelCommand' | 'typedBinding' | 'rememberProvider' | 'markedList' | 'current'>;
   providers: Pick<ProviderManagement, 'wizardRows' | 'loginWizard' | 'removeProvider'>;
   pages: Pick<Pages, 'openSettings' | 'openTheme' | 'openEnsemble' | 'pageActions'>;
   buildContext: CommandContextBuilder;
@@ -105,10 +105,16 @@ export function createSubmit(deps: SubmitDeps) {
   return async function submit(raw: string, source: string, inputDelivery: SubmitDelivery): Promise<void> {
     const text = raw.trim();
     if (!text || state.closed) return;
-    if (state.permissionTask) throw new InputRejected('Permissions are saving, please wait...');
-    if (modelSelection.isSelecting()) throw new InputRejected('Model settings are saving, please try again shortly...');
-    if (state.reloadTask) throw new InputRejected('Resources are reloading, please wait...');
-    if (state.compactTask) throw new InputRejected('Context is compacting, please wait or cancel...');
+    const delivery = submitDeliverySchema.parse(inputDelivery);
+    if (delivery.mode === 'steer' && /^[@/]/.test(text)) throw new InputRejected('Steering cannot execute commands or actor-routing syntax. Use Queue instead.');
+    const query = sessionQuery(text);
+    if (!query) {
+      if (state.permissionTask) throw new InputRejected('Permissions are saving, please wait...');
+      if (modelSelection.isSelecting()) throw new InputRejected('Model settings are saving, please try again shortly...');
+      if (state.reloadTask) throw new InputRejected('Resources are reloading, please wait...');
+      if (state.compactTask) throw new InputRejected('Context is compacting, please wait or cancel...');
+    }
+    if (authentication.getSnapshot()) throw new InputRejected('Authentication is in progress, please complete or cancel first');
     const previousSurface = surfaces.getSnapshot();
     if (previousSurface) {
       if (text.startsWith('/') || previousSurface.kind === 'result' && previousSurface.ownerId && previousSurface.ownerId !== source) {
@@ -117,11 +123,18 @@ export function createSubmit(deps: SubmitDeps) {
         throw new InputRejected('Please close the current command pane first');
       }
     }
-    if (authentication.getSnapshot()) throw new InputRejected('Authentication is in progress, please complete or cancel first');
     state.commandOwner = source;
-    const delivery = submitDeliverySchema.parse(inputDelivery);
+    if (query) {
+      const page = queryPage(buildContext, query, source);
+      if (query === 'help') receipt(page.tabs[0]!.lines.join('\n'), 'panel', page.title, source);
+      else {
+        state.pageOwner = source;
+        state.activeCommandPage = text;
+        surfaces.openPage(page.title, page.tabs, page.initialTab);
+      }
+      return;
+    }
     if (delivery.mode === 'steer') {
-      if (/^[@/]/.test(text)) throw new InputRejected('Steering cannot execute commands or actor-routing syntax. Use Queue instead.');
       const target = store.activities.get(session, delivery.activityId);
       if (!target || !isWorking(target.status)) throw new InputRejected('The steering target is no longer active. The draft was not queued.');
       if (target.ownerId !== source) throw new InputRejected('The steering target does not match the selected Actor window.');
@@ -198,9 +211,6 @@ export function createSubmit(deps: SubmitDeps) {
       receipt(state.userName ? 'Preferred name set to ' + state.userName + '.' + (sanitizeUserName(arg) !== arg ? ' (Limited to ' + USER_NAME_MAX_CELLS + ' cells, control characters removed.)' : '') : 'Preferred name cleared.', 'status', undefined, source);
       return;
     }
-    if (text === '/help' || text === '/commands') {
-      receipt(buildContext().commandsLines.map(rowText).join('\n'), 'panel', 'Help & Commands'); return;
-    }
     state.pageOwner = source;
     if (text === '/settings' || text === '/animations') {pages.openSettings(); return;}
     if (text === '/ensemble') {pages.openEnsemble(source); return;}
@@ -239,7 +249,7 @@ export function createSubmit(deps: SubmitDeps) {
       if (!effortCommand[1]) {modelSelection.openThinking(); return;}
       const effort = effortSchema.safeParse(effortCommand[1]);
       if (!effort.success) throw new InputRejected('Thinking effort: auto/off/low/medium/high/max; see /effort');
-      await modelSelection.saveEffort(effort.data); receipt('Thinking effort: ' + effort.data + ' (saved)', 'status', undefined, source); return;
+      await modelSelection.saveEffort(effort.data); receipt('Thinking effort: ' + effort.data + ' (saved)' + modelSelection.impact(), 'status', undefined, source); return;
     }
     if (text === '/models') {
       const provider = modelSelection.current().provider;

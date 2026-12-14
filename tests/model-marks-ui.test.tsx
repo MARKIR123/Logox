@@ -211,8 +211,7 @@ test('/model approval binds and clears the approval model with no effort choice;
   } finally {await f.close();}
 });
 
-type Resolver = (preferred: string | undefined, vision?: boolean, writes?: boolean) => {model: string; vision?: boolean; route?: string};
-const resolverOf = (f: Awaited<ReturnType<typeof fixture>>) => (f.app.tools as unknown as {automa: {resolveModel: Resolver}}).automa.resolveModel;
+const resolverOf = (f: Awaited<ReturnType<typeof fixture>>) => f.app.tools.automa!.resolveModel;
 
 test('the Automa resolver sends a vision job to the fallback only when the job\'s own model cannot see images', async () => {
   const f = await fixture();
@@ -221,40 +220,40 @@ test('the Automa resolver sends a vision job to the fallback only when the job\'
     await f.app.tools.marks.setVision('openai', 'claude-opus-4-6', false);
     await f.app.tools.modelStorage.save('automa-vision', {provider: 'openai', model: 'zz-big'});
     const resolve = resolverOf(f);
-    assert.equal(resolve(undefined, undefined, true).model, 'openai/claude-opus-4-6');
-    assert.equal(resolve(undefined, undefined, true).vision, false);
-    assert.equal(resolve(undefined, undefined, true).route, 'code');
-    assert.equal(resolve(undefined, true, true).model, 'openai/zz-big');
-    assert.equal(resolve(undefined, true, true).vision, true);
-    assert.equal(resolve(undefined, true, true).route, 'vision');
+    assert.equal(resolve(undefined, undefined, 'code').model, 'openai/claude-opus-4-6');
+    assert.equal(resolve(undefined, undefined, 'code').vision, false);
+    assert.equal(resolve(undefined, undefined, 'code').route, 'code');
+    assert.equal(resolve(undefined, true, 'code').model, 'openai/zz-big');
+    assert.equal(resolve(undefined, true, 'code').vision, true);
+    assert.equal(resolve(undefined, true, 'code').route, 'vision');
     await f.app.tools.marks.setVision('openai', 'zz-big', false);
-    assert.equal(resolve(undefined, true, true).vision, false, 'a fallback that cannot see either leaves the job to be refused');
+    assert.equal(resolve(undefined, true, 'code').vision, false, 'a fallback that cannot see either leaves the job to be refused');
     await f.app.tools.modelStorage.save('automa-vision', undefined);
-    assert.equal(resolve(undefined, true, true).model, 'openai/claude-opus-4-6');
+    assert.equal(resolve(undefined, true, 'code').model, 'openai/claude-opus-4-6');
     await f.app.tools.marks.setVision('openai', 'claude-opus-4-6', true);
     await f.app.tools.modelStorage.save('automa-vision', {provider: 'openai', model: 'zz-big'});
-    assert.equal(resolve(undefined, true, true).model, 'openai/claude-opus-4-6', 'a code model that can see images keeps its job');
-    assert.equal(resolve(undefined, true, true).route, 'code');
+    assert.equal(resolve(undefined, true, 'code').model, 'openai/claude-opus-4-6', 'a code model that can see images keeps its job');
+    assert.equal(resolve(undefined, true, 'code').route, 'code');
   } finally {await f.close();}
 });
 
-test('the Automa resolver routes a job without writes to the read model and a job with writes to the code model, each bound or automatic', async () => {
+test('the Automa resolver resolves the requested read and code models, each bound or automatic', async () => {
   const f = await fixture();
   try {
     const resolve = resolverOf(f);
     // Nothing bound: the session model is zz-fast (T2); read takes the cheapest T1, code the cheapest T2 (unpriced models sort by name).
-    assert.deepEqual([resolve(undefined).model, resolve(undefined).route], ['openai/claude-haiku-4-5', 'read']);
-    assert.deepEqual([resolve(undefined, false, true).model, resolve(undefined, false, true).route], ['openai/zz-big', 'code']);
+    assert.deepEqual([resolve(undefined, false, 'read').model, resolve(undefined, false, 'read').route], ['openai/claude-haiku-4-5', 'read']);
+    assert.deepEqual([resolve(undefined, false, 'code').model, resolve(undefined, false, 'code').route], ['openai/zz-big', 'code']);
     // The old `automa` key is the code model and never routes a read job.
     await f.app.tools.modelStorage.save('automa', {provider: 'openai', model: 'claude-opus-4-6'});
-    assert.equal(resolve(undefined, false, true).model, 'openai/claude-opus-4-6');
-    assert.equal(resolve(undefined).model, 'openai/claude-haiku-4-5');
+    assert.equal(resolve(undefined, false, 'code').model, 'openai/claude-opus-4-6');
+    assert.equal(resolve(undefined, false, 'read').model, 'openai/claude-haiku-4-5');
     await f.app.tools.modelStorage.save('automa-read', {provider: 'openai', model: 'zz-fast'});
-    assert.equal(resolve(undefined).model, 'openai/zz-fast');
-    assert.equal(resolve(undefined, false, true).model, 'openai/claude-opus-4-6');
+    assert.equal(resolve(undefined, false, 'read').model, 'openai/zz-fast');
+    assert.equal(resolve(undefined, false, 'code').model, 'openai/claude-opus-4-6');
     await f.app.tools.modelStorage.save('automa', undefined); await f.app.tools.modelStorage.save('automa-read', undefined);
     // Unbound again: automatic. The nearest-tier fallback is covered by the autoAutomaModel test (automa-tool.test.ts).
-    assert.equal(resolve(undefined, false, true).model, 'openai/zz-big');
+    assert.equal(resolve(undefined, false, 'code').model, 'openai/zz-big');
   } finally {await f.close();}
 });
 

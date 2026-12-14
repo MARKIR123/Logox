@@ -8,8 +8,8 @@ import {z} from 'zod';
 import {effortSchema} from '../config/model-preferences.js';
 
 /**
- * Storage keys of the Automa bindings: the code model (jobs with a `writes` grant; the original `automa` key, so an earlier choice became the code model),
- * the read model (jobs without `writes`), and the model a job marked `vision` uses when its model cannot see images.
+ * Storage keys of the Automa bindings: the code model (default for jobs with a `writes` grant; the original `automa` key, so an earlier choice became the code model),
+ * the read model (default for jobs without `writes`), and the model a job marked `vision` uses when its model cannot see images.
  */
 export const AUTOMA_MODEL_KEY = 'automa';
 export const AUTOMA_READ_KEY = 'automa-read';
@@ -85,8 +85,8 @@ export class ToolModelStorage {
       } else {
         delete map[toolId];
       }
-      this.cache = map;
       await this.atomicWrite(map, signal);
+      this.cache = map;
     });
   }
 

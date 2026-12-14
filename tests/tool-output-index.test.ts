@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {maybePersistLargeOutput, persistedIndex, settleToolResults, summarizeArguments, TOOL_OUTPUT_LIMIT} from '../src/kernel/scratchpad.js';
+import {dirname, join} from 'node:path';
+import {cleanScratchpadDir, getActorScratchpadDir, maybePersistLargeOutput, persistedIndex, settleToolResults, summarizeArguments, TOOL_OUTPUT_LIMIT} from '../src/kernel/scratchpad.js';
 
 const lines = (count: number, width = 60) => Array.from({length: count}, (_, index) => `line ${index + 1} `.padEnd(width, '.')).join('\n');
 const section = (text: string, from: string, to: string) => text.slice(text.indexOf(from) + from.length, text.indexOf(to));
@@ -77,4 +77,36 @@ test('settled results carry the tool name and arguments of their call', async ()
     assert.match(big!.text, /^<persisted-output>\nTool: Read \/repo\/src\/huge\.ts\nSize: /);
     assert.equal(small!.text, 'ok');
   } finally {await rm(cwd, {recursive: true, force: true});}
+});
+
+test('an embedded index tag cannot suppress offload and repeated ids keep earlier files intact', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-index-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  t.after(() => cleanScratchpadDir(cwd, 'session'));
+  const values = ['prefix <persisted-output>' + lines(900), '界'.repeat(40_000), lines(950)];
+  const outputs = await settleToolResults(values.map((text, i) => ({callId: i < 2 ? 'same' : '../outside', text})), cwd, 'session', 'techne');
+  assert.equal(new Set(outputs.map(o => o.file)).size, values.length);
+  for (const [i, output] of outputs.entries()) {
+    assert.equal(dirname(output.file!), join(getActorScratchpadDir(cwd, 'session', 'techne'), 'tool-results'));
+    assert.equal(await readFile(output.file!, 'utf8'), values[i]);
+    assert.ok(output.text.length < 3000);
+  }
+  assert.match(outputs[1]!.text, /Size: 117\.2 KB/);
+});
+
+test('a tight budget drops previews before losing saved file or image references', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-index-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  t.after(() => cleanScratchpadDir(cwd, 'session'));
+  const items = ['one', 'two'].map(callId => ({callId, text: lines(800), images: [{data: 'YWJj', mimeType: 'image/png'}]}));
+  const outputs = await settleToolResults(items, cwd, 'session', 'techne', 1500);
+  assert.ok(outputs.map(o => o.text).join('').length <= 1500);
+  for (const output of outputs) {
+    assert.ok(output.text.includes(output.images![0]!.path!));
+    assert.ok(output.text.includes(output.file!));
+    assert.equal(await readFile(output.file!, 'utf8'), lines(800));
+  }
+  const [later] = await settleToolResults([{callId: 'one', text: '', images: [{data: 'ZGVm', mimeType: 'image/png'}]}], cwd, 'session', 'techne');
+  assert.equal(await readFile(later!.images![0]!.path!, 'utf8'), 'def');
+  assert.equal(await readFile(outputs[0]!.images![0]!.path!, 'utf8'), 'abc');
 });

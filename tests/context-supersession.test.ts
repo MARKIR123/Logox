@@ -57,6 +57,19 @@ test('a full read contains every range, unless the tool truncated it', () => {
   assert.equal(superseded(farther, tail).get(idOf(farther, 0)), 'from line 100', 'a read that reached the end of the file covers the rest of it');
 });
 
+test('a byte-limited page only supersedes its delivered lines, including after output offload', () => {
+  const before = read({offset: 3, limit: 2}), beyond = read({offset: 5, limit: 1});
+  const later = read({offset: 2, limit: 100, text: '<persisted-output>\npreview\n</persisted-output>'});
+  assert.equal(superseded(before, beyond, later).size, 0, 'no recorded range for an old preview');
+  const result = later[1]!;
+  assert.equal(result.role, 'tool');
+  result.readNextOffset = 5;
+  const replacements = superseded(before, beyond, later);
+  assert.equal(replacements.get(idOf(before, 0)), 'lines 2-4');
+  assert.ok(!replacements.has(idOf(beyond, 0)));
+  assert.equal(superseded(beyond, read({limit: 3, text: body(1, 3, true) + '\n\nReminder'})).size, 0);
+});
+
 test('failed reads never supersede, and a failed read yields to a later success of the same selector', () => {
   const failed = read({offset: 5, limit: 10, text: 'File not found: x', fail: true});
   const broken = read({fail: true, text: 'File not found: x'});

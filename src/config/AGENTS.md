@@ -45,6 +45,7 @@
 - Tests: `tests/theme-presets.test.ts`.
 
 ### Add a `/settings` row
+Mention prompt-cache impact when a setting changes the tool list, as for Script in `settings-definitions.ts`.
 1. Add the value to `ui-settings.ts:uiPreferencesSchema` (with `.default()`, and to `UiSettings` / `defaultUiSettings` when a renderer reads it live), or pick the store that already owns it (statusbar, user profile, model preference, permissions).
 2. Add a `SettingDefinition` to `settings-definitions.ts:settingDefinitions`: `key`, `label`, one-sentence `description`, `group`, `kind`, `options` (and `labels`), `default`, and `read`/`write` hooks; a value that should preview live also sets `preview`/`revert`.
 3. Read it where it takes effect (`uiSettings()` in a renderer, or the owning store); document it in `docs/USAGE.md`.

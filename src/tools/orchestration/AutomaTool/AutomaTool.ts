@@ -3,7 +3,7 @@ import {appendFile, mkdir, readFile} from 'node:fs/promises';
 import {dirname, relative} from 'node:path';
 import {diffLines} from 'diff';
 import {z} from 'zod';
-import type {ThinkingEffort} from '../../../config/model-preferences.js';
+import type {AutomaEnvironment} from './worker-host.js';
 import type {AutomaSwarm, AutomaJobState} from '../../../runtime/contracts.js';
 import {definitionChangeNote, definitionChanges, definitionFingerprint} from '../../../runtime/definition-fingerprint.js';
 import {stopReasonFor, type StopReasonCode} from '../../../runtime/stop-reason.js';
@@ -13,6 +13,8 @@ import {promptCacheKey} from '../../../kernel/request.js';
 import {runWorker, type WorkerProvider} from '../../../kernel/worker-run.js';
 import {imagesOmittedNote} from '../../../providers/vision-fallback.js';
 import type {ToolResult} from '../../types.js';
+import {scriptSchema} from '../../ScriptTool/ScriptTool.js';
+import {WORKER_SCRIPT_DESCRIPTION} from '../../ScriptTool/prompt.js';
 import {readSchema} from '../../ReadTool/ReadTool.js';
 import {READ_DESCRIPTION} from '../../ReadTool/prompt.js';
 import {globSchema} from '../../GlobTool/GlobTool.js';
@@ -33,7 +35,7 @@ import {grantTools, titleFrom, type JobGrant, type PlannedJob} from './grant.js'
 import {AUTOMA_RETAINED_INPUT_LIMIT, type IdleWorker, type WorkerShelf} from './workers.js';
 import {Semaphore} from '../../../kernel/semaphore.js';
 import {finishSchema, parseFinish, type FinishArgs} from './finish.js';
-import type {AutomaRoute} from './preset.js';
+import {WORKER_ROUTES, type AutomaRoute} from './preset.js';
 import {AUTOMA_FINISH_ACCEPTED, AUTOMA_FINISH_ALONE, AUTOMA_FINISH_REFUSED_SUMMARY, AUTOMA_NO_TOOL_REMINDER, AUTOMA_STALLED_SUMMARY, FINISH_DESCRIPTION, FINISH_TOOL_NAME, FORK_PLAIN_END_NOTE, forkCacheNote, queuedForksLine, queuedJobsLine} from './prompt.js';
 import {forkOpening, type ForkBase} from './fork.js';
 
@@ -43,7 +45,10 @@ const FORK_CACHE_NOTE_BELOW = 50;
 export const AUTOMA_SCOPES = ['exact', 'bounded', 'open'] as const;
 export type AutomaScope = typeof AUTOMA_SCOPES[number];
 
+const workerRoute = ({job, grant}: PlannedJob) => job.route ?? (grant.writes.length ? 'code' : 'read');
+
 const automaJobSchema = z.strictObject({
+  route: z.enum(WORKER_ROUTES).optional().describe('Optional model choice independent of writes: read for routine work, code for harder work'),
   brief: z.string().trim().min(1).describe('Self-contained task and expected result; only the next step when continuing'),
   title: z.string().trim().min(1).max(80).optional().describe('Short label for the stage; omit to use the start of the brief'),
   name: z.string().trim().min(1).max(64).optional().describe('Unique lowercase kebab-case handle, at most 24 characters'),
@@ -75,7 +80,7 @@ export type AutomaArgs = z.infer<typeof automaArgs>;
 export const automaSchema = automaArgs;
 
 const PLACEHOLDER = /^(?:|n\/?a|na|none|null|nil|undefined|no|false|new|fresh|omit(?:ted)?|unused|default|auto|default_preset|-+|\/|\.|\.\w+|_+\w*_+|<.*>)$/i;
-const JOB_KEYS = new Set(['brief', 'title', 'name', 'scope', 'acceptance', 'writes', 'keep', 'continue', 'vision', 'after', 'node', 'fork']);
+const JOB_KEYS = new Set(Object.keys(automaJobSchema.shape));
 const TOP_KEYS = new Set(['context', 'jobs', 'style', 'parallel', 'release', 'mode', 'wait', 'continueAct']);
 
 function cleanList(value: unknown, keep?: RegExp): unknown {
@@ -114,6 +119,8 @@ export function normalizeAutomaInput(input: unknown, notes: string[] = []): unkn
         delete job[alias];
       }
       if (typeof job.title === 'string' && !job.title.trim()) delete job.title;
+      if (typeof job.route === 'string') job.route = job.route.trim().toLowerCase();
+      if (job.route == null || job.route === 'auto' || PLACEHOLDER.test(String(job.route))) delete job.route;
       if (job.title === undefined && typeof job.brief === 'string' && job.brief.trim()) job.title = titleFrom(job.brief);
       // A name is checked by `planDispatch()` (with its fix); here only an empty one, a placeholder or a non-string is dropped.
       if (typeof job.name === 'number') job.name = String(job.name);
@@ -234,11 +241,12 @@ const toolDefinitions: Readonly<Record<string, ToolDefinition>> = {
   Write: {name: 'Write', description: WRITE_DESCRIPTION, parameters: z.toJSONSchema(writeSchema)},
   Shell: {name: 'Shell', description: SHELL_DESCRIPTION, parameters: z.toJSONSchema(shellSchema)},
 };
+const scriptDefinition: ToolDefinition = {name: 'Script', description: WORKER_SCRIPT_DESCRIPTION, parameters: z.toJSONSchema(scriptSchema)};
 const finishDefinition: ToolDefinition = {name: FINISH_TOOL_NAME, description: FINISH_DESCRIPTION, parameters: z.toJSONSchema(finishSchema)};
 
 /** The tools of a worker: the granted business tools, then `Finish` (the only tool it alone has). */
-export function automaToolDefinitions(grant: JobGrant, webSearch = true): readonly ToolDefinition[] {
-  return [...grantTools(grant).filter(name => webSearch || name !== 'WebSearch').map(name => toolDefinitions[name]!), finishDefinition];
+export function automaToolDefinitions(grant: JobGrant, webSearch = true, script = false): readonly ToolDefinition[] {
+  return [...grantTools(grant).filter(name => webSearch || name !== 'WebSearch').map(name => toolDefinitions[name]!), ...(script && !grant.tools ? [scriptDefinition] : []), finishDefinition];
 }
 
 const DEFAULT_PROVIDER_RETRIES = 3;
@@ -276,6 +284,7 @@ export interface DispatchOptions {
   readonly activityId: string;
   readonly released?: readonly string[];
   readonly webSearch?: boolean;
+  readonly script?: boolean;
   /** Provider retries per request (the kernel's `max_retries`). */
   readonly retries?: number;
   /** Optional turn cap for the worker (used by the brief check). */
@@ -287,7 +296,7 @@ export interface DispatchOptions {
   readonly maxTokens?: number | undefined;
   reasoningSoftCap?(model: string): number | undefined;
   onReasoningRetry?(notice: string): void;
-  resolveModel(preferred: string | undefined, vision?: boolean, writes?: boolean, effort?: ThinkingEffort): ResolvedAutomaModel;
+  resolveModel: AutomaEnvironment['resolveModel'];
   /** Where finished workers wait for a continue. */
   readonly workers: WorkerShelf;
   /** Session-wide running limit (`[automa] max_running`): a job holds one slot while it runs; the others show as queued. */
@@ -305,7 +314,7 @@ export interface DispatchOptions {
    * reports each fork's cache share), and the dispatcher's own limit of forks running at once (`[automa] max_forks_running`). A continued fork brings its own base.
    */
   readonly fork?: {readonly base: ForkBase | undefined; readonly caching: boolean; readonly slots: Pick<Semaphore, 'acquire'> & Partial<Pick<Semaphore, 'saturated' | 'capacity' | 'running' | 'waiting'>>} | undefined;
-  executeTool(worker: {workerId: string; grant: JobGrant; fork?: boolean}, call: ToolCall): Promise<ToolResult>;
+  executeTool(worker: {workerId: string; grant: JobGrant; fork?: boolean}, call: ToolCall, child?: (call: ToolCall, result: ToolResult) => Promise<void>): Promise<ToolResult>;
   trackWrites(workerId: string, listener: (file: WrittenFile) => void): () => void;
   journalPath?: string | undefined;
   onProgress?(swarm: AutomaSwarm): void;
@@ -495,7 +504,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     if (shelve) await options.workers.retain({...shelve, last: {status, block: receipt}}).catch(() => {});
     options.onEnd?.({index, status, summary: parts.summary, question: parts.question});
     const {startedAt: _startedAt, tool: _tool, ...settled} = states[index]!;
-    const shown = route ?? (planned.grant.writes.length ? 'code' as const : 'read' as const);
+    const shown = route ?? workerRoute(planned);
     // A fork has no worker route: it runs on its dispatcher's own model.
     states[index] = {...settled, state: status, elapsedMs: elapsed, receipt: receipt.slice(0, 4000), ...(planned.fork ? {} : {route: shown}), ...(model ? {model} : {}), stopReason: stop, summary: parts.summary.slice(0, 600),
       ...(parts.evidence?.length ? {evidence: parts.evidence.slice(0, 8)} : {}), ...(parts.notVerified?.length ? {notVerified: parts.notVerified.slice(0, 8)} : {}), ...(parts.question ? {question: parts.question} : {})};
@@ -592,25 +601,29 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     let succeeded = 0, lastInput = 0, modelName = '', route: AutomaRoute | undefined;
     states[index] = {...states[index]!, state: 'running', startedAt: started};
     publish();
-    await journal(index, 'start', {id, ...(planned.job.name ? {name: planned.job.name} : {}), title: planned.job.title, brief: planned.job.brief, grant, workerId, ...(idle ? {continued: id} : {})});
+    await journal(index, 'start', {id, ...(planned.job.name ? {name: planned.job.name} : {}), title: planned.job.title, brief: planned.job.brief, grant, workerId, ...(planned.job.route ? {requestedRoute: planned.job.route} : {}), ...(idle ? {continued: id} : {})});
     const measured = () => ({changed: changeLine(written, options.root), ran: ranLine(ran), denied: refused.join(', ')});
     let change: string | undefined, fingerprint: string | undefined;
     try {
       // A fork never routes: it runs on its dispatcher's own model and effort, and sees images when that model did.
       const resolved: ResolvedAutomaModel = forkBase ? {provider: forkBase.provider, model: forkBase.model, vision: forkBase.vision}
-        : options.resolveModel(idle ? idle.preferred : planned.model, idle ? idle.vision : planned.job.vision, grant.writes.length > 0);
+        : options.resolveModel(idle ? idle.preferred : planned.model, idle ? idle.vision : planned.job.vision, workerRoute(planned));
       // A worker continued after its definition changed still continues; it and its dispatcher are told once (the fingerprint is renewed below).
       fingerprint = definitionFingerprint({...(options.promptHash !== undefined ? {prompt: [options.promptHash]} : {}), grant: [JSON.stringify([grant.writes, grant.exclusive, grant.tools ?? null])], model: resolved.model});
-      change = idle && fingerprint ? definitionChangeNote(id, definitionChanges(idle.fingerprint, fingerprint)) : undefined;
+      const changes = idle && fingerprint ? definitionChanges(idle.fingerprint, fingerprint) : [];
+      change = definitionChangeNote(id, changes);
+
       const prior = [...needs[index]!.map(prerequisite => receipts[prerequisite]!), ...external[index]!.flatMap(item => item.block ? [item.block] : [])];
       const jobText = jobMessage(planned, getActorScratchpadDir(options.cwd, options.sessionId, options.principal), Boolean(idle), prior);
       // A fresh fork opens with the directive and its title; a continued one, like a continued worker, only gets its next step.
       const text = isFork && !idle ? forkOpening(planned.job.title, jobText) : jobText;
       const messages: ModelMessage[] = idle ? [...await options.workers.messages(idle), {role: 'user', text: change ? change + '\n\n' + text : text}] : [{role: 'user', text}];
       modelName = resolved.model;
-      route = resolved.route;
+      route = resolved.route ?? workerRoute(planned);
+      states[index] = {...states[index]!, model: modelName, ...(isFork ? {} : {route})};
+      publish();
       // A vision job never runs on a model that cannot see images: this job is refused, the others of the dispatch still run.
-      if (planned.job.vision && resolved.vision === false) {
+      if ((idle ? idle.vision : planned.job.vision) && resolved.vision === false) {
         stopTracking();
         if (idle) options.workers.unhold(idle);
         releaseFork?.();
@@ -621,8 +634,16 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
       // A fork's tool list is its dispatcher's, whatever it holds: Finish may be missing from it, and is then taken by name or, failing that, by a plain reply (noted).
       const finishDeclared = forkBase?.frame.tools.some(tool => tool.name === FINISH_TOOL_NAME) ?? true;
       let plainEnd = false;
+      const observe = (call: ToolCall, result: ToolResult) => {
+        if (result.isError && result.disposition === 'denied') refused.push(callTitle(call));
+        if (/^(?:shell|bash)$/i.test(call.name) && result.disposition !== 'denied') {
+          let command = '';
+          try {command = (JSON.parse(call.arguments) as {command?: string}).command ?? '';} catch {}
+          ran.push(ranEntry(command, result));
+        }
+      };
       const end = await runWorker<FinishArgs>({
-        provider: resolved.provider, model: resolved.model, vision: resolved.vision, system: planned.system, tools: forkBase ? forkBase.frame.tools : automaToolDefinitions(grant, options.webSearch), messages, signal,
+        provider: resolved.provider, model: resolved.model, vision: resolved.vision, system: planned.system, tools: forkBase ? forkBase.frame.tools : automaToolDefinitions(grant, options.webSearch, options.script), messages, signal,
         ...(forkBase ? {fork: {frame: forkBase.frame, prefix: forkBase.prefix}} : {}),
         cwd: options.cwd, sessionId: options.sessionId, workerId, cacheKey: forkBase?.frame.cacheKey ?? promptCacheKey(options.sessionId, 'automa:' + options.activityId), retries: options.retries ?? DEFAULT_PROVIDER_RETRIES,
         ...(options.maxTurns !== undefined ? {maxTurns: options.maxTurns} : {}),
@@ -641,20 +662,18 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
           const row = {name: call.name, title, state: 'running' as const};
           states[index] = {...states[index]!, tool: title, calls: [...states[index]!.calls, row].slice(-CALLS_SHOWN_PER_JOB)};
           publish();
-          const result = await options.executeTool({workerId, grant, ...(isFork ? {fork: true} : {})}, call);
+          const result = await options.executeTool({workerId, grant, ...(isFork ? {fork: true} : {})}, call, async (child, outcome) => {
+            observe(child, outcome);
+            await journal(index, 'script-child', {parent: call.id, call: child, isError: outcome.isError, disposition: outcome.disposition});
+          });
           const outcome = result.isError ? 'failed' as const : 'completed' as const;
           const {tool: _shown, ...rest} = states[index]!;
           const calls = rest.calls.map(item => item === row ? {...item, state: outcome} : item);
           const stillRunning = calls.findLast(item => item.state === 'running');
           states[index] = {...rest, calls, ...(stillRunning ? {tool: stillRunning.title} : {})};
           publish();
-          if (result.isError && result.disposition === 'denied') refused.push(title);
-          else if (!result.isError) succeeded++;
-          if (/^(?:shell|bash)$/i.test(call.name) && result.disposition !== 'denied') {
-            let command = '';
-            try {command = (JSON.parse(call.arguments) as {command?: string}).command ?? '';} catch {}
-            ran.push(ranEntry(command, result));
-          }
+          observe(call, result);
+          if (!result.isError) succeeded++;
           return result;
         },
         onRequest: () => options.countRequest?.(isFork ? 'fork' : 'automa'),
@@ -677,13 +696,15 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
       const notes: string[] = end.imagesOmitted ? [imagesOmittedNote(modelName)] : [];
       // Whatever the outcome, a worker that ended through the loop (Finish, or the stall rule) stays on the shelf with its history.
       const shelve: Omit<IdleWorker, 'last'> = {id, sessionId: options.sessionId, ownerId: options.principal, activityId: options.activityId, workerId, ...(planned.job.name ? {name: planned.job.name} : {}), grant, system: planned.system,
+        ...(planned.job.route ? {route: planned.job.route} : {}),
         preferred: idle ? idle.preferred : planned.model, vision: idle ? idle.vision : Boolean(planned.job.vision), resolved, messages, lastInput, idleSince: Date.now(), busy: false,
         ...(fingerprint ? {fingerprint} : {}), ...(forkBase ? {kind: 'fork' as const, fork: forkBase} : {})};
       const large = idle && !isFork && lastInput >= AUTOMA_RETAINED_INPUT_LIMIT ? LARGE_CONTEXT_NOTE : undefined;
       const share = cacheShare[index];
       const cold = isFork && share !== undefined && share < FORK_CACHE_NOTE_BELOW ? forkCacheNote(share) : undefined;
       // The block prefixes `Note: ` itself.
-      const note = [change?.replace(/^Note: /, ''), large, cold, plainEnd ? FORK_PLAIN_END_NOTE : undefined].filter(Boolean).join('\n') || undefined;
+      const cacheWarning = changes.includes('model') ? 'Model changed. Prompt cache reuse may be lost.' : undefined;
+      const note = [change?.replace(/^Note: /, ''), cacheWarning, large, cold, plainEnd ? FORK_PLAIN_END_NOTE : undefined].filter(Boolean).join('\n') || undefined;
       if (end.kind === 'refused') {
         await finish(index, 'failed', started, modelName, {summary: AUTOMA_FINISH_REFUSED_SUMMARY, notVerified: [end.reason.slice(0, 600), ...notes], ...measured(), note}, route, {stalled: true}, shelve);
         return;

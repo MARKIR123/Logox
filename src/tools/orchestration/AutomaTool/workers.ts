@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import type {ModelMessage} from '../../../runtime/messages.js';
 import {replaceFile} from '../../../store/replace-file.js';
 import type {ResolvedAutomaModel} from './AutomaTool.js';
+import type {WorkerRoute} from './preset.js';
 import type {JobGrant} from './grant.js';
 import type {ForkBase} from './fork.js';
 import {refKey} from './names.js';
@@ -30,6 +31,7 @@ export interface IdleWorker {
   readonly system: string;
   /** The model name the dispatch asked for (style or role), so a worker revived after a restart resolves its model the same way. */
   readonly preferred: string | undefined;
+  readonly route?: WorkerRoute;
   readonly vision: boolean;
   /** What the worker's definition was when its last job ran (`runtime/definition-fingerprint.ts`); a continue compares it with the current one. Absent for workers parked by older versions. */
   readonly fingerprint?: string | undefined;
@@ -59,6 +61,7 @@ export interface ShelfSettings {
 
 interface ParkedFile {
   readonly id: string; readonly sessionId: string; readonly ownerId: string; readonly activityId: string; readonly workerId: string; readonly name?: string;
+  readonly route?: WorkerRoute;
   readonly grant: JobGrant; readonly system: string; readonly preferred?: string; readonly vision: boolean; readonly fingerprint?: string; readonly lastInput: number;
   readonly last?: WorkerResult;
   readonly kind?: 'fork';
@@ -182,7 +185,7 @@ export class WorkerShelf {
       const data = JSON.parse(await readFile(path, 'utf8')) as ParkedFile;
       if (data.id !== id || data.ownerId !== ownerId || data.sessionId !== sessionId) return undefined;
       const entry: IdleWorker = {id, sessionId, ownerId, activityId, workerId: data.workerId, ...(data.name ? {name: data.name} : {}), grant: data.grant, system: data.system, preferred: data.preferred,
-        vision: data.vision, ...(data.fingerprint ? {fingerprint: data.fingerprint} : {}), ...(data.last ? {last: data.last} : {}), ...(data.kind ? {kind: data.kind} : {}), resolved: undefined, messages: undefined, lastInput: data.lastInput, idleSince: this.settings.now(), busy: false};
+        ...(data.route ? {route: data.route} : {}), vision: data.vision, ...(data.fingerprint ? {fingerprint: data.fingerprint} : {}), ...(data.last ? {last: data.last} : {}), ...(data.kind ? {kind: data.kind} : {}), resolved: undefined, messages: undefined, lastInput: data.lastInput, idleSince: this.settings.now(), busy: false};
       this.entries.set(this.key(sessionId, id), entry);
       this.arm();
       return entry;
@@ -216,7 +219,7 @@ export class WorkerShelf {
     if (!entry.messages) return;
     const path = this.file(entry.sessionId, entry.activityId, entry.id);
     const data: ParkedFile = {id: entry.id, sessionId: entry.sessionId, ownerId: entry.ownerId, activityId: entry.activityId, workerId: entry.workerId, ...(entry.name ? {name: entry.name} : {}),
-      grant: entry.grant, system: entry.system, ...(entry.preferred !== undefined ? {preferred: entry.preferred} : {}), vision: entry.vision, ...(entry.fingerprint ? {fingerprint: entry.fingerprint} : {}),
+      grant: entry.grant, system: entry.system, ...(entry.preferred !== undefined ? {preferred: entry.preferred} : {}), ...(entry.route ? {route: entry.route} : {}), vision: entry.vision, ...(entry.fingerprint ? {fingerprint: entry.fingerprint} : {}),
       ...(entry.last ? {last: entry.last} : {}), ...(entry.kind ? {kind: entry.kind} : {}), lastInput: entry.lastInput, messages: entry.messages};
     await mkdir(join(path, '..'), {recursive: true});
     const temporary = path + '.' + randomUUID().slice(0, 8) + '.tmp';

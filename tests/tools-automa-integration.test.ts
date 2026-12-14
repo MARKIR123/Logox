@@ -65,3 +65,53 @@ test('A real application runs a dispatch end to end: gate, permissions, live swa
     } finally {await app.close();}
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
+
+test('A builder saves a project program and a daily worker reuses it in a fresh session without receiving its code', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-worker-program-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  const path = '.logox/programs/techne/total.js';
+  const source = 'const {data} = await tools.Read({file_path:input.path});\nreturn data.lines.reduce((n,line)=>n+Number(line),0);';
+  await writeFile(join(cwd, 'numbers.txt'), '5\n'.repeat(1500));
+  const models = ['director', 'builder', 'daily'];
+  const calls: string[] = [], daily: string[] = [];
+  const fetcher: typeof fetch = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({data: models.map(id => ({id}))});
+    const body = String(init?.body);
+    const req = JSON.parse(body) as {model: string; messages: {role: string}[]};
+    calls.push(req.model);
+    if (req.model === 'daily') daily.push(body);
+    const fn = req.messages.some(m => m.role === 'tool')
+      ? {name: 'Finish', arguments: JSON.stringify({status: 'done', summary: 'checked'})}
+      : req.model === 'builder'
+        ? {name: 'Write', arguments: JSON.stringify({file_path: path, content: source})}
+        : {name: 'Script', arguments: JSON.stringify({description: 'Compute total', code: 'return use("techne/total", {path:"numbers.txt"})'})};
+    const delta = {tool_calls: [{index: 0, id: 'w' + calls.length, type: 'function', function: fn}]};
+    return new Response('data: ' + JSON.stringify({choices: [{index: 0, delta, finish_reason: 'tool_calls'}]}) + '\n\ndata: [DONE]\n\n',
+      {headers: {'content-type': 'text/event-stream'}});
+  };
+  for (const sessionId of ['build', 'reuse']) {
+    const config = await loadConfig(cwd, {permissions: {mode: 'creative'}, tools: {script: true}, provider: {name: 'alpha', model: 'director'},
+      providers: {alpha: {base_url: 'http://127.0.0.1:7777/v1'}}, models: Object.fromEntries(models.map(name => ['alpha/' + name, {context_window: 131072}]))}, {}, cwd, cwd);
+    const job = sessionId === 'build' ? {brief: 'Write the total program.', writes: [path], route: 'code'} : {brief: 'Run techne/total on numbers.txt.', route: 'read'};
+    const provider: Provider = {async respond(request) {
+      return request.messages.some(m => m.role === 'tool') ? {stop: 'complete', message: {role: 'assistant', text: 'OK'}}
+        : {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{name: 'Automa', id: 'main', arguments: JSON.stringify({jobs: [{...job, scope: 'exact'}]})}]}};
+    }};
+    const app = await createTestApplication({cwd, config, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json'), provider, fetcher, sessionId});
+    try {
+      if (sessionId === 'build') {
+        await app.submit('/model automa code alpha/builder');
+        await app.submit('/model automa read alpha/daily');
+      }
+      await app.submit(sessionId);
+      await waitForSnapshot(app.store, s => s.activities.length > 0 && s.activities.every(a => ['failed', 'completed'].includes(a.status)));
+      const worker = app.store.getSnapshot().messages.find(m => m.step?.swarm)?.step?.swarm?.jobs[0];
+      assert.equal(worker?.state, 'done', worker?.receipt);
+      assert.equal(worker.route, job.route);
+      assert.equal(await readFile(join(cwd, path), 'utf8'), source);
+    } finally {await app.close();}
+  }
+  assert.deepEqual(calls, ['builder', 'builder', 'daily', 'daily']);
+  assert.match(daily[1]!, /returned · 7500/);
+  assert.doesNotMatch(daily.join(''), /lines\.reduce|(?:5\\n){10}/);
+});

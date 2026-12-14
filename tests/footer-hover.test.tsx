@@ -94,10 +94,13 @@ test('a notice owns row 2 over hover and hints, then expires', async () => {
   } finally {await f.close();}
 });
 
-test('actor pills show state glyphs and hovering one shows its detail', async () => {
+test('the footer reserves marks for actionable states and hover names the pending task', async () => {
   const store = new RuntimeStore();
-  store.activities.create({sessionId: 's', activityId: 'a1', ownerId: 'kalon', kind: 'actor', title: 'Retro SVG', taskTitle: 'Retro SVG', status: 'running', stage: 'Editing', detail: ''});
-  store.activities.create({sessionId: 's', activityId: 'a2', ownerId: 'techne', kind: 'actor', title: 'Build', status: 'queued', stage: '', detail: ''});
+  store.activities.create({sessionId: 's', activityId: 'a1', ownerId: 'kalon', kind: 'actor', title: 'Retro SVG', taskTitle: 'Retro SVG', status: 'waiting_input', stage: 'Awaiting answer', detail: ''});
+  store.activities.create({sessionId: 's', activityId: 'a2', ownerId: 'techne', kind: 'actor', title: 'Build', status: 'waiting_input', stage: 'Awaiting approval', detail: ''});
+  store.activities.create({sessionId: 's', activityId: 'a3', ownerId: 'queued-peer', kind: 'actor', title: 'Review', status: 'queued', stage: '', detail: ''});
+  store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a2', ownerId: 'techne', title: 'Allow shell?', tool: 'shell',
+    arguments: {command: 'npm test'}, reason: 'runs tests', mode: 'auto'});
   store.message('s', 'kalon', 'assistant', '⏵ Editing index.html\nbody', {activityId: 'a1'});
   const f = await mount({getActors: () => [
     {id: 'logox', name: 'Logox', title: 'Director', color: '#7a9ee0', symbol: '◈'},
@@ -105,10 +108,11 @@ test('actor pills show state glyphs and hovering one shows its detail', async ()
     {id: 'techne', name: 'Techne', title: 'Builder', color: '#e5b567', symbol: '◇'}]}, 24, 120, store);
   try {
     const row = f.lines()[22]!;
-    assert.match(row, /kalon/); assert.match(row, /◷ techne queued/);
+    assert.match(row, /\? kalon answer/); assert.match(row, /! techne approval/);
+    assert.doesNotMatch(row, /queued-peer/);
     await f.mouse(columnOf(row, 'kalon') + 1, 23);
-    assert.match(f.lines()[23]!, /✦ Kalon.*Retro SVG.*Editing index\.html.*click to open/);
+    assert.match(f.lines()[23]!, /✦ Kalon.*Retro SVG.*Awaiting your answer.*click to open/);
     await f.mouse(columnOf(row, 'techne') + 1, 23);
-    assert.match(f.lines()[23]!, /◇ Techne.*Queued/);
-  } finally {await f.close();}
+    assert.match(f.lines()[23]!, /◇ Techne.*Build.*Awaiting approval.*shell.*click to open/);
+  } finally {await f.close(); store.interactions.close();}
 });

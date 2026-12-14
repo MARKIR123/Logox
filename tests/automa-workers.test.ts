@@ -78,6 +78,34 @@ test('A finished worker stays idle without keep and a continue brings the next r
   } finally {await done();}
 });
 
+test('explicit worker route survives parking and a change of route never widens the grant', async () => {
+  const {tools, done, cwd} = await project();
+  try {
+    const seen: string[] = [];
+    const provider: AutomaProvider = {async respond(request) {
+      if (request.messages.length === 1) return turn([{id: 'write', name: 'Write', arguments: JSON.stringify({file_path: 'x.txt', content: 'ok'})}]);
+      return finished({input: AUTOMA_RETAINED_INPUT_LIMIT, output: 1});
+    }};
+    tools.setAutomaEnvironment(environment(provider, {resolveModel: (_, __, route) => {
+      seen.push(route); return {provider, route, model: 'mock/' + route};
+    }}));
+    const run = (extra: Record<string, unknown>) => tools.execute(dispatch({jobs: [job('inspect', extra)]}), principal());
+    const denied = await run({route: 'code'});
+    assert.match(denied.text, /model="mock\/code"/);
+    assert.equal(await exists(join(cwd, 'x.txt')), false);
+    await run({continue: 'T1'});
+    const changed = await run({continue: 'T1', route: 'read', writes: ['x.txt']});
+    assert.match(changed.text, /keeps the writes/);
+    assert.match(changed.text, /definition changed.*model/);
+    assert.match(changed.text, /Prompt cache reuse may be lost/);
+    await run({continue: 'T1'});
+    await run({route: 'read', writes: ['x.txt']});
+    assert.equal(await readFile(join(cwd, 'x.txt'), 'utf8'), 'ok');
+    assert.deepEqual(seen, ['code', 'code', 'read', 'read', 'read']);
+    assert.equal((await run({route: 'unknown'})).isError, true);
+  } finally {await done();}
+});
+
 test('Parking: by size at once, by idle time with the injected clock; continue revives from the file; the file is atomic and named by task and id', async () => {
   const {tools, done} = await project();
   try {

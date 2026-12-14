@@ -55,7 +55,7 @@ export async function executeWebFetch(args: WebFetchArgs, signal?: AbortSignal, 
     `${EXTERNAL_WEB_DATA}\nSaved full text: ${file}`;
   const text = answer ? 'Answer from the page:\n' + answer : long ? 'Page preview:\n' + page.text.slice(0, WEB_FETCH_HEAD)
     : page.text || 'Document body is empty';
-  return {text: header + outlineText + '\n\n' + text, isError: false};
+  return {text: header + outlineText + '\n\n' + text, isError: false, scriptData: {url: page.url, file}};
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'WebFetch', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Fetch a readable page and save its text for follow-up reads'};

@@ -7,7 +7,7 @@ import {omitImages} from '../providers/vision-fallback.js';
 import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, TEXT_CALL_RECOVERED_NOTE, executionRecoveryInstruction, REASONING_CUTOFF_ERROR} from '../prompts/runtime/recovery.js';
 import {refineTurn} from './turn-refine.js';
 import type {ToolResult} from '../tools/types.js';
-import {settleToolResults} from './scratchpad.js';
+import {outputForCall, settleToolResults} from './scratchpad.js';
 import {LOOP_STREAK, RepeatGuard} from './repeat-guard.js';
 import {reasoningRetry, respondWithReasoningCap} from './reasoning-cap.js';
 import {retryDelay} from './model-turn.js';
@@ -198,7 +198,7 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
         start = end;
       }
     }
-    const settled = await settleToolResults(business.map((call, index) => ({callId: safeId(`${run.workerId}-${turnNumber}-${call.id}`), text: results[index]!.text, images: results[index]!.images, tool: call.name, arguments: call.arguments})),
+    const settled = await settleToolResults(business.map((call, index) => outputForCall(scope(call), results[index]!)),
       run.cwd, run.sessionId, run.workerId);
     repeat.beginReply();
     let repeatLimit = false;

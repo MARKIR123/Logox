@@ -2,6 +2,19 @@ import type {CommandTab, CommandToggle, TabLine, PermissionsPageData} from './ru
 import {row, tabContent} from './commands/tab-rows.js';
 import type {StatusbarAppearance} from './config/statusbar-preferences.js';
 import type {StageStatus} from './runtime/stage-status.js';
+import {sessionQuery, type SessionQuery} from './runtime/session-query.js';
+import type {CommandContextBuilder} from './commands/command-context.js';
+
+export interface QueryPage {readonly title: string; readonly tabs: readonly CommandTab[]; readonly initialTab: string}
+
+/** A detached page of structured rows. Does not change focus, selection or the current command surface. */
+export function queryPage(build: CommandContextBuilder, query: SessionQuery, owner: string): QueryPage {
+  const command = '/' + query;
+  if (sessionQuery(command) !== query) throw new Error('Unknown session query');
+  const page = createCommandTabsFor(command, build(owner));
+  if (!page) throw new Error('Unknown session query');
+  return page;
+}
 
 export interface ApplicationCommandContext {
   readonly session: string;
@@ -34,14 +47,18 @@ export function createCommandTabsFor(
   command: string,
   context: ApplicationCommandContext
 ): {title: string; tabs: readonly CommandTab[]; initialTab: string} | null {
+  const query = sessionQuery(command);
   const normalized = command.trim().toLowerCase();
-  const statusbarTab: CommandTab = {
-    id: 'statusbar', title: 'Statusbar', lines: [], toggles: context.statusbarModules,
-    statusbar: {appearance: context.statusbarAppearance ?? {style: 'pipes', colorScheme: 'theme'},
-      status: context.statusbarStatus ?? {ownerId: context.pageOwner, name: context.pageOwner, state: 'ready'}},
-  };
+  if (normalized === '/statusbar') {
+    const statusbarTab: CommandTab = {
+      id: 'statusbar', title: 'Statusbar', lines: [], toggles: context.statusbarModules,
+      statusbar: {appearance: context.statusbarAppearance ?? {style: 'pipes', colorScheme: 'theme'},
+        status: context.statusbarStatus ?? {ownerId: context.pageOwner, name: context.pageOwner, state: 'ready'}},
+    };
+    return {title: 'Statusbar Modules', tabs: [statusbarTab], initialTab: 'statusbar'};
+  }
 
-  if (normalized === '/config') {
+  if (query === 'config') {
     return {
       title: 'Effective Configuration',
       tabs: [{id: 'config', title: 'Config', ...tabContent(context.configLines ?? [])}],
@@ -50,29 +67,22 @@ export function createCommandTabsFor(
   }
 
   if (normalized === '/permissions') {
+    const permissions = context.permissions;
     return {
       title: 'Permissions',
       tabs: [{
         id: 'permissions',
         title: 'Permissions',
-        ...(context.permissions.color ? {color: context.permissions.color} : {}),
-        ...(context.permissions.page ? {permissions: context.permissions.page}
-          : context.permissions.modes ? {mode: {current: context.permissions.mode, options: context.permissions.modes}} : {}),
-        ...tabContent(context.permissions.lines),
+        ...(permissions.color ? {color: permissions.color} : {}),
+        ...(permissions.page ? {permissions: permissions.page}
+          : permissions.modes ? {mode: {current: permissions.mode, options: permissions.modes}} : {}),
+        ...tabContent(permissions.lines),
       }],
       initialTab: 'permissions',
     };
   }
 
-  if (normalized === '/statusbar') {
-    return {
-      title: 'Statusbar Modules',
-      tabs: [statusbarTab],
-      initialTab: 'statusbar',
-    };
-  }
-
-  if (normalized === '/usage' || normalized === '/cost') {
+  if (query === 'usage') {
     const page = context.usagePage ?? {session: context.usageLines};
     return {
       title: 'Usage',
@@ -82,7 +92,8 @@ export function createCommandTabsFor(
     };
   }
 
-  if (normalized === '/status') {
+  if (query === 'status') {
+    const config = context.configLines;
     return {
       title: 'Status & Usage',
       tabs: [
@@ -91,10 +102,10 @@ export function createCommandTabsFor(
           title: 'Status',
           ...tabContent(context.statusLines),
         },
-        ...(context.configLines ? [{
+        ...(config ? [{
           id: 'config',
           title: 'Config',
-          ...tabContent(context.configLines),
+          ...tabContent(config),
         }] : []),
         {
           id: 'usage',
@@ -118,7 +129,7 @@ export function createCommandTabsFor(
     };
   }
 
-  if (normalized === '/help' || normalized === '/commands') {
+  if (query === 'help') {
     return {
       title: 'Help & Commands',
       tabs: [{

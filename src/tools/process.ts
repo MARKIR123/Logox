@@ -29,6 +29,13 @@ export class ProcessStoppedError extends Error {
   }
 }
 
+export class ProcessTimeoutError extends ProcessStoppedError {
+  constructor(timeoutMs: number) {
+    super(`Command timed out after ${timeoutMs}ms`);
+    this.name = 'ProcessTimeoutError';
+  }
+}
+
 export interface ActiveToolExecution {
   pid: number;
   activityId?: string | undefined;
@@ -208,7 +215,7 @@ export function runProcess(
       child.stdout?.off('data', onStdout); child.stderr?.off('data', onStderr);
       resolve({code: 0, stdout, stderr, background: autoBackground.adopt(child, stdout + (stderr ? '\n' + stderr : ''), files)});
     };
-    const timer = setTimeout(() => {if (promoteAt !== undefined) promote(); else stop(new Error(`Command timed out after ${timeoutMs}ms`));}, timeoutMs);
+    const timer = setTimeout(() => {if (promoteAt !== undefined) promote(); else stop(new ProcessTimeoutError(timeoutMs));}, timeoutMs);
     const promoteTimer = promoteAt !== undefined ? setTimeout(promote, promoteAt) : undefined;
     signal.addEventListener('abort', abort, {once: true});
 

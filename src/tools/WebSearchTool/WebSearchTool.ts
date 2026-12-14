@@ -42,14 +42,15 @@ export function filteredSearch(query: SearchQuery, result: SearchResult): Search
 
 export function formatWebSearch(result: SearchResult, backend: string): ToolResult {
   const answer = result.answer && singleLine(result.answer, 1800);
+  const urls = result.hits.map(hit => new URL(hit.url).href);
   const hits = result.hits.map((hit, index) => {
     const title = singleLine(hit.title || new URL(hit.url).hostname, 160);
     const date = hit.date && singleLine(hit.date, 40);
     const snippet = hit.snippet && singleLine(hit.snippet, 240);
-    return `[${index + 1}] ${title}${date ? ` (${date})` : ''}\n${new URL(hit.url).href}${snippet ? '\n' + snippet : ''}`;
+    return `[${index + 1}] ${title}${date ? ` (${date})` : ''}\n${urls[index]}${snippet ? '\n' + snippet : ''}`;
   });
   return {text: `${EXTERNAL_WEB_DATA}\nSearch backend: ${backend}\n\n` +
-    [answer, ...(hits.length ? hits : ['No matching results.'])].filter(Boolean).join('\n\n'), isError: false};
+    [answer, ...(hits.length ? hits : ['No matching results.'])].filter(Boolean).join('\n\n'), isError: false, scriptData: {urls}};
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'WebSearch', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Search the web for numbered source links'};

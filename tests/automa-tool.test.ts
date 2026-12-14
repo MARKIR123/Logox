@@ -1195,15 +1195,15 @@ test('chooseAutomaModel uses the route default only when neither a binding nor a
 test('A job without writes asks the resolver for the read route, a job with writes for the code route, and the journal end event records the route', async () => {
   const {cwd, tools, done} = await project();
   try {
-    const journalPath = join(cwd, 'sessions', 's', 'subagents', 'automa.jsonl'), asked: (boolean | undefined)[] = [];
+    const journalPath = join(cwd, 'sessions', 's', 'subagents', 'automa.jsonl'), asked: string[] = [];
     const provider = workers({Scan: ['Verdict: read'], Edit: ['Verdict: wrote']});
-    tools.setAutomaEnvironment(environment(provider, {journalPath: () => journalPath, resolveModel: (_preferred, _vision, writes) => {
-      asked.push(writes);
-      return {provider, model: 'mock/' + (writes ? 'code' : 'read'), route: writes ? 'code' : 'read'};
+    tools.setAutomaEnvironment(environment(provider, {journalPath: () => journalPath, resolveModel: (_preferred, _vision, route) => {
+      asked.push(route);
+      return {provider, model: 'mock/' + route, route};
     }}));
     const result = await tools.execute(dispatch({jobs: [job('Scan'), job('Edit', {writes: ['a.txt']})]}), principal());
     assert.equal(result.isError, false, result.text);
-    assert.deepEqual([...asked].sort(), [false, true]);
+    assert.deepEqual([...asked].sort(), ['code', 'read']);
     assert.match(result.text, /title="Scan" status="done" took="[^"]+" model="mock\/read"/);
     assert.match(result.text, /title="Edit" status="done" took="[^"]+" model="mock\/code"/);
     const ends = (await readFile(journalPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>).filter(entry => entry.event === 'end');
@@ -1212,7 +1212,7 @@ test('A job without writes asks the resolver for the read route, a job with writ
 });
 
 test('The Automa description tells dispatchers how jobs route to models', () => {
-  assert.match(AUTOMA_DESCRIPTION, /^- Jobs without `writes` run on a fast read model; jobs with `writes` run on a stronger code model\. Give a read-only job `writes` only if it must edit\.$/m);
+  assert.match(AUTOMA_DESCRIPTION, /route: "code".*route: "read".*Only `writes` grants edits/);
   const lines = AUTOMA_DESCRIPTION.split('\n'), writes = lines.findIndex(line => line.startsWith('- `writes` lists'));
-  assert.match(lines[writes + 1]!, /^- Jobs without `writes`/, 'the bullet follows the writes bullet');
+  assert.match(lines[writes + 1]!, /^- Jobs without `writes` default to read, others to code\./, 'the bullet follows the writes bullet');
 });

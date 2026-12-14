@@ -5,19 +5,19 @@ import {BackgroundBoard} from '../../../runtime/background-jobs.js';
 import {Semaphore} from '../../../kernel/semaphore.js';
 import type {WebSearchOptions} from '../../WebSearchTool/backends.js';
 import type {ResolvedAutomaModel} from './AutomaTool.js';
-import type {AutomaProfile} from './preset.js';
+import type {AutomaProfile, WorkerRoute} from './preset.js';
 import {WorkerShelf} from './workers.js';
 
 /** What the application supplies so Automa can run; tests supply fakes. */
 export interface AutomaEnvironment {
   /**
-   * Picks the model of a job by what it may do, never by guessed difficulty: with `writes` set (the job has a write grant) the code model
+   * The requested route (defaults from the write grant) selects the code model
    * (`/model automa`, else the cheapest T2), otherwise the read model (`/model automa read`, else the cheapest T1); a style or role `preferred`
    * model applies when no binding does and it resolves; the session model is the last resort.
    * With `vision` set (a job marked `vision: true`) a model that cannot see images is replaced by the vision fallback;
    * the result's `vision` says whether the returned model can see images and `route` which route it came from.
    */
-  resolveModel(preferred: string | undefined, vision?: boolean, writes?: boolean, effort?: ThinkingEffort): ResolvedAutomaModel;
+  resolveModel(preferred: string | undefined, vision: boolean | undefined, route: WorkerRoute, effort?: ThinkingEffort): ResolvedAutomaModel;
   profile?(ownerId: string): AutomaProfile | undefined;
   actorName?(ownerId: string): string | undefined;
   /** Jobs of one dispatch that run at once by default (`[automa] max_parallel`). */

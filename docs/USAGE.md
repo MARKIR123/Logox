@@ -46,7 +46,7 @@
 
 ### 模型档位与视觉标记
 
-每个模型有两个标记，只用来帮你筛选和挑选模型：**档位** `T1`–`T4`（`light`、`standard`、`strong`、`frontier`，参照 Haiku、Sonnet、Opus、Fable）和 **视觉** `◉`（能看图）。**Logox 从不按任务难度猜测、切换模型**：谁用哪个模型由你指定，或由确定的规则决定。Automa 工人按作业有没有 `writes` 授权分到读取模型或代码模型，未绑定时按档位和价格自动选（见下）；另一个自动切换是看图：带 `vision: true` 的 Automa 作业遇到不能看图的模型时，改用视觉后备模型。
+每个模型有两个标记，只用来帮你筛选和挑选模型：**档位** `T1`–`T4`（`light`、`standard`、`strong`、`frontier`，参照 Haiku、Sonnet、Opus、Fable）和 **视觉** `◉`（能看图）。你可以为 Automa 分别指定读取模型和代码模型。派遣者可以按作业选择其中之一。省略时，运行时按有没有 `writes` 授权决定默认选择。未绑定时按档位和价格自动选（见下）。带 `vision: true` 的 Automa 作业遇到不能看图的模型时，改用视觉后备模型。
 
 - **默认值**：已知系列按名字对应（`haiku` → T1，`sonnet` → T2，`opus` → T3，`fable`、`mythos` → T4，不分大小写，匹配模型 id 或目录里的名称）。其他模型在同一服务商内按输入价格排成四分位（最便宜 T1，最贵 T4）；服务商里有价格的模型少于四个时按绝对价格：低于 $0.8 为 T1，低于 $2.5 为 T2，低于 $8 为 T3，其余 T4。没有价格也不属于已知系列的模型是 T2。模型表的输入类型含 `image` 的算能看图；模型表里查不到的模型当作能看图。
 - **显示**：`/model`（会话、`/model <角色>`、`/model automa`、`/model anamnesis`）的每个模型行末尾显示 `T2 ◉`，`/models`、`/providers` 页和设置里的 Models & pricing 也带同样的标记。灰色是默认值，正常颜色是你改过的；你把视觉标记关掉的模型显示 `○`。
@@ -68,6 +68,10 @@
 - `/theme`：主题页，带实时预览和可读性检查；详见下文“主题页”。
 - `/settings`：按分组列出外观、启动页和对话偏好，并可进入状态栏、权限、模型与价格、快捷键页面（`/animations` 是旧别名）。详见下文“设置页”。
 - `/config`：只读的生效配置，包括当前模型、思考档位、Base URL 和执行限制。
+任务运行、整理上下文、重载资源或保存设置时，仍可提交 `/status`、`/usage`（`/cost`）、`/config` 和 `/help`（`/commands`）。这些查询不会中断后台记忆整理。登录和切换会话时请先完成当前操作。
+
+在任务运行期间，可以用 `/model` 或 `/effort` 改同一服务商下的默认模型或思考档位。已开始的角色任务沿用各自的模型，新任务采用新设置。变更可能影响缓存命中和响应速度。切换服务商、撤销文件等操作仍需等任务结束。
+
 - `/status`：运行状态；用量页签只显示会话总计，并提示 `Details: /usage`。
 - `/usage`（别名 `/cost`）：本会话的费用与用量明细，见下文“用量页”。
 
@@ -135,7 +139,7 @@ name = "local"
 - 模型窗口来自配置、目录或能力推断，未知能力需显式配置。以服务实际窗口为准。
 - 图片：每张进入历史的图片都有磁盘文件（`Read` 用源文件路径，浏览器截图等写入调用者草稿区的 `images/`），路径写在工具结果文本里，之后不再改变。请求里图片原样内联，没有滑动窗口。整理上下文时，被归档部分的图片变成 `[image: 路径]` 文字，只有保留的近期部分仍内联。
 - `max_images`（可写在 `[provider]` 或 `[models."p/m"]`，可选）是单次请求的图片上限；Anthropic 协议默认 100（官方上限），其他协议默认不设，只在服务拒绝“图片过多”时处理。超限时一次性把最旧的图片换成 `[image: 路径]`，直到约剩上限的一半，并保存这个决定，之后的请求保持字节一致；服务拒绝时同样降一半后重试一次。旧配置没有这个键，行为不变。
-- 工具结果超过 32768 字符落盘到 `tool-results/` 并只留预览；同一轮并行工具结果合计超过 200000 字符时，按从大到小继续落盘，直到总量不超过上限。两项都在结果产生时决定一次，不会事后改写。
+- 单次工具结果超过 32768 字符时，全文保存到 `tool-results/`，上下文只留路径和预览。同一轮的各组调用共用 200000 字符的预算。每组为后续结果预留空间，优先保存本组最长的结果，空间紧张时再省去预览，保留文件和图片路径。先前的消息和存档保持原样。
 - `/effort`（别名 `/thinking`、`/think`）选择当前模型支持的思考档位；不支持的档位不会因此可用。
 - `/usage` 的费用按每百万 token 的静态价格估算（先看 `[models."p/m".prices]`，再查[内置模型表](modules/model-table.md)；自建网关用 `[catalogs.<name>]` 指定对应目录），不是提供商账单；服务未返回的 usage 不会被补造。有模型查不到价格时，费用只算有价格的部分并标为 partial，用量页会多出几行：列出无价格的模型及其调用次数（最多几个，其余写 `+N more`），并给出可直接粘贴的 `[models."<provider>/<model>"]` 配置（`prices = {input = ..., output = ...}`，单位为每百万 token，另有可选的 `cache_read`、`cache_write`、`currency`）；自建网关上若内置表里恰好只有一个同系列模型，还会附上 `[catalogs.<provider>.aliases]` 的写法（别名按模型 id 逐个写，仅在两者计价相同时使用）。Models & pricing 页里没有价格的模型整行用暗色显示并写着 `no price`。`scripts/score-session.mjs` 的缺失项也会列出无价格的模型 id。
 
@@ -165,6 +169,42 @@ script = true
 每次最多调用 100 次，最多同时读取 8 项。会产生更改的操作按提交顺序执行，最多 50 次，其中前台 Shell 最多 25 次。Write 和 Edit 附带的命令也计入。脚本不支持后台任务。默认超时 120 秒，最长 600 秒，等待审批的时间另算。按 Esc 会中断脚本，等正在执行的调用收尾后列出已生效的操作。
 
 模型收到返回值和 `log()` 输出，超过约 16K 字符的内容保存到角色临时目录的 `tool-results/`，结果中给出路径。只有用 `image(result)` 选出的图片才会传给模型。脚本之间不共享变量。
+
+**复用项目程序**。把经过检查的 JavaScript 异步函数体保存到项目里的 `.logox/programs/`。例如 `.logox/programs/techne/count.js` 可以写成下面这样。
+
+```js
+const {data} = await tools.Glob({pattern: input.pattern});
+return {count: data.paths.length, limited: data.limited};
+```
+
+角色和普通 Automa 工人可以用同一句 Script 调用它。
+
+```js
+return use("techne/count", {pattern: "src/**/*.ts"});
+```
+
+用 Glob 查找 `.logox/programs/**/*.js`。名称可分目录，使用小写英文字母、数字、连字符和下划线。目录名用于整理，项目成员都能按原有权限使用。每个程序须能完整读进一页 Read，可通过 `use` 组合其他程序。程序有 `input`、`tools`、`use`、`log`、`image` 和 `ToolError`。同一段 Script 内重复调用只加载一次，下一次会读最新文件。添加程序不会修改模型工具列表。
+
+只运行信任的程序。加载经过 Read，每个子调用都按调用者的权限执行，共用该 Script 的调用次数和时限。工人调用时还会检查派工授权。程序源码不会自动发给模型，程序主动返回或记录的内容会发给模型。工人的子调用记在 `automa.jsonl`，受限的派工简报检查不提供 Script。
+
+脚本可以用 `result.text` 查看文字，用 `result.file` 找到超长输出的存档，用 `result.data` 直接处理数据。即使文字已换成预览，数据仍可用。直接返回整个结果时不会重复附带 `data`，需要哪些字段就显式返回哪些。
+
+| 工具 | 可以从 `data` 读取的内容 |
+|---|---|
+| Read | 文本的 `lines` 不带行号。还有内容时，`nextOffset` 是下一页的起始行。每页最多 2000 行、256 KiB，保留完整行。单行超限会指出行号。 |
+| Glob | `paths` 是相对搜索目录的路径列表。显示不全时 `limited` 为真。 |
+| Grep | `rows` 的每项都有相对工作目录的 `path`。计数模式有 `count`，内容模式有 `line` 和 `text`。上下文行标记 `context`，长行截短时标记 `clipped`。达到条数或数据长度上限时 `limited` 为真。 |
+| Shell | `stdout` 和 `stderr` 分开提供。命令退出时有 `exitCode`。 |
+| WebSearch、WebFetch | 搜索返回筛选后的 `urls`。抓取返回来源 `url` 和全文存档 `file`。 |
+
+例如，下面的脚本在搜索结果中选出匹配行，只把文件名和行号交给模型。
+
+```js
+const {rows, limited} = (await tools.Grep({path: "src", pattern: "TODO", output_mode: "content"})).data
+return {locations: rows.filter(row => !row.context).map(row => [row.path, row.line]), limited}
+```
+
+调用失败时可以捕获 `ToolError`。读取 `e.reason` 查看原因，`e.disposition` 区分拒绝、跳过、超时和一般错误。若 Write 或 Edit 已保存文件、附带的命令随后失败，`e.result.fileWritten` 为真。可用 `e.result.changedFiles` 查看命令实际改动的工作区文件，决定接下来要处理哪一步。
 
 ### 工具发现
 
@@ -428,17 +468,17 @@ Logox 向角色正式派工后，各角色的结果通过持久化的优先队�
 - **拒绝与重复调用**：只有两种情况会整体拒绝：`writes` 写成整个工作区，或作业之间的 `writes` 重叠；错误信息给出具体的修正办法，例如"只读工作不需要 `writes`，去掉它"。被拒绝后，完全相同的调用（规范化之后）会立即得到同样的回答，不再规划或运行。
 - **回执**：每个工人按固定结构收尾：`Verdict`（结论，必须能由证据推出）、`Evidence`（`path:line`，或命令加关键输出）、`Not verified`（没有核实或做不到的部分），总计不超过 600 字，超出部分按整行截断并注明。回执紧凑地显示这三段，并附 `changed`（运行时对真实写入的测量，含增删行数，不采信工人自述；不包含 Shell 命令改动的文件）、`ran`（运行过的命令）和 `denied`（被拒绝的调用）。
 - **工人怎么收尾**：用 `Finish` 交回结构化结果（状态 `done` / `blocked` / `failed`、摘要、证据、未验证项；`blocked` 时附上需要回答的问题），或者直接用不带工具调用的纯文本回复收尾：这段文字（最多 2000 字符）就是摘要，状态记为 `done`。`Finish` 的参数宽进：未知字段丢弃，超长内容截断，`blocked` 没写问题时用摘要当问题；只有状态无效或摘要为空才被拒绝并说明改法，连续两次被拒绝则作业以 `failed` 结束，不会无限重试。既没有工具调用也没有文字的回复会得到一次提醒，连续三次则以 `failed` 结束（`The worker stopped without a result.`）。
-- **续跑工人**：每个作业派出时得到一个好读的 id：派遣者名字的首字母加该会话里的计数，例如 `T1`、`T2`（Techne）、`K1`（Kalon）、`L1`（Logox）；首字母无法取得时用 `A<n>`。id 写在回执的 `<automa-result id="T1" …>` 里，也显示在作业卡片上。作业以 `done`、`blocked` 或 `failed` 结束后，工人并不销毁，而是带着完整的上下文保持空闲，不需要 `keep`：派遣者用 `continue: "<id>"` 加新的 `brief`（例如回答 `blocked` 工人提出的问题，或让它按反馈继续改）续跑。续跑的工人沿用创建时的 `writes`、模型和系统提示，新的 brief 作为下一条用户消息送入，收尾方式不变，回执沿用同一个 id。`keep` 保留为兼容字段：写了也没有效果，回执里附 `keep is no longer needed: every finished worker can be continued.`。
+- **续跑工人**：每个作业派出时得到一个好读的 id：派遣者名字的首字母加该会话里的计数，例如 `T1`、`T2`（Techne）、`K1`（Kalon）、`L1`（Logox）；首字母无法取得时用 `A<n>`。id 写在回执的 `<automa-result id="T1" …>` 里，也显示在作业卡片上。作业以 `done`、`blocked` 或 `failed` 结束后，工人并不销毁，而是带着完整的上下文保持空闲，不需要 `keep`：派遣者用 `continue: "<id>"` 加新的 `brief`（例如回答 `blocked` 工人提出的问题，或让它按反馈继续改）续跑。续跑的工人沿用原来的 `writes` 和系统提示，默认沿用上次选择的模型路线。续跑时可指定新的 `route`，若实际模型发生改变会有提醒，可能需要重建缓存。分身始终跟随派遣者，不接受 `route`。新的 brief 作为下一条用户消息送入，收尾方式不变，回执沿用同一个 id。`keep` 保留为兼容字段：写了也没有效果，回执里附 `keep is no longer needed: every finished worker can be continued.`。
 - **工人的停放与结束**：空闲工人的上下文达到 64000 输入 token，或空闲满 10 分钟，会写到 `state/sessions/<sessionId>/subagents/automa/<activityId>/<id>.json`（原子写入）并从内存释放；`continue` 时从文件复活，超过 64000 的上下文照样可以续跑，只是回执会提醒 `Note: this worker's context is large; a fresh job with a short brief is cheaper.`。派遣者的任务（活动）结束时，它名下所有空闲和已停放的工人一并结束，文件随之删除；也可以用 `release: ["T2"]` 立刻结束。对已结束或不存在的 id 续跑会被拒绝：`Worker T2 is closed or unknown; dispatch a new job.`。进程重启后，仍未结束的任务里的工人不会被自动恢复，但如果它已停放到文件，仍可用 `continue` 复活；没有文件的 id 视为已结束。
 - **工人名字（`name`，可选）**：作业上可以写一个短名字，方便之后续跑或引用：小写 kebab-case，1–24 个字符，匹配 `^[a-z][a-z0-9-]*$`（例如 `scout`、`palette`、`api-tests`），不能长得像 id（`t1`）。名字在同一派遣者的存活和已停放工人（以及仍在运行的后台作业）里必须唯一：重名会整次调用被拒绝，并给出修法（换一个名字，或 `continue` 那个已有的工人）；同一次调用里两个作业重名也一样；不同派遣者可以用同一个名字，被同一次调用 `release` 的工人名字立刻可用。分身也可以起名。凡是接受 id 的地方（`continue`、`after`、`wait`、`release`）都可以写名字，不分大小写，id 照常可用；续跑的工人沿用自己的名字（`continue` 作业上再写 `name` 会被忽略并附一句说明）。名字随工人一起存进停放文件，重启后仍可用名字续跑，没有名字的旧记录照常加载。名字显示在：回执 `<automa-result id="T1" name="scout" …>`、Automa 卡片的作业行（`T1 · scout · 标题`，窗口窄时先截标题，名字保留）、`/tasks` 委派详情的 Worker 行（`T1 · scout`）、任务图中该工人的节点（`scout · 标题`）、团队流和舞台（舞台用名字，没有名字用标题）和 `logox -p` 的 delegations JSON（`name`）。不起名的工人不会自动得到名字，仍显示 id 和标题。
 - **作业之间的顺序（`after`）**：作业上的 `after`（最多 8 项）写它要等的作业：本次调用里的 id（`T1`，按调用顺序分配，所以派遣者可以提前写出）、1 起的位置（`"#2"`）、完全相同的 `title`，或本任务里还留着的、之前结果给过 id 的工人。没有 `after` 的作业立即开始（仍受 `max_running` 与 `parallel` 限制）；有 `after` 的作业等它点名的作业都以 `done` 结束才开始，开始时它的第一条消息在简报之后多一段 `Results of the jobs this one follows:`，里面是每个前置作业的 `<automa-result>`（摘要、证据、`Not verified`、`Changed`、`Ran`，没有 `Trust:` 行，也没有对话记录）。等待中的作业不占 `max_running` 名额，也不占 `parallel` 的位置，卡片和 `/tasks` 里显示为 `waiting`（`/tasks` 的 `blockedBy` 列出还没结束的前置作业）。前置作业以 `blocked`、`failed`、`cancelled` 或 `denied` 结束时，依赖它的作业（包括间接依赖）不会开始，状态为 `skipped`，结束原因 `dependency_unmet`，结果块写 `Not started: <id> ended <status>.`；跳过的作业没有工人，不能 `continue`。派遣者回答前置作业并续跑它之后，再派一次依赖它的作业即可（例如同一次调用里 `continue: "T1"` 加一个 `after: ["T1"]` 的新作业）。`writes` 的互不重叠只检查可能同时运行的作业：有 `after` 路径（任一方向、含间接）相连的作业按顺序执行，可以写同一批文件。引用不存在的作业、别的派遣者的工人、有歧义的标题、环（会写出环的路径，如 `T1 → T2 → T1`），或作业数超过 `max_per_dispatch`，整次调用被拒绝并给出修正办法；被拒绝的调用不消耗 id。默认的 `wait` 模式下工具在整张图都结束后才返回。
 - **后台模式（`mode: "background"`）**：顶层 `mode` 为 `wait`（默认）或 `background`。后台模式下调用立即返回回执：每个作业一行 `<id> <title> · running|queued|waiting on <ids>`，再加一句 `Results arrive as messages while you keep working; you do not need to wait for them.`。每个作业的结果块作为一条消息送给派遣者，走与同伴消息相同的投递路径（派遣者忙时排到下一个步骤边界，不会打断正在运行的工具）；3 秒内先后结束的结果合并成一条（一次唤醒），`blocked` 的结果不等合并立即送出，因它而跳过的依赖作业与它一起报告；整次派遣已没有未结束的作业时，最后的结果也立即送出。派遣者没有别的事可做时不会为等待发模型请求：它的这一轮保持打开（后台作业还在运行、等待，或结果还没送到时不收尾），无请求地停放，直到下一条消息到达。`Automa({"wait": ["T3", "T5"]})`（调用里只有 `wait`）停放到这些作业都结束，并把它们的结果块作为工具结果返回，它们不再作为消息重复送出；未知 id 会被拒绝，只能等自己本任务的后台作业。取消派遣者的任务会取消它的后台作业，也不再投递结果；`release` 仍然结束留存的工人。卡片和 `/tasks` 里后台作业带 `background`，已结束的标明 `delivered` 或 `not delivered yet`；无界面运行（`-p`）在后台作业结束并送达之前不会判定为完成，JSON 报告里这些作业的 `delegations` 项多 `background` 与 `delivered`。
 - **工人风格**：角色 `config.yaml` 的 `automa` 块定义风格（`styles`），例如 Techne 的 `scout`/`edit`、Aletheia 的 `scout`/`probe`、Kalon 的 `scout`/`variant`。风格只决定工人系统提示的口吻（`flavor`）、模型（`model`）和并发（`parallel`），不授予任何权限。运行时自动选择：默认用 `default_style`，作业带 `writes` 时用 `write_style`（如有）；模型也可以用 `style` 指名一个，但从不必须。`exclusive` 列出的命令前缀（如 `npm test`）在同一派遣的各作业之间一次只跑一个。旧的 `default_preset` / `presets` 写法仍可读取（权限字段被丢弃）。已安装到 `~/.logox/actors/` 的旧配置需要运行 `npm run sync:profiles`。
-- **读取模型与代码模型**：工人用哪个模型由作业有没有 `writes` 授权这一确定的条件决定，而不是猜任务难不难。没有 `writes` 的作业用**读取模型**（存储键 `automa-read`），有 `writes` 的作业用**代码模型**（存储键 `automa`，也就是以前 `/model automa` 的选择，升级后它自然成为代码模型）。派遣者只需要记住一条：只读的作业不要给 `writes`，除非它必须修改文件。
+- **读取模型与代码模型**：可以用 `/model automa read <模型>` 绑定日常模型，用 `/model automa code <模型>` 绑定擅长复杂工作的模型。派遣者可以为每个作业单独指定 `route`。复杂的只读调查可以选 `route: "code"`，批量修改已知格式可以选 `route: "read"` 并只给目标文件 `writes`。省略 `route` 时，没有 `writes` 的作业用**读取模型**（存储键 `automa-read`），有 `writes` 的作业用**代码模型**（存储键 `automa`，也就是以前 `/model automa` 的选择，升级后它自然成为代码模型）。派遣者只需要记住一条：只读的作业不要给 `writes`，除非它必须修改文件。
 - **模型优先级**：对应的绑定（读取或代码）> 风格 `model` > 角色 `automa.model` > 自动默认 > 会话模型。风格里的名称可以是 `provider/model`、完整模型 id，或当前服务商下的模型族（如 `haiku`）；当前账户没有该模型时自动使用下一级。
 - **自动默认**：键未绑定时在派遣时决定，页面上显示为 `auto → <provider> / <model>`。读取模型是会话服务商里最便宜、可能支持工具调用的 T1 模型，代码模型是最便宜的 T2 模型（价格取自模型目录，没有价格的排在有价格的后面；明显不是对话模型的 id，如 embedding、语音、图像生成，会被排除）。服务商没有该档位时取最近的较低档，再取最近的较高档，但绝不高于会话模型自己的档位；都没有时用会话模型，这种情况不会报错。
 - **`/model automa` 页**：三行。**Read model** 和 **Code model** 显示绑定的模型（`provider / model · T2 ◉`）或 `auto → <provider> / <model>`；回车打开选择器，第一项是 `Auto (cheapest T1)`（读取）或 `Auto (cheapest T2)`（代码），选它就清除绑定回到自动；以前的 “recommended” 推荐标记已取消，因为自动默认已经生效。**Vision fallback** 是视觉后备模型，存在 `automa-vision` 下，选择器只列能看图的模型外加 `None`；读取或代码模型不能看图而又没有后备时，这一行以警告色显示 `None · vision jobs will fail`。命令：`/model automa <model> [effort]` 设置代码模型，`/model automa inherit`（或 `auto`）清除它；`/model automa read <model> [effort]` 设置读取模型，`/model automa read auto` 清除它。
-- **`vision: true`**：作业必须看图（截图、设计稿、图片文件）时在作业上写 `vision: true`。该作业按路由选出的模型能看图就用它，否则改用视觉后备；两者都不能看图时只拒绝这一个作业，信息为 `Job "<title>" needs a model that can see images. Choose a vision fallback under /model automa.`，同一次派遣的其他作业照常运行。派工书没有“档位”字段：派遣者不能按任务换模型，只能标 `vision` 或给不给 `writes`。回执的 `<automa-result … model="<provider>/<model>">` 记下该作业实际使用的模型；作业日志 `automa.jsonl` 的 `end` 事件除 `model` 外还有 `route`（`read`、`code` 或 `vision`）。
+- **`vision: true`**：作业必须看图（截图、设计稿、图片文件）时在作业上写 `vision: true`。该作业按路由选出的模型能看图就用它，否则改用视觉后备；两者都不能看图时只拒绝这一个作业，信息为 `Job "<title>" needs a model that can see images. Choose a vision fallback under /model automa.`，同一次派遣的其他作业照常运行。视觉后备优先于指定的 `route`。回执的 `<automa-result … model="<provider>/<model>">` 记下该作业实际使用的模型；作业日志 `automa.jsonl` 的 `end` 事件除 `model` 外还有 `route`（`read`、`code` 或 `vision`）。
 - **宽度与并发**：`[automa]` 的并发设置包括：`max_per_dispatch`（默认 16，范围 1–32）是一次派遣最多带几个作业，超出会被拒绝并说明怎么拆；`max_parallel`（旧键，默认 4，范围 1–32）是一次派遣里同时运行几个，风格的 `parallel` 和派遣时的 `parallel` 优先于它；`max_running`（默认 24，范围 1–64）是整个会话里所有派遣者的工人同时运行的上限（只算正在运行的，空闲和已停放的不算），超出的按顺序排队，卡片上显示 `queued`。一次派遣超过 3 个作业且系统提示相同时，先单独启动第一个，等它收到第一次模型回应（或失败）后再启动其余的，让支持前缀缓存的服务商能从缓存读取共享前缀。工人一轮里的只读调用（Read、Glob、Grep）像角色一样成组并行，每组最多 `[permissions] readonly_concurrency` 个，写入和命令仍按顺序。
 - **分身（`fork: true`）**：作业上写 `fork: true`，这个作业就不再是只看简报的工人，而是**派遣者自己的一个副本**：它带着派遣者此刻的全部上下文（系统提示词、工具定义、全部历史，以及派遣它的那一轮）接着干，`brief` 只需说清“这一块”和不做什么。只有角色（含 Logox）能用，工人和分身里不能再用（会被拒绝并给出办法）。**什么时候用**：这一块需要派遣者的理解和判断（比如沿着刚讨论出的取舍实现一个难点），而重写简报会丢信息；搜索、批量机械修改、只要判断结果的长构建，还是派工人，便宜得多。**成本**：分身每一轮都要重读整段上下文，约为工人的十倍；缓存没有命中时还会成倍上涨，所以每个派遣者同时最多运行 `[automa] max_forks_running` 个分身（默认 3，范围 1–8），多出来的排队，结果开头写 `Queued <n> of <m> forks: you run at most <k> forks at once.`。**怎么工作**：分身的第一条请求和派遣者那一条请求逐字节相同（同一个系统提示词、同一组工具定义和顺序、同样的历史、同一个服务商对象、同一模型和思考档位、同一个缓存键），后面依次是那条含 `Automa` 调用的助手消息、固定结果 `Forked. Your part follows.` 和一条分身指令（含 `Title:`、简报、`Scope:`、`Acceptance:` 与授权，写法和工人相同），所以支持前缀缓存的服务商从缓存读取继承来的那部分。分身永远用派遣者自己的任务模型和思考档位，`/model automa` 与读/写路由对它无效；能不能看图跟随派遣者的模型。授权与工人一样：`writes` 在同时运行的作业之间互不重叠、有文件锁，读取和命令按派遣者的权限判断。分身不能派工、再分身、给队友发消息、改计划或向你提问，这些调用在执行时被拒绝（工具定义不变，否则缓存前缀会变）；它用 `Finish` 交回结果，派遣者的上下文只收到这份结果块（`<automa-result … kind="fork" … cache="94%">`，`cache` 是它第一次回应里输入有多少读自缓存）。派遣者的工具列表里没有 `Finish` 时，分身仍然按名字接受它的 `Finish` 调用；如果服务商或模型根本无法调用未声明的工具，分身用不带工具调用的纯文本回复收尾，这段文字当作摘要，结果里加一行说明。**成本提示**：第一次回应缓存读取不到 50% 时，结果块多一行 `Note: this fork's prefix was not served from cache (<n>%); a fresh worker with a short brief is cheaper.`；服务商不缓存前缀（如本地端点）时，派遣回执说一次 `Forks on <provider> are not cached; each costs a full read of your context. Prefer workers with a brief.`（分身仍然可用）。ChatGPT 账号路由只缓存同一会话里的纯追加，分身这种“同一前缀上的另一条分支”能否命中还没有实测。**其余和工人一样**：分身用 `T1` 这样的作业 id，可以用 `after` 排序、`mode: "background"` 后台运行并逐个送回结果、`node` 链接到计划节点，完成后留在架子上，可以用 `continue` 接着干（接着的是它自己的历史，请求前缀同样不变；重启后不能继续，需要重派）。费用以 `fork` 类别计入派遣者（`/usage` 的 Session 页签有 `Forks` 一块和 `By category` 里的 `Fork` 一行，无头模式 JSON 的 `usage.byCategory.fork`）。界面上分身不是角色：不出现在角色标签、`/ensemble` 或提及里；Automa 卡片上它的那一行用派遣者的符号加 `⑂` 代替工人的圆点，`/tasks` 里显示 `kind: fork`（无头模式 `delegations` 的 `kind` 为 `fork`），任务图侧栏里由分身承担的节点，负责人后面加 ` ⑂`。
 - **服务商请求并发与共享冷却**：在 `[providers.<name>]` 下可写 `max_concurrent_requests`（1–256，默认不设，即不限制），限制该服务商同一时刻在飞的 HTTP 请求数，角色和工人共用这个额度。它只包住单次请求：请求发出前取得名额，响应流结束或失败时归还，不包住角色或工人的整段运行，所以派出再多代理也不会因为互相占着名额而卡死。任何一次请求失败并给出等待时间（`Retry-After` 或“Cooldown wait 27s”之类的文字）时，该服务商的所有后续请求（角色和工人）都等到冷却结束再发，单次冷却最长 120 秒；遇到 429/529 限流时还会自动降低并发。

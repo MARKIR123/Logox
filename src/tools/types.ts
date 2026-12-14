@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import type {ImageBlock, ToolDefinition} from '../runtime/messages.js';
+import type {ScriptData} from './ScriptTool/contracts.js';
 
 // Models sometimes append a space or newline to a path; no real file name worth reaching ends in whitespace, so it is trimmed before use.
 export const pathArg = z.string().trim().min(1);
@@ -7,6 +8,12 @@ export const pathArg = z.string().trim().min(1);
 export interface ToolResult {
   text: string;
   isError: boolean;
+  /** Structured child result for the JS guest only. Never part of a model message or ledger step. */
+  scriptData?: ScriptData;
+  /** First omitted source line. Survives offload independently of preview and script fields. */
+  readNextOffset?: number;
+  /** A file was saved before its inline command ran, even outside the workspace. */
+  fileWritten?: true;
   disposition?: 'denied' | 'error' | 'skipped' | 'timeout' | undefined;
   discoveredTools?: readonly string[] | undefined;
   images?: ImageBlock[] | undefined;
@@ -97,7 +104,8 @@ export const toolAliases = {
 export type CanonicalToolName = (typeof toolAliases)[keyof typeof toolAliases];
 
 export function canonicalToolName(name: string): CanonicalToolName | undefined {
-  return toolAliases[name as keyof typeof toolAliases] ?? toolAliases[name.toLowerCase() as keyof typeof toolAliases];
+  const key = Object.hasOwn(toolAliases, name) ? name : name.toLowerCase();
+  return Object.hasOwn(toolAliases, key) ? toolAliases[key as keyof typeof toolAliases] : undefined;
 }
 
 export type {ToolDefinition};

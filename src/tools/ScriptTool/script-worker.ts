@@ -36,26 +36,30 @@ const finish = vm.newFunction('finish', value => {
 
 // Compile the body separately so it cannot capture the private bridge or its completion callback.
 const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, names) {
-  const stringify = JSON.stringify, parse = JSON.parse;
+  const stringify = JSON.stringify, parse = JSON.parse, define = Object.defineProperty;
   const logs = [], images = [], refs = new WeakMap();
   class ToolError extends Error {
-    constructor(tool, reason) {
-      super(tool + ': ' + reason);
+    constructor(tool, disposition, result) {
+      super(tool + ': ' + result.text);
       this.name = 'ToolError';
       this.tool = tool;
-      this.reason = reason;
+      this.reason = result.text;
+      this.disposition = disposition;
+      this.result = result;
     }
   }
   const call = async (name, args) => {
     if (typeof name !== 'string') throw new TypeError('Expected tool name');
-    const {id, result, error} = parse(await request(name, stringify(args) ?? 'null'));
-    if (error !== undefined) throw new ToolError(name, error);
+    const {id, result, disposition} = parse(await request(name, stringify(args) ?? 'null'));
+    // Returning/logging a whole legacy result must not echo the same content twice or undo text offload.
+    if (result.data !== undefined) define(result, 'data', {enumerable: false});
     const items = (result.images || []).map((item, index) => {
       const ref = [id, index];
       refs.set(item, [ref]);
       return ref;
     });
     refs.set(result, items);
+    if (disposition) throw new ToolError(name, disposition, result);
     return result;
   };
   const tools = {call};
@@ -67,8 +71,29 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
     images.push(...items);
   };
   const AsyncFunction = (async () => {}).constructor;
-  const run = new AsyncFunction('tools', 'log', 'image', 'ToolError', source);
-  run(tools, log, image, ToolError)
+  // A program is an async function body, loaded through the caller's ordinary Read.
+  // Cache compilation only within this invocation. No result, grant or VM crosses calls.
+  const programs = new Map();
+  const compile = body => new AsyncFunction('tools', 'log', 'image', 'ToolError', 'use', 'input', body);
+  const load = async name => {
+    const file = '.logox/programs/' + name + '.js';
+    const {data} = await call('Read', {file_path: file});
+    if (!data?.lines || data.nextOffset) throw new Error('Expected one complete text page: ' + file);
+    return compile(data.lines.join('\\n'));
+  };
+  const use = async (name, input = {}) => {
+    if (typeof name !== 'string' || name.length > 160 || !/^[a-z0-9_-]+(?:[/][a-z0-9_-]+)*$/.test(name))
+      throw new TypeError('Expected a program name like "metrics" or "techne/metrics"');
+    let pending = programs.get(name);
+    if (!pending) {
+      pending = load(name).catch(error => { programs.delete(name); throw error; });
+      programs.set(name, pending);
+    }
+    const program = await pending;
+    return program(tools, log, image, ToolError, use, input);
+  };
+  const run = compile(source);
+  run(tools, log, image, ToolError, use, {})
     .then(value => finish(stringify({logs, images, returned: value})))
     .catch(error => finish(stringify({logs, images, error: String(error)})));
 })`));

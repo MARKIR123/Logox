@@ -3,7 +3,9 @@ import {realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, rm, writeFile} from 'node:fs/promises';
-import type {ImageBlock} from '../runtime/messages.js';
+import type {ImageBlock, ToolCall} from '../runtime/messages.js';
+import {canonicalToolName, type ToolResult} from '../tools/types.js';
+import {readContinuation} from '../tools/ReadTool/prompt.js';
 
 /**
  * Returns the scratchpad directory path for the current session.
@@ -134,30 +136,54 @@ export function persistedIndex(text: string, file: string, source?: OutputSource
   const summary = summarizeArguments(source?.arguments);
   return ['<persisted-output>',
     ...(source ? ['Tool: ' + source.tool + (summary ? ' ' + summary : '')] : []),
-    `Size: ${(text.length / 1024).toFixed(1)} KB, ${total} line${total === 1 ? '' : 's'}. Full output: ${file}`,
+    `Size: ${(Buffer.byteLength(text) / 1024).toFixed(1)} KB, ${total} line${total === 1 ? '' : 's'}. Full output: ${file}`,
     'Read it with Read (offset/limit by line) or search it with Grep; do not re-run the tool to see it again.',
     `First lines (1-${head}):`, first, '...',
     ...(tailStart <= total ? [`Last lines (${tailStart}-${total}):`, last] : []),
     '</persisted-output>'].join('\n');
 }
 
-export async function persistToolOutput(text: string, cwd: string, sessionId?: string, ownerId?: string, callId?: string): Promise<string> {
-  const dir = sessionId ? join(ownerId ? getActorScratchpadDir(cwd, sessionId, ownerId) : getScratchpadDir(cwd, sessionId), 'tool-results') : join(getScratchpadDir(cwd, 'unscoped'), 'tool-results');
+async function saveArtifact(dir: string, callId: string | undefined, suffix: string, content: string | Buffer): Promise<string> {
   await mkdir(dir, {recursive: true});
-  const file = join(dir, `${callId || randomUUID()}.txt`);
-  await writeFile(file, text, 'utf8');
+  // Provider ids can repeat across turns. A path already present in history must keep its original bytes.
+  const stem = callId && /^[\w.-]{1,100}$/.test(callId) && !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(callId) ? callId : randomUUID();
+  let file = join(dir, stem + suffix);
+  try {await writeFile(file, content, {flag: 'wx'});}
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    file = join(dir, randomUUID() + suffix);
+    await writeFile(file, content, {flag: 'wx'});
+  }
   return file;
+}
+
+function resultRoot(cwd: string, sessionId?: string, ownerId?: string): string {
+  return sessionId && ownerId ? getActorScratchpadDir(cwd, sessionId, ownerId) : getScratchpadDir(cwd, sessionId || 'unscoped');
+}
+
+export function persistToolOutput(text: string, cwd: string, sessionId?: string, ownerId?: string, callId?: string): Promise<string> {
+  return saveArtifact(join(resultRoot(cwd, sessionId, ownerId), 'tool-results'), callId, '.txt', text);
+}
+
+interface SettledOutput {text: string; file?: string; images?: ImageBlock[]}
+
+function isIndex(text: string): boolean {
+  return text.length <= TOOL_OUTPUT_LIMIT && text.startsWith('<persisted-output>\n') && text.endsWith('\n</persisted-output>');
+}
+
+async function offload(text: string, cwd: string, callId: string, sessionId?: string, ownerId?: string, source?: OutputSource): Promise<SettledOutput> {
+  try {
+    const file = await persistToolOutput(text, cwd, sessionId, ownerId, callId);
+    return {text: persistedIndex(text, file, source), file};
+  } catch {
+    return {text};
+  }
 }
 
 /** Persists large tool results to disk and returns an index in their place (see `persistedIndex`). */
 export async function maybePersistLargeOutput(text: string, cwd: string, callId: string, sessionId?: string, ownerId?: string, limit = TOOL_OUTPUT_LIMIT, source?: OutputSource): Promise<string> {
-  if (text.length <= limit || text.includes('<persisted-output>')) return text;
-  try {
-    const file = await persistToolOutput(text, cwd, sessionId, ownerId, callId);
-    return persistedIndex(text, file, source);
-  } catch {
-    return text;
-  }
+  if (text.length <= limit || isIndex(text)) return text;
+  return (await offload(text, cwd, callId, sessionId, ownerId, source)).text;
 }
 
 const IMAGE_EXTENSIONS: Record<string, string> = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif'};
@@ -170,16 +196,14 @@ const IMAGE_EXTENSIONS: Record<string, string> = {'image/png': 'png', 'image/jpe
 export async function saveToolImages(text: string, images: readonly ImageBlock[] | undefined, cwd: string, callId: string, sessionId?: string, ownerId?: string):
   Promise<{text: string; images?: ImageBlock[]}> {
   if (!images?.length) return {text};
-  const dir = sessionId ? join(ownerId ? getActorScratchpadDir(cwd, sessionId, ownerId) : getScratchpadDir(cwd, sessionId), 'images') : join(getScratchpadDir(cwd, 'unscoped'), 'images');
+  const dir = join(resultRoot(cwd, sessionId, ownerId), 'images');
   const saved: ImageBlock[] = [];
   const notes: string[] = [];
   for (const [index, image] of images.entries()) {
     let path = image.path;
     if (!path) {
       try {
-        await mkdir(dir, {recursive: true});
-        path = join(dir, `${(callId || randomUUID()).replace(/[^\w.-]/g, '_')}-${index + 1}.${IMAGE_EXTENSIONS[image.mimeType] ?? 'img'}`);
-        await writeFile(path, Buffer.from(image.data, 'base64'));
+        path = await saveArtifact(dir, callId, `-${index + 1}.${IMAGE_EXTENSIONS[image.mimeType] ?? 'img'}`, Buffer.from(image.data, 'base64'));
       } catch {path = undefined;}
     }
     saved.push(path ? {...image, path} : image);
@@ -188,35 +212,78 @@ export async function saveToolImages(text: string, images: readonly ImageBlock[]
   return {text: notes.length ? text + '\n' + notes.join('\n') : text, images: saved};
 }
 
+interface PendingOutput {
+  callId: string;
+  text: string;
+  images?: readonly ImageBlock[] | undefined;
+  tool?: string;
+  arguments?: string;
+  readNextOffset?: number | undefined;
+}
+
+/** Only this projection participates in output budgeting, for actors, workers and Script children. */
+export function outputForCall(call: ToolCall, result: ToolResult): PendingOutput {
+  return {callId: call.id, tool: canonicalToolName(call.name) ?? call.name, arguments: call.arguments,
+    text: result.text, images: result.images, readNextOffset: result.readNextOffset};
+}
+
 /**
  * Settles the results of one assistant turn at creation: images get their files, each result over the per-tool limit is offloaded,
  * and when the turn's results still total more than `TURN_TOOL_RESULTS_LIMIT` the largest remaining ones are offloaded as well.
  * The outcome is stored with the result and never recomputed, so history bytes stay fixed.
  */
-export async function settleToolResults(items: readonly {callId: string; text: string; images?: readonly ImageBlock[] | undefined; tool?: string | undefined; arguments?: string | undefined}[],
-  cwd: string, sessionId?: string, ownerId?: string, turnLimit = TURN_TOOL_RESULTS_LIMIT): Promise<{text: string; images?: ImageBlock[]}[]> {
-  const bodies: string[] = [], notes: string[] = [], images: (ImageBlock[] | undefined)[] = [];
-  const sourceOf = (item: (typeof items)[number]): OutputSource | undefined => item.tool ? {tool: item.tool, arguments: item.arguments} : undefined;
+export async function settleToolResults(items: readonly PendingOutput[],
+  cwd: string, sessionId?: string, ownerId?: string, turnLimit = TURN_TOOL_RESULTS_LIMIT): Promise<SettledOutput[]> {
+  const outputs: SettledOutput[] = [];
+  let total = 0;
   for (const item of items) {
-    const body = await maybePersistLargeOutput(item.text, cwd, item.callId, sessionId, ownerId, TOOL_OUTPUT_LIMIT, sourceOf(item));
-    const withImages = await saveToolImages(body, item.images, cwd, item.callId, sessionId, ownerId);
-    bodies.push(body); notes.push(withImages.text.slice(body.length)); images.push(withImages.images);
+    const output = await saveToolImages(item.text, item.images, cwd, item.callId, sessionId, ownerId);
+    outputs.push(output);
+    total += output.text.length;
   }
-  const size = (index: number) => bodies[index]!.length + notes[index]!.length;
-  let total = bodies.reduce((sum, _, index) => sum + size(index), 0);
-  while (total > turnLimit) {
-    let largest = -1;
-    for (let index = 0; index < bodies.length; index++) {
-      if (bodies[index]!.includes('<persisted-output>')) continue;
-      if (largest < 0 || bodies[index]!.length > bodies[largest]!.length) largest = index;
-    }
-    if (largest < 0) break;
-    const before = size(largest);
-    bodies[largest] = await maybePersistLargeOutput(bodies[largest]!, cwd, items[largest]!.callId, sessionId, ownerId, 0, sourceOf(items[largest]!));
-    if (!bodies[largest]!.includes('<persisted-output>')) break;
-    total += size(largest) - before;
+  const largestFirst = items.map((item, index) => ({item, index})).sort((a, b) => b.item.text.length - a.item.text.length);
+  for (const {item, index} of largestFirst) {
+    if (total <= turnLimit && item.text.length <= TOOL_OUTPUT_LIMIT) break;
+    if (isIndex(item.text) || !item.text) continue;
+    const source = item.tool ? {tool: item.tool, arguments: item.arguments} : undefined;
+    const saved = await offload(item.text, cwd, item.callId, sessionId, ownerId, source);
+    if (!saved.file) continue;
+    const output = outputs[index]!;
+    const notes = output.images?.flatMap(image => image.path && !saved.text.includes(image.path) ? ['\n[image: ' + image.path + ']'] : []).join('') ?? '';
+    const continuation = item.readNextOffset ? readContinuation(item.readNextOffset) : '';
+    const preview = saved.text + notes + continuation;
+    const text = preview.length < output.text.length ? preview : compactIndex(saved.file, output.images) + continuation;
+    if (text.length >= output.text.length) continue;
+    total += text.length - output.text.length;
+    outputs[index] = {...output, text, file: saved.file};
   }
-  return bodies.map((body, index) => ({text: body + notes[index]!, ...(images[index] ? {images: images[index]!} : {})}));
+  // Many parallel results can exhaust the budget on previews alone. Retain the path and all image references.
+  for (const {item, index} of largestFirst) {
+    if (total <= turnLimit) break;
+    const output = outputs[index]!;
+    if (!output.file) continue;
+    const text = compactIndex(output.file, output.images) + (item.readNextOffset ? readContinuation(item.readNextOffset) : '');
+    total += text.length - output.text.length;
+    output.text = text;
+  }
+  return outputs;
+}
+
+function compactIndex(file: string, images?: ImageBlock[]): string {
+  return ['<persisted-output>', 'Full output: ' + file, '</persisted-output>',
+    ...(images ?? []).flatMap(image => image.path ? ['[image: ' + image.path + ']'] : [])].join('\n');
+}
+
+/** A turn can be executed and journaled in several groups. Leave room for later indexes without touching earlier messages. */
+export class TurnOutputBudget {
+  private remaining = TURN_TOOL_RESULTS_LIMIT;
+
+  allowance(groupSize: number, pending: number): number {
+    const reserve = Math.min(3072, Math.floor(this.remaining / (groupSize + pending)));
+    return this.remaining - pending * reserve;
+  }
+
+  charge(text: string): void {this.remaining = Math.max(0, this.remaining - text.length);}
 }
 
 export {getScratchpadPromptSection} from '../prompts/runtime/scratchpad.js';

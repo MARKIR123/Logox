@@ -108,9 +108,12 @@ test('Grep 三种 output_mode、glob、大小写与 head_limit', async () => {
 
     const limited = await run({pattern: 'NEEDLE', output_mode: 'content', head_limit: 1});
     assert.equal(limited.text.split('\n').filter(line => line.includes('b.ts')).length, 1);
+    assert.deepEqual(limited.scriptData, {rows: [{path: 'b.ts', line: 1, text: 'const NEEDLE = 3;'}], limited: true});
 
     const counted = await run({pattern: 'NEEDLE', output_mode: 'count'});
     assert.match(counted.text, /b\.ts:2/);
+    assert.deepEqual(counted.scriptData, {rows: [{path: 'b.ts', count: 2}], limited: false});
+    assert.deepEqual((await run({pattern: 'absent'})).scriptData, {rows: [], limited: false});
   } finally {
     await rm(cwd, {recursive: true, force: true});
   }

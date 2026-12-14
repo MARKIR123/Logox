@@ -45,7 +45,7 @@ test('live saves replace one footer status slot, expire without timeline rows, a
   const store = new RuntimeStore();
   for (let index = 0; index < 40; index++) store.message('s', 'logox', 'assistant', 'history row ' + index);
   emit(store, 'preexisting-save', 'status'); emit(store, 'silent-model-switch', 'silent'); emit(store, 'preexisting-panel', 'panel');
-  store.activities.create({sessionId: 's', activityId: 'actor', ownerId: 'alpha', kind: 'actor', title: 'Work', status: 'running', stage: '', detail: ''});
+  store.activities.create({sessionId: 's', activityId: 'actor', ownerId: 'alpha', kind: 'actor', title: 'Work', status: 'waiting_input', stage: 'Awaiting answer', detail: ''});
   const f = await mount(store, false);
   try {
     assert.doesNotMatch(f.text(), /preexisting-save|silent-model-switch|preexisting-panel/);
@@ -55,12 +55,12 @@ test('live saves replace one footer status slot, expire without timeline rows, a
     await f.change(() => emit(store, 'Saved one', 'status'));
     assert.match(f.output.lines.at(-1)!, /Saved one/); assert.doesNotMatch(timeline(), /Saved one/);
     await f.change(() => {emit(store, 'Saved two', 'status'); emit(store, 'Saved latest ' + 'x'.repeat(200), 'status');});
-    assert.match(f.output.lines.at(-1)!, /Saved latest/); assert.match(f.output.lines.at(-1)!, /alpha/);
+    assert.match(f.output.lines.at(-1)!, /Saved latest/); assert.match(f.output.lines.at(-1)!, /\? alpha answer/);
     assert.doesNotMatch(f.text(), /Saved one|Saved two/);
     assert.deepEqual(f.text().match(/history row \d+/g), history, 'Success notices leave the reading anchor unchanged');
     assert.doesNotMatch(timeline(), /Saved latest/);
     await act(async () => {await delay(3600);}); await f.flush();
-    assert.doesNotMatch(f.text(), /Saved latest/); assert.match(f.output.lines.at(-1)!, /alpha/);
+    assert.doesNotMatch(f.text(), /Saved latest/); assert.match(f.output.lines.at(-1)!, /\? alpha answer/);
     assert.deepEqual(f.text().match(/history row \d+/g), history);
   } finally {await f.close();}
 });

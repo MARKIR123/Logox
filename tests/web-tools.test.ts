@@ -118,6 +118,7 @@ test('MCP SSE results are numbered and filters apply to host boundaries, both li
   assert.match(out.text, /\[1\] Canonical \(2026-01-02\)/);
   assert.equal(out.text.split('\n').at(-1)?.length, 240);
   assert.doesNotMatch(out.text, /Blocked|Impostor|Extra/);
+  assert.deepEqual(out.scriptData, {urls: [new URL(hit.url).href]});
 });
 
 function mockClient(handle: (url: URL, init: RequestInit) => Response, opts: {ip?: string; clock?: () => number} = {}) {
@@ -201,6 +202,7 @@ test('actor files always save the full text with line ranges, and failed extract
     assert.match(out.text, /Page preview:/);
     assert.ok(!out.text.includes('Final answer'));
     const path = /^Saved full text: (.+)$/m.exec(out.text)?.[1];
+    assert.deepEqual(out.scriptData, {url: 'https://example.com/', file: path});
     assert.ok(path?.startsWith(join(getActorScratchpadDir(cwd, 's', 'kalon'), 'tool-results')));
     const full = await readFile(path!, 'utf8');
     assert.match(full, /^Source URL: https:\/\/example.com\/$/m);

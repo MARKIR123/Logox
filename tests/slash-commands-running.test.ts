@@ -91,7 +91,7 @@ test('slash commands can be viewed, opened, and executed while tasks are activel
     assert.equal(picker.title, 'Automa');
 
     // 7. /model automa <model> should configure automa model directly while busy
-    await app.submit('/model automa beta/fast-model');
+    await app.submit('/model automa code beta/fast-model');
     assert.deepEqual(app.tools.modelStorage.get('automa'), {provider: 'beta', model: 'fast-model'});
 
     // 8. /model should open session model picker while busy

@@ -51,7 +51,7 @@ export async function runBriefCheck(deps: BriefCheckDeps, input: BriefCheckInput
     await executeAutomaDispatch({
       jobs: [{id: 'B1', job: {title: 'Check dispatch briefs', brief: renderBriefCheckInput({...input, workspace}), scope: 'exact'}, grant, system: BRIEF_CHECK_SYSTEM_PROMPT}],
       parallel: 1, swarmName: 'Brief check', signal: checkController.signal, cwd, root: await realpath(cwd), sessionId, principal: ownerId, activityId,
-      resolveModel: (preferred, vision) => environment.resolveModel(preferred, vision, true, 'low'),
+      resolveModel: (preferred, vision) => environment.resolveModel(preferred, vision, 'code', 'low'),
       ...(environment.retries ? {retries: environment.retries()} : {}),
       ...(environment.reasoningSoftCap ? {reasoningSoftCap: environment.reasoningSoftCap} : {}),
       onReasoningRetry: notice => environment.onReasoningRetry?.(context, notice),

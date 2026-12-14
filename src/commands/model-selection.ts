@@ -21,7 +21,7 @@ import type {Resources} from '../resources/manager.js';
 import type {CommandResult, PickerItem} from '../runtime/command-surface.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {Tools} from '../tools/tools.js';
-import {AUTOMA_MODEL_KEY, AUTOMA_READ_KEY, AUTOMA_VISION_KEY} from '../tools/tool-models.js';
+import {AUTOMA_MODEL_KEY, AUTOMA_READ_KEY, AUTOMA_VISION_KEY, type ToolModel} from '../tools/tool-models.js';
 import {INHERIT_CHOICE, MARKS_HINT, bindingChoices, markFields, type ChoiceModel} from './model-choices.js';
 import {openModelConfig} from './model-config.js';
 import type {CommandSurfaces} from './surfaces.js';
@@ -36,8 +36,8 @@ export interface ModelSelectionDeps {
   surfaces: CommandSurfaces; signal: AbortSignal; receipt: Receipt;
   /** Called after a live per-model override is saved so the footer reflects updated window/effort immediately. */
   onOverrideChanged?: () => void;
-  /** Throws while tasks, compaction, reload or a permission save are running. */
-  requireIdle(): void;
+  /** A task has its own model snapshot. A change of provider still needs idle. */
+  requireIdle(allowActiveTasks?: boolean): void;
   isEnsembleBusy(): boolean;
 }
 
@@ -47,8 +47,10 @@ export function createModelSelection(deps: ModelSelectionDeps) {
   const modelCandidates = new Map<string, readonly string[]>();
   let selecting = false;
   let selectionDone: Promise<void> | undefined;
+  const impact = () => isEnsembleBusy() ? ' New tasks only. Cache reuse and latency may change.' : '';
   const saveSelection = async (next: ProviderRegistry) => {
-    requireIdle(); selecting = true;
+    requireIdle(next.selection().provider === settings.provider);
+    selecting = true;
     selectionDone = (async () => {
       try {
         const selection = next.selection();
@@ -66,9 +68,9 @@ export function createModelSelection(deps: ModelSelectionDeps) {
   };
   const openThinking = () => {
     const thinking = registry.thinking();
-    void surfaces.openPicker({title: 'Thinking Effort', description: 'Available effort tiers for current model; auto uses provider default', current: thinking.effort},
+    void surfaces.openPicker({title: 'Thinking Effort', description: 'Available effort tiers for current model. Auto uses provider default.' + impact(), current: thinking.effort},
       async () => ({items: thinking.levels.map(id => ({id, label: id}))}), async id => {
-        await saveEffort(effortSchema.parse(id)); return {message: 'Thinking effort: ' + id + ' (saved)', presentation: 'status'};
+        await saveEffort(effortSchema.parse(id)); return {message: 'Thinking effort: ' + id + ' (saved)' + impact(), presentation: 'status'};
       });
   };
   /** Remembers the model ids of every provider in a pool listing for `/model` completion. */
@@ -130,7 +132,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
     const openPicker = surfaces.getSnapshot() ? surfaces.replacePicker.bind(surfaces) : surfaces.openPicker.bind(surfaces);
     void openPicker({
       title: 'Select Model for ' + forActor,
-      description: 'Model families grouped by provider · Tab switches provider · Ctrl+E configures model · ' + MARKS_HINT,
+      description: 'Tab switches provider · Ctrl+E configures model · ' + MARKS_HINT + impact(),
       emptyText: 'No models available. Run /login to connect a provider, then /providers and press r to refresh its model list.',
       current: JSON.stringify([settings.provider, currentBase]),
       ...(focus ? {focus} : {}),
@@ -149,7 +151,6 @@ export function createModelSelection(deps: ModelSelectionDeps) {
         };
       },
       async (id, chosenEffort) => {
-        requireIdle();
         const grouped = groupedMap.get(id);
         let provider: string;
         let actualModel: string;
@@ -175,7 +176,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
           }
         }
         await saveSelection(candidate);
-        return {message: 'Current model: ' + provider + ' / ' + displayModelName(actualModel) + (effort ? ' · Thinking effort: ' + effort : ''), presentation: 'status'};
+        return {message: 'Current model: ' + provider + ' / ' + displayModelName(actualModel) + (effort ? ' · Thinking effort: ' + effort : '') + impact(), presentation: 'status'};
       }, {
         editLabel: 'Configure',
         onEdit: async id => {
@@ -224,6 +225,16 @@ export function createModelSelection(deps: ModelSelectionDeps) {
     const chosen = autoModel(route);
     return 'auto → ' + (chosen.model ? shownBinding(chosen) : 'no model selected');
   };
+  /** Both the picker and the typed command change the same binding. Active workers keep their provider. */
+  const saveWorkerModel = async (key: string, chosen: ToolModel | undefined, source?: string) => {
+    const before = tools.modelStorage.get(key);
+    await tools.modelStorage.save(key, chosen, signal);
+    const shown = chosen ? chosen.provider + '/' + chosen.model + (chosen.effort ? ' · ' + chosen.effort : '') : '';
+    const message = key === AUTOMA_VISION_KEY ? (chosen ? 'Automa vision fallback set to: ' + shown : 'Automa has no vision fallback.')
+      : 'Automa ' + (key === AUTOMA_READ_KEY ? 'read' : 'code') + ' model set to' + (chosen ? ': ' + shown : ' auto');
+    const changed = before?.provider !== chosen?.provider || before?.model !== chosen?.model || before?.effort !== chosen?.effort;
+    receipt(message + (changed && isEnsembleBusy() ? ' Continued jobs may lose cache reuse.' : ''), 'status', undefined, source);
+  };
   /**
    * The model list of one Automa row: the list every actor's model picker shows (`bindingChoices`) with the row's own first item and filter.
    * Choosing a model saves it under `key`, says so, and returns to the page on the row that changed; Esc returns without saving.
@@ -242,7 +253,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
     };
     await openLevel({
       title: row === 'read' ? 'Select Read Model for Automa' : row === 'worker' ? 'Select Code Model for Automa' : 'Select Vision Fallback for Automa',
-      description: (row === 'read' ? 'Automa jobs without writes use this model; Esc to go back · ' : row === 'worker' ? 'Automa jobs with writes use this model; Esc to go back · '
+      description: (row === 'read' ? 'Default without writes · Switching may lose worker cache · ' : row === 'worker' ? 'Default with writes · Switching may lose worker cache · '
         : 'Used for jobs marked vision when their model cannot see images; Esc to go back · ') + MARKS_HINT,
       current: choices.current,
       ...(poolModels.length > 0 ? {items: list(poolModels)} : {}),
@@ -258,10 +269,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
     }, async (choice, chosenEffort) => {
       const chosen = choices.resolve(choice, chosenEffort);
       if (chosen === null) throw new Error('Invalid model selection');
-      await tools.modelStorage.save(key, chosen, signal);
-      const shown = chosen ? chosen.provider + '/' + chosen.model + (chosen.effort ? ' · ' + chosen.effort : '') : '';
-      receipt(row === 'vision' ? (chosen ? 'Automa vision fallback set to: ' + shown : 'Automa has no vision fallback.')
-        : 'Automa ' + (row === 'read' ? 'read' : 'code') + ' model set to' + (chosen ? ': ' + shown : ' auto'), 'status');
+      await saveWorkerModel(key, chosen);
       await openAutomaPage(row);
       return {};
     }, undefined, () => openAutomaPage(row), marks.pickerMarks());
@@ -319,20 +327,19 @@ export function createModelSelection(deps: ModelSelectionDeps) {
 
     if (firstToken === 'automa') {
       let specificModel = rawArg.slice(firstToken.length).trim();
-      // `/model automa read <model|auto>` sets the read model; every other form sets the code model (`inherit` clears it back to auto).
-      const readForm = /^read(?:\s+|$)/i.test(specificModel);
-      if (readForm) specificModel = specificModel.slice(4).trim();
-      const [key, name] = readForm ? [AUTOMA_READ_KEY, 'read'] as const : [AUTOMA_MODEL_KEY, 'code'] as const;
+      // Bind the chosen route. The unqualified form is the code model.
+      const route = /^(read|code)(?:\s+|$)/i.exec(specificModel)?.[1]?.toLowerCase();
+      const readForm = route === 'read';
+      if (route) specificModel = specificModel.slice(route.length).trim();
+      const key = readForm ? AUTOMA_READ_KEY : AUTOMA_MODEL_KEY;
       if (specificModel) {
         if (['auto', 'inherit'].includes(specificModel.toLowerCase())) {
-          await tools.modelStorage.save(key, undefined, signal);
-          receipt('Automa ' + name + ' model set to auto', 'status', undefined, source);
+          await saveWorkerModel(key, undefined, source);
           return;
         }
         const spec = withEffort(specificModel), resolved = modelPool.resolveShorthand(spec.text, settings.provider);
         const binding = bindingFor(resolved.provider, resolved.model, spec.effort);
-        await tools.modelStorage.save(key, binding, signal);
-        receipt('Automa ' + name + ' model set to: ' + resolved.provider + '/' + resolved.model + (binding.effort ? ' · ' + binding.effort : ''), 'status', undefined, source);
+        await saveWorkerModel(key, binding, source);
         return;
       }
       await openAutomaPage();
@@ -356,13 +363,12 @@ export function createModelSelection(deps: ModelSelectionDeps) {
       return;
     }
 
-    if (isEnsembleBusy()) throw new Error('Tasks are running. Wait or cancel before switching model.');
     const model = rawArg;
     if (!model) throw new Error('Please specify a model name');
     const resolved = modelPool.resolveShorthand(model, settings.provider);
     requireKnown(resolved);
     await saveSelection(registry.candidate(resolved.provider, resolved.model));
-    receipt('Current model: ' + resolved.provider + '/' + resolved.model, 'status', undefined, source);
+    receipt('Current model: ' + resolved.provider + '/' + resolved.model + impact(), 'status', undefined, source);
   };
   /** Completion data for the command line: providers, actors and every model id seen so far. */
   const completionContext = (): CommandContext => {
@@ -382,7 +388,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
   return {
     /** The session selection (provider, model, base URL); replaced by every saved selection. */
     current: () => settings,
-    saveSelection, saveEffort, openThinking, openModels, openAutomaPage, modelCommand, completionContext,
+    saveSelection, saveEffort, impact, openThinking, openModels, openAutomaPage, modelCommand, completionContext,
     /** `<model> [effort]` typed after a target, checked like `/model <actor> <model> [effort]` (for targets owned elsewhere, such as Anamnesis). */
     typedBinding: (text: string) => {const spec = withEffort(text), resolved = modelPool.resolveShorthand(spec.text, settings.provider);
       return bindingFor(resolved.provider, resolved.model, spec.effort);},

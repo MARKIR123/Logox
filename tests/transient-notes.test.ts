@@ -8,7 +8,7 @@ import {createAgent} from '../src/kernel/agent.js';
 import {automaContextNote} from '../src/prompts/runtime/recovery.js';
 import {estimateText} from '../src/context/budget.js';
 import {PermissionEngine} from '../src/permissions/engine.js';
-import {cleanScratchpadDir, getActorScratchpadDir} from '../src/kernel/scratchpad.js';
+import {cleanScratchpadDir, getActorScratchpadDir, TURN_TOOL_RESULTS_LIMIT} from '../src/kernel/scratchpad.js';
 import {EnsembleRuntime} from '../src/actors/ensemble.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {createRuntimeContextMessage, withoutAnsweredTransient} from '../src/runtime/context-updates.js';
@@ -28,6 +28,8 @@ async function run(turns: ModelTurn[] | ((cwd: string) => ModelTurn[]), opts: {
 } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-transient-'));
   if (opts.evidence) {
+    await writeFile(join(cwd, 'medium.txt'), 'x'.repeat(30_000));
+    await writeFile(join(cwd, 'pages.txt'), '界'.repeat(50_000) + '\n' + 'x'.repeat(130_000));
     await writeFile(join(cwd, 'large.txt'), '界'.repeat(50_000));
     for (const file of ['a', 'b', 'c', 'd']) await writeFile(join(cwd, file + '.txt'), '界'.repeat(6_050));
   }
@@ -90,6 +92,32 @@ test('on an append-only protocol recovery notes stay in history', async () => {
 const tool = (id: string, name: string, args: object): ModelTurn => reply('', [{id, name, arguments: JSON.stringify(args)}]);
 const read = (id: string, file: string): ModelTurn => tool(id, 'Read', {file_path: file + '.txt'});
 const signalText = /Non-mutating tool output has added/;
+
+test('a Read page boundary survives the saved index and a journal reload without its guest data', async () => {
+  const f = await run([read('page', 'pages')], {evidence: true});
+  try {
+    const entry = (await f.journal.loadRaw('s', 'logox')).find(entry => entry.role === 'tool');
+    assert.equal(entry?.message?.role, 'tool');
+    assert.equal(entry.message.readNextOffset, 2);
+    assert.match(entry.text, /^<persisted-output>[\s\S]+Next Read offset: 2$/);
+    assert.ok(!JSON.stringify(entry).includes('scriptData'));
+  } finally {await f.cleanup();}
+});
+
+test('one turn shares its output budget across execution groups and keeps the journaled prefix', async () => {
+  const calls = Array.from({length: 10}, (_, i) => ({id: 'page-' + i, name: 'Read',
+    arguments: JSON.stringify({file_path: 'medium.txt', limit: i + 1})}));
+  const f = await run([reply('', calls), glob('later')], {evidence: true, appendOnly: true});
+  try {
+    const raw = (await f.journal.loadRaw('s', 'logox')).filter(entry => entry.role === 'tool').slice(0, calls.length);
+    assert.deepEqual(raw.map(entry => entry.step?.callId), calls.map(call => call.id));
+    assert.ok(raw.map(entry => entry.text).join('').length <= TURN_TOOL_RESULTS_LIMIT);
+    assert.match(raw[0]!.text, /^1: x/);
+    assert.ok(raw.some(entry => entry.text.startsWith('<persisted-output>')));
+    assert.deepEqual(toolTexts(f.requests[1]!), raw.map(entry => entry.text));
+    assert.ok(prefixOf(f.requests[1]!, f.requests[2]!));
+  } finally {await f.cleanup();}
+});
 
 for (const mode of ['shadow', 'on'] as const) test(`Automa ${mode} measures offloaded and deduplicated output and saves one crossing`, async () => {
   const f = await run([read('large', 'large'), read('a', 'a'), read('again', 'a'), read('b', 'b'), read('c', 'c'), read('d', 'd')],

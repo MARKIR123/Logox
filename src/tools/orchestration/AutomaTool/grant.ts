@@ -2,7 +2,7 @@ import {relative, resolve} from 'node:path';
 import {shellWords} from '../../../permissions/shell.js';
 import {ownsPath, patternsOverlap} from '../../ownership.js';
 import {canonicalPath, within} from './paths.js';
-import {chooseStyle, type AutomaProfile} from './preset.js';
+import {chooseStyle, type AutomaProfile, type WorkerRoute} from './preset.js';
 import {resolveAfter} from './graph.js';
 import {nameProblem, nameTaken, nameTwice, refKey} from './names.js';
 
@@ -60,6 +60,8 @@ export function pathDenial(tool: string, grant: JobGrant, path: GrantPath): stri
 }
 
 export interface AutomaJobArgs {
+  /** Selects a model binding. Never grants a tool or a path. */
+  readonly route?: WorkerRoute | undefined;
   readonly title?: string | undefined;
   /** Optional short handle (lowercase kebab-case, 1-24 characters) that later calls may use instead of the id; unique among the dispatcher's live and parked workers. */
   readonly name?: string | undefined;
@@ -85,6 +87,7 @@ export interface AutomaJobArgs {
 }
 
 export interface RetainedGrant {
+  readonly route?: WorkerRoute | undefined;
   readonly id: string;
   readonly name?: string | undefined;
   readonly grant: JobGrant;
@@ -207,8 +210,12 @@ export function planDispatch(input: {
   for (const {job: raw, resume} of resolved) {
     const {continue: _requested, ...base} = raw;
     const job = {...base, title: raw.title ?? titleFrom(raw.brief)};
+    if (job.route && (job.fork || resume && input.retained.find(item => item.id === resume)?.fork)) {
+      return refuse('A fork uses the dispatcher model. Omit route or dispatch a fresh worker without fork.');
+    }
     if (resume) {
       const instance = input.retained.find(item => item.id === resume)!;
+      if (!job.route && instance.route) job.route = instance.route;
       if (job.writes) notes.push(`Worker "${resume}" keeps the writes it was created with; \`writes\` on "${job.title}" was ignored.`);
       if (job.name !== undefined && refKey(job.name) !== refKey(instance.name ?? '')) notes.push(`Worker "${resume}" keeps ${instance.name ? `its name "${instance.name}"` : 'no name'}; \`name\` on "${job.title}" was ignored.`);
       const {writes: _writes, keep: _keep, name: _name, ...rest} = job;
