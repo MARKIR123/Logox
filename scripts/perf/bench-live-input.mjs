@@ -1,4 +1,4 @@
-// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --stress --theater --quick --long].
+// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --stress --theater --quick --long --background].
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -6,7 +6,7 @@ import {constants, monitorEventLoopDelay, performance, PerformanceObserver} from
 import {Writable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createElement} from 'react';
-import {createApplication} from '../../dist/src/application.js';
+import {createTerminalApplication} from '../../dist/src/application.js';
 import {loadConfig} from '../../dist/src/config/config.js';
 import {applyUiSettings, defaultUiSettings} from '../../dist/src/config/ui-settings.js';
 import {perf} from '../../dist/src/runtime/perf.js';
@@ -18,6 +18,7 @@ import {TerminalScreen} from '../../dist/tests/terminal-screen.js';
 import {createIsolatedEnv, MockInput, percentile, populateTimelineStore, summarize} from './utils.mjs';
 
 const theater = process.argv.includes('--theater');
+const background = process.argv.includes('--background');
 const quick = process.argv.includes('--quick');
 const stress = process.argv.includes('--stress');
 const long = process.argv.includes('--long');
@@ -128,9 +129,14 @@ async function run(history, streams, kibPerSec) {
   let app, instance;
   try {
     const config = await loadConfig(iso.project, {}, iso.env, iso.home, iso.home);
-    app = await createApplication({cwd: iso.project, config, resourceOptions: {home: iso.home, boundary: iso.home},
+    app = await createTerminalApplication({cwd: iso.project, config, resourceOptions: {home: iso.home, boundary: iso.home},
       env: iso.env, authPath: join(iso.home, '.logox', 'auth.json'), provider: {async respond() {throw new Error('Unexpected model request');}}});
+    const hidden = background ? app.activeSession() : undefined;
+    if (hidden) await app.submit('/new');
     const {sessionId, store} = app;
+    const hiddenIds = [];
+    let attentionUpdates = 0;
+    const stopAttention = app.subscribeAttention(() => {attentionUpdates++;});
     applyUiSettings({...defaultUiSettings, theater: theater ? 'always' : 'off', theaterGraphics: 'halfblock'});
     const builds = [];
     const loaded = populateTimelineStore(store, sessionId, history, (...args) => {
@@ -141,6 +147,7 @@ async function run(history, streams, kibPerSec) {
     }, columns - 3);
     assert.ok(loaded.rows >= history);
     const live = ['logox', 'techne', 'kalon', 'aletheia'].slice(0, streams).map((ownerId, i) => {
+      if (hidden) hiddenIds.push(hidden.store.message(hidden.sessionId, ownerId, 'assistant', 'Live: '));
       const activityId = 'live-' + ownerId;
       store.activities.create({sessionId, ownerId, activityId, kind: i ? 'actor' : 'director',
         status: 'running', title: 'Live ' + ownerId, stage: 'Replying', detail: '',
@@ -192,10 +199,12 @@ async function run(history, streams, kibPerSec) {
           const piece = stress && n % 20 === 19 ? '\n' : pieces[(n + index) % pieces.length];
           stream.text += piece;
           store.appendMessage(stream.id, piece);
+          hidden?.store.appendMessage(hiddenIds[index], piece);
         }
       }),
     ]);
     store.flush();
+    hidden?.store.flush();
     await instance.waitUntilRenderFlush();
     const end = performance.now();
     perf.recordRender = record;
@@ -211,6 +220,11 @@ async function run(history, streams, kibPerSec) {
     const writes = outputStats(frames, start, end);
     const pauses = gc.filter(e => e.start >= start && e.start < end);
     for (const stream of live) assert.equal(store.getSnapshot().messages.find(m => m.id === stream.id)?.text, stream.text);
+    stopAttention();
+    if (hidden) {
+      assert.equal(attentionUpdates, 0, 'Plain deltas published a background interaction');
+      for (const [index, id] of hiddenIds.entries()) assert.equal(hidden.store.getSnapshot().messages.find(m => m.id === id)?.text, live[index].text);
+    }
     const samples = echoes(frames, presses);
     frames.length = 0;
     global.gc?.();
@@ -226,7 +240,7 @@ async function run(history, streams, kibPerSec) {
     assert.ok(stage.count && plane.count, 'Missing timeline or compositor measurements');
     assert.equal(stage.count, stageMs.length);
     assert.equal(perch.count > 0, theater, 'Theater visibility did not match the requested scenario');
-    return {history, streams, loaded, builds, chunks, theater, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
+    return {history, streams, backgroundStreams: hiddenIds.length, attentionUpdates, loaded, builds, chunks, theater, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
       gc: {...distribution(pauses.map(e => e.ms)), major: pauses.filter(e => e.major).length},
       loopP99: round(loop.percentile(99) / 1e6), loopMax: round(loop.max / 1e6),
       stage: {...stage, repeated, reusedStream}, stageLatency: distribution(stageMs), plane: {...plane, streamPresents, otherPresents}, perch, heapDeltaMiB};

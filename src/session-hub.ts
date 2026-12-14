@@ -1,5 +1,5 @@
 /**
- * Multi-session kernel for GUI adapters. One hub owns the project services (through `ProjectHost`) and runs any number of
+ * Multi-session kernel for terminal and GUI adapters. One hub owns the project services (through `ProjectHost`) and runs any number of
  * sessions side by side; a handle exposes only what the GUI may read, and every action names its session explicitly.
  *
  * The selected tab, selected id and layout belong to the adapter. Opening or closing B never pauses, closes or cancels A,
@@ -13,15 +13,15 @@ import type {RuntimeSnapshot} from './runtime/contracts.js';
 import type {InteractionResponse} from './runtime/contracts.js';
 import type {SubmitDelivery} from './runtime/delivery.js';
 import {ProjectHost, type SessionApplication} from './project-host.js';
-import type {ApplicationOptions} from './application.js';
-import {createSessionApplication} from './application.js';
+import {createSessionApplication, type ApplicationOptions} from './application.js';
 import type {SessionQuery} from './runtime/session-query.js';
 import type {QueryPage} from './application-commands.js';
 import type {ShellJobView} from './app/shell-jobs.js';
 import type {SessionLease} from './store/sessions.js';
 import {PLAN_USER, type DerivedPlan, type PlanOp} from './runtime/plan.js';
 import type {PlanApply} from './store/plans.js';
-import {TeamStream, type TeamEvent} from './runtime/team-events.js';
+import {createSessionPool, sessionPersistence, type Live} from './app/session-pool.js';
+import type {TeamEvent} from './runtime/team-events.js';
 
 export type SessionHubErrorCode = 'SESSION_NOT_FOUND' | 'SESSION_CLOSING' | 'SESSION_IN_USE' | 'SESSION_FAILED' | 'HUB_CLOSED';
 export class SessionHubError extends Error {
@@ -108,25 +108,6 @@ export interface SessionHub {
 }
 
 interface CatalogEntry {title: string; created: number; updated: number}
-interface Persistence {saved: boolean; save(): Promise<void>}
-interface Live {
-  readonly id: string;
-  state: SessionListState;
-  app: SessionApplication | undefined;
-  lease: SessionLease | undefined;
-  persistence: Persistence;
-  title: string | undefined;
-  error: string | undefined;
-  created: number;
-  updated: number;
-  opening: Promise<void> | undefined;
-  closing: Promise<void> | undefined;
-  stopData: (() => void) | undefined;
-  stopStatus: (() => void) | undefined;
-  stopPlans: (() => void) | undefined;
-  readonly team: TeamStream;
-}
-
 const EMPTY_SNAPSHOT: RuntimeSnapshot = Object.freeze({revision: 0, pending: [], activities: [], interactions: [], messages: []});
 const SWITCH_COMMANDS = /^\/(new|resume|rewind|clear)(?:\s|$)/;
 const TTY_COMMANDS = /^\/(login|setup)(?:\s|$)/;
@@ -138,9 +119,8 @@ function inUse(error: unknown): boolean {
 export async function createSessionHub(options: ApplicationOptions): Promise<SessionHub> {
   // The hub serves real concurrent sessions: rule buckets are strict, so no session ever reads another's grants.
   const host = await ProjectHost.open(options, createSessionApplication);
-  host.permissions.isolateSessions();
   const {manager, journal, tools, permissions, extensions} = host;
-  const live = new Map<string, Live>(), handles = new Map<string, SessionHandle>();
+  const handles = new Map<string, SessionHandle>();
   const catalog = new Map<string, CatalogEntry>();
   const listeners = new Set<() => void>();
   let issues: readonly string[] = [];
@@ -223,21 +203,6 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
     return handle;
   };
 
-  const persistenceFor = async (id: string, title: () => string | undefined): Promise<Persistence> => {
-    let saving: Promise<void> | undefined;
-    const state: Persistence = {saved: await manager.hasContent(id), async save() {
-      if (state.saved) return;
-      saving ??= (async () => {
-        // A title chosen while the session was blank is not a reason to persist the session, but the first real task keeps it.
-        await manager.touch(id, title());
-        await manager.remember(id);
-        state.saved = true;
-      })();
-      try {await saving;} finally {saving = undefined;}
-    }};
-    return state;
-  };
-
   const rememberInfo = async (entry: Live): Promise<void> => {
     const info = await manager.info(entry.id);
     if (!info) return;
@@ -288,22 +253,19 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
       // The writer confirmed it stopped: only now release the half-built session's registrations and lease.
       try {await tools.releaseSession(entry.id);} catch {}
       try {await extensions.mcp.releaseSession(entry.id);} catch {}
-      permissions.clearSession(entry.id);
+      permissions.releaseSession(entry.id);
       try {await lease?.release();} catch {}
       entry.lease = undefined;
       throw fail(entry, error, inUse(error) ? 'SESSION_IN_USE' : 'SESSION_FAILED');
     }
   };
 
-  const beginOpen = (id: string): Live => {
-    const existing = live.get(id);
-    if (existing) return existing;
-    const now = Date.now();
-    const entry: Live = {id, state: 'opening', persistence: {saved: false, async save() {}}, created: now, updated: now,
-      app: undefined, lease: undefined, title: undefined, error: undefined, opening: undefined, closing: undefined, stopData: undefined, stopStatus: undefined, stopPlans: undefined, team: new TeamStream()};
-    live.set(id, entry);
-    return entry;
-  };
+  const {live, beginOpen, closeLive, shutdown} = createSessionPool(host, publish, async entry => {
+    handles.delete(entry.id);
+    if (!entry.persistence.saved) return;
+    const info = await manager.info(entry.id).catch(() => undefined);
+    if (info) catalog.set(entry.id, {title: info.title, created: info.created, updated: info.updated});
+  });
 
   const start = (entry: Live): Promise<void> => {
     // Concurrent opens of one id share the acquisition and session build; only the first caller starts it.
@@ -312,7 +274,7 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
     entry.error = undefined;
     // The persistence closure is created before the session can start a task; a blank session stays blank until then.
     const opening = (async () => {
-      entry.persistence = await persistenceFor(entry.id, () => entry.title);
+      entry.persistence = await sessionPersistence(host, entry.id, () => entry.title);
       await load(entry);
     })();
     entry.opening = opening;
@@ -334,43 +296,6 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
   function switchCommand(text: string): Promise<boolean> {
     throw new InputRejected('Session switching is managed by the GUI adapter: ' + text);
   }
-
-  const closeLive = (entry: Live): Promise<void> => {
-    if (entry.closing) return entry.closing;
-    entry.state = 'closing';
-    publish();
-    const task = (async () => {
-      const failures: unknown[] = [];
-      let appClosed = entry.app === undefined;
-      if (entry.app) {
-        try {await entry.app.close(); appClosed = true;} catch (error) {failures.push(error);}
-      }
-      if (appClosed) {
-        // The session runtime confirmed it stopped; only then release its scoped registrations and writer lease.
-        try {await tools.releaseSession(entry.id);} catch (error) {failures.push(error);}
-        try {await extensions.mcp.releaseSession(entry.id);} catch (error) {failures.push(error);}
-        permissions.clearSession(entry.id);
-        if (entry.lease) try {await entry.lease.release(); entry.lease = undefined;} catch (error) {failures.push(error);}
-        entry.stopData?.(); entry.stopStatus?.(); entry.stopPlans?.();
-        entry.stopData = undefined; entry.stopStatus = undefined; entry.stopPlans = undefined;
-        live.delete(entry.id);
-        handles.delete(entry.id);
-        if (entry.persistence.saved) {
-          const info = await manager.info(entry.id).catch(() => undefined);
-          if (info) catalog.set(entry.id, {title: info.title, created: info.created, updated: info.updated});
-        }
-      } else {
-        // The writer did not confirm it stopped: keep the lease, registrations and subscriptions for a close retry.
-        entry.state = 'failed';
-        entry.error = failures[0] instanceof Error ? failures[0].message : String(failures[0] ?? 'Session close did not complete');
-      }
-      publish();
-      if (failures.length) throw failures.length === 1 ? failures[0] : new AggregateError(failures, 'Session close did not complete');
-    })();
-    entry.closing = task;
-    task.catch(() => {entry.closing = undefined;}).finally(() => {if (entry.closing === task) entry.closing = undefined;});
-    return task;
-  };
 
   const hub: SessionHub = {
     async create() {
@@ -530,14 +455,7 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
     shutdown() {
       closeAll ??= (async () => {
         closed = true;
-        const failures: unknown[] = [];
-        for (const entry of [...live.values()]) {
-          try {await closeLive(entry);} catch (error) {failures.push(error);}
-        }
-        try {await host.close();} catch (error) {failures.push(error);}
-        catalog.clear();
-        publish();
-        if (failures.length) throw new AggregateError(failures, 'Some sessions or project services did not close');
+        try {await shutdown();} finally {catalog.clear(); publish();}
       })();
       return closeAll;
     },

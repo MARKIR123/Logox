@@ -71,6 +71,9 @@ export class PermissionEngine {
   bindSession(sessionId: string | undefined): void {this.boundSessionId = sessionId;}
   /** Isolates session buckets strictly: a real session never reads the legacy/default bucket. */
   isolateSessions(): void {this.separateSessionScopes = true;}
+  /** A shared mode would re-evaluate pending requests in every open terminal session. */
+  private guardMode: (() => void) | undefined;
+  guardModeChanges(guard: () => void): void {this.guardMode = guard;}
   private sessionKey(sessionId?: string): string {
     // Direct engine/Tools users before session isolation share one bucket; strict scoping starts only with isolateSessions().
     if (!this.separateSessionScopes) return this.boundSessionId ?? '';
@@ -227,12 +230,18 @@ export class PermissionEngine {
   async setMode(mode: PermissionMode): Promise<void> {
     const next = permissionModeSchema.parse(mode);
     const operation = this.queue.then(async () => {
+      this.guardMode?.();
       await this.modeStore?.save({version: 1, mode: next});
       this.mode = next;
       this.changed({scope: 'mode'});
     });
     this.queue = operation.catch(() => {});
     await operation;
+  }
+  /** Forget a stopped writer. A rewind only clears grants and keeps the replacement's directory. */
+  releaseSession(sessionId: string): void {
+    this.scratchpadDirs.delete(sessionId);
+    this.clearSession(sessionId);
   }
   /** Clears only the named session's grants (the default bucket when no session is named). */
   clearSession(sessionId?: string): void {

@@ -517,7 +517,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     anamnesis: anamnesis.api,
     /** The session's background Shell jobs for the footer pill and the jobs page (`app/shell-jobs.ts`). */
     shellJobs,
-    status: sessionStatus.status, isBusy: busy,
+    status: sessionStatus.status, isBusy: busy, isChanging: changing,
     query: (query: SessionQuery, owner = DIRECTOR_ID) => queryPage(buildContext, query, owner),
     systemNotice: notice,
     getInputQueue: (ownerId?: string) => ({queued: ensemble.queuedInputs(ownerId), steering: deliveries.snapshot().filter(item =>
@@ -593,6 +593,10 @@ export async function createSessionApplication(options: SessionApplicationOption
       await submitCommand(raw, source, inputDelivery);
     },
   };
+}
+
+export async function createTerminalApplication(options: ApplicationOptions) {
+  return createManagedApplication(options, createSessionApplication, true);
 }
 
 export async function createApplication(options: ApplicationOptions) {

@@ -70,7 +70,7 @@ import {useNotices} from './status/use-notices.js';
 import {useActivePills, useShellJobs, type ShellJobsSource} from './status/use-active-pills.js';
 import {usePersistentNotices} from './status/use-persistent-notices.js';
 import {runNoticeAction} from './input/notice-actions.js';
-import type {NoticeAction, NoticeBoard} from '../runtime/notices.js';
+import type {NoticeAction, NoticeBoard, PersistentNotice} from '../runtime/notices.js';
 import {createAnswerActions} from './interactions/answer-actions.js';
 import {createMouseHandler, locateActor} from './input/mouse-router.js';
 import {useKeyboard} from './input/keyboard.js';
@@ -87,7 +87,18 @@ import {stageFacts} from './theater/facts.js';
 import {useTheater, type StageHover} from './theater/use-theater.js';
 import type {StageFacts} from './theater/director.js';
 
+/** Keep only reading and editing state when the terminal parks a session. */
+export interface SessionViewState {
+  drafts?: Record<string, Draft>;
+  anchors?: Record<string, Anchor | null>;
+  baselines?: Record<string, number>;
+  folds?: DemoSceneUi['folds'];
+  activeWindow?: string;
+}
 export interface AppProps {
+  savedView?: SessionViewState;
+  backgroundBusy?(): boolean;
+  backgroundWaiting?: number;
   store: RuntimeStore;
   /** The session's plan board: with it, a plan shows as a flowchart sidebar beside the timeline. */
   plans?: PlanBoard;
@@ -140,7 +151,7 @@ const noLoginSnapshot = () => null;
 const noMailboxRevision = () => 0;
 const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
-export function App({store, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
+export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
   const plane = useContext(TerminalPlaneContext);
   setLivePlans(plans); // a Plan card in the timeline reads the plan as it stands now
   const directPlaneStream = Boolean(plane) && stage && !demoScene;
@@ -200,13 +211,13 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const {stdout} = useStdout();
   const {setCursorPosition} = useCursor();
 
-  const [sceneUi, setScene] = useState<DemoSceneUi>(initialDemoSceneState);
+  const [sceneUi, setScene] = useState<DemoSceneUi>(() => savedView?.folds ? {...initialDemoSceneState, folds: savedView.folds} : initialDemoSceneState);
   const scene = useMemo(() => scenario ? projectPortfolioScene(sceneUi, snapshot, sessionId, scenario) : {...initialDemoSceneState, ...sceneUi}, [sceneUi, snapshot, sessionId, scenario]);
   const [customDraft, setCustomDraft] = useState<Draft>(emptyDraft);
   const [editingCustom, setEditingCustom] = useState(false);
   const [cardCursor, setCardCursor] = useState(4); // defaults to main-techne
 
-  const [activeWindow, setActiveWindow] = useState(DIRECTOR_ID);
+  const [activeWindow, setActiveWindow] = useState(savedView?.activeWindow ?? DIRECTOR_ID);
   const [expandHovered, setExpandHovered] = useState(false);
   const [pendingHover, setPendingHover] = useState<{id: string; control: PendingControl} | null>(null);
   /** The open rows of the pending list (their full text unfolds under them) and the row just opened (the list scrolls to it once). */
@@ -217,20 +228,23 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const [pendingScroll, setPendingScroll] = useState(0);
   const mailboxRevision = useSyncExternalStore(mailbox?.subscribe ?? noLoginSubscription, mailbox?.revision ?? noMailboxRevision);
   const [composerMode, setComposerMode] = useState<{sessionId: string; ownerId: string; scrollOffset: number | null} | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => savedView?.drafts ?? ({
     logox: demoScene ? insert(emptyDraft, INITIAL_DEMO_DRAFT) : emptyDraft,
     aletheia: emptyDraft,
     techne: emptyDraft,
     kalon: emptyDraft,
   }));
   const topAnchor: Anchor | null = demoScene ? {messageId: '__top__', line: 0} : null;
-  const baselines = useRef<Record<string, number>>({});
-  const anchors = useRef<Record<string, Anchor | null>>({
+  const baselines = useRef<Record<string, number>>(savedView?.baselines ?? {});
+  const anchors = useRef<Record<string, Anchor | null>>(savedView?.anchors ?? {
     logox: topAnchor,
     aletheia: topAnchor,
     techne: topAnchor,
     kalon: topAnchor,
   });
+  useInsertionEffect(() => {
+    if (savedView) Object.assign(savedView, {drafts, anchors: anchors.current, baselines: baselines.current, folds: sceneUi.folds, activeWindow});
+  }, [savedView, drafts, sceneUi.folds, activeWindow]);
   const [hoveredFoldId, setHoveredFoldId] = useState<string | null>(null);
   const hoveredFoldIdRef = useRef<string | null>(null);
   const scrollerVisibleMapRef = useRef(new Map<string, boolean>());
@@ -481,7 +495,11 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
   const footerStatusParts = footerLayout.parts;
   const footerStatusText = footerStatus && !noticeInline ? footerStatusParts.map(part => part.text).join('') : clipLine(statusLeft, footerStatusWidth);
   const queuedHere = pendingAll.length;
-  const persistentList = usePersistentNotices({board: demoScene ? undefined : noticeBoard, snapshot, sessionId, roles});
+  const localNotices = usePersistentNotices({board: demoScene ? undefined : noticeBoard, snapshot, sessionId, roles});
+  const persistentList = useMemo<readonly PersistentNotice[]>(() => backgroundWaiting ? [{
+    id: 'background-sessions', kind: 'pending', at: 0, tone: 'warning',
+    parts: [{text: backgroundWaiting + (backgroundWaiting === 1 ? ' session needs input' : ' sessions need input') + ' · Ctrl+R', action: {kind: 'command', name: 'resume'}}],
+  }, ...localNotices] : localNotices, [backgroundWaiting, localNotices]);
 
   const activityRef = useRef<DOMElement>(null);
   const activityContentHeight = useContentHeight(activityRef);
@@ -710,6 +728,11 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     store, roles, scenario, scene, request, response, setResponses, setScene, setFocus, setEditingCustom, setDetailOffset, setNotice});
   const close = () => {
     if (closingRef.current) return;
+    if (backgroundBusy?.() && exitDeadline.current <= Date.now()) {
+      exitDeadline.current = Date.now() + 2500;
+      flash('Other sessions are running and will stop. Press Ctrl+D again to exit', 2500, 'warning');
+      return;
+    }
     closingRef.current = true;
     setClosing(true);
     void onClose().then(() => exit(), error => exit(error));
@@ -721,6 +744,11 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
     if (copied) {stdout?.write(osc52Clipboard(copied)); exitDeadline.current = 0; flash('Copied selection to clipboard', 3500, 'success'); return;}
     const now = Date.now();
     if (exitDeadline.current > now) {close(); return;}
+    if (backgroundBusy?.()) {
+      exitDeadline.current = now + 2500;
+      flash('Other sessions are running and will stop. Press Ctrl+C again to exit', 2500, 'warning');
+      return;
+    }
     exitDeadline.current = now + (runningJobsRef.current ? 2500 : 1500); flash((runningJobsRef.current ? runningJobsRef.current + (runningJobsRef.current === 1 ? ' background job is' : ' background jobs are') + ' running and will be stopped. ' : '') + 'Press Ctrl+C again to exit', runningJobsRef.current ? 2500 : 1500, 'warning');
   };
   const interruptRef = useRef(interrupt); interruptRef.current = interrupt;
@@ -748,7 +776,12 @@ export function App({store, plans, authentication, surfaces, notices: noticeBoar
 
   const submitWithTheater: AppProps['onSubmit'] = (text, source, delivery) => {
     theater.reactToCommand(source ?? currentView, text);
-    return onSubmit(text, source, delivery);
+    if (!savedView) return onSubmit(text, source, delivery);
+    const owner = source ?? currentView, sent = drafts[owner];
+    return onSubmit(text, source, delivery).then(() => {
+      // A successful switch can unmount the composer before React clears its input.
+      if (sent?.text === text && savedView.drafts?.[owner] === sent) savedView.drafts = {...savedView.drafts, [owner]: emptyDraft};
+    });
   };
   const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit: submitWithTheater, onDraft,
     onSendPending, onDiscardPending, setComposerMode, setNotice, flash, draftRevisions, historyFor, setDrafts, resetAnchor, setDraft, setCompletion, completion,

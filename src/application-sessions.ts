@@ -1,3 +1,4 @@
+import {createSessionPool, sessionPersistence} from './app/session-pool.js';
 import {sessionQuery} from './runtime/session-query.js';
 import {DIRECTOR_ID} from './runtime/director-id.js';
 import {InputRejected} from './runtime/input-rejected.js';
@@ -8,16 +9,19 @@ import {ProjectHost, type SessionApplication} from './project-host.js';
 import type {createSessionApplication, ApplicationOptions, SubmitDelivery} from './application.js';
 
 /** Project services stay stable; the session runtime is replaced as a whole once the candidate loads successfully. */
-export async function createManagedApplication(options: ApplicationOptions, createSession: typeof createSessionApplication) {
-  // Every project service is constructed once, exactly as the multi-session hub does; this adapter only swaps the session runtime.
+export async function createManagedApplication(options: ApplicationOptions, createSession: typeof createSessionApplication, terminal = false) {
+  // Single-session callers replace the runtime. The terminal only changes focus.
   const host = await ProjectHost.open(options, createSession);
-  const {manager, registry, journal, actors, permissions, usage, extensions, tools} = host;
+  const {manager, journal, actors, permissions, usage, extensions, tools} = host;
   const recent = options.sessionId === undefined ? await manager.recent() : undefined;
   let sessionId = options.sessionId?.trim() ?? recent ?? (options.resume ? undefined : randomUUID());
   if (!sessionId) throw new Error('No session to resume');
   // The engine may be driven without ids by legacy callers: resolve them against the session this adapter currently shows.
-  permissions.bindSession(sessionId);
-  extensions.mcp.bindSession(sessionId);
+  const pool = terminal ? createSessionPool(host) : undefined;
+  function bind(id: string) {
+    if (!pool) {permissions.bindSession(id); extensions.mcp.bindSession(id);}
+  }
+  bind(sessionId);
   const owners = (id: string) => host.owners(id);
   let current: SessionApplication;
   const earlyNotices: string[] = [...host.notices];
@@ -30,34 +34,81 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   const listeners = new Set<() => void>();
   const publish = () => {snapshot = Object.freeze({revision: snapshot.revision + 1, sessionId: current.sessionId}); for (const listener of listeners) listener();};
   const notice = (text: string) => current.systemNotice(text);
-  const requireIdle = () => {
+  const assertCurrent = (source: SessionApplication) => {
+    if (closed || source !== current) throw new InputRejected('The session view changed. Choose the session again.');
+  };
+  const starting = new Map<SessionApplication, number>();
+  const hasWork = (app: SessionApplication) => starting.has(app) || app.isBusy() || app.shellJobs.running() > 0 || app.shellJobs.undelivered() > 0 ||
+    app.store.getSnapshot().pending.length > 0 || app.store.getSnapshot().interactions.some(item => item.status === 'pending');
+  function backgroundBusy() {
+    if (pool) for (const app of pool.sessions()) if (app !== current && hasWork(app)) return true;
+    return false;
+  }
+  if (pool) permissions.guardModeChanges(() => {
+    if (backgroundBusy()) throw new InputRejected('Permission mode affects all sessions. Wait for background work to finish.');
+  });
+  const requireWorkspaceIdle = () => {
+    if (pool && (backgroundBusy() || hasWork(current))) throw new InputRejected('Wait for tasks and jobs in all sessions before restoring files.');
+  };
+  const requireIdle = (switching = false) => {
     if (closed) throw new Error('Application is closed');
-    if (transition || current.isBusy()) throw new InputRejected('Tasks are running. Cancel or wait for completion before switching sessions or rewinding.');
+    if (transition || (switching && pool ? current.isChanging() : current.isBusy())) throw new InputRejected('Tasks are running. Cancel or wait for completion before switching sessions or rewinding.');
     if (current.authentication.getSnapshot()) throw new InputRejected('Complete or cancel the login first');
   };
   const persistence = new WeakMap<SessionApplication, {saved: boolean; save(): Promise<void>}>();
   const create = async (id: string) => {
-    let saving: Promise<void> | undefined;
-    const state = {saved: await manager.hasContent(id), async save() {
-      if (state.saved) return;
-      saving ??= (async () => {
-        await manager.touch(id);
-        await manager.remember(id);
-        state.saved = true;
-      })();
-      try {await saving;} finally {saving = undefined;}
-    }};
-    const application = await host.createSession({sessionId: id, sessionCommand, beforeTask: () => state.save(), isPersistent: () => state.saved});
+    const state = await sessionPersistence(host, id);
+    const application: SessionApplication = await host.createSession({sessionId: id, sessionCommand: text => {
+      assertCurrent(application);
+      return sessionCommand(text);
+    }, beforeTask: () => state.save(), isPersistent: () => state.saved});
     persistence.set(application, state);
     return application;
   };
+  const waiting = new Set<string>(), attentionListeners = new Set<() => void>();
+  function attach(app: SessionApplication, writer: SessionLease) {
+    if (!pool) return;
+    const entry = pool.attach(app, writer, persistence.get(app)!);
+    entry.stopData?.();
+    const update = () => {
+      const pending = app.store.getSnapshot().interactions.some(item => item.status === 'pending');
+      if (pending === waiting.has(app.sessionId)) return;
+      if (pending) waiting.add(app.sessionId); else waiting.delete(app.sessionId);
+      if (app !== current) for (const notify of attentionListeners) notify();
+    };
+    update();
+    entry.stopData = app.store.subscribeTo(['interactions'], update);
+  }
+  function select(next: SessionApplication, nextLease: SessionLease) {
+    attach(next, nextLease);
+    current = next; lease = nextLease;
+    bind(next.sessionId);
+    current.activate(); publish();
+  }
+  async function discardCandidate(id: string, candidate: SessionApplication | undefined, writer: SessionLease | undefined) {
+    if (pool && writer) {
+      const entry = pool.beginOpen(id);
+      entry.app = candidate;
+      entry.lease = writer;
+      await pool.closeLive(entry);
+    } else {
+      await candidate?.close();
+      await writer?.release();
+    }
+  }
   const change = (id: string, fresh = false): Promise<void> => {
-    requireIdle();
+    requireIdle(true);
     const operation = (async () => {
-      if (!fresh && !await manager.info(id)) {
-        const entries = (await Promise.all((await owners(id)).map(owner => journal.load(id, owner)))).flat();
-        if (!entries.length && !(await journal.activeTasks(id)).length) throw new Error('No session for this project: ' + id);
+      const open = pool?.get(id);
+      if (open && pool) {
+        if (open === current) return;
+        if (pool.live.get(id)?.state !== 'open') throw new InputRejected('Close the failed session before reopening it.');
+        if (open.isPersistent()) await manager.remember(id);
+        current = open; lease = pool.lease(id);
+        publish();
+        return;
       }
+      if (!fresh && !await host.hasHistory(id)) throw new Error('No session for this project: ' + id);
       const same = id === current.sessionId;
       let nextLease: SessionLease | undefined, next: typeof current | undefined;
       try {
@@ -66,17 +117,15 @@ export async function createManagedApplication(options: ApplicationOptions, crea
         next = await create(id);
         if (persistence.get(next)!.saved) {await manager.touch(id); await manager.remember(id);}
       } catch (error) {
-        await next?.close();
-        if (nextLease && !same) await nextLease.release();
+        await discardCandidate(id, next, same ? undefined : nextLease);
         throw error;
       }
-      const previousId = current.sessionId;
-      await current.close();
-      if (!same) await lease.release();
-      permissions.clearSession(previousId);
-      permissions.bindSession(id); extensions.mcp.bindSession(id);
-      current = next; lease = nextLease;
-      current.activate(); publish();
+      if (!pool) {
+        await current.close();
+        if (!same) await lease.release();
+        permissions.clearSession(current.sessionId);
+      }
+      select(next, nextLease);
       if (await journal.pending(id)) notice('This session has an unfinished rewind. Use /rewind to retry the same target; no new model tasks start until it completes.');
     })();
     transition = operation;
@@ -100,7 +149,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     return [...records.values()].sort((a, b) => a.time - b.time).map(round => ({...round, memory: memories.get(round.id)}));
   };
   const rewind = (target: string): Promise<void> => {
-    requireIdle();
+    requireIdle(); requireWorkspaceIdle();
     const operation = (async () => {
       const id = current.sessionId, pending = await journal.pending(id), rounds = await turns();
       if (pending && pending.target !== target) throw new Error('Retry the unfinished rewind target first: ' + pending.target);
@@ -115,14 +164,15 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       const next = await create(id);
       try {await journal.savePending(id, null);} catch (error) {await next.close(); throw error;}
       const previousId = current.sessionId;
-      await current.close(); permissions.clearSession(previousId); current = next; permissions.bindSession(id); extensions.mcp.bindSession(id); current.activate(); publish();
+      await current.close(); permissions.clearSession(previousId); select(next, lease);
       notice('Rewound the selected round and everything after it, including file changes.\n' + (result.restored.join('\n') || 'No file tool changes in this range') + '\nShell/MCP side effects are not restored by a file rewind.');
     })();
     transition = operation;
     return operation.finally(() => {transition = undefined;});
   };
   const recover = (sourceId: string): Promise<void> => {
-    requireIdle();
+    requireIdle(true);
+    if (pool?.get(sourceId)) throw new InputRejected('Close the session before recovering it.');
     const operation = (async () => {
       const sourceLease = sourceId === current.sessionId ? undefined : await manager.acquire(sourceId);
       const id = randomUUID();
@@ -148,19 +198,21 @@ export async function createManagedApplication(options: ApplicationOptions, crea
         await persistence.get(next)!.save();
         await manager.touch(id, 'Recovered branch: ' + sourceId);
         await manager.remember(id);
-      } catch (error) {await next?.close(); await nextLease?.release(); throw error;}
+      } catch (error) {await discardCandidate(id, next, nextLease); throw error;}
       finally {await sourceLease?.release();}
-      const previousId = current.sessionId;
-      await current.close(); await lease.release();
-      permissions.clearSession(previousId);
-      current = next; lease = nextLease; permissions.bindSession(id); extensions.mcp.bindSession(id); current.activate(); publish();
+      if (!pool) {
+        await current.close(); await lease.release();
+        permissions.clearSession(current.sessionId);
+      }
+      select(next, nextLease);
       notice('Recovered the intact valid prefix as a new session. The source ledger is preserved; damaged lines and everything after them are not in the new branch, and tasks will not resume automatically.');
     })();
     transition = operation;
     return operation.finally(() => {transition = undefined;});
   };
   async function resume(id: string): Promise<void> {
-    requireIdle();
+    requireIdle(true);
+    if (pool?.get(id)) return change(id);
     const source = current;
     const surface = source.surfaces.getSnapshot();
     await manager.info(id);
@@ -168,9 +220,9 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     if (current !== source || source.surfaces.getSnapshot() !== surface) throw new InputRejected('The session view changed. Choose the session again.');
     const issue = reports.find(report => report.issue)?.issue;
     if (!issue) return change(id);
-    requireIdle();
+    requireIdle(true);
     await source.surfaces.replacePicker({title: 'Ledger Diagnosis', description: id + ' · ' + issue + '. The source ledger is preserved; cancelling does not switch.', current: ''},
-      async () => ({items: [{id, label: 'Recover the intact valid prefix as a new session'}]}), async selected => {await recover(selected); return {};});
+      async () => ({items: [{id, label: 'Recover the intact valid prefix as a new session'}]}), async selected => {assertCurrent(source); await recover(selected); return {};});
   }
   async function openResume(): Promise<void> {
     const source = current;
@@ -181,44 +233,79 @@ export async function createManagedApplication(options: ApplicationOptions, crea
         const date = new Intl.DateTimeFormat('en-US', {month: 'short', day: 'numeric', year: 'numeric'});
         const time = new Intl.DateTimeFormat('en-GB', {hour: '2-digit', minute: '2-digit'});
         const today = date.format(Date.now());
-        const items = sessions.map(info => {
+        const titles = new Map(sessions.map(info => [info.id, info.title]));
+        const opened = pool ? [...pool.sessions()].map(app => {
+          const state = app.store.getSnapshot();
+          const pending = state.interactions.find(item => item.status === 'pending');
+          const busy = hasWork(app);
+          const status = pending ? pending.kind === 'permission' ? 'Needs approval' : 'Needs input' : busy ? 'Running' : 'Open';
+          const active = app === source;
+          return {id: JSON.stringify([app.sessionId, false]), editable: !active && !busy,
+            label: titles.get(app.sessionId) ?? (app.isPersistent() ? 'New session' : 'Temporary session') + ' · ' + app.sessionId.slice(0, 8),
+            detail: app.sessionId, description: (active ? 'Current · ' : '') + status};
+        }) : [];
+        const items = sessions.filter(info => !pool?.get(info.id)).map(info => {
           const day = date.format(info.updated);
           return {id: JSON.stringify([info.id, false]), deletable: info.id !== source.sessionId,
             label: info.title, detail: info.id, description: day === today ? time.format(info.updated) : day};
         });
-        return {items: [...items, {id: JSON.stringify([randomUUID(), 'new']), label: 'New temporary session', description: 'Saved only after the first real task'}], warning: issues.join('\n')};
+        return {items: [...opened, ...items, {id: JSON.stringify([randomUUID(), 'new']), label: 'New temporary session', description: 'Saved only after the first real task'}], warning: issues.join('\n')};
       }, async value => {
         const [id, mode] = z.tuple([z.string(), z.union([z.literal(false), z.literal('new')])]).parse(JSON.parse(value));
+        assertCurrent(source);
         if (mode === 'new') await change(id, true); else await resume(id);
         return {};
-      }, {deleteLabel: 'Delete session', onDelete: async value => {
-      requireIdle();
-      const [id] = z.tuple([z.string(), z.boolean()]).parse(JSON.parse(value));
-      if (id === current.sessionId) throw new Error('The current session cannot be deleted. Use /new first.');
-      const info = await manager.info(id), title = info?.title ?? id;
-      await current.surfaces.replacePicker({title: 'Delete Session', description: title + ' · ' + id + '; the record moves to the local recycle folder and project files are untouched', current: 'cancel'},
-        async () => ({items: [{id: 'cancel', label: 'Cancel'}, {id: 'delete', label: 'Move to recycle folder'}]}), async choice => {
-          if (choice === 'delete') {
-            requireIdle();
-            if (id === current.sessionId) throw new Error('The current session cannot be deleted. Use /new first.');
-            const operation = (async () => {
-              await usage.flush();
-              const result = await manager.remove(id, actors.list().map(actor => actor.id));
-              notice('Session moved to the recycle folder: ' + result.archive + (result.remaining.length ? '\nUncleaned records remain in the active directory: ' + result.remaining.join(', ') : ''));
-            })();
-            transition = operation;
-            try {await operation;} finally {transition = undefined;}
-          }
-          await openResume(); return {};
-        });
-    }});
+      }, {editLabel: 'Close session', onEdit: async value => {
+        assertCurrent(source);
+        const [id] = z.tuple([z.string(), z.literal(false)]).parse(JSON.parse(value));
+        const target = pool?.live.get(id);
+        if (!pool || !target || !target.app || target.app === source) throw new InputRejected('Select a background session.');
+        await source.surfaces.replacePicker({title: 'Close Session', description: 'Discard unsent drafts and release this session. Saved history stays on disk.', current: 'cancel'},
+          async () => ({items: [{id: 'cancel', label: 'Cancel'}, {id: 'close', label: 'Close session'}]}), async choice => {
+            assertCurrent(source);
+            if (choice === 'close') {
+              requireIdle(true);
+              if (!target.app || target !== pool.live.get(id) || hasWork(target.app)) throw new InputRejected('Wait for this session to finish before closing it.');
+              transition = pool.closeLive(target);
+              try {await transition;} finally {transition = undefined;}
+            }
+            await openResume(); return {};
+          });
+      }, deleteLabel: 'Delete session', onDelete: async value => {
+        assertCurrent(source);
+        requireIdle(true);
+        const [id] = z.tuple([z.string(), z.boolean()]).parse(JSON.parse(value));
+        if (pool?.get(id)) throw new InputRejected('Close the session before deleting it.');
+        if (id === current.sessionId) throw new Error('The current session cannot be deleted. Use /new first.');
+        const info = await manager.info(id), title = info?.title ?? id;
+        assertCurrent(source);
+        await source.surfaces.replacePicker({title: 'Delete Session', description: title + ' · ' + id + '; the record moves to the local recycle folder and project files are untouched', current: 'cancel'},
+          async () => ({items: [{id: 'cancel', label: 'Cancel'}, {id: 'delete', label: 'Move to recycle folder'}]}), async choice => {
+            assertCurrent(source);
+            if (choice === 'delete') {
+              requireIdle(true);
+              if (pool?.get(id)) throw new InputRejected('Close the session before deleting it.');
+              if (id === current.sessionId) throw new Error('The current session cannot be deleted. Use /new first.');
+              const operation = (async () => {
+                await usage.flush();
+                const result = await manager.remove(id, actors.list().map(actor => actor.id));
+                notice('Session moved to the recycle folder: ' + result.archive + (result.remaining.length ? '\nUncleaned records remain in the active directory: ' + result.remaining.join(', ') : ''));
+              })();
+              transition = operation;
+              try {await operation;} finally {transition = undefined;}
+            }
+            await openResume(); return {};
+          });
+      }});
   }
   async function sessionCommand(text: string): Promise<boolean> {
     if (text === '/new') {await change(randomUUID(), true); return true;}
     if (text === '/clear') {
+      const source = current;
       requireIdle();
       if (await journal.pending(current.sessionId)) throw new Error('Finish the unfinished rewind first');
       requireIdle();
+      assertCurrent(source);
       current.store.clearTimeline(current.sessionId); publish();
       current.systemNotice('Conversation view cleared. Model context, history and files are unchanged.', 'command_result', DIRECTOR_ID, undefined, {presentation: 'status'});
       return true;
@@ -230,13 +317,14 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       return true;
     }
     if (text === '/rewind') {
-      requireIdle();
+      requireIdle(); requireWorkspaceIdle();
+      const source = current;
       await current.surfaces.openPicker({title: 'Rewind to Before Round', description: 'Undo the selected round and later conversation and file tool changes; Shell/MCP side effects are not restored', current: '', emptyText: 'No conversation rounds to rewind yet. Send a message first; rounds appear here once a task has run.'},
         async () => {
           const rounds = await turns(), pending = await journal.pending(current.sessionId);
           return {items: pending ? [{id: pending.target, label: 'Retry unfinished rewind', description: pending.target}] : rounds.map((round, index) => ({id: round.id, label: (index + 1) + '. ' + (round.memory?.title ?? round.text.replace(/\s+/g, ' ').slice(0, 100)),
             description: round.owner + (round.memory ? ' · ' + (round.memory.summary || round.text).replace(/\s+/g, ' ').slice(0, 160) : '')})).reverse()};
-        }, async id => {await rewind(id); return {};});
+        }, async id => {assertCurrent(source); await rewind(id); return {};});
       return true;
     }
     throw new Error('Usage: /new, /resume [session ID], /clear or /rewind');
@@ -256,7 +344,8 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       sessionId = randomUUID(); lease = await manager.acquire(sessionId); initial = await create(sessionId);
     }
     current = initial;
-    permissions.bindSession(sessionId);
+    attach(current, lease);
+    bind(sessionId);
     snapshot = Object.freeze({revision: 0, sessionId});
     if (persistence.get(current)!.saved) {await manager.touch(sessionId); await manager.remember(sessionId);}
     current.activate();
@@ -266,6 +355,9 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   } catch (error) {try {await initial?.close();} finally {try {await lease!?.release();} finally {await host.close();}} throw error;}
   let closeTask: Promise<void> | undefined;
   return {
+    terminal, backgroundBusy, activeSession: () => current,
+    getBackgroundWaiting: () => waiting.size - Number(waiting.has(current.sessionId)),
+    subscribeAttention(listener: () => void) {attentionListeners.add(listener); return () => {attentionListeners.delete(listener);};},
     get sessionId() {return current.sessionId;}, get store() {return current.store;}, get ensemble() {return current.ensemble;},
     get automaJournalPath() {return current.automaJournalPath;},
     get journal() {return current.journal;}, get tools() {return tools;}, get plans() {return current.plans;}, get authentication() {return current.authentication;},
@@ -305,19 +397,31 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     async submit(raw: string, source = DIRECTOR_ID, delivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {
       // Serialize only the entry checks and call start; long tasks stay protected by each module's busy state.
       // The async pending read must not let a later /new overtake the previous setting save.
-      const previous = entry;
+      const active = current, previous = entry;
       let release!: () => void;
       entry = new Promise<void>(resolve => {release = resolve;});
       await previous;
-      const text = raw.trim(), active = current;
+      const text = raw.trim();
       let operation: Promise<void>;
       try {
         if (closed) return;
+        assertCurrent(active);
         if (transition) throw new InputRejected('The session is switching or rewinding. Wait for it to finish.');
         if (text.startsWith('/permissions ') && await journal.pending(active.sessionId)) throw new InputRejected('Session rewind is unfinished. Use /rewind to retry first.');
         if (text && !sessionQuery(text) && !/^\/(new|resume|rewind|permissions|skills)(?:\s|$)/.test(text) && await journal.pending(active.sessionId)) throw new InputRejected('Session rewind is unfinished. Use /rewind to retry first.');
         if (transition || active !== current || closed) throw new InputRejected('The session is switching or closing. Wait for it to finish.');
-        operation = active.submit(raw, source, delivery);
+        if (pool && text === '/undo') {
+          requireWorkspaceIdle();
+          transition = active.submit(raw, source, delivery);
+          operation = transition.finally(() => {transition = undefined;});
+        } else if (pool && text && !text.startsWith('/')) {
+          // Protect the interval before persistence and task registration have completed.
+          starting.set(active, (starting.get(active) ?? 0) + 1);
+          operation = active.submit(raw, source, delivery).finally(() => {
+            const remaining = starting.get(active)! - 1;
+            if (remaining) starting.set(active, remaining); else starting.delete(active);
+          });
+        } else operation = active.submit(raw, source, delivery);
       } catch (error) {await active.recordError(error, source); throw error;}
       finally {release();}
       try {
@@ -333,6 +437,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       closeTask ??= (async () => {
         closed = true;
         await transition?.catch(() => {});
+        if (pool) return pool.shutdown();
         try {await current.close();}
         finally {
           const id = current.sessionId;

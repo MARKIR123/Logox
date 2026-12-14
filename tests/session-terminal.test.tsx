@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp, realpath, rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {PassThrough} from 'node:stream';
+import {act} from 'react';
+import {createTerminalApplication} from '../src/application.js';
+import {loadConfig} from '../src/config/config.js';
+import {ApplicationStage} from '../src/tui/application.js';
+import {renderTerminal} from '../src/tui/terminal/terminal.js';
+import {TerminalScreen} from './terminal-screen.js';
+import {finalizingProvider} from './runtime-fixture.js';
+import {waitFor} from './wait-for.js';
+
+Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
+type Application = Awaited<ReturnType<typeof createTerminalApplication>>;
+async function fixture() {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-terminal-')));
+  const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => {resolve = done;});
+  const gate = {promise, resolve};
+  let calls = 0;
+  const provider = finalizingProvider({async respond() {
+    if (++calls === 1) await gate.promise;
+    return {stop: 'complete', message: {role: 'assistant', text: 'Done'}};
+  }});
+  const app = await createTerminalApplication({cwd, config, provider, sessionId: 'first', resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json')});
+  return {app, gate, calls: () => calls, async cleanup() {gate.resolve(); await app.close(); await rm(cwd, {recursive: true, force: true});}};
+}
+function picker(app: Application) {
+  const state = app.surfaces.getSnapshot();
+  assert.ok(state?.kind === 'picker');
+  return state;
+}
+function item(app: Application, id: string) {
+  const found = picker(app).items.find(entry => JSON.parse(entry.id)[0] === id);
+  assert.ok(found);
+  return found;
+}
+
+test('terminal keeps a live writer in the background, isolates grants and blocks shared changes', async t => {
+  const f = await fixture(), {app} = f;
+  try {
+    const a = app.activeSession();
+    const inspect = t.mock.method(app.journal, 'inspect');
+    const rule = await app.permissions.add({scope: 'session', decision: 'allow', tool: 'Read', pattern: 'notes.txt'}, a.sessionId);
+    await app.submit('Wait in the first session');
+    await waitFor(f.calls, calls => calls === 1);
+    await app.submit('/new');
+    const b = app.activeSession();
+    assert.notEqual(b, a);
+    assert.equal(app.isSessionPersistent(), false);
+    assert.equal(app.backgroundBusy(), true);
+    assert.equal(app.permissions.snapshot(b.sessionId).some(r => r.id === rule.id), false);
+    await assert.rejects(app.sessions.acquire(a.sessionId), /in use/);
+    await assert.rejects(app.submit('/undo'), /all sessions/);
+    await assert.rejects(app.submit('/rewind'), /all sessions/);
+    await assert.rejects(app.permissions.setMode('creative'), /affects all sessions/);
+    await assert.rejects(app.submit('/resume missing-id'), /No session/);
+    assert.equal(app.activeSession(), b);
+    const ticket = a.store.interactions.open({kind: 'permission', sessionId: 'first', activityId: 'a', ownerId: 'logox', title: 'Check', tool: 'Write', arguments: {path: 'a.ts'}, reason: 'Review'});
+    a.store.flush();
+    assert.equal(app.getBackgroundWaiting(), 1);
+    await app.submit('/resume');
+    assert.equal(item(app, 'first').description, 'Needs approval');
+    a.store.interactions.cancel(ticket.requestId, 'Done');
+    a.store.flush();
+    assert.equal(app.getBackgroundWaiting(), 0);
+    await app.submit('/resume');
+    const running = item(app, 'first');
+    assert.equal(running.description, 'Running');
+    assert.ok(!running.deletable && !running.editable);
+    const before = inspect.mock.callCount();
+    await app.surfaces.choose(picker(app).id, running.id);
+    assert.equal(inspect.mock.callCount(), before);
+    assert.equal(app.activeSession(), a);
+    assert.ok(app.permissions.snapshot('first').some(r => r.id === rule.id));
+    await app.submit('/resume');
+    assert.match(item(app, b.sessionId).label, /Temporary/);
+    await app.submit('/resume ' + b.sessionId);
+    assert.equal(app.activeSession(), b);
+    await assert.rejects(a.submit('/new'), /view changed/);
+    assert.equal(app.activeSession(), b);
+    await app.submit('Work while the first is blocked');
+    await waitFor(f.calls, calls => calls === 2);
+    await waitFor(b.isBusy, busy => !busy);
+    assert.equal(a.isBusy(), true);
+    f.gate.resolve();
+    await waitFor(a.isBusy, busy => !busy);
+    assert.equal(a.store.getSnapshot().activities[0]?.status, 'completed');
+    assert.equal(b.store.getSnapshot().activities[0]?.status, 'completed');
+    await app.submit('/resume');
+    await app.surfaces.editItem(picker(app).id, item(app, 'first').id);
+    assert.equal(picker(app).title, 'Close Session');
+    await app.surfaces.choose(picker(app).id, 'close');
+    assert.ok(item(app, 'first').deletable);
+    assert.ok(!app.permissions.snapshot('first').some(r => r.id === rule.id));
+    await app.submit('/resume first');
+    assert.notEqual(app.activeSession(), a);
+    assert.equal(f.calls(), 2);
+    await app.close();
+    for (const id of ['first', b.sessionId]) await (await app.sessions.acquire(id)).release();
+  } finally {await f.cleanup();}
+});
+
+class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
+test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the right composer', async () => {
+  const f = await fixture(), {app} = f;
+  const input = new Input(), output = new TerminalScreen(); output.columns = 112; output.rows = 25;
+  let instance: ReturnType<typeof renderTerminal> | undefined;
+  try {
+    await act(async () => {instance = renderTerminal(<ApplicationStage application={app}/>, {stdout: output, stdin: input, stderr: output,
+      interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false, maxFps: 60});});
+    const press = async (text: string) => {await act(async () => {input.write(text);}); await instance!.waitUntilRenderFlush();};
+    const visible = (text: string) => output.lines.some(line => line.includes(text));
+    await press('first draft');
+    await press('\x12');
+    await act(async () => {await waitFor(() => app.surfaces.getSnapshot(), surface => surface?.kind === 'picker' && surface.status === 'ready');});
+    const blank = picker(app).items.find(entry => JSON.parse(entry.id)[1] === 'new')!;
+    await act(async () => {await app.surfaces.choose(picker(app).id, blank.id);});
+    const second = app.sessionId;
+    assert.notEqual(second, 'first');
+    await press('second draft');
+    assert.ok(visible('second draft') && !visible('first draft'));
+    await act(async () => {await app.submit('/resume first');});
+    await instance!.waitUntilRenderFlush();
+    assert.ok(visible('first draft') && !visible('second draft'));
+    await act(async () => {await app.submit('/resume ' + second);});
+    await instance!.waitUntilRenderFlush();
+    assert.ok(visible('second draft') && !visible('first draft'));
+  } finally {
+    if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
+    input.destroy(); output.destroy(); await f.cleanup();
+  }
+});
