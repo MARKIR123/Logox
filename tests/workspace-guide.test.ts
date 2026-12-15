@@ -43,19 +43,25 @@ test('an empty project can load the installed workspace guide and run both examp
   const guide = await run('How do I extend Logox?');
   const system = requests[0]!.system;
   assert.equal(system.match(/^- extend-logox: .+$/gm)?.length, 1);
-  assert.doesNotMatch(system, /api\.registerCommand|count-files\.js/);
+  assert.doesNotMatch(system, /api\.registerCommand|count-source-files/);
   assert.equal(existsSync(join(home, '.logox', 'skills', 'public', 'extend-logox.reference.md')), false);
   const blocks = [...guide.matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map(m => m[1]!);
   assert.equal(blocks.length, 3, guide);
   const programs = join(cwd, '.logox', 'programs');
   await mkdir(programs, {recursive: true});
-  await writeFile(join(programs, 'count-files.js'), blocks[0]!);
+  await writeFile(join(programs, 'count-source-files.js'), blocks[0]!);
+  assert.equal(blocks[1]!.trim(), 'return use("count-source-files");');
   await mkdir(join(cwd, 'src'));
-  for (const count of [0, 1]) {
-    if (count) await writeFile(join(cwd, 'src', 'index.ts'), 'export {};');
-    code = blocks[1]!;
-    assert.match(await run('Count the files.'), new RegExp('"count":' + count + ',"limited":false'));
-  }
+  code = blocks[1]!;
+  assert.match(await run('Count the files.'), /"count":0,"limited":false/);
+  await writeFile(join(cwd, 'src', 'index.ts'), 'export {};');
+  await writeFile(join(cwd, 'src', 'notes.md'), 'Notes');
+  code = blocks[1]!;
+  assert.match(await run('Count the files again.'), /"count":1,"limited":false/);
+  const override = guide.match(/`(return use\("count-source-files", [^`]+;)`/);
+  assert.ok(override, 'the guide includes a narrower call');
+  code = override[1]!;
+  assert.match(await run('Count only UI files.'), /"count":0,"limited":false/);
   const installed = join(home, '.logox', 'terminal-extensions');
   await mkdir(installed, {recursive: true});
   await writeFile(join(installed, 'session-id.mjs'), blocks[2]!);
@@ -68,5 +74,5 @@ test('an empty project can load the installed workspace guide and run both examp
     await app.submit('/session-id');
     assert.equal(notice.mock.calls.at(-1)?.arguments[0], session.sessionId);
   }
-  assert.equal(requests.length, 6);
+  assert.equal(requests.length, 8);
 });
