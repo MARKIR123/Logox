@@ -178,7 +178,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   const {instruction} = ready;
   const refusal = instruction.refuseTools;
   const calls = turn.message.toolCalls ?? [];
-  const schemaErrors = !truncated ? await validateBatch(run, ready, calls) : new Map<string, SchemaError>();
+  const schemaErrors = !truncated && !refusal ? await validateBatch(run, ready, calls) : new Map<string, SchemaError>();
   const voidBatch = schemaErrors.size > 0 && calls.some(call => !observationOnly(run, call));
 
   const reasoning = turn.message.reasoning || options.store.getSnapshot().messages.find(message => message.id === thinkingId)?.text;

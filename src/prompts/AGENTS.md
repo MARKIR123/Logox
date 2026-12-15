@@ -41,6 +41,8 @@
 - Tests: `tests/runtime-context-updates.test.ts`, `tests/prompts.test.ts`.
 
 ## 4. Hard Boundaries
+
+- Reply-only tasks use `runtime/environment.ts:REPLY_ONLY_RESULT` at the point of tool refusal. Do not change the shared system prefix. See `tests/reply-only.test.ts`.
 - **Exactly six topics, ordered by how likely they are to change**: Persona, Execution Rules, Team Collaboration, then `boundary.ts:PROMPT_CACHE_BOUNDARY`, then Project Guidelines, Tools & Skills, Current Environment. Everything above the boundary is fixed text. Nested headings are demoted (`nested()`) and cannot add a seventh. Enforced by `tests/prompt-composition.test.ts`, `tests/prompt-disclosure-integration.test.ts`.
 - **Companion layer**: `collaboration/index.ts:collaborationFor(ownerId)` returns team rules for every actor and appends `COMPANION_COLLABORATION` for every actor except `logox` (crafted and dynamic actors are companions). The composer receives `ownerId` from `../kernel/agent.ts:agentRequestBase()`. Enforced by `tests/prompts.test.ts`.
 - **One source per shared contract**: `ROUND_SYNOPSIS_CONTRACT`, `TASK_REPORT_CONTRACT` and `HISTORY_MEMO_INSTRUCTION` are each defined once. Enforced by `tests/prompt-architecture.test.ts`.
