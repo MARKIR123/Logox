@@ -8,6 +8,7 @@
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Exclude growth exams from both manual and automatic work | `service.ts:Anamnesis` | The exam process flag and persistent session ID prefix independently block harvest, recap and dream. See `tests/eval-growth-runner.test.ts`. |
 | Preserve decision provenance and visibility independently of the author | `memory.ts:memoryRecordSchema` | `memory.ts:serializeMemoryFile()`, `memory.ts:parseMemoryFile()`, `tests/telemetry.test.ts` |
 | Change when anything starts automatically (the cache cliff, each actor's timer, the one-hour fallback) | `../kernel/harvest-timing.ts:HarvestTiming` | `../app/anamnesis.ts:createAnamnesis()` (`startHarvest`), `../context/cache-clock.ts:CacheClock` |
 | Change what the model reads | `transcript.ts:buildTranscript()` | `runner.ts:recapMessage()`, `runner.ts:dreamMessage()` |
