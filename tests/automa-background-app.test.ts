@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {loadConfig} from '../src/config/config.js';
+import {builtinSkillsRoot} from '../src/resources/manager.js';
 import {runHeadless, type HeadlessIo} from '../src/headless.js';
 import {projectDelegations} from '../src/runtime/delegations.js';
 import {statusText} from '../src/commands/tasks-page.js';
@@ -95,44 +97,56 @@ test('A dispatcher with background jobs outstanding parks with no model requests
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
-test('a proven program runs on the read model while the Director investigates an independent question', {timeout: 30000}, async () => {
+test('the guide handoff blocks changed code, then the read model reuses the retested program alongside independent work', {timeout: 30000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-parallel-handoff-'));
   let release!: () => void;
   const gate = new Promise<void>(resolve => {release = resolve;});
   try {
     await mkdir(join(cwd, '.logox', 'programs'), {recursive: true});
-    await writeFile(join(cwd, '.logox', 'programs', 'measure.js'), 'return input.value * 2;');
+    const guide = await readFile(join(builtinSkillsRoot(), 'public', 'extend-logox.reference.md'), 'utf8');
+    const [program, direct, trial] = [...guide.matchAll(/^```js\r?\n([\s\S]*?)^```/gm)].map(m => m[1]!);
+    assert.ok(program && direct && trial);
+    const path = join(cwd, '.logox', 'programs', 'count-source-files.js');
+    await writeFile(path, program);
     await writeFile(join(cwd, 'independent.txt'), 'new direction');
     const config = await loadConfig(cwd, {...CONFIG, tools: {script: true}}, {}, cwd, cwd);
-    const program = (value: number) => ({description: 'Measure a sample', code: 'return use("measure", {value:' + value + '});'});
     const workerRequests: string[] = [];
-    let finished = false, directorTurns = 0;
+    const revisions: string[] = [];
+    let finished = false, investigating = false;
     const fetcher: typeof fetch = async (_url, init) => {
       const body = JSON.parse(String(init?.body));
       workerRequests.push(JSON.stringify(body.messages));
-      if (workerRequests.length === 2) await gate;
-      const first = workerRequests.length === 1;
-      const delta = {tool_calls: [{index: 0, id: first ? 'measure' : 'finish', type: 'function', function: first
-        ? {name: 'Script', arguments: JSON.stringify(program(21))}
-        : {name: 'Finish', arguments: JSON.stringify({status: 'done', summary: 'Measured 42', evidence: ['measure(21)']})}}]};
+      if (workerRequests.length === 4) await gate;
+      const first = workerRequests.length % 2 === 1;
+      const result = workerRequests.at(-1)!.includes('Program changed since dispatch')
+        ? {status: 'blocked', summary: 'Program changed', question: 'Can you verify the new version?'}
+        : {status: 'done', summary: 'No source files', evidence: ['src/**/*.ts matched 0']};
+      const delta = {tool_calls: [{index: 0, id: first ? 'count' : 'finish', type: 'function', function: first
+        ? {name: 'Script', arguments: JSON.stringify({description: 'Count source files', code: direct})}
+        : {name: 'Finish', arguments: JSON.stringify(result)}}]};
       return new Response(sse({choices: [{index: 0, delta, finish_reason: 'tool_calls'}]}) + 'data: [DONE]\n\n',
         {headers: {'content-type': 'text/event-stream'}});
     };
     const provider: Provider = {async respond(request) {
       const transcript = text(request);
-      if (transcript.includes('<automa-result')) {finished = true; return reply('New direction and verified measurement.');}
-      switch (++directorTurns) {
-        case 1: return calls('Script', {description: 'Test and identify measure', code: 'const n = await use("measure",{value:3}); log(use.pins()); return n'});
-        case 2:
-          assert.match(transcript, /returned · 6/);
-          const exported = transcript.match(/\[\{"name":"measure","revision":"[a-f0-9]{64}"\}\]/)?.[0];
-          assert.ok(exported);
-          return calls('Automa', {mode: 'background', jobs: [{pins: JSON.parse(exported), brief: 'Use program measure with value 21. Report exceptions.', scope: 'exact', route: 'read'}]});
-        case 3: return calls('Read', {file_path: 'independent.txt'});
-        default:
-          assert.match(transcript, /new direction/);
-          return reply('Investigated the independent question.');
+      const trials = [...transcript.matchAll(/returned · (\{"mode":"background".*\})/g)];
+      const deliveries = transcript.match(/<automa-result /g)?.length ?? 0;
+      if (deliveries === 2) {finished = true; return reply('New direction and verified count.');}
+      if (trials.length === deliveries) return calls('Script', {description: 'Verify before handoff', code: trial});
+      if (trials.length > revisions.length) {
+        const args = JSON.parse(trials.at(-1)![1]!);
+        const [job] = args.jobs;
+        assert.equal(job.writes, undefined);
+        assert.ok(job.brief.includes(direct.trim()));
+        revisions.push(job.pins[0].revision);
+        // Simulate an edit between the first trial and dispatch.
+        if (revisions.length === 1) await writeFile(path, program + '\n// Reviewed edit');
+        return calls('Automa', args);
       }
+      if (deliveries === 0) return reply('Waiting for the first count.');
+      if (!investigating) {investigating = true; return calls('Read', {file_path: 'independent.txt'});}
+      assert.match(transcript, /new direction/);
+      return reply('Investigated the independent question.');
     }};
     const app = await createTestApplication({cwd, resourceOptions: {home: cwd, boundary: cwd}, config, env: {},
       authPath: join(cwd, 'auth.json'), provider, fetcher, sessionId: 'handoff'});
@@ -147,15 +161,24 @@ test('a proven program runs on the read model while the Director investigates an
       release();
       await waitForSnapshot(app.store, state => state.activities.some(a => a.ownerId === 'logox' && a.status === 'completed'));
       assert.equal(finished, true);
-      assert.equal(workerRequests.length, 2);
-      assert.match(workerRequests[0]!, /pinned files: measure/);
-      assert.match(workerRequests[1]!, /returned · 42/);
+      assert.equal(workerRequests.length, 4);
+      assert.match(workerRequests[1]!, /Program changed since dispatch/);
+      assert.match(workerRequests[2]!, /pinned files: count-source-files/);
+      assert.match(workerRequests[3]!, /returned · \{\\"count\\":0,\\"limited\\":false\}/);
+      assert.equal(existsSync(join(cwd, 'src')), false);
+      assert.notEqual(revisions[0], revisions[1]);
       const history = await app.tools.programs.list();
-      assert.deepEqual(history.map(run => [run.name, run.returned, run.workers]), [['measure', 2, 1]]);
-      assert.ok(!workerRequests[0]!.includes(history[0]!.revision));
-      assert.doesNotMatch(workerRequests[1]!, /new direction|return input.value/);
-      const job = projectDelegations({snapshot: app.store.getSnapshot(), sessionId: 'handoff'}).find(node => node.kind === 'automa')!;
-      assert.deepEqual([job.model, job.route, job.background, job.delivered, job.result?.summary], ['alpha/my-worker', 'read', true, true, 'Measured 42']);
+      assert.deepEqual(revisions.map(rev => {
+        const run = history.find(item => item.revision === rev);
+        return [run?.name, run?.returned, run?.workers];
+      }), [['count-source-files', 1, 0], ['count-source-files', 2, 1]]);
+      for (const rev of revisions) assert.ok(!workerRequests.join('').includes(rev));
+      assert.doesNotMatch(workerRequests.join(''), /new direction|data.paths.length|Reviewed edit/);
+      const jobs = projectDelegations({snapshot: app.store.getSnapshot(), sessionId: 'handoff'}).filter(node => node.kind === 'automa');
+      assert.deepEqual(jobs.map(job => [job.model, job.route, job.background, job.delivered, job.status, job.result?.summary]), [
+        ['alpha/my-worker', 'read', true, true, 'blocked', 'Program changed'],
+        ['alpha/my-worker', 'read', true, true, 'done', 'No source files'],
+      ]);
     } finally {release(); await app.close();}
   } finally {await rm(cwd, {recursive: true, force: true});}
 });

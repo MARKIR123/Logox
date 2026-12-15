@@ -20,7 +20,7 @@
 | Change when idle skills turn stale or are archived, how archive and restore move files, or the restore count | `skill-curator.ts:SkillCurator`, the `STALE_ACTIVE_DAYS` and `ARCHIVE_ACTIVE_DAYS` constants | `skill-archive.ts:archiveSkillFile()`, `skill-archive.ts:restoreSkillFile()`, `skill-usage.ts:SkillUsage.update()`, run in `src/project-host.ts:ProjectHost.createSession()` |
 | Change the `/skills` tree (stale and pinned marks, the `Archived · N` branch, restore from the detail page) | `src/commands/ensemble-model.ts:skillsFor`, `src/tui/panels/ensemble-layout.ts:treeFor` | `src/commands/pages.ts:createPages` (`restore`), `src/commands/surfaces.ts:CommandSurfaces.ensembleRestore`, `/skills` and `/<name>` restore in `src/app/submit.ts` |
 | Meta-procedure for adopting a third-party skill | `builtin-skills/public/skill-internalization.md` | `builtin-skills/<actor>/agent.md` |
-| Teach actors how to extend Logox | `builtin-skills/public/extend-logox.reference.md` | `tests/workspace-guide.test.ts` runs its examples |
+| Teach actors how to extend Logox | `builtin-skills/public/extend-logox.reference.md` | `tests/workspace-guide.test.ts` runs its examples, including a role Skill paired with a project Program. `tests/automa-background-app.test.ts` checks the pinned handoff after edits |
 
 ## 3. Common Changes
 ### Add a built-in skill

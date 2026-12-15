@@ -23,7 +23,7 @@ categories:
 | Change which actors see a tool, or how it loads | `metadata.ts:toolMetadataSchema` | `registry.ts:ToolRegistry.resolveForActor()`, `metadata.ts:isToolAllowedForActor()` |
 | Override tool metadata per user or project | `registry.ts:ToolRegistry.reloadUserConfigs()` | `metadata.ts:userToolConfigSchema`, `.logox/tools.json` |
 | Change the deferred-tool directory or LoadTools behavior | `registry.ts:ToolRegistry.formatDiscoveryCatalog()` | `discovery.ts:buildToolExposure()`, `discovery.ts:resolveToolLoad()`, `protocol/LoadToolsTool/` |
-| Change session program discovery | `registry.ts:ToolRegistry.projectPrograms()` | `ScriptTool/prompt.ts:programIndex()`, `src/resources/programs.ts:listPrograms()`, `tests/workbench.test.ts` |
+| Change session program discovery | `registry.ts:ToolRegistry.projectPrograms()` | `ScriptTool/prompt.ts:programIndex()`, `src/resources/programs.ts:scanPrograms()`, `src/resources/programs.ts:listPrograms()`, `tests/workbench.test.ts` |
 | Change a category description | Frontmatter `categories:` of this file | `taxonomy.ts:readToolCategories()` |
 | Rename a parameter or keep a legacy name | `<tier>/<Name>Tool/<Name>Tool.ts` schema | `aliases.ts:normalizeAliases()`, `types.ts:toolAliases` |
 | Change a card title, visibility or question UI | `<Name>Tool/UI.ts` | `ui-registry.ts:toolUIs`, `ui-types.ts`, `src/tui/timeline/tool-ui.ts:createToolUI()`, `src/tui/timeline/fold-id.ts` (fold keys) |
@@ -100,6 +100,7 @@ categories:
 
 ## 4. Hard Boundaries
 
+- **Program discovery**. One bounded scan per session or reload supplies sorted names only. Keep the 128-file workbench page limit separate. Each eligible actor sees its own directory first, then root programs (reserve up to three), then other folders. Keep full names within 12 entries and 320 characters including separators. Enforced by `tests/workbench.test.ts`.
 - **Pinned handoff**. A clean, settled Script can export its executed dependencies with `use.pins()`. Optional per-job pins in `orchestration/AutomaTool/grant.ts:JobGrant` restrict all program loads including dependencies, survive continue and never add tool or path access. The host checks authorized Read data before passing it into QuickJS. See `tests/script-tool.test.ts` and `tests/automa-background-app.test.ts`.
 - **Program rollback**. `snapshots.ts:Snapshots` accepts only named JS programs under the current project's program directory within the protected configuration tree. Keep canonical path checks, session identity and later-edit guards. See `tests/workbench.test.ts`.
 - **Program evidence is observational**. `ScriptTool/script-worker.ts` checks an optional pin against the same complete Read body even on cache hits. `src/store/program-usage.ts:ProgramHistory` counts completed use outcomes once per Script and revision. Concurrent reports share a project queue. Merge deltas under the state lock and await each batch before returning. Run `node scripts/perf/bench-workbench.mjs` after building. A return is never an approval. No source, inputs, outputs, or error text enter the project counters. See `tests/script-tool.test.ts`.

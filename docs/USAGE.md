@@ -178,7 +178,7 @@ script = true
 
 **复用项目程序**
 
-能用 Script 和 Read 的角色会在工具索引里看到项目程序名。每个会话首次需要时读取一次目录，最多列出 12 个名称，名称列表最多 320 个字符。发现程序时只看文件名，不读取正文或运行代码。文件太多时可以用 Glob 继续查找。
+把自己常用的程序放在 `.logox/programs/<actorId>/`，团队共用的可以放在 `.logox/programs/` 根目录。能用 Script 和 Read 的角色在工具索引里先看到自己目录下的程序名，再看到根目录和其他目录的程序名。每个会话首次需要时读取一次目录，最多列出 12 个名称，含分隔符最多 320 个字符。空间允许时，索引会为根目录的共享程序预留最多 3 个位置。发现程序时只看文件名，不读取正文或运行代码。文件太多时可以用 Glob 继续查找。
 
 新建或改名后，打开新会话或空闲时执行 `/reload` 即可刷新索引。当前会话知道名称就能立即调用，原文件的修改在下次 Script 调用时生效。查看 `/workbench` 的 Programs 页可以核对当前角色有没有跨会话用过同一版程序。
 
@@ -195,14 +195,17 @@ return {count: data.paths.length, limited: data.limited};
 return use("techne/count", {pattern: "src/**/*.ts"});
 ```
 
+如果还要记住何时运行、怎么核对结果，可以给 Techne 写一份配套技能 `.logox/skills/techne/techne-source-count.md`。技能名要避开其他目录的同名技能，在文件头写明 `actors: [techne]`，自定义角色填实际 ID。正文记下上面的完整调用，要求遇到错误或 `limited` 为真就停下，说明原因。空闲时执行 `/reload`，让 Techne 搜索、加载技能并用已知样本核对结果。验过后可以把程序全名交给其他角色。其他角色搜不到这份技能，仍能按自己的权限调用 `techne/count`。
+
 工作台按角色、程序名和实际运行的版本记录结果。每次 Script 对同一版本最多记一次。未捕获的权限拒绝单列，多次调用有拒绝时优先记拒绝，其次记异常，最后才记返回。正常返回只表示程序跑完，仍需检查结果。查看摘要、版本不符、未完成或取消的调用不计。每个项目保留最近 256 组统计，保存在项目数据目录的 `state/program-usage.json`，不保存源码、输入、结果或错误文本。程序列表最多展示 128 个文件，运行记录里的摘要对应历史执行内容。
 
 可用 `/undo` 恢复最近一次有文件改动的任务，包括同一任务改过的其他文件。恢复前会检查后续改动，历史摘要不能用于单独还原某个文件。
 
-要让另一个模型复用已经试过的程序，先在 Script 里用一份已知输入试跑。把结果与预期核对后，就可以把返回的 pins 数组原样交给 Automa 新任务的同名字段。可以同时在前台探索下一个问题。
+要让另一个模型复用程序，先用已知输入试跑。这里用程序文件本身做检查，只有完整匹配到一个文件才返回版本名单。把 pins 数组原样交给 Automa 新任务的同名字段，并设置 `mode: "background"`，就可以在前台继续探索其他问题。内置技能 `extend-logox` 提供了完整的后台交接示例。
 
 ```js
-const result = await use("techne/count", {pattern: "src/**/*.ts"});
+const result = await use("techne/count", {pattern: ".logox/programs/techne/count.js"});
+if (result.count !== 1 || result.limited !== false) throw Error("Expected one complete match");
 return {result, pins: use.pins()};
 ```
 

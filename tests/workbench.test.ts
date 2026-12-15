@@ -36,11 +36,61 @@ test('program discovery is bounded, skips links and ignores invalid names', asyn
   const page = await listPrograms(cwd);
   assert.equal(page.names.length, 128);
   assert.equal(page.partial, true);
-  const listing = programIndex(page);
+  const listing = programIndex(page, 'logox');
   assert.match(listing, /partial/);
   assert.equal(listing.match(/file-\d+/g)?.length, 12);
-  assert.ok(programIndex({names: Array(10).fill('x'.repeat(160)), partial: false}).length < 480);
-  assert.equal(programIndex({names: [], partial: false}), '');
+  assert.equal(programIndex({names: [], partial: false}, 'logox'), '');
+});
+
+function listed(system: string) {
+  const match = system.match(/Project programs for Script use \(partial, Glob for more\): ([^.]+)\. Inspect/);
+  assert.ok(match, 'expected a partial program index');
+  assert.ok(match[1]!.length <= 320);
+  return match[1]!.split(', ');
+}
+
+test('full names and separators fit the index even when early candidates are long', () => {
+  const own = 'maker/' + 'a'.repeat(154), shared = 'a'.repeat(160);
+  const index = (...names: string[]) => listed(programIndex({names: names.sort(), partial: false}, 'maker'));
+  assert.deepEqual(index(own, shared, 'z'), [own, 'z']);
+  assert.deepEqual(index(own, shared, 'b', 'c', 'd'), [own, 'b', 'c', 'd']);
+  assert.deepEqual(index(own, shared, 'maker/z', 'other/q'), ['maker/z', shared, 'other/q']);
+  const exact = 'b'.repeat(158);
+  assert.deepEqual(index(own, exact, 'other/q'), [own, exact]);
+});
+
+test('concurrent actors share one frozen scan beyond the workbench page and reload each disclosed view', async t => {
+  const {cwd, dir} = await project(t);
+  const resources = new Resources(cwd, {home: cwd, boundary: cwd});
+  await resources.reload();
+  const registry = new ToolRegistry(cwd, cwd, undefined, true);
+  const request = async (ownerId: string) => (await agentRequestBase(cwd, ownerId, [], resources,
+    {prompt: 'Custom role', visibility: {actorId: ownerId}}, true, undefined, undefined, registry)).system;
+  const roots = Array.from({length: 130}, (_, n) => 'base-' + String(n).padStart(3, '0'));
+  const personal = Array.from({length: 13}, (_, n) => 'design/nested/' + String(n).padStart(2, '0'));
+  await mkdir(join(dir, 'design', 'nested'));
+  await mkdir(join(dir, 'design-alt'));
+  await mkdir(join(dir, 'designer'));
+  await Promise.all([...roots, ...personal, 'design-alt/a', 'designer/a'].map(name => writeFile(join(dir, name + '.js'), '')));
+  assert.deepEqual((await listPrograms(cwd)).names, roots.slice(0, 128));
+  const [first, second] = await Promise.all([request('design'), request('designer')]);
+  assert.deepEqual(listed(first), [...personal.slice(0, 9), ...roots.slice(0, 3)]);
+  assert.deepEqual(listed(second), ['designer/a', ...roots.slice(0, 11)]);
+  await writeFile(join(dir, 'designer', 'b.js'), '');
+  await mkdir(join(dir, 'late'));
+  await writeFile(join(dir, 'late', 'x.js'), '');
+  assert.equal(await request('designer'), second);
+  assert.deepEqual(listed(await request('late')), roots.slice(0, 12));
+  assert.equal(await registry.reloadUserConfigs(), true);
+  assert.equal(await request('design'), first);
+  assert.deepEqual(listed(await request('designer')), ['designer/a', 'designer/b', ...roots.slice(0, 10)]);
+  assert.equal(listed(await request('late'))[0], 'late/x');
+  await writeFile(join(dir, 'zzz.js'), '');
+  assert.equal(await registry.reloadUserConfigs(), false, 'an undisclosed name does not change the prompt');
+  await writeFile(join(cwd, '.logox', 'tools.json'), JSON.stringify({Read: {roles: ['design', 'late']}}));
+  assert.equal(await registry.reloadUserConfigs(), true);
+  assert.doesNotMatch(await request('designer'), /Project programs for Script use/);
+  assert.equal(await request('design'), first);
 });
 
 test('only actors with Script and Read discover program names, frozen per session until reload', async t => {

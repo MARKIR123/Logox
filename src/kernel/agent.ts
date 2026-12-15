@@ -114,7 +114,7 @@ export async function agentRequestBase(cwd: string, ownerId: string, extraTools:
     guidelines: rules.guidelines,
     memory,
     skillsIndex: rules.skills,
-    toolsIndex: [catalog.catalog, await registry.projectPrograms(pool)].filter(Boolean).join('\n\n'),
+    toolsIndex: [catalog.catalog, await registry.projectPrograms(ownerId, pool)].filter(Boolean).join('\n\n'),
     includeSummary,
     scratchpadDir,
     environmentBaseline,

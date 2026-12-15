@@ -22,15 +22,32 @@ function typeOf(schema: z.core.JSONSchema.JSONSchema | boolean): string {
   }
 }
 
-export function programIndex({names, partial}: {names: readonly string[]; partial: boolean}): string {
+export function programIndex({names, partial}: {names: readonly string[]; partial: boolean}, ownerId: string): string {
   if (!names.length) return '';
-  const shown: string[] = [];
-  let length = 0;
+  const own: string[] = [], shared: string[] = [], others: string[] = [];
   for (const name of names) {
-    if (shown.length === 12 || length + name.length > 320) break;
-    shown.push(name);
-    length += name.length + 2;
+    if (name.startsWith(ownerId + '/')) own.push(name);
+    else if (!name.includes('/')) shared.push(name);
+    else others.push(name);
   }
+  // Count each separator with its name, allowing for the missing first separator.
+  const chosen = new Set<string>();
+  let remaining = 320 + 2;
+  function take(group: string[], count: number, reserve = 0) {
+    const candidates = group.filter(name => !chosen.has(name));
+    const cost = candidates.slice(0, count).reduce((sum, name) => sum + name.length + 2, 0);
+    if (cost > remaining - reserve) candidates.sort((a, b) => a.length - b.length);
+    for (const name of candidates) {
+      if (!count || name.length + 2 > remaining - reserve) break;
+      chosen.add(name);
+      remaining -= name.length + 2;
+      count--;
+    }
+  }
+  // Reserve up to three shared slots while keeping room for a personal program.
+  if (own.length) take(shared, 3, Math.min(...own.map(name => name.length + 2)));
+  for (const group of [own, shared, others]) take(group, 12 - chosen.size);
+  const shown = [...own, ...shared, ...others].filter(name => chosen.has(name));
   const more = partial || shown.length < names.length ? ' (partial, Glob for more)' : '';
   return 'Project programs for Script use' + more + ': ' + shown.join(', ') +
     '. Inspect relevant .logox/programs/<name>.js and reuse trusted matches before rebuilding.';
