@@ -6,7 +6,11 @@ import {TerminalPlane, type PlaneMetrics} from './terminal-plane.js';
 
 export const TerminalPlaneContext = createContext<TerminalPlane | null>(null);
 type TerminalStream = NodeJS.WritableStream & {readonly columns?: number; readonly rows?: number; readonly isTTY?: boolean};
-export interface TerminalOptions extends RenderOptions {readonly onHistoryFrame?: (metrics: PlaneMetrics) => void}
+export interface TerminalOptions extends RenderOptions {
+  readonly onHistoryFrame?: (metrics: PlaneMetrics) => void;
+  /** A replacement TUI can keep the existing alternate buffer across the process boundary. */
+  readonly handoff?: {incoming: boolean; outgoing(): boolean};
+}
 
 /** One output owner orders Ink writes and the history canvas, without patching Ink internals. */
 export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): Instance {
@@ -63,6 +67,12 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
       plane.beginOutput(); restoration = [];
       try {
         plane.afterInkWrite(inkText); plane.endOutput();
+        // Ink and the plane still see their normal lifecycle. Releasing the ConPTY buffer
+        // between processes can prevent the next console child from starting (0xc0000142).
+        if (options.handoff && inkText.includes('\x1b[?1049')) {
+          if (options.handoff.incoming) inkText = inkText.replaceAll('\x1b[?1049h', '\x1b[2J\x1b[H');
+          if (options.handoff.outgoing()) inkText = inkText.replaceAll('\x1b[?1049l', '');
+        }
         const content = inkText.replace(synchronized, '') + restoration.join('');
         restoration = undefined;
         if (content) terminal.write('\x1b[?2026h' + content + '\x1b[?2026l', done);

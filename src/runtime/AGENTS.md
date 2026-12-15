@@ -41,6 +41,7 @@
 | Compare what a resumed task or continued worker was defined by with what it is now | `definition-fingerprint.ts:definitionChanges()` | `src/actors/services.ts:ActorServices.execute()`, `src/tools/orchestration/AutomaTool/AutomaTool.ts:executeAutomaDispatch()` |
 | Run one task without the TUI (`logox -p`, settle detection, auto-answers, JSON report) | `src/headless.ts:runHeadless()` | `src/cli.tsx` (flag routing), `src/app/anamnesis.ts:AnamnesisAppOptions` (`disabled`), `src/tools/snapshots.ts:Snapshots.changedPaths()`, `docs/USAGE.md` |
 | Session files, transcripts, task checkpoints | `src/store/journal.ts:Journal` | `Journal.checkpoint()`, `Journal.append()`, `Journal.appendSystem()` |
+| Switch terminal builds on `/reload` | `src/terminal-launch.ts:runTerminal()` | `src/application-sessions.ts:createManagedApplication()`, `src/tui/application.tsx:withBuildReload()`, `scripts/build-id.mjs`, `tests/session-terminal.test.tsx` |
 | Session list, resume, leases, delete | `src/store/sessions.ts:SessionManager` | `src/store/session-trash.ts:SessionTrash` |
 | Cross-process lock or atomic write | `src/store/file-lock.ts:withFileLock()` | `src/store/replace-file.ts:replaceFile()` |
 | Cache keep-alive during peer and answer waits | `src/kernel/cache-keepalive.ts:CacheKeeper` | `src/kernel/model-turn.ts` (`keepAlive.wake()`), `src/kernel/reply.ts:presentTurn()` (`arm()`), `src/actors/facts.ts:cacheWait()`, `src/kernel/harvest-timing.ts:HarvestTiming`, `src/providers/AGENTS.md` |

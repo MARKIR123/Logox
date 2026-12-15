@@ -26,6 +26,12 @@ orca orchestration send --to <Logox终端编号> --type question --subject "Prog
 
 输入 `/orca disconnect` 断开。切换会话或关闭窗口也会断开。插件独占本终端的 Orca 收件操作，请勿同时手动收件。终端邮箱随该终端关闭而失效，已读消息在进程中断后不会自动重放。
 
+## 在原窗口加载更新
+
+修改主程序后运行 `npm run build`，修改插件后运行 `npm --prefix plugins/logox-link run build`。构建通过后在 Logox 输入 `/reload`。没有新构建时仅刷新资源。
+
+切换版本会等待旧进程释放会话，再用相同的会话编号启动。正在处理一批 Orca 消息时需要等它处理完。新版重新核对项目、会话和权限模式，通过后恢复配对，保留去重记录和本次连接已用额度。连接状态只在本次切换中传递，不写入磁盘。检查失败时保持断开。若新版本启动失败，修好后用 `logox-orca --session <会话编号>` 恢复。
+
 ## 可选的 Orca 命令面板入口
 
 希望用命令面板启动时，在插件目录中用 `npm link` 注册 `logox-orca`，然后在仓库根目录用 `orca plugin dev load ./plugins/logox-link/orca --json` 查看授权请求。核对后按 Orca 给出的步骤启用。命令面板中选 **Start Logox Link** 即可在当前工作区新开窗口。入口需要在本机运行 Node 工作进程，读取当前工作区，并通过终端权限在新窗口执行固定命令 `logox-orca`。它不会向已有窗口输入内容。直接运行上面的 Node 入口无需授权命令面板插件。

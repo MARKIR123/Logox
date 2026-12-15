@@ -8,7 +8,8 @@ import {act} from 'react';
 import {createTerminalApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
 import {sessionList} from '../src/tui/panels/session-picker.js';
-import {ApplicationStage} from '../src/tui/application.js';
+import {runTerminal} from '../src/terminal-launch.js';
+import {ApplicationStage, withBuildReload} from '../src/tui/application.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {finalizingProvider} from './runtime-fixture.js';
@@ -40,6 +41,46 @@ function item(app: Application, id: string) {
   assert.ok(found);
   return found;
 }
+
+test('a build reload waits for clean exit, restores the exact session and never relaunches a failed child', async () => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-reload-')));
+  const child = new URL('./terminal-reload-child.js', import.meta.url);
+  try {
+    assert.equal(await runTerminal(child, [cwd], 'logox'), 0);
+    assert.equal(await runTerminal(child, [cwd, 'fail'], 'logox'), 3);
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
+
+test('resource reload stays local, incomplete builds and busy sessions cannot activate a new build', async () => {
+  const f = await fixture();
+  let version = 'v1', replacements = 0;
+  const app = withBuildReload(f.app, () => version, () => replacements++);
+  try {
+    await app.submit('/reload');
+    app.surfaces.cancel();
+    assert.equal(replacements, 0);
+    version = '';
+    await assert.rejects(app.submit('/reload'), /incomplete/);
+    version = 'v2';
+    await app.submit('Hold');
+    await waitFor(f.calls, count => count === 1);
+    await assert.rejects(app.submit('/reload'), /New build pending/);
+    const first = app.activeSession();
+    await app.submit('/new');
+    await assert.rejects(app.submit('/reload'), /New build pending/);
+    f.gate.resolve();
+    await waitFor(app.backgroundBusy, busy => !busy);
+    const ticket = first.store.interactions.open({kind: 'permission', sessionId: 'first', activityId: 'a', ownerId: 'logox', title: 'Check', tool: 'Write', arguments: {}, reason: 'Review'});
+    first.store.flush();
+    await assert.rejects(app.submit('/reload'), /New build pending/);
+    first.store.interactions.cancel(ticket.requestId);
+    first.store.flush();
+    assert.equal(replacements, 0);
+    await app.submit('/reload');
+    assert.equal(replacements, 1);
+    await assert.rejects(app.submit('/reload'), /in progress/);
+  } finally {await f.cleanup();}
+});
 
 test('terminal keeps a live writer in the background, isolates grants and blocks shared changes', async t => {
   const f = await fixture(), {app} = f;
@@ -133,6 +174,26 @@ test('sessions use one identity across fixed scopes, filter by ID and title, and
 });
 
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
+test('a screen handoff enters once on the first mount and restores only on the last exit', async () => {
+  const f = await fixture();
+  try {
+    for (const [incoming, outgoing] of [[false, true], [true, true], [true, false]] as const) {
+      const input = new Input(), output = new TerminalScreen();
+      let ui!: ReturnType<typeof renderTerminal>;
+      await act(async () => {
+        ui = renderTerminal(<ApplicationStage application={f.app}/>, {stdout: output, stdin: input, stderr: output,
+          interactive: true, alternateScreen: true, handoff: {incoming, outgoing: () => outgoing}, patchConsole: false, exitOnCtrlC: false});
+      });
+      await ui.waitUntilRenderFlush();
+      await act(async () => ui.unmount());
+      await ui.waitUntilExit();
+      assert.equal(output.text.includes('\x1b[?1049h'), !incoming);
+      assert.equal(output.text.includes('\x1b[?1049l'), !outgoing);
+      input.destroy(); output.destroy();
+    }
+  } finally {await f.cleanup();}
+});
+
 test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the right composer', async () => {
   const f = await fixture(), {app} = f;
   const input = new Input(), output = new TerminalScreen(); output.columns = 112; output.rows = 25;
@@ -152,6 +213,10 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     await act(async () => {await waitFor(() => app.sessionId, id => id !== 'first');});
     const second = app.sessionId;
     assert.notEqual(second, 'first');
+    let version = 'v1';
+    const guard = withBuildReload(app, () => version, () => assert.fail('lost a background draft'));
+    version = 'v2';
+    await assert.rejects(guard.submit('/reload'), /unsent drafts/);
     await press('second draft');
     assert.ok(visible('second draft') && !visible('first draft'));
     await act(async () => {await app.submit('/resume');});

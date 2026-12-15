@@ -5,7 +5,7 @@
   "type": "module",
   "bin": {"logox-orca": "./build/launch.js"},
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node ../../scripts/build-id.mjs start link && tsc -p tsconfig.json && node ../../scripts/build-id.mjs finish link",
     "test": "npm run build && node --test build/*.test.js"
   }
 }

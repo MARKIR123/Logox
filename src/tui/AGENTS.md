@@ -10,6 +10,7 @@
 |---|---|---|
 | Trace application wiring, windows, focus, Queue/Steer | `app.tsx`, `application.tsx` | `input/input-delivery.ts`, `input/shell-context.ts:ShellContext` |
 | Change a key binding, Esc/Ctrl+C behaviour or the mouse routing (wheel, hover, footer clicks, drag selection, timeline clicks) | `input/keyboard.ts:useKeyboard`, `input/mouse-router.ts:createMouseHandler` | `timeline/timeline-click.ts:clickTimeline`, `terminal/terminal-input.ts:useTerminalInput` |
+| Keep the Windows alternate screen across a build reload | `terminal/terminal.tsx:renderTerminal()` | `application.tsx:withBuildReload()`, `../terminal-launch.ts:runTerminal()`, `tests/session-terminal.test.tsx` |
 | Fix flicker, scrolling or output ordering | `terminal/terminal.tsx:renderTerminal`, `terminal/terminal-plane.ts:TerminalPlane` | `terminal/ink-shadow.ts:InkShadow`, `timeline/row-presentation.ts` |
 | Change cards, folding or message projection | `timeline/stage.ts` | `timeline/scene.ts`, `timeline/viewport.ts`, `timeline/selection.ts` |
 | Change speaker headers, rounds, the live header activity or the one-row thinking summary | `timeline/speaker-blocks.ts:speakerBlocks`, `timeline/stage.ts:buildStageRows` (`ensureRound`, `flushRound`, `pushThinking`) | `timeline/scene.ts:pushTurnHeader`, `timeline/row-presentation.ts:railCell`, `timeline/row-presentation.ts:decorateRow` |

@@ -13,6 +13,6 @@ export async function reloadResources(resources: Resources, validateConfig: () =
   });
   try {await validateConfig(); report.push('Configuration: validation passed; active settings unchanged.');}
   catch {report.push('Configuration: validation failed; check config.toml. Active settings unchanged.');}
-  return {prefixChanged, text: report.join('\n') + '\nProvider, MCP, hooks and extension code changes require a restart.' +
+  return {prefixChanged, text: report.join('\n') + '\nProvider, MCP and hook settings stay active until the next launch. Build code changes before using /reload.' +
     (prefixChanged ? '\nPrompt resources updated; token estimates invalidated. History and checkpoints retained.' : '\nPrompt resources unchanged.')};
 }

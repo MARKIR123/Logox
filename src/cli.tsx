@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {readFileSync} from 'node:fs';
 import {enableCompileCache} from 'node:module';
+import {readBuild, receiveTarget, replaceTerminal, runTerminal, type ResumeTarget} from './terminal-launch.js';
 import {parseArgs} from 'node:util';
 import {HEADLESS_HELP, isHeadlessArgv} from './headless-cli.js';
 
@@ -117,6 +118,13 @@ async function main(): Promise<void> {
   }
   if (!process.stdout.isTTY || !process.stdin.isTTY) throw new Error('Interactive terminal required. Please run Logox inside Windows Terminal, iTerm2, Alacritty, or Ghostty.');
   if (values.session !== undefined && !values.session.trim()) throw new Error('--session requires a valid session ID');
+  const interactive = !values.demo;
+  if (interactive && !(process.send && process.env.LOGOX_TERMINAL_CHILD === '1')) {
+    process.exitCode = await runTerminal(new URL(import.meta.url), process.argv.slice(2), 'logox');
+    return;
+  }
+  const prior = interactive ? await receiveTarget<ResumeTarget>() : undefined;
+  const selected = prior?.sessionId ?? values.session;
   const [{default: React}, {loadConfig}, {applyTheme}, {renderTerminal}, {win32InputModeWanted}] = await Promise.all([
     import('react'),
     import('./config/config.js'),
@@ -132,17 +140,24 @@ async function main(): Promise<void> {
   applyTheme(loadedConfig.theme);
   const [application, uiModules] = await Promise.all([
     demo ? Promise.resolve(undefined) : import('./application.js').then(({createTerminalApplication}) => createTerminalApplication({cwd: process.cwd(), config: loadedConfig, anamnesis: {recall: true},
-      ...(values.session ? {sessionId: values.session} : {}), ...(values.resume ? {resume: true} : {})})),
+      ...(selected ? {sessionId: selected} : {}), ...(values.resume ? {resume: true} : {})})),
     demo ? import('./tui/app.js') : import('./tui/application.js'),
   ]);
   const runtime = demo ?? application!;
   const interrupts = new Set<() => void>();
   const registerInterrupt = (handler: () => void) => {interrupts.add(handler); return () => {interrupts.delete(handler);};};
   const {App} = demo ? (uiModules as typeof import('./tui/app.js')) : {App: undefined!};
-  const {ApplicationStage} = demo ? {ApplicationStage: undefined!} : (uiModules as typeof import('./tui/application.js'));
+  const {ApplicationStage, withBuildReload} = uiModules as typeof import('./tui/application.js');
+  let next: ResumeTarget | undefined;
+  const terminal = interactive ? withBuildReload(application!, readBuild, () => {
+    next = {sessionId: application!.sessionId};
+    instance.unmount();
+  }) : application;
+  if (prior) application!.activeSession().systemNotice('New build loaded. Prompt cache may be cold.', 'command_result');
   const {createElement} = React; // the CommonJS default export: a bundled dynamic import exposes no named exports
   const instance = renderTerminal(demo ? createElement(App, {store: demo.store, sessionId: values.session ?? 'demo', demoScene: true, scenario: demo.scenario,
-    onSubmit: demo.submit, onDraft: demo.noteDraft, onCancel: demo.cancel, onClose: demo.close, registerInterrupt}) : createElement(ApplicationStage, {application: application!, registerInterrupt}), {
+    onSubmit: demo.submit, onDraft: demo.noteDraft, onCancel: demo.cancel, onClose: demo.close, registerInterrupt}) : createElement(ApplicationStage, {application: terminal!, registerInterrupt}), {
+    ...(interactive && process.platform === 'win32' ? {handoff: {incoming: !!prior, outgoing: () => !!next}} : {}),
     alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false,
     // Shift+Enter needs a terminal that reports modifiers on Enter: the kitty protocol where the terminal answers its query, win32 input records on Windows (`useTerminalInput`).
     ...(win32InputModeWanted() ? {} : {kittyKeyboard: {mode: 'auto' as const, flags: ['disambiguateEscapeCodes' as const]}}),
@@ -169,5 +184,6 @@ async function main(): Promise<void> {
     for (const [name, handler] of [['beforeExit', onBeforeExit], ['uncaughtException', onUncaught], ['unhandledRejection', onUncaught]] as const) process.removeListener(name, handler as () => void);
     process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', interrupt); await runtime.close();
   }
+  if (next && !process.exitCode) replaceTerminal(next);
 }
 await main().catch(error => {process.stderr.write((error instanceof Error ? error.message : String(error)) + '\n'); process.exitCode = 1;});

@@ -342,6 +342,14 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   let closeTask: Promise<void> | undefined;
   return {
     terminal, backgroundBusy, activeSession: () => current,
+    /** A terminal host may replace its process only between tasks, including parked sessions. */
+    canRestart(hasDraft: (store: SessionApplication['store']) => boolean) {
+      if (!pool || closed || transition) return false;
+      for (const {app, state} of pool.live.values()) {
+        if (!app || state !== 'open' || hasWork(app) || app.authentication.getSnapshot() || hasDraft(app.store)) return false;
+      }
+      return true;
+    },
     getBackgroundWaiting: () => waiting.size - Number(waiting.has(current.sessionId)),
     subscribeAttention(listener: () => void) {attentionListeners.add(listener); return () => {attentionListeners.delete(listener);};},
     get sessionId() {return current.sessionId;}, get store() {return current.store;}, get ensemble() {return current.ensemble;},

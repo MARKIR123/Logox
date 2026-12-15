@@ -78,7 +78,7 @@
     "check": "npm run check:docs && tsc --noEmit",
     "start": "node dist/bundle/cli.js",
     "test": "npm run check:docs && npm run build && node --test --test-concurrency=4 dist/tests/*.test.js",
-    "build": "tsc && node scripts/copy-actor-profiles.mjs && node scripts/bundle.mjs",
+    "build": "node scripts/build-id.mjs start && tsc && node scripts/copy-actor-profiles.mjs && node scripts/bundle.mjs && node scripts/build-id.mjs finish",
     "demo": "npm run build && node dist/bundle/cli.js --demo",
     "demo:actor-bar": "npm run build && node scripts/demo-actor-bar.mjs",
     "demo:pipeline": "npm run build && node scripts/demo-pipeline-tree.mjs",

@@ -1,6 +1,6 @@
 import {PassThrough} from 'node:stream';
 import {act, createElement} from 'react';
-import {ApplicationStage} from '../../../dist/src/tui/application.js';
+import {ApplicationStage, withBuildReload} from '../../../dist/src/tui/application.js';
 import {renderTerminal} from '../../../dist/src/tui/terminal/terminal.js';
 import {TerminalScreen} from '../../../dist/tests/terminal-screen.js';
 import test, {type TestContext} from 'node:test';
@@ -190,6 +190,23 @@ test('Orca validates both ends, drops duplicate IDs on the link, and stops the s
   assert.equal(app.store.getSnapshot().activities.length, 0);
 });
 
+test('reloading preserves the connection budget and deduplication, with a fresh project check', async t => {
+  const {app, replies, deliver, ready, verify} = await fixture(t, async () => complete('<orca-reply>ok</orca-reply>'));
+  await app.submit(connect);
+  await deliver(...Array.from({length: 5}, (_, i) => question(String(i))));
+  await ready();
+  const target = app.prepareReload();
+  await app.submit('/orca disconnect');
+  await assert.rejects(app.restorePairing({...target, sessionId: 'another'}), /changed/);
+  await assert.rejects(app.restorePairing({...target, pairing: {...target.pairing!, mode: 'creative'}}), /changed/);
+  verify.mock.mockImplementationOnce(async () => false);
+  await assert.rejects(app.restorePairing(target), /this project/);
+  await app.restorePairing(target);
+  await deliver(question('1'), question('next'), question('excess'));
+  await ready();
+  assert.deepEqual(replies.map(([id]) => id), ['0', '1', '2', '3', '4', 'next']);
+});
+
 test('Orca never replies to receipts and limits consecutive external questions without human intervention', async t => {
   const {app, replies, ready, deliver} = await fixture(t, async () => complete('<orca-reply>ok</orca-reply>'));
   await app.submit(connect);
@@ -265,6 +282,7 @@ test('human steering suppresses the outbound answer', async t => {
   await f.deliver(question('steered'));
   try {
     await waitFor(() => calls, n => n === 1);
+    assert.throws(() => f.app.prepareReload(), /finish this batch/);
     const activity = f.app.store.getSnapshot().activities.find(a => a.inputKind === 'collaboration')!;
     await f.app.submit('Sensitive new information', 'logox', {mode: 'steer', activityId: activity.activityId});
   } finally {release();}
@@ -296,13 +314,18 @@ test('the optional TUI accepts pairing from its composer while the native catalo
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
   class Input extends PassThrough {isTTY = true; setRawMode() {return this;} ref() {return this;} unref() {return this;}}
   const {app, ready, verify} = await fixture(t, async () => complete('unexpected'));
+  let version = 'first', resumed: string | undefined;
+  const terminal = withBuildReload(app, () => version, () => {
+    resumed = app.prepareReload().pairing?.peer;
+    ui!.unmount();
+  });
   const input = new Input(), output = new TerminalScreen();
   output.columns = 118;
   output.rows = 30;
   let ui: ReturnType<typeof renderTerminal> | undefined;
   try {
     await act(async () => {
-      ui = renderTerminal(createElement(ApplicationStage, {application: app}), {stdout: output, stdin: input, stderr: output,
+      ui = renderTerminal(createElement(ApplicationStage, {application: terminal}), {stdout: output, stdin: input, stderr: output,
         interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false});
       await app.submit('/orca');
     });
@@ -315,6 +338,12 @@ test('the optional TUI accepts pairing from its composer while the native catalo
     assert.ok(output.lines.some(line => line.includes('Listening to term_peer')), output.lines.join('\n'));
     const {commandCatalog} = await import('../../../dist/src/commands.js');
     assert.ok(!commandCatalog.some(c => c.name === 'orca'));
+    version = 'second';
+    await act(async () => {input.write('/reload');});
+    await act(async () => {input.write('\r');});
+    assert.equal(resumed, peer);
+    await ui!.waitUntilExit();
+    ui = undefined;
   } finally {
     if (ui) {await act(async () => ui!.unmount()); await ui.waitUntilExit();}
     input.destroy(); output.destroy();
