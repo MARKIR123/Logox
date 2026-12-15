@@ -12,6 +12,7 @@
 | See the project rules block an Automa worker appends to its own prompt | `boundary.ts:projectRulesSection()` | `../tools/orchestration/AutomaTool/AutomaTool.ts:workerSystem()` |
 | See how a request assembles its prompt | `../kernel/agent.ts:agentRequestBase()` | `boundary.ts:composeBaseSystemPrompt()` |
 | Change shared execution, status-line, vision or round-memory text | `charter.ts:SHARED_EXECUTION_RULES` | `src/actors/profiles/<id>/execution.md`, `src/actors/profiles/<id>/compression.md` |
+| Change the empty plan reply | `runtime/plan.ts:PLAN_EMPTY_CALL` | `../tools/coordination/PlanTool/prompt.ts:PLAN_DESCRIPTION` (when to plan) |
 | Change peer messaging etiquette | `collaboration/common.ts` | `collaboration/index.ts:TEAM_COLLABORATION`, `src/actors/profiles/<id>/collaboration.md` |
 | Change rules for every non-Director actor | `collaboration/companion.ts:COMPANION_COLLABORATION` | `collaboration/index.ts:collaborationFor()` |
 | Change the formal task-report contract | `collaboration/reporting.ts:TASK_REPORT_CONTRACT` | `../context/round-memory.ts:TaskDelivery`, `runtime/director.ts:RUNTIME_RECORD_LABELS` |
@@ -51,7 +52,7 @@
 - **Tools & Skills is a discovery location only**: native parameter schemas are not system prose, and guidelines never mix into skill discovery. Enforced by `tests/prompt-composition.test.ts`, `tests/prompt-disclosure-integration.test.ts`.
 - **Prompt text and tool descriptions are English**; user guideline contents stay user-authored. *Unenforced*.
 - **Shared change scope, verification and delivery guidance lives in `charter.ts:SHARED_EXECUTION_RULES`**. Role layers carry role-specific design, work and handoff guidance. Runtime repeat, failure and cutoff notes live in `runtime/recovery.ts`. Enforced by `tests/prompts.test.ts`, `tests/tool-repeat-guard.test.ts`, `tests/thinking-cutoff.test.ts`.
-- **The status line is a request, never a requirement**: `charter.ts:SHARED_EXECUTION_RULES` ("## Status line") asks for one `⏵ <what you are doing>` first line per reply and nothing else restates it (no phase counts, no history promise). The card never depends on compliance and nothing reminds or retries on a missing line. Enforced by `tests/prompts.test.ts`.
+- **Status lines are optional**: `charter.ts:SHARED_EXECUTION_RULES` allows a first-line `⏵` only at a major phase change whose goal the tools do not convey. Omit it for routine calls, same-phase steps and final answers. No reminders or retries; `../tui/timeline/live-status.ts` derives progress without it. Enforced by `tests/prompts.test.ts`, `tests/stage-header-activity.test.ts`.
 
 ## 5. Dependencies
 - **Depends on**: nothing except the import-free leaf `src/runtime/director-id.ts` (`isDirector()`); this is otherwise a leaf of pure constants and one composer.

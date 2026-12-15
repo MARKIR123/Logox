@@ -22,6 +22,33 @@ async function project() {
   const config = await loadConfig(cwd, CONFIG, {}, cwd, cwd);
   return {cwd, config, planFile: (id = 'p1') => join(cwd, '.logox', 'plans', id + '.md'), async close() {await rm(cwd, {recursive: true, force: true, maxRetries: 50, retryDelay: 50});}};
 }
+test('a direct lookup can use Read alone while the Director still sees the conditional Plan contract', async () => {
+  const p = await project();
+  const file = join(p.cwd, 'version.txt');
+  const requests: ModelRequest[] = [];
+  const provider: Provider = {async respond(request) {
+    requests.push(request);
+    return requests.length === 1 ? call('Read', {file_path: file}) : reply('Version checked.');
+  }};
+  const app = await createTestApplication({cwd: p.cwd, resourceOptions: {home: p.cwd, boundary: p.cwd}, config: p.config, env: {}, authPath: join(p.cwd, 'auth.json'), provider, sessionId: 'direct-read'});
+  try {
+    await writeFile(file, 'release-17');
+    await app.submit('Read version.txt and report the version.');
+    await waitForSnapshot(app.store, snapshot => snapshot.activities.some(activity => activity.status === 'completed'));
+    const first = requests[0]!;
+    const plan = first.tools.find(tool => tool.name === 'Plan')!.description;
+    assert.match(plan, /Add each new request to the open plan.*even a simple one/);
+    assert.match(plan, /first action for multi-step work, delegation or an explicit user request for a plan/);
+    assert.match(plan, /Otherwise skip Plan entirely:.*use the needed tool and answer/);
+    assert.doesNotMatch(first.system + '\n' + plan, /when you start doing work/);
+    assert.equal(requests.length, 2);
+    const results = requests[1]!.messages.filter(message => message.role === 'tool');
+    assert.equal(results.length, 1);
+    assert.match(results[0]!.text, /release-17/);
+    assert.equal(app.plans.peek(), undefined);
+  } finally {await app.close(); await p.close();}
+});
+
 /** The worker endpoint: every request finishes the job at once. */
 const finishing: typeof fetch = async () => new Response(sse({choices: [{index: 0, delta: {tool_calls: [{index: 0, id: 'w1', type: 'function',
   function: {name: 'Finish', arguments: JSON.stringify({status: 'done', summary: 'looked', evidence: ['a.ts:1']})}}]}, finish_reason: 'tool_calls'}]}) +
