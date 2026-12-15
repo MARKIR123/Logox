@@ -4,10 +4,10 @@ LOGOX is a full-screen terminal coding assistant (Node.js, TypeScript, React/Ink
 
 ## 1. Navigation Protocol (FSP)
 
-1. Before reading or editing `src/<subsystem>/`, read its local `AGENTS.md` first. A folder without one inherits the nearest ancestor signpost (see the map in section 3). Avoid unguided repo-wide greps.
-2. Local signposts follow six sections: `Scope` (with a design-rationale link into `docs/`), `Start Here` (task router), `Common Changes` (step-by-step recipes), `Hard Boundaries` (each citing its enforcing test or marked *Unenforced*), `Dependencies`, `Verification & Gaps`. [`src/tools/AGENTS.md`](src/tools/AGENTS.md) is the reference example. Add a new signpost only for constraints that are not evident from code.
+1. Before reading or editing `src/<subsystem>/`, read its `AGENTS.md` first (inherit the nearest signpost; see §3). Avoid unguided repo-wide greps. Search the task column (`^\| [^|]*<topic>`, case-insensitive). Batch related reads with Script when available.
+2. Signposts follow [`src/tools/AGENTS.md`](src/tools/AGENTS.md): Scope (link design rationale in `docs/`), Start Here (task router), Common Changes (recipes), Hard Boundaries (cite tests or mark *Unenforced*), Dependencies, Verification & Gaps. Add one only for constraints not evident from code.
 3. Backticked paths and `<file>.ts:<symbol>` references in signposts are machine-checked by `npm run check:docs`; keep them resolvable (use `<placeholder>` or `*` for patterns). When you change code a signpost references, update the signpost in the same change.
-4. Every design follows [docs/DESIGN-PRINCIPLES.md](docs/DESIGN-PRINCIPLES.md); a change that conflicts with a principle amends the principle first, in the same change.
+4. For new infrastructure, check how comparable agents handle the same need and reuse existing mechanisms where they fit. Every design follows [docs/DESIGN-PRINCIPLES.md](docs/DESIGN-PRINCIPLES.md); a change that conflicts with a principle amends the principle first, in the same change.
 5. Types and zod schemas (`contracts.ts`, `definitions.ts`, `types.ts`) are authoritative for HOW code works; signposts define boundaries and invariants; [`docs/`](docs/README.md) explains WHY and usage.
 
 ## 2. Core Invariants

@@ -11,8 +11,9 @@
 | See topic order, section owner or cache stability | `boundary.ts:composeActorSystemPrompt()` | `boundary.ts:PromptSection` |
 | See the project rules block an Automa worker appends to its own prompt | `boundary.ts:projectRulesSection()` | `../tools/orchestration/AutomaTool/AutomaTool.ts:workerSystem()` |
 | See how a request assembles its prompt | `../kernel/agent.ts:agentRequestBase()` | `boundary.ts:composeBaseSystemPrompt()` |
-| Change shared execution, status-line, vision or round-memory text | `charter.ts:SHARED_EXECUTION_RULES` | `src/actors/profiles/<id>/execution.md`, `src/actors/profiles/<id>/compression.md` |
-| Change the empty plan reply | `runtime/plan.ts:PLAN_EMPTY_CALL` | `../tools/coordination/PlanTool/prompt.ts:PLAN_DESCRIPTION` (when to plan) |
+| Change shared execution, vision or round-memory text | `charter.ts:SHARED_EXECUTION_RULES` | `src/actors/profiles/<id>/execution.md`, `src/actors/profiles/<id>/compression.md` |
+| Change when to write a status line (⏵ heading) | `charter.ts:SHARED_EXECUTION_RULES` | `tests/prompts.test.ts`; fallback: `../tui/timeline/live-status.ts`, `tests/stage-header-activity.test.ts` |
+| Change when the Director uses Plan or the empty plan reply | `../tools/coordination/PlanTool/prompt.ts:PLAN_DESCRIPTION` | `../actors/profiles/logox/collaboration.md` (dispatch), `runtime/plan.ts:PLAN_EMPTY_CALL`, `tests/plan-app.test.ts` |
 | Change peer messaging etiquette | `collaboration/common.ts` | `collaboration/index.ts:TEAM_COLLABORATION`, `src/actors/profiles/<id>/collaboration.md` |
 | Change rules for every non-Director actor | `collaboration/companion.ts:COMPANION_COLLABORATION` | `collaboration/index.ts:collaborationFor()` |
 | Change the formal task-report contract | `collaboration/reporting.ts:TASK_REPORT_CONTRACT` | `../context/round-memory.ts:TaskDelivery`, `runtime/director.ts:RUNTIME_RECORD_LABELS` |
