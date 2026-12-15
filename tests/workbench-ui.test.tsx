@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import test from 'node:test';
 import {act} from 'react';
-import {workbenchFrame} from '../src/commands/workbench.js';
+import {workbenchBlocks, workbenchFrame} from '../src/commands/workbench.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {WorkbenchPage} from '../src/tui/panels/workbench-page.js';
 import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
@@ -13,8 +13,8 @@ import {workbenchFixture} from './workbench-fixture.js';
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
 
-async function open(t: test.TestContext, actorId: string | null = null, rows = 15, columns = 84) {
-  const screen = new TerminalScreen(), input = new Input(), snapshot = workbenchFixture();
+async function open(t: test.TestContext, actorId: string | null = null, rows = 15, columns = 84, snapshot = workbenchFixture()) {
+  const screen = new TerminalScreen(), input = new Input();
   screen.columns = columns; screen.rows = rows;
   const listeners = new Set<(event: SgrMouseEvent) => void>(), reads: string[] = [];
   let instance!: ReturnType<typeof renderTerminal>, closed = false;
@@ -74,6 +74,8 @@ test('Team roster restores the scrolled card after keyboard drill, horizontal sw
 test('Programs and Growth jump by assetId, preserve origin, and use independent team outcomes', async t => {
   const ui = await open(t, 'techne', 22);
   await ui.mouse('Programs');
+  assert.match(ui.text(), /design\/render · ! changed since check/);
+  assert.doesNotMatch(ui.text(), /revision|program:|unknown/i);
   await ui.key('\r');
   assert.match(ui.text(), /Workbench · Team/);
   assert.match(ui.text(), /❯ Assets/);
@@ -83,23 +85,23 @@ test('Programs and Growth jump by assetId, preserve origin, and use independent 
   await ui.mouse('[◀ techne]');
   assert.match(ui.text(), /❯ Programs/);
   await ui.mouse('Growth');
-  assert.match(ui.text(), /Offloads: unknown/);
+  assert.doesNotMatch(ui.text(), /Offloads|unknown|tool:|skill:|program:/i);
   assert.match(ui.text(), /\/undo: 0/);
   assert.doesNotMatch(ui.text(), /kalon|P95|3 returned/);
   await ui.key('\x1b[F');
-  await ui.mouse('tool:mcp:demo:render');
+  await ui.mouse('render ×2');
   assert.match(ui.text(), /Asset: tool:mcp:demo:render/);
-  assert.match(ui.text(), /P50 100 \/ P95 250 ms · n=8/);
+  assert.match(ui.text(), /P50 100ms \/ P95 250ms · n=8/);
   assert.match(ui.text(), /techne ×2 · kalon ×8/);
-  await ui.mouse('render · 7 top-level');
+  await ui.mouse('render · 7 direct');
   assert.doesNotMatch(ui.text(), /P50 100/);
-  await ui.mouse('render · 7 top-level', 'move');
-  assert.match(ui.text(), /sub-calls ▸/);
+  await ui.mouse('render · 7 direct', 'move');
+  assert.match(ui.text(), /in Script ▸/);
   await ui.key('\r');
-  assert.match(ui.text(), /sub-calls ▾/);
+  assert.match(ui.text(), /in Script ▾/);
   await ui.mouse('Esc Back');
   assert.match(ui.text(), /❯ Growth/);
-  await ui.mouse('skill:project:lighting');
+  await ui.mouse('lighting ×1');
   assert.match(ui.text(), /Asset: skill:project:lighting/);
   assert.match(ui.text(), /Visible to: techne/);
 });
@@ -107,9 +109,9 @@ test('Programs and Growth jump by assetId, preserve origin, and use independent 
 test('window controls reuse the snapshot, show partial coverage and isolate historical eval spend', async t => {
   const ui = await open(t, null, 26);
   await ui.mouse('Telemetry');
-  assert.match(ui.text(), /3 sessions · 2 pending or stale · unknown: offloads/);
-  assert.match(ui.text(), /10.0% hit/);
-  assert.match(ui.text(), /USD 4 estimated · EUR 3 estimated/);
+  assert.match(ui.text(), /3 sessions · Updating 2 sessions… · 1 field missing/);
+  assert.match(ui.text(), /Cache hit: 10.0%/);
+  assert.match(ui.text(), /\$4\.00 · EUR 3\.00/);
   await ui.mouse('30d');
   assert.match(ui.text(), /42 sessions/);
   await ui.key(']'); await ui.key(']'); await ui.key(']'); await ui.key(']');
@@ -117,11 +119,15 @@ test('window controls reuse the snapshot, show partial coverage and isolate hist
   await ui.mouse('Evals');
   assert.match(ui.text(), /Isolated · Read-only snapshot/);
   assert.match(ui.text(), /Quick \(T04\+T09\)/);
-  assert.match(ui.text(), /fresh\*: 70 · reused from baseline-demo/);
-  assert.match(ui.text(), /Historical baseline: USD 9 estimated/);
-  assert.match(ui.text(), /Actual run usage: USD 2 estimated/);
+  assert.match(ui.text(), /fresh\*: 70 · reused/);
+  assert.doesNotMatch(ui.text(), /SHA-256|program:|baseline-demo|quick-demo|a{12}|b{12}/);
+  await ui.mouse('Run details');
+  assert.match(ui.text(), /Reused from: baseline-demo/);
+  assert.match(ui.text(), /Historical baseline: \$9\.00 estimated/);
+  assert.match(ui.text(), /Actual run usage: \$2\.00 estimated/);
   assert.match(ui.text(), /Replay: verified/);
-  await ui.mouse('T04', 'wheel_down');
+  await ui.key('\x1b[F');
+  assert.match(ui.text(), /Snapshot SHA-256: a{12}/);
   assert.match(ui.text(), /program:design\/render/);
 });
 
@@ -139,14 +145,78 @@ test('compact tab strips cycle by mouse and actor switching keeps the current ta
   assert.match(ui.text(), /Workbench · Team/);
 });
 
-test('detached projections preserve tab ownership, decisions, paired runs and unknowns', () => {
+test('detached projections preserve tab ownership, decisions, paired runs and absent measurements', () => {
   const s = workbenchFixture(), r = s.reports[0]!;
   const page = workbenchFrame(null, {...s, reports: [{...r, tier: 'full', replayStatus: 'mismatch', freshBaseline: {source: 'paired'}}]});
   assert.deepEqual(page.tabs.map(t => t.id), ['overview', 'assets', 'telemetry', 'evals']);
-  assert.match(page.tabs[3]!.lines.join('\n'), /Full[\s\S]*Replay: mismatch[\s\S]*fresh: unknown · paired/);
+  assert.match(page.tabs[3]!.lines.join('\n'), /Full[\s\S]*Replay: mismatch[\s\S]*fresh: — · paired/);
   assert.match(page.tabs[1]!.lines.join('\n'), /Decisions[\s\S]*Reason: Readable[\s\S]*Provenance: review[\s\S]*Date: 2026-06-01[\s\S]*Trigger scope: src/);
   const actor = workbenchFrame('techne', s);
   assert.match(actor.tabs[2]!.lines.join('\n'), /lighting · project · stale[\s\S]*Visible to: techne/);
-  assert.match(actor.tabs[3]!.lines.join('\n'), /100 in[\s\S]*50.0% coverage[\s\S]*Rework: unknown/);
+  assert.match(actor.tabs[3]!.lines.join('\n'), /100 in[\s\S]*Script coverage: 50.0%/);
+  assert.doesNotMatch([...page.tabs, ...actor.tabs].flatMap(tab => tab.lines).join('\n'), /unknown|Rework:|↑|↓/i);
   assert.doesNotMatch(actor.tabs[3]!.lines.join('\n'), /200 in|By actor|P95|kalon/);
+});
+
+test('Growth keeps three bounded groups and short primary values at 38 columns', async t => {
+  const base = workbenchFixture(), stats = base.telemetry!.actors.techne!;
+  const telemetry = {...stats, singleCallStreakCount: 2, longestSingleCallStreak: 5,
+    replayedReasoningTokens: 248000, modelWaitMs: 2559000, toolMs: 18400,
+    userInterrupts: 1, reworkCount: 2, prosocheInterventions: 3,
+    usage: {...base.telemetry!.team.usage, inputTokens: 1200000, outputTokens: 0}};
+  const snapshot = {...base, actors: base.actors.map(a => a.actorId === 'techne' ? {...a, telemetry} : a)};
+  const blocks = workbenchBlocks({actorId: 'techne', snapshot}, 'growth');
+  const groups = new Map<string, number>();
+  let group = '';
+  for (const item of blocks.flatMap(b => b.rows)) {
+    if (item.kind === 'rule') group = item.title!;
+    if (item.kind === 'field') groups.set(group, (groups.get(group) ?? 0) + 1);
+  }
+  assert.deepEqual([...groups], [['Cost · 7d', 3], ['Efficiency', 4], ['Corrections', 4]]);
+  const ui = await open(t, 'techne', 32, 38, snapshot);
+  await ui.key('\x1b[D');
+  const text = ui.text();
+  assert.match(text, /Tokens: 1.2M/);
+  assert.match(text, /Est. cost: 2 currencies/);
+  assert.match(text, /Single-call streaks: 2/);
+  assert.match(text, /Replayed reasoning: 248k/);
+  assert.match(text, /Model wait: 42m39s/);
+  assert.doesNotMatch(text, /unknown|2559000|in Script|EUR|18.4s|1200000/);
+  await ui.mouse('Single-call streaks');
+  assert.match(ui.text(), /≥3 consecutive single-tool turns/);
+  await ui.key('\r');
+  assert.doesNotMatch(ui.text(), /consecutive/);
+  await ui.mouse('Model wait');
+  assert.match(ui.text(), /Tools: 18.4s/);
+  await ui.mouse('Est. cost');
+  assert.match(ui.text(), /\$4\.00 estimated/);
+  assert.match(ui.text(), /EUR 3\.00/);
+});
+
+test('asset latency shows overflow as a lower bound only inside details', async t => {
+  const base = workbenchFixture(), telemetry = base.telemetry!, tool = Object.values(telemetry.assets.tools)[0]!;
+  const tools = {[tool.assetId]: {...tool, latency: {...tool.latency, p50Ms: 60000, p95Ms: 60000}}};
+  const ui = await open(t, null, 23, 84, {...base, telemetry: {...telemetry, assets: {...telemetry.assets, tools}}});
+  await ui.mouse('Assets');
+  assert.doesNotMatch(ui.text(), /revision|Asset:|P50|unknown/i);
+  await ui.key('\r');
+  assert.match(ui.text(), /P50 ≥60s \/ P95 ≥60s/);
+  assert.doesNotMatch(ui.text(), /60000/);
+});
+
+test('at 38 columns team totals stay on single lines and currency detail is available by keyboard', async t => {
+  const ui = await open(t, null, 26, 38);
+  await ui.key('\x1b[C');
+  assert.match(ui.text(), /design\/render · ! changed/);
+  assert.doesNotMatch(ui.text(), /revision|in Script|Asset:|unknown/i);
+  await ui.key('\x1b[C');
+  const top = ui.text();
+  assert.match(top, /Updating 2 sessions…/);
+  assert.match(top, /Est. cost: 2 currencies/);
+  assert.match(top, /Direct: 8/);
+  assert.match(top, /In Script: 4/);
+  assert.doesNotMatch(top, /EUR|\$4|unknown/i);
+  await ui.key('\x1b[B'); await ui.key('\x1b[B'); await ui.key('\r');
+  assert.match(ui.text(), /\$4\.00 estimated/);
+  assert.match(ui.text(), /EUR 3\.00/);
 });

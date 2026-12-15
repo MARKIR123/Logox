@@ -13,10 +13,12 @@ import type {CommandContextDeps} from './command-context.js';
 import {skillScope} from './ensemble-model.js';
 
 export interface WorkbenchProviders {
-  telemetry?: (window: TelemetryWindowV1, skills?: readonly WorkbenchSkill[]) => Promise<TelemetrySummaryV1 | undefined>;
+  telemetry?: (window: TelemetryWindowV1, skills?: readonly WorkbenchSkill[],
+    onRefresh?: (pending: Promise<TelemetrySummaryV1 | undefined>) => void) => Promise<TelemetrySummaryV1 | undefined>;
   evalReports?: () => Promise<readonly EvalReportSummaryV1[]>;
 }
 export interface WorkbenchSources extends WorkbenchProviders {
+  previousWeekActors?(summary: TelemetrySummaryV1): TelemetrySummaryV1['actors'] | undefined;
   cwd: string;
   homeDir: string;
   toolRegistry: ToolRegistry;
@@ -66,6 +68,7 @@ export interface ActorWorkbenchSnapshot {
   readonly archived: number;
   readonly memory: readonly WorkbenchMemory[];
   readonly telemetry?: ActorTelemetryV1;
+  readonly previousWeek?: ActorTelemetryV1;
   readonly highlights: readonly string[];
 }
 export interface TeamWorkbenchSnapshot {
@@ -87,6 +90,19 @@ export interface WorkbenchView {
 }
 
 type Inputs = Pick<CommandContextDeps, 'actors' | 'session' | 'permissions' | 'store' | 'taskModels' | 'tools' | 'extensions'> & WorkbenchSources;
+
+// Only a published surface claims its refresh. Detached queries stay plain data,
+// even if the cache catches up before the initial directory scan finishes.
+interface WorkbenchRefresh {
+  pending: Promise<TelemetrySummaryV1 | undefined>;
+  project(summary: TelemetrySummaryV1): TeamWorkbenchSnapshot;
+}
+const refreshes = new WeakMap<TeamWorkbenchSnapshot, WorkbenchRefresh>();
+export function takeWorkbenchRefresh(snapshot: TeamWorkbenchSnapshot) {
+  const refresh = refreshes.get(snapshot);
+  refreshes.delete(snapshot);
+  return refresh;
+}
 
 function highlights(runs: readonly WorkbenchRun[] | undefined, skills: readonly WorkbenchSkill[], memory: readonly WorkbenchMemory[],
   actorId: string, since: number, telemetry?: ActorTelemetryV1): string[] {
@@ -114,14 +130,14 @@ export async function workbenchSnapshot(deps: Inputs, scan = listPrograms): Prom
   const roster = [...actors.list()].sort((a, b) => Number(b.id === DIRECTOR_ID) - Number(a.id === DIRECTOR_ID));
   const registrations = mcpRegistrations(mcp), rules = resources.snapshot().guidelines.length;
   const stale = resources.curator?.stale(), memory = structuredClone(deps.memoryIndex());
-  const tools = new Map<string, Asset>(), skills = new Map<string, WorkbenchSkill>();
+  const localTools = new Map<string, Asset>(), localSkills = new Map<string, WorkbenchSkill>();
   const visible = new Map<string, string[]>(), since = Date.now() - 7 * 86400000;
   const inventory = mcp.inventoryByOwner(session, roster.map(actor => actor.id));
   const profiles = roster.map(actor => {
     const actorId = actor.id, identity = {sessionId: session, ownerId: actorId};
     const names = deps.toolRegistry.resolveForActor(actorId, registrations).map(item => item.definition.name);
     for (const name of names) {
-      if (name !== 'mcp') tools.set(toolAssetId(name), {assetId: toolAssetId(name), name});
+      if (name !== 'mcp') localTools.set(toolAssetId(name), {assetId: toolAssetId(name), name});
     }
     const servers = names.includes('mcp') ? inventory.get(actorId)! : [];
     const visibility = {actorId, skills: actor.skills};
@@ -133,60 +149,71 @@ export async function workbenchSnapshot(deps: Inputs, scan = listPrograms): Prom
         // SkillUsage accounts bundled skills in the user scope.
         const scope = skillScope(skill.path, cwd, homeDir).scope === 'project' ? 'project' : 'user';
         const assetId = skillAssetId(scope, skill.name);
-        skills.set(assetId, {assetId, name: skill.name, scope, visibleActors: ids,
+        localSkills.set(assetId, {assetId, name: skill.name, scope, visibleActors: ids,
           ...(skill.pinned ? {pinned: true} : {}), ...(stale ? {stale: stale.has(skill.name)} : {})});
       }
       ids.push(actorId);
     }
-    let model = 'unknown';
+    let model = '—';
     try {model = deps.taskModels.selection(identity).model;} catch { /* No selection yet. */ }
     return {actorId, name: actor.name, role: actor.title, model, state: windowState(deps.store, actorId),
       permissions: deps.permissions.mode, project: cwd, scratchpad: getActorScratchpadDir(cwd, session, actorId),
       rules, tools: names, servers, archived: resources.archivedFor(visibility).length,
       script: names.includes('Script') && names.includes('Read')};
   });
+  let pending: Promise<TelemetrySummaryV1 | undefined> | undefined;
   const [files, history, summary, evaluations] = await Promise.all([
     scan(cwd), deps.tools.programs.list().catch(() => undefined),
-    deps.telemetry?.({label: '7d'}, [...skills.values()]).catch(() => undefined),
+    deps.telemetry?.({label: '7d'}, [...localSkills.values()], job => {pending = job;}).catch(() => undefined),
     deps.evalReports ? deps.evalReports().catch(() => undefined) : [],
   ]);
-  const telemetry = structuredClone(summary), reports = structuredClone(evaluations);
-  const assets = telemetry?.assets;
-  const installed = new Set(files.names);
-  const programNames = new Set([...files.names, ...(history?.map(item => item.name) ?? [])]);
-  for (const {assetId, name} of Object.values(assets?.tools ?? {})) tools.set(assetId, {assetId, name});
-  for (const program of Object.values(assets?.programs ?? {})) programNames.add(program.name);
-  for (const {assetId, name, scope, visibleActors, stale, triggerScope} of Object.values(assets?.skills ?? {})) {
-    const local = skills.get(assetId);
-    skills.set(assetId, {assetId, name, scope, visibleActors: local?.visibleActors ?? visibleActors, stale,
-      ...(local?.pinned ? {pinned: true} : {}), ...(triggerScope ? {triggerScope} : {})});
-  }
-  // A top reference can arrive before its asset shard. Keep the link usable
-  // without treating an actor count as team-wide evidence.
-  for (const stats of Object.values(telemetry?.actors ?? {})) {
-    for (const {assetId, name} of stats.topTools) if (!tools.has(assetId)) tools.set(assetId, {assetId, name});
-    for (const ref of stats.topPrograms) programNames.add(ref.name);
-    for (const {assetId, name} of stats.topSkills) if (!skills.has(assetId)) {
-      const scope = assetId.startsWith('skill:project:') ? 'project' : 'user';
-      skills.set(assetId, {assetId, name, scope, visibleActors: []});
+  const reports = structuredClone(evaluations);
+  const initial = project(summary);
+  if (pending) refreshes.set(initial, {pending, project});
+  return initial;
+
+  function project(source?: TelemetrySummaryV1): TeamWorkbenchSnapshot {
+    const tools = new Map(localTools), skills = new Map(localSkills);
+    const telemetry = structuredClone(source), previous = source && deps.previousWeekActors?.(source);
+    const assets = telemetry?.assets;
+    const installed = new Set(files.names);
+    const programNames = new Set([...files.names, ...(history?.map(item => item.name) ?? [])]);
+    for (const {assetId, name} of Object.values(assets?.tools ?? {})) tools.set(assetId, {assetId, name});
+    for (const program of Object.values(assets?.programs ?? {})) programNames.add(program.name);
+    for (const {assetId, name, scope, visibleActors, stale, triggerScope} of Object.values(assets?.skills ?? {})) {
+      const local = skills.get(assetId);
+      skills.set(assetId, {assetId, name, scope, visibleActors: local?.visibleActors ?? visibleActors, stale,
+        ...(local?.pinned ? {pinned: true} : {}), ...(triggerScope ? {triggerScope} : {})});
     }
+    // A top reference can arrive before its asset shard. Keep the link usable
+    // without treating an actor count as team-wide evidence.
+    for (const stats of Object.values(telemetry?.actors ?? {})) {
+      for (const {assetId, name} of stats.topTools) if (!tools.has(assetId)) tools.set(assetId, {assetId, name});
+      for (const ref of stats.topPrograms) programNames.add(ref.name);
+      for (const {assetId, name} of stats.topSkills) if (!skills.has(assetId)) {
+        const scope = assetId.startsWith('skill:project:') ? 'project' : 'user';
+        skills.set(assetId, {assetId, name, scope, visibleActors: []});
+      }
+    }
+    const programs = Array.from(programNames, (name): WorkbenchProgram => {
+      const assetId = programAssetId(name);
+      return {assetId, name, installed: installed.has(name), verification: assets?.programs[assetId]?.verification ?? {status: 'unknown'}};
+    });
+    const catalog = [...skills.values()];
+    const snapshots = profiles.map((profile): ActorWorkbenchSnapshot => {
+      const id = profile.actorId, stats = telemetry?.actors[id];
+      const runs = history?.filter(item => item.owner === id).map(({name, revision, returned, threw, blocked, workers, acrossSessions, lastRun}) =>
+        ({name, revision, returned, threw, blocked, workers, acrossSessions, lastRun}));
+      const used = new Set([...(runs?.map(run => programAssetId(run.name)) ?? []), ...(stats?.topPrograms.map(item => item.assetId) ?? [])]);
+      const own = programs.filter(p => used.has(p.assetId) || p.name.startsWith(id + '/') || assets?.programs[p.assetId]?.byActor?.[id]);
+      const knowledge = catalog.filter(item => item.visibleActors.includes(id));
+      const records = memory.filter(item => !item.visibleActors || item.visibleActors.includes(id));
+      const previousWeek = previous?.[id];
+      return {...profile, programs: own, skills: knowledge, memory: records, ...(runs ? {runs} : {}), ...(stats ? {telemetry: stats} : {}),
+        ...(stats && previousWeek ? {previousWeek} : {}),
+        highlights: highlights(runs, knowledge, records, id, since, stats)};
+    });
+    return immutable({actors: snapshots, tools: [...tools.values()], skills: catalog, programs, partial: files.partial,
+      memory, ...(telemetry ? {telemetry} : {}), reports: reports ?? [], ...(!reports ? {reportsUnavailable: true} : {})});
   }
-  const programs = Array.from(programNames, (name): WorkbenchProgram => {
-    const assetId = programAssetId(name);
-    return {assetId, name, installed: installed.has(name), verification: assets?.programs[assetId]?.verification ?? {status: 'unknown'}};
-  });
-  const catalog = [...skills.values()];
-  const snapshots = profiles.map((profile): ActorWorkbenchSnapshot => {
-    const id = profile.actorId, stats = telemetry?.actors[id];
-    const runs = history?.filter(item => item.owner === id).map(({name, revision, returned, threw, blocked, workers, acrossSessions, lastRun}) =>
-      ({name, revision, returned, threw, blocked, workers, acrossSessions, lastRun}));
-    const used = new Set([...(runs?.map(run => programAssetId(run.name)) ?? []), ...(stats?.topPrograms.map(item => item.assetId) ?? [])]);
-    const own = programs.filter(p => used.has(p.assetId) || p.name.startsWith(id + '/') || assets?.programs[p.assetId]?.byActor?.[id]);
-    const knowledge = catalog.filter(item => item.visibleActors.includes(id));
-    const records = memory.filter(item => !item.visibleActors || item.visibleActors.includes(id));
-    return {...profile, programs: own, skills: knowledge, memory: records, ...(runs ? {runs} : {}), ...(stats ? {telemetry: stats} : {}),
-      highlights: highlights(runs, knowledge, records, id, since, stats)};
-  });
-  return immutable({actors: snapshots, tools: [...tools.values()], skills: catalog, programs, partial: files.partial,
-    memory, ...(telemetry ? {telemetry} : {}), reports: reports ?? [], ...(!reports ? {reportsUnavailable: true} : {})});
 }

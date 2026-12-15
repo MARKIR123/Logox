@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {z} from 'zod';
 import type {ActorCatalog} from '../actors/catalog.js';
 import type {ActorServices} from '../actors/services.js';
-import {createCommandTabsFor, type ApplicationCommandContext} from '../application-commands.js';
+import {createCommandTabsFor, type ApplicationCommandContext, type QueryPage} from '../application-commands.js';
 import type {SessionState} from '../app/state.js';
 import type {SessionStatus} from '../app/status.js';
 import {kernelPreferenceSchema, themeSchema, type Config} from '../config/config.js';
@@ -79,7 +79,8 @@ export function createPages(deps: PagesDeps) {
     registry, modelPool, modelSelection, providersPage, status, buildContext, profileReady} = deps;
   const resources = extensions.resources;
   const pageIsOpen = () => {const open = surfaces.getSnapshot(); return open?.kind === 'page' || open?.kind === 'settings' && open.sub !== undefined;};
-  const refreshCurrentPage = () => {
+  const refreshCurrentPage = (workbench?: QueryPage) => {
+    if (workbench?.workbench) return surfaces.updateWorkbench(workbench);
     if (!pageIsOpen() || !state.activeCommandPage) return;
     const spec = createCommandTabsFor(state.activeCommandPage, buildContext());
     if (spec) surfaces.updatePage(spec.tabs);
