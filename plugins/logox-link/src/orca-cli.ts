@@ -54,6 +54,8 @@ export class OrcaCli {
       if (!object(entry) || typeof entry.handle !== 'string' || !terminalId.test(entry.handle) ||
           (target && entry.handle !== this.terminal && entry.handle !== target) ||
           entry.connected !== true || entry.orphaned || typeof entry.worktreePath !== 'string' || !entry.worktreePath) continue;
+      // Identity filters discovery only, not the local endpoint or an explicit connection.
+      if (!target && entry.handle !== this.terminal && (typeof entry.agentIdentity !== 'string' || !entry.agentIdentity.trim())) continue;
       const path = entry.worktreePath;
       if (!paths.has(path)) paths.set(path, await realpath(path).then(p => relative(root, p) === '', () => false));
       if (paths.get(path)) peers.set(entry.handle, {id: entry.handle, title: typeof entry.title === 'string' ? entry.title : ''});

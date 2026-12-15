@@ -65,7 +65,7 @@ class OrcaLink {
       return app.pick({
         title: 'Connect to Orca',
         description: 'Trust this terminal with session answers, tokens and tools under ' + app.permissionMode + ' permissions.',
-        emptyText: 'Open another Orca terminal in this project, then run /orca again.',
+        emptyText: 'No other online agents recognized in this project. Use /orca connect <id> for a trusted terminal.',
       }, async signal => (await cli.peers(this.cwd, signal)).map(({id, title}) => ({id, label: clean(title).slice(0, 90) || 'Terminal', detail: id})), async id => {
         if (app !== this.current()) throw new InputRejected('Session changed. Open /orca again.');
         await this.command(app, 'connect ' + id);

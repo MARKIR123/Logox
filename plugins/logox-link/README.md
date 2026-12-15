@@ -14,7 +14,7 @@ npm --prefix plugins/logox-link run enable
 第二条命令将插件打包到 `~/.logox/terminal-extensions/logox-link.mjs`。它和 Logox 拥有相同的系统访问权限。请先检查你安装的代码。日常启动和构建不会改写已安装的文件。需要本机有可用的 Orca CLI，无须在 Orca 里另装扩展。
 
 1. 在 Orca 中启动 `logox`，已有支持重载的会话直接输入 `/reload`。普通终端不会出现 Orca 命令。
-2. 输入 `/orca`，按方向键选中可信终端，核对编号后按 Enter。按 Esc 取消。也可以用 `/orca connect <对方终端编号>`。首次连接前不会监听消息。
+2. 输入 `/orca`，列表只显示同项目在线且被 Orca 识别为 Agent 的其他终端。用方向键选中可信终端，核对编号后按 Enter，按 Esc 取消。若对方的 Logox 未被识别，可用 `/orca connect <对方终端编号>` 手动连接，仍会检查双方在线且属于同一项目。本端无需 Agent 标识。首次连接前不会监听消息。
 3. 连接后输入 `/orca` 查看状态。对方从自己的终端发送问题，用实际编号替换占位符。
 
 ```sh
