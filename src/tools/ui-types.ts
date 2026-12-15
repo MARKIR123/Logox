@@ -15,6 +15,8 @@ export interface ToolRenderContext {
   result?: ToolResult;
   frame?: ToolFrame;
   open: boolean;
+  /** This native header replaces a folded control and must still be able to close it. */
+  ownsFold?: boolean;
   /** Fold state of ids the tool owns inside its card (for example swarm jobs). */
   isOpen?: (id: string) => boolean;
   renderApproval?(callId: string, frame: ToolFrame): void;

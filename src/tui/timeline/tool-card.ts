@@ -329,14 +329,14 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   }
   const stoppable = isCancellableStep(step) && context.stop;
   builder.pushOrdinaryCard({
-    id: message.id, ownerId: message.ownerId, kind: 'Tool', title: options.title, bodyLines: [], open: view?.fixed ? false : open, railColor: accent,
+    id: message.id, ownerId: message.ownerId, kind: 'Tool', title: options.title, bodyLines: [], open: open && (!view?.fixed || !!context.ownsFold), railColor: accent,
     ...(options.titleSegments ? {titleSegments: options.titleSegments.map((segment, index) => ({...segment,
       selectionKey: segment.selectionKey ?? message.id + (index ? ':title_' + index : ':title'), selectionOffset: segment.selectionOffset ?? 0}))} : {}),
     ...(view?.markColor ? {markColor: view.markColor} : {}),
     ...(view?.summary?.length ? {summarySegments: view.summary} : {}),
     ...(expandedSummary !== undefined ? {expandedSummarySegments: expandedSummary} : {}),
     ...(view?.quietFault ? {faultLabel: ''} : {}),
-    ...(view?.fixed || view?.preview?.whole ? {fixed: true} : {}),
+    ...(!context.ownsFold && (view?.fixed || view?.preview?.whole) ? {fixed: true} : {}),
     ...(view?.preview ? {renderAfterHeader: (inner: ToolFrame) => pushToolBody(builder, message.id + '-preview', accent, indented(inner as FrameWrap, CORNER_INDENT), {lines: view!.preview!.lines}, false)} : {}),
     ...(step ? {step} : {}),
     ...(stoppable ? {stop: {...stoppable, action: {kind: 'stop_actor', foldId: message.id, owner: message.ownerId}}} : {}),

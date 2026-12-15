@@ -32,6 +32,60 @@ function scene(calls: ScriptCall[], live = false, actor = false) {
 const text = (rows: readonly SceneRow[]) => rows.map(row => row.text).join('\n');
 const branch = () => [child('source', 'Glob', 0), ...Array.from({length: 4}, (_, i) => child('r' + i, 'Read', 1, {file_path: 'file' + i}, ['source']))];
 
+test('a serial Grep becomes its own native card between Read and Glob, with one stable fold', () => {
+  const {id, rows} = scene([child('a', 'Read', 0), {...child('b', 'Grep', 1, {pattern: 'gap', output_mode: 'content'}),
+    text: 'styles.css:3: gap: 4px;'}, child('c', 'Glob', 2)]);
+  const grep = scriptChildId(id, 1), closed = {[id]: true};
+  const before = rows(closed), at = before.findIndex(r => r.text.startsWith('▮ Grep'));
+  assert.equal(actionAt(before[at]!, before[at]!.gutterCols)?.foldId, grep);
+  for (const hover of [null, grep, null]) {
+    const opened = rows({...closed, [grep]: true}, hover);
+    assert.equal(opened[at]!.messageId, grep);
+    assert.match(opened[at]!.text, /^▮ Grep\("gap"\) · 1 match in 1 file/);
+    assert.equal(text(opened).match(/▮ Grep/g)?.length, 1);
+    assert.match(text(opened), /▮ Read\s+▮ Grep[^\n]+\nstyles.css[^\n]+\n.*gap: 4px;\s+▮ Glob/);
+    assert.equal(actionAt(opened[at]!, opened[at]!.gutterCols)?.foldId, grep);
+    assert.equal(hoveredCardAt(opened[at]!, opened[at]!.gutterCols), grep);
+    assert.deepEqual(stageFoldIds(opened), stageFoldIds(before));
+  }
+  assert.equal(text(rows(closed)), text(before));
+});
+
+test('a fixed error or denial still has its reason and can return to the compact node', () => {
+  for (const disposition of ['error', 'denied'] as const) {
+    const {id, rows} = scene([{...child('bad', 'Read', 0), state: 'failed', disposition, text: 'Missing input'}]);
+    const bad = scriptChildId(id, 0);
+    const error = rows({[id]: true, [bad]: true});
+    const header = error.find(r => r.messageId === bad)!;
+    assert.equal(text(error).match(/Missing input/g)?.length, 1);
+    if (disposition === 'denied') assert.match(text(error), /Denied/);
+    assert.equal(actionAt(header, header.gutterCols)?.foldId, bad);
+    assert.doesNotMatch(text(rows({[id]: true})), /Missing input/);
+  }
+});
+
+test('parallel cards remain below the four branches, in column order, ahead of the next wave', () => {
+  const {id, rows} = scene([...branch(), child('tail', 'Grep', 2)]);
+  const first = scriptChildId(id, 1), third = scriptChildId(id, 3);
+  const open = rows({[id]: true, [third]: true, [first]: true});
+  const line = open.findIndex(r => r.text.startsWith('├'));
+  assert.match(open[line - 1]!.text, /^▮ Glob/);
+  assert.equal(open[line + 1]!.text.match(/▮ Read/g)?.length, 4);
+  assert.equal(open[line + 2]!.messageId, first);
+  assert.match(text(open), /content-r0[\s\S]*content-r2[\s\S]*▮ Grep/);
+  assert.doesNotMatch(text(open), /content-r[13]/);
+  const parent = scriptChildId(id, 0);
+  const source = rows({[id]: true, [parent]: true});
+  const fork = source.findIndex(r => r.text.startsWith('├'));
+  assert.equal(text(source).match(/▮ Glob/g)?.length, 1);
+  assert.match(source[fork - 1]!.text, /content-source/);
+  assert.equal(source[fork + 1]!.text.match(/▮ Read/g)?.length, 4);
+  assert.equal(source[fork]!.gutterCols, source[fork + 1]!.gutterCols);
+  assert.equal(source.find(r => r.messageId === parent)!.gutterCols, source[fork]!.gutterCols);
+  const group = toolGroupFoldId(first);
+  assert.match(text(rows({[id]: true, [group]: true}, null, 34)), /Read ×4[\s\S]*file3[\s\S]*▮ Grep/);
+});
+
 test('Script branches use the native mark, exact click spans, keyboard order and independent cached folds', () => {
   for (const actor of [false, true]) {
     const {id, rows} = scene(branch(), false, actor);
@@ -133,6 +187,7 @@ test('Script distinguishes path links from ordering and does not route a bus acr
   const highlighted = rows({[id]: true}, scriptChildId(id, 2));
   const source = highlighted.find(r => r.text.includes('▮ Write'))!;
   assert.equal(source.segments!.find(s => s.text.includes('Write'))!.color, palette.accent);
+  assert.match(text(rows({[id]: true, [scriptChildId(id, 0)]: true})), /▮ Write #1[\s\S]*←#1/);
   assert.equal(scriptFlow(calls, 18).at(-1)!.line, undefined);
   const sameWave = scriptFlow([child('x', 'Glob', 0), child('y', 'Read', 0, {}, ['x'])], 80);
   assert.deepEqual(sameWave[0]!.nodes[1]!.sources, []);

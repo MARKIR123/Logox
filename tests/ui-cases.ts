@@ -6,6 +6,7 @@ import type {ScriptCall} from '../src/runtime/contracts.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import type {SessionViewState} from '../src/tui/app.js';
+import {scriptChildId} from '../src/tui/timeline/fold-id.js';
 
 export const cases = ['script', 'timeline', 'approval'] as const;
 export type CaseName = typeof cases[number];
@@ -56,6 +57,7 @@ export function createUiCase(name: CaseName, picture: string) {
     steps.script(id, rows);
     steps.finish(id, 'completed', 'Script\n' + output);
     if (open) folds[id] = true;
+    return id;
   };
   const complete = () => store.activities.update(sessionId, activityId, {status: 'completed'});
   let cancel = (id: string) => store.interactions.cancelActivity(sessionId, id);
@@ -67,9 +69,10 @@ export function createUiCase(name: CaseName, picture: string) {
     script('Read the chart modules', 'const files = await tools.Glob({pattern:"*.ts"});\nawait Promise.all(files.data.paths.map(file_path => tools.Read({file_path})));\nreturn files.data.paths;',
       [receipt('glob', 'Glob', 0, {pattern: '*.ts'}, files.join('\n')), ...files.map((file, i) => read(file, i, 1, 'glob'))],
       'returned · ' + JSON.stringify(files));
-    script('Check layout rules in order', 'await tools.Read({file_path:"styles.css"});\nawait tools.Grep({pattern:"gap"});\nawait tools.Glob({pattern:"*.css"});',
-      [read('styles.css', 0, 0), receipt('grep', 'Grep', 1, {pattern: 'gap'}, 'styles.css:3: gap: 4px;'),
+    const serial = script('Check layout rules in order', 'await tools.Read({file_path:"styles.css"});\nawait tools.Grep({pattern:"gap",output_mode:"content"});\nawait tools.Glob({pattern:"*.css"});',
+      [read('styles.css', 0, 0), receipt('grep', 'Grep', 1, {pattern: 'gap', output_mode: 'content'}, 'styles.css:3: gap: 4px;'),
         receipt('list', 'Glob', 2, {pattern: '*.css'}, 'styles.css')], 'returned · undefined');
+    folds[scriptChildId(serial, 1)] = true;
     const edits = Array.from({length: 12}, (_, i) => {
       const failed = i === 3 || i === 9;
       return receipt('edit-' + i, 'Edit', i, {file_path: 'labels.ts', old_string: 'label' + i, new_string: 'caption' + i},

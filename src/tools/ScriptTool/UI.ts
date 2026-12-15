@@ -55,16 +55,16 @@ function controls(context: ToolRenderContext, frame: ToolFrame, items: Control[]
   builder.rows[index] = patchRow(builder.rows[index]!, {hits, ownHover: true});
 }
 
-function detail(context: ToolRenderContext, frame: ToolFrame, child: ScriptCall, index: number, grouped: boolean) {
+function detail(context: ToolRenderContext, frame: ToolFrame, child: ScriptCall, index: number, mode: 'inline' | 'group' | 'below') {
   const {builder, message, isOpen, accent} = context;
   const id = scriptChildId(message.id, index), {call, auto} = child;
-  const open = !grouped || !!isOpen?.(id);
+  const open = mode !== 'group' || !!isOpen?.(id);
   if (auto) builder.leadCorner(parent => pushCornerText(builder, id + '-auto',
     [auto.decision === 'approved' ? 'Auto-approved' : 'Auto-denied', auto.reason], parent));
   const ui = getToolUI(call.name);
   // A denied attempt to invoke Script cannot recurse into this renderer.
   const render = ui === UI ? renderDefaultTool : ui.render ?? renderDefaultTool;
-  render({builder, accent, frame, open, call, ...(isOpen ? {isOpen} : {}),
+  render({builder, accent, frame, open, call, ownsFold: mode === 'inline', ...(isOpen ? {isOpen} : {}),
     message: {...message, id, text: call.name + '\n' + child.text,
       step: {...child, title: defaultToolTitle(call), callId: call.id}}});
   builder.takeLeadCorner()?.(frame);
@@ -89,11 +89,19 @@ function graph(context: ToolRenderContext, frame: ToolFrame, calls: readonly Scr
   const selected = nodes.find(n => builder.hoveredFoldId === key(n)) ?? nodes.find(n => isOpen?.(key(n)));
   const contains = (node: FlowNode, index: number) => node.first <= index && index <= node.last;
   for (const row of rows) {
+    const head = row.nodes[0]!;
     if (row.line) {
-      const id = key(row.nodes[0]!) + '-links';
+      const id = key(head) + '-links';
       builder.pushFramedLine(id, accent, [{text: row.line, color: window}], frame);
-      const index = builder.rows.length - 1;
-      builder.rows[index] = patchRow(builder.rows[index]!, {noSelect: true});
+      const at = builder.rows.length - 1;
+      builder.rows[at] = patchRow(builder.rows[at]!, {noSelect: true});
+    }
+    // A single card keeps its column and fold. The next connector starts below its body.
+    if (row.nodes.length === 1 && head.first === head.last && !head.reference && isOpen?.(key(head))) {
+      const child = calls[head.first]!;
+      detail(context, frame, child, head.first, 'inline');
+      context.renderApproval?.(child.call.id, frame);
+      continue;
     }
     controls(context, frame, row.nodes.map(node => {
       const id = key(node), hovered = builder.hoveredFoldId === id;
@@ -110,10 +118,10 @@ function graph(context: ToolRenderContext, frame: ToolFrame, calls: readonly Scr
     if (context.renderApproval) for (const node of row.nodes) {
       for (let i = node.first; i <= node.last; i++) context.renderApproval(calls[i]!.call.id, frame);
     }
-  }
-  // Below the whole flow so opening details never interrupts a connector.
-  for (const node of nodes) if (isOpen?.(key(node))) {
-    for (let i = node.first; i <= node.last; i++) detail(context, frame, calls[i]!, i, node.first !== node.last);
+    // Preserve shared rows and numbered references above their details, in column order.
+    for (const node of row.nodes) if (isOpen?.(key(node))) {
+      for (let i = node.first; i <= node.last; i++) detail(context, frame, calls[i]!, i, node.first === node.last ? 'below' : 'group');
+    }
   }
 }
 

@@ -8,6 +8,7 @@ import {act} from 'react';
 import {answerEnvelope} from '../src/runtime/interactions.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {displayWidth} from '../src/tui/terminal/text.js';
+import {scriptChildId} from '../src/tui/timeline/fold-id.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {caseName, casePicture, cases, createUiCase, type CaseName} from './ui-cases.js';
 import {CaseApp} from './ui-cases-app.js';
@@ -60,6 +61,12 @@ test('UI case receipts render in the production stage at narrow and wide widths'
       }
     }
     if (name === 'approval') {
+      const id = store.getSnapshot().messages.find(m => m.step?.script)!.id;
+      const expanded = buildStageRows(store.getSnapshot(), sessionId, 'logox', 80, {[id]: true, [scriptChildId(id, 1)]: true}, null);
+      const text = expanded.map(r => r.text).join('\n');
+      assert.equal(text.match(/wants to run/gi)?.length, 1);
+      assert.equal(text.match(/▮ Write/g)?.length, 1);
+      assert.match(text, /▮ Write[^\n]*\n[^\n]*wants to run/);
       const pending = store.interactions.list()[0]!;
       assert.ok(store.interactions.respond(answerEnvelope(pending, {kind: 'permission', decision: 'deny', note: 'Skip this'})).ok);
       await Promise.resolve();
@@ -108,6 +115,33 @@ test('approval opens at 80x24 with both decisions visible and keeps focus on res
   assertApproval(screen());
   await key('\x1b[B');
   assert.match(screen(), /❯ Deny/);
+});
+
+test('the real Script case opens with a single inline Grep and toggles it in place', async t => {
+  const {output, screen, key} = await mount(t, 'script');
+  const y = output.lines.findIndex(line => line.includes('▮ Grep("gap")'));
+  assert.ok(y > 0, screen());
+  const x = output.lines[y]!.indexOf('Grep');
+  const click = async (row = y) => {
+    await key(`\x1b[<0;${x + 1};${row + 1}M`);
+    await key(`\x1b[<0;${x + 1};${row + 1}m`);
+  };
+  assert.match(output.lines[y + 2]!, /gap: 4px/);
+  await click();
+  assert.match(output.lines[y]!, /▮ Grep/);
+  assert.match(output.lines[y + 1]!, /▮ Glob/);
+  assert.doesNotMatch(screen(), /gap: 4px/);
+  await click();
+  assert.match(output.lines[y]!, /▮ Grep\("gap"\)/);
+  assert.match(output.lines[y + 2]!, /gap: 4px/);
+  // A mouse toggle selects the card. Close the preceding Read, then move to Grep.
+  await click(y - 1);
+  await click(y - 1);
+  await key('\x0e');
+  await key('\x0f');
+  assert.match(output.lines[y + 1]!, /▮ Glob/);
+  await key('\x0f');
+  assert.match(output.lines[y + 2]!, /gap: 4px/);
 });
 
 test('the UI cases app switches, resizes, answers a real approval, resets and leaves the alternate screen', async t => {
