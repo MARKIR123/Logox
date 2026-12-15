@@ -10,11 +10,11 @@ const listening = (attempts: Set<string>) => attempts.size < limit ? 'Listening'
 
 /** Only the final answer of this exact activity may leave the terminal. Never forward a steered human turn. */
 async function answer(app: TerminalSession, message: OrcaMessage, signal: AbortSignal) {
-  const text = await app.collaborate(ORCA_MESSAGE + '\n' + JSON.stringify({subject: message.subject, body: message.body}),
-    'Orca · ' + (clean(message.subject).slice(0, 90) || 'Message'), signal);
-  if (!text) return;
-  const body = /^<orca-reply>([\s\S]*?)<\/orca-reply>$/.exec(text)?.[1]?.trim();
-  if (body && body.length <= 8000 && !/<\/?orca-reply>|\0/.test(body)) return body;
+  const subject = clean(message.subject);
+  const prompt = [ORCA_MESSAGE, subject, message.body].filter(Boolean).join('\n\n');
+  const text = await app.collaborate(prompt, 'Orca · ' + (subject.slice(0, 90) || 'Message'), signal);
+  // A malformed code fence can leave a private synopsis in the captured answer.
+  if (text?.trim() && text.length <= 8000 && !/\0|<\s*\/?\s*synopsis\b/i.test(text)) return text;
 }
 
 interface Pairing {
@@ -125,7 +125,7 @@ class OrcaLink {
       try {reply = await answer(app, message, signal);}
       catch {return 'Could not answer ' + id + '.';}
       signal.throwIfAborted();
-      if (!reply || !await cli.sameProject(peer, this.cwd, signal)) return 'No public reply sent for ' + id + '.';
+      if (!reply || !await cli.sameProject(peer, this.cwd, signal)) return 'No reply sent for ' + id + '.';
       signal.throwIfAborted();
       try {await cli.reply(id, reply, signal);}
       catch {return 'Reply delivery unknown for ' + id + '. Not retrying.';}
