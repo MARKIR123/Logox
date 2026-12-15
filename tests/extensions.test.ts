@@ -9,6 +9,7 @@ import {getActorScratchpadDir, saveToolImages} from '../src/kernel/scratchpad.js
 import {McpClient} from '../src/extensions/mcp-client.js';
 import {mcpServerSchema, hooksSchema} from '../src/extensions/config.js';
 import {Hooks} from '../src/extensions/hooks.js';
+import {setUiNodeEnv} from '../src/project-env.js';
 import {observeTasks, ProjectExtensions} from '../src/extensions/runtime.js';
 import type {ActorContext} from '../src/actors/ensemble.js';
 import {createApplication} from '../src/application.js';
@@ -470,6 +471,31 @@ test('外层项目扩展跨会话保留 MCP 连接，最终关闭才回收', asy
     await extensions.close(); assert.equal(extensions.mcp.status()[0]?.state, 'closed');
   } finally {await f.cleanup();}
 });
+test('hooks and MCP exclude the UI default and respect MCP environment overrides', async t => {
+  const original = process.env;
+  t.after(() => {process.env = original;});
+  process.env = {...original};
+  delete process.env.NODE_ENV;
+  setUiNodeEnv();
+  const f = await fixture();
+  t.after(f.cleanup);
+  const hooks = new Hooks(f.cwd, hooksSchema.parse({enabled: true, entries: [{event: 'stop', command: process.execPath,
+    args: ['-e', 'console.log(process.env.LOGOX_EVENT, process.env.NODE_ENV ?? "unset")']}]}));
+  try {
+    hooks.emit('stop', {});
+    await hooks.drain();
+    assert.equal(hooks.history()[0]?.output.trim(), 'stop unset');
+  } finally {await hooks.close();}
+  for (const value of [undefined, 'test']) {
+    const check = 'import assert from "node:assert/strict"; assert.equal(process.env.NODE_ENV, ' + JSON.stringify(value) + ')';
+    const client = new McpClient({...f.config, env: value ? {NODE_ENV: value} : {},
+      args: ['--import', 'data:text/javascript,' + encodeURIComponent(check), ...f.config.args]}, f.cwd);
+    try {await client.request('tools/list', {}, new AbortController().signal);}
+    finally {await client.close();}
+  }
+  assert.equal(process.env.NODE_ENV, 'production');
+});
+
 test('观察 hooks 接收 JSON、筛选工具、限制输出与历史；非零退出不阻止任务', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-hooks-')), diagnostics: string[] = [];
   const config = hooksSchema.parse({enabled: true, entries: [

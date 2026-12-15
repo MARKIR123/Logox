@@ -1,4 +1,5 @@
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
+import {projectEnv} from '../project-env.js';
 import {z} from 'zod';
 import type {McpServerConfig} from './config.js';
 import {terminate} from './process.js';
@@ -78,7 +79,7 @@ export class McpClient {
     signal.throwIfAborted();
     if (this.closed) throw new Error('MCP closed');
     this.shuttingDown = undefined; this.failure = undefined;
-    const child = spawn(this.config.command, this.config.args, {cwd: this.cwd, env: {...process.env, ...this.config.env},
+    const child = spawn(this.config.command, this.config.args, {cwd: this.cwd, env: projectEnv(this.config.env),
       windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe']});
     this.child = child;
     let buffer = '';

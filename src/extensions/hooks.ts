@@ -1,4 +1,5 @@
 import {spawn} from 'node:child_process';
+import {projectEnv} from '../project-env.js';
 import {lstat, realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
@@ -57,7 +58,7 @@ export class Hooks {
         const args = entry.direct ? [...entry.args] : process.platform === 'win32'
           ? ['-NoProfile', '-NonInteractive', '-Command', entry.command] : ['-c', entry.command];
         const child = spawn(command, args, {cwd: this.cwd, windowsHide: true, detached: process.platform !== 'win32',
-          env: {...process.env, LOGOX_EVENT: event, LOGOX_CWD: this.cwd}, stdio: ['pipe', 'pipe', 'pipe']});
+          env: projectEnv({LOGOX_EVENT: event, LOGOX_CWD: this.cwd}), stdio: ['pipe', 'pipe', 'pipe']});
         let output = '', reason = '', finished = false;
         const append = (data: string) => {output = (output + data).slice(0, 8192);};
         child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');

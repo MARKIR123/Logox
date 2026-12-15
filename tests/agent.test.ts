@@ -13,7 +13,8 @@ import {answerEnvelope} from '../src/runtime/interactions.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
 import {createProvider, ProviderError} from '../src/providers/http.js';
 import {waitForSnapshot} from './runtime-fixture.js';
-import {runProcess} from '../src/tools/process.js';
+import {runProcess, startBackgroundProcess, waitForBackgroundJob} from '../src/tools/process.js';
+import {projectEnv, setUiNodeEnv} from '../src/project-env.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {EMPTY_REPLY_REMINDER, TEXT_TOOL_CALL_NOTE} from '../src/prompts/runtime/recovery.js';
 
@@ -219,6 +220,29 @@ test('Windows 进程树终止失败时仍及时回收直属子进程', {timeout:
   await assert.rejects(runProcess(process.execPath, ['-e', 'setTimeout(()=>process.exit(),2500)'],
     process.cwd(), new AbortController().signal, 100), /(?:timed out|超时)/i);
   assert.ok(Date.now() - start < 1500, '超时后必须回收子进程，不能等待它自行结束');
+});
+
+test('Shell excludes the UI default in foreground and background but keeps explicit NODE_ENV values', async t => {
+  const original = process.env;
+  t.after(() => {process.env = original;});
+  const args = ['-e', 'process.stdout.write(process.env.NODE_ENV ?? "unset")'];
+  const run = (env?: Record<string, string>) => runProcess(process.execPath, args, process.cwd(), new AbortController().signal,
+    undefined, undefined, undefined, env);
+  for (const value of ['production', 'development', 'test', '']) {
+    process.env = {...original, NODE_ENV: value};
+    setUiNodeEnv();
+    assert.equal(projectEnv().NODE_ENV, value);
+  }
+  if (process.platform === 'win32') assert.equal((await run({node_env: 'override'})).stdout, 'override');
+  process.env = {...original};
+  delete process.env.NODE_ENV;
+  setUiNodeEnv();
+  assert.equal((await run()).stdout, 'unset');
+  assert.equal((await run({NODE_ENV: 'production'})).stdout, 'production');
+  const job = await startBackgroundProcess(process.execPath, args, process.cwd());
+  assert.equal(await waitForBackgroundJob(job, 5000), 'exit');
+  assert.equal(job.unread, 'unset');
+  assert.equal(process.env.NODE_ENV, 'production');
 });
 
 test('真实 Shell 成功、非零退出、取消和超时均回收进程', {timeout: 10000}, async () => {

@@ -1,4 +1,5 @@
 import {spawn, type ChildProcess, type SpawnOptions} from 'node:child_process';
+import {projectEnv} from '../project-env.js';
 import {appendFileSync, closeSync, mkdirSync, openSync, readSync, fstatSync, writeFileSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {chunkDecoder} from './stream-decoding.js';
@@ -96,7 +97,7 @@ export function runProcess(
 ): Promise<ProcessResult> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const env = extraEnv ? {...process.env, ...extraEnv} : process.env;
+    const env = projectEnv(extraEnv);
     const files = !onLine && metadata?.detachedOutput && metadata.logFile && autoBackground && autoBackground.afterMs <= timeoutMs
       ? new FileProcessOutput(metadata.logFile) : undefined;
     const start = (stdio: SpawnOptions['stdio']) => spawn(command, [...args], {
@@ -511,7 +512,7 @@ export function startBackgroundProcess(
   return new Promise((resolve, reject) => {
     const files = metadata?.detachedOutput && metadata.logFile ? new FileProcessOutput(metadata.logFile) : undefined;
     const start = (stdio: SpawnOptions['stdio']) =>
-      spawn(command, [...args], {cwd, env: process.env, windowsHide: true, detached: process.platform !== 'win32', stdio});
+      spawn(command, [...args], {cwd, env: projectEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio});
     const child = files ? files.spawn(start) : start(['ignore', 'pipe', 'pipe']);
     let started = false;
     child.once('error', error => {if (!started) reject(error);});

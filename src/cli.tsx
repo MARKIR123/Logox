@@ -5,6 +5,7 @@ import {loadTerminalExtensions} from './terminal-extensions.js';
 import {enableCompileCache} from 'node:module';
 import {readBuild, receiveTarget, replaceTerminal, runTerminal, type ResumeTarget} from './terminal-launch.js';
 import {parseArgs} from 'node:util';
+import {setUiNodeEnv} from './project-env.js';
 import {HEADLESS_HELP, isHeadlessArgv} from './headless-cli.js';
 
 try {enableCompileCache?.();} catch {}
@@ -26,9 +27,6 @@ async function main(): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  // React production builds unless the caller chose NODE_ENV. Every React module must load after this line: this file holds no JSX, so no
-  // static `react/jsx-runtime` import pulls the development build in first (mixed builds leave the TUI without stdin and it exits at once).
-  if (!process.env.NODE_ENV) process.env.NODE_ENV = 'production';
 
   if (isHeadlessArgv(process.argv.slice(2))) {
     const {runHeadless} = await import('./headless.js');
@@ -131,6 +129,8 @@ async function main(): Promise<void> {
   const prior = interactive ? await receiveTarget<ResumeTarget>() : undefined;
   delete env.LOGOX_TERMINAL_CHILD;
   const selected = prior?.sessionId ?? values.session;
+  // No JSX or static React imports here: mixed builds leave the TUI without stdin.
+  setUiNodeEnv();
   const [{default: React}, {loadConfig}, {applyTheme}, {renderTerminal}, {win32InputModeWanted}] = await Promise.all([
     import('react'),
     import('./config/config.js'),
