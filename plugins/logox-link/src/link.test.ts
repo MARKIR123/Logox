@@ -86,6 +86,34 @@ test('Orca queues an isolated non-human activity behind the Director, checks per
   assert.equal(entries.find(e => e.source === 'orca' && e.role === 'user')?.inputKind, 'collaboration');
 });
 
+test('the advertised reply format delivers a trailing code block without the private synopsis', async t => {
+  const code = ['```js', 'const version = "0.1.0";', '```'].join('\n');
+  let calls = 0;
+  const {app, replies, deliver, ready} = await fixture(t, async request => {
+    calls++;
+    const prompt = request.messages.findLast(m => m.role === 'user')?.text ?? '';
+    const template = /^<orca-reply>\n[^\n]+\n<\/orca-reply>$/m.exec(prompt)?.[0];
+    assert.ok(template);
+    return complete(template.replace(/\n[^\n]+\n/, '\n' + code + '\n') + '\n\n<synopsis title="Private">Internal notes</synopsis>');
+  });
+  await app.submit(connect);
+  await deliver(question('code'));
+  await ready();
+  assert.equal(calls, 1);
+  assert.deepEqual(replies, [['code', code]]);
+});
+
+test('a reply tag stuck to a closing fence cannot expose the following synopsis', async t => {
+  const malformed = ['<orca-reply>', '```js', 'const n = 1;', '```</orca-reply>', '', '<synopsis title="Private">Internal notes</synopsis>'].join('\n');
+  const {app, replies, deliver, ready} = await fixture(t, async request =>
+    complete(request.tools.length ? malformed : '<synopsis title="Private">Internal notes</synopsis>'));
+  await app.submit(connect);
+  await deliver(question('malformed'));
+  await ready();
+  assert.deepEqual(replies, []);
+  assert.ok(app.store.getSnapshot().messages.some(m => m.text.includes('No public reply')));
+});
+
 for (const type of ['question', 'handoff']) {
   test(type + ' can use the same tools after normal approval and cannot approve its own write', async t => {
     const requests: string[] = [];
