@@ -44,8 +44,15 @@ node evals/growth/run.mjs live --provider deepseek --model deepseek-chat --tier 
 - `--tier quick` 跑 T04、T09，每组四次会话。`--tier full` 是默认档，跑全部四题，每组六次会话。`--tasks` 可覆盖选题。
 - `--project` 和 `--user` 分别指向项目和用户的 `.logox` 文件夹，可以同时指定。CLI 未选目录时只测 fresh。选定后会在开考前读入 memory 和 skills 中的 Markdown，另测 personal。带入的资料可能发给所选模型。
 - `--include-programs` 额外导入 programs 下的 `.js` 文件。每段名称只允许小写英文字母、数字、下划线和短横线。两处的程序都放进临时项目供 Script 调用，同名、点文件、非法扩展名、链接或越界会中止。报告按来源列出资产 ID、名称和 SHA-256。
-- 每题使用独立的临时 HOME、项目和 scratchpad。每个会话在单独的 Node 进程中运行 headless CLI，关闭 Anamnesis、MCP、钩子和直接联网，拒绝 Shell、WebFetch、WebSearch。程序在 QuickJS 中执行。受信父进程只向指定模型接口转发请求，考场中没有真实密钥、参考答案或评分器。文件和进程访问由 Node 权限模型限制。
 - `--reasoning-effort` 设置思考档位。`--seed` 和 `--budget` 用作实验条件标签，参与指纹比对。
+
+## 考场隔离
+
+每题使用独立的临时 HOME、项目和 scratchpad。每个会话在单独的 Node 进程中运行 headless CLI，关闭 Anamnesis。受信父进程只向指定模型接口转发请求，考场中没有真实密钥、参考答案或评分器。
+
+网络隔离依赖于模型没有可直接联网的工具。QuickJS 没有网络接口，MCP 和钩子已关闭，WebFetch 和 WebSearch 被禁用。考场还在主线程替换了 `Socket.prototype.connect`，这项限制不覆盖工作线程、`dgram` 或 DNS。以后增加能联网的工具时，需要单独限制它的网络访问，不能只依赖这处 Node 拦截。
+
+Node 权限模型限制文件和进程访问。启动考场时没有传入 `--allow-child-process`，所以无法启动子进程，fresh 和 personal 两组都不能使用 Shell。
 
 ## 基准复用与费用
 

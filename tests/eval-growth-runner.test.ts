@@ -74,7 +74,10 @@ test('Quick jobs pair once, reuse only verified fresh, reject stale estimates an
     const answer = {choices:[{index:0,delta:{content:'Done.\n<synopsis>Done.</synopsis>'},finish_reason:'stop'}]};
     response.end('data: ' + JSON.stringify(answer) + '\n\ndata: {"choices":[],"usage":{"prompt_tokens":15,"completion_tokens":4}}\n\ndata: [DONE]\n\n');
   });
-  const runner = createEvalRunnerControl(root);
+  const progress: string[] = [];
+  const runner = createEvalRunnerControl(root,id => {
+    void runner.status(id).then(s => {if (s.progressText) progress.push(s.progressText);});
+  });
   const jobs: string[] = [];
   t.after(async () => {
     await Promise.all(jobs.map(id => runner.cancel(id)));
@@ -106,6 +109,11 @@ test('Quick jobs pair once, reuse only verified fresh, reject stale estimates an
   await assert.rejects(runner.start(options,'invalid'),/estimate changed/);
   assert.equal(calls,0);
   const original = await complete(await start(first.estimateFingerprint));
+  assert.ok(progress.includes('fresh · t04'));
+  assert.ok(progress.includes('personal · t09'));
+  assert.ok(progress.includes('t09 · session 3/3'));
+  assert.ok(progress.includes('t09 · 0/100 · 3 requests'));
+  assert.ok(!progress.some(text => text.startsWith('Results:')));
   assert.equal(original.freshBaseline.source,'paired');
   assert.equal(calls,8);
   assert.equal(original.actualRunUsage.inputTokens,120);
@@ -118,6 +126,7 @@ test('Quick jobs pair once, reuse only verified fresh, reject stale estimates an
   assert.equal(reused.reusedFreshRunId,original.runId);
   assert.equal(reused.freshMode,'reused');
   const second = await complete(await start(reused.estimateFingerprint));
+  assert.ok(progress.includes('Reusing verified fresh baseline ' + original.runId));
   assert.equal(calls,12);
   assert.equal(second.freshBaseline.reusedFromRunId,original.runId);
   assert.deepEqual(second.actualRunUsage,second.personal.usage);

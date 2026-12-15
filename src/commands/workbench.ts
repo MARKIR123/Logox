@@ -219,17 +219,32 @@ function report(r: EvalReportSummaryV1, replay: boolean): WorkbenchBlock[] {
       target: {kind: 'eval', action: 'replay', id: 'replay:' + r.runId, runId: r.runId}} as const] : [])];
 }
 
-function evalControls(progress: EvalProgress, review?: EvalConfirmation): WorkbenchBlock[] {
+function lastRun(review: EvalConfirmation, snapshot: TeamWorkbenchSnapshot): string {
+  if (snapshot.reportsUnavailable) return 'Reports unavailable.';
+  // Persisted reports are newest first. The request count covers personal only, even on paired runs.
+  const last = snapshot.reports.find(r => r.tier === review.tier && r.fingerprint.provider === review.provider &&
+    r.fingerprint.model === review.model);
+  if (!last) return 'No previous run';
+  const {actualRunUsage: usage, personal: {requests}} = last;
+  const spend = usage.unpricedCalls || usage.costs.some(b => b.partialCount) ? cost(usage) : amounts(usage);
+  const scope = last.freshBaseline.source === 'paired' ? ' personal' : '';
+  return 'Last ' + review.tier + ' run: ' + (spend || '—') +
+    (requests === undefined ? '' : ' · ' + requests + scope + (requests === 1 ? ' req' : ' reqs'));
+}
+
+function evalControls(progress: EvalProgress, snapshot: TeamWorkbenchSnapshot, review?: EvalConfirmation): WorkbenchBlock[] {
   const button = (action: 'quick' | 'full' | 'confirm' | 'back' | 'cancel', label: string): WorkbenchBlock =>
     ({target: {kind: 'eval', action, id: 'eval-' + action}, rows: [row.text('[' + label + ']')]});
   if (review && progress.state === 'idle') {
-    const {estimate, model, tier} = review;
-    return [{rows: [row.heading('Isolated · Read-only snapshot · No memory write-back')],
-      narrow: [row.heading('Isolated · Read-only snapshot'), row.heading('No memory write-back')]},
-      section(row.text((tier === 'quick' ? 'Quick' : 'Full') + ' · ' + model),
+    const {estimate, provider, model, tier, includePrograms} = review;
+    const reused = estimate.freshMode === 'reused';
+    return [section(row.heading('Isolated · No memory write-back'),
+      row.text((tier === 'quick' ? 'Quick' : 'Full') + ' · ' + provider + '/' + model),
       row.field('Tasks', estimate.tasks.map(id => id.toUpperCase()).join(', ')),
-      estimate.freshMode === 'reused' ? row.text('fresh* · reused from ' + estimate.reusedFreshRunId) : row.text('fresh · paired'),
-      row.text(estimate.note), row.text('Includes programs.')),
+      row.text(estimate.tasks.length + ' tasks × ' + (reused ? '1 side (fresh* reused)' : '2 sides (paired)')),
+      ...(reused && estimate.reusedFreshRunId ? [row.field('Reused from', estimate.reusedFreshRunId)] : []),
+      row.text(includePrograms ? 'Includes programs.' : 'Memory and skills only.'),
+      row.muted(lastRun(review, snapshot))),
       {rows: [row.text('This sends paid model requests.')], warning: true},
       button('back', 'Back'), button('confirm', 'Confirm and start')];
   }
@@ -253,7 +268,8 @@ function growth(t?: ActorTelemetryV1, previous?: ActorTelemetryV1): WorkbenchBlo
       primary + (script === undefined ? '' : trend(script, previous?.scriptCoverageRate, true))));
   }
   if (t.singleCallStreakCount !== undefined) efficiency.push(metric('streaks', 'Single-call streaks', String(t.singleCallStreakCount),
-    [row.muted('≥3 consecutive single-tool turns'), ...optional('Longest', t.longestSingleCallStreak)]));
+    [row.muted('≥3 consecutive single-tool turns'), row.muted('Fewer is better.'), ...optional('Longest', t.longestSingleCallStreak)],
+    t.singleCallStreakCount + trend(t.singleCallStreakCount, previous?.singleCallStreakCount)));
   if (t.replayedReasoningTokens !== undefined) efficiency.push(metric('replay', 'Replayed reasoning', tokens(t.replayedReasoningTokens), []));
   if (t.modelWaitMs !== undefined && t.toolMs !== undefined) {
     efficiency.push(metric('time', 'Model wait', duration(t.modelWaitMs), [row.field('Tools', duration(t.toolMs))],
@@ -281,13 +297,16 @@ function actorBlocks(a: ActorWorkbenchSnapshot, tab: string): WorkbenchBlock[] {
     ...(a.runs ?? []).map(r => fold('run:' + r.name + ':' + r.revision, r.name + ' · ' + (r.returned + r.threw + r.blocked) + ' runs',
       [row.field('Revision', r.revision), row.text(r.returned + ' returned · ' + r.threw + ' threw · ' + r.blocked + ' blocked · ' +
         r.workers + ' via Automa' + (r.acrossSessions ? ' · returned in multiple sessions' : ''))]))];
-  if (tab === 'knowledge') return [
-    section(row.rule('Active skills'), row.muted(a.archived + ' archived · open /skills to manage')),
-    ...a.skills.map(skill => ({warning: !!skill.stale, rows: [row.text(skillLabel(skill)), visibility(skill),
-      ...(skill.triggerScope ? [row.field('Trigger scope', skill.triggerScope)] : [])]})),
-    section(row.rule('Shared memory')), ...a.memory.filter(m => !decision(m)).map(memoryBlock),
-    section(row.rule('Decisions')), ...a.memory.filter(decision).map(memoryBlock),
-    section(row.muted('Read-only · open /anamnesis to inspect learned records.'))];
+  if (tab === 'knowledge') {
+    const shared = a.memory.filter(m => !decision(m)), decisions = a.memory.filter(decision);
+    return [
+      section(row.rule('Active skills'), row.muted(a.archived + ' archived · open /skills to manage')),
+      ...a.skills.map(skill => ({warning: !!skill.stale, rows: [row.text(skillLabel(skill)), visibility(skill),
+        ...(skill.triggerScope ? [row.field('Trigger scope', skill.triggerScope)] : [])]})),
+      ...(shared.length ? [section(row.rule('Shared memory')), ...shared.map(memoryBlock)] : []),
+      ...(decisions.length ? [section(row.rule('Decisions')), ...decisions.map(memoryBlock)] : []),
+      section(row.muted('Read-only · open /anamnesis to inspect learned records.'))];
+  }
   return [section(row.heading(a.name + ' · ' + a.role), row.field('Model', a.model)),
     {rows: [row.field('State', a.state + ' · ' + a.permissions + ' permissions'), row.field('Loadout', loadout(a))],
       narrow: [row.field('State', a.state), row.field('Permissions', a.permissions), row.field('Programs', a.programs.length),
@@ -314,8 +333,8 @@ export function workbenchBlocks(view: WorkbenchView, tab: string, summary?: Tele
   if (tab === 'assets') return [...status, ...assets(s)];
   if (tab === 'telemetry') return dashboard(summary);
   if (tab === 'evals') {
-    if (review && progress?.state === 'idle') return evalControls(progress, review);
-    return [section(row.heading('Isolated · Read-only snapshot')), ...(progress ? evalControls(progress) : []),
+    if (review && progress?.state === 'idle') return evalControls(progress, s, review);
+    return [section(row.heading('Isolated · Read-only snapshot')), ...(progress ? evalControls(progress, s) : []),
       ...(s.reportsUnavailable ? [section(row.muted('Reports unavailable.'))] : s.reports.length
         ? s.reports.flatMap(r => report(r, progress?.state === 'idle')) : [section(empty())])];
   }

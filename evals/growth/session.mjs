@@ -162,7 +162,7 @@ export async function runTask(task, assets, options, run = invoke) {
       await put(join(root,name),data);
     }
     for (const [i, stage] of task.stages.entries()) {
-      console.log(task.id + ' · session ' + (i+1) + '/' + task.stages.length);
+      (options.progress ?? console.log)(task.id + ' · session ' + (i+1) + '/' + task.stages.length);
       for (const [path,data] of Object.entries(stage.files)) await put(join(cwd,path),data);
       const session = await run({cwd, home, prompt:stage.prompt, options});
       if (sessions.some(s => s.sessionId === session.sessionId)) throw Error('Session reused across stages');

@@ -149,21 +149,28 @@ test('38-column Evals reviews the exact tier before paid requests, supports canc
     async replay(id) {calls.push(id); return {ok: true, details: []};},
   }));
   t.after(() => evals.close());
-  const actions = evals.actions(async tier => ({tier, model: 'fixture', provider: 'demo', includePrograms: true}));
-  const ui = await open(t, null, 24, 38, workbenchFixture(), actions);
+  const actions = evals.actions(async tier => ({tier, model: 'model', provider: 'demo', includePrograms: tier === 'quick'}));
+  const base = workbenchFixture(), report = base.reports[0]!;
+  const reports = [{...report, personal: {...report.personal, requests: 4}, actualRunUsage: {...report.actualRunUsage, unpricedCalls: 0}}];
+  const ui = await open(t, null, 24, 38, {...base, reports}, actions);
   await ui.key('\x1b[D');
   assert.deepEqual(calls, []);
   await ui.key('\r');
   assert.match(ui.text(), /T04, T09/);
-  assert.match(ui.text(), /fresh\* · reused from prior/);
-  assert.match(ui.text(), /No memory write-back/);
+  assert.match(ui.text(), /2 tasks × 1 side \(fresh\* reused\)/);
+  assert.match(ui.text(), /Reused from: prior/);
+  assert.match(ui.text(), /Last quick run: \$2\.00 · 4 reqs/);
+  assert.match(ui.text(), /Includes programs\./);
+  assert.equal(ui.text().match(/No memory write-back/g)?.length, 1);
   assert.match(ui.text(), /paid model requests/);
   assert.match(ui.text(), /❯ \[Back\]/);
   await ui.key('\r');
   await ui.mouse('[Full]');
   assert.match(ui.text(), /T02, T04, T06, T09/);
-  assert.match(ui.text(), /fresh · paired/);
-  assert.doesNotMatch(ui.text(), /proof|prior/);
+  assert.match(ui.text(), /4 tasks × 2 sides \(paired\)/);
+  assert.match(ui.text(), /No previous run/);
+  assert.match(ui.text(), /Memory and skills only\./);
+  assert.doesNotMatch(ui.text(), /proof|prior|Includes programs/);
   assert.deepEqual(calls, ['quick', 'full']);
   await ui.key('\x1b[B');
   await ui.key('\r');
@@ -173,6 +180,33 @@ test('38-column Evals reviews the exact tier before paid requests, supports canc
   await ui.mouse('[Replay offline]');
   assert.match(ui.text(), /Replay verified/);
   assert.deepEqual(calls, ['quick', 'full', 'full/full-proof', 'j1', 'quick-demo']);
+});
+
+test('confirmation skips other providers and models and distinguishes personal requests from paired spend', async t => {
+  const base = workbenchFixture(), r = base.reports[0]!;
+  const newer = {...r, startedAt: '2026-06-05T00:00:00Z'};
+  const reports = [
+    {...newer, runId: 'other-provider', fingerprint: {...r.fingerprint, provider: 'other'}},
+    {...newer, runId: 'other-model', fingerprint: {...r.fingerprint, model: 'other'}},
+    {...r, runId: 'paired', startedAt: '2026-06-04T00:00:00Z', freshBaseline: {source: 'paired' as const},
+      actualRunUsage: {...r.actualRunUsage, unpricedCalls: 0, costs: [{...r.actualRunUsage.costs[0]!, estimated: 11}]},
+      personal: {...r.personal, requests: 7}},
+    r,
+  ];
+  const ready = {state: 'idle'} as const;
+  const actions: WorkbenchEvalActions = {
+    subscribe: () => () => {}, snapshot: () => ready,
+    async estimate(tier) {
+      return {tier, ...r.fingerprint, ready, includePrograms: false, async confirm() {assert.fail();},
+        estimate: {tasks: ['t04', 't09'], freshMode: 'paired', estimateFingerprint: 'proof', note: 'No memory write-back'}};
+    },
+    async cancel() {assert.fail();}, async replay() {assert.fail();},
+  };
+  const ui = await open(t, null, 24, 84, {...base, reports}, actions);
+  await ui.mouse('Evals');
+  await ui.mouse('[Quick]');
+  assert.match(ui.text(), /Last quick run: \$11\.00 · 7 personal reqs/);
+  assert.equal(ui.text().match(/No memory write-back/g)?.length, 1);
 });
 
 test('compact tab strips cycle by mouse and actor switching keeps the current tab', async t => {
@@ -197,6 +231,8 @@ test('detached projections preserve tab ownership, decisions, paired runs and ab
   assert.match(page.tabs[1]!.lines.join('\n'), /Decisions[\s\S]*Reason: Readable[\s\S]*Provenance: review[\s\S]*Date: 2026-06-01[\s\S]*Trigger scope: src/);
   const actor = workbenchFrame('techne', s);
   assert.match(actor.tabs[2]!.lines.join('\n'), /lighting · project · stale[\s\S]*Visible to: techne/);
+  assert.match(actor.tabs[2]!.lines.join('\n'), /Decisions[\s\S]*layout · project/);
+  assert.doesNotMatch(actor.tabs[2]!.lines.join('\n'), /Shared memory/);
   assert.match(actor.tabs[3]!.lines.join('\n'), /100 in[\s\S]*Script coverage: 50.0%/);
   assert.doesNotMatch([...page.tabs, ...actor.tabs].flatMap(tab => tab.lines).join('\n'), /unknown|Rework:|↑|↓/i);
   assert.doesNotMatch(actor.tabs[3]!.lines.join('\n'), /200 in|By actor|P95|kalon/);
@@ -250,7 +286,9 @@ test('asset latency shows overflow as a lower bound only inside details', async 
 
 test('at 38 columns team totals stay on single lines and currency detail is available by keyboard', async t => {
   const ui = await open(t, null, 26, 38);
+  assert.match(ui.text(), /Esc Close · Enter Open · ←→ Tabs *$/m);
   await ui.key('\x1b[C');
+  assert.match(ui.text(), /Esc Close · Enter Expand · ←→ Tabs *$/m);
   assert.match(ui.text(), /design\/render · ! changed/);
   assert.doesNotMatch(ui.text(), /revision|in Script|Asset:|unknown/i);
   await ui.key('\x1b[C');

@@ -1,6 +1,7 @@
 import {execFile, fork} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {resolve} from 'node:path';
+import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {evalRoot, readEvalReportSummary, resolveTrustedRunDir} from '../store/eval-reports.js';
@@ -66,17 +67,17 @@ export function createEvalRunnerControl(rootDir = evalRoot(), changed?: (jobId: 
         },
       };
       jobs.set(jobId,job);
+      const progress = (text: string) => {
+        job.status = {state:'running',progressText:text};
+        changed?.(jobId);
+      };
       child.on('message', message => {
-        if (message && typeof message === 'object' && 'runId' in message && typeof message.runId === 'string') runId = message.runId;
+        if (!message || typeof message !== 'object') return;
+        if ('runId' in message && typeof message.runId === 'string') runId = message.runId;
+        else if ('type' in message && message.type === 'progress' && 'text' in message && typeof message.text === 'string') progress(message.text);
       });
-      child.stdout!.setEncoding('utf8').on('data',(chunk: string) => {
-        for (const line of chunk.split(/\r?\n/)) {
-          if (/^(fresh |personal |t\d+ · |Reusing verified)/.test(line)) {
-            job.status = {state:'running',progressText:line};
-            changed?.(jobId);
-          }
-        }
-      });
+      if (child.connected) child.stdout!.resume();
+      else createInterface({input:child.stdout!}).on('line',progress);
       child.stderr!.setEncoding('utf8').on('data',(chunk: string) => {error = (error + chunk).slice(-2048);});
       child.on('error', e => {error = e.message;});
       const closed = new Promise<void>(done => {

@@ -1,9 +1,7 @@
 import type {EvalEstimateV1, EvalRunnerControlV1, EvalRunOptionsV1} from '../runtime/workbench-contracts.js';
 
 export type EvalRunnerFactory = (changed: (jobId: string) => void) => EvalRunnerControlV1;
-export interface EvalConfirmation {
-  readonly model: string;
-  readonly tier: EvalRunOptionsV1['tier'];
+export interface EvalConfirmation extends Pick<EvalRunOptionsV1, 'provider' | 'model' | 'tier' | 'includePrograms'> {
   readonly estimate: EvalEstimateV1;
   readonly ready: EvalProgress;
   confirm(): Promise<void>;
@@ -91,7 +89,8 @@ export class WorkbenchEvals {
           const input = await options(tier);
           const estimate = await this.runner.estimate(input);
           const ready: EvalProgress = {state: 'idle'};
-          review = {tier, model: input.provider + '/' + input.model, estimate, ready, confirm: async () => {
+          const {provider, model, includePrograms} = input;
+          review = {tier, provider, model, includePrograms, estimate, ready, confirm: async () => {
             // The exact review is single-use, even when a start fails or another session acts first.
             if (this.progress !== ready) return;
             await this.run('Checking estimate…', async () => {

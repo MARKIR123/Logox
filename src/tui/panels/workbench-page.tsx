@@ -206,7 +206,14 @@ export function WorkbenchPage({view, telemetry, evals, width, height, onClose}: 
     ...(!team ? [{label: 'a Actors', run: toggleMenu}] : []),
     ...(selector ? [{label: '] Window', run: () => stepWindow(1)}] : []),
   ];
-  const footer = footerActions.map(a => a.label).join(' · ') + (picking ? ' · ↑↓ Select' : ' · ←→ Tabs · ↑↓ Move' + (!team ? ' · [ ] Actor' : ''));
+  const hints = footerActions.map(a => a.label);
+  if (picking) hints.push('↑↓ Select');
+  else {
+    hints.push('←→ Tabs', '↑↓ Move');
+    if (!team) hints.push('[ ] Actor');
+  }
+  while (displayWidth(hints.join(' · ')) > columns) hints.pop();
+  const footer = hints.join(' · ');
   const parts = footerParts(footer, footerActions, width, 0, height);
   useInput((input, key) => {
     if (key.ctrl || key.eventType === 'release') return;

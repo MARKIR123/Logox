@@ -373,6 +373,13 @@ test('cold workbench refreshes once in place with actor trends and independent t
     await new ProgramVerifications(dataDir).record({name, revision, passed: true, checkDigest: programDigest('check'),
       evidenceRef: 'local', verifiedAt: new Date().toISOString(), by: ownerId});
     const call = {id: 's', name: 'Script', arguments: '{}'};
+    const priorTime = Date.now() - 8 * 86400000;
+    for (let i = 0; i < 3; i++) {
+      await app.journal.append({version: 1, sessionId, ownerId, role: 'assistant', text: '', time: priorTime + i,
+        message: {role: 'assistant', text: '', toolCalls: [{...call, id: 'prior-' + i}]}});
+    }
+    await app.journal.append({version: 1, sessionId, ownerId, role: 'assistant', text: 'Done.',
+      message: {role: 'assistant', text: 'Done.'}});
     await app.journal.append({version: 1, sessionId, ownerId, role: 'tool', text: 'ok',
       message: {role: 'tool', name: call.name, callId: call.id, text: 'ok', isError: false},
       step: {title: call.name, call, state: 'completed', elapsedMs: 20,
@@ -395,6 +402,7 @@ test('cold workbench refreshes once in place with actor trends and independent t
     assert.match(growth, /137 in · 12 out/);
     assert.match(growth, /Tokens: 149 ↑29/);
     assert.match(growth, /Cache hit: 19.7% ↓30.3pp/);
+    assert.match(growth, /Single-call streaks: 0 ↓1/);
     for (const name of ['Read', 'design/render', 'lighting']) assert.ok(growth.includes(name + ' ×1'), growth);
     assert.doesNotMatch(growth, /tool:|program:|skill:|unknown/i);
     const team = await open('/workbench team');

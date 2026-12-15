@@ -22,6 +22,11 @@ if (process.send) {
   process.on('disconnect',cancel);
 }
 
+function progress(text) {
+  if (process.connected) process.send({type:'progress',text});
+  else console.log(text);
+}
+
 async function verify(task) {
   const base = await task.evaluate(task.stages.map(stage => stage.files));
   const solved = await task.evaluate(task.reference);
@@ -50,7 +55,7 @@ async function live(plan, {save,projectReport}) {
     const dest = join(dir,mode);
     await mkdir(dest);
     if (mode === 'fresh' && baseline) {
-      console.log('Reusing verified fresh baseline ' + baseline.runId);
+      progress('Reusing verified fresh baseline ' + baseline.runId);
       const report = {...baseline.report,reusedFromRunId:baseline.runId};
       for (const [name,data] of baseline.answers) await save(dest,name,data);
       await save(dest,'summary.json',report);
@@ -63,14 +68,14 @@ async function live(plan, {save,projectReport}) {
       fingerprint,assets:assets.digest,importedAssets:assets.importedAssets,started:new Date().toISOString(),rows:[]};
     reports.push(report);
     for (const task of tasks) {
-      console.log(mode + ' · ' + task.id);
+      progress(mode + ' · ' + task.id);
       try {
         controller.signal.throwIfAborted();
-        const {answers,sessions,usage} = await runTask(task,assets,{...options,signal:controller.signal});
+        const {answers,sessions,usage} = await runTask(task,assets,{...options,signal:controller.signal,progress});
         await save(dest,task.id + '.answers.json',answers);
         const result = await task.evaluate(answers);
         report.rows.push({...result,status:'completed',sessions,usage,answerHash:hash(JSON.stringify(answers))});
-        console.log(task.id + ' · ' + result.score + '/100 · ' + usage.requests + ' requests');
+        progress(task.id + ' · ' + result.score + '/100 · ' + usage.requests + ' requests');
       } catch (error) {
         report.interruptedAt = task.id;
         throw error;
