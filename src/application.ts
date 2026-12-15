@@ -430,7 +430,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   prosoche.start();
   const recovered = await recoverCheckpoints({session, journal, actors, actorServices, taskModels, taskModelLedger, configureMeter: sessionStatus.configureMeter});
   const {checkpoints, owners} = recovered;
-  const ui = options.uiPreferences ?? loadUiPreferences(homeDir, config);
+  const ui = options.uiPreferences ?? loadUiPreferences(homeDir, config, interactive);
   surfaces.sidebarWidthStore = {get: () => ui.get().sidebarWidth, set: width => {void ui.save({sidebarWidth: width}).catch(() => {});}};
   surfaces.sidebarTabsStore = {get: () => ({open: ui.get().sidebarTabs, active: ui.get().sidebarActive}), set: tabs => {void ui.save({sidebarTabs: [...tabs.open], sidebarActive: tabs.active}).catch(() => {});}};
   const providersPage = createProvidersPage({registry, modelPool, management: providers, signal: commands.signal, selection: modelSelection.current,

@@ -42,7 +42,7 @@ import type {CommandSurfaces, PageActions, ThemeActions} from './surfaces.js';
  * Loads the theme presets and the saved UI preferences (theme, cursor style) in the background and returns the preferences.
  * A `[theme]` table that differs from stock wins over the default theme file; an untouched table lets the shipped default take over.
  */
-export function loadUiPreferences(homeDir: string, config: Config | undefined): UiPreferences {
+export function loadUiPreferences(homeDir: string, config: Config | undefined, interactive = true): UiPreferences {
   // Themes are data: shipped JSON plus any `~/.logox/themes/*.json` overlay.
   loadThemePresets(homeDir);
   const ui = new UiPreferences(homeDir);
@@ -54,7 +54,7 @@ export function loadUiPreferences(homeDir: string, config: Config | undefined): 
     if (ui.saved) {
       // Older preferences stored display names; resolve to the file ID.
       applyThemePreset(resolveTheme(saved.theme)?.name ?? DEFAULT_THEME);
-      applyCursorStyle(saved.cursor as CursorStyleName, process.stdout);
+      if (interactive && process.stdout.isTTY) applyCursorStyle(saved.cursor as CursorStyleName, process.stdout);
     } else if (!themeCustomizedInToml) applyThemePreset(DEFAULT_THEME);
   }).catch(() => {});
   return ui;

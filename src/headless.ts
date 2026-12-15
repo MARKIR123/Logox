@@ -140,7 +140,7 @@ export async function runHeadless(argv: readonly string[], io: HeadlessIo): Prom
     // Unlike the TUI, a headless run starts a fresh session unless `--session` or `--resume` says otherwise (the TUI reopens the project's latest one),
     // so two unattended runs in one project never share a conversation by accident.
     // A run leaves the project as the task leaves it: no bulletin is seeded (an actor may still write one).
-    app = await createApplication({cwd: io.cwd, config, env: io.env, anamnesis: {disabled: true}, seedBulletin: false,
+    app = await createApplication({cwd: io.cwd, config, env: io.env, interactive: false, anamnesis: {disabled: true}, seedBulletin: false,
       onRepeatLimit: reason => {repeatFailure = reason;},
       ...(args.session ? {sessionId: args.session} : args.resume ? {resume: true} : {sessionId: randomUUID()}),
       ...(io.provider ? {provider: io.provider} : {}), ...(io.fetcher ? {fetcher: io.fetcher} : {}), ...(io.resourceOptions ? {resourceOptions: io.resourceOptions} : {}),

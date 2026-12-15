@@ -113,7 +113,7 @@ export class ProjectHost {
       const statusbar = new StatusbarPreferences(options.statusbarPath ?? join(home, '.logox', 'statusbar.json'));
       let statusbarIssue: string | undefined;
       // User-wide preferences are read once for the project; each session copies the profile name into its own state.
-      const ui = loadUiPreferences(home, config);
+      const ui = loadUiPreferences(home, config, options.interactive);
       const profile = loadUserName(home).catch(() => undefined);
       await Promise.all([
         providers.syncCustom(),

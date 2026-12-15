@@ -328,6 +328,8 @@ for (const mode of ['explicit', 'promoted'] as const) test(`the CLI exits and an
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     await seedActorProfiles(dir);
+    // Saved cursor preferences must never prefix the JSON stream with terminal escapes.
+    await writeFile(join(dir, '.logox', 'ui-preferences.json'), JSON.stringify({cursor: 'Bar |'}));
     await writeFile(join(dir, 'service.cjs'), `
       const {writeFileSync} = require('node:fs');
       const {createServer} = require('node:http');
@@ -351,6 +353,7 @@ for (const mode of ['explicit', 'promoted'] as const) test(`the CLI exits and an
       child.on('close', code => resolve({code, out, err}));
     });
     assert.equal(result.code, 0, result.err + result.out);
+    assert.doesNotMatch(result.out, /\x1b/);
     const report = JSON.parse(result.out);
     assert.equal(report.status, 'completed'); assert.equal(report.final, 'Service started.');
     assert.equal(report.actors.logox.toolCalls, 1);
