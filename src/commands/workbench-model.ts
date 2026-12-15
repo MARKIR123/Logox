@@ -1,0 +1,192 @@
+import type {MemoryRecord} from '../anamnesis/memory.js';
+import {windowState} from '../application-status.js';
+import {mcpRegistrations} from '../extensions/runtime.js';
+import {getActorScratchpadDir} from '../kernel/scratchpad.js';
+import {listPrograms} from '../resources/programs.js';
+import {immutable} from '../runtime/contracts.js';
+import {DIRECTOR_ID} from '../runtime/director-id.js';
+import {programAssetId, skillAssetId, toolAssetId, type ActorTelemetryV1, type EvalReportSummaryV1,
+  type ProgramVerificationV1, type TelemetrySummaryV1, type TelemetryWindowV1} from '../runtime/workbench-contracts.js';
+import type {ProgramUsage} from '../store/program-usage.js';
+import type {ToolRegistry} from '../tools/registry.js';
+import type {CommandContextDeps} from './command-context.js';
+import {skillScope} from './ensemble-model.js';
+
+export interface WorkbenchProviders {
+  telemetry?: (window: TelemetryWindowV1, skills?: readonly WorkbenchSkill[]) => Promise<TelemetrySummaryV1 | undefined>;
+  evalReports?: () => Promise<readonly EvalReportSummaryV1[]>;
+}
+export interface WorkbenchSources extends WorkbenchProviders {
+  cwd: string;
+  homeDir: string;
+  toolRegistry: ToolRegistry;
+  memoryIndex(): readonly WorkbenchMemory[];
+}
+
+export interface WorkbenchMemory extends Pick<MemoryRecord, 'scope' | 'name'> {
+  readonly type: MemoryRecord['type'] | 'decision';
+  readonly reason?: string;
+  readonly provenance?: string;
+  readonly date?: string;
+  readonly learnedBy?: string | undefined;
+  readonly visibleScope?: string;
+  readonly triggerScope?: string;
+  readonly visibleActors?: readonly string[];
+}
+
+interface Asset {readonly assetId: string; readonly name: string}
+export interface WorkbenchSkill extends Asset {
+  readonly scope: 'project' | 'user';
+  readonly visibleActors: readonly string[];
+  readonly pinned?: boolean;
+  readonly stale?: boolean;
+  readonly triggerScope?: string;
+}
+export interface WorkbenchProgram extends Asset {
+  readonly installed: boolean;
+  readonly verification: ProgramVerificationV1;
+}
+export type WorkbenchRun = Readonly<Pick<ProgramUsage, 'name' | 'revision' | 'returned' | 'threw' | 'blocked' | 'workers' | 'acrossSessions' | 'lastRun'>>;
+export interface ActorWorkbenchSnapshot {
+  readonly actorId: string;
+  readonly name: string;
+  readonly role: string;
+  readonly model: string;
+  readonly state: string;
+  readonly permissions: string;
+  readonly project: string;
+  readonly scratchpad: string;
+  readonly rules: number;
+  readonly script: boolean;
+  readonly tools: readonly string[];
+  readonly servers: readonly {readonly name: string; readonly state: string; readonly count?: number}[];
+  readonly programs: readonly WorkbenchProgram[];
+  readonly runs?: readonly WorkbenchRun[];
+  readonly skills: readonly WorkbenchSkill[];
+  readonly archived: number;
+  readonly memory: readonly WorkbenchMemory[];
+  readonly telemetry?: ActorTelemetryV1;
+  readonly highlights: readonly string[];
+}
+export interface TeamWorkbenchSnapshot {
+  readonly actors: readonly ActorWorkbenchSnapshot[];
+  readonly tools: readonly Asset[];
+  readonly programs: readonly WorkbenchProgram[];
+  readonly partial: boolean;
+  readonly skills: readonly WorkbenchSkill[];
+  readonly memory: readonly WorkbenchMemory[];
+  readonly telemetry?: TelemetrySummaryV1;
+  readonly reports: readonly EvalReportSummaryV1[];
+  readonly reportsUnavailable?: boolean;
+}
+
+/** Only data crosses the session boundary. Absence of a snapshot is the loading frame. */
+export interface WorkbenchView {
+  readonly actorId: string | null;
+  readonly snapshot?: TeamWorkbenchSnapshot;
+}
+
+type Inputs = Pick<CommandContextDeps, 'actors' | 'session' | 'permissions' | 'store' | 'taskModels' | 'tools' | 'extensions'> & WorkbenchSources;
+
+function highlights(runs: readonly WorkbenchRun[] | undefined, skills: readonly WorkbenchSkill[], memory: readonly WorkbenchMemory[],
+  actorId: string, since: number, telemetry?: ActorTelemetryV1): string[] {
+  const facts: string[] = [];
+  for (const item of memory) {
+    if (item.learnedBy === actorId && item.date && Date.parse(item.date) >= since) {
+      facts.push((item.type === 'feedback' ? 'Feedback' : 'Learned') + ' · ' + item.name);
+    }
+  }
+  for (const item of telemetry?.topPrograms ?? []) {
+    if (item.count > 1) facts.push(item.name + ' ×' + item.count);
+  }
+  for (const run of runs ?? []) {
+    if (run.lastRun >= since && run.acrossSessions) facts.push('Reused across sessions · ' + run.name);
+  }
+  for (const skill of skills) if (skill.stale) facts.push('Stale · ' + skill.name);
+  return [...new Set(facts)];
+}
+
+/** One bounded read per open. Skills and MCP connections are scoped in memory, so
+ * capture each owner's visibility and cached counts once, before yielding to I/O.
+ * No stageStatus() here: it prices the entire session for every window. */
+export async function workbenchSnapshot(deps: Inputs, scan = listPrograms): Promise<TeamWorkbenchSnapshot> {
+  const {cwd, homeDir, session, actors, extensions: {mcp, resources}} = deps;
+  const roster = [...actors.list()].sort((a, b) => Number(b.id === DIRECTOR_ID) - Number(a.id === DIRECTOR_ID));
+  const registrations = mcpRegistrations(mcp), rules = resources.snapshot().guidelines.length;
+  const stale = resources.curator?.stale(), memory = structuredClone(deps.memoryIndex());
+  const tools = new Map<string, Asset>(), skills = new Map<string, WorkbenchSkill>();
+  const visible = new Map<string, string[]>(), since = Date.now() - 7 * 86400000;
+  const inventory = mcp.inventoryByOwner(session, roster.map(actor => actor.id));
+  const profiles = roster.map(actor => {
+    const actorId = actor.id, identity = {sessionId: session, ownerId: actorId};
+    const names = deps.toolRegistry.resolveForActor(actorId, registrations).map(item => item.definition.name);
+    for (const name of names) {
+      if (name !== 'mcp') tools.set(toolAssetId(name), {assetId: toolAssetId(name), name});
+    }
+    const servers = names.includes('mcp') ? inventory.get(actorId)! : [];
+    const visibility = {actorId, skills: actor.skills};
+    for (const skill of resources.skillsFor(visibility)) {
+      let ids = visible.get(skill.name);
+      if (!ids) {
+        ids = [];
+        visible.set(skill.name, ids);
+        // SkillUsage accounts bundled skills in the user scope.
+        const scope = skillScope(skill.path, cwd, homeDir).scope === 'project' ? 'project' : 'user';
+        const assetId = skillAssetId(scope, skill.name);
+        skills.set(assetId, {assetId, name: skill.name, scope, visibleActors: ids,
+          ...(skill.pinned ? {pinned: true} : {}), ...(stale ? {stale: stale.has(skill.name)} : {})});
+      }
+      ids.push(actorId);
+    }
+    let model = 'unknown';
+    try {model = deps.taskModels.selection(identity).model;} catch { /* No selection yet. */ }
+    return {actorId, name: actor.name, role: actor.title, model, state: windowState(deps.store, actorId),
+      permissions: deps.permissions.mode, project: cwd, scratchpad: getActorScratchpadDir(cwd, session, actorId),
+      rules, tools: names, servers, archived: resources.archivedFor(visibility).length,
+      script: names.includes('Script') && names.includes('Read')};
+  });
+  const [files, history, summary, evaluations] = await Promise.all([
+    scan(cwd), deps.tools.programs.list().catch(() => undefined),
+    deps.telemetry?.({label: '7d'}, [...skills.values()]).catch(() => undefined),
+    deps.evalReports ? deps.evalReports().catch(() => undefined) : [],
+  ]);
+  const telemetry = structuredClone(summary), reports = structuredClone(evaluations);
+  const assets = telemetry?.assets;
+  const installed = new Set(files.names);
+  const programNames = new Set([...files.names, ...(history?.map(item => item.name) ?? [])]);
+  for (const {assetId, name} of Object.values(assets?.tools ?? {})) tools.set(assetId, {assetId, name});
+  for (const program of Object.values(assets?.programs ?? {})) programNames.add(program.name);
+  for (const {assetId, name, scope, visibleActors, stale, triggerScope} of Object.values(assets?.skills ?? {})) {
+    const local = skills.get(assetId);
+    skills.set(assetId, {assetId, name, scope, visibleActors: local?.visibleActors ?? visibleActors, stale,
+      ...(local?.pinned ? {pinned: true} : {}), ...(triggerScope ? {triggerScope} : {})});
+  }
+  // A top reference can arrive before its asset shard. Keep the link usable
+  // without treating an actor count as team-wide evidence.
+  for (const stats of Object.values(telemetry?.actors ?? {})) {
+    for (const {assetId, name} of stats.topTools) if (!tools.has(assetId)) tools.set(assetId, {assetId, name});
+    for (const ref of stats.topPrograms) programNames.add(ref.name);
+    for (const {assetId, name} of stats.topSkills) if (!skills.has(assetId)) {
+      const scope = assetId.startsWith('skill:project:') ? 'project' : 'user';
+      skills.set(assetId, {assetId, name, scope, visibleActors: []});
+    }
+  }
+  const programs = Array.from(programNames, (name): WorkbenchProgram => {
+    const assetId = programAssetId(name);
+    return {assetId, name, installed: installed.has(name), verification: assets?.programs[assetId]?.verification ?? {status: 'unknown'}};
+  });
+  const catalog = [...skills.values()];
+  const snapshots = profiles.map((profile): ActorWorkbenchSnapshot => {
+    const id = profile.actorId, stats = telemetry?.actors[id];
+    const runs = history?.filter(item => item.owner === id).map(({name, revision, returned, threw, blocked, workers, acrossSessions, lastRun}) =>
+      ({name, revision, returned, threw, blocked, workers, acrossSessions, lastRun}));
+    const used = new Set([...(runs?.map(run => programAssetId(run.name)) ?? []), ...(stats?.topPrograms.map(item => item.assetId) ?? [])]);
+    const own = programs.filter(p => used.has(p.assetId) || p.name.startsWith(id + '/') || assets?.programs[p.assetId]?.byActor?.[id]);
+    const knowledge = catalog.filter(item => item.visibleActors.includes(id));
+    const records = memory.filter(item => !item.visibleActors || item.visibleActors.includes(id));
+    return {...profile, programs: own, skills: knowledge, memory: records, ...(runs ? {runs} : {}), ...(stats ? {telemetry: stats} : {}),
+      highlights: highlights(runs, knowledge, records, id, since, stats)};
+  });
+  return immutable({actors: snapshots, tools: [...tools.values()], skills: catalog, programs, partial: files.partial,
+    memory, ...(telemetry ? {telemetry} : {}), reports: reports ?? [], ...(!reports ? {reportsUnavailable: true} : {})});
+}

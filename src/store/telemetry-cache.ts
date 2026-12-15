@@ -1,5 +1,5 @@
 import {createHash, randomUUID} from 'node:crypto';
-import {open, readFile, readdir, rm, writeFile, type FileHandle} from 'node:fs/promises';
+import {lstat, open, readFile, readdir, realpath, rm, writeFile, type FileHandle} from 'node:fs/promises';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {ledgerSchema, usageFileName} from '../context/usage.js';
@@ -12,8 +12,9 @@ import {
   type Prices, type SessionShards, type TelemetryQuery, type TelemetryShard,
 } from '../runtime/telemetry.js';
 import type {TelemetrySummaryV1} from '../runtime/workbench-contracts.js';
+import {decodeText} from '../tools/file-encoding.js';
 import {entrySchema, taskSchema} from './journal.js';
-import {ProgramVerifications} from './program-usage.js';
+import {programDigest, ProgramVerifications, type ProgramVerificationFact} from './program-usage.js';
 import {withFileLock} from './file-lock.js';
 import {replaceFile} from './replace-file.js';
 
@@ -21,6 +22,8 @@ export interface TelemetryOptions extends Omit<TelemetryQuery, 'now'> {
   /** Project data folder, not the editable project. */
   dataDir: string;
   home: string;
+  /** Canonical workspace for checking program digests during background refresh only. */
+  cwd?: string;
   config?: Prices;
   ownerIds?: readonly string[];
   now?: number;
@@ -209,7 +212,7 @@ interface Snapshot {
 const snapshots = new Map<string, Snapshot>();
 function snapshot(options: TelemetryOptions) {
   const {dataDir, home, sessionId, window, ownerIds, now, currentRevisions, skills, config} = options;
-  const key = JSON.stringify([dataDir, home, sessionId, window, ownerIds, now, currentRevisions, skills, config?.models, config?.catalogs]);
+  const key = JSON.stringify([dataDir, home, options.cwd, sessionId, window, ownerIds, now, currentRevisions, skills, config?.models, config?.catalogs]);
   let value = snapshots.get(key);
   if (!value) {
     value = {summary: aggregateTelemetry([], {...options, now: now ?? Date.now()}, [], 1)};
@@ -217,6 +220,21 @@ function snapshot(options: TelemetryOptions) {
     snapshots.set(key, value);
   }
   return value;
+}
+
+/** Only checked names need a comparison. Match Script's decoded Read lines, never run a program. */
+async function checkedRevisions(cwd: string, facts: readonly ProgramVerificationFact[]) {
+  const revisions: Record<string, string> = Object.create(null);
+  for (const name of new Set(facts.map(fact => fact.name))) {
+    const path = join(cwd, '.logox', 'programs', name + '.js');
+    try {
+      const info = await lstat(path);
+      // A complete Read fits 256 KiB of UTF-8, with room here for UTF-16 on disk.
+      if (!info.isFile() || info.size > 512 * 1024 || await realpath(path) !== path) continue;
+      revisions[name] = programDigest(decodeText(await readFile(path)).text.replaceAll('\r\n', '\n'));
+    } catch { /* Missing or unreadable source has no known current revision. */ }
+  }
+  return revisions;
 }
 
 async function rebuild(options: TelemetryOptions, view: Snapshot) {
@@ -227,6 +245,7 @@ async function rebuild(options: TelemetryOptions, view: Snapshot) {
   const include = timeFilter(query);
   const [skills, checks] = await Promise.allSettled([sharedSkills(options, include), new ProgramVerifications(options.dataDir).list()]);
   const facts = checks.status === 'fulfilled' ? checks.value : [];
+  if (options.cwd && !query.currentRevisions) query.currentRevisions = await checkedRevisions(options.cwd, facts);
   const sessions: SessionShards[] = [];
   let pending = ids.length;
   const project = () => aggregateTelemetry(sessions, query, facts, pending);
@@ -252,11 +271,17 @@ export function refreshTelemetrySummary(options: TelemetryOptions): Promise<Tele
 }
 
 /** No history I/O on the query path. Repeated opens share one background catch-up. */
-export function readTelemetrySummary(options: TelemetryOptions): TelemetrySummaryV1 {
+export function readTelemetrySummary(options: TelemetryOptions, jobs?: Set<Promise<unknown>>): TelemetrySummaryV1 {
   const view = snapshot(options);
-  if (!view.refreshing) void refreshTelemetrySummary(options).catch(() => {
-    const coverage = view.summary.coverage;
-    view.summary = immutable({...view.summary, coverage: {...coverage, sessionsStaleOrPending: Math.max(1, coverage.sessionsIncluded)}});
-  });
+  if (!view.refreshing) {
+    const job = refreshTelemetrySummary(options).catch(() => {
+      const coverage = view.summary.coverage;
+      view.summary = immutable({...view.summary, coverage: {...coverage, sessionsStaleOrPending: Math.max(1, coverage.sessionsIncluded)}});
+    });
+    if (jobs) {
+      jobs.add(job);
+      void job.then(() => jobs.delete(job));
+    }
+  }
   return view.summary;
 }

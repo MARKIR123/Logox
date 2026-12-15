@@ -93,6 +93,7 @@ test('Script parent excluded, MCP identified by server and method, program sessi
   assert.deepEqual([p.sessionCount, p.returned, p.threw, p.blocked, p.viaAutoma, p.revisions.length], [2, 1, 1, 1, 1, 2]);
   assert.equal(p.verification.status, 'changed_since_check');
   assert.equal(verificationFor(check, revision).status, 'verified');
+  assert.equal(verificationFor(check).status, 'unknown');
   assert.equal(verificationFor({...check, passed: false}, revision).status, 'unverified');
   assert.equal(verificationFor().status, 'unknown');
   assert.equal(toolAssetId('mcp__a__check'), toolAssetId('mcp', 'a', 'check'));

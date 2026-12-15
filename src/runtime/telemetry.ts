@@ -295,7 +295,7 @@ export function verificationFor(fact?: ProgramVerificationFact, currentRevision?
   const current = currentRevision ? {currentRevision} : {};
   if (!fact) return {...current, status: currentRevision ? 'unverified' : 'unknown'};
   const {revision, passed, evidenceRef, checkDigest, verifiedAt, by} = fact;
-  return {...current, status: !passed ? 'unverified' : currentRevision && currentRevision !== revision ? 'changed_since_check' : 'verified',
+  return {...current, status: !passed ? 'unverified' : !currentRevision ? 'unknown' : currentRevision !== revision ? 'changed_since_check' : 'verified',
     ...(passed ? {verifiedRevision: revision} : {}), evidenceRef, checkDigest, verifiedAt, verifiedBy: by};
 }
 

@@ -1,8 +1,8 @@
 /** Local reads shared by slash commands and embedded clients. Exact matches only:
- * a template, a command with arguments or a settings editor must not enter this lane. */
+ * a template, an arbitrary argument or a settings editor must not enter this lane. */
 const queries = {
   '/status': 'status', '/config': 'config', '/help': 'help', '/commands': 'help',
-  '/workbench': 'workbench', '/usage': 'usage', '/cost': 'usage',
+  '/workbench': 'workbench', '/workbench team': 'workbench team', '/usage': 'usage', '/cost': 'usage',
 } as const;
 
 export type SessionQuery = typeof queries[keyof typeof queries];

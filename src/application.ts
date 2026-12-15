@@ -63,6 +63,7 @@ import {asksFor} from './runtime/asks.js';
 import {createManagedApplication} from './application-sessions.js';
 import type {Provider} from './runtime/messages.js';
 import {SystemHistory} from './store/system-history.js';
+import {readTelemetrySummary} from './store/telemetry-cache.js';
 import {StatusbarPreferences} from './config/statusbar-preferences.js';
 import {ToolRegistry} from './tools/registry.js';
 import {applyTheme} from './tui/appearance/theme.js';
@@ -79,6 +80,7 @@ import {createSubmit} from './app/submit.js';
 import {localCommand, type SessionQuery} from './runtime/session-query.js';
 import {queryPage} from './application-commands.js';
 import {createAnamnesis, type AnamnesisAppOptions} from './app/anamnesis.js';
+import {ANAMNESIS_ID} from './anamnesis/model.js';
 import {recoverCheckpoints, replaySession} from './app/restore.js';
 import {createNotices} from './app/notices.js';
 import {createShellJobs} from './app/shell-jobs.js';
@@ -438,7 +440,13 @@ export async function createSessionApplication(options: SessionApplicationOption
   surfaces.sidebarTabsStore = {get: () => ({open: ui.get().sidebarTabs, active: ui.get().sidebarActive}), set: tabs => {void ui.save({sidebarTabs: [...tabs.open], sidebarActive: tabs.active}).catch(() => {});}};
   const providersPage = createProvidersPage({registry, modelPool, management: providers, signal: commands.signal, selection: modelSelection.current,
     isEnsembleBusy: () => ensemble.isBusy(), commandOwner: () => state.commandOwner, refreshPage: () => pages.refreshCurrentPage()});
+  const telemetryJobs = new Set<Promise<unknown>>();
+  const ownerIds = [...new Set([...owners, ANAMNESIS_ID])];
   const buildContext = createCommandContext({session, cwd, homeDir, toolRegistry, memoryIndex: anamnesis.lifecycle.memoryIndex, config, state, store, permissions, tools, statusbar, extensions, contexts, taskModels,
+    telemetry: async (window, skills = []) => readTelemetrySummary({
+      dataDir: options.dataDir, home: homeDir, sessionId: session, window, config, ownerIds, cwd,
+      skills: skills.map(({name, scope, visibleActors, stale = false}) => ({name, scope, visibleActors, stale})),
+    }, telemetryJobs),
     status: sessionStatus, actors, providersPage, selection: modelSelection.current});
   const pages = createPages({session, cwd, homeDir, config, state, store, surfaces, statusbar, permissions, ui, actors, actorServices, toolRegistry,
     extensions, registry, modelPool, modelSelection, providersPage, status: sessionStatus, buildContext, profileReady});
@@ -587,7 +595,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       state.closed = true; shellJobs.dispose(); prosoche.dispose(); actorServices.close(); keepAlive.dispose(); commands.abort(); surfaces.close(); stopPageUpdates(); stopNotifier(); store.interactions.close(); state.compactTask?.controller.abort();
       try {
         await Promise.all([authentication.close(), ensemble.close(), anamnesis.lifecycle.close(), state.compactTask?.done, state.reloadTask, state.permissionTask, sessionStatus.meterRestore, sessionStatus.subscriptionsDone(), permissions.flushStats()]);
-        await Promise.allSettled([modelSelection.selectionDone()]); await actorServices.flush(); await plans.flush(); await usage.flush(); await systems.flush(); await replayed.heldTail(); await notices.tail();
+        await Promise.allSettled([modelSelection.selectionDone(), ...telemetryJobs]); await actorServices.flush(); await plans.flush(); await usage.flush(); await systems.flush(); await replayed.heldTail(); await notices.tail();
       } finally {replayed.stopHeld(); await sessionStatus.closeGit(); stopPermissionPolicy(); stopPermissions(); stopSystemUpdates(); input.stopPending(); stopSurfaceErrors(); stopLoginErrors();}
     },
     async submit(raw: string, source = DIRECTOR_ID, inputDelivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {

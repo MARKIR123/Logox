@@ -151,12 +151,12 @@ export function createSubmit(deps: SubmitDeps) {
         // Claim a surface synchronously. A late result cannot reopen it or replace a newer command.
         state.pageOwner = source;
         state.activeCommandPage = '';
-        const frame = workbenchFrame(source);
-        surfaces.openPage(frame.title, frame.tabs, frame.initialTab);
+        const frame = workbenchFrame(query === 'workbench team' ? null : source);
+        surfaces.openWorkbench(frame, buildContext(source).telemetry);
         const loading = surfaces.getSnapshot();
         try {
           const ready = await page;
-          if (surfaces.getSnapshot() === loading && !signal.aborted) surfaces.updatePage(ready.tabs);
+          if (surfaces.getSnapshot() === loading && !signal.aborted) surfaces.updateWorkbench(ready);
         } catch (error) {
           if (surfaces.getSnapshot() === loading) surfaces.close();
           throw error;

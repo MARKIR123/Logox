@@ -27,7 +27,8 @@ import type {Tools} from '../tools/tools.js';
 import {palette} from '../tui/appearance/theme.js';
 import type {ProvidersPage} from './providers-page.js';
 import {row} from './tab-rows.js';
-import {workbenchPage, type WorkbenchSources} from './workbench.js';
+import {workbenchPage} from './workbench.js';
+import type {WorkbenchSources} from './workbench-model.js';
 
 export interface CommandContextDeps extends WorkbenchSources {
   session: string; config: Config; state: SessionState;
@@ -76,7 +77,8 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
     return {
       session,
       pageOwner,
-      workbench: () => workbenchPage(deps, pageOwner, current()),
+      workbench: team => workbenchPage(deps, team ? null : pageOwner),
+      telemetry: deps.telemetry,
       get permissions() {return {
         mode: permissions.mode,
         description: permissionModes[permissions.mode].description,

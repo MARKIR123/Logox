@@ -3,32 +3,33 @@ export const LATENCY_HISTOGRAM_BOUNDS_V1 = [50, 100, 250, 500, 1000, 2500, 5000,
 
 export interface LatencyHistogramV1 {
   readonly boundsVersion: 1;
-  readonly counts: readonly number[];
-  readonly sampleCount: number;
+  readonly counts: readonly number[];          // length = LATENCY_HISTOGRAM_BOUNDS_V1.length + 1
+  readonly sampleCount: number;                // 仅计已结束的同类调用
   readonly p50Ms?: number;
   readonly p95Ms?: number;
 }
 
 export interface CostBucketV1 {
   readonly currency: string;
-  readonly estimated: number;
-  readonly partialCount: number;
+  readonly estimated: number;                  // UsageRecord 无实付金额与币种，由 costOf() 重算均属 estimated
+  readonly partialCount: number;               // 缺失 cache 费率按 input 折算的记录数
   readonly zeroCostCount: number;
 }
 
 export interface UsageSummaryV1 {
-  readonly inputTokens: number;
+  readonly inputTokens: number;                // turnUsageSchema.input 已包含缓存
   readonly outputTokens: number;
-  readonly reasoningTokens?: number;
+  readonly reasoningTokens?: number;           // 缺字段时 undefined
   readonly cacheReadTokens: number;
   readonly cacheWriteTokens: number;
+  /** ΣcacheRead / Σinput（严禁对单次百分比求平均）；input=0 时 undefined */
   readonly cacheHitRate?: number;
   readonly costs: readonly CostBucketV1[];
-  readonly unpricedCalls: number;
+  readonly unpricedCalls: number;              // 未知币种/无价目表的调用次数，放在 usage 层
 }
 
 export interface AssetRefCountV1 {
-  readonly assetId: string;
+  readonly assetId: string;                    // 与 assets.* 主键完全一致
   readonly name: string;
   readonly count: number;
 }
@@ -36,36 +37,38 @@ export interface AssetRefCountV1 {
 export interface ActorTelemetryV1 {
   readonly actorId: string;
   readonly usage: UsageSummaryV1;
-  readonly topLevelNonScriptCalls: number;
+  readonly topLevelNonScriptCalls: number;     // 顶层普通工具调用（不含 Script 父项）
   readonly scriptBlocks: number;
   readonly scriptSubCalls: number;
+  /** scriptSubCalls / (scriptSubCalls + topLevelNonScriptCalls) */
   readonly scriptCoverageRate?: number;
+  /** 连续 ≥3 个“仅发出 1 次工具调用”的回合算 1 段 */
   readonly singleCallStreakCount?: number;
   readonly longestSingleCallStreak?: number;
   readonly replayedReasoningTokens?: number;
   readonly modelWaitMs?: number;
   readonly toolMs?: number;
-  readonly compactions?: number;
+  readonly compactions?: number;               // 仅来自显式结构化事件；无事件时 undefined
   readonly offloads?: number;
-  readonly rapidSameFileRereads?: number;
-  readonly undoCount?: number;
+  readonly rapidSameFileRereads?: number;      // 客观线索，不直接判定浪费
+  readonly undoCount?: number;                 // 成功 /undo 事件
   readonly userInterrupts?: number;
   readonly prosocheInterventions?: number;
-  readonly reworkCount?: number;
+  readonly reworkCount?: number;               // 仅来自运行时显式标记；无证据时 undefined
   readonly topTools: readonly AssetRefCountV1[];
   readonly topPrograms: readonly AssetRefCountV1[];
   readonly topSkills: readonly AssetRefCountV1[];
 }
 
 export interface ToolTelemetryV1 {
-  readonly assetId: string;
+  readonly assetId: string;                    // "tool:<name>" 或 "tool:mcp:<server>:<tool>"
   readonly name: string;
-  readonly topLevelNonScriptCalls: number;
+  readonly topLevelNonScriptCalls: number;     // 与 scriptSubCalls 分列，不混加
   readonly scriptSubCalls: number;
   readonly outcomes: {
     readonly succeeded: number;
     readonly failed: number;
-    readonly denied: number;
+    readonly denied: number;                   // 以 step 终态为准，暂停+拒绝不重复计
     readonly unexecuted: number;
     readonly skipped: number;
     readonly timeout: number;
@@ -86,7 +89,7 @@ export interface ProgramRevisionStatsV1 {
 export interface ProgramVerificationV1 {
   readonly status: 'verified' | 'unverified' | 'changed_since_check' | 'unknown';
   readonly verifiedRevision?: string;
-  readonly currentRevision?: string;
+  readonly currentRevision?: string;           // 读页时按需比对当前内容摘要
   readonly checkDigest?: string;
   readonly evidenceRef?: string;
   readonly verifiedAt?: string;
@@ -94,11 +97,11 @@ export interface ProgramVerificationV1 {
 }
 
 export interface ProgramTelemetryV1 {
-  readonly assetId: string;
+  readonly assetId: string;                    // "program:<name>"
   readonly name: string;
   readonly returned: number;
   readonly threw: number;
-  readonly blocked: number;
+  readonly blocked: number;                    // 与 ProgramRun outcome (returned/threw/blocked) 一致
   readonly viaAutoma: number;
   readonly sessionCount: number;
   readonly revisions: readonly ProgramRevisionStatsV1[];
@@ -108,14 +111,15 @@ export interface ProgramTelemetryV1 {
 }
 
 export interface SkillTelemetryV1 {
-  readonly assetId: string;
+  readonly assetId: string;                    // "skill:<user|project>:<name>"
   readonly name: string;
-  readonly scope: 'user' | 'project';
-  readonly visibleActors: readonly string[];
-  readonly triggerScope?: string;
-  readonly activations?: number;
+  readonly scope: 'user' | 'project';          // 对齐 src/resources/skill-usage.ts
+  readonly visibleActors: readonly string[];   // 可见角色另列
+  readonly triggerScope?: string;              // 如 src/tui/**
+  readonly activations?: number;               // 来源：SkillUsage + Skill 工具加载 + skill 文件 Read 去重
   readonly lastUsedAt?: string;
   readonly stale: boolean;
+  /** 仅在带 actorId 的去重激活事实可用时填充，否则 undefined（禁止伪造） */
   readonly byActor?: Readonly<Record<string, number>>;
   readonly provenance?: {
     readonly reason?: string;
@@ -126,7 +130,7 @@ export interface SkillTelemetryV1 {
 
 export interface TelemetryWindowV1 {
   readonly label: 'session' | '7d' | '30d' | 'all' | 'custom';
-  readonly from?: string;
+  readonly from?: string;                      // ISO-8601
   readonly to?: string;
 }
 
@@ -137,6 +141,7 @@ export interface TelemetrySummaryV1 {
   readonly coverage: {
     readonly sessionsIncluded: number;
     readonly sessionsStaleOrPending: number;
+    /** 仅用于标注字段确实不存在（展示为 unknown），严禁为旧账本写迁移或回退读取器 */
     readonly missingFields: readonly string[];
   };
   readonly team: {
@@ -156,7 +161,7 @@ export interface TelemetrySummaryV1 {
 }
 
 export interface EvalRunOptionsV1 {
-  readonly tier: 'quick' | 'full';
+  readonly tier: 'quick' | 'full';             // quick = T04+T09; full = T02+T04+T06+T09
   readonly provider: string;
   readonly model: string;
   readonly endpoint?: string;
@@ -199,7 +204,7 @@ export interface EvalTaskSideResultV1 {
   readonly answerHash?: string;
   readonly requests?: number;
   readonly durationMs?: number;
-  readonly usage?: UsageSummaryV1;
+  readonly usage?: UsageSummaryV1;             // 区分历史 fresh 基准成本与本次实耗
 }
 
 export interface EvalTaskScoreV1 {
@@ -219,9 +224,9 @@ export interface EvalReportSummaryV1 {
   readonly fingerprint: EvalConditionFingerprintV1;
   readonly freshBaseline: {
     readonly source: 'paired' | 'reused';
-    readonly reusedFromRunId?: string;
+    readonly reusedFromRunId?: string;         // 仅允许复用完整成功且校验通过的历史 fresh
     readonly meanScore?: number;
-    readonly usage?: UsageSummaryV1;
+    readonly usage?: UsageSummaryV1;           // 历史基准成本单独列明
   };
   readonly personal: {
     readonly snapshotDigest: string;
@@ -229,17 +234,17 @@ export interface EvalReportSummaryV1 {
     readonly meanScore?: number;
     readonly requests?: number;
     readonly durationMs?: number;
-    readonly usage: UsageSummaryV1;
+    readonly usage: UsageSummaryV1;            // 统一 costs: CostBucketV1[] + unpricedCalls
   };
-  readonly actualRunUsage: UsageSummaryV1;
+  readonly actualRunUsage: UsageSummaryV1;     // 本次真实花费（复用 fresh 时不含历史基准花费）
   readonly deltaScore?: number;
   readonly replayStatus: 'verified' | 'unverified' | 'mismatch';
-  readonly evidenceRef: string;
+  readonly evidenceRef: string;                // 受信端标识，UI 不传任意路径
   readonly tasks: readonly EvalTaskScoreV1[];
 }
 
 export interface EvalEstimateV1 {
-  readonly estimateFingerprint: string;
+  readonly estimateFingerprint: string;        // start() 必须复核此指纹；若复用失效必须拒绝，禁止静默加费
   readonly tasks: readonly string[];
   readonly freshMode: 'paired' | 'reused';
   readonly reusedFreshRunId?: string;
@@ -256,9 +261,11 @@ export interface EvalRunnerControlV1 {
     readonly error?: string;
   }>;
   cancel(jobId: string): Promise<void>;
+  /** 收 runId，由受信后端定位证据目录；UI 绝不传任意文件系统路径 */
   replay(runId: string): Promise<{ readonly ok: boolean; readonly details: readonly string[] }>;
 }
 
+/** Built-in canonical names, direct MCP names, or a resolved MCP server/tool pair. */
 export function toolAssetId(name: string, server?: string, tool?: string): string {
   const alias = /^mcp__(.+?)__(.+)$/.exec(name);
   if (alias) return toolAssetId('mcp', alias[1], alias[2]);
