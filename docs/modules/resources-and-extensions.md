@@ -16,6 +16,10 @@
 
 ## 技能
 
+想让 Logox 为自己加功能时，可以直接描述需求。所有角色的技能索引里都有 [extend-logox](../../src/resources/builtin-skills/public/extend-logox.reference.md)。模型按需用 `Skill` 加载它，查阅选型建议和能直接运行的示例。重复调用工具的流程可以保存为项目 Program，展开提示词用命令模板，直接操作终端会话用终端插件。
+
+内置的 `*.reference.md` 接口指南随安装版本更新，跳过首次复制，避免用户目录里的旧副本遮住新示例。手动创建的同名用户技能或项目技能仍然优先。
+
 技能按内置 → 用户 → 项目的顺序扫描，同名的后者覆盖前者。目录支持递归的 Markdown，也兼容 `<name>/SKILL.md`：
 
 ```text

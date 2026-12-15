@@ -20,6 +20,7 @@
 | Change when idle skills turn stale or are archived, how archive and restore move files, or the restore count | `skill-curator.ts:SkillCurator`, the `STALE_ACTIVE_DAYS` and `ARCHIVE_ACTIVE_DAYS` constants | `skill-archive.ts:archiveSkillFile()`, `skill-archive.ts:restoreSkillFile()`, `skill-usage.ts:SkillUsage.update()`, run in `src/project-host.ts:ProjectHost.createSession()` |
 | Change the `/skills` tree (stale and pinned marks, the `Archived · N` branch, restore from the detail page) | `src/commands/ensemble-model.ts:skillsFor`, `src/tui/panels/ensemble-layout.ts:treeFor` | `src/commands/pages.ts:createPages` (`restore`), `src/commands/surfaces.ts:CommandSurfaces.ensembleRestore`, `/skills` and `/<name>` restore in `src/app/submit.ts` |
 | Meta-procedure for adopting a third-party skill | `builtin-skills/public/skill-internalization.md` | `builtin-skills/<actor>/agent.md` |
+| Teach actors how to extend Logox | `builtin-skills/public/extend-logox.reference.md` | `tests/workspace-guide.test.ts` runs its examples |
 
 ## 3. Common Changes
 ### Add a built-in skill
@@ -42,7 +43,7 @@
 
 ## 4. Hard Boundaries
 - **Skill precedence is project > user > built-in**: later roots in `skillRoots` override same-named skills. Enforced by `tests/hierarchical-skills.test.ts`.
-- **Seeding is non-destructive**: built-ins are copied to `~/.logox/skills/` only when missing; an existing file is replaced only if it still matches a known shipped default. Enforced by `tests/hierarchical-skills.test.ts`.
+- **Seeding is non-destructive**. Only missing files are copied to `~/.logox/skills/`. Built-in `*.reference.md` skills declare an explicit name and stay in the installed package so their examples match the running API. Enforced by `tests/hierarchical-skills.test.ts` and `tests/workspace-guide.test.ts`.
 - **Path is the default visibility**: `skills/<actor>/...` is visible to that actor, `skills/public/...` to all; the prompt lists core skills individually and each domain category with its description plus up to five of its skills (name and a cut description, no path; more than five show the top four and `+N more`), found with the `Skill` tool. Enforced by `tests/hierarchical-skills.test.ts`. Frontmatter `actors:` overriding the path default is *Unenforced*.
 - **Guidelines and skills stay separate, bodies stay on disk**: `promptSections()` returns them apart and never injects a skill body (public skills also reach custom actors); bodies are read on demand with `Read`. Enforced by `tests/prompt-composition.test.ts`.
 - **The category listing order is frozen per reload**: `reload()` reads usage through `Resources.usage` (wired in `src/project-host.ts`) and stores each skill's position in `ResourceSnapshot.ranks`; `promptSections()` is synchronous and reads only those ranks (usage count, then last use, then name; no provider or a failing one means name order), so counts changing mid-session never change the system prompt (prompt cache). A new order shows after `/reload` or a new app start, and `reload.ts` counts `ranks` in `promptRevision`. Enforced by `tests/hierarchical-skills.test.ts`.

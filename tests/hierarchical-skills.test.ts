@@ -46,6 +46,7 @@ test('Hierarchical Skills: loads built-in skills and assigns actor visibility by
     // Public SOPs
     assert.ok(skillNames.includes('browser-screenshot'));
     assert.ok(skillNames.includes('skill-internalization'));
+    assert.ok(resources.promptSections({actorId: 'specialist'}).skills.includes('- extend-logox:'));
 
     // Check level classification
     const designPrinciples = snapshot.skills.find(s => s.name === 'design-principles');
@@ -83,6 +84,22 @@ test('Hierarchical Skills: loads built-in skills and assigns actor visibility by
     assert.ok(!kalonPrompt.includes('icon-libraries.md'));
   } finally {
     await rm(root, {recursive: true, force: true});
+  }
+});
+
+test('installed references follow the build unless a user or project provides an override', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-reference-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const home = join(root, 'home'), cwd = join(root, 'project');
+  await mkdir(cwd);
+  const resources = new Resources(cwd, {home});
+  const guide = async () => (await resources.reload()).skills.find(skill => skill.name === 'extend-logox');
+  assert.ok((await guide())?.path.endsWith(join('builtin-skills', 'public', 'extend-logox.reference.md')));
+  for (const [dir, label] of [[home, 'User'], [cwd, 'Project']] as const) {
+    const folder = join(dir, '.logox', 'skills', 'public');
+    await mkdir(folder, {recursive: true});
+    await writeFile(join(folder, 'extend-logox.md'), '# ' + label);
+    assert.equal((await guide())?.description, label);
   }
 });
 

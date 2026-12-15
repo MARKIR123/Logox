@@ -2,6 +2,7 @@
 
 Welcome to the LOGOX Semantic Skill Library. This directory is organized hierarchically as **Path as Prompt / Semantic Signposts**.
 You do NOT need to read all skills into memory. Use directory paths to locate the exact domain knowledge and read only the target SOP file.
+For the installed workspace extension guide, use the Skill tool with action `load` and name `extend-logox`. It stays in the package.
 
 ---
 

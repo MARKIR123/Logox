@@ -61,6 +61,8 @@ export async function ensureUserSkillsSeeded(userSkillsDir: string, builtinSkill
     if (!existsSync(builtinSkillsDir)) return;
     const files = await collectSkillFiles(builtinSkillsDir);
     for (const file of files) {
+      // API references follow the installed build. A seeded copy would shadow every later update.
+      if (file.endsWith('.reference.md')) continue;
       const rel = relative(builtinSkillsDir, file);
       const target = join(userSkillsDir, rel);
       // The curator archived this shipped skill: it must not be seeded back.
