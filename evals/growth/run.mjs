@@ -1,22 +1,26 @@
 #!/usr/bin/env node
 import {parseArgs} from 'node:util';
-import {fileURLToPath} from 'node:url';
-import {createRequire} from 'node:module';
-import {homedir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
-import {isDeepStrictEqual} from 'node:util';
+import {basename, join, resolve} from 'node:path';
+import {mkdir, mkdtemp, writeFile} from 'node:fs/promises';
 import {loadSuite, hash, markdown, compare} from './suite.mjs';
-import {snapshot, runTask} from './session.mjs';
 
-const read = async (dir, name) => JSON.parse(await readFile(join(dir,name),'utf8'));
-const save = (dir, name, value) => writeFile(join(dir,name),JSON.stringify(value,null,2) + '\n');
-const require = createRequire(import.meta.url);
-const string = {type:'string'};
+const string = {type:'string'}, flag = {type:'boolean'};
 const {values, positionals} = parseArgs({allowPositionals:true,options:{
-  tasks:string, provider:string, model:string, endpoint:string, project:string, user:string, out:string,
+  tasks:string, tier:string, provider:string, model:string, endpoint:string, project:string, user:string, out:string,
+  'include-programs':flag, 'reuse-fresh':flag, 'reasoning-effort':string, seed:string, budget:string,
+  'expected-estimate':string, paired:flag,
 }});
 const [action = 'check', a, b] = positionals;
+const options = {...values, includePrograms:values['include-programs'], reasoningEffort:values['reasoning-effort'],
+  reuseFresh:values['reuse-fresh']};
+const controller = new AbortController();
+const cancel = () => controller.abort();
+process.once('SIGINT',cancel);
+process.once('SIGTERM',cancel);
+if (process.send) {
+  process.on('message', message => {if (message === 'cancel') cancel();});
+  process.on('disconnect',cancel);
+}
 
 async function verify(task) {
   const base = await task.evaluate(task.stages.map(stage => stage.files));
@@ -28,49 +32,42 @@ async function verify(task) {
   console.log(task.id + ' OK · initial 0 → reference 100 (' + base.total + ' checks)');
 }
 
-async function replay(dir) {
-  const report = await read(dir,'summary.json');
-  if (report.format !== 1 || !report.rows.length) throw Error('No scores to verify');
-  for (const row of report.rows) {
-    const [task] = await loadSuite(row.id);
-    if (row.key !== task.key) throw Error('Use the original revision for ' + row.id);
-    const answers = await read(dir,task.id + '.answers.json');
-    if (hash(JSON.stringify(answers)) !== row.answerHash) throw Error('Answer changed: ' + row.id);
-    const result = await task.evaluate(answers);
-    if (result.score !== row.score || !isDeepStrictEqual(row.checks,result.checks)) throw Error('Score mismatch: ' + row.id);
-    console.log(task.id + ' verified · ' + result.score);
+async function live(plan, {save,projectReport}) {
+  const {snapshot,runTask} = await import('./session.mjs');
+  const {root,tier,fingerprint,tasks,personal,paired,baseline,estimate} = plan;
+  if (values['expected-estimate'] !== undefined && values['expected-estimate'] !== estimate.estimateFingerprint) {
+    throw Error('Evaluation estimate changed. Review and confirm a new estimate.');
   }
-}
-
-async function live() {
-  if (!values.provider || !values.model) throw Error('Specify --provider and --model for a live run.');
-  const tasks = await loadSuite(values.tasks);
-  // Detect a broken grader or missing browser before the first paid request.
   for (const task of tasks) await verify(task);
-  const cli = fileURLToPath(new URL('../../dist/bundle/cli.js',import.meta.url));
-  const root = resolve(values.out ?? join(homedir(),'.logox-evals','growth'));
-  const common = {
-    format:1, protocol:'growth-1', selected:tasks.map(t => t.id), provider:values.provider, model:values.model,
-    endpoint:values.endpoint ? hash(values.endpoint) : 'default', cli:hash(await readFile(cli)),
-    environment:[process.platform,process.arch,process.version,require('playwright/package.json').version,
-      require('quickjs-emscripten/package.json').version].join('/'),
-  };
-  const personal = await snapshot(values);
+  controller.signal.throwIfAborted();
+  const startedAt = new Date().toISOString();
   await mkdir(root,{recursive:true});
-  const dir = await mkdtemp(join(root,new Date().toISOString().replace(/[:.]/g,'-') + '-'));
+  const dir = await mkdtemp(join(root,startedAt.replace(/[:.]/g,'-') + '-'));
+  const runId = basename(dir);
   console.log('Results: ' + dir);
   const reports = [];
-  for (const mode of personal.files.size ? ['fresh','personal'] : ['fresh']) {
-    const assets = mode === 'personal' ? personal : await snapshot({});
+  for (const mode of paired ? ['fresh','personal'] : ['fresh']) {
     const dest = join(dir,mode);
     await mkdir(dest);
-    const report = {...common, mode, assets:assets.digest, started:new Date().toISOString(),rows:[]};
+    if (mode === 'fresh' && baseline) {
+      console.log('Reusing verified fresh baseline ' + baseline.runId);
+      const report = {...baseline.report,reusedFromRunId:baseline.runId};
+      for (const [name,data] of baseline.answers) await save(dest,name,data);
+      await save(dest,'summary.json',report);
+      await writeFile(join(dest,'report.md'),markdown(report));
+      reports.push(report);
+      continue;
+    }
+    const assets = mode === 'personal' ? personal : await snapshot({});
+    const report = {format:1,mode,selected:estimate.tasks,provider:options.provider,model:options.model,
+      fingerprint,assets:assets.digest,importedAssets:assets.importedAssets,started:new Date().toISOString(),rows:[]};
     reports.push(report);
     for (const task of tasks) {
       console.log(mode + ' · ' + task.id);
       try {
-        const {answers, sessions, usage} = await runTask(task,assets,{...values,cli});
-        await save(dest,task.id + '.answers.json', answers);
+        controller.signal.throwIfAborted();
+        const {answers,sessions,usage} = await runTask(task,assets,{...options,signal:controller.signal});
+        await save(dest,task.id + '.answers.json',answers);
         const result = await task.evaluate(answers);
         report.rows.push({...result,status:'completed',sessions,usage,answerHash:hash(JSON.stringify(answers))});
         console.log(task.id + ' · ' + result.score + '/100 · ' + usage.requests + ' requests');
@@ -83,20 +80,35 @@ async function live() {
       }
     }
   }
-  if (reports.length === 2) {
+  controller.signal.throwIfAborted();
+  if (paired) {
     const delta = compare(...reports);
     await writeFile(join(dir,'comparison.md'),delta + '\n');
     console.log(delta);
   }
+  await save(dir,'eval-summary.v1.json',projectReport({runId,startedAt,tier,fingerprint},...reports));
+  if (process.connected) process.send({runId});
 }
 
 try {
-  if (action === 'check' && !a) for (const task of await loadSuite(values.tasks)) await verify(task);
-  else if (action === 'live' && !a) await live();
-  else if (action === 'compare' && positionals.length === 3) console.log(compare(await read(a,'summary.json'),await read(b,'summary.json')));
-  else if (action === 'replay' && positionals.length === 2) await replay(a);
-  else throw Error('Expected check, live, compare <before> <after>, or replay <dir>.');
+  if (action === 'check' && !a) {
+    for (const task of await loadSuite(values.tasks,values.tier)) await verify(task);
+  } else {
+    const evidence = await import('./evidence.mjs');
+    if ((action === 'live' || action === 'estimate') && !a) {
+      const {plan} = await import('./plan.mjs');
+      const prepared = await plan(options);
+      if (action === 'estimate') console.log(JSON.stringify(prepared.estimate));
+      else await live(prepared,evidence);
+    } else if (action === 'compare' && positionals.length === 3) {
+      console.log(compare(await evidence.read(a,'summary.json'),await evidence.read(b,'summary.json')));
+    } else if (action === 'replay' && positionals.length === 2) {
+      console.log((await evidence.replay(resolve(a))).join('\n'));
+    } else throw Error('Expected check, estimate, live, compare <before> <after>, or replay <dir>.');
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
+} finally {
+  if (process.connected) process.disconnect();
 }

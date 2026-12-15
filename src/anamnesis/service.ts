@@ -50,11 +50,14 @@ export class Anamnesis {
   private current: Run | undefined;
   /** Harvests in flight, by run id. */
   private readonly harvests = new Map<string, Run>();
+  // Keep the session identity guard even when a transcript is reopened outside the exam process.
+  private readonly evaluation: boolean;
   private closed = false;
   private failedCard: string | undefined;
   private readonly wall: () => number;
   constructor(readonly sessionId: string, private readonly store: RuntimeStore, private readonly driver: AnamnesisDriver,
     private readonly foregroundBusy: () => boolean, options: AnamnesisOptions = {}) {
+    this.evaluation = process.env.LOGOX_EVAL === '1' || sessionId.startsWith('growth-eval-');
     this.wall = options.wall ?? (() => Date.now());
   }
   /** A keystroke in the composer: nothing. Typing never aborts, cancels or postpones a run (kept as the surfaces' hook). */
@@ -67,6 +70,7 @@ export class Anamnesis {
   running(): RunKind | undefined {return this.current?.kind ?? this.harvests.values().next().value?.kind;}
   /** Runs a manual recap or dream; with `harvest` it forks that request instead of reading the transcript. Refuses while the foreground works. */
   runNow(kind: RunKind, harvest?: HarvestSource): {runId: string; done: Promise<RunResult>} {
+    if (this.evaluation) throw new Error('Anamnesis is disabled for evaluation sessions.');
     if (this.closed) throw new Error('Anamnesis is closed.');
     if (this.foregroundBusy()) throw new Error('Anamnesis cannot run while tasks are running. Wait for them to finish or cancel them.');
     const busy = this.current ?? this.harvests.values().next().value;
@@ -79,6 +83,7 @@ export class Anamnesis {
    * waiting, or (Director only) a task is in flight. A harvest never queues. A companion's harvest ignores the Director being busy.
    */
   startHarvest(harvest: HarvestSource): {runId: string; done: Promise<RunResult>} | undefined {
+    if (this.evaluation) return undefined;
     const owner = harvest.owner ?? 'logox', director = isDirector(owner);
     if (this.closed || this.current || (director && this.foregroundBusy())) return undefined;
     if ([...this.harvests.values()].some(run => (run.harvest?.owner ?? 'logox') === owner)) return undefined;

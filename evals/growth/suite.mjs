@@ -16,7 +16,10 @@ async function verify(file, digest) {
   if (hash(data.replaceAll('\r\n','\n')) !== digest) throw Error('Frozen v1 file changed: ' + file + '. Add a new revision.');
 }
 
-export async function loadSuite(filter) {
+export const graderHash = rule;
+export async function loadSuite(filter, tier = 'full') {
+  if (tier !== 'quick' && tier !== 'full') throw Error('Expected --tier quick or full.');
+  if (filter === undefined && tier === 'quick') filter = 't04,t09';
   await verify('score', rule);
   const selected = filter === undefined ? Object.keys(release) : filter.toLowerCase().split(',').map(s => s.trim());
   if (selected.some(id => !Object.hasOwn(release, id)) || new Set(selected).size !== selected.length) {
@@ -38,13 +41,20 @@ export async function loadSuite(filter) {
   }));
 }
 
+function estimated(usage) {
+  const values = (usage.costs ?? []).map(cost => cost.estimated.toFixed(6) + ' ' + cost.currency);
+  if (usage.unpricedCalls) values.push(usage.unpricedCalls + ' 次未定价');
+  return values.join(' + ') || '—';
+}
+
 export function compare(before, after) {
   if (before.format !== 1 || after.format !== 1) throw Error('Unsupported growth report format');
   const lines = ['# 成长对比', ''];
-  for (const field of ['provider','model','endpoint','cli','environment','protocol']) {
-    if (before[field] !== after[field]) lines.push('运行条件有变化（' + field + '），分差同时包含运行条件的影响。');
+  if (before.reusedFromRunId) lines.push('fresh* 来自 ' + before.reusedFromRunId + '，基准用量未计入本次实耗。');
+  for (const field of ['provider','model','endpointHash','reasoningEffort','promptConfigHash','cliHash','runnerHash','graderHash','seed','budget','environment','protocol']) {
+    if (before.fingerprint?.[field] !== after.fingerprint?.[field]) lines.push('运行条件有变化（' + field + '），分差同时包含运行条件的影响。');
   }
-  lines.push('', '| 题目 | 前次 | 本次 | 分差 | 请求次数 | 费用 USD |', '|---|---:|---:|---:|---:|---:|');
+  lines.push('', '| 题目 | 前次 | 本次 | 分差 | 请求次数 | 估算费用 |', '|---|---:|---:|---:|---:|---:|');
   const shared = [];
   const ids = new Set([...(before.selected ?? []), ...(after.selected ?? []), ...[...before.rows, ...after.rows].map(row => row.id)]);
   for (const id of ids) {
@@ -54,7 +64,7 @@ export function compare(before, after) {
       continue;
     }
     const pair = field => [old, now].map(r => r.usage[field] ?? '—').join(' → ');
-    lines.push('| ' + [id, old.score, now.score, (now.score - old.score).toFixed(2), pair('requests'), pair('costUsd')].join(' | ') + ' |');
+    lines.push('| ' + [id, old.score, now.score, (now.score - old.score).toFixed(2), pair('requests'), [old,now].map(r => estimated(r.usage)).join(' → ')].join(' | ') + ' |');
     shared.push([old.score, now.score]);
   }
   if (before.interruptedAt || after.interruptedAt) lines.push('', '运行中断，只对比已完成的题目。');
@@ -66,12 +76,13 @@ export function compare(before, after) {
 
 export function markdown(report) {
   const lines = ['# Logox 成长评测 v1', '', report.started + ' · ' + report.mode + ' · ' + report.provider + ' / ' + report.model,
-    '', '| 题目 | 状态 | 得分 | 通过检查 | 模型请求 | 输入 / 输出 Token | 费用 USD | 秒 |',
+    '', '| 题目 | 状态 | 得分 | 通过检查 | 模型请求 | 输入 / 输出 Token | 估算费用 | 秒 |',
     '|---|---|---:|---:|---:|---:|---:|---:|'];
+  if (report.reusedFromRunId) lines.splice(2,0,'历史基准来自 ' + report.reusedFromRunId + '，以下用量属于原运行。');
   for (const r of report.rows) {
     const u = r.usage;
     lines.push('| ' + [r.id + ' ' + r.title, r.status, r.score ?? '—', Object.values(r.checks).filter(Boolean).length + '/' + r.total,
-      u.requests ?? '—', (u.inputTokens ?? '—') + ' / ' + (u.outputTokens ?? '—'), u.costUsd ?? '—', (u.durationMs/1000).toFixed(1)].join(' | ') + ' |');
+      u.requests ?? '—', (u.inputTokens ?? '—') + ' / ' + (u.outputTokens ?? '—'), estimated(u), (u.durationMs/1000).toFixed(1)].join(' | ') + ' |');
   }
   if (report.rows.length === report.selected.length && report.rows.every(r => Number.isFinite(r.score))) {
     lines.push('', '所选题等权平均分 ' + (report.rows.reduce((n,r) => n+r.score,0)/report.rows.length).toFixed(2));

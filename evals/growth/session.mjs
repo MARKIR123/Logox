@@ -1,33 +1,72 @@
-import {cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {cp, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, dirname, resolve} from 'node:path';
-import {runCommand} from '../lib/exec.mjs';
+import {randomUUID} from 'node:crypto';
+import {runExam} from './transport.mjs';
+import {ledgerSchema, usageFileName} from '../../dist/src/context/usage.js';
+import {usageShard, aggregateTelemetry} from '../../dist/src/runtime/telemetry.js';
+import {programName} from '../../dist/src/store/program-usage.js';
+import {describeSkill} from '../../dist/src/resources/skill-archive.js';
+import {programAssetId, skillAssetId} from '../../dist/src/runtime/workbench-contracts.js';
 import {projectDataDir} from '../../scripts/project-data.mjs';
 import {hash} from './suite.mjs';
+import {sumUsage} from './evidence.mjs';
 
 // Freeze only explicitly selected assets once, before the first trial. Never copy config, auth, journals or hooks.
 export async function snapshot(options) {
-  const files = new Map();
-  async function collect(root, path) {
-    const stat = await lstat(root);
-    if (stat.isSymbolicLink()) throw Error('Linked snapshot entry: ' + path);
-    if (stat.isDirectory()) {
-      for (const name of (await readdir(root)).sort()) {
-        if (!name.startsWith('.')) await collect(join(root,name), join(path,name));
-      }
-    } else if (stat.isFile()) files.set(path, await readFile(root));
-  }
-  for (const [scope, source] of [['home',options.user], ['work',options.project]]) {
+  const files = new Map(), importedAssets = [];
+  const user = options.userDir ?? options.user, project = options.projectDir ?? options.project;
+  for (const [scope, source] of [['user',user], ['project',project]]) {
     if (!source) continue;
-    const dir = resolve(source);
+    if (!(await lstat(resolve(source))).isDirectory()) throw Error('Linked or invalid snapshot root');
+    const dir = await realpath(source);
     const entries = await readdir(dir);
-    for (const name of ['memory','skills']) {
-      if (entries.includes(name)) await collect(join(dir,name), join(scope,'.logox',name));
+    for (const folder of options.includePrograms ? ['memory','skills','programs'] : ['memory','skills']) {
+      if (!entries.includes(folder)) continue;
+      const base = join(dir,folder), program = folder === 'programs';
+      const kind = program ? 'program' : folder === 'skills' ? 'skill' : 'memory';
+      async function collect(parts) {
+        const path = join(base,...parts), relative = parts.join('/');
+        const stat = await lstat(path);
+        if (stat.isSymbolicLink() || await realpath(path) !== path) throw Error('Linked snapshot entry: ' + path);
+        if (stat.isDirectory()) {
+          if (program && relative && !programName.test(relative)) throw Error('Invalid program folder: ' + relative);
+          for (const entry of (await readdir(path)).sort()) {
+            if (entry.startsWith('.') && !program) continue;
+            if (entry.startsWith('.') || /[\\/:\x00-\x1f\x7f]/.test(entry)) throw Error('Invalid snapshot entry: ' + entry);
+            await collect([...parts,entry]);
+          }
+          return;
+        }
+        if (!stat.isFile() || stat.nlink !== 1 || !parts.length) throw Error('Invalid snapshot file: ' + path);
+        if (!program && !relative.endsWith('.md')) return;
+        let name = relative.slice(0,-3);
+        if (program && (!relative.endsWith('.js') || name.length > 160 || !programName.test(name))) {
+          throw Error('Invalid program: ' + relative);
+        }
+        const file = await open(path,'r');
+        let data;
+        try {
+          const opened = await file.stat();
+          if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.nlink !== 1) throw Error('Snapshot changed: ' + path);
+          data = await file.readFile();
+        } finally {await file.close();}
+        if (kind === 'skill' && !/(^|\/)(agent|.*\.reference)\.md$/i.test(relative)) {
+          name = describeSkill(base,path,{text:data.toString('utf8'),path}).name;
+        }
+        const assetId = program ? programAssetId(name) : kind === 'skill' ? skillAssetId(scope,name) : 'memory:' + scope + ':' + name;
+        // Script use() resolves both origins under the project. Refuse ambiguous pins.
+        const dest = join(program || scope === 'project' ? 'work' : 'home','.logox',folder,...parts);
+        if (files.has(dest)) throw Error('Duplicate program: ' + name);
+        files.set(dest,data);
+        importedAssets.push({kind,assetId,name,digest:hash(data),originRef:scope + ':' + folder + '/' + relative});
+      }
+      await collect([]);
     }
   }
-  if ((options.user || options.project) && !files.size) throw Error('No skills or memory found in the selected .logox folders');
-  return {files, digest: hash(JSON.stringify([...files].map(([name,data]) => [name,hash(data)])))};
+  if ((user || project) && !files.size) throw Error('No eligible assets in the selected .logox folders');
+  return {files, importedAssets, digest:hash(JSON.stringify(importedAssets))};
 }
 
 async function put(path, content) {
@@ -41,7 +80,7 @@ async function capture(cwd, outputs) {
     const file = join(cwd, name);
     try {
       const info = await lstat(file);
-      if (info.isFile() && info.size <= 128 * 1024 && !(await lstat(dirname(file))).isSymbolicLink()) {
+      if (info.isFile() && info.nlink === 1 && info.size <= 128 * 1024 && await realpath(file) === file) {
         answer[name] = await readFile(file,'utf8');
       }
     } catch (e) {
@@ -80,30 +119,29 @@ async function toolsFor(home, cwd, sessionId) {
 }
 
 export async function invoke({home, cwd, prompt, options}) {
-  const env = {...process.env};
-  for (const key of Object.keys(env)) {
-    if (/^(LOGOX_|HOME$|USERPROFILE$|APPDATA$|LOCALAPPDATA$|XDG_)/i.test(key)) delete env[key];
-  }
-  Object.assign(env,{HOME:home, USERPROFILE:home, APPDATA:join(home,'roaming'), LOCALAPPDATA:join(home,'local'),
-    LOGOX__TOOLS__SCRIPT:'true', TMP:home, TEMP:home, TMPDIR:home});
-  const args = [options.cli, '-p', prompt, '--output','json','--permission-mode','auto',
-    '--provider',options.provider, '--model',options.model];
-  if (options.endpoint) args.push('--base-url', options.endpoint);
-  const result = await runCommand(process.execPath, args, {cwd, env, onStderr:chunk => process.stderr.write(chunk)});
-  if (result.code !== 0) throw Error('Headless run exited with code ' + result.code + '. No valid score.');
-  const data = JSON.parse(result.stdout.trim());
+  options.signal?.throwIfAborted();
+  const data = await runExam({home,cwd,prompt,options});
   if (data.status !== 'completed' || !data.usage || !data.sessionId) throw Error('Incomplete headless report');
-  return {sessionId:data.sessionId, durationMs:data.durationMs, usage:data.usage,
+  const records = [];
+  for (const owner of Object.keys(data.usage.byActor)) {
+    const file = join(projectDataDir(cwd,home),'state','usage',usageFileName(data.sessionId,owner));
+    if (data.usage.byActor[owner].requests) records.push(...ledgerSchema.parse(JSON.parse(await readFile(file,'utf8'))));
+  }
+  const sessionId = data.sessionId;
+  const source = usageShard('team', records, {models:{}});
+  const summary = aggregateTelemetry([{sessionId,sources:[source]}],{sessionId,now:Date.now()}).team.usage;
+  if (summary.inputTokens !== data.usage.inputTokens || summary.outputTokens !== data.usage.outputTokens) throw Error('Incomplete usage ledger');
+  return {sessionId, durationMs:data.durationMs, usage:{...data.usage, ...summary},
     tools:await toolsFor(home,cwd,data.sessionId)};
 }
 
-function sumUsage(sessions) {
+function sessionTotals(sessions) {
   const usage = {durationMs:sessions.reduce((sum,s) => sum + s.durationMs, 0)};
-  for (const key of ['requests','inputTokens','outputTokens','cacheReadTokens','cacheWriteTokens','costUsd']) {
+  for (const key of ['requests','costUsd']) {
     const values = sessions.map(s => s.usage[key]);
     usage[key] = values.every(Number.isFinite) ? Number(values.reduce((a,b) => a+b,0).toFixed(6)) : null;
   }
-  return usage;
+  return {...usage,...sumUsage(sessions.map(s => s.usage))};
 }
 
 export async function runTask(task, assets, options, run = invoke) {
@@ -114,7 +152,15 @@ export async function runTask(task, assets, options, run = invoke) {
     await mkdir(home);
     await mkdir(cwd);
     await cp(new URL('../../dist/src/actors/profiles/',import.meta.url), join(home,'.logox','actors'), {recursive:true});
-    for (const [name, data] of assets.files) await put(join(root,name),data);
+    const rules = ['shell','web_fetch','web_search','mcp'].map(tool => ({
+      id:randomUUID(),scope:'user',decision:'deny',tool,pattern:'*',
+    }));
+    await put(join(home,'.logox','user-permissions.json'),JSON.stringify({version:1,rules}));
+    for (const [name, data] of assets.files) {
+      if (!/^(home|work)[\\/]\.logox[\\/](memory|skills|programs)[\\/]/.test(name) ||
+          name.split(/[\\/]/).includes('..')) throw Error('Invalid snapshot path');
+      await put(join(root,name),data);
+    }
     for (const [i, stage] of task.stages.entries()) {
       console.log(task.id + ' · session ' + (i+1) + '/' + task.stages.length);
       for (const [path,data] of Object.entries(stage.files)) await put(join(cwd,path),data);
@@ -123,7 +169,7 @@ export async function runTask(task, assets, options, run = invoke) {
       sessions.push(session);
       answers.push(await capture(cwd,stage.outputs));
     }
-    return {answers, sessions, usage:sumUsage(sessions)};
+    return {answers, sessions, usage:sessionTotals(sessions)};
   } finally {
     await rm(root, {recursive:true,force:true,maxRetries:3});
   }

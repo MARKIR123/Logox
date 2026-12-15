@@ -1,6 +1,6 @@
 # Logox 成长评测 v1
 
-这套小测评回答两个问题。相同版本和模型下，带上自己的记忆与技能后，工作成果有哪些变化？隔一段时间再做同一批题，质量、用时和费用分别变了多少？
+这套小测评回答两个问题。相同版本和模型下，带上自己的记忆、技能和程序后，工作成果有哪些变化？隔一段时间再做同一批题，质量、用时和费用分别变了多少？
 
 ## 先验证评分器
 
@@ -33,28 +33,37 @@ T02 在没有宿主接口的 QuickJS 中执行提交函数。T04 对迁移文件
 
 ## 运行真实对照
 
-`live` 会调用模型并产生费用。先构建，再通过环境变量提供相应服务的 API Key。下面的模型名仅为示例。首次建议只跑一道题。
+先运行 `npm run build`。使用服务商默认端点时，通过对应的 API Key 环境变量提供凭据。使用 `--endpoint` 指定其他端点时，另设 `LOGOX_EVAL_API_KEY`，本地无鉴权接口可留空。只有 `live` 会发出模型请求并产生费用。
 
 ```sh
-node evals/growth/run.mjs live --provider deepseek --model deepseek-chat --tasks t02
-node evals/growth/run.mjs live --provider deepseek --model deepseek-chat --project .logox --tasks t02,t04,t06,t09
+node evals/growth/run.mjs estimate --provider deepseek --model deepseek-chat --tier quick --project .logox --include-programs
+node evals/growth/run.mjs live --provider deepseek --model deepseek-chat --tier quick --project .logox --include-programs --expected-estimate <estimateFingerprint>
+node evals/growth/run.mjs live --provider deepseek --model deepseek-chat --tier full --tasks t02
 ```
 
-- 不提供快照时只跑 fresh。用 `--project` 指向项目的 .logox 文件夹，或用 `--user` 指向用户的 .logox 文件夹，可以同时指定。程序在开考前一次性读入这些目录下的 memory 和 skills，自动跑 fresh 和 personal 两组。个人资料可能作为上下文提交给指定模型，先确认选择的文件夹。文件夹内的点文件、归档、符号链接不会导入，遇到显式链接会中止。
-- 每题使用独立临时项目、用户目录和内置角色，启用 Script，采用 auto 权限模式。运行时不复制原工作区的配置、历史会话、凭据文件和钩子。可用 `--endpoint` 指定兼容端点。建议两组用同一台机器、同一份构建。
-- 这是应用数据隔离。CLI 仍以当前系统用户运行，可用的宿主工具与环境变量取决于启动环境。严格盲测请在独立系统账号或沙箱内运行，仅挂载本题文件并隔离评分源码和报告。普通运行不会把答案或评分回填给 Logox。
-- 每组四题共六次独立的 CLI 会话。用量来自各次 headless 报告。缺少价格时显示空值。会话内的 tools 字段分别统计外层调用、Script 子调用和其中涉及的浏览器调用，包含尝试，三者不能相加。未找到会话账本时该字段为空。
+- `--tier quick` 跑 T04、T09，每组四次会话。`--tier full` 是默认档，跑全部四题，每组六次会话。`--tasks` 可覆盖选题。
+- `--project` 和 `--user` 分别指向项目和用户的 `.logox` 文件夹，可以同时指定。CLI 未选目录时只测 fresh。选定后会在开考前读入 memory 和 skills 中的 Markdown，另测 personal。带入的资料可能发给所选模型。
+- `--include-programs` 额外导入 programs 下的 `.js` 文件。每段名称只允许小写英文字母、数字、下划线和短横线。两处的程序都放进临时项目供 Script 调用，同名、点文件、非法扩展名、链接或越界会中止。报告按来源列出资产 ID、名称和 SHA-256。
+- 每题使用独立的临时 HOME、项目和 scratchpad。每个会话在单独的 Node 进程中运行 headless CLI，关闭 Anamnesis、MCP、钩子和直接联网，拒绝 Shell、WebFetch、WebSearch。程序在 QuickJS 中执行。受信父进程只向指定模型接口转发请求，考场中没有真实密钥、参考答案或评分器。文件和进程访问由 Node 权限模型限制。
+- `--reasoning-effort` 设置思考档位。`--seed` 和 `--budget` 用作实验条件标签，参与指纹比对。
+
+## 基准复用与费用
+
+Quick 默认查找历史 fresh，Full 需要显式加 `--reuse-fresh`。只有模型、端点、思考档位、提示与配置、CLI、运行器、评分器、全部选题版本、种子、预算、环境及协议完全相同，且原始 fresh 全部完成、没有中断、答卷哈希与重算结果都通过，才记作 fresh*。personal 每次用当前快照重新测。工作台的启动命令和 CLI 的 `--expected-estimate` 都会复核预估指纹，基准失效或个人快照变化时需重新确认。
+
+`freshBaseline.usage` 保留基准原始用量，`actualRunUsage` 只含本次实际运行的组。费用按币种估算，无价格的调用单独计数。每题列出两组得分、检查点、答卷摘要、请求数、时间和用量。会话中的 tools 分别统计外层调用、Script 子调用和其中涉及的浏览器调用。
 
 ## 保存、复核与比较
 
-默认在用户目录的 `.logox-evals/growth` 下创建唯一目录。可用 `--out` 更换父目录。保留整个目录，里面的答卷可能包含交付的源码。每组有 report.md、summary.json 和每题的 answers.json，双组另有 comparison.md。只保存指定交付物，单文件上限 128 KiB。模型、软件包、环境、快照和题目版本信息写在 summary.json 中。中断会保留已完成题目。
+默认每次在 `~/.logox-evals/growth/` 下新建目录，可用 `--out` 指定父目录。完整结果写入 `eval-summary.v1.json`。每组有 report.md、summary.json 和各题的 answers.json，双组另有 comparison.md。复用的基准也保留已验真的答卷副本。中断时保留已完成题目。单份交付文件上限 128 KiB。
 
 ```sh
-node evals/growth/run.mjs replay <某次运行目录>/personal
+node evals/growth/run.mjs replay <运行目录>
+node evals/growth/run.mjs replay <运行目录>/personal
 node evals/growth/run.mjs compare <上次运行目录>/personal <本次运行目录>/personal
 ```
 
-两个操作都不调用模型。`replay` 用当前对应版本的评分器复核答卷哈希和每一项结果，不覆盖旧分。`compare` 只读取两份历史成绩单，不需要当时的评分器。它按相同题号和版本指纹取交集，显示共同题数量和等权均分。如果上次有四题，本次替换了 T04 并加了一题，就只比较原来的 T02、T06、T09。模型或运行环境变化时会提示。查看长期积累带来的收益时，优先比较同一次运行的 personal 与 fresh 分差。
+SHA-256 用于验证内容是否一致。离线 `replay` 按保存的答卷重算各检查点和得分，不复现模型行为。整次复核会更新摘要中的验真状态。单组复核和 `compare` 只读，比较时按题号和版本取交集，列出共同完成的题目和等权均分。
 
 ## 保留历史成绩的约定
 
