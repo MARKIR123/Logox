@@ -1,5 +1,7 @@
 # Logox 评测集
 
+想比较长期使用前后的交付质量与开销，请看[成长评测 v1](growth/README.md)。四道固定题使用独立编号和评分记录，运行 `node evals/growth/run.mjs check` 可离线检查评分器。
+
 用于对 Logox 的编排策略（派工、Automa、Brief 审查、提示词、模型路由等）进行可复现、可判定的离线基准评测。详细设计见 [`TASKS.md`](TASKS.md)。
 
 ## 快速开始
