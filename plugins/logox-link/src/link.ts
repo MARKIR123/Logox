@@ -1,21 +1,12 @@
 import type {TerminalPluginAPI, TerminalSession, TerminalHooks} from '../../../dist/src/terminal-plugin.js';
 import {InputRejected} from '../../../dist/src/runtime/input-rejected.js';
-import {OrcaCli, terminalId, type OrcaMessage} from './orca-cli.js';
+import {OrcaCli, terminalId} from './orca-cli.js';
 import {ORCA_MESSAGE} from './prompt.js';
 
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim();
 const live = new Set<string>();
 const limit = 6;
 const listening = (attempts: Set<string>) => attempts.size < limit ? 'Listening' : 'Notifications only. Reconnect to allow more messages';
-
-/** Only the final answer of this exact activity may leave the terminal. Never forward a steered human turn. */
-async function answer(app: TerminalSession, message: OrcaMessage, signal: AbortSignal) {
-  const subject = clean(message.subject);
-  const prompt = [ORCA_MESSAGE, subject, message.body].filter(Boolean).join('\n\n');
-  const text = await app.collaborate(prompt, 'Orca · ' + (subject.slice(0, 90) || 'Message'), signal);
-  // A malformed code fence can leave a private synopsis in the captured answer.
-  if (text?.trim() && text.length <= 8000 && !/\0|<\s*\/?\s*synopsis\b/i.test(text)) return text;
-}
 
 interface Pairing {
   peer: string;
@@ -64,7 +55,7 @@ class OrcaLink {
       if (link) return show('Terminal ' + terminal + '\n' + link.status + ' · ' + link.peer + ' · Permissions ' + app.permissionMode + '\nUse /orca disconnect to stop.');
       return app.pick({
         title: 'Connect to Orca',
-        description: 'Trust this terminal with session answers, tokens and tools under ' + app.permissionMode + ' permissions.',
+        description: 'Messages can use tokens and tools under ' + app.permissionMode + ' permissions. Choose a trusted terminal.',
         emptyText: 'No other online agents recognized in this project. Use /orca connect <id> for a trusted terminal.',
       }, async signal => (await cli.peers(this.cwd, signal)).map(({id, title}) => ({id, label: clean(title).slice(0, 90) || 'Terminal', detail: id})), async id => {
         if (app !== this.current()) throw new InputRejected('Session changed. Open /orca again.');
@@ -89,7 +80,7 @@ class OrcaLink {
       link.done = this.listen(link, cli, () => {
         ready = true;
         link.status = listening(link.attempts);
-        show(link.attempts.size >= limit ? link.status : 'Listening to ' + peer + ' in this session. Messages can use tokens, run tools under ' + app.permissionMode + ' permissions and share answers from this conversation. Switching sessions disconnects.');
+        show(link.attempts.size >= limit ? link.status : 'Listening to ' + peer + ' in this session. Messages can use tokens and run tools under ' + app.permissionMode + ' permissions. Switching sessions disconnects.');
         resolve();
       }).catch(error => {
         if (!ready) reject(controller.signal.aborted ? new InputRejected('Orca connection cancelled.') : error);
@@ -119,18 +110,6 @@ class OrcaLink {
     if (!await cli.sameProject(peer, this.cwd, signal)) throw new InputRejected('Both Orca terminals must be connected to this project.');
     signal.throwIfAborted();
     ready();
-    const respond = async (message: OrcaMessage) => {
-      const {id} = message;
-      let reply: string | undefined;
-      try {reply = await answer(app, message, signal);}
-      catch {return 'Could not answer ' + id + '.';}
-      signal.throwIfAborted();
-      if (!reply || !await cli.sameProject(peer, this.cwd, signal)) return 'No reply sent for ' + id + '.';
-      signal.throwIfAborted();
-      try {await cli.reply(id, reply, signal);}
-      catch {return 'Reply delivery unknown for ' + id + '. Not retrying.';}
-      return 'Replied to ' + id + '.';
-    };
     // Keep the six attempted IDs even if notifications evict them from the recent batch history.
     const {attempts, seen} = link;
     while (!signal.aborted) {
@@ -154,12 +133,17 @@ class OrcaLink {
         }
         signal.throwIfAborted();
         attempts.add(id);
-        link.status = 'Answering';
-        const result = await respond(message);
+        link.status = 'Processing';
+        const prompt = [ORCA_MESSAGE, 'orca orchestration reply --id ' + id, '', from + ' · ' + clean(subject), body].join('\n');
+        try {
+          await app.collaborate(prompt, 'Orca · ' + (clean(subject).slice(0, 90) || 'Message'), signal);
+        } catch {
+          signal.throwIfAborted();
+          notice('Could not process ' + id + '.');
+        }
         signal.throwIfAborted();
         link.status = listening(attempts);
-        notice(result);
-        if (attempts.size === limit && !signal.aborted) notice(link.status);
+        if (attempts.size === limit) notice(link.status);
       }
     }
   }

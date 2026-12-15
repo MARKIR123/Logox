@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {loadConfig} from '../src/config/config.js';
 import {createTestApplication} from './runtime-fixture.js';
 
-test('capturing a collaboration reply preserves normal tool access and only returns the final answer', async t => {
-  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-answer-')));
+test('collaboration keeps peer provenance and ordinary tool access without exposing the answer on a task handle', async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-peer-')));
   const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
   const prefixes: string[][] = [];
   let result = '';
@@ -21,10 +21,9 @@ test('capturing a collaboration reply preserves normal tool access and only retu
       return {stop: 'complete', message: {role: 'assistant', text: 'Final answer'}};
     }}});
   t.after(async () => {await app.close(); await rm(cwd, {recursive: true, force: true});});
-  const task = app.ensemble.dispatch('logox', 'A question', 'peer', {inputKind: 'collaboration', captureReply: true});
-  assert.equal(task.reply, undefined);
+  const task = app.ensemble.dispatch('logox', 'A question', 'peer', {inputKind: 'collaboration'});
   await task.done;
-  assert.equal(task.reply, 'Final answer');
+  assert.equal('reply' in task, false);
   assert.match(result, /Local fixture content/);
   const entries = await app.journal.load(app.sessionId, 'logox');
   const input = entries.find(e => e.activityId === task.activityId && e.role === 'user');
@@ -32,7 +31,5 @@ test('capturing a collaboration reply preserves normal tool access and only retu
   assert.equal(input?.source, 'peer');
   assert.ok(prefixes[0]?.length);
   assert.deepEqual(prefixes[0], prefixes[1]);
-  const regular = app.ensemble.dispatch('logox', 'Hello', 'direct', {inputKind: 'human'});
-  await regular.done;
-  assert.equal(regular.reply, undefined);
+  assert.ok(entries.some(e => e.activityId === task.activityId && e.role === 'assistant' && e.text.includes('Final answer')));
 });

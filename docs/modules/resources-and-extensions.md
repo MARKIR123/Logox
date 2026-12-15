@@ -88,7 +88,7 @@ export function activate(api) {
 ```
 
 - 命令在激活阶段注册。插件按文件名顺序加载，内置命令和别名优先。命令重名会撤销该插件本次注册的所有命令。插件命令优先于同名项目模板。输入补全和执行使用同一份命令表。
-- `api.session()` 取得当前会话。用 `session.pick` 展示选项，`session.collaborate` 投递协作请求。宿主固定标记来源，工具沿用当前会话权限。切换或回退会话后，旧对象不能再投递。
+- `api.session()` 取得当前会话。用 `session.pick` 展示选项，`session.collaborate` 投递协作请求。调用方可以等待任务结束，接口不返回答复正文。宿主固定标记来源，工具沿用当前会话权限。切换或回退会话后，旧对象不能再投递。
 - 用 `api.onDispose` 注册清理操作，激活失败和终端退出都会调用。插件可返回 `sessionChanged`、`snapshot`、`restore` 回调。重载时每个插件最多传递 16 KiB 的 JSON，超限或无法序列化的状态会跳过。恢复外部连接时须重新验证对端。
 - [接口定义](../../src/terminal-plugin.ts) 和 [Orca 插件](../../plugins/logox-link/src/link.ts) 展示了完整用法。
 

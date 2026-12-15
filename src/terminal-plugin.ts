@@ -10,7 +10,7 @@ export interface TerminalSession {
   pick(spec: {title: string; description: string; emptyText: string},
     load: (signal: AbortSignal) => Promise<{id: string; label: string; detail?: string}[]>,
     select: (id: string) => Promise<void>): Promise<void>;
-  collaborate(prompt: string, title: string, signal: AbortSignal): Promise<string | undefined>;
+  collaborate(prompt: string, title: string, signal: AbortSignal): Promise<void>;
 }
 
 export interface TerminalCommand {
@@ -69,12 +69,12 @@ export function pluginSessions(native: Terminal, source: string, lifetime: Abort
         check();
         signal.throwIfAborted();
         const task = app.ensemble.dispatch(DIRECTOR_ID, prompt, source, {
-          inputKind: 'collaboration', captureReply: true, taskTitle: title,
+          inputKind: 'collaboration', taskTitle: title,
         });
         signal.addEventListener('abort', task.cancel, {once: true});
         try {await task.done;} finally {signal.removeEventListener('abort', task.cancel);}
         signal.throwIfAborted();
-        if (app === native.activeSession() && app.store.activities.get(app.sessionId, task.activityId)?.status === 'completed') return task.reply;
+        if (app.store.activities.get(app.sessionId, task.activityId)?.status !== 'completed') throw new Error('Collaboration did not complete.');
       },
     };
     sessions.set(app, Object.freeze(session));

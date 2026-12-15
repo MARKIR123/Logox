@@ -56,8 +56,6 @@ export function stopNotice(reason: StopReason | undefined, detail: string | unde
 export interface TaskOrigin extends Omit<TaskOriginData, 'authorization' | 'stopReason' | 'diagnostic'> {
   authorization?: readonly string[] | undefined;
   priority?: boolean;
-  /** Keep a separate activity for the caller awaiting its final answer. No permission or checkpoint effects. */
-  captureReply?: boolean;
 }
 export interface TaskResult<Id extends string = string> extends TaskOrigin {
   sessionId: string; ownerId: Id; activityId: string; source: string;
@@ -129,12 +127,10 @@ export interface EnsembleOptions<Id extends string = ActorId> {
   directAnchor?(result: {sessionId: string; ownerId: Id; activityId: string; status: RoundStatus}): Promise<void>;
   handoff?(result: TaskResult<Id>): Promise<void>;
 }
-export interface TaskHandle {readonly activityId: string; readonly done: Promise<void>; readonly reply?: string | undefined; cancel(): void}
+export interface TaskHandle {readonly activityId: string; readonly done: Promise<void>; cancel(): void}
 interface Task<Id extends string> {ownerId: Id; prompt: string}
 interface QueuedTask<Id extends string> extends Task<Id> {
   activityId: string; source: string; origin: TaskOrigin; controller: AbortController;
-  /** Final answer of a completed, unsteered activity requested by its caller. */
-  reply?: string;
   receivedAt: number;
   stoppedAt?: number;
   ready: Promise<void>; done: Promise<void>; resolve(): void; stopReason?: StopReason; stopDetail?: string;
@@ -188,7 +184,7 @@ export class EnsembleRuntime<Id extends string> {
     if (this.closed) throw new Error('Ensemble is closed');
     const member = this.options.member ? this.options.member(ownerId) : Object.hasOwn(cast, ownerId) ? cast[ownerId as ActorId] : undefined;
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(ownerId) || !member || !prompt.trim() || !/^(?:direct|[a-z][a-z0-9_-]{0,63})$/.test(source)) throw new Error('Invalid actor or task');
-    const host = origin.inputKind === 'collaboration' && !origin.resumeTaskId && !origin.captureReply ? this.queuedHost(ownerId) : undefined;
+    const host = origin.inputKind === 'collaboration' && !origin.resumeTaskId ? this.queuedHost(ownerId) : undefined;
     if (host) return this.foldIntoQueued(host, prompt, source);
     const activityId = randomUUID();
     origin = {...origin, rootActivityId: origin.rootActivityId ?? activityId, inputKind: inputKind({ownerId, source, ...origin})};
@@ -214,7 +210,7 @@ export class EnsembleRuntime<Id extends string> {
       const restarted = this.interrupted.delete(origin.resumeTaskId);
       if (restarted || (this.finished.get(origin.resumeTaskId)?.status ?? 'completed') !== 'completed') this.remapAfter(origin.resumeTaskId, activityId);
     }
-    return {activityId, done: task.done, get reply() {return task.reply;}, cancel: () => {this.cancel(activityId);}};
+    return {activityId, done: task.done, cancel: () => {this.cancel(activityId);}};
   }
   /** Registers a task and queues it behind everything of equal or higher priority; `prepare` writes its initial checkpoint. */
   private enqueue(ownerId: Id, prompt: string, activityId: string, source: string, origin: TaskOrigin, prepare: (task: QueuedTask<Id>) => Promise<void>): QueuedTask<Id> {
@@ -629,7 +625,6 @@ export class EnsembleRuntime<Id extends string> {
     };
     const output: string[] = [];
     let recorded = false;
-    let reply: string | undefined, steered = false;
     let context: ActorContext<Id> | undefined;
     const settle = async (status: RoundStatus) => {
       await this.deliveries.settle(activityId, status);
@@ -685,7 +680,6 @@ export class EnsembleRuntime<Id extends string> {
         // A runtime notice (prosoche check, Shell job) is drawn as its own dim row in the window of its recipient, the same row a restore draws from the ledger.
         for (const item of received.notices) this.store.message(this.sessionId, ownerId, 'user', item.text, {activityId, source: item.source, inputKind: 'collaboration', notice: item.notice});
         inboundUserOrDirector = received.userOrDirector;
-        if (received.userOrDirector || received.humanInputs.length) steered = true;
         authorization.push(...received.humanInputs);
         if (authorization.length > 8) authorization.splice(0, authorization.length - 8);
         return received.messages;
@@ -719,9 +713,6 @@ export class EnsembleRuntime<Id extends string> {
         authorization,
         record: async (message, step, usage) => {
           await this.history.append({version: 1, ...identity, role: message.role, text: message.text, message, ...(step ? {step} : {}), ...(usage ? {usage} : {})});
-          if (origin.captureReply && message.role === 'assistant' && !message.memoryOnly) {
-            reply = message.contextExcluded || message.textToolCall || message.toolCalls?.length ? undefined : message.text;
-          }
           recorded = true;
         },
         report: (stage, detail) => { signal.throwIfAborted(); update('running', stage, detail); },
@@ -760,7 +751,6 @@ export class EnsembleRuntime<Id extends string> {
       }
       await checkpoint('completed');
       await settle('completed');
-      if (reply && !steered) task.reply = stripNarration(parseSynopsis(reply).answer).trim();
       this.controllers.delete(activityId);
       this.store.activities.update(this.sessionId, activityId, {status: 'completed', stage: 'Completed', stopReason: 'completed', ...(summary ? {summary, title: summary.title, detail: summary.report} : {})});
       // No "completed" notice: the Director gets the report through the handoff, and the card already shows the state (an activity id means nothing to the person).

@@ -70,18 +70,12 @@ export class OrcaCli {
     throw new Error('Invalid Orca check response.');
   }
 
-  async reply(id: string, body: string, signal: AbortSignal): Promise<void> {
-    if (!identifier(id) || body.includes('\0')) throw new Error('Invalid Orca reply argument.');
-    const data = await this.run('reply', ['--id', id, '--from', this.terminal, '--body-file', '-'], signal, body);
-    if (!object(data.result) || !identifier(data.result.messageId)) throw new Error('Invalid Orca reply response.');
-  }
-
-  private async run(command: 'check' | 'reply' | 'list', args: string[], signal: AbortSignal, input?: string): Promise<Record<string, unknown>> {
+  private async run(command: 'check' | 'list', args: string[], signal: AbortSignal): Promise<Record<string, unknown>> {
     if (signal.aborted) throw abortError();
     if (!identifier(this.terminal)) throw new Error('Invalid Orca terminal.');
     const checking = command === 'check';
     const {stdout, code} = await this.execute([...this.prefix, command === 'list' ? 'terminal' : 'orchestration', command, ...args, '--json'],
-      checking ? waitMs + 15_000 : 30_000, signal, input);
+      checking ? waitMs + 15_000 : 30_000, signal);
     if (code !== 0) throw new Error(`Orca ${command} failed (exit ${code}).`);
     // Never propagate native process errors, JSON excerpts or CLI diagnostics: all may contain the body.
     let data: unknown;
@@ -92,12 +86,12 @@ export class OrcaCli {
     return data;
   }
 
-  private execute(args: string[], deadline: number, signal: AbortSignal, input?: string): Promise<{stdout: string; code: number}> {
+  private execute(args: string[], deadline: number, signal: AbortSignal): Promise<{stdout: string; code: number}> {
     return new Promise((resolve, reject) => {
       let child;
       try {
         child = spawn(this.executable, args, {env: this.env, shell: false, windowsHide: true, detached: process.platform !== 'win32',
-          stdio: 'pipe'});
+          stdio: ['ignore', 'pipe', 'pipe']});
       } catch {reject(new Error('Could not start Orca.')); return;}
 
       const chunks: Buffer[] = [];
@@ -121,8 +115,6 @@ export class OrcaCli {
       child.stderr.on('data', count);
       child.stdout.on('data', (chunk: Buffer) => {count(chunk); if (!failure) chunks.push(chunk);});
       const readError = () => stop(new Error('Could not read Orca output.'));
-      child.stdin.on('error', () => stop(new Error('Could not send Orca input.')));
-      child.stdin.end(input);
       child.stdout.on('error', readError);
       child.stderr.on('error', readError);
       child.on('error', () => stop(new Error('Could not run Orca.')));
