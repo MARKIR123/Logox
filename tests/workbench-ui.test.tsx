@@ -273,13 +273,37 @@ test('Growth keeps three bounded groups and short primary values at 38 columns',
   assert.match(ui.text(), /EUR 3\.00/);
 });
 
+test('team assets put growth first, order tools by combined use and bound the stale list', () => {
+  const base = workbenchFixture(), telemetry = base.telemetry!, tool = Object.values(telemetry.assets.tools)[0]!;
+  const active = {...tool, name: 'Read', assetId: 'tool:Read', topLevelNonScriptCalls: 0, scriptSubCalls: 11};
+  const skills = Array.from({length: 8}, (_, i) => ({...Object.values(telemetry.assets.skills)[0]!,
+    name: 'skill-' + i, assetId: 'skill:project:skill-' + i}));
+  const snapshot = {...base, skills, tools: [{name: 'Edit', assetId: 'tool:Edit'}, ...base.tools, active],
+    telemetry: {...telemetry, assets: {...telemetry.assets, tools: {...telemetry.assets.tools, [active.assetId]: active},
+      skills: Object.fromEntries(skills.map(skill => [skill.assetId, skill]))}}};
+  const [overview, assets, dashboard] = workbenchFrame(null, snapshot).tabs.map(tab => tab.lines.join('\n'));
+  assert.equal(overview!.match(/8 stale skills/g)?.length, 1);
+  assert.doesNotMatch(overview!, /Stale ·/);
+  assert.match(assets!, /Programs.*Skills.*skill-7.*Decisions.*Tools · 7d.*Read · 0 direct.*render · 7 direct.*Edit/s);
+  assert.match(dashboard!, /Stale skills.*skill-4.*\+3 more in Assets/s);
+  assert.doesNotMatch(dashboard!, /skill-5/);
+});
+
+test('an empty telemetry window distinguishes background indexing from no data', () => {
+  const base = workbenchFixture();
+  const empty = (sessionsStaleOrPending: number) => workbenchFrame(null, {...base, telemetry: {...base.telemetry!,
+    coverage: {sessionsIncluded: 0, sessionsStaleOrPending, missingFields: []}}}).tabs[2]!.lines;
+  assert.deepEqual(empty(3), ['Indexing 3 sessions in the background…']);
+  assert.deepEqual(empty(0), ['No metered sessions in this window yet.']);
+});
+
 test('asset latency shows overflow as a lower bound only inside details', async t => {
   const base = workbenchFixture(), telemetry = base.telemetry!, tool = Object.values(telemetry.assets.tools)[0]!;
   const tools = {[tool.assetId]: {...tool, latency: {...tool.latency, p50Ms: 60000, p95Ms: 60000}}};
   const ui = await open(t, null, 23, 84, {...base, telemetry: {...telemetry, assets: {...telemetry.assets, tools}}});
   await ui.mouse('Assets');
   assert.doesNotMatch(ui.text(), /revision|Asset:|P50|unknown/i);
-  await ui.key('\r');
+  await ui.mouse('render · 7 direct');
   assert.match(ui.text(), /P50 ≥60s \/ P95 ≥60s/);
   assert.doesNotMatch(ui.text(), /60000/);
 });

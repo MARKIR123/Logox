@@ -9,6 +9,8 @@ import {PermissionEngine} from '../src/permissions/engine.js';
 import {loadConfig} from '../src/config/config.js';
 import {createTestApplication, projectData, waitForSnapshot} from './runtime-fixture.js';
 import {UsageLedger, usageFileName} from '../src/context/usage.js';
+import {workbenchFrame} from '../src/commands/workbench.js';
+import {workbenchFixture} from './workbench-fixture.js';
 import {SkillUsage} from '../src/resources/skill-usage.js';
 import {DIRECTOR_ID as ownerId} from '../src/runtime/director-id.js';
 import {programDigest, ProgramVerifications} from '../src/store/program-usage.js';
@@ -82,6 +84,38 @@ test('authoritative whole-file usage replaces its shard without counting ledger,
   await rm(file);
   assert.equal((await refreshTelemetrySummary(options)).team.usage.inputTokens, 0);
   assert.deepEqual(Object.keys(JSON.parse(await readFile(cache, 'utf8')).sources).sort(), ['director.jsonl', 'subagents/automa.jsonl']);
+});
+
+test('a corrupt journal settles independently of usage and healthy sessions and recovers on the next refresh', async t => {
+  const {options, ledger, sessions, state} = await project(t);
+  const all = {...options, window: {label: 'all' as const}};
+  await writeFile(ledger, '{broken\n');
+  const second = join(sessions, 's2');
+  await mkdir(second);
+  await writeFile(join(second, 'director.jsonl'), line({...tool, sessionId: 's2'}));
+  const meter = new UsageLedger(join(state, 'usage'), assert.fail);
+  meter.record(sessionId, ownerId, {...usage, id: 'a', time, category: 'task'});
+  await meter.flush();
+  const partial = await refreshTelemetrySummary(all);
+  assert.equal(partial.coverage.sessionsStaleOrPending, 0);
+  assert.ok(partial.coverage.missingFields.includes('journal'));
+  assert.equal(partial.team.totalTopLevelNonScriptCalls, 1);
+  assert.equal(partial.team.usage.inputTokens, 130);
+  assert.equal(partial.coverage.sessionsIncluded, 2);
+  await writeFile(ledger, '{broken');
+  const truncated = await refreshTelemetrySummary(all);
+  for (const telemetry of [partial, truncated]) {
+    const page = workbenchFrame(null, {...workbenchFixture(), telemetry});
+    const dashboard = page.tabs[2]!.lines.join('\n');
+    assert.match(dashboard, /Partial session history/);
+    assert.doesNotMatch(dashboard, /Updating|Indexing/);
+  }
+  await writeFile(ledger, line(tool));
+  const repaired = await refreshTelemetrySummary(all);
+  assert.equal(repaired.coverage.sessionsStaleOrPending, 0);
+  assert.ok(!repaired.coverage.missingFields.includes('journal'));
+  assert.equal(repaired.team.totalTopLevelNonScriptCalls, 2);
+  assert.equal(repaired.team.usage.inputTokens, 130);
 });
 
 test('truncation, replacement, deleted sources and deleted sessions invalidate only their contributions', async t => {

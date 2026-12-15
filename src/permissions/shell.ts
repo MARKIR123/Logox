@@ -1,7 +1,12 @@
 import {relative, resolve} from 'node:path';
 import {pathDanger, runtimePath} from './paths.js';
+
+// Recognize only this literal property read. Expose the actual path and cmdlet to
+// both the path checks and explicit rules. Other parentheses remain dynamic.
+const itemFullName = /^[ \t]*\((Get-Item[ \t]+(?:-LiteralPath[ \t]+)?[a-z0-9_.][a-z0-9_./\\-]*)\)\.FullName[ \t]*$/i;
 /** Tokens are used for permission rule matching; unparseable syntax is not treated as dangerous by itself. */
 export function shellWords(command: string): {words: string[]; compound: boolean; dynamic: boolean} {
+  command = itemFullName.exec(command)?.[1] ?? command;
   const words: string[] = [];
   let word = '', quote = '', compound = false, dynamic = false;
   const flush = () => {if (word) words.push(word); word = '';};
@@ -32,6 +37,28 @@ export function shellCommands(command: string): string[] {
   }
   if (current.trim()) commands.push(current);
   return commands;
+}
+// Match bare cmdlets only. Provider expressions, option abbreviations and
+// unknown parameters must go through normal adjudication.
+function powerShellInspection(words: string[]): boolean {
+  const [name, ...args] = words;
+  if (name === 'get-location' || name === 'gl') return !args.length;
+  const listing = name === 'get-childitem' || name === 'gci';
+  if (!listing && name !== 'test-path' && name !== 'get-item' && name !== 'get-content') return false;
+  let hasPath = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '-force' && name !== 'test-path' || listing && ['-name', '-directory', '-recurse'].includes(arg) ||
+        name === 'get-content' && arg === '-raw') continue;
+    if (name === 'test-path' && arg === '-pathtype') {
+      if (!['any', 'container', 'leaf'].includes(args[++i] ?? '')) return false;
+      continue;
+    }
+    const path = arg === '-path' || arg === '-literalpath' ? args[++i] : arg;
+    if (hasPath || !path || !/^(?:[a-z]:\/)?(?!\/\/)[a-z0-9_./][a-z0-9_. /-]*$/.test(path)) return false;
+    hasPath = true;
+  }
+  return listing || hasPath;
 }
 export function shellImpact(command: string, depth = 0, root?: string): ShellImpact {
   const parsed = shellWords(command), words = parsed.words.map(word => word.toLowerCase().replaceAll('\\', '/'));
@@ -74,10 +101,10 @@ export function shellImpact(command: string, depth = 0, root?: string): ShellImp
   if (/\b(?:kubectl\s+(?:delete|apply)|terraform\s+(?:destroy|apply)|npm\s+publish)\b/i.test(command)) return {kind: 'danger', reason: 'Modifies infrastructure or publishes external content'};
   // Fast path only for recognizable single read-only operations; scripts, pipes and substitutions go on to mode adjudication.
   const name = executable(words[0] ?? '');
-  const readOnly = new Set(['pwd', 'get-location', 'ls', 'dir', 'get-childitem', 'cat', 'get-content', 'head', 'tail', 'wc', 'rg', 'grep', 'findstr', 'type']);
-  const unsafeOption = words.some(word => /^(?:--output|--pre|--ext-diff|--textconv|--exec)/.test(word));
+  const readOnly = new Set(['pwd', 'ls', 'dir', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'findstr', 'type']);
+  const unsafeOption = words.some(word => /^(?:--output|--pre|--ext-diff|--textconv|--exec|-(?:file|command|encodedcommand|outfilepath|outfile|output|outvariable)(?:[:=]|$))/.test(word));
   const safeGit = name === 'git' && ['status', 'diff', 'log', 'show', 'ls-files', 'rev-parse'].includes(words[1] ?? '');
-  if (!parsed.compound && !parsed.dynamic && !unsafeOption && (readOnly.has(name) || safeGit)) return {kind: 'safe', reason: 'Verifiably read-only command'};
+  if (!parsed.compound && !parsed.dynamic && !unsafeOption && (readOnly.has(name) || safeGit || powerShellInspection(words))) return {kind: 'safe', reason: 'Verifiably read-only command'};
   return {kind: 'unknown', reason: "The command's actual impact needs further assessment"};
 }
 

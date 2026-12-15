@@ -70,6 +70,27 @@ test('histograms use a single pooled rank, never an average of session p95s', ()
   assert.throws(() => mergeLatency([{...latency, boundsVersion: 2 as 1}]));
 });
 
+test('direct, aliased and Script MCP calls share one asset without changing program or file identities', () => {
+  const remote = {...call, name: 'mcp', arguments: '{"action":"call","server":"demo-api","tool":"fetch_item"}'};
+  const short = {...call, name: 'demo-api/fetch_item', arguments: '{}'};
+  const script = {...call, name: 'Script'};
+  const ledger = journalShard([{...entry, role: 'tool', message: {role: 'tool', text: '', callId: 'c', name: 'Script', isError: false},
+    step: {title: 'Script', call: script, state: 'completed', elapsedMs: 10,
+      script: [short, remote].map(call => ({call, state: 'completed' as const, elapsedMs: 5, text: ''}))}}]);
+  const worker = workerShard([remote, {...call, name: 'mcp__demo-api__fetch_item'}].map(call =>
+    ({principal: ownerId, event: 'tool', time: now, call})));
+  const summary = summarize(ledger, worker);
+  const id = 'tool:mcp:demo-api:fetch_item';
+  assert.deepEqual(Object.keys(summary.assets.tools), [id]);
+  const asset = summary.assets.tools[id]!;
+  assert.deepEqual([asset.topLevelNonScriptCalls, asset.scriptSubCalls, asset.outcomes.succeeded], [2, 2, 4]);
+  assert.deepEqual(summary.actors[ownerId]!.topTools.map(r => [r.assetId, r.count]), [[id, 4]]);
+  assert.equal(toolAssetId('ops/build'), 'tool:ops/build');
+  assert.equal(programAssetId('ops/build'), 'program:ops/build');
+  const file = workerShard([{principal: ownerId, event: 'script-child', time: now, call: {...call, name: 'src/main.ts'}}]);
+  assert.deepEqual(Object.keys(summarize(file).assets.tools), ['tool:src/main.ts']);
+});
+
 test('Script parent excluded, MCP identified by server and method, program sessions unique across sources and revisions', () => {
   const name = 'ops/build', revision = programDigest('1'), checkDigest = programDigest('check');
   const run = programRunSchema.parse({name, revision, actorId: ownerId, outcome: 'returned', worker: false, durationMs: 249});

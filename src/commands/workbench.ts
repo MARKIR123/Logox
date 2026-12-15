@@ -60,11 +60,12 @@ function usageBlocks(u: UsageSummaryV1, previous?: UsageSummaryV1, context: TabR
   else if (u.unpricedCalls) blocks.push(section(row.field('Unpriced calls', u.unpricedCalls)));
   return blocks;
 }
+const sessions = (count: number) => count + (count === 1 ? ' session' : ' sessions');
+const incompleteHistory = (c: TelemetrySummaryV1['coverage']) => c.missingFields.includes('journal') || c.missingFields.includes('session');
 function coverage({coverage: c}: TelemetrySummaryV1): WorkbenchBlock {
-  const n = c.sessionsStaleOrPending, missing = c.missingFields.length;
-  const sessions = (count: number) => count + (count === 1 ? ' session' : ' sessions');
+  const n = c.sessionsStaleOrPending, missing = c.missingFields.filter(field => field !== 'journal' && field !== 'session').length;
   const included = sessions(c.sessionsIncluded);
-  const updating = n ? 'Updating ' + sessions(n) + '…' : '';
+  const updating = incompleteHistory(c) ? 'Partial session history' : n ? 'Updating ' + sessions(n) + '…' : '';
   const absent = missing ? missing + (missing === 1 ? ' field missing' : ' fields missing') : '';
   const line = [included, updating, absent].filter(Boolean).join(' · ');
   return {rows: [row.muted(line)], narrow: [row.muted(updating || [included, absent].filter(Boolean).join(' · '))]};
@@ -115,10 +116,12 @@ const loadout = (a: ActorWorkbenchSnapshot) => a.programs.length + ' programs ·
 function teamOverview(s: TeamWorkbenchSnapshot): WorkbenchBlock[] {
   const latest = s.reports.filter(r => r.replayStatus === 'verified').sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
   const installed = s.programs.filter(p => p.installed).length + (s.partial ? '+' : '');
+  const stale = s.skills.filter(skill => skill.stale).length;
   return [
     {rows: [row.field('Shared', installed + ' project programs · ' + s.skills.length + ' skills · ' + s.memory.length + ' memories')],
       narrow: [row.field('Programs', installed), row.field('Skills', s.skills.length), row.field('Memories', s.memory.length)]},
     section(
+      ...(stale ? [row.muted(stale + (stale === 1 ? ' stale skill' : ' stale skills') + ' in Assets')] : []),
       ...(latest ? [row.field('Verified eval', latest.tier + ' · Δ ' + value(latest.deltaScore))] : []),
       row.rule('Roster · last 7 days')),
     ...s.actors.map((a): WorkbenchBlock => ({
@@ -132,17 +135,11 @@ function teamOverview(s: TeamWorkbenchSnapshot): WorkbenchBlock[] {
 
 function assets(s: TeamWorkbenchSnapshot): WorkbenchBlock[] {
   const stats = s.telemetry?.assets, decisions = s.memory.filter(decision);
+  const callsFor = (id: string) => {
+    const tool = stats?.tools[id];
+    return tool ? tool.topLevelNonScriptCalls + tool.scriptSubCalls : 0;
+  };
   return [
-    section(row.rule('Tools · 7d')),
-    ...s.tools.map(({name, assetId}) => {
-      const t = stats?.tools[assetId], o = t?.outcomes;
-      const calls = t && t.topLevelNonScriptCalls + ' direct · ' + t.scriptSubCalls + ' in Script';
-      return {...fold(assetId, calls ? name + ' · ' + calls : name,
-        [row.field('Asset', assetId), ...(calls ? [row.field('Calls', calls)] : []), ...(o ? [
-          row.text(o.succeeded + ' succeeded · ' + o.failed + ' failed · ' + o.denied + ' denied'),
-          row.text(o.unexecuted + ' unexecuted · ' + o.skipped + ' skipped · ' + o.timeout + ' timeout'),
-        ] : []), ...latency(t?.latency), ...byActor(t?.byActor)]), narrow: [row.text(name)]};
-    }),
     section(row.rule('Programs'), ...(s.partial ? [row.muted('Partial project listing.')] : []), ...(!s.programs.length ? [empty()] : [])),
     ...s.programs.map(p => {
       const t = stats?.programs[p.assetId];
@@ -165,12 +162,26 @@ function assets(s: TeamWorkbenchSnapshot): WorkbenchBlock[] {
     }),
     section(row.rule('Decisions'), ...(!decisions.length ? [row.muted('No decisions recorded.')] : [])),
     ...decisions.map(memoryBlock),
+    section(row.rule('Tools · 7d')),
+    ...[...s.tools].sort((a, b) => callsFor(b.assetId) - callsFor(a.assetId)).map(({name, assetId}) => {
+      const t = stats?.tools[assetId], o = t?.outcomes;
+      const calls = t && t.topLevelNonScriptCalls + ' direct · ' + t.scriptSubCalls + ' in Script';
+      return {...fold(assetId, calls ? name + ' · ' + calls : name,
+        [row.field('Asset', assetId), ...(calls ? [row.field('Calls', calls)] : []), ...(o ? [
+          row.text(o.succeeded + ' succeeded · ' + o.failed + ' failed · ' + o.denied + ' denied'),
+          row.text(o.unexecuted + ' unexecuted · ' + o.skipped + ' skipped · ' + o.timeout + ' timeout'),
+        ] : []), ...latency(t?.latency), ...byActor(t?.byActor)]), narrow: [row.text(name)]};
+    }),
   ];
 }
 
 function dashboard(t?: TelemetrySummaryV1): WorkbenchBlock[] {
   if (!t) return [section(row.muted('No telemetry yet.'))];
-  if (!t.coverage.sessionsIncluded && t.coverage.sessionsStaleOrPending) return [coverage(t)];
+  if (!t.coverage.sessionsIncluded) {
+    const pending = !incompleteHistory(t.coverage) && t.coverage.sessionsStaleOrPending;
+    return [section(row.muted(pending ? 'Indexing ' + sessions(pending) + ' in the background…' : 'No metered sessions in this window yet.')),
+      ...(t.coverage.missingFields.length ? [coverage(t)] : [])];
+  }
   const team = t.team, direct = team.totalTopLevelNonScriptCalls, subs = team.totalScriptSubCalls;
   const errors = Object.values(t.assets.tools).filter(tool => tool.outcomes.failed || tool.outcomes.timeout)
     .sort((a, b) => b.outcomes.failed + b.outcomes.timeout - a.outcomes.failed - a.outcomes.timeout).slice(0, 5);
@@ -187,7 +198,8 @@ function dashboard(t?: TelemetrySummaryV1): WorkbenchBlock[] {
       narrow: [row.field(name, o.failed + o.timeout + ' errors')],
     })),
     section(...(!errors.length ? [row.muted('None reported.')] : []), row.rule('Stale skills')),
-    {rows: stale.length ? stale.map(skill => row.text(skill.name + ' · ' + skill.scope)) : [row.muted('None reported.')], warning: !!stale.length}];
+    {rows: stale.length ? stale.slice(0, 5).map(skill => row.text(skill.name + ' · ' + skill.scope)) : [row.muted('None reported.')], warning: !!stale.length},
+    ...(stale.length > 5 ? [section(row.muted('+' + (stale.length - 5) + ' more in Assets'))] : [])];
 }
 
 function evalSide(label: string, side?: EvalTaskSideResultV1): TabRow[] {

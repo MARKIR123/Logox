@@ -8,9 +8,9 @@
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
-| Correlate a permission decision with a tool or explicit denial note | `guard.ts:PersistedRecord`, `guard.ts:PermissionGuard.authorizeDetailed()` | `journal.ts:permissionJournal()` carries the optional call id. Tool outcomes come from settled steps. |
+| Correlate a permission decision with a tool or explicit denial note | `guard.ts:PersistedRecord`, `guard.ts:PermissionGuard.authorizeDetailed()` | `journal.ts:permissionJournal()` carries the optional call id. Collapse whitespace only in the displayed target. Tool outcomes come from settled steps. |
 | Understand why an action was allowed, asked or denied | `engine.ts:PermissionEngine.evaluate()` | the project rule file (`permissions.json` in the project data folder, see `src/config/project-data.ts:projectDataDir()`), `engine.ts:permissionRuleSchema` |
-| Change what counts as a dangerous shell command | `shell.ts:shellImpact()` | `shell.ts:shellWords()`, `shell.ts:shellCommands()` |
+| Change what counts as a dangerous shell command | `shell.ts:shellImpact()` | `shell.ts:shellWords()`, `shell.ts:shellCommands()`. Keep PowerShell inspection to static, single commands and expose literal item paths to rule and credential checks. See `tests/permission-auto.test.ts`. |
 | Protect or exclude a path | `paths.ts:pathDanger()` | `paths.ts:searchExclusions()`, `paths.ts:runtimePath()` |
 | Change user approval, denial memory or the approval model | `guard.ts:PermissionGuard.authorize()` | `guard.ts:PermissionGuard.review()`, `guard.ts:reviewSystem`, `approval-model.ts:createApprovalModel` (which model reviews) |
 | Decide what auto runs without review | `shell.ts:routineShell`, `read-only.ts:readOnlyShell` | `engine.ts:PermissionEngine.evaluate()` (auto branch) |

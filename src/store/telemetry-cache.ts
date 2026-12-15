@@ -34,7 +34,9 @@ const cursorSchema = z.object({
   lines: z.number().int().nonnegative(), anchor: z.string(),
 });
 const sourceSchema = z.object({digest: z.string().optional(), cursor: cursorSchema.optional(), shard: shardSchema});
-const cacheSchema = z.object({schemaVersion: z.literal(1), boundsVersion: z.literal(1), sessionId: z.string(),
+// Rebuild derived shards with canonical Script tool identities.
+const cacheVersion = 2;
+const cacheSchema = z.object({schemaVersion: z.literal(cacheVersion), boundsVersion: z.literal(1), sessionId: z.string(),
   sources: z.record(z.string(), z.unknown())});
 type Source = z.infer<typeof sourceSchema>;
 type Cursor = z.infer<typeof cursorSchema>;
@@ -113,7 +115,7 @@ async function savedSources(path: string, sessionId: string) {
 async function publish(path: string, sessionId: string, sources: Map<string, Source>) {
   const temp = path + '.' + randomUUID() + '.tmp';
   try {
-    const cache = {schemaVersion: 1, boundsVersion: 1, sessionId, sources: Object.fromEntries(sources)};
+    const cache = {schemaVersion: cacheVersion, boundsVersion: 1, sessionId, sources: Object.fromEntries(sources)};
     await writeFile(temp, JSON.stringify(cache), {flag: 'wx', mode: 0o600});
     await replaceFile(temp, path);
   } finally {await rm(temp, {force: true}).catch(() => {});}
@@ -152,14 +154,22 @@ async function refreshSession(options: TelemetryOptions, sessionId: string, skil
   return withFileLock(join(state, 'telemetry-locks', sha(sessionId)), async () => {
     const previous = include === allTimes ? await savedSources(path, sessionId) : new Map<string, Source>(), sources = new Map<string, Source>();
     let stale = false;
+    const missingFields = new Set<string>();
     const update = async (key: string, build: (old?: Source) => Promise<Source | undefined>) => {
       const old = previous.get(key);
       try {
         const value = await build(old);
         if (value) sources.set(key, value);
-        if (value?.cursor && value.cursor.bytes < value.cursor.size) stale = true;
+        if (value?.cursor && value.cursor.bytes < value.cursor.size) {
+          // An unterminated tail may stay on disk after a crash.
+          stale = true;
+          missingFields.add('journal');
+        }
       } catch {
-        stale = true;
+        // A failed ledger read is settled for this pass. Preserve the last
+        // committed cursor for retry, and continue to independent usage files.
+        if (key.endsWith('.jsonl')) missingFields.add('journal');
+        else stale = true;
         if (old) sources.set(key, old);
       }
     };
@@ -201,7 +211,7 @@ async function refreshSession(options: TelemetryOptions, sessionId: string, skil
     if (include === allTimes && (previous.size !== sources.size || [...sources].some(([key, value]) => previous.get(key) !== value))) {
       await publish(path, sessionId, sources);
     }
-    return {sessionId, stale, sources: [...sources.values()].map(source => source.shard)};
+    return {sessionId, stale, missingFields: [...missingFields], sources: [...sources.values()].map(source => source.shard)};
   });
 }
 
@@ -260,12 +270,15 @@ async function rebuild(options: TelemetryOptions, view: Snapshot) {
       const shard = await refreshSession(options, id, skills.status === 'fulfilled' ? skills.value.get(id) ?? new Map() : undefined, include);
       sessions.push(shard);
       if (!shard.stale && skills.status === 'fulfilled' && checks.status === 'fulfilled') pending--;
-      // Publish the active session first. Geometric checkpoints bound total reduction work.
-      if (cold && !(sessions.length & (sessions.length - 1))) view.summary = project();
-    } catch { /* A busy or unreadable session remains pending. */ }
+    } catch {
+      sessions.push({sessionId: id, sources: [], missingFields: ['session']});
+      pending--;
+    }
+    // Publish the active session first. Geometric checkpoints bound total reduction work.
+    if (cold && !(sessions.length & (sessions.length - 1))) view.summary = project();
   }
   const summary = project();
-  if (query.window?.label === '7d' && !pending && summary.coverage.sessionsIncluded) {
+  if (query.window?.label === '7d' && !pending && summary.coverage.sessionsIncluded && !sessions.some(s => s.missingFields?.length)) {
     const prior = aggregateTelemetry(sessions, {sessionId: query.sessionId, window: query.window, now: query.now - 7 * 86_400_000});
     if (prior.coverage.sessionsIncluded) previousWeeks.set(summary, prior.actors);
   }

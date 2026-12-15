@@ -301,8 +301,7 @@ test('one bounded inventory feeds all actors, with summary readers and no shared
     assert.equal(techne.telemetry?.usage.inputTokens, 100);
     assert.equal(techne.programs[0]!.assetId, programAssetId('design/render'));
     assert.equal(techne.programs[0]!.verification.status, 'changed_since_check');
-    assert.ok(techne.highlights.includes('Feedback · correction'));
-    assert.ok(techne.highlights.includes('Stale · lighting'));
+    assert.deepEqual(techne.highlights, ['Feedback · correction', 'Changed since check · design/render', '4 calls · 20.0% cache hit']);
     assert.equal(snapshot.actors[0]!.memory.length, 1);
     assert.equal(snapshot.actors[0]!.skills.some(s => s.name === 'lighting'), false);
     assert.equal(snapshot.telemetry!.team.usage.inputTokens, 200);
@@ -321,6 +320,7 @@ test('workbench formats money, tokens, elapsed time and open-ended latency bucke
   assert.equal(amount(bucket), '$0.04');
   assert.equal(amount({...bucket, currency: 'EUR', estimated: 3}), 'EUR 3.00');
   assert.deepEqual([1_200_000, 248_000, 850].map(tokens), ['1.2M', '248k', '850']);
+  assert.deepEqual([1_000_000, 3_884_441, 9_900_000, 10_000_000].map(tokens), ['1.0M', '3.9M', '9.9M', '10M']);
   assert.deepEqual([2559000, 18400, 240, 0].map(duration), ['42m39s', '18.4s', '240ms', '0s']);
   assert.deepEqual([60000, 98000].map(latencyBound), ['≥60s', '≥60s']);
 });
@@ -442,7 +442,7 @@ test('exact live workbench queries leave the current turn, ledger and command su
     const team = await app.activeSession().query('workbench team');
     assert.equal(team.title, 'Workbench · Team');
     assert.equal(team.workbench!.snapshot!.actors[0]!.state, 'Running');
-    assert.match(team.tabs[2]!.lines.join(' '), /Updating 1 session…/);
+    assert.match(team.tabs[2]!.lines.join(' '), /Indexing 1 session in the background…/);
     assert.match(team.tabs[3]!.lines.join(' '), /No runs recorded/);
     assert.equal(app.surfaces.getSnapshot(), null);
     const updates = t.mock.method(app.surfaces, 'updateWorkbench');

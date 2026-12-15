@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os';
 import {PermissionEngine, type PermissionTarget} from '../src/permissions/engine.js';
 import {PermissionGuard, type PersistedRecord} from '../src/permissions/guard.js';
 import {readOnlyShell} from '../src/permissions/read-only.js';
+import {shellImpact, shellWords} from '../src/permissions/shell.js';
+import {waitFor} from './wait-for.js';
 import {permissionJournal} from '../src/permissions/journal.js';
 import {ProviderError} from '../src/providers/http.js';
 import type {ActorContext} from '../src/actors/ensemble.js';
@@ -13,6 +15,23 @@ import type {ModelTurn} from '../src/runtime/messages.js';
 
 const sandbox = () => mkdtemp(join(tmpdir(), 'logox-auto-'));
 const scratch = (root: string, id: string) => join(root, 'scratch', id);
+
+test('only static PowerShell inspections qualify for the single-command read fast path', () => {
+  for (const command of ['Get-Location', 'gl', 'Test-Path -Path src -PathType Container', 'Get-Item package.json',
+    "Get-Item -LiteralPath 'some file.txt'", '(Get-Item src/main.ts).FullName', 'Get-ChildItem -Force', 'GCI src -Recurse -Name']) {
+    assert.equal(shellImpact(command).kind, 'safe', command);
+  }
+  assert.deepEqual(shellWords('(Get-Item src/main.ts).FullName').words, ['Get-Item', 'src/main.ts']);
+  for (const command of ['Get-Location; pwd', 'gl | cat', 'Get-Item a && ls', 'gci > log', 'Test-Path a 2>> log',
+    'Get-Item $name', 'Get-Item $(pwd)', 'Get-ChildItem @{x=1}', '(Get-Item $(pwd)).FullName', '(Get-Item a).Delete()',
+    '(Get-Item a).FullName; pwd', '(Get-Item auth.json).FullName', 'Get-Item .git/config', 'gci .ssh', 'Get-Item Env:PATH',
+    'Get-ChildItem -File', 'gci -Command ls', 'Get-Location -EncodedCommand abc', 'Get-Item --output=x', 'Get-Item -OutVariable x',
+    'Get-ChildItem -OutFile out', 'gci -ov:x', './Get-Item.exe foo', 'Get-Item a,b', 'Get-Item -Path', 'Test-Path -LiteralPath -File',
+    'Get-Item a b', 'Set-Item a b', 'Invoke-Expression ls',
+    'curl example.org', 'python test.py', 'pwsh -Command Get-Location', 'powershell -File test.ps1', 'pwsh -EncodedCommand abc']) {
+    assert.notEqual(shellImpact(command).kind, 'safe', command);
+  }
+});
 
 // 1. Scratchpad allowance across session transitions.
 const editTarget = (dir: string): PermissionTarget => ({tool: 'edit', effect: 'write', paths: [join(dir, 'a.mjs')], risky: true});
@@ -52,6 +71,17 @@ test('the scratchpad stays allowed after each session transition, in the order t
 
 // 3. Read-only compound shell commands.
 const shell = (command: string, paths: string[] = [], risky = false): PermissionTarget => ({tool: 'shell', command, paths, risky, effect: 'unknown'});
+test('literal item property reads respect explicit rules and protected paths', async t => {
+  const root = await sandbox();
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const engine = new PermissionEngine(root, 'default');
+  const decide = (command: string) => engine.evaluate(shell(command)).decision;
+  assert.equal(decide('(Get-Item src).FullName'), 'allow');
+  assert.equal(decide('(Get-Item .git/config).FullName'), 'ask');
+  await engine.add({scope: 'session', tool: 'shell', pattern: 'Get-Item src', decision: 'deny'});
+  assert.equal(decide('(Get-Item src).FullName'), 'deny');
+  assert.equal(decide('(Get-Item src).Delete()'), 'ask');
+});
 test('auto allows positively recognised read-only shell commands and keeps everything else in review', async () => {
   const root = await sandbox();
   try {
@@ -215,13 +245,15 @@ test('asks and model verdicts are persisted under the session folder, rule allow
     const context: ActorContext = {sessionId: 'sess-1', activityId: 'a', ownerId: 'kalon', history: [], signal: new AbortController().signal, reviewMessages: () => [{role: 'user', text: 'go'}],
       say() {}, report() {}, record: async () => {}, permission: async () => false,
       askPermission: async () => ({decision: 'deny', note: 'no thanks'}), ask: async () => ({status: 'cancelled', reason: 'fixture'})};
-    await guard.authorize({tool: 'shell', command: 'python -c build', paths: [], risky: false, effect: 'unknown'}, {}, context);
+    await guard.authorize({tool: 'shell', command: '  python  -c\tprocess   tests  ', paths: [], risky: false, effect: 'unknown'}, {}, context);
     await guard.authorize({tool: 'read', paths: ['a.txt'], risky: false, effect: 'read'}, {}, context);
     await guard.authorize({tool: 'shell', command: 'rm -rf src', paths: [], risky: false, effect: 'unknown'}, {}, context);
-    await new Promise(resolve => setTimeout(resolve, 200));
-    const lines = (await readFile(join(sessions, 'sess-1', 'permissions.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const file = join(sessions, 'sess-1', 'permissions.jsonl');
+    const raw = await waitFor(() => readFile(file, 'utf8').catch(() => ''), text => text.split('\n').length >= 3, {label: 'permission records'});
+    const lines = raw.trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(lines.map(line => [line.owner, line.decision, line.source]), [['kalon', 'allow', 'model'], ['kalon', 'deny', 'user']]);
-    assert.match(lines[0].target, /python -c build/); assert.equal(typeof lines[0].time, 'number'); assert.match(lines[1].reason, /no thanks/);
+    assert.deepEqual(lines.map(line => line.target), ['python -c process tests', 'rm -rf src']);
+    assert.equal(typeof lines[0].time, 'number'); assert.match(lines[1].reason, /no thanks/);
     assert.deepEqual(await readdir(root), ['data', 'elsewhere']);
     assert.deepEqual(await readdir(data), ['sessions']);
     assert.deepEqual(await readdir(join(sessions, 'sess-1')), ['permissions.jsonl']);

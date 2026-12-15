@@ -98,7 +98,7 @@ export class PermissionGuard {
       : target.paths.length ? ' · ' + target.paths[0]!.slice(0, 180) : '');
     this.records.push({owner: context.ownerId, tool: target.tool, action, decision, source, reason});
     if (!(source === 'rule' && decision === 'allow')) this.options.persist?.(context.sessionId, {...(context.callId ? {callId: context.callId} : {}), time: Date.now(), owner: context.ownerId, tool: target.tool, action,
-      target: (target.command ?? target.paths[0] ?? '').replace(/s+/g, ' ').trim().slice(0, 300), decision, source, reason: reason.slice(0, 600)});
+      target: (target.command ?? target.paths[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), decision, source, reason: reason.slice(0, 600)});
     if (this.records.length > 100) this.records.shift();
     this.options.changed?.();
   }

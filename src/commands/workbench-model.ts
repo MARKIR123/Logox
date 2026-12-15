@@ -11,6 +11,7 @@ import type {ProgramUsage} from '../store/program-usage.js';
 import type {ToolRegistry} from '../tools/registry.js';
 import type {CommandContextDeps} from './command-context.js';
 import {skillScope} from './ensemble-model.js';
+import {rate} from './workbench-format.js';
 
 export interface WorkbenchProviders {
   telemetry?: (window: TelemetryWindowV1, skills?: readonly WorkbenchSkill[],
@@ -104,8 +105,9 @@ export function takeWorkbenchRefresh(snapshot: TeamWorkbenchSnapshot) {
   return refresh;
 }
 
-function highlights(runs: readonly WorkbenchRun[] | undefined, skills: readonly WorkbenchSkill[], memory: readonly WorkbenchMemory[],
-  actorId: string, since: number, telemetry?: ActorTelemetryV1): string[] {
+function highlights(runs: readonly WorkbenchRun[] | undefined, memory: readonly WorkbenchMemory[],
+  actorId: string, since: number, summary?: TelemetrySummaryV1): string[] {
+  const telemetry = summary?.actors[actorId];
   const facts: string[] = [];
   for (const item of memory) {
     if (item.learnedBy === actorId && item.date && Date.parse(item.date) >= since) {
@@ -113,12 +115,21 @@ function highlights(runs: readonly WorkbenchRun[] | undefined, skills: readonly 
     }
   }
   for (const item of telemetry?.topPrograms ?? []) {
-    if (item.count > 1) facts.push(item.name + ' ×' + item.count);
+    const status = summary?.assets.programs[item.assetId]?.verification.status;
+    if (status === 'verified') facts.push('Verified · ' + item.name);
+    else if (status === 'changed_since_check') facts.push('Changed since check · ' + item.name);
+    else if (item.count > 1) facts.push(item.name + ' ×' + item.count);
   }
   for (const run of runs ?? []) {
     if (run.lastRun >= since && run.acrossSessions) facts.push('Reused across sessions · ' + run.name);
   }
-  for (const skill of skills) if (skill.stale) facts.push('Stale · ' + skill.name);
+  if (telemetry) {
+    const calls = telemetry.topLevelNonScriptCalls + telemetry.scriptSubCalls;
+    const {inputTokens, cacheReadTokens} = telemetry.usage;
+    const activity = [calls ? calls + (calls === 1 ? ' call' : ' calls') : '',
+      inputTokens ? rate(cacheReadTokens / inputTokens) + ' cache hit' : ''].filter(Boolean);
+    if (activity.length) facts.push(activity.join(' · '));
+  }
   return [...new Set(facts)];
 }
 
@@ -211,7 +222,7 @@ export async function workbenchSnapshot(deps: Inputs, scan = listPrograms): Prom
       const previousWeek = previous?.[id];
       return {...profile, programs: own, skills: knowledge, memory: records, ...(runs ? {runs} : {}), ...(stats ? {telemetry: stats} : {}),
         ...(stats && previousWeek ? {previousWeek} : {}),
-        highlights: highlights(runs, knowledge, records, id, since, stats)};
+        highlights: highlights(runs, records, id, since, telemetry)};
     });
     return immutable({actors: snapshots, tools: [...tools.values()], skills: catalog, programs, partial: files.partial,
       memory, ...(telemetry ? {telemetry} : {}), reports: reports ?? [], ...(!reports ? {reportsUnavailable: true} : {})});

@@ -69,7 +69,7 @@ export const shardSchema = z.object({
   lastRead: z.object({digest: z.string(), time: count}).optional(),
 });
 export type TelemetryShard = z.infer<typeof shardSchema>;
-export type SessionShards = {sessionId: string; sources: readonly TelemetryShard[]};
+export type SessionShards = {sessionId: string; sources: readonly TelemetryShard[]; missingFields?: readonly string[]};
 const blankShard = (): TelemetryShard => ({days: {}, streak: 0});
 function getDay(shard: TelemetryShard, time?: number): Day {
   return shard.days[time === undefined ? 'unknown' : dayOf(time)] ??= blankDay();
@@ -174,7 +174,12 @@ function recordCall(day: Day, owner: string, call: ToolCall, result: Result, chi
     const server = typeof args?.server === 'string' && args.server || '$catalog';
     const tool = args?.action === 'list' ? '$list' : args?.action === 'servers' ? '$servers' : typeof args?.tool === 'string' && args.tool || '$unknown';
     assetId = toolAssetId(canonical, server, tool);
-  } else assetId = toolAssetId(canonical);
+  } else {
+    // Only Script child tool names use server/method shorthand. Program
+    // loads are Read calls with separate programRuns. Never parse their paths.
+    const remote = child && /^([a-z0-9_][\w-]*)\/([a-z0-9_][\w-]*)$/i.exec(canonical);
+    assetId = remote ? toolAssetId('mcp', remote[1], remote[2]) : toolAssetId(canonical);
+  }
   const t = day.tools[assetId] ??= {name: assetId.slice(5), topLevelNonScriptCalls: 0, scriptSubCalls: 0, outcomes: emptyOutcomes(),
     latency: emptyBins(), byActor: {}, subByActor: {}};
   inc(t.byActor, owner);
@@ -396,8 +401,9 @@ export function aggregateTelemetry(sessions: readonly SessionShards[], query: Te
   const {from, to} = telemetryRange(window, query.now);
   const day = blankDay(), included = new Set<string>(), missing = new Set<string>();
   const programSessions = new Map<string, Set<string>>();
-  for (const {sessionId, sources} of sessions) {
+  for (const {sessionId, sources, missingFields} of sessions) {
     if (window.label === 'session' && sessionId !== query.sessionId) continue;
+    for (const field of missingFields ?? []) missing.add(field);
     for (const shard of sources) for (const [stamp, part] of Object.entries(shard.days)) {
       if (stamp === 'unknown') {
         missing.add('time');

@@ -47,7 +47,7 @@ export function workbenchFixture(): TeamWorkbenchSnapshot {
     actorId, name: actorId[0]!.toUpperCase() + actorId.slice(1), role: ['Director', 'Scout', 'Builder', 'Aesthete'][i]!,
     model: 'model', state: 'Ready', permissions: 'default', project: '/project', scratchpad: '/scratch/' + actorId,
     rules: 1, script: true, tools: ['Read'], servers: [], archived: 0, memory, highlights: [],
-    ...(actorId === 'techne' ? {skills: [skill], programs, telemetry: telemetry.actors.techne!, highlights: ['Stale · lighting']} :
+    ...(actorId === 'techne' ? {skills: [skill], programs, telemetry: telemetry.actors.techne!, highlights: ['4 calls · 20.0% cache hit']} :
       {skills: [], programs: []}),
   }));
   return {actors, tools: [tool], programs, partial: false, skills: [skill], memory, telemetry, reports: [report]};
