@@ -74,6 +74,10 @@ test('terminal metadata must show both live endpoints in this project', async ()
   const peer = {...local, handle: message.from};
   const check = (...terminals: unknown[]) => response({ok: true, result: {terminals}},
     ['terminal', 'list', '--worktree', 'current', '--json']).sameProject(message.from, process.cwd(), signal);
+  const list = response({ok: true, result: {terminals: [local, peer, peer, {...peer, handle: 'term_other', worktreePath: '..'},
+    {...peer, handle: 'term_offline', connected: false}, {...peer, handle: 'term_orphan', orphaned: true}, {...peer, handle: 'bad'}]}},
+    ['terminal', 'list', '--worktree', 'current', '--json']);
+  assert.deepEqual(await list.peers(process.cwd(), signal), [{id: message.from, title: ''}]);
   assert.equal(await check(local, peer), true);
   assert.equal(await check(peer), false);
   assert.equal(await check(local, {...peer, worktreePath: '..'}), false);

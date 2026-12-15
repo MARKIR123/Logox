@@ -1,18 +1,21 @@
 # Logox Link
 
-这是可选的 Orca 插件，在独立的 Logox TUI 中和同项目的 Agent 协作。普通 `logox` 不加载它。Orca 负责收件、路由和回信。插件没有自己的收件箱、历史数据库或轮询定时器。
+在 Orca 中照常运行 `logox`，用当前对话和同项目的 Agent 协作。Orca 负责收件、路由和回信。插件不另开窗口，不维护第二份会话记录。
 
-## 在源码仓库中使用
+## 安装与使用
 
-先在仓库根目录运行以下命令。插件使用本仓库构建出的运行时，不随 Logox 主包发布。
+在源码仓库根目录运行以下命令。
 
 ```sh
 npm run build
-npm --prefix plugins/logox-link run build
-node plugins/logox-link/build/launch.js
+npm --prefix plugins/logox-link run enable
 ```
 
-在 Orca 终端里运行最后一条命令。启动后是一个新会话，可先用 `/resume` 切换。输入 `/orca` 查看本终端编号。用 `/orca connect <对方终端编号>` 接通同一项目中的一个可信终端，例如 `/orca connect term_example`。对方从自己的终端发送问题，用实际编号替换占位符。
+第二条命令将插件打包到 `~/.logox/terminal-extensions/logox-link.mjs`。它和 Logox 拥有相同的系统访问权限。请先检查你安装的代码。日常启动和构建不会改写已安装的文件。需要本机有可用的 Orca CLI，无须在 Orca 里另装扩展。
+
+1. 在 Orca 中启动 `logox`，已有支持重载的会话直接输入 `/reload`。普通终端不会出现 Orca 命令。
+2. 输入 `/orca`，按方向键选中可信终端，核对编号后按 Enter。按 Esc 取消。也可以用 `/orca connect <对方终端编号>`。首次连接前不会监听消息。
+3. 连接后输入 `/orca` 查看状态。对方从自己的终端发送问题，用实际编号替换占位符。
 
 ```sh
 orca orchestration send --to <Logox终端编号> --type question --subject "Progress" --body "Which checks passed?"
@@ -28,14 +31,12 @@ orca orchestration send --to <Logox终端编号> --type question --subject "Prog
 
 ## 在原窗口加载更新
 
-修改主程序后运行 `npm run build`，修改插件后运行 `npm --prefix plugins/logox-link run build`。构建通过后在 Logox 输入 `/reload`。没有新构建时仅刷新资源。
+修改主程序后运行 `npm run build`，修改插件后重新运行 `npm --prefix plugins/logox-link run enable`。在 Logox 输入 `/reload`，切换版本时会等待旧进程释放会话，再用相同的会话编号启动。如果正在处理一批 Orca 消息，请等到处理完毕再重载。首次请求的提示缓存可能失效。
 
-切换版本会等待旧进程释放会话，再用相同的会话编号启动。正在处理一批 Orca 消息时需要等它处理完。新版重新核对项目、会话和权限模式，通过后恢复配对，保留去重记录和本次连接已用额度。连接状态只在本次切换中传递，不写入磁盘。检查失败时保持断开。若新版本启动失败，修好后用 `logox-orca --session <会话编号>` 恢复。
+新版会重新核对项目、会话和权限模式，通过后恢复配对，保留去重记录和本次连接已用额度。连接状态只在本次切换中传递，不写入磁盘。核对失败时保持断开。若新版启动失败，修好后用 `logox --session <会话编号>` 恢复。
 
-## 可选的 Orca 命令面板入口
-
-希望用命令面板启动时，在插件目录中用 `npm link` 注册 `logox-orca`，然后在仓库根目录用 `orca plugin dev load ./plugins/logox-link/orca --json` 查看授权请求。核对后按 Orca 给出的步骤启用。命令面板中选 **Start Logox Link** 即可在当前工作区新开窗口。入口需要在本机运行 Node 工作进程，读取当前工作区，并通过终端权限在新窗口执行固定命令 `logox-orca`。它不会向已有窗口输入内容。直接运行上面的 Node 入口无需授权命令面板插件。
+临时跳过所有终端插件用 `logox --no-extensions`。要卸载这一个插件，删除上面的 `logox-link.mjs` 文件，再输入 `/reload`。
 
 ## 验证
 
-在根目录构建后运行 `npm --prefix plugins/logox-link test`，再运行 `orca plugin test ./plugins/logox-link/orca --json`。前者用隔离的临时目录、模拟收件和模型检查队列及回信，后者检查 Orca 命令入口。
+在根目录构建后运行 `npm --prefix plugins/logox-link test`，用隔离的临时目录、模拟收件和模型检查终端选择、队列、权限和回信。

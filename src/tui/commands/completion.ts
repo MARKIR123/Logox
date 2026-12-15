@@ -58,7 +58,7 @@ export function commandSuggestions(draft: Draft, context: CommandContext): reado
   const commandPrefix = /^\/([a-z0-9_-]*)$/i.exec(before);
   if (commandPrefix) {
     const end = /^\/[^\s]*/.exec(draft.text)?.[0].length ?? before.length;
-    const catalog = [...commandCatalog, ...(context.customCommands ?? []).map(command => ({...command, argument: 'text'}))];
+    const catalog = [...commandCatalog, ...(context.terminalCommands ?? []), ...(context.customCommands ?? []).map(command => ({...command, argument: 'text'}))];
     return catalog.filter(command => command.name.startsWith(commandPrefix[1]!.toLowerCase())).map(command => {
       const required = ['provider', 'model', 'text'].includes(command.argument);
       return {label: '/' + command.name, description: command.description, replacement: '/' + command.name + (required ? ' ' : ''),

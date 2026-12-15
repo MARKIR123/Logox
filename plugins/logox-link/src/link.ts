@@ -2,11 +2,10 @@ import type {createTerminalApplication} from '../../../dist/src/application.js';
 import type {SessionApplication} from '../../../dist/src/project-host.js';
 import {DIRECTOR_ID} from '../../../dist/src/runtime/director-id.js';
 import {InputRejected} from '../../../dist/src/runtime/input-rejected.js';
-import {OrcaCli, type OrcaMessage} from './orca-cli.js';
+import {OrcaCli, terminalId, type OrcaMessage} from './orca-cli.js';
 import {ORCA_MESSAGE} from './prompt.js';
 
 type Terminal = Awaited<ReturnType<typeof createTerminalApplication>>;
-const terminalId = /^term_[a-zA-Z0-9_-]{1,100}$/;
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim();
 const live = new Set<string>();
 const limit = 6;
@@ -29,6 +28,7 @@ async function answer(app: SessionApplication, message: OrcaMessage, signal: Abo
 
 interface Pairing {
   peer: string;
+  persistent: boolean;
   mode: string;
   attempts: string[];
   seen: string[];
@@ -54,23 +54,35 @@ interface Connection {
 /** One consumer per terminal. A connection belongs to the session instance that opened it. */
 class OrcaLink {
   private link?: Connection;
-  constructor(private readonly env: NodeJS.ProcessEnv, private readonly cwd: string, private readonly prepare: (app: SessionApplication, signal: AbortSignal) => Promise<void>) {}
+  constructor(private readonly env: NodeJS.ProcessEnv, private readonly cwd: string, private readonly current: () => SessionApplication,
+    private readonly prepare: (app: SessionApplication, signal: AbortSignal) => Promise<void>) {}
 
   snapshot(app: SessionApplication): Restart {
     const link = this.link;
     if (!link) return {sessionId: app.sessionId};
     if (!link.waiting || link.app !== app || link.controller.signal.aborted) throw new InputRejected('Wait for Orca to finish this batch before restarting.');
-    return {sessionId: app.sessionId, pairing: {peer: link.peer, mode: app.permissions.mode, attempts: [...link.attempts], seen: [...link.seen]}};
+    return {sessionId: app.sessionId, pairing: {peer: link.peer, persistent: app.isPersistent(), mode: app.permissions.mode, attempts: [...link.attempts], seen: [...link.seen]}};
   }
 
   async command(app: SessionApplication, text: string, resume?: Pairing) {
     const terminal = this.env.ORCA_TERMINAL_HANDLE ?? '';
     const show = (message: string) => app.systemNotice('Orca · ' + message, 'command_result', DIRECTOR_ID);
     const [, action, peer, ...extra] = text.split(/\s+/);
+    const cli = new OrcaCli(this.env.ORCA_CLI_COMMAND || (this.env.ORCA_DEV_REPO_ROOT ? 'orca-dev' : 'orca'), terminal, [], this.env);
     if (!action) {
       const link = this.link;
-      return show('Terminal ' + (terminal || 'unavailable') + ' · Permissions ' + app.permissions.mode + '\n' + (link ? link.status + ' · ' + link.peer + ' · ' + link.app.sessionId :
-        'Disconnected. Use /orca connect <terminal> to collaborate with one trusted peer in this project. Tools use your session permissions.'));
+      if (link) return show('Terminal ' + terminal + '\n' + link.status + ' · ' + link.peer + ' · Permissions ' + app.permissions.mode + '\nUse /orca disconnect to stop.');
+      return app.surfaces.openPicker({
+        title: 'Connect to Orca', current: '',
+        description: 'Trust this terminal with session answers, tokens and tools under ' + app.permissions.mode + ' permissions.',
+        emptyText: 'Open another Orca terminal in this project, then run /orca again.',
+      }, async signal => ({
+        items: (await cli.peers(this.cwd, signal)).map(({id, title}) => ({id, label: clean(title).slice(0, 90) || 'Terminal', detail: id})),
+      }), async id => {
+        if (app !== this.current() || app.isChanging()) throw new InputRejected('Session changed. Open /orca again.');
+        await this.command(app, '/orca connect ' + id);
+        return {};
+      });
     }
     if (action === 'disconnect' && !peer) {
       await this.stop();
@@ -80,7 +92,6 @@ class OrcaLink {
     if (!terminalId.test(terminal)) throw new InputRejected('Start Logox in an Orca terminal to connect.');
     if (terminal === peer) throw new InputRejected('Choose a different Orca terminal.');
     if (this.link || live.has(terminal)) throw new InputRejected('An Orca listener already owns this terminal. Disconnect it first.');
-    const cli = new OrcaCli(this.env.ORCA_CLI_COMMAND || (this.env.ORCA_DEV_REPO_ROOT ? 'orca-dev' : 'orca'), terminal);
     const controller = new AbortController();
     const link: Connection = {controller, peer, app, status: 'Connecting', done: Promise.resolve(),
       waiting: false, attempts: new Set(resume?.attempts), seen: new Set(resume?.seen)};
@@ -169,9 +180,18 @@ class OrcaLink {
   }
 }
 
-/** Decorate only this plugin's terminal. Ordinary Logox never imports the plugin or changes its command set. */
+export async function activate(native: Terminal, {cwd, env, state}: {cwd: string; env: NodeJS.ProcessEnv; state: unknown}) {
+  if (!terminalId.test(env.ORCA_TERMINAL_HANDLE ?? '')) return;
+  const application = withOrca(native, cwd, env);
+  if (state) {
+    try {await application.restorePairing(state as Restart);}
+    catch {native.activeSession().systemNotice('Orca disconnected. Check the project and permissions before reconnecting.');}
+  }
+  return {application, snapshot: application.prepareReload};
+}
+
 export function withOrca(native: Terminal, cwd: string, env: NodeJS.ProcessEnv) {
-  const link = new OrcaLink(env, cwd, async (app, signal) => {
+  const link = new OrcaLink(env, cwd, native.activeSession, async (app, signal) => {
     if (app !== native.activeSession() || await app.journal.pending(app.sessionId) || app !== native.activeSession()) {
       throw new InputRejected('The selected session is no longer available.');
     }
@@ -186,7 +206,7 @@ export function withOrca(native: Terminal, cwd: string, env: NodeJS.ProcessEnv) 
   wrapped.restorePairing = async ({sessionId, pairing}) => {
     if (!pairing) return;
     const app = native.activeSession();
-    if (app.sessionId !== sessionId || !app.isPersistent() || app.permissions.mode !== pairing.mode) {
+    if (app.sessionId !== sessionId || app.isPersistent() !== pairing.persistent || app.permissions.mode !== pairing.mode) {
       throw new InputRejected('Session or permissions changed. Reconnect manually.');
     }
     await link.command(app, '/orca connect ' + pairing.peer, pairing);
@@ -195,6 +215,11 @@ export function withOrca(native: Terminal, cwd: string, env: NodeJS.ProcessEnv) 
     const target = link.snapshot(native.activeSession());
     void link.stop();
     return target;
+  };
+  wrapped.commandContext = () => {
+    const context = native.commandContext();
+    return {...context, terminalCommands: [...(context.terminalCommands ?? []),
+      {name: 'orca', usage: '/orca', description: 'Choose a trusted Orca terminal or inspect the connection', argument: 'none'}]};
   };
   wrapped.submit = async (raw, source, delivery) => {
     const text = raw.trim();

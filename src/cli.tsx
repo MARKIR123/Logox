@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import {readFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {loadTerminalExtensions} from './terminal-extensions.js';
 import {enableCompileCache} from 'node:module';
 import {readBuild, receiveTarget, replaceTerminal, runTerminal, type ResumeTarget} from './terminal-launch.js';
 import {parseArgs} from 'node:util';
@@ -17,6 +19,8 @@ function readPackageVersion(): string {
 }
 
 async function main(): Promise<void> {
+  // Project .env settings must not select user extensions or the external terminal.
+  const env = {...process.env}, home = homedir();
   try {
     process.loadEnvFile?.();
   } catch (error) {
@@ -39,7 +43,7 @@ async function main(): Promise<void> {
     demo: {type: 'boolean'}, help: {type: 'boolean'}, version: {type: 'boolean', short: 'v'}, session: {type: 'string'}, resume: {type: 'boolean'},
     model: {type: 'string'}, provider: {type: 'string'}, 'base-url': {type: 'string'}, 'check-config': {type: 'boolean'},
     'check-provider': {type: 'boolean'}, 'list-providers': {type: 'boolean'}, 'list-models': {type: 'boolean'}, 'auth-file': {type: 'string'},
-    'install-profiles': {type: 'boolean'}, doctor: {type: 'boolean'},
+    'install-profiles': {type: 'boolean'}, doctor: {type: 'boolean'}, 'no-extensions': {type: 'boolean'},
   }});
 
   if (values.version) {
@@ -67,6 +71,7 @@ async function main(): Promise<void> {
       '  logox [options]\n\n' +
       'Options:\n' +
       '  --demo                         Run interactive offline ensemble demo\n' +
+      '  --no-extensions                Skip user terminal extensions\n' +
       '  --doctor                       Diagnose environment, fonts, and credential readiness\n' +
       '  --model <name>                 Specify active model (e.g. deepseek-chat, gpt-4o)\n' +
       '  --provider <name>              Specify provider preset or custom provider name\n' +
@@ -120,10 +125,11 @@ async function main(): Promise<void> {
   if (values.session !== undefined && !values.session.trim()) throw new Error('--session requires a valid session ID');
   const interactive = !values.demo;
   if (interactive && !(process.send && process.env.LOGOX_TERMINAL_CHILD === '1')) {
-    process.exitCode = await runTerminal(new URL(import.meta.url), process.argv.slice(2), 'logox');
+    process.exitCode = await runTerminal(new URL(import.meta.url), process.argv.slice(2), 'logox', env);
     return;
   }
   const prior = interactive ? await receiveTarget<ResumeTarget>() : undefined;
+  delete env.LOGOX_TERMINAL_CHILD;
   const selected = prior?.sessionId ?? values.session;
   const [{default: React}, {loadConfig}, {applyTheme}, {renderTerminal}, {win32InputModeWanted}] = await Promise.all([
     import('react'),
@@ -138,19 +144,22 @@ async function main(): Promise<void> {
   ]);
   if (demo) await demo.ready;
   applyTheme(loadedConfig.theme);
-  const [application, uiModules] = await Promise.all([
+  const [native, uiModules] = await Promise.all([
     demo ? Promise.resolve(undefined) : import('./application.js').then(({createTerminalApplication}) => createTerminalApplication({cwd: process.cwd(), config: loadedConfig, anamnesis: {recall: true},
       ...(selected ? {sessionId: selected} : {}), ...(values.resume ? {resume: true} : {})})),
     demo ? import('./tui/app.js') : import('./tui/application.js'),
   ]);
+  const extensions = native && !values['no-extensions']
+    ? await loadTerminalExtensions(native, home, env, prior?.extensions) : undefined;
+  const application = extensions?.application ?? native;
   const runtime = demo ?? application!;
   const interrupts = new Set<() => void>();
   const registerInterrupt = (handler: () => void) => {interrupts.add(handler); return () => {interrupts.delete(handler);};};
   const {App} = demo ? (uiModules as typeof import('./tui/app.js')) : {App: undefined!};
   const {ApplicationStage, withBuildReload} = uiModules as typeof import('./tui/application.js');
   let next: ResumeTarget | undefined;
-  const terminal = interactive ? withBuildReload(application!, readBuild, () => {
-    next = {sessionId: application!.sessionId};
+  const terminal = interactive ? withBuildReload(application!, extensions?.version ?? readBuild, () => {
+    next = {sessionId: application!.sessionId, ...(extensions ? {extensions: extensions.snapshot()} : {})};
     instance.unmount();
   }) : application;
   if (prior) application!.activeSession().systemNotice('New build loaded. Prompt cache may be cold.', 'command_result');

@@ -11,6 +11,7 @@ export interface OrcaMessage {
   body: string;
 }
 
+export const terminalId = /^term_[a-zA-Z0-9_-]{1,100}$/;
 const waitMs = 120_000;
 const maxBytes = 4 * 1024 * 1024;
 
@@ -36,19 +37,28 @@ function abortError(): Error {
 }
 
 export class OrcaCli {
-  constructor(private readonly executable: string, private readonly terminal: string, private readonly prefix: readonly string[] = []) {}
+  constructor(private readonly executable: string, private readonly terminal: string, private readonly prefix: readonly string[] = [], private readonly env = process.env) {}
 
   async sameProject(peer: string, cwd: string, signal: AbortSignal): Promise<boolean> {
+    return (await this.peers(cwd, signal, peer)).some(item => item.id === peer);
+  }
+
+  async peers(cwd: string, signal: AbortSignal, target?: string) {
     const data = await this.run('list', ['--worktree', 'current'], signal);
     const terminals = object(data.result) ? data.result.terminals : undefined;
     if (!Array.isArray(terminals)) throw new Error('Invalid Orca terminal list.');
     const root = await realpath(cwd);
-    for (const handle of [this.terminal, peer]) {
-      const entry: unknown = terminals.find(item => object(item) && item.handle === handle);
-      if (!object(entry) || entry.connected !== true || entry.orphaned || typeof entry.worktreePath !== 'string' ||
-          relative(root, await realpath(entry.worktreePath)) !== '') return false;
+    const paths = new Map<string, boolean>();
+    const peers = new Map<string, {id: string; title: string}>();
+    for (const entry of terminals) {
+      if (!object(entry) || typeof entry.handle !== 'string' || !terminalId.test(entry.handle) ||
+          (target && entry.handle !== this.terminal && entry.handle !== target) ||
+          entry.connected !== true || entry.orphaned || typeof entry.worktreePath !== 'string' || !entry.worktreePath) continue;
+      const path = entry.worktreePath;
+      if (!paths.has(path)) paths.set(path, await realpath(path).then(p => relative(root, p) === '', () => false));
+      if (paths.get(path)) peers.set(entry.handle, {id: entry.handle, title: typeof entry.title === 'string' ? entry.title : ''});
     }
-    return true;
+    return peers.delete(this.terminal) ? [...peers.values()] : [];
   }
 
   async wait(signal: AbortSignal): Promise<OrcaMessage[]> {
@@ -84,7 +94,7 @@ export class OrcaCli {
     return new Promise((resolve, reject) => {
       let child;
       try {
-        child = spawn(this.executable, args, {shell: false, windowsHide: true, detached: process.platform !== 'win32',
+        child = spawn(this.executable, args, {env: this.env, shell: false, windowsHide: true, detached: process.platform !== 'win32',
           stdio: 'pipe'});
       } catch {reject(new Error('Could not start Orca.')); return;}
 

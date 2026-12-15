@@ -2,15 +2,13 @@ import {fork} from 'node:child_process';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
 
-export interface ResumeTarget {sessionId: string}
+export interface ResumeTarget {sessionId: string; extensions?: Record<string, unknown>}
 const reloadExit = 75;
 
-export function readBuild(plugin?: URL) {
-  const stamps = [new URL('../src/build-id', import.meta.url)];
-  if (plugin) stamps.push(plugin);
+export function readBuild() {
   try {
-    const ids = stamps.map(file => readFileSync(file, 'utf8').trim());
-    return ids.every(id => /^[a-f0-9]{64}$/.test(id)) ? ids.join(':') : undefined;
+    const id = readFileSync(new URL('../src/build-id', import.meta.url), 'utf8').trim();
+    return /^[a-f0-9]{64}$/.test(id) ? id : undefined;
   } catch {return undefined;}
 }
 
@@ -29,10 +27,10 @@ export function replaceTerminal(target: ResumeTarget) {
 }
 
 /** The parent owns no session, terminal input or mailbox. Only a clean, requested exit starts another child. */
-export async function runTerminal(entry: URL, args: string[], command: string): Promise<number> {
+export async function runTerminal(entry: URL, args: string[], command: string, env = process.env): Promise<number> {
   let prior: ResumeTarget | undefined;
   for (;;) {
-    const child = fork(entry, args, {env: {...process.env, LOGOX_TERMINAL_CHILD: '1'}, stdio: ['inherit', 'inherit', 'inherit', 'ipc']});
+    const child = fork(entry, args, {env: {...env, LOGOX_TERMINAL_CHILD: '1'}, stdio: ['inherit', 'inherit', 'inherit', 'ipc']});
     let next: ResumeTarget | undefined, stopping = false;
     const interrupt = () => {}; // The foreground child handles Ctrl+C.
     const stop = () => {stopping = true; child.kill('SIGTERM');};

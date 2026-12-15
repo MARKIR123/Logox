@@ -3,9 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "bin": {"logox-orca": "./build/launch.js"},
   "scripts": {
-    "build": "node ../../scripts/build-id.mjs start link && tsc -p tsconfig.json && node ../../scripts/build-id.mjs finish link",
+    "build": "tsc -p tsconfig.json",
+    "enable": "npm run build && node install.mjs",
     "test": "npm run build && node --test build/*.test.js"
   }
 }

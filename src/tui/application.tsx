@@ -51,7 +51,7 @@ export function ApplicationStage({application, registerInterrupt}: {application:
   if (application.terminal && !view) {view = {}; views.set(active.store, view);}
   return <App key={session.revision} store={active.store} plans={active.plans} sessionId={session.sessionId} stage
     {...(view ? {savedView: view, backgroundBusy: application.backgroundBusy, backgroundWaiting: waiting} : {})}
-    authentication={active.authentication} surfaces={active.surfaces} notices={active.notices} getCommandContext={active.commandContext}
+    authentication={active.authentication} surfaces={active.surfaces} notices={active.notices} getCommandContext={application.commandContext}
     getActors={() => active.actors.list()}
     getStatus={active.status} getQueuedCount={owner => active.getInputQueue(isDirector(owner) ? undefined : owner).queued.length} statusbar={active.statusbar} shellJobs={active.shellJobs} {...(registerInterrupt ? {registerInterrupt} : {})}
     onSubmit={async (text, owner, delivery) => {

@@ -47,6 +47,7 @@ export interface CommandContext {
   readonly models: readonly string[];
   readonly actors?: readonly string[];
   readonly actorDetails?: readonly {id: string; name: string; title: string}[];
+  readonly terminalCommands?: readonly CommandDefinition[];
   readonly customCommands?: readonly {name: string; description: string}[];
 }
 export const emptyCommandContext: CommandContext = {providers: [], loginProviders: [], models: []};

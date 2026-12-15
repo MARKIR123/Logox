@@ -14,7 +14,7 @@ import {loadConfig} from '../../../dist/src/config/config.js';
 import {OrcaCli, type OrcaMessage} from './orca-cli.js';
 import type {Provider} from '../../../dist/src/runtime/messages.js';
 import {finalizingProvider, waitForSnapshot} from '../../../dist/tests/runtime-fixture.js';
-import {withOrca} from './link.js';
+import {activate} from './link.js';
 import {waitFor} from '../../../dist/tests/wait-for.js';
 
 const peer = 'term_peer', connect = '/orca connect ' + peer;
@@ -23,14 +23,18 @@ function question(id: string, patch: Partial<OrcaMessage> = {}): OrcaMessage {
 }
 
 async function fixture(t: TestContext, respond: Provider['respond']) {
-  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-orca-')));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-link-')));
   const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
-  const app = withOrca(await createTerminalApplication({cwd, config, provider: finalizingProvider({respond}), sessionId: 'first',
-    resourceOptions: {home: cwd, boundary: cwd}, env: {ORCA_TERMINAL_HANDLE: 'term_local'}, authPath: join(cwd, 'auth.json')}), cwd, {ORCA_TERMINAL_HANDLE: 'term_local'});
+  const env = {ORCA_TERMINAL_HANDLE: 'term_local'};
+  const native = await createTerminalApplication({cwd, config, provider: finalizingProvider({respond}), sessionId: 'first',
+    resourceOptions: {home: cwd, boundary: cwd}, env, authPath: join(cwd, 'auth.json')});
+  const app = (await activate(native, {cwd, env, state: undefined}))!.application;
+  assert.equal(app.activeSession(), native.activeSession());
   t.after(async () => {await app.close(); await rm(cwd, {recursive: true, force: true});});
   const replies: string[][] = [];
   let send: ((batch: OrcaMessage[]) => void) | undefined;
   let stops = 0;
+  t.mock.method(OrcaCli.prototype, 'peers', async () => [{id: peer, title: 'Example terminal'}]);
   const verify = t.mock.method(OrcaCli.prototype, 'sameProject', async () => true);
   const reply = t.mock.method(OrcaCli.prototype, 'reply', async (id: string, body: string) => {replies.push([id, body]);});
   t.mock.method(OrcaCli.prototype, 'wait', (signal: AbortSignal) => new Promise<OrcaMessage[]>((resolve, reject) => {
@@ -163,6 +167,7 @@ test('Orca validates both ends, drops duplicate IDs on the link, and stops the s
     calls++; return complete('Local summary only.');
   });
   await app.submit('/orca');
+  app.surfaces.cancel();
   await assert.rejects(app.submit('/orca connect term_local'), /different/);
   await assert.rejects(app.submit('/orca connect ../other'), /Usage/);
   assert.equal(verify.mock.callCount(), 0);
@@ -310,6 +315,24 @@ test('disconnect cancels a queued external question without stopping the active 
   assert.equal(f.app.store.getSnapshot().activities.find(a => a.inputKind === 'collaboration')?.status, 'cancelled');
 });
 
+test('cancelling the picker never starts a listener or connects a stale selection', async t => {
+  const {app, verify} = await fixture(t, async () => complete('unexpected'));
+  await app.submit('/orca');
+  const picker = app.surfaces.getSnapshot();
+  assert.ok(picker?.kind === 'picker');
+  app.surfaces.cancel();
+  await app.surfaces.choose(picker.id, peer);
+  assert.equal(verify.mock.callCount(), 0);
+  assert.equal(app.prepareReload().pairing, undefined);
+});
+
+test('outside Orca the installed plugin leaves the terminal alone', async t => {
+  const {app, cwd, verify} = await fixture(t, async () => complete('unexpected'));
+  assert.equal(await activate(app, {cwd, env: {}, state: undefined}), undefined);
+  assert.equal(await activate(app, {cwd, env: {ORCA_TERMINAL_HANDLE: 'bad'}, state: undefined}), undefined);
+  assert.equal(verify.mock.callCount(), 0);
+});
+
 test('the optional TUI accepts pairing from its composer while the native catalog stays clean', async t => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
   class Input extends PassThrough {isTTY = true; setRawMode() {return this;} ref() {return this;} unref() {return this;}}
@@ -327,12 +350,14 @@ test('the optional TUI accepts pairing from its composer while the native catalo
     await act(async () => {
       ui = renderTerminal(createElement(ApplicationStage, {application: terminal}), {stdout: output, stdin: input, stderr: output,
         interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false});
-      await app.submit('/orca');
     });
+    await act(async () => {input.write('/orc');});
     await ui!.waitUntilRenderFlush();
-    assert.ok(output.lines.some(line => line.includes('term_local')), output.lines.join('\n'));
+    assert.ok(output.lines.some(line => line.includes('/orca')), output.lines.join('\n'));
+    await act(async () => {input.write('\r');});
+    await ui!.waitUntilRenderFlush();
+    assert.ok(output.lines.some(line => line.includes('Example terminal')), output.lines.join('\n'));
     assert.equal(verify.mock.callCount(), 0);
-    await act(async () => {input.write(connect);});
     await act(async () => {input.write('\r'); await ready();});
     await ui!.waitUntilRenderFlush();
     assert.ok(output.lines.some(line => line.includes('Listening to term_peer')), output.lines.join('\n'));

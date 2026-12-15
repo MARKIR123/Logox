@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, realpath, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {PassThrough} from 'node:stream';
@@ -8,6 +8,7 @@ import {act} from 'react';
 import {createTerminalApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
 import {sessionList} from '../src/tui/panels/session-picker.js';
+import {loadTerminalExtensions} from '../src/terminal-extensions.js';
 import {runTerminal} from '../src/terminal-launch.js';
 import {ApplicationStage, withBuildReload} from '../src/tui/application.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
@@ -29,7 +30,7 @@ async function fixture() {
     return {stop: 'complete', message: {role: 'assistant', text: 'Done'}};
   }});
   const app = await createTerminalApplication({cwd, config, provider, sessionId: 'first', resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json')});
-  return {app, gate, calls: () => calls, async cleanup() {gate.resolve(); await app.close(); await rm(cwd, {recursive: true, force: true});}};
+  return {app, cwd, gate, calls: () => calls, async cleanup() {gate.resolve(); await app.close(); await rm(cwd, {recursive: true, force: true});}};
 }
 function picker(app: Application) {
   const state = app.surfaces.getSnapshot();
@@ -41,6 +42,36 @@ function item(app: Application, id: string) {
   assert.ok(found);
   return found;
 }
+
+test('terminal extensions use installed files only, isolate failures and detect plugin-only updates on reload', async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const home = join(f.cwd, 'user');
+  const local = join(f.cwd, '.logox', 'terminal-extensions');
+  const installed = join(home, '.logox', 'terminal-extensions');
+  await mkdir(local, {recursive: true});
+  await writeFile(join(local, 'project.mjs'), 'throw Error("project")');
+  const notice = t.mock.method(f.app.activeSession(), 'systemNotice', () => {});
+  const empty = await loadTerminalExtensions(f.app, home, {});
+  assert.equal(empty.application, f.app);
+  const before = empty.version();
+  assert.equal(notice.mock.callCount(), 0);
+  await mkdir(installed, {recursive: true});
+  await writeFile(join(installed, 'broken.mjs'), 'throw Error("private details")');
+  await writeFile(join(installed, 'ignored.tmp'), 'throw Error("not installed")');
+  const file = join(installed, 'example.mjs');
+  await writeFile(file, 'export async function activate(application, {env, state}) {return {application, snapshot: () => [env.TEST, state]}}');
+  const loaded = await loadTerminalExtensions(f.app, home, {TEST: 'ok'}, {'example.mjs': 42, 'other.mjs': 1});
+  assert.equal(notice.mock.callCount(), 1);
+  assert.match(notice.mock.calls[0]!.arguments[0]!, /broken.mjs/);
+  assert.doesNotMatch(notice.mock.calls[0]!.arguments[0]!, /private details/);
+  assert.deepEqual(loaded.snapshot(), {'example.mjs': ['ok', 42]});
+  assert.notEqual(empty.version(), before);
+  const current = loaded.version();
+  assert.equal(current, empty.version());
+  await writeFile(file, 'export async function activate() {}');
+  assert.notEqual(loaded.version(), current);
+});
 
 test('a build reload waits for clean exit, restores the exact session and never relaunches a failed child', async () => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-reload-')));
