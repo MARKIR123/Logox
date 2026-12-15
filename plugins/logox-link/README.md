@@ -1,0 +1,31 @@
+# Logox Link
+
+这是可选的 Orca 插件，在独立的 Logox TUI 中和同项目的 Agent 问答。普通 `logox` 不加载它。Orca 负责收件、路由和回信。插件没有自己的收件箱、历史数据库或轮询定时器。
+
+## 在源码仓库中使用
+
+先在仓库根目录运行以下命令。插件使用本仓库构建出的运行时，不随 Logox 主包发布。
+
+```sh
+npm run build
+npm --prefix plugins/logox-link run build
+node plugins/logox-link/build/launch.js
+```
+
+在 Orca 终端里运行最后一条命令。启动后是一个新会话，可先用 `/resume` 切换。输入 `/orca` 查看本终端编号。用 `/orca connect <对方终端编号>` 接通同一项目中的一个可信终端，例如 `/orca connect term_example`。对方从自己的终端发送问题，用实际编号替换占位符。
+
+```sh
+orca orchestration send --to <Logox终端编号> --type question --subject "Progress" --body "Which checks passed?"
+```
+
+问题按顺序进入当前会话，使用模型额度和这段会话的上下文。请只接入可信的本机工作区。终端编号是路由标识，不能作为密码。模型可以引用会话内容，只回传它标记为公开的答案。外部问题没有工具执行权，也不能替你确认权限。人类中途插话、取消或模型没有给出公开答复时不回传。状态回执、其他发送者和过长的问题不唤醒模型。每次连接最多自动处理 6 个问题。
+
+输入 `/orca disconnect` 断开。切换会话或关闭窗口也会断开。插件独占本终端的 Orca 收件操作，请勿同时手动收件。终端邮箱随该终端关闭而失效，已读消息在进程中断后不会自动重放。
+
+## 可选的 Orca 命令面板入口
+
+希望用命令面板启动时，在插件目录中用 `npm link` 注册 `logox-orca`，然后在仓库根目录用 `orca plugin dev load ./plugins/logox-link/orca --json` 查看授权请求。核对后按 Orca 给出的步骤启用。命令面板中选 **Start Logox Link** 即可在当前工作区新开窗口。入口需要在本机运行 Node 工作进程，读取当前工作区，并通过终端权限在新窗口执行固定命令 `logox-orca`。它不会向已有窗口输入内容。直接运行上面的 Node 入口无需授权命令面板插件。
+
+## 验证
+
+在根目录构建后运行 `npm --prefix plugins/logox-link test`，再运行 `orca plugin test ./plugins/logox-link/orca --json`。前者用隔离的临时目录、模拟收件和模型检查队列及回信，后者检查 Orca 命令入口。

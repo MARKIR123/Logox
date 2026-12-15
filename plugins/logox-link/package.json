@@ -1,0 +1,11 @@
+{
+  "name": "logox-link",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {"logox-orca": "./build/launch.js"},
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test build/*.test.js"
+  }
+}
