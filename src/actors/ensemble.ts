@@ -73,6 +73,8 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   readonly parentTurn?: ParentTurn;
   /** Stops an unattended run once a tool loop reaches its limit. Interactive contexts omit it. */
   onRepeatLimit?(reason: string): void;
+  readonly callId?: string;
+  onOffload?(): void;
   startTool?(): void;
   reportScript?(calls: NonNullable<Step['script']>): void;
   /** The active kernel's validation and dispatch, including its MCP extension. */

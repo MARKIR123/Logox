@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {ProgramHistory, programDigest} from '../../dist/src/store/program-usage.js';
+import {readTelemetrySummary, refreshTelemetrySummary} from '../../dist/src/store/telemetry-cache.js';
 import {createIsolatedEnv, summarize} from './utils.mjs';
 
 const run = {name: 'design/measure', revision: programDigest('return 42'), outcome: 'returned'};
@@ -25,6 +26,26 @@ if (process.argv[2] === '--child') {
   try {
     const dir = join(iso.home, 'bench-data');
     const history = new ProgramHistory(dir);
+    const telemetry = {dataDir: dir, home: iso.home, sessionId: 'bench'};
+    const session = join(dir, 'state', 'sessions', telemetry.sessionId);
+    await mkdir(session, {recursive: true});
+    const record = JSON.stringify({version: 1, sessionId: telemetry.sessionId, ownerId: 'logox', time: 1, role: 'user', text: 'fixture'}) + '\n';
+    const opens = [];
+    for (const rows of [1, 20000]) {
+      await writeFile(join(session, 'director.jsonl'), record.repeat(rows));
+      const view = await refreshTelemetrySummary(telemetry);
+      assert.equal(view.coverage.sessionsIncluded, 1);
+      const samples = [];
+      for (let batch = 0; batch < 7; batch++) {
+        const start = performance.now();
+        for (let n = 0; n < 500; n++) assert.equal(readTelemetrySummary(telemetry), view);
+        samples.push((performance.now() - start) * 2);
+      }
+      opens.push(samples.sort((a, b) => a - b)[3]);
+      await refreshTelemetrySummary(telemetry);
+    }
+    console.log(JSON.stringify({telemetryRows: [1, 20000], medianOpenUs: opens}));
+    assert.ok(opens[1] <= opens[0] * 4 + 5, 'Telemetry open time grew with history');
     let count = 0;
     for (const size of [1, 8, 32, 64]) {
       const ms = await burst(dir, size);

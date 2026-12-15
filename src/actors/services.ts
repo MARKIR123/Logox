@@ -78,6 +78,7 @@ const serviceTools = new Set(['Actor', 'CancelActor', 'ListActors', 'CraftActor'
 
 
 export interface ActorServicesOptions {
+  onRework?(ownerId: string, activityId: string): void;
   toolRegistry?: ToolRegistry;
   /** The session's plan board (the `Plan` tool, `node` links of dispatches); without one plans are unavailable. */
   plans?: PlanBoard;
@@ -511,6 +512,7 @@ export class ActorServices {
           const prompt = (brief ? task.prompt + '\n\n' + brief : task.prompt) + (planBlock ? '\n\n' + planBlock : '') + (teammates ? '\n\n' + teammates : '');
           const handle = this.options.enqueue(owner, prompt, DIRECTOR_ID, childOrigin);
           this.origins.set(handle.activityId, childOrigin);
+          if (task.node && reopened.includes(task.node)) this.options.onRework?.(owner, handle.activityId);
           if (task.node) this.options.plans?.link(task.node, {activityId: handle.activityId});
           this.depths.set(handle.activityId, nextDepth);
           group.remaining.add(handle.activityId); this.groups.set(handle.activityId, group);

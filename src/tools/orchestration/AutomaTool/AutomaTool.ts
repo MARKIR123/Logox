@@ -302,6 +302,7 @@ export interface DispatchOptions {
   readonly maxTokens?: number | undefined;
   reasoningSoftCap?(model: string): number | undefined;
   onReasoningRetry?(notice: string): void;
+  onOffload?(): void;
   resolveModel: AutomaEnvironment['resolveModel'];
   /** Where finished workers wait for a continue. */
   readonly workers: WorkerShelf;
@@ -320,7 +321,7 @@ export interface DispatchOptions {
    * reports each fork's cache share), and the dispatcher's own limit of forks running at once (`[automa] max_forks_running`). A continued fork brings its own base.
    */
   readonly fork?: {readonly base: ForkBase | undefined; readonly caching: boolean; readonly slots: Pick<Semaphore, 'acquire'> & Partial<Pick<Semaphore, 'saturated' | 'capacity' | 'running' | 'waiting'>>} | undefined;
-  executeTool(worker: {workerId: string; grant: JobGrant; fork?: boolean}, call: ToolCall, child?: (call: ToolCall, result: ToolResult) => Promise<void>): Promise<ToolResult>;
+  executeTool(worker: {workerId: string; grant: JobGrant; fork?: boolean}, call: ToolCall, child?: (call: ToolCall, result: ToolResult, elapsedMs?: number) => Promise<void>): Promise<ToolResult>;
   trackWrites(workerId: string, listener: (file: WrittenFile) => void): () => void;
   journalPath?: string | undefined;
   onProgress?(swarm: AutomaSwarm): void;
@@ -661,6 +662,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
         ...(options.maxTokens !== undefined ? {maxTokens: options.maxTokens} : {}),
         reasoningSoftCap: options.reasoningSoftCap?.(resolved.model),
         onReasoningRetry: notice => options.onReasoningRetry?.(notice),
+        onOffload: () => options.onOffload?.(),
         terminal: {name: FINISH_TOOL_NAME, reminder: AUTOMA_NO_TOOL_REMINDER, alone: AUTOMA_FINISH_ALONE, accepted: AUTOMA_FINISH_ACCEPTED, settle: call => parseFinish(call.arguments),
           // A plain reply is a worker's answer: kept far longer than a Finish summary, so the answer is not cut.
           plain: (reply: string): FinishArgs => {plainEnd = isFork && !finishDeclared; return {status: 'done', summary: reply.length > PLAIN_RESULT_CHARS ? reply.slice(0, PLAIN_RESULT_CHARS - 1).trimEnd() + '…' : reply};}},
@@ -671,9 +673,9 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
           const row = {name: call.name, title, state: 'running' as const};
           states[index] = {...states[index]!, tool: title, calls: [...states[index]!.calls, row].slice(-CALLS_SHOWN_PER_JOB)};
           publish();
-          const result = await options.executeTool({workerId, grant, ...(isFork ? {fork: true} : {})}, call, async (child, outcome) => {
+          const result = await options.executeTool({workerId, grant, ...(isFork ? {fork: true} : {})}, call, async (child, outcome, elapsedMs) => {
             observe(child, outcome);
-            await journal(index, 'script-child', {parent: call.id, call: child, isError: outcome.isError, disposition: outcome.disposition});
+            await journal(index, 'script-child', {parent: call.id, call: child, elapsedMs, isError: outcome.isError, disposition: outcome.disposition});
           });
           const outcome = result.isError ? 'failed' as const : 'completed' as const;
           const {tool: _shown, ...rest} = states[index]!;
@@ -699,7 +701,8 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
           const priced = turn.usage ? options.priceUsage?.(turn.usage, resolved.model) : undefined;
           await journal(index, 'message', {message: turn.message, ...(priced ? {usage: priced} : {})});
         },
-        onResult: (call, result, output) => journal(index, 'tool', {call, isError: Boolean(result.isError), disposition: result.disposition, text: output}),
+        onResult: (call, result, output, timing) => journal(index, 'tool', {call, isError: Boolean(result.isError), disposition: result.disposition,
+          ...timing, programRuns: result.programRuns, text: output}),
       });
       stopTracking();
       const notes: string[] = end.imagesOmitted ? [imagesOmittedNote(modelName)] : [];

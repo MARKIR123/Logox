@@ -8,6 +8,7 @@
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Record rework after reopening an accepted plan node | `services.ts:ActorServices.execute()` | `src/store/system-history.ts:SystemHistory.recordAction()` after enqueue |
 | Trace dispatch, queueing or cancellation | `ensemble.ts:EnsembleRuntime.dispatch()` | `ensemble.ts:EnsembleRuntime.cancelActor()`, `TaskOrigin` |
 | Trace an actor-facing tool call | `services.ts:ActorServices.execute()` | `services.ts:serviceTools`, `services.ts:executeCancelActor` |
 | Change the brief check run before a larger Director dispatch | `services.ts:ActorServices.setBriefCheck()` | `../tools/orchestration/ActorTool/brief-check.ts:briefCheckNeeded()`, `../tools/AGENTS.md` (hard boundary), `tests/actor-brief-check.test.ts` |

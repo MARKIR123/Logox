@@ -8,6 +8,7 @@
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Correlate a permission decision with a tool or explicit denial note | `guard.ts:PersistedRecord`, `guard.ts:PermissionGuard.authorizeDetailed()` | `journal.ts:permissionJournal()` carries the optional call id. Tool outcomes come from settled steps. |
 | Understand why an action was allowed, asked or denied | `engine.ts:PermissionEngine.evaluate()` | the project rule file (`permissions.json` in the project data folder, see `src/config/project-data.ts:projectDataDir()`), `engine.ts:permissionRuleSchema` |
 | Change what counts as a dangerous shell command | `shell.ts:shellImpact()` | `shell.ts:shellWords()`, `shell.ts:shellCommands()` |
 | Protect or exclude a path | `paths.ts:pathDanger()` | `paths.ts:searchExclusions()`, `paths.ts:runtimePath()` |

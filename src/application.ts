@@ -225,7 +225,8 @@ export async function createSessionApplication(options: SessionApplicationOption
   const plans = createPlans({session, cwd, store, journal, actors, notice: text => notice('[Plan] ' + text, 'task_notice', DIRECTOR_ID),
     cancel: (activityId, reason) => {ensemble.cancel(activityId, 'director_cancel', reason);}});
   await plans.load();
-  const actorServices = new ActorServices({sessionId: session, catalog: actors, registry, resources, journal, config, deliveries, toolRegistry, plans,
+  const actorServices = new ActorServices({onRework: (owner, id) => systems.recordAction('rework', owner, id),
+    sessionId: session, catalog: actors, registry, resources, journal, config, deliveries, toolRegistry, plans,
     notice: text => notice(text, 'task_notice', DIRECTOR_ID),
     ...(options.outageDelaysMs ? {outageDelaysMs: options.outageDelaysMs} : {}),
     // The wait is process state: status line only, never a timeline row.
@@ -268,6 +269,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     modelPool,
   });
   const contexts = new ContextManager({journal, pricing: config, cwd,
+    compacted: identity => systems.recordAction('compaction', identity.ownerId),
     // Plan segments for the routine fold and the cliff compaction: the newest plan's root, the open plan's root and the digest line of an ended plan.
     segments: () => ({planRoot: plans.peek()?.root, openRoot: plans.openPlanRoot(),
       digest: root => { const plan = plans.plans().find(item => item.root === root && (item.status === 'closed' || item.status === 'abandoned')); return plan && formatPlanDigest(plan); }}),
@@ -360,6 +362,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   anamnesis.lifecycle.harvest.onChange = sessionStatus.bumpStatus;
   const dumpRequests = process.env.LOGOX_DUMP_REQUESTS === '1';
   const ensemble = new DynamicEnsemble(session, store, journal, observeTasks(extensions.hooks, createAgent({
+    onOffload: (owner, id) => systems.recordAction('offload', owner, id),
     cwd, store, tools, context: contexts, taskModels, requestBase, provider: () => options.provider ?? registry.provider(), keepAlive, automaContextPolicy,
     ...(config.kernel.request_fingerprints ? {requestFingerprintFile: (context: {sessionId: string; ownerId: string}) => join(stateDir, 'sessions', context.sessionId, 'requests', context.ownerId + '.fingerprints.jsonl')} : {}),
     ...(dumpRequests ? {requestDumpDir: (context: {sessionId: string; ownerId: string}) => join(stateDir, 'sessions', context.sessionId, 'requests', context.ownerId)} : {}),
@@ -461,6 +464,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     changed: () => {if (pages.pageIsOpen()) pages.refreshCurrentPage();},
     retries: () => config.kernel.max_retries,
     persist: permissionJournal(join(stateDir, 'sessions')),
+    onFeedback: context => systems.recordAction('feedback', context.ownerId, context.activityId),
   });
   const stopPermissionPolicy = permissions.subscribe(change => {
     // A grant of one session never re-evaluates another session's waits; project/user rules and the mode affect every session.
@@ -501,7 +505,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     }
   });
   const input = createInput({session, state, store, ensemble, openPlanRoot: () => plans.openPlanRoot(), systems, notice, beforeTask: options.beforeTask});
-  const submitCommand = createSubmit({session, cwd, homeDir, state, env: options.env ?? process.env, resourceOptions: options.resourceOptions, store, journal,
+  const submitCommand = createSubmit({onUndo: owner => systems.recordAction('undo', owner), session, cwd, homeDir, state, env: options.env ?? process.env, resourceOptions: options.resourceOptions, store, journal,
     surfaces, authentication, ensemble, permissions, tools, toolRegistry, actors, actorServices, plans, resources, contexts, registry, modelPool, owners,
     memory: {prompt: anamnesis.lifecycle.memoryPrompt, refresh: anamnesis.lifecycle.refreshMemory}, anamnesis: anamnesis.api, ...(options.editFile ? {editFile: options.editFile} : {}), shellJobs, profileReady, signal: commands.signal, notice, receipt, queryResult, input, modelSelection, providers, pages, buildContext,
     sessionCommand: options.sessionCommand, requireIdle, foregroundSubmitted: () => anamnesis.lifecycle.foregroundSubmitted()});

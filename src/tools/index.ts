@@ -608,10 +608,12 @@ export class Tools {
         ...(context.stopReason ? {stopCause: context.stopReason} : {}),
         ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
         readOnly: call => isReadOnlyTool(call.name),
-        executeTool: ({workerId, grant, fork: forked}, call, observe) => this.execute(call, {...principal, signal,
+        onOffload: () => context.onOffload?.(),
+        executeTool: ({workerId, grant, fork: forked}, call, observe) => this.execute(call, {...principal, signal, callId: call.id,
           scriptTool: async (child, nested) => {
+            const start = performance.now();
             const result = await this.executeScriptChild(child, nested);
-            await observe?.(child, result);
+            await observe?.(child, result, performance.now() - start);
             return result;
           },
           via: {label: forked ? `${name}'s fork` : `${name}'s ${profile.name}`, workerId, grant, ...(forked ? {fork: true} : {})}}),
@@ -741,6 +743,7 @@ export class Tools {
   }
 
   async execute(call: ToolCall, context: ActorContext): Promise<ToolResult> {
+    if (context.callId !== call.id) context = {...context, callId: call.id};
     let normalizedInput: unknown;
     try {
       context.signal.throwIfAborted();

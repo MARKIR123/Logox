@@ -15,10 +15,13 @@ export class SystemHistory {
     if (!events.length) return;
     this.store.batch(() => {for (const event of events) this.store.system(event, true);});
   }
+  recordAction(action: NonNullable<SystemEvent['action']>, ownerId: string, activityId?: string): void {
+    this.emit(action, 'task_notice', ownerId, activityId, true, {presentation: 'silent', action});
+  }
   emit(text: string, kind: SystemEvent['kind'] = 'command_result', ownerId = DIRECTOR_ID, activityId?: string, persist = true,
-    options?: {presentation?: SystemPresentation; title?: string; diagnostic?: string; networkNotice?: NonNullable<SystemEvent['networkNotice']>}): void {
+    options?: {action?: NonNullable<SystemEvent['action']>; presentation?: SystemPresentation; title?: string; diagnostic?: string; networkNotice?: NonNullable<SystemEvent['networkNotice']>}): void {
     const event: SystemEvent = {version: 1, id: randomUUID(), sessionId: this.sessionId, ownerId, kind, text,
-      time: Date.now(), ...(activityId ? {activityId} : {}),
+      time: Date.now(), ...(options?.action ? {action: options.action} : {}), ...(activityId ? {activityId} : {}),
       ...(options?.presentation !== undefined ? {presentation: options.presentation} : {}),
       ...(options?.title !== undefined ? {title: options.title} : {}),
       ...(options?.diagnostic ? {diagnostic: options.diagnostic} : {}),

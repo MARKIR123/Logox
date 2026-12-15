@@ -8,6 +8,7 @@
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Read workbench telemetry or refresh derived session shards | `workbench-contracts.ts:TelemetrySummaryV1`, `telemetry.ts:aggregateTelemetry()` | `src/store/telemetry-cache.ts:readTelemetrySummary()` (snapshot), `src/store/telemetry-cache.ts:refreshTelemetrySummary()` (completion barrier), `tests/telemetry-cache.test.ts` |
 | Follow one model round trip, stop conditions or the synopsis follow-up | `src/kernel/agent.ts:createAgent()` | `src/kernel/turn-outcome.ts:classifyTurn()` (what a reply is), `src/kernel/reply.ts:settleReply()` (what happens next), `src/kernel/round-state.ts:RoundState` (the loop flags and their transitions), `src/kernel/execution-recovery.ts:ExecutionRecoveryError`, `src/context/synopsis.ts` |
 | Change request assembly (context updates, request-only notes, projection, cache fields) | `src/kernel/request.ts:prepareRequest()` | `src/kernel/request.ts:contextAppender()` |
 | Change the provider call (retries, backoff, streaming display, drafting, partial replies, model fallback) | `src/kernel/model-turn.ts:requestTurn()` | `src/kernel/round-state.ts:RoundState` |

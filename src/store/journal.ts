@@ -18,7 +18,7 @@ import {runtimeRoundSummary, synopsisRoundMemory, type RoundMemory} from '../con
 import {parseSynopsis} from '../context/synopsis.js';
 import {atomicWrite} from '../tools/snapshots.js';
 
-const entrySchema = z.strictObject({
+export const entrySchema = z.strictObject({
   version: z.literal(1), sessionId: z.string(), ownerId: z.string(),
   role: z.enum(['user', 'assistant', 'tool', 'context']), text: z.string(),
   time: z.number().optional(), message: modelMessageSchema.optional(), activityId: z.string().optional(), source: z.string().optional(),
@@ -38,7 +38,7 @@ const heldInputSchema = z.strictObject({id: z.string().min(1), sessionId: z.stri
 export type HeldInput = z.infer<typeof heldInputSchema>;
 const branchSchema = z.strictObject({version: z.literal(1), id: z.string().regex(/^(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$/), sessionId: z.string(),
   hidden: z.record(z.string(), z.array(z.number().int().nonnegative())), excludedTasks: z.array(z.string()).default([])});
-const taskSchema = z.strictObject({activityId: z.string(), ownerId: z.string(), prompt: z.string(), source: z.string(),
+export const taskSchema = z.strictObject({activityId: z.string(), ownerId: z.string(), prompt: z.string(), source: z.string(),
   status: z.enum(['queued', 'running', 'waiting_input', 'paused', 'completed', 'failed', 'cancelled']), time: z.number(),
   stoppedAt: z.number().optional(),
   ...taskOriginSchema.shape,

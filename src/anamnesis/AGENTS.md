@@ -8,6 +8,7 @@
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Preserve decision provenance and visibility independently of the author | `memory.ts:memoryRecordSchema` | `memory.ts:serializeMemoryFile()`, `memory.ts:parseMemoryFile()`, `tests/telemetry.test.ts` |
 | Change when anything starts automatically (the cache cliff, each actor's timer, the one-hour fallback) | `../kernel/harvest-timing.ts:HarvestTiming` | `../app/anamnesis.ts:createAnamnesis()` (`startHarvest`), `../context/cache-clock.ts:CacheClock` |
 | Change what the model reads | `transcript.ts:buildTranscript()` | `runner.ts:recapMessage()`, `runner.ts:dreamMessage()` |
 | Change a prompt | `prompts.ts:RECAP_SYSTEM_PROMPT` | `prompts.ts:DREAM_SYSTEM_PROMPT` |

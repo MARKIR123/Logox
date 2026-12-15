@@ -55,6 +55,7 @@ import type {InputDelivery} from './input.js';
 import type {Notice, Receipt, SessionState} from './state.js';
 
 export interface SubmitDeps {
+  onUndo?(ownerId: string): void;
   session: string; cwd: string; homeDir: string; state: SessionState; env: NodeJS.ProcessEnv; resourceOptions: ResourceOptions | undefined;
   store: RuntimeStore; journal: Journal; surfaces: CommandSurfaces; authentication: LoginFlow; ensemble: DynamicEnsemble;
   permissions: PermissionEngine; tools: Tools; toolRegistry: ToolRegistry; actors: ActorCatalog; actorServices: ActorServices;
@@ -343,6 +344,7 @@ export function createSubmit(deps: SubmitDeps) {
         for (const owner of owners) for (const entry of await journal.load(session, owner)) if (entry.activityId) activities.add(entry.activityId);
         const paths = await tools.snapshots.undo([...activities], session);
         if (!paths.length) {receipt('No file changes to undo', 'status', undefined, source); return undefined;}
+        deps.onUndo?.(source);
         return 'Undone:\n' + paths.join('\n');
       }); return;
     }

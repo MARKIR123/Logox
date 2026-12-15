@@ -38,6 +38,7 @@ export interface ContextOptions {
   compacting?(identity: Identity, active: boolean): void;
   /** Called once after a fold or compaction was saved for this owner: what the model was told earlier may be gone from its view. */
   folded?(identity: Identity): void;
+  compacted?(identity: Identity): void;
   /** Called right after `folded` when the fold re-attached files (`file-restore.ts`): the bytes the model was shown, so the Edit guard can treat them as read. */
   restored?(identity: Identity, files: readonly RestoredRead[]): void;
   /** Configured or provider lifetime, including published estimates. */
@@ -535,6 +536,7 @@ export class ContextManager {
               state = next; original = next; meter.invalidate();
               this.options.folded?.(identity);
               if (reads.length) this.options.restored?.(identity, reads);
+              this.options.compacted?.(identity);
               this.options.report?.(identity, `[Context] Applied the cliff compaction (~${before} to ~${after} tokens). Raw ledger retained.`);
               before = after;
               await settle('applied', 'applied', {previous, appliedAt: now, after});
@@ -691,6 +693,7 @@ export class ContextManager {
           this.options.folded?.(identity);
           if (reads.length) this.options.restored?.(identity, reads);
           const trigger = force ? 'history cleanup' : 'automatic';
+          this.options.compacted?.(identity);
           this.options.report?.(identity, `[Context] Compacted ~${before} to ~${estimateRequest(request)} tokens (${trigger}; high watermark ${marks.high}; window ${model.window}). Raw ledger retained.`);
         } else if (force) this.options.report?.(identity, '[Context] No reducible closed history; retaining the current view.');
       } catch (error) {

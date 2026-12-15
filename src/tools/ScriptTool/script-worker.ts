@@ -77,7 +77,7 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
   const programs = new Map();
   const compile = body => new AsyncFunction('tools', 'log', 'image', 'ToolError', 'use', 'input', body);
   const join = Function.call.bind(Array.prototype.join);
-  const outcomes = Object.create(null);
+  const outcomes = Object.create(null), durations = Object.create(null), now = Date.now;
   const load = async name => {
     const file = '.logox/programs/' + name + '.js';
     const {id, result: {data}, revision} = await invoke('Read', {file_path: file}, 1);
@@ -98,12 +98,13 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
   let running = 0, failed = false;
   const use = async (name, input = {}, expected) => {
     running++;
-    let id;
+    let id, started;
     try {
       const loaded = await resolve(name);
       if (expected !== undefined && expected !== loaded.revision)
         throw new Error('Program revision changed: ' + name + '. Expected ' + (typeof expected === 'string' && /^[a-f0-9]{64}$/.test(expected) ? expected : 'a SHA-256 digest') + ', got ' + loaded.revision + '. Review before running.');
       id = loaded.id;
+      started = now();
       loaded.program ??= compile(loaded.body);
       const run = loaded.program;
       const value = await run(tools, log, image, ToolError, use, input);
@@ -114,7 +115,10 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
       failed = true;
       if (id !== undefined && outcomes[id] !== 'blocked') outcomes[id] = error instanceof ToolError && error.disposition === 'denied' ? 'blocked' : 'threw';
       throw error;
-    } finally {running--;}
+    } finally {
+      if (started !== undefined) durations[id] = (durations[id] || 0) + Math.max(0, now() - started);
+      running--;
+    }
   };
   // Never hand out a partial dependency set, even if the caller caught a failing outer use().
   use.pins = () => {
@@ -127,8 +131,8 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
   use.revision = async name => (await resolve(name)).revision;
   const run = compile(source);
   run(tools, log, image, ToolError, use, {})
-    .then(value => finish(stringify({logs, images, outcomes, returned: value})))
-    .catch(error => finish(stringify({logs, images, outcomes, error: String(error)})));
+    .then(value => finish(stringify({logs, images, outcomes, durations, returned: value})))
+    .catch(error => finish(stringify({logs, images, outcomes, durations, error: String(error)})));
 })`));
 const source = vm.newString(code), tools = vm.newString(JSON.stringify(names));
 function pump(): void {

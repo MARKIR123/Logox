@@ -4,9 +4,13 @@ import {networkNoticeSchema} from './retry-notice.js';
 export const systemPresentationSchema = z.enum(['timeline', 'status', 'panel', 'silent', 'welcome']);
 export type SystemPresentation = z.infer<typeof systemPresentationSchema>;
 
+export const telemetryActionSchema = z.enum(['compaction', 'offload', 'undo', 'feedback', 'rework']);
+export type TelemetryAction = z.infer<typeof telemetryActionSchema>;
+
 export const systemEventSchema = z.strictObject({version: z.literal(1), id: z.string().uuid(),
   sessionId: z.string().min(1), ownerId: z.string().min(1), time: z.number().finite(),
   kind: z.enum(['command_result', 'command_error', 'model_error', 'environment_change', 'task_notice']),
+  action: telemetryActionSchema.optional(),
   text: z.string(), activityId: z.string().optional(),
   presentation: systemPresentationSchema.optional(), title: z.string().optional(),
   networkNotice: networkNoticeSchema.optional(),

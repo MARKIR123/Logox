@@ -17,6 +17,31 @@ const entry = z.strictObject({
 export type ProgramUsage = z.infer<typeof entry>;
 export type ProgramRun = Pick<ProgramUsage, 'name' | 'revision'> & {outcome: 'returned' | 'threw' | 'blocked'};
 
+export const programRunSchema = z.strictObject({
+  name: entry.shape.name, revision: digest, actorId: entry.shape.owner, worker: z.boolean(),
+  outcome: z.enum(['returned', 'threw', 'blocked']), durationMs: z.number().nonnegative(),
+});
+export type SettledProgramRun = z.infer<typeof programRunSchema>;
+
+export const verificationSchema = z.strictObject({
+  name: entry.shape.name, revision: digest, checkDigest: digest, passed: z.boolean(),
+  evidenceRef: z.string().min(1).max(512), verifiedAt: z.string().datetime({offset: true}), by: entry.shape.owner,
+});
+export type ProgramVerificationFact = z.infer<typeof verificationSchema>;
+
+/** A successful invocation alone never certifies a program. Only the checker writes these facts. */
+export class ProgramVerifications {
+  private readonly file;
+  constructor(dataDir: string) {
+    this.file = new StateFile(resolve(dataDir, 'state', 'program-verifications.json'), z.array(verificationSchema));
+  }
+  async list(): Promise<ProgramVerificationFact[]> {return await this.file.read() ?? [];}
+  async record(fact: ProgramVerificationFact): Promise<void> {
+    const checked = verificationSchema.parse(fact);
+    await this.file.update(current => [...current ?? [], checked]);
+  }
+}
+
 type Change = (items: ProgramUsage[]) => void;
 interface Pending {apply: Change; saved(): void; fail(reason: unknown): void}
 const queues = new Map<string, Pending[]>();

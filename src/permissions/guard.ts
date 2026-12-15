@@ -42,7 +42,7 @@ export interface PermissionRecord {
   readonly decision: 'allow' | 'deny' | 'paused'; readonly source: 'rule' | 'model' | 'user' | 'failure'; readonly reason: string;
 }
 /** One line of the session's `permissions.jsonl`. */
-export interface PersistedRecord extends PermissionRecord {readonly time: number; readonly target: string}
+export interface PersistedRecord extends PermissionRecord {readonly callId?: string; readonly time: number; readonly target: string}
 export interface GuardOptions {
   reviewer?(): {provider: Provider; model: string};
   /** `<provider>/<model>` of a bound approval model, or `session model`; shown on the `/permissions` page. */
@@ -54,6 +54,7 @@ export interface GuardOptions {
   retries?(): number;
   /** Receives every record worth diagnosing later (not plain rule allows); the application appends it to the session's `permissions.jsonl`. */
   persist?(sessionId: string, entry: PersistedRecord): void;
+  onFeedback?(context: ActorContext): void;
 }
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function canonical(value: unknown): unknown {
@@ -96,7 +97,7 @@ export class PermissionGuard {
     const action = (context.via ? context.via.label + ' · ' : '') + target.tool + (target.command ? ' · ' + target.command.trim().split(/\s+/)[0] + ' · #' + digest(target.command).slice(0, 8)
       : target.paths.length ? ' · ' + target.paths[0]!.slice(0, 180) : '');
     this.records.push({owner: context.ownerId, tool: target.tool, action, decision, source, reason});
-    if (!(source === 'rule' && decision === 'allow')) this.options.persist?.(context.sessionId, {time: Date.now(), owner: context.ownerId, tool: target.tool, action,
+    if (!(source === 'rule' && decision === 'allow')) this.options.persist?.(context.sessionId, {...(context.callId ? {callId: context.callId} : {}), time: Date.now(), owner: context.ownerId, tool: target.tool, action,
       target: (target.command ?? target.paths[0] ?? '').replace(/s+/g, ' ').trim().slice(0, 300), decision, source, reason: reason.slice(0, 600)});
     if (this.records.length > 100) this.records.shift();
     this.options.changed?.();
@@ -225,7 +226,9 @@ export class PermissionGuard {
       if (answer.decision === 'deny') {
         const note = answer.note?.replace(/\s+/g, ' ').trim() || undefined;
         this.denied.set(key, note); if (this.denied.size > 1000) this.denied.delete(this.denied.keys().next().value!);
-        this.record(context, target, 'deny', 'user', 'User denied: ' + reason + (note ? ' · "' + note + '"' : '')); return deny('The approval request was denied.', note);
+        this.record(context, target, 'deny', 'user', 'User denied: ' + reason + (note ? ' · "' + note + '"' : ''));
+        if (note) this.options.onFeedback?.(context);
+        return deny('The approval request was denied.', note);
       }
       if (evaluation.decision === 'review') this.settle(context).consecutive = 0;
       this.record(context, target, 'allow', 'user', (granted ? 'Allowed' : 'Allowed once') + ': ' + reason + granted); return {allowed: true};

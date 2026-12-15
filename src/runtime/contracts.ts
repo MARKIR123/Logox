@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {programRunSchema} from '../store/program-usage.js';
 import {effortSchema} from '../config/model-preferences.js';
 import {toolCallSchema, type ToolCall} from './messages.js';
 import {inputKindSchema, type InputKind, type RuntimeNotice} from './provenance.js';
@@ -215,6 +216,7 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   swarm: automaSwarmSchema.optional(),
   /** Ledger/UI only. The provider receives the outer Script tool result. */
   script: z.array(scriptCallSchema).optional(),
+  programRuns: z.array(programRunSchema).optional(),
   /** Observation saved with the crossing tool result, outside model history. */
   automaContextSignal: automaContextSignalSchema.optional(),
   /** Live only: the tool call this request is still streaming arguments for. Never kept on a finished step. */

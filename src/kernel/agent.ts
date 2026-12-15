@@ -55,6 +55,7 @@ export interface AgentRequestBase {
   cacheRetention?: 'short' | 'long';
 }
 export interface AgentOptions {
+  onOffload?(ownerId: string, activityId: string): void;
   cwd: string;
   store: RuntimeStore;
   tools: Tools;

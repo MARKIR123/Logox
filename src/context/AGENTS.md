@@ -8,6 +8,7 @@
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Attribute telemetry tokens, prices and request time | `usage.ts:UsageLedger`, `usage.ts:usageFileName()` | `src/runtime/telemetry.ts:usageShard()` uses only metered records. `manager.ts:ContextManager.prepare()` signals applied compactions separately from routine folds. |
 | Trace one request's compaction decision | `manager.ts:ContextManager.prepare()` | `manager.ts:splitRounds()`, `budget.ts:watermarks()` |
 | Trace when closed rounds fold at a round start, and which stay pinned | `manager.ts:ContextManager.roundStart()` | `manager.ts:ContextManager.pinnedStarts()`, `../actors/ensemble.ts:EnsembleRuntime.run()` (`roundStart` hook), `cache-clock.ts:CacheClock`, `../providers/cache.ts:cacheLifetime()` |
 | Trace which rounds a routine fold leaves alone because they belong to the open plan, and the plan digest line | `manager.ts:ContextManager.prepare()` (routine block) | `manager.ts:PlanSegments`, `manager.ts:ContextManager.segmentRoots()`, `manager.ts:ContextManager.planDigests()`, `round-memory.ts:formatPlanDigest()`, `contracts.ts:contextStateSchema` (`plans`), `src/application.ts` (`segments` option), `tests/round-folding.test.ts` |

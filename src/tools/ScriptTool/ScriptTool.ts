@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {Worker} from 'node:worker_threads';
 import {z} from 'zod';
 import type {ActorContext} from '../../actors/ensemble.js';
-import {maxProgramPins, programDigest, programName, type ProgramHistory, type ProgramRun} from '../../store/program-usage.js';
+import {maxProgramPins, programDigest, programName, programRunSchema, type SettledProgramRun, type ProgramHistory, type ProgramRun} from '../../store/program-usage.js';
 import {Semaphore} from '../../kernel/semaphore.js';
 import {outputForCall, persistedIndex, persistToolOutput, settleToolResults} from '../../kernel/scratchpad.js';
 import type {ScriptCall} from '../../runtime/contracts.js';
@@ -21,7 +21,7 @@ export const scriptSchema = z.strictObject({
 });
 
 interface Request {id: number; wave: number; received: number; name: string; args: string; program: boolean}
-const outputSchema = z.object({outcomes: z.record(z.string(), z.enum(['returned', 'blocked', 'threw'])), error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
+const outputSchema = z.object({durations: z.record(z.string(), z.number().nonnegative()), outcomes: z.record(z.string(), z.enum(['returned', 'blocked', 'threw'])), error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
   images: z.array(z.tuple([z.number().int(), z.number().int()]))});
 type Output = z.infer<typeof outputSchema>;
 
@@ -120,7 +120,7 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
       const resume = wait('Awaiting permission');
       try {return await op();} finally {resume();}
     }
-    const nested: ActorContext = {...context, signal, inScript: true, scriptProgram: request.program, wait,
+    const nested: ActorContext = {...context, callId: call.id, signal, inScript: true, scriptProgram: request.program, wait,
       startTool() {if (rows[index]!.state !== 'running') start();},
       autoReviewed: auto => update({auto}),
       permission: input => approval(() => context.permission({...input, scriptCallId: call.id}, signal)),
@@ -160,6 +160,7 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
       applied.push('#' + id + ' ' + name + ' ' + String(args?.file_path ?? args?.path ?? args?.command ?? args?.tool ?? '').slice(0, 160));
     }
     const [saved] = await settleToolResults([outputForCall(call, result)], cwd, context.sessionId, context.ownerId);
+    if (saved!.file) context.onOffload?.();
     const images = saved!.images;
     if (images) pictures.set(id, images);
     const disposition = failureDisposition(result);
@@ -203,14 +204,17 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     clearTimeout(timer!);
     context.signal.removeEventListener('abort', cancel);
   }
-  if (history && output && loaded.size && !context.signal.aborted) {
-    const runs: ProgramRun[] = [];
+  const programRuns: SettledProgramRun[] = [];
+  if (output && loaded.size && !context.signal.aborted) {
+    // One outcome per loaded revision, including repeated use() calls.
     for (const [id, program] of loaded) {
       const outcome = output.outcomes[id];
-      if (outcome) runs.push({...program, outcome});
+      if (!outcome) continue;
+      const fact = programRunSchema.safeParse({...program, outcome, actorId: context.ownerId, worker: !!context.via, durationMs: output.durations[id]});
+      if (fact.success) programRuns.push(fact.data);
     }
     // Measurements cannot turn an applied operation into a retry.
-    await history.record(context.ownerId, context.sessionId, !!context.via, runs).catch(() => {});
+    await history?.record(context.ownerId, context.sessionId, !!context.via, programRuns).catch(() => {});
   }
   const images: ImageBlock[] = [], selected = new Set<ImageBlock>();
   for (const [id, index] of output?.images ?? []) {
@@ -223,9 +227,9 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
   // Even a void function has a result row: empty ledger texts are omitted during replay.
   let text = lines.join('\n') || 'returned · undefined';
   if (text.length > 16_384) {
-    try {text = persistedIndex(text, await persistToolOutput(text, cwd, context.sessionId, context.ownerId), {tool: 'Script'});}
+    try {text = persistedIndex(text, await persistToolOutput(text, cwd, context.sessionId, context.ownerId), {tool: 'Script'}); context.onOffload?.();}
     catch {text = text.slice(0, 16_000) + '\nOutput truncated: could not save the full result.';}
   }
-  return {text, isError: failure !== undefined, ...(timedOut ? {disposition: 'timeout'} : {}),
+  return {text, isError: failure !== undefined, ...(programRuns.length ? {programRuns} : {}), ...(timedOut ? {disposition: 'timeout'} : {}),
     ...(workspaceWrite ? {workspaceWrite: true} : {}), ...(changed.size ? {changedFiles: [...changed]} : {}), ...(images.length ? {images} : {})};
 }

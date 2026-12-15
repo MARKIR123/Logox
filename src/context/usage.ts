@@ -8,21 +8,25 @@ import {costOf, modelKey, priceFor} from './cost.js';
 import type {TabRow} from '../runtime/command-surface.js';
 import {row, rowText} from '../commands/tab-rows.js';
 
-const ledgerSchema = z.array(usageRecordSchema);
+export const ledgerSchema = z.array(usageRecordSchema);
+export function usageFileName(sessionId: string, ownerId: string): string {
+  return createHash('sha256').update(JSON.stringify([sessionId, ownerId])).digest('hex') + '.json';
+}
 export class UsageLedger {
   private pending: Promise<void> = Promise.resolve();
   constructor(private readonly root: string, private readonly report: (message: string) => void) {}
   private file(sessionId: string, ownerId: string) {
-    return new StateFile(join(this.root, createHash('sha256').update(JSON.stringify([sessionId, ownerId])).digest('hex') + '.json'), ledgerSchema);
+    return new StateFile(join(this.root, usageFileName(sessionId, ownerId)), ledgerSchema);
   }
   async read(sessionId: string, ownerId: string): Promise<UsageRecord[]> {
     try {return await this.file(sessionId, ownerId).read() ?? [];}
     catch {this.report('Usage records unreadable; original file preserved; this process starts recording from zero.'); return [];}
   }
   record(sessionId: string, ownerId: string, record: UsageRecord): void {
+    const timed = {...record, time: record.time ?? Date.now()};
     this.pending = this.pending.then(() => this.file(sessionId, ownerId).update(current => {
       const records = current ?? [];
-      return records.some(item => item.id === record.id) ? records : [...records, record];
+      return records.some(item => item.id === record.id) ? records : [...records, timed];
     })).catch(() => {this.report('Usage save failed; this process\'s statistics remain viewable and the original file is preserved.');});
   }
   async flush(): Promise<void> {await this.pending;}

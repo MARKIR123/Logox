@@ -6,6 +6,7 @@ import type {ScriptData} from './ScriptTool/contracts.js';
 export const pathArg = z.string().trim().min(1);
 
 export interface ToolResult {
+  programRuns?: import('../store/program-usage.js').SettledProgramRun[];
   text: string;
   isError: boolean;
   /** Structured child result for the JS guest only. Never part of a model message or ledger step. */

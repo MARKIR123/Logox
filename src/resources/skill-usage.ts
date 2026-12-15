@@ -9,15 +9,17 @@ const entrySchema = z.strictObject({count: z.number().int().nonnegative(), lastU
 /** The curator's record of a skill: when it was archived (absent while it is live) and how many times it was restored. */
 const archiveSchema = z.strictObject({archivedAt: z.number().nonnegative().optional(), restores: z.number().int().nonnegative()});
 /** `seen` is the day a skill's idle clock started (first seen, or last restored); `archive` is the curator's record; `sessions` records distinct session IDs that loaded or patched a skill. Older files without them read as empty. */
-const usageSchema = z.strictObject({version: z.literal(1), activeDays: z.array(z.string()).default([]), skills: z.record(z.string(), entrySchema).default({}),
+const activation = z.strictObject({sessionId: z.string(), activityId: z.string(), actorId: z.string().min(1).optional(),
+  name: z.string().min(1), time: z.number().nonnegative()});
+export const usageSchema = z.strictObject({activations: z.record(z.string(), activation).default({}), version: z.literal(1), activeDays: z.array(z.string()).default([]), skills: z.record(z.string(), entrySchema).default({}),
   seen: z.record(z.string(), z.string()).default({}), archive: z.record(z.string(), archiveSchema).default({}),
   sessions: z.record(z.string(), z.array(z.string())).default({})});
 export type SkillArchiveRecord = z.infer<typeof archiveSchema>;
 export type SkillUsageEntry = z.infer<typeof entrySchema>;
 export type SkillUsageFile = z.infer<typeof usageSchema>;
 export type SkillScope = 'user' | 'project';
-/** The activity doing a read: a skill counts once per `[sessionId, activityId, skill]`. */
-export interface SkillReadContext {readonly sessionId: string; readonly activityId: string}
+/** The activity doing a read: a skill counts once per `[sessionId, activityId, actorId, skill]`. */
+export interface SkillReadContext {readonly sessionId: string; readonly activityId: string; readonly actorId?: string}
 export interface SkillUsageOptions {
   readonly home: string;
   readonly cwd: string;
@@ -30,7 +32,7 @@ export interface SkillUsageOptions {
 }
 const keepDays = 400;
 const keepSessions = 20;
-const emptyUsage = (): SkillUsageFile => ({version: 1, activeDays: [], skills: {}, seen: {}, archive: {}, sessions: {}});
+const emptyUsage = (): SkillUsageFile => ({version: 1, activations: {}, activeDays: [], skills: {}, seen: {}, archive: {}, sessions: {}});
 const inside = (root: string, path: string) => {const rel = relative(root, path); return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);};
 const withDay = (days: readonly string[], day: string) => [...new Set([...days, day])].sort().slice(-keepDays);
 const withSession = (sessions: readonly string[] | undefined, sessionId: string) => sessionId ? [...new Set([...(sessions ?? []), sessionId])].slice(-keepSessions) : [...(sessions ?? [])];
@@ -114,12 +116,15 @@ export class SkillUsage {
     const dirs = await this.scopes();
     const skill = await this.resolveSkill(path, dirs);
     if (!skill) return;
-    const id = [context.sessionId, context.activityId, skill.scope, skill.name].join('\0');
+    const id = JSON.stringify([context.sessionId, context.activityId, context.actorId, skill.scope, skill.name]);
     if (this.counted.has(id)) return;
     this.counted.add(id);
     const time = this.now(), day = dayOf(time);
     this.enqueue(skill.scope === 'user' ? this.userFile : this.projectFile, current => {
+      if (Object.hasOwn(current.activations, id)) return current;
       const before = current.skills[skill.name];
+      current.activations[id] = {sessionId: context.sessionId, activityId: context.activityId, name: skill.name, time,
+        ...(context.actorId ? {actorId: context.actorId} : {})};
       return {...current, ...(skill.scope === 'user' ? {activeDays: withDay(current.activeDays, day)} : {}),
         skills: {...current.skills, [skill.name]: {count: (before?.count ?? 0) + 1, lastUsedAt: time, lastUsedDay: day}},
         sessions: {...current.sessions, [skill.name]: withSession(current.sessions[skill.name], context.sessionId)}};

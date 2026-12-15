@@ -22,11 +22,15 @@ export const memoryRecordSchema = z.strictObject({
   filePath: z.string().optional(),
   learnedAt: z.string().optional(),
   learnedBy: z.string().optional(),
+  reason: oneLine(500).optional(),
+  provenance: oneLine(500).optional(),
+  recordedAt: z.string().datetime({offset: true}).optional(),
+  visibleScope: oneLine(200).optional(),
 });
 
 export type MemoryRecord = z.infer<typeof memoryRecordSchema>;
 /** What a caller supplies to `save`: the scope is a separate argument and the path is the store's business. */
-export type MemoryDraft = Pick<MemoryRecord, 'name' | 'description' | 'type' | 'content'> & Partial<Pick<MemoryRecord, 'learnedAt' | 'learnedBy'>>;
+export type MemoryDraft = Pick<MemoryRecord, 'name' | 'description' | 'type' | 'content'> & Partial<Pick<MemoryRecord, 'learnedAt' | 'learnedBy' | 'reason' | 'provenance' | 'recordedAt' | 'visibleScope'>>;
 /** Result of a user-initiated promote or demote between project and user memory. */
 export interface MemoryMoved {
   readonly kind: 'promoted' | 'demoted';
@@ -43,6 +47,8 @@ const frontmatterSchema = z.object({
   type: memoryTypeSchema.optional(),
   learned_at: z.string().optional(),
   learned_by: z.string().optional(),
+  reason: memoryRecordSchema.shape.reason, provenance: memoryRecordSchema.shape.provenance,
+  recorded_at: memoryRecordSchema.shape.recordedAt, visible_scope: memoryRecordSchema.shape.visibleScope,
 });
 
 export function serializeMemoryFile(record: MemoryDraft): string {
@@ -50,6 +56,10 @@ export function serializeMemoryFile(record: MemoryDraft): string {
     name: record.name,
     description: record.description,
     metadata: {type: record.type},
+    ...(record.reason ? {reason: record.reason} : {}),
+    ...(record.provenance ? {provenance: record.provenance} : {}),
+    ...(record.recordedAt ? {recorded_at: record.recordedAt} : {}),
+    ...(record.visibleScope ? {visible_scope: record.visibleScope} : {}),
     ...(record.learnedAt ? {learned_at: record.learnedAt} : {}),
     ...(record.learnedBy ? {learned_by: record.learnedBy} : {}),
   };
@@ -69,6 +79,10 @@ export function parseMemoryFile(raw: string): Omit<MemoryDraft, 'name'> | undefi
       type: parsed.metadata?.type ?? parsed.type ?? 'project',
       content: match[2]?.trim() ?? '',
       ...(parsed.learned_at ? {learnedAt: parsed.learned_at} : {}),
+      ...(parsed.reason ? {reason: parsed.reason} : {}),
+      ...(parsed.provenance ? {provenance: parsed.provenance} : {}),
+      ...(parsed.recorded_at ? {recordedAt: parsed.recorded_at} : {}),
+      ...(parsed.visible_scope ? {visibleScope: parsed.visible_scope} : {}),
       ...(parsed.learned_by ? {learnedBy: parsed.learned_by} : {}),
     };
   } catch {
@@ -125,6 +139,7 @@ export class MemoryStore {
   async save(record: MemoryDraft, scope: MemoryScope = 'project'): Promise<string> {
     const valid = memoryRecordSchema.parse({
       name: record.name, description: record.description, type: record.type, content: record.content, scope,
+      reason: record.reason, provenance: record.provenance, recordedAt: record.recordedAt, visibleScope: record.visibleScope,
       ...(record.learnedAt ? {learnedAt: record.learnedAt} : {}),
       ...(record.learnedBy ? {learnedBy: record.learnedBy} : {}),
     });

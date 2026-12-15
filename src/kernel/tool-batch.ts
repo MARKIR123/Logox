@@ -223,7 +223,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
       const waiting = async <T>(reason: string, operation: () => Promise<T>): Promise<T> => {
         const resume = steps.wait(id, reason); try {return await operation();} finally {resume();}
       };
-      const toolContext = {...context, parentTurn, startTool: () => steps.start(id), wait: (reason: string) => steps.wait(id, reason),
+      const toolContext = {...context, parentTurn, callId: call.id, onOffload: () => options.onOffload?.(context.ownerId, context.activityId), startTool: () => steps.start(id), wait: (reason: string) => steps.wait(id, reason),
         reportSwarm: (swarm: NonNullable<Step['swarm']>) => steps.swarm(id, swarm),
         autoReviewed: (verdict: NonNullable<Step['auto']>) => steps.autoReview(id, verdict),
         reportBriefCheck: (status: Step['briefCheck']) => steps.briefCheck(id, status),
@@ -296,7 +296,9 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           options.cwd, run.context.sessionId, run.context.ownerId, budget.allowance(group.length, calls.length - offset - group.length));
         for (let index = 0; index < group.length; index++) {
           const call = group[index]!, result = finals[index]!, output = settledOutputs[index]!;
+          if (output.file) options.onOffload?.(run.context.ownerId, run.context.activityId);
           const step = steps.get(toolIds.get(call.id)!);
+          const extras = result.programRuns ? {programRuns: result.programRuns} : undefined;
           // Observe undecorated results in model order so notes cannot become part of a signature.
           let text = output.text;
           let signal: AutomaContextSignal | undefined;
@@ -331,7 +333,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
             ...(output.images ? {images: output.images} : {}),
             ...(neverRan(call) ? {unexecuted: true as const} : {}),
           };
-          await run.persist(toolMessage, signal ? {...step, automaContextSignal: signal} : step);
+          await run.persist(toolMessage, signal || extras ? {...step, ...extras, ...(signal ? {automaContextSignal: signal} : {})} : step);
           const fingerprint = !truncated && !schemaErrors.size ? toolProgressFingerprint(call, result) : undefined;
           if (fingerprint) await run.observeProgress(fingerprint);
           completed.add(call.id);

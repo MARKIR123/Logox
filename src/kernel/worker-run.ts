@@ -82,7 +82,8 @@ export interface WorkerRun<T> {
   /** Records every response, including discarded cutoffs. */
   onTurn?(turn: ModelTurn): void | Promise<void>;
   /** After a call's result was settled (offloaded, imaged) and stored; `text` is what the model sees. */
-  onResult?(call: ToolCall, result: ToolResult, text: string): void | Promise<void>;
+  onOffload?(): void;
+  onResult?(call: ToolCall, result: ToolResult, text: string, timing: {elapsedMs?: number; unexecuted?: true}): void | Promise<void>;
 }
 
 export type WorkerEnd<T> =
@@ -179,6 +180,7 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
     const results: ToolResult[] = [];
     // Model-chosen call ids repeat across turns and workers, and they name offloaded output files.
     const scope = (call: ToolCall): ToolCall => ({...call, id: safeId(`${run.workerId}-${turnNumber}-${call.id}`)});
+    const durations = new Map<ToolCall, number>();
     if (truncated) for (const _call of business) results.push({text: NOT_EXECUTED, isError: true});
     else {
       // As in an actor's turn: a run of read-only calls goes in parallel groups of `concurrency`, everything else keeps the model's order.
@@ -191,7 +193,11 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
           run.signal.throwIfAborted();
           const group = business.slice(offset, reading ? Math.min(end, offset + width) : offset + 1);
           // Every started call finishes before the turn goes on, so a cancellation leaves nothing running.
-          const settledGroup = await Promise.allSettled(group.map(call => run.executeCall(scope(call))));
+          const settledGroup = await Promise.allSettled(group.map(async call => {
+            const start = performance.now();
+            try {return await run.executeCall(scope(call));}
+            finally {durations.set(call, performance.now() - start);}
+          }));
           for (const outcome of settledGroup) if (outcome.status === 'rejected') throw outcome.reason;
           for (const outcome of settledGroup) results.push((outcome as PromiseFulfilledResult<ToolResult>).value);
         }
@@ -215,7 +221,8 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
         if (run.onRepeatLimit && repeat.atStopLimit) repeatLimit = true;
       }
       messages.push({role: 'tool', callId: call.id, name: call.name, text, isError: Boolean(result.isError), ...(output.images ? {images: output.images} : {}), ...(truncated ? {unexecuted: true as const} : {})});
-      await run.onResult?.(call, result, text);
+      if (output.file) run.onOffload?.();
+      await run.onResult?.(call, result, text, truncated ? {unexecuted: true} : {elapsedMs: durations.get(call)!});
     }
     if (repeatLimit) {
       run.onRepeatLimit?.(LOOP_STOP_ERROR);
