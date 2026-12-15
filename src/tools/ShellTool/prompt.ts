@@ -1,7 +1,7 @@
 import {SHELL_JOB_SERVICE_ADVICE} from '../ShellJobTool/prompt.js';
 
 export const SHELL_TOOL_NAME = 'Shell';
-export const WRITE_EDIT_RUN_DESCRIPTION = 'Run a command immediately after a successful file change using Shell rules (foreground with a 120 s auto-background threshold by default), for example to run the script you just wrote or edited.';
+export const WRITE_EDIT_RUN_DESCRIPTION = 'Omit unless a follow-up command is needed. After a successful change, run it under Shell rules (foreground with a 120 s auto-background threshold by default).';
 export const WRITE_EDIT_RUN_RESULT = '\n\nShell result:\n';
 
 export const SHELL_DESCRIPTION =

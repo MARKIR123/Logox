@@ -259,3 +259,17 @@ test('Plan schema validation failure returns one plain sentence plus one minimal
     assert.ok(!check.error.includes('\n'), 'single-line plain refusal: ' + check.error);
   }
 });
+
+test('Plan accepts an exact echo of the first batch step and rejects divergent evidence', async () => {
+  await withBoard(async board => {
+    const start = await plan(board, {op: 'create', title: 'Link', nodes: [{title: 'Verify', owner: 'logox'}]});
+    assert.equal(start.isError, false, start.text);
+    const first = {op: 'accept', id: '1', title: 'Verify', nodes: [], after: [], acceptance: [], parent: '1', owner: 'logox', note: '', evidence: ['reply received']};
+    const ops = [first, {...first, op: 'close', evidence: []}];
+    assert.match((await plan(board, {...first, evidence: ['different'], ops})).text, /either op or ops/);
+    assert.equal(board.active()!.status, 'active');
+    const accepted = await plan(board, {...first, ops});
+    assert.equal(accepted.isError, false, accepted.text);
+    assert.equal(board.peek()!.status, 'closed');
+  });
+});

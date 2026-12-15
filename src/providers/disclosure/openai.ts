@@ -17,7 +17,9 @@ export function decodeOpenAIToolSearchCall(item: Record<string, unknown>): ToolC
     arguments: typeof parsed.data.arguments === 'string' ? parsed.data.arguments : JSON.stringify(parsed.data.arguments) ?? ''};
 }
 export function encodeOpenAIFunction(tool: ToolDefinition): Record<string, unknown> {
-  return {type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters,
+  // Responses may otherwise require optional fields such as Write.run and both Plan forms.
+  // Native and discovered calls still pass through the same local schemas and permission checks.
+  return {type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: false,
     ...(tool.deferLoading ? {defer_loading: true} : {})};
 }
 export function encodeOpenAIToolSearchResult(callId: string, names: readonly string[], definitions: readonly ToolDefinition[]): Record<string, unknown> {

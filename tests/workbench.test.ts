@@ -5,6 +5,8 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {loadConfig} from '../src/config/config.js';
 import {listPrograms} from '../src/resources/programs.js';
+import {PermissionEngine} from '../src/permissions/engine.js';
+import {Tools} from '../src/tools/index.js';
 import {Snapshots} from '../src/tools/snapshots.js';
 import {ProgramHistory, programDigest} from '../src/store/program-usage.js';
 import {createTestApplication} from './runtime-fixture.js';
@@ -124,4 +126,27 @@ test('simultaneous program reports share project writes without dropping results
   await writeFile(path, '[]');
   await emit(1);
   assert.equal((await reporters[0]!.list())[0]?.returned, 1);
+});
+
+test('first memory search sees empty roots without creating them or hiding other path errors', async t => {
+  const {cwd} = await project(t), home = join(cwd, 'home');
+  await mkdir(home);
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home});
+  const search = (path: string, name = 'Grep') => tools.execute({id: 'search', name, arguments: JSON.stringify(name === 'Grep'
+    ? {pattern: 'architect', path, glob: '*.md', output_mode: 'content', type: '', '-n': true, head_limit: 10}
+    : {path, pattern: '*.md'})}, {sessionId: 's', ownerId: 'logox', activityId: 'a', history: [], signal: new AbortController().signal,
+      report() {}, say() {}, async record() {}, async ask() {throw Error('Unexpected question');}, async permission() {return false;}});
+  for (const base of [cwd, home]) {
+    const path = join(base, '.logox', 'memory');
+    const empty = await search(path);
+    assert.equal(empty.isError, false, empty.text);
+    assert.deepEqual(empty.scriptData, {rows: [], limited: false});
+    assert.deepEqual((await search(path, 'Glob')).scriptData, {paths: [], limited: false});
+    await assert.rejects(readFile(path), {code: 'ENOENT'});
+    assert.equal((await search(join(path, 'missing.md'))).isError, true);
+    assert.equal((await search(path + '-other')).isError, true);
+    await mkdir(path, {recursive: true});
+    await writeFile(join(path, 'role.md'), 'architect');
+    assert.match((await search(path)).text, /architect/);
+  }
 });

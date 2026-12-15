@@ -73,6 +73,11 @@ test('SSE client search outputs contain full selected definitions and original I
     assert.equal(output.call_id, 'call-search'); assert.equal(output.execution, 'client'); assert.equal(output.status, 'completed');
     assert.deepEqual(output.tools.map((tool: any) => tool.name).sort(), ['ListActors', '_GitStatus']);
     assert.ok(output.tools.every((tool: any) => tool.parameters.type === 'object'));
+    for (const fn of [...first.tools, ...output.tools].filter(tool => tool.type === 'function')) {
+      assert.equal(fn.strict, false, fn.name + ' must keep optional parameters optional');
+    }
+    const write = first.tools.find((tool: any) => tool.name === 'Write');
+    assert.ok(write.parameters.properties.run && !write.parameters.required.includes('run'));
     assert.ok(second.input.some((item: any) => item.type === 'tool_search_call' && item.call_id === 'call-search'));
     assert.ok(second.input.some((item: any) => item.type === 'function_call_output' && item.call_id === 'call-read' && item.output.includes('Existing evidence')));
     assert.equal(second.instructions, first.instructions);
@@ -84,15 +89,18 @@ test('SSE client search outputs contain full selected definitions and original I
 });
 
 test('OAuth remains streaming Responses while API-key auto mode retains Chat routing and chosen models', async () => {
-  for (const [key, model, endpoint] of [['oauth-fixture', 'gpt-4o', '/responses'], ['sk-fixture', 'gpt-5.4', '/chat/completions']] as const) {
+  for (const [key, model, endpoint] of [['oauth-fixture', 'gpt-6.3-astra', '/responses'], ['sk-fixture', 'gpt-5.4', '/chat/completions']] as const) {
     const provider = createProvider({...settings, baseUrl: 'https://api.openai.com/v1', key, model, toolDiscovery: 'auto'}, async (url, init) => {
       assert.ok(String(url).endsWith(endpoint));
       const body = JSON.parse(String(init?.body));
       assert.equal(body.model, model);
+      if (endpoint === '/responses') assert.equal(body.tools[0].strict, false);
+      else assert.ok(!('strict' in body.tools[0]) && !('strict' in body.tools[0].function));
       if (key.startsWith('oauth-')) {assert.equal(body.stream, true); assert.equal(body.store, false); return sse([{type: 'response.completed', response: {status: 'completed'}}]);}
       assert.equal(body.stream, undefined); return Response.json({choices: [{message: {content: 'Done'}, finish_reason: 'stop'}]});
     });
-    await provider.respond({system: 'Rules', messages: [], tools: [], stream: false}, () => {}, new AbortController().signal);
+    const tools = [{name: 'Write', description: 'Save a file', parameters: {type: 'object', properties: {run: {type: 'string'}}}}];
+    await provider.respond({system: 'Rules', messages: [], tools, stream: false}, () => {}, new AbortController().signal);
   }
 });
 

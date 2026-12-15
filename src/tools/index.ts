@@ -1,11 +1,11 @@
 import {isFinished} from '../runtime/activity-status.js';
-import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {ThinkingEffort} from '../config/model-preferences.js';
 import type {Activity} from '../runtime/contracts.js';
 import {isDirector} from '../runtime/director-id.js';
 import {inside, overreach, overreachNote, patternHolder, patternsOverlap} from './ownership.js';
-import {realpath} from 'node:fs/promises';
+import {lstat, realpath} from 'node:fs/promises';
 import {existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {z} from 'zod';
@@ -35,6 +35,7 @@ import {editSchema, executeEdit} from './EditTool/EditTool.js';
 import {EDIT_DESCRIPTION} from './EditTool/prompt.js';
 import {globSchema, executeGlob} from './GlobTool/GlobTool.js';
 import {GLOB_DESCRIPTION} from './GlobTool/prompt.js';
+import {grepResult} from './GrepTool/results.js';
 import {grepSchema, executeGrep} from './GrepTool/GrepTool.js';
 import {GREP_DESCRIPTION} from './GrepTool/prompt.js';
 import {shellSchema, executeShell, refusedForegroundSleep, stoppedBeforeStart, shellTimeoutResult} from './ShellTool/ShellTool.js';
@@ -951,7 +952,20 @@ export class Tools {
         return await executeGlob(schemas.Glob.parse(parsed), path, originalPath, context.signal);
       }
       if (name === 'Grep') {
-        return await executeGrep(schemas.Grep.parse(parsed), path, originalPath, this.cwd, context.signal);
+        const grep = schemas.Grep.parse(parsed);
+        // Memory stores are created on the first write. Searching an empty store must
+        // neither create a project directory nor mask a missing file or an outside link.
+        if (basename(originalPath).toLowerCase() === 'memory') {
+          const memoryRoot = (dir: string) => [this.cwd, root, ...homes].some(base => relative(join(base, '.logox', 'memory'), dir) === '');
+          if (memoryRoot(originalPath) && memoryRoot(path)) {
+            try {await lstat(originalPath);}
+            catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') return grepResult([], false);
+              throw error;
+            }
+          }
+        }
+        return await executeGrep(grep, path, originalPath, this.cwd, context.signal);
       }
       if (name === 'Shell') {
         const args = schemas.Shell.parse(parsed);

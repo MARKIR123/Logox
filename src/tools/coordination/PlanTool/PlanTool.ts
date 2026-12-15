@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import type {ToolResult} from '../../types.js';
 import {PLAN_DONE_HINT, PLAN_UNAVAILABLE, planAddAmbiguousFields, planBadOp} from '../../../prompts/runtime/plan.js';
@@ -108,6 +109,9 @@ export function normalizePlanInput(input: unknown): unknown {
     if (otherKeys.length === 0 && ops.every(item => isDict(item) && item.op === topOp)) return {ops};
   }
   const single = normalOp(input, false) as Dict; // from the raw input: a bare update may mean "clear" with an empty value
+  // A model filling every schema field may echo the first operation outside the batch.
+  // Compare normalized operations, including evidence and explicit clears. Never merge conflicting edits.
+  if (Array.isArray(ops) && ops.length && isDeepStrictEqual(single, ops[0])) return {ops};
   return ops === undefined ? single : {...single, ops};
 }
 
