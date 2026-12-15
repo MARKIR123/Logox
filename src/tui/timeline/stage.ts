@@ -148,6 +148,13 @@ function indexRows(rows: readonly SceneRow[], start: number, prefix?: StagePrefi
       hoverIds.add(row.action.foldId);
       foldIds.add(row.action.foldId);
     }
+    // Several independent controls can share a single line. Ignore inherited
+    // click-only tint and keep the same left-to-right order as the hit list.
+    if (row.hits) for (const hit of row.hits) {
+      if (hit.clickOnly || hit.action.kind !== 'toggle_fold' || !hit.action.foldId) continue;
+      hoverIds.add(hit.action.foldId);
+      foldIds.add(hit.action.foldId);
+    }
     if (row.tone !== 'spacer') hoverIds.add(row.messageId);
   }
   return {hoverIds, foldIds};
@@ -711,7 +718,9 @@ function pushSynopsis(target: RowBuilder, id: string, synopsis: Synopsis, isOpen
 
 const activeScripts = new WeakMap<RuntimeSnapshot, ReadonlySet<string>>();
 function liveScript(message: Message): boolean {
-  return !!message.step?.script && (message.step.state === 'running' || message.step.state === 'waiting');
+  const step = message.step;
+  return !!step?.script && (step.state === 'running' || step.state === 'waiting') &&
+    (step.script.length >= 4 || step.script.some(row => row.state === 'failed' || row.state === 'waiting' || row.elapsedMs >= 3000));
 }
 
 export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Readonly<Record<string, boolean>>): boolean {
@@ -854,8 +863,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const more = (open(bodyFold) ? 'm' : '') + (hovered === bodyFold ? 'h' : '') + (hovered === imageFoldId(message.id) ? 'i' : '')
       + (open(faultFold) ? 'f' : '') + (open(expanderId(faultFold)) ? 'F' : '') + (hovered === faultFold ? 'g' : hovered === expanderId(faultFold) ? 'G' : '')
       + (() => {const burstFold = retryBurstAt.get(message.id) && faultFoldId(retryBurstAt.get(message.id)!.id); return burstFold ? (open(burstFold) ? 'b' : '') + (open(expanderId(burstFold)) ? 'B' : '') + (hovered === burstFold ? 'c' : hovered === expanderId(burstFold) ? 'C' : '') : '';})();
-    // Slot zero is Script's code fold. Its other slots use the same independent folds as swarm jobs.
-    const jobs = message.step?.script ? [undefined, ...message.step.script] : message.step?.swarm?.jobs;
+    // Script owns its code, output, groups and native cards (including their
+    // images, faults and expanders) under the same nested id prefix.
+    if (message.step?.script || message.step?.call?.name === 'Script') {
+      if (defaultFolds && !hovered) return more;
+      const opened = Object.keys(folds).filter(id => folds[id] && isJobFoldFor(id, message.id));
+      return more + JSON.stringify([opened, hovered && isJobFoldFor(hovered, message.id) ? hovered : null]);
+    }
+    const jobs = message.step?.swarm?.jobs;
     if (!jobs) return more;
     const jobState = jobs.map((_, index) => {
       const id = jobFoldId(message.id, index), fault = faultFoldId(id);

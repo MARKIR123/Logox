@@ -80,6 +80,8 @@
     "test": "npm run check:docs && npm run build && node --test --test-concurrency=4 dist/tests/*.test.js",
     "build": "node scripts/build-id.mjs start && tsc && node scripts/copy-actor-profiles.mjs && node scripts/bundle.mjs && node scripts/build-id.mjs finish",
     "demo": "npm run build && node dist/bundle/cli.js --demo",
+    "ui:cases": "node scripts/ui-cases.mjs",
+    "ui:cases:build": "npm run build && node dist/tests/ui-cases-terminal.js",
     "demo:actor-bar": "npm run build && node scripts/demo-actor-bar.mjs",
     "demo:pipeline": "npm run build && node scripts/demo-pipeline-tree.mjs",
     "doctor": "npm run build && node dist/bundle/cli.js --doctor",

@@ -26,6 +26,9 @@ export const stageLineId = (id: string): string => id + STAGE_LINE;
 export const peerBodyId = (id: string): string => id + PEER_BODY;
 export const messageHeaderId = (id: string): string => id + MESSAGE_HEADER;
 export const jobFoldId = (id: string, index: number): string => id + JOB + index;
+export const scriptCodeId = (id: string): string => jobFoldId(id, 0);
+export const scriptOutputId = (id: string): string => resultId(scriptCodeId(id));
+export const scriptChildId = (id: string, index: number): string => jobFoldId(id, index + 1);
 export const peerBlockId = (id: string, index: number, count: number): string => count > 1 ? id + ':' + index : id;
 export const copyTargetId = (id: string, offset: number): string => id + COPY + offset;
 export const interactionOptionId = (id: string, index: number): string => id + '-option-' + index;
@@ -58,6 +61,8 @@ export function turnMessageId(id: string): string {
 
 /** Remove one nested suffix before looking up the owning activity or message. */
 export function activityLookupId(id: string): string {
+  const job = /-job-\d+(?:-|$)/.exec(id);
+  if (job) return id.slice(0, job.index);
   const suffix = [MORE, IMAGE].find(part => id.endsWith(part));
   return suffix ? id.slice(0, -suffix.length) : id;
 }

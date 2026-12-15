@@ -11,6 +11,7 @@ import {diagnoseToolError, failureDisposition} from '../diagnostics.js';
 import type {ToolMetadataInput} from '../metadata.js';
 import {canonicalToolName, type ToolResult} from '../types.js';
 import {scriptKind, SCRIPT_TOOLS} from './contracts.js';
+import {ScriptSources} from './sources.js';
 
 export const metadata: ToolMetadataInput = {name: 'Script', category: 'core', roles: 'all', terminalVisibility: 'card'};
 export const scriptSchema = z.strictObject({
@@ -19,7 +20,7 @@ export const scriptSchema = z.strictObject({
   timeout: z.number().positive().max(600).optional().describe('Seconds, excluding approval waits (default 120)'),
 });
 
-interface Request {id: number; name: string; args: string; program: boolean}
+interface Request {id: number; wave: number; received: number; name: string; args: string; program: boolean}
 const outputSchema = z.object({outcomes: z.record(z.string(), z.enum(['returned', 'blocked', 'threw'])), error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
   images: z.array(z.tuple([z.number().int(), z.number().int()]))});
 type Output = z.infer<typeof outputSchema>;
@@ -46,6 +47,7 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
   });
   const controller = new AbortController(), {signal} = controller;
   const loaded = new Map<number, Pick<ProgramRun, 'name' | 'revision'>>();
+  const sources = new ScriptSources(cwd);
   const rows: ScriptCall[] = [], pictures = new Map<number, ImageBlock[]>(), tasks: Promise<void>[] = [];
   const mutations = new Semaphore(() => 1), observations = new Semaphore(() => 8);
   const applied: string[] = [], changed = new Set<string>();
@@ -96,11 +98,14 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     if (shells > 25) return fail('Script exceeded 25 Shell commands.');
     if (writes > 50) return fail('Script exceeded 50 mutations.');
     const index = rows.length;
+    const path = args?.file_path ?? args?.path;
+    if (kind === 'file') sources.writing(path);
+    const source = name === 'Read' ? sources.reading(path, request.wave, request.received) : undefined;
     function update(patch: Partial<ScriptCall>) {
       rows[index] = {...rows[index]!, ...patch};
       context.reportScript?.([...rows]);
     }
-    update({call, state: 'queued', text: '', elapsedMs: 0});
+    update({call, wave: request.wave, state: 'queued', text: '', elapsedMs: 0});
     const elapsed = () => {
       const row = rows[index]!;
       return row.elapsedMs + (row.runningSince === undefined ? 0 : Math.max(0, Date.now() - row.runningSince));
@@ -158,8 +163,11 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     const images = saved!.images;
     if (images) pictures.set(id, images);
     const disposition = failureDisposition(result);
+    const dependsOn = !disposition && source?.();
+    sources.settled(call.id, request.wave, name, args, result, saved!);
     update({state: result.isError ? signal.aborted ? 'cancelled' : 'failed' : 'completed',
       elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition,
+      ...(dependsOn ? {dependsOn} : {}),
       ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});
     if (!ended && !signal.aborted) {
       const payload = {text: saved!.text, file: saved!.file, data: result.scriptData, fileWritten, changedFiles: result.changedFiles,

@@ -205,6 +205,7 @@ export type AutomaContextSignal = z.infer<typeof automaContextSignalSchema>;
 const autoReviewSchema = z.strictObject({decision: z.enum(['approved', 'denied']), reason: z.string().max(1000)});
 const dispositionSchema = z.enum(['denied', 'error', 'skipped', 'timeout']);
 const scriptCallSchema = z.strictObject({
+  wave: z.number().int().nonnegative().optional(), dependsOn: z.array(z.string()).optional(),
   call: toolCallSchema, text: z.string(), state: z.enum(['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled']),
   elapsedMs: z.number().nonnegative(), runningSince: z.number().optional(), waiting: z.string().optional(),
   auto: autoReviewSchema.optional(), disposition: dispositionSchema.optional(), images: z.array(z.string()).optional(),

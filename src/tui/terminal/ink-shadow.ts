@@ -30,6 +30,12 @@ export class InkShadow {
   reset(): void {this.rows = []; this.x = 0; this.y = 0; this.styles.clear(); this.bg = undefined; this.saved = {x: 0, y: 0};}
   /** Whether the shadow has seen Ink write at all: from then on a row it holds nothing for is blank on screen. */
   has(_y: number): boolean {return this.seen;}
+  /** Ink paints the composer edge in a single style. After a partial erase or resize,
+   * borrow a surviving cell's rendition for missing columns. Empty means uncoloured. */
+  ruleStyle(y: number, x: number): string | undefined {
+    const row = this.rows[y], cell = row?.[x];
+    return cell?.text === '─' ? cell.style : row?.find(c => c?.text === '─')?.style;
+  }
   /** The background colour (`#rrggbb`) Ink painted at a cell, when it is a true colour. */
   bgAt(x: number, y: number): string | undefined {return this.rows[y]?.[x]?.bg;}
   /** The text Ink drew on a row, one string per column (wide glyph tails are empty strings). For tests and diagnostics. */
@@ -176,6 +182,7 @@ export class InkShadow {
    * blanks in `blank` (the plane's canvas fill), with `reset` leading each style change and closing the row.
    */
   paintRow(y: number, span: number, reset: string, blank: string, left = 0, right = span): string {
+    if (left >= right) return '';
     const row = this.rows[y] ?? [];
     if (left > 0 && row[left]?.text === '') left--;
     if (right < span && row[right]?.text === '') right++;

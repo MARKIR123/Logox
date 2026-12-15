@@ -158,7 +158,7 @@ test('folded vs expanded Edit card shows exact summary counts and diff hunks', (
   assert.ok(bodyText.includes('const y = 20;') && bodyText.includes('const w = 4;'), 'expanded Edit body contains new lines');
 });
 
-test('turn separators use only spare cells and never enter copied speaker text', () => {
+test('human headers leave a plain gap before the local time and copy only the speaker text', () => {
   const store = new RuntimeStore();
   const session = 'turn-separator';
   store.message(session, 'logox', 'user', '请检查输出', {inputKind: 'human', time: new Date(2026, 5, 5, 9, 4).getTime()});
@@ -172,8 +172,8 @@ test('turn separators use only spare cells and never enter copied speaker text',
     const selected = presentedSegments(header, y, {anchor: {x: 0, y}, focus: {x: width, y}});
     assert.ok(selected.filter(part => part.text.includes('─') || part.text.includes('09:04')).every(part => !part.bg));
     assert.equal(display.length + header.gutterCols, width);
-    if (width >= 24) assert.match(display, /─{7,}  09:04$/);
-    else assert.doesNotMatch(display, /─|09:04/);
+    assert.doesNotMatch(display, /─/);
+    if (width >= 24) assert.match(display, /You +09:04$/);
     assert.equal(extractSelection(rows, {anchor: {x: 0, y}, focus: {x: width, y}}), header.text);
     assert.equal(header.selectionCells?.length, header.text.length);
     const steering = rows.filter(row => row.turnStart)[1];

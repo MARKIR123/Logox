@@ -12,6 +12,7 @@
 | Change request assembly (context updates, request-only notes, projection, cache fields) | `src/kernel/request.ts:prepareRequest()` | `src/kernel/request.ts:contextAppender()` |
 | Change the provider call (retries, backoff, streaming display, drafting, partial replies, model fallback) | `src/kernel/model-turn.ts:requestTurn()` | `src/kernel/round-state.ts:RoundState` |
 | Change tool batch validation, grouping, refusal or result storage | `src/kernel/tool-batch.ts:runToolBatch()` | `src/kernel/scratchpad.ts:settleToolResults()`, `src/tools/catalog.ts:isReadOnlyTool()` (reads the `readOnly` flag in tool metadata) |
+| Restore a Script execution graph | `contracts.ts:scriptCallSchema` | The step stores logical submission waves and matching path source call ids. Both stay on the ledger/UI side of the model boundary. See `src/tools/ScriptTool/ScriptTool.ts` and `tests/script-tool.test.ts`. |
 | Change the Automa context-volume signal | `src/kernel/tool-pacing.ts:ToolPacing` | `src/kernel/tool-batch.ts:runToolBatch()`, `src/app/request.ts` (read model and catalog prices), `scripts/automa-outcomes.mjs` |
 | Change the activity label (the latest `⏵` line kept for peers) | `contracts.ts:activityProgressSchema` | `src/kernel/reply.ts:presentTurn()` (status line extraction) |
 | Audit status-line compliance of a session | the `stage` field of ledger assistant messages (`messages.ts:modelMessageSchema`) | `scripts/score-session.mjs` (status line share); observability only, never read back for behavior |

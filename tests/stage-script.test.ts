@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type {ScriptCall} from '../src/runtime/contracts.js';
+import {RuntimeStore} from '../src/runtime/store.js';
+import {Steps} from '../src/runtime/steps.js';
+import {scriptFlow} from '../src/tools/ScriptTool/flow.js';
+import {displayWidth} from '../src/tui/terminal/text.js';
+import {palette} from '../src/tui/appearance/theme.js';
+import {activityLookupId, expanderId, scriptChildId, scriptCodeId, scriptOutputId, toolGroupFoldId} from '../src/tui/timeline/fold-id.js';
+import {actionAt, hoveredCardAt, type SceneRow} from '../src/tui/timeline/scene.js';
+import {buildStageRows, stageFoldIds, stageFoldOpen} from '../src/tui/timeline/stage.js';
+import {standsAlone} from '../src/tui/timeline/tool-groups.js';
+
+function child(id: string, name: string, wave: number, args: object = {}, dependsOn?: string[]): ScriptCall {
+  return {call: {id, name, arguments: JSON.stringify(args)}, wave, dependsOn, state: 'completed', elapsedMs: 10, text: '1: content-' + id};
+}
+
+function scene(calls: ScriptCall[], live = false, actor = false) {
+  const store = new RuntimeStore(), ownerId = actor ? 'techne' : 'logox';
+  store.activities.create({sessionId: 's', activityId: 'a', ownerId, kind: actor ? 'actor' : 'director', title: 'Graph', status: 'running', stage: '', detail: ''});
+  store.message('s', actor ? ownerId : 'user', 'user', 'Check files.', {activityId: 'a', inputKind: actor ? 'director' : 'human'});
+  const steps = new Steps(store, {sessionId: 's', activityId: 'a', ownerId});
+  const id = steps.tool({id: 'script', name: 'Script', arguments: JSON.stringify({description: 'Inspect files', code: 'return 77'})});
+  steps.start(id);
+  steps.script(id, calls);
+  const finish = () => steps.finish(id, 'completed', 'Script\n' + Array.from({length: 15}, (_, i) => 'result-' + i).join('\n'));
+  if (!live) finish();
+  const rows = (folds: Record<string, boolean> = {}, hover: string | null = null, width = 88) =>
+    buildStageRows(store.getSnapshot(), 's', 'logox', width, actor ? {a: true, ...folds} : folds, hover);
+  return {id, rows, finish, store, steps};
+}
+const text = (rows: readonly SceneRow[]) => rows.map(row => row.text).join('\n');
+const branch = () => [child('source', 'Glob', 0), ...Array.from({length: 4}, (_, i) => child('r' + i, 'Read', 1, {file_path: 'file' + i}, ['source']))];
+
+test('Script branches use the native mark, exact click spans, keyboard order and independent cached folds', () => {
+  for (const actor of [false, true]) {
+    const {id, rows} = scene(branch(), false, actor);
+    const first = scriptChildId(id, 1), second = scriptChildId(id, 2), code = scriptCodeId(id), output = scriptOutputId(id);
+    const open = {[id]: true}, graph = rows(open);
+    for (const layout of [graph, rows()]) {
+      const header = layout.find(row => row.messageId === id)!;
+      assert.match(header.text, /^▮ Inspect files/);
+      assert.equal(actionAt(header, header.gutterCols)?.foldId, id);
+      assert.ok(!header.segments?.find(s => s.text.includes('▮'))?.bold);
+    }
+    assert.doesNotMatch(text(graph), /content-r|file0|result-0|return 77/);
+    const line = graph.find(r => r.text.includes('├'))!;
+    assert.match(line.text, /^├─+┬─+┬─+╮$/);
+    assert.equal(line.noSelect, true);
+    const wave = graph.find(r => r.text.includes('▮ Read'))!;
+    assert.equal(wave.text.match(/▮ Read/g)?.length, 4);
+    assert.equal(actionAt(wave, wave.gutterCols)?.foldId, first);
+    const x = wave.gutterCols + line.text.indexOf('┬');
+    assert.equal(actionAt(wave, x)?.foldId, second);
+    assert.equal(hoveredCardAt(wave, x), second);
+    assert.equal(hoveredCardAt(wave, x - 1), null);
+    assert.equal(actionAt(wave, x - 1), undefined);
+    assert.deepEqual(stageFoldIds(graph).filter(key => key.startsWith(id)), [id, ...branch().map((_, i) => scriptChildId(id, i)), code, output]);
+    const hovered = rows(open, second).find(r => r.messageId === wave.messageId)!;
+    assert.match(hovered.text, /^▮ Read +▮ Read ▸/);
+    assert.equal(displayWidth(hovered.text), displayWidth(wave.text));
+    assert.equal(hovered.hits![1]!.startCol, x);
+    const detail = text(rows({...open, [second]: true}));
+    assert.match(detail, /file1/);
+    assert.match(detail, /content-r1/);
+    assert.doesNotMatch(detail, /file0|content-r2/);
+    const sections = graph.find(row => row.text.includes('Code'))!;
+    assert.equal(actionAt(sections, sections.gutterCols + sections.text.indexOf('Output'))?.foldId, output);
+    const outputOnly = {...open, [output]: true};
+    assert.match(text(rows(outputOnly)), /result-0/);
+    assert.doesNotMatch(text(rows(outputOnly)), /return 77|result-14/);
+    assert.match(text(rows({...outputOnly, [expanderId(output)]: true})), /result-14/);
+    assert.doesNotMatch(text(rows({...open, [code]: true})), /result-0/);
+    assert.match(text(rows({...open, [code]: true})), /return 77/);
+    assert.equal(activityLookupId(expanderId(output)), id);
+  }
+});
+
+test('Script groups fit narrow cards and unfold to a list before native detail', () => {
+  const {id, rows} = scene(branch());
+  const first = scriptChildId(id, 1), group = toolGroupFoldId(first);
+  const graph = rows({[id]: true}, null, 34);
+  const batch = graph.find(r => r.text.includes('Read ×4'))!;
+  assert.equal(actionAt(batch, batch.gutterCols)!.foldId, group);
+  const list = {[id]: true, [group]: true};
+  assert.match(text(rows(list, null, 34)), /file0/);
+  assert.doesNotMatch(text(rows(list, null, 34)), /content-r0/);
+  assert.match(text(rows({...list, [first]: true}, null, 34)), /content-r0/);
+  assert.ok(stageFoldIds(rows(list, null, 34)).includes(first));
+  const mixed = scene([child('a', 'mcp', 0, {tool: 'browser_页面_🔍'}), child('b', 'Glob', 0)]);
+  for (const width of [20, 27, 38, 48, 80, 120]) {
+    const lines = mixed.rows({[mixed.id]: true}, null, width);
+    const wave = lines.find(r => r.messageId !== mixed.id && r.text.startsWith('▮'))!;
+    const targets = wave.hits!.filter(h => !h.clickOnly);
+    if (width >= 48) assert.deepEqual(targets.map(h => h.action.foldId), [scriptChildId(mixed.id, 0), scriptChildId(mixed.id, 1)]);
+    assert.ok(!wave.softWrap && displayWidth(wave.text) <= width - wave.gutterCols);
+    for (const hit of targets) {
+      assert.equal(hoveredCardAt(wave, hit.startCol), hit.action.foldId);
+      assert.equal(hoveredCardAt(wave, hit.endCol - 1), hit.action.foldId);
+      assert.ok(hit.endCol <= width);
+    }
+  }
+});
+
+test('a caught failure stays visible once, a partially failed sequence keeps a neutral mark and native approval evidence', () => {
+  const edits = Array.from({length: 7}, (_, i) => child('e' + i, 'Edit', i, {file_path: 'x.ts'}));
+  edits[2] = {...edits[2]!, state: 'failed', disposition: 'error', text: 'No matching text', auto: {decision: 'approved', reason: 'test fixture'}};
+  const {id, rows, store} = scene(edits);
+  assert.match(text(rows()), /Inspect files · 1 failed/);
+  const graph = rows({[id]: true});
+  assert.equal(text(graph).match(/1 failed/g)?.length, 1);
+  const group = graph.find(row => row.text.includes('7 in sequence'))!;
+  assert.equal(group.segments!.find(s => s.text.startsWith('▮'))!.color, palette.muted);
+  assert.equal(group.segments!.find(s => s.text.includes('1 failed'))!.color, palette.error);
+  const list = rows({[id]: true, [toolGroupFoldId(scriptChildId(id, 0))]: true});
+  assert.match(text(list), /Auto-approved.*test fixture[\s\S]*No matching text/);
+  assert.doesNotMatch(text(list), /Recovered/);
+  assert.equal(standsAlone(store.getSnapshot().messages.find(m => m.id === id)!), true);
+  const linked = scriptFlow([...edits, child('r', 'Read', 7, {}, ['e6'])], 80);
+  assert.equal(linked[0]!.nodes[0]!.last, 5);
+  assert.equal(linked[1]!.nodes[0]!.first, 6);
+  assert.equal(linked[2]!.line, '│');
+});
+
+test('Script distinguishes path links from ordering and does not route a bus across independent tools', () => {
+  const calls = [child('a', 'Write', 0), child('b', 'Glob', 1), child('c', 'Read', 2, {}, ['a']), child('d', 'Read', 2, {}, ['b'])];
+  const flow = scriptFlow(calls, 90);
+  assert.ok(flow.every(row => !row.line));
+  assert.equal(flow[0]!.nodes[0]!.reference, ' #1');
+  assert.equal(flow[2]!.nodes[0]!.reference, ' ←#1');
+  assert.equal(flow[2]!.nodes[1]!.reference, ' ←#2');
+  const {id, rows} = scene(calls);
+  const highlighted = rows({[id]: true}, scriptChildId(id, 2));
+  const source = highlighted.find(r => r.text.includes('▮ Write'))!;
+  assert.equal(source.segments!.find(s => s.text.includes('Write'))!.color, palette.accent);
+  assert.equal(scriptFlow(calls, 18).at(-1)!.line, undefined);
+  const sameWave = scriptFlow([child('x', 'Glob', 0), child('y', 'Read', 0, {}, ['x'])], 80);
+  assert.deepEqual(sameWave[0]!.nodes[1]!.sources, []);
+});
+
+test('simple work stays quiet, a complex live Script expands, manual folds win and completion collapses', () => {
+  const calls = branch(), {id, rows, steps, store, finish} = scene(calls.slice(0, 2), true);
+  assert.doesNotMatch(text(rows()), /▮ Glob/);
+  assert.equal(stageFoldOpen(store.getSnapshot(), id, {}), false);
+  steps.script(id, calls);
+  assert.match(text(rows()), /▮ Glob/);
+  assert.equal(stageFoldOpen(store.getSnapshot(), id, {}), true);
+  assert.doesNotMatch(text(rows({[id]: false})), /▮ Glob/);
+  assert.equal(standsAlone(store.getSnapshot().messages.find(m => m.id === id)!), true);
+  finish();
+  assert.doesNotMatch(text(rows()), /▮ Glob/);
+  assert.match(text(rows({[id]: true})), /▮ Glob/);
+  assert.equal(standsAlone(store.getSnapshot().messages.find(m => m.id === id)!), false);
+});

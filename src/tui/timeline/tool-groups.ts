@@ -212,9 +212,15 @@ export function isNeutral(message: Message): boolean {
   return message.role === 'assistant' && !message.kind && !message.text.trim(); // a reply that is only a `⏵` line draws a step heading, so it ends a run
 }
 
-/** A message between actors (the sender's `SendMessage`): collaboration the reader follows, so it never folds into a run of tool calls; it ends the run like a step heading. */
+/** Keep conversations and substantive Scripts visible. A clean read-only
+ * exploration may join a run. Never bury a live approval or a caught error. */
 export function standsAlone(message: Message): boolean {
-  return message.kind === 'tool' && messageToolCall(message)?.name === 'SendMessage';
+  if (message.kind !== 'tool') return false;
+  const name = messageToolCall(message)?.name;
+  if (name !== 'Script') return name === 'SendMessage';
+  const calls = message.step?.script;
+  return message.step?.state !== 'completed' || !calls?.length ||
+    calls.some(row => row.state !== 'completed' || !['Read', 'Glob', 'Grep'].includes(row.call.name));
 }
 
 const imageExtensions = /.(?:png|jpe?g|gif|webp)$/i;

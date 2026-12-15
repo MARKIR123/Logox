@@ -166,7 +166,11 @@ script = true
 
 打开后，模型可以把步骤明确的多次调用写成一段 JavaScript，在一次请求中完成循环、并行读取或根据测量结果决定下一步。例如，依次定位视频的几个时间点并截图，只把选中的图片和测量值交给模型。单次操作仍可直接调用原工具。
 
-每段脚本用独立的 QuickJS 环境运行，内存上限 64 MiB。脚本可调用 Read、Write、Edit、Glob、Grep、Shell、WebFetch、WebSearch 和已配置的 MCP 工具。每一步沿用当前角色的权限，审批显示在对应行。点击脚本标题可查看各次调用，再点代码或工具行展开详情。恢复会话后仍能查看这些记录。
+每段脚本用独立的 QuickJS 环境运行，内存上限 64 MiB。脚本可调用 Read、Write、Edit、Glob、Grep、Shell、WebFetch、WebSearch 和已配置的 MCP 工具。每一步沿用当前角色的权限，审批显示在对应行。
+
+脚本标题和图里的工具都以 `▮` 开头。点击标题可看执行图。一起提交的调用排在同一行，下一批排在下方。`Read ×4` 表示并行提交四次读取，`Edit · 4 in sequence` 表示对同一文件依次编辑四次。脚本即使捕获了错误，失败次数仍会显示。简单调用默认收起，复杂脚本运行时自动展开，结束后收起。手动选择优先，待审批的操作始终显示。
+
+连线表示路径关联。例如 Glob 找到了四个文件，下一批 Read 读取这四个路径，就会看见四条分支。跨行时可用 `#1` 和 `←#1` 对照来源。点工具名查看原生卡片，合并的节点会先列出各次调用。`Code` 和 `Output` 可分别打开。键盘用 Ctrl+N 选下一项、Ctrl+O 打开或收起。恢复会话后仍能查看这些记录。
 
 每次最多调用 100 次，最多同时读取 8 项。会产生更改的操作按提交顺序执行，最多 50 次，其中前台 Shell 最多 25 次。Write 和 Edit 附带的命令也计入。脚本不支持后台任务。默认超时 120 秒，最长 600 秒，等待审批的时间另算。按 Esc 会中断脚本，等正在执行的调用收尾后列出已生效的操作。
 
@@ -903,6 +907,18 @@ logox -p "整理 README" --verbose --timeout 30 2> progress.log
 `delegations` 列出本次运行里的每一次委派（与节目单读同一份投影）：角色任务（`kind` 为 `actor`，`id` 是活动 id）和 Automa 工人（`kind` 为 `automa`，`id` 是 `T1` 这样的工人 id，`parentId` 是派遣它的活动）。`status` 是活动状态或工人状态，`stopReason` 取上文“结束原因”表里的值（没结束时为 `null`），`durationMs` 未知时为 `null`，`costUsd` 来自账本里已定价的 USD 轮次（工人和没有价格的记录为 `null`），`blockedBy` 是还没结束的 `after` 依赖，`result` 在结束后有 `summary` 与 `notVerified`，否则为 `null`；工人另有 `route` 和 `model`。没有委派时是 `[]`。
 
 `status` 为 `completed`、`failed`、`cancelled`（SIGINT）或 `timeout`。`actors` 里每个角色的 `tasks` 是本次运行里它启动的任务数，`toolCalls` 是它的工具调用数。`usage.requests` 统计本次运行调用模型的次数，包含重试、Automa 和没有返回用量的请求。模型提供方报告思考用量时，`reasoningTokens` 显示其中已报告的总数。`inputTokens` 含缓存读写，与 `/usage` 一致。Automa、摘要和审批请求计入派发者或所属角色。价格未知或币种不是 USD 时 `costUsd` 为 `null`。`changedFiles` 是 Write、Edit 和前台 Shell 命令（含 Automa 工人）改动的文件，相对当前目录，后台命令的改动不在其中。
+
+## 在终端复现界面场景
+
+在源码目录中首次使用或改完界面后运行 `npm run ui:cases:build`。之后用 `npm run ui:cases` 直接打开上次构建，默认显示 Script 场景。也可直接指定场景。
+
+| 命令 | 可以检查的内容 |
+|---|---|
+| `npm run ui:cases -- script` | 并行分支、串行步骤、同文件连续编辑、部分失败、截图来源、代码与输出 |
+| `npm run ui:cases -- timeline` | 中英文排版、表格、代码、工具组、长路径、文件差异和多行命令错误 |
+| `npm run ui:cases -- approval` | 同伴运行、脚本等待审批、允许或拒绝后的状态变化 |
+
+在输入框输入 `1`、`2` 或 `3` 并回车切换场景，输入 `r` 回车重置、`q` 回车退出。审批场景打开时直接显示选项，按 ↑ 或 ↓ 选择，回车确认，Esc 回到输入框。可点击、滚动、调整窗口大小，按 End 查看最后一屏。场景使用临时目录和内存中的示例记录，审批只改变示例状态，不执行命令、不请求模型。
 
 ## 数据位置与构建
 

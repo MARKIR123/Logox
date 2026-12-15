@@ -1,53 +1,160 @@
+import type {ScriptCall} from '../../runtime/contracts.js';
 import type {ToolCall} from '../../runtime/messages.js';
+import {hoverStyle} from '../../tui/appearance/hover.js';
 import {palette} from '../../tui/appearance/theme.js';
+import {clipEllipsis, displayWidth} from '../../tui/terminal/text.js';
 import {pushCornerText} from '../../tui/timeline/corner-row.js';
-import {jobFoldId, expanderId} from '../../tui/timeline/fold-id.js';
+import {expanderId, scriptChildId, scriptCodeId, scriptOutputId, toolGroupFoldId} from '../../tui/timeline/fold-id.js';
+import {foldMark, FOLD_MARK_COLS} from '../../tui/timeline/fold-mark.js';
+import {imageThumbnailLines} from '../../tui/timeline/image-thumb.js';
+import {insetFrame, patchRow, TOOL_MARK, type SceneRow, type SceneSegment} from '../../tui/timeline/scene.js';
 import {pushToolBody, resultText} from '../../tui/timeline/tool-card.js';
 import {codeLines} from '../../tui/timeline/tool-code.js';
 import {messageToolCall, renderDefaultTool} from '../../tui/timeline/tool-ui.js';
 import {callArgs, defaultToolTitle} from '../ui-format.js';
 import {getToolUI} from '../ui-registry.js';
-import type {ToolUI} from '../ui-types.js';
+import type {ToolFrame, ToolRenderContext, ToolUI} from '../ui-types.js';
+import {scriptFlow, type FlowNode} from './flow.js';
 
 function title(call: ToolCall): string {
-  const description = String(callArgs(call).description ?? '').replace(/\s+/g, ' ').trim();
-  return description ? 'Script · ' + description : 'Script';
+  return clipEllipsis(String(callArgs(call).description ?? ''), 96) || 'Script';
+}
+
+interface Control {
+  id: string;
+  col: number;
+  parts: SceneSegment[];
+}
+
+// One measured span per fold. The reserved mark cells also belong to the
+// control while it is at rest, exactly like an ordinary tool card.
+function controls(context: ToolRenderContext, frame: ToolFrame, items: Control[]) {
+  const {builder, accent, isOpen} = context;
+  const parts: SceneSegment[] = [], hits: NonNullable<SceneRow['hits']>[number][] = [];
+  const window = frame.surfaceColor ?? accent;
+  let x = 0;
+  for (const {id, col, parts: body} of items) {
+    const hovered = builder.hoveredFoldId === id;
+    if (col > x) parts.push({text: ' '.repeat(col - x)});
+    const mark = foldMark(!!isOpen?.(id), hovered, window);
+    const cells = [...body, mark];
+    const width = cells.reduce((sum, s) => sum + displayWidth(s.text), 0);
+    if (col + width > frame.innerWidth) {
+      // A very deeply nested card can leave fewer cells than the mark itself.
+      parts.push({text: clipEllipsis(body.map(s => s.text).join(''), frame.innerWidth - col), color: palette.muted});
+      x = frame.innerWidth;
+    } else {
+      parts.push(...cells);
+      x = col + width;
+    }
+    const left = builder.baseGutterCols + frame.leftCols;
+    hits.push({startCol: left + col, endCol: left + x, action: {kind: 'toggle_fold', foldId: id}});
+  }
+  builder.pushFramedLine(items[0]!.id + '-controls', accent, parts, frame);
+  const index = builder.rows.length - 1;
+  builder.rows[index] = patchRow(builder.rows[index]!, {hits, ownHover: true});
+}
+
+function detail(context: ToolRenderContext, frame: ToolFrame, child: ScriptCall, index: number, grouped: boolean) {
+  const {builder, message, isOpen, accent} = context;
+  const id = scriptChildId(message.id, index), {call, auto} = child;
+  const open = !grouped || !!isOpen?.(id);
+  if (auto) builder.leadCorner(parent => pushCornerText(builder, id + '-auto',
+    [auto.decision === 'approved' ? 'Auto-approved' : 'Auto-denied', auto.reason], parent));
+  const ui = getToolUI(call.name);
+  // A denied attempt to invoke Script cannot recurse into this renderer.
+  const render = ui === UI ? renderDefaultTool : ui.render ?? renderDefaultTool;
+  render({builder, accent, frame, open, call, ...(isOpen ? {isOpen} : {}),
+    message: {...message, id, text: call.name + '\n' + child.text,
+      step: {...child, title: defaultToolTitle(call), callId: call.id}}});
+  builder.takeLeadCorner()?.(frame);
+  // Read already owns its image preview. Other tools can produce multiple
+  // artifacts whose paths exist only on the Script receipt.
+  if (open && call.name !== 'Read' && child.images?.length) {
+    const inner = insetFrame(frame, frame.bg);
+    pushToolBody(builder, id, accent, inner, {lines: [], head: child.images.flatMap((path, n) =>
+      imageThumbnailLines(path, id + '-picture-' + n, inner.innerWidth))}, false);
+  }
+}
+
+function graph(context: ToolRenderContext, frame: ToolFrame, calls: readonly ScriptCall[]) {
+  const {builder, message, accent, isOpen} = context;
+  const window = frame.surfaceColor ?? accent;
+  const rows = scriptFlow(calls, frame.innerWidth);
+  const key = (node: FlowNode) => {
+    const id = scriptChildId(message.id, node.first);
+    return node.first === node.last ? id : toolGroupFoldId(id);
+  };
+  const nodes = rows.flatMap(row => row.nodes);
+  const selected = nodes.find(n => builder.hoveredFoldId === key(n)) ?? nodes.find(n => isOpen?.(key(n)));
+  const contains = (node: FlowNode, index: number) => node.first <= index && index <= node.last;
+  for (const row of rows) {
+    if (row.line) {
+      const id = key(row.nodes[0]!) + '-links';
+      builder.pushFramedLine(id, accent, [{text: row.line, color: window}], frame);
+      const index = builder.rows.length - 1;
+      builder.rows[index] = patchRow(builder.rows[index]!, {noSelect: true});
+    }
+    controls(context, frame, row.nodes.map(node => {
+      const id = key(node), hovered = builder.hoveredFoldId === id;
+      const related = selected && (selected.sources.some(i => contains(node, i)) || node.sources.some(i => contains(selected, i)));
+      const look = hoverStyle(hovered, window, {color: related || isOpen?.(id) ? window : palette.fg});
+      const parts: SceneSegment[] = [
+        {text: TOOL_MARK + ' ', color: node.allFailed ? palette.error : hovered || related ? window : palette.muted},
+        {text: node.label, ...look},
+      ];
+      if (node.failure) parts.push({text: node.failure, color: palette.error});
+      if (node.reference) parts.push({text: node.reference, color: related || hovered ? window : palette.muted});
+      return {id, col: node.col, parts};
+    }));
+    if (context.renderApproval) for (const node of row.nodes) {
+      for (let i = node.first; i <= node.last; i++) context.renderApproval(calls[i]!.call.id, frame);
+    }
+  }
+  // Below the whole flow so opening details never interrupts a connector.
+  for (const node of nodes) if (isOpen?.(key(node))) {
+    for (let i = node.first; i <= node.last; i++) detail(context, frame, calls[i]!, i, node.first !== node.last);
+  }
+}
+
+function sections(context: ToolRenderContext, frame: ToolFrame, code: string, done: boolean) {
+  const {builder, message, accent, isOpen} = context;
+  const codeId = scriptCodeId(message.id), outputId = scriptOutputId(message.id);
+  const section = (id: string, text: string, col = 0): Control => ({id, col, parts: [
+    {text: clipEllipsis(text, Math.max(1, frame.innerWidth - FOLD_MARK_COLS)),
+      ...hoverStyle(builder.hoveredFoldId === id, frame.surfaceColor ?? accent, {color: isOpen?.(id) ? palette.fg : palette.muted})},
+  ]});
+  const codeLink = section(codeId, 'Code'), offset = displayWidth('Code') + FOLD_MARK_COLS + 2;
+  if (done && frame.innerWidth >= offset + displayWidth('Output') + FOLD_MARK_COLS) {
+    controls(context, frame, [codeLink, section(outputId, 'Output', offset)]);
+  } else {
+    controls(context, frame, [codeLink]);
+    if (done) controls(context, frame, [section(outputId, 'Output')]);
+  }
+  const inner = insetFrame(frame, frame.bg);
+  if (isOpen?.(codeId)) pushToolBody(builder, codeId, accent, inner,
+    {lines: codeLines(code.split(/\r?\n/), 1, 'script.js')}, !!isOpen(expanderId(codeId)));
+  if (done && isOpen?.(outputId)) {
+    const lines = (resultText(message) || 'returned · undefined').split('\n').map(prose =>
+      ({prose, color: message.step?.state === 'failed' ? palette.error : palette.muted}));
+    pushToolBody(builder, outputId, accent, inner, {lines}, !!isOpen(expanderId(outputId)));
+  }
 }
 
 export const UI: ToolUI = {
-  visibility: 'visible', title,
-  stageLabel: title,
+  visibility: 'visible', title, stageLabel: title,
   render(context) {
-    const {builder, message, open, frame, accent, isOpen} = context;
+    const {builder, message, open, frame, accent} = context;
     const call = context.call ?? messageToolCall(message), step = message.step;
     if (!call || !step) return renderDefaultTool(context);
-    const children = step.script ?? [], code = String(callArgs(call).code ?? '').split(/\r?\n/);
-    const id = message.id, codeId = jobFoldId(id, 0), ownerId = message.ownerId;
+    const children = step.script ?? [], failed = children.filter(row => row.state === 'failed').length;
     const done = ['completed', 'cancelled', 'failed'].includes(step.state);
-    const duration = done && step.elapsedMs < 1000 ? ' · ' + (step.elapsedMs / 1000).toFixed(1) + 's' : '';
-    builder.pushOrdinaryCard({id, ownerId, kind: 'Tool', step, bodyLines: [], expandable: true, open, railColor: accent,
-      title: title(call) + ' · ' + children.length + (children.length === 1 ? ' call' : ' calls') + duration,
-      ...(frame ? {parentFrame: frame} : {}),
+    builder.pushOrdinaryCard({id: message.id, ownerId: message.ownerId, kind: 'Tool', step, bodyLines: [], open, railColor: accent,
+      title: title(call), ...(frame ? {parentFrame: frame} : {}),
+      ...(!open && failed && step.state === 'completed' ? {summarySegments: [{text: failed + ' failed', color: palette.error}]} : {}),
       renderBody(inner) {
-        builder.pushOrdinaryCard({id: codeId, ownerId, kind: 'Tool', bodyLines: [], parentFrame: inner, railColor: accent,
-          title: 'code (' + code.length + (code.length === 1 ? ' line)' : ' lines)'), expandable: true, open: !!isOpen?.(codeId),
-          renderBody: body => pushToolBody(builder, codeId, accent, body, {lines: codeLines(code, 1, 'script.js')}, !!isOpen?.(expanderId(codeId))),
-        });
-        for (const [index, child] of children.entries()) {
-          const childId = jobFoldId(id, index + 1), nested = child.call, auto = child.auto;
-          if (auto) builder.leadCorner(parent => pushCornerText(builder, childId + '-auto', [auto.decision === 'approved' ? 'Auto-approved' : 'Auto-denied', auto.reason], parent));
-          const render = getToolUI(nested.name).render ?? renderDefaultTool;
-          render({...context, frame: inner, open: !!isOpen?.(childId), call: nested,
-            message: {...message, id: childId, text: nested.name + '\n' + child.text,
-              step: {...child, title: defaultToolTitle(nested), callId: nested.id}}});
-          builder.takeLeadCorner()?.(inner);
-          context.renderApproval?.(nested.id, inner);
-        }
-        if (done) {
-          const lines = (resultText(message) || 'returned · undefined').split('\n').map((line, i) =>
-            ({prose: (i ? '  ' : '⎿ ') + line, color: step.state === 'failed' ? palette.error : palette.muted}));
-          pushToolBody(builder, id, accent, inner, {lines}, !!isOpen?.(expanderId(id)));
-        }
+        graph(context, inner, children);
+        sections(context, inner, String(callArgs(call).code ?? ''), done);
       },
     });
   },

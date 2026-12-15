@@ -6,7 +6,7 @@ import {briefCheckClock} from './live-status.js';
 import {mixHex, quietRail, QUIET_RAIL} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
-import {patchRow, type SceneRow, type SceneSegment} from './scene.js';
+import {patchRow, TOOL_MARK, type SceneRow, type SceneSegment} from './scene.js';
 import {rowSelectionBounds, sliceRowText, type Row, type SelectionRange} from './viewport.js';
 
 
@@ -117,7 +117,7 @@ export function decorateRow(raw: Row, now: number, motion = true): SceneRow {
       }
     } else if (isRunningTool && cell?.key.endsWith(':icon') && cell.offset === 0) {
       // Breath: the running ▮ rises and falls between muted and the role color on a 2 s cycle of 200 ms frames.
-      segment = {...segment, text: '▮', color: motion ? mixHex(palette.muted, actorColor, (Math.sin(frame * Math.PI / 5) + 1) / 2) : mixHex(palette.muted, actorColor, 0.5)};
+      segment = {...segment, text: TOOL_MARK, color: motion ? mixHex(palette.muted, actorColor, (Math.sin(frame * Math.PI / 5) + 1) / 2) : mixHex(palette.muted, actorColor, 0.5)};
     }
     if (running && (isRunningTool || animation.thinking) && cell?.key.endsWith(':title')) {
       if (animation.highlighted) {

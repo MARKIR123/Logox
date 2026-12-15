@@ -247,7 +247,9 @@ Automa 等临时帮手拿到的权限，只能是派它的角色已有权限的�
 
 每个内置工具的定义、描述（`prompt.ts`）和界面（`UI.ts`）放在同一处，界面统一用工具卡片的结构来画。布局、焦点和审批排队归公共宿主，工具不自己画。
 
-落地：`src/tools/ui-registry.ts`，`src/tui/timeline/tool-card.ts`。
+Script 执行图只组织已有工具。同行表示一起提交，连线表示前一项给出的路径被后面的 Read 读取。点开后沿用该工具自己的卡片和审批流程。
+
+落地：`src/tools/ui-registry.ts`，`src/tui/timeline/tool-card.ts`，`src/tools/ScriptTool/UI.ts`。
 
 ### 2. 工具自愈由工具自己负责
 

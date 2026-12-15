@@ -657,6 +657,63 @@ test('a half-block critter over docked Ink rows restores the cells it leaves', (
   } finally {plane.dispose();}
 });
 
+test('the perch restores the same Ink border across a wide composer, including uncoloured output', () => {
+  const screen = new TerminalScreen();
+  screen.columns = 210;
+  const plane = new TerminalPlane(text => {screen.write(text);});
+  const width = 209, y = 9;
+  const rule = {y, color: () => colors.light};
+  const show = (occupied: boolean) => {
+    const cells = occupied ? [{x: 184, y, text: '▀', color: colors.light}] : [];
+    plane.present({...base, width: width - 2, height: y, perch: {rule, animate: () => ({cells, sprites: [], busy: false})}});
+    plane.flush();
+  };
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    show(false);
+    for (const style of ['', '\x1b[38;2;22;33;44m\x1b[48;2;55;66;77m']) {
+      const line = style + '─'.repeat(width) + '\x1b[0m';
+      const ink = '\x1b[10;1H' + line + '\x1b[11;1H❯ input\x1b[12;1H' + line;
+      screen.write(ink);
+      plane.afterInkWrite(ink);
+      show(true);
+      assert.equal(screen.lines[y]![184], '▀');
+      // Ink invalidates just the cell behind the actor. The rest of the line
+      // still carries the exact colour (or lack of it) to restore.
+      plane.afterInkWrite('\x1b[10;185H\x1b[X');
+      show(false);
+      assert.equal(screen.lines[y], screen.lines[y + 2]);
+      assert.equal(screen.lines[y + 1], '❯ input');
+      assert.deepEqual(screen.foregroundColors[y], screen.foregroundColors[y + 2]);
+      assert.deepEqual(screen.backgroundColors[y], screen.backgroundColors[y + 2]);
+    }
+  } finally {plane.dispose();}
+});
+
+test('a widened composer borrows the surviving Ink rule without overwriting the sidebar', () => {
+  const screen = new TerminalScreen();
+  const plane = new TerminalPlane(text => {screen.write(text);});
+  const rule = {y: 6, color: () => colors.light};
+  const show = (cols: number, occupied: boolean) => {
+    const cells = occupied ? [24, 25].map(x => ({x, y: rule.y, text: '▀', color: colors.light})) : [];
+    plane.present({...base, width: cols, side: {x: 25, width: 3, lines: []},
+      perch: {rule, animate: () => ({cells, sprites: [], busy: false})}});
+    plane.flush();
+  };
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    show(20, false);
+    const ink = '\x1b[7;1H\x1b[38;2;22;33;44m' + '─'.repeat(20) + '\x1b[0m';
+    screen.write(ink);
+    plane.afterInkWrite(ink);
+    show(26, true);
+    screen.write('\x1b[7;26H│');
+    show(26, false);
+    assert.equal(screen.lines[6]!.slice(24), '─│');
+    assert.equal(screen.foregroundColors[6]![24], screen.foregroundColors[6]![0]);
+  } finally {plane.dispose();}
+});
+
 test('typing below the dock does not repaint or recompose an idle perch, even with relative cursor moves', () => {
   const writes: string[] = [], plane = new TerminalPlane(text => writes.push(text));
   let frames = 0;

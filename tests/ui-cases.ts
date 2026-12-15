@@ -1,0 +1,146 @@
+import {randomUUID} from 'node:crypto';
+import {writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import pngjs from 'pngjs';
+import type {ScriptCall} from '../src/runtime/contracts.js';
+import {RuntimeStore} from '../src/runtime/store.js';
+import {Steps} from '../src/runtime/steps.js';
+import type {SessionViewState} from '../src/tui/app.js';
+
+export const cases = ['script', 'timeline', 'approval'] as const;
+export type CaseName = typeof cases[number];
+export const hint = 'Type + Enter · 1 Script · 2 Timeline · 3 Approval · r Reset · q Quit';
+export function caseName(input: string): CaseName | undefined {
+  return cases.find((name, i) => input === name || input === String(i + 1));
+}
+
+/** A local raster for the real thumbnail and lightbox. No browser or service. */
+export async function casePicture(root: string) {
+  const png = new pngjs.PNG({width: 96, height: 48});
+  for (let y = 0; y < png.height; y++) for (let x = 0; x < png.width; x++) {
+    const bar = x % 16 < 12 && y >= [26, 14, 29, 5, 10, 21][Math.floor(x / 16)]!;
+    png.data.set(bar ? [52, 162, 130, 255] : [24, 33, 48, 255], 4 * (y * png.width + x));
+  }
+  const path = join(root, 'chart.png');
+  await writeFile(path, pngjs.PNG.sync.write(png));
+  return path;
+}
+
+function receipt(id: string, name: string, wave: number, args: object, text: string, fields: Partial<ScriptCall> = {}): ScriptCall {
+  return {call: {id, name, arguments: JSON.stringify(args)}, wave, text, elapsedMs: 32, state: 'completed', ...fields};
+}
+
+/** Each invocation owns only an in-memory store. Even an approved operation
+ * settles a synthetic receipt, never a dispatcher, process or permission rule. */
+export function createUiCase(name: CaseName, picture: string) {
+  const sessionId = randomUUID(), activityId = 'main', ownerId = 'logox';
+  const identity = {sessionId, activityId, ownerId};
+  const store = new RuntimeStore(), steps = new Steps(store, identity);
+  const folds: Record<string, boolean> = {};
+  // Follow the live permission card on resize. Completed cases start at the first task.
+  const savedView: SessionViewState = {folds, anchors: {logox: name === 'approval' ? null : {messageId: '__top__', line: 0}}};
+  store.activities.create({...identity, kind: 'director', title: 'UI cases', status: 'running', stage: '', detail: ''});
+  const say = (text: string) => store.message(sessionId, ownerId, 'assistant', text, {activityId});
+  const task = (text: string) => {
+    store.message(sessionId, 'user', 'user', text, {activityId, inputKind: 'human'});
+    say(hint);
+  };
+  let count = 0;
+  const start = (name: string, args: object) => {
+    const id = steps.tool({id: 'call-' + ++count, name, arguments: JSON.stringify(args)});
+    steps.start(id);
+    return id;
+  };
+  const script = (description: string, code: string, rows: ScriptCall[], output: string, open = true) => {
+    const id = start('Script', {description, code});
+    steps.script(id, rows);
+    steps.finish(id, 'completed', 'Script\n' + output);
+    if (open) folds[id] = true;
+  };
+  const complete = () => store.activities.update(sessionId, activityId, {status: 'completed'});
+  let cancel = (id: string) => store.interactions.cancelActivity(sessionId, id);
+  const files = ['axis.ts', 'bars.ts', 'legend.ts', 'scale.ts'];
+  const read = (file_path: string, i: number, wave: number, source?: string) =>
+    receipt('read-' + i, 'Read', wave, {file_path}, '1: export const width = ' + (10 + i) + ';', source ? {dependsOn: [source]} : {});
+  if (name === 'script') {
+    task('Review chart rendering and update the labels.');
+    script('Read the chart modules', 'const files = await tools.Glob({pattern:"*.ts"});\nawait Promise.all(files.data.paths.map(file_path => tools.Read({file_path})));\nreturn files.data.paths;',
+      [receipt('glob', 'Glob', 0, {pattern: '*.ts'}, files.join('\n')), ...files.map((file, i) => read(file, i, 1, 'glob'))],
+      'returned · ' + JSON.stringify(files));
+    script('Check layout rules in order', 'await tools.Read({file_path:"styles.css"});\nawait tools.Grep({pattern:"gap"});\nawait tools.Glob({pattern:"*.css"});',
+      [read('styles.css', 0, 0), receipt('grep', 'Grep', 1, {pattern: 'gap'}, 'styles.css:3: gap: 4px;'),
+        receipt('list', 'Glob', 2, {pattern: '*.css'}, 'styles.css')], 'returned · undefined');
+    const edits = Array.from({length: 12}, (_, i) => {
+      const failed = i === 3 || i === 9;
+      return receipt('edit-' + i, 'Edit', i, {file_path: 'labels.ts', old_string: 'label' + i, new_string: 'caption' + i},
+        failed ? 'No unique match.\nCheck the current labels.' : 'Updated labels.ts',
+        failed ? {state: 'failed', disposition: 'error'} : {auto: {decision: 'approved', reason: 'Local edit'}});
+    });
+    script('Rename the chart labels', 'for (let i = 0; i < 12; i++) {\n  try { await tools.Edit({file_path:"labels.ts", old_string:"label"+i, new_string:"caption"+i}); }\n  catch (error) { log(i, error.reason); }\n}',
+      edits, '3 No unique match.\n9 No unique match.');
+    script('Review theme files', 'await Promise.all(Array.from({length:8}, (_,i) => tools.Read({file_path:"theme-"+i+".css"})));',
+      Array.from({length: 8}, (_, i) => read('theme-' + i + '.css', i, 0)), 'returned · undefined', false);
+    script('Inspect the saved chart', 'const shot = await tools.call("browser_take_screenshot", {});\nawait tools.Grep({pattern:"chart"});\nimage(await tools.Read({file_path:shot.images[0].path}));',
+      [receipt('shot', 'mcp', 0, {server: 'playwright', action: 'call', tool: 'browser_take_screenshot', arguments: {}}, '[Image: image/png]', {images: [picture]}),
+        receipt('scan', 'Grep', 1, {pattern: 'chart'}, 'chart.ts'),
+        receipt('picture', 'Read', 2, {file_path: picture}, '[Image file: chart.png, format: image/png]', {images: [picture], dependsOn: ['shot']})],
+      'returned · undefined');
+    complete();
+  } else if (name === 'timeline') {
+    task('修复图表在窄窗口里的换行，并检查英文和中文标签。');
+    say('## Chart labels\nCompare **中文** and `English` at 36 and 88 columns.\n\n| Width | Mode |\n|---|---|\n| 36 | Wrap |\n| 88 | Inline |');
+    for (const row of [receipt('glob', 'Glob', 0, {pattern: '*.ts'}, files.join('\n')), ...files.map((f, i) => read(f, i, 1))]) {
+      steps.finish(start(row.call.name, JSON.parse(row.call.arguments)), 'completed', row.call.name + '\n' + row.text);
+    }
+    say('The label width includes the padding.\n\n```ts\nconst available = width - padding;\n```');
+    const edit = start('Edit', {file_path: 'packages/charts/src/components/legend/compact/labels/measure-visible-width.ts',
+      old_string: 'return width;', new_string: 'const available = width - padding;\nreturn Math.max(0, available);'});
+    steps.finish(edit, 'completed', 'Edit\nUpdated file');
+    folds[edit] = true;
+    say('Run the width matrix.');
+    const check = start('Shell', {command: 'npm test -- chart-labels', description: 'Check chart labels'});
+    const lines = Array.from({length: 18}, (_, i) => 'PASS label at ' + (40 + i) + ' columns');
+    steps.finish(check, 'failed', ['Shell', 'Exit code: 1', ...lines, 'Error: label overflow at 36 columns', 'Expected 32, received 34'].join('\n'), 'error');
+    folds[check] = true;
+    say('One narrow layout still fails. The Chinese label needs two more cells.');
+    complete();
+  } else {
+    say('Esc → ' + hint);
+    const peer = {sessionId, ownerId: 'techne', activityId: 'review'};
+    store.activities.create({...peer, kind: 'actor', title: 'Review the chart', taskTitle: 'Review the chart',
+      inputKind: 'director', status: 'running', stage: 'Checking the axes', detail: ''});
+    store.message(sessionId, peer.ownerId, 'user', 'Check axis labels.', {activityId: peer.activityId, inputKind: 'director'});
+    const review = new Steps(store, peer);
+    const inspect = review.tool({id: 'axis', name: 'Read', arguments: '{"file_path":"axis.ts"}'});
+    review.start(inspect);
+    const endReview = (state: 'completed' | 'cancelled') => {
+      if (review.get(inspect).state !== 'running') return;
+      review.finish(inspect, state, state === 'completed' ? 'Read\n1: export const width = 10;' : 'Read\nCancelled');
+      store.activities.update(sessionId, peer.activityId, {status: state});
+    };
+    cancel = id => id === peer.activityId ? endReview('cancelled') : store.interactions.cancelActivity(sessionId, id);
+    const args = {file_path: 'reports/chart.md', content: '# Chart review', description: 'Save the chart report'};
+    const check = read('chart.ts', 0, 0);
+    const write = receipt('save', 'Write', 1, args, '', {state: 'waiting', waiting: 'Awaiting permission'});
+    const id = start('Script', {description: 'Prepare a chart report', code: 'await tools.Read({file_path:"chart.ts"});\nawait tools.Write(' + JSON.stringify(args) + ');'});
+    steps.script(id, [check, write]);
+    const resume = steps.wait(id, 'Awaiting permission');
+    const ticket = store.interactions.open({...identity, scriptCallId: write.call.id, kind: 'permission', title: 'Save report',
+      tool: 'Write', arguments: args, reason: 'Offline preview only', mode: 'default'});
+    void ticket.result.then(outcome => {
+      const cancelled = outcome.status !== 'answered';
+      const allowed = !cancelled && outcome.response.kind === 'permission' && outcome.response.decision !== 'deny';
+      const state = cancelled ? 'cancelled' : allowed ? 'completed' : 'failed';
+      const text = cancelled ? 'Cancelled' : allowed ? 'Report approved' : 'Report denied';
+      store.batch(() => {
+        endReview('completed');
+        resume();
+        steps.script(id, [check, {...write, waiting: undefined, text, state, disposition: state === 'failed' ? 'denied' : undefined}]);
+        steps.finish(id, state, 'Script\n' + text, state === 'failed' ? 'denied' : undefined);
+        say(text + ' · Type r and press Enter to try another decision.');
+        complete();
+      });
+    });
+  }
+  return {name, sessionId, store, savedView, cancel};
+}

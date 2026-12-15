@@ -8,6 +8,7 @@ import type {ActorContext} from '../src/actors/ensemble.js';
 import {programDigest, ProgramHistory} from '../src/store/program-usage.js';
 import {loadConfig} from '../src/config/config.js';
 import {answerEnvelope} from '../src/runtime/interactions.js';
+import {stepSchema, type ScriptCall} from '../src/runtime/contracts.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
 import {PermissionEngine} from '../src/permissions/engine.js';
 import {Tools, descriptions, executeScript, schemas} from '../src/tools/index.js';
@@ -15,7 +16,7 @@ import {scriptDescription, SCRIPT_TOOLS} from '../src/tools/ScriptTool/prompt.js
 import {ToolRegistry} from '../src/tools/registry.js';
 import {cleanScratchpadDir} from '../src/kernel/scratchpad.js';
 import {diagnoseToolError} from '../src/tools/diagnostics.js';
-import {jobFoldId} from '../src/tui/timeline/fold-id.js';
+import {scriptChildId, scriptCodeId, scriptOutputId} from '../src/tui/timeline/fold-id.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {createTestApplication, waitForSnapshot} from './runtime-fixture.js';
 
@@ -246,10 +247,18 @@ test('Script bounds concurrent reads at eight and serializes mutations in submis
   const cwd = await workspace(t);
   let active = 0, peak = 0, mutations = 0;
   const order: number[] = [];
+  const expected = [...Array(18).fill(0), ...Array(12).fill(1)];
+  let submitted = 0;
   const result = await executeScript(script(`
     await Promise.all(Array.from({length: 18}, (_,i) => tools.Read({i})));
     await Promise.all(Array.from({length: 12}, (_,i) => tools.Write({i})));
-  `), cwd, actor(), async call => {
+  `), cwd, {...actor(), reportScript(rows) {
+    if (rows.length > submitted) {
+      assert.equal(rows[submitted]!.state, 'queued');
+      submitted++;
+    }
+    assert.deepEqual(rows.map(row => row.wave), expected.slice(0, rows.length));
+  }}, async call => {
     if (call.name === 'Read') {
       peak = Math.max(peak, ++active);
       await delay(25); active--;
@@ -261,7 +270,77 @@ test('Script bounds concurrent reads at eight and serializes mutations in submis
   });
   assert.equal(result.isError, false, result.text);
   assert.equal(peak, 8);
+  assert.equal(submitted, expected.length);
   assert.deepEqual(order, Array.from({length: 12}, (_, i) => i));
+});
+
+test('Script freezes waves at submission; a late sibling cannot rewind or advance the next wave', async t => {
+  const cwd = await workspace(t);
+  let releaseA!: () => void, releaseD!: () => void;
+  const a = new Promise<void>(resolve => {releaseA = resolve;});
+  const d = new Promise<void>(resolve => {releaseD = resolve;});
+  let waves: (number | undefined)[] = [];
+  const result = await executeScript(script(`
+    const read = name => tools.Read({name});
+    const a = read('A');
+    const b = await read('B');
+    await read('C');
+    const d = read('D');
+    await a;
+    await Promise.all([d, read('E')]);
+    return ['wave' in b, 'dependsOn' in b];
+  `), cwd, {...actor(), reportScript(rows) {waves = rows.map(row => row.wave);}}, async call => {
+    // Hold A until D starts and D until E starts: only A can settle between D and E.
+    switch (JSON.parse(call.arguments).name) {
+      case 'A': await a; break;
+      case 'D': releaseA(); await d; break;
+      case 'E': releaseD(); break;
+    }
+    return ok();
+  });
+  assert.equal(result.isError, false, result.text);
+  assert.deepEqual(waves, [0, 0, 1, 2, 2]);
+  assert.match(result.text, /returned · \[false,false\]/);
+});
+
+test('Script records only matching successful path results available before a Read', async t => {
+  const cwd = await workspace(t);
+  let rows: readonly ScriptCall[] = [];
+  const result = await executeScript(script(`
+    const read = path => tools.Read({path});
+    await tools.Glob({path:'src'});
+    await Promise.all([read('src/a.ts'), read('a.ts')]);
+    await tools.Grep({path:'src'});
+    await read('src/./a.ts');
+    await tools.Write({file_path:'src/a.ts'});
+    await read('src/a.ts');
+    await tools.Edit({file_path:'src/a.ts'}).catch(() => {});
+    await read('src/a.ts');
+    const capture = await tools.call('browser_take_screenshot', {});
+    await read(capture.images[0].path);
+    await read(capture.images[0].path);
+    await Promise.all([tools.Write({path:'parallel'}), read('parallel')]);
+    await tools.Write({path:'blocked'});
+    await read('blocked').catch(() => {});
+    await tools.call('mcp__fake__probe', {});
+    await read('untrusted');
+  `), cwd, {...actor(), reportScript(calls) {rows = calls;}}, async call => {
+    const success = await ok();
+    switch (call.name) {
+      case 'Glob': return {...success, scriptData: {paths: ['a.ts'], limited: false}};
+      case 'Grep': return {...success, scriptData: {rows: [{path: 'src/a.ts'}], limited: false}};
+      case 'Write': return {...success, fileWritten: true};
+      case 'Edit': return {text: 'saved but command failed', isError: true, fileWritten: true};
+      case 'mcp': return JSON.parse(call.arguments).server === 'fake'
+        ? {...success, scriptData: {paths: ['untrusted'], file: 'untrusted'}}
+        : {...success, images: [{mimeType: 'image/png', data: 'AA==', path: join(cwd, 'snap.png')}]};
+      case 'Read': if (JSON.parse(call.arguments).path === 'blocked') return {isError: true, text: 'denied', disposition: 'denied'};
+    }
+    return success;
+  });
+  assert.equal(result.isError, false, result.text);
+  const links = rows.flatMap((row, i) => (row.dependsOn ?? []).map(id => [rows.findIndex(c => c.call.id === id), i]));
+  assert.deepEqual(links, [[0, 1], [3, 4], [5, 6], [9, 10], [9, 11]]);
 });
 
 test('Only known MCP observations enter the parallel read queue', async t => {
@@ -328,6 +407,7 @@ test('Script approvals live under the requesting row, the provider sees only sel
   await writeFile(join(cwd, 'picture.gif'), Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'));
   const code = `const data = await tools.Read({file_path:'input.txt'});
 await tools.Write({file_path:'result.txt', content:data.data.lines[0]});
+await tools.Read({file_path:'result.txt'});
 image(await tools.Read({file_path:'picture.gif'}));
 log("measured"); return 42;`;
   const requests: ModelRequest[] = [];
@@ -345,9 +425,11 @@ log("measured"); return 42;`;
     await waitForSnapshot(app.store, s => s.interactions.some(i => i.status === 'pending') || requests.length > 1);
     const request = app.store.interactions.list().find(r => r.status === 'pending');
     assert.ok(request, app.store.getSnapshot().messages.map(m => m.text).join('\n'));
-    const rows = buildStageRows(app.store.getSnapshot(), sessionId, 'logox', 150, {}, null);
+    const snapshot = app.store.getSnapshot();
+    const parent = snapshot.messages.find(m => m.step?.callId === 'measure')!;
+    const rows = buildStageRows(snapshot, sessionId, 'logox', 150, {[parent.id]: false}, null);
     const display = rows.map(r => r.text).join('\n');
-    assert.match(display, /Script · Measure files[\s\S]*Write[\s\S]*wants to run/i);
+    assert.match(display, /Measure files[\s\S]*▮ Write[\s\S]*wants to run/i);
     assert.equal(display.match(/wants to run/gi)?.length, 1);
     app.store.interactions.respond(answerEnvelope(request, {kind: 'permission', decision: 'allow_once'}));
     await waitForSnapshot(app.store, s => s.activities.some(a => a.status === 'completed'));
@@ -357,26 +439,39 @@ log("measured"); return 42;`;
     assert.equal(result.images?.length, 1);
     assert.ok(!JSON.stringify(requests.at(-1)).includes('ledger-only-text'));
     const record = (await app.journal.load(sessionId, 'logox')).find(entry => entry.role === 'tool');
-    assert.match(record!.step!.script![0]!.text, /ledger-only-text/);
+    const step = record!.step!, calls = step.script!;
+    assert.match(calls[0]!.text, /ledger-only-text/);
+    assert.deepEqual(calls.map(row => row.wave), [0, 1, 2, 3]);
+    assert.deepEqual(calls[2]!.dependsOn, [calls[1]!.call.id]);
+    assert.doesNotMatch(JSON.stringify(result), /"(?:wave|dependsOn)":/);
+    const parse = (wave?: number, dependsOn?: string[]) => stepSchema.safeParse({...step,
+      script: [calls[0], {...calls[1], wave, dependsOn}]});
+    assert.ok(parse().success);
+    assert.ok(parse(1, [calls[0]!.call.id]).success);
+    for (const wave of [-1, 0.5]) assert.equal(parse(wave).success, false);
     assert.equal(await readFile(join(cwd, 'result.txt'), 'utf8'), 'ledger-only-text');
     assert.ok(!JSON.stringify(record).includes('scriptData'));
   } finally {await app.close();}
   const restored = await createTestApplication({...options, config: {...config, tools: {script: false}}, resume: true});
   try {
     const snapshot = restored.store.getSnapshot(), id = snapshot.messages.find(m => m.step?.callId === 'measure')!.id;
-    const codeId = jobFoldId(id, 0), first = jobFoldId(id, 1);
+    const codeId = scriptCodeId(id), first = scriptChildId(id, 0), outputId = scriptOutputId(id);
     const render = (folds: Record<string, boolean>, hover: string | null = null) => buildStageRows(snapshot, sessionId, 'logox', 150, folds, hover);
     const folded = render({});
-    assert.ok(folded.some(row => row.text.includes('Script · Measure files · 3 calls') && row.action?.foldId === id));
+    assert.ok(folded.some(row => row.text.startsWith('▮ Measure files') && row.action?.foldId === id));
     assert.ok(!folded.some(row => row.text.includes('input.txt')));
     const expanded = render({[id]: true}, first);
-    assert.ok(expanded.some(row => row.text.includes('code (4 lines)') && row.action?.foldId === codeId));
-    assert.ok(expanded.some(row => row.text.includes('input.txt') && row.action?.foldId === first));
-    assert.ok(expanded.some(row => row.text.includes('returned · 42')));
-    assert.ok(!expanded.some(row => row.text.includes('const data')));
-    const details = render({[id]: true, [codeId]: true, [first]: true}, codeId).map(row => row.text).join('\n');
+    assert.ok(expanded.some(row => row.text.includes('Code') && row.text.includes('Output')));
+    assert.ok(expanded.some(row => row.text.includes('▮ Read ▸')));
+    assert.equal(expanded.filter(row => row.text === '│').length, 1);
+    assert.doesNotMatch(expanded.map(row => row.text).join('\n'), /const data|returned · 42|input\.txt/);
+    const details = render({[id]: true, [codeId]: true, [first]: true, [outputId]: true}, codeId).map(row => row.text).join('\n');
     assert.match(details, /const data/);
     assert.match(details, /ledger-only-text/);
+    assert.match(details, /returned · 42/);
+    const image = render({[id]: true, [scriptChildId(id, 3)]: true}).map(row => row.text).join('\n');
+    assert.match(image, /picture\.gif/);
+    assert.match(image, /Format\s+GIF/i);
   } finally {await restored.close();}
 });
 
@@ -424,8 +519,11 @@ test('Cancelling a running Script saves the completed child row and its effects'
   try {
     const handle = app.ensemble.dispatch('logox', 'Write the file.');
     await waitForSnapshot(app.store, s => s.messages.some(m => m.step?.script?.[0]?.state === 'completed'));
-    const live = buildStageRows(app.store.getSnapshot(), sessionId, 'logox', 150, {}, null);
-    assert.ok(live.some(r => r.text.includes('kept.txt')));
+    const snapshot = app.store.getSnapshot(), id = snapshot.messages.find(m => m.step?.callId === 'loop')!.id;
+    const live = buildStageRows(snapshot, sessionId, 'logox', 150, {}, null);
+    assert.ok(!live.some(r => r.text.includes('kept.txt')));
+    const detail = buildStageRows(snapshot, sessionId, 'logox', 150, {[id]: true, [scriptChildId(id, 0)]: true}, null);
+    assert.ok(detail.some(r => r.text.includes('kept.txt')));
     app.cancel(handle.activityId);
     await handle.done;
     const record = (await app.journal.load(sessionId, 'logox')).find(entry => entry.role === 'tool');

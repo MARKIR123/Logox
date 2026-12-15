@@ -257,8 +257,10 @@ function cachedPose(spot: Placed, shown: readonly Placed[]): Placed | undefined 
 function clearBand(band: PlaneBand, clearBg: string): string {
   return Array.from({length: band.height}, (_, i) => `\x1b[${band.y + i + 1};1H${reset}${clearBg}${' '.repeat(band.width)}`).join('');
 }
-function paintPerchRule(rule: NonNullable<PlanePerch['rule']>, width: number, bg: string | undefined): string {
-  return `\x1b[${rule.y + 1};1H` + styled({text: '─'.repeat(width), color: rule.color()}, palette.fg, bg);
+function paintPerchRule(rule: NonNullable<PlanePerch['rule']>, bg: string | undefined, style: string | undefined, left: number, right: number): string {
+  if (left >= right) return '';
+  const open = style === undefined ? styleOf({text: '', color: rule.color()}, palette.fg, bg) : reset + style;
+  return `\x1b[${rule.y + 1};${left + 1}H` + open + '─'.repeat(right - left) + reset;
 }
 /** Owns the history, its side column and the optional theater band. Ink reserves their rectangles. */
 export class TerminalPlane {
@@ -366,7 +368,10 @@ export class TerminalPlane {
     if (text.includes('\x1b[?1049l')) {this.active = false; this.cancel(); return;}
     if (text.includes('\x1b[?1049h')) {this.active = true; this.invalidate();}
     if (!this.active || this.closed) return;
-    if (text) this.ink.write(text, this.height, this.perchEdge);
+    // The limit is exclusive. Include the composer's top border so we can restore
+    // exactly what Ink emitted (including NO_COLOR, indexed colours and background).
+    const edge = this.perchEdge;
+    if (text) this.ink.write(text, this.height, edge === undefined ? undefined : edge + 1);
     if (text.includes('\x1b[2J') || text.includes('\x1b[1;1H\x1b[J') || text.includes('\x1b[H\x1b[J')) this.invalidate();
     const band = this.frame?.band;
     if (band && [...text.matchAll(/\x1b\[(\d+);\d+H\x1b\[(?:0?J|[02]?K)/g)].some(match => {
@@ -481,8 +486,9 @@ export class TerminalPlane {
       const prevSpan = this.previous?.scroller ? Math.max(this.previous.width, this.previous.scroller.x + this.previous.scroller.width) : this.previous?.width ?? 0;
       const below = this.frame.height;
       const inkRows = new Set([...this.perchSprites.flatMap(spriteRows), ...[...this.perchCells.values()].map(cell => cell.y)].filter(y => y >= below));
-      const restore = [...inkRows].sort((a, b) => a - b).map(y => rule && y === rule.y ? paintPerchRule(rule, prevSpan, fillBg)
-        : this.ink.has(y) ? this.ink.paintRow(y, side?.x ?? prevSpan, reset, clearBg) : '').join('');
+      const inkSpan = side?.x ?? prevSpan;
+      const restore = [...inkRows].sort((a, b) => a - b).map(y => rule && y === rule.y ? paintPerchRule(rule, fillBg, this.ink.ruleStyle(y, 0), 0, inkSpan)
+        : this.ink.has(y) ? this.ink.paintRow(y, inkSpan, reset, clearBg) : '').join('');
       this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + restore + reset + '\x1b8\x1b[?2026l');
     }
     this.invalidate();
@@ -923,11 +929,16 @@ export class TerminalPlane {
       const inkSpan = side?.x ?? paneSpan;
       for (const [y, span] of vacated) {
         if (band && y >= band.y && y < band.y + band.height) continue;
+        const right = Math.min(span.right, inkSpan);
+        if (span.left >= right) continue;
         if (rule && y === rule.y) {
-          chunks.push(paintPerchRule(rule, paneSpan, fillBg));
-          repainted.add(y);
+          const style = this.ink.ruleStyle(y, span.left);
+          if (style === undefined) {
+            chunks.push(paintPerchRule(rule, fillBg, style, 0, inkSpan));
+            repainted.add(y);
+          } else chunks.push(paintPerchRule(rule, fillBg, style, span.left, right));
         } else if (this.ink.has(y)) {
-          chunks.push(this.ink.paintRow(y, inkSpan, reset, clearBg, span.left, Math.min(span.right, inkSpan)));
+          chunks.push(this.ink.paintRow(y, inkSpan, reset, clearBg, span.left, right));
           // A wide glyph at either boundary can extend one cell beyond the vacated span.
           span.left--; span.right++;
         }

@@ -9,8 +9,8 @@ vm.runtime.setMaxStackSize(512 * 1024);
 vm.runtime.setInterruptHandler(() => Atomics.load(stop, 0) !== 0);
 
 // The bridge only exchanges JSON strings. Keep the resolver and the full image data outside the guest.
-const pending = new Map<number, QuickJSDeferredPromise>();
-let sequence = 0, volume = 0;
+const pending = new Map<number, {deferred: QuickJSDeferredPromise; wave: number}>();
+let sequence = 0, volume = 0, wave = 0, received = 0;
 const request = vm.newFunction('request', (name, args, program) => {
   if (++sequence > 100) {
     if (sequence === 101) port.postMessage({error: 'Script exceeded 100 calls.'});
@@ -23,8 +23,8 @@ const request = vm.newFunction('request', (name, args, program) => {
     throw new Error('Argument memory limit exceeded.');
   }
   const deferred = vm.newPromise();
-  pending.set(sequence, deferred);
-  port.postMessage({id: sequence, name: tool, args: input, program: vm.getNumber(program!) === 1});
+  pending.set(sequence, {deferred, wave});
+  port.postMessage({id: sequence, wave, received, name: tool, args: input, program: vm.getNumber(program!) === 1});
   return deferred.handle;
 });
 let completed = false;
@@ -137,8 +137,11 @@ function pump(): void {
   if (!completed && !pending.size) port.postMessage({error: 'Script left an unresolved promise.'});
 }
 port.on('message', ({id, reply}: {id: number; reply: string}) => {
-  const deferred = pending.get(id)!;
+  const {deferred, wave: submitted} = pending.get(id)!;
   pending.delete(id);
+  received++;
+  // Advance before guest continuations run. Late siblings neither rewind nor add a wave.
+  wave = Math.max(wave, submitted + 1);
   const value = vm.newString(reply);
   deferred.resolve(value);
   value.dispose();

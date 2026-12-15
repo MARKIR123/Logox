@@ -52,6 +52,8 @@ Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files 
 - Tests: pattern shown in `tests/actors-integration.test.ts`, `tests/resources.test.ts`.
 
 ### Test an Ink component
+For a complete task in the real TUI, run `npm run ui:cases:build` once after changes and `npm run ui:cases` to reopen. Use `ui-cases.ts:createUiCase()` for synthetic receipts and interactions, `ui-cases-app.tsx` for the normal stage, and `ui-cases-terminal.ts` for isolated startup. Keep all three offline. Assert semantic rows and interaction results in `tui-cases.test.tsx`.
+
 1. Copy the harness from `tests/app.test.tsx`: `Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true})`, a `PassThrough` input with `isTTY`/`setRawMode`, and `TerminalScreen` (from `terminal-screen.ts`) as output.
 2. Render with `renderTerminal` from `src/tui/terminal/terminal.tsx`, wrap flushes in `act()` with `instance.waitUntilRenderFlush()`, and read `screen.lines` or `backgroundColors`.
 3. Run with `NODE_ENV=development`. New files under `src/tui/` also need an entry in the `layout` map of `tests/tui-module-layout.test.ts`.
