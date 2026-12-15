@@ -22,8 +22,18 @@ export function receiveTarget<T extends ResumeTarget>() {
 
 /** Send only after the renderer, sessions and writer leases have shut down cleanly. */
 export function replaceTerminal(target: ResumeTarget) {
+  // Only the parent can confirm it has the target. After that, leftover handles
+  // must not keep an unmounted terminal alive.
+  const failed = () => {
+    process.stderr.write('Could not hand off the terminal. Resume with logox --session ' + target.sessionId + '\n', () => process.exit(1));
+  };
+  process.once('disconnect', failed);
+  process.once('message', ack => {
+    if (ack !== 'received') return failed();
+    process.off('disconnect', failed);
+    process.stderr.write('', () => process.stdout.write('', () => process.exit(process.exitCode || reloadExit)));
+  });
   process.send!(target);
-  process.exitCode = reloadExit;
 }
 
 /** The parent owns no session, terminal input or mailbox. Only a clean, requested exit starts another child. */
@@ -38,7 +48,10 @@ export async function runTerminal(entry: URL, args: string[], command: string, e
     process.once('SIGTERM', stop);
     child.on('message', message => {
       if (message === 'ready') child.send({prior});
-      else if (message && typeof message === 'object' && 'sessionId' in message && typeof message.sessionId === 'string') next = message as ResumeTarget;
+      else if (message && typeof message === 'object' && 'sessionId' in message && typeof message.sessionId === 'string') {
+        next = message as ResumeTarget;
+        if (child.connected) child.send('received');
+      }
     });
     try {
       const [code] = await once(child, 'close');

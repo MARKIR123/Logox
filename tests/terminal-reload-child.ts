@@ -31,5 +31,11 @@ if (process.argv[3] === 'fail') {
       assert.equal(entries.filter(e => e.role === 'assistant' && e.text.includes('verified')).length, 1);
     }
   } finally {await app.close();}
-  if (!prior) replaceTerminal({sessionId: app.sessionId});
+  if (prior) assert.ok(prior.extensions?.fixture === 1 || prior.extensions?.fixture === 2);
+  if (prior?.extensions?.fixture !== 2) {
+    // A leftover referenced handle must not keep a closed terminal alive.
+    // Fail instead of hanging the suite if handoff waits for an empty event loop.
+    setTimeout(() => process.exit(98), 2000);
+    replaceTerminal({sessionId: app.sessionId, extensions: {fixture: prior ? 2 : 1}});
+  }
 }
