@@ -131,11 +131,20 @@ export class SessionManager {
     }
     return records;
   }
-  private async submitted(id: string, records: readonly IndexedJournal[], issues: string[] = []): Promise<boolean> {
-    if (records.some(record => record.sessionId === id && (record.submitted || record.uncertain))) return true;
+  private async hasCheckpoint(id: string, issues?: string[]): Promise<boolean> {
     const journal = new Journal(join(this.directory, 'sessions'));
-    try {if ((await journal.tasks(id)).length) return true;}
-    catch {issues.push('Session task record corrupt: ' + id); return true;}
+    try {return (await journal.tasks(id)).length > 0;}
+    catch {issues?.push('Session task record corrupt: ' + id); return true;}
+  }
+  private async submitted(id: string, records?: readonly IndexedJournal[], issues?: string[]): Promise<boolean> {
+    const submitted = (record: IndexedJournal) => record.sessionId === id && (record.submitted || record.uncertain);
+    // Catalog reads already have the index. Opening one session usually needs only its checkpoint.
+    if (records?.some(submitted) || await this.hasCheckpoint(id, issues)) return true;
+    if (!records) {
+      records = await this.journals();
+      if (records.some(submitted)) return true;
+    }
+    const journal = new Journal(join(this.directory, 'sessions'));
     // Keep the index when a corrupt record cannot be confirmed blank, so recovery can report why.
     for (const owner of ['logox', 'aletheia', 'techne', 'kalon']) {
       const file = journal.path(id, owner);
@@ -146,7 +155,7 @@ export class SessionManager {
     }
     return false;
   }
-  async hasContent(id: string): Promise<boolean> {if (await this.trash.isDeleted(id)) return false; return this.submitted(id, await this.journals());}
+  async hasContent(id: string): Promise<boolean> {if (await this.trash.isDeleted(id)) return false; return this.submitted(id);}
   async recent(): Promise<string | undefined> {
     const id = (await readOptional(join(this.directory, 'last-session')))?.trim();
     if (id && !await this.trash.isDeleted(id)) {
@@ -155,10 +164,7 @@ export class SessionManager {
       } catch {
         return id;
       }
-      // Fast path: if this session already has saved task checkpoints (or a corrupt task record), it is confirmed submitted without scanning every other ledger on disk.
-      const journal = new Journal(join(this.directory, 'sessions'));
-      try {if ((await journal.tasks(id)).length) return id;}
-      catch {return id;}
+      if (await this.hasCheckpoint(id)) return id;
     }
     const {sessions} = await this.list();
     if (id && !await this.trash.isDeleted(id)) {

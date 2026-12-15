@@ -108,6 +108,23 @@ test('首次登记失败拒绝派发，重试可以保存；失败和取消都�
   } finally {await waiting.close();}
 });
 
+test('resuming a checkpoint skips the project ledger scan and still finds ledger-only actors', async t => {
+  const f = await fixture();
+  try {
+    const manager = await SessionManager.open(f.cwd, {home: f.cwd}), journal = new Journal(join(manager.directory, 'sessions'));
+    await manager.touch('work');
+    await manager.remember('work');
+    await journal.checkpoint('work', {activityId: 'a', ownerId: 'logox', prompt: 'resume', source: 'direct', status: 'completed', time: 1});
+    await journal.append({version: 1, sessionId: 'other', ownerId: 'designer', role: 'user', text: 'design'});
+    const scan = t.mock.method(manager as unknown as {journals(): Promise<unknown[]>}, 'journals');
+    assert.equal(await manager.recent(), 'work');
+    assert.equal(await manager.hasContent('work'), true);
+    assert.equal(scan.mock.callCount(), 0);
+    assert.equal(await manager.hasContent('other'), true);
+    assert.equal(await manager.hasContent('empty'), false);
+  } finally {await f.close();}
+});
+
 test('旧空白清理索引保留文件；失败、排队和没有成功回复的 Actor 任务保留', async () => {
   const f = await fixture();
   try {
