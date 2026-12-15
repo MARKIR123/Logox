@@ -63,7 +63,9 @@ import {asksFor} from './runtime/asks.js';
 import {createManagedApplication} from './application-sessions.js';
 import type {Provider} from './runtime/messages.js';
 import {SystemHistory} from './store/system-history.js';
-import {readTelemetrySummary} from './store/telemetry-cache.js';
+import {previousWeekActors, readTelemetrySummary, refreshTelemetrySummary} from './store/telemetry-cache.js';
+import {takeWorkbenchRefresh} from './commands/workbench-model.js';
+import {workbenchFrame} from './commands/workbench.js';
 import {StatusbarPreferences} from './config/statusbar-preferences.js';
 import {ToolRegistry} from './tools/registry.js';
 import {applyTheme} from './tui/appearance/theme.js';
@@ -443,10 +445,15 @@ export async function createSessionApplication(options: SessionApplicationOption
   const telemetryJobs = new Set<Promise<unknown>>();
   const ownerIds = [...new Set([...owners, ANAMNESIS_ID])];
   const buildContext = createCommandContext({session, cwd, homeDir, toolRegistry, memoryIndex: anamnesis.lifecycle.memoryIndex, config, state, store, permissions, tools, statusbar, extensions, contexts, taskModels,
-    telemetry: async (window, skills = []) => readTelemetrySummary({
-      dataDir: options.dataDir, home: homeDir, sessionId: session, window, config, ownerIds, cwd,
-      skills: skills.map(({name, scope, visibleActors, stale = false}) => ({name, scope, visibleActors, stale})),
-    }, telemetryJobs),
+    previousWeekActors,
+    telemetry: async (window, skills = [], onRefresh) => {
+      const query = {dataDir: options.dataDir, home: homeDir, sessionId: session, window, config, ownerIds, cwd,
+        skills: skills.map(({name, scope, visibleActors, stale = false}) => ({name, scope, visibleActors, stale}))};
+      const cached = readTelemetrySummary(query, telemetryJobs);
+      // Join the same job synchronously, including one started by a detached query.
+      onRefresh?.(refreshTelemetrySummary(query).catch(() => undefined));
+      return cached;
+    },
     status: sessionStatus, actors, providersPage, selection: modelSelection.current});
   const pages = createPages({session, cwd, homeDir, config, state, store, surfaces, statusbar, permissions, ui, actors, actorServices, toolRegistry,
     extensions, registry, modelPool, modelSelection, providersPage, status: sessionStatus, buildContext, profileReady});
@@ -484,7 +491,15 @@ export async function createSessionApplication(options: SessionApplicationOption
     if (pages.pageIsOpen()) pages.refreshCurrentPage();
   });
   surfaces.subscribe(() => {
-    if (!surfaces.getSnapshot()) state.activeCommandPage = '';
+    const open = surfaces.getSnapshot();
+    if (!open) state.activeCommandPage = '';
+    if (open?.kind !== 'page' || !open.workbench?.snapshot) return;
+    const {actorId, snapshot} = open.workbench;
+    const refresh = takeWorkbenchRefresh(snapshot);
+    if (refresh) void refresh.pending.then(fresh => {
+      if (!fresh || state.closed || surfaces.getSnapshot() !== open) return;
+      pages.refreshCurrentPage(workbenchFrame(actorId, refresh.project(fresh)));
+    });
   });
   const replayed = await replaySession({session, journal, store, ensemble, actors, actorServices, notice, systemEvents, ...recovered});
   const notices = await createNotices({session, journal, notice});

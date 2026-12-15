@@ -16,6 +16,8 @@ import {ProgramHistory, ProgramVerifications, programDigest} from '../src/store/
 import {SkillUsage} from '../src/resources/skill-usage.js';
 import {UsageLedger} from '../src/context/usage.js';
 import {workbenchSnapshot} from '../src/commands/workbench-model.js';
+import {workbenchFrame} from '../src/commands/workbench.js';
+import {amount, duration, latencyBound, tokens} from '../src/commands/workbench-format.js';
 import {sessionQuery} from '../src/runtime/session-query.js';
 import {programAssetId, skillAssetId, toolAssetId} from '../src/runtime/workbench-contracts.js';
 import {workbenchFixture} from './workbench-fixture.js';
@@ -203,7 +205,35 @@ test('one bounded inventory feeds all actors, with summary readers and no shared
   } finally {await app.close();}
 });
 
-test('real workbench commands share cached actor growth and independent tool, program and skill totals', async t => {
+test('workbench formats money, tokens, elapsed time and open-ended latency buckets', () => {
+  const bucket = {estimated: 0.041239999999999996, currency: 'USD', partialCount: 0, zeroCostCount: 0};
+  assert.equal(amount(bucket), '$0.04');
+  assert.equal(amount({...bucket, currency: 'EUR', estimated: 3}), 'EUR 3.00');
+  assert.deepEqual([1_200_000, 248_000, 850].map(tokens), ['1.2M', '248k', '850']);
+  assert.deepEqual([2559000, 18400, 240, 0].map(duration), ['42m39s', '18.4s', '240ms', '0s']);
+  assert.deepEqual([60000, 98000].map(latencyBound), ['≥60s', '≥60s']);
+});
+
+test('closing the first snapshot before catch-up cannot redraw it or a replacement workbench', async t => {
+  const {cwd} = await project(t);
+  const config = await loadConfig(cwd, {provider: {model: 'fixture', context_window: 24000}}, {}, cwd, cwd);
+  const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json')});
+  const updates = t.mock.method(app.surfaces, 'updateWorkbench');
+  const stop = app.surfaces.subscribe(() => {
+    const open = app.surfaces.getSnapshot();
+    if (open?.kind !== 'page' || !open.workbench?.snapshot) return;
+    stop();
+    app.surfaces.cancel();
+    app.surfaces.openWorkbench(workbenchFrame(null), undefined);
+  });
+  try {
+    await app.submit('/workbench');
+    assert.equal(app.surfaces.getSnapshot()?.title, 'Workbench · Team');
+  } finally {stop(); await app.close();}
+  assert.equal(updates.mock.callCount(), 1);
+});
+
+test('cold workbench refreshes once in place with actor trends and independent team asset totals', async t => {
   const {cwd} = await project(t), home = join(cwd, 'home'), dataDir = await projectData(cwd, home);
   const ownerId = 'techne', folder = join(cwd, '.logox', 'skills', ownerId), file = join(folder, 'lighting.md');
   await mkdir(folder, {recursive: true});
@@ -220,6 +250,8 @@ test('real workbench commands share cached actor growth and independent tool, pr
   };
   try {
     const usage = new UsageLedger(join(dataDir, 'state', 'usage'), assert.fail);
+    usage.record(sessionId, ownerId, {id: 'previous', time: Date.now() - 8 * 86400000, category: 'task', model: 'fixture',
+      input: 100, output: 20, cacheRead: 50, cacheWrite: 0});
     usage.record(sessionId, ownerId, {id: 'u', time: Date.now(), category: 'task', model: 'fixture',
       input: 137, output: 12, cacheRead: 27, cacheWrite: 0});
     await usage.flush();
@@ -235,26 +267,38 @@ test('real workbench commands share cached actor growth and independent tool, pr
       step: {title: call.name, call, state: 'completed', elapsedMs: 20,
         script: [{call: {id: 'r', name: 'Read', arguments: '{}'}, text: 'ok', state: 'completed', elapsedMs: 10}],
         programRuns: [{name, revision, outcome: 'returned', durationMs: 10, actorId: ownerId, worker: false}]}});
-    const cold = await open('/workbench');
+    const updates = t.mock.method(app.surfaces, 'updateWorkbench');
+    const list = t.mock.method(app.tools.programs, 'list');
+    await app.submit('/workbench', ownerId);
+    const cold = updates.mock.calls[0]!.arguments[0];
     assert.equal(cold.workbench!.snapshot!.telemetry!.coverage.sessionsStaleOrPending, 1);
-    const actor = await waitFor(() => open('/workbench'), page =>
-      page.workbench!.snapshot!.telemetry?.coverage.sessionsIncluded === 1, {label: 'workbench background refresh'});
+    assert.match(cold.tabs[3]!.lines[0]!, /Updating 1 session…/);
+    const id = app.surfaces.getSnapshot()!.id;
+    const actor = await waitFor(app.surfaces.getSnapshot, page =>
+      page?.kind === 'page' && page.workbench?.snapshot?.telemetry?.coverage.sessionsIncluded === 1, {label: 'workbench background refresh'});
+    assert.ok(actor?.kind === 'page' && actor.id === id);
+    assert.equal(updates.mock.callCount(), 2);
+    assert.equal(list.mock.callCount(), 1);
+    app.surfaces.cancel();
     const growth = actor.tabs.find(tab => tab.id === 'growth')!.lines.join('\n');
     assert.match(growth, /137 in · 12 out/);
-    for (const id of ['tool:Read', 'program:design/render', 'skill:project:lighting']) assert.ok(growth.includes('×1 · ' + id), growth);
+    assert.match(growth, /Tokens: 149 ↑29/);
+    assert.match(growth, /Cache hit: 19.7% ↓30.3pp/);
+    for (const name of ['Read', 'design/render', 'lighting']) assert.ok(growth.includes(name + ' ×1'), growth);
+    assert.doesNotMatch(growth, /tool:|program:|skill:|unknown/i);
     const team = await open('/workbench team');
     const summary = team.workbench!.snapshot!.telemetry!;
     assert.equal(summary.window.label, '7d');
     assert.equal(summary.assets.programs['program:design/render']?.verification.currentRevision, programDigest('return "private source"'));
     assert.ok(summary.assets.skills['skill:project:lighting']?.visibleActors.includes(ownerId));
     const assets = team.tabs.find(tab => tab.id === 'assets')!.lines.join('\n');
-    assert.match(assets, /Read · 0 top-level · 1 Script sub-calls/);
-    assert.match(assets, /design\/render · changed_since_check/);
+    assert.match(assets, /Read · 0 direct · 1 in Script/);
+    assert.match(assets, /design\/render · ! changed since check/);
     assert.match(assets, /1 returned · 0 threw · 0 blocked/);
     assert.match(assets, /Activations: 1/);
     const dashboard = team.tabs.find(tab => tab.id === 'telemetry')!.lines.join('\n');
     assert.match(dashboard, /137 in · 12 out/);
-    assert.match(dashboard, /0 top-level non-Script · 1 Script sub-calls/);
+    assert.match(dashboard, /0 direct · 1 in Script/);
     assert.deepEqual(team.workbench!.snapshot!.reports, []);
   } finally {await app.close();}
 });
@@ -279,14 +323,17 @@ test('exact live workbench queries leave the current turn, ledger and command su
     const team = await app.activeSession().query('workbench team');
     assert.equal(team.title, 'Workbench · Team');
     assert.equal(team.workbench!.snapshot!.actors[0]!.state, 'Running');
-    assert.match(team.tabs[2]!.lines.join(' '), /Coverage · 0 sessions · 1 pending or stale/);
+    assert.match(team.tabs[2]!.lines.join(' '), /Updating 1 session…/);
     assert.match(team.tabs[3]!.lines.join(' '), /No runs recorded/);
     assert.equal(app.surfaces.getSnapshot(), null);
+    const updates = t.mock.method(app.surfaces, 'updateWorkbench');
     await app.submit('/workbench team', 'techne');
+    // Let the live page consume its own refresh before testing the detached query.
+    await waitFor(() => updates.mock.callCount(), n => n === 2, {label: 'team workbench refresh'});
     const surface = app.surfaces.getSnapshot();
     assert.ok(surface?.kind === 'page' && surface.workbench?.actorId === null);
     const actor = await app.activeSession().query('workbench', 'techne');
-    assert.match(actor.tabs[3]!.lines.join(' '), /Growth unknown/);
+    assert.match(actor.tabs[3]!.lines.join(' '), /No highlights yet/);
     assert.equal(app.surfaces.getSnapshot(), surface);
     assert.equal(app.store.getSnapshot().messages, before);
     assert.equal(calls, 1);

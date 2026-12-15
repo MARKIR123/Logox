@@ -1,6 +1,7 @@
-import {useMemo, useState} from 'react';
+import {useMemo, useRef, useState} from 'react';
 import {Box, Text, useInput} from 'ink';
 import {actorTabs, teamTabs, workbenchBlocks, type WorkbenchBlock, type WorkbenchTarget} from '../../commands/workbench.js';
+import {row, rowText} from '../../commands/tab-rows.js';
 import type {WorkbenchProviders, WorkbenchView} from '../../commands/workbench-model.js';
 import type {TelemetrySummaryV1} from '../../runtime/workbench-contracts.js';
 import {expandedTint} from '../appearance/colors.js';
@@ -28,10 +29,14 @@ interface Line {
 }
 function layout(blocks: readonly WorkbenchBlock[], expanded: ReadonlySet<string>, width: number, accent: string) {
   const lines: Line[] = [], targets: {target: WorkbenchTarget; start: number; end: number}[] = [];
-  for (const {rows, details, target, warning} of blocks) {
+  for (const {rows, narrow, details, target, warning} of blocks) {
     const open = !!(target && details && expanded.has(target.id)), start = lines.length;
     const cols = Math.max(1, width - (target ? 2 : 0) - (details ? FOLD_MARK_COLS : 0));
-    const head = tabDisplay({id: '', title: '', lines: [], rows}, cols, accent);
+    // Keep a short value beside its label even when the label alone takes half the pane.
+    const primary = width < 48 ? (narrow ?? rows).map(item =>
+      item.kind === 'field' && displayWidth(item.label) + 2 > Math.floor(cols / 2) && displayWidth(rowText(item)) <= cols
+        ? row.text(rowText(item)) : item) : rows;
+    const head = tabDisplay({id: '', title: '', lines: [], rows: primary}, cols, accent);
     head.forEach((cells, i) => lines.push({cells, ...(target ? {target} : {}), first: !i, mark: !!details && i === head.length - 1,
       expanded: open, indent: target ? 2 : 0, warning: !!warning}));
     if (target) targets.push({target, start, end: lines.length});
@@ -52,6 +57,7 @@ export function WorkbenchPage({view, telemetry, width, height, onClose}: {
   const [expanded, expand] = useState<ReadonlySet<string>>(new Set());
   const [window, setWindow] = useState<WindowLabel>('7d');
   const [summaries, setSummaries] = useState<Partial<Record<WindowLabel, TelemetrySummaryV1 | null>>>({});
+  const requested = useRef(new Set<WindowLabel>());
   const {actorId, tab} = pos, team = actorId === null, picking = menu !== undefined;
   const snapshot = view.snapshot, actors = snapshot?.actors ?? [];
   const owner = actors.findIndex(a => a.actorId === actorId);
@@ -70,9 +76,16 @@ export function WorkbenchPage({view, telemetry, width, height, onClose}: {
   const chooseWindow = (label: WindowLabel) => {
     setWindow(label);
     go({actorId, tab});
-    if (label !== '7d' && !(label in summaries) && telemetry) {
+    if (label !== '7d' && !requested.current.has(label) && telemetry) {
+      requested.current.add(label);
       // Key results by requested window. A slower read cannot replace a later selection.
-      void telemetry({label}, snapshot?.skills).catch(() => undefined).then(summary => setSummaries(old => ({...old, [label]: summary ?? null})));
+      const show = (summary?: TelemetrySummaryV1) => setSummaries(old => ({...old, [label]: summary ?? null}));
+      let pending: Promise<TelemetrySummaryV1 | undefined> | undefined;
+      void telemetry({label}, snapshot?.skills, job => {pending = job;}).catch(() => undefined).then(async cached => {
+        show(cached);
+        const fresh = await pending;
+        if (fresh) show(fresh);
+      });
     }
   };
   const stepWindow = (step: number) => chooseWindow(windows[(windows.indexOf(window) + windows.length + step) % windows.length]!);
@@ -163,7 +176,7 @@ export function WorkbenchPage({view, telemetry, width, height, onClose}: {
     {controls.map((c, i) => <Text key={i} color={inRegion(pointer, c.region) ? accent : palette.fg} bold={inRegion(pointer, c.region)}>{i ? ' ' : ''}{c.text}</Text>)}</Text>;
   const footerActions = [
     {label: 'Esc ' + (team && !origin ? 'Close' : 'Back'), run: back},
-    ...(targets.length ? [{label: 'Enter ' + (picking ? 'Choose' : tab === 'assets' ? (focus && expanded.has(focus.target.id) ? 'Fold' : 'Expand') : 'Open'), run: enter}] : []),
+    ...(targets.length ? [{label: 'Enter ' + (picking ? 'Choose' : focus?.target.kind === 'fold' ? (expanded.has(focus.target.id) ? 'Fold' : 'Expand') : 'Open'), run: enter}] : []),
     ...(!team ? [{label: 'a Actors', run: toggleMenu}] : []),
     ...(selector ? [{label: '] Window', run: () => stepWindow(1)}] : []),
   ];

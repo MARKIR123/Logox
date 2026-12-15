@@ -210,6 +210,10 @@ interface Snapshot {
   refreshing?: Promise<TelemetrySummaryV1>;
 }
 const snapshots = new Map<string, Snapshot>();
+// A comparison belongs to one completed snapshot, never to a partial checkpoint.
+// Keep it out of the v1 wire format and release it with the cached summary.
+const previousWeeks = new WeakMap<TelemetrySummaryV1, TelemetrySummaryV1['actors']>();
+export function previousWeekActors(summary: TelemetrySummaryV1) {return previousWeeks.get(summary);}
 function snapshot(options: TelemetryOptions) {
   const {dataDir, home, sessionId, window, ownerIds, now, currentRevisions, skills, config} = options;
   const key = JSON.stringify([dataDir, home, options.cwd, sessionId, window, ownerIds, now, currentRevisions, skills, config?.models, config?.catalogs]);
@@ -260,7 +264,12 @@ async function rebuild(options: TelemetryOptions, view: Snapshot) {
       if (cold && !(sessions.length & (sessions.length - 1))) view.summary = project();
     } catch { /* A busy or unreadable session remains pending. */ }
   }
-  return view.summary = project();
+  const summary = project();
+  if (query.window?.label === '7d' && !pending && summary.coverage.sessionsIncluded) {
+    const prior = aggregateTelemetry(sessions, {sessionId: query.sessionId, window: query.window, now: query.now - 7 * 86_400_000});
+    if (prior.coverage.sessionsIncluded) previousWeeks.set(summary, prior.actors);
+  }
+  return view.summary = summary;
 }
 
 /** Explicit completion barrier for background maintenance, tests and a requested refresh. */
