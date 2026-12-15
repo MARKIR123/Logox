@@ -36,7 +36,7 @@ interface Connection {
 /** One consumer per terminal. A connection belongs to the session instance that opened it. */
 class OrcaLink {
   private link?: Connection;
-  constructor(private readonly env: NodeJS.ProcessEnv, private readonly cwd: string, private readonly prepare: (app: SessionApplication) => Promise<void>) {}
+  constructor(private readonly env: NodeJS.ProcessEnv, private readonly cwd: string, private readonly prepare: (app: SessionApplication, signal: AbortSignal) => Promise<void>) {}
 
   async command(app: SessionApplication, text: string) {
     const terminal = this.env.ORCA_TERMINAL_HANDLE ?? '';
@@ -95,36 +95,49 @@ class OrcaLink {
     if (!await cli.sameProject(peer, this.cwd, signal)) throw new InputRejected('Both Orca terminals must be connected to this project.');
     signal.throwIfAborted();
     ready();
-    let remaining = 6;
+    const respond = async (message: OrcaMessage) => {
+      const {id} = message;
+      let reply: string | undefined;
+      try {reply = await answer(app, message, signal);}
+      catch {return 'Could not answer ' + id + '.';}
+      signal.throwIfAborted();
+      if (!reply || !await cli.sameProject(peer, this.cwd, signal)) return 'No public reply sent for ' + id + '.';
+      signal.throwIfAborted();
+      try {await cli.reply(id, reply, signal);}
+      catch {return 'Reply delivery unknown for ' + id + '. Not retrying.';}
+      return 'Replied to ' + id + '.';
+    };
+    // Keep the six attempted IDs even if notifications evict them from the recent batch history.
+    const limit = 6;
+    const attempts = new Set<string>();
     const seen = new Set<string>();
     while (!signal.aborted) {
       // Orca owns the mailbox. One blocking wait, no separate persisted queue or retry loop.
       const started = performance.now();
       const batch = await cli.wait(signal);
+      signal.throwIfAborted();
       if (!batch.length && performance.now() - started < 1000) throw new Error('Orca wait returned prematurely.');
       for (const message of batch) {
         signal.throwIfAborted();
         const {id, from, type, subject, body} = message;
-        if (seen.has(id)) continue;
+        if (seen.has(id) || attempts.has(id)) continue;
         seen.add(id);
         if (seen.size > 128) seen.delete(seen.values().next().value!);
-        if (from !== peer || type !== 'question' || !remaining || subject.length > 512 || body.length > 8000 ||
+        if (from !== peer || type !== 'question' || attempts.size >= limit || subject.length > 512 || body.length > 8000 ||
             !await cli.sameProject(peer, this.cwd, signal)) {
           if (!signal.aborted) notice(clean(type).slice(0, 30) + ' from ' + from.slice(0, 110) + ' · ' + clean(subject + ' ' + body).slice(0, 300));
           continue;
         }
         signal.throwIfAborted();
-        await this.prepare(app);
-        remaining--;
-        link.status = 'Answering';
-        const reply = await answer(app, message, signal);
+        await this.prepare(app, signal);
         signal.throwIfAborted();
-        if (reply && await cli.sameProject(peer, this.cwd, signal)) {
-          await cli.reply(id, reply, signal);
-          if (!signal.aborted) notice('Replied to ' + id + '.');
-        } else if (!signal.aborted) notice('No public reply sent for ' + id + '.');
-        link.status = remaining ? 'Listening' : 'Notifications only. Reconnect to allow more questions';
-        if (!remaining && !signal.aborted) notice(link.status);
+        attempts.add(id);
+        link.status = 'Answering';
+        const result = await respond(message);
+        signal.throwIfAborted();
+        link.status = attempts.size < limit ? 'Listening' : 'Notifications only. Reconnect to allow more questions';
+        notice(result);
+        if (attempts.size === limit && !signal.aborted) notice(link.status);
       }
     }
   }
@@ -132,10 +145,11 @@ class OrcaLink {
 
 /** Decorate only this plugin's terminal. Ordinary Logox never imports the plugin or changes its command set. */
 export function withOrca(native: Terminal, cwd: string, env: NodeJS.ProcessEnv): Terminal {
-  const link = new OrcaLink(env, cwd, async app => {
+  const link = new OrcaLink(env, cwd, async (app, signal) => {
     if (app !== native.activeSession() || await app.journal.pending(app.sessionId) || app !== native.activeSession()) {
       throw new InputRejected('The selected session is no longer available.');
     }
+    signal.throwIfAborted();
     await native.persistSession();
     if (app !== native.activeSession() || app.isChanging() || app.authentication.getSnapshot()) {
       throw new InputRejected('Finish the session change first.');

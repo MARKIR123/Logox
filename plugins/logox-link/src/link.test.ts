@@ -31,7 +31,7 @@ async function fixture(t: TestContext, respond: Provider['respond']) {
   let send: ((batch: OrcaMessage[]) => void) | undefined;
   let stops = 0;
   const verify = t.mock.method(OrcaCli.prototype, 'sameProject', async () => true);
-  t.mock.method(OrcaCli.prototype, 'reply', async (id: string, body: string) => {replies.push([id, body]);});
+  const reply = t.mock.method(OrcaCli.prototype, 'reply', async (id: string, body: string) => {replies.push([id, body]);});
   t.mock.method(OrcaCli.prototype, 'wait', (signal: AbortSignal) => new Promise<OrcaMessage[]>((resolve, reject) => {
     signal.throwIfAborted();
     assert.equal(send, undefined);
@@ -40,7 +40,7 @@ async function fixture(t: TestContext, respond: Provider['respond']) {
     send = batch => {signal.removeEventListener('abort', cancel); send = undefined; resolve(batch);};
   }));
   const ready = () => waitFor(() => !!send, Boolean);
-  return {app, cwd, verify, replies, ready, stops: () => stops,
+  return {app, cwd, verify, reply, replies, ready, stops: () => stops,
     async deliver(...batch: OrcaMessage[]) {await ready(); send!(batch);}};
 }
 
@@ -121,6 +121,58 @@ test('Orca never replies to receipts and limits consecutive external questions w
   await ready();
   assert.deepEqual(replies.map(([id]) => id), ['0', '1', '2', '3', '4', '5']);
   assert.equal(app.store.getSnapshot().activities.filter(a => a.replyOnly).length, 6);
+});
+
+test('an unconfirmed reply is not retried and does not lose the batch tail or the next wait', async t => {
+  const {app, reply, replies, deliver, ready} = await fixture(t, async () => complete('<orca-reply>ok</orca-reply>'));
+  const notices = t.mock.method(app.activeSession(), 'systemNotice');
+  reply.mock.mockImplementationOnce(async (id: string, body: string) => {
+    replies.push([id, body]);
+    throw new Error('private CLI diagnostics');
+  });
+  await app.submit(connect);
+  await deliver(question('A'), question('B'));
+  await ready();
+  assert.deepEqual(replies, [['A', 'ok'], ['B', 'ok']]);
+  await app.submit('/orca');
+  const text = notices.mock.calls.map(c => c.arguments[0]).join('\n');
+  assert.match(text, /Reply delivery unknown for A/);
+  assert.doesNotMatch(text, /private CLI diagnostics|Replied to A/);
+  assert.match(text, /Listening · term_peer/);
+  // An uncertain send must not become eligible again when status traffic fills the recent-ID cache.
+  await deliver(...Array.from({length: 128}, (_, i) => question('status-' + i, {type: 'status'})));
+  await deliver(question('A'), question('C'));
+  await ready();
+  assert.deepEqual(replies.map(([id]) => id), ['A', 'B', 'C']);
+});
+
+test('a failed answer is redacted and still uses one of the six questions', async t => {
+  const {app, replies, deliver, ready} = await fixture(t, async () => complete('<orca-reply>ok</orca-reply>'));
+  const session = app.activeSession();
+  const notices = t.mock.method(session, 'systemNotice');
+  t.mock.method(session.ensemble, 'dispatch').mock.mockImplementationOnce(() => {throw new Error('private dispatch details');});
+  await app.submit(connect);
+  await deliver(...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map(id => question(id)));
+  await ready();
+  assert.deepEqual(replies.map(([id]) => id), ['B', 'C', 'D', 'E', 'F']);
+  const text = notices.mock.calls.map(c => c.arguments[0]).join('\n');
+  assert.match(text, /Could not answer A/);
+  assert.doesNotMatch(text, /private dispatch details/);
+});
+
+test('disconnect during the pre-reply project check prevents both the stale reply and the next question', async t => {
+  const {app, verify, replies, deliver} = await fixture(t, async () => complete('<orca-reply>ok</orca-reply>'));
+  await app.submit(connect);
+  // The check can finish successfully even after cancellation.
+  verify.mock.mockImplementationOnce(async (_peer, _cwd, signal) => {
+    await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), {once: true}));
+    return true;
+  }, 2);
+  await deliver(question('A'), question('B'));
+  await waitFor(() => verify.mock.callCount(), n => n === 3);
+  await app.submit('/orca disconnect');
+  assert.deepEqual(replies, []);
+  assert.equal(app.store.getSnapshot().activities.filter(a => a.replyOnly).length, 1);
 });
 
 test('human steering suppresses the outbound answer', async t => {
