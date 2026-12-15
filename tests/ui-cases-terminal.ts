@@ -2,7 +2,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const usage = 'npm run ui:cases -- [script | timeline | approval]\nType 1, 2, 3, r (reset) or q (quit), then press Enter.';
+const usage = 'npm run ui:cases -- [script | timeline | approval | flows]\nType 1–4, r (reset) or q (quit), then press Enter.';
 async function run() {
   const input = process.argv[2] ?? 'script';
   if (input === '--help' || input === '-h') {console.log(usage); return;}

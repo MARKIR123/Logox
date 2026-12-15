@@ -8,9 +8,9 @@ import {Steps} from '../src/runtime/steps.js';
 import type {SessionViewState} from '../src/tui/app.js';
 import {scriptChildId} from '../src/tui/timeline/fold-id.js';
 
-export const cases = ['script', 'timeline', 'approval'] as const;
+export const cases = ['script', 'timeline', 'approval', 'flows'] as const;
 export type CaseName = typeof cases[number];
-export const hint = 'Type + Enter · 1 Script · 2 Timeline · 3 Approval · r Reset · q Quit';
+export const hint = '1 Script · 2 Timeline · 3 Approval · 4 Flows · r Reset · q Quit ↵';
 export function caseName(input: string): CaseName | undefined {
   return cases.find((name, i) => input === name || input === String(i + 1));
 }
@@ -89,6 +89,10 @@ export function createUiCase(name: CaseName, picture: string) {
         receipt('picture', 'Read', 2, {file_path: picture}, '[Image file: chart.png, format: image/png]', {images: [picture], dependsOn: ['shot']})],
       'returned · undefined');
     complete();
+  } else if (name === 'flows') {
+    say(hint);
+    for (const example of flowExamples(picture)) script(example.title, example.code, example.calls, 'returned · undefined');
+    complete();
   } else if (name === 'timeline') {
     task('修复图表在窄窗口里的换行，并检查英文和中文标签。');
     say('## Chart labels\nCompare **中文** and `English` at 36 and 88 columns.\n\n| Width | Mode |\n|---|---|\n| 36 | Wrap |\n| 88 | Inline |');
@@ -146,4 +150,79 @@ export function createUiCase(name: CaseName, picture: string) {
     });
   }
   return {name, sessionId, store, savedView, cancel};
+}
+
+// Only test code executes these examples. The terminal uses the supplied receipts.
+export function flowExamples(picture: string) {
+  const glob = (pattern: string, ...paths: string[]) => receipt('files', 'Glob', 0, {pattern}, paths.join('\n'));
+  const grep = (pattern: string, path: string, wave = 0) => receipt('hits', 'Grep', wave, {pattern}, path);
+  const read = (file_path: string, source: string, wave = 1) => receipt('read-' + file_path, 'Read', wave, {file_path},
+    '1: // ' + file_path, {dependsOn: [source]});
+  const shot = receipt('shot', 'mcp', 0, {server: 'playwright', action: 'call', tool: 'browser_take_screenshot', arguments: {}},
+    '[Image: image/png]', {images: [picture]});
+  const preview = receipt('preview', 'Read', 1, {file_path: picture}, '[Image file: chart.png, format: image/png]',
+    {images: [picture], dependsOn: ['shot']});
+  const locales = ['de', 'en', 'es', 'fr', 'ja', 'zh'].map(lang => 'locales/' + lang + '.ts');
+  return [
+    {title: 'Review the chart labels', code: `const [shot, files] = await Promise.all([
+  tools.call("browser_take_screenshot", {}),
+  tools.Glob({pattern:"charts/*.css"})
+]);
+const paths = [shot.images[0].path, ...files.data.paths];
+await Promise.all(paths.map(file_path => tools.Read({file_path})));`,
+      calls: [shot, glob('charts/*.css', 'charts/axis.css', 'charts/legend.css'), preview,
+        read('charts/axis.css', 'files'), read('charts/legend.css', 'files')]},
+    {title: 'Check timeout defaults', code: `const [files, hits] = await Promise.all([
+  tools.Glob({pattern:"config/*.ts"}),
+  tools.Grep({pattern:"DEFAULT_TIMEOUT"})
+]);
+await Promise.all([
+  tools.Read({file_path:files.data.paths[0]}),
+  tools.Read({file_path:hits.data.rows[0].path})
+]);`,
+      calls: [glob('config/*.ts', 'config/base.ts'), grep('DEFAULT_TIMEOUT', 'net.ts'),
+        read('config/base.ts', 'files'), read('net.ts', 'hits')]},
+    {title: 'Inspect dark mode', code: `const files = await tools.Glob({pattern:"themes/*.css"});
+const [a, b, hits] = await Promise.all([
+  ...files.data.paths.map(file_path => tools.Read({file_path})),
+  tools.Grep({pattern:"contrastRatio"})
+]);
+await tools.Read({file_path:hits.data.rows[0].path});`,
+      calls: [glob('themes/*.css', 'themes/dark.css', 'themes/dim.css'), read('themes/dark.css', 'files'),
+        read('themes/dim.css', 'files'), grep('contrastRatio', 'contrast.ts', 1), read('contrast.ts', 'hits', 2)]},
+    {title: 'Check release notes', code: `const files = await tools.Glob({pattern:"notes/*.md"});
+try { await tools.Read({file_path:"draft.md"}); } catch {}
+await tools.Grep({pattern:"TODO"});
+await tools.Read({file_path:files.data.paths[0]});`,
+      calls: [glob('notes/*.md', 'notes/release.md'),
+        receipt('draft', 'Read', 1, {file_path: 'draft.md'}, 'File not found: draft.md', {state: 'failed', disposition: 'error'}),
+        grep('TODO', 'tasks.ts', 2), read('notes/release.md', 'files', 3)]},
+    {title: 'Review translations', code: `const [shot, files] = await Promise.all([
+  tools.call("browser_take_screenshot", {}),
+  tools.Glob({pattern:"locales/*.ts"})
+]);
+await Promise.all([
+  tools.Read({file_path:shot.images[0].path}),
+  ...files.data.paths.map(file_path => tools.Read({file_path}))
+]);`, calls: [shot, glob('locales/*.ts', ...locales), preview, ...locales.map(path => read(path, 'files'))]},
+    {title: 'Verify the export styles', code: `const [shot, files, hits] = await Promise.all([
+  tools.call("browser_take_screenshot", {}),
+  tools.Glob({pattern:"print/*.css"}),
+  tools.Grep({pattern:"downloadChart"})
+]);
+const paths = [shot.images[0].path, files.data.paths[0], hits.data.rows[0].path];
+await Promise.all(paths.map(file_path => tools.Read({file_path})));`,
+      calls: [shot, glob('print/*.css', 'print/page.css'), grep('downloadChart', 'export.ts'), preview,
+        read('print/page.css', 'files'), read('export.ts', 'hits')]},
+    {title: 'Investigate sign-in errors', code: `const [files, hits] = await Promise.all([
+  tools.Glob({pattern:"auth/*.ts"}),
+  tools.Grep({pattern:"SESSION_EXPIRED"})
+]);
+await Promise.all([
+  tools.Read({file_path:hits.data.rows[0].path}),
+  tools.Read({file_path:files.data.paths[0]})
+]);`,
+      calls: [glob('auth/*.ts', 'auth/login.ts'), grep('SESSION_EXPIRED', 'errors.ts'),
+        read('errors.ts', 'hits'), read('auth/login.ts', 'files')]},
+  ];
 }

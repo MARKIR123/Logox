@@ -91,7 +91,7 @@ function joinSide(context: ToolRenderContext, frame: ToolFrame, start: number, s
   const endCol = builder.baseGutterCols + frame.leftCols;
   // Exclude the line from the parent card's click-to-close tint as well.
   const guard = {startCol: endCol - 3, endCol, disabled: true, action: {kind: 'toggle_fold' as const, foldId: message.id}};
-  const stop = side === '╰─ ' ? start + 1 : builder.rows.length;
+  const stop = side === '╰→ ' ? start + 1 : builder.rows.length;
   for (let i = start; i < stop; i++) {
     const row = builder.rows[i];
     if (!row) break;
@@ -116,7 +116,7 @@ function graph(context: ToolRenderContext, base: ToolFrame, calls: readonly Scri
     return node.first === node.last ? id : toolGroupFoldId(id);
   };
   for (const row of rows) {
-    const frame = row.side && row.side !== '╰─ ' ? linked : plain;
+    const frame = row.side && row.side !== '╰→ ' ? linked : plain;
     const head = row.nodes[0]!;
     if (row.line) {
       const id = key(head) + '-links';

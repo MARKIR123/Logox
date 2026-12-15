@@ -174,30 +174,58 @@ test('a caught failure stays visible once, a partially failed sequence keeps a n
   const linked = scriptFlow([...edits, child('r', 'Read', 7, {}, ['e6'])], 80);
   assert.equal(linked[0]!.nodes[0]!.last, 5);
   assert.equal(linked[1]!.nodes[0]!.first, 6);
-  assert.equal(linked[2]!.line, '│');
+  assert.equal(linked[2]!.line, '↓');
 });
 
 test('Script distinguishes path links from ordering and does not route a bus across independent tools', () => {
   const calls = [child('a', 'Write', 0), child('b', 'Glob', 1), child('c', 'Read', 2, {}, ['a']), child('d', 'Read', 2, {}, ['b'])];
   const flow = scriptFlow(calls, 90);
-  assert.ok(flow.every(row => !row.line && !row.side));
+  assert.match(flow[2]!.line!, /^╰─+╮$/);
+  assert.ok(flow.every(row => !row.side));
   assert.deepEqual(flow[2]!.nodes.map(n => n.sources), [[0], [1]]);
   const {id, rows} = scene(calls);
   const highlighted = rows({[id]: true}, scriptChildId(id, 2));
   const source = highlighted.find(r => r.text.includes('▮ Write'))!;
   assert.equal(source.segments!.find(s => s.text.includes('Write'))!.color, palette.fg);
   assert.doesNotMatch(text(highlighted), /#\d|←/);
-  assert.equal(scriptFlow(calls, 18).at(-1)!.line, undefined);
+  assert.match(scriptFlow(calls, 18).at(-1)!.line!, /^╰─+╮$/);
+  assert.equal(scriptFlow(calls, 17).at(-1)!.line, undefined);
   const sameWave = scriptFlow([child('x', 'Glob', 0), child('y', 'Read', 0, {}, ['x'])], 80);
   assert.deepEqual(sameWave[0]!.nodes[1]!.sources, []);
   const offset = scriptFlow([child('a', 'Read', 0), child('b', 'Glob', 0), child('c', 'Grep', 1), child('d', 'Read', 2, {}, ['b'])], 80);
   assert.ok(offset.every(r => !r.side && !r.line));
 });
 
+test('independent columns keep sources in place, aggregate by origin and omit crossings', () => {
+  const sources = [child('shot', 'mcp', 0, {tool: 'browser_take_screenshot'}), child('css', 'Glob', 0)];
+  const calls = [...sources, child('p', 'Read', 1, {}, ['shot']), child('a', 'Read', 1, {}, ['css']), child('b', 'Read', 1, {}, ['css'])];
+  const [top, bottom] = scriptFlow(calls, 80);
+  assert.deepEqual(top, scriptFlow(sources, 80)[0]);
+  assert.match(bottom!.line!, /^↓ +├─+╮$/);
+  assert.equal(bottom!.line!.indexOf('├'), top!.nodes[1]!.col);
+  assert.equal(bottom!.nodes[1]!.col, top!.nodes[1]!.col);
+  const compact = scriptFlow(calls, 35)[1]!;
+  assert.match(compact.line!, /^↓ +↓$/);
+  assert.deepEqual(compact.nodes.map(n => [n.label, n.sources]), [['Read', [0]], ['Read ×2', [1]]]);
+  const crossed = scriptFlow([...sources, calls[3]!, calls[2]!], 80);
+  assert.equal(crossed[1]!.line, undefined);
+  const secondOnly = scene([...sources, calls[3]!]);
+  const id = scriptChildId(secondOnly.id, 2);
+  for (const open of [false, true]) {
+    const rows = secondOnly.rows({[secondOnly.id]: true, [id]: open}, id);
+    const at = rows.findIndex(r => /^╭─+╯$/.test(r.text));
+    const read = rows[at + 1]!;
+    assert.ok(at > 0);
+    assert.equal(read.gutterCols, rows[at]!.gutterCols);
+    assert.equal(actionAt(read, read.gutterCols)?.foldId, id);
+    assert.equal(hoveredCardAt(read, read.gutterCols), id);
+  }
+});
+
 test('one non-adjacent path uses a continuous, inert margin without lighting the other endpoint', () => {
   const calls = [child('p', 'Read', 0), child('a', 'Write', 1, {file_path: 'chart.css', content: 'gap: 4px;'}),
     {...child('b', 'Grep', 2, {pattern: 'gap'}), text: 'style.css'}, child('c', 'Read', 3, {file_path: 'chart.css'}, ['a']), child('q', 'Glob', 4)];
-  assert.deepEqual(scriptFlow(calls, 80).map(r => r.side), [undefined, '╭─ ', '│  ', '╰─ ', undefined]);
+  assert.deepEqual(scriptFlow(calls, 80).map(r => r.side), [undefined, '╭─ ', '│  ', '╰→ ', undefined]);
   assert.ok(scriptFlow(calls, 10).every(r => !r.side));
   for (const actor of [false, true]) {
     const {id, rows} = scene(calls, false, actor);
@@ -207,7 +235,7 @@ test('one non-adjacent path uses a continuous, inert margin without lighting the
     assert.equal(new Set(headers.map(r => r.gutterCols)).size, 1);
     assert.match(headers[1]!.displayText!, /╭─ ▮ Write/);
     assert.match(headers[2]!.displayText!, /│  ▮ Grep/);
-    assert.match(headers[3]!.displayText!, /╰─ ▮ Read/);
+    assert.match(headers[3]!.displayText!, /╰→ ▮ Read/);
     for (const [hover, other] of [[target, 1], [source, 3]] as const) {
       const before = headers[other]!;
       const after = rows(compact, hover).find(r => r.messageId === before.messageId)!;

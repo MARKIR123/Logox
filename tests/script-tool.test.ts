@@ -19,6 +19,7 @@ import {diagnoseToolError} from '../src/tools/diagnostics.js';
 import {scriptChildId, scriptCodeId, scriptOutputId} from '../src/tui/timeline/fold-id.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {createTestApplication, waitForSnapshot} from './runtime-fixture.js';
+import {flowExamples} from './ui-cases.js';
 
 function actor(): ActorContext {
   return {sessionId: 'script', ownerId: 'techne', activityId: 'work', history: [], signal: new AbortController().signal,
@@ -343,6 +344,26 @@ test('Script records only matching successful path results available before a Re
   assert.deepEqual(links, [[0, 1], [3, 4], [5, 6], [9, 10], [9, 11]]);
 });
 
+test('the offline flow examples replay through Script with the displayed waves and paths', async t => {
+  const cwd = await workspace(t), picture = join(cwd, 'chart.png');
+  const shape = (rows: readonly ScriptCall[]) => rows.map(({call, wave, state, dependsOn}) =>
+    [call.name, JSON.parse(call.arguments), wave, state, dependsOn?.map(id => rows.findIndex(r => r.call.id === id)) ?? []]);
+  for (const {title, code, calls} of flowExamples(picture)) {
+    let seen: readonly ScriptCall[] = [];
+    const result = await executeScript(script(code), cwd, {...actor(), reportScript(rows) {seen = rows;}}, async call => {
+      const fixture = calls.find(r => r.call.name === call.name && r.call.arguments === call.arguments)!;
+      const {text} = fixture;
+      if (fixture.state === 'failed') return {text, isError: true, disposition: 'error'};
+      if (fixture.images) return {text, isError: false, images: [{mimeType: 'image/png', data: 'AA==', path: picture}]};
+      if (call.name === 'Glob') return {text, isError: false, scriptData: {paths: text.split('\n'), limited: false}};
+      if (call.name === 'Grep') return {text, isError: false, scriptData: {rows: [{path: text}], limited: false}};
+      return {text, isError: false};
+    });
+    assert.equal(result.isError, false, title + ': ' + result.text);
+    assert.deepEqual(shape(seen), shape(calls), title);
+  }
+});
+
 test('Only known MCP observations enter the parallel read queue', async t => {
   const cwd = await workspace(t);
   let active = 0, peak = 0;
@@ -463,7 +484,7 @@ log("measured"); return 42;`;
     const expanded = render({[id]: true}, first);
     assert.ok(expanded.some(row => row.text.includes('Code') && row.text.includes('Output')));
     assert.ok(expanded.some(row => row.text.includes('▮ Read ▸')));
-    assert.equal(expanded.filter(row => row.text === '│').length, 1);
+    assert.equal(expanded.filter(row => row.text === '↓').length, 1);
     assert.doesNotMatch(expanded.map(row => row.text).join('\n'), /const data|returned · 42|input\.txt/);
     const details = render({[id]: true, [codeId]: true, [first]: true, [outputId]: true}, codeId).map(row => row.text).join('\n');
     assert.match(details, /const data/);

@@ -50,8 +50,18 @@ test('UI case receipts render in the production stage at narrow and wide widths'
         assert.match(text, /2 failed/);
         assert.doesNotMatch(text, /←#|#1\b/);
         const display = lines.map(row => row.displayText).join('\n');
-        assert.match(display, /╭─ ▮ Take screenshot[^\n]*\n[^\n]*│  ▮ Grep[^\n]*\n[^\n]*╰─ ▮ Read/);
+        assert.match(display, /╭─ ▮ Take screenshot[^\n]*\n[^\n]*│  ▮ Grep[^\n]*\n[^\n]*╰→ ▮ Read/);
         assert.match(text, /Code +Output/);
+      } else if (name === 'flows') {
+        assert.equal(text.match(/Code +Output/g)?.length, 7);
+        assert.match(text, /Review the chart labels/);
+        assert.match(text, /Failed/);
+        assert.match(text, /Read ×6/);
+        if (width >= 80) {
+          assert.match(text, /↓ +├─+╮/);
+          assert.match(text, /↓ +↓ +↓/);
+          assert.doesNotMatch(text.slice(text.indexOf('Investigate sign-in errors')), /[↓─]/);
+        }
       } else if (name === 'timeline') {
         assert.match(text, /中文/);
         assert.match(text, /available/);
@@ -77,7 +87,7 @@ test('UI case receipts render in the production stage at narrow and wide widths'
       assert.equal(actionAt(caption, caption.gutterCols + 2)?.kind, 'open_image');
       const col = expanded[first]!.gutterCols - 3;
       assert.ok(bridge.every(r => r.displayText?.[col - 2] === '│' && !actionAt(r, col)));
-      assert.match(expanded[last]!.displayText!, /╰─ ▮ Read/);
+      assert.match(expanded[last]!.displayText!, /╰→ ▮ Read/);
     }
     if (name === 'approval') {
       const id = store.getSnapshot().messages.find(m => m.step?.script)!.id;
@@ -161,6 +171,36 @@ test('the real Script case opens with a single inline Grep and toggles it in pla
   assert.match(output.lines[y + 1]!, /▮ Glob/);
   await key('\x0f');
   assert.match(output.lines[y + 2]!, /gap: 4px/);
+});
+
+test('flows opens on the first diagram and clicks follow the aligned columns after resize', async t => {
+  const {output, screen, key, flush, submit} = await mount(t, 'flows');
+  const click = async (x: number, y: number) => {
+    await key(`\x1b[<0;${x + 1};${y + 1}M`);
+    await key(`\x1b[<0;${x + 1};${y + 1}m`);
+  };
+  const y = output.lines.findIndex(row => row.includes('Take screenshot'));
+  assert.ok(y > 0, screen());
+  const x = output.lines[y]!.indexOf('▮ Glob');
+  assert.equal(output.lines[y + 1]!.indexOf('├'), x);
+  assert.equal(output.lines[y + 2]!.indexOf('▮ Read', x), x);
+  await click(x + 2, y + 2);
+  assert.match(output.lines[y + 3]!, /axis.css/);
+  await click(x + 2, y + 2);
+  assert.doesNotMatch(screen(), /axis.css/);
+  await act(async () => output.resize(46, 30));
+  await flush();
+  const batch = output.lines.findIndex(row => row.includes('Read ×2'));
+  assert.ok(batch > 0, screen());
+  await click(output.lines[batch]!.indexOf('Read ×2'), batch);
+  assert.match(output.lines[batch + 1]!, /axis.css/);
+  assert.match(output.lines[batch + 2]!, /charts\/legend/);
+  await submit('r');
+  assert.doesNotMatch(screen(), /axis.css/);
+  await submit('1');
+  assert.match(screen(), /Read the chart modules/);
+  await submit('4');
+  assert.match(screen(), /Review the chart labels/);
 });
 
 test('the UI cases app switches, resizes, answers a real approval, resets and leaves the alternate screen', async t => {

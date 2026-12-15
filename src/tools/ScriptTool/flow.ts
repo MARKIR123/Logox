@@ -18,7 +18,7 @@ export interface FlowNode {
 export interface FlowRow {
   nodes: FlowNode[];
   line?: string;
-  side?: '╭─ ' | '│  ' | '╰─ ';
+  side?: '╭─ ' | '│  ' | '╰→ ';
 }
 
 const labels = new WeakMap<ScriptCall['call'], string>();
@@ -70,32 +70,51 @@ function node(calls: readonly ScriptCall[], first: number, last: number, room: n
   return {first, last, label: text, failure, allFailed: failed === count, col: 0, width: fixed + displayWidth(text) + displayWidth(failure), sources: []};
 }
 
-function position(nodes: FlowNode[]): number {
+// Align only the new row. A later receipt must not move earlier tools.
+function position(nodes: FlowNode[], previous?: FlowNode[]): number {
   let col = 0;
   for (const item of nodes) {
-    item.col = col;
-    col += item.width + gap;
+    const source = col > 0 && item.sources.length === 1 && previous?.find(p => p.first === p.last && p.first === item.sources[0]);
+    item.col = source ? Math.max(col, source.col) : col;
+    col = item.col + item.width + gap;
   }
   return col - gap;
 }
 
-// A bus only joins nodes that actually share a source.
+// Each set of targets gets its own interval. Crossing or touching intervals
+// cannot share a line without implying a false junction.
 function connect(previous: FlowNode[], nodes: FlowNode[]): string | undefined {
-  const linked = nodes.filter(n => n.sources.length);
-  if (!linked.length || !linked.every(n => n.sources.join() === linked[0]!.sources.join())) return;
+  const groups = new Map<string, FlowNode[]>();
+  for (const item of nodes) if (item.sources.length) {
+    const key = item.sources.join();
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  let line = '';
+  for (const linked of groups.values()) {
+    const part = branch(previous, linked);
+    if (!part) continue;
+    if (line && part.start <= line.length) return;
+    line = line.padEnd(part.start) + part.text;
+  }
+  return line || undefined;
+}
+
+function branch(previous: FlowNode[], linked: FlowNode[]) {
   const from = previous.filter(n => n.first === n.last && linked[0]!.sources.includes(n.first));
   if (from.length !== linked[0]!.sources.length || from.length > 1 && linked.length > 1) return;
   const top = new Set(from.map(n => n.col)), bottom = new Set(linked.map(n => n.col));
   const start = Math.min(...top, ...bottom), end = Math.max(...top, ...bottom);
-  if (start === end) return ' '.repeat(start) + '│';
-  let line = ' '.repeat(start);
+  if (start === end) return {start, text: '↓'};
+  let line = '';
   for (let x = start; x <= end; x++) {
     const up = top.has(x), down = bottom.has(x);
     if (x === start) line += up && down ? '├' : up ? '╰' : '╭';
     else if (x === end) line += up && down ? '┤' : up ? '╯' : '╮';
     else line += up && down ? '┼' : up ? '┴' : down ? '┬' : '─';
   }
-  return line;
+  return {start, text: line};
 }
 
 export function scriptFlow(calls: readonly ScriptCall[], width: number): FlowRow[] {
@@ -114,40 +133,45 @@ export function scriptFlow(calls: readonly ScriptCall[], width: number): FlowRow
         && !calls[end + 1]!.dependsOn?.length && editPath(calls[end + 1]!) === path
         && ![calls[end], calls[end + 1]].some(c => c!.state === 'waiting' || c!.disposition === 'denied')) end++;
     }
-    let nodes: FlowNode[] = [];
-    if (parallel) {
-      // Preserve individual branches when the row fits. If it does not, first
-      // combine adjacent calls of the same kind, then fall back to one list.
-      for (let j = i; j <= end; j++) nodes.push(node(calls, j, j, width));
-      if (position(nodes) > width || nodes.length > 4) {
-        nodes = [];
-        for (let j = i; j <= end;) {
-          let last = j;
-          while (last < end && label(calls[j]!) === label(calls[last + 1]!)) last++;
-          nodes.push(node(calls, j, last, width));
-          j = last + 1;
-        }
-        if (position(nodes) > width) nodes = [];
+    const previous = rows.at(-1)?.nodes;
+    const build = (first: number, last: number) => {
+      const item = node(calls, first, last, width, !parallel);
+      const ids = calls[first]!.dependsOn;
+      if (ids?.length && calls.slice(first + 1, last + 1).every(c => c.dependsOn?.join() === ids.join())) {
+        item.sources = [...new Set(ids.flatMap(id => owners.get(id) ?? []))];
       }
+      return item;
+    };
+    let nodes: FlowNode[] = [];
+    if (parallel && end - i < 4) for (let j = i; j <= end; j++) nodes.push(build(j, j));
+    if (parallel && (!nodes.length || position(nodes, previous) > width)) {
+      // Keep distinct sources separate even when their targets are all Reads.
+      nodes = [];
+      for (let j = i; j <= end;) {
+        let last = j;
+        while (last < end && label(calls[j]!) === label(calls[last + 1]!)
+          && calls[j]!.dependsOn?.join() === calls[last + 1]!.dependsOn?.join()) last++;
+        nodes.push(build(j, last));
+        j = last + 1;
+      }
+      if (position(nodes, previous) > width && position(nodes) > width) nodes = [];
     }
-    if (!nodes.length) nodes.push(node(calls, i, end, width, !parallel));
-    for (const item of nodes) {
-      const ids = calls[item.first]!.dependsOn ?? [];
-      // A folded batch only inherits dependencies shared by every member.
-      const common = ids.filter(id => calls.slice(item.first + 1, item.last + 1).every(c => c.dependsOn?.includes(id)));
-      item.sources = [...new Set(common.flatMap(id => owners.get(id) ?? []))];
+    if (!nodes.length) {
+      nodes = [build(i, end)];
+      if (position(nodes, previous) > width) position(nodes);
+    }
+    const row: FlowRow = {nodes};
+    if (previous && nodes.some(n => n.sources.length)) {
+      const waiting = previous.some(n => calls.slice(n.first, n.last + 1).some(c => c.state === 'waiting'));
+      const line = !waiting && connect(previous, nodes);
+      if (line) row.line = line;
+      else position(nodes);
     }
     for (let j = i; j <= end; j++) if (calls[j]!.state === 'completed') owners.set(calls[j]!.call.id, j);
-    rows.push({nodes});
+    rows.push(row);
     i = end + 1;
   }
   if (!used.size) return rows;
-  for (const [i, row] of rows.entries()) {
-    const previous = rows[i - 1]?.nodes ?? [];
-    if (previous.some(n => calls.slice(n.first, n.last + 1).some(c => c.state === 'waiting'))) continue;
-    const line = connect(previous, row.nodes);
-    if (line) row.line = line;
-  }
   // One side lane for non-overlapping spans of single calls. No crossings,
   // forks or extra wrapping: if it cannot fit, keep the relation in the receipt.
   if (rows.some(r => r.nodes.some(n => n.col + n.width + 3 > width))) return rows;
@@ -165,7 +189,7 @@ export function scriptFlow(calls: readonly ScriptCall[], width: number): FlowRow
     }
     rows[from]!.side = '╭─ ';
     for (let j = from + 1; j < i; j++) rows[j]!.side = '│  ';
-    row.side = '╰─ ';
+    row.side = '╰→ ';
     available.clear();
   }
   return rows;
