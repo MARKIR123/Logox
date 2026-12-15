@@ -53,14 +53,14 @@ test('terminal extensions use installed files only, isolate failures and detect 
   await writeFile(join(local, 'project.mjs'), 'throw Error("project")');
   const notice = t.mock.method(f.app.activeSession(), 'systemNotice', () => {});
   const empty = await loadTerminalExtensions(f.app, home, {});
-  assert.equal(empty.application, f.app);
+  assert.deepEqual(empty.application.commandContext().terminalCommands?.map(c => c.name), ['plugins']);
   const before = empty.version();
   assert.equal(notice.mock.callCount(), 0);
   await mkdir(installed, {recursive: true});
   await writeFile(join(installed, 'broken.mjs'), 'throw Error("private details")');
   await writeFile(join(installed, 'ignored.tmp'), 'throw Error("not installed")');
   const file = join(installed, 'example.mjs');
-  await writeFile(file, 'export async function activate(application, {env, state}) {return {application, snapshot: () => [env.TEST, state]}}');
+  await writeFile(file, 'export async function activate({env}) {let v; return {restore: async state => {v=state}, snapshot: () => [env.TEST, v]}}');
   const loaded = await loadTerminalExtensions(f.app, home, {TEST: 'ok'}, {'example.mjs': 42, 'other.mjs': 1});
   assert.equal(notice.mock.callCount(), 1);
   assert.match(notice.mock.calls[0]!.arguments[0]!, /broken.mjs/);
@@ -71,6 +71,46 @@ test('terminal extensions use installed files only, isolate failures and detect 
   assert.equal(current, empty.version());
   await writeFile(file, 'export async function activate() {}');
   assert.notEqual(loaded.version(), current);
+});
+
+test('plugin registration is atomic, protects built-ins and closes every cleanup once', async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const installed = join(f.cwd, '.logox', 'terminal-extensions');
+  await mkdir(installed, {recursive: true});
+  const notices: string[] = [];
+  t.mock.method(f.app.activeSession(), 'systemNotice', (message: string) => {notices.push(message);});
+  await writeFile(join(installed, 'a.mjs'), `
+    export function activate(api) {
+      if (api.submit || api.close || api.session().permissions || api.session().ensemble) throw Error();
+      api.registerCommand('echo', {description: 'Echo text', handler: (args, session) => session.notice('echo ' + args)});
+      api.onDispose(() => {throw Error('private')});
+      api.onDispose(() => api.session().notice('disposed'));
+      return {snapshot: () => 'x'.repeat(17000)};
+    }`);
+  for (const name of ['reload', 'cost', 'commands', 'plugins', 'echo']) {
+    await writeFile(join(installed, 'bad-' + name + '.mjs'), `
+      export function activate(api) {
+        const cmd = {description: 'test', handler() {}};
+        api.onDispose(() => api.session().notice('rolled back'));
+        api.registerCommand('leak-${name}', cmd);
+        api.registerCommand('${name}', cmd);
+      }`);
+  }
+  const {application: app, snapshot} = await loadTerminalExtensions(f.app, f.cwd, {});
+  assert.deepEqual(app.commandContext().terminalCommands?.map(c => c.name), ['plugins', 'echo']);
+  assert.equal(notices.filter(n => n === 'rolled back').length, 5);
+  await app.submit('/plugins');
+  assert.match(notices.at(-1)!, /a.mjs · active · \/echo/);
+  assert.match(notices.at(-1)!, /Command \/cost is already registered/);
+  await app.submit(' /ECHO  one two ');
+  assert.equal(notices.at(-1), 'echo one two');
+  await assert.rejects(app.submit('/echo hidden', 'logox', {mode: 'steer', activityId: 'invalid'}), /Enter/);
+  assert.deepEqual(snapshot(), {});
+  assert.equal(f.calls(), 0);
+  await Promise.all([app.close(), app.close()]);
+  assert.equal(notices.filter(n => n === 'disposed').length, 1);
+  assert.ok(!notices.some(n => n.includes('private')));
 });
 
 test('a build reload waits for clean exit, restores the exact session and never relaunches a failed child', async () => {

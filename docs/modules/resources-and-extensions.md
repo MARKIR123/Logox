@@ -68,7 +68,29 @@ Hooks 把明确事件的 JSON 写入配置命令的 stdin，也可以发现用�
 
 ## 生命周期
 
-`ProjectExtensions` 拥有资源、MCP 和 hooks，跨会话复用，最终关闭时回收自己创建的资源；调用方注入的外部扩展由调用方关闭。目前没有通用的磁盘插件加载器，也不兼容旧的 Python 插件。
+`ProjectExtensions` 拥有资源、MCP 和 hooks，跨会话复用，最终关闭时回收自己创建的资源；调用方注入的外部扩展由调用方关闭。交互式终端另有用户级插件入口，插件只在当前终端进程中存活。
+
+## 终端插件
+
+将可信的单文件 ES 模块安装到 `~/.logox/terminal-extensions/`，文件名使用 1 到 57 位字母、数字、下划线或连字符，加上 `.mjs`。输入 `/reload` 加载变更，用 `/plugins` 查看状态。插件直接运行在 Node.js 进程里，拥有当前用户的系统权限。
+
+例如保存为 `hello.mjs` 后输入 `/hello` 即可查看当前会话编号。
+
+```js
+export function activate(api) {
+  api.registerCommand('hello', {
+    description: 'Show the current session ID',
+    handler(args, session) {
+      session.notice('Session ' + session.sessionId, 'command_result')
+    },
+  })
+}
+```
+
+- 命令在激活阶段注册。插件按文件名顺序加载，内置命令和别名优先。命令重名会撤销该插件本次注册的所有命令。插件命令优先于同名项目模板。输入补全和执行使用同一份命令表。
+- `api.session()` 取得当前会话。用 `session.pick` 展示选项，`session.collaborate` 投递协作请求。宿主固定标记来源，工具沿用当前会话权限。切换或回退会话后，旧对象不能再投递。
+- 用 `api.onDispose` 注册清理操作，激活失败和终端退出都会调用。插件可返回 `sessionChanged`、`snapshot`、`restore` 回调。重载时每个插件最多传递 16 KiB 的 JSON，超限或无法序列化的状态会跳过。恢复外部连接时须重新验证对端。
+- [接口定义](../../src/terminal-plugin.ts) 和 [Orca 插件](../../plugins/logox-link/src/link.ts) 展示了完整用法。
 
 ## 源码入口
 

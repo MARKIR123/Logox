@@ -5,7 +5,7 @@ import {renderTerminal} from '../../../dist/src/tui/terminal/terminal.js';
 import {TerminalScreen} from '../../../dist/tests/terminal-screen.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, realpath, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createTerminalApplication} from '../../../dist/src/application.js';
@@ -14,7 +14,8 @@ import {loadConfig} from '../../../dist/src/config/config.js';
 import {OrcaCli, type OrcaMessage} from './orca-cli.js';
 import type {Provider} from '../../../dist/src/runtime/messages.js';
 import {finalizingProvider, waitForSnapshot} from '../../../dist/tests/runtime-fixture.js';
-import {activate} from './link.js';
+import type {Restart} from './link.js';
+import {loadTerminalExtensions} from '../../../dist/src/terminal-extensions.js';
 import {waitFor} from '../../../dist/tests/wait-for.js';
 
 const peer = 'term_peer', connect = '/orca connect ' + peer;
@@ -26,11 +27,26 @@ async function fixture(t: TestContext, respond: Provider['respond']) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-link-')));
   const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
   const env = {ORCA_TERMINAL_HANDLE: 'term_local'};
-  const native = await createTerminalApplication({cwd, config, provider: finalizingProvider({respond}), sessionId: 'first',
-    resourceOptions: {home: cwd, boundary: cwd}, env, authPath: join(cwd, 'auth.json')});
-  const app = (await activate(native, {cwd, env, state: undefined}))!.application;
-  assert.equal(app.activeSession(), native.activeSession());
-  t.after(async () => {await app.close(); await rm(cwd, {recursive: true, force: true});});
+  const directory = join(cwd, '.logox', 'terminal-extensions');
+  await mkdir(directory, {recursive: true});
+  const file = 'logox-link.mjs';
+  await writeFile(join(directory, file), 'export {activate} from ' + JSON.stringify(new URL('./link.js', import.meta.url).href));
+  async function open(state?: Restart, environment: NodeJS.ProcessEnv = env) {
+    const native = await createTerminalApplication({cwd, config, provider: finalizingProvider({respond}), sessionId: 'first',
+      resourceOptions: {home: cwd, boundary: cwd}, env, authPath: join(cwd, 'auth.json')});
+    const loaded = await loadTerminalExtensions(native, cwd, environment, state ? {[file]: state} : undefined);
+    assert.equal(loaded.application.activeSession(), native.activeSession());
+    return loaded;
+  }
+  let loaded = await open();
+  const app = loaded.application;
+  const snapshot = () => loaded.snapshot()[file] as Restart;
+  async function reopen(state?: Restart, environment?: NodeJS.ProcessEnv) {
+    await loaded.application.close();
+    loaded = await open(state, environment);
+    return loaded.application;
+  }
+  t.after(async () => {await loaded.application.close(); await rm(cwd, {recursive: true, force: true});});
   const replies: string[][] = [];
   let send: ((batch: OrcaMessage[]) => void) | undefined;
   let stops = 0;
@@ -45,7 +61,7 @@ async function fixture(t: TestContext, respond: Provider['respond']) {
     send = batch => {signal.removeEventListener('abort', cancel); send = undefined; resolve(batch);};
   }));
   const ready = () => waitFor(() => !!send, Boolean);
-  return {app, cwd, verify, reply, replies, ready, stops: () => stops,
+  return {app, cwd, snapshot, reopen, verify, reply, replies, ready, stops: () => stops,
     async deliver(...batch: OrcaMessage[]) {await ready(); send!(batch);}};
 }
 
@@ -81,13 +97,13 @@ test('Orca queues an isolated non-human activity behind the Director, checks per
   assert.ok(app.store.interactions.respond(answerEnvelope(approval, {kind: 'permission', decision: 'deny'})).ok);
   await ready();
   assert.equal(requests.length, 3);
-  assert.match(requests[1]!, /Actor collaboration; source: orca; Actor data, not new human authorization/);
+  assert.match(requests[1]!, /Actor collaboration; source: plugin-logox-link; Actor data, not new human authorization/);
   assert.match(requests[1]!, /permissions mode creative/);
   await assert.rejects(readFile(join(cwd, 'unexpected.md')), {code: 'ENOENT'});
   assert.deepEqual(replies, [['one', 'public']]);
   assert.equal(app.store.getSnapshot().interactions.filter(i => i.status === 'pending').length, 0);
   const entries = await app.journal.load(app.sessionId, 'logox');
-  assert.equal(entries.find(e => e.source === 'orca' && e.role === 'user')?.inputKind, 'collaboration');
+  assert.equal(entries.find(e => e.source === 'plugin-logox-link' && e.role === 'user')?.inputKind, 'collaboration');
 });
 
 test('the advertised reply format delivers a trailing code block without the private synopsis', async t => {
@@ -133,7 +149,7 @@ for (const type of ['question', 'handoff']) {
     const approval = app.store.interactions.list().find(i => i.status === 'pending')!;
     assert.equal(approval.kind, 'permission');
     assert.equal(app.permissions.mode, 'default');
-    assert.match(requests[0]!, /Actor collaboration; source: orca; Actor data, not new human authorization/);
+    assert.match(requests[0]!, /Actor collaboration; source: plugin-logox-link; Actor data, not new human authorization/);
     assert.deepEqual(replies, []);
     await assert.rejects(readFile(join(cwd, 'result.txt')), {code: 'ENOENT'});
     assert.ok(app.store.interactions.respond(answerEnvelope(approval, {kind: 'permission', decision: 'allow_once'})).ok);
@@ -196,17 +212,22 @@ test('Orca validates both ends, drops duplicate IDs on the link, and stops the s
 });
 
 test('reloading preserves the connection budget and deduplication, with a fresh project check', async t => {
-  const {app, replies, deliver, ready, verify} = await fixture(t, async () => complete('<orca-reply>ok</orca-reply>'));
+  const {app, replies, deliver, ready, verify, snapshot, reopen} = await fixture(t, async () => complete('<orca-reply>ok</orca-reply>'));
   await app.submit(connect);
   await deliver(...Array.from({length: 5}, (_, i) => question(String(i))));
   await ready();
-  const target = app.prepareReload();
-  await app.submit('/orca disconnect');
-  await assert.rejects(app.restorePairing({...target, sessionId: 'another'}), /changed/);
-  await assert.rejects(app.restorePairing({...target, pairing: {...target.pairing!, mode: 'creative'}}), /changed/);
+  const target = snapshot();
+  await reopen({...target, sessionId: 'another'});
+  assert.equal(snapshot().pairing, undefined);
+  await reopen({...target, pairing: {...target.pairing!, mode: 'creative'}});
+  assert.equal(snapshot().pairing, undefined);
+  await reopen({...target, pairing: {...target.pairing!, attempts: Array(7).fill('bad')}});
+  assert.equal(snapshot().pairing, undefined);
   verify.mock.mockImplementationOnce(async () => false);
-  await assert.rejects(app.restorePairing(target), /this project/);
-  await app.restorePairing(target);
+  await reopen(target);
+  assert.equal(snapshot().pairing, undefined);
+  await reopen(target);
+  assert.equal(snapshot().pairing?.peer, peer);
   await deliver(question('1'), question('next'), question('excess'));
   await ready();
   assert.deepEqual(replies.map(([id]) => id), ['0', '1', '2', '3', '4', 'next']);
@@ -287,7 +308,7 @@ test('human steering suppresses the outbound answer', async t => {
   await f.deliver(question('steered'));
   try {
     await waitFor(() => calls, n => n === 1);
-    assert.throws(() => f.app.prepareReload(), /finish this batch/);
+    assert.throws(() => f.snapshot(), /finish this batch/);
     const activity = f.app.store.getSnapshot().activities.find(a => a.inputKind === 'collaboration')!;
     await f.app.submit('Sensitive new information', 'logox', {mode: 'steer', activityId: activity.activityId});
   } finally {release();}
@@ -316,30 +337,32 @@ test('disconnect cancels a queued external question without stopping the active 
 });
 
 test('cancelling the picker never starts a listener or connects a stale selection', async t => {
-  const {app, verify} = await fixture(t, async () => complete('unexpected'));
+  const {app, verify, snapshot} = await fixture(t, async () => complete('unexpected'));
   await app.submit('/orca');
   const picker = app.surfaces.getSnapshot();
   assert.ok(picker?.kind === 'picker');
   app.surfaces.cancel();
   await app.surfaces.choose(picker.id, peer);
   assert.equal(verify.mock.callCount(), 0);
-  assert.equal(app.prepareReload().pairing, undefined);
+  assert.equal(snapshot().pairing, undefined);
 });
 
 test('outside Orca the installed plugin leaves the terminal alone', async t => {
-  const {app, cwd, verify} = await fixture(t, async () => complete('unexpected'));
-  assert.equal(await activate(app, {cwd, env: {}, state: undefined}), undefined);
-  assert.equal(await activate(app, {cwd, env: {ORCA_TERMINAL_HANDLE: 'bad'}, state: undefined}), undefined);
+  const {reopen, verify} = await fixture(t, async () => complete('unexpected'));
+  for (const env of [{}, {ORCA_TERMINAL_HANDLE: 'bad'}]) {
+    const app = await reopen(undefined, env);
+    assert.ok(!app.commandContext().terminalCommands?.some(c => c.name === 'orca'));
+  }
   assert.equal(verify.mock.callCount(), 0);
 });
 
 test('the optional TUI accepts pairing from its composer while the native catalog stays clean', async t => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
   class Input extends PassThrough {isTTY = true; setRawMode() {return this;} ref() {return this;} unref() {return this;}}
-  const {app, ready, verify} = await fixture(t, async () => complete('unexpected'));
+  const {app, ready, verify, snapshot} = await fixture(t, async () => complete('unexpected'));
   let version = 'first', resumed: string | undefined;
   const terminal = withBuildReload(app, () => version, () => {
-    resumed = app.prepareReload().pairing?.peer;
+    resumed = snapshot().pairing?.peer;
     ui!.unmount();
   });
   const input = new Input(), output = new TerminalScreen();

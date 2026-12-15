@@ -1,26 +1,17 @@
-import type {createTerminalApplication} from '../../../dist/src/application.js';
-import type {SessionApplication} from '../../../dist/src/project-host.js';
-import {DIRECTOR_ID} from '../../../dist/src/runtime/director-id.js';
+import type {TerminalPluginAPI, TerminalSession, TerminalHooks} from '../../../dist/src/terminal-plugin.js';
 import {InputRejected} from '../../../dist/src/runtime/input-rejected.js';
 import {OrcaCli, terminalId, type OrcaMessage} from './orca-cli.js';
 import {ORCA_MESSAGE} from './prompt.js';
 
-type Terminal = Awaited<ReturnType<typeof createTerminalApplication>>;
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim();
 const live = new Set<string>();
 const limit = 6;
 const listening = (attempts: Set<string>) => attempts.size < limit ? 'Listening' : 'Notifications only. Reconnect to allow more messages';
 
 /** Only the final answer of this exact activity may leave the terminal. Never forward a steered human turn. */
-async function answer(app: SessionApplication, message: OrcaMessage, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const task = app.ensemble.dispatch(DIRECTOR_ID, ORCA_MESSAGE + '\n' + JSON.stringify({subject: message.subject, body: message.body}), 'orca',
-    {inputKind: 'collaboration', captureReply: true, taskTitle: 'Orca · ' + (clean(message.subject).slice(0, 90) || 'Message')});
-  signal.addEventListener('abort', task.cancel, {once: true});
-  try {await task.done;} finally {signal.removeEventListener('abort', task.cancel);}
-  signal.throwIfAborted();
-  if (app.store.activities.get(app.sessionId, task.activityId)?.status !== 'completed') return;
-  const text = task.reply;
+async function answer(app: TerminalSession, message: OrcaMessage, signal: AbortSignal) {
+  const text = await app.collaborate(ORCA_MESSAGE + '\n' + JSON.stringify({subject: message.subject, body: message.body}),
+    'Orca · ' + (clean(message.subject).slice(0, 90) || 'Message'), signal);
   if (!text) return;
   const body = /^<orca-reply>([\s\S]*?)<\/orca-reply>$/.exec(text)?.[1]?.trim();
   if (body && body.length <= 8000 && !/<\/?orca-reply>|\0/.test(body)) return body;
@@ -41,7 +32,7 @@ export interface Restart {
 }
 
 interface Connection {
-  app: SessionApplication;
+  app: TerminalSession;
   peer: string;
   controller: AbortController;
   done: Promise<void>;
@@ -54,34 +45,30 @@ interface Connection {
 /** One consumer per terminal. A connection belongs to the session instance that opened it. */
 class OrcaLink {
   private link?: Connection;
-  constructor(private readonly env: NodeJS.ProcessEnv, private readonly cwd: string, private readonly current: () => SessionApplication,
-    private readonly prepare: (app: SessionApplication, signal: AbortSignal) => Promise<void>) {}
+  constructor(private readonly env: NodeJS.ProcessEnv, private readonly cwd: string, private readonly current: () => TerminalSession) {}
 
-  snapshot(app: SessionApplication): Restart {
+  snapshot(app: TerminalSession): Restart {
     const link = this.link;
     if (!link) return {sessionId: app.sessionId};
     if (!link.waiting || link.app !== app || link.controller.signal.aborted) throw new InputRejected('Wait for Orca to finish this batch before restarting.');
-    return {sessionId: app.sessionId, pairing: {peer: link.peer, persistent: app.isPersistent(), mode: app.permissions.mode, attempts: [...link.attempts], seen: [...link.seen]}};
+    return {sessionId: app.sessionId, pairing: {peer: link.peer, persistent: app.persistent, mode: app.permissionMode, attempts: [...link.attempts], seen: [...link.seen]}};
   }
 
-  async command(app: SessionApplication, text: string, resume?: Pairing) {
+  async command(app: TerminalSession, text: string, resume?: Pairing) {
     const terminal = this.env.ORCA_TERMINAL_HANDLE ?? '';
-    const show = (message: string) => app.systemNotice('Orca · ' + message, 'command_result', DIRECTOR_ID);
-    const [, action, peer, ...extra] = text.split(/\s+/);
+    const show = (message: string) => app.notice('Orca · ' + message, 'command_result');
+    const [action, peer, ...extra] = text.split(/\s+/);
     const cli = new OrcaCli(this.env.ORCA_CLI_COMMAND || (this.env.ORCA_DEV_REPO_ROOT ? 'orca-dev' : 'orca'), terminal, [], this.env);
     if (!action) {
       const link = this.link;
-      if (link) return show('Terminal ' + terminal + '\n' + link.status + ' · ' + link.peer + ' · Permissions ' + app.permissions.mode + '\nUse /orca disconnect to stop.');
-      return app.surfaces.openPicker({
-        title: 'Connect to Orca', current: '',
-        description: 'Trust this terminal with session answers, tokens and tools under ' + app.permissions.mode + ' permissions.',
+      if (link) return show('Terminal ' + terminal + '\n' + link.status + ' · ' + link.peer + ' · Permissions ' + app.permissionMode + '\nUse /orca disconnect to stop.');
+      return app.pick({
+        title: 'Connect to Orca',
+        description: 'Trust this terminal with session answers, tokens and tools under ' + app.permissionMode + ' permissions.',
         emptyText: 'Open another Orca terminal in this project, then run /orca again.',
-      }, async signal => ({
-        items: (await cli.peers(this.cwd, signal)).map(({id, title}) => ({id, label: clean(title).slice(0, 90) || 'Terminal', detail: id})),
-      }), async id => {
-        if (app !== this.current() || app.isChanging()) throw new InputRejected('Session changed. Open /orca again.');
-        await this.command(app, '/orca connect ' + id);
-        return {};
+      }, async signal => (await cli.peers(this.cwd, signal)).map(({id, title}) => ({id, label: clean(title).slice(0, 90) || 'Terminal', detail: id})), async id => {
+        if (app !== this.current()) throw new InputRejected('Session changed. Open /orca again.');
+        await this.command(app, 'connect ' + id);
       });
     }
     if (action === 'disconnect' && !peer) {
@@ -102,11 +89,11 @@ class OrcaLink {
       link.done = this.listen(link, cli, () => {
         ready = true;
         link.status = listening(link.attempts);
-        show(link.attempts.size >= limit ? link.status : 'Listening to ' + peer + ' in this session. Messages can use tokens, run tools under ' + app.permissions.mode + ' permissions and share answers from this conversation. Switching sessions disconnects.');
+        show(link.attempts.size >= limit ? link.status : 'Listening to ' + peer + ' in this session. Messages can use tokens, run tools under ' + app.permissionMode + ' permissions and share answers from this conversation. Switching sessions disconnects.');
         resolve();
       }).catch(error => {
         if (!ready) reject(controller.signal.aborted ? new InputRejected('Orca connection cancelled.') : error);
-        else if (!controller.signal.aborted) app.systemNotice('Orca disconnected. Check the terminal, project and Orca CLI before reconnecting.', 'task_notice', DIRECTOR_ID);
+        else if (!controller.signal.aborted) app.notice('Orca disconnected. Check the terminal, project and Orca CLI before reconnecting.', 'task_notice');
       }).finally(() => {
         live.delete(terminal);
         if (this.link === link) delete this.link;
@@ -114,10 +101,10 @@ class OrcaLink {
     });
   }
 
-  stopUnless(current: SessionApplication) {
+  stopUnless(current: TerminalSession) {
     if (this.link && this.link.app !== current) {
       void this.stop();
-      current.systemNotice('Orca disconnected on session change.', 'task_notice', DIRECTOR_ID);
+      current.notice('Orca disconnected on session change.', 'task_notice');
     }
   }
   async stop() {
@@ -128,7 +115,7 @@ class OrcaLink {
 
   private async listen(link: Connection, cli: OrcaCli, ready: () => void) {
     const {app, peer, controller: {signal}} = link;
-    const notice = (text: string) => app.systemNotice('Orca · ' + text, 'task_notice', DIRECTOR_ID);
+    const notice = (text: string) => app.notice('Orca · ' + text, 'task_notice');
     if (!await cli.sameProject(peer, this.cwd, signal)) throw new InputRejected('Both Orca terminals must be connected to this project.');
     signal.throwIfAborted();
     ready();
@@ -166,8 +153,6 @@ class OrcaLink {
           continue;
         }
         signal.throwIfAborted();
-        await this.prepare(app, signal);
-        signal.throwIfAborted();
         attempts.add(id);
         link.status = 'Answering';
         const result = await respond(message);
@@ -180,56 +165,34 @@ class OrcaLink {
   }
 }
 
-export async function activate(native: Terminal, {cwd, env, state}: {cwd: string; env: NodeJS.ProcessEnv; state: unknown}) {
-  if (!terminalId.test(env.ORCA_TERMINAL_HANDLE ?? '')) return;
-  const application = withOrca(native, cwd, env);
-  if (state) {
-    try {await application.restorePairing(state as Restart);}
-    catch {native.activeSession().systemNotice('Orca disconnected. Check the project and permissions before reconnecting.');}
-  }
-  return {application, snapshot: application.prepareReload};
+function pairingState(value: unknown): value is Pairing {
+  if (!value || typeof value !== 'object') return false;
+  const p = value as Pairing;
+  const ids = (list: unknown, max: number) => Array.isArray(list) && list.length <= max &&
+    list.every(id => typeof id === 'string' && !!id);
+  return typeof p.peer === 'string' && terminalId.test(p.peer) && typeof p.mode === 'string' &&
+    typeof p.persistent === 'boolean' && ids(p.attempts, limit) && ids(p.seen, 128);
 }
 
-export function withOrca(native: Terminal, cwd: string, env: NodeJS.ProcessEnv) {
-  const link = new OrcaLink(env, cwd, native.activeSession, async (app, signal) => {
-    if (app !== native.activeSession() || await app.journal.pending(app.sessionId) || app !== native.activeSession()) {
-      throw new InputRejected('The selected session is no longer available.');
-    }
-    signal.throwIfAborted();
-    await native.persistSession();
-    if (app !== native.activeSession() || app.isChanging() || app.authentication.getSnapshot()) {
-      throw new InputRejected('Finish the session change first.');
-    }
+export function activate(api: TerminalPluginAPI): TerminalHooks | undefined {
+  if (!terminalId.test(api.env.ORCA_TERMINAL_HANDLE ?? '')) return;
+  const link = new OrcaLink(api.env, api.cwd, api.session);
+  api.registerCommand('orca', {
+    description: 'Choose a trusted Orca terminal or inspect the connection',
+    handler: (args, app) => link.command(app, args),
   });
-  const unsubscribe = native.subscribeSession(() => link.stopUnless(native.activeSession()));
-  const wrapped: Terminal & {prepareReload(): Restart; restorePairing(state: Restart): Promise<void>} = Object.create(native);
-  wrapped.restorePairing = async ({sessionId, pairing}) => {
-    if (!pairing) return;
-    const app = native.activeSession();
-    if (app.sessionId !== sessionId || app.isPersistent() !== pairing.persistent || app.permissions.mode !== pairing.mode) {
-      throw new InputRejected('Session or permissions changed. Reconnect manually.');
-    }
-    await link.command(app, '/orca connect ' + pairing.peer, pairing);
+  api.onDispose(() => link.stop());
+  return {
+    sessionChanged: session => link.stopUnless(session),
+    snapshot: () => link.snapshot(api.session()),
+    async restore(value) {
+      const {sessionId, pairing} = value as Restart;
+      if (!pairing) return;
+      const app = api.session();
+      if (!pairingState(pairing) || app.sessionId !== sessionId || app.persistent !== pairing.persistent || app.permissionMode !== pairing.mode) {
+        throw new InputRejected('Session or permissions changed. Reconnect manually.');
+      }
+      await link.command(app, 'connect ' + pairing.peer, pairing);
+    },
   };
-  wrapped.prepareReload = () => {
-    const target = link.snapshot(native.activeSession());
-    void link.stop();
-    return target;
-  };
-  wrapped.commandContext = () => {
-    const context = native.commandContext();
-    return {...context, terminalCommands: [...(context.terminalCommands ?? []),
-      {name: 'orca', usage: '/orca', description: 'Choose a trusted Orca terminal or inspect the connection', argument: 'none'}]};
-  };
-  wrapped.submit = async (raw, source, delivery) => {
-    const text = raw.trim();
-    if (!/^\/orca(?:\s|$)/i.test(text)) return native.submit(raw, source, delivery);
-    if (delivery?.mode === 'steer') throw new InputRejected('Submit Orca commands with Enter.');
-    await link.command(native.activeSession(), text);
-  };
-  wrapped.close = async () => {
-    unsubscribe();
-    try {await link.stop();} finally {await native.close();}
-  };
-  return wrapped;
 }
