@@ -13,6 +13,10 @@ import {PermissionEngine} from '../src/permissions/engine.js';
 import {Tools} from '../src/tools/index.js';
 import {Snapshots} from '../src/tools/snapshots.js';
 import {ProgramHistory, programDigest} from '../src/store/program-usage.js';
+import {workbenchSnapshot} from '../src/commands/workbench-model.js';
+import {sessionQuery} from '../src/runtime/session-query.js';
+import {programAssetId, skillAssetId, toolAssetId} from '../src/runtime/workbench-contracts.js';
+import {workbenchFixture} from './workbench-fixture.js';
 import {createTestApplication} from './runtime-fixture.js';
 
 async function project(t: test.TestContext) {
@@ -131,7 +135,7 @@ test('workbench exposes only scoped metadata, leaves MCP cold and cannot replace
     const page = app.surfaces.getSnapshot();
     assert.ok(page?.kind === 'page');
     assert.equal(page.title, 'Workbench · techne');
-    assert.deepEqual(page.tabs.map(tab => tab.id), ['overview', 'programs', 'knowledge', 'tools']);
+    assert.deepEqual(page.tabs.map(tab => tab.id), ['overview', 'programs', 'knowledge', 'growth']);
     const text = page.tabs.flatMap(tab => tab.lines).join('\n');
     assert.match(text, /design: stopped/);
     assert.match(text, /design\/render/);
@@ -141,7 +145,9 @@ test('workbench exposes only scoped metadata, leaves MCP cold and cannot replace
     assert.equal(app.store.getSnapshot().messages.length, before);
     app.surfaces.cancel();
     await app.submit('/workbench', 'logox');
-    assert.ok(!JSON.stringify(app.surfaces.getSnapshot()).includes(revision.slice(0, 12)));
+    const director = app.surfaces.getSnapshot();
+    assert.ok(director?.kind === 'page');
+    assert.ok(!JSON.stringify(director.tabs).includes(revision.slice(0, 12)));
     app.surfaces.cancel();
     const old = app.submit('/workbench');
     await app.submit('/status');
@@ -150,6 +156,85 @@ test('workbench exposes only scoped metadata, leaves MCP cold and cannot replace
     assert.ok(active?.kind === 'page' && active.initialTab === 'status');
     await assert.rejects(readFile(marker), {code: 'ENOENT'});
   } finally {await app.close();}
+});
+
+test('one bounded inventory feeds all actors, with summary readers and no shared writes', async t => {
+  const {cwd} = await project(t);
+  const config = await loadConfig(cwd, {tools: {script: true}, provider: {model: 'fixture', context_window: 24000}}, {}, cwd, cwd);
+  const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json')});
+  try {
+    const fixture = workbenchFixture();
+    const calls = {scan: 0, memory: 0, telemetry: 0, evals: 0};
+    const inventory = t.mock.method(app.extensions.mcp, 'inventoryByOwner');
+    const history = t.mock.method(app.tools.programs, 'list');
+    const resources = t.mock.method(app.resources, 'snapshot');
+    const snapshot = await workbenchSnapshot({
+      ...app, cwd, homeDir: cwd, session: app.sessionId, toolRegistry: new ToolRegistry(cwd, cwd, undefined, true),
+      memoryIndex() {
+        calls.memory++;
+        return [...fixture.memory, {scope: 'project', type: 'feedback', name: 'correction', learnedBy: 'techne',
+          date: new Date().toISOString(), visibleActors: ['techne']}];
+      },
+      async telemetry(window) {calls.telemetry++; assert.deepEqual(window, {label: '7d'}); return fixture.telemetry;},
+      async evalReports() {calls.evals++; return fixture.reports;},
+    }, async path => {calls.scan++; return listPrograms(path);});
+    assert.deepEqual(calls, {scan: 1, memory: 1, telemetry: 1, evals: 1});
+    for (const probe of [inventory, history, resources]) assert.equal(probe.mock.callCount(), 1);
+    assert.equal(snapshot.actors[0]!.actorId, 'logox');
+    const techne = snapshot.actors.find(a => a.actorId === 'techne')!;
+    assert.equal(techne.telemetry?.usage.inputTokens, 100);
+    assert.equal(techne.programs[0]!.assetId, programAssetId('design/render'));
+    assert.equal(techne.programs[0]!.verification.status, 'changed_since_check');
+    assert.ok(techne.highlights.includes('Feedback · correction'));
+    assert.ok(techne.highlights.includes('Stale · lighting'));
+    assert.equal(snapshot.actors[0]!.memory.length, 1);
+    assert.equal(snapshot.actors[0]!.skills.some(s => s.name === 'lighting'), false);
+    assert.equal(snapshot.telemetry!.team.usage.inputTokens, 200);
+    assert.equal(snapshot.tools.some(t => t.assetId === toolAssetId('mcp', 'demo', 'render')), true);
+    assert.equal(toolAssetId('mcp__demo__render'), 'tool:mcp:demo:render');
+    assert.equal(snapshot.skills.some(s => s.assetId === skillAssetId('project', 'lighting')), true);
+    assert.equal(snapshot.reports[0]!.runId, 'quick-demo');
+    assert.ok(Object.isFrozen(snapshot.actors) && Object.isFrozen(techne.telemetry));
+    assert.equal(Object.isFrozen(fixture.telemetry), false);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), snapshot);
+  } finally {await app.close();}
+});
+
+test('exact live workbench queries leave the current turn, ledger and command surface alone', async t => {
+  const {cwd} = await project(t);
+  let begin!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve => {begin = resolve;}), resume = new Promise<void>(resolve => {finish = resolve;});
+  let calls = 0;
+  const config = await loadConfig(cwd, {provider: {model: 'fixture', context_window: 24000}}, {}, cwd, cwd);
+  const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json'),
+    provider: {async respond() {
+      calls++;
+      begin();
+      await resume;
+      return {stop: 'complete', message: {role: 'assistant', text: 'Done.'}};
+    }}});
+  const turn = app.ensemble.dispatch('logox', 'Wait for me.').done;
+  try {
+    await Promise.race([started, turn.then(() => {throw new Error('Turn finished early');})]);
+    const before = app.store.getSnapshot().messages;
+    const team = await app.activeSession().query('workbench team');
+    assert.equal(team.title, 'Workbench · Team');
+    assert.equal(team.workbench!.snapshot!.actors[0]!.state, 'Running');
+    assert.match(team.tabs[2]!.lines.join(' '), /Telemetry unknown/);
+    assert.match(team.tabs[3]!.lines.join(' '), /No runs recorded/);
+    assert.equal(app.surfaces.getSnapshot(), null);
+    await app.submit('/workbench team', 'techne');
+    const surface = app.surfaces.getSnapshot();
+    assert.ok(surface?.kind === 'page' && surface.workbench?.actorId === null);
+    const actor = await app.activeSession().query('workbench', 'techne');
+    assert.match(actor.tabs[3]!.lines.join(' '), /Growth unknown/);
+    assert.equal(app.surfaces.getSnapshot(), surface);
+    assert.equal(app.store.getSnapshot().messages, before);
+    assert.equal(calls, 1);
+    assert.equal(sessionQuery('/workbench team start'), undefined);
+    assert.equal(sessionQuery('/workbench archive'), undefined);
+    assert.equal(sessionQuery('/workbench team'), 'workbench team');
+  } finally {finish(); await turn; await app.close();}
 });
 
 test('a program edit can be undone through the session and never reverts a later external edit', async t => {

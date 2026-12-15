@@ -94,11 +94,19 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
   const recallSection = memorySection({projectMemoryDir: folders.project, userMemoryDir: folders.user, records: [], recall: true});
   let section = '', recallReady = false;
   const shown = new Map<string, string>();
-  let memoryIndex: Pick<MemoryRecord, 'scope' | 'type' | 'name'>[] = [];
+  type IndexEntry = import('../commands/workbench-model.js').WorkbenchMemory;
+  let memoryIndex: IndexEntry[] = [];
   const rebuild = async () => {
     let records: readonly MemoryRecord[] = [];
     try {records = await memory.list();} catch {records = [];}
-    memoryIndex = records.map(({scope, type, name}) => ({scope, type, name}));
+    // Index only public metadata. Never pass memory bodies or file paths to command pages.
+    memoryIndex = records.map(record => {
+      const {scope, type, name, learnedAt, learnedBy} = record;
+      const {reason, provenance, date = learnedAt, triggerScope, visibleActors}: IndexEntry = record;
+      return {scope, type, name, ...(learnedBy ? {learnedBy} : {}), ...(date ? {date} : {}),
+        ...(reason ? {reason} : {}), ...(provenance ? {provenance} : {}),
+        ...(triggerScope ? {triggerScope} : {}), ...(visibleActors ? {visibleActors} : {})};
+    });
     section = memorySection({projectMemoryDir: folders.project, userMemoryDir: folders.user, records});
   };
   const refreshMemory = async () => {

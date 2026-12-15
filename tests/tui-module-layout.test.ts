@@ -12,7 +12,7 @@ const layout: Record<string, string[]> = {
   interactions: ['answer-actions.ts', 'approval-view.ts', 'choice-style.ts', 'choice-summary.ts', 'interaction-card.tsx', 'production-question.tsx', 'question-dock.tsx', 'question-panel.tsx', 'response-draft.ts', 'review-panel.tsx', 'review-rows.ts', 'tab-bar.ts'],
   login: ['login.tsx', 'login-wizard.tsx'],
   panels: ['anamnesis-layout.ts', 'anamnesis-page.tsx', 'card-frame.ts', 'changes-model.ts', 'command-result.tsx', 'ensemble-layout.ts', 'ensemble-page.tsx', 'ensemble-tree.ts', 'hover-fade.ts', 'image-lightbox-view.ts', 'image-lightbox.tsx', 'notices-layout.ts', 'notices-page.tsx', 'overlay-page.tsx', 'panel-text.ts', 'permissions-editor.ts', 'picker.tsx', 'plan-sidebar-view.tsx', 'session-picker.tsx', 'settings-layout.ts', 'settings-page.tsx', 'sidebar-frame.ts', 'sidebar-pages.ts', 'sidebar-tabs.ts', 'tabbed-page.tsx', 'team-sidebar.ts', 'team-stage.ts', 'theme-layout.ts', 'theme-page.tsx', 'theme-sample-data.ts', 'theme-sample.ts', 'toggle-list.tsx',
-    'use-team-sidebar.ts'],
+    'use-team-sidebar.ts', 'workbench-page.tsx'],
   previews: ['provider-wizard-preview.ts', 'question-preview.tsx', 'slash-preview.tsx'],
   status: ['actor-pills.tsx', 'footer-bar.tsx', 'footer-model.ts', 'notice-line.ts', 'notification-line.ts', 'statusbar-editor.tsx', 'statusbar.ts', 'use-active-pills.ts', 'use-footer-clock.ts', 'use-notices.ts', 'use-persistent-notices.ts'],
   terminal: ['clipboard.ts', 'focus.ts', 'image-graphics.ts', 'image-protocol.ts', 'image-raster.ts', 'image-source.ts', 'ink-shadow.ts', 'metrics.ts', 'mouse.ts', 'notify.ts', 'sixel-worker.ts', 'sixel.ts', 'terminal-input.ts', 'terminal-plane.ts', 'terminal.tsx', 'text.ts', 'win32-input.ts'],

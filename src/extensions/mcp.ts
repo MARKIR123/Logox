@@ -160,10 +160,22 @@ export class Mcp {
         ({name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema as Record<string, unknown>}))};
     });
   }
-  /** Local counts without copying the catalog or starting a transport. */
   inventory(scope: Scope) {
-    return this.status(scope).map(item => ({...item,
-      count: item.state === 'connected' ? this.find(item.name, scope)?.catalog?.size : undefined}));
+    const owner = scope.ownerId ?? DIRECTOR_ID;
+    return this.inventoryByOwner(scope.sessionId, [owner]).get(owner)!;
+  }
+  /** One pass over configured servers, with each connection scoped to its owner.
+   * The workbench never obtains tool schemas, client configuration or a transport. */
+  inventoryByOwner(sessionId: string, owners: readonly string[]) {
+    const result = new Map<string, {name: string; state: string; count?: number}[]>();
+    for (const owner of owners) result.set(owner, []);
+    for (const name of this.enabled) for (const [ownerId, rows] of result) {
+      const entry = this.find(name, {sessionId, ownerId});
+      const state = this.closed ? 'closed' : entry?.client.status() ?? 'stopped';
+      const count = state === 'connected' ? entry?.catalog?.size : undefined;
+      rows.push({name, state, ...(count === undefined ? {} : {count})});
+    }
+    return result;
   }
   status(scope?: Scope) {
     return this.enabled.map(name => ({name, state: this.closed ? 'closed' : this.find(name, scope)?.client.status() ?? 'stopped'}));

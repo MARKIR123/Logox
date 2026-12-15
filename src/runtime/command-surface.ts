@@ -76,7 +76,7 @@ export type CommandSurface = Partial<CommandOrigin> & (
   | ({readonly id: string; readonly kind: 'theme'; readonly title: string} & ThemePageData)
   | {readonly id: string; readonly kind: 'ensemble'; readonly title: string; readonly data: EnsembleData}
   | {readonly id: string; readonly kind: 'anamnesis'; readonly title: string; readonly data: AnamnesisData; readonly error?: string}
-  | {readonly id: string; readonly kind: 'page'; readonly title: string; readonly tabs: readonly CommandTab[]; readonly initialTab: string;
+  | {readonly id: string; readonly kind: 'page'; readonly title: string; readonly workbench?: import('../commands/workbench-model.js').WorkbenchView; readonly tabs: readonly CommandTab[]; readonly initialTab: string;
       readonly saving?: boolean; readonly error?: string;
       /** An action waiting for an inline yes/no on this page (for example entering creative mode). */
       readonly confirm?: {readonly tabId: string; readonly action: string; readonly prompt: string}});

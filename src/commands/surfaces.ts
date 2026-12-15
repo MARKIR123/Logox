@@ -1,3 +1,5 @@
+import type {QueryPage} from '../application-commands.js';
+import type {WorkbenchProviders} from './workbench-model.js';
 import {randomUUID} from 'node:crypto';
 import {basename} from 'node:path';
 import {activeTheme, applyTheme, palette, setActiveTheme, type ThemePalette} from '../config/theme-palette.js';
@@ -145,6 +147,16 @@ export class CommandSurfaces {
     this.pageActions = actions;
     this.publish({id: randomUUID(), kind: 'page', title, tabs, initialTab, ...this.origin?.()});
   }
+  private readTelemetry: WorkbenchProviders['telemetry'];
+  openWorkbench(frame: QueryPage, read: WorkbenchProviders['telemetry']): void {
+    this.assertIdle();
+    this.readTelemetry = read;
+    this.publish({id: randomUUID(), kind: 'page', ...frame, ...this.origin?.()});
+  }
+  updateWorkbench(page: QueryPage): void {
+    if (this.state?.kind === 'page' && this.state.workbench) this.publish({...this.state, ...page});
+  }
+  get workbenchTelemetry() {return this.readTelemetry;}
   /** Read-only output has no save callback or model execution semantics. */
   openResult(title: string, text: string, origin = this.origin?.(), lines?: readonly ResultLine[], markdown = false): string {
     this.assertIdle();
@@ -530,6 +542,6 @@ export class CommandSurfaces {
     if (back) {this.dismiss(); void Promise.resolve().then(back).catch(() => {}); return;}
     if (state?.kind === 'page' ? !state.saving : state?.kind !== 'picker' || state.status !== 'saving') this.dismiss();
   }
-  private dismiss(): void {this.restoreTheme(); this.controller?.abort(); this.controller = undefined; this.select = undefined; this.pickerActions = undefined; this.pickerBack = undefined; this.pickerMarks = undefined; this.pageActions = undefined; this.settingsActions = undefined; this.ensembleActions = undefined; this.anamnesisActions = undefined; this.subActions = undefined; this.publish(null);}
+  private dismiss(): void {this.restoreTheme(); this.controller?.abort(); this.controller = undefined; this.select = undefined; this.pickerActions = undefined; this.pickerBack = undefined; this.pickerMarks = undefined; this.pageActions = undefined; this.readTelemetry = undefined; this.settingsActions = undefined; this.ensembleActions = undefined; this.anamnesisActions = undefined; this.subActions = undefined; this.publish(null);}
   close(): void {this.dismiss();}
 }

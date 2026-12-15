@@ -65,19 +65,35 @@ if (process.argv[2] === '--child') {
         await app.tools.programs.record('techne', 's', true, Array.from({length: 128}, (_, n) =>
           ({...run, name: 'p' + n, revision: programDigest('v' + i)})));
       }
-      const samples = [], delay = monitorEventLoopDelay({resolution: 1});
-      delay.enable();
-      for (let i = 0; i < 40; i++) {
-        const start = performance.now();
-        await app.submit('/workbench', 'techne');
-        samples.push(performance.now() - start);
-        const page = app.surfaces.getSnapshot();
-        assert.equal(page?.kind, 'page');
-        assert.ok(page.tabs[1].lines.length > 128 + 256 * 2);
-        app.surfaces.cancel();
+      async function measure(command) {
+        const samples = [], delay = monitorEventLoopDelay({resolution: 1});
+        delay.enable();
+        for (let i = 0; i < 40; i++) {
+          const start = performance.now();
+          await app.submit(command, 'techne');
+          samples.push(performance.now() - start);
+          const page = app.surfaces.getSnapshot();
+          assert.equal(page?.kind, 'page');
+          assert.equal(page.workbench.snapshot.programs.length, 128);
+          assert.equal(page.workbench.snapshot.actors.find(a => a.actorId === 'techne').runs.length, 256);
+          if (command === '/workbench') assert.ok(page.tabs[1].lines.length > 128 + 256 * 2);
+          app.surfaces.cancel();
+        }
+        delay.disable();
+        const opens = summarize(samples);
+        console.log(JSON.stringify({command, messages: app.store.getSnapshot().messages.length, files: 128, versions: 256,
+          opens, eventLoopP99ms: delay.percentile(99) / 1e6}));
+        return opens.p50;
       }
-      delay.disable();
-      console.log(JSON.stringify({files: 128, versions: 256, opens: summarize(samples), eventLoopP99ms: delay.percentile(99) / 1e6}));
+      const commands = ['/workbench', '/workbench team'], baseline = [];
+      for (const command of commands) baseline.push(await measure(command));
+      app.store.batch(() => {
+        for (let i = 0; i < 100000; i++) app.store.message(app.sessionId, 'techne', 'assistant', 'Synthetic history ' + i);
+      });
+      for (const [i, command] of commands.entries()) {
+        const loaded = await measure(command);
+        assert.ok(loaded <= baseline[i] * 2 + 2, command + ' median grew with transcript length');
+      }
     } finally {await app.close();}
   } finally {await iso.cleanup();}
 }

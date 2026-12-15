@@ -60,7 +60,7 @@ test('手动扬弃运行期间阻止新输入和切换，取消/关闭解除汇�
       // A compaction that never reaches the model (for example a fixed overhead that outgrew the window) fails here instead of hanging.
       await Promise.race([started, compaction.then(() => {throw new Error('/compact ended without asking the model to merge');})]);
       assert.equal(calls, 1);
-      for (const command of ['/status', '/workbench', '/usage', '/cost', '/config', '/help', '/commands']) {
+      for (const command of ['/status', '/workbench', '/workbench team', '/usage', '/cost', '/config', '/help', '/commands']) {
         await app.submit(command);
         assert.ok(app.surfaces.getSnapshot(), command);
         app.surfaces.cancel();

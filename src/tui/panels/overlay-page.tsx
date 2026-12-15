@@ -14,6 +14,7 @@ import {NoticesPage} from './notices-page.js';
 import {runNoticeAction} from '../input/notice-actions.js';
 import {PlanOverlay} from './plan-sidebar-view.js';
 import {SettingsPage} from './settings-page.js';
+import {WorkbenchPage} from './workbench-page.js';
 import {TabbedPage} from './tabbed-page.js';
 import {ThemePage} from './theme-page.js';
 
@@ -65,6 +66,9 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
     onRemove={(kind, id) => {void surfaces.anamnesisRemove(surface.id, kind, id).then(result => {if (result.message) flash(result.message, 3500, result.ok ? 'success' : 'error');});}}
     onPromote={(kind, id) => {void surfaces.anamnesisPromote(surface.id, kind, id).then(result => {if (result.message) flash(result.message, 4000, result.ok ? 'success' : 'error');});}}
     onControl={id => {void surfaces.anamnesisControl(surface.id, id).then(result => {if (!result.close && result.message) flash(result.message, 3500, result.ok ? 'success' : 'error');});}}/></MouseHost>;
+  if (surface?.kind === 'page' && surface.workbench && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
+    <WorkbenchPage key={surface.id} view={surface.workbench} telemetry={surfaces.workbenchTelemetry} width={width} height={screenRows} onClose={() => surfaces.cancel()}/>
+  </MouseHost>;
   if (surface?.kind === 'page' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><TabbedPage key={surface.id} title={surface.title} tabs={surface.tabs}
     initialTab={surface.initialTab} width={width} height={screenRows} onClose={() => surfaces.cancel()}
     saving={surface.saving ?? false} error={surface.error ?? ''} notice={notice} onSave={(tabId, items, appearance) => surfaces.saveToggles(surface.id, tabId, items, appearance)}
