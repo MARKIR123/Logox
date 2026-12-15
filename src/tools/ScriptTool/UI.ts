@@ -14,7 +14,7 @@ import {messageToolCall, renderDefaultTool} from '../../tui/timeline/tool-ui.js'
 import {callArgs, defaultToolTitle} from '../ui-format.js';
 import {getToolUI} from '../ui-registry.js';
 import type {ToolFrame, ToolRenderContext, ToolUI} from '../ui-types.js';
-import {scriptFlow, type FlowNode} from './flow.js';
+import {scriptFlow, type FlowNode, type FlowRow} from './flow.js';
 
 function title(call: ToolCall): string {
   return clipEllipsis(String(callArgs(call).description ?? ''), 96) || 'Script';
@@ -77,18 +77,46 @@ function detail(context: ToolRenderContext, frame: ToolFrame, child: ScriptCall,
   }
 }
 
-function graph(context: ToolRenderContext, frame: ToolFrame, calls: readonly ScriptCall[]) {
+// Reuse only the Script body's own two-space inset. Every wave keeps the same
+// baseline and native renderers carry the vertical stroke through their bodies.
+function sideFrame(base: ToolFrame, stroke: string, color: string): ToolFrame {
+  const borrow = base.leftSegments.at(-1)?.text === '  ' ? 2 : 0;
+  const left = borrow ? base.leftSegments.slice(0, -1) : base.leftSegments;
+  return {...base, leftCols: base.leftCols + 3 - borrow, innerWidth: base.innerWidth - 3 + borrow,
+    leftSegments: [...left, {text: stroke, color, ...(base.bg ? {bg: base.bg} : {})}]};
+}
+
+function joinSide(context: ToolRenderContext, frame: ToolFrame, start: number, side: NonNullable<FlowRow['side']>) {
+  const {builder, message} = context;
+  const endCol = builder.baseGutterCols + frame.leftCols;
+  // Exclude the line from the parent card's click-to-close tint as well.
+  const guard = {startCol: endCol - 3, endCol, disabled: true, action: {kind: 'toggle_fold' as const, foldId: message.id}};
+  const stop = side === '╰─ ' ? start + 1 : builder.rows.length;
+  for (let i = start; i < stop; i++) {
+    const row = builder.rows[i];
+    if (!row) break;
+    const controls = [guard, ...row.controls ?? []];
+    if (i === start && side !== '│  ' && row.segments) {
+      const segments = row.segments.slice(), at = frame.leftSegments.length - 1;
+      segments[at] = {...segments[at], text: side};
+      builder.rows[i] = patchRow(row, {controls, segments, displayText: segments.map(s => s.text).join('')});
+    } else builder.rows[i] = patchRow(row, {controls});
+  }
+}
+
+function graph(context: ToolRenderContext, base: ToolFrame, calls: readonly ScriptCall[]) {
   const {builder, message, accent, isOpen} = context;
-  const window = frame.surfaceColor ?? accent;
-  const rows = scriptFlow(calls, frame.innerWidth);
+  const window = base.surfaceColor ?? accent;
+  const rows = scriptFlow(calls, base.innerWidth);
+  const lane = rows.some(row => row.side);
+  const plain = lane ? sideFrame(base, '   ', window) : base;
+  const linked = lane ? sideFrame(base, '│  ', window) : base;
   const key = (node: FlowNode) => {
     const id = scriptChildId(message.id, node.first);
     return node.first === node.last ? id : toolGroupFoldId(id);
   };
-  const nodes = rows.flatMap(row => row.nodes);
-  const selected = nodes.find(n => builder.hoveredFoldId === key(n)) ?? nodes.find(n => isOpen?.(key(n)));
-  const contains = (node: FlowNode, index: number) => node.first <= index && index <= node.last;
   for (const row of rows) {
+    const frame = row.side && row.side !== '╰─ ' ? linked : plain;
     const head = row.nodes[0]!;
     if (row.line) {
       const id = key(head) + '-links';
@@ -97,28 +125,29 @@ function graph(context: ToolRenderContext, frame: ToolFrame, calls: readonly Scr
       builder.rows[at] = patchRow(builder.rows[at]!, {noSelect: true});
     }
     // A single card keeps its column and fold. The next connector starts below its body.
-    if (row.nodes.length === 1 && head.first === head.last && !head.reference && isOpen?.(key(head))) {
+    const start = builder.rows.length;
+    if (row.nodes.length === 1 && head.first === head.last && isOpen?.(key(head))) {
       const child = calls[head.first]!;
       detail(context, frame, child, head.first, 'inline');
       context.renderApproval?.(child.call.id, frame);
+      if (row.side) joinSide(context, frame, start, row.side);
       continue;
     }
     controls(context, frame, row.nodes.map(node => {
       const id = key(node), hovered = builder.hoveredFoldId === id;
-      const related = selected && (selected.sources.some(i => contains(node, i)) || node.sources.some(i => contains(selected, i)));
-      const look = hoverStyle(hovered, window, {color: related || isOpen?.(id) ? window : palette.fg});
+      const look = hoverStyle(hovered, window, {color: isOpen?.(id) ? window : palette.fg});
       const parts: SceneSegment[] = [
-        {text: TOOL_MARK + ' ', color: node.allFailed ? palette.error : hovered || related ? window : palette.muted},
+        {text: TOOL_MARK + ' ', color: node.allFailed ? palette.error : hovered ? window : palette.muted},
         {text: node.label, ...look},
       ];
       if (node.failure) parts.push({text: node.failure, color: palette.error});
-      if (node.reference) parts.push({text: node.reference, color: related || hovered ? window : palette.muted});
       return {id, col: node.col, parts};
     }));
     if (context.renderApproval) for (const node of row.nodes) {
       for (let i = node.first; i <= node.last; i++) context.renderApproval(calls[i]!.call.id, frame);
     }
-    // Preserve shared rows and numbered references above their details, in column order.
+    if (row.side) joinSide(context, frame, start, row.side);
+    // Preserve shared rows above their details, in column order.
     for (const node of row.nodes) if (isOpen?.(key(node))) {
       for (let i = node.first; i <= node.last; i++) detail(context, frame, calls[i]!, i, node.first === node.last ? 'below' : 'group');
     }

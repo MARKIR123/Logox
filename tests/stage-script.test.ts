@@ -10,6 +10,7 @@ import {activityLookupId, expanderId, scriptChildId, scriptCodeId, scriptOutputI
 import {actionAt, hoveredCardAt, type SceneRow} from '../src/tui/timeline/scene.js';
 import {buildStageRows, stageFoldIds, stageFoldOpen} from '../src/tui/timeline/stage.js';
 import {standsAlone} from '../src/tui/timeline/tool-groups.js';
+import {extractSelection} from '../src/tui/timeline/viewport.js';
 
 function child(id: string, name: string, wave: number, args: object = {}, dependsOn?: string[]): ScriptCall {
   return {call: {id, name, arguments: JSON.stringify(args)}, wave, dependsOn, state: 'completed', elapsedMs: 10, text: '1: content-' + id};
@@ -179,18 +180,72 @@ test('a caught failure stays visible once, a partially failed sequence keeps a n
 test('Script distinguishes path links from ordering and does not route a bus across independent tools', () => {
   const calls = [child('a', 'Write', 0), child('b', 'Glob', 1), child('c', 'Read', 2, {}, ['a']), child('d', 'Read', 2, {}, ['b'])];
   const flow = scriptFlow(calls, 90);
-  assert.ok(flow.every(row => !row.line));
-  assert.equal(flow[0]!.nodes[0]!.reference, ' #1');
-  assert.equal(flow[2]!.nodes[0]!.reference, ' ←#1');
-  assert.equal(flow[2]!.nodes[1]!.reference, ' ←#2');
+  assert.ok(flow.every(row => !row.line && !row.side));
+  assert.deepEqual(flow[2]!.nodes.map(n => n.sources), [[0], [1]]);
   const {id, rows} = scene(calls);
   const highlighted = rows({[id]: true}, scriptChildId(id, 2));
   const source = highlighted.find(r => r.text.includes('▮ Write'))!;
-  assert.equal(source.segments!.find(s => s.text.includes('Write'))!.color, palette.accent);
-  assert.match(text(rows({[id]: true, [scriptChildId(id, 0)]: true})), /▮ Write #1[\s\S]*←#1/);
+  assert.equal(source.segments!.find(s => s.text.includes('Write'))!.color, palette.fg);
+  assert.doesNotMatch(text(highlighted), /#\d|←/);
   assert.equal(scriptFlow(calls, 18).at(-1)!.line, undefined);
   const sameWave = scriptFlow([child('x', 'Glob', 0), child('y', 'Read', 0, {}, ['x'])], 80);
   assert.deepEqual(sameWave[0]!.nodes[1]!.sources, []);
+  const offset = scriptFlow([child('a', 'Read', 0), child('b', 'Glob', 0), child('c', 'Grep', 1), child('d', 'Read', 2, {}, ['b'])], 80);
+  assert.ok(offset.every(r => !r.side && !r.line));
+});
+
+test('one non-adjacent path uses a continuous, inert margin without lighting the other endpoint', () => {
+  const calls = [child('p', 'Read', 0), child('a', 'Write', 1, {file_path: 'chart.css', content: 'gap: 4px;'}),
+    {...child('b', 'Grep', 2, {pattern: 'gap'}), text: 'style.css'}, child('c', 'Read', 3, {file_path: 'chart.css'}, ['a']), child('q', 'Glob', 4)];
+  assert.deepEqual(scriptFlow(calls, 80).map(r => r.side), [undefined, '╭─ ', '│  ', '╰─ ', undefined]);
+  assert.ok(scriptFlow(calls, 10).every(r => !r.side));
+  for (const actor of [false, true]) {
+    const {id, rows} = scene(calls, false, actor);
+    const source = scriptChildId(id, 1), middle = scriptChildId(id, 2), target = scriptChildId(id, 3);
+    const compact = {[id]: true};
+    const headers = rows(compact).filter(r => r.text.startsWith('▮') && r.messageId !== id);
+    assert.equal(new Set(headers.map(r => r.gutterCols)).size, 1);
+    assert.match(headers[1]!.displayText!, /╭─ ▮ Write/);
+    assert.match(headers[2]!.displayText!, /│  ▮ Grep/);
+    assert.match(headers[3]!.displayText!, /╰─ ▮ Read/);
+    for (const [hover, other] of [[target, 1], [source, 3]] as const) {
+      const before = headers[other]!;
+      const after = rows(compact, hover).find(r => r.messageId === before.messageId)!;
+      assert.deepEqual(after.segments, before.segments);
+    }
+    const open = rows({...compact, [source]: true, [middle]: true, [target]: true});
+    const first = open.findIndex(r => r.messageId === source), last = open.findIndex(r => r.messageId === target);
+    const x = open[first]!.gutterCols - 3;
+    assert.ok(last > first + 2);
+    for (let i = first; i <= last; i++) {
+      const row = open[i]!;
+      assert.equal(row.displayText![x - 2], i === first ? '╭' : i === last ? '╰' : '│');
+      assert.equal(actionAt(row, x), undefined);
+      assert.equal(hoveredCardAt(row, x), null);
+    }
+    for (const key of [source, middle, target]) {
+      const header = open.find(r => r.messageId === key)!;
+      assert.equal(actionAt(header, x + 3)?.foldId, key);
+      assert.equal(hoveredCardAt(header, x + 3), key);
+    }
+    assert.doesNotMatch(extractSelection(open, {anchor: {x: 0, y: first}, focus: {x: 88, y: last}}), /[╭│╰]/);
+  }
+});
+
+test('a side path passes a pending approval without swallowing its controls', () => {
+  const {id, rows, store, steps} = scene([child('src', 'Glob', 0),
+    {...child('save', 'Write', 1), state: 'waiting', waiting: 'Awaiting permission'},
+    child('read', 'Read', 2, {}, ['src'])], true);
+  steps.wait(id, 'Awaiting permission');
+  store.interactions.open({sessionId: 's', ownerId: 'logox', activityId: 'a', scriptCallId: 'save',
+    kind: 'permission', title: 'Save report', tool: 'Write', arguments: {file_path: 'report.md'}, reason: 'Test', mode: 'default'});
+  try {
+    const open = rows({[id]: true, [scriptChildId(id, 1)]: true});
+    assert.equal(text(open).match(/wants to run/gi)?.length, 1);
+    const allow = open.find(r => r.text.includes('Allow once'))!;
+    assert.match(allow.displayText!, /│.*Allow once/);
+    assert.equal(actionAt(allow, allow.gutterCols + allow.text.indexOf('Allow'))?.kind, 'select_answer');
+  } finally {store.interactions.close();}
 });
 
 test('simple work stays quiet, a complex live Script expands, manual folds win and completion collapses', () => {

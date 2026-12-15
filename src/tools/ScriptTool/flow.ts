@@ -13,12 +13,12 @@ export interface FlowNode {
   col: number;
   width: number;
   sources: number[];
-  reference: string;
 }
 
 export interface FlowRow {
   nodes: FlowNode[];
   line?: string;
+  side?: '╭─ ' | '│  ' | '╰─ ';
 }
 
 const labels = new WeakMap<ScriptCall['call'], string>();
@@ -67,7 +67,7 @@ function node(calls: readonly ScriptCall[], first: number, last: number, room: n
   const free = Math.max(0, room - fixed);
   failure = failure ? clipEllipsis('  ' + failure, free, {collapse: false}) : '';
   text = clipEllipsis(text, Math.max(0, free - displayWidth(failure)));
-  return {first, last, label: text, failure, allFailed: failed === count, col: 0, width: fixed + displayWidth(text) + displayWidth(failure), sources: [], reference: ''};
+  return {first, last, label: text, failure, allFailed: failed === count, col: 0, width: fixed + displayWidth(text) + displayWidth(failure), sources: []};
 }
 
 function position(nodes: FlowNode[]): number {
@@ -79,8 +79,7 @@ function position(nodes: FlowNode[]): number {
   return col - gap;
 }
 
-// A bus only joins nodes that actually share a source. Other edges are exposed by
-// selecting the node, never by crossing unrelated branches with a misleading line.
+// A bus only joins nodes that actually share a source.
 function connect(previous: FlowNode[], nodes: FlowNode[]): string | undefined {
   const linked = nodes.filter(n => n.sources.length);
   if (!linked.length || !linked.every(n => n.sources.join() === linked[0]!.sources.join())) return;
@@ -142,27 +141,32 @@ export function scriptFlow(calls: readonly ScriptCall[], width: number): FlowRow
     rows.push({nodes});
     i = end + 1;
   }
-  // Non-adjacent links and ambiguous buses get numbered endpoints, only
-  // where the entire reference fits. Adding labels can move a later column.
-  const referenced = new Set<number>();
+  if (!used.size) return rows;
   for (const [i, row] of rows.entries()) {
     const previous = rows[i - 1]?.nodes ?? [];
-    if (!previous.some(n => calls.slice(n.first, n.last + 1).some(c => c.state === 'waiting')) && connect(previous, row.nodes)) {
-      row.line = '│';
-    } else for (const item of row.nodes) for (const index of item.sources) referenced.add(index);
+    if (previous.some(n => calls.slice(n.first, n.last + 1).some(c => c.state === 'waiting'))) continue;
+    const line = connect(previous, row.nodes);
+    if (line) row.line = line;
   }
+  // One side lane for non-overlapping spans of single calls. No crossings,
+  // forks or extra wrapping: if it cannot fit, keep the relation in the receipt.
+  if (rows.some(r => r.nodes.some(n => n.col + n.width + 3 > width))) return rows;
+  const available = new Map<number, number>();
   for (const [i, row] of rows.entries()) {
-    let room = width - position(row.nodes);
-    for (const item of row.nodes) {
-      const refs = [];
-      for (let j = item.first; j <= item.last; j++) if (referenced.has(j)) refs.push('#' + (j + 1));
-      if (!row.line) for (const index of item.sources) refs.push('←#' + (index + 1));
-      if (!refs.length) continue;
-      const reference = ' ' + refs.join(' '), size = displayWidth(reference);
-      if (size <= room) {item.reference = reference; item.width += size; room -= size;}
+    const head = row.nodes[0]!;
+    if (row.nodes.length !== 1 || head.first !== head.last || row.line || rows[i + 1]?.line) {
+      available.clear();
+      continue;
     }
-    position(row.nodes);
-    if (row.line) row.line = connect(rows[i - 1]!.nodes, row.nodes)!;
+    const from = head.sources.length === 1 ? available.get(head.sources[0]!) : undefined;
+    if (from === undefined || from >= i - 1) {
+      available.set(head.first, i);
+      continue;
+    }
+    rows[from]!.side = '╭─ ';
+    for (let j = from + 1; j < i; j++) rows[j]!.side = '│  ';
+    row.side = '╰─ ';
+    available.clear();
   }
   return rows;
 }

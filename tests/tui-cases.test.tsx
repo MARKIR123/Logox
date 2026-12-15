@@ -7,8 +7,10 @@ import test from 'node:test';
 import {act} from 'react';
 import {answerEnvelope} from '../src/runtime/interactions.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
+import {imageSettled} from '../src/tui/terminal/image-source.js';
 import {displayWidth} from '../src/tui/terminal/text.js';
 import {scriptChildId} from '../src/tui/timeline/fold-id.js';
+import {actionAt} from '../src/tui/timeline/scene.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {caseName, casePicture, cases, createUiCase, type CaseName} from './ui-cases.js';
 import {CaseApp} from './ui-cases-app.js';
@@ -46,7 +48,9 @@ test('UI case receipts render in the production stage at narrow and wide widths'
       if (name === 'script') {
         assert.match(text, width === 36 ? /Read ×4/ : /├─+┬─+┬─+╮/);
         assert.match(text, /2 failed/);
-        assert.match(text, /←#1/);
+        assert.doesNotMatch(text, /←#|#1\b/);
+        const display = lines.map(row => row.displayText).join('\n');
+        assert.match(display, /╭─ ▮ Take screenshot[^\n]*\n[^\n]*│  ▮ Grep[^\n]*\n[^\n]*╰─ ▮ Read/);
         assert.match(text, /Code +Output/);
       } else if (name === 'timeline') {
         assert.match(text, /中文/);
@@ -59,6 +63,21 @@ test('UI case receipts render in the production stage at narrow and wide widths'
         assert.match(text, /Allow once/);
         assert.match(text, /Techne/);
       }
+    }
+    if (name === 'script') {
+      assert.equal((await imageSettled(png)).status, 'ready');
+      const id = store.getSnapshot().messages.find(m => m.step?.script?.[0]?.call.id === 'shot')!.id;
+      const open = {...savedView.folds, [scriptChildId(id, 0)]: true, [scriptChildId(id, 1)]: true, [scriptChildId(id, 2)]: true};
+      const expanded = buildStageRows(store.getSnapshot(), sessionId, 'logox', 80, open, null);
+      const first = expanded.findIndex(r => r.messageId === scriptChildId(id, 0));
+      const last = expanded.findIndex(r => r.messageId === scriptChildId(id, 2));
+      const bridge = expanded.slice(first + 1, last);
+      const caption = bridge.find(r => r.text.includes('Click to enlarge'))!;
+      assert.equal(caption.action?.value, png);
+      assert.equal(actionAt(caption, caption.gutterCols + 2)?.kind, 'open_image');
+      const col = expanded[first]!.gutterCols - 3;
+      assert.ok(bridge.every(r => r.displayText?.[col - 2] === '│' && !actionAt(r, col)));
+      assert.match(expanded[last]!.displayText!, /╰─ ▮ Read/);
     }
     if (name === 'approval') {
       const id = store.getSnapshot().messages.find(m => m.step?.script)!.id;
