@@ -192,40 +192,56 @@ test('Orca validates both ends, drops duplicate IDs on the link, and stops the s
   assert.equal(app.store.getSnapshot().activities.length, 0);
 });
 
-test('reloading preserves the connection budget and deduplication, with a fresh project check', async t => {
+test('reloading keeps deduplication and processes new messages after six requests, with a fresh project check', async t => {
   const {app, deliver, ready, verify, snapshot, reopen} = await fixture(t, async () => complete('ok'));
   await app.submit(connect);
-  await deliver(...Array.from({length: 5}, (_, i) => question(String(i))));
+  await deliver(...Array.from({length: 6}, (_, i) => question(String(i))));
   await ready();
   const target = snapshot();
   await reopen({...target, sessionId: 'another'});
   assert.equal(snapshot().pairing, undefined);
   await reopen({...target, pairing: {...target.pairing!, mode: 'creative'}});
   assert.equal(snapshot().pairing, undefined);
-  await reopen({...target, pairing: {...target.pairing!, attempts: Array(7).fill('bad')}});
+  await reopen({...target, pairing: {...target.pairing!, attempts: Array(129).fill('bad')}});
   assert.equal(snapshot().pairing, undefined);
   verify.mock.mockImplementationOnce(async () => false);
   await reopen(target);
   assert.equal(snapshot().pairing, undefined);
   await reopen(target);
   assert.equal(snapshot().pairing?.peer, peer);
-  await deliver(question('1'), question('next'), question('excess'));
+  await deliver(question('1'), question('next'), question('handoff', {type: 'handoff'}));
   await ready();
-  assert.deepEqual(snapshot().pairing?.attempts, ['0', '1', '2', '3', '4', 'next']);
+  assert.deepEqual(snapshot().pairing?.attempts, ['0', '1', '2', '3', '4', '5', 'next', 'handoff']);
 });
 
-test('Orca treats receipts as notifications and limits consecutive external questions', async t => {
+test('Orca processes consecutive requests across batches while receipts stay notifications', async t => {
   const {app, snapshot, ready, deliver} = await fixture(t, async () => complete('ok'));
   await app.submit(connect);
   await deliver(...Array.from({length: 8}, (_, i) => question(String(i))));
   await ready();
-  await deliver(question('receipt', {type: 'status'}), question('over'));
+  await deliver(question('receipt', {type: 'status'}), question('7'), question('8'));
   await ready();
-  assert.deepEqual(snapshot().pairing?.attempts, ['0', '1', '2', '3', '4', '5']);
-  assert.equal(app.store.getSnapshot().activities.filter(a => a.inputKind === 'collaboration').length, 6);
+  assert.deepEqual(snapshot().pairing?.attempts, ['0', '1', '2', '3', '4', '5', '6', '7', '8']);
+  assert.equal(app.store.getSnapshot().activities.filter(a => a.inputKind === 'collaboration').length, 9);
+  const notices = t.mock.method(app.activeSession(), 'systemNotice');
+  await app.submit('/orca');
+  assert.match(notices.mock.calls.at(-1)!.arguments[0], /Listening/);
 });
 
-test('status traffic cannot evict accepted IDs from the connection budget', async t => {
+test('a full deduplication window evicts only the oldest request and keeps listening', async t => {
+  const {app, snapshot, deliver, ready, reopen} = await fixture(t, async () => complete('ok'));
+  await app.submit(connect);
+  await ready();
+  const target = snapshot();
+  const attempts = Array.from({length: 128}, (_, i) => String(i));
+  const restored = await reopen({...target, pairing: {...target.pairing!, attempts}});
+  await deliver(question('128'), question('127'), question('1'), question('129'));
+  await ready();
+  assert.deepEqual(snapshot().pairing?.attempts, [...attempts.slice(2), '128', '129']);
+  assert.equal(restored.store.getSnapshot().activities.filter(a => a.inputKind === 'collaboration').length, 2);
+});
+
+test('status traffic cannot evict recent collaboration IDs', async t => {
   const {app, snapshot, deliver, ready} = await fixture(t, async () => complete('ok'));
   await app.submit(connect);
   await deliver(question('A'), question('B'));
@@ -236,16 +252,16 @@ test('status traffic cannot evict accepted IDs from the connection budget', asyn
   assert.equal(app.store.getSnapshot().activities.filter(a => a.inputKind === 'collaboration').length, 3);
 });
 
-test('a failed dispatch is redacted, counts toward the limit and does not lose the batch tail', async t => {
+test('a failed dispatch is redacted, deduplicated and does not lose the batch tail', async t => {
   const {app, snapshot, deliver, ready} = await fixture(t, async () => complete('ok'));
   const session = app.activeSession();
   const notices = t.mock.method(session, 'systemNotice');
   t.mock.method(session.ensemble, 'dispatch').mock.mockImplementationOnce(() => {throw new Error('private dispatch details');});
   await app.submit(connect);
-  await deliver(...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map(id => question(id)));
+  await deliver(...['A', 'B', 'C', 'D', 'E', 'F', 'G', 'A'].map(id => question(id)));
   await ready();
-  assert.deepEqual(snapshot().pairing?.attempts, ['A', 'B', 'C', 'D', 'E', 'F']);
-  assert.equal(app.store.getSnapshot().activities.filter(a => a.inputKind === 'collaboration').length, 5);
+  assert.deepEqual(snapshot().pairing?.attempts, ['A', 'B', 'C', 'D', 'E', 'F', 'G']);
+  assert.equal(app.store.getSnapshot().activities.filter(a => a.inputKind === 'collaboration').length, 6);
   const text = notices.mock.calls.map(c => c.arguments[0]).join('\n');
   assert.match(text, /Could not process A/);
   assert.doesNotMatch(text, /private dispatch details/);

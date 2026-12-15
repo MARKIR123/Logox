@@ -5,8 +5,11 @@ import {ORCA_MESSAGE} from './prompt.js';
 
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim();
 const live = new Set<string>();
-const limit = 6;
-const listening = (attempts: Set<string>) => attempts.size < limit ? 'Listening' : 'Notifications only. Reconnect to allow more messages';
+const recentIds = 128;
+function remember(ids: Set<string>, id: string) {
+  ids.add(id);
+  if (ids.size > recentIds) ids.delete(ids.values().next().value!);
+}
 
 interface Pairing {
   peer: string;
@@ -79,8 +82,8 @@ class OrcaLink {
     await new Promise<void>((resolve, reject) => {
       link.done = this.listen(link, cli, () => {
         ready = true;
-        link.status = listening(link.attempts);
-        show(link.attempts.size >= limit ? link.status : 'Listening to ' + peer + ' in this session. Messages can use tokens and run tools under ' + app.permissionMode + ' permissions. Switching sessions disconnects.');
+        link.status = 'Listening';
+        show('Listening to ' + peer + ' in this session. Messages can use tokens and run tools under ' + app.permissionMode + ' permissions. Switching sessions disconnects.');
         resolve();
       }).catch(error => {
         if (!ready) reject(controller.signal.aborted ? new InputRejected('Orca connection cancelled.') : error);
@@ -110,7 +113,7 @@ class OrcaLink {
     if (!await cli.sameProject(peer, this.cwd, signal)) throw new InputRejected('Both Orca terminals must be connected to this project.');
     signal.throwIfAborted();
     ready();
-    // Keep the six attempted IDs even if notifications evict them from the recent batch history.
+    // Keep notification traffic from evicting recent collaboration IDs.
     const {attempts, seen} = link;
     while (!signal.aborted) {
       // Orca owns the mailbox. One blocking wait, no separate persisted queue or retry loop.
@@ -124,15 +127,14 @@ class OrcaLink {
         signal.throwIfAborted();
         const {id, from, type, subject, body} = message;
         if (seen.has(id) || attempts.has(id)) continue;
-        seen.add(id);
-        if (seen.size > 128) seen.delete(seen.values().next().value!);
-        if (from !== peer || (type !== 'question' && type !== 'handoff') || attempts.size >= limit || subject.length > 512 || body.length > 8000 ||
+        if (from !== peer || (type !== 'question' && type !== 'handoff') || subject.length > 512 || body.length > 8000 ||
             !await cli.sameProject(peer, this.cwd, signal)) {
+          remember(seen, id);
           if (!signal.aborted) notice(clean(type).slice(0, 30) + ' from ' + from.slice(0, 110) + ' · ' + clean(subject + ' ' + body).slice(0, 300));
           continue;
         }
         signal.throwIfAborted();
-        attempts.add(id);
+        remember(attempts, id);
         link.status = 'Processing';
         const prompt = [ORCA_MESSAGE, 'orca orchestration reply --id ' + id, '', from + ' · ' + clean(subject), body].join('\n');
         try {
@@ -142,8 +144,7 @@ class OrcaLink {
           notice('Could not process ' + id + '.');
         }
         signal.throwIfAborted();
-        link.status = listening(attempts);
-        if (attempts.size === limit) notice(link.status);
+        link.status = 'Listening';
       }
     }
   }
@@ -152,10 +153,10 @@ class OrcaLink {
 function pairingState(value: unknown): value is Pairing {
   if (!value || typeof value !== 'object') return false;
   const p = value as Pairing;
-  const ids = (list: unknown, max: number) => Array.isArray(list) && list.length <= max &&
+  const ids = (list: unknown) => Array.isArray(list) && list.length <= recentIds &&
     list.every(id => typeof id === 'string' && !!id);
   return typeof p.peer === 'string' && terminalId.test(p.peer) && typeof p.mode === 'string' &&
-    typeof p.persistent === 'boolean' && ids(p.attempts, limit) && ids(p.seen, 128);
+    typeof p.persistent === 'boolean' && ids(p.attempts) && ids(p.seen);
 }
 
 export function activate(api: TerminalPluginAPI): TerminalHooks | undefined {
