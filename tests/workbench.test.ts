@@ -5,6 +5,10 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {loadConfig} from '../src/config/config.js';
 import {listPrograms} from '../src/resources/programs.js';
+import {Resources} from '../src/resources/manager.js';
+import {agentRequestBase} from '../src/kernel/agent.js';
+import {ToolRegistry} from '../src/tools/registry.js';
+import {programIndex} from '../src/tools/ScriptTool/prompt.js';
 import {PermissionEngine} from '../src/permissions/engine.js';
 import {Tools} from '../src/tools/index.js';
 import {Snapshots} from '../src/tools/snapshots.js';
@@ -32,6 +36,33 @@ test('program discovery is bounded, skips links and ignores invalid names', asyn
   const page = await listPrograms(cwd);
   assert.equal(page.names.length, 128);
   assert.equal(page.partial, true);
+  const listing = programIndex(page);
+  assert.match(listing, /partial/);
+  assert.equal(listing.match(/file-\d+/g)?.length, 12);
+  assert.ok(programIndex({names: Array(10).fill('x'.repeat(160)), partial: false}).length < 480);
+  assert.equal(programIndex({names: [], partial: false}), '');
+});
+
+test('only actors with Script and Read discover program names, frozen per session until reload', async t => {
+  const {cwd, dir} = await project(t);
+  const resources = new Resources(cwd, {home: cwd, boundary: cwd});
+  await resources.reload();
+  const registry = new ToolRegistry(cwd, cwd, undefined, true);
+  const request = async (tools: ToolRegistry, unavailableTools: string[] = []) => (await agentRequestBase(
+    cwd, 'logox', [], resources, undefined, true, undefined, undefined, tools,
+    {capabilities: {toolDiscovery: 'none', runtimeInstructions: 'meta-user', caching: 'none'}, history: [], unavailableTools})).system;
+  assert.doesNotMatch(await request(new ToolRegistry(cwd, cwd)), /design\/render/);
+  const initial = await request(registry);
+  assert.match(initial, /design\/render/);
+  assert.doesNotMatch(initial, /private source/);
+  for (const name of ['Script', 'Read']) assert.doesNotMatch(await request(registry, [name]), /design\/render/);
+  await writeFile(join(dir, 'audit.js'), 'throw Error("must not execute")');
+  assert.equal(await request(registry), initial);
+  const fresh = await request(new ToolRegistry(cwd, cwd, undefined, true));
+  assert.match(fresh, /audit, design\/render/);
+  assert.equal(await registry.reloadUserConfigs(), true);
+  assert.equal(await request(registry), fresh);
+  assert.equal(await registry.reloadUserConfigs(), false);
 });
 
 test('workbench exposes only scoped metadata, leaves MCP cold and cannot replace a newer surface', async t => {

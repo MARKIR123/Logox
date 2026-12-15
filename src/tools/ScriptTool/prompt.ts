@@ -22,6 +22,20 @@ function typeOf(schema: z.core.JSONSchema.JSONSchema | boolean): string {
   }
 }
 
+export function programIndex({names, partial}: {names: readonly string[]; partial: boolean}): string {
+  if (!names.length) return '';
+  const shown: string[] = [];
+  let length = 0;
+  for (const name of names) {
+    if (shown.length === 12 || length + name.length > 320) break;
+    shown.push(name);
+    length += name.length + 2;
+  }
+  const more = partial || shown.length < names.length ? ' (partial, Glob for more)' : '';
+  return 'Project programs for Script use' + more + ': ' + shown.join(', ') +
+    '. Inspect relevant .logox/programs/<name>.js and reuse trusted matches before rebuilding.';
+}
+
 export const PROGRAM_USAGE = 'Run a trusted project program with return use("techne/metrics", {path:"src"}). Names use lowercase letters, digits, _ and - per segment. Glob .logox/programs/**/*.js to discover. Each file is one Read page of async JS using input, tools and use; loaded once per Script. Pin one file via use(name,input,revision) from await use.revision(name).';
 export const WORKER_SCRIPT_DESCRIPTION = 'Fresh async JS, no Node. ' + PROGRAM_USAGE + ' Every tools.Name(args) call uses your grant. Await calls. Only return, log and image reach you.';
 

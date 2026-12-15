@@ -172,7 +172,13 @@ script = true
 
 模型收到返回值和 `log()` 输出，超过约 16K 字符的内容保存到角色临时目录的 `tool-results/`，结果中给出路径。只有用 `image(result)` 选出的图片才会传给模型。脚本之间不共享变量。
 
-**复用项目程序**。把经过检查的 JavaScript 异步函数体保存到项目里的 `.logox/programs/`。例如 `.logox/programs/techne/count.js` 可以写成下面这样。
+**复用项目程序**
+
+能用 Script 和 Read 的角色会在工具索引里看到项目程序名。每个会话首次需要时读取一次目录，最多列出 12 个名称，名称列表最多 320 个字符。发现程序时只看文件名，不读取正文或运行代码。文件太多时可以用 Glob 继续查找。
+
+新建或改名后，打开新会话或空闲时执行 `/reload` 即可刷新索引。当前会话知道名称就能立即调用，原文件的修改在下次 Script 调用时生效。查看 `/workbench` 的 Programs 页可以核对当前角色有没有跨会话用过同一版程序。
+
+把经过检查的 JavaScript 异步函数体保存到项目里的 `.logox/programs/`。例如 `.logox/programs/techne/count.js` 可以写成下面这样。
 
 ```js
 const {data} = await tools.Glob({pattern: input.pattern});

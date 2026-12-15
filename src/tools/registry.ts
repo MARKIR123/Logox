@@ -9,6 +9,8 @@ import {toolMetadataSchema, userToolConfigSchema, isToolAllowedForActor,
 import {canonicalToolName} from './types.js';
 import {builtinToolRegistrations, type ToolRegistration, type ResolvedTool} from './catalog.js';
 import {readToolCategories} from './taxonomy.js';
+import {listPrograms} from '../resources/programs.js';
+import {programIndex} from './ScriptTool/prompt.js';
 
 function defaultToolsDirectory(): string {
   const local = fileURLToPath(new URL('./', import.meta.url));
@@ -28,6 +30,12 @@ export class ToolRegistry {
   }
   /** Read on every resolve, so `/settings` switches the Script tool for the next request. */
   get scriptEnabled(): boolean {return typeof this.script === 'function' ? this.script() : this.script;}
+  // One immutable listing per session, shared by concurrent actors. Never cache program bodies.
+  private programs: Promise<string> | undefined;
+  async projectPrograms(pool: readonly ResolvedTool[]): Promise<string> {
+    if (!this.scriptEnabled || !pool.some(t => t.definition.name === 'Script') || !pool.some(t => t.definition.name === 'Read')) return '';
+    return this.programs ??= listPrograms(this.projectDir).then(programIndex);
+  }
   private canonical(name: string): string {
     return canonicalToolName(name) ?? [...this.registrations.keys()].find(key => key.toLowerCase() === name.toLowerCase()) ?? name;
   }
@@ -87,7 +95,8 @@ export class ToolRegistry {
   }
   formatTieredToolsPrompt(actorId: string): string {return this.formatDiscoveryCatalog(this.resolveForActor(actorId), 'anthropic');}
   formatExplicitPromptSection(actorId: string): string {return this.formatTieredToolsPrompt(actorId);}
-  async reloadUserConfigs(): Promise<void> {
+  /** Refresh a previously disclosed program listing and report if it changes the prompt. */
+  async reloadUserConfigs(): Promise<boolean> {
     const overrides = new Map<string, UserToolConfig>();
     const candidates = [join(this.userHomeDir, '.logox', 'tools.json'), join(this.projectDir, '.logox', 'tools.json')];
     for (const file of candidates) {
@@ -107,6 +116,10 @@ export class ToolRegistry {
     }
     this.userOverrides.clear();
     for (const [name, config] of overrides) this.userOverrides.set(name, config);
+    if (!this.programs) return false;
+    const before = this.programs;
+    this.programs = this.scriptEnabled ? listPrograms(this.projectDir).then(programIndex) : undefined;
+    return await before !== await this.programs;
   }
 }
 

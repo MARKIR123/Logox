@@ -42,12 +42,22 @@ if (process.argv[2] === '--child') {
 
     const {loadConfig} = await import('../../dist/src/config/config.js');
     const {createApplication} = await import('../../dist/src/application.js');
+    const {ToolRegistry} = await import('../../dist/src/tools/registry.js');
     const cwd = iso.project, home = iso.home;
     const programs = join(cwd, '.logox', 'programs');
     await mkdir(programs, {recursive: true});
     for (let i = 0; i < 128; i += 8) {
       await Promise.all(Array.from({length: 8}, (_, n) => writeFile(join(programs, 'p' + (i + n) + '.js'), 'return 42')));
     }
+    const registry = new ToolRegistry(cwd, home, undefined, true);
+    const pool = registry.resolveForActor('logox');
+    const first = performance.now();
+    const index = await registry.projectPrograms(pool);
+    const coldMs = performance.now() - first;
+    assert.match(index, /partial/);
+    const start = performance.now();
+    for (let i = 0; i < 10000; i++) await registry.projectPrograms(pool);
+    console.log(JSON.stringify({programs: 128, indexChars: index.length, coldMs, cachedMeanUs: (performance.now() - start) / 10}));
     const config = await loadConfig(cwd, {tools: {script: true}, provider: {model: 'fixture', context_window: 8192}}, {}, cwd, home);
     const app = await createApplication({cwd, config, resourceOptions: {home, boundary: cwd}, env: {}, authPath: join(home, 'auth.json')});
     try {

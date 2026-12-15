@@ -22,6 +22,7 @@ categories:
 | Change which actors see a tool, or how it loads | `metadata.ts:toolMetadataSchema` | `registry.ts:ToolRegistry.resolveForActor()`, `metadata.ts:isToolAllowedForActor()` |
 | Override tool metadata per user or project | `registry.ts:ToolRegistry.reloadUserConfigs()` | `metadata.ts:userToolConfigSchema`, `.logox/tools.json` |
 | Change the deferred-tool directory or LoadTools behavior | `registry.ts:ToolRegistry.formatDiscoveryCatalog()` | `discovery.ts:buildToolExposure()`, `discovery.ts:resolveToolLoad()`, `protocol/LoadToolsTool/` |
+| Change session program discovery | `registry.ts:ToolRegistry.projectPrograms()` | `ScriptTool/prompt.ts:programIndex()`, `src/resources/programs.ts:listPrograms()`, `tests/workbench.test.ts` |
 | Change a category description | Frontmatter `categories:` of this file | `taxonomy.ts:readToolCategories()` |
 | Rename a parameter or keep a legacy name | `<tier>/<Name>Tool/<Name>Tool.ts` schema | `aliases.ts:normalizeAliases()`, `types.ts:toolAliases` |
 | Change a card title, visibility or question UI | `<Name>Tool/UI.ts` | `ui-registry.ts:toolUIs`, `ui-types.ts`, `src/tui/timeline/tool-ui.ts:createToolUI()`, `src/tui/timeline/fold-id.ts` (fold keys) |

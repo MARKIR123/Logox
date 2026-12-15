@@ -14,7 +14,7 @@
 | Change guideline discovery, size limits or ordering | `manager.ts:Resources.reload()` | `maxBytes` and `ancestors()` in `manager.ts` |
 | Change category descriptions shown to an actor | `builtin-skills/<actor>/agent.md` frontmatter `categories:` | `manager.ts:Resources.categoriesFor()` |
 | Change first-run seeding | `manager.ts:ensureUserSkillsSeeded()` | `tests/hierarchical-skills.test.ts` |
-| Change `/reload` behavior or its report | `reload.ts:reloadResources()` | `src/app/submit.ts` (resources), `src/tui/application.tsx:withBuildReload()` (new builds) |
+| Change `/reload` behavior or its report | `reload.ts:reloadResources()` | `src/app/submit.ts` (resources), `src/tools/registry.ts:ToolRegistry.reloadUserConfigs()` (session program listing), `src/tui/application.tsx:withBuildReload()` (new builds) |
 | Add or expand a custom slash command | `manager.ts:Resources.expand()` | `.logox/commands/*.md`, `src/commands.ts:commandCatalog` (built-in names are reserved) |
 | Change how skill use is counted (what counts, where it is stored, active days) | `skill-usage.ts:SkillUsage` | `manager.ts:Resources.skillAt()`, the `Read` branch of `src/tools/index.ts:Tools.execute()` (`onSkillRead`), wiring in `src/project-host.ts` |
 | Change when idle skills turn stale or are archived, how archive and restore move files, or the restore count | `skill-curator.ts:SkillCurator`, the `STALE_ACTIVE_DAYS` and `ARCHIVE_ACTIVE_DAYS` constants | `skill-archive.ts:archiveSkillFile()`, `skill-archive.ts:restoreSkillFile()`, `skill-usage.ts:SkillUsage.update()`, run in `src/project-host.ts:ProjectHost.createSession()` |

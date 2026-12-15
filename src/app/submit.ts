@@ -261,10 +261,10 @@ export function createSubmit(deps: SubmitDeps) {
     if (text === '/reload') {
       requireIdle();
       state.reloadTask = queryResult(source, 'Resource reload', async () => {
+        const programsChanged = await toolRegistry.reloadUserConfigs();
         const report = await reloadResources(resources, () => loadConfig(cwd, {}, env,
-          resourceOptions?.home, resourceOptions?.boundary));
+          resourceOptions?.home, resourceOptions?.boundary), programsChanged);
         if (report.prefixChanged) contexts.invalidatePrefix();
-        await toolRegistry.reloadUserConfigs();
         const actorState = await actors.reload(); await memory.refresh(); contexts.invalidatePrefix();
         for (const issue of actorState.issues) notice('Actor failed to load: ' + issue.path + ' · ' + issue.reason, 'command_error', source);
         return report.text;
@@ -321,7 +321,7 @@ export function createSubmit(deps: SubmitDeps) {
           const identity = {sessionId: session, ownerId: source, activityId};
           const base = await agentRequestBase(cwd, source, actorServices.tools(source), resources,
             role ? {prompt: role.prompt, compression: role.compression, visibility: {actorId: source, skills: role.skills}} : undefined, true, getActorScratchpadDir(cwd, session, source),
-            undefined, undefined, undefined, memory.prompt());
+            undefined, toolRegistry, undefined, memory.prompt());
           await contexts.prepare(identity, contexts.requestBase(identity, base), controller.signal, true);
           controller.signal.throwIfAborted();
           store.activities.update(session, activityId, {status: 'completed', stage: 'Compacted'});
