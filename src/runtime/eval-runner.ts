@@ -28,7 +28,7 @@ function failure(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function createEvalRunnerControl(rootDir = evalRoot()): EvalRunnerControlV1 {
+export function createEvalRunnerControl(rootDir = evalRoot(), changed?: (jobId: string) => void): EvalRunnerControlV1 {
   const root = resolve(rootDir);
   const jobs = new Map<string,Job>();
   function jobFor(jobId: string) {
@@ -71,7 +71,10 @@ export function createEvalRunnerControl(rootDir = evalRoot()): EvalRunnerControl
       });
       child.stdout!.setEncoding('utf8').on('data',(chunk: string) => {
         for (const line of chunk.split(/\r?\n/)) {
-          if (/^(fresh |personal |t\d+ · |Reusing verified)/.test(line)) job.status = {state:'running',progressText:line};
+          if (/^(fresh |personal |t\d+ · |Reusing verified)/.test(line)) {
+            job.status = {state:'running',progressText:line};
+            changed?.(jobId);
+          }
         }
       });
       child.stderr!.setEncoding('utf8').on('data',(chunk: string) => {error = (error + chunk).slice(-2048);});
@@ -83,7 +86,7 @@ export function createEvalRunnerControl(rootDir = evalRoot()): EvalRunnerControl
             else if (code !== 0 || !runId) job.status = {state:'failed',error:error.trim() || 'Evaluation failed.'};
             else job.status = {state:'completed',report:await readEvalReportSummary(runId,root)};
           } catch (e) {job.status = {state:'failed',error:failure(e)};}
-          finally {done();}
+          finally {done(); changed?.(jobId);}
         });
       });
       return {jobId};

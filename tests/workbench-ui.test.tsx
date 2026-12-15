@@ -3,6 +3,7 @@ import {PassThrough} from 'node:stream';
 import test from 'node:test';
 import {act} from 'react';
 import {workbenchBlocks, workbenchFrame} from '../src/commands/workbench.js';
+import {WorkbenchEvals, type WorkbenchEvalActions} from '../src/commands/workbench-evals.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {WorkbenchPage} from '../src/tui/panels/workbench-page.js';
 import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
@@ -13,14 +14,15 @@ import {workbenchFixture} from './workbench-fixture.js';
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
 
-async function open(t: test.TestContext, actorId: string | null = null, rows = 15, columns = 84, snapshot = workbenchFixture()) {
+async function open(t: test.TestContext, actorId: string | null = null, rows = 15, columns = 84, snapshot = workbenchFixture(),
+  evals?: WorkbenchEvalActions) {
   const screen = new TerminalScreen(), input = new Input();
   screen.columns = columns; screen.rows = rows;
   const listeners = new Set<(event: SgrMouseEvent) => void>(), reads: string[] = [];
   let instance!: ReturnType<typeof renderTerminal>, closed = false;
   await act(async () => {
     instance = renderTerminal(<MouseHost subscribe={fn => {listeners.add(fn); return () => {listeners.delete(fn);};}} color={palette.accent}>
-      <WorkbenchPage view={{actorId, snapshot}} width={columns} height={rows} onClose={() => {closed = true;}}
+      <WorkbenchPage view={{actorId, snapshot}} width={columns} height={rows} evals={evals} onClose={() => {closed = true;}}
         telemetry={async window => {
           reads.push(window.label);
           return {...snapshot.telemetry!, window, coverage: {...snapshot.telemetry!.coverage, sessionsIncluded: 42}};
@@ -129,6 +131,48 @@ test('window controls reuse the snapshot, show partial coverage and isolate hist
   await ui.key('\x1b[F');
   assert.match(ui.text(), /Snapshot SHA-256: a{12}/);
   assert.match(ui.text(), /program:design\/render/);
+});
+
+test('38-column Evals reviews the exact tier before paid requests, supports cancel and replays by ID', async t => {
+  const calls: string[] = [];
+  let cancelled = false;
+  const evals = new WorkbenchEvals(() => ({
+    async estimate({tier}) {
+      calls.push(tier);
+      return tier === 'quick' ? {tasks: ['t04', 't09'], freshMode: 'reused', reusedFreshRunId: 'prior',
+        estimateFingerprint: 'quick-proof', note: 'Only personal will run.'} :
+        {tasks: ['t02', 't04', 't06', 't09'], freshMode: 'paired', estimateFingerprint: 'full-proof', note: 'Both fresh and personal will run.'};
+    },
+    async start({tier}, proof) {calls.push(tier + '/' + proof); return {jobId: 'j1'};},
+    async status() {return cancelled ? {state: 'cancelled'} : {state: 'running', progressText: 'personal · t09'};},
+    async cancel(id) {calls.push(id); cancelled = true;},
+    async replay(id) {calls.push(id); return {ok: true, details: []};},
+  }));
+  t.after(() => evals.close());
+  const actions = evals.actions(async tier => ({tier, model: 'fixture', provider: 'demo', includePrograms: true}));
+  const ui = await open(t, null, 24, 38, workbenchFixture(), actions);
+  await ui.key('\x1b[D');
+  assert.deepEqual(calls, []);
+  await ui.key('\r');
+  assert.match(ui.text(), /T04, T09/);
+  assert.match(ui.text(), /fresh\* · reused from prior/);
+  assert.match(ui.text(), /No memory write-back/);
+  assert.match(ui.text(), /paid model requests/);
+  assert.match(ui.text(), /❯ \[Back\]/);
+  await ui.key('\r');
+  await ui.mouse('[Full]');
+  assert.match(ui.text(), /T02, T04, T06, T09/);
+  assert.match(ui.text(), /fresh · paired/);
+  assert.doesNotMatch(ui.text(), /proof|prior/);
+  assert.deepEqual(calls, ['quick', 'full']);
+  await ui.key('\x1b[B');
+  await ui.key('\r');
+  assert.match(ui.text(), /personal · t09/);
+  await ui.mouse('[Cancel]');
+  assert.match(ui.text(), /Evaluation cancelled/);
+  await ui.mouse('[Replay offline]');
+  assert.match(ui.text(), /Replay verified/);
+  assert.deepEqual(calls, ['quick', 'full', 'full/full-proof', 'j1', 'quick-demo']);
 });
 
 test('compact tab strips cycle by mouse and actor switching keeps the current tab', async t => {

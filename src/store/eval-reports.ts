@@ -4,7 +4,7 @@ import {dirname, join, resolve} from 'node:path';
 import {z} from 'zod';
 import type {EvalReportSummaryV1} from '../runtime/workbench-contracts.js';
 
-export const evalRoot = () => join(homedir(), '.logox-evals', 'growth');
+export const evalRoot = (home = homedir()) => join(home, '.logox-evals', 'growth');
 const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/);
 const text = z.string().min(1).regex(/^[^\x00-\x1f\x7f]+$/);
 const count = z.int().nonnegative(), score = z.number().min(0).max(100);

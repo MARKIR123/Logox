@@ -30,6 +30,9 @@ import {SkillCurator} from './resources/skill-curator.js';
 import {ProjectExtensions, observeTools} from './extensions/runtime.js';
 import type {ExtensionApproval} from './extensions/mcp.js';
 import {loadUiPreferences} from './commands/pages.js';
+import {WorkbenchEvals} from './commands/workbench-evals.js';
+import {createEvalRunnerControl} from './runtime/eval-runner.js';
+import {evalRoot} from './store/eval-reports.js';
 import type {ApplicationOptions} from './application.js';
 import type {createSessionApplication} from './application.js';
 
@@ -72,7 +75,11 @@ export class ProjectHost {
     readonly notices: readonly string[],
     private readonly ownsExtensions: boolean,
     readonly skillUsage: SkillUsage,
-  ) {}
+  ) {
+    this.evals = new WorkbenchEvals(options.evalRunner ?? (changed =>
+      createEvalRunnerControl(evalRoot(options.resourceOptions?.home), changed)));
+  }
+  private readonly evals: WorkbenchEvals;
 
   static async open(options: ApplicationOptions, factory: SessionApplicationFactory): Promise<ProjectHost> {
     const home = options.resourceOptions?.home ?? homedir();
@@ -157,7 +164,7 @@ export class ProjectHost {
       if (run?.archived.length) this.noticeSink('Archived ' + run.archived.length + ' unused skill' + (run.archived.length === 1 ? '' : 's') + ': ' + run.archived.join(', ') + '. Restore them from /skills.');
     } catch (error) {this.noticeSink('Skill curator: ' + (error instanceof Error ? error.message : 'failed'));}
     return this.factory({...this.options, cwd: this.cwd, config: this.config, sessionId: options.sessionId, dataDir: this.dataDir,
-      registry: this.registry, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
+      registry: this.registry, evals: this.evals, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
       extensions: this.extensions, actors: this.actors, sessionCommand: options.sessionCommand, beforeTask: options.beforeTask,
       isPersistent: options.isPersistent, statusbar: this.statusbar, uiPreferences: this.ui, profile: this.profile, skillUsage: this.skillUsage,
       ...(options.interactive === undefined ? {} : {interactive: options.interactive})});
@@ -167,6 +174,7 @@ export class ProjectHost {
     this.closeTask ??= (async () => {
       this.closed = true;
       const failures: unknown[] = [];
+      try {await this.evals.close();} catch (error) {failures.push(error);}
       try {await this.usage.flush();} catch (error) {failures.push(error);}
       if (this.ownsExtensions) try {await this.extensions.close();} catch (error) {failures.push(error);}
       try {await this.registry.close();} catch (error) {failures.push(error);}

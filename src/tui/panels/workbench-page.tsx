@@ -1,8 +1,9 @@
-import {useMemo, useRef, useState} from 'react';
+import {useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {Box, Text, useInput} from 'ink';
 import {actorTabs, teamTabs, workbenchBlocks, type WorkbenchBlock, type WorkbenchTarget} from '../../commands/workbench.js';
 import {row, rowText} from '../../commands/tab-rows.js';
 import type {WorkbenchProviders, WorkbenchView} from '../../commands/workbench-model.js';
+import type {EvalConfirmation, WorkbenchEvalActions} from '../../commands/workbench-evals.js';
 import type {TelemetrySummaryV1} from '../../runtime/workbench-contracts.js';
 import {expandedTint} from '../appearance/colors.js';
 import {selectionLook} from '../appearance/selection.js';
@@ -47,8 +48,11 @@ function layout(blocks: readonly WorkbenchBlock[], expanded: ReadonlySet<string>
   return {lines, targets};
 }
 
-export function WorkbenchPage({view, telemetry, width, height, onClose}: {
+const noSubscription = () => () => {};
+const noProgress = () => undefined;
+export function WorkbenchPage({view, telemetry, evals, width, height, onClose}: {
   view: WorkbenchView; telemetry?: WorkbenchProviders['telemetry']; width: number; height: number; onClose(): void;
+  evals?: WorkbenchEvalActions | undefined;
 }) {
   const [pos, go] = useState<Position>({actorId: view.actorId, tab: 'overview'});
   const [parent, saveParent] = useState<Position>({actorId: null, tab: 'overview'});
@@ -58,6 +62,10 @@ export function WorkbenchPage({view, telemetry, width, height, onClose}: {
   const [window, setWindow] = useState<WindowLabel>('7d');
   const [summaries, setSummaries] = useState<Partial<Record<WindowLabel, TelemetrySummaryV1 | null>>>({});
   const requested = useRef(new Set<WindowLabel>());
+  const progress = useSyncExternalStore(evals?.subscribe ?? noSubscription, evals?.snapshot ?? noProgress);
+  const [estimate, setReview] = useState<EvalConfirmation>();
+  const review = estimate?.ready === progress ? estimate : undefined;
+  const estimateRequest = useRef(0);
   const {actorId, tab} = pos, team = actorId === null, picking = menu !== undefined;
   const snapshot = view.snapshot, actors = snapshot?.actors ?? [];
   const owner = actors.findIndex(a => a.actorId === actorId);
@@ -67,6 +75,8 @@ export function WorkbenchPage({view, telemetry, width, height, onClose}: {
   const tabs = (team ? teamTabs : actorTabs).map(label => ({id: label.toLowerCase(), label}));
   const chooseTab = (id: string) => {
     if (id !== tab) {
+      estimateRequest.current++;
+      setReview(undefined);
       go({actorId, tab: id});
       if (team) saveOrigin(undefined);
     }
@@ -95,8 +105,8 @@ export function WorkbenchPage({view, telemetry, width, height, onClose}: {
     if (picking) return actors.map(a => ({target: {kind: 'actor', id: a.actorId},
       rows: [{kind: 'text', text: a.name + ' · ' + a.role + ' · ' + a.state}]}));
     if (loading) return [{rows: [{kind: 'text', text: 'Loading telemetry…'}]}];
-    return workbenchBlocks({...view, actorId}, tab, summary);
-  }, [view, actorId, tab, summary, loading, picking, actors]);
+    return workbenchBlocks({...view, actorId}, tab, summary, progress, review);
+  }, [view, actorId, tab, summary, loading, picking, actors, progress, review]);
   const {lines, targets} = useMemo(() => {
     const full = layout(blocks, expanded, columns, accent);
     return overflows(rows, full.lines.length) ? layout(blocks, expanded, columns - SCROLL_BAR_COLS, accent) : full;
@@ -131,14 +141,30 @@ export function WorkbenchPage({view, telemetry, width, height, onClose}: {
   };
   const toggleMenu = () => showMenu(picking || owner < 0 ? undefined : owner);
   const back = () => {
-    if (picking) showMenu(undefined);
+    if (review) {setReview(undefined); go({actorId, tab});}
+    else if (picking) showMenu(undefined);
     else if (origin) {go(origin); saveOrigin(undefined);}
     else if (!team) go(parent);
     else onClose();
   };
   const activate = (target: WorkbenchTarget) => {
     const here = {...pos, cursor: target.id, offset};
-    if (target.kind === 'actor') {
+    if (target.kind === 'eval' && evals) {
+      if (target.action === 'replay') {
+        go({...here, cursor: 'eval:' + target.runId});
+        void evals.replay(target.runId);
+        return;
+      }
+      go({actorId, tab});
+      setReview(undefined);
+      if (target.action === 'quick' || target.action === 'full') {
+        const request = ++estimateRequest.current;
+        void evals.estimate(target.action).then(result => {
+          if (request === estimateRequest.current) setReview(result);
+        });
+      } else if (target.action === 'confirm') void review?.confirm();
+      else if (target.action === 'cancel') void evals.cancel();
+    } else if (target.kind === 'actor') {
       if (team) saveParent(here);
       switchActor(target.id);
     } else if (target.kind === 'asset') {
@@ -175,8 +201,8 @@ export function WorkbenchPage({view, telemetry, width, height, onClose}: {
     {' '.repeat(Math.max(0, (controls[0]?.region.x0 ?? x0) - x0 - displayWidth(heading)))}
     {controls.map((c, i) => <Text key={i} color={inRegion(pointer, c.region) ? accent : palette.fg} bold={inRegion(pointer, c.region)}>{i ? ' ' : ''}{c.text}</Text>)}</Text>;
   const footerActions = [
-    {label: 'Esc ' + (team && !origin ? 'Close' : 'Back'), run: back},
-    ...(targets.length ? [{label: 'Enter ' + (picking ? 'Choose' : focus?.target.kind === 'fold' ? (expanded.has(focus.target.id) ? 'Fold' : 'Expand') : 'Open'), run: enter}] : []),
+    {label: 'Esc ' + (team && !origin && !review ? 'Close' : 'Back'), run: back},
+    ...(targets.length ? [{label: 'Enter ' + (picking || focus?.target.kind === 'eval' ? 'Choose' : focus?.target.kind === 'fold' ? (expanded.has(focus.target.id) ? 'Fold' : 'Expand') : 'Open'), run: enter}] : []),
     ...(!team ? [{label: 'a Actors', run: toggleMenu}] : []),
     ...(selector ? [{label: '] Window', run: () => stepWindow(1)}] : []),
   ];
@@ -197,7 +223,12 @@ export function WorkbenchPage({view, telemetry, width, height, onClose}: {
     } else if (key.pageDown || key.pageUp) scroll(offset + (key.pageDown ? rows : -rows));
     else if (key.home || key.end) scroll(key.home ? 0 : max);
   });
-  const hits = lines.slice(offset, offset + rows).map((line, i) => ({line, region: {x0, x1: x0 + cols, y: top + i}}));
+  const hits = lines.slice(offset, offset + rows).map((line, i) => {
+    const button = line.target?.kind === 'eval';
+    const start = x0 + (button ? line.indent : 0);
+    const end = button ? start + line.cells.reduce((n, c) => n + displayWidth(c.text), 0) : x0 + cols;
+    return {line, region: {x0: start, x1: end, y: top + i}};
+  });
   useMouse(event => {
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
       const d = event.action === 'wheel_up' ? -1 : 1;

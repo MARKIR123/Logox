@@ -67,7 +67,8 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
     onPromote={(kind, id) => {void surfaces.anamnesisPromote(surface.id, kind, id).then(result => {if (result.message) flash(result.message, 4000, result.ok ? 'success' : 'error');});}}
     onControl={id => {void surfaces.anamnesisControl(surface.id, id).then(result => {if (!result.close && result.message) flash(result.message, 3500, result.ok ? 'success' : 'error');});}}/></MouseHost>;
   if (surface?.kind === 'page' && surface.workbench && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
-    <WorkbenchPage key={surface.id} view={surface.workbench} telemetry={surfaces.workbenchTelemetry} width={width} height={screenRows} onClose={() => surfaces.cancel()}/>
+    <WorkbenchPage key={surface.id} view={surface.workbench} telemetry={surfaces.workbenchTelemetry} evals={surfaces.workbenchEvals}
+      width={width} height={screenRows} onClose={() => surfaces.cancel()}/>
   </MouseHost>;
   if (surface?.kind === 'page' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><TabbedPage key={surface.id} title={surface.title} tabs={surface.tabs}
     initialTab={surface.initialTab} width={width} height={screenRows} onClose={() => surfaces.cancel()}

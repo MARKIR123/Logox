@@ -4,7 +4,10 @@
  * services it is given; it holds no state and writes nothing. The window being shown is read from the shared session
  * state (`pageOwner`) at build time.
  */
+import {stat} from 'node:fs/promises';
+import {join} from 'node:path';
 import {isOpen} from '../runtime/activity-status.js';
+import type {EvalRunOptionsV1} from '../runtime/workbench-contracts.js';
 import type {TaskModels} from '../actors/task-models.js';
 import type {ApplicationCommandContext} from '../application-commands.js';
 import type {SessionState} from '../app/state.js';
@@ -41,6 +44,21 @@ export interface CommandContextDeps extends WorkbenchSources {
 }
 
 export type CommandContextBuilder = (owner?: string) => ApplicationCommandContext;
+
+/** Resolve inputs only on explicit estimate. Keep this selection for confirmation and start. */
+export async function workbenchEvalOptions({cwd, homeDir, selection}: Pick<CommandContextDeps, 'cwd' | 'homeDir' | 'selection'>,
+  tier: EvalRunOptionsV1['tier']): Promise<EvalRunOptionsV1> {
+  const {provider, model, baseUrl} = selection();
+  if (!provider || !model) throw Error('Select a provider and model before estimating.');
+  const projectDir = join(cwd, '.logox'), userDir = join(homeDir, '.logox');
+  const present = (path: string) => stat(path).then(s => s.isDirectory()).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return false;
+    throw Error('Cannot read evaluation inputs.');
+  });
+  const [project, user] = await Promise.all([present(projectDir), present(userDir)]);
+  return {tier, provider, model, includePrograms: true, ...(baseUrl ? {endpoint: baseUrl} : {}),
+    ...(project ? {projectDir} : {}), ...(user ? {userDir} : {})};
+}
 
 export function createCommandContext(deps: CommandContextDeps): CommandContextBuilder {
   const {session, config, state, store, permissions, tools, statusbar, extensions, contexts, taskModels, status, providersPage, selection} = deps;

@@ -1,5 +1,6 @@
 import type {QueryPage} from '../application-commands.js';
 import type {WorkbenchProviders} from './workbench-model.js';
+import type {WorkbenchEvalActions} from './workbench-evals.js';
 import {randomUUID} from 'node:crypto';
 import {basename} from 'node:path';
 import {activeTheme, applyTheme, palette, setActiveTheme, type ThemePalette} from '../config/theme-palette.js';
@@ -148,6 +149,7 @@ export class CommandSurfaces {
     this.publish({id: randomUUID(), kind: 'page', title, tabs, initialTab, ...this.origin?.()});
   }
   private readTelemetry: WorkbenchProviders['telemetry'];
+  workbenchEvals?: WorkbenchEvalActions;
   openWorkbench(frame: QueryPage, read: WorkbenchProviders['telemetry']): void {
     this.assertIdle();
     this.readTelemetry = read;

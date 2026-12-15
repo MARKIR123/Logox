@@ -65,6 +65,8 @@ import type {Provider} from './runtime/messages.js';
 import {SystemHistory} from './store/system-history.js';
 import {previousWeekActors, readTelemetrySummary, refreshTelemetrySummary} from './store/telemetry-cache.js';
 import {takeWorkbenchRefresh} from './commands/workbench-model.js';
+import {evalRoot, listEvalReportSummaries} from './store/eval-reports.js';
+import type {EvalRunnerFactory, WorkbenchEvals} from './commands/workbench-evals.js';
 import {workbenchFrame} from './commands/workbench.js';
 import {StatusbarPreferences} from './config/statusbar-preferences.js';
 import {ToolRegistry} from './tools/registry.js';
@@ -72,7 +74,7 @@ import {applyTheme} from './tui/appearance/theme.js';
 import type {CommandContext} from './commands.js';
 import {createModelSelection} from './commands/model-selection.js';
 import {createProvidersPage} from './commands/providers-page.js';
-import {createCommandContext} from './commands/command-context.js';
+import {createCommandContext, workbenchEvalOptions} from './commands/command-context.js';
 import {createPages, loadUiPreferences} from './commands/pages.js';
 import {createSessionStatus} from './app/status.js';
 import {createRequestAssembly} from './app/request.js';
@@ -91,6 +93,7 @@ import type {SessionState} from './app/state.js';
 
 export interface ApplicationOptions {
   cwd: string;
+  evalRunner?: EvalRunnerFactory;
   sessionId?: string;
   resume?: boolean;
   config?: Config;
@@ -115,6 +118,7 @@ export interface ApplicationOptions {
   seedBulletin?: boolean;
 }
 export interface SessionApplicationOptions extends ApplicationOptions {
+  evals: WorkbenchEvals;
   sessionId: string;
   /** The project data folder holding `state/` (see `src/config/project-data.ts:projectDataDir()`). */
   dataDir: string;
@@ -443,9 +447,12 @@ export async function createSessionApplication(options: SessionApplicationOption
   const providersPage = createProvidersPage({registry, modelPool, management: providers, signal: commands.signal, selection: modelSelection.current,
     isEnsembleBusy: () => ensemble.isBusy(), commandOwner: () => state.commandOwner, refreshPage: () => pages.refreshCurrentPage()});
   const telemetryJobs = new Set<Promise<unknown>>();
+  const evalReports = () => listEvalReportSummaries(evalRoot(homeDir));
+  surfaces.workbenchEvals = options.evals.actions(tier =>
+    workbenchEvalOptions({cwd, homeDir, selection: modelSelection.current}, tier));
   const ownerIds = [...new Set([...owners, ANAMNESIS_ID])];
   const buildContext = createCommandContext({session, cwd, homeDir, toolRegistry, memoryIndex: anamnesis.lifecycle.memoryIndex, config, state, store, permissions, tools, statusbar, extensions, contexts, taskModels,
-    previousWeekActors,
+    previousWeekActors, evalReports,
     telemetry: async (window, skills = [], onRefresh) => {
       const query = {dataDir: options.dataDir, home: homeDir, sessionId: session, window, config, ownerIds, cwd,
         skills: skills.map(({name, scope, visibleActors, stale = false}) => ({name, scope, visibleActors, stale}))};
@@ -490,15 +497,31 @@ export async function createSessionApplication(options: SessionApplicationOption
     }
     if (pages.pageIsOpen()) pages.refreshCurrentPage();
   });
+  // Refresh only reports, retaining the latest telemetry and the currently mounted page's navigation.
+  let pendingReports: string | undefined;
+  const refreshReports = async () => {
+    const open = surfaces.getSnapshot();
+    if (open?.kind !== 'page' || !open.workbench || state.closed) return;
+    if (!open.workbench.snapshot) {pendingReports = open.id; return;}
+    const reports = await evalReports();
+    const current = surfaces.getSnapshot();
+    if (state.closed || current?.kind !== 'page' || current.id !== open.id || !current.workbench?.snapshot) return;
+    const {actorId, snapshot} = current.workbench;
+    pages.refreshCurrentPage(workbenchFrame(actorId, {...snapshot, reports, reportsUnavailable: false}));
+  };
+  const stopEvalUpdates = options.evals.onReports(refreshReports);
   surfaces.subscribe(() => {
     const open = surfaces.getSnapshot();
     if (!open) state.activeCommandPage = '';
     if (open?.kind !== 'page' || !open.workbench?.snapshot) return;
+    if (pendingReports === open.id) {pendingReports = undefined; void refreshReports();}
     const {actorId, snapshot} = open.workbench;
     const refresh = takeWorkbenchRefresh(snapshot);
     if (refresh) void refresh.pending.then(fresh => {
-      if (!fresh || state.closed || surfaces.getSnapshot() !== open) return;
-      pages.refreshCurrentPage(workbenchFrame(actorId, refresh.project(fresh)));
+      const current = surfaces.getSnapshot();
+      if (!fresh || state.closed || current?.kind !== 'page' || current.id !== open.id || !current.workbench?.snapshot) return;
+      const {reports, reportsUnavailable} = current.workbench.snapshot;
+      pages.refreshCurrentPage(workbenchFrame(actorId, {...refresh.project(fresh), reports, reportsUnavailable: !!reportsUnavailable}));
     });
   });
   const replayed = await replaySession({session, journal, store, ensemble, actors, actorServices, notice, systemEvents, ...recovered});
@@ -607,6 +630,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       killActivityProcesses(activityId, USER_STOP_REASON, 'user', session); killBackgroundJobs(activityId, session);
     }},
     async close() {
+      stopEvalUpdates();
       state.closed = true; shellJobs.dispose(); prosoche.dispose(); actorServices.close(); keepAlive.dispose(); commands.abort(); surfaces.close(); stopPageUpdates(); stopNotifier(); store.interactions.close(); state.compactTask?.controller.abort();
       try {
         await Promise.all([authentication.close(), ensemble.close(), anamnesis.lifecycle.close(), state.compactTask?.done, state.reloadTask, state.permissionTask, sessionStatus.meterRestore, sessionStatus.subscriptionsDone(), permissions.flushStats()]);

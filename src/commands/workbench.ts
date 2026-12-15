@@ -3,6 +3,7 @@ import type {TabRow} from '../runtime/command-surface.js';
 import type {ActorTelemetryV1, EvalReportSummaryV1, EvalTaskSideResultV1, LatencyHistogramV1,
   ProgramVerificationV1, TelemetrySummaryV1, UsageSummaryV1} from '../runtime/workbench-contracts.js';
 import type {CommandContextDeps} from './command-context.js';
+import type {EvalConfirmation, EvalProgress} from './workbench-evals.js';
 import {amount, duration, latencyBound, rate, tokens} from './workbench-format.js';
 import {row, tabContent} from './tab-rows.js';
 import {workbenchSnapshot, type ActorWorkbenchSnapshot, type TeamWorkbenchSnapshot, type WorkbenchMemory,
@@ -10,7 +11,9 @@ import {workbenchSnapshot, type ActorWorkbenchSnapshot, type TeamWorkbenchSnapsh
 
 export const actorTabs = ['Overview', 'Programs', 'Knowledge', 'Growth'] as const;
 export const teamTabs = ['Overview', 'Assets', 'Telemetry', 'Evals'] as const;
-export type WorkbenchTarget = {kind: 'actor' | 'asset' | 'fold'; id: string};
+export type WorkbenchTarget = {kind: 'actor' | 'asset' | 'fold'; id: string}
+  | {kind: 'eval'; id: string; action: 'quick' | 'full' | 'confirm' | 'back' | 'cancel'}
+  | {kind: 'eval'; id: string; action: 'replay'; runId: string};
 export interface WorkbenchBlock {
   readonly rows: readonly TabRow[];
   readonly narrow?: readonly TabRow[];
@@ -192,7 +195,10 @@ function evalSide(label: string, side?: EvalTaskSideResultV1): TabRow[] {
   return [row.field(label, value(side.score) + ' · ' + side.passedChecks + '/' + side.totalChecks + ' checks' +
     (side.usage ? ' · ' + cost(side.usage) : '')), ...(side.answerHash ? [row.field('SHA-256', side.answerHash)] : [])];
 }
-function report(r: EvalReportSummaryV1): WorkbenchBlock[] {
+const taskTitles: Readonly<Record<string, string>> = {
+  t02: 'Billing repair', t04: 'Config migration', t06: 'Responsive layout', t09: 'Cross-session shipping',
+};
+function report(r: EvalReportSummaryV1, replay: boolean): WorkbenchBlock[] {
   const b = r.freshBaseline, reused = b.source === 'reused', fresh = reused ? 'fresh*' : 'fresh';
   const title = r.tier === 'quick' ? 'Quick (T04+T09)' : 'Full';
   return [section(row.rule(title), row.field('Replay', r.replayStatus),
@@ -204,11 +210,33 @@ function report(r: EvalReportSummaryV1): WorkbenchBlock[] {
       ...(b.usage ? [row.field(reused ? 'Historical baseline' : 'Paired baseline', cost(b.usage))] : []),
       ...(r.personal.usage ? [row.field('Personal cost', cost(r.personal.usage))] : []),
       row.field('Actual run usage', cost(r.actualRunUsage)), row.text(tokenSplit(r.actualRunUsage)),
-      ...r.tasks.flatMap(task => [row.heading(task.id + ' · ' + task.title + ' · Δ ' + value(task.deltaScore)),
+      ...r.tasks.flatMap(task => [row.heading(task.id.toUpperCase() + ' · ' + (taskTitles[task.id] ?? task.title) + ' · Δ ' + value(task.deltaScore)),
         ...evalSide(fresh, task.fresh), ...evalSide('personal', task.personal)]),
       row.field('Snapshot SHA-256', r.personal.snapshotDigest), row.heading('Imported assets'),
       ...r.personal.importedAssets.map(a => row.field(a.assetId, a.digest)),
-      ...(!r.personal.importedAssets.length ? [row.muted('None imported.')] : [])])];
+      ...(!r.personal.importedAssets.length ? [row.muted('None imported.')] : [])]),
+    ...(replay ? [{rows: [row.text('[Replay offline]')],
+      target: {kind: 'eval', action: 'replay', id: 'replay:' + r.runId, runId: r.runId}} as const] : [])];
+}
+
+function evalControls(progress: EvalProgress, review?: EvalConfirmation): WorkbenchBlock[] {
+  const button = (action: 'quick' | 'full' | 'confirm' | 'back' | 'cancel', label: string): WorkbenchBlock =>
+    ({target: {kind: 'eval', action, id: 'eval-' + action}, rows: [row.text('[' + label + ']')]});
+  if (review && progress.state === 'idle') {
+    const {estimate, model, tier} = review;
+    return [{rows: [row.heading('Isolated · Read-only snapshot · No memory write-back')],
+      narrow: [row.heading('Isolated · Read-only snapshot'), row.heading('No memory write-back')]},
+      section(row.text((tier === 'quick' ? 'Quick' : 'Full') + ' · ' + model),
+      row.field('Tasks', estimate.tasks.map(id => id.toUpperCase()).join(', ')),
+      estimate.freshMode === 'reused' ? row.text('fresh* · reused from ' + estimate.reusedFreshRunId) : row.text('fresh · paired'),
+      row.text(estimate.note), row.text('Includes programs.')),
+      {rows: [row.text('This sends paid model requests.')], warning: true},
+      button('back', 'Back'), button('confirm', 'Confirm and start')];
+  }
+  const controls: WorkbenchBlock[] = progress.message ? [{rows: [row.text(progress.message)], warning: !!progress.warning}] : [];
+  if (progress.state === 'running') controls.push(button('cancel', 'Cancel'));
+  if (progress.state === 'idle') controls.push(button('quick', 'Quick'), button('full', 'Full'));
+  return controls;
 }
 
 function growth(t?: ActorTelemetryV1, previous?: ActorTelemetryV1): WorkbenchBlock[] {
@@ -272,7 +300,8 @@ function actorBlocks(a: ActorWorkbenchSnapshot, tab: string): WorkbenchBlock[] {
     row.field('Registered tools', a.tools.join(', ') || 'None'))];
 }
 
-export function workbenchBlocks(view: WorkbenchView, tab: string, summary?: TelemetrySummaryV1): WorkbenchBlock[] {
+export function workbenchBlocks(view: WorkbenchView, tab: string, summary?: TelemetrySummaryV1,
+  progress?: EvalProgress, review?: EvalConfirmation): WorkbenchBlock[] {
   const s = view.snapshot;
   if (!s) return [section(row.muted('Loading project files…'))];
   const status = s.telemetry && (tab === 'growth' || s.telemetry.coverage.sessionsStaleOrPending || s.telemetry.coverage.missingFields.length)
@@ -284,8 +313,12 @@ export function workbenchBlocks(view: WorkbenchView, tab: string, summary?: Tele
   }
   if (tab === 'assets') return [...status, ...assets(s)];
   if (tab === 'telemetry') return dashboard(summary);
-  if (tab === 'evals') return [section(row.heading('Isolated · Read-only snapshot')),
-    ...(s.reportsUnavailable ? [section(row.muted('Reports unavailable.'))] : s.reports.length ? s.reports.flatMap(report) : [section(empty())])];
+  if (tab === 'evals') {
+    if (review && progress?.state === 'idle') return evalControls(progress, review);
+    return [section(row.heading('Isolated · Read-only snapshot')), ...(progress ? evalControls(progress) : []),
+      ...(s.reportsUnavailable ? [section(row.muted('Reports unavailable.'))] : s.reports.length
+        ? s.reports.flatMap(r => report(r, progress?.state === 'idle')) : [section(empty())])];
+  }
   return [...status, ...teamOverview(s)];
 }
 

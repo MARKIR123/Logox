@@ -19,6 +19,8 @@ import {workbenchSnapshot} from '../src/commands/workbench-model.js';
 import {workbenchFrame} from '../src/commands/workbench.js';
 import {amount, duration, latencyBound, tokens} from '../src/commands/workbench-format.js';
 import {sessionQuery} from '../src/runtime/session-query.js';
+import {evalRoot, readEvalReportSummary} from '../src/store/eval-reports.js';
+import type {EvalRunnerControlV1, EvalRunOptionsV1} from '../src/runtime/workbench-contracts.js';
 import {programAssetId, skillAssetId, toolAssetId} from '../src/runtime/workbench-contracts.js';
 import {workbenchFixture} from './workbench-fixture.js';
 import {createTestApplication, projectData} from './runtime-fixture.js';
@@ -32,6 +34,115 @@ async function project(t: test.TestContext) {
   await writeFile(join(dir, 'design', 'render.js'), 'return "private source"');
   return {cwd, dir};
 }
+
+async function saveReport(home: string, tier: 'quick' | 'full') {
+  const base = workbenchFixture().reports[0]!, runId = tier + '-demo';
+  const dir = join(evalRoot(home), runId);
+  const ids = tier === 'quick' ? ['t04', 't09'] : ['t02', 't04', 't06', 't09'];
+  const report = {...base, runId, tier, replayStatus: 'unverified',
+    fingerprint: {...base.fingerprint, taskKeys: Object.fromEntries(ids.map(id => [id, id]))},
+    tasks: ids.map(id => ({...base.tasks[0], id, taskKey: id})),
+    freshBaseline: tier === 'quick' ? base.freshBaseline : {source: 'paired', meanScore: 65}};
+  await mkdir(dir, {recursive: true});
+  await writeFile(join(dir, 'eval-summary.v1.json'), JSON.stringify(report));
+}
+
+test('Team Evals reads persisted reports and offline replay replaces only the selected status once', async t => {
+  const {cwd} = await project(t), home = join(cwd, 'home');
+  await saveReport(home, 'quick');
+  await saveReport(home, 'full');
+  const config = await loadConfig(cwd, {provider: {model: 'fixture', context_window: 24000}}, {}, cwd, home);
+  const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home, boundary: cwd}});
+  const updates = t.mock.method(app.surfaces, 'updateWorkbench');
+  try {
+    await app.submit('/workbench team');
+    await waitFor(() => updates.mock.callCount(), n => n === 2);
+    const page = app.surfaces.getSnapshot();
+    assert.ok(page?.kind === 'page' && page.workbench?.snapshot);
+    const text = page.tabs[3]!.lines.join('\n');
+    assert.match(text, /Full[\s\S]*fresh: 65 · paired/);
+    assert.match(text, /Quick[\s\S]*fresh\*: 70 · reused[\s\S]*Historical baseline: \$9\.00[\s\S]*Actual run usage: \$2\.00/);
+    assert.match(text, /program:design\/render: b{64}/);
+    const actions = app.surfaces.workbenchEvals!;
+    await actions.replay('../quick-demo');
+    assert.match(actions.snapshot().message!, /Invalid evaluation run ID/);
+    assert.equal(updates.mock.callCount(), 2);
+    // Deliberately absent answer files: the real offline CLI must persist a mismatch.
+    await actions.replay('quick-demo');
+    assert.equal(updates.mock.callCount(), 3);
+    const refreshed = app.surfaces.getSnapshot();
+    assert.ok(refreshed?.kind === 'page' && refreshed.workbench?.snapshot);
+    assert.equal(refreshed.id, page.id);
+    assert.deepEqual(Object.fromEntries(refreshed.workbench.snapshot.reports.map(r => [r.runId, r.replayStatus])),
+      {'full-demo': 'unverified', 'quick-demo': 'mismatch'});
+    assert.equal((await readEvalReportSummary('quick-demo', evalRoot(home))).replayStatus, 'mismatch');
+  } finally {await app.close();}
+});
+
+test('paid work requires one current confirmation, follows job events and cancels on shutdown', async t => {
+  const {cwd} = await project(t), home = join(cwd, 'home');
+  const config = await loadConfig(cwd, {provider: {name: 'deepseek', model: 'fixture', base_url: 'http://127.0.0.1:8000/v1',
+    context_window: 24000}}, {}, cwd, home);
+  let changed!: (job: string) => void, estimated: EvalRunOptionsV1 | undefined;
+  let status: Awaited<ReturnType<EvalRunnerControlV1['status']>> = {state: 'running', progressText: 'personal · t04'};
+  const starts: string[] = [], cancelled: string[] = [];
+  const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home, boundary: cwd}, evalRunner: notify => {
+    changed = notify;
+    return {
+      async estimate(options) {
+        estimated = options;
+        return {tasks: ['t04', 't09'], estimateFingerprint: 'approved', freshMode: 'reused', reusedFreshRunId: 'prior', note: 'Only personal will run.'};
+      },
+      async start(options, fingerprint) {
+        assert.equal(options, estimated);
+        starts.push(fingerprint);
+        if (starts.length === 1) throw Error('Evaluation estimate changed.');
+        status = {state: 'running', progressText: 'personal · t04'};
+        return {jobId: 'job-' + starts.length};
+      },
+      async status() {return status;},
+      async cancel(id) {cancelled.push(id); status = {state: 'cancelled'};},
+      async replay() {throw Error('Unexpected replay');},
+    };
+  }});
+  try {
+    const updates = t.mock.method(app.surfaces, 'updateWorkbench');
+    await app.activeSession().query('workbench team');
+    await app.submit('/workbench');
+    updates.mock.resetCalls();
+    await app.submit('/workbench team');
+    await waitFor(() => updates.mock.callCount(), n => n === 2);
+    assert.equal(estimated, undefined);
+    const actions = app.surfaces.workbenchEvals!;
+    const review = await actions.estimate('quick');
+    assert.ok(review);
+    assert.equal(starts.length, 0);
+    assert.deepEqual(estimated, {tier: 'quick', provider: config.provider.name, model: 'fixture',
+      endpoint: config.provider.base_url, projectDir: join(cwd, '.logox'), userDir: join(home, '.logox'), includePrograms: true});
+    await review.confirm();
+    await review.confirm();
+    assert.match(actions.snapshot().message!, /Re-estimate/);
+    assert.deepEqual(starts, ['approved']);
+    await (await actions.estimate('quick'))!.confirm();
+    assert.equal(actions.snapshot().message, 'personal · t04');
+    await actions.cancel();
+    assert.deepEqual(cancelled, ['job-2']);
+    await (await actions.estimate('quick'))!.confirm();
+    await saveReport(home, 'quick');
+    const before = updates.mock.callCount();
+    status = {state: 'completed'};
+    changed('job-3');
+    changed('job-3');
+    await waitFor(actions.snapshot, p => p.state === 'idle');
+    assert.equal(updates.mock.callCount(), before + 1);
+    const page = app.surfaces.getSnapshot();
+    assert.ok(page?.kind === 'page' && page.workbench?.snapshot?.reports[0]?.runId === 'quick-demo');
+    await (await actions.estimate('quick'))!.confirm();
+    app.surfaces.cancel();
+    assert.deepEqual(starts, Array(4).fill('approved'));
+  } finally {await app.close();}
+  assert.deepEqual(cancelled, ['job-2', 'job-4']);
+});
 
 test('program discovery is bounded, skips links and ignores invalid names', async t => {
   const {cwd, dir} = await project(t);
