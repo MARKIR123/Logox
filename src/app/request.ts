@@ -28,7 +28,7 @@ import {cacheWait} from '../actors/facts.js';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import type {ModelPool} from '../providers/model-pool.js';
 import type {ProviderRegistry} from '../providers/registry.js';
-import {PENDING_HANDOFF_HEADER, REVOCATION_RESTRICTION, TOOLS_RESTRICTED_RESULT, REPLY_ONLY_RESULT} from '../prompts/runtime/environment.js';
+import {PENDING_HANDOFF_HEADER, REVOCATION_RESTRICTION, TOOLS_RESTRICTED_RESULT} from '../prompts/runtime/environment.js';
 import {asksFor} from '../runtime/asks.js';
 import {createRuntimeContextMessage, type RuntimeContextMessage} from '../runtime/context-updates.js';
 import {isDirector} from '../runtime/director-id.js';
@@ -223,7 +223,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
         message.data?.slot === slot && message.data?.activityId === context.activityId);
       if (text || previous?.text) contextUpdates.push(createRuntimeContextMessage('task-state', text || 'No current ' + slot + '.', {slot, activityId: context.activityId}));
     }
-    return {...base, contextUpdates, ...(context.replyOnly ? {refuseTools: REPLY_ONLY_RESULT} : restriction ? {refuseTools: TOOLS_RESTRICTED_RESULT} : {}), ...(role.cacheRetention ? {cacheRetention: role.cacheRetention} : {})};
+    return {...base, contextUpdates, ...(restriction ? {refuseTools: TOOLS_RESTRICTED_RESULT} : {}), ...(role.cacheRetention ? {cacheRetention: role.cacheRetention} : {})};
   };
   return {requestBase, keepAlive, automaContextPolicy, automaJournal};
 }

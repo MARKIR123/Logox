@@ -56,6 +56,8 @@ export function stopNotice(reason: StopReason | undefined, detail: string | unde
 export interface TaskOrigin extends Omit<TaskOriginData, 'authorization' | 'stopReason' | 'diagnostic'> {
   authorization?: readonly string[] | undefined;
   priority?: boolean;
+  /** Keep a separate activity for the caller awaiting its final answer. No permission or checkpoint effects. */
+  captureReply?: boolean;
 }
 export interface TaskResult<Id extends string = string> extends TaskOrigin {
   sessionId: string; ownerId: Id; activityId: string; source: string;
@@ -131,7 +133,7 @@ export interface TaskHandle {readonly activityId: string; readonly done: Promise
 interface Task<Id extends string> {ownerId: Id; prompt: string}
 interface QueuedTask<Id extends string> extends Task<Id> {
   activityId: string; source: string; origin: TaskOrigin; controller: AbortController;
-  /** Only a standalone reply-only activity can supply an outbound answer, after successful completion. */
+  /** Final answer of a completed, unsteered activity requested by its caller. */
   reply?: string;
   receivedAt: number;
   stoppedAt?: number;
@@ -186,7 +188,7 @@ export class EnsembleRuntime<Id extends string> {
     if (this.closed) throw new Error('Ensemble is closed');
     const member = this.options.member ? this.options.member(ownerId) : Object.hasOwn(cast, ownerId) ? cast[ownerId as ActorId] : undefined;
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(ownerId) || !member || !prompt.trim() || !/^(?:direct|[a-z][a-z0-9_-]{0,63})$/.test(source)) throw new Error('Invalid actor or task');
-    const host = origin.inputKind === 'collaboration' && !origin.resumeTaskId && !origin.replyOnly ? this.queuedHost(ownerId) : undefined;
+    const host = origin.inputKind === 'collaboration' && !origin.resumeTaskId && !origin.captureReply ? this.queuedHost(ownerId) : undefined;
     if (host) return this.foldIntoQueued(host, prompt, source);
     const activityId = randomUUID();
     origin = {...origin, rootActivityId: origin.rootActivityId ?? activityId, inputKind: inputKind({ownerId, source, ...origin})};
@@ -459,7 +461,6 @@ export class EnsembleRuntime<Id extends string> {
       ...(origin.actorDispatch ? {actorDispatch: origin.actorDispatch} : {}),
       ...(origin.planNode ? {planNode: origin.planNode} : {}),
       ...(origin.expectMinutes ? {expectMinutes: origin.expectMinutes} : {}),
-      ...(origin.replyOnly ? {replyOnly: true as const} : {}),
       ...(origin.grantExecution ? {grantExecution: true} : {}),
       ...(origin.fingerprint ? {fingerprint: origin.fingerprint} : {}),
       ...(origin.dispatchDepth !== undefined ? {dispatchDepth: origin.dispatchDepth} : {}),
@@ -718,7 +719,7 @@ export class EnsembleRuntime<Id extends string> {
         authorization,
         record: async (message, step, usage) => {
           await this.history.append({version: 1, ...identity, role: message.role, text: message.text, message, ...(step ? {step} : {}), ...(usage ? {usage} : {})});
-          if (origin.replyOnly && message.role === 'assistant' && !message.memoryOnly) {
+          if (origin.captureReply && message.role === 'assistant' && !message.memoryOnly) {
             reply = message.contextExcluded || message.textToolCall || message.toolCalls?.length ? undefined : message.text;
           }
           recorded = true;

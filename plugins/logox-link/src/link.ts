@@ -3,7 +3,7 @@ import type {SessionApplication} from '../../../dist/src/project-host.js';
 import {DIRECTOR_ID} from '../../../dist/src/runtime/director-id.js';
 import {InputRejected} from '../../../dist/src/runtime/input-rejected.js';
 import {OrcaCli, type OrcaMessage} from './orca-cli.js';
-import {ORCA_QUESTION} from './prompt.js';
+import {ORCA_MESSAGE} from './prompt.js';
 
 type Terminal = Awaited<ReturnType<typeof createTerminalApplication>>;
 const terminalId = /^term_[a-zA-Z0-9_-]{1,100}$/;
@@ -11,10 +11,10 @@ const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim();
 const live = new Set<string>();
 
 /** Only the final answer of this exact activity may leave the terminal. Never forward a steered human turn. */
-async function answer(app: SessionApplication, question: Pick<OrcaMessage, 'subject' | 'body'>, signal: AbortSignal) {
+async function answer(app: SessionApplication, message: OrcaMessage, signal: AbortSignal) {
   signal.throwIfAborted();
-  const task = app.ensemble.dispatch(DIRECTOR_ID, ORCA_QUESTION + '\n' + JSON.stringify({subject: question.subject, body: question.body}), 'orca',
-    {inputKind: 'collaboration', replyOnly: true, taskTitle: 'Orca · ' + (clean(question.subject).slice(0, 90) || 'Question')});
+  const task = app.ensemble.dispatch(DIRECTOR_ID, ORCA_MESSAGE + '\n' + JSON.stringify({subject: message.subject, body: message.body}), 'orca',
+    {inputKind: 'collaboration', captureReply: true, taskTitle: 'Orca · ' + (clean(message.subject).slice(0, 90) || 'Message')});
   signal.addEventListener('abort', task.cancel, {once: true});
   try {await task.done;} finally {signal.removeEventListener('abort', task.cancel);}
   signal.throwIfAborted();
@@ -44,8 +44,8 @@ class OrcaLink {
     const [, action, peer, ...extra] = text.split(/\s+/);
     if (!action) {
       const link = this.link;
-      return show('Terminal ' + (terminal || 'unavailable') + '\n' + (link ? link.status + ' · ' + link.peer + ' · ' + link.app.sessionId :
-        'Disconnected. Use /orca connect <terminal> to answer questions from one trusted peer in this project.'));
+      return show('Terminal ' + (terminal || 'unavailable') + ' · Permissions ' + app.permissions.mode + '\n' + (link ? link.status + ' · ' + link.peer + ' · ' + link.app.sessionId :
+        'Disconnected. Use /orca connect <terminal> to collaborate with one trusted peer in this project. Tools use your session permissions.'));
     }
     if (action === 'disconnect' && !peer) {
       await this.stop();
@@ -65,7 +65,7 @@ class OrcaLink {
       link.done = this.listen(link, cli, () => {
         ready = true;
         link.status = 'Listening';
-        show('Listening to ' + peer + ' in this session. Questions use model tokens and may share answers from this conversation. Tools are blocked. Switching sessions disconnects.');
+        show('Listening to ' + peer + ' in this session. Messages can use tokens, run tools under ' + app.permissions.mode + ' permissions and share answers from this conversation. Switching sessions disconnects.');
         resolve();
       }).catch(error => {
         if (!ready) reject(controller.signal.aborted ? new InputRejected('Orca connection cancelled.') : error);
@@ -123,7 +123,7 @@ class OrcaLink {
         if (seen.has(id) || attempts.has(id)) continue;
         seen.add(id);
         if (seen.size > 128) seen.delete(seen.values().next().value!);
-        if (from !== peer || type !== 'question' || attempts.size >= limit || subject.length > 512 || body.length > 8000 ||
+        if (from !== peer || (type !== 'question' && type !== 'handoff') || attempts.size >= limit || subject.length > 512 || body.length > 8000 ||
             !await cli.sameProject(peer, this.cwd, signal)) {
           if (!signal.aborted) notice(clean(type).slice(0, 30) + ' from ' + from.slice(0, 110) + ' · ' + clean(subject + ' ' + body).slice(0, 300));
           continue;
@@ -135,7 +135,7 @@ class OrcaLink {
         link.status = 'Answering';
         const result = await respond(message);
         signal.throwIfAborted();
-        link.status = attempts.size < limit ? 'Listening' : 'Notifications only. Reconnect to allow more questions';
+        link.status = attempts.size < limit ? 'Listening' : 'Notifications only. Reconnect to allow more messages';
         notice(result);
         if (attempts.size === limit && !signal.aborted) notice(link.status);
       }
