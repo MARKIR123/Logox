@@ -344,7 +344,10 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   // A page can ask for an actor's window (a detail page's "Open conversation"); only known actors are switched to.
   const switchViewRef = useRef(switchView), knownRoles = useRef(roles);
   switchViewRef.current = switchView; knownRoles.current = roles;
-  useEffect(() => surfaces?.subscribeWindow(ownerId => {if (Object.hasOwn(knownRoles.current, ownerId)) switchViewRef.current(ownerId);}), [surfaces]);
+  const switchWindow = useCallback((ownerId: string) => {
+    if (Object.hasOwn(knownRoles.current, ownerId)) switchViewRef.current(ownerId);
+  }, []);
+  useEffect(() => surfaces?.subscribeWindow(switchWindow), [surfaces, switchWindow]);
 
   const pending = useMemo(() => snapshot.interactions.filter(request =>
     request.sessionId === sessionId &&
@@ -791,7 +794,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
       if (sent?.text === text && savedView.drafts?.[owner] === sent) savedView.drafts = {...savedView.drafts, [owner]: emptyDraft};
     });
   };
-  const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit: submitWithTheater, onDraft,
+  const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, switchWindow, onSubmit: submitWithTheater, onDraft,
     onSendPending, onDiscardPending, setComposerMode, setNotice, flash, draftRevisions, historyFor, setDrafts, resetAnchor, setDraft, setCompletion, completion,
     editingCustom, setCustomDraft, setScene, focus, setFocus, request, response, changeResponse, deferApproval, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId});
 

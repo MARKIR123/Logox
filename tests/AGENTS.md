@@ -37,6 +37,8 @@ Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files 
 
 ## 3. Common Changes
 
+- For leading actor mentions, exercise Enter with the completion menu open in `tests/mention-window.test.tsx` and the prefilled demo draft in `tests/app.test.tsx`. For session cards, check both hit rows and the bottom edge in `tests/session-terminal.test.tsx`.
+
 - Shared pane thresholds, meters, KPI alignment, calendar cells and frame geometry live in `tui-craft-primitives.test.ts`. Exercise rendered header clicks in `tui-mouse-surfaces.test.tsx`, tab emphasis in `window-accent.test.tsx` and shared module ownership in `tui-module-layout.test.ts`. Check UTC day metrics in `telemetry.test.ts` and window-independent projection without cache writes in `telemetry-cache.test.ts`.
 - Run `node scripts/perf/bench-session-browser.mjs` after building to compare first and repeated catalog reads with complete ledger diagnosis in an isolated project.
 - For switching and build reload, run `tests/session-terminal.test.tsx` (real child processes in `tests/terminal-reload-child.ts` check that a Director `Reload` waits for the final checkpoint, hands off the writer and never relaunches after a failed exit). Hold one provider call open, complete a second session, check permissions, background prompts and writer leases, then exercise Ctrl+R, Ctrl+N, the Waiting filter, narrow layouts and draft restoration through Ink. Verify that a status change updates an open list without another browse and plain text never refreshes it.

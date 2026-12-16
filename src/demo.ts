@@ -4,6 +4,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {projectDataDir} from './config/project-data.js';
 import {isUnsuccessful} from './runtime/activity-status.js';
+import {leadingActorMention} from './runtime/actor-mention.js';
 import {RuntimeStore} from './runtime/store.js';
 import {Ensemble, type ActorId, type ActorExecutor} from './actors/ensemble.js';
 import {Anamnesis} from './anamnesis/service.js';
@@ -94,15 +95,16 @@ export function createDemo(sessionId: string, cwd: string, home: string = homedi
     if (!raw) return;
     if (raw === '/anamnesis stop') {await dream.pause(); return;}
     if (raw === '/anamnesis start') {dream.runNow('dream'); return;}
-    const match = /^@(logox|aletheia|techne|kalon)\s+([\s\S]+)$/i.exec(raw);
-    if (raw.startsWith('@') && !match) throw new Error('Enter a known role and task, for example @kalon take a look at the homepage colors');
+    const mention = leadingActorMention(raw);
+    if (raw.startsWith('@') && (!mention || !Object.hasOwn(actorReplies, mention.owner))) throw new Error('Unknown actor name. Enter a known role, for example @kalon.');
+    if (mention && !mention.body) return;
     await dream.foregroundSubmitted();
     if (raw.startsWith('/cast ')) {
       const handles = ensemble.dispatchBatch(['aletheia', 'techne', 'kalon'].map(ownerId => ({ownerId: ownerId as ActorId, prompt: raw.slice(6)})));
       return;
     }
-    const ownerId = match ? match[1]!.toLowerCase() as ActorId : source;
-    const handle = ensemble.dispatch(ownerId, match?.[2] ?? raw, source);
+    const ownerId = mention ? mention.owner as ActorId : source;
+    ensemble.dispatch(ownerId, mention?.body ?? raw, source);
   };
   const close = async () => {
     store.interactions.close();

@@ -10,7 +10,7 @@ import {inRegion, useAccent, useMouse, type Pointer} from '../terminal/mouse.js'
 import {displayWidth} from '../terminal/text.js';
 import {FadeSet, FADE_TICK_MS} from './hover-fade.js';
 import type {PickerProps} from './picker.js';
-import {pinHint, scopes, sessionLayout, sessionList, type Scope} from './session-picker-layout.js';
+import {pinHint, scopes, sessionIdLabel, sessionLayout, sessionList, type Scope} from './session-picker-layout.js';
 
 export {sessionList} from './session-picker-layout.js';
 
@@ -142,7 +142,7 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   }
   const contextFooter = error || notice || (rename ? 'Rename session' : typing ? 'Filter by title, ID or status' :
     left ? scope + ' · ' + counts[scope] + ' sessions · → or Enter to browse' :
-    session ? [onTogglePin && pinHint(session), session.detail && 'ID ' + session.detail, session.label].filter(Boolean).join(' · ') :
+    session ? [onTogglePin && pinHint(session), session.detail && sessionIdLabel(session.detail), session.label].filter(Boolean).join(' · ') :
     selected?.description || 'No matching sessions');
   const frame = {width, height, top: y, tabDivider: true, docked: true, onClose: onCancel, contextFooter,
     tabs: split ? null : <Text wrap="truncate">{line(strip)}</Text>};

@@ -14,6 +14,7 @@ export type Scope = typeof scopes[number];
 const badge = {approval: 'Approval', question: 'Question', running: 'Running', open: 'Open', history: 'Saved', new: 'Ctrl+N'};
 const needsInput = (state: SessionRow['state']) => state === 'approval' || state === 'question';
 export const pinHint = (item: PickerItem) => item.session?.pinned ? 'Unpin · s' : 'Pin to top · s';
+export const sessionIdLabel = (detail: string) => 'ID ' + (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(detail) ? detail.slice(0, 8) : detail);
 
 function dayStart(now: number, daysAgo: number) {
   const date = new Date(now);
@@ -115,16 +116,20 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
   const searchRow = Number(split);
   const hovered = hit({kind: 'search', region: span(searchRow)});
   paint(searchRow, [{text: searchLabel, color: hovered ? accent : palette.muted, bold: hovered}]);
-  const listY = searchRow + 1 + Number(showNew);
+  const afterNew = searchRow + 1 + Number(showNew);
+  const listY = afterNew + Number(showNew && !compact && matches.length > 0 && height - afterNew >= 4);
   const capacity = Math.max(0, height - listY);
-  const card = compact ? 1 : 2;
-  const total = matches.length * card + headers.size;
+  const content = compact ? 1 : 2, card = compact ? 1 : 3;
+  // The last card needs no trailing separator, even when it ends exactly at the bottom.
+  const total = matches.length ? (matches.length - 1) * card + content + headers.size : 0;
   const starts = [...headers.keys()];
   const selectedRow = index * card + starts.filter(i => i <= index).length;
-  const offset = Math.max(0, Math.min(total - capacity, selectedRow - Math.floor((capacity - card) / 2)));
+  const target = Math.max(0, Math.min(total - capacity, selectedRow - Math.floor((capacity - content) / 2)));
   // Jump directly to the group containing the top line, then align to a whole card.
-  const group = starts.findLastIndex((i, n) => i * card + n <= offset);
-  const start = Math.max(starts[group] ?? 0, Math.ceil((offset - group - 1) / card));
+  const group = starts.findLastIndex((i, n) => i * card + n <= target);
+  const start = Math.max(starts[group] ?? 0, Math.ceil((target - group - 1) / card));
+  const firstRow = start * card + group + 1;
+  const offset = starts[group] === start && target < firstRow ? firstRow - 1 : firstRow;
   const thumb = scrollThumb({rows: capacity, offset, total});
   const width = x1 - x0 - Number(!!thumb.length);
   function drawItem(i: number, at: number) {
@@ -139,24 +144,27 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
       paint(at, [lead, {text: '+ New session', color: accent, bold: look.bold}]);
       return;
     }
-    const star = pinned ? '★' : canPin && (active || title || meta) ? '☆' : ' ';
-    const status = needsInput(state) ? palette.warning : state === 'running' ? palette.success : palette.muted;
-    const fields = [item.id === current && 'Current', updated !== undefined && dateLabel(updated, today), item.detail && 'ID ' + item.detail].filter(Boolean);
+    const highlighted = active || title || meta;
+    const star = pinned ? '★' : canPin && highlighted ? '☆' : ' ';
+    const detailColor = !compact && highlighted ? palette.fg : palette.muted;
+    const status = needsInput(state) ? palette.warning : state === 'running' ? palette.success : detailColor;
+    const fields = [item.id === current && 'Current', updated !== undefined && dateLabel(updated, today), item.detail && sessionIdLabel(item.detail)].filter(Boolean);
     const suffix = compact ? '  ' + badge[state] : '';
     paint(at, [lead, {text: star + ' ', color: pinned ? accent : palette.muted, bold: pin},
       {text: clipEllipsis(item.label, width - 4 - displayWidth(suffix)), color: look.color, bold: look.bold}, {text: suffix, color: status}]);
     if (!compact) paint(at + 1, [{text: '    ' + badge[state], color: status},
-      {text: fields.length ? ' · ' + clipEllipsis(fields.join(' · '), width - 7 - badge[state].length) : '', color: palette.muted}]);
+      {text: fields.length ? ' · ' + clipEllipsis(fields.join(' · '), width - 7 - badge[state].length) : '', color: detailColor}]);
   }
   if (showNew) drawItem(-1, searchRow + 1);
   if (!matches.length) paint(listY, [{text: clipEllipsis(empty, width), color: palette.muted}]);
-  let at = listY;
+  let at = listY, visible = 0;
   for (let i = start; i < matches.length; i++) {
     const header = headers.get(i);
     const showHeader = !!header && (i !== start || i * card + starts.indexOf(i) >= offset);
-    if (at + card + Number(showHeader) > height) break;
+    if (at + content + Number(showHeader) > height) break;
     if (showHeader) paint(at++, planGroupHeader({...header, width, windowColor: accent}).segments);
     drawItem(i, at);
+    visible++;
     at += card;
   }
   thumb.forEach((cell, i) => {
@@ -164,5 +172,5 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
     const used = line.reduce((n, seg) => n + displayWidth(seg.text), 0);
     line.push({text: ' '.repeat(Math.max(0, x1 - used - 1)) + cell.text, color: cell.color});
   });
-  return {rows, hits, bounds: {x0, x1, y0: top, y1: top + height}, searchRow, page: Math.max(1, Math.floor(capacity / card))};
+  return {rows, hits, bounds: {x0, x1, y0: top, y1: top + height}, searchRow, page: Math.max(1, visible)};
 }

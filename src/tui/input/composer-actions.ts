@@ -5,6 +5,7 @@ import type {PendingControl} from './pending-list.js';
 import {useRef} from 'react';
 import {localCommand} from '../../runtime/session-query.js';
 import {isDirector} from '../../runtime/director-id.js';
+import {leadingActorMention} from '../../runtime/actor-mention.js';
 import type {Activity, Interaction, PendingInput} from '../../runtime/contracts.js';
 import type {SubmitDelivery} from '../../application.js';
 import type {DemoSceneUi} from '../../demo/scene.js';
@@ -21,6 +22,7 @@ export interface ComposerDeps {
   currentView: string;
   stage: boolean;
   demoScene: boolean;
+  switchWindow(owner: string): void;
   onSubmit(text: string, source?: string, delivery?: SubmitDelivery): Promise<void>;
   onDraft: (() => void) | undefined;
   onSendPending: ((id: string) => Promise<void> | void) | undefined;
@@ -51,7 +53,7 @@ export interface ComposerDeps {
   selectedActivityId: string;
 }
 
-export function useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit, onDraft, onSendPending, onDiscardPending, setComposerMode, setNotice, flash,
+export function useComposerActions({draft, activities, currentView, stage, demoScene, switchWindow, onSubmit, onDraft, onSendPending, onDiscardPending, setComposerMode, setNotice, flash,
   draftRevisions, historyFor, setDrafts, resetAnchor, setDraft, setCompletion, completion, editingCustom, setCustomDraft, setScene, focus, setFocus, request, response,
   changeResponse, deferApproval, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId}: ComposerDeps) {
   const submitting = useRef(new Set<string>());
@@ -72,13 +74,14 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
       history.record(text);
       setDrafts(prev => ({...prev, [origin]: prev[origin]?.text === text && (draftRevisions.current.get(origin) ?? 0) === revision ? emptyDraft : prev[origin] ?? emptyDraft}));
       const trimmed = text.trim();
-      const mention = !demoScene ? /^@([a-z][a-z0-9_-]*)(?:\s+([\s\S]+))?$/.exec(trimmed) : null;
-      if (!trimmed.startsWith('/') && (!mention || mention[2])) resetAnchor(mention ? mention[1]! : origin);
+      const mention = leadingActorMention(trimmed);
+      if (demoScene && mention) switchWindow(mention.owner);
+      if (!trimmed.startsWith('/') && (!mention || mention.body)) resetAnchor(mention?.owner ?? origin);
     }, error => {flash(error instanceof Error ? error.message : String(error), 3500, 'error');}).finally(() => {submitting.current.delete(slot);});
   };
 
   const complete = (suggestion: CommandSuggestion, execute: boolean) => {
-    if (execute && suggestion.start === 0 && suggestion.label.startsWith('@') && draft.text === suggestion.label) {
+    if (execute && suggestion.start === 0 && suggestion.label.startsWith('@') && draft.text.toLowerCase() === suggestion.label) {
       setCompletion({query: '', selected: 0, dismissed: false});
       sendSceneInput(draft.text);
       return;
