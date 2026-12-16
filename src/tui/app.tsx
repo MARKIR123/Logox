@@ -896,10 +896,13 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
       plane={plane} view={view} selection={selection} width={timelineWidth} timelineHeight={timelineHeight} stageHeight={theater.rows} side={sidebarPanel?.side} scroller={fallbackScroller}/>
     {loginState?.phase === 'wizard' && authentication && <MouseHost subscribe={subscribeMouse} color={palette.accent}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onCursor={setCursorPosition} onClose={close} notice={notice}/></MouseHost>}
     {surface?.kind === 'picker' && surfaces ? <MouseHost subscribe={subscribeMouse} color={windowColor}><ActivePicker key={surface.id} title={surface.title} description={surface.description}
-      items={surface.items} current={surface.current} status={surface.status} error={surface.error} width={width} height={pickerHeight} y={timelineHeight}
+      items={surface.items} current={surface.current} status={surface.status} error={surface.error} width={surface.layout === 'sessions' ? columns : width} height={pickerHeight} y={timelineHeight}
       {...(surface.emptyText !== undefined ? {emptyText: surface.emptyText} : {})} {...(surface.focus !== undefined ? {focus: surface.focus} : {})}
       {...(surface.deleteLabel !== undefined ? {deleteLabel: surface.deleteLabel} : {})} onDelete={id => {void surfaces.deleteItem(surface.id, id);}}
       {...(surface.editLabel !== undefined ? {editLabel: surface.editLabel} : {})} onEdit={id => {void surfaces.editItem(surface.id, id);}}
+      {...(surface.layout === 'sessions' ? {motion: layout?.motion ?? true,
+        onTogglePin: (id: string) => {void surfaces.updateSession(surface.id, id, {pin: true});},
+        onRename: (id: string, title: string) => {void surfaces.updateSession(surface.id, id, {title});}} : {})}
       {...(surface.customNumber !== undefined ? {customNumber: surface.customNumber} : {})}
       onMark={(id, change) => {void surfaces.setMark(surface.id, id, change);}}
       effort={surface.effort} effortLevels={surface.effortLevels}

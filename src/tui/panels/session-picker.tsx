@@ -1,177 +1,242 @@
-import {useMemo, useState} from 'react';
-import {Box, Text, useCursor, useInput, usePaste} from 'ink';
-import stringWidth from 'string-width';
-import type {PickerItem, SessionRow} from '../../runtime/command-surface.js';
-import {selectionLook} from '../appearance/selection.js';
+import {useEffect, useMemo, useState} from 'react';
+import {Text, useCursor, useInput, usePaste} from 'ink';
 import {palette} from '../appearance/theme.js';
-import {footerParts, hitFooter, panePadding, PanelFrame} from '../components/panel-frame.js';
-import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
+import {paintTooltipRow, planHoverTooltip, useHoverTooltip, type OverlaySegment} from '../components/hover-tooltip.js';
+import {footerParts, hitFooter, panePadding, PanelFrame, planPanelFrame, type FooterAction} from '../components/panel-frame.js';
+import {planSplitPane, resolvePaneTier} from '../components/split-pane.js';
 import {tabRow} from '../components/tab-row.js';
 import {emptyDraft, erase, graphemes, insert, type Draft} from '../input/editor.js';
-import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
-import {clipLine, safeText} from '../terminal/text.js';
+import {inRegion, useAccent, useMouse, type Pointer} from '../terminal/mouse.js';
+import {displayWidth} from '../terminal/text.js';
+import {FadeSet, FADE_TICK_MS} from './hover-fade.js';
 import type {PickerProps} from './picker.js';
+import {pinHint, scopes, sessionLayout, sessionList, type Scope} from './session-picker-layout.js';
 
-const scopes = ['All', 'Open', 'Waiting', 'History'] as const;
-type Scope = typeof scopes[number];
-const badge = {approval: 'Approval', question: 'Question', running: 'Running', open: 'Open', history: 'Saved', new: 'Ctrl+N'};
-const needsInput = (state: SessionRow['state']) => state === 'approval' || state === 'question';
-const clean = (text: string) => safeText(text).replace(/\s+/g, ' ').trim();
-const pad = (n: number) => String(n).padStart(2, '0');
-function timestamp(value?: number) {
-  if (value === undefined) return '';
-  const d = new Date(value);
-  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-}
-function cell(text: string, width: number): string {
-  const clipped = clipLine(text, width);
-  return clipped + ' '.repeat(Math.max(0, width - stringWidth(clipped)));
-}
+export {sessionList} from './session-picker-layout.js';
 
-/** Filtering is local. A waiting session also belongs to Open and All, with one stable identity. */
-export function sessionList(items: readonly PickerItem[], scope: Scope, query: string) {
-  const counts = {All: 0, Open: 0, Waiting: 0, History: 0};
-  const matches: PickerItem[] = [];
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  let create: PickerItem | undefined;
-  for (const item of items) {
-    const state = item.session?.state;
-    if (!state) continue;
-    if (state === 'new') {create = item; continue;}
-    if (terms.length) {
-      const text = (item.label + ' ' + item.detail + ' ' + badge[state]).toLowerCase();
-      if (!terms.every(term => text.includes(term))) continue;
-    }
-    counts.All++;
-    const group = state === 'history' ? 'History' : 'Open';
-    counts[group]++;
-    if (needsInput(state)) counts.Waiting++;
-    if (scope === 'All' || scope === group || scope === 'Waiting' && needsInput(state)) matches.push(item);
-  }
-  if (scope === 'All' && !terms.length && create) matches.unshift(create);
-  return {matches, counts, create};
+function usePaneFade(right: boolean, motion: boolean) {
+  const [fade] = useState(() => new FadeSet());
+  const [, tick] = useState(0);
+  const busy = fade.step(right ? ['focus'] : [], Date.now(), motion);
+  useEffect(() => {
+    if (!busy) return;
+    const timer = setTimeout(() => tick(n => n + 1), FADE_TICK_MS);
+    return () => clearTimeout(timer);
+  });
+  return fade.level('focus');
 }
 
-export function SessionPicker({items, current, focus, status, error, width, height, y = 0, notice,
-  onSelect, onCancel, onEdit, onDelete}: PickerProps) {
+function line(parts: readonly OverlaySegment[]) {
+  return parts.length ? parts.map((part, i) => <Text key={i} color={part.color ?? palette.fg}
+    {...(part.bg ? {backgroundColor: part.bg} : {})} bold={!!part.bold}>{part.text}</Text>) : ' ';
+}
+
+function trailing(text: string, room: number) {
+  const chars = graphemes(text);
+  let i = chars.length;
+  while (i > 0 && (room -= displayWidth(chars[i - 1]!)) >= 0) i--;
+  return chars.slice(i).join('');
+}
+
+export function SessionPicker({items, current, focus, status = 'ready', error, width, height, y = 0, notice, motion = true,
+  onSelect, onCancel, onEdit, onDelete, onTogglePin, onRename}: PickerProps) {
+  const accent = useAccent();
+  const tier = resolvePaneTier(width, height), split = tier === 'split', ready = status === 'ready';
+  const [pane, setPane] = useState<'left' | 'right'>('left');
   const [scope, setScope] = useState<Scope>('All');
   const [search, setSearch] = useState(emptyDraft);
+  const [typing, setTyping] = useState(false);
+  const [rename, setRename] = useState<{id: string; draft: Draft}>();
+  const [pointer, setPointer] = useState<Pointer | null>(null);
   const initial = focus || current;
   const [cursor, setCursor] = useState({id: initial, index: 0});
-  const {matches, counts, create} = useMemo(() => sessionList(items, scope, search.text), [items, scope, search.text]);
+  const list = useMemo(() => sessionList(items, scope, search.text), [items, scope, search.text]);
+  const {matches, counts, create, showNew} = list;
   const found = matches.findIndex(item => item.id === cursor.id);
-  const index = found >= 0 ? found : Math.min(cursor.index, matches.length - 1);
-  const selected = matches[index];
-  // When a row leaves Waiting, keep its neighbour selected even if it later returns.
-  if (status === 'ready' && selected && (cursor.id !== selected.id || cursor.index !== index)) setCursor({id: selected.id, index});
-  const accent = useAccent(), pointer = usePointer();
-  const padding = panePadding(width), columns = Math.max(1, width - padding * 2);
-  const body = Math.max(0, height - 3), showTabs = body >= 3, showSearch = body >= 2, showInfo = body >= 5;
-  const showColumns = body >= 7 && columns >= 44;
-  const searchY = y + 2 + Number(showTabs), listY = searchY + Number(showSearch) + Number(showColumns);
-  const visible = Math.max(1, y + 2 + body - listY - Number(showInfo));
-  const start = Math.max(0, Math.min(index - Math.floor(visible / 2), matches.length - visible));
-  const tabs = tabRow({tabs: scopes.map(id => ({id, label: id + ' ' + counts[id]})), active: scope, width: columns,
-    windowColor: accent, y: y + 2, x0: padding, pointer, gap: 0});
-  const ready = status === 'ready';
+  const index = showNew && cursor.id === create?.id ? -1 :
+    found >= 0 ? found : Math.min(Math.max(0, cursor.index), matches.length - 1);
+  const session = matches[index], selected = session ?? (showNew ? create : undefined);
+  // Live status changes and pinning can move a row without changing its identity.
+  if (ready && session && (cursor.id !== session.id || cursor.index !== index)) setCursor({id: session.id, index});
+  const focusPane = split ? pane : 'right';
+  const left = focusPane === 'left';
+  const panes = planSplitPane({columns: width, rows: height, mode: 'dual', focus: focusPane});
+  const rightLevel = usePaneFade(!left, split && motion);
+  const padding = panePadding(width), columns = width - padding * 2;
+  const tabs = tabRow({tabs: scopes.map(id => ({id, label: id})), active: scope, width: tier === 'compact' ? Math.min(24, columns) : width,
+    windowColor: accent, y: y + 1, x0: tier === 'compact' ? padding : 0, pointer});
+  // The outer frame already supplies the strip's two edge pads.
+  const strip = tabs.narrow ? tabs.segments : tabs.segments.slice(1, -1);
+  const canRename = !!session && (onRename ? session.session?.created !== undefined : !!onEdit && session.editable);
   const selectAt = (i: number) => {
-    const at = Math.max(0, Math.min(i, matches.length - 1));
-    if (matches[at]) setCursor({id: matches[at].id, index: at});
+    const at = Math.max(showNew ? -1 : 0, Math.min(i, matches.length - 1));
+    setPane('right');
+    setTyping(false);
+    const item = at < 0 ? create : matches[at];
+    if (item) setCursor({id: item.id, index: at});
   };
   const changeScope = (next: Scope) => {
     setScope(next);
-    setCursor({id: !search.text && next === 'All' ? initial : selected?.id, index: 0});
+    setTyping(false);
+    setPane(split ? 'left' : 'right');
+    setCursor({id: next === 'All' && !search.text ? initial : session?.id, index: 0});
   };
   const cycle = (delta = 1) => changeScope(scopes[(scopes.indexOf(scope) + delta + scopes.length) % scopes.length]!);
   const edit = (draft: Draft) => {
-    if (draft.text.length > 512) return;
-    setSearch(draft);
-    setCursor({id: draft.text ? '' : initial, index: 0});
+    if (rename) {
+      if (draft.text.length <= 100) setRename({...rename, draft});
+    } else if (draft.text.length <= 512) {
+      setPane('right');
+      setTyping(true);
+      setSearch(draft);
+      setCursor({id: draft.text ? undefined : initial, index: 0});
+    }
   };
-  const back = () => {if (search.text) edit(emptyDraft); else onCancel();};
-  const choose = () => {if (selected) onSelect(selected.id);};
+  const back = () => {
+    if (rename) return setRename(undefined);
+    if (typing || search.text) {
+      setTyping(false);
+      setSearch(emptyDraft);
+      if (!split) return;
+    }
+    if (split && !left) return setPane('left');
+    onCancel();
+  };
+  const saveName = () => {
+    if (!rename?.draft.text.trim()) return;
+    onRename?.(rename.id, rename.draft.text.trim().replace(/\s+/g, ' '));
+    setRename(undefined);
+  };
+  const open = () => {if (selected) onSelect(selected.id);};
   const newSession = () => {if (create) onSelect(create.id);};
-  const actions = [
-    {label: 'Enter Open', run: choose}, {label: 'Tab Filter', run: () => cycle()},
-    ...(selected?.editable && onEdit ? [{label: 'Ctrl+E Close', run: () => onEdit(selected.id)}] : []),
-    ...(selected?.deletable && onDelete ? [{label: 'Ctrl+X Delete', run: () => onDelete(selected.id)}] : []),
-    {label: 'Ctrl+N New', run: newSession}, {label: search.text ? 'Esc Clear' : 'Esc Back', run: back},
-  ];
-  const footer = (!showInfo && error) || notice || (ready ? actions.map(a => a.label).join(' · ') : status === 'saving' ? 'Processing...' : 'Loading sessions...');
-  const parts = footerParts(footer, ready && !notice && (showInfo || !error) ? actions : [], width, y, height, true);
+  const startRename = () => {
+    if (!canRename || !session) return;
+    if (!onRename) return onEdit?.(session.id);
+    setRename({id: session.id, draft: {...insert(emptyDraft, session.label), anchor: 0}});
+  };
+  const actions: FooterAction[] = [];
+  const hint = (label: string, run: () => void) => actions.push({label, run});
+  if (rename) {
+    hint('Enter Save', saveName);
+    hint('Esc Cancel', back);
+  } else {
+    if (left) {
+      hint('↑↓ Scope', () => cycle());
+      hint('→/Enter Sessions', () => setPane('right'));
+    } else {
+      if (selected) hint(tier === 'compact' ? 'Enter' : selected === create ? 'Enter New' : 'Enter Open', open);
+      if (!typing && session && onTogglePin) {
+        const label = tier === 'compact' ? pinHint(session) : session.session?.pinned ? 's Unpin' : 's Pin';
+        hint(label, () => onTogglePin(session.id));
+      }
+    }
+    hint(split && !left ? '←/Esc Back' : !split && (typing || search.text) ? 'Esc Clear' : 'Esc Close', back);
+    if (!left && !typing && session) {
+      if (canRename) hint('e Rename', startRename);
+      if (session.deletable && onDelete) hint('d Delete', () => onDelete(session.id));
+      if (session.editable && onEdit && onRename) hint('Ctrl+E Close', () => onEdit(session.id));
+    }
+    if (create) hint('Ctrl+N New', newSession);
+    if (!typing) hint('/ Search', () => edit(search));
+    if (!split) hint('Tab Scope', () => cycle());
+  }
+  const contextFooter = error || notice || (rename ? 'Rename session' : typing ? 'Filter by title, ID or status' :
+    left ? scope + ' · ' + counts[scope] + ' sessions · → or Enter to browse' :
+    session ? [onTogglePin && pinHint(session), session.detail && 'ID ' + session.detail, session.label].filter(Boolean).join(' · ') :
+    selected?.description || 'No matching sessions');
+  const frame = {width, height, top: y, tabDivider: true, docked: true, onClose: onCancel, contextFooter,
+    tabs: split ? null : <Text wrap="truncate">{line(strip)}</Text>};
+  const {bodyHeight, bodyY, context} = planPanelFrame(frame);
+  const visible: FooterAction[] = [];
+  let footer = '';
+  for (const action of actions) {
+    const next = footer ? footer + ' · ' + action.label : action.label;
+    if (displayWidth(next) > columns) continue;
+    visible.push(action);
+    footer = next;
+  }
+  const message = !ready ? status === 'saving' ? 'Processing…' : 'Loading sessions…' : !context && (error || notice);
+  const parts = footerParts(message || footer, message ? [] : visible, width, y, height, true, frame);
+  const empty = !ready ? 'Loading sessions…' : search.text ? 'No matches. Ctrl+U clears the search.' :
+    scope === 'Waiting' ? 'No sessions need input.' : scope === 'Pinned' ? 'No pinned sessions.' : 'No saved sessions here.';
+  const prefix = rename ? 'Rename: ' : '/ ';
+  const room = width - padding - (split ? panes.right!.x0 : padding) - prefix.length - 1;
+  const query = trailing((rename?.draft ?? search).text, room);
+  const searchLabel = prefix + (query || (typing || rename ? '' : 'Type to filter…'));
+  const layout = sessionLayout({panes, top: y + bodyY, height: bodyHeight, padding, scope, list, index, current,
+    accent, pointer, rightLevel, searchLabel, empty, canPin: !!onTogglePin});
+  const hovered = pointer && layout.hits.find(hit => hit.kind === 'pin' && inRegion(pointer, hit.region));
+  const pin = ready && !rename && hovered?.kind === 'pin' ? hovered : null;
+  const shown = useHoverTooltip(pin ? JSON.stringify([pin.item.id, pin.region.y, pin.region.x0]) : null, motion);
+  const tooltip = shown && pin ? planHoverTooltip({anchorCol: pin.region.x0, anchorRow: pin.region.y, text: pinHint(pin.item), bounds: layout.bounds}) : undefined;
   const {setCursorPosition} = useCursor();
-  const query = useMemo(() => {
-    const chars = graphemes(search.text);
-    let i = chars.length, room = columns - 9;
-    while (i > 0 && (room -= stringWidth(chars[i - 1]!)) >= 0) i--;
-    return chars.slice(i).join('');
-  }, [search.text, columns]);
-  setCursorPosition(ready && showSearch ? {x: Math.min(width - 1, padding + 8 + stringWidth(query)), y: searchY} : undefined);
-  usePaste(text => {if (ready && showSearch) edit(insert(search, text.replace(/[\r\n\t]/g, ' ')));});
+  setCursorPosition(ready && (typing || rename) && tier !== 'floor' ?
+    {x: layout.bounds.x0 + displayWidth(prefix + query), y: layout.bounds.y0 + layout.searchRow} : undefined);
+
+  const type = (input: string) => edit(insert(rename?.draft ?? search, input.replace(/[\r\n\t]/g, ' ')));
+  usePaste(text => {if (ready && tier !== 'floor') {setPointer(null); type(text);}});
   useInput((input, key) => {
     if (key.eventType === 'release' || status === 'saving') return;
+    setPointer(null);
+    if (tier === 'floor') {if (key.escape) onCancel(); return;}
     if (key.escape) return back();
     if (!ready) return;
-    if (key.ctrl && input === 'n') return newSession();
-    if (key.ctrl && input === 'e' && selected?.editable) return onEdit?.(selected.id);
-    if (key.ctrl && input === 'x' && selected?.deletable) return onDelete?.(selected.id);
-    if (key.return) return choose();
-    if (key.tab) return cycle(key.shift ? -1 : 1);
-    if (key.home || key.end) return selectAt(key.home ? 0 : matches.length - 1);
-    if (key.pageUp || key.pageDown) return selectAt(index + (key.pageUp ? -visible : visible));
-    if (key.upArrow || key.downArrow) return selectAt(index + (key.upArrow ? -1 : 1));
     if (key.ctrl && input === 'u') return edit(emptyDraft);
-    if (!showSearch) return;
-    if (key.backspace || key.delete) return edit(erase(search, true));
-    if (input && !key.ctrl && !key.meta) edit(insert(search, input));
+    if (key.backspace || key.delete) return edit(erase(rename?.draft ?? search, true));
+    if (rename) {
+      if (key.return) return saveName();
+      if (input && !key.ctrl && !key.meta) type(input);
+      return;
+    }
+    if (key.ctrl && input === 'n') return newSession();
+    if (!left && key.ctrl && input === 'e' && session?.editable) return onEdit?.(session.id);
+    if (!left && key.ctrl && input === 'x' && session?.deletable) return onDelete?.(session.id);
+    if (key.tab) return cycle(key.shift ? -1 : 1);
+    if (split && key.leftArrow) {setPane('left'); setTyping(false); return;}
+    if (left && (key.rightArrow || key.return)) return setPane('right');
+    if (!split && (key.leftArrow || key.rightArrow)) return cycle(key.leftArrow ? -1 : 1);
+    if (key.return) return open();
+    if (key.home || key.end) return left ? changeScope(key.home ? 'All' : 'History') : selectAt(key.home ? 0 : matches.length - 1);
+    if (key.pageUp || key.pageDown) return left ? cycle(key.pageUp ? -1 : 1) : selectAt(index + (key.pageUp ? -layout.page : layout.page));
+    if (key.upArrow || key.downArrow) return left ? cycle(key.upArrow ? -1 : 1) : selectAt(index + (key.upArrow ? -1 : 1));
+    if (!input || key.ctrl || key.meta) return;
+    if (!typing) {
+      if (input === '/') return edit(search);
+      if (input === 's') {if (!left && session) onTogglePin?.(session.id); return;}
+      if (input === 'e') {if (!left) startRename(); return;}
+      if (input === 'd') {if (!left && session?.deletable) onDelete?.(session.id); return;}
+    }
+    type(input);
   });
   useMouse(event => {
-    if (!ready || event.y < y || event.y >= y + height || event.x < 0 || event.x >= width) return;
-    if (event.action === 'wheel_up' || event.action === 'wheel_down') return selectAt(index + (event.action === 'wheel_up' ? -1 : 1));
+    if (event.action === 'move') {setPointer(event); return;}
+    if (event.action === 'drag') {setPointer(null); return;}
+    if (!ready || tier === 'floor' || event.y < y || event.y >= y + height || event.x < 0 || event.x >= width) return;
+    if (event.action === 'wheel_up' || event.action === 'wheel_down') {
+      if (rename) return;
+      setPointer(null);
+      const delta = event.action === 'wheel_up' ? -1 : 1;
+      if (panes.divider && event.x < panes.divider.col) return cycle(delta);
+      return selectAt(index + delta);
+    }
     if (event.action !== 'press' || event.button !== 0) return;
-    const tab = showTabs && tabs.regions.find(cell => inRegion(event, cell.region));
-    if (tab) return tab.id ? changeScope(tab.id as Scope) : cycle();
+    setPointer(null);
     const action = hitFooter(parts, event);
     if (action?.run) return action.run();
-    const row = event.y - listY, at = start + row;
-    if (row >= 0 && row < visible && matches[at]) {if (index === at) choose(); else selectAt(at);}
+    if (rename) return;
+    const tab = !split && tabs.regions.find(cell => inRegion(event, cell.region));
+    if (tab) return tab.id ? changeScope(tab.id as Scope) : cycle(event.x === tab.region.x1 - 3 ? -1 : 1);
+    const hit = layout.hits.find(cell => inRegion(event, cell.region));
+    if (!hit) return;
+    if (hit.kind === 'scope') return changeScope(hit.scope);
+    if (hit.kind === 'search') return edit(search);
+    if (hit.kind === 'pin') {selectAt(hit.index); onTogglePin?.(hit.item.id); return;}
+    onSelect(hit.item.id);
   });
 
-  const bar = overflows(visible, matches.length);
-  const thumb = bar ? scrollThumb({rows: visible, offset: start, total: matches.length}) : [];
-  const dateWidth = columns >= 76 ? 16 : columns >= 44 ? 10 : 0;
-  const stateWidth = columns >= 25 ? 10 : 0;
-  const titleWidth = Math.max(0, columns - 4 - stateWidth - dateWidth - (bar ? SCROLL_BAR_COLS : 0));
-  const today = timestamp(Date.now()).slice(0, 10);
-  const info = selected?.session?.state === 'new' ? selected.description : selected ?
-    (selected.id === current ? 'Current · ' : '') + 'ID ' + selected.detail + (selected.session?.created ? ' · Created ' + timestamp(selected.session.created) : '') : '';
-  const empty = search.text ? 'No matches. Esc clears the search.' : scope === 'Waiting' ? 'No sessions need input.' : 'No saved sessions here.';
-  const hasNew = matches[0] === create && !!create;
-  const position = !selected ? '0/0' : selected === create ? 'New' : (index + 1 - Number(hasNew)) + '/' + (matches.length - Number(hasNew));
-  const heading = columns < 36 ? 'Sessions' : 'Sessions  ·  Current project';
-  return <PanelFrame docked title="Sessions" width={width} height={height} footer={footer} parts={parts} hovered={hitFooter(parts, pointer)} hoverColor={accent}
-    header={<Text wrap="truncate" bold color={accent}>{cell(heading, Math.max(0, columns - position.length))}<Text color={palette.muted}>{position}</Text></Text>}>
-    {showTabs && <Text wrap="truncate">{tabs.segments.map((part, i) => <Text key={i} color={part.color} bold={part.bold === true}>{part.text}</Text>)}</Text>}
-    {showSearch && <Text wrap="truncate" color={palette.fg}>{'Search: ' + query}{!query && columns > 34 && <Text color={palette.muted}>Title, ID or status</Text>}</Text>}
-    {showColumns && <Text color={palette.muted}>{'    ' + cell('Session', titleWidth) + cell('Status', stateWidth) + cell('Updated', dateWidth)}</Text>}
-    <Box height={visible} flexShrink={0} flexDirection="column" overflow="hidden">
-      {matches.length ? matches.slice(start, start + visible).map((item, offset) => {
-        const active = item === selected, session = item.session!, state = session.state;
-        const hovered = pointer?.y === listY + offset;
-        const look = selectionLook({selected: active, hovered, windowColor: accent});
-        const color = needsInput(state) ? palette.warning : state === 'running' ? palette.success : state === 'new' ? accent : palette.muted;
-        const updated = timestamp(session.updated);
-        const date = dateWidth === 10 && updated.startsWith(today) ? updated.slice(11) : updated;
-        return <Text key={item.id} wrap="truncate">
-          <Text color={look.leadColor}>{look.lead}</Text>
-          <Text color={accent}>{item.id === current ? '● ' : state === 'new' ? '+ ' : '  '}</Text>
-          <Text color={look.color} bold={look.bold}>{cell(clean(item.label), titleWidth - 1) + ' '}</Text>
-          <Text color={color}>{cell(badge[state], stateWidth)}</Text>
-          <Text color={palette.muted}>{cell(date, dateWidth)}</Text>
-          {bar && <Text color={thumb[offset]!.color}>{thumb[offset]!.text}</Text>}
-        </Text>;
-      }) : <Text color={palette.muted} wrap="truncate">{ready ? empty : 'Loading sessions...'}</Text>}
-    </Box>
-    {showInfo && <Text color={error ? palette.error : palette.muted} wrap="truncate">{clipLine(clean(error || info || ''), columns)}</Text>}
+  if (tier === 'floor') return <Text wrap="truncate" color={palette.muted}>Widen to 38 columns · Esc Close</Text>;
+  return <PanelFrame {...frame} bleed title="Sessions · Current project" footer={footer} parts={parts}
+    hovered={hitFooter(parts, pointer)} hoverColor={accent}>
+    {layout.rows.map((row, i) => <Text key={i} wrap="truncate">{line(paintTooltipRow(row, layout.bounds.y0 + i, tooltip))}</Text>)}
   </PanelFrame>;
 }

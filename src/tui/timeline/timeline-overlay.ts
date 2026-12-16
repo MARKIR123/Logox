@@ -8,6 +8,7 @@ import type {MutableRefObject} from 'react';
 import {canvasBg, mixHex} from '../appearance/colors.js';
 import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
+import {sliceCells} from '../components/hover-tooltip.js';
 import {displayWidth as stringWidth, safeText, segmenter as graphemes} from '../terminal/text.js';
 import {bandActive, presentedSegments, railCell, rowSegments} from './row-presentation.js';
 import type {SceneAction, SceneRow, SceneSegment} from './scene.js';
@@ -68,17 +69,7 @@ function flatten(raw: Row, bodyOnly = false): SceneSegment[] {
 }
 /** Display columns `[from, to)` of a segment list; a wide glyph cut by an edge becomes a space. */
 export function sliceSegments(segments: readonly SceneSegment[], from: number, to: number): SceneSegment[] {
-  const out: SceneSegment[] = [];
-  let column = 0;
-  for (const segment of segments) for (const {segment: glyph} of graphemes.segment(segment.text)) {
-    const width = Math.max(1, stringWidth(glyph));
-    const end = column + width;
-    if (column >= to) return merge(out);
-    if (column >= from && end <= to) out.push({...segment, text: glyph});
-    else if (end > from && column < to) out.push({...segment, text: ' '.repeat(Math.min(end, to) - Math.max(column, from))});
-    column = end;
-  }
-  return merge(out);
+  return merge(sliceCells(segments, from, to));
 }
 const widthOf = (segments: readonly SceneSegment[]): number => segments.reduce((sum, segment) => sum + stringWidth(segment.text), 0);
 const pad = (segments: readonly SceneSegment[], width: number, bg?: string): SceneSegment[] =>

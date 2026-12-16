@@ -9,7 +9,7 @@ export const sessionItemId = (id: string) => JSON.stringify([id, false]);
 /** One row per session. Freeze order and catalog metadata until the next browse.
  * A running task can change badges but never move another row under the cursor. */
 export function sessionRows(source: SessionApplication, sessions: readonly SessionInfo[], open: SessionApplication[],
-  hasWork: (app: SessionApplication) => boolean, signal: AbortSignal): readonly PickerItem[] {
+  hasWork: (app: SessionApplication) => boolean, signal: AbortSignal, pinned?: ReadonlySet<string>): readonly PickerItem[] {
   const catalog = new Map(sessions.map(info => [info.id, info]));
   const items: PickerItem[] = [];
   function liveRow(app: SessionApplication, previous?: PickerItem): PickerItem {
@@ -18,11 +18,11 @@ export function sessionRows(source: SessionApplication, sessions: readonly Sessi
     const state = pending ? pending.kind === 'permission' ? 'approval' : 'question' : busy ? 'running' : 'open';
     const editable = app !== source && !busy;
     const id = app.sessionId, info = catalog.get(id);
-    const label = info?.title ?? (app.isPersistent() ? 'New session' : 'Temporary session') + ' · ' + id.slice(0, 8);
+    const label = (info && previous?.label) ?? info?.title ?? (app.isPersistent() ? 'New session' : 'Temporary session') + ' · ' + id.slice(0, 8);
     if (previous?.session?.state === state && previous.editable === editable && previous.label === label) return previous;
     const status = {approval: 'Needs approval', question: 'Needs input', running: 'Running', open: 'Open'}[state];
     return {id: sessionItemId(id), editable, label, detail: id, description: (app === source ? 'Current · ' : '') + status,
-      session: {state, ...(info ? {created: info.created, updated: info.updated} : {})}};
+      session: {state, pinned: previous?.session?.pinned ?? pinned?.has(id) ?? false, ...(info ? {created: info.created, updated: info.updated} : {})}};
   }
   for (const app of open) items.push(liveRow(app));
   const activeIds = new Set(open.map(app => app.sessionId));
@@ -34,7 +34,7 @@ export function sessionRows(source: SessionApplication, sessions: readonly Sessi
     if (activeIds.has(info.id)) continue;
     const day = date?.format(info.updated);
     items.push({id: sessionItemId(info.id), deletable: info.id !== source.sessionId, label: info.title, detail: info.id,
-      description: day === today ? time?.format(info.updated) : day, session: {state: 'history', created: info.created, updated: info.updated}});
+      description: day === today ? time?.format(info.updated) : day, session: {state: 'history', pinned: pinned?.has(info.id) ?? false, created: info.created, updated: info.updated}});
   }
   items.push({id: JSON.stringify([randomUUID(), 'new']), label: 'New temporary session',
     description: 'Saved only after the first real task', session: {state: 'new'}});
@@ -49,13 +49,13 @@ export function sessionRows(source: SessionApplication, sessions: readonly Sessi
     if (signal.aborted || surface?.id !== surfaceId || surface?.kind !== 'picker') return;
     if (surface.status !== 'ready') {deferred = true; return;}
     deferred = false;
-    let changed = false;
+    let changed: PickerItem[] | undefined;
     for (const i of dirty) {
-      const next = liveRow(open[i]!, items[i]);
-      if (next !== items[i]) {items[i] = next; changed = true;}
+      const previous = surface.items[i], next = liveRow(open[i]!, previous);
+      if (next !== previous) (changed ??= surface.items.slice())[i] = next;
     }
     dirty.clear();
-    if (changed) surfaces.setPickerItems(resumeTitle, items.slice());
+    if (changed) surfaces.setPickerItems(resumeTitle, changed);
   }
   function schedule() {
     if (!scheduled) {scheduled = true; queueMicrotask(refresh);}
@@ -67,6 +67,5 @@ export function sessionRows(source: SessionApplication, sessions: readonly Sessi
   stops.push(source.shellJobs.subscribe(() => {open.forEach((_, i) => dirty.add(i)); schedule();}));
   stops.push(surfaces.subscribe(() => {if (deferred) schedule();}));
   signal.addEventListener('abort', () => {for (const stop of stops) stop();}, {once: true});
-  // Surface snapshots are immutable. Only the private working array is changed.
-  return items.slice();
+  return items;
 }

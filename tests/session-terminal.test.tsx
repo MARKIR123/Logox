@@ -1,13 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {PassThrough} from 'node:stream';
 import {act} from 'react';
 import {createTerminalApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
-import {sessionList} from '../src/tui/panels/session-picker.js';
+import {SessionPicker, sessionList} from '../src/tui/panels/session-picker.js';
+import {sessionLayout} from '../src/tui/panels/session-picker-layout.js';
+import {planSplitPane} from '../src/tui/components/split-pane.js';
+import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
+import {palette} from '../src/tui/appearance/theme.js';
+import {displayWidth} from '../src/tui/terminal/text.js';
+import {projectDataDir} from '../src/config/project-data.js';
 import {loadTerminalExtensions} from '../src/terminal-extensions.js';
 import {runTerminal} from '../src/terminal-launch.js';
 import {ApplicationStage, withBuildReload} from '../src/tui/application.js';
@@ -312,7 +318,7 @@ test('sessions use one identity across fixed scopes, filter by ID and title, and
     {id: 'c', label: 'Last week', detail: 'c-789', session: {state: 'history'}},
     {id: 'new', label: 'New session', session: {state: 'new'}},
   ] as const;
-  assert.deepEqual(sessionList(items, 'All', '').counts, {All: 3, Open: 2, Waiting: 1, History: 1});
+  assert.deepEqual(sessionList(items, 'All', '').counts, {All: 3, Open: 2, Waiting: 1, Pinned: 0, History: 1});
   assert.deepEqual(sessionList(items, 'Open', '工具 A-1').matches, [items[0]]);
   assert.equal(sessionList(items, 'Waiting', '').matches[0], items[0]);
   assert.equal(sessionList(items, 'History', '').matches[0], items[2]);
@@ -321,6 +327,205 @@ test('sessions use one identity across fixed scopes, filter by ID and title, and
 });
 
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
+
+test('session groups use local dates and pinned rows never duplicate in their calendar group', () => {
+  const now = new Date(2026, 11, 17, 12).getTime();
+  const items = [0, 1, 3, 10, 2].map((days, i) => ({id: String(i), label: String(i),
+    session: {state: 'history' as const, pinned: i === 4, updated: now - days * 86400000}}));
+  const {matches, counts, headers} = sessionList(items, 'All', '', now);
+  assert.deepEqual(matches.map(row => row.id), ['4', '0', '1', '2', '3']);
+  assert.equal(counts.Pinned, 1);
+  assert.deepEqual([...headers.values()].map(row => row.label), ['PINNED', 'TODAY', 'YESTERDAY', 'THIS WEEK', 'EARLIER']);
+  assert.deepEqual(sessionList(items, 'Pinned', '').matches, [items[4]]);
+});
+
+test('pin and rename survive a live state change and reopening the picker without switching sessions', async () => {
+  const f = await fixture(), {app} = f;
+  try {
+    f.gate.resolve();
+    await app.submit('First task');
+    await waitFor(() => app.activeSession().isBusy(), busy => !busy);
+    await app.submit('/resume');
+    const id = picker(app).id, row = item(app, 'first');
+    await app.surfaces.updateSession(id, row.id, {pin: true});
+    await app.surfaces.updateSession(id, row.id, {title: 'New title'});
+    const file = join(projectDataDir(f.cwd, f.cwd), 'state', 'session-pins.json');
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {version: 1, ids: ['first']});
+    const request = app.store.interactions.open({kind: 'permission', sessionId: 'first', activityId: 'a', ownerId: 'logox',
+      title: 'Check', tool: 'Read', arguments: {}, reason: 'Review'});
+    app.store.flush();
+    await waitFor(() => item(app, 'first').session?.state, status => status === 'approval');
+    assert.equal(picker(app).id, id);
+    assert.equal(item(app, 'first').session?.pinned, true);
+    assert.equal(item(app, 'first').label, 'New title');
+    app.store.interactions.cancel(request.requestId, 'Done');
+    app.surfaces.cancel();
+    await app.submit('/resume');
+    assert.equal(item(app, 'first').session?.pinned, true);
+    assert.equal(item(app, 'first').label, 'New title');
+    await app.surfaces.updateSession(picker(app).id, row.id, {pin: true});
+    assert.equal(item(app, 'first').session?.pinned, false);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).ids, []);
+    assert.equal(app.sessionId, 'first');
+  } finally {await f.cleanup();}
+});
+
+async function renderSessions(width: number, height: number, motion = false) {
+  const input = new Input(), output = new TerminalScreen();
+  output.columns = width; output.rows = height;
+  const events: string[] = [];
+  const handlers = new Set<(event: SgrMouseEvent) => void>();
+  const items = [
+    {id: 'a', label: 'Alpha', detail: 'one', editable: true, session: {state: 'approval'}},
+    {id: 'b', label: 'Beta', detail: 'two', deletable: true, session: {state: 'history'}},
+    {id: 'c', label: 'Gamma', detail: 'three', session: {state: 'open', pinned: true}},
+    {id: 'new', label: 'New', session: {state: 'new'}},
+  ] as const;
+  let instance!: ReturnType<typeof renderTerminal>;
+  await act(async () => {
+    instance = renderTerminal(<MouseHost color={palette.accent} subscribe={handler => {handlers.add(handler); return () => handlers.delete(handler);}}>
+      <SessionPicker title="Sessions" width={width} height={height} items={items} current="a" motion={motion}
+        onSelect={id => events.push('open ' + id)} onTogglePin={id => events.push('pin ' + id)} onCancel={() => events.push('close')}
+        onEdit={id => events.push('edit ' + id)} onDelete={id => events.push('delete ' + id)}/>
+    </MouseHost>, {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});
+  });
+  await instance.waitUntilRenderFlush();
+  const frame = () => output.lines.join('\n');
+  const key = async (text: string) => {await act(async () => {input.write(text);}); await instance.waitUntilRenderFlush();};
+  const mouse = async (action: SgrMouseEvent['action'], label: string, offset = 0) => {
+    const y = output.lines.findIndex(row => row.includes(label));
+    assert.ok(y >= 0, label + '\n' + frame());
+    const x = output.lines[y]!.indexOf(label) + offset;
+    await act(async () => {for (const handler of handlers) handler({x, y, action, button: 0});});
+    await instance.waitUntilRenderFlush();
+  };
+  const dispose = async () => {
+    await act(async () => {instance.unmount();}); await instance.waitUntilExit();
+    input.destroy(); output.destroy();
+  };
+  return {events, frame, key, mouse, dispose, output, instance};
+}
+
+for (const width of [37, 38, 49, 50, 89, 90, 120]) for (const height of [12, 20]) {
+  test('session picker at ' + width + 'x' + height, async () => {
+    const ui = await renderSessions(width, height);
+    try {
+      const screen = ui.frame(), compact = width < 50 || height < 14, split = !compact && width >= 90;
+      if (width < 38) return assert.equal(screen.trim(), 'Widen to 38 columns · Esc Close');
+      assert.equal(screen.match(/❯/g)?.length, 1, screen);
+      assert.ok(ui.output.lines.every(row => displayWidth(row) <= width), screen);
+      assert.match(screen, /×/);
+      assert.match(screen, /\/ Type to filter…/);
+      assert.match(screen, /\+ New session/);
+      assert.match(screen, /PINNED · 1/);
+      assert.match(screen, /★ Gamma/);
+      if (split) {
+        assert.match(screen, /SCOPES\s+│\s+SESSIONS/);
+        assert.match(screen, /❯ ● All 3/);
+        assert.doesNotMatch(screen, /☆/);
+      } else {
+        assert.match(screen, compact ? /All · 1\/5 ‹ ›/ : /All\s+Open\s+Waiting\s+Pinned\s+History/);
+        assert.match(screen, /❯ ☆ Alpha/);
+      }
+      if (compact) assert.doesNotMatch(screen, /ID one/);
+      else assert.match(screen, /Approval · Current · ID one/);
+    } finally {await ui.dispose();}
+  });
+}
+
+test('D-pad enters the filtered list, uses single-key row actions and backs out one pane at a time', async () => {
+  const ui = await renderSessions(120, 20);
+  try {
+    await ui.key('\x1b[B');
+    assert.match(ui.frame(), /❯ ● Open 2/);
+    assert.doesNotMatch(ui.frame(), /Beta/);
+    await ui.key('\r');
+    assert.match(ui.frame(), /● Open 2/);
+    assert.match(ui.frame(), /❯ ☆ Alpha/);
+    assert.equal(ui.frame().match(/❯/g)?.length, 1);
+    assert.match(ui.frame(), /Pin to top · s/);
+    await ui.key('s');
+    await ui.key('e');
+    await ui.key('\x1b[A');
+    assert.match(ui.frame(), /❯ ★ Gamma/);
+    assert.match(ui.frame(), /Unpin · s/);
+    assert.doesNotMatch(ui.frame(), /╭/);
+    await ui.key('s');
+    await ui.key('\x1b[D');
+    await ui.key('\x1b[A');
+    await ui.key('\x1b[C');
+    await ui.key('\x1b[B');
+    await ui.key('d');
+    await ui.key('\r');
+    assert.deepEqual(ui.events, ['pin a', 'edit a', 'pin c', 'delete b', 'open b']);
+    await ui.key('\x1b[27u');
+    assert.match(ui.frame(), /❯ ● All/);
+    await ui.key('\x1b[27u');
+    assert.equal(ui.events.at(-1), 'close');
+  } finally {await ui.dispose();}
+});
+
+test('mouse clicks target the exact star, title, scope, new row and close control', async () => {
+  const ui = await renderSessions(90, 20);
+  try {
+    await ui.mouse('move', 'Alpha', -2);
+    assert.match(ui.frame(), /╭─+/);
+    assert.match(ui.frame(), /│ Pin to top · s │/);
+    assert.equal(ui.output.lines.findIndex(s => s.includes('╰')), ui.output.lines.findIndex(s => s.includes('Alpha')) - 1);
+    await ui.mouse('move', 'Alpha');
+    assert.doesNotMatch(ui.frame(), /╭/);
+    await ui.mouse('press', '☆');
+    assert.doesNotMatch(ui.frame(), /╭/);
+    await ui.mouse('press', '★');
+    await ui.mouse('press', 'Beta');
+    await ui.mouse('press', 'Waiting 1');
+    assert.match(ui.frame(), /❯ ● Waiting 1/);
+    assert.doesNotMatch(ui.frame(), /Beta/);
+    await ui.mouse('press', '+ New session');
+    await ui.mouse('press', '×');
+    assert.deepEqual(ui.events, ['pin a', 'pin c', 'open b', 'open new', 'close']);
+  } finally {await ui.dispose();}
+});
+
+test('keyboard scrolling clears mouse hints and slash search accepts shortcut letters literally', async () => {
+  const ui = await renderSessions(120, 20);
+  try {
+    await ui.mouse('move', '★');
+    assert.match(ui.frame(), /│ Unpin · s │/);
+    await ui.key('/');
+    await ui.key('s');
+    await ui.key('e');
+    await ui.key('d');
+    assert.match(ui.frame(), /\/ sed/);
+    assert.match(ui.frame(), /No matches/);
+    await ui.key('\x15');
+    await ui.key('\x1b[A');
+    assert.doesNotMatch(ui.frame(), /╭/);
+    assert.deepEqual(ui.events, []);
+  } finally {await ui.dispose();}
+});
+
+test('a scrolled selection always keeps its full card, hit area and thumb in the viewport', () => {
+  const now = new Date(2026, 11, 17, 12).getTime();
+  const items = Array.from({length: 40}, (_, i) => ({id: String(i), label: '会话' + i + '文'.repeat(65),
+    session: {state: 'open' as const, pinned: i < 2, updated: now - Math.floor(i / 4) * 86400000}}));
+  const list = sessionList([...items, {id: 'new', label: 'New', session: {state: 'new'}}], 'All', '', now);
+  for (const [columns, height] of [[38, 8], [50, 9], [90, 10]] as const) {
+    const panes = planSplitPane({columns, rows: columns === 38 ? 12 : 14, mode: 'dual', focus: 'right'});
+    for (const index of list.matches.keys()) {
+      const layout = sessionLayout({panes, list, scope: 'All', index, current: undefined, height, top: 7, padding: 2,
+        accent: palette.accent, pointer: null, rightLevel: 1, searchLabel: '/ ', empty: '', canPin: true});
+      const rows = layout.rows.map(row => row.map(s => s.text).join(''));
+      assert.ok(rows.every(row => displayWidth(row) <= columns - 2));
+      const at = rows.findIndex(row => row.includes('❯'));
+      assert.ok(at >= 0, index + '\n' + rows.join('\n'));
+      if (columns >= 50) assert.match(rows[at + 1]!, /Open ·/);
+      assert.ok(rows.some(row => row.includes('┃')));
+      assert.ok(layout.hits.some(hit => hit.kind === 'pin' && hit.index === index && hit.region.y === at + 7));
+    }
+  }
+});
+
 test('a screen handoff enters once on the first mount and restores only on the last exit', async () => {
   const f = await fixture();
   try {
@@ -339,6 +544,43 @@ test('a screen handoff enters once on the first mount and restores only on the l
       input.destroy(); output.destroy();
     }
   } finally {await f.cleanup();}
+});
+
+test('the terminal opens left at 90 columns, and s and e edit the current saved session in place', async () => {
+  const f = await fixture(), {app} = f;
+  const input = new Input(), output = new TerminalScreen();
+  output.columns = 90;
+  let instance: ReturnType<typeof renderTerminal> | undefined;
+  try {
+    f.gate.resolve();
+    await app.submit('Save this session');
+    await waitFor(() => app.activeSession().isBusy(), busy => !busy);
+    await app.submit('/resume');
+    await act(async () => {instance = renderTerminal(<ApplicationStage application={app}/>, {stdout: output, stdin: input, stderr: output,
+      interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});});
+    const press = async (text: string, saved?: () => boolean) => {
+      await act(async () => {
+        input.write(text);
+        if (saved) await waitFor(saved, Boolean);
+      });
+      await instance!.waitUntilRenderFlush();
+    };
+    await instance!.waitUntilRenderFlush();
+    assert.match(output.lines.join('\n'), /❯ ● All/);
+    assert.equal(output.lines.join('\n').match(/❯/g)?.length, 1);
+    await press('\x1b[C');
+    await press('s', () => !!item(app, 'first').session?.pinned);
+    assert.match(output.lines.join('\n'), /❯ ★ Save this session/);
+    await press('e');
+    assert.match(output.lines.join('\n'), /Rename: Save this session/);
+    await press('Updated title');
+    await press('\r', () => item(app, 'first').label === 'Updated title');
+    assert.match(output.lines.join('\n'), /❯ ★ Updated title/);
+    assert.equal((await app.sessions.info('first'))?.title, 'Updated title');
+  } finally {
+    if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
+    input.destroy(); output.destroy(); await f.cleanup();
+  }
 });
 
 test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the right composer', async () => {
@@ -380,7 +622,8 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     assert.ok(visible('Waiting 1') && visible('Approval') && visible('ID first'), output.lines.join('\n'));
     await act(async () => {output.resize(40, 13);});
     await instance!.waitUntilRenderFlush();
-    assert.ok(visible('Waiting 1') && visible('Approval'), output.lines.join('\n'));
+    assert.ok(visible('Waiting · 3/5') && visible('Approval'), output.lines.join('\n'));
+    await press('/');
     await press('zzz');
     assert.ok(visible('No matches'), output.lines.join('\n'));
     await press('\x15');

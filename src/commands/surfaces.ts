@@ -44,6 +44,8 @@ export interface AnamnesisActions {
   control(id: import('../runtime/anamnesis-view.js').AnamnesisControlId): Promise<AnamnesisActionResult>;
 }
 export interface PickerActions {
+  onTogglePin?(id: string, pinned: boolean): Promise<void>;
+  onRename?(id: string, title: string): Promise<void>;
   readonly deleteLabel?: string;
   onDelete?(id: string): void | Promise<void>;
   readonly editLabel?: string;
@@ -483,6 +485,26 @@ export class CommandSurfaces {
     if (!state.items.some(item => item.id === itemId && item.editable)) return;
     try {await actions.onEdit(itemId);}
     catch (error) {if (this.state?.id === surfaceId) this.publish({...state, error: error instanceof Error ? error.message : 'Edit failed'});}
+  }
+  /** Update the row in place, keeping the picker identity, filter and cursor. */
+  async updateSession(surfaceId: string, itemId: string, action: {pin: true} | {title: string}): Promise<void> {
+    const state = this.state, actions = this.pickerActions;
+    if (state?.kind !== 'picker' || state.layout !== 'sessions' || state.id !== surfaceId || state.status !== 'ready') return;
+    const item = state.items.find(row => row.id === itemId);
+    if (!item?.session || item.session.state === 'new' || !item.detail) return;
+    const pinned = !item.session.pinned;
+    const patch = 'pin' in action ? {session: {...item.session, pinned}} : {label: action.title};
+    const save = 'pin' in action ? actions?.onTogglePin?.bind(actions, item.detail, pinned)
+      : actions?.onRename?.bind(actions, item.detail, action.title);
+    if (!save) return;
+    this.publish({...state, status: 'saving', error: ''});
+    try {
+      await save();
+      if (this.state?.id === surfaceId)
+        this.publish({...state, status: 'ready', error: '', items: state.items.map(row => row === item ? {...row, ...patch} : row)});
+    } catch (error) {
+      if (this.state?.id === surfaceId) this.publish({...state, error: error instanceof Error ? error.message : 'Session update failed'});
+    }
   }
   /** Replaces the rows of the open picker called `title` (a list that follows live data); false when that picker is not the one open. */
   setPickerItems(title: string, items: readonly PickerItem[]): boolean {
