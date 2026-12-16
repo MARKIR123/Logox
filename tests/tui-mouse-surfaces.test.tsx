@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import chalk from 'chalk';
 import {act, type ReactElement} from 'react';
-import {Box} from 'ink';
+import {Box, Text} from 'ink';
 import {setTimeout as delay} from 'node:timers/promises';
 import {renderTerminal as render} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -14,7 +14,7 @@ import {QuestionPanel} from '../src/tui/interactions/question-panel.js';
 import {CommandSuggestions} from '../src/tui/commands/command-suggestions.js';
 import {CommandResultPanel} from '../src/tui/panels/command-result.js';
 import {initialPermissionsUi, permissionsView, reduceClick, type EditorClick} from '../src/tui/panels/permissions-editor.js';
-import {footerParts, hitFooter, panelRows} from '../src/tui/components/panel-frame.js';
+import {footerParts, hitFooter, panelRows, PanelFrame} from '../src/tui/components/panel-frame.js';
 import {toggleZone} from '../src/tui/panels/toggle-list.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import type {CommandTab, CommandToggle, PermissionsPageData, PickerItem} from '../src/runtime/command-surface.js';
@@ -44,6 +44,22 @@ async function mount(element: ReactElement, columns = 80, rows = 24) {
 }
 const rowOf = (lines: readonly string[], text: string) => { const at = lines.findIndex(line => line.includes(text)); assert.ok(at >= 0, 'row with ' + text); return at; };
 const colOf = (lines: readonly string[], text: string) => { const row = lines.find(line => line.includes(text)); assert.ok(row, text); return row.indexOf(text); };
+
+test('open frame header controls, divider and contextual footer share the visible cells', async () => {
+  const actions: string[] = [];
+  const ui = await mount(<PanelFrame width={60} height={14} title="Activity" onClose={() => actions.push('close')}
+    onBack={() => actions.push('back')} backLabel="Team" tabs={<Text>Summary</Text>} tabDivider contextFooter="Measured activity" footer="Esc Back">
+    <Text>Body</Text>
+  </PanelFrame>, 60, 14);
+  try {
+    assert.equal(colOf(ui.lines(), '◀ Team'), 2);
+    assert.equal(colOf(ui.lines(), '×'), 57);
+    assert.deepEqual(ui.lines().slice(1, 4).map(line => line.trim()), ['Summary', '─'.repeat(56), 'Body']);
+    assert.deepEqual(ui.lines().slice(12).map(line => line.trim()), ['Measured activity', 'Esc Back']);
+    await ui.click(2, 0); await ui.click(8, 0); await ui.click(56, 0); await ui.click(57, 0);
+    assert.deepEqual(actions, ['back', 'close']);
+  } finally {await ui.close();}
+});
 
 const models: PickerItem[] = Array.from({length: 8}, (_, index) => ({id: 'm' + index, label: 'model-' + index, description: 'desc ' + index, ...(index === 3 ? {disabled: true} : {})}));
 
@@ -82,10 +98,10 @@ test('picker: provider tabs and the effort bar are clickable', async () => {
   const ui = await mount(<Picker title="Models" description="" items={grouped} current="a1" effort="low" effortLevels={['low', 'medium', 'high']} width={70} height={16} y={0}
     onSelect={(id, effort) => {picks.push([id, effort]);}} onCancel={() => {}}/>, 70, 16);
   try {
-    assert.match(ui.screen(), /❯ Alpha/);
+    assert.match(ui.screen(), /❯ alpha-1/);
     await ui.click(colOf(ui.lines(), 'Beta') + 1, rowOf(ui.lines(), 'Beta'));
-    assert.match(ui.screen(), /❯ Beta/, 'clicking a tab switches provider');
-    assert.match(ui.screen(), /beta-1/);
+    assert.match(ui.screen(), /❯ beta-1/, 'clicking a tab switches provider');
+    assert.doesNotMatch(ui.screen(), /❯ Beta/);
     await ui.click(colOf(ui.lines(), 'Alpha') + 1, rowOf(ui.lines(), 'Alpha'));
     const effortRow = rowOf(ui.lines(), 'Thinking');
     const line = ui.lines()[effortRow]!;

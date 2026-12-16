@@ -51,6 +51,8 @@
 | Scratchpad directory, 32768-character offload, per-turn 200000-character budget and image files | `src/kernel/scratchpad.ts:getActorScratchpadDir()` | `src/kernel/scratchpad.ts:outputForCall()`, `src/kernel/scratchpad.ts:settleToolResults()` |
 
 ## 3. Common Changes
+
+- For the activity calendar, project `workbench-contracts.ts:TelemetryDailyPointV1` in `telemetry.ts:aggregateTelemetry()` before applying the KPI date range. Use all known UTC days from loaded shards, one count per session per day. Session scope loads only that session. Unknown timestamps stay in missing coverage. Derive streaks and peak calls with `telemetry.ts:summarizeDailyActivity()`. Never persist the projection or add history reads in `src/store/telemetry-cache.ts`. See `tests/telemetry.test.ts` and `tests/telemetry-cache.test.ts`.
 ### Add a system event kind or presentation
 1. Add the value to `system-events.ts:systemEventSchema` (`kind`) or `systemPresentationSchema`. `Message.systemEventKind` and `systemPresentation` in `contracts.ts` derive from these types.
 2. Emit it through `src/store/system-history.ts:SystemHistory.emit()` (its `kind` parameter is typed from the schema), usually via `notice()` or `receipt()` in `src/application.ts`.

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {appendFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import test from 'node:test';
@@ -33,6 +33,31 @@ async function project(t: test.TestContext) {
   t.after(async () => {await refreshTelemetrySummary(options); await rm(home, {recursive: true, force: true});});
   return {home, dataDir, state, sessions, dir, options, ledger: join(dir, 'director.jsonl'), cache: join(dir, 'telemetry.json')};
 }
+
+test('switching KPI windows reuses all cached UTC days without writing the calendar or replacing shards', async t => {
+  const {options, dir, ledger, sessions, cache} = await project(t);
+  const ms = 86_400_000, today = Math.floor(time / ms);
+  await writeFile(ledger, line(tool) + line({...tool, time: time - 120 * ms}));
+  const other = join(sessions, 's2');
+  await mkdir(other);
+  await writeFile(join(other, 'director.jsonl'), line({...tool, sessionId: 's2', time: time - 12 * ms}));
+  const snapshot = async () => Promise.all([dir, other].map(async root => {
+    const file = join(root, 'telemetry.json');
+    return [await readdir(root), (await stat(file, {bigint: true})).mtimeNs, await readFile(file, 'utf8')];
+  }));
+  const all = await refreshTelemetrySummary({...options, window: {label: 'all'}});
+  assert.deepEqual(all.daily, [120, 12, 0].map(offset => ({day: today - offset, calls: 1, tokens: 0, sessions: 1})));
+  const saved = await snapshot(), raw = await readFile(cache, 'utf8');
+  assert.equal(JSON.parse(raw).schemaVersion, 2);
+  assert.doesNotMatch(raw, /"daily"/);
+  for (const label of ['7d', '30d', 'all'] as const) {
+    const view = await refreshTelemetrySummary({...options, window: {label}});
+    assert.equal(view.team.totalTopLevelNonScriptCalls, label === '7d' ? 1 : label === '30d' ? 2 : 3);
+    assert.deepEqual(view.daily, all.daily);
+  }
+  assert.deepEqual((await refreshTelemetrySummary(options)).daily, [all.daily![0], all.daily![2]]);
+  assert.deepEqual(await snapshot(), saved);
+});
 
 test('cold snapshot does not wait, complete-line cursor survives a crash, and incremental equals rebuild', async t => {
   const {options, ledger, cache} = await project(t);
@@ -192,7 +217,7 @@ test('independent verification facts are validated and compared with live revisi
 
 test('sub-day custom intervals clip both file formats without replacing complete UTC buckets', async t => {
   const {options, state, ledger, cache} = await project(t);
-  await writeFile(ledger, line(tool) + line({...tool, time: time + 1000}));
+  await writeFile(ledger, line(tool) + line({...tool, time: time + 1000}) + line({...tool, time: 1}) + line({...tool, time: undefined}));
   const meter = new UsageLedger(join(state, 'usage'), assert.fail);
   for (let i = 0; i < 2; i++) meter.record(sessionId, ownerId, {...usage, id: String(i), time: time + i * 1000, category: 'task'});
   await meter.flush();
@@ -201,6 +226,8 @@ test('sub-day custom intervals clip both file formats without replacing complete
   const clipped = await refreshTelemetrySummary({...options, window: {label: 'custom', from: new Date(time + 1).toISOString()}});
   assert.equal(clipped.team.totalTopLevelNonScriptCalls, 1);
   assert.equal(clipped.team.usage.inputTokens, 130);
+  assert.deepEqual(clipped.daily, full.daily);
+  assert.ok(clipped.coverage.missingFields.includes('time'));
   assert.equal(await readFile(cache, 'utf8'), original);
   assert.deepEqual(await refreshTelemetrySummary(options), full);
 });

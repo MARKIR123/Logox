@@ -535,7 +535,8 @@ test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks
     const click = async (needle: string) => {const {x, y} = find(needle); await send(`\x1b[<0;${x + 1};${y + 1}M`); await send(`\x1b[<0;${x + 1};${y + 1}m`);};
 
     await act(async () => {await app.submit('/anamnesis');}); await instance.waitUntilRenderFlush();
-    assert.match(screen(), /❯ Overview/);
+    assert.match(screen(), /Overview +Memory/);
+    assert.doesNotMatch(screen(), /❯ Overview/);
     assert.match(screen(), /╭─ Library/);
     assert.match(screen(), /Memory \(2 · 2 new\)/);
     assert.match(screen(), /Skills \(1 · 1 new\)/);

@@ -80,12 +80,12 @@ test('Programs and Growth jump by assetId, preserve origin, and use independent 
   assert.doesNotMatch(ui.text(), /revision|program:|unknown/i);
   await ui.key('\r');
   assert.match(ui.text(), /Workbench · Team/);
-  assert.match(ui.text(), /❯ Assets/);
+  assert.doesNotMatch(ui.text(), /❯ Assets/);
   assert.match(ui.text(), /Asset: program:design\/render/);
   assert.match(ui.text(), /Checked revision: old-revision/);
   assert.match(ui.text(), /3 returned/);
   await ui.mouse('[◀ techne]');
-  assert.match(ui.text(), /❯ Programs/);
+  assert.match(ui.text(), /design\/render · ! changed since check/);
   await ui.mouse('Growth');
   assert.doesNotMatch(ui.text(), /Offloads|unknown|tool:|skill:|program:/i);
   assert.match(ui.text(), /\/undo: 0/);
@@ -102,7 +102,7 @@ test('Programs and Growth jump by assetId, preserve origin, and use independent 
   await ui.key('\r');
   assert.match(ui.text(), /in Script ▾/);
   await ui.mouse('Esc Back');
-  assert.match(ui.text(), /❯ Growth/);
+  assert.match(ui.text(), /render ×2/);
   await ui.mouse('lighting ×1');
   assert.match(ui.text(), /Asset: skill:project:lighting/);
   assert.match(ui.text(), /Visible to: techne/);

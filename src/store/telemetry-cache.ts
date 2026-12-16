@@ -60,7 +60,7 @@ async function anchor(file: FileHandle, bytes: number) {
   return sha(data);
 }
 
-async function tail(path: string, previous: Source | undefined, session: string, include: Include, owner?: string): Promise<Source | undefined> {
+async function tail(path: string, previous: Source | undefined, session: string, project: ProjectRows, owner?: string): Promise<Source | undefined> {
   let file;
   try {file = await open(path, 'r');}
   catch (error) {if (missing(error)) return; throw error;}
@@ -88,8 +88,8 @@ async function tail(path: string, previous: Source | undefined, session: string,
       if (owner) {
         const entries = rows.map(line => entrySchema.parse(JSON.parse(line)));
         if (entries.some(row => row.sessionId !== session || row.ownerId !== owner)) throw new Error('Ledger identity mismatch');
-        shard = journalShard(entries.filter(row => include(row.time)), shard);
-      } else shard = workerShard(rows.map(line => workerFactSchema.parse(JSON.parse(line))).filter(row => include(row.time)), shard);
+        shard = project(entries, journalShard, shard);
+      } else shard = project(rows.map(line => workerFactSchema.parse(JSON.parse(line))), workerShard, shard);
       bytes += end;
       lines += rows.length;
     }
@@ -131,14 +131,33 @@ function timeFilter(query: TelemetryQuery): Include {
   return time => time !== undefined && time >= from && time <= to;
 }
 
-async function sharedSkills(options: TelemetryOptions, include: Include) {
+// Only sub-day queries clip raw rows. Keep their excluded activity in memory for this refresh.
+function projectRows(include: Include, rest: TelemetryShard[]) {
+  return <T extends {time?: number | undefined}>(rows: T[], reduce: (items: T[], previous?: TelemetryShard) => TelemetryShard,
+    previous?: TelemetryShard, time = (item: T) => item.time) => {
+    if (include === allTimes) return reduce(rows, previous);
+    const inside: T[] = [], outside: T[] = [];
+    for (const item of rows) (include(time(item)) ? inside : outside).push(item);
+    if (outside.length) rest.push(reduce(outside));
+    return reduce(inside, previous);
+  };
+}
+type ProjectRows = ReturnType<typeof projectRows>;
+
+async function sharedSkills(options: TelemetryOptions, include: Include, otherSkills: Map<string, TelemetryShard[]>) {
   const bySession = new Map<string, Map<SkillScope, Source>>();
   for (const scope of ['user', 'project'] as const) {
     const path = scope === 'user' ? join(options.home, '.logox', 'skills', '.usage.json') : join(options.dataDir, 'skill-usage.json');
     const raw = await content(path);
     if (!raw) continue;
     // Read each shared file once. Activity identity is already deduplicated under SkillUsage's write lock.
-    for (const [session, shard] of skillShards(scope, usageSchema.parse(JSON.parse(raw)), include)) {
+    const file = usageSchema.parse(JSON.parse(raw));
+    if (include !== allTimes) for (const [id, shard] of skillShards(scope, file, time => !include(time))) {
+      const other = otherSkills.get(id) ?? [];
+      other.push(shard);
+      otherSkills.set(id, other);
+    }
+    for (const [session, shard] of skillShards(scope, file, include)) {
       const files = bySession.get(session) ?? new Map<SkillScope, Source>();
       files.set(scope, {digest: sha(JSON.stringify(shard)), shard});
       bySession.set(session, files);
@@ -147,7 +166,7 @@ async function sharedSkills(options: TelemetryOptions, include: Include) {
   return bySession;
 }
 
-async function refreshSession(options: TelemetryOptions, sessionId: string, skills: Map<SkillScope, Source> | undefined, include: Include) {
+async function refreshSession(options: TelemetryOptions, sessionId: string, skills: Map<SkillScope, Source> | undefined, include: Include, rest: TelemetryShard[]) {
   const state = join(options.dataDir, 'state'), directory = join(state, 'sessions', sessionId);
   const path = join(directory, 'telemetry.json');
   // Lock outside the session directory: a concurrent trash operation must never resurrect it.
@@ -155,8 +174,10 @@ async function refreshSession(options: TelemetryOptions, sessionId: string, skil
     const previous = include === allTimes ? await savedSources(path, sessionId) : new Map<string, Source>(), sources = new Map<string, Source>();
     let stale = false;
     const missingFields = new Set<string>();
+    const project = projectRows(include, rest);
     const update = async (key: string, build: (old?: Source) => Promise<Source | undefined>) => {
       const old = previous.get(key);
+      const checkpoint = rest.length;
       try {
         const value = await build(old);
         if (value) sources.set(key, value);
@@ -166,6 +187,7 @@ async function refreshSession(options: TelemetryOptions, sessionId: string, skil
           missingFields.add('journal');
         }
       } catch {
+        rest.length = checkpoint;
         // A failed ledger read is settled for this pass. Preserve the last
         // committed cursor for retry, and continue to independent usage files.
         if (key.endsWith('.jsonl')) missingFields.add('journal');
@@ -181,13 +203,13 @@ async function refreshSession(options: TelemetryOptions, sessionId: string, skil
         return old?.digest === digest ? old : {digest, shard: reduce(JSON.parse(raw))};
       });
     };
-    await whole('tasks.json', join(directory, 'tasks.json'), raw => taskShard(taskSchema.array().parse(raw).filter(task => include(task.stoppedAt ?? task.time))));
-    await whole('events.json', join(directory, 'events.json'), raw => eventShard(systemEventSchema.array().parse(raw).filter(event => include(event.time))));
+    await whole('tasks.json', join(directory, 'tasks.json'), raw => project(taskSchema.array().parse(raw), taskShard, undefined, task => task.stoppedAt ?? task.time));
+    await whole('events.json', join(directory, 'events.json'), raw => project(systemEventSchema.array().parse(raw), eventShard));
     const owners = new Set([DIRECTOR_ID, ...options.ownerIds ?? []]);
     const agents = join(directory, 'subagents');
     for (const file of await directories(agents)) {
       if (!file.isFile() || !file.name.endsWith('.jsonl')) continue;
-      if (file.name === 'automa.jsonl') await update('subagents/automa.jsonl', old => tail(join(agents, file.name), old, sessionId, include));
+      if (file.name === 'automa.jsonl') await update('subagents/automa.jsonl', old => tail(join(agents, file.name), old, sessionId, project));
       else owners.add(file.name.slice(0, -6));
     }
     for (const [scope, value] of skills ?? []) {
@@ -203,9 +225,9 @@ async function refreshSession(options: TelemetryOptions, sessionId: string, skil
     for (const owner of [...owners].sort()) {
       if (!/^[a-z][a-z0-9_-]*$/.test(owner) || owner === 'automa') continue;
       const key = owner === DIRECTOR_ID ? 'director.jsonl' : 'subagents/' + owner + '.jsonl';
-      await update(key, old => tail(join(directory, key), old, sessionId, include, owner));
+      await update(key, old => tail(join(directory, key), old, sessionId, project, owner));
       const name = usageFileName(sessionId, owner);
-      await whole('usage/' + name, join(state, 'usage', name), raw => usageShard(owner, ledgerSchema.parse(raw).filter(row => include(row.time)), config), prices);
+      await whole('usage/' + name, join(state, 'usage', name), raw => project(ledgerSchema.parse(raw), rows => usageShard(owner, rows, config)), prices);
     }
     if (!skills) for (const [key, value] of previous) if (key.startsWith('skills/')) sources.set(key, value);
     if (include === allTimes && (previous.size !== sources.size || [...sources].some(([key, value]) => previous.get(key) !== value))) {
@@ -257,18 +279,22 @@ async function rebuild(options: TelemetryOptions, view: Snapshot) {
   const ids = (await directories(root)).filter(f => f.isDirectory() && ((options.window?.label ?? 'session') !== 'session' || f.name === options.sessionId))
     .map(f => f.name).sort((a, b) => a === options.sessionId ? -1 : b === options.sessionId ? 1 : a.localeCompare(b));
   const include = timeFilter(query);
-  const [skills, checks] = await Promise.allSettled([sharedSkills(options, include), new ProgramVerifications(options.dataDir).list()]);
+  const otherSkills = new Map<string, TelemetryShard[]>();
+  const [skills, checks] = await Promise.allSettled([sharedSkills(options, include, otherSkills), new ProgramVerifications(options.dataDir).list()]);
   const facts = checks.status === 'fulfilled' ? checks.value : [];
   if (options.cwd && !query.currentRevisions) query.currentRevisions = await checkedRevisions(options.cwd, facts);
-  const sessions: SessionShards[] = [];
+  const sessions: SessionShards[] = [], calendarOnly: SessionShards[] = [];
   let pending = ids.length;
-  const project = () => aggregateTelemetry(sessions, query, facts, pending);
+  // Pass whole session shards at every checkpoint. The KPI range must never trim the activity calendar.
+  const project = () => aggregateTelemetry(sessions, query, facts, pending, calendarOnly);
   const cold = !view.summary.coverage.sessionsIncluded;
   if (cold) view.summary = project();
   for (const id of ids) {
     try {
-      const shard = await refreshSession(options, id, skills.status === 'fulfilled' ? skills.value.get(id) ?? new Map() : undefined, include);
+      const rest = skills.status === 'fulfilled' ? otherSkills.get(id) ?? [] : [];
+      const shard = await refreshSession(options, id, skills.status === 'fulfilled' ? skills.value.get(id) ?? new Map() : undefined, include, rest);
       sessions.push(shard);
+      if (rest.length) calendarOnly.push({sessionId: id, sources: rest});
       if (!shard.stale && skills.status === 'fulfilled' && checks.status === 'fulfilled') pending--;
     } catch {
       sessions.push({sessionId: id, sources: [], missingFields: ['session']});

@@ -134,10 +134,19 @@ export interface TelemetryWindowV1 {
   readonly to?: string;
 }
 
+export interface TelemetryDailyPointV1 {
+  readonly day: number;                       // UTC 日序号，Math.floor(time / 86_400_000)
+  readonly calls: number;                     // 普通工具调用 + Script 子调用
+  readonly tokens: number;                    // 输入 + 输出，缓存和推理不重复计入
+  readonly sessions: number;                  // 当天有记录的不同会话数
+}
+
 export interface TelemetrySummaryV1 {
   readonly schemaVersion: 1;
   readonly generatedAt: string;
   readonly window: TelemetryWindowV1;
+  /** 已加载会话的全部已知日期，按 UTC 日序号升序排列，不受 KPI 窗口裁剪。 */
+  readonly daily?: readonly TelemetryDailyPointV1[];
   readonly coverage: {
     readonly sessionsIncluded: number;
     readonly sessionsStaleOrPending: number;

@@ -8,6 +8,7 @@ import {faintColor} from '../appearance/colors.js';
 import {clipLine} from '../terminal/text.js';
 import type {Region} from '../terminal/mouse.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
+import {paneTiers} from '../components/split-pane.js';
 import {fitRow, sampleRows, type SampleRow, type SampleSeg} from './theme-sample.js';
 
 /**
@@ -46,7 +47,7 @@ export interface ThemeLayout {
 }
 
 /** Terminal widths and heights at which the layout changes. */
-export const themeTiers = {wideColumns: 96, stackedColumns: 50, wideRows: 12, stackedRows: 18} as const;
+export const themeTiers = {wideColumns: paneTiers.splitColumns, stackedColumns: paneTiers.singleColumns, wideRows: 12, stackedRows: 18} as const;
 
 /** The next theme that can be chosen, `delta` rows away (wrapping); unavailable rows are skipped. -1 when none can be chosen. */
 export function stepSelectable(themes: readonly ThemeRow[], from: number, delta: number): number {

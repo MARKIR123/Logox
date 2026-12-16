@@ -14,6 +14,7 @@ import {COMPOSER_EXPAND_LABEL} from '../input/fullscreen-editor.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import {fit} from './panel-text.js';
 import {overflows, scrollThumb} from '../components/scroll-thumb.js';
+import {meterBarSegments} from '../components/meter-bar.js';
 import type {FileChange} from './changes-model.js';
 
 export type Line = readonly SideSegment[];
@@ -105,9 +106,9 @@ export function planModel(input: PlanPageInput, content: number): ListModel {
     const state = progress.failed ? progress.failed + ' failed' : status;
     const detail = room >= state.length + 3 ? [seg('  ' + state, actStatusColor(status))] : [];
     const bar = room - (detail.length ? state.length + 2 : 0) >= 11 ? 8 : 0;
-    const filled = progress.total ? Math.round(bar * progress.done / progress.total) : 0;
+    const meter = meterBarSegments({ratio: progress.total ? progress.done / progress.total : 0, cells: bar, tone: 'success'});
     head.push([seg('  ', palette.fg), ...split(content, [...nav, ...detail], [
-      ...(bar ? [seg('━'.repeat(filled), palette.success), seg('─'.repeat(bar - filled) + ' ', palette.line)] : []),
+      ...meter.map(({text, tone}) => seg(text + (tone === 'line' ? ' ' : ''), palette[tone])),
       seg(counter, progress.failed ? palette.error : palette.fg),
     ], 1)]);
     for (const task of act.tasks) {

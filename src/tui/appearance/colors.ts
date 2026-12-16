@@ -1,4 +1,5 @@
-import {palette} from './theme.js';
+import {mixHex, palette} from './theme.js';
+export {mixHex};
 import {activeTheme} from '../../config/theme-palette.js';
 import {themeBackgroundEnabled, toolTintScale, uiSettings} from '../../config/ui-settings.js';
 import {isDirector} from '../../runtime/director-id.js';
@@ -10,16 +11,6 @@ export function canvasBg(): string | undefined {
 
 export function windowAccent(ownerId: string, actorColor?: string): string {
   return isDirector(ownerId) ? palette.accent : actorColor ?? palette.accent;
-}
-
-function parseHex(hex: string): [number, number, number] {
-  const value = Number.parseInt(hex.replace('#', ''), 16);
-  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
-}
-export function mixHex(fgHex: string, bgHex = palette.cardBase, ratio = 0.22): string {
-  const [fr, fg, fb] = parseHex(fgHex), [br, bg, bb] = parseHex(bgHex);
-  const channel = (f: number, b: number) => Math.max(0, Math.min(255, Math.round(b + (f - b) * ratio))).toString(16).padStart(2, '0');
-  return `#${channel(fr, br)}${channel(fg, bg)}${channel(fb, bb)}`;
 }
 
 /** Share of the speaker color the quiet `│ ` rail keeps; the rest mixes into the background. */

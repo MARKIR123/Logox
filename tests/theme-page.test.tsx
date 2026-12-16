@@ -304,7 +304,8 @@ test('the wheel scrolls a list longer than the viewport, one preview at a time',
 test('layout tiers: wide puts the list beside the sample, narrow stacks them, very narrow or short shows the list alone', async () => {
   const themes = themeListing(), view = {selected: 0, scroll: 0, sampleScroll: 0};
   const plan = (width: number, height: number) => themeLayout({themes, current: 'logox-dark', view, width, height, y: 0, saving: false, error: ''});
-  assert.equal(plan(120, 30).mode, 'wide'); assert.equal(plan(96 + 4, 30).mode, 'wide');
+  assert.equal(plan(120, 30).mode, 'wide'); assert.equal(plan(90 + 4, 30).mode, 'wide');
+  assert.equal(plan(89 + 4, 30).mode, 'stacked', 'the threshold uses inner columns');
   assert.equal(plan(70, 30).mode, 'stacked'); assert.equal(plan(70, 14).mode, 'list', 'short: list only'); assert.equal(plan(44, 30).mode, 'list', 'very narrow: list only');
   for (const [width, height] of [[120, 30], [70, 30], [44, 30], [120, 9], [20, 6]] as const) {
     const {rows} = plan(width, height), body = Math.max(0, height - (height >= 4 ? 4 : 3));

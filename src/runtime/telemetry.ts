@@ -12,7 +12,7 @@ import type {SystemEvent} from './system-events.js';
 import {
   LATENCY_HISTOGRAM_BOUNDS_V1 as bounds, programAssetId, skillAssetId, toolAssetId,
   type ActorTelemetryV1, type AssetRefCountV1, type LatencyHistogramV1, type ProgramTelemetryV1,
-  type ProgramVerificationV1, type SkillTelemetryV1, type TelemetrySummaryV1, type TelemetryWindowV1,
+  type ProgramVerificationV1, type SkillTelemetryV1, type TelemetryDailyPointV1, type TelemetrySummaryV1, type TelemetryWindowV1,
   type ToolTelemetryV1, type UsageSummaryV1,
 } from './workbench-contracts.js';
 
@@ -394,21 +394,55 @@ export function telemetryRange(window: TelemetryWindowV1, now: number) {
   return {from, to};
 }
 
-/** Cross-source reduction. Only the final projection derives ratios and percentiles. */
+/** Sorted UTC points. Count measured activity through today, breaking ties in favour of the latest day. */
+export function summarizeDailyActivity(daily: readonly TelemetryDailyPointV1[], nowUtcDay: number) {
+  let activeDays = 0, longestStreak = 0, streak = 0;
+  let last: number | undefined, busiestDay: TelemetryDailyPointV1 | undefined;
+  for (const point of daily) {
+    if (point.day > nowUtcDay) break;
+    if (!point.calls && !point.tokens) continue;
+    activeDays++;
+    streak = last === point.day - 1 ? streak + 1 : 1;
+    longestStreak = Math.max(longestStreak, streak);
+    last = point.day;
+    if (!busiestDay || point.calls >= busiestDay.calls) busiestDay = point;
+  }
+  return {activeDays, currentStreak: last === nowUtcDay ? streak : 0, longestStreak, busiestDay};
+}
+
+/** Sub-day queries can supply the rest of the same source reads for the calendar only. */
 export function aggregateTelemetry(sessions: readonly SessionShards[], query: TelemetryQuery,
-  facts: readonly ProgramVerificationFact[] = [], sessionsStaleOrPending = 0): TelemetrySummaryV1 {
+  facts: readonly ProgramVerificationFact[] = [], sessionsStaleOrPending = 0,
+  calendarOnly: readonly SessionShards[] = []): TelemetrySummaryV1 {
   const window = query.window ?? {label: 'session'};
   const {from, to} = telemetryRange(window, query.now);
   const day = blankDay(), included = new Set<string>(), missing = new Set<string>();
   const programSessions = new Map<string, Set<string>>();
-  for (const {sessionId, sources, missingFields} of sessions) {
+  const activity = new Map<number, {calls: number; tokens: number; sessions: Set<string>}>();
+  const addActivity = (sessionId: string, index: number, part: Day) => {
+    let point = activity.get(index);
+    if (!point) {
+      point = {calls: 0, tokens: 0, sessions: new Set()};
+      activity.set(index, point);
+    }
+    point.sessions.add(sessionId);
+    for (const tool of Object.values(part.tools)) point.calls += tool.topLevelNonScriptCalls + tool.scriptSubCalls;
+    for (const {usage} of Object.values(part.actors)) if (usage) point.tokens += usage.inputTokens + usage.outputTokens;
+  };
+  for (const [batch, onlyDays] of [[sessions, false], [calendarOnly, true]] as const) for (const {sessionId, sources, missingFields} of batch) {
     if (window.label === 'session' && sessionId !== query.sessionId) continue;
     for (const field of missingFields ?? []) missing.add(field);
     for (const shard of sources) for (const [stamp, part] of Object.entries(shard.days)) {
       if (stamp === 'unknown') {
         missing.add('time');
-        if (Number.isFinite(from) || Number.isFinite(to)) continue;
-      } else if (+stamp < dayOf(from) || +stamp > dayOf(to)) continue;
+        if (onlyDays || Number.isFinite(from) || Number.isFinite(to)) continue;
+      } else {
+        // A session can contribute many sources to one day. Only KPI totals use the window.
+        const index = Number(stamp);
+        if (!Number.isSafeInteger(index)) {missing.add('time'); continue;}
+        addActivity(sessionId, index, part);
+        if (onlyDays || index < dayOf(from) || index > dayOf(to)) continue;
+      }
       included.add(sessionId);
       combine(day, part);
       for (const [key, p] of Object.entries(part.programs)) {
@@ -463,7 +497,9 @@ export function aggregateTelemetry(sessions: readonly SessionShards[], query: Te
     for (const key of Object.keys(stats) as (keyof typeof stats)[]) result[key] = stats[key]!;
     actors[actorId] = result;
   }
-  return immutable<TelemetrySummaryV1>({schemaVersion: 1, generatedAt: new Date(query.now).toISOString(), window: {...window}, actors, assets: {tools, skills, programs},
+  const daily = Array.from(activity, ([day, {calls, tokens, sessions}]) => ({day, calls, tokens, sessions: sessions.size}))
+    .sort((a, b) => a.day - b.day);
+  return immutable<TelemetrySummaryV1>({schemaVersion: 1, generatedAt: new Date(query.now).toISOString(), window: {...window}, daily, actors, assets: {tools, skills, programs},
     coverage: {sessionsIncluded: included.size, sessionsStaleOrPending, missingFields: [...missing].sort()},
     team: {usage: finishUsage(usage), totalTopLevelNonScriptCalls, totalScriptSubCalls,
       ...(prosoche !== undefined ? {prosocheInterventions: prosoche} : {}),

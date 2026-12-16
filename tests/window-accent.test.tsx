@@ -24,13 +24,13 @@ test('accentFor: the window colour, or the theme accent where no window exists',
   assert.equal(accentFor(undefined), palette.accent);
 });
 
-test('tabRow: the selected tab is `❯ ` plus the window colour, bold; the others keep a blank slot, a muted label, and hover lights the label alone', () => {
+test('tabRow: bold window colour marks the active tab without a cursor and hover lights the label alone', () => {
   const tabs = [{id: 'a', label: 'Alpha'}, {id: 'b', label: 'Beta'}, {id: 'c', label: 'Gamma'}];
   const row = tabRow({tabs, active: 'b', windowColor: ACTOR, width: 60, y: 4, x0: 2});
   assert.equal(row.narrow, false);
-  assert.equal(row.segments.map(part => part.text).join(''), '  Alpha  ❯ Beta    Gamma  ');
-  const lead = row.segments.find(part => part.text === '❯ ')!, label = row.segments.find(part => part.text === 'Beta')!;
-  assert.deepEqual([lead.color, lead.bold, label.color, label.bold], [ACTOR, true, ACTOR, true]);
+  assert.equal(row.segments.map(part => part.text).join(''), '  Alpha    Beta    Gamma  ');
+  const label = row.segments.find(part => part.text === 'Beta')!;
+  assert.deepEqual([label.color, label.bold], [ACTOR, true]);
   const rest = row.segments.find(part => part.text === 'Alpha')!;
   assert.deepEqual([rest.color, rest.bold], [palette.muted, undefined]);
   assert.deepEqual(row.regions.map(cell => [cell.id, cell.region.x0, cell.region.x1, cell.region.y]), [['a', 2, 11, 4], ['b', 11, 19, 4], ['c', 19, 28, 4]], 'regions tile the strip from x0');
@@ -41,13 +41,14 @@ test('tabRow: the selected tab is `❯ ` plus the window colour, bold; the other
   assert.equal(tabRow({tabs, active: 'b', windowColor: undefined, width: 60}).segments.find(part => part.text === 'Beta')!.color, palette.accent);
 });
 
-test('tabRow: too narrow becomes one `❯ Tab · n/N` run with a single stepping region', () => {
+test('tabRow: too narrow becomes one stepping region with a muted counter', () => {
   const tabs = [{id: 'a', label: 'Alpha'}, {id: 'b', label: 'Beta'}, {id: 'c', label: 'Gamma'}];
   const row = tabRow({tabs, active: 'c', windowColor: ACTOR, width: 20, y: 1, x0: 3});
   assert.equal(row.narrow, true);
-  assert.equal(row.segments.map(part => part.text).join(''), '❯ Gamma · 3/3');
+  assert.equal(row.segments.map(part => part.text).join(''), 'Gamma · 3/3 ‹ ›');
   assert.deepEqual(row.regions.map(cell => cell.id), ['']);
-  assert.ok(row.segments.every(part => part.color === ACTOR && part.bold === true));
+  assert.deepEqual(row.segments[0], {text: 'Gamma', color: ACTOR, bold: true});
+  assert.equal(row.segments[1]?.color, palette.muted);
 });
 
 test('ruleRow: no title is dashes; a title is `─── Title ───…`; a right label sits before the closing dashes and reports its range', () => {

@@ -7,7 +7,7 @@ const output = new URL('../src/tui/', import.meta.url);
 const layout: Record<string, string[]> = {
   appearance: ['accent.ts', 'actor-style.ts', 'animation.ts', 'colors.ts', 'emblem.ts', 'hover.ts', 'plan-status.ts', 'selection.ts', 'theme.ts'],
   commands: ['command-menu.tsx', 'command-suggestions.tsx', 'completion.ts', 'query-match.ts'],
-  components: ['card.tsx', 'list-frame.tsx', 'panel-frame.tsx', 'rule-row.ts', 'scroll-thumb.ts', 'tab-row.ts', 'toggle-marker.ts'],
+  components: ['activity-heatmap.ts', 'card.tsx', 'group-header.ts', 'kpi-grid.ts', 'list-frame.tsx', 'meter-bar.ts', 'panel-frame.tsx', 'rule-row.ts', 'scroll-thumb.ts', 'split-pane.ts', 'tab-row.ts', 'toggle-marker.ts'],
   input: ['composer-actions.ts', 'composer-fade.tsx', 'composer-lines.tsx', 'editor.ts', 'focus-regions.ts', 'fullscreen-editor.tsx', 'input-delivery.ts', 'keyboard.ts', 'mouse-router.ts', 'notice-actions.ts', 'pending-list.ts', 'pending-rows.tsx', 'screen-heights.ts', 'shell-context.ts', 'use-input-history.ts'],
   interactions: ['answer-actions.ts', 'approval-view.ts', 'choice-style.ts', 'choice-summary.ts', 'interaction-card.tsx', 'production-question.tsx', 'question-dock.tsx', 'question-panel.tsx', 'response-draft.ts', 'review-panel.tsx', 'review-rows.ts', 'tab-bar.ts'],
   login: ['login.tsx', 'login-wizard.tsx'],

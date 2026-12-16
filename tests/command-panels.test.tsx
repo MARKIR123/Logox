@@ -60,7 +60,8 @@ test('实际 Ink picker：搜索、跳过禁用、翻页、取消；页签保留
     await key('\x1b[6~'); assert.doesNotMatch(frame(output), /配置行 0/);
     output.columns = 32; output.rows = 10;
     await act(async () => {output.emit('resize');}); await instance.waitUntilRenderFlush();
-    assert.match(frame(output), /❯ 配置/);
+    assert.match(frame(output), /状态 +配置/);
+    assert.match(frame(output), /配置行 [1-9]/);
     await key('\t'); assert.match(frame(output), /第一页面/);
     await key('\x03'); assert.ok(surfaces.getSnapshot(), 'Ctrl+C 不关闭命令界面');
     await key('\x1b'); assert.equal(surfaces.getSnapshot(), null); assert.equal(store.interactions.list()[0]!.status, 'pending');
@@ -202,8 +203,8 @@ test('正式 /model 实际 Ink 查询、筛选、跨提供商切换，取消和 
   try {
     await openModels();
     assert.match(frame(output), /(?:Select Model for|选择模型)/); assert.match(frame(output), /same · (?:当前|current)/);
-    for (let i = 0; i < 8 && !/❯ beta/.test(frame(output)); i++) await key('\t');
-    assert.match(frame(output), /❯ beta/, 'Tab 切到 beta 标签页:\n' + frame(output));
+    for (let i = 0; i < 8 && !/beta-only/.test(frame(output)); i++) await key('\t');
+    assert.match(frame(output), /beta-only/, 'Tab 切到 beta 标签页:\n' + frame(output));
     await key('beta');
     assert.match(frame(output), /❯ .*beta-only/, '过滤后选中 beta-only');
     assert.doesNotMatch(frame(output), /alpha-only/); await key('\r'); await selected();

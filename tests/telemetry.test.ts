@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {parseMemoryFile, serializeMemoryFile} from '../src/anamnesis/memory.js';
 import type {UsageRecord} from '../src/context/budget.js';
 import {DIRECTOR_ID} from '../src/runtime/director-id.js';
-import {aggregateTelemetry, eventShard, journalShard, mergeLatency, taskShard, usageShard, verificationFor,
+import {aggregateTelemetry, eventShard, journalShard, mergeLatency, summarizeDailyActivity, taskShard, usageShard, verificationFor,
   workerShard, type TelemetryShard} from '../src/runtime/telemetry.js';
 import {programAssetId, skillAssetId, toolAssetId} from '../src/runtime/workbench-contracts.js';
 import type {HistoryEntry} from '../src/store/journal.js';
@@ -19,6 +19,29 @@ const entry = {version: 1 as const, sessionId, ownerId, time: now, text: ''};
 const call = {name: 'Read', id: 'c', arguments: '{"file_path":"a.ts"}'};
 const result = (ms: number): HistoryEntry => ({...entry, role: 'tool', message: {role: 'tool', name: 'Read', callId: 'c', text: '', isError: false},
   step: {title: 'Read', state: 'completed', call, elapsedMs: ms}});
+
+test('daily points count each source once, distinct sessions and no duplicate cache or reasoning tokens', () => {
+  const day = Math.floor(now / 86_400_000);
+  const {time, ...unknown} = result(40);
+  const sources = [journalShard([result(40), unknown, {...result(40), time: now - 1}]),
+    usageShard(ownerId, [{...row, reasoning: 5}], config),
+    workerShard([{event: 'script-child', principal: ownerId, time: now, call}])];
+  const sessions = [{sessionId, sources}, {sessionId: 'second', sources: [journalShard([result(30)])]}];
+  const session = aggregateTelemetry(sessions, query);
+  assert.deepEqual(session.daily, [{day: day - 1, calls: 1, tokens: 0, sessions: 1}, {day, calls: 2, tokens: 110, sessions: 1}]);
+  const all = aggregateTelemetry(sessions, {...query, window: {label: 'all'}});
+  assert.deepEqual(all.daily?.at(-1), {day, calls: 3, tokens: 110, sessions: 2});
+  assert.equal(all.team.totalTopLevelNonScriptCalls, 4, 'undated results still count in all-time KPIs');
+  assert.ok(all.coverage.missingFields.includes('time'));
+  assert.ok(Object.isFrozen(all.daily) && Object.isFrozen(all.daily?.[0]));
+});
+
+test('UTC streaks ignore empty and future days and break at gaps, call-count ties favour the latest day', () => {
+  const daily = [1, 2, 3, 4, 7, 8, 9].map((day, i) => ({day, calls: [2, 5, 1, 0, 5, 0, 99][i]!, sessions: 1, tokens: day === 8 ? 10 : 0}));
+  assert.deepEqual(summarizeDailyActivity(daily, 8), {activeDays: 5, longestStreak: 3, currentStreak: 2, busiestDay: daily[4]});
+  assert.equal(summarizeDailyActivity(daily, 6).currentStreak, 0);
+  assert.deepEqual(summarizeDailyActivity([], 8), {activeDays: 0, longestStreak: 0, currentStreak: 0, busiestDay: undefined});
+});
 
 test('weighted cache rates, replay reset, partial, free and unpriced calls use only metered requests', () => {
   const usage = usageShard(ownerId, [{...row, reasoning: 20}, {...row, id: '2', input: 900, cacheRead: 20, model: 'local/free'},

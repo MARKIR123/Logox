@@ -34,6 +34,7 @@ import type {SideSegment} from '../terminal/terminal-plane.js';
 import {fit, formatTook, type FlowTone} from './panel-text.js';
 import {lerpColor} from './hover-fade.js';
 import {SELECT_BLANK, SELECT_LEAD} from '../appearance/selection.js';
+import {meterBarSegments} from '../components/meter-bar.js';
 import {CONTENT_X, DOUBLE_CLICK_MS, sideLine, toneColor} from './sidebar-frame.js';
 import {segmenter as graphemes} from '../terminal/text.js';
 import {FEED_MIN, STAGE_FULL_MIN, STRIP_MIN, buildStage, controlsRow, nextSpeed, pulseAt, reserveFor, scrubPosition, stageHeight, stripRow, type ControlsRow, type Reserve, type StageBox, type StageCell,
@@ -360,9 +361,9 @@ function headerChrome(layout: TeamLayout, view: TeamView, content: number): Chro
   const left = [{text: '‹', tone: hot('actPrev', hasPrev ? 'fg' : 'faint')}, {text: ' ', tone: 'fg' as const}];
   const label: TeamCell[] = [{text: chosen.prefix.replace(/ · $/, ''), tone: hot('act', tone)}, {text: ' · ', tone: 'muted'}, {text: title, tone: hot('act', 'strong'), bold: true}];
   const labelWidth = stringWidth(chosen.prefix) + stringWidth(title);
-  const filled = chosen.bar ? progress.total ? Math.round(chosen.bar * progress.done / progress.total) : 0 : 0;
   const tail: TeamCell[] = [
-    ...(chosen.bar ? [{text: '━'.repeat(filled), tone: 'success' as const}, {text: '─'.repeat(chosen.bar - filled), tone: 'line' as const}, {text: ' ', tone: 'fg' as const}] : []),
+    ...meterBarSegments({ratio: progress.total ? progress.done / progress.total : 0, cells: chosen.bar, tone: 'success'}),
+    ...(chosen.bar ? [{text: ' ', tone: 'fg' as const}] : []),
     {text: counter, tone: 'fg'}, ...(chosen.failed ? [{text: failed, tone: 'muted' as const}] : [])];
   const tailWidth = right(chosen);
   const gap = Math.max(1, content - 2 - labelWidth - tailWidth - 2);
