@@ -131,6 +131,7 @@ export interface ShellContext {
   inputColumns: number;
   inputKey: string;
   inputY: number;
+  jumpPill?: (() => import('../timeline/timeline-overlay.js').RulePill | undefined) | undefined;
   inputHeight: number;
   promptWidth: number;
   inputDrag: Ref<{key: string; anchor: number} | null>;

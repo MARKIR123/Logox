@@ -964,7 +964,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         ...(message.step ? {step: message.step} : {}),
         open: open(message.id), railColor: rail, ...(frame ? {parentFrame: frame} : {})});
       else if (message.role === 'user' && message.notice) {
-        pushNoticeRow(chunk, {id: message.id, label: message.notice.label, text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail, frame});
+        pushNoticeRow(chunk, {id: message.id, label: message.notice.label, tone: isFailureNotice(message.notice.label) ? 'error' : undefined,
+          text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail, frame});
       } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !isWakeBatch(message.text)) {
         // A peer message inside an actor card reads like a chat message, with the same anatomy as in the recipient's own window.
         const peer = parsePeerEnvelope(message.text);
@@ -1685,7 +1686,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (message.role === 'user') {
       // A runtime notice is its own dim row in this window, never a peer block from the actor it is about.
       if (message.notice) {
-        stage.place(() => pushNoticeRow(builder, {id: message.id, label: message.notice!.label, text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)}));
+        stage.place(() => pushNoticeRow(builder, {id: message.id, label: message.notice!.label, tone: isFailureNotice(message.notice!.label) ? 'error' : undefined,
+          text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)}));
         continue;
       }
       if (collaboration) {

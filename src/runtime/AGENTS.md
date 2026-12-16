@@ -7,6 +7,8 @@
 
 ## 2. Start Here
 
+`src/app/shell-jobs.ts:createShellJobs` passes the same structured notice to open tasks and idle recipients.
+
 `contracts.ts:ScriptCall` stores optional graph facts separately from guest data. See `src/tools/ScriptTool/contracts.ts:scriptFacts`.
 | If you need to... | Start at | Then check |
 |---|---|---|

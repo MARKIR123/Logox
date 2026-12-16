@@ -42,7 +42,7 @@ test('实际会话屏幕中的表格保持内容宽度，代码框线铺满，�
   } finally {instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy();}
 });
 
-test('独立滚动画布：实际屏幕正确，纯滚轮不更新 React，输入/缩放/窗口/流式/复制/退出一致', {timeout: 12000}, async () => {
+test('独立滚动画布：实际屏幕正确，连续滚动不更新 React，输入/缩放/窗口/流式/复制/退出一致', {timeout: 12000}, async () => {
   const input = new Input(), output = new TerminalScreen(), store = new RuntimeStore();
   output.columns = 180; output.rows = 65;
   const id = store.message('s', 'logox', 'assistant', Array.from({length: 250}, (_, i) => 'ROW-' + String(i).padStart(3, '0') + ' **中文🙂** `代码`').join('\n'));
@@ -64,9 +64,14 @@ test('独立滚动画布：实际屏幕正确，纯滚轮不更新 React，输�
     input.write('\x1b[<64;5;5M'.repeat(2)); await settle();
     const all = buildStageRows(store.getSnapshot(), 's', 'logox', 179, {}, null);
     assert.equal(topText(), all[all.length - 61 - 6]!.text, '同批两次滚轮累计六行');
-    assert.equal(commits, before, '纯滚轮完全绕开 React');
+    assert.equal(commits, before + 1, '离开底部只提交一次顶线更新');
     assert.ok(/\x1b\[1;61r\x1b\[6T\x1b\[r/.test(output.text), '局部硬件滚动');
-    assert.deepEqual(output.lines.slice(61), footer, '输入区与状态栏不被滚动');
+    assert.match(output.lines[61]!, /↓ Latest · End/, '顶线显示跳转提示');
+    assert.deepEqual(output.lines.slice(62), footer.slice(1), '输入区与状态栏不被滚动');
+    const away = commits;
+    input.write('\x1b[<64;5;5M'); await settle();
+    assert.equal(commits, away, '继续滚动完全绕开 React');
+    assert.equal(topText(), all[all.length - 61 - 9]!.text);
     const reading = topText();
     store.appendMessage(id, '\n新分片'); await settle();
     assert.equal(topText(), reading, '阅读时追加保持位置');

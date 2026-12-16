@@ -257,11 +257,6 @@ function cachedPose(spot: Placed, shown: readonly Placed[]): Placed | undefined 
 function clearBand(band: PlaneBand, clearBg: string): string {
   return Array.from({length: band.height}, (_, i) => `\x1b[${band.y + i + 1};1H${reset}${clearBg}${' '.repeat(band.width)}`).join('');
 }
-function paintPerchRule(rule: NonNullable<PlanePerch['rule']>, bg: string | undefined, style: string | undefined, left: number, right: number): string {
-  if (left >= right) return '';
-  const open = style === undefined ? styleOf({text: '', color: rule.color()}, palette.fg, bg) : reset + style;
-  return `\x1b[${rule.y + 1};${left + 1}H` + open + '─'.repeat(right - left) + reset;
-}
 /** Owns the history, its side column and the optional theater band. Ink reserves their rectangles. */
 export class TerminalPlane {
   private frame: PlaneFrame | undefined;
@@ -477,6 +472,11 @@ export class TerminalPlane {
   }
   beginOutput(): void {this.outputHeld = true; this.cancel();}
   endOutput(): void {this.outputHeld = false; this.flush();}
+  /** Keep every surviving Ink cell (including jump text). Only missing cells borrow the line style. */
+  private restoreRule(rule: NonNullable<PlanePerch['rule']>, width: number, bg: string | undefined, left = 0, right = width): string {
+    const style = this.ink.ruleStyle(rule.y, left) ?? styleOf({text: '', color: rule.color()}, palette.fg, bg);
+    return this.ink.paintRow(rule.y, width, reset, '', left, right, style);
+  }
   private erase(): void {
     if (this.active && !this.closed && !this.outputHeld && this.frame) {
       const fillBg = canvasBg(), clearBg = fillBg ? rgb(fillBg, true) : '';
@@ -488,7 +488,8 @@ export class TerminalPlane {
       const below = this.frame.height;
       const inkRows = new Set([...this.perchSprites.flatMap(spriteRows), ...[...this.perchCells.values()].map(cell => cell.y)].filter(y => y >= below));
       const inkSpan = side?.x ?? prevSpan;
-      const restore = [...inkRows].sort((a, b) => a - b).map(y => rule && y === rule.y ? paintPerchRule(rule, fillBg, this.ink.ruleStyle(y, 0), 0, inkSpan)
+      const restore = [...inkRows].sort((a, b) => a - b).map(y => rule && y === rule.y
+        ? this.restoreRule(rule, inkSpan, fillBg)
         : this.ink.has(y) ? this.ink.paintRow(y, inkSpan, reset, clearBg) : '').join('');
       this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + restore + reset + '\x1b8\x1b[?2026l');
     }
@@ -933,11 +934,10 @@ export class TerminalPlane {
         const right = Math.min(span.right, inkSpan);
         if (span.left >= right) continue;
         if (rule && y === rule.y) {
-          const style = this.ink.ruleStyle(y, span.left);
-          if (style === undefined) {
-            chunks.push(paintPerchRule(rule, fillBg, style, 0, inkSpan));
+          if (this.ink.ruleStyle(y, span.left) === undefined) {
+            chunks.push(this.restoreRule(rule, inkSpan, fillBg));
             repainted.add(y);
-          } else chunks.push(paintPerchRule(rule, fillBg, style, span.left, right));
+          } else chunks.push(this.restoreRule(rule, inkSpan, fillBg, span.left, right));
         } else if (this.ink.has(y)) {
           chunks.push(this.ink.paintRow(y, inkSpan, reset, clearBg, span.left, right));
           // A wide glyph at either boundary can extend one cell beyond the vacated span.

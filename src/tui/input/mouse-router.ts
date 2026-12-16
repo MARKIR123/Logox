@@ -16,6 +16,7 @@ import {widgetCommand} from '../status/notification-line.js';
 import {regionAt} from '../status/notice-line.js';
 import {JOBS_PILL_ID} from '../status/actor-pills.js';
 import {clickNoticeRegion, runNoticeAction} from './notice-actions.js';
+import {JUMP_ID} from '../timeline/timeline-overlay.js';
 import {copyToClipboard} from '../terminal/clipboard.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import {cursorAt, imageTagAt} from './editor.js';
@@ -132,6 +133,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     // A critter standing over a docked menu or list takes the pointer: the cells under it see the pointer leave, and no click reaches them.
     const theaterHit = theater.hit(event.x, event.y);
     const underCritter = theaterHit?.kind === 'actor';
+    const composerBorder = ctx.inputY - 1, pill = ctx.jumpPill?.();
+    const overJump = pill && !theaterHit && event.y === composerBorder && event.x >= pill.x && event.x < pill.x + pill.width;
     if (!underCritter) for (const listener of mouseListeners.current) listener(event);
     else if (event.action === 'move' || event.action === 'drag') for (const listener of mouseListeners.current) listener({...event, x: -1, y: -1});
     if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; scrollerDragRef.current = null; return;}
@@ -335,7 +338,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         hoveredStopRef.current = nextStop;
         setHoveredStop(nextStop);
       }
-      const target = (demoScene || stage) && event.y < timelineHeight
+      const target = overJump ? JUMP_ID : (demoScene || stage) && event.y < timelineHeight
         ? hoveredCardAt(row, event.x)
         : !underCritter && !demoScene && activity && !expanded && event.y >= readingHeight && event.y < readingHeight + activityHeight && event.x < width
           ? activity.activityId : null;
@@ -357,6 +360,12 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
           presentReading();
         }
         else theater.setFull(!theater.full);
+        return;
+      }
+      if (overJump) {
+        hoveredFoldIdRef.current = null;
+        setHoveredFoldId(null);
+        clickTimeline(ctx, {kind: 'jump_bottom'}, undefined, event);
         return;
       }
       const menuY = readingHeight + activityHeight + questionHeight;

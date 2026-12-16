@@ -318,7 +318,7 @@ export function useTheater({sessionId, facts, enabled, covered, hovered, cols, s
     layout.drop = {actor: press.actor.id, started: Date.now(), from, ...(result?.surprised && {surprised: result.surprised})};
   };
 
-  return {band, perch, rows, top, full, canToggle: available && !covered && timelineHeight > 1,
+  return {band, perch, perchArea, rows, top, full, canToggle: available && !covered && timelineHeight > 1,
     setFull(value: boolean) {if (!value || available && !covered) setFullSession(value ? sessionId : undefined);},
     reactToCommand(actor: string, text: string) {
       const pose = critterCommand(text);

@@ -30,7 +30,7 @@ export class InkShadow {
   reset(): void {this.rows = []; this.x = 0; this.y = 0; this.styles.clear(); this.bg = undefined; this.saved = {x: 0, y: 0};}
   /** Whether the shadow has seen Ink write at all: from then on a row it holds nothing for is blank on screen. */
   has(_y: number): boolean {return this.seen;}
-  /** Ink paints the composer edge in a single style. After a partial erase or resize,
+  /** The edge can contain an inset. After a partial erase or resize,
    * borrow a surviving cell's rendition for missing columns. Empty means uncoloured. */
   ruleStyle(y: number, x: number): string | undefined {
     const row = this.rows[y], cell = row?.[x];
@@ -181,14 +181,15 @@ export class InkShadow {
    * The escape sequence that rewrites a span of columns (including a wide glyph crossing either edge) as Ink drew them. Cells Ink never painted are written as
    * blanks in `blank` (the plane's canvas fill), with `reset` leading each style change and closing the row.
    */
-  paintRow(y: number, span: number, reset: string, blank: string, left = 0, right = span): string {
+  paintRow(y: number, span: number, reset: string, blank: string, left = 0, right = span, ruleStyle?: string): string {
     if (left >= right) return '';
     const row = this.rows[y] ?? [];
     if (left > 0 && row[left]?.text === '') left--;
     if (right < span && row[right]?.text === '') right++;
+    const fallback = ruleStyle === undefined ? undefined : {text: '─', style: ruleStyle};
     let out = `\x1b[${y + 1};${left + 1}H`, current: string | undefined, covered = 0;
     for (let x = left; x < right; x++) {
-      const cell = row[x];
+      const cell = row[x] ?? fallback;
       if (x < covered) continue;
       let text = cell?.text ?? ' ';
       if (text === '') text = ' ';

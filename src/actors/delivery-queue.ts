@@ -130,7 +130,8 @@ export class DeliveryQueue {
           ...(human ? {time: first.time} : {}), ...(first.notice ? {notice: first.notice} : {}),
           role: 'user', text: modelText, message: images ? {role: 'user', text: modelText, images} : {role: 'user', text: modelText}, deliveryIds: group.map(item => item.id)});
         messages.push(inputMessage(modelText, {ownerId, source, inputKind: kind}, images));
-        if (first.notice) notices.push({notice: first.notice, source, text: modelText});
+        // A targeted notification was already drawn by injectTaskMessage at admission.
+        if (first.notice && !first.targetActivityId) notices.push({notice: first.notice, source, text: modelText});
       }
       const ids = new Set(selected.map(item => item.id));
       const deliveredAt = Math.max(Date.now(), ...this.records.map(item => (item.deliveredAt ?? 0) + 1));

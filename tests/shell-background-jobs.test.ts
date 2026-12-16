@@ -182,7 +182,7 @@ test('the exit notice goes into the starting actor\'s task while it is still ope
     });
     const director: string[] = [];
     const jobs = createShellJobs({sessionId: 's-open', nameOf: id => id.toUpperCase(), closed: () => false,
-      deliverToTask: (owner, activity, text, summary) => ensemble.injectTaskMessage(owner, text, 'runtime', summary, 'queue', {activityId: activity}),
+      deliverToTask: (owner, activity, text, summary, notice) => ensemble.injectTaskMessage(owner, text, 'runtime', summary, 'queue', {activityId: activity, notice}),
       notifyDirector: async text => {director.push(text);}});
     const handle = ensemble.dispatch('techne', 'train');
     await ready;
@@ -190,9 +190,12 @@ test('the exit notice goes into the starting actor\'s task while it is still ope
     const notice = store.getSnapshot().messages.find(message => message.text?.includes('[Background job job-'))!;
     assert.match(notice.text!, /exited with code 0/);
     assert.match(notice.text!, /training done/);
+    assert.match(notice.notice!.label, /^Shell · job-\d+ exited 0$/);
+    assert.doesNotMatch(notice.text!, /Message from runtime/);
     assert.equal(director.length, 0, 'an open task gets it, the Director does not');
     release();
     await handle.done;
+    assert.equal(store.getSnapshot().messages.filter(m => m.notice?.kind === 'shell').length, 1);
     jobs.dispose();
     await ensemble.close();
   } finally {await f.cleanup('s-open'); await rm(directory, {recursive: true, force: true});}
@@ -211,7 +214,7 @@ test('the exit notice goes to the Director when the task has ended, once, naming
     await new Promise(resolve => setTimeout(resolve, 1500));
     assert.equal(sent.length, 1, 'delivered exactly once');
     assert.equal(sent[0]!.source, 'techne');
-    assert.equal(sent[0]!.notice?.kind, 'shell'); assert.match(sent[0]!.notice!.label, /^Shell · job \S+ failed \(exit [12]\)$/);
+    assert.equal(sent[0]!.notice?.kind, 'shell'); assert.match(sent[0]!.notice!.label, /^Shell · job-\d+ failed \(exit [12]\)$/);
     assert.match(sent[0]!.text, /failed with exit code [12]/);
     assert.match(sent[0]!.text, /Started by: Techne \(techne\)/);
     assert.match(sent[0]!.text, /task that started it has ended/);

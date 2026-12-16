@@ -25,8 +25,8 @@ export interface ShellJobView {
 }
 const VIEW_TAIL_LINES = 6;
 
-/** The one row a Shell notice draws: `Shell · job j1 exited 0` (built from the job's facts; the full text is the notice). */
-const shellLabel = (job: BackgroundJob, what: string) => `Shell · job ${job.id} ${what}`;
+/** The one row a Shell notice draws: `Shell · job-1 exited 0` (built from the job's facts; the full text is the notice). */
+const shellLabel = (job: BackgroundJob, what: string) => `Shell · ${job.id} ${what}`;
 const endedPhrase = (job: BackgroundJob) => job.stopped ? 'stopped' : job.exitCode === 0 ? 'exited 0' : job.exitCode === null || job.exitCode === undefined ? 'ended' : `failed (exit ${job.exitCode})`;
 
 export interface ShellJobDeps {
@@ -34,7 +34,7 @@ export interface ShellJobDeps {
   /** The name an actor id is shown under. */
   nameOf(ownerId: string): string;
   /** Puts text into the activity's running task (false when that task cannot receive it any more). */
-  deliverToTask(ownerId: string, activityId: string, text: string, summary: string): Promise<boolean>;
+  deliverToTask(ownerId: string, activityId: string, text: string, summary: string, notice?: RuntimeNotice): Promise<boolean>;
   /** Delivers a runtime notice to the Director, waking it when idle. */
   notifyDirector(text: string, source: string, notice?: RuntimeNotice): Promise<void>;
   /** Keeps a wake event in a companion's inbox without waking it: it reads the event when it next works. */
@@ -79,19 +79,20 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
     if (deps.closed()) return;
     const text = (audience: JobNoticeFacts['audience']) => (event.kind === 'exit' ? jobEndedNotice : jobStalledNotice)(factsOf(job, audience));
     const summary = event.kind === 'exit' ? `Background job ${job.id} ended` : `Background job ${job.id} may be waiting for input`;
+    const notice: RuntimeNotice = {kind: 'shell', label: shellLabel(job, event.kind === 'exit' ? endedPhrase(job) : 'may be waiting for input')};
     try {
-      if (job.ownerId && job.activityId && await deps.deliverToTask(job.ownerId, job.activityId, text('owner'), summary)) return;
+      if (job.ownerId && job.activityId && await deps.deliverToTask(job.ownerId, job.activityId, text('owner'), summary, notice)) return;
       if (deps.closed()) return;
-      await deps.notifyDirector(text('director'), job.ownerId ?? DIRECTOR_ID, {kind: 'shell', label: shellLabel(job, event.kind === 'exit' ? endedPhrase(job) : 'may be waiting for input')});
+      await deps.notifyDirector(text('director'), job.ownerId ?? DIRECTOR_ID, notice);
     } catch {}
   };
   // A wake event interrupts: into the owner's open task (its next step, or the end of a wait), else to the idle Director (it wakes) or into an idle companion's inbox (it does not).
   const routeWake = async ({job, text}: BackgroundJobWake): Promise<void> => {
     if (deps.closed()) return;
+    const notice: RuntimeNotice = {kind: 'shell', label: shellLabel(job, 'wake match')};
     try {
-      if (job.ownerId && job.activityId && await deps.deliverToTask(job.ownerId, job.activityId, text, `Background job ${job.id} wake match`)) return;
+      if (job.ownerId && job.activityId && await deps.deliverToTask(job.ownerId, job.activityId, text, `Background job ${job.id} wake match`, notice)) return;
       if (deps.closed()) return;
-      const notice: RuntimeNotice = {kind: 'shell', label: shellLabel(job, 'wake match')};
       if (!job.ownerId || isDirector(job.ownerId)) await deps.notifyDirector(text, job.ownerId ?? DIRECTOR_ID, notice);
       else await deps.storeFor?.(job.ownerId, text, job.ownerId, notice);
     } catch {}

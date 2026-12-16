@@ -19,13 +19,14 @@ export function activateImage(ctx: Pick<ShellContext, 'surfaces'>, path: string)
   try {ctx.surfaces?.openImage(path);} catch {/* another surface is open */}
 }
 
-export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: SceneRow, event: SgrMouseEvent): void {
+export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: SceneRow | undefined, event: SgrMouseEvent): void {
   const {actorNameOf, choosePermission, commitAnswer, confirmScenePermission, confirmSceneStyle, demoScene, foldActivityId,
       foldTimerRef, lastClickRef, pending, request, scene, setCardCursor, setEditingCustom, setFocus, setResponses, setScene,
       setSelectedActivityId, setSelectedRequestId, snapshot, stage, stopActor, switchView} = ctx;
-  // The two floating controls: back to the latest output, or to the top of the user message pinned above the viewport.
+  // The composer rule and sticky header: back to the latest output, or to the top of the user message pinned above the viewport.
   if (act.kind === 'jump_bottom') {ctx.setAnchor(null); return;}
   if (act.kind === 'jump_message' && act.value) {ctx.setAnchor({messageId: act.value, line: 0, screenOffset: 0}); return;}
+  if (!clickedRow) return;
   if (stage && act.foldId && act.kind !== 'stop_actor') {
     const index = stageFoldIds(ctx.messageRows as readonly SceneRow[]).indexOf(act.foldId);
     if (index >= 0) setCardCursor(index);

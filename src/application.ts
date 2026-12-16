@@ -430,7 +430,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   });
   // Background Shell jobs belong to the session: their exit notice goes into the starting actor's task while it is open, else to the Director.
   const shellJobs = createShellJobs({sessionId: session, nameOf: id => actors.list().find(item => item.id === id)?.name ?? id, closed: () => state.closed,
-    deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'runtime', summary, 'queue', {activityId}),
+    deliverToTask: (ownerId, activityId, text, summary, notice) => ensemble.injectTaskMessage(ownerId, text, 'runtime', summary, 'queue', {activityId, notice}),
     notifyDirector: (text, source, notice) => actorServices.notifyDirector(text, source, notice), storeFor: (ownerId, text, source, notice) => actorServices.storeFor(ownerId, text, source, notice)});
   // After long work the Director is asked to look at a companion that seems stuck; nothing is ever stopped (src/actors/prosoche.ts).
   const prosoche = new Prosoche({store, sessionId: session, minutes: () => config.kernel.check_after_minutes,
