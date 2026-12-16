@@ -42,6 +42,7 @@ export type SessionApplication = Awaited<ReturnType<SessionApplicationFactory>>;
 export interface HostSessionOptions {
   sessionId: string;
   sessionCommand(text: string): Promise<boolean>;
+  requestReload?(activityId: string): string;
   beforeTask(): Promise<void>;
   isPersistent(): boolean;
   /** Disables terminal-only onboarding and notifications. */
@@ -166,6 +167,7 @@ export class ProjectHost {
     return this.factory({...this.options, cwd: this.cwd, config: this.config, sessionId: options.sessionId, dataDir: this.dataDir,
       registry: this.registry, evals: this.evals, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
       extensions: this.extensions, actors: this.actors, sessionCommand: options.sessionCommand, beforeTask: options.beforeTask,
+      ...(options.requestReload ? {requestReload: options.requestReload} : {}),
       isPersistent: options.isPersistent, statusbar: this.statusbar, uiPreferences: this.ui, profile: this.profile, skillUsage: this.skillUsage,
       ...(options.interactive === undefined ? {} : {interactive: options.interactive})});
   }

@@ -88,7 +88,7 @@ function populateSyntheticSession(store, sessionId) {
         });
       }
       store.message(sessionId, 'logox', 'assistant',
-        `⏵ Reviewing round ${round + 1} step ${turn + 1}\n## Summary ${round + 1}.${turn + 1}\n\n` +
+        `## Summary ${round + 1}.${turn + 1}\n\n` +
         `- Checked \`src/tui/app.tsx\` and \`src/runtime/store.ts\`\n` +
         `- 中文分析段落：检查流式输出时的事件循环阻塞与渲染开销，确保长会话下吞吐量稳定。\n`.repeat(5) +
         '```ts\nexport function check(n: number) { return n * 2; }\n```\n',
@@ -132,7 +132,7 @@ function populateSyntheticSession(store, sessionId) {
         }
         if (turn % 4 === 0) {
           store.message(sessionId, companion, 'assistant',
-            `⏵ ${companion} progress ${turn}\nProgress update for round ${round + 1}, turn ${turn}. ` + '详细进展说明与检查结果。'.repeat(6),
+            `Progress update for round ${round + 1}, turn ${turn}. ` + '详细进展说明与检查结果。'.repeat(6),
             {activityId: actId, time: clock += 200});
         }
       }

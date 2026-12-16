@@ -1,8 +1,17 @@
 import {useEffect, useMemo, useState} from 'react';
+import {PassThrough} from 'node:stream';
 import {useApp} from 'ink';
 import {CommandSurfaces} from '../src/commands/surfaces.js';
 import {App} from '../src/tui/app.js';
 import {caseName, createUiCase, hint, type CaseName} from './ui-cases.js';
+
+export class CaseInput extends PassThrough {
+  isTTY = true;
+  isRaw = false;
+  setRawMode(value: boolean) {this.isRaw = value; return this;}
+  ref() {return this;}
+  unref() {return this;}
+}
 
 /** Navigation uses the normal composer, leaving terminal input, shortcuts
  * and approval focus to App. Remount on reset to drop every local fold. */

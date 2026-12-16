@@ -44,7 +44,7 @@ const riding = {id: 'riding', title: '理顺骑行动作', purpose: '核对车�
 function fixture() {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'techne', kind: 'actor', title: '完成鹈鹕骑车动画',
-    status: 'running', stage: '处理中', detail: '', progress: {label: riding.activeForm, detail: riding.purpose}});
+    status: 'running', stage: '处理中', detail: ''});
   store.message('s', 'techne', 'user', '制作动画', {activityId: 'a', inputKind: 'director'});
   let current = skeleton, now = 100;
   const steps = new Steps(store, {sessionId: 's', activityId: 'a', ownerId: 'techne'}, () => now, () => current);
@@ -56,15 +56,13 @@ function fixture() {
   return {store, steps, first, second, tool, now: () => now};
 }
 
-test('the card shows live state without repeating progress labels as headings', () => {
+test('the card shows live state without repeating step titles', () => {
   const f = fixture();
   for (const view of ['logox', 'techne']) {
     const rows = buildStageRows(f.store.getSnapshot(), 's', view, 99, {a: true}, null);
     assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /Thinking/, 'an open card (and an actor\'s own window) never repeats the live state');
     if (view === 'logox') assert.match(buildStageRows(f.store.getSnapshot(), 's', view, 99, {}, null).find(row => row.messageId === 'a')!.text, /完成鹈鹕骑车动画 · Thinking/, 'folded: a request is generating, the thinking state');
-    assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /正在核对骑行动作/, 'progress is not a subtitle');
     assert.ok(!rows.some(row => /\d\/\d/.test(row.text)));
-    assert.equal(rows.filter(row => row.messageId.endsWith('-stage')).length, 0);
     assert.equal(rows.filter(row => /^(?:[·▸▾] )?Thinking|^Thought/.test(row.text) && row.messageId === f.first).length, 1, 'one live thinking row, no per-request rows');
     assert.ok(rows.some(row => row.messageId === f.first && /^· Thinking/.test(row.text)));
     assert.match(rows.find(row => row.messageId === f.tool)!.text, /write[\s(]pelican\.html/i);
@@ -80,7 +78,7 @@ test('expanding one Thinking preserves sibling actions and selection', () => {
   assert.ok(rows.some(row => row.text.includes('核对传动比例')), 'every thought of the round is in the one body');
   const body = rows.find(row => row.text.includes('明确SVG场景'))!;
   assert.equal(body.bg, expandedTint(cast.techne!.color, 2), 'thinking inside an open actor card is depth 2');
-  assert.equal(actionAt(body, body.gutterCols), undefined, 'an open body is read, not clicked');
+  assert.equal(actionAt(body, body.gutterCols)?.foldId, f.first, 'thinking text closes the inner card');
   assert.equal(actionAt(body, 95)?.foldId, f.first, 'its blank tint closes the innermost open card');
   const tool = rows.find(row => row.messageId === f.tool)!;
   assert.equal(actionAt(tool, tool.gutterCols)?.foldId, f.tool, 'the tool row text belongs to the tool');
@@ -101,9 +99,9 @@ test('runtime dispositions control Denied and Error styling without marking succ
     const row = all.find(row => row.messageId === id)!, corner = all.find(row => row.messageId === id + '-fault')!;
     assert.match(corner.text, disposition === 'denied' ? /⎿ Denied · 原始错误可展开查看\s*$/ : /⎿ Error · 原始错误可展开查看\s*$/);
     assert.match(row.text, /Read\(README\.md\)\s*$/, 'the title row carries no reason and no fault label');
-    assert.equal(row.segments!.find(part => part.selectionKey === id + ':icon')!.color, disposition === 'denied' ? palette.muted : palette.error);
+    assert.equal(row.segments!.find(part => part.selectionKey === id + ':icon')!.color, disposition === 'denied' ? palette.warning : palette.error);
     const word = corner.segments!.find(part => part.text === (disposition === 'denied' ? 'Denied' : 'Error'))!;
-    assert.equal(word.color, disposition === 'denied' ? palette.muted : palette.error);
+    assert.equal(word.color, disposition === 'denied' ? palette.warning : palette.error);
     assert.ok(!row.text.includes('失败') && !row.text.includes('许可已拒绝'));
   }
   const row = buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {a: true}, null).find(row => row.messageId === f.tool)!;
@@ -128,11 +126,10 @@ test('recovery uses runtime status and terminal titles use reports without extra
   store.message('s', 'logox', 'assistant', '旧思考', {kind: 'thinking'});
   store.message('s', 'logox', 'notice', 'read\n文件内容', {kind: 'tool'});
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 99, {}, null);
-  assert.ok(!rows.some(row => row.messageId.endsWith('-stage')));
   assert.ok(rows.some(row => /▮\s*read/i.test(row.text)));
 });
 
-test('progress labels never draw on the card; the live state appears only while running and disappears on every terminal outcome', async () => {
+test('the live state disappears on every terminal outcome', async () => {
   for (const status of ['completed', 'failed', 'cancelled'] as const) {
     const store = new RuntimeStore();
     store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'techne', kind: 'actor', title: 'Animation task', status: 'running', stage: 'Working', detail: ''});
@@ -141,15 +138,11 @@ test('progress labels never draw on the card; the live state appears only while 
       say() {}, report() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'test'};}, async permission() {return true;}};
     const steps = new Steps(store, context, () => 100);
     const initial = steps.thinking(); steps.finish(initial, 'completed');
-    store.activities.update('s', 'a', {progress: {label: 'Building animation'}});
-    store.activities.update('s', 'a', {progress: {label: 'Comparing screenshots'}});
     steps.thinking();
     for (const view of ['logox', 'techne']) {
       const rows = buildStageRows(store.getSnapshot(), 's', view, 99, {a: true}, null);
       assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /Thinking/, 'an open card shows no live state');
       if (view === 'logox') assert.match(buildStageRows(store.getSnapshot(), 's', view, 99, {}, null).find(row => row.messageId === 'a')!.text, /Animation task · Thinking/);
-      assert.doesNotMatch((rows.find(row => row.messageId === 'a')?.text ?? ''), /Comparing screenshots/, 'a progress label is not the subtitle');
-      assert.ok(!rows.some(row => row.messageId.endsWith('-stage')));
       assert.ok(!rows.some(row => row.messageId === initial));
       assert.equal(steps.get(initial).stage, undefined);
     }
@@ -157,20 +150,18 @@ test('progress labels never draw on the card; the live state appears only while 
     store.activities.update('s', 'a', {status, summary: {title: 'Report delivered', report: 'Verification remains separate.', source: 'model'}});
     const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 99, {}, null);
     assert.ok(!rows.some(row => row.text.includes('Comparing screenshots') || row.text.includes('Thinking ·')));
-    assert.deepEqual(store.activities.get('s', 'a')?.progress, {label: 'Comparing screenshots'}, 'History is not rewritten as accepted/completed');
   }
 });
 
-test('progress and empty completed Thinking never leave a heading before a Director reply', () => {
+test('empty completed Thinking never leaves a heading before a Director reply', () => {
   const store = new RuntimeStore();
-  store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'logox', kind: 'director', title: 'Logox', status: 'completed', stage: 'Done', detail: '',
-    progress: {label: riding.activeForm, detail: riding.purpose}});
+  store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'logox', kind: 'director', title: 'Logox', status: 'completed', stage: 'Done', detail: ''});
   const steps = new Steps(store, {sessionId: 's', activityId: 'a', ownerId: 'logox'}, () => 100, () => riding);
   const empty = steps.thinking(); steps.finish(empty, 'completed');
   store.message('s', 'logox', 'assistant', 'A normal conversational reply.', {activityId: 'a'});
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 99, {}, null);
   assert.ok(rows.some(row => row.text.includes('A normal conversational reply.')));
-  assert.ok(!rows.some(row => row.messageId.endsWith('-stage') || row.text.includes(riding.title)));
+  assert.ok(!rows.some(row => row.text.includes(riding.title)));
   assert.equal(steps.get(empty).stage?.id, riding.id);
 });
 

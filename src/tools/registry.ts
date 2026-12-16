@@ -1,3 +1,4 @@
+import {isDirector} from '../runtime/director-id.js';
 import {existsSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
@@ -75,6 +76,8 @@ export class ToolRegistry {
       entries.set(name, {metadata, definition});
     }
     return [...entries.values()].filter(item => item.metadata.name !== 'Script' || this.scriptEnabled).map(item => ({...item, metadata: this.getMetadata(item.metadata.name) ?? item.metadata}))
+      // Role overrides may narrow access but never delegate a terminal restart.
+      .filter(item => item.metadata.name !== 'Reload' || isDirector(actorId))
       .filter(item => isToolAllowedForActor(item.metadata.roles, actorId))
       .sort((a, b) => a.metadata.category.localeCompare(b.metadata.category) || a.definition.name.localeCompare(b.definition.name));
   }

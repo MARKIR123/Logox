@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import type {AutomaSwarm} from '../src/runtime/contracts.js';
-import {endedWithoutResult, projectDelegations, withoutStatusLine, type Delegation} from '../src/runtime/delegations.js';
+import {endedWithoutResult, projectDelegations, type Delegation} from '../src/runtime/delegations.js';
 import {foldAttempts, taskGraph} from '../src/runtime/task-graph.js';
 
 const d = (id: string, extra: Partial<Delegation> = {}): Delegation => ({id, kind: 'actor', ownerId: 'techne', title: id, status: 'completed', rootId: 'R', parentId: 'R', children: [], blockedBy: [],
@@ -75,18 +75,11 @@ test('a continued Automa worker is one job: its id is the same, so the record ho
   store.message('s', 'techne', 'assistant', '', {activityId: 'tech', kind: 'tool', step: {title: 'Automa', state: 'completed', elapsedMs: 0, swarm: swarm('failed', '')}});
   store.message('s', 'techne', 'assistant', '', {activityId: 'tech', kind: 'tool', step: {title: 'Automa', state: 'completed', elapsedMs: 0, swarm: swarm('done', '⏵ working\nfound it')}});
   const rows = projectDelegations({snapshot: store.getSnapshot(), sessionId: 's'});
-  assert.deepEqual(rows.filter(row => row.kind === 'automa').map(row => [row.id, row.status, row.result?.summary, row.unfinished]), [['tech/T1', 'done', 'found it', undefined]]);
+  assert.deepEqual(rows.filter(row => row.kind === 'automa').map(row => [row.id, row.status, row.result?.summary, row.unfinished]), [['tech/T1', 'done', '⏵ working found it', undefined]]);
   assert.equal(taskGraph(undefined, rows, 's')!.plan.nodes.filter(node => node.owner === 'automa').length, 1);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------- summaries
-test('a leading status line is stripped from any text used as a summary', () => {
-  assert.equal(withoutStatusLine('`⏵ Submitting the report`\nSir, the work is done.\nMore.'), 'Sir, the work is done.\nMore.');
-  assert.equal(withoutStatusLine('⏵ one\n⏵ two\n\nBody'), 'Body');
-  assert.equal(withoutStatusLine('Body ⏵ not leading'), 'Body ⏵ not leading');
-  assert.equal(withoutStatusLine('⏵ only'), '');
-});
-
 function summaries() {
   const store = new RuntimeStore();
   const base = {sessionId: 's', stage: '', detail: ''};
@@ -94,8 +87,8 @@ function summaries() {
   store.activities.create({...base, activityId: 'W', ownerId: 'logox', kind: 'director', title: 'Wake', status: 'completed', rootActivityId: 'R', parentActivityId: 'R',
     summary: {title: 'The show is delivered', report: 'Kurios, the show is delivered.\nDetails.', source: 'model'}});
   const actor = (id: string, extra: Record<string, unknown> = {}) => store.activities.create({...base, activityId: id, ownerId: 'kalon', kind: 'actor', title: id, taskTitle: id, status: 'completed', rootActivityId: 'R', parentActivityId: 'R', ...extra} as never);
-  actor('model', {summary: {title: 'Painted the scenes and checked them', report: '`⏵ Submitting`\nSir, a long report that opens like speech.', source: 'model'}});
-  actor('local', {status: 'failed', stopReason: 'error', summary: {title: 'Failed; needs further handling', report: '`⏵ Waiting`\nSir, partial notes.', source: 'local'}});
+  actor('model', {summary: {title: 'Painted the scenes and checked them', report: 'Sir, a long report that opens like speech.', source: 'model'}});
+  actor('local', {status: 'failed', stopReason: 'error', summary: {title: 'Failed; needs further handling', report: 'Sir, partial notes.', source: 'local'}});
   actor('none');
   store.message('s', 'kalon', 'assistant', 'Thinking about it', {activityId: 'none', kind: 'thinking'});
   store.message('s', 'kalon', 'assistant', '⏵ Closing\nThe patch is in place.', {activityId: 'none'});
@@ -103,16 +96,15 @@ function summaries() {
   return projectDelegations({snapshot: store.getSnapshot(), sessionId: 's'});
 }
 
-test('the delegation summary is the structured round summary, else the report without its status line, else what the activity last said; never empty for a task that spoke', () => {
+test('the delegation summary is the structured round summary, else the report, else what the activity last said; never empty for a task that spoke', () => {
   const rows = summaries();
   const text = (id: string) => rows.find(row => row.id === id)?.result?.summary;
-  assert.equal(text('model'), 'Painted the scenes and checked them', 'the structured summary line, not the status line or the opening of the raw report');
+  assert.equal(text('model'), 'Painted the scenes and checked them', 'the structured summary line, not the opening of the raw report');
   assert.equal(rows.find(row => row.id === 'model')!.result?.final, true);
   assert.equal(text('local'), 'Sir, partial notes.', 'a runtime fallback title is not a summary');
-  assert.equal(text('none'), 'The patch is in place.', 'no round summary: the last words, without reasoning or the status line');
+  assert.equal(text('none'), '⏵ Closing The patch is in place.', 'no round summary: the last words, without reasoning');
   assert.equal(text('mute'), '', 'nothing at all was recorded');
   assert.equal(text('R'), 'The show is delivered', 'a Director round reads the summary of its latest continuation');
-  assert.ok(![...rows].some(row => row.result?.summary.includes('⏵')));
 });
 
 test('unfinished and resumes are projected: a local fallback of a failed task is no result, a model summary is', () => {

@@ -16,10 +16,48 @@ function hasTerminalDraft(store: object, submitting?: {owner: string; text: stri
 type Terminal = Awaited<ReturnType<typeof createApplication>>;
 
 /** Only the interactive host can replace a process. Ordinary resource reloads keep their existing path. */
-export function withBuildReload(app: Terminal, version: () => string | undefined, replace: () => void): Terminal {
-  const boot = version();
+export function withBuildReload(app: Terminal, version: () => string | undefined, replace: () => void, build = version): Terminal {
+  const boot = version(), bootBuild = build === version ? boot : build();
   const wrapped: Terminal = Object.create(app);
   let replacing = false, submitting = 0;
+  const restart = (draft?: {owner: string; text: string}) => {
+    if (submitting || !app.canRestart(store => hasTerminalDraft(store, store === app.store ? draft : undefined))) {
+      throw new InputRejected('New build pending. Finish tasks, jobs, approvals and unsent drafts in all sessions before reloading.');
+    }
+    replace();
+    replacing = true;
+  };
+  // One attempt only. Never poll for idle or carry a request across a session change.
+  let scheduled = false;
+  app.onReloadRequest(activityId => {
+    const source = app.activeSession(), view = app.getSessionSnapshot();
+    const task = source.ensemble.getActiveTask(DIRECTOR_ID);
+    if (replacing || !task || task.activityId !== activityId || !source.isPersistent()) {
+      throw new InputRejected('Reload requires the active Director task in a saved terminal session.');
+    }
+    if (scheduled) return 'Reload already scheduled. No additional restart requested.';
+    const target = version(), targetBuild = build === version ? target : build();
+    if (!target || !targetBuild) throw new InputRejected('Build incomplete. Finish the build before requesting Reload.');
+    if (targetBuild === bootBuild) return 'Not scheduled: no new Logox build. Use /reload for resource or plugin changes.';
+    scheduled = true;
+    // done resolves after the final ledger append, checkpoint and task-slot release, even on cancellation.
+    void task.done.then(() => {
+      scheduled = false;
+      if (replacing) return;
+      try {
+        if (task.controller.signal.aborted || source.store.activities.get(view.sessionId, activityId)?.status !== 'completed') {
+          throw new InputRejected('The requesting task did not complete.');
+        }
+        if (view !== app.getSessionSnapshot()) throw new InputRejected('The active session changed.');
+        if (target !== version()) throw new InputRejected('The build or installed plugins changed. Verify the build again.');
+        restart();
+      } catch (error) {
+        const reason = error instanceof InputRejected ? error.message : 'Could not prepare the terminal for restart.';
+        source.systemNotice('Reload skipped. ' + reason + ' Use /reload when ready.', 'command_error', DIRECTOR_ID);
+      }
+    });
+    return 'Reload scheduled after this reply. Not active yet. A session change, further build changes or blocked restart will skip it.';
+  });
   wrapped.submit = async (raw, source, delivery) => {
     if (replacing) throw new InputRejected('Reload in progress.');
     if (raw.trim() === '/reload') {
@@ -27,12 +65,7 @@ export function withBuildReload(app: Terminal, version: () => string | undefined
       if (!current) throw new InputRejected('Build incomplete. Finish the build before reloading.');
       if (boot !== current) {
         if (delivery?.mode === 'steer') throw new InputRejected('Submit /reload with Enter.');
-        const draft = {owner: source ?? DIRECTOR_ID, text: raw};
-        if (submitting || !app.canRestart(store => hasTerminalDraft(store, store === app.store ? draft : undefined))) {
-          throw new InputRejected('New build pending. Finish tasks, jobs, approvals and unsent drafts in all sessions before reloading.');
-        }
-        replace();
-        replacing = true;
+        restart({owner: source ?? DIRECTOR_ID, text: raw});
         return;
       }
     }

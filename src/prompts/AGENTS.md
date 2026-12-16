@@ -12,7 +12,7 @@
 | See the project rules block an Automa worker appends to its own prompt | `boundary.ts:projectRulesSection()` | `../tools/orchestration/AutomaTool/AutomaTool.ts:workerSystem()` |
 | See how a request assembles its prompt | `../kernel/agent.ts:agentRequestBase()` | `boundary.ts:composeBaseSystemPrompt()`, `src/tools/registry.ts:ToolRegistry.projectPrograms()` (actor-specific listing from a session snapshot when both Script and Read are available, covered by `tests/workbench.test.ts`) |
 | Change shared execution, vision or round-memory text | `charter.ts:SHARED_EXECUTION_RULES` | `src/actors/profiles/<id>/execution.md`, `src/actors/profiles/<id>/compression.md` |
-| Change when to write a status line (⏵ heading) | `charter.ts:SHARED_EXECUTION_RULES` | `tests/prompts.test.ts`; fallback: `../tui/timeline/live-status.ts`, `tests/stage-header-activity.test.ts` |
+| Change when to explain a change of direction | `charter.ts:SHARED_EXECUTION_RULES` | `tests/prompts.test.ts`; activity presentation: `../tui/timeline/live-status.ts`, `tests/stage-header-activity.test.ts` |
 | Change when the Director uses Plan or the empty plan reply | `../tools/coordination/PlanTool/prompt.ts:PLAN_DESCRIPTION` | `../actors/profiles/logox/collaboration.md` (dispatch), `runtime/plan.ts:PLAN_EMPTY_CALL`, `tests/plan-app.test.ts` |
 | Change peer messaging etiquette | `collaboration/common.ts` | `collaboration/index.ts:TEAM_COLLABORATION`, `src/actors/profiles/<id>/collaboration.md` |
 | Change rules for every non-Director actor | `collaboration/companion.ts:COMPANION_COLLABORATION` | `collaboration/index.ts:collaborationFor()` |
@@ -53,7 +53,7 @@
 - **Tools & Skills is a discovery location only**: native parameter schemas are not system prose, and guidelines never mix into skill discovery. Enforced by `tests/prompt-composition.test.ts`, `tests/prompt-disclosure-integration.test.ts`.
 - **Prompt text and tool descriptions are English**; user guideline contents stay user-authored. *Unenforced*.
 - **Shared change scope, verification and delivery guidance lives in `charter.ts:SHARED_EXECUTION_RULES`**. Role layers carry role-specific design, work and handoff guidance. Runtime repeat, failure and cutoff notes live in `runtime/recovery.ts`. Enforced by `tests/prompts.test.ts`, `tests/tool-repeat-guard.test.ts`, `tests/thinking-cutoff.test.ts`.
-- **Status lines are optional**: `charter.ts:SHARED_EXECUTION_RULES` allows a first-line `⏵` only at a major phase change whose goal the tools do not convey. Omit it for routine calls, same-phase steps and final answers. No reminders or retries; `../tui/timeline/live-status.ts` derives progress without it. Enforced by `tests/prompts.test.ts`, `tests/stage-header-activity.test.ts`.
+- **No presentation contract**: `charter.ts:SHARED_EXECUTION_RULES` asks for meaningful changes of direction, not a marker or a per-call title. No model-specific prompt branches or retries. Enforced by `tests/prompts.test.ts`, `tests/stage-header-activity.test.ts`.
 
 ## 5. Dependencies
 - **Depends on**: nothing except the import-free leaf `src/runtime/director-id.ts` (`isDirector()`); this is otherwise a leaf of pure constants and one composer.

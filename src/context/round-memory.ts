@@ -5,7 +5,6 @@ import type {RoundStatus} from './contracts.js';
 import {truncateToTokens} from './budget.js';
 import {canonicalToolName} from '../tools/types.js';
 import {WRITE_EDIT_RUN_RESULT} from '../tools/ShellTool/prompt.js';
-import {stripNarration} from '../runtime/narration.js';
 
 /** Estimated-token caps (`budget.ts:estimateText`) on a round's memory; over-long values are truncated, never rejected. */
 export const ROUND_TITLE_TOKENS = 30;
@@ -95,8 +94,8 @@ export function runtimeRoundSummary(messages: readonly ModelMessage[], status: R
   ].filter(Boolean);
   // A round that completed without a model summary still delivered an answer: its opening is the closest thing to the model's own conclusion.
   const answer = kind === 'completed' ? messages.findLast(message => message.role === 'assistant' && !message.contextExcluded && !message.memoryOnly &&
-    !message.textToolCall && stripNarration(message.text).trim()) : undefined;
-  if (answer) facts.push('Answer began: ' + stripNarration(answer.text).replace(/\s+/g, ' ').trim());
+    !message.textToolCall && message.text.trim()) : undefined;
+  if (answer) facts.push('Answer began: ' + answer.text.replace(/\s+/g, ' ').trim());
   return truncateToTokens(ROUND_MARKERS[kind] + ' ' + (facts.length ? facts.join(' ') : MARKER_PHRASES[kind]), ROUND_SUMMARY_TOKENS);
 }
 

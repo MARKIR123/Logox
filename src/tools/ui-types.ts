@@ -65,7 +65,7 @@ export interface ToolUI {
   /** Live state beyond the message that its rows depend on (the plan a Plan card shows); it changes exactly when the rows would. Never set for a stable card. */
   layoutKey?(message: Message): string | undefined;
   title(call: ToolCall): string;
-  /** The runtime's fallback stage label for the activity line when the model wrote no `⏵` line (`Reading src/a.ts`). Display only: never written to the timeline, the ledger or any model-facing text. */
+  /** The runtime's fallback stage label for the activity line between tool calls (`Reading src/a.ts`). Display only: never written to the timeline, the ledger or any model-facing text. */
   stageLabel?(call: ToolCall): string | undefined;
   render?(context: ToolRenderContext): void;
   renderActivity?(context: ActorActivityContext): void;

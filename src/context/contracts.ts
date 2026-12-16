@@ -86,9 +86,9 @@ export function deliberateStopLabel(messages: readonly ModelMessage[]): string |
 }
 
 /** A persona micro-action such as "（核对色板与标尺）" or "(checks the palette)": a whole line wrapped in full-width or ASCII brackets. */
-const ACTION_LINE = /^\s*(?:⏵.*|（[^（）\n]{1,160}）|\([^()\n]{1,160}\)|【[^【】\n]{1,160}】)\s*$/;
+const ACTION_LINE = /^\s*(?:（[^（）\n]{1,160}）|\([^()\n]{1,160}\)|【[^【】\n]{1,160}】)\s*$/;
 
-/** True for a stage line or a whole-line parenthetical aside, which never names a round. */
+/** True for a whole-line parenthetical aside, which never names a round. */
 export function isActionLine(line: string): boolean {return ACTION_LINE.test(line);}
 
 /** The first line that can name a task or round: blank lines and leading bracketed micro-action lines are skipped. */

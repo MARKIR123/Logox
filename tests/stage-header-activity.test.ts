@@ -20,11 +20,11 @@ function fixture() {
   const rows = (view = 'logox') => buildStageRows(store.getSnapshot(), 's', view, 110, {}, null);
   const headerRow = (view = 'logox', glyph = '◈'): SceneRow => rows(view).find(row => row.messageId.endsWith('-who') && row.railGlyph === glyph)!;
   const header = (view = 'logox', glyph = '◈') => decorateRow(headerRow(view, glyph), Date.now()).displayText!;
-  const stage = (line: string, owner = 'logox', activityId = 'main') => store.message('s', owner, 'assistant', '⏵ ' + line, {activityId});
+  const reply = (line: string, owner = 'logox', activityId = 'main') => store.message('s', owner, 'assistant', line, {activityId});
   const tool = (name = 'Shell', args: Record<string, unknown> = {command: 'npm run build:everything'}) => {
     const id = steps.tool({id: name + store.getSnapshot().messages.length, name, arguments: JSON.stringify(args)}); steps.start(id); return id;
   };
-  return {store, steps, rows, headerRow, header, stage, tool};
+  return {store, steps, rows, headerRow, header, reply, tool};
 }
 const ask = (store: RuntimeStore, activityId: string, ownerId: string) => store.interactions.open({sessionId: 's', activityId, ownerId, kind: 'question', title: 'Pick one',
   questions: [{id: 'q', header: 'Pick', question: 'Which?', options: [{id: 'a', label: 'A', description: 'a'}, {id: 'b', label: 'B', description: 'b'}]}]});
@@ -32,27 +32,27 @@ const approve = (store: RuntimeStore, activityId: string, ownerId: string) => st
   tool: 'Write', arguments: {file_path: 'a.ts'}, reason: 'Write a.ts'});
 const iconOf = (row: SceneRow) => decorateRow(row, Date.now()).segments!.find(segment => /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(segment.text) || segment.selectionKey?.endsWith(':activity_icon'));
 
-test('the header is the name alone: the model\'s ⏵ stage, tool titles, Thinking and clocks never follow it', () => {
+test('the header is the name alone: prose, tool titles, Thinking and clocks never follow it', () => {
   const f = fixture();
   const think = f.steps.thinking(); f.store.appendMessage(think, 'hmm');
   assert.match(f.header(), spun('Logox'), 'no stage yet while thinking');
   f.steps.finish(think, 'completed');
   f.tool();
   assert.match(f.header(), spun('Logox'), 'no stage yet while a tool runs');
-  f.stage('Verifying the build');
+  f.reply('Verifying the build');
   const text = f.header();
   assert.match(text, spun('Logox'), 'the Director window shows its tool calls itself: no activity after the name');
   assert.ok(!/Verifying|npm run|Shell|Thinking|\d+(\.\d)?s\b/.test(text), 'no stage, tool title, Thinking or elapsed time: ' + text);
   assert.equal(iconOf(f.headerRow()), undefined, 'no spinner in the header');
   assert.equal(f.headerRow().animation, undefined, 'the header carries no animation');
   assert.equal(f.headerRow().segments!.find(s => s.selectionKey?.endsWith(':activity_sep')), undefined, 'no separator without a wait state');
-  f.stage('Packaging the result');
+  f.reply('Packaging the result');
   assert.match(f.header(), spun('Logox'), 'a later stage does not show either');
 });
 
 test('temporary wait states follow the name while they hold and disappear afterwards', () => {
   const f = fixture();
-  f.tool(); f.stage('Checking the layout');
+  f.tool(); f.reply('Checking the layout');
   const base = spun('Logox');
   assert.match(f.header(), base);
 
@@ -88,7 +88,7 @@ test('temporary wait states follow the name while they hold and disappear afterw
 
   // Blocked on actors' results (no tool of its own running).
   const g = fixture();
-  g.stage('Handing out the work');
+  g.reply('Handing out the work');
   g.store.activities.create({sessionId: 's', activityId: 'k', ownerId: 'kalon', kind: 'actor', title: 'Rig', taskTitle: 'Rig', status: 'running', stage: 'x', detail: ''});
   g.store.message('s', 'kalon', 'user', 'Do it.', {activityId: 'k', inputKind: 'director', source: 'logox'});
   g.tool('Read', {file_path: 'a.ts'});
@@ -101,7 +101,7 @@ test('temporary wait states follow the name while they hold and disappear afterw
 
 test('a finished round has no spinner and no stage: just the name', () => {
   const f = fixture();
-  const id = f.tool(); f.stage('Checking the layout'); f.stage('Final polish');
+  const id = f.tool(); f.reply('Checking the layout'); f.reply('Final polish');
   f.steps.finish(id, 'completed', 'Shell\nok'); f.store.activities.update('s', 'main', {status: 'completed'});
   const row = f.headerRow();
   assert.equal(row.animation, undefined);
@@ -123,7 +123,7 @@ test('an actor window header is the name alone, with only wait states after it',
   };
   const id = steps.tool({id: 'x', name: 'Shell', arguments: JSON.stringify({command: 'sleep 99'})}); steps.start(id);
   assert.match(header(), spun('Kalon'));
-  store.message('s', 'kalon', 'assistant', '⏵ Sketching the wing', {activityId: 'k'});
+  store.message('s', 'kalon', 'assistant', 'Sketching the wing', {activityId: 'k'});
   assert.match(header(), spun('Kalon'), 'no activity after the name in the actor\'s own window');
   const question = ask(store, 'k', 'kalon');
   assert.match(header(), /^Kalon · Awaiting your answer\s*$/);
@@ -136,7 +136,7 @@ test('an actor window header is the name alone, with only wait states after it',
   assert.equal(header().trim(), 'Kalon');
 });
 
-test('actor card subtitle: layer 1 from events, the reply\'s own ⏵ line on top, temporary states override, nothing stale after the end', () => {
+test('actor subtitle combines the current summary and running tool, yields to temporary states and clears on completion', () => {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'main', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: ''});
   store.message('s', 'user', 'user', 'Go.', {activityId: 'main', inputKind: 'human'});
@@ -144,20 +144,21 @@ test('actor card subtitle: layer 1 from events, the reply\'s own ⏵ line on top
   store.message('s', 'kalon', 'user', 'Rig it.', {activityId: 'k', inputKind: 'director', source: 'logox'});
   const steps = new Steps(store, {sessionId: 's', activityId: 'k', ownerId: 'kalon'});
   const card = (width = 130) => buildStageRows(store.getSnapshot(), 's', 'logox', width, {}, null).find(row => row.messageId === 'k')!.text.replace(/\s+/g, ' ').trim();
-  // Layer 1, no narration: the running tool's own card title.
+  // A tool can run without a summary.
   const id = steps.tool({id: 'x', name: 'Shell', arguments: JSON.stringify({command: 'sleep 99'})}); steps.start(id);
   assert.match(card(), /Kalon · Rig the pedals · Shell\(sleep 99\)/);
   // Several tools of one batch: the first running one and a count.
   const second = steps.tool({id: 'y', name: 'Read', arguments: JSON.stringify({file_path: 'a.ts'})}); steps.start(second);
   assert.match(card(), /Rig the pedals · Shell\(sleep 99\) \+1/);
   steps.finish(second, 'completed', 'Read\nok');
-  // Layer 2: the reply's own line comes first, the running tool after it.
-  store.message('s', 'kalon', 'assistant', '⏵ Tracing the pedal phase', {activityId: 'k'});
+  // A current summary title accompanies the running tool.
+  store.message('s', 'kalon', 'assistant', '**Tracing the pedal phase**', {activityId: 'k', kind: 'thinking', reasoningSource: 'summary',
+    step: {title: 'Thinking', state: 'completed', elapsedMs: 10, groupId: 'g'}});
   assert.match(card(), /Kalon · Rig the pedals · Tracing the pedal phase · Shell\(sleep 99\)/);
-  // A narrow card clips the narration first and keeps the running tool.
+  // A narrow card clips the heading first and keeps the running tool.
   const narrow = card(66);
   assert.match(narrow, /Rig the pedals · Shell/);
-  assert.ok(!/Tracing the pedal phase/.test(narrow), 'the narration is the part that gives way: ' + narrow);
+  assert.ok(!/Tracing the pedal phase/.test(narrow), 'the heading is the part that gives way: ' + narrow);
   // Temporary states replace the whole live part.
   const question = ask(store, 'k', 'kalon');
   assert.match(card(), /Rig the pedals · Awaiting your answer/);
@@ -175,11 +176,10 @@ test('actor card subtitle: layer 1 from events, the reply\'s own ⏵ line on top
   // The tool ends: the reply's line alone, never a stale tool.
   steps.finish(id, 'completed', 'Shell\nok');
   assert.match(card(), /Rig the pedals · Tracing the pedal phase Running/);
-  // The next request opens with no line of its own: back to layer 1, the thinking state.
+  // A new request without a heading starts fresh.
   const next = steps.thinking();
   assert.match(card(), /Rig the pedals · Thinking Running/);
   steps.finish(next, 'completed');
-  // A reply that wrote no line keeps layer 1 only.
   store.message('s', 'kalon', 'assistant', 'Plain reply.', {activityId: 'k'});
   assert.ok(!/Tracing/.test(card()));
   steps.close('completed'); store.activities.update('s', 'k', {status: 'completed'});
@@ -201,7 +201,7 @@ test('the card clock stays blank under a second, then ticks from the row animati
   assert.match(clock(Date.now() + 12_000), /Rig the pedals · Thinking · 12s Running/, 'the same row shows the live time later');
 });
 
-test('a reply with no ⏵ line gets a fallback stage label from its latest tool call, only on the card subtitle and only when nothing runs or thinks; the model\'s own line wins', async () => {
+test('without a summary the latest tool supplies a fallback only when idle, never overridden by prose', async () => {
   const {liveStatus, liveStatusLine} = await import('../src/tui/timeline/live-status.js');
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'main', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: ''});
@@ -234,10 +234,9 @@ test('a reply with no ⏵ line gets a fallback stage label from its latest tool 
   // Display only: no timeline row other than the card header carries it, and no message (the ledger source) holds it.
   assert.ok(!rows().some(row => row.messageId !== 'k' && /Dispatching 3 workers|Reading src|Running npm/.test(row.displayText ?? row.text)));
   assert.ok(!messages().some(message => /Dispatching 3 workers|Running npm test|Reading src\/foo/.test(message.text)));
-  // The model's own line wins over the label; the next request's thinking state replaces it.
   store.message('s', 'kalon', 'assistant', '⏵ Tracing the pedal phase', {activityId: 'k'});
-  assert.match(card(), /Rig the pedals · Tracing the pedal phase/);
-  assert.ok(!/Dispatching 3 workers/.test(card()));
+  assert.doesNotMatch(card(), /Tracing the pedal phase/);
+  assert.match(card(), /Dispatching 3 workers/);
   const next = steps.thinking();
   assert.match(card(), /Rig the pedals · Thinking/);
   assert.ok(!/Dispatching|Tracing/.test(card()), 'a new reply starts clean');
@@ -252,7 +251,8 @@ test('the current activity shows only on a folded actor card: not on an open car
   store.message('s', 'kalon', 'user', 'Rig it.', {activityId: 'k', inputKind: 'director', source: 'logox'});
   const steps = new Steps(store, {sessionId: 's', activityId: 'k', ownerId: 'kalon'});
   const id = steps.tool({id: 'x', name: 'Shell', arguments: JSON.stringify({command: 'sleep 99'})}); steps.start(id);
-  store.message('s', 'kalon', 'assistant', '⏵ Tracing the pedal phase', {activityId: 'k'});
+  store.message('s', 'kalon', 'assistant', '**Tracing the pedal phase**', {activityId: 'k', kind: 'thinking', reasoningSource: 'summary',
+    step: {title: 'Thinking', state: 'completed', elapsedMs: 10, groupId: 'g'}});
   const text = (view: string, folds: Record<string, boolean>, match: (row: SceneRow) => boolean) =>
     buildStageRows(store.getSnapshot(), 's', view, 130, folds, null).filter(match).map(row => row.text.replace(/\s+/g, ' ').trim()).join('\n');
   const live = /Tracing the pedal phase|Shell\(sleep 99\)/;
@@ -266,4 +266,28 @@ test('the current activity shows only on a folded actor card: not on an open car
   assert.ok(!live.test(text('logox', {}, row => row.messageId.endsWith('-who'))));
   // The actor's own window: neither its header nor its outer card carries it.
   assert.ok(!live.test(text('kalon', {}, row => row.messageId.endsWith('-who') || row.messageId === 'k')));
+});
+
+test('摘要标题用于当前折叠卡；工具与起草保留优先级，普通正文不覆盖摘要', () => {
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'k', ownerId: 'kalon', kind: 'actor', title: 'Rig', status: 'running', stage: 'x', detail: ''});
+  store.message('s', 'kalon', 'user', 'Rig it.', {activityId: 'k', inputKind: 'director', source: 'logox'});
+  const steps = new Steps(store, {sessionId: 's', activityId: 'k', ownerId: 'kalon'});
+  const card = (width = 130) => buildStageRows(store.getSnapshot(), 's', 'logox', width, {}, null).find(row => row.messageId === 'k')!.text;
+  const id = steps.thinking();
+  store.updateMessage(id, {reasoningSource: 'summary', text: '**Checking the rear wheel alignment**'});
+  assert.match(card(), /Checking the rear wheel alignment/);
+  assert.doesNotMatch(card(), /Thinking|\*\*/);
+  steps.drafting(id, {tool: 'Edit', target: 'a.ts', chars: 420});
+  assert.match(card(68), /Writing Edit\(a.ts\)/);
+  steps.finish(id, 'completed');
+  const tool = steps.tool({id: 'r', name: 'Read', arguments: JSON.stringify({file_path: 'a.ts'})}); steps.start(tool);
+  assert.match(card(60), /Read\(a.ts\)/);
+  store.message('s', 'kalon', 'assistant', '⏵ Verify geometry', {activityId: 'k'});
+  assert.match(card(), /Checking the rear wheel alignment · Read/);
+  assert.doesNotMatch(card(), /Verify geometry/);
+  steps.finish(tool, 'completed');
+  steps.thinking();
+  assert.match(card(), /Thinking/);
+  assert.doesNotMatch(card(), /Verify|Checking/);
 });

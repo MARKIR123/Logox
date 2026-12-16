@@ -5,22 +5,27 @@ import {pathDanger, runtimePath} from './paths.js';
 // both the path checks and explicit rules. Other parentheses remain dynamic.
 const itemFullName = /^[ \t]*\((Get-Item[ \t]+(?:-LiteralPath[ \t]+)?[a-z0-9_.][a-z0-9_./\\-]*)\)\.FullName[ \t]*$/i;
 /** Tokens are used for permission rule matching; unparseable syntax is not treated as dangerous by itself. */
-export function shellWords(command: string): {words: string[]; compound: boolean; dynamic: boolean} {
+export function shellWords(command: string): {words: string[]; compound: boolean; dynamic: boolean; redirectsOutput: boolean} {
   command = itemFullName.exec(command)?.[1] ?? command;
   const words: string[] = [];
-  let word = '', quote = '', compound = false, dynamic = false;
+  let word = '', quote = '', compound = false, dynamic = false, redirectsOutput = false;
   const flush = () => {if (word) words.push(word); word = '';};
   for (const ch of command) {
     if (ch === '`' || ch === '\\' && process.platform !== 'win32') {dynamic = true; word += ch; continue;}
     if (ch === '$' && quote !== "'") dynamic = true;
     if (quote) {if (ch === quote) quote = ''; else word += ch;}
     else if (ch === '"' || ch === "'") quote = ch;
-    else if (';|&><\n\r'.includes(ch)) {flush(); compound = true;}
+    else if (';|&><\n\r'.includes(ch)) {flush(); compound = true; if (ch === '>') redirectsOutput = true;}
     else if ('(){}@'.includes(ch)) {dynamic = true; word += ch;}
     else if (/\s/.test(ch)) flush(); else word += ch;
   }
   flush();
-  return {words, compound, dynamic: dynamic || !!quote || !words.length};
+  // A quoted script can itself invoke a shell. Keep the conservative check for
+  // nested commands and ambiguous escapes, except plain JS arrows in Node eval.
+  const nodeEval = /^(?:node|nodejs)(?:\.exe)?$/i.test(words[0] ?? '') && ['-e', '--eval'].includes(words[1] ?? '');
+  const onlyArrows = nodeEval && !quote && !/[`]|\$\(|\\['"]|(?<!=)>/.test(command);
+  return {words, compound, dynamic: dynamic || !!quote || !words.length,
+    redirectsOutput: redirectsOutput || (!onlyArrows && command.includes('>'))};
 }
 
 export interface ShellImpact {kind: 'safe' | 'unknown' | 'danger' | 'forbidden'; reason: string}
@@ -66,7 +71,7 @@ export function shellImpact(command: string, depth = 0, root?: string): ShellImp
   if (words.some(word => word.split('/').includes('legacy'))) return {kind: 'forbidden', reason: 'Project convention forbids legacy operations'};
   const removers = new Set(['remove-item', 'ri', 'rm', 'del', 'erase', 'rd', 'rmdir', 'clear-content']);
   for (const segment of shellCommands(command)) {
-    const original = shellWords(segment).words, lower = original.map(word => word.toLowerCase().replaceAll('\\', '/'));
+    const {words: original, redirectsOutput} = shellWords(segment), lower = original.map(word => word.toLowerCase().replaceAll('\\', '/'));
     const name = executable(lower[0] ?? '');
     const args = lower.slice(1);
     // The project's own bulletin is exempt by exact path, so that comparison uses the words as typed (lowercasing would match other spellings on case-sensitive systems).
@@ -74,7 +79,7 @@ export function shellImpact(command: string, depth = 0, root?: string): ShellImp
     if (['remove-item', 'ri', 'rm', 'del', 'erase', 'rd', 'rmdir', 'clear-content', 'set-content', 'add-content', 'out-file', 'sc', 'ac', 'tee', 'mv', 'move-item', 'rename-item', 'copy-item', 'cp', 'chmod', 'chown'].includes(name) && runtimeArgs.some(arg => runtimePath(arg, root))) {
       return {kind: 'danger', reason: 'Modifies or deletes runtime state and history records'};
     }
-    if (/[>]/.test(segment) && runtimeArgs.some(arg => runtimePath(arg, root))) return {kind: 'danger', reason: 'Redirect writes to runtime state or history records'};
+    if (redirectsOutput && runtimeArgs.some(arg => runtimePath(arg, root))) return {kind: 'danger', reason: 'Redirect writes to runtime state or history records'};
     if (/^(bcdedit|format|mkfs(?:\..*)?|shutdown)$/.test(name)) return {kind: 'forbidden', reason: 'Self-destructing system commands are forbidden'};
     if (depth < 3 && ['powershell', 'pwsh', 'cmd', 'bash', 'sh'].includes(name)) {
       const at = lower.findIndex(word => ['-command', '-c', '/c'].includes(word));

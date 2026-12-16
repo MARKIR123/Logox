@@ -1,5 +1,4 @@
 import type {ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
-import {extractNarration} from '../runtime/narration.js';
 import type {Step} from '../runtime/contracts.js';
 import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, SYNOPSIS_CLOSING_TOOL_RESULT, TEXT_CALL_RECOVERED_NOTE} from '../prompts/runtime/recovery.js';
 import {LOOP_STREAK} from './repeat-guard.js';
@@ -14,32 +13,15 @@ import type {TurnOutcome} from './turn-outcome.js';
 import type {ReadyRequest} from './request.js';
 import type {AgentRun} from './run.js';
 
-/** Shows a received turn in the timeline and bookkeeping (usage, keep-alive, status line, text-call note), ending its thinking step. Returns the turn as the ledger will hold it. */
+/** Shows a received turn in the timeline and bookkeeping (usage, keep-alive, text-call note), ending its thinking step. Returns the turn as the ledger will hold it. */
 export function presentTurn(run: AgentRun, ready: ReadyRequest, got: Extract<ModelTurnResult, {kind: 'turn'}>): {turn: ModelTurn; thinkingStep: Step} {
   const {options, state, steps} = run;
   const {request, thinkingId, textId, usedProvider, requestedAt} = got;
   const {prepared} = ready;
   let turn = got.turn;
-  // The timeline message keeps the raw `⏵` line while the reply streams (the activity reads it as that reply's own status line); the ledger text never does.
-  let storedText = turn.message.text;
   state.turnMetered(prepared ? options.context?.turnUsage(turn, prepared.model) : undefined);
   const locallyAborted = turn.softCutoff === true;
   if (prepared && usedProvider && !locallyAborted) void options.keepAlive?.arm(run.context, {request, provider: usedProvider, model: prepared.model.identity, startedAt: requestedAt, usage: turn.usage, reply: turn.message});
-  const extracted = extractNarration(turn.message.text);
-  if (extracted) {
-    // A reply that is only the status line (no tool call, no other text but a synopsis) is the answer itself: it keeps the line's words as its
-    // visible text, with the synopsis after them, instead of reading as empty. Otherwise the ledger text drops the line and the `stage` field keeps it.
-    const onlyLine = !parseSynopsis(extracted.cleanText).answer.trim() && !turn.message.toolCalls?.length;
-    const text = onlyLine ? extracted.narration + (extracted.cleanText.trim() ? '\n\n' + extracted.cleanText.trim() : '') : extracted.cleanText;
-    turn = {...turn, message: {...turn.message, text, stage: extracted.narration}};
-    if (onlyLine) {
-      storedText = text;
-      if (textId) options.store.updateMessage(textId, {text});
-    }
-    const next = {label: extracted.narration};
-    void run.context.saveProgress?.(next);
-    options.store.activities.update(run.context.sessionId, run.context.activityId, {progress: next});
-  }
   if (state.closing && !turn.softCutoff) {
     turn = {...turn, message: {...turn.message, memoryOnly: true as const}};
     // The follow-up's synopsis folds under the answer like one written in place; anything else it repeated is never shown.
@@ -49,10 +31,10 @@ export function presentTurn(run: AgentRun, ready: ReadyRequest, got: Extract<Mod
   // A call serialized as plain text executed nothing: it is not a delivery, and the timeline shows nothing of the dump (the self-heal trace is drawn once it worked).
   const textCall = isTextToolCall(turn, state.closing, ready.definitions);
   if (textCall && textId) options.store.updateMessage(textId, {text: ''});
-  if (storedText && !textId && !state.closing) {
+  if (turn.message.text && !textId && !state.closing) {
     if (steps.get(thinkingId).state === 'running') steps.finish(thinkingId, 'completed');
     steps.endGroup('completed'); steps.phase('text');
-    if (!textCall) options.store.message(run.context.sessionId, run.context.ownerId, 'assistant', storedText, {activityId: run.context.activityId});
+    if (!textCall) options.store.message(run.context.sessionId, run.context.ownerId, 'assistant', turn.message.text, {activityId: run.context.activityId});
   }
   if (turn.message.reasoning && !options.store.getSnapshot().messages.find(message => message.id === thinkingId)?.text) options.store.updateMessage(thinkingId, {text: turn.message.reasoning});
   let thinkingStep = steps.get(thinkingId).state === 'running' ? steps.finish(thinkingId, 'completed') : steps.get(thinkingId);

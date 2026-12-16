@@ -52,7 +52,12 @@ function controls(context: ToolRenderContext, frame: ToolFrame, items: Control[]
   }
   builder.pushFramedLine(items[0]!.id + '-controls', accent, parts, frame);
   const index = builder.rows.length - 1;
-  builder.rows[index] = patchRow(builder.rows[index]!, {hits, ownHover: true});
+  // Missing a branch by one cell must not collapse the whole Script (including when nested in an actor).
+  const gaps = hits.slice(1).flatMap((hit, i) => {
+    const startCol = hits[i]!.endCol;
+    return startCol < hit.startCol ? [{startCol, endCol: hit.startCol, disabled: true, action: hit.action}] : [];
+  });
+  builder.rows[index] = patchRow(builder.rows[index]!, {hits, ownHover: true, ...(gaps.length ? {controls: gaps} : {})});
 }
 
 function detail(context: ToolRenderContext, frame: ToolFrame, child: ScriptCall, index: number, mode: 'inline' | 'group' | 'below') {

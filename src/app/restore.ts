@@ -126,7 +126,7 @@ export async function replaySession(deps: ReplayDeps) {
           ...(task.taskTitle ? {taskTitle: task.taskTitle} : {}),
           ...(task.stopReason ? {stopReason: task.stopReason} : {}),
           ...(task.parentActivityId ? {parentActivityId: task.parentActivityId} : {}), ...(task.batchId ? {batchId: task.batchId} : {}),
-          ...(task.progress ? {progress: task.progress} : {}), ...(task.recovery ? {recovery: task.recovery} : {}),
+          ...(task.recovery ? {recovery: task.recovery} : {}),
           ...(task.resumeTaskId ? {resumeTaskId: task.resumeTaskId} : {}),
           ...(task.rootActivityId ? {rootActivityId: task.rootActivityId} : {}),
           ...(task.actorDispatch ? {actorDispatch: task.actorDispatch} : {}),
@@ -174,7 +174,6 @@ export async function replaySession(deps: ReplayDeps) {
           ...(checkpoint?.batchId ? {batchId: checkpoint.batchId} : {}),
           ...(checkpoint?.after?.length ? {after: checkpoint.after} : {}),
           ...(checkpoint?.resumeTaskId ? {resumeTaskId: checkpoint.resumeTaskId} : {}),
-          ...(checkpoint?.progress ? {progress: checkpoint.progress} : {}),
           ...(checkpoint?.recovery ? {recovery: checkpoint.recovery} : {}),
           ...(savedModel ? {taskModel: {initial: savedModel.initial, actual: savedModel.actual, inherited: savedModel.inherited,
             switched: savedModel.switched, phase: savedModel.phase}} : {})});
@@ -185,21 +184,18 @@ export async function replaySession(deps: ReplayDeps) {
         if (synopsis) store.message(session, entry.ownerId, 'assistant', synopsisBlock(synopsis), origin);
         continue;
       }
+      const thought = entry.message?.role === 'assistant' && entry.message.reasoningSource ? {reasoningSource: entry.message.reasoningSource} : {};
       if (entry.message?.role === 'assistant' && entry.message.textToolCall) {
-        if (entry.message.reasoning) store.message(session, entry.ownerId, 'assistant', entry.message.reasoning, {...origin, kind: 'thinking'});
+        if (entry.message.reasoning) store.message(session, entry.ownerId, 'assistant', entry.message.reasoning, {...origin, ...thought, kind: 'thinking'});
         continue;
       }
       // Nothing runs after a restart: a step the ledger left open is closed here, whatever tool it belonged to. A tool record that
       // carries its result finished the way the result says; one without a result was interrupted.
       const step = entry.step ? settleStep(entry.step, entry.message?.role === 'tool' ? entry.message.isError ? 'failed' : 'completed' : 'cancelled', entry.step.runningSince ?? 0) : undefined;
       if (entry.message?.role === 'assistant' && (entry.message.reasoning || step)) {
-        store.message(session, entry.ownerId, 'assistant', entry.message.reasoning ?? '', {...origin, kind: 'thinking', ...(step ? {step} : {})});
+        store.message(session, entry.ownerId, 'assistant', entry.message.reasoning ?? '', {...origin, ...thought, kind: 'thinking', ...(step ? {step} : {})});
       }
-      // The ledger text carries no `⏵` line; its `stage` field does. The restored message wears the line again, exactly like the live one, so the timeline shows the heading
-      // (a reply that was only that line kept its words as text and needs none).
-      const stage = entry.message?.role === 'assistant' && !entry.message.textToolCall ? entry.message.stage?.trim() : undefined;
-      const shown = stage && entry.text.trim() !== stage ? '⏵ ' + stage + (entry.text.trim() ? '\n' + entry.text : '') : entry.text;
-      if (shown) store.message(session, entry.ownerId, entry.role === 'tool' ? 'notice' : entry.role, entry.message?.role === 'tool' ? entry.message.name + '\n' + entry.text : entry.source === 'steered' && entry.role === 'user' ? steeredText(entry.text) : shown,
+      if (entry.text) store.message(session, entry.ownerId, entry.role === 'tool' ? 'notice' : entry.role, entry.message?.role === 'tool' ? entry.message.name + '\n' + entry.text : entry.source === 'steered' && entry.role === 'user' ? steeredText(entry.text) : entry.text,
         {...origin, ...(entry.role === 'tool' ? {kind: 'tool' as const, ...(step ? {step} : {})} : {})});
       // The reports this entry delivered come back as the same foldable blocks the live drain drew (`ensemble.ts`).
       if (entry.role === 'user' && isDirector(entry.ownerId) && entry.deliveryIds?.length) {

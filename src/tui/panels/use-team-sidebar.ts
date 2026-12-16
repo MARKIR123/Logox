@@ -191,7 +191,8 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   const label = useMemo(() => teamLabeler(ownerLabel), [roles]);
   const teamOwnersKey = useMemo(() => [...teamMembers(events), 'automa'].map(id => id + label(id).symbol + label(id).name).join('|'), [events, label]);
   const teamCache = useRef<{key: readonly unknown[]; layout: TeamLayout} | undefined>(undefined);
-  const layoutNow = (filter = teamViewRef.current.filter): TeamLayout => {
+  const layoutNow = (filter: string | null | undefined = teamViewRef.current.filter): TeamLayout => {
+    if (filter === null) filter = undefined;
     const wanted = teamWidth(panelWidth), cached = teamCache.current, key = teamLayoutKey(events, acts, wanted, filter, teamOwnersKey);
     if (cached && shallow(cached.key, key)) return cached.layout;
     const layout = buildTeamLayout(events, {width: wanted, filter, label, acts});
@@ -287,14 +288,17 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     }
   };
   /** The Programme page chose an act: the stage moves to its first event (the member filter is dropped when it hides every event of the act). */
-  const jump = (act: number) => {
+  const jump = (act: number, followLatest = false) => {
     let view = teamViewRef.current, layout = layoutNow(view.filter);
     let next = jumpToAct(layout, view, teamGeometryFor(layout, heightRef.current), act);
     if (!next && view.filter !== undefined) {
-      view = {...view, filter: undefined, picker: undefined}; layout = layoutNow(undefined);
+      view = {...view, filter: undefined, picker: undefined}; layout = layoutNow(null);
       next = jumpToAct(layout, view, teamGeometryFor(layout, heightRef.current), act);
     }
-    if (next) {teamViewRef.current = next; setTeamView(next);}
+    if (next) {
+      if (followLatest && act === layout.acts.acts.length - 1) next = {...next, live: true};
+      teamViewRef.current = next; setTeamView(next);
+    }
   };
   const jumpRef = useRef(jump); jumpRef.current = jump;
   useEffect(() => surfaces?.subscribeStageAct(act => jumpRef.current(act)), [surfaces]);
@@ -344,7 +348,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   const [page, narrowPage] = useMemo((): [ListModel | undefined, ListModel | undefined] => {
     if (!panelVisible) return [undefined, undefined];
     const build = (width: number): ListModel | undefined => {
-      if (tabs.active === 'plan') return planModel({acts: planActs, stageAct: planStageAct, title: graph?.planned ? graph.plan.title : undefined, name: nameOf}, width);
+      if (tabs.active === 'plan') return planModel({acts: planActs, stageAct: planStageAct, name: nameOf}, width);
       if (tabs.active === 'changes') return changesModel(changesData, width, {name: nameOf});
       if (tabs.active === 'usage') return usageModel(usageData, width);
       return undefined;
@@ -354,10 +358,18 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   const pageRef = useRef(page); pageRef.current = page;
   const fullHeightRef = useRef(0);
   const bodyHeight = () => Math.max(0, fullHeightRef.current - HEADER_ROWS);
-  const pageView = (): ListView => tabsRef.current.active === 'team' ? emptyListView : viewsRef.current[tabsRef.current.active];
+  // A newly arrived act must not inherit the previous page's scroll, selection or hover.
+  const viewedAct = useRef<number | undefined>(undefined);
+  const pageView = (): ListView => {
+    const id = tabsRef.current.active;
+    if (id === 'team' || id === 'plan' && viewedAct.current !== pageRef.current?.pager?.index) return emptyListView;
+    return viewsRef.current[id];
+  };
   const setPageView = (view: ListView) => {
     const id = tabsRef.current.active;
-    if (id === 'team' || viewsRef.current[id] === view) return;
+    if (id === 'team') return;
+    if (id === 'plan') viewedAct.current = pageRef.current?.pager?.index;
+    if (viewsRef.current[id] === view) return;
     const next = {...viewsRef.current, [id]: view}; viewsRef.current = next; setViews(next);
   };
   /** What activating a list item does: Plan items move the stage or open details/Programme, Changes opens a file diff, Usage opens an actor window. */
@@ -395,6 +407,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     for (const effect of step.effects) {
       if (effect.kind === 'focus') {if (!overlay) setFocus('plan');}
       else if (effect.kind === 'blur') {if (overlay) closeOverlay(); else setFocus('input');}
+      else if (effect.kind === 'page') jump(effect.index, true);
       else openItem(effect.id);
     }
   };
@@ -429,7 +442,8 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       }
       const model = pageRef.current;
       if (model) {
-        const step = stepListKey(model, clampView(model, pageView(), bodyHeight()), bodyHeight(), {up: key.upArrow, down: key.downArrow, enter: key.return, escape: key.escape,
+        const step = stepListKey(model, clampView(model, pageView(), bodyHeight()), bodyHeight(), {
+          left: key.leftArrow || typed === '[', right: key.rightArrow || typed === ']', up: key.upArrow, down: key.downArrow, enter: key.return, escape: key.escape,
           pageUp: key.pageUp, pageDown: key.pageDown, home: key.home, end: key.end});
         if (step.consumed) {applyList(step); return true;}
       }
@@ -457,8 +471,9 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   };
   const clearPageHover = () => {
     const id = tabsRef.current.active;
-    if (id !== 'team' && (viewsRef.current[id].hovered !== undefined || viewsRef.current[id].hoveredHead))
-      setPageView({...viewsRef.current[id], hovered: undefined, hoveredHead: undefined});
+    const view = pageView();
+    if (id !== 'team' && (view.hovered !== undefined || view.hoveredHead || view.hoveredAct !== undefined))
+      setPageView({...view, hovered: undefined, hoveredHead: undefined, hoveredAct: undefined});
   };
   const clearHovers = () => {if (headerHoverRef.current) setHeaderHover(undefined); if (edgeHover) setEdgeHover(false); clearTeamHover(); clearPageHover();};
   const currentHeader = () => tabHeader(tabsRef.current, content, headerHoverRef.current, undefined, undefined, undefined, {menuOpen: tabMenuRef.current !== undefined, planHint: planHintRef.current, windowColor});
@@ -562,8 +577,9 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       }
     }
     if (!teamActive) {
-      const model = pageRef.current;
-      if (model) applyList(stepListMouse(model, clampView(model, pageView(), bodyHeight()), bodyHeight(), {x: lx, y, action: event.action}));
+      const full = pageRef.current;
+      const model = full && listOverflows(full, bodyHeight()) ? narrowPage : full;
+      if (model) applyList(stepListMouse(model, clampView(model, pageView(), bodyHeight()), bodyHeight(), {x: lx - CONTENT_X, y, action: event.action}));
       return true;
     }
     if (!layout) return true;

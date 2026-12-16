@@ -101,7 +101,7 @@ test('the footer reserves marks for actionable states and hover names the pendin
   store.activities.create({sessionId: 's', activityId: 'a3', ownerId: 'queued-peer', kind: 'actor', title: 'Review', status: 'queued', stage: '', detail: ''});
   store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a2', ownerId: 'techne', title: 'Allow shell?', tool: 'shell',
     arguments: {command: 'npm test'}, reason: 'runs tests', mode: 'auto'});
-  store.message('s', 'kalon', 'assistant', '⏵ Editing index.html\nbody', {activityId: 'a1'});
+  store.message('s', 'kalon', 'assistant', 'Editing index.html', {activityId: 'a1'});
   const f = await mount({getActors: () => [
     {id: 'logox', name: 'Logox', title: 'Director', color: '#7a9ee0', symbol: '◈'},
     {id: 'kalon', name: 'Kalon', title: 'Reviewer', color: '#e8a8dc', symbol: '✦'},

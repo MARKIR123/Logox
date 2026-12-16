@@ -107,12 +107,10 @@ test('brief and ownership rules live in their role-specific layers', () => {
   assert.match(profile('kalon', 'execution.md'), /Artifacts, Not Specs.*exact colors, proportions and paths/);
 });
 
-test('status lines are optional at meaningful phase changes, not per call or final answer', () => {
-  const rule = SHARED_EXECUTION_RULES.split('\n').filter(line => line.includes('⏵'));
-  assert.equal(rule.length, 1, 'one optional hint, without a separate section or example');
-  assert.match(rule[0]!, /Only when a major phase change is unclear from the tools.*may.*⏵/);
-  assert.match(rule[0]!, /Omit it on follow-ups and final answers/);
-  assert.doesNotMatch(SHARED_EXECUTION_RULES, /## Status line|At the start of each step|One per reply/i);
+test('explain changes of direction without requiring a status marker or per-call narration', () => {
+  assert.match(SHARED_EXECUTION_RULES, /Explain meaningful changes of direction when the goal is not obvious from the tools/);
+  assert.match(SHARED_EXECUTION_RULES, /Skip routine narration/);
+  assert.doesNotMatch(SHARED_EXECUTION_RULES, /⏵|## Status line|At the start of each step|One per reply/i);
   const everywhere = [collaborationFor('logox'), collaborationFor('techne'), ...['logox', 'techne', 'kalon', 'aletheia'].flatMap(id => ['persona.md', 'execution.md', 'collaboration.md'].map(f => profile(id, f)))].join('\n');
   assert.ok(!everywhere.includes('⏵'), 'no other layer restates the stage rule');
 });

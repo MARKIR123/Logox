@@ -146,7 +146,7 @@ test('a synopsis becomes the round memory: title falls back, text is capped, a r
   assert.equal(synopsisRoundMemory('Answer without a block.'), undefined);
   const bare = (title: string, summary: string) => 'Answer.' + String.fromCharCode(10, 10) + synopsisBlock({title, summary});
   assert.equal(synopsisRoundMemory(bare('No summary', '')), undefined, 'a synopsis without a summary is no round memory');
-  assert.equal(synopsisRoundMemory(bare('', 'Only a summary'), 'Stage line')?.title, 'Stage line');
+  assert.equal(synopsisRoundMemory(bare('', 'Only a summary'), 'Round topic')?.title, 'Round topic');
   assert.equal(synopsisRoundMemory(bare('', 'Only a summary'))?.title, 'Round');
   const {estimateText} = await import('../src/context/budget.js');
   const long = synopsisRoundMemory(closed('Answer.', 'T '.repeat(400), 'word '.repeat(2000)))!;
@@ -216,7 +216,7 @@ test('ordinals and physical lines survive rollback, restart and a failed readabl
   } finally {await rm(root, {recursive: true, force: true});}
 });
 
-test('the round title is the synopsis title, never a stage line or a parenthetical aside from the reply', async () => {
+test('the round title is the synopsis title, never a parenthetical aside from the reply', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-round-title-'));
   try {
     const journal = new Journal(root);

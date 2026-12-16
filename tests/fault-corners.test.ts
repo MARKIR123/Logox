@@ -46,10 +46,10 @@ test('a multi-line failure expands from its corner (fold `<id>-fault`) and shows
   assert.ok(toggle.hits?.some(hit => hit.action.kind === 'toggle_fold' && hit.action.foldId === f.id + '-fault'));
 });
 
-test('a denied call is `⎿ Denied · reason` and a cancelled one `⎿ Cancelled`, both muted', () => {
+test('a denied call is `⎿ Denied · reason` and a cancelled one `⎿ Cancelled`, warning and muted respectively', () => {
   const denied = call('Shell', {command: 'rm -rf x'}, 'Operation denied. The user said why: "too risky"', 'failed', 'denied');
-  assert.ok(lines(denied.rows()).includes('⎿ Denied · by user ("too risky")'));
-  assert.notEqual(cornerColor(denied.rows()), palette.error);
+  assert.ok(lines(denied.rows()).some(line => line.startsWith('⎿ Denied') && !line.includes('by user')));
+  assert.equal(cornerColor(denied.rows()), palette.warning);
   const cancelled = call('WebFetch', {url: 'https://example.com/x'}, 'Cancelled by user', 'cancelled');
   const text = lines(cancelled.rows({[cancelled.id]: true}));
   assert.ok(text.includes('⎿ Cancelled'));

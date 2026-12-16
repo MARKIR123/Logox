@@ -35,6 +35,7 @@ export interface RunSummary {
   readonly browser: number;
   readonly shots: number;
   readonly failed: number;
+  readonly denied: number;
 }
 /** Consecutive Edit calls (and Write overwrites) of one actor on one file with nothing between them: one `Edit(a.css) ×4` row. */
 export interface EditRun {readonly type: 'edits'; readonly id: string; readonly path: string; readonly messages: readonly Message[]}
@@ -201,15 +202,19 @@ function activeLabel(message: Message): string | undefined {
   return tool ? 'Browse ' + clip(text(args.url) ? hostOf(String(args.url)) : tool.replace(/^.*browser_/, '')) : undefined;
 }
 
+function notExecuted(message: Message): boolean {
+  return message.step?.disposition === 'denied' || message.step?.disposition === 'skipped' || message.step?.state === 'cancelled';
+}
+
 export function isFailed(message: Message): boolean {
   return Boolean(message.step?.disposition) || message.step?.state === 'failed' || message.step?.state === 'cancelled';
 }
 
-/** Invisible or empty entries that never break a run: thinking, silent tools, empty assistant text (not a `⏵` heading row). */
+/** Invisible or empty entries that never break a run: thinking, silent tools, empty assistant text. */
 export function isNeutral(message: Message): boolean {
   if (message.kind === 'thinking') return true;
   if (message.kind === 'tool') return message.step?.terminalVisibility === 'silent' && !isFailed(message); // a failed one draws its own row
-  return message.role === 'assistant' && !message.kind && !message.text.trim(); // a reply that is only a `⏵` line draws a step heading, so it ends a run
+  return message.role === 'assistant' && !message.kind && !message.text.trim();
 }
 
 /** Keep conversations and substantive Scripts visible. A clean read-only
@@ -274,7 +279,7 @@ function mergeEdits(items: readonly TimelineItem[]): TimelineItem[] {
     run = []; held = []; path = '';
   };
   for (const item of items) {
-    const target = item.type === 'message' ? mergeableEditPath(item.message) : undefined;
+    const target = item.type === 'message' && !notExecuted(item.message) ? mergeableEditPath(item.message) : undefined;
     if (item.type === 'message' && target !== undefined) {
       if (run.length && (target !== path || item.message.ownerId !== run[0]!.ownerId)) flush();
       run.push(item.message); path = target;
@@ -375,11 +380,15 @@ const rowsOf = (items: readonly TimelineItem[]) => items.filter(item => !(item.t
 
 export function summarizeRun(messages: readonly Message[]): RunSummary {
   const files = new Map<string, {path: string; added: number; removed: number}>();
-  let calls = 0, browser = 0, imageReads = 0, screenshotActions = 0, failed = 0;
+  let calls = 0, browser = 0, imageReads = 0, screenshotActions = 0, failed = 0, denied = 0;
   for (const message of messages) {
     if (message.kind !== 'tool') continue;
     calls++;
-    if (isFailed(message)) {failed++; continue;}
+    if (isFailed(message)) {
+      if (message.step?.disposition === 'denied') denied++;
+      else if (!notExecuted(message)) failed++;
+      continue;
+    }
     const change = editChange(message);
     if (change) {
       const entry = files.get(change.path) ?? {path: change.path, added: 0, removed: 0};
@@ -393,13 +402,13 @@ export function summarizeRun(messages: readonly Message[]): RunSummary {
     }
     if (imageReadPath(message)) imageReads++;
   }
-  return {calls, files: [...files.values()], browser, shots: imageReads || screenshotActions, failed};
+  return {calls, files: [...files.values()], browser, shots: imageReads || screenshotActions, failed, denied};
 }
 
 function runGroup(messages: readonly Message[], items: readonly TimelineItem[]): ToolGroup {
   const summary = summarizeRun(messages);
   const tools = messages.filter(message => message.kind === 'tool');
-  const sig = [summary.calls, summary.browser, summary.shots, summary.failed, rowsOf(items), ...summary.files.map(file => `${file.path}:${file.added}:${file.removed}`)].join('|');
+  const sig = [summary.calls, summary.browser, summary.shots, summary.failed, summary.denied, rowsOf(items), ...summary.files.map(file => `${file.path}:${file.added}:${file.removed}`)].join('|');
   return {type: 'group', kind: 'run', id: toolRunFoldId(messages[0]!.id), messages, counts: {}, targets: [],
     elapsedMs: tools.reduce((sum, message) => sum + (message.step?.elapsedMs ?? 0), 0),
     running: tools.some(message => message.step?.state === 'running'), items, summary, sig};
@@ -421,7 +430,7 @@ function wrapRun(run: readonly Message[], live: boolean): TimelineItem[] {
 }
 
 /**
- * Splits the timeline into runs, the tool calls between two pieces of text (prose, a `⏵` line, an incoming or typed message, a notice, a report;
+ * Splits the timeline into runs, the tool calls between two pieces of text (prose, an incoming or typed message, a notice, a report;
  * thinking and silent calls do not split), and folds each run with `groupToolMessages` inside it.
  * A finished run becomes one collapsed `run` group; the live one (the tail run while `live`, or while a call is still running) keeps its last
  * `LIVE_VISIBLE` calls as rows and folds the older ones into a run group above them. `ended` says something outside the list follows (an actor card): the tail run is finished.

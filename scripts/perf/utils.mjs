@@ -266,7 +266,6 @@ export function populateTimelineStore(store, sessionId, targetRows, buildStageRo
 
     // Rich markdown reply with heading, bullets, CJK, code block, and occasional table + synopsis
     const replyParts = [
-      `⏵ Summarizing round ${r + 1} findings`,
       `## Round ${r + 1} 性能分析`,
       `- Checked \`src/tui/timeline/stage.ts\` and **markdown** wrapping at width ${width}.`,
       `- 中文混合测试：验证宽字符、emoji 🚀、以及长段落折行对每帧布局时间的影响。`.repeat(2),
@@ -361,7 +360,7 @@ export async function writeSyntheticLedgerOnDisk({dataDir, project, sessionId, r
           role: 'assistant',
           text: `Inspecting target ${t} in round ${round}.`,
           reasoning: `Checking code path ${round}.${t} for bottlenecks.`,
-          stage: `Inspecting target ${t}`,
+          reasoningSource: 'reasoning',
           toolCalls: [{id: callId, name: toolName, arguments: args}],
         },
         step: {title: 'Thinking', state: 'completed', elapsedMs: 650, groupId: `g-${round}-${t}`},
@@ -419,7 +418,7 @@ export async function writeSyntheticLedgerOnDisk({dataDir, project, sessionId, r
         version: 1, sessionId, ownerId: 'logox', role: 'assistant',
         text: finalText,
         time: clock += 200, activityId: dirAct,
-        message: {role: 'assistant', text: finalText, stage: `Finished round ${round}`},
+        message: {role: 'assistant', text: finalText},
       });
     }
     round++;

@@ -42,10 +42,10 @@ const TITLE_LINE = /^[ \t]*(?:title|标题)[ \t]*[:：][ \t]*(.*)$/imu;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/u;
 const TAG = '<synopsis';
 
-interface Line {readonly start: number; readonly text: string; readonly fenced: boolean}
+interface Line {readonly start: number; readonly text: string; readonly fenced: boolean; readonly closesFence?: boolean}
 
 /** Every line with its offset and whether it lies inside (or opens or closes) a fenced code block. */
-function lines(text: string): Line[] {
+export function replyLines(text: string): Line[] {
   const result: Line[] = [];
   let fence: string | undefined;
   for (let start = 0; start <= text.length;) {
@@ -54,8 +54,9 @@ function lines(text: string): Line[] {
     const line = text.slice(start, end).replace(/\r$/u, '');
     const marker = FENCE.exec(line)?.[1];
     if (fence) {
-      result.push({start, text: line, fenced: true});
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length && !line.trim().slice(marker.length).trim()) fence = undefined;
+      const closesFence = !!marker && marker.startsWith(fence) && !line.trim().slice(marker.length).trim();
+      result.push({start, text: line, fenced: true, closesFence});
+      if (closesFence) fence = undefined;
     } else if (marker) {
       fence = marker;
       result.push({start, text: line, fenced: true});
@@ -68,7 +69,7 @@ function lines(text: string): Line[] {
 
 /** Offset of the last opening tag that starts a line outside fences, with its match. */
 function lastOpening(text: string): {readonly at: number; readonly match: RegExpExecArray} | undefined {
-  const all = lines(text);
+  const all = replyLines(text);
   for (let index = all.length - 1; index >= 0; index--) {
     const line = all[index]!;
     if (line.fenced) continue;
@@ -115,7 +116,7 @@ export function parseSynopsis(text: string): ParsedReply {
 export function visibleWhileStreaming(text: string): string {
   const opening = lastOpening(text);
   if (opening && terminalBody(text.slice(opening.at + opening.match[0].length)) !== undefined) return text.slice(0, opening.at).trimEnd();
-  const all = lines(text);
+  const all = replyLines(text);
   const last = all.at(-1)!;
   const tail = last.text.trimStart().toLowerCase();
   const growing = !last.fenced && tail && (TAG.startsWith(tail) || tail.startsWith(TAG) && !tail.includes('>'));

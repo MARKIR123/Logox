@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {Journal} from '../src/store/journal.js';
 import {ContextManager} from '../src/context/manager.js';
 import {roleSummaryInstruction} from '../src/context/contracts.js';
+import {synopsisBlock} from '../src/context/synopsis.js';
 import {contextPolicySchema} from '../src/config/config.js';
 import type {ModelRequest} from '../src/runtime/messages.js';
 
@@ -70,18 +71,23 @@ test('索引行自身仍超过高水位时才合并成概览：输入只有索�
   const directory = await mkdtemp(join(tmpdir(), 'logox-role-summary-'));
   try {
     const journal = new Journal(directory), identity = {sessionId: 's', ownerId: 'kalon'}, seen: ModelRequest[] = [];
+    // Four 200-token index entries alone must cross the high watermark. Leave room for the overview and its absolute ledger path.
+    const requestBase = {system: 'Test', tools: []};
     const options = {journal, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0, max_budget_tokens: 700, target_budget_tokens: 300}),
       contract: () => '保留已确认风格', maxOutput: 100, model: () => ({identity: 'test', window: 4096}),
       summarizer: () => ({model: {identity: 'summary', window: 8192}, provider: {async respond(request: ModelRequest) {seen.push(request); return {message: {role: 'assistant' as const, text: '已确认简洁风格；继续核验。'}, stop: 'complete' as const};}}})};
     for (let n = 0; n < 4; n++) {
       await journal.append({version: 1, ...identity, activityId: 'r' + n, role: 'user', text: '确认目标'.repeat(100)});
-      await journal.append({version: 1, ...identity, activityId: 'r' + n, role: 'assistant', text: '【轮次摘要】\n标题：风格确认\n报告：' + '保留审美目标'.repeat(70)});
+      await journal.append({version: 1, ...identity, activityId: 'r' + n, role: 'assistant', text: '回复正文\n' + synopsisBlock({title: '风格确认', summary: '保留审美目标'.repeat(70)})});
       await journal.finish('s', 'kalon', 'r' + n, 'completed');
     }
     await journal.append({version: 1, ...identity, activityId: 'open', role: 'user', text: '新任务'});
-    await new ContextManager(options).roundStart(identity, base, signal, {keepLast: false});
+    await new ContextManager(options).roundStart(identity, requestBase, signal, {keepLast: false});
     assert.ok(seen.length > 0); assert.ok(seen.every(request => request.system.includes('保留已确认风格') && !request.tools.length && request.thinking === false));
-    const restored = (await new ContextManager(options).prepare(identity, base, signal)).request;
+    const history = seen.flatMap(request => request.messages.map(message => message.text)).join('\n');
+    assert.match(history, /T1\|风格确认\|保留审美目标/);
+    assert.doesNotMatch(history, /确认目标|回复正文|新任务/);
+    const restored = (await new ContextManager(options).prepare(identity, requestBase, signal)).request;
     assert.match(restored.messages[0]!.text, /已确认简洁风格/);
   } finally {await rm(directory, {recursive: true, force: true});}
 });

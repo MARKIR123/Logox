@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, rm, readFile, stat} from 'node:fs/promises';
+import {mkdtemp, rm, readFile, stat, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Journal} from '../src/store/journal.js';
 import {ContextManager} from '../src/context/manager.js';
 import {contextPolicySchema} from '../src/config/config.js';
 import {getActorScratchpadDir, settleToolResults, TURN_TOOL_RESULTS_LIMIT} from '../src/kernel/scratchpad.js';
-import {providerFailure} from '../src/providers/http.js';
+import {createProvider, providerFailure, responsesInput} from '../src/providers/http.js';
+import type {ModelSettings} from '../src/config/config.js';
+import {executeRead} from '../src/tools/ReadTool/ReadTool.js';
+import {attachPlaywrightImages, snapshotImages} from '../src/extensions/playwright-images.js';
+import pngjs from 'pngjs';
 import {ROUTINE_IMAGE_LIMIT} from '../src/context/images.js';
 import type {ModelMessage, Provider} from '../src/runtime/messages.js';
 
@@ -34,6 +38,42 @@ async function fixture(shots: number) {
 }
 const inline = (messages: readonly ModelMessage[]) => messages.reduce((sum, message) => sum + (message.role === 'tool' ? message.images?.length ?? 0 : 0), 0);
 const toolTexts = (messages: readonly ModelMessage[]) => messages.flatMap(message => message.role === 'tool' ? [message.text] : []);
+
+test('Responses sends the actual tool images under their own call ids, in order, without inventing user messages', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'logox-image-wire-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const before = await snapshotImages(dir);
+  for (const width of [1, 2]) await writeFile(join(dir, width + '.png'), pngjs.PNG.sync.write(new pngjs.PNG({width, height: 1, fill: true})));
+  const path = join(dir, '1.png');
+  const read = await executeRead({file_path: path}, path);
+  const shots = await attachPlaywrightImages({text: 'two shots', isError: false}, before, dir, dir, 'browser_run_code_unsafe', undefined);
+  assert.equal(shots.images?.length, 2);
+  const results = await settleToolResults([{...read, callId: 'a'}, {...shots, callId: 'b'}, {text: 'plain', callId: 'c'}], dir);
+  const toolCalls = ['Read', 'mcp', 'Glob'].map((name, index) => ({name, id: 'abc'[index]!, arguments: '{}'}));
+  const messages: ModelMessage[] = [{role: 'user', text: 'compare', images: read.images!}, {role: 'assistant', text: '', toolCalls},
+    ...results.map((output, i) => ({...output, role: 'tool' as const, callId: toolCalls[i]!.id, name: toolCalls[i]!.name, isError: false}))];
+  const wire: unknown[][] = [];
+  for (const key of ['oauth-fixture', 'sk-fixture']) {
+    const settings = {kind: 'openai_compat', baseUrl: 'https://api.openai.com/v1', model: 'fixture', key,
+      temperature: .2, maxTokens: 1024, timeoutMs: 2000, toolDiscovery: 'openai-responses'} as ModelSettings;
+    const provider = createProvider(settings, async (url, init) => {
+      assert.match(String(url), /\/responses$/);
+      wire.push(JSON.parse(String(init?.body)).input);
+      return new Response('data: {"type":"response.completed","response":{"status":"completed"}}\n\n', {headers: {'content-type': 'text/event-stream'}});
+    });
+    await provider.respond({system: 'rules', messages, tools: []}, () => {}, new AbortController().signal);
+  }
+  for (const input of wire) {
+    assert.equal(input.length, messages.length + toolCalls.length - 1);
+    assert.deepEqual(input[0], {role: 'user', content: [{type: 'input_text', text: 'compare'},
+      {type: 'input_image', image_url: 'data:image/png;base64,' + (await readFile(path)).toString('base64')}]});
+    assert.deepEqual(input.slice(-3), results.map((result, index) => ({type: 'function_call_output', call_id: toolCalls[index]!.id,
+      output: !result.images?.length ? result.text : [{type: 'input_text', text: result.text},
+        ...result.images.map(image => ({type: 'input_image', image_url: 'data:' + image.mimeType + ';base64,' + image.data}))]})));
+  }
+  assert.ok(!JSON.stringify(responsesInput(messages, false)).includes('base64,'));
+  assert.doesNotMatch(read.text, /presented to model/i);
+});
 
 test('every image gets a file at creation and its path is written into the tool result text', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-images-cwd-'));
@@ -95,7 +135,7 @@ test('without a provider limit, old screenshots fold at the routine limit in one
     assert.equal(inline(appendOnly.request.messages), ROUTINE_IMAGE_LIMIT + 1, 'append-only history is never rewritten for the routine limit');
     const folded = await f.manager().prepare(f.identity, f.base, f.signal);
     assert.equal(inline(folded.request.messages), ROUTINE_IMAGE_LIMIT / 2, 'one over the limit folds down to half');
-    assert.ok(toolTexts(folded.request.messages).some(text => text.endsWith('[image: /shots/1.png]\n[image: /shots/1.png]')), 'the oldest became its path');
+    assert.ok(toolTexts(folded.request.messages).some(text => text.endsWith('[image: /shots/1.png]') && text.split('[image:').length === 2), 'the oldest became its path');
     await f.put('open', call(ROUTINE_IMAGE_LIMIT + 2)); await f.put('open', shot(ROUTINE_IMAGE_LIMIT + 2));
     const next = await f.manager().prepare(f.identity, f.base, f.signal);
     assert.equal(inline(next.request.messages), ROUTINE_IMAGE_LIMIT / 2 + 1, 'the saved cut holds; the new image stays inline');
@@ -112,7 +152,7 @@ test('over the image limit the oldest images are replaced in one saved batch and
     const first = await contexts.prepare(f.identity, f.base, f.signal);
     assert.equal(inline(first.request.messages), 3, 'seven images over a limit of six drop to half the limit');
     const texts = toolTexts(first.request.messages);
-    for (let index = 1; index <= 4; index++) assert.ok(texts.some(text => text.endsWith('[image: /shots/' + index + '.png]\n[image: /shots/' + index + '.png]')), 'image ' + index + ' became text');
+    for (let index = 1; index <= 4; index++) assert.ok(texts.some(text => text.endsWith('[image: /shots/' + index + '.png]') && text.split('[image:').length === 2), 'image ' + index + ' became text');
     await f.put('open', call(8)); await f.put('open', shot(8));
     const second = await f.manager(6).prepare(f.identity, f.base, f.signal);
     assert.equal(inline(second.request.messages), 4, 'a fresh manager reads the saved decision and adds only the new image');

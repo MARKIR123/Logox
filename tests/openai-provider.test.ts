@@ -51,7 +51,7 @@ async function reasoningTurn(baseUrl: string, key: string, respond: () => Respon
   const fetcher: typeof fetch = async (_url, init) => {bodies.push(JSON.parse(String(init?.body))); return respond();};
   const provider = createReasoningProvider({kind: 'openai_compat', baseUrl, model: 'gpt-6.1-sol', key, temperature: 0, maxTokens: 100, timeoutMs: 2000,
     ...(api ? {api} : {}), thinkingEffort: 'high'} as never, fetcher);
-  const deltas: Array<{kind: string; text: string}> = [];
+  const deltas: Array<Exclude<Delta, {kind: 'tool'}>> = [];
   const tools: Array<Extract<Delta, {kind: 'tool'}>> = [];
   const turn = await provider.respond({system: '', messages: [{role: 'user', text: 'hi'}], tools: [], stream}, delta => {if (delta.kind === 'tool') tools.push(delta); else deltas.push(delta);}, new AbortController().signal);
   return {turn, deltas, tools, bodies};
@@ -77,7 +77,8 @@ test('Responses reasoning summary deltas stream as thinking with part breaks', a
     {type: 'response.completed', response: {status: 'completed'}}));
   assert.equal(turn.message.reasoning, 'Check files\n\nThen edit');
   assert.equal(turn.message.text, 'done');
-  assert.ok(deltas.some(d => d.kind === 'reasoning'));
+  assert.equal(turn.message.reasoningSource, 'summary');
+  assert.deepEqual(deltas.map(d => d.reasoningSource), ['summary', 'summary', 'summary', undefined]);
 });
 
 test('Responses reasoning items without deltas still surface their summary', async () => {
@@ -90,18 +91,41 @@ test('Responses reasoning items without deltas still surface their summary', asy
     {type: 'message', content: [{type: 'output_text', text: 'ok'}]}]}), 'responses', false);
   assert.equal(plain.turn.message.reasoning, 'Weighed options');
   assert.equal(plain.turn.message.text, 'ok');
+  for (const result of [streamed, plain]) {
+    assert.equal(result.turn.message.reasoningSource, 'summary');
+    assert.equal(result.deltas[0]?.reasoningSource, 'summary');
+  }
+});
+
+test('Responses distinguishes raw reasoning from summaries even when summaries were requested', async () => {
+  const raw = {type: 'reasoning', summary: [], content: [{type: 'reasoning_text', text: '**Raw**'}]};
+  const streamed = await reasoningTurn('https://api.openai.com/v1', 'oauth-token', () => sse(
+    {type: 'response.reasoning_text.delta', output_index: 0, delta: '**Raw**'},
+    {type: 'response.output_item.done', output_index: 0, item: raw},
+    {type: 'response.reasoning_summary.delta', output_index: 1, delta: 'Brief'},
+    {type: 'response.completed', response: {status: 'completed'}}));
+  assert.deepEqual(streamed.deltas.map(d => d.reasoningSource), ['reasoning', 'summary']);
+  assert.equal(streamed.turn.message.reasoningSource, 'unknown');
+  const plain = await reasoningTurn('https://gateway.example/v1', 'k', () => Response.json({status: 'completed', output: [raw]}), 'responses', false);
+  assert.equal(plain.turn.message.reasoning, '**Raw**');
+  assert.equal(plain.turn.message.reasoningSource, 'reasoning');
 });
 
 test('Chat Completions gateways: reasoning_content, reasoning, thinking and reasoning_details all become thinking', async () => {
-  for (const [field, value, expected] of [
-    ['reasoning_content', 'a', 'a'], ['reasoning', 'b', 'b'], ['thinking', 'c', 'c'],
-    ['reasoning_details', [{type: 'reasoning.text', text: 'd1'}, {type: 'reasoning.summary', summary: 'd2'}], 'd1d2'],
+  for (const [field, value, expected, source] of [
+    ['reasoning_content', 'a', 'a', 'reasoning'], ['reasoning', 'b', 'b', 'reasoning'], ['thinking', 'c', 'c', 'reasoning'],
+    ['reasoning_details', [{type: 'reasoning.summary', summary: 'd'}], 'd', 'summary'],
+    ['reasoning_details', [{type: 'reasoning.text', text: 'd1'}, {type: 'reasoning.summary', summary: 'd2'}], 'd1d2', 'unknown'],
   ] as const) {
     const streamed = await reasoningTurn('https://gateway.example/v1', 'k', () => sse(
       {choices: [{delta: {[field]: value}}]}, {choices: [{delta: {content: 'x'}, finish_reason: 'stop'}]}));
     assert.equal(streamed.turn.message.reasoning, expected, 'stream ' + field);
     const plain = await reasoningTurn('https://gateway.example/v1', 'k', () => Response.json({choices: [{message: {content: 'x', [field]: value}, finish_reason: 'stop'}]}), undefined, false);
     assert.equal(plain.turn.message.reasoning, expected, 'plain ' + field);
+    for (const result of [streamed, plain]) {
+      assert.equal(result.turn.message.reasoningSource, source, field);
+      assert.equal(result.deltas.find(d => d.kind === 'reasoning')?.reasoningSource, source, field);
+    }
   }
 });
 
@@ -112,6 +136,7 @@ test('OpenAI-compatible / DeepSeek keeps parallel tool calls enabled and assembl
     bodies.push(JSON.parse(String(init?.body)));
     if (attempt++ === 0) {
       return sse(
+        {choices: [{delta: {reasoning_content: 'Check three files'}}]},
         // Start index 1 before index 0, then interleave index 2 and continuation chunks (with null id/name fields).
         {choices: [{delta: {tool_calls: [{index: 1, id: 'call_b', function: {name: 'Grep', arguments: '{"pattern":'}}]}}]},
         {choices: [{delta: {tool_calls: [{index: 0, id: 'call_a', function: {name: 'Read', arguments: '{"file_path":'}}]}}]},
@@ -154,6 +179,8 @@ test('OpenAI-compatible / DeepSeek keeps parallel tool calls enabled and assembl
     ],
   }, () => {}, new AbortController().signal);
   const sent = bodies[1]!.messages as Array<{role: string; tool_call_id?: string; tool_calls?: Array<{id: string}>}>;
+  assert.equal(Reflect.get(sent[2]!, 'reasoning_content'), 'Check three files');
+  assert.equal('reasoningSource' in sent[2]!, false);
   assert.deepEqual(sent[2]!.tool_calls?.map(c => c.id), ['call_a', 'call_b', 'call_c']);
   assert.deepEqual(sent.slice(3).map(m => [m.role, m.tool_call_id]), [['tool', 'call_a'], ['tool', 'call_b'], ['tool', 'call_c']]);
 });

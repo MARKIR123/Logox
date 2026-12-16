@@ -72,12 +72,12 @@ const callIds = new Map();
 const nextCall = owner => {const n = (callIds.get(owner) ?? 0) + 1; callIds.set(owner, n); return `call_${owner}_${String(n).padStart(3, '0')}`;};
 const json = value => JSON.stringify(value);
 
-/** Entries of one tool use: the assistant turn that called it (with the `⏵` stage line when given) and the tool result. */
-function toolEntries({sessionId, ownerId, activityId, time, stage, name, args, title, result, elapsedMs = 300, isError = false, images}) {
+/** Entries of one tool use: the assistant turn that called it and the tool result. */
+function toolEntries({sessionId, ownerId, activityId, time, name, args, title, result, elapsedMs = 300, isError = false, images}) {
   const id = nextCall(ownerId), call = {id, name, arguments: json(args)};
   return [
     {version: 1, sessionId, ownerId, role: 'assistant', text: '', time, activityId,
-      message: {role: 'assistant', text: '', ...(stage ? {stage} : {}), toolCalls: [call]}},
+      message: {role: 'assistant', text: '', toolCalls: [call]}},
     {version: 1, sessionId, ownerId, role: 'tool', text: result, time: time + 1, activityId,
       message: {role: 'tool', text: result, callId: id, name, isError, ...(images ? {images} : {})},
       step: {title, callId: id, call, terminalVisibility: 'card', state: isError ? 'failed' : 'completed', elapsedMs}},
@@ -85,8 +85,8 @@ function toolEntries({sessionId, ownerId, activityId, time, stage, name, args, t
 }
 const userEntry = ({sessionId, ownerId, activityId, time, text, source, inputKind}) =>
   ({version: 1, sessionId, ownerId, role: 'user', text, time, activityId, source, inputKind, message: {role: 'user', text}});
-const replyEntry = ({sessionId, ownerId, activityId, time, text, stage}) =>
-  ({version: 1, sessionId, ownerId, role: 'assistant', text, time, activityId, message: {role: 'assistant', text, ...(stage ? {stage} : {})}});
+const replyEntry = ({sessionId, ownerId, activityId, time, text}) =>
+  ({version: 1, sessionId, ownerId, role: 'assistant', text, time, activityId, message: {role: 'assistant', text}});
 
 // ---------------------------------------------------------------------------------------------------------------------------------- content
 const GOAL = 'Build a 2D animation page of a pelican riding a bicycle as inline SVG. Work with the team.';
@@ -164,18 +164,18 @@ export async function seedInboxSample({dir = DEFAULT_DIR, home = homedir(), forc
   const dir_ = {...base, ownerId: 'logox', activityId: ID.director};
   const director = [
     userEntry({...dir_, time: at(0), text: GOAL, source: 'logox', inputKind: 'human'}),
-    ...toolEntries({...dir_, time: at(8), stage: 'Plan the work and hand it to the team', name: 'Plan', title: 'Plan · create',
+    ...toolEntries({...dir_, time: at(8), name: 'Plan', title: 'Plan · create',
       args: {op: 'create', title: 'Pelican on a bicycle: SVG animation page', nodes: [{title: 'Pelican and bicycle SVG art with a motion rig', owner: 'kalon'}, {title: 'Ride animation engine: wheels, pedals, legs, road', owner: 'techne', after: ['1']}, {title: 'Browser review and polish', owner: 'aletheia', after: ['2']}]},
       result: 'Plan p1 created with 3 nodes:\n1 Pelican and bicycle SVG art with a motion rig [kalon]\n2 Ride animation engine: wheels, pedals, legs, road [techne] after 1\n3 Browser review and polish [aletheia] after 2', elapsedMs: 40}),
-    ...toolEntries({...dir_, time: at(20), stage: 'Dispatch the art and the engine', name: 'Actor', title: 'Actor · Kalon, Techne',
+    ...toolEntries({...dir_, time: at(20), name: 'Actor', title: 'Actor · Kalon, Techne',
       args: {tasks: [
         {ownerId: 'kalon', title: 'SVG rig', node: '1', prompt: 'Draw the pelican and the bicycle as inline SVG in pelican-bike.html and give every moving part an id and a local origin.', owns: ['pelican-bike.html']},
         {ownerId: 'techne', title: 'Pelican ride animation engine', node: '2', prompt: 'Add the motion layer to pelican-bike.html: wheels, crank, legs with IK, scrolling road.', owns: ['pelican-bike.html']}]},
       result: `Dispatched 2 tasks (batch ${ID.batch1}):\n- kalon ${ID.kalon} (node 1)\n- techne ${ID.techne} (node 2)`, elapsedMs: 60}),
-    ...toolEntries({...dir_, time: at(1500), stage: 'Send Kalon back to split the legs', name: 'Actor', title: 'Actor · Kalon',
+    ...toolEntries({...dir_, time: at(1500), name: 'Actor', title: 'Actor · Kalon',
       args: {tasks: [{ownerId: 'kalon', title: 'Split the leg pivots', node: '1', prompt: 'Techne needs pivot groups: split each leg into .thigh and .shin groups with pivots at the hip and the knee.', owns: ['pelican-bike.html']}]},
       result: `Dispatched 1 task (batch ${ID.batch2}):\n- kalon ${ID.kalonAgain} (node 1)`, elapsedMs: 50}),
-    ...toolEntries({...dir_, time: at(1620), stage: 'Queue the browser review', name: 'Actor', title: 'Actor · Aletheia',
+    ...toolEntries({...dir_, time: at(1620), name: 'Actor', title: 'Actor · Aletheia',
       args: {tasks: [{ownerId: 'aletheia', title: 'Browser review', node: '3', prompt: 'Open pelican-bike.html in a real browser, check several frames and list every visible defect.'}]},
       result: `Dispatched 1 task (batch ${ID.batch3}):\n- aletheia ${ID.aletheia} (node 3)`, elapsedMs: 50}),
     replyEntry({...dir_, time: at(1640), text: 'Kalon and Techne are working on the art and the engine; the browser review is queued for Aletheia. I will collect the reports when everyone has finished.'}),
@@ -186,12 +186,12 @@ export async function seedInboxSample({dir = DEFAULT_DIR, home = homedir(), forc
   const kalonPrompt1 = 'Draw the pelican and the bicycle as inline SVG in pelican-bike.html and give every moving part an id and a local origin.';
   const kalonLedger1 = [
     userEntry({...kalon1, time: at(25), text: kalonPrompt1, source: 'logox', inputKind: 'director'}),
-    ...toolEntries({...kalon1, time: at(40), stage: 'Look at the page the project starts with', name: 'Read', title: 'Read pelican-bike.html', args: {file_path: file},
+    ...toolEntries({...kalon1, time: at(40), name: 'Read', title: 'Read pelican-bike.html', args: {file_path: file},
       result: '1: <!DOCTYPE html>\n2: <title>Pelican ride</title>\n3: <svg xmlns="http://www.w3.org/2000/svg" id="scene" viewBox="0 0 1200 720">\n4:   <g id="wheel-rear"><circle r="96"/></g>\n5:   <g id="crank"></g>\n6: </svg>', elapsedMs: 40}),
-    ...toolEntries({...kalon1, time: at(160), stage: 'Draw the pelican and the sunset', name: 'Edit', title: 'Edit pelican-bike.html',
+    ...toolEntries({...kalon1, time: at(160), name: 'Edit', title: 'Edit pelican-bike.html',
       args: {file_path: file, old_string: '  <g id="crank"></g>\n', new_string: '  <g id="crank"></g>\n  <g id="pelican"><ellipse id="body" cx="600" cy="300" rx="110" ry="80" fill="#FAF6EE"/><path id="beak" d="M690 290 L790 312 L690 322 Z" fill="#F09628"/></g>\n  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFB36B"/><stop offset="1" stop-color="#7A3E65"/></linearGradient>\n'},
       result: `Updated ${file}; use /undo to revert file changes from this round.`, elapsedMs: 55}),
-    ...toolEntries({...kalon1, time: at(300), stage: 'Check that the SVG parses', name: 'Shell', title: 'Shell · Validate the SVG is well-formed (node -e "new DOMParser…")',
+    ...toolEntries({...kalon1, time: at(300), name: 'Shell', title: 'Shell · Validate the SVG is well-formed (node -e "new DOMParser…")',
       args: {command: 'node -e "const s=require(\'fs\').readFileSync(\'pelican-bike.html\',\'utf8\'); console.log(s.split(\'<g id=\').length-1, \'groups\')"', description: 'Count the rig groups in the page'},
       result: 'Exit code: 0\n5 groups', elapsedMs: 410}),
     replyEntry({...kalon1, time: at(330), text: `Actor kalon activity ${ID.kalon} (completed)\n` + REPORTS.kalon.body}),
@@ -200,7 +200,7 @@ export async function seedInboxSample({dir = DEFAULT_DIR, home = homedir(), forc
   const kalon2 = {...base, ownerId: 'kalon', activityId: ID.kalonAgain};
   const kalonLedger2 = [
     userEntry({...kalon2, time: at(1510), text: 'Techne needs pivot groups: split each leg into .thigh and .shin groups with pivots at the hip and the knee.', source: 'logox', inputKind: 'director'}),
-    ...toolEntries({...kalon2, time: at(1530), stage: 'Wrap the legs in pivot groups', name: 'Edit', title: 'Edit pelican-bike.html',
+    ...toolEntries({...kalon2, time: at(1530), name: 'Edit', title: 'Edit pelican-bike.html',
       args: {file_path: file, old_string: '<g id="pelican">', new_string: '<g id="pelican"><g id="leg-near"><g class="thigh"/><g class="shin"/></g><g id="leg-far"><g class="thigh"/><g class="shin"/></g>'},
       result: `Updated ${file}; use /undo to revert file changes from this round.`, elapsedMs: 52}),
     replyEntry({...kalon2, time: at(1580), text: REPORTS.kalonAgain.body}),
@@ -210,17 +210,17 @@ export async function seedInboxSample({dir = DEFAULT_DIR, home = homedir(), forc
   const techne = {...base, ownerId: 'techne', activityId: ID.techne};
   const techneLedger = [
     userEntry({...techne, time: at(30), text: 'Add the motion layer to pelican-bike.html: wheels, crank, legs with IK, scrolling road.', source: 'logox', inputKind: 'director'}),
-    ...toolEntries({...techne, time: at(60), stage: 'Read the art layer and its rig comment', name: 'Read', title: 'Read pelican-bike.html', args: {file_path: file, limit: 120},
+    ...toolEntries({...techne, time: at(60), name: 'Read', title: 'Read pelican-bike.html', args: {file_path: file, limit: 120},
       result: '1: <!DOCTYPE html>\n2: <title>Pelican ride</title>\n3: <svg xmlns="http://www.w3.org/2000/svg" id="scene" viewBox="0 0 1200 720">', elapsedMs: 38}),
-    ...toolEntries({...techne, time: at(240), stage: 'Add the rAF loop: wheels, crank, pedals', name: 'Edit', title: 'Edit pelican-bike.html',
+    ...toolEntries({...techne, time: at(240), name: 'Edit', title: 'Edit pelican-bike.html',
       args: {file_path: file, old_string: '</svg>\n', new_string: '</svg>\n<script>\n  const wheels = ["wheel-rear", "wheel-front"].map(id => document.getElementById(id));\n  const crank = document.getElementById("crank");\n  const speed = 1.4; // turns per second\n  function frame(t) {\n    const phase = (t / 1000) * speed;\n    for (const w of wheels) w?.setAttribute("transform", `rotate(${phase * 360})`);\n    crank?.setAttribute("transform", `rotate(${phase * 360})`);\n    requestAnimationFrame(frame);\n  }\n  requestAnimationFrame(frame);\n</script>\n'},
       result: `Updated ${file}; use /undo to revert file changes from this round.`, elapsedMs: 61}),
-    ...toolEntries({...techne, time: at(420), stage: 'Syntax-check the script', name: 'Shell', title: 'Shell · Syntax-check the inline script (node --check)',
+    ...toolEntries({...techne, time: at(420), name: 'Shell', title: 'Shell · Syntax-check the inline script (node --check)',
       args: {command: 'node --check script.js', description: 'Syntax-check the inline script'}, result: 'Exit code: 0', elapsedMs: 220}),
-    ...toolEntries({...techne, time: at(560), stage: 'Open the page in a real browser', name: 'mcp', title: 'mcp browser_navigate',
+    ...toolEntries({...techne, time: at(560), name: 'mcp', title: 'mcp browser_navigate',
       args: {action: 'call', server: 'playwright', tool: 'browser_navigate', arguments: {url: pathToFileURL(file).href}},
       result: `### Page\n- Page URL: ${pathToFileURL(file).href}\n- Page Title: Pelican ride`, elapsedMs: 1480}),
-    ...toolEntries({...techne, time: at(600), stage: 'Take a screenshot to judge the frame', name: 'mcp', title: 'mcp browser_take_screenshot',
+    ...toolEntries({...techne, time: at(600), name: 'mcp', title: 'mcp browser_take_screenshot',
       args: {action: 'call', server: 'playwright', tool: 'browser_take_screenshot', arguments: {filename: shot, scale: 'css'}},
       result: `### Result\n- [Screenshot of viewport](${shot})`, elapsedMs: 344}),
     ...toolEntries({...techne, time: at(615), name: 'Read', title: 'Read ' + shot, args: {file_path: shot},

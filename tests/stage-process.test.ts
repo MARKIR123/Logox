@@ -33,11 +33,11 @@ function fixture(owner: 'logox' | 'techne' = 'logox') {
     if (!opts.run) steps.finish(id, opts.fail ? 'failed' : 'completed', name + '\n' + (opts.reason ?? 'ok'), opts.fail ? 'error' : undefined);
     return id;
   };
-  const stage = (line: string) => store.message('s', owner, 'assistant', '⏵ ' + line, {activityId});
+  const reply = (line: string) => store.message('s', owner, 'assistant', line, {activityId});
   const think = (body: string, ms = 900) => {const id = steps.thinking(); store.appendMessage(id, body); now += ms; steps.finish(id, 'completed'); return id;};
   const rows = (width = 100, folds: Record<string, boolean> = {}, hovered: string | null = null, roles = cast) =>
     buildStageRows(store.getSnapshot(), 's', 'logox', width, {b: true, ...folds}, hovered, {}, roles);
-  return {store, steps, call, stage, think, rows, advance: (ms: number) => {now += ms;}, now: () => now};
+  return {store, steps, call, reply, think, rows, advance: (ms: number) => {now += ms;}, now: () => now};
 }
 
 // --- Thinking body ---
@@ -112,45 +112,37 @@ test('tool-group titles are italic while their tool rows stay upright', () => {
 
 // --- Status lines ---
 
-test('a model-written status line is a bold one-line heading above the tools of its reply: it ends the run before it, never sits inside a group title, and never shows the marker', () => {
+test('ordinary replies separate runs and never enter group titles', () => {
   for (const owner of ['logox', 'techne'] as const) {
     const f = fixture(owner);
-    f.stage('Mapping the current layout');
+    f.reply('Mapping the current layout');
     f.call('Read', {file_path: 'a.ts'}); f.call('Grep', {pattern: 'p'});
-    f.stage('Applying the fix to the stylesheet');
+    f.reply('Applying the fix to the stylesheet');
     f.call('Read', {file_path: 'b.ts'});
     f.call('Edit', {file_path: 'a.css', old_string: 'a', new_string: 'b'});
-    f.stage('Checking that everything still passes');
+    f.reply('Checking that everything still passes');
     f.call('Shell', {command: 'npm test'}); f.call('Shell', {command: 'ls'});
     const rows = f.rows(100).filter(row => !row.railGlyph), lines = rows.map(plain); // the speaker header may still name the latest line
-    const headings = rows.filter(row => row.messageId.endsWith('-stage'));
-    assert.deepEqual(headings.map(plain), ['§ Mapping the current layout', '§ Applying the fix to the stylesheet', '§ Checking that everything still passes'], owner + ' one heading per written line:\n' + lines.join('\n'));
-    assert.ok(!lines.some(line => /⏵/.test(line)), 'the marker never reaches the screen');
-    for (const heading of headings) {
-      const cell = heading.segments!.find(s => s.bold)!;
-      assert.ok(cell && plain(heading).endsWith(cell.text.trim()), 'the heading text is the bold part');
-      assert.equal(cell.color, palette.fg, 'body colour, not faint'); assert.ok(!heading.segments!.some(s => s.italic), 'never italic');
-      assert.equal(heading.noSelect, true, 'a heading is never copied with the reply text');
-    }
+    assert.ok(rows.filter(row => /Mapping|Applying|Checking/.test(plain(row))).every(row => !row.noSelect));
     const groups = lines.filter(line => /^[A-Z][\w' -]* \d+ .*(?:pattern|file|command|directory)/.test(line));
-    assert.equal(groups.length, 2, owner + ' the heading ends the run before it: Read+Grep fold, the lone Read and Edit stay rows, the shell calls fold: ' + groups.join('|'));
+    assert.equal(groups.length, 2, owner + ' prose ends the run before it: Read+Grep fold, the lone Read and Edit stay rows, the shell calls fold: ' + groups.join('|'));
     assert.match(groups[0]!, /1 pattern · .*1 file/, 'the first group is Read and Grep only');
     assert.ok(groups.every(line => !/Mapping|Applying|Checking/.test(line)), 'never inside a group title');
     const at = (pattern: RegExp, from = 0) => lines.findIndex((line, index) => index >= from && pattern.test(line));
-    const order = [at(/^§ Mapping the current/), at(/^[A-Z][\w' -]* \d+ .*(file|pattern)/), at(/^§ Applying the fix/), at(/^▮ Read\(b\.ts\)/), at(/^▮ Edit/), at(/^§ Checking that/), at(/^[A-Z][\w' -]* \d+ .*(command|directory)/, 1)];
+    const order = [at(/^Mapping the current/), at(/^[A-Z][\w' -]* \d+ .*(file|pattern)/), at(/^Applying the fix/), at(/^▮ Read\(b\.ts\)/), at(/^▮ Edit/), at(/^Checking that/), at(/^[A-Z][\w' -]* \d+ .*(command|directory)/, 1)];
     assert.ok(order.every(index => index >= 0) && order.every((index, n) => n === 0 || index > order[n - 1]!), owner + ' each heading sits above its own calls\n' + lines.join('\n'));
   }
 });
 
-test('the Director header never names the status line; only a folded card shows it with the running tool', () => {
+test('only a folded card shows current tool activity after the title, never reply text', () => {
   const f = fixture('techne');
-  f.stage('Tracing the pedal phase');
+  f.reply('Tracing the pedal phase');
   f.call('Shell', {command: 'sleep 9'}, {run: true});
   const lines = f.rows().map(text);
   assert.ok(lines.some(line => /Rig(?: ▾)?\s+Running/.test(line)), 'an open card has no subtitle: ' + lines.join('|'));
   assert.ok(!lines.some(line => /^⊞ Techne .*(Tracing the pedal phase|Shell\(sleep 9\))/.test(line)), 'the open card title row repeats nothing');
   const folded = f.rows(100, {b: false}).map(text);
-  assert.ok(folded.some(line => /Rig · Tracing the pedal phase · Shell\(sleep 9\)/.test(line)), 'a folded card shows the subtitle: ' + folded.join('|'));
+  assert.ok(folded.some(line => /Rig · Shell\(sleep 9\)/.test(line)), 'a folded card shows the subtitle: ' + folded.join('|'));
   const header = f.rows(100, {b: false}).find(row => row.segments?.some(s => s.selectionKey?.endsWith(':live')))!;
   const liveCell = header.segments!.find(s => s.selectionKey?.endsWith(':live'))!;
   assert.equal(liveCell.text, 'Shell(sleep 9)', 'the running part is its own segment, drawn like the in-card tool row');
@@ -158,7 +150,7 @@ test('the Director header never names the status line; only a folded card shows 
   assert.ok(!f.rows().some(row => row.segments?.some(s => s.selectionKey?.endsWith(':live'))), 'an open card has no live part');
   assert.ok(lines.some(line => /Logox .*Waiting on Techne/.test(line)));
   const g = fixture();
-  g.stage('Verifying the build');
+  g.reply('Verifying the build');
   g.call('Shell', {command: 'sleep 9'}, {run: true});
   assert.ok(g.rows().some(row => /^Logox\s*$/.test(text(row))), 'the Director header is the name alone');
   assert.ok(!g.rows().some(row => /^Logox · /.test(text(row))), 'no activity after the Director name');
@@ -188,7 +180,7 @@ test('consecutive edits of one file fold into one summed row; expanded it shows 
   assert.match(cut[0]!.text, /^… \d+ more (lines|hunks)$/);
 });
 
-test('a merged edit row is red with the failed edit’s reason; other files, other rows and a status line heading break the merge', t => {
+test('a merged edit row is red with the failed edit’s reason; other files, other rows and prose break the merge', t => {
   applyUiSettings({toolOutput: 'verbose'}); t.after(() => applyUiSettings({toolOutput: 'concise'})); // these assert individual tool rows
   const f = fixture('techne');
   const a = f.call('Edit', {file_path: 'a.css', old_string: 'x', new_string: 'y'});
@@ -197,7 +189,7 @@ test('a merged edit row is red with the failed edit’s reason; other files, oth
   f.call('Edit', {file_path: 'b.css', old_string: 'q', new_string: 'r'});
   f.call('Read', {file_path: 'c.ts'});
   f.call('Edit', {file_path: 'b.css', old_string: 'q', new_string: 'r'});
-  f.stage('Now the second file');
+  f.reply('Now the second file');
   f.call('Edit', {file_path: 'b.css', old_string: 'q', new_string: 'r'});
   const rows = f.rows(110);
   const merged = rows.find(row => row.messageId === a)!;
@@ -208,7 +200,7 @@ test('a merged edit row is red with the failed edit’s reason; other files, oth
   const edits = rows.filter(row => /Edit\(/.test(text(row)));
   assert.equal(edits.length, 4, 'a.css ×3, b.css, b.css after the Read, b.css after the heading: ' + edits.map(text).join('|'));
   assert.equal(edits.filter(row => /×\d/.test(text(row))).length, 1);
-  assert.ok(rows.some(row => plain(row) === '§ Now the second file'), 'the heading is drawn between the edits');
+  assert.ok(rows.some(row => plain(row) === 'Now the second file'), 'prose is drawn between the edits');
 });
 
 test('a Write that overwrote a known file folds into the surrounding edits of that file', () => {
@@ -228,9 +220,9 @@ test('a Write that overwrote a known file folds into the surrounding edits of th
 test('the outer rail always keeps the round speaker colour next to an open actor card; the tint never covers it', () => {
   const f = fixture('techne');
   f.think('planning the rig');
-  f.stage('Looking around');
+  f.reply('Looking around');
   f.call('Read', {file_path: 'a.ts'}); f.call('Read', {file_path: 'b.ts'});
-  f.stage('Editing');
+  f.reply('Editing');
   f.call('Edit', {file_path: 'a.css', old_string: 'x', new_string: 'y'}); f.call('Edit', {file_path: 'a.css', old_string: 'y', new_string: 'z'});
   f.call('Shell', {command: 'npm test'}, {fail: true, reason: 'Exit code: 1\nboom'});
   f.store.message('s', 'kalon', 'user', '[Message from kalon · hi]\nbody', {activityId: 'b', inputKind: 'collaboration'});
@@ -270,33 +262,17 @@ test('long titles clip with … inside the row at every width, inside actor card
   }
 });
 
-test('a heading clips with … on a narrow row, sits above the text of its own reply and, in a companion card, inside the card; the card subtitle is not a row', () => {
+test('marked prose wraps without clipping inside and outside cards', () => {
   for (const owner of ['logox', 'techne'] as const) {
     const f = fixture(owner);
-    f.store.message('s', owner, 'assistant', '⏵ Rebuilding the whole pedal linkage from the measured geometry\nThe linkage now follows the measured geometry.', {activityId: owner === 'logox' ? 'main' : 'b'});
+    const id = f.store.message('s', owner, 'assistant', '⏵ Rebuilding the whole pedal linkage from the measured geometry\nThe linkage now follows the measured geometry.', {activityId: owner === 'logox' ? 'main' : 'b'});
     f.call('Read', {file_path: 'a.ts'});
     for (const width of [100, 40, 24]) {
       const rows = f.rows(width).filter(row => !row.railGlyph);
-      const heading = rows.filter(row => row.messageId.endsWith('-stage'));
-      assert.equal(heading.length, 1, owner + ' ' + width + ' one row for the heading');
-      assert.ok(stringWidth(text(heading[0]!)) <= width, 'fits the width: ' + text(heading[0]!));
-      if (width < 70) assert.match(plain(heading[0]!), /…$/, 'clipped with an ellipsis');
-      else assert.equal(plain(heading[0]!), '§ Rebuilding the whole pedal linkage from the measured geometry');
-      const lines = rows.map(plain);
-      const at = lines.findIndex(line => /^§ Rebuilding/.test(line)), body = lines.findIndex(line => /^The linkage|^The$|^The /.test(line));
-      assert.ok(at >= 0 && body > at, owner + ' the heading sits above the reply text: ' + lines.join('|'));
+      const body = rows.filter(row => row.messageId === id);
+      const content = body.map(plain).join('').replace(/\s/g, '');
+      assert.match(content, /⏵RebuildingthewholepedallinkagefromthemeasuredgeometryThelinkage/);
+      assert.ok(body.every(row => !row.noSelect && stringWidth(text(row)) <= width));
     }
   }
-});
-
-test('a step heading (the model\'s ⏵ line) is bold body-colour text after a faint §, never italic, clipped to the row', async () => {
-  const {createBuilder} = await import('../src/tui/timeline/scene.js');
-  const builder = createBuilder(40, null);
-  builder.pushStageLine('m1:stage', 'Delivering pelican-ride.html, the ride animation is final', palette.accent);
-  const segments = builder.rows[0]!.segments!.filter(s => s.text.trim());
-  assert.equal(segments[0]!.text, '§ '); assert.equal(segments[0]!.color, faintColor());
-  const words = segments[1]!;
-  assert.equal(words.color, palette.fg); assert.equal(words.bold, true); assert.ok(!words.italic, 'not italic: italic marks foldable rows');
-  assert.ok(words.text.endsWith('…'), 'clipped: ' + words.text);
-  assert.ok(!builder.rows[0]!.text.includes('⏵'), 'no ⏵ or ▸: those read as controls');
 });

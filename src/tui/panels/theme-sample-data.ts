@@ -6,8 +6,7 @@ export const SAMPLE_SESSION = 'theme-sample';
 
 export const sample = {
   user: 'Fix the failing login test and tell me what changed.',
-  /** The first line is the Director's `⏵` status; the rest is the reply (Markdown). */
-  reply: '⏵ Checking the login test\nThe retry loop never resets `attempts`, so the **second login** fails. Patch is in `src/sample/login.ts`.',
+  reply: 'The retry loop never resets `attempts`, so the **second login** fails. Patch is in `src/sample/login.ts`.',
   glob: {pattern: 'src/sample/**/*.ts', result: 'src/sample/login.ts\nsrc/sample/session.ts\nsrc/sample/retry.ts'},
   grep: {
     args: {pattern: 'attempts', path: 'src/sample', output_mode: 'content'},
@@ -21,7 +20,7 @@ export const sample = {
   },
   fetch: {url: 'https://example.com/docs/retry', result: '[Fetched from: https://example.com/docs/retry | HTTP 200 | Title: Retry policy]\n# Retry policy\nBack off between attempts.'},
   companion: {
-    owner: 'techne', task: 'Fix retry loop', narration: 'Patching the retry loop',
+    owner: 'techne', task: 'Fix retry loop', heading: 'Patching the retry loop',
     tool: {name: 'Edit', args: {file_path: 'src/sample/retry.ts', old_string: 'a', new_string: 'b'}},
     /** Seconds the running tool has been on the clock. */
     seconds: 14,

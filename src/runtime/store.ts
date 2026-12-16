@@ -6,8 +6,6 @@ import type {SystemEvent} from './system-events.js';
 
 /** Coalescing window (ms) for streaming `appendMessage` chunks (~20 Hz). */
 export const STREAM_COALESCE_MS = 50;
-/** Prefix length where early `⏵` narration / empty-to-non-empty transitions can still change structural metadata. */
-const EARLY_STREAM_STRUCTURE_CHARS = 200;
 type Collection = 'messages' | 'activities' | 'interactions' | 'pending';
 
 // Only consecutive, append-only publications have a shortcut. Keep both arrays weak:
@@ -38,7 +36,7 @@ export class RuntimeStore {
   readonly interactions = new Interactions(() => this.publish('interactions'));
   /**
    * Moves on every structural change (new/updated messages, activities, interactions, pending inputs, or early streaming
-   * transitions that can affect status/narration), and stays unchanged during steady-state mid-reply text streaming.
+   * transitions that can affect status), and stays unchanged during steady-state mid-reply text streaming.
    */
   get structureRevision(): number {
     return this._structureRevision;
@@ -111,7 +109,7 @@ export class RuntimeStore {
     this.flush();
   }
 
-  message(sessionId: string, ownerId: string, role: Message['role'], text: string, origin: Pick<Message, 'activityId' | 'source' | 'kind' | 'time' | 'inputKind' | 'step' | 'notice' | 'networkNotice' | 'reportOf'> = {}): string {
+  message(sessionId: string, ownerId: string, role: Message['role'], text: string, origin: Pick<Message, 'activityId' | 'source' | 'kind' | 'reasoningSource' | 'time' | 'inputKind' | 'step' | 'notice' | 'networkNotice' | 'reportOf'> = {}): string {
     const id = randomUUID();
     this.messageIndex.set(id, this.messages.length);
     const message = immutable({id, sessionId, ownerId, role, text, time: Date.now(), ...origin});
@@ -154,7 +152,7 @@ export class RuntimeStore {
     const index = this.messageIndex.get(id);
     return index === undefined ? undefined : this.messages[index]?.step;
   }
-  updateMessage(id: string, patch: Partial<Pick<Message, 'text' | 'step' | 'role' | 'droppedByAttempt'>>): void {
+  updateMessage(id: string, patch: Partial<Pick<Message, 'text' | 'step' | 'role' | 'reasoningSource' | 'droppedByAttempt'>>): void {
     const index = this.messageIndex.get(id);
     if (index === undefined) throw new Error('Message not found: ' + id);
     // An explicit replacement wins over chunks already received for this ID.
@@ -261,10 +259,9 @@ export class RuntimeStore {
       indices?.push(index);
       const before = message.text;
       const nextText = before + delta;
-      // Structural metadata can change on empty->non-empty visibility (`Thinking` -> `Replying`) or while an opening `⏵` status line is still streaming.
+      // Structural metadata can change on empty->non-empty visibility (`Thinking` -> `Replying`).
       const crossedVisible = !before.trim() && Boolean(nextText.trim());
-      const streamingNarration = before.length < EARLY_STREAM_STRUCTURE_CHARS && !before.includes('\n') && /^\s*[`*_]*⏵/.test(nextText);
-      if (message.role !== 'assistant' || crossedVisible || streamingNarration) {
+      if (message.role !== 'assistant' || crossedVisible) {
         structural = true;
       }
       this.messages[index] = immutable({...message, text: nextText});

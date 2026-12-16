@@ -184,3 +184,49 @@ test('展开工具的中英文选区跨追加和缩放保留', () => {
   assert.equal(extractSelection(narrow, selectionRange(narrow, selected)), text);
   assert.equal(text, '可复制的工具结果 abcd');
 });
+
+test('摘要标题等待闭合；纯标题没有折叠命中，正文只展开一次', () => {
+  const f = fixture(), id = f.steps.thinking();
+  const rows = (width = 99) => buildStageRows(f.store.getSnapshot(), 's', 'logox', width, {[id]: true}, null);
+  const head = () => thinkingRow(rows(), id)!;
+  f.store.updateMessage(id, {reasoningSource: 'summary', text: '**校准踏频'});
+  assert.match(head().text, /Thinking/);
+  f.store.appendMessage(id, '**');
+  assert.match(head().text, /校准踏频/);
+  assert.ok(head().animation?.step);
+  assert.match(decorateRow(head(), Date.now()).segments!.map(s => s.text).join(''), /校准踏频/);
+  f.steps.finish(id, 'completed');
+  assert.doesNotMatch(head().text, /Thinking|Thought|\*|▾|▸/);
+  assert.ok(!head().action && !head().hits?.length && !head().hover);
+  f.store.message('s', 'logox', 'assistant', '⏵ 校准踏频\n验证结果', {activityId: 'a'});
+  f.store.updateMessage(id, {text: '**校准踏频**\n\n检查齿轮'});
+  const text = rows().map(row => row.text).join('\n');
+  assert.match(text, /校准踏频.*▾[\s\S]*∴ 检查齿轮[\s\S]*验证结果/);
+  assert.equal(text.split('校准踏频').length, 3, '同名正文不与摘要去重');
+  assert.match(text, /⏵ 校准踏频/);
+  assert.doesNotMatch(text, /\*\*|§/);
+  assert.match(thinkingRow(rows(26), id)!.text, /▾/);
+  const second = f.steps.thinking();
+  f.store.updateMessage(second, {reasoningSource: 'summary', text: '## 修正轮速'});
+  assert.match(head().text, /Thinking/);
+  f.store.appendMessage(second, '\n保持同步');
+  assert.match(head().text, /修正轮速/);
+  f.steps.finish(second, 'completed');
+  f.store.message('s', 'logox', 'assistant', '⏵ 校准踏频', {activityId: 'a'});
+  const all = rows().map(row => row.text).join('\n');
+  assert.match(all, /Thought 2 times[\s\S]*∴ 校准踏频[\s\S]*∴ 修正轮速[\s\S]*保持同步[\s\S]*⏵ 校准踏频/);
+  assert.doesNotMatch(all, /\*\*|##/);
+});
+
+test('普通正文、围栏、缩进代码与非摘要来源不能晋升标题', () => {
+  const f = fixture(), id = f.steps.thinking();
+  const label = () => thinkingRow(buildStageRows(f.store.getSnapshot(), 's', 'logox', 100, {}, null), id)!.text;
+  for (const reasoningSource of ['unknown', 'reasoning'] as const) {
+    f.store.updateMessage(id, {text: '**未经确认**', reasoningSource});
+    assert.match(label(), /Thinking/);
+  }
+  for (const text of ['普通正文', '**强调** 后续文字', '~~~md\n# 示例\n~~~', '    **代码**', '**标题**和**正文**']) {
+    f.store.updateMessage(id, {text, reasoningSource: 'summary'});
+    assert.match(label(), /Thinking/);
+  }
+});

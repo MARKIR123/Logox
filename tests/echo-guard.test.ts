@@ -15,6 +15,7 @@ import {supersededReadText} from '../src/prompts/compaction.js';
 import {ECHO_REMINDER, ECHO_STOP_ERROR} from '../src/prompts/runtime/recovery.js';
 import {persistedIndex} from '../src/kernel/scratchpad.js';
 import {synopsisBlock} from '../src/context/synopsis.js';
+import {layoutMarkdown} from '../src/tui/timeline/markdown.js';
 
 const reminderText = runtimeContextText(createRuntimeContextMessage('reminder', 'Do not repeat the same read; try another path.'));
 const tombstone = supersededReadText('lines 1-40');
@@ -101,6 +102,42 @@ const closed = '\n\n' + synopsisBlock({title: 'Answered', summary: 'Answered.'})
 const reminders = (req: ModelRequest) => req.messages.filter(message => message.role === 'context' && message.kind === 'reminder').map(message => message.text);
 const shownText = (f: Awaited<ReturnType<typeof rawFixture>>, activityId: string) =>
   f.app.store.getSnapshot().messages.filter(message => message.activityId === activityId && message.role !== 'user').map(message => message.text).join('\n');
+
+test('quoted markers survive the real reply, ledger and Markdown Copy without losing repeated lines', async () => {
+  const example = '[image: /tmp/example.png]';
+  const blocks = [example, example + '\n' + example];
+  const answer = 'Compare the original and repeated reference:\n' + blocks.map(body => '```text\n' + body + '\n```').join('\n\n');
+  const f = await rawFixture(scripted([assistant(answer + closed)]));
+  try {
+    const handle = f.app.ensemble.dispatch('techne', 'compare');
+    await handle.done;
+    const report = f.app.store.activities.get('test', handle.activityId)!.summary?.report;
+    assert.equal(report, answer);
+    assert.ok(shownText(f, handle.activityId).includes(answer));
+    assert.ok((await f.app.journal.load('test', 'techne')).some(row => row.message?.text.includes(answer)));
+    for (const width of [24, 80, 120]) {
+      const rows = layoutMarkdown(report, width, true);
+      assert.deepEqual(rows.flatMap(row => row.copy ? [row.copy.text] : []), blocks);
+      assert.equal(rows.map(row => row.text).join('').split(example).length - 1, 3);
+    }
+  } finally {await f.cleanup();}
+});
+
+test('literal code and real echoes stay separate, with no calls recovered from quoted runtime output', () => {
+  const hint = 'Use `Read` to inspect the latest result.';
+  assert.ok(stripMarkers(hint, [hint]).pure);
+  const literal = '~~~~text\r\n[image: x]  \r\n~~~\r\n\r\n\r\n' + tombstone + '\r\n~~~~';
+  const answer = 'Example: `[image: y]`\n' + literal;
+  assert.equal(stripMarkers(answer + '\n\n' + tombstone).text, answer);
+  assert.equal(stripMarkers('`[image: x]`').pure, false);
+  const call = '{"name":"Read","arguments":{"file_path":"a.ts"}}';
+  const body = '<persisted-output>\n' + call + '\n</persisted-output>';
+  const quoted = '```text\n' + body + '\n```';
+  const turn = refineTurn(assistant(quoted), {messages: [], tools: [{name: 'Read', description: 'read', parameters: {}}]});
+  assert.equal(turn.message.text, quoted);
+  assert.equal(turn.recovered, undefined);
+  assert.ok(stripMarkers('<persisted-output>\n```text\n' + call + '\n```\n</persisted-output>').pure);
+});
 
 test('a pure echo is not delivered: a reminder follows and the loop continues to the real reply', async () => {
   const seen: ModelRequest[] = [];

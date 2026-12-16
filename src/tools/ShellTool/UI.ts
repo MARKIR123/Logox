@@ -59,7 +59,8 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
   for (const row of rows) {
     if (/^Stderr:$/.test(row)) {stderr = true; continue;}
     const isErr = stderr || failureLine.test(row);
-    if (isErr && row.trim() && !locatorLine.test(row)) errorRows.push(row.trim());
+    // A stderr warning (e.g. Git's CRLF notice) does not explain a non-zero exit.
+    if (isErr && row.trim() && !locatorLine.test(row) && !/^\s*warning:/i.test(row)) errorRows.push(row.trim());
     lines.push({prose: row, color: isErr ? palette.error : palette.muted});
   }
   // The headline is the first error row that says something: a bare token is a console-wrapped path, and a Python traceback ends with its exception.

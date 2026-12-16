@@ -5,7 +5,6 @@ const IMAGE = '-image';
 const TURN_HEADER = '-who';
 const JOB = '-job-';
 const COPY = ':copy:';
-const STAGE_LINE = '-stage';
 const PEER_BODY = '-body';
 const MESSAGE_HEADER = ':header';
 
@@ -22,7 +21,6 @@ export const toolGroupFoldId = (id: string): string => id + '-group';
 export const toolRunFoldId = (id: string): string => id + '-run';
 export const turnHeaderId = (id: string): string => id + TURN_HEADER;
 export const speakerHeaderId = (id: string): string => id + '-speaker';
-export const stageLineId = (id: string): string => id + STAGE_LINE;
 export const peerBodyId = (id: string): string => id + PEER_BODY;
 export const messageHeaderId = (id: string): string => id + MESSAGE_HEADER;
 export const jobFoldId = (id: string, index: number): string => id + JOB + index;
@@ -69,6 +67,6 @@ export function activityLookupId(id: string): string {
 
 /** Deduplicate the known row variants when counting unseen messages. */
 export function unseenMessageId(id: string): string {
-  const suffix = [TURN_HEADER, STAGE_LINE, PEER_BODY, MORE, MESSAGE_HEADER].find(part => id.endsWith(part));
+  const suffix = [TURN_HEADER, PEER_BODY, MORE, MESSAGE_HEADER].find(part => id.endsWith(part));
   return suffix ? id.slice(0, -suffix.length) : id;
 }

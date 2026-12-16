@@ -1,0 +1,1 @@
+export const RELOAD_DESCRIPTION = 'Director only, in an interactive terminal. Request a Logox restart after this round only after a user-authorized Logox update has built and passed verification. This only schedules a restart; it is skipped if anything blocks it. Do not report that the restart has happened.';

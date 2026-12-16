@@ -2,8 +2,7 @@ import {performance} from 'node:perf_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import {ProviderError, isProviderInterruption, isProviderTimeout} from '../providers/http.js';
-import type {Delta, ModelRequest, ModelTurn, Provider} from '../runtime/messages.js';
-import {extractNarration} from '../runtime/narration.js';
+import {mergeReasoningSource, type Delta, type ModelRequest, type ModelTurn, type Provider, type ReasoningSource} from '../runtime/messages.js';
 import {perf} from '../runtime/perf.js';
 import {formatRetryNotice, retryDiagnostic, retryFailureReason, retryNoticeReason, type RetryInfo} from '../runtime/retry-notice.js';
 import {FINGERPRINT_VERSION, appendFingerprint} from '../providers/fingerprint.js';
@@ -94,34 +93,29 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         return {kind: 'rebuild'};
       }
     }
-    let streamedText = '';
-    let streamNarrationExtracted = false;
+    let reasoningSource: ReasoningSource | undefined;
     try {
       usedProvider = taskModel?.provider() ?? options.provider();
       options.keepAlive?.wake(run.context);
       requestedAt = Date.now();
       options.context?.cacheClock.refresh(run.context, requestedAt);
       options.context?.meter(run.context).recordRequest('task');
-      const answered = await respondWithReasoningCap(usedProvider, request, delta => {
+      const response = await respondWithReasoningCap(usedProvider, request, delta => {
         if (run.context.signal.aborted) return;
         if (delta.kind === 'tool') return draft(delta);
         emitted = true;
         const kind = delta.kind;
+        if (kind === 'reasoning' && delta.text) {
+          // Only publish provenance transitions; keep the existing throttle on chunks.
+          const next = mergeReasoningSource(reasoningSource, delta.reasoningSource ?? 'unknown');
+          if (next !== reasoningSource) {
+            reasoningSource = next;
+            options.store.updateMessage(thinkingId, {reasoningSource});
+          }
+        }
         if (state.closing && kind === 'text') return;
         if (kind === 'text' && steps.get(thinkingId).state === 'running') {
           steps.finish(thinkingId, 'completed'); steps.endGroup('completed'); steps.phase('text');
-        }
-        if (kind === 'text') {
-          streamedText += delta.text;
-          if (!streamNarrationExtracted && (streamedText.includes('\n') || streamedText.length >= 40)) {
-            const early = extractNarration(streamedText);
-            if (early) {
-              streamNarrationExtracted = true;
-              options.store.activities.update(run.context.sessionId, run.context.activityId, {
-                progress: {label: early.narration},
-              });
-            }
-          }
         }
         let id = kind === 'text' ? textId : thinkingId;
         if (!id) {
@@ -139,6 +133,11 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       }, run.context.signal, taskModel?.reasoningSoftCap());
       run.context.signal.throwIfAborted();
       endDraft('completed');
+      // A local cutoff may have only streamed chunks. Conversely a non-streaming provider may only set the final source.
+      const finalSource = response.message.reasoningSource;
+      const source = finalSource ? mergeReasoningSource(reasoningSource, finalSource) : reasoningSource;
+      if (source && source !== reasoningSource) options.store.updateMessage(thinkingId, {reasoningSource: source});
+      const answered = source && source !== finalSource ? {...response, message: {...response.message, reasoningSource: source}} : response;
       if (answered.softCutoff) {
         options.store.flush();
         state.providerAnswered();
@@ -209,7 +208,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         retryDiagnostic(error as ProviderError, retryInfo, emitted), {kind: 'retry', ...retryInfo}) ?? Promise.resolve(true));
       if (retry && retryInfo && attemptStep && failedOutput && wait) {
         // A failed attempt is kept for history reading only. Retries reuse the original request and never splice partial replies or run half-received tool arguments.
-        if (interruption && emitted) await run.context.record({role: 'assistant', text: failedOutput.text, ...(failedOutput.reasoning ? {reasoning: failedOutput.reasoning} : {}), contextExcluded: true}, attemptStep);
+        if (interruption && emitted) await run.context.record({role: 'assistant', text: failedOutput.text, ...(failedOutput.reasoning ? {reasoning: failedOutput.reasoning, reasoningSource} : {}), contextExcluded: true}, attemptStep);
         textId = undefined; emitted = false;
         run.context.report('Network retry', formatRetryNotice(retryInfo));
         const resume = steps.reconnecting(retryInfo);
@@ -230,9 +229,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         : (interruption || attempt > 0) ? steps.interrupted(thinkingId, finalRetry, finalRetry ? undefined : retryFailureReason(error))
         : steps.finish(thinkingId, 'failed');
       if (!run.context.signal.aborted && textId && text.trim() && (interruption || attempt > 0)) options.store.updateMessage(textId, {droppedByAttempt: thinkingId});
-      // The store keeps the raw `⏵` line while the reply streams; the ledger never does.
-      const partial = extractNarration(text);
-      await run.persist({role: 'assistant', text: partial ? partial.cleanText : text, ...(partial ? {stage: partial.narration} : {}), ...(reasoning ? {reasoning} : {}), ...(state.closing ? {memoryOnly: true as const} : {})}, step);
+      await run.persist({role: 'assistant', text, ...(reasoning ? {reasoning, reasoningSource} : {}), ...(state.closing ? {memoryOnly: true as const} : {})}, step);
       if (state.closing && !run.context.signal.aborted) {
         if (await run.drainInbox(true)) return {kind: 'rebuild'};
         run.context.signal.throwIfAborted();

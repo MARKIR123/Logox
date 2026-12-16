@@ -178,7 +178,7 @@ export function questionView(args: Record<string, unknown>, result: string, step
   try {const parsed: unknown = JSON.parse(result); if (parsed && typeof parsed === 'object') outcome = parsed as Record<string, unknown>;} catch {}
   const response = outcome.response && typeof outcome.response === 'object' ? outcome.response as Record<string, unknown> : {};
   const answers = response.answers && typeof response.answers === 'object' ? response.answers as Record<string, unknown> : {};
-  if (outcome.status === undefined && result.trim()) return failureView(result, {state: step?.state, disposition: step?.disposition});
+  if (outcome.status === undefined && result.trim()) return failureView(result, step ?? false);
   const answered = outcome.status === 'answered';
   const questions = askedQuestions(args);
   const lines = (width: number): readonly ToolLine[] => questions.flatMap((question, index): ToolLine[] => {

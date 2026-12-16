@@ -7,18 +7,23 @@ export const imageBlockSchema = z.strictObject({data: z.string(), mimeType: z.st
 export type ImageBlock = z.infer<typeof imageBlockSchema>;
 export const toolCallSchema = z.object({id: z.string(), name: z.string(), arguments: z.string(), kind: z.literal('tool-search').optional()});
 export type ToolCall = z.infer<typeof toolCallSchema>;
+/** Display provenance only. Absent or mixed sources cannot supply a trusted summary heading. */
+export const reasoningSourceSchema = z.enum(['summary', 'reasoning', 'unknown']);
+export type ReasoningSource = z.infer<typeof reasoningSourceSchema>;
+/** Once a response mixes sources, no later part can restore title eligibility. */
+export function mergeReasoningSource(previous: ReasoningSource | undefined, next: ReasoningSource): ReasoningSource {
+  return previous && previous !== next ? 'unknown' : next;
+}
 export const modelMessageSchema = z.discriminatedUnion('role', [
   runtimeContextMessageSchema,
   z.object({role: z.literal('user'), text: z.string(), images: z.array(imageBlockSchema).optional()}),
-  z.object({role: z.literal('assistant'), text: z.string(), reasoning: z.string().optional(),
+  z.object({role: z.literal('assistant'), text: z.string(), reasoning: z.string().optional(), reasoningSource: reasoningSourceSchema.optional(),
     contextExcluded: z.literal(true).optional(),
     reasoningCutoff: z.literal(true).optional(),
     toolsExcluded: z.literal(true).optional(),
     memoryOnly: z.literal(true).optional(),
     /** The text is a tool call the provider returned as plain text: it executed nothing and is never a delivery (kept in history so the model can reissue it). */
     textToolCall: z.literal(true).optional(),
-    /** The `⏵` status line this turn began with (observability only; the ledger text keeps no status line, except a reply that was only that line). */
-    stage: z.string().optional(),
     signature: z.string().optional(), toolCalls: z.array(toolCallSchema).optional()}),
   z.object({role: z.literal('tool'), text: z.string(), callId: z.string(), name: z.string(), isError: z.boolean(),
     discoveredTools: z.array(z.string()).readonly().optional(), images: z.array(imageBlockSchema).optional(),
@@ -101,7 +106,7 @@ export interface ModelTurn {
   usage?: {input: number; output: number; reasoning?: number | undefined; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number | undefined; estimated?: true | undefined};
 }
 /** `tool` reports a tool call whose arguments are still streaming: `chars` is the accumulated argument length so far, `target` its file path once that has arrived. */
-export type Delta = {kind: 'text' | 'reasoning'; text: string} | {kind: 'tool'; name: string; chars: number; target?: string};
+export type Delta = {kind: 'text' | 'reasoning'; text: string; reasoningSource?: ReasoningSource} | {kind: 'tool'; name: string; chars: number; target?: string};
 export interface Provider {
   readonly capabilities?: ProviderCapabilities;
   resolveCapabilities?(signal: AbortSignal): Promise<ProviderCapabilities>;
@@ -178,7 +183,11 @@ export function normalizeMessages(messages: readonly ModelMessage[]): ModelMessa
     closeBatch();
     // Records left by an interrupted thinking phase stay readable in the UI but must not be replayed as empty assistant messages.
     if (message.role === 'assistant' && !message.text && !message.toolCalls?.length && !(message.reasoningCutoff && message.reasoning)) continue;
-    output.push(message);
+    if (message.role === 'assistant' && message.reasoningSource) {
+      // UI provenance stays in the ledger, not the request or its digest.
+      const {reasoningSource: _, ...input} = message;
+      output.push(input);
+    } else output.push(message);
     if (message.role === 'assistant') for (const call of message.toolCalls ?? []) {excludedCalls.delete(call.id); pending.set(call.id, call);}
   }
   closeBatch();

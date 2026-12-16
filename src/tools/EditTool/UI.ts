@@ -139,7 +139,7 @@ export function renderEditRun(context: Omit<ToolRenderContext, 'call'>, run: rea
       stats.added += partStats.added; stats.removed += partStats.removed;
     }
     const failedStep = failedAt >= 0 ? run[failedAt]!.step : undefined;
-    const failure = failedAt >= 0 ? failureView(resultText(run[failedAt]!), {state: failedStep?.state, disposition: failedStep?.disposition}) : undefined;
+    const failure = failedAt >= 0 ? failureView(resultText(run[failedAt]!), failedStep ?? false) : undefined;
     const diff = diffSummary(stats);
     // Counts only describe the edits that applied: beside a failure they say so, so they never read as the failure's.
     const failedCount = run.filter(item => item.step?.state === 'failed' || item.step?.state === 'cancelled' || Boolean(item.step?.disposition)).length;

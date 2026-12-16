@@ -8,7 +8,7 @@ import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import {contentSpan, patchRow, tintHits, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
 import {pushExpander, TOOL_BODY_LINES, wrapText} from './tool-card.js';
-import {pushCornerRow} from './corner-core.js';
+import {lead as cornerLead, pushCornerRow} from './corner-core.js';
 import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents, type PeerEnvelope} from '../../runtime/envelope.js';
 import {inputKind} from '../../runtime/provenance.js';
 import type {Message} from '../../runtime/contracts.js';
@@ -120,15 +120,18 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   };
   if (block.report) pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text: 'Report', ...hoverStyle(lit, color, {color: palette.fg}), bold: true});
   block.tags.filter(tag => !(block.report && tag === 'report')).forEach(push);
+  const status = block.report?.status.text;
   if (title) {
-    // A folding speaker block clips its title to the room the row has left; the others keep a fixed reserve for the stats a peer header carries.
+    // Reserve the actual docked status before fitting the report title.
     const taken = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0) + (pieces.length ? SEPARATOR.length : 0);
-    push(clipLine(title.replace(/\s+/g, ' '), block.fold ? Math.max(1, frame.innerWidth - taken - FOLD_MARK_COLS) : Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS)));
+    const room = block.fold || block.report ? frame.innerWidth - taken - FOLD_MARK_COLS - (status ? stringWidth(status) + 1 : 0)
+      : Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS);
+    const fitted = clipLine(title.replace(/\s+/g, ' '), room);
+    if (fitted) push(fitted);
   }
   if (folding) pieces.push(foldMark(block.expanded, lit, color));
   const headCols = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
   // A receipt docks the activity's end state at the right edge, like a card's status.
-  const status = block.report?.status.text;
   if (status && headCols + 1 + stringWidth(status) <= headerFrame.innerWidth) pieces.push({text: ' '.repeat(headerFrame.innerWidth - headCols - stringWidth(status))}, {text: status, color: block.report!.status.color});
   const headerAt = builder.rows.length;
   builder.pushFramedLine(block.id, color, pieces, headerFrame);
@@ -152,19 +155,22 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   let gotoSpan: {startCol: number; endCol: number} | undefined;
   if (receipt) {
     const sep: SceneSegment = {text: SEPARATOR, color: palette.muted, separator: true};
-    const parts = block.expanded ? [receipt.facts] : [receipt.conclusion, receipt.facts];
+    // Never leave a jump hit on clipped facts when its label would be off the edge.
+    const room = frame.innerWidth - stringWidth(cornerLead());
+    const link = block.expanded && goto && room >= stringWidth('Go to card') ? 'Go to card' : '';
+    const parts = block.expanded ? [link ? clipLine(receipt.facts, room - stringWidth(link + SEPARATOR)) : receipt.facts] : [receipt.conclusion, receipt.facts];
     const pieces = parts.filter(Boolean).flatMap((part, index): SceneSegment[] => [...index ? [sep] : [], {text: part, color: index === 0 && !block.expanded ? palette.fg : palette.muted}]);
-    if (block.expanded && goto) pieces.push(...pieces.length ? [sep] : [], {text: 'Go to card', ...hoverStyle(builder.hoveredFoldId === goto, color, {color: palette.muted})});
+    if (link) pieces.push(...pieces.length ? [sep] : [], {text: link, ...hoverStyle(builder.hoveredFoldId === goto, color, {color: palette.muted})});
     if (pieces.length) {
       leadAt = builder.rows.length;
       const drawn = pushCornerRow(builder, block.id + '-receipt', pieces, {...frame, surfaceColor: color}); // the sender's rail, like its body and lead-in rows
       const row = builder.rows[leadAt]!;
-      if (block.expanded && goto) gotoSpan = {startCol: row.gutterCols + drawn - stringWidth('Go to card'), endCol: row.gutterCols + drawn};
+      if (link) gotoSpan = {startCol: row.gutterCols + drawn - stringWidth(link), endCol: row.gutterCols + drawn};
     }
   }
   const leadRow = (index: number) => (lead || (receipt && !block.expanded)) && index === leadAt;
   // The band is the block's own columns: inside a card it starts after the card's frame segments and stops before its right edge; at top level it takes the rail cell too.
-  // The header answers from the sender to the end of its fold mark (`contentSpan`); open, the body's text is read, not clicked, and its blank tint closes it (`tintHits`).
+  // The header highlights up to the fold mark. The open band closes on a click anywhere not claimed by a child.
   const action: SceneAction = {kind: 'toggle_fold', foldId};
   const span = contentSpan(builder.rows[headerAt]!, headCols);
   const band = {color: expandedTint(color, (block.frame?.depth ?? 0) + 1), from: outer.leftCols, to: outer.leftCols + outer.innerWidth, rail: !block.frame, open: block.expanded};
@@ -172,10 +178,10 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
     const row = builder.rows[index]!;
     // The lead-in row is part of the folded header: it lights and opens with it. An open receipt's `Go to card` is its own control.
     const jump = gotoSpan && index === leadAt ? [{...gotoSpan, action: {kind: 'jump_message', value: receipt!.card!} as SceneAction}] : [];
-    if (jump.length) {builder.rows[index] = patchRow(row, {hover: {foldId: goto!, ...gotoSpan!}, hits: [...jump, ...tintHits(contentSpan(row), band.from, band.to, action)], band}); continue;}
-    builder.rows[index] = patchRow(row, index === headerAt ? {action, hover: {foldId, ...span}, hits: [{...span, action}, ...block.expanded ? tintHits(span, band.from, band.to, action) : []], band, ...(block.expanded ? {foldHead: foldId} : {})}
+    if (jump.length) {builder.rows[index] = patchRow(row, {hover: {foldId: goto!, ...gotoSpan!}, hits: [...jump, ...tintHits(band.from, band.to, action)], band}); continue;}
+    builder.rows[index] = patchRow(row, index === headerAt ? {action, hover: {foldId, ...span}, hits: [{...span, action}, ...block.expanded ? tintHits(band.from, band.to, action) : []], band, ...(block.expanded ? {foldHead: foldId} : {})}
       : leadRow(index) ? {hover: {foldId, ...contentSpan(row)}, hits: [{...contentSpan(row), action}], band}
-      : {hits: [...row.hits ?? [], ...block.expanded ? tintHits(contentSpan(row), band.from, band.to, action) : []], band});
+      : {hits: [...row.hits ?? [], ...block.expanded ? tintHits(band.from, band.to, action) : []], band});
   }
 }
 

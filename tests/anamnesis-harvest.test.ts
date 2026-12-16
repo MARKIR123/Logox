@@ -945,7 +945,7 @@ test('config files that still carry the retired idle clocks load; only the two s
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // Cliff compaction through the application (step 4c): the notice, Keep, apply after expiry, Restore.
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-// Short on purpose: the routine fold already turned the older rounds into index lines, and an overview must beat those to be staged at all.
+// These short rounds stay in full while the cache is warm. The overview must still shrink the request to be staged.
 const FOLD_TEXT = 'Goal: tabs. Open: none.';
 const ROUNDS = ['Please always use tabs.', 'second thing', 'third thing', 'fourth thing', 'fifth thing', 'sixth thing', 'seventh thing', 'eighth thing', 'ninth thing', 'tenth thing'];
 async function foldApp(options: {context?: Record<string, unknown>} = {}) {
@@ -1012,7 +1012,8 @@ test('cliff compaction: after the cache expired the next request applies the ove
     await speak(app, 'and again');
     const again = real(f.seen).at(-1)!;
     assert.ok(!again.messages.some(message => message.text.includes('Historical working overview')), 'the full messages are back');
-    assert.ok(again.messages.some(message => message.text.startsWith('T1|')), 'the index lines of the earlier rounds are back, as before the fold');
+    assert.deepEqual(again.messages.filter(message => message.role === 'user').map(message => message.text),
+      [...ROUNDS, 'after a long absence', 'and again'], 'all original user turns are back in order');
   } finally {mock.timers.reset(); await f.close();}
 });
 

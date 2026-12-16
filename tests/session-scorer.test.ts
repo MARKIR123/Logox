@@ -9,7 +9,6 @@ import {projectDataDir, projectKey} from '../src/config/project-data.js';
 interface Score {
   session: {label: string; others: {id: string}[]; wallMs: number | null};
   roots: {finalReports: number; wakes: number; lateWakes: number; lateWakeReports: number; wallMs: number | null; usage: {input: number} | null}[];
-  stages: Record<string, {turns: number; withStage: number; share: number | null; distinct: number | null}>;
   efficiency: Record<string, {turns: number; contextMean: number | null; contextMax: number; reasoning: number; replayed: number; replayShare: number | null;
     modelWaitMs: number; toolMs: number; browserCalls: number; streaks: number; longestStreak: number; cycles: number; cycleTurnsMedian: number | null}>;
   toolCalls: Record<string, {turns: number; toolTurns: number; calls: number; mean: number | null; meanToolTurn: number | null; single: number; multi: number; multiShare: number | null; max: number; histogram: Record<string, number>}>;
@@ -39,8 +38,8 @@ const ROOT = 'root';
 const call = (name: string, args: Record<string, unknown>) => ({id: name + Math.random(), name, arguments: JSON.stringify(args)});
 let clock = 1_000_000;
 const tick = () => clock += 1000;
-const assistant = (ownerId: string, activityId: string, text: string, toolCalls: unknown[] = [], stage?: string) => ({
-  ownerId, role: 'assistant', text, time: tick(), activityId, message: {role: 'assistant', text, toolCalls, ...(stage ? {stage} : {})}});
+const assistant = (ownerId: string, activityId: string, text: string, toolCalls: unknown[] = []) => ({
+  ownerId, role: 'assistant', text, time: tick(), activityId, message: {role: 'assistant', text, toolCalls}});
 const tool = (ownerId: string, activityId: string, name: string, text: string, isError = false) => ({
   ownerId, role: 'tool', text, time: tick(), activityId, message: {role: 'tool', text, name, isError}});
 const human = (text: string) => ({ownerId: 'logox', role: 'user', text, time: tick(), activityId: ROOT, inputKind: 'human', message: {role: 'user', text}});
@@ -57,7 +56,7 @@ async function writeSession(dir: string, withUsage = false): Promise<void> {
     ? {...row, usage: {input: 100, output: 10, cacheRead: 40, cacheWrite: 0, provider: 'p', model: 'm', cost: 0.5, currency: 'USD'}} : row) : rows;
   const director = [
     human('Build a page'),
-    assistant('logox', ROOT, 'On it.', [call('Actor', {tasks: []})], 'Plan the page'),
+    assistant('logox', ROOT, 'On it.', [call('Actor', {tasks: []})]),
     assistant('logox', ROOT, '', [call('Shell', {command: 'python -m http.server 8765', run_in_background: true}),
       call('SendMessage', {to: 'techne', type: 'inform', message: 'hi'}),
       call('mcp', {server: 'playwright', action: 'call', tool: 'browser_navigate', arguments: {url: 'file:///x/index.html'}}),
@@ -65,7 +64,7 @@ async function writeSession(dir: string, withUsage = false): Promise<void> {
     assistant('logox', ROOT, 'Waiting for the team.'),
   ];
   const techne = [
-    assistant('techne', 'tech', '', [call('Shell', {command: 'python -m http.server 8765'})], 'Build the page'),
+    assistant('techne', 'tech', '', [call('Shell', {command: 'python -m http.server 8765'})]),
     tool('techne', 'tech', 'Shell', 'OSError: [Errno 10048] address already in use', true),
     assistant('techne', 'tech', '', [call('Write', {file_path: 'a.html'})]),
     tool('techne', 'tech', 'Write', 'Not written: this file already exists and is large (over 20 KB or 400 lines). Change it with Edit instead. Your attempted content was saved to: ' +
@@ -74,7 +73,7 @@ async function writeSession(dir: string, withUsage = false): Promise<void> {
     assistant('techne', 'tech', 'Finished the page.'),
     {...assistant('techne', 'tech', SYNOPSIS), message: {role: 'assistant', text: SYNOPSIS, memoryOnly: true}},
   ];
-  const kalon = [assistant('kalon', 'kal', 'Drawing.\n\n' + SYNOPSIS, [], 'Draw the scene')];
+  const kalon = [assistant('kalon', 'kal', 'Drawing.\n\n' + SYNOPSIS, [])];
   const wake1 = [assistant('logox', 'wake1', REPORT), assistant('logox', 'wake1', '', [call('Read', {file_path: 'summary.md'})])];
   const wake2 = [assistant('logox', 'wake2', REPORT)];
   await writeFile(join(dir, 'director.jsonl'), jsonl(priced([...director, ...wake1, ...wake2])));
@@ -85,7 +84,7 @@ async function writeSession(dir: string, withUsage = false): Promise<void> {
   const task = (activityId: string, ownerId: string, extra: Record<string, unknown>) => ({activityId, ownerId, prompt: 'p', source: 'x', status: 'completed', time: 1, rootActivityId: ROOT, ...extra});
   await writeFile(join(dir, 'tasks.json'), JSON.stringify([
     {...task(ROOT, 'logox', {inputKind: 'human', prompt: 'Build a page'})},
-    task('tech', 'techne', {parentActivityId: ROOT, inputKind: 'director', progress: {label: 'Build'}}),
+    task('tech', 'techne', {parentActivityId: ROOT, inputKind: 'director'}),
     task('kal', 'kalon', {parentActivityId: ROOT, inputKind: 'director', status: 'failed', error: 'Model returned only thinking or an empty reply and delivered nothing for the current step'}),
     task('wake1', 'logox', {parentActivityId: 'tech', inputKind: 'actor', coordinationWake: true}),
     task('wake2', 'logox', {parentActivityId: 'kal', inputKind: 'actor', coordinationWake: true}),
@@ -106,13 +105,10 @@ test('scoreSession computes the workflow metrics of a synthetic session', async 
     assert.deepEqual(score.roots.map(({finalReports, wakes, lateWakes, lateWakeReports}) => ({finalReports, wakes, lateWakes, lateWakeReports})),
       [{finalReports: 2, wakes: 2, lateWakes: 1, lateWakeReports: 1}]);
     assert.ok((score.roots[0]?.wallMs ?? 0) > 0);
-    assert.deepEqual(score.stages['logox'], {turns: 6, withStage: 1, share: 1 / 6, distinct: 1});
     assert.deepEqual(score.toolCalls['logox'], {turns: 6, toolTurns: 3, calls: 6, mean: 1, meanToolTurn: 2, single: 2, multi: 1, multiShare: 1 / 3, max: 4, histogram: {'0': 3, '1': 2, '4': 1}});
     assert.deepEqual(score.toolCalls['techne'], {turns: 5, toolTurns: 3, calls: 3, mean: 3 / 5, meanToolTurn: 1, single: 3, multi: 0, multiShare: 0, max: 1, histogram: {'0': 2, '1': 3}});
     assert.deepEqual(score.toolCalls['kalon'], {turns: 1, toolTurns: 0, calls: 0, mean: 0, meanToolTurn: null, single: 0, multi: 0, multiShare: null, max: 0, histogram: {'0': 1}});
     assert.deepEqual(score.toolCalls['total'], {turns: 12, toolTurns: 6, calls: 9, mean: 9 / 12, meanToolTurn: 1.5, single: 5, multi: 1, multiShare: 1 / 6, max: 4, histogram: {'0': 6, '1': 5, '4': 1}});
-    assert.equal(score.stages['techne']?.withStage, 1);
-    assert.equal(score.stages['techne']?.distinct, 1);
     assert.deepEqual(score.roundClosing['techne'], {rounds: 1, inline: 0, followUp: 1, missing: 0});
     assert.deepEqual(score.roundClosing['kalon'], {rounds: 1, inline: 1, followUp: 0, missing: 0});
     assert.deepEqual(score.roundClosing['logox'], {rounds: 3, inline: 0, followUp: 0, missing: 3});

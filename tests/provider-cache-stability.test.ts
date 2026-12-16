@@ -41,9 +41,9 @@ const glob = (id: string): NonNullable<Step['call']> => ({id, name: 'glob', args
 
 test('consecutive OpenAI Chat requests keep every earlier byte and only append new turns', async () => {
   const bodies = await capture({}, [
-    {reasoning: 'plan one', text: '⏵ Reading the brief\nLooking around.', call: glob('g1')},
+    {reasoning: 'plan one', text: 'Looking around.', call: glob('g1')},
     {reasoning: 'plan two', text: 'Still looking.', call: glob('g2')},
-    {reasoning: 'plan three', text: '⏵ Building the page', call: glob('g3')},
+    {reasoning: 'plan three', text: 'Building the page.', call: glob('g3')},
     {text: 'done'},
   ]);
   assert.ok(bodies.length >= 4, 'at least four model requests were serialized');
@@ -57,7 +57,7 @@ test('consecutive OpenAI Chat requests keep every earlier byte and only append n
   }
 });
 test('prompt_cache_key is stable per session and actor, and only sent where the provider accepts it', async () => {
-  const official = await capture({baseUrl: 'https://api.openai.com/v1'}, [{text: '⏵ Start\nLooking.', call: glob('g1')}, {call: glob('g2')}, {text: 'done'}]);
+  const official = await capture({baseUrl: 'https://api.openai.com/v1'}, [{text: 'Looking.', call: glob('g1')}, {call: glob('g2')}, {text: 'done'}]);
   const keys = official.map(body => body.prompt_cache_key);
   assert.ok(keys.length >= 3);
   assert.match(String(keys[0]), /^logox-[0-9a-f]{32}$/);

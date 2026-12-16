@@ -161,8 +161,8 @@ async function main(): Promise<void> {
   const terminal = interactive ? withBuildReload(application!, extensions?.version ?? readBuild, () => {
     next = {sessionId: application!.sessionId, ...(extensions ? {extensions: extensions.snapshot()} : {})};
     instance.unmount();
-  }) : application;
-  if (prior) application!.activeSession().systemNotice('New build loaded. Prompt cache may be cold.', 'command_result');
+  }, readBuild) : application;
+  if (prior) application!.activeSession().systemNotice('New build loaded. Session restored. Prompt cache may be cold.', 'command_result');
   const {createElement} = React; // the CommonJS default export: a bundled dynamic import exposes no named exports
   const instance = renderTerminal(demo ? createElement(App, {store: demo.store, sessionId: values.session ?? 'demo', demoScene: true, scenario: demo.scenario,
     onSubmit: demo.submit, onDraft: demo.noteDraft, onCancel: demo.cancel, onClose: demo.close, registerInterrupt}) : createElement(ApplicationStage, {application: terminal!, registerInterrupt}), {

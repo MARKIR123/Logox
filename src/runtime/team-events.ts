@@ -15,7 +15,8 @@
 import {isQueuedOrPaused} from './activity-status.js';
 import type {Message, RuntimeSnapshot} from './contracts.js';
 import {isDirector, DIRECTOR_ID} from './director-id.js';
-import {projectDelegations, withoutStatusLine, type Delegation} from './delegations.js';
+import {projectDelegations, type Delegation} from './delegations.js';
+import {oneLine} from './narration.js';
 import {isEchoedEnvelope, isReportEnvelope, parseTeamEnvelope} from './envelope.js';
 import {inputKind} from './provenance.js';
 import {USER_STEER_NOTICE} from '../prompts/runtime/interruption.js';
@@ -36,7 +37,7 @@ export interface TeamEvent {
   readonly status?: TeamStatus;
   /** A label the sender gave (a message summary, a job title). */
   readonly title?: string;
-  /** One line, no `⏵` status line, no message envelope. */
+  /** One line, no message envelope. */
   readonly text: string;
   /** What the detail page opens: a delegation id (`<activityId>` or `<activityId>/<jobId>`), or the id of the message record (then `detail` holds its text). */
   readonly ref: string;
@@ -66,13 +67,8 @@ export interface TeamDelivery {
   readonly id: string; readonly kind: string; readonly status: string; readonly ownerId: string; readonly source: string; readonly text: string; readonly time: number; readonly notice?: unknown;
 }
 
-const LINE_LIMIT = 240;
 const MERGE_MS = 3000, ASSIGN_MERGE_MS = 5000;
 const KIND_RANK: Record<TeamKind, number> = {user: 0, assign: 1, workers: 2, message: 3, waiting: 4, result: 5, report: 6};
-const oneLine = (text: string, limit = LINE_LIMIT): string => {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > limit ? flat.slice(0, limit - 1).trimEnd() + '…' : flat;
-};
 
 interface Candidate {readonly event: Omit<TeamEvent, 'at'>; readonly at: number | undefined; readonly seq: number; readonly order: number}
 
@@ -201,7 +197,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
       const status = jobStatus(item.status);
       if (item.result && status) {
         const where = jobAt.get(item.id);
-        add({id: 'result:' + item.id, from: 'automa', to: [item.ownerId], kind: 'result', status, title: oneLine(item.title, 80), text: oneLine(withoutStatusLine(item.result.summary)),
+        add({id: 'result:' + item.id, from: 'automa', to: [item.ownerId], kind: 'result', status, title: oneLine(item.title, 80), text: oneLine(item.result.summary),
           ref: item.id, ...(item.jobId ? {worker: item.jobId} : {}), ...(item.workerName ? {workerName: item.workerName} : {}), dispatcher: item.ownerId},
         where?.at === undefined ? undefined : where.at + (item.durationMs ?? 0), where?.seq ?? Number.POSITIVE_INFINITY);
       }

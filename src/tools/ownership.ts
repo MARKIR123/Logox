@@ -69,6 +69,12 @@ export function patternsOverlap(left: string, right: string, cwd: string): boole
     return ownsPath([pattern], path, cwd) || patternBase(pattern, cwd).startsWith(path + '/');
   }
   if (!nested(patternBase(a, cwd), patternBase(b, cwd))) return false;
+  // Compare literal prefixes only at a common anchor. Bare globs also match basenames,
+  // and a bare ** can match across directories when tested against the full path.
+  if ((a.includes('/') && b.includes('/')) || (!a.includes('/') && !b.includes('/') && !a.includes('**') && !b.includes('**'))) {
+    const length = Math.min(a.search(/[*?]/), b.search(/[*?]/));
+    if (a.slice(0, length) !== b.slice(0, length)) return false;
+  }
   const suffix = (pattern: string) => pattern.slice(pattern.lastIndexOf('*') + 1);
   const [x, y] = [suffix(a), suffix(b)];
   return !x || !y || /[/?]/.test(x + y) || x.endsWith(y) || y.endsWith(x);

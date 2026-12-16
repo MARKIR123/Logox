@@ -28,11 +28,13 @@ export interface ListModel {
   /** Shown instead of the items when there are none. */
   readonly empty: readonly string[];
   readonly headAction?: ListHeadAction | undefined;
+  /** On Plan, head row 1 is a fixed act selector; the list contains tasks only. */
+  readonly pager?: {index: number; count: number; label: string};
 }
 export const ITEM_ROWS = 2;
 /** Cells the marker column takes in front of an item line: models are built this much narrower than the page. */
 export const MARKER = 2;
-export interface ListView {readonly scroll: number; readonly selected?: number | undefined; readonly hovered?: number | undefined; readonly hoveredHead?: boolean | undefined}
+export interface ListView {readonly scroll: number; readonly selected?: number | undefined; readonly hovered?: number | undefined; readonly hoveredHead?: boolean | undefined; readonly hoveredAct?: number | undefined}
 export const emptyListView: ListView = {scroll: 0};
 
 const seg = (text: string, color: string, extra: Partial<SideSegment> = {}): SideSegment => ({text, color, ...extra});
@@ -67,10 +69,8 @@ export const PLAN_EMPTY_TEXT = 'No plan yet';
 export interface PlanPageInput {
   /** The acts projected by `programme(acts)` (`src/runtime/team-acts.ts`): the same source the Programme page uses. */
   readonly acts: readonly ProgrammeAct[];
-  /** The act currently shown on the Team stage (marked with `▸`), or `-1` when none. */
+  /** Show the stage's act, falling back to the newest act. */
   readonly stageAct: number;
-  /** The active plan's title when the session has a plan. */
-  readonly title?: string | undefined;
   /** Resolves an owner id to a display name. */
   readonly name: (ownerId: string) => string;
 }
@@ -82,38 +82,36 @@ function actStatusColor(status: ActStatus): string {
     default: return palette.muted;
   }
 }
-/**
- * The Plan tab as a `ListModel`: head title with overall progress and a right-aligned `⛶` control that opens the full-screen Programme page, then acts in order
- * (the act on stage marked with `▸`) and their tasks with status glyph, title, owner, running/duration, `after <title>`, `⑂` and `◦N`. Ids are never shown.
- */
+/** A single page of the Programme. Only the title opens the full-session overview. */
 export function planModel(input: PlanPageInput, content: number): ListModel {
-  const {acts, stageAct, title, name} = input;
-  const done = acts.reduce((sum, act) => sum + act.progress.done, 0);
-  const total = acts.reduce((sum, act) => sum + act.progress.total, 0);
-  const failed = acts.reduce((sum, act) => sum + act.progress.failed, 0);
-  const headLeft: SideSegment[] = acts.length
-    ? [seg(title ?? `${acts.length} ${acts.length === 1 ? 'act' : 'acts'}`, palette.strong, {bold: true}), seg(` · ${done}/${total}`, palette.muted),
-      ...(failed ? [seg(` · ${failed} failed`, palette.error)] : [])]
-    : [seg(PLAN_EMPTY_TEXT, palette.muted)];
-  const summary = split(content, headLeft, [seg(COMPOSER_EXPAND_LABEL, palette.muted)], 1);
+  const {acts, stageAct, name} = input;
+  const act = acts[stageAct] ?? acts.at(-1);
+  const summary = split(content, [act ? seg(act.title, palette.strong, {bold: true}) : seg(PLAN_EMPTY_TEXT, palette.muted)],
+    [seg(COMPOSER_EXPAND_LABEL, palette.muted)], 1);
+  const head: Line[] = [summary];
   const items: ListItem[] = [];
-  for (const act of acts) {
-    const onStage = act.index === stageAct;
-    const label = `Act ${act.index + 1} of ${acts.length}`;
-    const actLeft: SideSegment[] = [
-      seg(onStage ? '▸ ' : '  ', onStage ? palette.accent : palette.fg, onStage ? {bold: true} : {}),
-      seg(label, actStatusColor(act.status)),
-      seg(' · ', palette.muted),
-      seg(act.title, palette.strong, {bold: true}),
+  let pager: ListModel['pager'];
+  if (act) {
+    const {index, progress, status} = act, count = acts.length;
+    const counter = progress.done + '/' + progress.total;
+    const full = 'Act ' + (index + 1) + ' of ' + count;
+    const label = count === 1 ? 'Act 1' : full.length + 6 + counter.length <= content ? full : (index + 1) + '/' + count;
+    pager = {index, count, label};
+    const nav = count === 1 ? [seg(label, palette.accent)] : [
+      seg('‹ ', index > 0 ? palette.fg : faintColor()), seg(label, palette.accent),
+      seg(' ›', index < count - 1 ? palette.fg : faintColor()),
     ];
-    const actRight: SideSegment[] = [seg(`${act.progress.done}/${act.progress.total}`, palette.fg)];
-    const actDetail = [act.status, ...(act.progress.failed ? [`${act.progress.failed} failed`] : []), ...(onStage ? ['on stage'] : [])].join(' · ');
-    items.push({
-      id: PLAN_ACT_PREFIX + act.index,
-      lines: [split(content, actLeft, actRight, 1), [seg('  ' + fit(actDetail, Math.max(1, content - 2)), faintColor())]],
-    });
+    const room = content - label.length - (count > 1 ? 4 : 0) - counter.length;
+    const state = progress.failed ? progress.failed + ' failed' : status;
+    const detail = room >= state.length + 3 ? [seg('  ' + state, actStatusColor(status))] : [];
+    const bar = room - (detail.length ? state.length + 2 : 0) >= 11 ? 8 : 0;
+    const filled = progress.total ? Math.round(bar * progress.done / progress.total) : 0;
+    head.push([seg('  ', palette.fg), ...split(content, [...nav, ...detail], [
+      ...(bar ? [seg('━'.repeat(filled), palette.success), seg('─'.repeat(bar - filled) + ' ', palette.line)] : []),
+      seg(counter, progress.failed ? palette.error : palette.fg),
+    ], 1)]);
     for (const task of act.tasks) {
-      const indent = '  '.repeat(Math.min(3, task.depth + 1));
+      const indent = '  '.repeat(Math.min(3, task.depth));
       const glyph = PLAN_GLYPHS[task.status];
       const timing = task.status === 'running' ? 'running' : task.took !== undefined ? formatDuration(task.took) : task.status;
       const timingColor = task.status === 'running' ? palette.accent : task.status === 'failed' ? palette.error : task.status === 'waiting' ? palette.warning
@@ -135,15 +133,15 @@ export function planModel(input: PlanPageInput, content: number): ListModel {
         id: PLAN_TASK_PREFIX + task.id,
         lines: [
           split(content, taskLeft, [seg(timing, timingColor)], 1),
-          [seg(detailIndent + fit(parts.join(' · '), Math.max(1, content - detailIndent.length)), faintColor())],
+          [seg(detailIndent + fit(parts.join(' · '), Math.max(1, content - detailIndent.length)), palette.muted)],
         ],
       });
     }
   }
   return {
-    head: [summary, rule(content + MARKER)],
-    items,
-    empty: ['Acts and tasks appear here once work starts', `Click ${COMPOSER_EXPAND_LABEL} or press Enter on the title for the Programme`],
+    head: [...head, rule(content + MARKER)],
+    ...(pager ? {pager} : {}), items,
+    empty: act ? ['No tasks in this act'] : ['Acts and tasks appear here once work starts', 'Click ' + COMPOSER_EXPAND_LABEL + ' or press Enter on the title for the Programme'],
     headAction: {id: PLAN_PROGRAMME_ID, icon: COMPOSER_EXPAND_LABEL},
   };
 }
@@ -255,6 +253,10 @@ export function paintList(model: ListModel, view: ListView, content: number, hei
         ? raw.map(item => item.color === palette.error ? {...item, bold: true} : {...item, color: windowColor, bold: true})
         : raw;
       lines.push([mark, ...styled]);
+    } else if (i === 1 && model.pager && view.hoveredAct !== undefined) {
+      const {index, count} = model.pager;
+      const hot = count === 1 ? 1 : 2 + view.hoveredAct - index;
+      lines.push(raw.map((cell, n) => n === hot ? {...cell, color: windowColor, bold: true} : cell));
     } else {
       lines.push([...raw]);
     }
@@ -288,12 +290,17 @@ export function paintList(model: ListModel, view: ListView, content: number, hei
   while (lines.length < height) lines.push([]);
   return lines.slice(0, height);
 }
-export interface ListKey {readonly up?: boolean; readonly down?: boolean; readonly enter?: boolean; readonly escape?: boolean; readonly pageUp?: boolean; readonly pageDown?: boolean; readonly home?: boolean; readonly end?: boolean}
-export type ListEffect = {readonly kind: 'open'; readonly id: string} | {readonly kind: 'blur'} | {readonly kind: 'focus'};
+export interface ListKey {readonly left?: boolean; readonly right?: boolean; readonly up?: boolean; readonly down?: boolean; readonly enter?: boolean; readonly escape?: boolean; readonly pageUp?: boolean; readonly pageDown?: boolean; readonly home?: boolean; readonly end?: boolean}
+export type ListEffect = {readonly kind: 'page'; readonly index: number} | {readonly kind: 'open'; readonly id: string} | {readonly kind: 'blur'} | {readonly kind: 'focus'};
 export interface ListStep {readonly view: ListView; readonly effects: readonly ListEffect[]; readonly consumed: boolean}
 export function stepListKey(model: ListModel, view: ListView, height: number, key: ListKey): ListStep {
   const done = (next: ListView, ...effects: ListEffect[]): ListStep => ({view: next, effects, consumed: true});
   if (key.escape) return done(view, {kind: 'blur'});
+  if (model.pager && (key.left || key.right)) {
+    const {index, count} = model.pager;
+    const to = index + (key.left ? -1 : 1);
+    return to < 0 || to >= count ? done(view) : done(emptyListView, {kind: 'page', index: to});
+  }
   const min = model.headAction ? -1 : 0, last = model.items.length - 1;
   const page = Math.max(1, Math.floor(bodyRows(model, height) / ITEM_ROWS));
   const go = (index: number) => {
@@ -319,6 +326,18 @@ export interface ListPointer {readonly x: number; readonly y: number; readonly a
 /** Mouse inside the page (`y` 0 is the first row below the header bar): hover marks an item (or actionable head title), a click selects and opens it, the wheel scrolls three rows. */
 export function stepListMouse(model: ListModel, view: ListView, height: number, pointer: ListPointer): ListStep {
   const row = pointer.y - model.head.length;
+  if (pointer.y === 1 && model.pager && (pointer.action === 'move' || pointer.action === 'press')) {
+    const {index, count, label} = model.pager;
+    const x = pointer.x - MARKER, pad = count > 1 ? 2 : 0;
+    const target = x < 0 || x >= label.length + pad * 2 ? undefined : x < pad ? index - 1 : x >= pad + label.length ? index + 1 : index;
+    const to = target !== undefined && target >= 0 && target < count ? target : undefined;
+    if (pointer.action === 'move') return {view: {...view, hovered: undefined, hoveredHead: undefined, hoveredAct: to}, effects: [], consumed: true};
+    if (to === undefined) return {view, effects: [{kind: 'focus'}], consumed: true};
+    if (to === index) return {view, effects: [{kind: 'focus'}, {kind: 'open', id: PLAN_ACT_PREFIX + index}], consumed: true};
+    const step = stepListKey(model, view, height, {left: to < index, right: to > index});
+    return {...step, effects: [{kind: 'focus'}, ...step.effects]};
+  }
+  if (view.hoveredAct !== undefined) view = {...view, hoveredAct: undefined};
   if (pointer.action === 'wheel_up' || pointer.action === 'wheel_down') {
     const scroll = Math.max(0, Math.min(maxScroll(model, height), view.scroll + (pointer.action === 'wheel_down' ? 3 : -3)));
     return {view: scroll === view.scroll && !view.hoveredHead ? view : {...view, scroll, hovered: undefined, hoveredHead: undefined}, effects: [], consumed: true};

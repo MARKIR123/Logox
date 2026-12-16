@@ -2,7 +2,6 @@ import {isQueuedOrPaused, isUnfinished, isUnsuccessful, isWorking} from '../runt
 import {MAILBOX_RELEASED} from '../prompts/runtime/mailbox.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import {z} from 'zod';
-import {stripNarration} from '../runtime/narration.js';
 import {randomUUID} from 'node:crypto';
 import type {ActorContext, TaskHandle, TaskOrigin, TaskResult} from './ensemble.js';
 import {deliberateResume, findContinuation, recoveryOptionsText, resumeSource, resumeVerdict} from './recovery-options.js';
@@ -74,10 +73,12 @@ import {definitionChangeNote, definitionChanges, definitionFingerprint} from '..
 import {dispatchGraph, earlierTasks} from './dispatch-graph.js';
 import {invalidToolJson, PERMISSION_DENIED, toolArgumentsObject, toolUnavailable} from '../tools/tool-errors.js';
 
-const serviceTools = new Set(['Actor', 'CancelActor', 'ListActors', 'CraftActor', 'ReadActor', 'SendMessage', 'Plan']);
+const serviceTools = new Set(['Actor', 'CancelActor', 'ListActors', 'CraftActor', 'ReadActor', 'SendMessage', 'Plan', 'Reload']);
 
 
 export interface ActorServicesOptions {
+  /** Interactive hosts may schedule a restart once the requesting activity has settled. */
+  requestReload?(activityId: string): string;
   onRework?(ownerId: string, activityId: string): void;
   toolRegistry?: ToolRegistry;
   /** The session's plan board (the `Plan` tool, `node` links of dispatches); without one plans are unavailable. */
@@ -268,8 +269,17 @@ export class ActorServices {
         const plain = formatToolValidationError(canonical, checked.error.issues, input);
         return {text: plain ?? checked.error.message, isError: true};
       }
+      if (canonical === 'Reload') {
+        if (!isDirector(context.ownerId) || context.via || context.inScript) throw new Error('Only the Director can request Reload directly.');
+        if (!this.options.requestReload) throw new Error('Reload requires an interactive terminal.');
+        call = {...call, name: canonical};
+      }
       if (this.options.authorize && !await this.options.authorize(call, context)) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
       if (canonical !== 'CraftActor') context.startTool?.();
+      if (canonical === 'Reload') {
+        context.signal.throwIfAborted();
+        return {text: this.options.requestReload!(context.activityId), isError: false};
+      }
       if (canonical === 'Actor') {
         if (context.recovery?.exhausted) throw new Error('The same failure has been remediated twice. Tell the user the current result and ask what to do next before dispatching more work.');
         let parsedInput: z.infer<typeof actorSchema>;
@@ -549,7 +559,7 @@ export class ActorServices {
         const relevantEntries = entries.filter(entry => !activityId || entry.activityId === activityId);
         if (!entries.length && !this.options.catalog.find(ownerId)) throw new Error(`Unknown actor: ${ownerId}. Use ListActors and pass an available actor's ID as ownerId.`);
         if (activityId && !relevantEntries.length) throw new Error(`No ledger entries for activity ${activityId} under ${ownerId}. Check its owner and activity ID in ListActors, or call ReadActor with ownerId alone for recent history.`);
-        const finalAssistant = relevantEntries.findLast(entry => entry.role === 'assistant' && stripNarration(entry.text).trim());
+        const finalAssistant = relevantEntries.findLast(entry => entry.role === 'assistant' && entry.text.trim());
         const toolsCalled = [...new Set(relevantEntries.flatMap(e => (e.message && e.message.role === 'assistant' ? e.message.toolCalls?.map(c => c.name) ?? [] : [])))];
 
         const summaryText = relevantRounds.map(r => `[Round ${r.activityId}]: ${r.summary.title}\n${r.summary.report}`).join('\n\n');

@@ -274,7 +274,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
               return result;
             }
             steps.finish(id, context.signal.aborted ? 'cancelled' : result.isError ? 'failed' : 'completed', call.name + '\n' + result.text,
-              failureDisposition(result), result.planOutline);
+              failureDisposition(result), result.planOutline, result.denial);
             return result;
           } catch (error) {
             const rawErr: ToolResult = {text: context.signal.aborted ? 'Tool cancelled.' : String(error), isError: true};

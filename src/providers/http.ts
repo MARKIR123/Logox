@@ -2,7 +2,7 @@ import {PROMPT_CACHE_BOUNDARY} from '../prompts/boundary.js';
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
 import type {ModelSettings} from '../config/config.js';
-import type {Delta, ModelMessage, ModelRequest, ModelTurn, Provider, ProviderCapabilities, ToolCall, ToolDefinition} from '../runtime/messages.js';
+import {mergeReasoningSource, type Delta, type ModelMessage, type ModelRequest, type ModelTurn, type Provider, type ProviderCapabilities, type ReasoningSource, type ToolCall, type ToolDefinition} from '../runtime/messages.js';
 import {runtimeContextText} from '../runtime/context-updates.js';
 import {formatTransportFailure} from '../runtime/retry-notice.js';
 import {isAccountRoute, resolveProviderCapabilities} from './capabilities.js';
@@ -284,6 +284,13 @@ function hasProgress(event: StreamEvent): boolean {
 }
 export function responsesInput(input: readonly ModelMessage[], supportsVision = false,
   discovery?: {tools: readonly ToolDefinition[]; capabilities: ProviderCapabilities}): ObjectValue[] {
+  // Responses accepts the same input_text/input_image parts in user content and function_call_output.output.
+  // Keep a plain string for text-only turns and never reclassify a tool result as user input.
+  const content = (message: Extract<ModelMessage, {role: 'user' | 'tool'}>) => supportsVision && message.images?.length
+    ? [{type: 'input_text', text: message.text}, ...message.images.map(img => ({
+        type: 'input_image', image_url: `data:${img.mimeType};base64,${img.data}`,
+      }))]
+    : message.text;
   const messages = input;
   const result: ObjectValue[] = [];
 
@@ -293,20 +300,7 @@ export function responsesInput(input: readonly ModelMessage[], supportsVision = 
     if (message.role === 'context') {
       result.push(...encodeRuntimeContext(message, discovery?.capabilities ?? FALLBACK_CAPABILITIES));
     } else if (message.role === 'user') {
-      if (supportsVision && message.images?.length) {
-        result.push({
-          role: 'user',
-          content: [
-            {type: 'input_text', text: message.text},
-            ...message.images.map(img => ({
-              type: 'input_image',
-              image_url: `data:${img.mimeType};base64,${img.data}`,
-            })),
-          ],
-        });
-      } else {
-        result.push({role: 'user', content: message.text});
-      }
+      result.push({role: 'user', content: content(message)});
     } else if (message.role === 'assistant') {
       if (message.text) {
         result.push({role: 'assistant', content: message.text});
@@ -329,25 +323,35 @@ export function responsesInput(input: readonly ModelMessage[], supportsVision = 
       } else result.push({
         type: 'function_call_output',
         call_id: message.callId,
-        output: message.text,
+        output: content(message),
       });
     }
   }
   return result;
 }
-/** Readable text of a Responses `reasoning` item: summary parts first, then raw reasoning content parts. */
-function reasoningItemText(item: Record<string, unknown>): string {
+
+/** Readable text of a Responses reasoning item: summary parts first, then raw reasoning content parts. */
+function reasoningItemText(item: Record<string, unknown>): {text: string; source: ReasoningSource} {
   const parts = (value: unknown) => (Array.isArray(value) ? value : []).map(part =>
     typeof part === 'string' ? part : part && typeof part === 'object' && typeof (part as {text?: unknown}).text === 'string' ? (part as {text: string}).text : '').filter(Boolean);
   const summary = parts(item.summary);
-  return (summary.length ? summary : parts(item.content)).join('\n\n');
+  return {text: (summary.length ? summary : parts(item.content)).join('\n\n'), source: summary.length ? 'summary' : 'reasoning'};
 }
 
-/** Gateways (OpenRouter style) return reasoning as `reasoning_details: [{text|summary}]`. */
-function chatReasoningDetails(details: unknown): string {
-  if (!Array.isArray(details)) return '';
-  return details.map(part => part && typeof part === 'object' ? (part as {text?: unknown; summary?: unknown}).text ?? (part as {summary?: unknown}).summary : '')
-    .filter((value): value is string => typeof value === 'string' && !!value).join('');
+/** Preserve Chat's field priority; classify only the text actually emitted. */
+function chatReasoning(message: Record<string, unknown>): {text: string; source: ReasoningSource} {
+  for (const value of [message.reasoning_content, message.reasoning, message.thinking]) {
+    if (typeof value === 'string' && value) return {text: value, source: 'reasoning'};
+  }
+  let text = '', source: ReasoningSource | undefined;
+  if (Array.isArray(message.reasoning_details)) for (const part of message.reasoning_details) {
+    if (!part || typeof part !== 'object') continue;
+    const value = part.text ?? part.summary;
+    if (typeof value !== 'string' || !value) continue;
+    text += value;
+    source = mergeReasoningSource(source, part.text == null ? 'summary' : 'reasoning');
+  }
+  return {text, source: source ?? 'unknown'};
 }
 
 /**
@@ -676,10 +680,25 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
       const calls = new Map<number, ToolCall>();
       let pendingBreak = false;
       const streamedReasoning = new Set<number>();
-      const append = (kind: 'text' | 'reasoning', value: unknown) => {
+      let reasoningSource: ReasoningSource | undefined;
+      const append = (kind: 'text' | 'reasoning', value: unknown, source: ReasoningSource = 'reasoning') => {
         if (typeof value !== 'string' || !value) return;
-        if (kind === 'text') text += value; else reasoning += value;
-        onDelta({kind, text: value});
+        if (kind === 'text') {
+          text += value;
+          onDelta({kind, text: value});
+        } else {
+          reasoning += value;
+          reasoningSource = mergeReasoningSource(reasoningSource, source);
+          onDelta({kind, text: value, reasoningSource: source});
+        }
+      };
+      const appendItem = (item: Record<string, unknown>) => {
+        const {text, source} = reasoningItemText(item);
+        if (text) append('reasoning', (reasoning ? '\n\n' : '') + text, source);
+      };
+      const appendChat = (message: Record<string, unknown>) => {
+        const {text, source} = chatReasoning(message);
+        append('reasoning', text, source);
       };
       const splitter = settings.streamThoughts && !native && !isResponsesApi ? new ThoughtSplitter() : undefined;
       const appendContent = (value: unknown) => {
@@ -738,8 +757,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
             const search = decodeSearchCall(item.data);
             if (search) calls.set(calls.size, search);
             else if (item.data.type === 'reasoning') {
-              const text = reasoningItemText(item.data);
-              if (text) append('reasoning', (reasoning ? '\n\n' : '') + text);
+              appendItem(item.data);
             } else if (item.data.type === 'function_call') {
               if (typeof item.data.call_id !== 'string' || !item.data.call_id) throw new ProviderError('Function call requires call_id.');
               calls.set(calls.size, {id: item.data.call_id, name: String(item.data.name ?? ''), arguments: String(item.data.arguments ?? '')});
@@ -760,9 +778,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
           const msg = first?.message && typeof first.message === 'object' ? first.message as Record<string, unknown> : undefined;
           if (msg) {
             if (typeof msg.content === 'string') {appendContent(msg.content); for (const part of splitter?.flush() ?? []) append(part.kind, part.text);}
-            const r = [msg.reasoning_content, msg.reasoning, msg.thinking].find(value => typeof value === 'string' && value);
-            if (typeof r === 'string') append('reasoning', r);
-            else if (Array.isArray(msg.reasoning_details)) append('reasoning', chatReasoningDetails(msg.reasoning_details));
+            appendChat(msg);
             if (Array.isArray(msg.tool_calls)) {
               for (let i = 0; i < msg.tool_calls.length; i++) {
                 const tc = msg.tool_calls[i] as {id?: string; function?: {name?: string; arguments?: string}};
@@ -794,9 +810,10 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
             } else if (event.type === 'response.reasoning.delta' || event.type === 'response.reasoning_text.delta' ||
               event.type === 'response.reasoning_summary_text.delta' || event.type === 'response.reasoning_summary.delta') {
               if (typeof event.delta === 'string' && event.delta) {
-                if (pendingBreak && reasoning) append('reasoning', '\n\n');
+                const source = event.type.startsWith('response.reasoning_summary') ? 'summary' : 'reasoning';
+                if (pendingBreak && reasoning) append('reasoning', '\n\n', source);
                 pendingBreak = false;
-                append('reasoning', event.delta);
+                append('reasoning', event.delta, source);
                 streamedReasoning.add(event.output_index ?? 0);
               }
             } else if (event.type === 'response.reasoning_summary_part.added') {
@@ -821,8 +838,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
             } else if (event.type === 'response.output_item.done') {
               if (event.item?.type === 'reasoning') {
                 if (!streamedReasoning.has(event.output_index ?? 0)) {
-                  const text = reasoningItemText(event.item);
-                  if (text) append('reasoning', (reasoning ? '\n\n' : '') + text);
+                  appendItem(event.item);
                 }
               } else if (event.item?.type === 'tool_search_call') {
                 const call = decodeSearchCall(event.item);
@@ -888,7 +904,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
             const choice = event.choices?.[0];
             const delta = choice?.delta;
             appendContent(delta?.content);
-            append('reasoning', delta?.reasoning_content || delta?.reasoning || delta?.thinking || chatReasoningDetails(delta?.reasoning_details));
+            if (delta) appendChat(delta);
             for (const item of delta?.tool_calls ?? []) {
               const call = calls.get(item.index) ?? {id: '', name: '', arguments: ''};
               if (item.id) call.id += item.id;
@@ -921,7 +937,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
       if (toolCalls.some(call => call.kind === 'tool-search') && (toolCalls.some(call => call.kind === 'tool-search' && (!call.id || !call.arguments)) ||
         new Set(toolCalls.map(call => call.id)).size !== toolCalls.length)) throw new ProviderError('Client tool search requires a completed item with a unique original call_id.');
       fingerprint?.settle(usage ? {usage} : {});
-      return {message: {role: 'assistant', text, ...(reasoning ? {reasoning} : {}),
+      return {message: {role: 'assistant', text, ...(reasoningSource ? {reasoning, reasoningSource} : {}),
         ...(signature ? {signature} : {}), ...(toolCalls.length ? {toolCalls} : {})}, stop,
         ...(usage ? {usage} : {})};
     } catch (error) {

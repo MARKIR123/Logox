@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {programRunSchema} from '../store/program-usage.js';
 import {effortSchema} from '../config/model-preferences.js';
-import {toolCallSchema, type ToolCall} from './messages.js';
+import {toolCallSchema, type ReasoningSource, type ToolCall} from './messages.js';
 import {inputKindSchema, type InputKind, type RuntimeNotice} from './provenance.js';
 import type {SystemEvent, SystemPresentation} from './system-events.js';
 import {retryInfoSchema, type NetworkNotice} from './retry-notice.js';
@@ -39,11 +39,6 @@ export type ActivityStatus = z.infer<typeof activityStatusSchema>;
 export const stepStageSchema = z.strictObject({id, title: z.string().trim().min(1).max(120),
   purpose: z.string().trim().min(1).max(1000), activeForm: z.string().trim().min(1).max(160)});
 export type StepStage = z.infer<typeof stepStageSchema>;
-export const activityProgressSchema = z.strictObject({
-  label: z.string().trim().min(1).max(160).regex(/^[^\r\n]+$/, 'Use a single-line activity label'),
-  detail: z.string().trim().min(1).max(1000).optional(),
-});
-export type ActivityProgress = z.infer<typeof activityProgressSchema>;
 export const taskModelSchema = z.strictObject({
   initial: z.strictObject({provider: id, model: id, effort: effortSchema.optional()}), actual: z.strictObject({provider: id, model: id, effort: effortSchema.optional()}),
   inherited: z.boolean(), switched: z.boolean(), phase: z.enum(['started', 'confirming', 'ready', 'completed', 'failed', 'cancelled']),
@@ -58,7 +53,6 @@ export const activitySchema = z.strictObject({
   retrySince: z.number().optional(),
   retry: retryInfoSchema.optional(),
   summary: roundSummarySchema.optional(),
-  progress: activityProgressSchema.optional(),
   taskModel: taskModelSchema.optional(),
   /** Wall-clock creation time (ms). Set only by Anamnesis, whose card is placed among the messages by it; other activities are placed by their messages. */
   createdAt: z.number().optional(),
@@ -141,6 +135,7 @@ export interface Message {
   readonly role: 'user' | 'assistant' | 'notice' | 'system';
   readonly text: string;
   readonly kind?: 'thinking' | 'tool';
+  readonly reasoningSource?: ReasoningSource;
   readonly activityId?: string;
   readonly source?: string;
   readonly inputKind?: InputKind;
@@ -204,12 +199,14 @@ const automaContextSignalSchema = z.strictObject({mode: z.enum(['shadow', 'on'])
   contextTokens: z.number().nonnegative(), dispatcherModel: z.string(), readModel: z.string()});
 export type AutomaContextSignal = z.infer<typeof automaContextSignalSchema>;
 const autoReviewSchema = z.strictObject({decision: z.enum(['approved', 'denied']), reason: z.string().max(1000)});
+const denialSchema = z.strictObject({source: z.enum(['rule', 'user', 'model', 'failure']), reason: z.string(), note: z.string().optional()});
+export type Denial = z.infer<typeof denialSchema>;
 const dispositionSchema = z.enum(['denied', 'error', 'skipped', 'timeout']);
 const scriptCallSchema = z.strictObject({
   wave: z.number().int().nonnegative().optional(), dependsOn: z.array(z.string()).optional(),
   call: toolCallSchema, text: z.string(), state: z.enum(['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled']),
   elapsedMs: z.number().nonnegative(), runningSince: z.number().optional(), waiting: z.string().optional(),
-  auto: autoReviewSchema.optional(), disposition: dispositionSchema.optional(), images: z.array(z.string()).optional(),
+  auto: autoReviewSchema.optional(), disposition: dispositionSchema.optional(), denial: denialSchema.optional(), images: z.array(z.string()).optional(),
 });
 export type ScriptCall = z.infer<typeof scriptCallSchema>;
 export const stepSchema = z.strictObject({title: z.string(), callId: z.string().optional(), call: toolCallSchema.optional(),
@@ -233,7 +230,7 @@ export const stepSchema = z.strictObject({title: z.string(), callId: z.string().
   retryFailureReason: z.string().optional(),
   /** The `auto` approval model decided this call (`src/permissions/guard.ts`); rule decisions and the human's answers leave it unset. Drawn as a `⎿ Auto-approved · <reason>` row under the tool row. */
   auto: autoReviewSchema.optional(),
-  stage: stepStageSchema.optional(), disposition: dispositionSchema.optional(),
+  stage: stepStageSchema.optional(), disposition: dispositionSchema.optional(), denial: denialSchema.optional(),
   /**
    * A reply that went through model-facing self-heal (text tool call, thinking-only turn, output limit, reasoning cap) and then worked: set on the thinking step of the turn that
    * worked, cumulative over the episode (`episode` numbers it). The timeline draws it as one `◌ Recovered <what> after N retries` row (`details` unfold from it); while the

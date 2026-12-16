@@ -22,7 +22,6 @@ import {stripLeadingActionLines} from './context/contracts.js';
 import {costOf} from './context/cost.js';
 import type {UsageRecord} from './context/budget.js';
 import type {ResourceOptions} from './resources/manager.js';
-import {stripNarration} from './runtime/narration.js';
 import {answerEnvelope} from './runtime/interactions.js';
 import {DIRECTOR_ID} from './runtime/director-id.js';
 import {activityCosts, projectDelegations} from './runtime/delegations.js';
@@ -269,7 +268,7 @@ async function drive(app: App, task: string, args: HeadlessArgs, config: Config,
   const directors = activities.filter(activity => activity.ownerId === DIRECTOR_ID), lastDirector = directors.at(-1);
   const entries = (await app.journal.load(session, DIRECTOR_ID)).slice(baselineLength);
   const finalEntry = entries.findLast(entry => entry.role === 'assistant' && entry.message?.role === 'assistant' && !entry.message.contextExcluded &&
-    !entry.message.memoryOnly && !entry.message.textToolCall && stripNarration(entry.text).trim());
+    !entry.message.memoryOnly && !entry.message.textToolCall && entry.text.trim());
   // The final reply as a program reads it: a synopsis ending it is round memory, not part of the answer.
   const final = finalEntry ? stripLeadingActionLines(parseSynopsis(finalEntry.text).answer).trim() : '';
   for (const activity of activities) if (activity.status === 'failed') errors.push(nameOf(activity.ownerId) + ': ' + activity.detail);

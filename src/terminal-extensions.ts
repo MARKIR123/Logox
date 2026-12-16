@@ -139,7 +139,7 @@ export async function loadTerminalExtensions(native: Terminal, home: string, env
     }
     return states;
   }
-  // withBuildReload reads the boot version once, then checks installed files only on /reload.
+  // withBuildReload reads the boot version once, then checks installed files only for explicit reloads.
   let boot = true;
   return {
     application,

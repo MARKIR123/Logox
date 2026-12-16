@@ -62,10 +62,10 @@ for (const owner of ['kalon', 'logox'] as const) {
     assert.ok(rows.slice(last + 1).every(r => !blank(r) || /spacer|-bottom/.test(r.messageId)), 'no trailing empty markdown row');
   });
 
-  test(`an empty or narration-only reply draws no empty rows (${owner})`, () => {
+  test(`an empty or one-line reply draws no empty rows (${owner})`, () => {
     const f = fixture(owner);
     reply(f.store, owner, '   \n');
-    reply(f.store, owner, '⏵ Checking the pelican files\n');
+    reply(f.store, owner, 'Checking the pelican files\n');
     const rows = f.rows();
     const messageIds = f.store.getSnapshot().messages.filter(m => m.role === 'assistant').map(m => m.id);
     assert.ok(!rows.some(r => messageIds.includes(r.messageId) && blank(r)), 'no empty rows owned by empty assistant messages');

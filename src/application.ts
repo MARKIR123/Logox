@@ -131,6 +131,7 @@ export interface SessionApplicationOptions extends ApplicationOptions {
   extensions: ProjectExtensions;
   actors: ActorCatalog;
   sessionCommand(text: string): Promise<boolean>;
+  requestReload?(activityId: string): string;
   beforeTask(): Promise<void>;
   isPersistent(): boolean;
   /** Preferences loaded once by the project host and shared by every session. */
@@ -259,7 +260,8 @@ export async function createSessionApplication(options: SessionApplicationOption
     resumeBatch: batch => ensemble.resumeBatch(batch),
     resumePaused: (activity, prompt) => ensemble.resumePaused(activity, prompt),
     coordinationPath: join(stateDir, 'actor-coordination', createHash('sha256').update(session).digest('hex') + '.json'),
-    authorize: (call, context) => tools.authorizeExtension(call, context, 'read'),
+    ...(options.requestReload ? {requestReload: options.requestReload} : {}),
+    authorize: (call, context) => tools.authorizeExtension(call, context, call.name === 'Reload' ? 'unknown' : 'read'),
     modelResolver: (actorId: string) => {
       const identity = {sessionId: session, ownerId: actorId};
       const configured = (isDirector(actorId) ? undefined : actors.modelStorage.get(actorId) ?? actors.find(actorId)?.defaultModel) ?? registry.selection();
@@ -355,7 +357,8 @@ export async function createSessionApplication(options: SessionApplicationOption
     dismissNotice: id => {notices.board.dismiss(id);},
     sessionNotices: () => notices.board.getSnapshot()});
   const {requestBase, keepAlive, automaContextPolicy, automaJournal} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
-    modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, profileReady, directorReports, harvest: anamnesis.lifecycle.harvest,
+    modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, terminalReload: !!options.requestReload,
+    profileReady, directorReports, harvest: anamnesis.lifecycle.harvest,
     configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPromptFor, recall: anamnesis.lifecycle.recall,
 
     deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'automa', summary, 'queue', {activityId})});

@@ -6,7 +6,7 @@ import {
   activityLookupId, cardRowId, copyTargetId, demoActorFoldId, demoAnsweredFoldId, demoDispatchFoldId, demoEditFoldId,
   demoQuestionFoldId, demoReadFoldId, demoSampleFoldIds, expanderId, faultFoldId, healedNoticeFoldId,
   imageFoldId, interactionOptionId, isCopyTargetFor, isFaultFold, isFoldRow, isJobFoldFor, jobFoldId, messageHeaderId, noticeFoldId,
-  outageGroupFoldId, peerBlockId, peerBodyId, replyFoldId, resultId, speakerHeaderId, stageLineId, synopsisFoldId,
+  outageGroupFoldId, peerBlockId, peerBodyId, replyFoldId, resultId, speakerHeaderId, synopsisFoldId,
   toolGroupFoldId, toolRunFoldId, turnHeaderId, turnMessageId, unseenMessageId,
 } from '../src/tui/timeline/fold-id.js';
 
@@ -57,10 +57,10 @@ test('fold lookup removes one matching suffix and retains the existing prefix ch
 
 test('unseen messages count the same row variants under the original key', () => {
   const key = 'task:1';
-  assert.deepEqual([turnHeaderId(key), stageLineId(key), peerBodyId(key), expanderId(key), messageHeaderId(key)], [
-    'task:1-who', 'task:1-stage', 'task:1-body', 'task:1-more', 'task:1:header',
+  assert.deepEqual([turnHeaderId(key), peerBodyId(key), expanderId(key), messageHeaderId(key)], [
+    'task:1-who', 'task:1-body', 'task:1-more', 'task:1:header',
   ]);
-  for (const row of [turnHeaderId, stageLineId, peerBodyId, expanderId, messageHeaderId]) {
+  for (const row of [turnHeaderId, peerBodyId, expanderId, messageHeaderId]) {
     assert.equal(unseenMessageId(row(key)), key);
   }
   assert.equal(unseenMessageId('task-who-more'), 'task-who');

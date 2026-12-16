@@ -69,12 +69,12 @@ test('truncated batches execute no effects and preserve valid history across bou
   } finally {await f.close();}
 });
 
-const staged = (text: string, turn: ModelTurn): ModelTurn => ({...turn, message: {...turn.message, text}});
+const withText = (text: string, turn: ModelTurn): ModelTurn => ({...turn, message: {...turn.message, text}});
 
-test('activity labels execute through Agent, remain self-reports and restore without step phases', async () => {
+test('assistant prose and tool calls restore without adding step phases', async () => {
   const f = await fixture([
-    staged('⏵ Reading facts', tool('read', {path: 'facts.txt'})), thought(),
-    staged('⏵ Preparing the report', tool('read', {path: 'facts.txt'})),
+    withText('⏵ Reading facts', tool('read', {path: 'facts.txt'})), thought(),
+    withText('⏵ Preparing the report', tool('read', {path: 'facts.txt'})),
     thought(), answer(),
   ]);
   try {
@@ -82,10 +82,10 @@ test('activity labels execute through Agent, remain self-reports and restore wit
     const handle = f.app.ensemble.dispatch('logox', '读取并核对事实'); await handle.done;
     const activity = f.app.store.activities.get('task-flow', handle.activityId)!;
     assert.equal(activity.status, 'completed');
-    assert.deepEqual(activity.progress, {label: 'Preparing the report'}, 'the latest label only: no stage history is written any more');
+    assert.ok(!('progress' in activity));
     assert.equal(f.requests.length, 5);
     const seen = f.requests[4]!.messages.filter(message => message.role === 'assistant').map(message => message.text);
-    assert.deepEqual(seen, ['', ''], 'the model is not shown its earlier status lines');
+    assert.deepEqual(seen, ['⏵ Reading facts', '⏵ Preparing the report']);
     const history = await f.app.journal.load('task-flow', 'logox');
     assert.ok(history.every(entry => entry.step?.stage === undefined));
     await f.app.close();
@@ -93,7 +93,8 @@ test('activity labels execute through Agent, remain self-reports and restore wit
       resourceOptions: {home: f.cwd, boundary: f.cwd}});
     try {
       assert.equal(f.requests.length, 5);
-      assert.deepEqual(restored.store.activities.get('task-flow', handle.activityId)?.progress, activity.progress);
+      const messages = restored.store.getSnapshot().messages;
+      assert.deepEqual(messages.filter(message => message.role === 'assistant' && seen.includes(message.text)).map(message => message.text), seen);
       assert.equal(restored.store.getSnapshot().messages.filter(message => message.kind === 'thinking').length, 5);
     } finally {await restored.close();}
   } finally {await f.close();}

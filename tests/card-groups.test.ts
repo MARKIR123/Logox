@@ -14,7 +14,8 @@ test('a titleless rework shows its own brief instead of repeating the actor and 
     store.message('s', 'kalon', 'user', activityId === 'first' ? 'Draw icons.' : 'Polish icons.\nMatch the grid.',
       {activityId, inputKind: 'director', source: 'logox'});
   }
-  store.message('s', 'kalon', 'assistant', '⏵ Checking spacing\nWorking.', {activityId: 'second'});
+  store.message('s', 'kalon', 'assistant', '**Checking spacing**', {activityId: 'second', kind: 'thinking', reasoningSource: 'summary',
+    step: {title: 'Thinking', state: 'completed', elapsedMs: 10, groupId: 'g'}});
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null);
   const title = rows.find(row => row.messageId === 'second')!.text;
   assert.match(title, /Kalon · Polish icons\. · Checking spacing · rework/);

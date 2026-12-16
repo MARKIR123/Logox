@@ -3,6 +3,7 @@ import {z} from 'zod';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ProviderError} from '../providers/http.js';
 import {retryDelay, retryReason} from '../kernel/model-turn.js';
+import type {Denial} from '../runtime/contracts.js';
 import type {ActorContext, PermissionAnswer} from '../actors/ensemble.js';
 import type {ModelMessage, ModelTurn, Provider} from '../runtime/messages.js';
 import {PermissionEngine, type PermissionTarget} from './engine.js';
@@ -39,7 +40,7 @@ const failureText = (error: unknown) => (error instanceof Error ? error.message 
 type Arguments = Record<string, z.infer<ReturnType<typeof z.json>>>;
 export interface PermissionRecord {
   readonly owner: string; readonly tool: string; readonly action: string;
-  readonly decision: 'allow' | 'deny' | 'paused'; readonly source: 'rule' | 'model' | 'user' | 'failure'; readonly reason: string;
+  readonly decision: 'allow' | 'deny' | 'paused'; readonly source: Denial['source']; readonly reason: string;
 }
 /** One line of the session's `permissions.jsonl`. */
 export interface PersistedRecord extends PermissionRecord {readonly callId?: string; readonly time: number; readonly target: string}
@@ -152,16 +153,16 @@ export class PermissionGuard {
     return (await this.authorizeDetailed(target, args, context)).allowed;
   }
   /** Like `authorize`, and also returns the note the user gave when denying and, for an automatic denial, what the actor should do instead. */
-  async authorizeDetailed(target: PermissionTarget, args: Arguments, context: ActorContext): Promise<{allowed: boolean; note?: string; reason?: string; advice?: string}> {
+  async authorizeDetailed(target: PermissionTarget, args: Arguments, context: ActorContext): Promise<{allowed: true; reason?: never; note?: never; advice?: never} | ({allowed: false; advice?: string} & Denial)> {
     const key = this.fingerprint(context, target, args);
     let counted = false;
-    const deny = (reason: string, note?: string, advice?: string) => ({allowed: false, reason, ...(note ? {note} : {}), ...(advice ? {advice} : {})});
+    const deny = (source: Denial['source'], reason: string, note?: string, advice?: string) => ({allowed: false as const, source, reason, ...(note ? {note} : {}), ...(advice ? {advice} : {})});
     for (;;) {
       context.signal.throwIfAborted();
       let policy = this.policy(context.sessionId);
       const evaluation = this.engine.evaluate(target, context.sessionId);
-      if (evaluation.decision === 'deny') {this.record(context, target, 'deny', 'rule', evaluation.reason); return deny(evaluation.reason);}
-      if (this.denied.has(key)) {this.record(context, target, 'deny', 'user', 'The user already denied this operation and authorization is unchanged.'); return deny('The user previously denied this action and permissions have not changed.', this.denied.get(key));}
+      if (evaluation.decision === 'deny') {this.record(context, target, 'deny', 'rule', evaluation.reason); return deny('rule', evaluation.reason);}
+      if (this.denied.has(key)) {this.record(context, target, 'deny', 'user', 'The user already denied this operation and authorization is unchanged.'); return deny('user', 'The user previously denied this action and permissions have not changed.', this.denied.get(key));}
       if (evaluation.decision === 'allow') {this.record(context, target, 'allow', 'rule', evaluation.reason); return {allowed: true};}
       if (!counted) {counted = true; this.approvals++;}
       let reason = evaluation.reason, source: PermissionRecord['source'] = 'rule';
@@ -199,7 +200,7 @@ export class PermissionGuard {
         if (tally.consecutive < DENIAL_CONSECUTIVE && tally.total < DENIAL_TOTAL) {
           tally.consecutive++; tally.total++;
           this.record(context, target, 'deny', source, reason); context.autoReviewed?.({decision: 'denied', reason});
-          return deny(verdict ? 'Blocked by the approval model: ' + reason : reason + ' The action was not run.', undefined, verdict
+          return deny(source, verdict ? 'Blocked by the approval model: ' + reason : reason + ' The action was not run.', undefined, verdict
             ? 'Do not retry it unchanged. Choose a safer way to reach the goal; if it is truly required, ask the user with AskUserQuestion and explain why.'
             : 'You may retry later or take another approach.');
         }
@@ -228,7 +229,7 @@ export class PermissionGuard {
         this.denied.set(key, note); if (this.denied.size > 1000) this.denied.delete(this.denied.keys().next().value!);
         this.record(context, target, 'deny', 'user', 'User denied: ' + reason + (note ? ' · "' + note + '"' : ''));
         if (note) this.options.onFeedback?.(context);
-        return deny('The approval request was denied.', note);
+        return deny('user', 'The approval request was denied.', note);
       }
       if (evaluation.decision === 'review') this.settle(context).consecutive = 0;
       this.record(context, target, 'allow', 'user', (granted ? 'Allowed' : 'Allowed once') + ': ' + reason + granted); return {allowed: true};

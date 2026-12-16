@@ -120,19 +120,19 @@ function director(request: ModelRequest): Step {
 const teamScripts: Record<string, readonly StepSource[]> = {
   logox: [director],
   kalon: [
-    {think: 900, text: '⏵ 侧视构图：车、鸟、轮子各自成组\n', calls: [{name: 'Write', args: {file_path: 'pelican.svg', content: PELICAN_SVG}}]},
-    {think: 300, cue: 'drawn', text: '⏵ 把零件 id 告诉 Techne\n', calls: [{name: 'SendMessage', args: {to: 'techne', summary: '零件 id 和轮心',
+    {think: 900, text: '', calls: [{name: 'Write', args: {file_path: 'pelican.svg', content: PELICAN_SVG}}]},
+    {think: 300, cue: 'drawn', text: '', calls: [{name: 'SendMessage', args: {to: 'techne', summary: '零件 id 和轮心',
       message: '插画在 pelican.svg。轮子是 #wheel-back（150,240）和 #wheel-front（330,240），脚蹬 #crank，鸟身 #rider。动画写在 <!-- motion --> 那一行就好，图形不用动。'}}]},
-    {until: 'moving', think: 400, text: '⏵ 看 Techne 加的动画\n', calls: [{name: 'Read', args: {file_path: 'pelican.svg'}}]},
-    {think: 400, text: `⏵ 汇报\n${KALON_REPORT}：白鹈鹕、红色自行车、橙色大嘴，侧视扁平风格。轮子、脚蹬、鸟身各自成组并标了 id；Techne 已经让它动起来，节奏我看过，和画面一致。\n\n<synopsis title="鹈鹕插画">pelican.svg 完成并分组，动画由 Techne 加。</synopsis>`},
+    {until: 'moving', think: 400, text: '', calls: [{name: 'Read', args: {file_path: 'pelican.svg'}}]},
+    {think: 400, text: `${KALON_REPORT}：白鹈鹕、红色自行车、橙色大嘴，侧视扁平风格。轮子、脚蹬、鸟身各自成组并标了 id；Techne 已经让它动起来，节奏我看过，和画面一致。\n\n<synopsis title="鹈鹕插画">pelican.svg 完成并分组，动画由 Techne 加。</synopsis>`},
   ],
   techne: [
-    {think: 700, text: '⏵ 先搭场景：天空、远山、公路\n', calls: [{name: 'Write', args: {file_path: 'index.html', content: PELICAN_PAGE}}]},
-    {until: 'drawn', think: 300, text: '⏵ 读 Kalon 的插画\n', calls: [{name: 'Read', args: {file_path: 'pelican.svg'}}]},
-    {think: 600, text: '⏵ 让轮子和脚蹬转起来，鸟身随踩踏起伏\n', calls: [{name: 'Edit', args: {file_path: 'pelican.svg', old_string: '  <!-- motion -->', new_string: PELICAN_MOTION}}]},
-    {think: 300, cue: 'moving', text: '⏵ 告诉 Kalon 动起来了\n', calls: [{name: 'SendMessage', args: {to: 'kalon', summary: '动起来了',
+    {think: 700, text: '', calls: [{name: 'Write', args: {file_path: 'index.html', content: PELICAN_PAGE}}]},
+    {until: 'drawn', think: 300, text: '', calls: [{name: 'Read', args: {file_path: 'pelican.svg'}}]},
+    {think: 600, text: '', calls: [{name: 'Edit', args: {file_path: 'pelican.svg', old_string: '  <!-- motion -->', new_string: PELICAN_MOTION}}]},
+    {think: 300, cue: 'moving', text: '', calls: [{name: 'SendMessage', args: {to: 'kalon', summary: '动起来了',
       message: '轮子和脚蹬按你给的 id 转起来了，鸟身随踩踏上下 3px。只在 motion 那行加了一段 <style>，图形没碰。'}}]},
-    {think: 300, text: `⏵ 汇报\n${TECHNE_REPORT} 就能看：鹈鹕在公路上骑行，轮子和脚蹬旋转，路面虚线后退，云在飘。动画只是 pelican.svg 里的一段 <style>，图形保持 Kalon 的原样。\n\n<synopsis title="鹈鹕页面">index.html 完成，pelican.svg 加了动画。</synopsis>`},
+    {think: 300, text: `${TECHNE_REPORT} 就能看：鹈鹕在公路上骑行，轮子和脚蹬旋转，路面虚线后退，云在飘。动画只是 pelican.svg 里的一段 <style>，图形保持 Kalon 的原样。\n\n<synopsis title="鹈鹕页面">index.html 完成，pelican.svg 加了动画。</synopsis>`},
   ],
 };
 

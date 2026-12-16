@@ -186,6 +186,15 @@ test('a running header redraws its whole elapsed time, not the padded slice of i
   assert.match(live, /· 21s/, live);
 });
 
+test('a long worker receipt keeps the command status and Read path behind the shared expander', () => {
+  const receipt = 'Evidence line\n'.repeat(18) + 'Ran: node check … (exit 1)\nFull commands: /tmp/tool-results/commands.txt';
+  const f = fixture({name: 'runners', jobs: [{title: 'Check', state: 'done', calls: [], elapsedMs: 900, receipt}]}, {finish: true});
+  const opened = {[f.id]: true, [f.id + '-job-0']: true};
+  assert.ok(!f.rows(opened).some(row => text(row).includes('commands.txt')));
+  const expanded = f.rows({...opened, [f.id + '-job-0-more']: true}).map(text).join('\n');
+  assert.match(expanded, /exit 1[\s\S]*Full commands: .*commands\.txt/);
+});
+
 test('job bodies use the shared anatomy: 12-line cap with the one expander, italic faint empty state', () => {
   const calls = Array.from({length: 15}, (_, i) => ({name: 'Read', title: `file-${i}.ts`, state: 'completed' as const}));
   const many: AutomaSwarm = {name: 'drone swarm', jobs: [{title: 'Scan everything', state: 'done', elapsedMs: 1000, calls}, {title: 'Nothing to report', state: 'done', elapsedMs: 100, calls: []}]};

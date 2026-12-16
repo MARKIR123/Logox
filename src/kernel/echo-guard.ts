@@ -1,4 +1,5 @@
 import type {ModelMessage} from '../runtime/messages.js';
+import {replyLines} from '../context/synopsis.js';
 import {UNEXECUTED_CALL_TEXT} from '../runtime/messages.js';
 import {AUTOMA_STREAK_NOTE, ECHO_REMINDER, EMPTY_REPLY_REMINDER, SYNOPSIS_CLOSING_TOOL_RESULT, SYNOPSIS_FOLLOW_UP, TEXT_CALL_RECOVERED_NOTE, REASONING_CUTOFF_REMINDER} from '../prompts/runtime/recovery.js';
 import {DIRECTOR_INTERRUPTED_TOOL_TEXT, USER_INTERRUPTED_TOOL_TEXT, USER_STEER_NOTICE} from '../prompts/runtime/interruption.js';
@@ -105,10 +106,11 @@ export interface Stripped {
   readonly matched: number;
   /** Nothing but marker text and at most `ECHO_FILLER_LIMIT` other characters remained. */
   readonly pure: boolean;
+  /** A literal example containing runtime syntax must not be interpreted as a tool call. */
+  readonly quoted?: true;
 }
 
-/** Removes every marker occurrence from `text`. `known` are the host context texts of the request that was just sent (`requestMarkerTexts`). */
-export function stripMarkers(text: string, known: readonly string[] = []): Stripped {
+function removeMarkers(text: string, known: readonly string[]): Stripped {
   let rest = text, matched = 0;
   const remove = (pattern: RegExp) => {
     pattern.lastIndex = 0;
@@ -123,4 +125,43 @@ export function stripMarkers(text: string, known: readonly string[] = []): Strip
   if (!matched) return {text, matched: 0, pure: false};
   const cleaned = rest.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   return {text: cleaned, matched, pure: cleaned.replace(/\s+/g, '').length <= ECHO_FILLER_LIMIT};
+}
+
+/** Only revisit replies with actual marker matches. Shield complete Markdown examples while cleaning prose;
+ * an enclosing runtime envelope is still removed together with any code it contains. */
+export function stripMarkers(text: string, known: readonly string[] = []): Stripped {
+  const raw = removeMarkers(text, known);
+  if (!raw.matched || !/[`~]/.test(text)) return raw;
+  const examples: string[] = [];
+  let prefix = '\uE000';
+  while (text.includes(prefix)) prefix += prefix;
+  let start: number | undefined, cursor = 0, masked = '';
+  const save = (from: number, to: number) => {
+    // A real reminder may itself contain backticks (e.g. a tool name). Protect a quote only
+    // if a marker is inside it, not when the quote is a small part of a larger marker.
+    const example = text.slice(from, to);
+    if (!removeMarkers(example, known).matched) return;
+    masked += text.slice(cursor, from) + prefix + examples.length + ';';
+    examples.push(example);
+    cursor = to;
+  };
+  for (const line of replyLines(text)) {
+    if (line.fenced) {
+      start ??= line.start;
+      if (line.closesFence) {save(start, line.start + line.text.length); start = undefined;}
+    } else {
+      for (const span of line.text.matchAll(/(?<![\\`])(`+)(?!`)[^`]+\1(?!`)/g)) {
+        save(line.start + span.index, line.start + span.index + span[0].length);
+      }
+    }
+  }
+  if (!examples.length) return raw;
+  const clean = removeMarkers(masked + text.slice(cursor), known);
+  let restored = false;
+  const visible = clean.text.replace(new RegExp(prefix + '(\\d+);', 'g'), (_, index: string) => {
+    restored = true;
+    return examples[Number(index)]!;
+  });
+  // If the surrounding envelope swallowed every example, retain normal echo classification.
+  return restored ? {text: visible, matched: clean.matched, pure: false, quoted: true} : raw;
 }

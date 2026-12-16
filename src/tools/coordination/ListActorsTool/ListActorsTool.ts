@@ -11,7 +11,7 @@ export type ListActorsArgs = z.infer<typeof listActorsSchema>;
 export interface ActorStatusReport {
   id: string; name: string; status: 'busy' | 'idle'; activityStatus?: ActivityStatus;
   stage?: string; activityId?: string; taskTitle?: string; currentTool?: string; tool_id?: string; toolElapsed?: string;
-  queuedCount?: number; selfReportedLabel?: string; ownedFiles?: string[]; batchId?: string; recentFiles?: string[];
+  queuedCount?: number; ownedFiles?: string[]; batchId?: string; recentFiles?: string[];
   recentTools?: ReturnType<typeof toolFacts>['recentTools'];
 }
 const DEFAULT_NAMES: Record<string, string> = {logox: 'Logox', techne: 'Techne', aletheia: 'Aletheia', kalon: 'Kalon'};
@@ -47,9 +47,8 @@ export function executeListActors(_args: ListActorsArgs, context: {
       } : {})};
     }
     const state = {...base, status: 'busy' as const, activityStatus: active.status, stage: active.stage || active.status};
-    const label = active.progress?.label;
     return {...state, activityId: active.activityId, ...(active.taskTitle ? {taskTitle: active.taskTitle} : {}),
-      queuedCount: activities.filter(activity => activity.status === 'queued').length, ...(label ? {selfReportedLabel: label} : {}),
+      queuedCount: activities.filter(activity => activity.status === 'queued').length,
       ...(active.ownedFiles?.length ? {ownedFiles: active.ownedFiles} : {}), ...(active.status === 'paused' && active.batchId ? {batchId: active.batchId} : {}),
       ...toolFacts(snapshot, active.activityId)};
   });

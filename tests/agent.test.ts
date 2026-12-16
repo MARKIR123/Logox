@@ -45,6 +45,69 @@ function approve(app: Awaited<ReturnType<typeof createApplication>>, decision: '
   app.store.interactions.respond(answerEnvelope(request, {kind: 'permission', decision}));
 }
 
+test('Responses summary headings survive streaming and restore without becoming reply text', async () => {
+  const title = 'Checking recent log records', reasoning = `**${title}**`;
+  let requests = 0;
+  const fetcher: typeof fetch = async () => {
+    requests++;
+    const events = [
+      {type: 'response.reasoning_summary_text.delta', output_index: 0, delta: reasoning.slice(0, 9)},
+      {type: 'response.reasoning_summary_text.delta', output_index: 0, delta: reasoning.slice(9)},
+      {type: 'response.output_text.delta', output_index: 1, delta: 'Complete.'},
+      {type: 'response.completed', response: {status: 'completed'}},
+    ];
+    return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''), {headers: {'content-type': 'text/event-stream'}});
+  };
+  const provider = createProvider({kind: 'openai_compat', baseUrl: 'https://gateway.example/v1', api: 'responses',
+    model: 'test', key: 'fake', temperature: 0, maxTokens: 1000, timeoutMs: 5000}, fetcher);
+  const f = await fixture(provider);
+  const check = (app: typeof f.app) => {
+    const snapshot = app.store.getSnapshot();
+    const thought = snapshot.messages.find(m => m.kind === 'thinking' && m.text === reasoning);
+    assert.equal(thought?.reasoningSource, 'summary');
+    const rows = buildStageRows(snapshot, 'test', 'logox', 80, {}, null).map(row => row.displayText ?? row.text);
+    assert.equal(rows.filter(row => row.includes(title)).length, 1, rows.join('\n'));
+    assert.ok(!rows.some(row => row.includes('**') || row.includes('§')));
+  };
+  try {
+    const handle = f.app.ensemble.dispatch('logox', 'Check the logs');
+    await handle.done;
+    check(f.app);
+    const entries = await f.app.journal.load('test', 'logox');
+    const message = entries.find(entry => entry.role === 'assistant')?.message;
+    assert.ok(message?.role === 'assistant');
+    assert.equal(message.reasoningSource, 'summary');
+    assert.equal(message.reasoning, reasoning);
+    assert.ok(!('stage' in message));
+    assert.ok(!message.text.includes(title));
+    await f.app.close();
+    const restored = await createApplication({cwd: f.cwd, resourceOptions: {home: f.cwd, boundary: f.cwd}, sessionId: 'test', config: f.config, provider});
+    try {check(restored);} finally {await restored.close();}
+    assert.equal(requests, 1);
+  } finally {await f.cleanup();}
+});
+
+test('mixed reasoning sources lose title eligibility before the response finishes', async () => {
+  let inspect: () => void;
+  const seen: Array<string | undefined> = [];
+  const f = await fixture({async respond(_, emit) {
+    emit({kind: 'reasoning', text: '**Checking**', reasoningSource: 'summary'});
+    inspect();
+    emit({kind: 'reasoning', text: '\n\nDetail', reasoningSource: 'reasoning'});
+    emit({kind: 'reasoning', text: '.', reasoningSource: 'summary'});
+    inspect();
+    return {message: {role: 'assistant', text: 'done', reasoning: '**Checking**\n\nDetail.'}, stop: 'complete'};
+  }});
+  inspect = () => seen.push(f.app.store.getSnapshot().messages.findLast(m => m.kind === 'thinking')?.reasoningSource);
+  try {
+    await f.app.ensemble.dispatch('logox', 'Check').done;
+    inspect();
+    assert.deepEqual(seen, ['summary', 'unknown', 'unknown']);
+    const message = (await f.app.journal.load('test', 'logox')).find(entry => entry.role === 'assistant')?.message;
+    assert.ok(message?.role === 'assistant' && message.reasoningSource === 'unknown');
+  } finally {await f.cleanup();}
+});
+
 test('真实 HTTP 流 → 写入审批 → 文件 → 工具结果 → 回复 → 恢复 → 撤销', {timeout: 10000}, async () => {
   const requests: Record<string, unknown>[] = [];
   const server = createServer(async (request, response) => {
@@ -80,6 +143,9 @@ test('真实 HTTP 流 → 写入审批 → 文件 → 工具结果 → 回复 �
     const second = requests[1] as {messages: Array<{role: string; content: string}>};
     assert.equal(second.messages.at(-1)?.role, 'tool');
     assert.match(second.messages.at(-1)!.content, /(?:Updated|已修改)/);
+    const sent = second.messages.find(message => message.role === 'assistant');
+    assert.ok(sent && !('reasoningSource' in sent), 'display provenance is never replayed');
+    assert.equal(f.app.store.getSnapshot().messages.find(m => m.text === '核对文件')?.reasoningSource, 'reasoning');
     const entries = await f.app.journal.load('test', 'techne');
     assert.deepEqual(entries.filter(entry => entry.role !== 'context').map(entry => entry.role), ['user', 'assistant', 'tool', 'assistant']);
     assert.equal(entries.find(entry => entry.role === 'assistant')?.message?.role, 'assistant');
@@ -96,7 +162,7 @@ test('真实 HTTP 流 → 写入审批 → 文件 → 工具结果 → 回复 �
 
 test('拒绝审批不写文件；模型收到真实拒绝结果', async () => {
   const f = await fixture(scripted([call('write', {file_path: 'denied.txt', content: 'bad'}), request => {
-    assert.match(request.messages.at(-1)!.text, /拒绝/);
+    assert.match(request.messages.at(-1)!.text, /Operation denied/);
     return assistant('保留建议。');
   }]));
   try {
@@ -104,6 +170,9 @@ test('拒绝审批不写文件；模型收到真实拒绝结果', async () => {
     await waitForSnapshot(f.app.store, snapshot => snapshot.interactions.some(item => item.status === 'pending'));
     approve(f.app, 'deny');
     await handle.done;
+    const denied = (await f.app.journal.load('test', 'logox')).find(entry => entry.role === 'tool');
+    assert.equal(denied?.step?.denial?.source, 'user');
+    assert.equal(f.app.store.activities.get('test', handle.activityId)?.status, 'completed');
     await assert.rejects(readFile(join(f.cwd, 'denied.txt')));
   } finally {await f.cleanup();}
 });
@@ -456,23 +525,7 @@ test('正式应用提供商命令统一选择，运行中拒绝切换', async ()
   } finally {await f.cleanup();}
 });
 
-test('status lines stay out of the ledger text but are kept in a stage field; no stage history is written any more', async () => {
-  const staged = (text: string, id: string): ModelTurn => ({message: {role: 'assistant', text, toolCalls: [{id, name: 'glob', arguments: JSON.stringify({pattern: '*.nothing'})}]}, stop: 'tools'});
-  const f = await fixture(scripted([staged('⏵ Understanding the brief\nLooking around.', 'g1'), staged('⏵ Building the page', 'g2'), assistant('done')]));
-  try {
-    const handle = f.app.ensemble.dispatch('techne', 'build');
-    await handle.done;
-    await f.app.journal.flush();
-    const entries = (await f.app.journal.load('test', 'techne')).filter(entry => entry.role === 'assistant');
-    assert.deepEqual(entries.map(entry => entry.message?.role === 'assistant' ? entry.message.stage : 'x'), ['Understanding the brief', 'Building the page', undefined]);
-    assert.equal(entries[0]!.text, 'Looking around.');
-    const progress = f.app.store.activities.get('test', handle.activityId)?.progress;
-    assert.deepEqual(progress && 'stageHistory' in progress ? progress.stageHistory : undefined, undefined, 'the stage history is gone from live progress');
-    assert.equal(progress && 'label' in progress ? progress.label : undefined, 'Building the page', 'the label (latest line) stays for peers');
-    const saved = (await f.app.journal.tasks('test')).find(task => task.activityId === handle.activityId)?.progress;
-    assert.deepEqual(saved && 'stageHistory' in saved ? saved.stageHistory : undefined, undefined);
-  } finally {await f.cleanup();}
-});
+
 
 test('an empty reply gets one static reminder and a fresh request before the task can fail', async () => {
   const seen: string[] = [];
@@ -496,32 +549,33 @@ test('repeated empty replies still end in a failed task after the reminder and t
   } finally {await f.cleanup();}
 });
 
-test('earlier status lines are never fed back into the model history', async () => {
-  const staged = (text: string, id: string): ModelTurn => ({message: {role: 'assistant', text, toolCalls: [{id, name: 'glob', arguments: JSON.stringify({pattern: '*.nothing'})}]}, stop: 'tools'});
+test('assistant prose on tool turns survives in the ledger and model history', async () => {
+  const withCall = (text: string, id: string): ModelTurn => ({message: {role: 'assistant', text, toolCalls: [{id, name: 'glob', arguments: JSON.stringify({pattern: '*.nothing'})}]}, stop: 'tools'});
   const seen: ModelRequest[] = [];
   const watch = (turn: ModelTurn) => (request: ModelRequest) => {seen.push(request); return turn;};
   const f = await fixture(scripted([
-    watch(staged('⏵ Understanding the brief\nLooking around.', 'g1')),
-    watch(staged('⏵ Understanding the brief\nStill looking.', 'g2')),
-    watch(staged('⏵ Building the page', 'g3')),
+    watch(withCall('⏵ Understanding the brief\nLooking around.', 'g1')),
+    watch(withCall('⏵ Understanding the brief\nStill looking.', 'g2')),
+    watch(withCall('⏵ Building the page', 'g3')),
     watch(assistant('done')),
   ]));
   try {
     await f.app.ensemble.dispatch('techne', 'build').done;
     const last = seen.at(-1)!;
     const texts = last.messages.filter(message => message.role === 'assistant').map(message => message.text);
-    assert.deepEqual(texts, ['Looking around.', 'Still looking.', ''], 'the ledger text carries no status line and history adds none');
-    assert.ok(!JSON.stringify(last.messages).includes('⏵'), 'no status line reaches the model');
-    assert.ok(!JSON.stringify(last.messages).includes('###'), 'no heading stage reaches the model');
+    assert.deepEqual(texts, ['⏵ Understanding the brief\nLooking around.', '⏵ Understanding the brief\nStill looking.', '⏵ Building the page']);
+    await f.app.journal.flush();
+    const entries = (await f.app.journal.load('test', 'techne')).filter(entry => entry.role === 'assistant');
+    assert.deepEqual(entries.slice(0, 3).map(entry => entry.text), texts);
+    assert.ok(entries.every(entry => !entry.message || !('stage' in entry.message)));
     // The same history renders identically on the next request: earlier messages never change.
     const earlier = seen.at(-2)!.messages.filter(message => message.role === 'assistant').map(message => message.text);
     assert.deepEqual(earlier, texts.slice(0, earlier.length));
-    // The timeline keeps the raw line for the UI.
     assert.ok(f.app.store.getSnapshot().messages.some(message => message.role === 'assistant' && message.text.startsWith('⏵ Building the page')));
   } finally {await f.cleanup();}
 });
 
-test('a failed or cancelled partial turn keeps no stage line in the ledger text', async () => {
+test('a failed partial turn preserves the full streamed text in the ledger', async () => {
   const provider: Provider = {async respond(_request, onDelta) {
     onDelta({kind: 'text', text: '⏵ Building the animation\nPartial report'});
     throw new ProviderError('provider rejected the request');
@@ -532,8 +586,8 @@ test('a failed or cancelled partial turn keeps no stage line in the ledger text'
     await f.app.journal.flush();
     const entries = (await f.app.journal.load('test', 'techne')).filter(entry => entry.role === 'assistant');
     assert.ok(entries.length > 0);
-    for (const entry of entries) assert.ok(!entry.text.includes('⏵'), entry.text);
-    assert.ok(entries.some(entry => entry.message?.role === 'assistant' && entry.message.stage === 'Building the animation'));
+    assert.ok(entries.some(entry => entry.text === '⏵ Building the animation\nPartial report'));
+    assert.ok(entries.every(entry => !entry.message || !('stage' in entry.message)));
   } finally {await f.cleanup();}
 });
 

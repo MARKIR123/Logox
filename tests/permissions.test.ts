@@ -70,7 +70,9 @@ test('真实 Tools：deny 优先、creative 普通写、敏感和链接直接阻
 
     const denied = await f.permissions.add({scope: 'session', decision: 'deny', tool: 'read', pattern: 'a.txt'});
 
-    assert.match((await f.tools.execute(call('read', {file_path: 'a.txt'}), f.context)).text, /(?:denied|拒绝)/i);
+    const blocked = await f.tools.execute(call('read', {file_path: 'a.txt'}), f.context);
+    assert.match(blocked.text, /(?:denied|拒绝)/i);
+    assert.equal(blocked.denial?.source, 'rule');
 
     await f.permissions.revoke(denied.id);
 

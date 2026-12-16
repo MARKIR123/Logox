@@ -350,7 +350,48 @@ test('the application uses the GPT estimate for context expiry and honors longer
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
-test('Logox folds at half the high watermark even with an unknown cache lifetime', async () => {
+test('a small warm fold preserves the request and joins the next worthwhile batch, even across restart', async () => {
+  const f = await workspace();
+  try {
+    const ownerId = 'logox', identity = {sessionId: SESSION, ownerId, activityId: 'next'};
+    for (const [name, size] of [['tiny', 1800], ['big', 6200], ['recent', 4200]] as const) await round(f.journal, ownerId, name, 'completed', size);
+    await open(f.journal, ownerId, 'next');
+    const notices: string[] = [];
+    const config = options(f.journal, {folded: () => notices.push('saved'), report: (_, text) => notices.push(text)}, {max_budget_tokens: 5000});
+    const manager = new ContextManager(config);
+    const before = await manager.prepare(identity, base, signal);
+    // An inflated provider anchor must not masquerade as tokens saved by the fold.
+    const [user, reply] = before.request.messages;
+    assert.ok(user && reply?.role === 'assistant');
+    manager.meter(identity).observe({...base, messages: [user]}, {message: reply, stop: 'complete', usage: {input: 1350, output: 500}}, before.model);
+    assert.ok(manager.meter(identity).anchored(before.request, before.model));
+    await manager.roundStart(identity, base, signal, {keepLast: false});
+    assert.ok(manager.meter(identity).anchored(before.request, before.model));
+    assert.deepEqual(notices, []);
+    assert.deepEqual(await new ContextManager(config).prepare(identity, base, signal), before);
+    await f.journal.finishRecord(SESSION, ownerId, 'next', 'completed');
+    await open(f.journal, ownerId, 'later');
+    await new ContextManager(config).roundStart({...identity, activityId: 'later'}, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, ownerId), [0, 2]);
+    assert.equal(notices[0], 'saved');
+    assert.match(notices[1]!, /Folded 2 closed rounds/);
+    assert.equal(notices.length, 2);
+  } finally {await f.cleanup();}
+});
+
+test('a small fold can still bring a warm request below the high watermark', async () => {
+  const f = await workspace();
+  try {
+    const ownerId = 'logox', identity = {sessionId: SESSION, ownerId, activityId: 'next'};
+    for (const [name, size] of [['tiny', 1600], ['big', 7600], ['recent', 7600]] as const) await round(f.journal, ownerId, name, 'completed', size);
+    await open(f.journal, ownerId, 'next');
+    const manager = new ContextManager(options(f.journal, {}, {max_budget_tokens: 4250}));
+    await manager.roundStart(identity, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, ownerId), [0]);
+  } finally {await f.cleanup();}
+});
+
+test('Logox folds a large enough batch at half the high watermark even with an unknown cache lifetime', async () => {
   const f = await workspace();
   try {
     for (const id of ['l1', 'l2', 'l3', 'l4']) await round(f.journal, 'logox', id, 'completed', 2400);

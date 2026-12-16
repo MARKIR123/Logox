@@ -47,12 +47,12 @@ test('a reply ending with a synopsis closes the round with no further request, a
   } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
 });
 
-test('a reply that is only the status line and a synopsis keeps the line as its answer and the synopsis as its memory', async () => {
+test('a one-line answer and synopsis are stored separately', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-synopsis-line-'));
   const seen: ModelRequest[] = [];
   const provider: Provider = {async respond(request) {
     seen.push(request);
-    return {message: {role: 'assistant', text: '⏵ Checked the wheel alignment\n\n' + SYNOPSIS}, stop: 'complete'};
+    return {message: {role: 'assistant', text: 'Checked the wheel alignment\n\n' + SYNOPSIS}, stop: 'complete'};
   }};
   const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
   const app = await production({cwd, sessionId: 's', config, env: {}, provider, authPath: join(cwd, 'auth.json'), resourceOptions: {home: cwd, boundary: cwd}});
@@ -76,9 +76,10 @@ test('a companion report delivered to the Director carries the answer without th
     await journal.append({...identity, role: 'user', inputKind: 'director', text: 'Fix the wheels.'});
     await put({role: 'assistant', text: '', toolCalls: [{id: 'edit', name: 'Edit', arguments: '{"file_path":"pelican-bike.html"}'}]});
     await put({role: 'tool', callId: 'edit', name: 'Edit', isError: false, text: 'ok'});
-    await put({role: 'assistant', text: '⏵ Reporting\n' + ANSWER + '\n\n' + SYNOPSIS});
+    const report = '⏵ Example glyph\n' + ANSWER;
+    await put({role: 'assistant', text: report + '\n\n' + SYNOPSIS});
     const record = await journal.finishRecord('s', 'techne', 'task', 'completed');
-    assert.equal(record.delivery?.text, ANSWER);
+    assert.equal(record.delivery?.text, report, 'the first line is ordinary report content');
     assert.equal(record.delivery?.title, 'Wheel alignment');
     assert.equal(record.memory!.source, 'model');
 

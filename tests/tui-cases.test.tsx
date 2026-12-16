@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {PassThrough} from 'node:stream';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {act} from 'react';
 import {answerEnvelope} from '../src/runtime/interactions.js';
@@ -13,17 +14,10 @@ import {scriptChildId} from '../src/tui/timeline/fold-id.js';
 import {actionAt} from '../src/tui/timeline/scene.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {caseName, casePicture, cases, createUiCase, type CaseName} from './ui-cases.js';
-import {CaseApp} from './ui-cases-app.js';
+import {CaseApp, CaseInput as Input} from './ui-cases-app.js';
 import {TerminalScreen} from './terminal-screen.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
-class Input extends PassThrough {
-  isTTY = true;
-  isRaw = false;
-  setRawMode(value: boolean) {this.isRaw = value; return this;}
-  ref() {return this;}
-  unref() {return this;}
-}
 
 async function picture(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'logox-test-'));
@@ -133,6 +127,20 @@ function assertApproval(screen: string) {
   assert.match(screen, /Deny and tell Logox why/);
   assert.doesNotMatch(screen, /Latest/);
 }
+
+test('offline frame exposes the actual viewport on a pipe and exits without terminal controls', () => {
+  const run = (size: string) => spawnSync(process.execPath, [fileURLToPath(new URL('./ui-cases-terminal.js', import.meta.url)), 'approval', '--frame', size],
+    {encoding: 'utf8', timeout: 15_000});
+  const frame = run('48x18');
+  assert.equal(frame.status, 0, frame.stderr);
+  assert.doesNotMatch(frame.stdout, /\x1b/);
+  assert.equal(frame.stdout.split('\n').length - 1, 18);
+  assert.match(frame.stdout, /Allow once/);
+  assert.match(frame.stdout, /Deny and tell Logox why/);
+  const invalid = run('0x900');
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Expected --frame/);
+});
 
 test('approval opens at 80x24 with both decisions visible and keeps focus on resize', async t => {
   const {output, screen, flush, key} = await mount(t, 'approval');

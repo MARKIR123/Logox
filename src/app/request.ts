@@ -52,6 +52,7 @@ export interface RequestAssemblyDeps {
   taskModels: TaskModels; contexts: ContextManager; permissions: PermissionEngine; extensions: ProjectExtensions;
   /** The session's plan board: Automa jobs link to its nodes and the Director is told what others changed. */
   plans: PlanBoard;
+  terminalReload: boolean;
   /** Resolves once the preferred name has loaded. */
   profileReady: Promise<void>;
   /** A completed request starts an independent harvest timer for its owner. */
@@ -199,10 +200,13 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       directory: cwd, scratchpad: actorScratchpad, date: new Date().toISOString().slice(0, 10),
       rules: environmentVersion(resources.prompt(policy).context), services: extensions.mcp.status(context).map(service => service.name + ':' + service.state).sort(),
       ...(language ? {language} : {}), ...(state.userName ? {userName: state.userName} : {})}, history);
+    const unavailableTools = [...assembly.unavailableTools ?? []];
+    if (!deps.terminalReload) unavailableTools.push('Reload');
+    if (!await webSearchAvailable(context)) unavailableTools.push('WebSearch');
     const base = await agentRequestBase(cwd, context.ownerId, mcpRegistrations(extensions.mcp),
       resources, {prompt: role.prompt, execution: role.execution, collaboration: role.collaboration,
         compression: role.compression, visibility: policy}, true, undefined, undefined, toolRegistry,
-      {...assembly, history, ...(!await webSearchAvailable(context) ? {unavailableTools: ['WebSearch']} : {})}, memory);
+      {...assembly, history, unavailableTools}, memory);
     const contextUpdates: RuntimeContextMessage[] = [...effective.updates, ...base.contextUpdates ?? []];
     const restriction = context.recovery?.exhausted && !context.recovery.key.startsWith('execution:') ? REVOCATION_RESTRICTION : '';
     const pending = directorReports.get(context.activityId);

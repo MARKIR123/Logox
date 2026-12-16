@@ -16,7 +16,7 @@ export function refineTurn(turn: ModelTurn, request: {readonly tools: readonly T
   const calls = turn.message.toolCalls ?? [];
   const stripped = stripMarkers(original, requestMarkerTexts(request.messages));
   let text = stripped.text;
-  if (!calls.length && request.tools.length && !stripped.pure) {
+  if (!calls.length && request.tools.length && !stripped.pure && !stripped.quoted) {
     const recovered = recoverTextCalls(text, request.tools);
     if (recovered) return {...turn, stop: 'tools', recovered: recovered.calls.length, message: {...turn.message, text: recovered.text, toolCalls: recovered.calls}};
   }

@@ -4,12 +4,11 @@ import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {JobGrant} from '../tools/orchestration/AutomaTool/grant.js';
 import type {ParentTurn} from '../tools/orchestration/AutomaTool/fork.js';
 import {formatFailureDetail} from '../providers/http.js';
-import {stripNarration} from '../runtime/narration.js';
 import type {ToolResult} from '../tools/types.js';
 import type {AutomaSwarm} from '../runtime/contracts.js';
 import {randomUUID} from 'node:crypto';
 import {RuntimeStore} from '../runtime/store.js';
-import {immutable, type InteractionInput, type InteractionOutcome, type Step, type ActivityProgress, type TaskOriginData} from '../runtime/contracts.js';
+import {immutable, type InteractionInput, type InteractionOutcome, type Step, type TaskOriginData} from '../runtime/contracts.js';
 import {repairToolResults, type ImageBlock, type ToolCall, type ModelMessage, type TurnUsage} from '../runtime/messages.js';
 import {loadReferencedImages} from '../context/images.js';
 import {summarizeRound, type RoundRecord, type RoundSummary, type RoundStatus} from '../context/contracts.js';
@@ -64,8 +63,6 @@ export interface TaskResult<Id extends string = string> extends TaskOrigin {
   stop?: StopReasonCode; diagnostic?: string;
 }
 export interface ActorContext<Id extends string = string> extends TaskOrigin {
-  readonly progress?: ActivityProgress;
-  saveProgress?(progress: ActivityProgress): Promise<void>;
   readonly source?: string;
   /** Set when a stateless worker acts for this actor: permissions stay the principal's, reads never count as the principal's own. */
   readonly via?: {readonly label: string; readonly workerId: string; readonly grant: JobGrant; /** A fork: a copy of the principal, not a worker with a brief. */ readonly fork?: boolean};
@@ -138,7 +135,6 @@ interface QueuedTask<Id extends string> extends Task<Id> {
   ready: Promise<void>; done: Promise<void>; resolve(): void; stopReason?: StopReason; stopDetail?: string;
   /** How the task ended, set once when it settles; written to the checkpoint and the activity. */
   stop?: StopReasonCode; diagnostic?: string;
-  progress?: ActivityProgress;
   /** Final status and full report once the task has ended; read by tasks that run `after` it. */
   outcome?: {status: RoundStatus; title: string; text: string};
   /** A dependency failed or was stopped: the task is being cancelled and never runs. */
@@ -197,16 +193,7 @@ export class EnsembleRuntime<Id extends string> {
       ...this.identityOrigin(origin),
     });
     if (!(isDirector(ownerId) && origin.inputKind === 'actor')) this.store.message(this.sessionId, ownerId, 'user', prompt, {activityId, source, inputKind: origin.inputKind ?? 'unknown'});
-    const task = this.enqueue(ownerId, prompt, activityId, source, origin, async task => {
-      const progress = origin.resumeTaskId
-        ? await this.history.progress?.(this.sessionId, ownerId, origin.resumeTaskId)
-        : undefined;
-      if (progress) {
-        task.progress = progress;
-        this.store.activities.update(this.sessionId, activityId, {progress});
-      }
-      await this.checkpoint(task, 'queued');
-    });
+    const task = this.enqueue(ownerId, prompt, activityId, source, origin, task => this.checkpoint(task, 'queued'));
     // Work waiting on the task being resumed (interrupted by a restart, or ended failed or stopped) now waits on its continuation, so a resumed batch keeps its dependents instead of cancelling them.
     if (origin.resumeTaskId) {
       const restarted = this.interrupted.delete(origin.resumeTaskId);
@@ -238,7 +225,7 @@ export class EnsembleRuntime<Id extends string> {
     for (const [id, ownerId] of dependencies.interrupted) this.interrupted.set(id, ownerId);
     for (const [id, ended] of dependencies.ended) this.finished.set(id, ended);
     for (const checkpoint of checkpoints) {
-      const {activityId, ownerId, prompt, source, progress, time} = checkpoint, origin = checkpointOrigin(checkpoint);
+      const {activityId, ownerId, prompt, source, time} = checkpoint, origin = checkpointOrigin(checkpoint);
       const member = this.options.member ? this.options.member(ownerId as Id) : Object.hasOwn(cast, ownerId) ? cast[ownerId as ActorId] : undefined;
       if (!member || !origin.batchId || this.tasks.has(activityId)) continue;
       if (!this.store.activities.get(this.sessionId, activityId)) {
@@ -247,7 +234,6 @@ export class EnsembleRuntime<Id extends string> {
         this.store.message(this.sessionId, ownerId, 'user', prompt, {activityId, source, inputKind: 'director', time});
       }
       this.enqueue(ownerId as Id, prompt, activityId, source, origin, async task => {
-        if (progress) {task.progress = progress; this.store.activities.update(this.sessionId, activityId, {progress});}
         await this.checkpoint(task, 'paused');
       });
     }
@@ -474,7 +460,6 @@ export class EnsembleRuntime<Id extends string> {
     return this.history.checkpoint?.(this.sessionId, {activityId: task.activityId, ownerId: task.ownerId, prompt: task.prompt, source: task.source,
       ...this.identityOrigin(task.origin), ...(task.stop ?? task.stopReason ? {stopReason: task.stop ?? stopReasonFor({status: 'cancelled', cause: task.stopReason})} : {}), ...(task.diagnostic ? {diagnostic: task.diagnostic} : {}), status, time,
       ...(status === 'cancelled' && task.stoppedAt !== undefined ? {stoppedAt: task.stoppedAt} : {}),
-      ...(task.progress ? {progress: task.progress} : {}),
       ...(error ? {error: error.slice(0, 2048)} : {})}) ?? Promise.resolve();
   }
   private pump(): void {
@@ -601,8 +586,8 @@ export class EnsembleRuntime<Id extends string> {
       const entries = (await this.history.load(this.sessionId, ownerId).catch(() => [])).filter(entry => entry.activityId === activityId);
       const messages: ModelMessage[] = entries.map(storedMessage);
       const summary = summarizeRound(messages.filter(message => message.role !== 'assistant' || !message.memoryOnly && !message.textToolCall), status);
-      const text = messages.findLast(message => message.role === 'assistant' && !message.contextExcluded && !message.memoryOnly && !message.textToolCall && stripNarration(message.text).trim())?.text;
-      if (forDelivery && !isDirector(ownerId) && origin.inputKind === 'director' && text) delivery = {title: summary.title, text: reportText(stripNarration(parseSynopsis(text).answer))};
+      const text = messages.findLast(message => message.role === 'assistant' && !message.contextExcluded && !message.memoryOnly && !message.textToolCall && message.text.trim())?.text;
+      if (forDelivery && !isDirector(ownerId) && origin.inputKind === 'director' && text) delivery = {title: summary.title, text: reportText(parseSynopsis(text).answer)};
       return summary;
     };
     /** The round this activity continues (Director) or joins (absorbed aside); decided once, when its input is recorded. */
@@ -702,16 +687,6 @@ export class EnsembleRuntime<Id extends string> {
           return incoming;
         },
         stopReason: () => task.stopReason,
-        ...(task.progress ? {progress: task.progress} : {}),
-        saveProgress: async progress => {
-          signal.throwIfAborted();
-          const status = this.store.activities.get(this.sessionId, activityId)?.status;
-          if (status === undefined || !isWorking(status)) throw new Error('Activity is not executing; cannot update its progress label');
-          await this.history.checkpoint?.(this.sessionId, {activityId, ownerId, prompt, source, ...this.identityOrigin(origin),
-            ...(task.stopReason ? {stopReason: stopReasonFor({status: 'cancelled', cause: task.stopReason})} : {}), status, time: Date.now(), progress});
-          task.progress = progress;
-          signal.throwIfAborted();
-        },
         authorization,
         record: async (message, step, usage) => {
           await this.history.append({version: 1, ...identity, role: message.role, text: message.text, message, ...(step ? {step} : {}), ...(usage ? {usage} : {})});

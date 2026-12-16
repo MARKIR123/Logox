@@ -18,7 +18,6 @@ import {stepElapsed} from '../../../runtime/steps.js';
 import type {ToolCall} from '../../../runtime/messages.js';
 import type {ToolUI} from '../../ui-types.js';
 import {callLabel, createToolUI, hiddenToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
-import {stripNarration} from '../../../runtime/narration.js';
 import {groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 import {incomingEnvelopes, peerTags, pushPeerMessage, type PeerBlock} from '../../../tui/timeline/peer-message.js';
@@ -36,7 +35,7 @@ export interface ActorActivityContext {
   railColor?: string | undefined;
   title: string;
   brief?: PeerBlock | undefined;
-  /** What the running card is doing now (the current reply's `⏵` line, the running tool or the thinking state), drawn after `title`. */
+  /** Current summary heading, running activity or fallback tool label for the folded card. */
   live?: LiveStatus | undefined;
   status: string;
   active: boolean;
@@ -62,7 +61,7 @@ export function renderActivity(context: ActorActivityContext): void {
   const roleColor = ownerColor(activity.ownerId, roles);
   const anchor = context.attempts?.[0]?.activityId ?? activity.activityId;
   appendActorCard(builder, {id: anchor, ...(anchor !== activity.activityId ? {activityId: activity.activityId} : {}), owner: activity.ownerId, roles,
-    task: context.title, ...(context.tag ? {tag: context.tag} : {}), ...(context.live ? {subtitle: {narration: context.live.narration ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart, thinking: context.live.thinking}} : {}), status: activity.status === 'completed' ? '' : context.status, active: context.active, open: context.open,
+    task: context.title, ...(context.tag ? {tag: context.tag} : {}), ...(context.live ? {subtitle: {label: context.live.heading ?? context.live.derived, activity: context.live.activity, clockStart: context.live.clockStart, thinking: context.live.thinking}} : {}), status: activity.status === 'completed' ? '' : context.status, active: context.active, open: context.open,
     ...(isUnfinished(activity.status) ? {stop: context.stop} : {}),
     renderBody(inlineFrame, _color, _action, outer) {
       renderDetails(context, inlineFrame, color, roleColor, outer);
@@ -192,7 +191,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   const wrapped = activity.summary ? /(?:^|\n)Reply: ([\s\S]*?)(?:\n[A-Za-z]+: |$)/.exec(activity.summary.report) : null;
   const reply = (wrapped?.[1] ?? activity.summary?.report ?? '').trim();
   const deliveredInTranscript = activity.status === 'completed' && !!reply &&
-    messages.some(m => m.role === 'assistant' && !m.kind && stripNarration(m.text).includes(reply));
+    messages.some(m => m.role === 'assistant' && !m.kind && m.text.includes(reply));
   // A report the runtime put together (`source: local`: `Goal/Status/Reply` after a failure or stop) only adds its reply: the goal is the assignment row, the
   // status is the header and the `⎿` corner.
   const shown = activity.summary?.source === 'local' ? (wrapped ? reply : '') : activity.summary?.report ?? '';

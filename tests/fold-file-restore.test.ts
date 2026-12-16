@@ -59,6 +59,26 @@ const requestOf = async (f: Workspace, owner = 'techne', manager = f.manager) =>
 const restoredText = (request: ModelRequest) => request.messages.find(message => message.role === 'assistant' && message.text.startsWith(RESTORED_FILES_HEADER))?.text;
 const sections = (text: string | undefined) => (text ?? '').split('\n\nFile: ').slice(1).map(part => part.split('\n')[0]!);
 
+test('a warm Director fold counts restored file bytes before saving or notifying the Edit guard', async () => {
+  const f = await workspace(131072, 1);
+  try {
+    const path = await file(f, 'large.ts', lines(400));
+    await round(f, 'logox', 'old', [{path}], T0, 1600);
+    await round(f, 'logox', 'recent', [], T0, 3200);
+    await open(f, 'logox');
+    const manager = new ContextManager(f.options({policy: contextPolicySchema.parse({keep_recent_rounds: 1, max_budget_tokens: 11000})}));
+    const before = await requestOf(f, 'logox', manager);
+    await fold(f, 'logox', manager);
+    assert.deepEqual(f.reads, []);
+    assert.deepEqual(await requestOf(f, 'logox', manager), before);
+    // Same rounds and warm clock: the batch is worthwhile without the large attachment.
+    await writeFile(path, 'short');
+    await fold(f, 'logox', manager);
+    assert.deepEqual(f.reads, [[path]]);
+    assert.match(restoredText(await requestOf(f, 'logox', manager))!, /short/);
+  } finally {await f.cleanup();}
+});
+
 test('files read or edited in the folded rounds come back most recent first, once each, and only when they are not in view in the kept rounds', async () => {
   const f = await workspace(131072, 1);
   try {

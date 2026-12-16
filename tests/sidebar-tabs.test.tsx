@@ -177,7 +177,7 @@ test('the + menu lists every page with its icon and name, ✓ on open tabs, ❯ 
   assert.ok(text(overlaid[2]!).includes('❯ ≡ Plan'));
 });
 
-test('Plan tab pure model: projects acts and tasks from programme(), marks the act on stage, shows ⛶ header action, hides ids, and handles empty state', () => {
+test('Plan shows one act with its own tasks and progress, a fixed pager, Programme and an empty state', () => {
   const empty = planModel({acts: [], stageAct: -1, name: id => id}, 36);
   assert.match(text(empty.head[0]!), /^No plan yet +⛶$/);
   assert.equal(empty.items.length, 0);
@@ -191,8 +191,7 @@ test('Plan tab pure model: projects acts and tasks from programme(), marks the a
   assert.deepEqual(stepListMouse(empty, emptyListView, 8, {x: 35, y: 0, action: 'press'}).effects, [{kind: 'focus'}, {kind: 'open', id: PLAN_PROGRAMME_ID}]);
 
   // Two-act plan with running task, duration, after prerequisite, fork, workers and failed count.
-  const model = planModel({
-    title: 'Pelican',
+  const input: Parameters<typeof planModel>[0] = {
     stageAct: 1,
     name: id => ({logox: 'Logox', kalon: 'Kalon', techne: 'Techne', aletheia: 'Aletheia'}[id] ?? id),
     acts: [
@@ -208,28 +207,35 @@ test('Plan tab pure model: projects acts and tasks from programme(), marks the a
         {id: '2.3', title: 'Final check', owner: 'aletheia', status: 'running', depth: 1, after: [], workers: 0, forked: false},
       ]},
     ],
-  }, 40);
-
-  assert.match(text(model.head[0]!), /^Pelican · 3\/5 +⛶$/);
-  assert.deepEqual(model.items.map(item => item.id), [
-    PLAN_ACT_PREFIX + '0', PLAN_TASK_PREFIX + '1', PLAN_TASK_PREFIX + '1.1', PLAN_TASK_PREFIX + '1.2',
-    PLAN_ACT_PREFIX + '1', PLAN_TASK_PREFIX + '2', PLAN_TASK_PREFIX + '2.1', PLAN_TASK_PREFIX + '2.2', PLAN_TASK_PREFIX + '2.3',
-  ]);
-  const allText = [text(model.head[0]!), ...model.items.flatMap(item => item.lines.map(text))].join('\n');
-  assert.doesNotMatch(allText, /\b\d+\.\d+\b/, 'node ids are never shown');
-  assert.match(text(model.items[0]!.lines[0]), /^  Act 1 of 2 · Pelican +2\/2$/);
-  assert.match(text(model.items[4]!.lines[0]), /^▸ Act 2 of 2 · Pelican +1\/3$/, 'act on stage is marked');
-  assert.match(text(model.items[4]!.lines[1]), /running · on stage/);
-  assert.match(text(model.items[2]!.lines[0]), /✓ Sketch pelican +30s$/);
-  assert.match(text(model.items[6]!.lines[1]), /Techne · ◦2/);
-  assert.match(text(model.items[7]!.lines[1]), /Kalon · after Pedal loop · ⑂/);
-  assert.match(text(model.items[8]!.lines[0]), /● Final check +running$/);
-
-  // Selection uses ❯ + accent, never a background.
-  const painted = paintList(model, {scroll: 0, selected: 0}, 42, 12, true);
-  assert.ok(painted.every(line => line.every(seg => seg.bg === undefined)), 'no background fill on any Plan list cell');
-  assert.match(text(painted[2]!), /^❯   Act 1 of 2 · Pelican/);
-  assert.equal(painted[2]![0]!.color, palette.accent);
+  };
+  const model = planModel(input, 40);
+  assert.match(text(model.head[0]!), /^Pelican +⛶$/);
+  assert.match(text(model.head[1]!), /‹ Act 2 of 2 ›  running +━+─+ 1\/3$/);
+  assert.deepEqual(model.items.map(item => item.id), ['2', '2.1', '2.2', '2.3'].map(id => PLAN_TASK_PREFIX + id));
+  const allText = paintList(model, emptyListView, 42, 12, false).map(text).join('\n');
+  assert.doesNotMatch(allText, /\b\d+\.\d+\b|Sketch pelican|Act 1|3\/5/);
+  assert.match(allText, /Techne · ◦2/);
+  assert.match(allText, /Kalon · after Pedal loop · ⑂/);
+  assert.match(allText, /● Final check +running/);
+  const first = planModel({...input, stageAct: 0}, 40);
+  const painted = paintList(first, {scroll: 0, selected: 0}, 42, 12, true);
+  assert.ok(painted.every(line => line.every(seg => seg.bg === undefined)));
+  assert.match(text(painted[1]!), /Act 1 of 2.*2\/2$/);
+  assert.match(text(painted[3]!), /^❯ .*Draw/);
+  assert.match(text(painted[5]!), /✓ Sketch pelican +30s$/);
+  assert.equal(painted[3]![0]!.color, palette.accent);
+  assert.deepEqual(stepListKey(first, emptyListView, 7, {left: true}).effects, []);
+  const next = stepListKey(first, {scroll: 2, selected: 2}, 7, {right: true});
+  assert.deepEqual(next.view, emptyListView);
+  assert.deepEqual(next.effects, [{kind: 'page', index: 1}]);
+  const click = (x: number) => stepListMouse(model, emptyListView, 8, {x, y: 1, action: 'press'}).effects;
+  assert.deepEqual(click(2), [{kind: 'focus'}, {kind: 'page', index: 0}]);
+  assert.deepEqual(click(4), [{kind: 'focus'}, {kind: 'open', id: PLAN_ACT_PREFIX + '1'}]);
+  assert.deepEqual(click(text(model.head[1]!).indexOf('›')), [{kind: 'focus'}]);
+  assert.deepEqual(stepListKey(model, emptyListView, 7, {right: true}).effects, []);
+  assert.equal(planModel({...input, stageAct: -1}, 40).pager?.index, 1);
+  const single = planModel({...input, acts: input.acts.slice(0, 1)}, 32);
+  assert.doesNotMatch(text(single.head[1]!), /‹|›|of 1/);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------- pure: Changes and Usage pages
@@ -555,7 +561,7 @@ test('/sidebar validates its arguments, is in the command catalog and the help, 
   } finally {if (rig) await unmount(rig); await f.close();}
 });
 
-test('Plan tab and active-plan hint: hint appears only while Plan is closed without auto-switching tabs, click opens Plan, Plan lists the same acts/tasks as Programme with no ids, task click opens detail, act click moves stage, and ⛶ opens Programme', {timeout: 60000}, async () => {
+test('Plan hint opens a single act; mouse and keyboard page without leaving Plan, detail and Programme remain accessible', {timeout: 60000}, async () => {
   const f = await fixture(); let rig!: Rig;
   try {
     const app = await f.open();
@@ -597,16 +603,31 @@ test('Plan tab and active-plan hint: hint appears only while Plan is closed with
 
     // Clicking the ≡ 1/3 hint opens the Plan tab and hides the hint.
     await rig.click(rig.sidebarX + stripOf(rig).indexOf('1/3'), 0);
-    await waitFor(() => rig.screen(), screen => /Act 1 of 2 · Pelican/.test(screen) && /Act 2 of 2 · Pelican/.test(screen), {label: 'clicking hint opened Plan tab'});
+    const side = () => rig.output.lines.map(line => line.slice(rig.sidebarX)).join('\n');
+    await waitFor(side, screen => /‹ Act 2 of 2 ›/.test(screen), {label: 'clicking hint opened Plan tab'});
     assert.ok(!stripOf(rig).includes('1/3'), 'hint disappears once Plan tab is open');
-    const sidebarAll = rig.output.lines.map(line => line.slice(rig.sidebarX)).join('\n');
-    assert.match(sidebarAll, /Pelican · 1\/3/);
-    assert.match(sidebarAll, /▸ Act 2 of 2 · Pelican/);
-    assert.match(sidebarAll, /Sketch pelican/);
+    const sidebarAll = side();
+    assert.match(sidebarAll, /Pelican +⛶/);
+    assert.match(sidebarAll, /Act 2 of 2.*0\/2/);
+    assert.doesNotMatch(sidebarAll, /Act 1|Sketch pelican/);
     assert.match(sidebarAll, /Animate pedal/);
     assert.match(sidebarAll, /after Animate pedal/);
     assert.doesNotMatch(sidebarAll, /\b\d+\.\d+\b/, 'no node id shown anywhere in the Plan tab');
 
+    const prev = rig.find('‹ Act 2', rig.sidebarX);
+    await rig.click(prev.x, prev.y);
+    await waitFor(side, s => /Act 1 of 2.*1\/1/.test(s) && s.includes('Sketch pelican'));
+    assert.doesNotMatch(side(), /Animate pedal|Act 2/);
+    await rig.send(']');
+    await waitFor(side, s => s.includes('Act 2 of 2 ›'));
+    await rig.send('\x1b[D');
+    await waitFor(side, s => s.includes('Act 1 of 2 ›'));
+    const next = rig.find('›', rig.sidebarX);
+    await rig.click(next.x, next.y);
+    await waitFor(side, s => s.includes('Act 2 of 2 ›'));
+    await rig.send('[');
+    await waitFor(side, s => s.includes('Act 1 of 2 ›'));
+    assert.match(stripOf(rig), /Plan/);
     // Clicking a task opens its detail page (plan node detail); Esc closes it.
     const sketch = rig.find('Sketch pelican', rig.sidebarX);
     await rig.click(sketch.x + 1, sketch.y);
@@ -632,7 +653,7 @@ test('Plan tab and active-plan hint: hint appears only while Plan is closed with
 
     // Switching back to Plan via /sidebar plan shows Act 1 marked on stage and persists preferences.
     await submit(rig, '/sidebar plan');
-    await waitFor(() => rig.output.lines.map(line => line.slice(rig.sidebarX)).join('\n'), text => /▸ Act 1 of 2 · Pelican/.test(text), {label: 'Act 1 now marked on stage in Plan tab'});
+    await waitFor(side, text => /‹ Act 1 of 2 ›/.test(text) && text.includes('Sketch pelican'), {label: 'Plan shows the act on stage'});
     await waitFor(() => rig.app.surfaces.sidebarTabsStore!.get(), saved => saved.active === 'plan' && Boolean(saved.open?.includes('plan')), {label: 'plan tab persisted'});
   } finally {if (rig) await unmount(rig); await f.close();}
 });

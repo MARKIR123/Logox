@@ -36,7 +36,7 @@ function call(steps: Steps, advance: (ms: number) => void, name: string, args: R
 }
 const header = (rows: readonly SceneRow[], id: string) => rows.find(row => row.messageId === id)!;
 
-test('a card answers over its content: folded, the header up to its fold mark; open, also its blank tint, while the body text stays inert', () => {
+test('a card answers over its content: folded, the header up to its fold mark; open, also its body and blank tint without header hover', () => {
   let id = '';
   const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Glob', {pattern: '*.ts'}, 'a.ts\nb.ts');});
   const folded = header(rows({}), id);
@@ -57,7 +57,8 @@ test('a card answers over its content: folded, the header up to its fold mark; o
   }
   assert.equal(actionAt(head, head.gutterCols)?.foldId, id, 'header text toggles it');
   assert.equal(hoveredCardAt(head, head.gutterCols), id, 'the open header lights where it clicks');
-  assert.equal(actionAt(body, body.gutterCols), undefined, 'the open body is read, not clicked');
+  assert.equal(actionAt(body, body.gutterCols)?.foldId, id);
+  assert.equal(hoveredCardAt(body, body.gutterCols), null, 'reading the body does not light the header');
 });
 
 test('hover inside an actor card uses the card owner colour for the mark, separators and title', () => {

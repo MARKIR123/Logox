@@ -22,7 +22,7 @@ function session(over: Record<string, Record<string, unknown>> = {}): RuntimeSto
   store.activities.create({...base, activityId: 'root', ownerId: 'logox', kind: 'director', title: 'Draw', status: 'completed', rootActivityId: 'root', inputKind: 'human'});
   say(store, 'logox', 'user', 'Draw the pelican', {activityId: 'root', inputKind: 'human', source: 'direct', time: at(0)});
   store.activities.create({...base, activityId: 'kal', ownerId: 'kalon', kind: 'actor', title: 'Kalon', taskTitle: 'Draw the SVG', status: 'completed', stopReason: 'completed',
-    rootActivityId: 'root', parentActivityId: 'root', batchId: 'b1', inputKind: 'director', summary: {title: 'SVG drawn', report: '⏵ Reporting\nDrew it.', source: 'model'}, ...over.kal} as never);
+    rootActivityId: 'root', parentActivityId: 'root', batchId: 'b1', inputKind: 'director', summary: {title: 'SVG drawn', report: 'Drew it.', source: 'model'}, ...over.kal} as never);
   store.activities.create({...base, activityId: 'tech', ownerId: 'techne', kind: 'actor', title: 'Techne', taskTitle: 'Build the page', status: 'completed', stopReason: 'completed',
     rootActivityId: 'root', parentActivityId: 'root', batchId: 'b1', inputKind: 'director', summary: {title: 'Page built', report: 'Built.', source: 'model'}, ...over.tech} as never);
   store.activities.create({...base, activityId: 'alet', ownerId: 'aletheia', kind: 'actor', title: 'Aletheia', taskTitle: 'Check it', status: 'completed', stopReason: 'completed',
@@ -33,7 +33,7 @@ function session(over: Record<string, Record<string, unknown>> = {}): RuntimeSto
   say(store, 'kalon', 'user', '[Event e1; collaboration; source techne; activity unspecified; root unspecified]\n[Message from techne · rename call]\n' +
     '[Question for you. Answer with SendMessage type "reply" to techne once you can.]\nThe API is now buildStreetProps().', {activityId: 'kal', inputKind: 'collaboration', source: 'coordination', time: at(40)});
   say(store, 'kalon', 'assistant', '', {activityId: 'kal', kind: 'tool', time: at(60), step: {title: 'Automa', state: 'completed', elapsedMs: 0, swarm: swarm([
-    job('T1', 'done', {title: 'Search references', summary: '⏵ Searching\nFound 4 references.', stopReason: 'completed'}), job('T2', 'blocked', {title: 'Palette', kind: 'fork', summary: 'Need a colour decision', stopReason: 'completed'})])}});
+    job('T1', 'done', {title: 'Search references', summary: 'Found 4 references.', stopReason: 'completed'}), job('T2', 'blocked', {title: 'Palette', kind: 'fork', summary: 'Need a colour decision', stopReason: 'completed'})])}});
   say(store, 'kalon', 'user', '[Event e2; help; source kalon; activity kal; root root]\nAsk the Director\nShould the beak be larger?', {activityId: 'kal', inputKind: 'collaboration', source: 'kalon', time: at(120)});
   say(store, 'techne', 'assistant', 'Built the page.', {activityId: 'tech', time: at(130)});
   say(store, 'aletheia', 'assistant', 'Checked it.', {activityId: 'alet', time: at(140)});
@@ -65,7 +65,7 @@ test('every kind is projected, in time order, with the sender, recipients and on
   assert.equal(new Set(list.map(event => event.id)).size, list.length, 'ids are unique');
 });
 
-test('settled work reports to whoever dispatched it, with the status words and the summary without its status line', () => {
+test('settled work reports to whoever dispatched it, with the status words and the summary', () => {
   const store = session({tech: {status: 'failed', stopReason: 'error', summary: {title: 'Tool crashed', report: 'x', source: 'model'}}, kal: {finishedAt: at(150)},
     alet: {status: 'cancelled', stopReason: 'cancelled_by_user'}});
   const reports = events(store).filter(event => event.kind === 'report');
@@ -91,7 +91,7 @@ test('one envelope grammar: every reader takes what the writers write, broadcast
   assert.equal(parseTeamEnvelope('[Question for you]' + lf + 'Body').body, '[Question for you]' + lf + 'Body');
 });
 
-test('envelopes and status lines never reach the text, and what the person typed is kept whole in the detail', () => {
+test('envelopes never reach the text, and what the person typed is kept whole in the detail', () => {
   const parsed = parseTeamEnvelope('[Event e; collaboration; source techne; activity unspecified; root unspecified]\n[Message from Techne · label]\n[Question for you. Answer with SendMessage type "reply" to techne.]\nFirst line\nsecond line');
   assert.deepEqual(parsed, {from: 'techne', title: 'label', body: 'First line\nsecond line'});
   assert.deepEqual(parseTeamEnvelope('[Event help:x; help; source aletheia; activity a; root r]\nShort label\nThe long text.'), {from: 'aletheia', title: 'Short label', body: 'The long text.'});
@@ -106,14 +106,14 @@ test('envelopes and status lines never reach the text, and what the person typed
   assert.ok(!list.some(event => event.text.startsWith('[')));
 });
 
-test('a report never repeats the echoed goal or a status line, and a long text is clipped to one line', () => {
+test('a report never repeats the echoed goal, and a long text is clipped to one line', () => {
   const store = new RuntimeStore();
   store.activities.create({...base, activityId: 'root', ownerId: 'logox', kind: 'director', title: 'x', status: 'running', rootActivityId: 'root'});
   store.activities.create({...base, activityId: 'a', ownerId: 'kalon', kind: 'actor', title: 'Kalon · Aesthete', taskTitle: 'Polish', status: 'completed', stopReason: 'completed', rootActivityId: 'root',
     parentActivityId: 'root', inputKind: 'director', summary: {title: 'Goal: do the thing', report: '⏵ Wrapping up\n\n' + 'word '.repeat(200), source: 'local'}});
   say(store, 'kalon', 'user', 'go', {activityId: 'a', inputKind: 'director', source: 'logox', time: at(1)});
   const report = events(store).find(event => event.kind === 'report')!;
-  assert.ok(!report.text.startsWith('⏵') && !report.text.includes('\n'));
+  assert.ok(report.text.startsWith('⏵ Wrapping up ') && !report.text.includes('\n'));
   assert.ok(report.text.length <= 240 && report.text.endsWith('…'));
 });
 

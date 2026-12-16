@@ -2,6 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {TerminalPlane, type PlaneFrame} from '../src/tui/terminal/terminal-plane.js';
 import {TerminalScreen} from './terminal-screen.js';
+import {extractSelection} from '../src/tui/timeline/viewport.js';
+import {toolFixture} from './tool-fixture.js';
+
+test('expanded Shell tabs overwrite old text and background without shifting paths or selection', () => {
+  const width = 220;
+  const output = ['6\t20\tsrc/runtime/delegations.ts', '4\t72\tsrc/runtime/narration.ts', '14\t22\tsrc/tui/timeline/live-status.ts'];
+  const rows = toolFixture('Shell', {command: 'git diff --numstat'}, output.join('\n')).rows({}, null, width);
+  const screen = new TerminalScreen();
+  screen.resize(width + 1, rows.length);
+  const plane = new TerminalPlane(chunk => screen.write(chunk));
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    // With a scrollbar the plane overwrites cells instead of clearing the whole line first.
+    const scroller = {x: width, width: 1, hovered: false, paint: () => ({lines: rows.map(() => [{text: '│'}])})};
+    const frame = {width, height: rows.length, start: 0, selection: null, motion: false, scroller};
+    plane.present({...frame, rows: rows.map(row => ({...row, text: '旧内容 3 tool calls '.repeat(8), bg: '#555555'}))});
+    plane.flush();
+    screen.text = '';
+    plane.present({...frame, rows});
+    plane.flush();
+    for (const line of output) {
+      const path = line.split('\t')[2]!;
+      const y = rows.findIndex(row => row.text.includes(path));
+      const expected = line.replaceAll('\t', '    ');
+      assert.ok(screen.lines[y]?.includes(expected), screen.lines[y]);
+      const start = rows[y]!.gutterCols, x = start + expected.indexOf(path);
+      const bg = screen.backgroundColors[y]!;
+      assert.deepEqual(bg.slice(start, x), Array(x - start).fill(bg[x]));
+      assert.equal(extractSelection(rows, {anchor: {x, y}, focus: {x: x + path.length - 1, y}}), path);
+    }
+    assert.ok(!screen.text.includes('\t'));
+  } finally {plane.dispose(); screen.destroy();}
+});
 
 function frame(start: number, height: number, preview = false): PlaneFrame {
   const rows = Array.from({length: height}, (_, i) => {

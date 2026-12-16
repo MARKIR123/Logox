@@ -8,7 +8,7 @@
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
-| Correlate a permission decision with a tool or explicit denial note | `guard.ts:PersistedRecord`, `guard.ts:PermissionGuard.authorizeDetailed()` | `journal.ts:permissionJournal()` carries the optional call id. Collapse whitespace only in the displayed target. Tool outcomes come from settled steps. |
+| Correlate a permission decision with a tool or explicit denial note | `guard.ts:PersistedRecord`, `guard.ts:PermissionGuard.authorizeDetailed()` | `journal.ts:permissionJournal()` carries the optional call id. Collapse whitespace only in the displayed target. Tool outcomes come from settled steps. Detailed denials carry their actual source and reason into the tool step, not inferred from the generic refusal text. |
 | Understand why an action was allowed, asked or denied | `engine.ts:PermissionEngine.evaluate()` | the project rule file (`permissions.json` in the project data folder, see `src/config/project-data.ts:projectDataDir()`), `engine.ts:permissionRuleSchema` |
 | Change what counts as a dangerous shell command | `shell.ts:shellImpact()` | `shell.ts:shellWords()`, `shell.ts:shellCommands()`. Keep PowerShell inspection to static, single commands and expose literal item paths to rule and credential checks. See `tests/permission-auto.test.ts`. |
 | Protect or exclude a path | `paths.ts:pathDanger()` | `paths.ts:searchExclusions()`, `paths.ts:runtimePath()` |

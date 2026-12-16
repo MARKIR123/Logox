@@ -4,6 +4,7 @@
  * messages are the records, and this function reads them again whenever the store changes. `/tasks` (`src/commands/tasks-page.ts`) and the headless
  * report (`src/headless.ts`) both read it, so they cannot disagree.
  */
+import {oneLine} from './narration.js';
 import {actorAttempts, isFinished, isUnfinished} from './activity-status.js';
 import type {Activity, ActivityStatus, AutomaJobState, RuntimeSnapshot} from './contracts.js';
 import {isDirector} from './director-id.js';
@@ -79,21 +80,6 @@ export function endedWithoutResult(item: Pick<Delegation, 'status' | 'stopReason
   if (item.result?.final) return false;
   return item.stopReason !== undefined ? UNFINISHED_STOPS.has(item.stopReason) && item.status !== 'completed' && item.status !== 'done' : UNFINISHED_STATUS.has(item.status);
 }
-/** The text without its leading `⏵ ...` status lines (a companion opens each reply with one; it says what the reply is doing, not what it found). */
-export function withoutStatusLine(text: string): string {
-  const lines = text.split('\n');
-  while (lines.length) {
-    const head = lines[0]!.trim().replace(/^[`*_\s]+/, '');
-    if (head === '') {lines.shift(); continue;}
-    if (!head.startsWith('⏵')) break;
-    lines.shift();
-  }
-  return lines.join('\n').trim();
-}
-const oneLine = (text: string, limit = SUMMARY_LIMIT) => {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > limit ? flat.slice(0, limit - 1).trimEnd() + '…' : flat;
-};
 
 /** Outcome of an Automa job that predates `stopReason`: what its state says. */
 function jobStop(job: AutomaJobState): StopReasonCode | undefined {
@@ -126,7 +112,7 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
   const nodes: Delegation[] = [];
   // What each activity last said (assistant text, no reasoning), and the round summary of a Director round whose last words came from a continuation of it.
   const spoken = new Map<string, string>();
-  for (const message of snapshot.messages) if (message.activityId && message.role === 'assistant' && message.kind !== 'thinking' && message.text.trim()) spoken.set(message.activityId, withoutStatusLine(message.text));
+  for (const message of snapshot.messages) if (message.activityId && message.role === 'assistant' && message.kind !== 'thinking' && message.text.trim()) spoken.set(message.activityId, message.text);
   const continued = new Map<string, Activity>();
   for (const activity of snapshot.activities) {
     const root = activity.rootActivityId ?? activity.activityId;
@@ -158,11 +144,11 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
     const recorded = activity.summary ?? (isDirector(activity.ownerId) ? continued.get(activity.activityId)?.summary : undefined);
     const startedAt = activity.startedAt, finishedAt = activity.finishedAt;
     const durationMs = startedAt === undefined ? undefined : Math.max(0, (finishedAt ?? (settled ? startedAt : now)) - startedAt);
-    // The structured summary (the model's round summary line) when there is one, else the report without its status line, else what the activity last said.
+    // The structured summary (the model's round summary line) when there is one, else the report, else what the activity last said.
     const written = recorded?.source === 'model';
     // A text that is only the input echoed back (the `Goal:` line of the fallback report, a `[Message from X · …]` envelope) says nothing about the result: the next candidate is used.
-    const candidates = written ? [recorded!.title] : [withoutStatusLine(recorded?.report ?? ''), activity.diagnostic, spoken.get(activity.activityId), recorded?.title];
-    const summary = oneLine(candidates.find(text => text && !isEchoedEnvelope(text)) ?? '');
+    const candidates = written ? [recorded!.title] : [recorded?.report, activity.diagnostic, spoken.get(activity.activityId), recorded?.title];
+    const summary = oneLine(candidates.find(text => text && !isEchoedEnvelope(text)) ?? '', SUMMARY_LIMIT);
     const original = attempts.get(activity.activityId)?.[0] ?? activity;
     const title = original.taskTitle ?? original.title;
     nodes.push({
@@ -198,7 +184,7 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
         ...(swarm.background ? {background: true, ...(job.delivered !== undefined ? {delivered: job.delivered} : {})} : {}),
         durationMs, ...(stop ? {stopReason: stop} : {}), jobId, ...(job.name ? {workerName: job.name} : {}), ...(job.kind === 'fork' ? {fork: true} : {}), ...(job.route ? {route: job.route} : {}), ...(job.model ? {model: job.model} : {}),
         assignment: {title: job.title, owns: [], acceptance: []},
-        ...(settled && stop ? {result: {summary: oneLine(withoutStatusLine(job.summary ?? '') || job.title), ...(job.summary?.trim() && (job.state === 'done' || job.state === 'blocked') ? {final: true as const} : {}), ...(job.evidence?.length ? {evidence: job.evidence} : {}), ...(job.notVerified?.length ? {notVerified: job.notVerified} : {}),
+        ...(settled && stop ? {result: {summary: oneLine(job.summary?.trim() || job.title, SUMMARY_LIMIT), ...(job.summary?.trim() && (job.state === 'done' || job.state === 'blocked') ? {final: true as const} : {}), ...(job.evidence?.length ? {evidence: job.evidence} : {}), ...(job.notVerified?.length ? {notVerified: job.notVerified} : {}),
           ...(job.question ? {question: job.question} : {}), stopReason: stop, reportRef: id}} : {}),
       });
     });

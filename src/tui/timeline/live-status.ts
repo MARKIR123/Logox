@@ -1,24 +1,18 @@
 import type {Message, Step} from '../../runtime/contracts.js';
 import type {ToolCall} from '../../runtime/messages.js';
-import {extractNarration} from '../../runtime/narration.js';
 import type {RetryInfo} from '../../runtime/retry-notice.js';
 import {getToolUI, isVisibleToolMessage} from '../../tools/ui-registry.js';
+import {summaryHeading} from './thinking-groups.js';
 import {messageToolCall} from './tool-ui.js';
 import {messageCardTitle} from './tool-card.js';
 
-/**
- * What an actor's card says it is doing right now, from facts the runtime already has. Two layers:
- * 1. always: the running tool (its own card title, plus a count when a batch runs several) or the thinking state, with a live clock;
- * 2. when the model offered it: the `⏵` line of its CURRENT reply (the reply that began after the latest request started).
- * A reply that wrote none leaves layer 1 alone, except in the gap where nothing runs and nothing thinks (between the tool calls of a reply): there the label derived from that reply's latest
- * tool call (`Reading src/a.ts`, the tool's own `stageLabel`) keeps the card from going blank. It is display only. Nothing here ever reminds or enforces. Reasoning text never feeds it.
- */
+/** A folded card names the current request and its running activity. Reply prose never supplies a label. */
 export interface LiveStatus {
-  /** The current reply's own `⏵` line, when it wrote one. */
-  readonly narration?: string;
-  /** The fallback stage label derived from the reply's latest tool call; only when the reply wrote no `⏵` line and nothing is running or thinking. Never stored, never sent to a model. */
+  /** The current request’s provider summary title. */
+  readonly heading?: string;
+  /** When no title or running activity is available, use the latest tool of this reply. */
   readonly derived?: string;
-  /** Layer 1: the running tool (`Read(a.ts) +2` for a batch) or, with no narration, the thinking or drafting state. */
+  /** The running tool (plus a count for batches), thinking or drafting activity. */
   readonly activity?: string;
   /** When the clocked work started; the card draws `now - clockStart` live. Absent when there is nothing to time. */
   readonly clockStart?: number;
@@ -60,32 +54,30 @@ export function toolStageLabel(call: ToolCall): string {
   return getToolUI(call.name).stageLabel?.(call) ?? 'Using ' + call.name.replace(/^mcp__/, '').replace(/__/g, ' › ');
 }
 
-/** `messages` are the activity's messages in order (narration-only ones included). Undefined when nothing is happening yet. */
+/** Derive status from activity messages in order, starting a fresh title at each request. */
 export function liveStatus(messages: readonly Message[]): LiveStatus | undefined {
   let boundary = -1;
   for (let index = messages.length - 1; index >= 0; index--) if (opensReply(messages[index]!)) {boundary = index; break;}
   const reply = messages.slice(boundary + 1);
-  // The narration belongs to the reply that wrote it: a newer request has already opened (the boundary), so older text is not looked at.
-  const narration = reply.findLast(message => message.role === 'assistant' && !message.kind && extractNarration(message.text))?.text;
-  const line = narration ? extractNarration(narration)?.narration : undefined;
+  const heading = boundary >= 0 ? summaryHeading(messages[boundary]!)?.title : undefined;
   const tools = messages.filter(message => message.kind === 'tool' && running(message.step) && isVisibleToolMessage(message));
   const first = tools[0];
   const call = first ? messageToolCall(first) : undefined;
   if (first && call) {
     if (first.step?.briefCheck) {
       const detail = first.step.briefCheck.detail?.replace(/\s+/g, ' ').trim() || 'thinking';
-      return {...(line ? {narration: line} : {}), activity: `Checking briefs · ${detail}`, clockStart: first.step.briefCheck.startedAt};
+      return {...(heading ? {heading} : {}), activity: `Checking briefs · ${detail}`, clockStart: first.step.briefCheck.startedAt};
     }
     const text = messageCardTitle(first, call).replace(/\s+/g, ' ').trim() + (tools.length > 1 ? ` +${tools.length - 1}` : '');
     const start = startOf(first.step!);
-    return {...(line ? {narration: line} : {}), activity: text, ...(start !== undefined ? {clockStart: start} : {})};
+    return {...(heading ? {heading} : {}), activity: text, ...(start !== undefined ? {clockStart: start} : {})};
   }
-  if (line) return {narration: line};
   // No tool runs: the model is generating. A streaming tool call shows what it is writing, otherwise the thinking state.
   const drafting = messages.slice(Math.max(0, boundary)).findLast(message => message.kind === 'thinking' && running(message.step) && message.step.drafting);
   const thinking = boundary >= 0 && running(messages[boundary]!.step) ? messages[boundary]! : drafting;
   const step = drafting?.step ?? thinking?.step;
   if (!step || !running(step)) {
+    if (heading) return {heading};
     const lastTool = reply.findLast(message => message.kind === 'tool' && isVisibleToolMessage(message));
     const lastCall = lastTool ? messageToolCall(lastTool) : undefined;
     if (lastCall) return {derived: toolStageLabel(lastCall)};
@@ -93,11 +85,11 @@ export function liveStatus(messages: readonly Message[]): LiveStatus | undefined
     return last?.role === 'assistant' && !last.kind && last.text.trim() ? {activity: 'Replying'} : undefined;
   }
   const start = startOf(step);
-  return {activity: step.drafting ? draftingLabel(step.drafting) : 'Thinking', thinking: true, ...(start !== undefined ? {clockStart: start} : {})};
+  return {...(step.drafting && heading ? {heading} : {}), activity: step.drafting ? draftingLabel(step.drafting) : heading ?? 'Thinking', thinking: true, ...(start !== undefined ? {clockStart: start} : {})};
 }
 
-/** The status as one plain line (`narration · activity`), for places without a clock such as the pill hover detail. */
+/** Plain version for places without a clock, such as the pill hover detail. */
 export function liveStatusLine(status: LiveStatus | undefined): string | undefined {
   if (!status) return undefined;
-  return [status.narration ?? status.derived, status.activity].filter(Boolean).join(' · ') || undefined;
+  return [status.heading ?? status.derived, status.activity].filter(Boolean).join(' · ') || undefined;
 }

@@ -12,6 +12,7 @@ import {z} from 'zod';
 import {ToolModelStorage, type ToolModel, type ToolModelMap} from './tool-models.js';
 import {modelMarkStore, type ModelMarkStore} from '../providers/model-marks.js';
 import {PermissionEngine, shellWords, type PermissionTarget} from '../permissions/engine.js';
+import type {Denial} from '../runtime/contracts.js';
 import {PermissionGuard, type GuardOptions} from '../permissions/guard.js';
 import {shellImpact} from '../permissions/shell.js';
 import {isMemoryRecord, pathDanger, riskyPath} from '../permissions/paths.js';
@@ -63,6 +64,8 @@ import {listActorsSchema, executeListActors, type ListActorsArgs} from './coordi
 import {LIST_ACTORS_DESCRIPTION, LIST_ACTORS_TOOL_NAME} from './coordination/ListActorsTool/prompt.js';
 import {cancelActorSchema, executeCancelActor, type CancelActorArgs} from './orchestration/CancelActorTool/CancelActorTool.js';
 import {CANCEL_ACTOR_DESCRIPTION, CANCEL_ACTOR_TOOL_NAME} from './orchestration/CancelActorTool/prompt.js';
+import {reloadSchema} from './coordination/ReloadTool/ReloadTool.js';
+import {RELOAD_DESCRIPTION} from './coordination/ReloadTool/prompt.js';
 import {planSchema, executePlan, formatPlanValidationError, type PlanArgs} from './coordination/PlanTool/PlanTool.js';
 import {normalizeToolInput} from './normalize.js';
 import {PLAN_DESCRIPTION, PLAN_TOOL_NAME} from './coordination/PlanTool/prompt.js';
@@ -133,6 +136,8 @@ export {
   type CancelActorArgs,
   CANCEL_ACTOR_DESCRIPTION,
   CANCEL_ACTOR_TOOL_NAME,
+  reloadSchema,
+  RELOAD_DESCRIPTION,
   planSchema,
   executePlan,
   type PlanArgs,
@@ -163,6 +168,7 @@ export const schemas = {
   ReadActor: readActorSchema,
   ListActors: listActorsSchema,
   CancelActor: cancelActorSchema,
+  Reload: reloadSchema,
   Plan: planSchema,
   Automa: automaSchema,
   _GitStatus: gitStatusSchema,
@@ -189,6 +195,7 @@ export const descriptions: Record<ToolName, string> = {
   ReadActor: READ_ACTOR_DESCRIPTION,
   ListActors: LIST_ACTORS_DESCRIPTION,
   CancelActor: CANCEL_ACTOR_DESCRIPTION,
+  Reload: RELOAD_DESCRIPTION,
   Plan: PLAN_DESCRIPTION,
   Automa: AUTOMA_DESCRIPTION,
   _GitStatus: GIT_STATUS_DESCRIPTION,
@@ -272,6 +279,10 @@ const AUTOMA_DEFAULT_FORKS = 3;
 async function fileVersion(path: string): Promise<string> {
   const bytes = await bytesOrMissing(path);
   return bytes ? String(bytes.length) : 'missing';
+}
+
+function refused({source, reason, note, advice}: Denial & {advice?: string}): ToolResult {
+  return {text: permissionDenied(note, reason, advice), isError: true, disposition: 'denied', denial: {source, reason, ...(note ? {note} : {})}};
 }
 
 export class Tools {
@@ -783,7 +794,7 @@ export class Tools {
         const args = schemas.AskUserQuestion.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'ask_user', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
         if (!access.allowed) {
-          return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
+          return refused(access);
         }
         return executeAskUserQuestion(args, context);
       }
@@ -792,7 +803,7 @@ export class Tools {
         const args = schemas.WebFetch.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'web_fetch', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
         if (!access.allowed) {
-          return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
+          return refused(access);
         }
         context.startTool?.();
         const web = this.host.webFor(context.sessionId), url = webUrl(args.url);
@@ -806,7 +817,7 @@ export class Tools {
         const args = schemas.WebSearch.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'web_search', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
         if (!access.allowed) {
-          return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
+          return refused(access);
         }
         const web = this.host.webFor(context.sessionId);
         context.startTool?.();
@@ -817,7 +828,7 @@ export class Tools {
         const args = schemas.Automa.parse(normalizeAutomaInput(parsed));
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'automa', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
         if (!access.allowed) {
-          return {text: permissionDenied(access.note, access.reason, access.advice), isError: true, disposition: 'denied'};
+          return refused(access);
         }
         context.startTool?.();
         return await this.runAutoma(args, context, automaNotes, call);
@@ -919,7 +930,7 @@ export class Tools {
       let policy: string;
       do {
         const verdict = await guard.authorizeDetailed(target, permissionArgs, context);
-        if (!verdict.allowed) return {text: permissionDenied(verdict.note, verdict.reason, verdict.advice), isError: true, disposition: 'denied'};
+        if (!verdict.allowed) return refused(verdict);
         policy = guard.policy(context.sessionId);
         context.signal.throwIfAborted();
         for (const item of shellPaths) {

@@ -17,6 +17,8 @@ test('owners that may run at the same time and share a path, a directory prefix 
     'Give each file one owner, or order the tasks with `after` so one builds on the other, then call Actor again. Editing a file never needs owning it.');
   assert.equal(ownsConflicts([task('techne', {owns: ['src/**/*.ts']}), task('aletheia', {owns: ['src/a.ts']})], cwd).length, 1);
   assert.deepEqual(ownsConflicts([task('techne', {owns: ['src/a.ts']}), task('kalon', {owns: ['assets/']})], cwd), []);
+  assert.deepEqual(ownsConflicts([task('kalon', {owns: ['art/pelican*']}), task('techne', {owns: ['art/bike*']})], cwd), []);
+  assert.equal(ownsConflicts([task('kalon', {owns: ['art/pe*']}), task('techne', {owns: ['art/pelican*']})], cwd).length, 1);
   assert.deepEqual(ownsConflicts([task('techne', {owns: ['a.ts']}), task('techne', {owns: ['a.ts']})], cwd), [], 'one owner never conflicts with itself');
   assert.deepEqual(ownsConflicts([task('techne', {owns: ['a.ts'], resumeTask: 'r1'}), task('kalon', {owns: ['a.ts']})], cwd), [], 'a resumed task is not new work');
 });

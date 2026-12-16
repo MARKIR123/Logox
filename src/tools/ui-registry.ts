@@ -24,12 +24,13 @@ import {UI as SendMessage} from './coordination/SendMessageTool/UI.js';
 import {UI as LoadTools} from './protocol/LoadToolsTool/UI.js';
 import {UI as GitStatus} from './protocol/_GitStatusTool/UI.js';
 import {UI as Automa} from './orchestration/AutomaTool/UI.js';
+import {UI as Reload} from './coordination/ReloadTool/UI.js';
 import {UI as Plan} from './coordination/PlanTool/UI.js';
 import {UI as Mcp} from '../extensions/UI.js';
 
 export const toolUIs: Readonly<Record<string, ToolUI>> = {
   Read, Write, Edit, Glob, Grep, Skill, Script, Shell, ShellJob, AskUserQuestion, WebFetch, WebSearch, Actor, CraftActor, ReadActor,
-  ListActors, CancelActor, SendMessage, Plan, Automa,
+  ListActors, CancelActor, SendMessage, Plan, Reload, Automa,
   _GitStatus: GitStatus, LoadTools, mcp: Mcp,
 };
 const lowercase = new Map(Object.entries(toolUIs).map(([name, ui]) => [name.toLowerCase(), ui]));

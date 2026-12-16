@@ -312,6 +312,8 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   const setDraft = (fn: (current: Draft) => Draft) => {
     draftRevisions.current.set(currentView, (draftRevisions.current.get(currentView) ?? 0) + 1);
     latestDrafts.current = {...latestDrafts.current, [currentView]: fn(latestDrafts.current[currentView] ?? emptyDraft)};
+    // A deferred restart can run between the keystroke and React's next commit.
+    if (savedView) savedView.drafts = latestDrafts.current;
     setDrafts(prev => ({...prev, [currentView]: fn(prev[currentView] ?? emptyDraft)}));
   };
   const setAnchor = (next: Anchor | null) => {

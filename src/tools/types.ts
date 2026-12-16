@@ -15,6 +15,7 @@ export interface ToolResult {
   readNextOffset?: number;
   /** A file was saved before its inline command ran, even outside the workspace. */
   fileWritten?: true;
+  denial?: import('../runtime/contracts.js').Denial;
   disposition?: 'denied' | 'error' | 'skipped' | 'timeout' | undefined;
   discoveredTools?: readonly string[] | undefined;
   images?: ImageBlock[] | undefined;
@@ -90,6 +91,8 @@ export const toolAliases = {
   task_stop: 'CancelActor',
   taskstop: 'CancelActor',
   TaskStop: 'CancelActor',
+  reload: 'Reload',
+  Reload: 'Reload',
   plan: 'Plan',
   Plan: 'Plan',
   automa: 'Automa',

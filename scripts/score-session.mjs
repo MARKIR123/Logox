@@ -22,7 +22,6 @@
 //   Wake           A Director activity under a root other than the root itself, started by an actor report (inputKind `actor` or
 //                  coordinationWake). Late wake: a wake whose first ledger record (task time when it has none)
 //                  is after the first final report of that root.
-//   Status line share    Assistant turns of an actor that began with a status line (since the per-reply contract this is a compliance rate; earlier builds asked for two to four per task): a stage (`message.stage` or a `⏵` line in the text) divided by all its assistant turns.
 //   Tool calls     Per actor and in total, from assistant ledger records (`toolCalls.length`): total turns, turns with >=1 call (`toolTurns`),
 //                  total calls, mean calls per assistant turn (`mean`), mean calls per tool-calling turn (`meanToolTurn`), single-call turns (`single`),
 //                  multi-call turns (`multi`, >=2 calls), multi-call share of tool-calling turns (`multiShare`), `max`, and exact `histogram` by call count.
@@ -121,7 +120,7 @@ function loadLedgers(dir) {
       const text = message.text ?? raw.text;
       records.push({actor: raw.ownerId ?? name, role: raw.role ?? message.role, activityId: raw.activityId, time: raw.time,
         text: typeof text === 'string' ? text : '', toolCalls: Array.isArray(message.toolCalls) ? message.toolCalls : [], memoryOnly: message.memoryOnly === true,
-        stage: typeof message.stage === 'string' ? message.stage : undefined, name: message.name, isError: message.isError === true,
+        name: message.name, isError: message.isError === true,
         usage: raw.usage ?? message.usage, inputKind: raw.inputKind, elapsedMs: typeof raw.step?.elapsedMs === 'number' ? raw.step.elapsedMs : undefined});
     }
   }
@@ -174,23 +173,7 @@ export function scoreSession(dir, {others = []} = {}) {
       lateWakeReports: reports.filter(message => lateIds.has(message.activityId)).length, wallMs: range ? range[1] - range[0] : null};
   });
 
-  // 2. Stage lines per actor.
-  const stages = {};
-  let stagesRecorded = false;
-  for (const message of assistant) {
-    const entry = stages[message.actor] ??= {turns: 0, withStage: 0, share: null, distinct: 0, names: new Set()};
-    entry.turns++;
-    const found = [message.stage, ...[...message.text.matchAll(/^\s*⏵\s*(.+)$/gm)].map(match => match[1])].filter(Boolean);
-    if (found.length) {entry.withStage++; stagesRecorded = true; for (const name of found) entry.names.add(name.trim());}
-  }
-  for (const entry of Object.values(stages)) {
-    entry.share = stagesRecorded ? rate(entry.withStage, entry.turns) : null;
-    entry.distinct = stagesRecorded ? entry.names.size : null;
-    delete entry.names;
-  }
-  if (!stagesRecorded) missing.push('stage lines: no assistant record has a `stage` or a ⏵ line');
-
-  // 2b. Tool calls per assistant turn per actor (and in total).
+  // 2. Tool calls per assistant turn per actor (and in total).
   const newToolCalls = () => ({turns: 0, toolTurns: 0, calls: 0, mean: null, meanToolTurn: null, single: 0, multi: 0, multiShare: null, max: 0, histogram: {}});
   const toolCalls = {};
   const toolCallsTotal = newToolCalls();
@@ -214,7 +197,7 @@ export function scoreSession(dir, {others = []} = {}) {
   }
   toolCalls.total = toolCallsTotal;
 
-  // 2c. Efficiency per actor: context size, replayed reasoning, model wait vs tool time, browser streaks, edit-to-check cycles.
+  // 2b. Efficiency per actor: context size, replayed reasoning, model wait vs tool time, browser streaks, edit-to-check cycles.
   const isBrowser = call => call.name === 'BrowserCheck' || call.name === 'mcp' && /^browser_/.test(String(parseArgs(call.arguments).tool ?? ''));
   const isCheck = call => call.name === 'BrowserCheck' || call.name === 'mcp' && parseArgs(call.arguments).tool === 'browser_take_screenshot';
   const efficiency = {};
@@ -422,7 +405,7 @@ export function scoreSession(dir, {others = []} = {}) {
     : id.slice(0, 8);
   return {session: {id, project, label: project, dir, wallMs, actors, others}, roots,
     finalReports: {total: sum(roots.map(root => root.finalReports))},
-    stages, toolCalls, efficiency, roundClosing: closing, roundSummaries, failures, writes, preview, messaging, automa: automaStats, usage, cache, interruptions, missing};
+    toolCalls, efficiency, roundClosing: closing, roundSummaries, failures, writes, preview, messaging, automa: automaStats, usage, cache, interruptions, missing};
 }
 
 const na = 'n/a';
@@ -449,10 +432,6 @@ export function flatten(score) {
     add('Final reports', tag + ' late wakes', root.lateWakes);
     add('Final reports', tag + ' late-wake reports', root.lateWakeReports);
     add('Final reports', tag + ' wall time', duration(root.wallMs));
-  }
-  for (const [actor, entry] of Object.entries(score.stages)) {
-    add('Status lines', actor + ' status line share', entry.share === null ? na : pct(entry.share) + ' (' + entry.withStage + '/' + entry.turns + ')');
-    add('Status lines', actor + ' distinct lines', num(entry.distinct));
   }
   for (const [actor, entry] of Object.entries(score.toolCalls)) {
     add('Tool calls', actor + ' calls/turn (tool turns)', entry.mean === null ? na : entry.mean.toFixed(2) + ' (' + (entry.meanToolTurn === null ? na : entry.meanToolTurn.toFixed(2)) + ')');

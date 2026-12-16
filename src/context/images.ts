@@ -11,7 +11,10 @@ export function imageReference(image: Pick<ImageBlock, 'path'>): string {
 export function imagesAsText<T extends ModelMessage>(value: T): T {
   if (!('images' in value) || !value.images?.length) return value;
   const {images, ...rest} = value;
-  return {...rest, text: value.text + '\n' + images.map(imageReference).join('\n')} as unknown as T;
+  // Tool receipts can already contain these exact lines. Keep missing references, not a second list.
+  const present = new Set(value.text.split(/\r?\n/));
+  const missing = images.map(imageReference).filter(ref => !present.has(ref));
+  return {...rest, text: [value.text, ...missing].join('\n')} as unknown as T;
 }
 
 /**

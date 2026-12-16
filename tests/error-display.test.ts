@@ -53,7 +53,7 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
   // 2. Denied call strips model-facing lecture from folded header, shows Denied + full text once when expanded
   const denyId = f.steps.tool({id: 'd1', name: 'Shell', arguments: JSON.stringify({command: 'rm -rf dist'})});
   f.steps.start(denyId); f.advance(100);
-  f.steps.finish(denyId, 'failed', 'Shell\nOperation denied. Do not retry this command without asking the user first.\nThe user said why: "keep build cache"', 'denied');
+  f.steps.finish(denyId, 'failed', 'Shell\nOperation denied. Do not retry this command without asking the user first.\nThe user said why: "keep build cache"', 'denied', undefined, {source: 'user', reason: 'The approval request was denied.', note: 'keep build cache'});
 
   // 3. Shell timeout shows red Timed out with human duration (not hidden by quietFault)
   const timeoutId = f.steps.tool({id: 't1', name: 'Shell', arguments: JSON.stringify({command: 'npm test'})});

@@ -240,10 +240,10 @@ export function formatTimeoutDuration(ms: number): string {
 
 /**
  * Shared failure / denial / timeout / collateral-skip / stop presentation for every tool card: the card keeps its plain title row and the reason is drawn once, as the
- * `⎿` result corner under it (`pushCornerFault`): `Error` in the error colour, `Denied`, `Cancelled` and `Skipped` muted. `lines[0]` is the one-row reason; more
+ * `⎿` result corner under it (`pushCornerFault`): `Error` in the error colour, `Denied` in the warning colour, `Cancelled` and `Skipped` muted. `lines[0]` is the one-row reason; more
  * lines (or a reason clipped at the width) make the corner expandable.
  */
-export function failureView(text: string, stateOrCancelled: boolean | {readonly state?: Step['state'] | undefined; readonly disposition?: Step['disposition']} = false): ToolView {
+export function failureView(text: string, stateOrCancelled: boolean | {readonly state?: Step['state'] | undefined; readonly disposition?: Step['disposition']; readonly denial?: Step['denial']} = false): ToolView {
   const cancelled = typeof stateOrCancelled === 'boolean' ? stateOrCancelled : stateOrCancelled.state === 'cancelled';
   const disposition = typeof stateOrCancelled === 'boolean' ? undefined : stateOrCancelled.disposition;
   // Markdown error envelopes (`### Error`, then `Error: reason`) never reach the screen: the reason is one clean line.
@@ -271,14 +271,17 @@ export function failureView(text: string, stateOrCancelled: boolean | {readonly 
     return view({label: 'Skipped', tone: 'muted', lines: [closingRound ? 'round closing' : first.replace(/^Skipped:\s*/i, ''), ...lines.slice(1)]}, palette.muted);
   }
 
-  // 3. Permission / grant denial (muted: the user or a rule decided; the model-facing lecture stays out of the one-row reason).
+  // Refusal provenance comes from the decision, never from model-facing prose.
   if (disposition === 'denied') {
-    const noteMatch = /The user said why:\s*"([^"]+)"/i.exec(text);
-    let reason = first.replace(/^Denied(?::|\s*·)?\s*/i, ''), known = false;
-    if (/^Operation denied\./i.test(first) || /^The user denied this MCP call/i.test(first) || /^Denied by user/i.test(first)) {reason = noteMatch ? `by user ("${noteMatch[1]}")` : 'by user'; known = true;}
-    else if (/denied by permission rules/i.test(first)) {reason = 'by permission rules'; known = true;}
-    // A known denial is the whole reason (the model-facing lecture below it is not for the screen).
-    return view({label: 'Denied', tone: 'muted', lines: known ? [reason] : [reason, ...lines.slice(1)]}, palette.muted);
+    const denial = typeof stateOrCancelled === 'object' ? stateOrCancelled.denial : undefined;
+    const refused = (lines: string[]) => view({label: 'Denied', tone: 'warning', lines}, palette.warning);
+    if (denial?.source === 'user') return refused([denial.note ? 'by user (' + JSON.stringify(denial.note) + ')' : 'by user']);
+    if (denial) {
+      const prefix = denial.source === 'rule' ? 'by permission rules · ' : '';
+      return refused([prefix + shortenPaths(denial.reason)]);
+    }
+    const reason = first.replace(/^Operation denied\.\s*|^Denied(?::|\s*·)?\s*/i, '').split('Leave this action stopped.')[0]!.trim();
+    return refused([reason, ...lines.slice(1)]);
   }
 
   // 4. Timeout (red, distinct `Timed out` reason with human duration).
@@ -309,7 +312,7 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   const done = state === undefined || state === 'completed';
   const result = resultText(message);
   let view: ToolView | undefined;
-  if (failed && !options.handlesFailure) view = failureView(result, {state: step?.state, disposition: step?.disposition});
+  if (failed && !options.handlesFailure) view = failureView(result, step ?? false);
   else if (done || (failed && options.handlesFailure)) view = options.view?.(result);
   const fault = view?.fault && options.faultLabel && view.fault.label === 'Error' ? {...view.fault, label: options.faultLabel} : view?.fault;
   const expanded = context.isOpen?.(expanderId(message.id)) ?? false;
@@ -318,7 +321,7 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   const opened = Boolean(open && !view?.fixed && fault);
   let expandedSummary = view?.expandedSummary, body = view?.body;
   if (opened && fault) {
-    const tone = fault.tone === 'error' ? palette.error : palette.muted, sep: SceneSegment = {text: ' · ', color: palette.muted, separator: true};
+    const tone = toneOf(fault), sep: SceneSegment = {text: ' · ', color: palette.muted, separator: true};
     const lines = fault.lines.map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
     const base = view?.expandedSummary ?? view?.summary ?? [];
     expandedSummary = [...base, ...(base.length ? [sep] : []), {text: fault.label, color: tone, bold: true}, ...(lines[0] ? [sep, {text: lines[0], color: tone}] : [])];
@@ -392,11 +395,13 @@ export function textLines(text: string, width: number, color: string = palette.m
   return wrapText(text, width).map(row => ({segments: row ? linkSegments(row, {color}) : [{text: ''}]}));
 }
 
+const toneOf = (fault: CornerFault): string => palette[fault.tone];
+
 /** What a corner row says about a failed or stopped result: `label`, then `lines[0]` as the reason (empty for a plain `Cancelled`); more lines or a clipped reason make the row expandable. */
 export interface CornerFault {
   readonly label: string;
-  /** `error` draws in the error colour; denials, cancellations and skips are `muted`. */
-  readonly tone: 'error' | 'muted';
+  /** Refusals are warnings, not execution errors or deliberate cancellations. */
+  readonly tone: 'error' | 'warning' | 'muted';
   readonly lines: readonly string[];
 }
 
@@ -409,7 +414,7 @@ export interface CornerFault {
 export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block: {id: string; fault: CornerFault; expanded: boolean; bodyExpanded: boolean; frame?: FrameWrap | undefined; hoverColor?: string | undefined;
   body?: ToolBody;
   /** The rail's colour when the corner ends an open card's rail (`corner-core.ts:pushCornerRow`). */ railEnd?: string | undefined}): void {
-  const f = hostFrame(builder, block.frame), tone = block.fault.tone === 'error' ? palette.error : palette.muted;
+  const f = hostFrame(builder, block.frame), tone = toneOf(block.fault);
   const lines = block.fault.lines.map(line => line.replace(/\s+$/, '')).filter(line => line.trim());
   const headline = (lines[0] ?? '').replace(/\s+/g, ' ').trim(), label = block.fault.label;
   const room = f.innerWidth - stringWidth(lead(block.railEnd)) - stringWidth(label) - 3 - FOLD_MARK_COLS - 1;
@@ -418,7 +423,7 @@ export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block
   const hovered = collapsible && builder.hoveredFoldId === foldId;
   // Hovering lights the clickable text in the one hover look (window colour, bold); the failure words keep their error colour (they name the failure).
   const windowColor = block.hoverColor ?? f.surfaceColor;
-  const mark = (segment: SceneSegment): SceneSegment => hovered && segment.color !== palette.error ? {...segment, ...hoverStyle(true, windowColor)} : segment;
+  const mark = (segment: SceneSegment): SceneSegment => hovered && block.fault.tone === 'muted' ? {...segment, ...hoverStyle(true, windowColor)} : segment;
   const pieces: SceneSegment[] = [mark({text: label, color: tone, bold: true})];
   if (headline && !expanded) {
     const shown = collapsible && stringWidth(headline) > room ? clipLine(headline, room) : headline;

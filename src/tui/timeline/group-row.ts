@@ -162,18 +162,27 @@ function runDetails(summary: RunSummary, level: number): {text: string; color: s
 
 /**
  * Header of a run group: `14 tool calls · app.css +12 −3, index.ts +4 −0 · Browser 5 · 3 screenshots · 2 failed`, only non-zero parts, one row.
- * A narrow row drops screenshots, then Browser, then the extra files, then the files; the call count and `failed` (error colour) always stay.
+ * A narrow row drops screenshots, then Browser, then the extra files, then the files; preserve counts before elapsed time, keeping denials distinct from errors.
  */
 export function runGroupRow(group: ToolGroup, opts: {id: string; open: boolean; width: number}): ToolGroupRow {
   const summary = group.summary!;
   const running = group.running;
-  const status = running ? '' : group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
+  let status = !running && group.elapsedMs >= 1000 ? seconds(group.elapsedMs) : '';
   const reserve = running ? SEP.length + 7 : status ? SEP.length + status.length : 0;
-  const room = Math.max(1, opts.width - reserve - FOLD_MARK_COLS);
-  const head = `${summary.calls} tool ${summary.calls === 1 ? 'call' : 'calls'}`;
-  const failed = summary.failed ? `${summary.failed} failed` : '';
+  let room = Math.max(1, opts.width - reserve - FOLD_MARK_COLS);
+  let head = summary.calls + (summary.calls === 1 ? ' tool call' : ' tool calls');
+  const outcomes = [
+    ...(summary.denied ? [{text: summary.denied + ' denied', color: palette.warning}] : []),
+    ...(summary.failed ? [{text: summary.failed + ' failed', color: palette.error}] : []),
+  ];
+  let sep = SEP;
+  const required = () => head.length + outcomes.reduce((n, part) => n + sep.length + part.text.length, 0);
+  if (outcomes.length && required() > room && status) {status = ''; room += reserve;}
+  if (required() > room) head = summary.calls + ' calls';
+  if (required() > room) sep = ' ';
+  if (required() > room) head = summary.calls + ':';
   let parts = runDetails(summary, 0);
-  const detailRoom = room - head.length - (failed ? SEP.length + failed.length : 0);
+  const detailRoom = room - required();
   for (let level = 1; level <= 3 && stringWidth(parts.map(part => part.text).join('')) > detailRoom; level++) {
     parts = runDetails(summary, level);
   }
@@ -186,7 +195,7 @@ export function runGroupRow(group: ToolGroup, opts: {id: string; open: boolean; 
     offset += text.length;
   };
   for (const part of parts) append(part.text, part.color);
-  if (failed) append(SEP + failed, palette.error);
+  for (const part of outcomes) append(sep + part.text, part.color);
   return {titleSegments, status, ...(running ? {step: runningStep(group, head)} : {})};
 }
 
@@ -209,7 +218,7 @@ export function pushToolGroupCard(builder: ReturnType<typeof createBuilder>, gro
   const parentWidth = opts.parentFrame?.innerWidth ?? builder.contentWidth;
   const browser = group.kind === 'browser' ? browserGroupRow(group, {id: group.id, open: opts.open}) : undefined;
   const width = Math.max(1, parentWidth - 4);
-  const row = browser ?? (group.kind === 'run' ? runGroupRow(group, {id: group.id, open: opts.open, width}) : toolGroupRow(group, {id: group.id, open: opts.open, width, verbs: opts.verbs}));
+  const row = browser ?? (group.kind === 'run' ? runGroupRow(group, {id: group.id, open: opts.open, width: parentWidth}) : toolGroupRow(group, {id: group.id, open: opts.open, width, verbs: opts.verbs}));
   builder.pushOrdinaryCard({
     id: group.id, ownerId: opts.ownerId, kind: 'Tool', title: row.titleSegments[0]!.text, titleSegments: row.titleSegments,
     ...(browser ? {summarySegments: browser.summary} : {}),

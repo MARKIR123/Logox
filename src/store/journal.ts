@@ -1,12 +1,11 @@
 import {isDirector} from '../runtime/director-id.js';
 import {appendFile, mkdir, readFile, stat} from 'node:fs/promises';
 import {reportText} from '../runtime/envelope.js';
-import {stripNarration} from '../runtime/narration.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {z} from 'zod';
 import {modelMessageSchema, turnUsageSchema, type ModelMessage} from '../runtime/messages.js';
-import {taskOriginSchema, stepSchema, activityProgressSchema, type ActivityProgress} from '../runtime/contracts.js';
+import {taskOriginSchema, stepSchema} from '../runtime/contracts.js';
 import {inputKindSchema, runtimeNoticeSchema} from '../runtime/provenance.js';
 import {deliverySchema, type Delivery} from '../runtime/delivery.js';
 import {systemEventSchema, type SystemEvent} from '../runtime/system-events.js';
@@ -42,7 +41,6 @@ export const taskSchema = z.strictObject({activityId: z.string(), ownerId: z.str
   status: z.enum(['queued', 'running', 'waiting_input', 'paused', 'completed', 'failed', 'cancelled']), time: z.number(),
   stoppedAt: z.number().optional(),
   ...taskOriginSchema.shape,
-  progress: activityProgressSchema.optional(),
   handoff: deliverySchema.optional(),
   error: z.string().max(2048).optional()});
 export const collaborationSchema = z.strictObject({
@@ -74,7 +72,6 @@ export interface HistoryStore {
   checkpoint?(sessionId: string, task: TaskCheckpoint): Promise<void>;
   /** Hides every persisted trace of a recalled activity (branch-hides any ledger entries, removes its checkpoint and system events). */
   excludeActivity?(sessionId: string, ownerId: string, activityId: string): Promise<void>;
-  progress?(sessionId: string, ownerId: string, activityId: string): Promise<ActivityProgress | undefined>;
   activeTasks?(sessionId: string): Promise<TaskCheckpoint[]>;
   loadDeliveries?(sessionId: string): Promise<readonly Delivery[]>;
   saveDeliveries?(sessionId: string, deliveries: readonly Delivery[]): Promise<void>;
@@ -299,9 +296,6 @@ export class Journal implements HistoryStore {
     const branch = await this.branch(sessionId);
     return (await this.tasks(sessionId)).filter(task => !branch.excludedTasks.includes(task.activityId));
   }
-  async progress(sessionId: string, ownerId: string, activityId: string): Promise<ActivityProgress | undefined> {
-    return (await this.activeTasks(sessionId)).find(task => task.ownerId === ownerId && task.activityId === activityId)?.progress;
-  }
   async loadDeliveries(sessionId: string): Promise<readonly Delivery[]> {
     const raw = await this.read(await this.statePath(sessionId, '$deliveries', 'queue'));
     const records = raw === undefined ? [] : z.array(deliverySchema).parse(JSON.parse(raw));
@@ -443,9 +437,9 @@ export class Journal implements HistoryStore {
     // The delivered text: the last assistant reply with something to say, without a synopsis ending it; a reply that is only a synopsis delivers nothing itself.
     const replies = messages.filter(message => message.role === 'assistant' && !message.contextExcluded && !message.memoryOnly && !message.textToolCall);
     const answerOf = (message: ModelMessage) => parseSynopsis(message.text).answer;
-    const closing = replies.findLast(message => stripNarration(message.text).trim());
-    const delivering = closing && stripNarration(answerOf(closing)).trim() ? closing
-      : replies.findLast(message => message !== closing && stripNarration(answerOf(message)).trim());
+    const closing = replies.findLast(message => message.text.trim());
+    const delivering = closing && answerOf(closing).trim() ? closing
+      : replies.findLast(message => message !== closing && answerOf(message).trim());
     const answer = stripLeadingActionLines(delivering ? answerOf(delivering) : '');
     const dispatch = !isDirector(ownerId) && entries[start]?.inputKind === 'director';
     const final = dispatch ? reportText(answer) : answer;
@@ -460,7 +454,7 @@ export class Journal implements HistoryStore {
       summary: runtimeRoundSummary(messages, status, reply),
       source: 'runtime',
     };
-    // The synopsis title names the round; only a stage line or a parenthetical aside falls back to the text-derived one.
+    // The synopsis title names the round; only a parenthetical aside falls back to the text-derived one.
     const modelTitle = accepted?.title.trim();
     const summary: RoundSummary = accepted ? {title: modelTitle && !isActionLine(modelTitle) ? modelTitle : summaryFromMessages.title, report: final.slice(0, 2000) || 'Round completed.', source: 'model'} : summaryFromMessages;
     // A record rewritten for the same round keeps its ordinal; a new round takes the next number after the highest one saved and after every round the ledger opened before it.

@@ -8,7 +8,9 @@ import {
   parseTeamEnvelope, parseWakeEnvelope, peerEnvelopeSummary, splitEvents, stripEventHeader,
 } from '../src/runtime/envelope.js';
 import {foldStickyIndex} from '../src/tui/timeline/timeline-overlay.js';
-import {actionAt} from '../src/tui/timeline/scene.js';
+import {actionAt, createBuilder} from '../src/tui/timeline/scene.js';
+import {pushPeerMessage} from '../src/tui/timeline/peer-message.js';
+import {displayWidth} from '../src/tui/terminal/text.js';
 import {bandActive} from '../src/tui/timeline/row-presentation.js';
 import {cast} from '../src/actors/ensemble.js';
 
@@ -147,7 +149,7 @@ test('a long peer message folds to its header and a faint lead-in row (title, no
   assert.match((open.find(row => row.messageId === f.id)!.displayText ?? '').trimEnd(), /^Techne → Kalon · line 1 ▾$/u, 'open: the mark ends the header');
   const block = open.slice(open.findIndex(row => row.messageId === f.id), open.findIndex(row => row.messageId === f.id) + 1 + bodyRows(open).length);
   assert.ok(block.every(row => row.band?.open), 'every row of an open block keeps the tint');
-  assert.ok(block.slice(1).filter(row => row.text.trim()).every(row => !actionAt(row, row.gutterCols)), 'the open body text is read, not clicked');
+  assert.ok(block.slice(1).filter(row => row.text.trim()).every(row => actionAt(row, row.gutterCols)?.foldId === f.id + '-more'), 'the open body closes the message');
   assert.ok(block.slice(1).every(row => actionAt(row, row.band!.to - 1)?.foldId === f.id + '-more'), 'its blank tint closes it');
   const openHeader = open.find(row => row.messageId === f.id)!;
   assert.equal((openHeader as {foldHead?: string}).foldHead, f.id + '-more');
@@ -217,6 +219,28 @@ test('in the Director window a released report is a receipt: it stands apart lik
   assert.ok(resumed > head && text[resumed - 1] === '', 'a blank row, then Logox\'s name again');
   assert.equal(text[resumed + 1], 'Kalon is done; checking the frames.');
   void report;
+});
+
+test('long report titles and facts leave room for the end state and the exact card link', () => {
+  for (const width of [40, 80]) {
+    const draw = (expanded: boolean) => {
+      const builder = createBuilder(width, null);
+      pushPeerMessage(builder, {id: 'report', from: 'aletheia', tags: ['report'], summary: '验证'.repeat(40),
+        body: 'Details.\n\n'.repeat(20) + 'Final line.', expanded, report: {status: {text: 'Failed', color: 'red'},
+          conclusion: 'Details.', facts: '报告'.repeat(40) + '.ts +12 -3', card: 'act'}});
+      return builder.rows;
+    };
+    const folded = draw(false);
+    assert.equal(folded.length, 2);
+    assert.match(folded[0]!.text, /Failed$/);
+    assert.equal(actionAt(folded[1], folded[1]!.gutterCols + 5)?.kind, 'toggle_fold');
+    const open = draw(true), last = open.at(-1)!;
+    assert.ok(open.some(row => row.text.includes('Final line.')));
+    assert.match(last.text.trimEnd(), /Go to card$/);
+    const start = last.gutterCols + displayWidth(last.text.split('Go to card')[0]!);
+    assert.deepEqual(actionAt(last, start), {kind: 'jump_message', value: 'act'});
+    assert.notEqual(actionAt(last, start - 1)?.kind, 'jump_message');
+  }
 });
 
 test('in the Director window an actor card right after a released report opens with Logox\'s name, never under the report', () => {

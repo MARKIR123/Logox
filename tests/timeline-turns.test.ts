@@ -141,12 +141,12 @@ test('an open tool card tints with its surface owner color and indents its body 
   assert.equal(body.gutterCols, head.gutterCols + 2, 'body is indented two columns under the title');
 });
 
-test('the card subtitle takes the latest ⏵ narration of a running actor', () => {
+test('a folded card shows Replying for ordinary text, never its first line', () => {
   const {store} = round();
   addActor(store, 'k', 'kalon');
   store.message('s', 'kalon', 'assistant', '⏵ Editing index.html\n', {activityId: 'k'});
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 120, {}, null);
-  assert.match(rows.find(row => row.messageId === 'k')!.text, /kalon task · Editing index\.html/);
+  assert.match(rows.find(row => row.messageId === 'k')!.text, /kalon task · Replying/);
 });
 
 test('shell output shows the command, then the tail with an expander above it; error lines in red', () => {
@@ -178,7 +178,7 @@ test('paths inside the workspace show relative to the cwd; paths outside stay ab
 
 test('the live Director header is the name alone: neither the stage nor the running tool follows it', () => {
   const {store, steps} = round();
-  store.message('s', 'logox', 'assistant', '⏵ Tracing the pedal phase', {activityId: 'main'});
+  store.message('s', 'logox', 'assistant', 'Tracing the pedal phase', {activityId: 'main'});
   const id = steps.tool({id: 'rd', name: 'Read', arguments: JSON.stringify({file_path: 'G:/p/a.ts'})}); steps.start(id);
   const header = headers(buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null)).at(-1)!;
   assert.equal(strip(header.displayText ?? header.text).trim(), 'Logox', 'the Director header never names the activity');

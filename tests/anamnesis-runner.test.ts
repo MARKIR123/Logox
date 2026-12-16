@@ -35,7 +35,7 @@ test('the transcript keeps what people said and what was answered; tools collaps
     {...base('logox'), role: 'user' as const, text: '[Actor report] done', inputKind: 'actor' as const},
     {...base('logox'), role: 'user' as const, text: '[Director assignment] go', inputKind: 'director' as const},
     {...base('logox'), role: 'context' as const, text: 'Reminder: be brief', message: {role: 'context' as const, kind: 'reminder' as const, text: 'Reminder: be brief'}},
-    said('logox', '⏵ Looking at the parser\nThe parser lives in src/parse.ts.'),
+    said('logox', 'The parser lives in src/parse.ts.'),
     calling('logox', 'Read', {file_path: 'src/parse.ts', offset: 1}),
     result('logox', 'Read', 'file contents that must not appear'),
     calling('logox', 'Shell', {command: 'npm   test\n-- --watch'}),
@@ -204,7 +204,7 @@ test('a recap covers the whole recent conversation, shows the first line as its 
     r.answer.text = '  ';
     await r.journal.append(said('logox', 'One more thing.'));
     await assert.rejects(r.runner().run(r.context('recap')), /empty note/);
-    assert.deepEqual(splitRecap('⏵ Title\n\nBody one\nBody two'), {stage: 'Title', detail: 'Body one\nBody two'});
+    assert.deepEqual(splitRecap('Title\n\nBody one\nBody two'), {stage: 'Title', detail: 'Body one\nBody two'});
     assert.equal(splitRecap('Title\n\nDone: a\nOpen: b\nNext: c').detail, 'Done: a\n\nOpen: b\n\nNext: c');
   } finally {await r.close();}
 });

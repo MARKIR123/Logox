@@ -66,7 +66,7 @@ function buildFixtureStore(sessionId = 'golden-s') {
   store.message(sessionId, 'techne', 'assistant', 'Verified **all** widths cleanly.', {activityId: compId, time: clock += 100});
 
   const md = [
-    '⏵ Summarizing layout checks',
+    'Summarizing layout checks',
     '# Heading 标题',
     '',
     'Paragraph with **bold**, *italic*, `inline code`, [link](https://example.com), and 中文宽字符🙂 wrapping.',

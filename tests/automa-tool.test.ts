@@ -433,6 +433,17 @@ test('An identical call after a refusal is answered at once with the same fix, w
   } finally {await done();}
 });
 
+test('glob prefixes only rule out overlap when anchored at the same position', () => {
+  const cwd = tmpdir();
+  assert.equal(patternsOverlap('src/client-*.ts', 'src/server-*.ts', cwd), false);
+  assert.equal(patternsOverlap('src/test-?.ts', 'src/spec-?.ts', cwd), false);
+  assert.equal(patternsOverlap('client-*', 'server-*', cwd), false);
+  assert.ok(patternsOverlap('client-*', 'src/client-*.ts', cwd));
+  assert.ok(patternsOverlap('src/c?ient-*', 'src/client-*.ts', cwd));
+  assert.ok(patternsOverlap('src/**/client-*', 'src/ui/client-*.ts', cwd));
+  assert.ok(patternsOverlap('src**', 'client-*', cwd), 'a bare globstar can match the full path src/client-a');
+});
+
 test('patternsOverlap errs toward conflict but separates clearly disjoint sets', () => {
   const cwd = tmpdir();
   for (const [a, b] of [['a.css', 'a.css'], ['src', 'src/a.ts'], ['src/*.css', 'src/a.css'], ['src/**', 'src/x/*.ts'], ['*.css', 'x/y.css'], ['src/*', 'src/*.ts']] as const) assert.ok(patternsOverlap(a, b, cwd), a + ' / ' + b);
@@ -480,6 +491,25 @@ test("Two actors' running jobs cannot be granted the same files", async () => {
     assert.match(second.text, /held by a running Automa job of Techne/);
     release();
     await first;
+  } finally {await done();}
+});
+
+test('long measured commands keep their outcome and a readable full record without flooding the receipt', async () => {
+  const {tools, done} = await project();
+  try {
+    const command = 'node -e "process.exit(1)" ' + 'x'.repeat(1500);
+    const frames: AutomaSwarm[] = [];
+    const report = 'Verdict: checked\n' + ('Evidence: ' + 'e'.repeat(240) + '\n').repeat(18);
+    tools.setAutomaEnvironment(environment(workers({Run: [['Shell', {command}], report]})));
+    const result = await tools.execute(dispatch({jobs: [job('Run')]}), principal(undefined, {reportSwarm: swarm => frames.push(swarm)}));
+    assert.match(result.text, /^Ran: .*exit 1/m);
+    assert.ok(!result.text.includes('x'.repeat(300)));
+    const file = /Full commands: (.+)$/m.exec(result.text)?.[1];
+    assert.ok(file);
+    const card = frames.at(-1)!.jobs[0]!.receipt!;
+    assert.ok(result.text.length > 4000 && card.length <= 4000 && card.includes(file));
+    const expanded = await tools.execute({id: 'expand', name: 'Read', arguments: JSON.stringify({file_path: file})}, principal());
+    assert.ok(expanded.text.includes(command + ' (exit 1)'));
   } finally {await done();}
 });
 

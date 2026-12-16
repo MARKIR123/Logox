@@ -57,12 +57,17 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     if (current.authentication.getSnapshot()) throw new InputRejected('Complete or cancel the login first');
   };
   const persistence = new WeakMap<SessionApplication, {saved: boolean; save(): Promise<void>}>();
+  let requestReload: ((activityId: string) => string) | undefined;
   const create = async (id: string) => {
     const state = await sessionPersistence(host, id);
     const application: SessionApplication = await host.createSession({sessionId: id, sessionCommand: text => {
       assertCurrent(application);
       return sessionCommand(text);
-    }, beforeTask: () => state.save(), isPersistent: () => state.saved});
+    }, ...(terminal ? {requestReload(activityId: string) {
+      assertCurrent(application);
+      if (!requestReload) throw new Error('Reload requires a terminal launch host.');
+      return requestReload(activityId);
+    }} : {}), beforeTask: () => state.save(), isPersistent: () => state.saved});
     persistence.set(application, state);
     return application;
   };
@@ -342,11 +347,12 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   let closeTask: Promise<void> | undefined;
   return {
     terminal, backgroundBusy, activeSession: () => current,
+    onReloadRequest(handler: (activityId: string) => string) {requestReload = handler;},
     /** A terminal host may replace its process only between tasks, including parked sessions. */
     canRestart(hasDraft: (store: SessionApplication['store']) => boolean) {
       if (!pool || closed || transition) return false;
       for (const {app, state} of pool.live.values()) {
-        if (!app || state !== 'open' || hasWork(app) || app.authentication.getSnapshot() || hasDraft(app.store)) return false;
+        if (!app || state !== 'open' || hasWork(app) || tools.background.open(app.sessionId) || app.authentication.getSnapshot() || hasDraft(app.store)) return false;
       }
       return true;
     },

@@ -18,19 +18,26 @@ import {waitFor} from './wait-for.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 type Application = Awaited<ReturnType<typeof createTerminalApplication>>;
-async function fixture() {
+async function fixture(requestReload = false) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-terminal-')));
-  const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
+  const config = await loadConfig(cwd, {permissions: {mode: requestReload ? 'creative' : 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
   let resolve!: () => void;
   const promise = new Promise<void>(done => {resolve = done;});
   const gate = {promise, resolve};
   let calls = 0;
-  const provider = finalizingProvider({async respond() {
-    if (++calls === 1) await gate.promise;
+  const receipts: string[] = [];
+  const provider = finalizingProvider({async respond(request) {
+    calls++;
+    if (requestReload && calls <= 2) {
+      if (calls === 2) receipts.push(request.messages.findLast(m => m.role === 'tool')!.text);
+      return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'reload-' + calls, name: 'Reload', arguments: '{}'}]}};
+    }
+    if (requestReload && calls === 3) receipts.push(request.messages.findLast(m => m.role === 'tool')!.text);
+    if (calls === (requestReload ? 3 : 1)) await gate.promise;
     return {stop: 'complete', message: {role: 'assistant', text: 'Done'}};
   }});
   const app = await createTerminalApplication({cwd, config, provider, sessionId: 'first', resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json')});
-  return {app, cwd, gate, calls: () => calls, async cleanup() {gate.resolve(); await app.close(); await rm(cwd, {recursive: true, force: true});}};
+  return {app, cwd, gate, receipts, calls: () => calls, async cleanup() {gate.resolve(); await app.close(); await rm(cwd, {recursive: true, force: true});}};
 }
 function picker(app: Application) {
   const state = app.surfaces.getSnapshot();
@@ -151,6 +158,75 @@ test('resource reload stays local, incomplete builds and busy sessions cannot ac
     assert.equal(replacements, 1);
     await assert.rejects(app.submit('/reload'), /in progress/);
   } finally {await f.cleanup();}
+});
+
+test('a Director reload is one-shot and bound to the requesting task, session and verified build', async t => {
+  for (const scenario of ['success', 'plugin only', 'incomplete', 'rebuilt', 'switch', 'approval', 'cancel', 'job'] as const) {
+    await t.test(scenario, async t => {
+      const f = await fixture(true);
+      t.after(f.cleanup);
+      let build = 'v1', plugins = 'a', replacements = 0;
+      const app = withBuildReload(f.app, () => build && build + plugins, () => replacements++, () => build);
+      const active = app.activeSession(), notice = t.mock.method(active, 'systemNotice');
+      if (scenario === 'plugin only') plugins = 'b';
+      else build = scenario === 'incomplete' ? '' : 'v2';
+      await app.submit('Reload after verification');
+      await waitFor(f.calls, count => count === 3);
+      const task = active.ensemble.getActiveTask('logox')!;
+      assert.equal(replacements, 0);
+      if (scenario === 'plugin only' || scenario === 'incomplete') {
+        assert.match(f.receipts[0]!, scenario === 'plugin only' ? /no new Logox build/ : /Build incomplete/);
+        build = 'v3';
+      } else {
+        assert.match(f.receipts[0]!, /Reload scheduled/);
+        assert.match(f.receipts[1]!, /already scheduled/);
+      }
+      if (scenario === 'rebuilt') build = 'v3';
+      if (scenario === 'switch') await app.submit('/new');
+      if (scenario === 'cancel') active.cancel(task.activityId);
+      if (scenario === 'job') t.mock.method(active.shellJobs, 'running', () => 1);
+      const approval = scenario === 'approval' ? active.store.interactions.open({kind: 'permission', sessionId: 'first', activityId: 'other',
+        ownerId: 'techne', title: 'Check', tool: 'Write', arguments: {}, reason: 'Review'}) : undefined;
+      f.gate.resolve();
+      await task.done;
+      if (approval) active.store.interactions.cancel(approval.requestId);
+      assert.equal(replacements, scenario === 'success' ? 1 : 0);
+      if (scenario === 'success') await assert.rejects(app.submit('/reload'), /in progress/);
+      else if (scenario !== 'plugin only' && scenario !== 'incomplete') {
+        assert.equal(notice.mock.calls.filter(call => call.arguments[0]?.startsWith('Reload skipped.')).length, 1);
+        if (scenario === 'approval') {
+          await app.submit('Next task');
+          await waitFor(active.isBusy, busy => !busy);
+          assert.equal(replacements, 0, 'a skipped restart must not be retried');
+        }
+      }
+    });
+  }
+});
+
+test('typing even a literal /reload draft while the Director is finishing prevents a scheduled restart', async () => {
+  const f = await fixture(true);
+  let version = 'v1', replacements = 0;
+  const app = withBuildReload(f.app, () => version, () => replacements++);
+  const input = new Input(), output = new TerminalScreen(); output.columns = 112; output.rows = 25;
+  let instance: ReturnType<typeof renderTerminal> | undefined;
+  try {
+    version = 'v2';
+    await app.submit('Verify the build');
+    await waitFor(f.calls, count => count === 3);
+    const task = app.ensemble.getActiveTask('logox')!;
+    await act(async () => {instance = renderTerminal(<ApplicationStage application={app}/>, {stdout: output, stdin: input, stderr: output,
+      interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});});
+    await instance!.waitUntilRenderFlush();
+    await act(async () => {input.write('/reload'); f.gate.resolve(); await task.done;});
+    await instance!.waitUntilRenderFlush();
+    assert.equal(replacements, 0);
+    assert.ok(output.lines.some(s => s.includes('/reload')));
+    assert.ok(app.store.getSnapshot().messages.some(m => m.text.includes('Reload skipped.') && m.text.includes('unsent drafts')));
+  } finally {
+    if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
+    input.destroy(); output.destroy(); await f.cleanup();
+  }
 });
 
 test('terminal keeps a live writer in the background, isolates grants and blocks shared changes', async t => {

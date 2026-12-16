@@ -191,8 +191,6 @@ export interface RowBuilder {
   pushProse(id: string, text: string, railColor: string, tone?: 'body' | 'direction', frame?: FrameWrap, action?: SceneAction, color?: string): void;
   /** `accent` colours inline code and other emphasis; it follows the OWNER of the text (default: the rail colour). */
   pushMarkdown(id: string, text: string, railColor: string, frame?: FrameWrap, accent?: string): void;
-  /** The model's own `⏵` intent line as a one-line step heading (faint `§ `, bold body-colour text, no italic), clipped with `…`; never selected or copied. */
-  pushStageLine(id: string, text: string, railColor: string, frame?: FrameWrap): void;
   pushFramedLine(
     id: string,
     railColor: string,
@@ -545,7 +543,9 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const rail = effectiveRail(railColor, frame);
     let line = 0;
     let sourceStart = 0;
-    const body = text.trim() ? trimTrailingBlankLines(safeText(text)) : safeText(text); // a trailing newline in tool output or notices is not a row; an explicit empty line stays one
+    // HT moves the terminal cursor without painting skipped cells. Expand before measuring, wrapping and selecting.
+    const plain = safeText(text).replaceAll('\t', '    ');
+    const body = text.trim() ? trimTrailingBlankLines(plain) : plain; // an explicit empty line stays one
     const leftText = f.leftCols ? f.leftSegments.map(s => s.text).join('') : '';
     const rightText = f.rightCols ? f.rightSegments.map(s => s.text).join('') : '';
     const needSuffix = Boolean(f.bg || f.rightCols);
@@ -628,17 +628,6 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         rows.push(patchRow(row, {hover: {foldId: copyId, startCol, endCol}, hits: [{startCol, endCol, action}], ownHover: true}));
       } else rows.push(row);
     }
-  };
-
-  const pushStageLine: RowBuilder['pushStageLine'] = (id, text, railColor, frame) => {
-    const f = frame ?? topFrame();
-    const line = text.replace(/\s+/g, ' ').trim();
-    if (!line || f.innerWidth < 1) return;
-    // A heading by weight, not colour: colour already means "whose" (rail) and "clickable" (hover); italic marks the foldable rows around it.
-    const mark = STAGE_MARK, room = f.innerWidth - stringWidth(mark);
-    if (room < 1) return;
-    const shown = stringWidth(line) <= room ? line : clipLine(line, Math.max(0, room - 1)).trimEnd() + '…';
-    pushFramedLine(id, railColor, [{text: mark, color: faintColor()}, {text: shown, color: palette.fg, bold: true}], f);
   };
 
   const pushCardCap: RowBuilder['pushCardCap'] = (id, edge, cardBg, railColor, parentFrame, action) => {
@@ -801,7 +790,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
           selectionKey: s.selectionKey ?? opts.id + ':summary:' + index, selectionOffset: s.selectionOffset ?? 0}))] : [];
       const lead: SceneSegment[] = opts.expandable ? [] : [{text: icon + ' ', color: opts.markColor ?? (fault ? palette.error : isHovered ? highlightColor : thinking && opts.step && !terminal ? highlightColor : palette.muted), selectionKey: opts.id + ':icon', selectionOffset: 0}];
       // The elapsed time always follows the content inline and faint; the far right is reserved for run state (`■ Stop`).
-      const tail: SceneSegment[] = [
+      let tail: SceneSegment[] = [
         ...summaryPieces,
         ...(statusSepText ? [separator(statusSepText, opts.id + ':status_sep')] : []),
         ...(statusText ? [{text: statusText, color: hoverMuted(thinking ? palette.muted : faintColor()), ...italicProp, selectionKey: opts.id + ':status', selectionOffset: 0}] : []),
@@ -813,6 +802,12 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       // The fold mark closes the content (its cells are always reserved) and sits before the right-docked `■ Stop`; a card that cannot fold (`fixed`) has none.
       const markPieces: SceneSegment[] = opts.fixed ? [] : [{...foldMark(opts.open, isHovered, highlightColor), selectionKey: opts.id + ':fold', selectionOffset: 0}];
       const room = frame.innerWidth - (stop ? stop.width + 1 : 0);
+      // A result outranks elapsed time. Reserve enough of the title to identify the call even in a nested card.
+      const titleAndResult = room - cells(lead) - cells(markPieces);
+      if (isTool && terminal && summaryPieces.length && (fault || opts.step?.call?.name === 'ShellJob')
+          && titleAndResult < cells(tail) + Math.min(12, cells(titlePieces))) {
+        tail = clipSegments(summaryPieces, Math.max(0, titleAndResult - Math.min(6, cells(titlePieces))));
+      }
       let left: SceneSegment[] = [...lead, ...titlePieces, ...tail];
       if (cells(left) + cells(markPieces) > room) {
         // Long titles clip with `…` inside the row; the icon, the summary, the elapsed time and the fold mark keep their place.
@@ -865,19 +860,18 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         rows[index] = patchRow(row, {hits: (row.hits ?? []).map(hit => ({...hit, action})), ...(row.hover ? {hover: {...row.hover, foldId: opts.id}} : {})});
         continue;
       }
-      // The header up to its fold mark folds and opens the card (`contentSpan`); open, the blank tint of the body closes it too while its text stays
-      // inert for reading (`tintHits`; children keep their own hits first). Folded, the rows under the header (its result) fold with it.
+      // A folded result opens with its header. An open card takes clicks across its tint, behind any child actions.
       const header = index === firstRow;
       const ownHits = row.hits ?? (row.action && row.action !== action ? [{...contentSpan(row), action: row.action}] : []);
-      const tint = (span: {startCol: number; endCol: number}) => opts.open ? tintHits(span, baseGutterCols + pf.leftCols, width - pf.rightCols, action) : [];
-      if (opts.open && !header) {rows[index] = patchRow(row, {hits: [...ownHits, ...tint(contentSpan(row))]}); continue;}
+      const tint = opts.open ? tintHits(baseGutterCols + pf.leftCols, width - pf.rightCols, action) : [];
+      if (opts.open && !header) {rows[index] = patchRow(row, {hits: [...ownHits, ...tint]}); continue;}
       const span = header && headerCols >= 0 ? contentSpan(row, headerCols) : row.hover?.foldId === opts.id ? {startCol: row.hover.startCol, endCol: row.hover.endCol} : contentSpan(row);
-      rows[index] = patchRow(row, {hits: [...ownHits, {...span, action}, ...tint(span)],
+      rows[index] = patchRow(row, {hits: [...ownHits, {...span, action}, ...tint],
         ...(row.hoverColor ? {} : {hoverColor: highlightColor}), hover: {foldId: opts.id, ...span}});
     }
   };
 
-  return {rows, width, baseGutterCols, contentWidth, surfaceColor, hoveredFoldId, inlineTimeline, pushBlank, pushTurnHeader, pushProse, pushMarkdown, pushStageLine, pushFramedLine, pushCardCap, leadCorner, takeLeadCorner, pushCardHeader, pushOrdinaryCard};
+  return {rows, width, baseGutterCols, contentWidth, surfaceColor, hoveredFoldId, inlineTimeline, pushBlank, pushTurnHeader, pushProse, pushMarkdown, pushFramedLine, pushCardCap, leadCorner, takeLeadCorner, pushCardHeader, pushOrdinaryCard};
 }
 
 function markHover(rows: SceneRow[], start: number, foldId: string, startCol: number, endCol: number) {
@@ -895,16 +889,9 @@ export function actionAt(row: SceneRow | undefined, x: number): SceneAction | un
   return x >= span.startCol && x < span.endCol ? row.action : undefined;
 }
 
-/**
- * The blank tint of an open card's row between `from` and `to`: the cells before and after `content` (a row's `contentSpan`, or a header's span up to its
- * fold mark; a blank row is all tint). A click there closes the card; body text itself stays inert so reading never folds it. These hits never light the header.
- */
-export function tintHits(text: {startCol: number; endCol: number}, from: number, to: number, action: SceneAction): NonNullable<SceneRow['hits']> {
-  const hits: NonNullable<SceneRow['hits']>[number][] = [];
-  if (text.startCol > from) hits.push({startCol: from, endCol: Math.min(text.startCol, to), action, clickOnly: true});
-  const after = Math.max(text.endCol, from);
-  if (to > after) hits.push({startCol: after, endCol: to, action, clickOnly: true});
-  return hits;
+/** Last in hit order, after inner cards and controls. Only a non-drag release clicks; reading never lights the header. */
+export function tintHits(from: number, to: number, action: SceneAction): NonNullable<SceneRow['hits']> {
+  return to > from ? [{startCol: from, endCol: to, action, clickOnly: true}] : [];
 }
 
 /** The fold a timeline toggle answers for; other actions that carry a fold id (`■ Stop`) never light a card. */
@@ -912,7 +899,7 @@ const FOLD_KINDS: ReadonlySet<SceneAction['kind']> = new Set(['toggle_fold', 'ac
 
 /**
  * The cells a timeline control answers in: from the row's first content cell to the end of its text, or `cols` cells (a header up to its fold mark, whose blank
- * cells count). In the timeline only content is a control (the reading flow stays inert); hover and hit regions both come from here, so what lights is what clicks.
+ * cells count). Open cards also have a click-only fallback across their tint.
  * Menus and lists (approval and question options, pickers) take the whole row instead.
  */
 export function contentSpan(row: Pick<SceneRow, 'gutterCols' | 'text'>, cols?: number): {startCol: number; endCol: number} {
@@ -926,30 +913,28 @@ export function hoveredCardAt(row: SceneRow | undefined, x: number): string | nu
 }
 
 /**
- * The live parts after `Name · <main title>` on a folded actor card: `· <narration> · <running now>` plus a fixed-width clock slot. The running part is drawn like the
+ * The live parts after `Name · <main title>` on a folded actor card: `· <label> · <running now>` plus a fixed-width clock slot. The running part is drawn like the
  * card's own running row (italic while thinking, the shimmer on its first word), so the folded header and the open card say it the same way.
- * A narrow card clips the narration first (and drops it when almost nothing is left), then the running text; the main title is never clipped here.
+ * A narrow card clips the label first (and drops it when almost nothing is left), then the running text; the main title is never clipped here.
  * `room` is the width left for the whole title and clock; the slot is only reserved when something is timed.
  */
-function actorSubtitle(task: string, subtitle: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined} | undefined, room: number): {narration?: string; activity?: string; clock: string} {
-  if (!subtitle || (!subtitle.narration && !subtitle.activity)) return {clock: ''};
+function actorSubtitle(task: string, subtitle: {readonly label?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined} | undefined, room: number): {label?: string; activity?: string; clock: string} {
+  if (!subtitle || (!subtitle.label && !subtitle.activity)) return {clock: ''};
   const clock = subtitle.activity && subtitle.clockStart !== undefined ? subtitleClock(Date.now() - subtitle.clockStart) : '';
   const sep = ' · ';
   const used = (parts: readonly (string | undefined)[]) => { const kept = parts.filter((part): part is string => Boolean(part)); return kept.reduce((sum, part) => sum + stringWidth(part), 0) + stringWidth(sep) * Math.max(0, kept.length - 1); };
   const fit = (text: string, others: readonly (string | undefined)[]): string | undefined => {
     const left = room - stringWidth(clock) - used(others) - (others.some(Boolean) ? stringWidth(sep) : 0);
     if (stringWidth(text) <= left) return text;
-    return left >= NARRATION_MIN_COLUMNS ? clipLine(text, left - 1).trimEnd() + '…' : undefined;
+    return left >= LABEL_MIN_COLUMNS ? clipLine(text, left - 1).trimEnd() + '…' : undefined;
   };
-  let narration = subtitle.narration, activity = subtitle.activity;
-  if (narration) narration = fit(narration, [task, activity]);
-  if (activity) activity = fit(activity, [task, narration]) ?? activity;
-  return {...(narration ? {narration} : {}), ...(activity ? {activity} : {}), clock};
+  let label = subtitle.label, activity = subtitle.activity;
+  if (label) label = fit(label, [task, activity]);
+  if (activity) activity = fit(activity, [task, label]) ?? activity;
+  return {...(label ? {label} : {}), ...(activity ? {activity} : {}), clock};
 }
-/** A clipped narration keeps at least this many columns, otherwise it is left out. */
-const NARRATION_MIN_COLUMNS = 8;
-/** Lead of a step heading (the model's own `⏵` intent line), drawn faint before the bold text; not `⏵` or `▸`, which read as controls. */
-const STAGE_MARK = '§ ';
+/** A clipped label keeps at least this many columns, otherwise it is left out. */
+const LABEL_MIN_COLUMNS = 8;
 
 export function appendActorCard(
   builder: RowBuilder,
@@ -966,8 +951,8 @@ export function appendActorCard(
     active?: boolean;
     /** The card only folds and unfolds (its owner has no window to switch to). */
     foldOnly?: boolean;
-    /** The live subtitle after `task`: the model's own `⏵` line (clipped first on a narrow card), what is running now, and its live clock. */
-    subtitle?: {readonly narration?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined; readonly thinking?: true | undefined};
+    /** Folded cards clip the summary or fallback label before the running activity and clock. */
+    subtitle?: {readonly label?: string | undefined; readonly activity?: string | undefined; readonly clockStart?: number | undefined; readonly thinking?: true | undefined};
     /** Continuation label drawn after the title and live subtitle. */
     tag?: string;
     stop?: {readonly disabled: boolean; readonly focused: boolean; readonly hovered: boolean};
@@ -1025,7 +1010,7 @@ export function appendActorCard(
     resultText?.error ? palette.error : statusColor(shortStatus, ownerClr),
     bright ? ownerClr : palette.fg,
     isHovered || Boolean(opts.active),
-    [...live.narration ? [{text: ' · ', color: palette.muted}, {text: live.narration, color: bright ? ownerClr : palette.muted, selectionKey: opts.id + ':narration', selectionOffset: 0}] : [],
+    [...live.label ? [{text: ' · ', color: palette.muted}, {text: live.label, color: bright ? ownerClr : palette.muted, selectionKey: opts.id + ':label', selectionOffset: 0}] : [],
       ...live.activity ? [{text: ' · ', color: palette.muted}, {text: live.activity, color: bright ? ownerClr : palette.fg, ...(opts.subtitle?.thinking ? {italic: true} : {}), selectionKey: opts.id + ':live', selectionOffset: 0}] : [],
       ...live.clock ? [{text: live.clock, color: bright ? ownerClr : palette.muted, selectionKey: opts.id + ':subtitle_time', selectionOffset: 0}] : [],
       ...tagText ? [{text: tagText, color: palette.muted, selectionKey: opts.id + ':tag', selectionOffset: 0}] : []],
@@ -1045,13 +1030,12 @@ export function appendActorCard(
     // The card's own header (name, title, status, arrow, stop) highlights in the actor's color, not the hosting surface's.
     const isHeader = isCardOuter || row.messageId === cardRowId(opts.id, 'status') || row.messageId === cardRowId(opts.id, 'task');
     const ownHits = row.hits ?? (row.action && row.action !== action ? [{...contentSpan(row), action: row.action}] : []);
-    // The header rows up to the fold mark answer (`contentSpan`), and folded, the result corners under them. Open, the body's text is inert for reading
-    // and its blank tint closes the card (`tintHits`, after the children's own hits).
+    // The open tint is a click-only fallback. Folded result corners answer with the header.
     const answers = isHeader || (!opts.open && index < queueStart);
     const span = row.hover?.foldId === opts.id ? {startCol: row.hover.startCol, endCol: row.hover.endCol} : contentSpan(row);
     builder.rows[index] = patchRow(row, {
       ...(isHeader ? {hoverColor: ownerClr, hover: {foldId: opts.id, ...span}} : {}),
-      hits: [...ownHits, ...answers ? [{...span, action}] : [], ...opts.open ? tintHits(answers ? span : contentSpan(row), builder.baseGutterCols + baseFrame.leftCols, builder.width - baseFrame.rightCols, action) : []],
+      hits: [...ownHits, ...answers ? [{...span, action}] : [], ...opts.open ? tintHits(builder.baseGutterCols + baseFrame.leftCols, builder.width - baseFrame.rightCols, action) : []],
       animation: {
         ...row.animation,
         ...(isCardOuter && cardBg ? {actorBg: cardBg} : {}),

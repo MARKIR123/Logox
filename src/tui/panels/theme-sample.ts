@@ -37,11 +37,13 @@ function sampleStore(now: number): {store: RuntimeStore; open: Record<string, bo
   const edit = tool('c-edit', 'Edit', {file_path: sample.edit.file_path, old_string: sample.edit.old_string, new_string: sample.edit.new_string}, sample.edit.result, 1800);
   const grep = tool('c-grep', 'Grep', sample.grep.args, sample.grep.result, 340);
   const fetched = tool('c-fetch', 'WebFetch', {url: sample.fetch.url}, sample.fetch.result, 900);
-  const {owner, task, narration, tool: running, seconds} = sample.companion;
+  const {owner, task, tool: running, seconds} = sample.companion;
   store.activities.create({sessionId: S, activityId: 'sample-actor', ownerId: owner, kind: 'actor', title: task, taskTitle: task, status: 'running', stage: 'x', detail: ''});
   store.message(S, owner, 'user', 'Do it.', {activityId: 'sample-actor', inputKind: 'director', source: 'logox'});
-  store.message(S, owner, 'assistant', '⏵ ' + narration, {activityId: 'sample-actor'});
   const actorSteps = new Steps(store, {sessionId: S, activityId: 'sample-actor', ownerId: owner}, () => now - seconds * 1000);
+  const thought = actorSteps.thinking();
+  store.updateMessage(thought, {reasoningSource: 'summary', text: `**${sample.companion.heading}**`});
+  actorSteps.finish(thought, 'completed');
   const runningId = actorSteps.tool({id: 'c-run', name: running.name, arguments: JSON.stringify(running.args)});
   actorSteps.start(runningId);
   store.activities.create({sessionId: S, activityId: 'sample-dream', ownerId: 'anamnesis', kind: 'anamnesis', title: sample.dream.stage, status: 'completed', stage: sample.dream.stage, detail: sample.dream.detail});

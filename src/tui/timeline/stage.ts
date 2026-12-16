@@ -1,5 +1,5 @@
 import {expanderId, faultFoldId, healedNoticeFoldId, imageFoldId, interactionOptionId, isCopyTargetFor, isJobFoldFor, jobFoldId,
-  noticeFoldId, outageGroupFoldId, replyFoldId, resultId, stageLineId, synopsisFoldId, turnHeaderId} from './fold-id.js';
+  noticeFoldId, outageGroupFoldId, replyFoldId, resultId, synopsisFoldId, turnHeaderId} from './fold-id.js';
 import {actorAttempts, isFinished, isOpen, isQueuedOrPaused, isUnfinished, isUnsuccessful, isWorking} from '../../runtime/activity-status.js';
 import {performance} from 'node:perf_hooks';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
@@ -29,7 +29,7 @@ import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.
 import {type ScrollerIndex, type ScrollerRound} from './scroller-geometry.js';
 import {inputKind} from '../../runtime/provenance.js';
 import {isWakeBatch, parseEventHeader, parsePeerEnvelope} from '../../runtime/envelope.js';
-import {thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
+import {summaryHeading, thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
 import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import {themeRevision} from '../../config/theme-palette.js';
@@ -43,7 +43,6 @@ import {speakerBlocks} from './speaker-blocks.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
-import {extractNarration, stripNarration} from '../../runtime/narration.js';
 import {groupTimeline, type EditRun, type ToolGroup} from './tool-groups.js';
 import {draftingLabel, liveStatus, reconnectLabel, type LiveStatus} from './live-status.js';
 
@@ -409,7 +408,6 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const candidates = attached.size || waits.size || droppedPartials.size
     ? visible.filter(message => !attached.has(message.id) && !waits.has(message.id) && !message.droppedByAttempt)
     : visible;
-  // Empty assistant messages are never drawn; a message that is only the model's `⏵` line is (as a step heading).
   const messages = candidates.filter(message => !(message.role === 'assistant' && !message.kind && !message.text.trim()));
   const activities = sessionActivities;
   const actorsByRoot = new Map<string, ActorActivity[]>();
@@ -446,7 +444,6 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const ungrouped = sessionActivityList.filter(item => item.ownerId === view && item.kind !== 'anamnesis' &&
     !lastMessage.has(item.activityId) && (!attempts.has(item.activityId) || attempts.get(item.activityId)!.at(-1) === item));
   const thinking = thinkingRequests(messages);
-  // Actor cards also receive narration-only messages: the card reads the current reply's status line from them.
   const staged = new Map<string, Message[]>();
   for (const message of candidates) if (message.activityId && activities.get(message.activityId)?.kind === 'actor') {
     const group = staged.get(message.activityId) ?? [];
@@ -975,17 +972,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           tags: [...(peer.ask ? ['ask'] : []), ...(peer.interrupt ? ['interrupt'] : [])],
           summary: peer.summary, body: peer.body, expanded: open(expanderId(message.id)), frame, roles});
       } else if (message.role === 'assistant' || (message.role === 'user' && inputKind(message) === 'collaboration')) {
-        // The model's own intent line is a faint one-line heading above that reply's text and tools; the runtime's fallback label never reaches here.
-        const intent = message.role === 'assistant' ? extractNarration(message.text)?.narration : undefined;
-        if (intent) chunk.pushStageLine(stageLineId(message.id), intent, rail, frame);
         // A synopsis ending the reply is round memory: it folds into one row under the text, and while streaming not a character of it shows.
-        const text = stripNarration(message.text);
+        const text = message.text;
         chunk.pushMarkdown(message.id, message.role === 'assistant' ? visibleWhileStreaming(text) : text, rail, frame, accent);
         const synopsis = message.role === 'assistant' ? parseSynopsis(text).synopsis : undefined;
         if (synopsis) pushSynopsis(chunk, synopsisId, synopsis, open(synopsisId), rail, frame);
       }
       else {
-        chunk.pushProse(message.id, stripNarration(message.text), rail, 'body', frame, undefined, isSystem ? palette.system : undefined);
+        chunk.pushProse(message.id, message.text, rail, 'body', frame, undefined, isSystem ? palette.system : undefined);
         // Pasted or dropped images (`[Image #N]`) show as clickable thumbnails under the human message, like an image a tool read.
         if (isUser && message.text.includes('[Image #')) pushToolBody(chunk, message.id + '-images', rail,
           frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: chunk.contentWidth, surfaceColor: viewColor},
@@ -1168,7 +1162,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const activity = m.activityId ? activities.get(m.activityId) : undefined;
         return activity && isWorking(activity.status) && (activity.kind !== 'actor' || !isDirector(view));
       }));
-    // The `⏵` stage is never part of a speaker header: the window's own tool rows say what it does. Only a wait state is named.
     if (!live) return undefined;
     const temporary = temporaryState(r.who);
     if (temporary) return {label: temporary.label};
@@ -1329,15 +1322,20 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const thinkingRow = (target: RowBuilder, requests: readonly ThinkingEntry[], frame?: FrameWrap, ownerId?: string) => {
     const id = requests[0]!.item.id; // the fold id is the first thought's message id, so the row maps back to its activity
     const now = Date.now();
-    const live = requests.some(entry => entry.request.step.state === 'running');
+    const active = requests.findLast(entry => entry.request.step.state === 'running');
+    const live = !!active;
+    const drafting = requests.findLast(entry => entry.request.step.state === 'running' && entry.request.step.drafting)?.request.step.drafting;
+    const promoted = drafting ? undefined : active ?? (requests.length === 1 ? requests[0] : undefined);
+    const heading = promoted && summaryHeading(promoted.item);
+    const fixed = !live && !!heading && !heading.body;
     const totalMs = requests.reduce((sum, entry) => sum + stepElapsed(entry.request.step, now), 0);
     const tokens = requests.reduce((sum, entry) => sum + entry.request.tokens, 0);
     // A running thought stays folded unless the reader opened it; finished ones follow `Thinking display`.
-    const isOpen = live ? folds[id] ?? false : open(id);
+    const isOpen = !fixed && (live ? folds[id] ?? false : open(id));
     const bodyCap = uiSettings().thinkingDisplay === 'preview' ? PREVIEW_THOUGHT_LINES : TOOL_BODY_LINES;
     const tokenText = tokens > 0 ? tokens.toLocaleString('en-US') + ' tokens' : '';
     const count = requests.length;
-    const label = live ? 'Thinking' : count === 1 ? 'Thought for ' + formatDuration(totalMs) : `Thought ${count} times · ${formatDuration(totalMs)}`;
+    const label = live ? 'Thinking' : heading ? heading.title + ' · ' + formatDuration(totalMs) : count === 1 ? 'Thought for ' + formatDuration(totalMs) : `Thought ${count} times · ${formatDuration(totalMs)}`;
     const text = label + (!live && tokenText ? ' · ' + tokenText : '');
     const runningStep = live ? (() => {
       const running = requests.filter(entry => entry.request.step.state === 'running').map(entry => entry.request.step);
@@ -1348,10 +1346,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     })() : undefined;
     // A finished row is an italic summary (`Thought 6 times · …`); a running one keeps the actor's own thinking glyph, `Thinking` with the shimmer and the live clock.
     const summary: readonly SceneSegment[] = [{text, color: isOpen ? palette.fg : palette.muted, italic: true, selectionKey: id + ':title', selectionOffset: 0}];
-    const drafting = requests.findLast(entry => entry.request.step.state === 'running' && entry.request.step.drafting)?.request.step.drafting;
-    const liveLabel = drafting ? draftingLabel(drafting) : 'Thinking';
+    const liveLabel = drafting ? draftingLabel(drafting) : heading?.title ?? 'Thinking';
     const liveSegments: readonly SceneSegment[] = [{text: liveLabel, italic: true, selectionKey: id + ':title', selectionOffset: 0}];
-    target.pushOrdinaryCard({id, ownerId: ownerId ?? DIRECTOR_ID, kind: live ? 'Thinking' : 'Tool', title: live ? liveLabel : text, expandable: !live, bodyLines: [], open: isOpen,
+    target.pushOrdinaryCard({id, ownerId: ownerId ?? DIRECTOR_ID, kind: live ? 'Thinking' : 'Tool', title: live ? liveLabel : text, expandable: !live, fixed, bodyLines: [], open: isOpen,
       railColor: viewColor, ...(frame ? {parentFrame: frame} : {}), ...(runningStep ? {step: runningStep} : {}),
       titleSegments: live ? liveSegments : summary,
       renderBody(inner) {
@@ -1363,11 +1360,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const textWidth = Math.max(1, inner.innerWidth - THOUGHT_MARK.length);
         let first = true;
         for (const [index, entry] of requests.entries()) {
-          if (!entry.item.text.trim()) continue;
+          const content = entry === promoted && heading ? heading.body : summaryHeading(entry.item)?.full ?? entry.item.text;
+          if (!content.trim()) continue;
           if (!first) rows.push({id: `${id}-gap${index}`, weight: 1, blank: true});
           first = false;
           let lineIndex = 0;
-          for (const paragraph of compactParagraphs(entry.item.text).split('\n')) for (const line of wrapAnsi(paragraph, textWidth, {hard: true, trim: false}).split('\n')) {
+          for (const paragraph of compactParagraphs(content).split('\n')) for (const line of wrapAnsi(paragraph, textWidth, {hard: true, trim: false}).split('\n')) {
             rows.push({id: `${id}-t${index}-${lineIndex}`, weight: 1, segments: [
               {text: lineIndex === 0 ? THOUGHT_MARK : ' '.repeat(THOUGHT_MARK.length), color: faint},
               {text: line, color: palette.muted, italic: true}]});
@@ -1519,7 +1517,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const req = thinking.get(m.id);
       const id = m.id;
       const act = m.activityId ? activities.get(m.activityId) : undefined;
-      return `${id}:${m.text.length}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
+      return `${id}:${m.text.length}:${summaryHeading(m)?.title ?? ''}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
     }).join('|');
     const key = `${rev}|${width}|${viewColor}|${r.who}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${thinkingDisplay}|${thinkingSig}`;
     let layouts = roundHeaderLayouts.get(r.firstMessage);
@@ -1665,7 +1663,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           const stop = primaryDetail.stop;
           const resultFold = faultFoldId(resultId(primary.activityId));
           const live = primaryDetail.live;
-          const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.narration ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${primaryDetail.tag ?? ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(expanderId(resultFold)) ? 'm' : '') + (hovered === resultFold || hovered === expanderId(resultFold) ? 'h' : '') : ''}`;
+          const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.heading ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${primaryDetail.tag ?? ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(expanderId(resultFold)) ? 'm' : '') + (hovered === resultFold || hovered === expanderId(resultFold) ? 'h' : '') : ''}`;
           let layouts = actorCardLayouts.get(primary);
           if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
           let rows = layouts.get(key);
@@ -1721,7 +1719,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const userRawIdx = builder.rows.length;
         const brief = source === 'director' ? assignment(message, activity) : undefined;
         if (!steered) {
-          const promptPreview = brief?.body ?? stripNarration(message.text);
+          const promptPreview = brief?.body ?? message.text;
           const created = openTailRound(
             userRawIdx,
             brief ? message.id : turnHeaderId(message.id),
@@ -1758,7 +1756,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           if (activity) touchRoundActivity(roundTarget, activity);
           if (message.step) roundTarget.stepElapsedMs += stepElapsed(message.step, Date.now());
           if (message.role === 'assistant' && !message.kind && (!actor || !isDirector(view))) {
-            const parsedSyn = parseSynopsis(stripNarration(message.text)).synopsis;
+            const parsedSyn = parseSynopsis(message.text).synopsis;
             if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
           }
         }

@@ -16,6 +16,17 @@ import type {ModelTurn} from '../src/runtime/messages.js';
 const sandbox = () => mkdtemp(join(tmpdir(), 'logox-auto-'));
 const scratch = (root: string, id: string) => join(root, 'scratch', id);
 
+test('quoted JavaScript arrows are not redirects; shell writes into the runtime tree stay protected', () => {
+  const path = 'home/.logox/projects/p/state/sessions/s/tasks.json';
+  const inspect = `node -e "const path='${path}'; [1].filter(t=>t)"`;
+  assert.equal(shellImpact(inspect).kind, 'unknown', 'not a read-only exemption');
+  for (const command of [inspect + ' > ' + path, inspect + ' => ' + path, 'node -e "invoke(\'echo x > ' + path + '\')"',
+    'echo test >> "' + path + '"', 'pwsh -Command "echo x > ' + path + '"',
+    'echo x 2>' + path, 'bash -c "echo x > ' + path + '"', 'echo x >' + path]) {
+    assert.equal(shellImpact(command).kind, 'danger', command);
+  }
+});
+
 test('only static PowerShell inspections qualify for the single-command read fast path', () => {
   for (const command of ['Get-Location', 'gl', 'Test-Path -Path src -PathType Container', 'Get-Item package.json',
     "Get-Item -LiteralPath 'some file.txt'", '(Get-Item src/main.ts).FullName', 'Get-ChildItem -Force', 'GCI src -Recurse -Name']) {

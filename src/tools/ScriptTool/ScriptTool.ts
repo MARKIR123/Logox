@@ -167,7 +167,7 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     const dependsOn = !disposition && source?.();
     sources.settled(call.id, request.wave, name, args, result, saved!);
     update({state: result.isError ? signal.aborted ? 'cancelled' : 'failed' : 'completed',
-      elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition,
+      elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition, ...(result.denial ? {denial: result.denial} : {}),
       ...(dependsOn ? {dependsOn} : {}),
       ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});
     if (!ended && !signal.aborted) {

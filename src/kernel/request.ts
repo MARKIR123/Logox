@@ -68,7 +68,7 @@ export function contextAppender(run: AgentRun, appendOnly: boolean): (value: Run
 }
 
 /**
- * Builds the next request: instruction, context updates and request-only notes, budgeted projection, stage lines and cache fields.
+ * Builds the next request: instruction, context updates and request-only notes, budgeted projection and cache fields.
  * `rebuild` means input arrived meanwhile and the caller must start over.
  */
 export async function prepareRequest(run: AgentRun, buildInstruction: (assembly: AgentAssembly) => Promise<RequestInstruction>,

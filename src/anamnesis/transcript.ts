@@ -2,7 +2,6 @@
  * The conversation Anamnesis reads: what the human said and what the ensemble answered, across every owner that has a journal, in time order.
  * Reminders, runtime notes, assignments and other injected entries are not conversation and are left out. Pure functions over loaded entries.
  */
-import {stripNarration} from '../runtime/narration.js';
 import {inputKind} from '../runtime/provenance.js';
 import type {HistoryEntry} from '../store/journal.js';
 import {parseSynopsis} from '../context/synopsis.js';
@@ -41,7 +40,7 @@ export function isConversation(entry: HistoryEntry): boolean {
   if (entry.role !== 'assistant') return false;
   const message = entry.message;
   if (message?.role === 'assistant' && (message.textToolCall || message.contextExcluded)) return false;
-  return !!stripNarration(entry.text).trim();
+  return !!entry.text.trim();
 }
 
 function entryLines(owner: string, entry: HistoryEntry): string[] {
@@ -50,7 +49,7 @@ function entryLines(owner: string, entry: HistoryEntry): string[] {
     if (inputKind(entry) === 'human' && entry.text.trim()) lines.push('[' + owner + ' · user] ' + clip(entry.text.trim(), MESSAGE_CAP));
   } else if (entry.role === 'assistant') {
     const message = entry.message?.role === 'assistant' ? entry.message : undefined;
-    if (isConversation(entry)) lines.push('[' + owner + ' · assistant] ' + clip(stripNarration(parseSynopsis(entry.text).answer).trim(), MESSAGE_CAP));
+    if (isConversation(entry)) lines.push('[' + owner + ' · assistant] ' + clip(parseSynopsis(entry.text).answer.trim(), MESSAGE_CAP));
     for (const call of message?.toolCalls ?? []) {
       const summary = argumentSummary(call.arguments);
       lines.push('[' + owner + ' · tool] ' + call.name + (summary ? ' ' + summary : ''));

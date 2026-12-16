@@ -8,7 +8,7 @@ import type {AutomaSwarm, AutomaJobState} from '../../../runtime/contracts.js';
 import {definitionChangeNote, definitionChanges, definitionFingerprint} from '../../../runtime/definition-fingerprint.js';
 import {stopReasonFor, type StopCause, type StopReasonCode} from '../../../runtime/stop-reason.js';
 import type {ModelMessage, ModelTurn, ToolCall, ToolDefinition, TurnUsage} from '../../../runtime/messages.js';
-import {ensureActorScratchpadDir, getActorScratchpadDir} from '../../../kernel/scratchpad.js';
+import {ensureActorScratchpadDir, getActorScratchpadDir, persistToolOutput} from '../../../kernel/scratchpad.js';
 import {promptCacheKey} from '../../../kernel/request.js';
 import {runWorker, type WorkerProvider} from '../../../kernel/worker-run.js';
 import {imagesOmittedNote} from '../../../providers/vision-fallback.js';
@@ -404,15 +404,31 @@ function callTitle(call: ToolCall): string {
   return (call.name + ' ' + detail).replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
-/** A shell command and how it ended, read from the result's own `Exit code:` line. */
-function ranEntry(command: string, result: ToolResult): string {
+/** Preserve exit information separately: clipping an arbitrary command must never hide its outcome. */
+function ranEntry(command: string, result: ToolResult) {
   const code = /^Exit code: (-?\d+)/.exec(result.text)?.[1];
-  return `${command} (${code !== undefined ? 'exit ' + code : result.isError ? 'failed' : 'exit 0'})`;
+  return {command, outcome: code !== undefined ? 'exit ' + code : result.isError ? 'failed' : 'no exit code'};
 }
 
-/** The commands a worker ran, compact: the first few, then a count. */
-function ranLine(ran: readonly string[]): string {
-  return ran.length > 6 ? ran.slice(0, 6).join(', ') + `, +${ran.length - 6} more` : ran.join(', ');
+/** Keep short commands inline; move long scripts and long command lists to the dispatcher's usual Read-able output directory. */
+async function ranLine(ran: readonly ReturnType<typeof ranEntry>[], options: DispatchOptions): Promise<string> {
+  const full = ran.map(({command, outcome}) => command + ' (' + outcome + ')');
+  if (ran.length <= 6 && full.every(line => line.length <= 160 && !/[\r\n]/.test(line))) return full.join(', ');
+  const preview = ran.slice(0, 6).map(({command, outcome}) => {
+    const first = command.slice(0, 120).split(/[\r\n]/, 1)[0]!.trimEnd();
+    return first + (first === command ? '' : '…') + ' (' + outcome + ')';
+  });
+  if (ran.length > preview.length) {
+    const rest = ran.slice(preview.length);
+    const failures = rest.filter(r => r.outcome === 'failed' || r.outcome.startsWith('exit ') && r.outcome !== 'exit 0');
+    preview.push('+' + rest.length + ' more (' + failures.length + ' failed)');
+  }
+  try {
+    const file = await persistToolOutput(full.join('\n\n'), options.cwd, options.sessionId, options.principal);
+    return preview.join(', ') + '\nFull commands: ' + file;
+  } catch {
+    return preview.join(', ') + ' (full command log unavailable)';
+  }
 }
 
 /** Worker text never closes (or fakes) the block around it. */
@@ -446,7 +462,7 @@ export function resultBlock(head: {id: string; name?: string | undefined; title:
     ...(parts.question ? ['Question: ' + escapeBlock(parts.question)] : []),
     ...(parts.acceptance?.length ? ['Acceptance: ' + parts.acceptance.map(escapeBlock).join('; ')] : []),
     ...(parts.changed ? ['Changed (measured): ' + parts.changed] : []),
-    ...(parts.ran ? ['Ran: ' + parts.ran] : []),
+    ...(parts.ran ? ['Ran: ' + escapeBlock(parts.ran)] : []),
     ...(parts.denied ? ['Denied: ' + parts.denied] : []),
     ...(parts.note ? ['Note: ' + escapeBlock(parts.note)] : []),
     '</automa-result>'].join('\n');
@@ -513,8 +529,12 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     options.onEnd?.({index, status, summary: parts.summary, question: parts.question});
     const {startedAt: _startedAt, tool: _tool, ...settled} = states[index]!;
     const shown = route ?? workerRoute(planned);
+    // The expandable card needs the summary *and* the measured commands, even after pages of evidence.
+    const cap = 4000;
+    const tail = parts.ran ? '\n…\nRan: ' + escapeBlock(parts.ran) : '\n…';
+    const card = receipt.length <= cap ? receipt : receipt.slice(0, Math.max(0, cap - tail.length)) + tail.slice(0, cap);
     // A fork has no worker route: it runs on its dispatcher's own model.
-    states[index] = {...settled, state: status, elapsedMs: elapsed, receipt: receipt.slice(0, 4000), ...(planned.fork ? {} : {route: shown}), ...(model ? {model} : {}), stopReason: stop, summary: parts.summary.slice(0, 600),
+    states[index] = {...settled, state: status, elapsedMs: elapsed, receipt: card, ...(planned.fork ? {} : {route: shown}), ...(model ? {model} : {}), stopReason: stop, summary: parts.summary.slice(0, 600),
       ...(parts.evidence?.length ? {evidence: parts.evidence.slice(0, 8)} : {}), ...(parts.notVerified?.length ? {notVerified: parts.notVerified.slice(0, 8)} : {}), ...(parts.question ? {question: parts.question} : {})};
     publish();
     await journal(index, 'end', {id, ...(planned.job.name ? {name: planned.job.name} : {}), state: status, status, stop, elapsedMs: elapsed, receipt, model, route: shown, scope: planned.job.scope ?? 'bounded', vision: Boolean(planned.job.vision),
@@ -605,12 +625,12 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     const stopTracking = options.trackWrites(workerId, file => {
       written.set(file.path, {before: written.has(file.path) ? written.get(file.path)!.before : file.before, after: file.after});
     });
-    const ran: string[] = [], refused: string[] = [];
+    const ran: ReturnType<typeof ranEntry>[] = [], refused: string[] = [];
     let succeeded = 0, lastInput = 0, modelName = '', route: AutomaRoute | undefined;
     states[index] = {...states[index]!, state: 'running', startedAt: started};
     publish();
     await journal(index, 'start', {id, ...(planned.job.name ? {name: planned.job.name} : {}), title: planned.job.title, brief: planned.job.brief, grant, workerId, ...(planned.job.route ? {requestedRoute: planned.job.route} : {}), ...(idle ? {continued: id} : {})});
-    const measured = () => ({changed: changeLine(written, options.root), ran: ranLine(ran), denied: refused.join(', ')});
+    const measured = async () => ({changed: changeLine(written, options.root), ran: await ranLine(ran, options), denied: refused.join(', ')});
     let change: string | undefined, fingerprint: string | undefined;
     try {
       // A fork never routes: it runs on its dispatcher's own model and effort, and sees images when that model did.
@@ -718,22 +738,22 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
       const cacheWarning = changes.includes('model') ? 'Model changed. Prompt cache reuse may be lost.' : undefined;
       const note = [change?.replace(/^Note: /, ''), cacheWarning, large, cold, plainEnd ? FORK_PLAIN_END_NOTE : undefined].filter(Boolean).join('\n') || undefined;
       if (end.kind === 'refused') {
-        await finish(index, 'failed', started, modelName, {summary: AUTOMA_FINISH_REFUSED_SUMMARY, notVerified: [end.reason.slice(0, 600), ...notes], ...measured(), note}, route, {stalled: true}, shelve);
+        await finish(index, 'failed', started, modelName, {summary: AUTOMA_FINISH_REFUSED_SUMMARY, notVerified: [end.reason.slice(0, 600), ...notes], ...await measured(), note}, route, {stalled: true}, shelve);
         return;
       }
       if (end.kind === 'stalled') {
-        await finish(index, 'failed', started, modelName, {summary: AUTOMA_STALLED_SUMMARY, notVerified: [...(end.lastText ? [end.lastText.slice(0, 600)] : []), ...notes], ...measured(), note}, route, {stalled: true}, shelve);
+        await finish(index, 'failed', started, modelName, {summary: AUTOMA_STALLED_SUMMARY, notVerified: [...(end.lastText ? [end.lastText.slice(0, 600)] : []), ...notes], ...await measured(), note}, route, {stalled: true}, shelve);
         return;
       }
       const result = end.value;
       const allDenied = result.status === 'done' && refused.length > 0 && succeeded === 0 && written.size === 0;
       await finish(index, allDenied ? 'denied' : result.status, started, modelName, {summary: result.summary, evidence: result.evidence, notVerified: [...(result.notVerified ?? []), ...notes],
-        question: result.question, ...measured(), note}, route, {}, shelve);
+        question: result.question, ...await measured(), note}, route, {}, shelve);
     } catch (error) {
       stopTracking();
       // A continued worker that did not get to the end of its job stays as it was before this brief; the shelf's history was never extended.
       if (idle) options.workers.unhold(idle);
-      await finish(index, signal.aborted ? 'cancelled' : 'failed', started, modelName, {summary: signal.aborted ? 'Cancelled.' : error instanceof Error ? error.message : String(error), ...measured(), ...(change ? {note: change.replace(/^Note: /, '')} : {})}, route, {error});
+      await finish(index, signal.aborted ? 'cancelled' : 'failed', started, modelName, {summary: signal.aborted ? 'Cancelled.' : error instanceof Error ? error.message : String(error), ...await measured(), ...(change ? {note: change.replace(/^Note: /, '')} : {})}, route, {error});
     } finally {
       releaseSlot?.();
       releaseFork?.();

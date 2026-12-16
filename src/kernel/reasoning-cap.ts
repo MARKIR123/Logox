@@ -46,5 +46,7 @@ export function reasoningRetry(request: ModelRequest, partial: ModelTurn['messag
   const note = remindNow ? createRuntimeContextMessage('reminder', REASONING_CUTOFF_REMINDER, {slot: 'reasoning-cutoff', activityId})
     : continueNow ? createRuntimeContextMessage('reminder', REASONING_CUTOFF_CONTINUE, {slot: 'reasoning-continue', activityId}) : undefined;
   const notice = cuts === 2 ? REASONING_CUTOFF_RETRY_WITH_NOTE : remindOnFirst ? REASONING_CUTOFF_RETRY_WITH_FIRST_NOTE : REASONING_CUTOFF_RETRY;
-  return {request: {...request, messages: [...request.messages, partial, ...(note ? [note] : [])]}, note, notice};
+  // This fast path extends the wire request directly, bypassing normalizeMessages.
+  const {reasoningSource: _, ...continuation} = partial;
+  return {request: {...request, messages: [...request.messages, continuation, ...(note ? [note] : [])]}, note, notice};
 }

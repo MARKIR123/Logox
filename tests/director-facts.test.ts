@@ -75,11 +75,11 @@ test('ListActors includes recent completed tool outcomes without private output,
   assert.ok(!JSON.stringify(peer).includes('Private output'));
 });
 
-test('ListActors shows status, task title, live subtitle, owned files, running tool and held-report progress, and is callable by companions', async () => {
+test('ListActors shows status, task title, owned files, running tool and held-report progress, and is callable by companions', async () => {
   const f = await fixture();
   try {
     f.store.activities.create({sessionId: 's', activityId: 'child', ownerId: 'techne', kind: 'actor', title: 'child', taskTitle: 'Rig the pedals', ownedFiles: ['src/a.ts'],
-      progress: {label: 'Reading a'}, status: 'running', stage: 'Current operation', detail: '', inputKind: 'director', rootActivityId: 'root', parentActivityId: 'root'});
+      status: 'running', stage: 'Current operation', detail: '', inputKind: 'director', rootActivityId: 'root', parentActivityId: 'root'});
     f.store.message('s', 'techne', 'assistant', '', {activityId: 'child', kind: 'tool', step: {title: 'Shell · npm test', callId: 's1', state: 'running', elapsedMs: 0}});
     activity(f.store, 'late', 'aletheia', 'running');
     const delivery = {id: 'r', sessionId: 's', status: 'pending', time: 1, ownerId: 'logox', source: 'kalon', sourceActivityId: 'k', rootActivityId: 'root', kind: 'report', inputKind: 'actor', text: 'done', hold: 'root'} as never;
@@ -87,7 +87,7 @@ test('ListActors shows status, task title, live subtitle, owned files, running t
       const result = await f.services.execute({id: 'c', name: 'ListActors', arguments: '{}'}, context('x', caller));
       assert.equal(result.isError, false, caller + ': ' + result.text);
       const techne = JSON.parse(result.text).actors.find((item: {id: string}) => item.id === 'techne');
-      assert.equal(techne.activityStatus, 'running'); assert.equal(techne.taskTitle, 'Rig the pedals'); assert.equal(techne.selfReportedLabel, 'Reading a');
+      assert.equal(techne.activityStatus, 'running'); assert.equal(techne.taskTitle, 'Rig the pedals');
       assert.deepEqual(techne.ownedFiles, ['src/a.ts']); assert.equal(techne.currentTool, 'Shell · npm test');
     }
     const direct = JSON.parse(executeListActors({}, {caller: 'logox', getSnapshot: () => f.store.getSnapshot(), deliveries: () => [delivery]}).text);
@@ -119,11 +119,11 @@ test('solo Director and direct Actor conversations produce no resident roster or
   } finally {await f.close();}
 });
 
-test('resident facts distinguish self-reported labels and tool completion from task acceptance', async () => {
+test('resident facts distinguish tool completion from task acceptance', async () => {
   const f = await fixture();
   try {
     activity(f.store, 'child', 'techne', 'running');
-    f.store.activities.update('s', 'child', {progress: {label: 'Tests passed according to Actor'}});
+    f.store.message('s', 'techne', 'assistant', 'Tests passed according to Actor', {activityId: 'child'});
     for (let index = 0; index < 6; index++) f.store.message('s', 'techne', 'assistant', 'Large private result body', {activityId: 'child', kind: 'tool',
       step: {title: 'Read', callId: 'read-' + index, state: 'completed', elapsedMs: index}});
     const text = f.facts();
@@ -170,7 +170,6 @@ test('the companion record is empty when solo and lists active peers with task t
       kind: 'actor',
       title: 'Kalon · 审美官',
       taskTitle: 'Refine palette tokens',
-      progress: {label: 'Auditing contrast'},
       status: 'running',
       stage: '处理中',
       detail: 'Check contrast ratios',
@@ -214,7 +213,7 @@ test('the companion record is empty when solo and lists active peers with task t
     const roster = f.facts(context('techne-1', 'techne'));
     assert.match(roster, /^\[Ensemble record, written after your context was folded or the session restarted:/);
     assert.match(roster, /^- kalon \(running\): Refine palette tokens$/m);
-    assert.ok(!roster.includes('Auditing contrast') && !roster.includes('files:') && !roster.includes('running: Shell'), 'no live subtitle, files or running tool');
+    assert.ok(!roster.includes('处理中') && !roster.includes('files:') && !roster.includes('running: Shell'), 'no live subtitle, files or running tool');
 
     f.store.activities.update('s', 'kalon-active', {status: 'completed'});
     assert.equal(f.facts(context('techne-1', 'techne')), '');
@@ -285,8 +284,8 @@ test('Actor dispatch with title preserves natural prompt without task-book heade
     assert.ok(act);
     assert.equal(act.taskTitle, 'Audit theme contrast');
 
-    store.message('s', 'techne', 'assistant', '', {activityId: runningContext.activityId, kind: 'thinking', step: {title: 'Thinking', state: 'completed', elapsedMs: 10, groupId: 'g1'}});
-    store.message('s', 'techne', 'assistant', '⏵ Checking statusbar tokens\nWorking.', {activityId: runningContext.activityId});
+    store.message('s', 'techne', 'assistant', '**Checking statusbar tokens**', {activityId: runningContext.activityId, reasoningSource: 'summary', kind: 'thinking', step: {title: 'Thinking', state: 'completed', elapsedMs: 10, groupId: 'g1'}});
+    store.message('s', 'techne', 'assistant', 'Working.', {activityId: runningContext.activityId});
 
     const runningRows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {[runningContext.activityId]: false}, null)
       .map(row => row.text).join('\n');
@@ -423,12 +422,12 @@ test('the ensemble record keeps who, status, title, owned files and paused batch
   const f = await fixture();
   try {
     f.store.activities.create({sessionId: 's', activityId: 'child', ownerId: 'techne', kind: 'actor', title: 'child', taskTitle: 'Rig the pedals', ownedFiles: ['src/a.ts'],
-      progress: {label: 'Reading a'}, status: 'running', stage: 'Current operation', detail: '', inputKind: 'director', rootActivityId: 'root', parentActivityId: 'root'});
+      status: 'running', stage: 'Current operation', detail: '', inputKind: 'director', rootActivityId: 'root', parentActivityId: 'root'});
     const record = () => f.services.facts(context());
     const first = record();
-    assert.ok(first.includes('Rig the pedals') && first.includes('src/a.ts') && !first.includes('subtitle') && !first.includes('Reading a'));
-    f.store.activities.update('s', 'child', {progress: {label: 'Reading b'}});
-    assert.equal(record(), first, 'a new subtitle is not a change');
+    assert.ok(first.includes('Rig the pedals') && first.includes('src/a.ts') && !first.includes('subtitle'));
+    f.store.activities.update('s', 'child', {stage: 'Reading b'});
+    assert.equal(record(), first, 'a new activity stage is not a change');
     f.store.activities.create({sessionId: 's', activityId: 'held', ownerId: 'kalon', kind: 'actor', title: 'held', taskTitle: 'Wait for it', batchId: 'b-1',
       status: 'paused', stage: 'Paused', detail: '', inputKind: 'director', rootActivityId: 'root', parentActivityId: 'root'});
     assert.match(record(), /"ownerId":"kalon","status":"paused","taskTitle":"Wait for it","batchId":"b-1"/);
@@ -500,13 +499,13 @@ test('the restore record is appended once after a fold, never per request, and n
       return text ? [createRuntimeContextMessage('task-state', text, {slot: 'ensemble'})] : [];
     };
     f.store.activities.create({sessionId: 's', activityId: 'child', ownerId: 'techne', kind: 'actor', title: 'child', taskTitle: 'Rig the pedals', ownedFiles: ['src/a.ts'],
-      progress: {label: 'step 0'}, status: 'running', stage: 'Current operation', detail: '', inputKind: 'director', rootActivityId: 'root', parentActivityId: 'root'});
+      status: 'running', stage: 'Current operation', detail: '', inputKind: 'director', rootActivityId: 'root', parentActivityId: 'root'});
     const writes: string[] = [];
     // The fold happens before request 2 (the manager calls `folded`, which the application wires to recordDueFor).
     const run = await snapshotRun(undefined, (step, ctx) => {
       if (step === 2 && !writes.length && !f.services.restoreRecord(ctx)) f.services.recordDueFor('logox');
       // Live changes between requests must not produce further records.
-      f.store.activities.update('s', 'child', {progress: {label: 'step ' + step}});
+      f.store.activities.update('s', 'child', {stage: 'step ' + step});
       return due(ctx);
     }, value => {
       if ((value as {data?: {slot?: string}}).data?.slot === 'ensemble') {writes.push((value as {text: string}).text); f.services.recordStored('logox');}

@@ -23,7 +23,7 @@ test('RuntimeStore coalesces streaming appends, keeps structural arrays stable, 
     sessionId: 's', activityId: 'a1', ownerId: 'logox', kind: 'director',
     title: 'Reply', status: 'running', stage: 'Replying', detail: '',
   });
-  const msgId = store.message('s', 'logox', 'assistant', 'Initial visible reply text without narration marker.');
+  const msgId = store.message('s', 'logox', 'assistant', 'Initial visible reply text.');
   const beforeSnap = store.getSnapshot();
   const initialStructure = store.structureRevision;
 
@@ -57,7 +57,7 @@ test('RuntimeStore coalesces streaming appends, keeps structural arrays stable, 
   }
 });
 
-test('RuntimeStore bumps structureRevision on empty-to-visible and opening narration transitions', () => {
+test('RuntimeStore only bumps structureRevision on empty-to-visible, not the first newline', () => {
   const store = new RuntimeStore();
   const id = store.message('s', 'logox', 'assistant', '');
   const unsub = store.subscribe(() => {});
@@ -69,12 +69,12 @@ test('RuntimeStore bumps structureRevision on empty-to-visible and opening narra
 
     store.appendMessage(id, 'the parser\nBody begins here.');
     store.flush();
-    assert.equal(store.structureRevision, rev0 + 2, 'opening narration line still bumps structureRevision');
+    assert.equal(store.structureRevision, rev0 + 1, 'the first newline is ordinary prose');
 
-    const revAfterHeader = store.structureRevision;
+    const revAfterNewline = store.structureRevision;
     store.appendMessage(id, ' Continuing the body text smoothly.');
     store.flush();
-    assert.equal(store.structureRevision, revAfterHeader, 'post-newline body append stays non-structural');
+    assert.equal(store.structureRevision, revAfterNewline, 'post-newline body append stays non-structural');
   } finally {
     unsub();
   }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {actionAt, hoveredCardAt, type SceneRow} from '../src/tui/timeline/scene.js';
-import {linkSegments} from '../src/tui/timeline/tool-card.js';
+import {failureView, linkSegments} from '../src/tui/timeline/tool-card.js';
 import {encodeRow} from '../src/tui/terminal/terminal-plane.js';
 import {faintColor} from '../src/tui/appearance/colors.js';
 import {palette} from '../src/tui/appearance/theme.js';
@@ -10,6 +10,29 @@ import {displayWidth as stringWidth} from '../src/tui/terminal/text.js';
 
 const strip = (text: string) => text.replace(/\x1b\[[\d;]*m/g, '');
 const lines = (count: number) => Array.from({length: count}, (_, i) => `line ${i + 1}`);
+
+test('a Git line-ending warning remains in output, not the reason for an unrelated exit', () => {
+  const {rows} = toolFixture('Shell', {command: 'git diff --numstat; git grep oldName'},
+    'Exit code: 1\n\nStderr:\nwarning: LF will be replaced by CRLF', 'failed');
+  const texts = rows().map(rowText);
+  assert.ok(texts.some(line => line.includes('Exit 1') && !line.includes('warning:')));
+  assert.equal(texts.filter(line => line.includes('warning:')).length, 1);
+});
+
+test('denial origin is never inferred from a generic refusal or a quoted note', () => {
+  const reason = 'Redirect writes to runtime state or history records';
+  const text = 'Operation denied. ' + reason + ' Leave this action stopped. Use an approved alternative.';
+  const unknown = failureView(text, {disposition: 'denied'});
+  assert.deepEqual(unknown.fault?.lines, [reason]);
+  assert.equal(unknown.markColor, palette.warning);
+  const rule = failureView(text, {disposition: 'denied', denial: {source: 'rule', reason}});
+  assert.deepEqual(rule.fault?.lines, ['by permission rules · ' + reason]);
+  assert.equal(rule.fault?.tone, 'warning');
+  for (const source of ['model', 'failure'] as const) {
+    assert.deepEqual(failureView(text, {disposition: 'denied', denial: {source, reason: 'Review unavailable'}}).fault?.lines, ['Review unavailable']);
+  }
+  assert.deepEqual(failureView(text, {disposition: 'denied', denial: {source: 'user', reason}}).fault?.lines, ['by user']);
+});
 
 test('a long body shows 12 lines and one italic faint expander that hovers, clicks and expands in place', () => {
   const {id, rows} = toolFixture('Glob', {pattern: '**/*'}, Array.from({length: 30}, (_, i) => `src/file-${i + 1}.ts`).join('\n'));
@@ -24,7 +47,7 @@ test('a long body shows 12 lines and one italic faint expander that hovers, clic
   assert.deepEqual(more.action, {kind: 'toggle_fold', foldId: id + '-more'});
   assert.equal(actionAt(more, more.gutterCols)?.foldId, id + '-more');
   assert.equal(hoveredCardAt(more, more.gutterCols + 2), id + '-more');
-  assert.equal(actionAt(body[0]!, body[0]!.gutterCols), undefined, 'body rows are read, not clicked');
+  assert.equal(actionAt(body[0]!, body[0]!.gutterCols)?.foldId, id, 'body rows close the card, not its expander');
   // hover: the one hover look (window colour, bold), no underline
   const hovered = rows({}, id + '-more').find(row => row.messageId === id + '-more')!;
   const bright = hovered.segments!.find(segment => segment.text.includes('more lines'))!;

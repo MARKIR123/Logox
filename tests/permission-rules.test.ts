@@ -292,6 +292,9 @@ test('拒绝说明到达模型：Tools 的拒绝结果带上用户说明，无�
     assert.equal(first.isError, true); assert.match(first.text, /Operation denied/); assert.match(first.text, /The user said why: "run the tests first"/);
     const second = await tools.execute({id: '2', name: 'shell', arguments: JSON.stringify({command: 'make other'})}, a.context);
     assert.ok(!second.text.includes('The user said why'));
+    assert.equal(first.denial?.source, 'user');
+    assert.equal(first.denial?.note, 'run the tests first');
+    assert.equal(second.denial?.source, 'user');
   } finally {await f.cleanup();}
 });
 

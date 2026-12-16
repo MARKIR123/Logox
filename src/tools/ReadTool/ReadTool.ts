@@ -75,7 +75,7 @@ export async function executeRead(args: ReadArgs, canonicalPath: string, snapsho
       throw new Error('Invalid or incomplete PNG image: ' + args.file_path + '. Regenerate the image before reading it again.');
     }
     return {
-      text: `[Image file: ${args.file_path}, size: ${bytes.length} bytes, format: ${mime}. Visual content presented to model.]`,
+      text: `[Image file: ${args.file_path}, size: ${bytes.length} bytes, format: ${mime}]`,
       isError: false,
       images: [{data: bytes.toString('base64'), mimeType: mime, path: canonicalPath}],
     };

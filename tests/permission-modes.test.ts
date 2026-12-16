@@ -255,6 +255,7 @@ test('审批等待中切creative释放旧请求并重新执行；auto下真实�
         assert.equal(reviews, 2); assert.equal(app.store.interactions.list().length, 0);
         const denied = (await app.journal.load(app.sessionId, 'logox')).find(entry => entry.message?.role === 'tool' && entry.message.isError);
         assert.match(denied?.text ?? '', /approval service is temporarily unavailable.*not run/);
+        assert.equal(denied?.step?.denial?.source, 'failure');
         await assert.rejects(readFile(outside, 'utf8'));
         continue;
       }

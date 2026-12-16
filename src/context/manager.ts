@@ -278,7 +278,7 @@ export class ContextManager {
   /**
    * Called when an activity that opens a round (or a Director activity that continues one) starts, before its first model request. It runs
    * the routine fold of `prepare()`: a companion folds every closed round at the end of the history unless the new task continues the root
-   * task of its latest round; Logox folds down to its recent rounds when its cache has expired or the request is at half the high watermark.
+   * task of its latest round; outside a plan Logox considers older rounds on expiry or from half the high watermark.
    */
   async roundStart(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, signal: AbortSignal, fold: RoundStartFold, appendOnly = false): Promise<void> {
     await this.prepare(identity, base, signal, false, fold, appendOnly);
@@ -496,7 +496,7 @@ export class ContextManager {
     const pinned = async () => pinnedStarts ??= await this.pinnedStarts(identity, rounds);
     const snapshot = (value: ContextState): ContextState => ({...structuredClone(value), ...contextSnapshot(sourceMessages), sourceLength: entries.length, sourceHash: digest(entries)});
     // The routine fold is mechanical: it only lists closed rounds as folded and never calls the model. A companion's replacement point is the
-    // end of its history (a new task is starting), so it costs no cache; Logox pays only when its cache has expired anyway or the request is at half the high watermark.
+    // end of its history. A warm Director can defer a low-yield batch without marking its rounds as folded.
     // Share one expiry decision across folding, earlier thinking and superseded reads.
     let expired: boolean | undefined;
     const cacheCold = () => expired ??= this.cacheExpired(identity, entries.findLast(entry => entry.role === 'assistant')?.time);
@@ -571,15 +571,22 @@ export class ContextManager {
           const folded = [...state.folded, ...starts], plans = {...state.plans, ...(segments && roots ? this.planDigests(rounds, roots, folded, starts, state.plans, segments) : {})};
           const next = snapshot({...state, thinkingCut: entries.length, folded, ...(Object.keys(covered).length ? {superseded: covered} : {}), ...(Object.keys(plans).length ? {plans} : {})});
           try {
+            // Only an optional Director fold can wait for a larger batch. Compare like with like: 'before' may be
+            // anchored to provider usage, whereas rewriting the prefix loses that anchor. Count restored files too.
+            const protect = isDirector(identity.ownerId) && !inPlan && before < marks.high && !cacheCold();
+            const previous = protect ? estimateRequest(requestFor(state)) : before;
             const reads = await this.attachFiles(view, next);
-            await journal.saveContext(next);
             signal.throwIfAborted();
-            state = next; original = next; meter.invalidate();
-            this.options.folded?.(identity);
-            if (reads.length) this.options.restored?.(identity, reads);
-            const after = meter.estimate(requestFor(state), model);
-            if (isDirector(identity.ownerId)) this.options.report?.(identity, `[Context] Folded ${starts.length} closed round${starts.length === 1 ? '' : 's'} into index lines (~${before} to ~${after} tokens).`);
-            before = after;
+            const after = estimateRequest(requestFor(next));
+            if (!protect || after <= previous * 0.75) {
+              await journal.saveContext(next);
+              signal.throwIfAborted();
+              state = next; original = next; meter.invalidate();
+              this.options.folded?.(identity);
+              if (reads.length) this.options.restored?.(identity, reads);
+              if (isDirector(identity.ownerId)) this.options.report?.(identity, `[Context] Folded ${starts.length} closed round${starts.length === 1 ? '' : 's'} into index lines (~${previous} to ~${after} tokens).`);
+              before = after;
+            }
           } catch (error) {signal.throwIfAborted();}
         }
       }

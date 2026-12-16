@@ -71,6 +71,7 @@ export class TerminalScreen extends Writable {
         continue;
       }
       for (const {segment} of new Intl.Segmenter('zh', {granularity: 'grapheme'}).segment(token[0])) {
+        if (segment === '\t') {this.x = Math.min(this.columns - 1, this.x + 8 - this.x % 8); continue;}
         if (segment === '\r') {this.x = 0; continue;}
         if (segment === '\n' || segment === '\r\n') {
           this.x = 0; if (this.y === this.bottom) this.scroll(1); else this.y++;
