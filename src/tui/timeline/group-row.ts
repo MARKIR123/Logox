@@ -1,3 +1,4 @@
+import type {ActivityVerbs} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
 import {FOLD_MARK_COLS} from './fold-mark.js';
 import {formatElapsed} from '../appearance/animation.js';
@@ -11,16 +12,48 @@ import {insetFrame, patchRow, type createBuilder, type FrameWrap, type SceneRow,
 export const ROW_MIN_MS = 700;
 const SEP = ' · ';
 
+type VerbCategory = keyof ActivityVerbs;
+/** Generic pool for crafted actors and installed profiles that predate `activity_verbs`. */
+export const defaultActivityVerbs: Readonly<Record<VerbCategory, readonly string[]>> = {
+  search: ['Searching/Searched'],
+  read: ['Reading/Read'],
+  list: ['Listing/Listed'],
+  browse: ['Browsing/Browsed'],
+  run: ['Running/Ran'],
+};
+const nouns: Readonly<Record<VerbCategory, readonly [string, string]>> = {
+  search: ['pattern', 'patterns'], read: ['file', 'files'], list: ['directory', 'directories'],
+  browse: ['page action', 'page actions'], run: ['command', 'commands'],
+};
+/** FNV-1a: the same group and category always pick the same word, on every frame and re-render. */
+function stableIndex(key: string, size: number): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < key.length; index++) hash = Math.imul(hash ^ key.charCodeAt(index), 0x01000193) >>> 0;
+  return hash % size;
+}
+/** Pools are `Gerund/Past` entries; categories missing from the actor's own pool use the defaults. */
+export function groupVerb(groupId: string, category: VerbCategory, running: boolean, verbs?: ActivityVerbs | undefined): string {
+  const pool = verbs?.[category]?.length ? verbs[category]! : defaultActivityVerbs[category];
+  const entry = pool[stableIndex(groupId + category, pool.length)]!;
+  const slash = entry.indexOf('/');
+  return (running ? entry.slice(0, slash) : entry.slice(slash + 1)).trim();
+}
+
 const categories: readonly [ToolGroupCategory, string, string][] = [
   ['search', 'search', 'searches'], ['read', 'read', 'reads'], ['list', 'listing', 'listings'],
   ['browse', 'browser action', 'browser actions'], ['edit', 'edit', 'edits'], ['command', 'command', 'commands'],
 ];
 
 /** Counts describe operations, not distinct paths or successful changes. */
-function operationTitle(group: ToolGroup, fallback: string): string {
+function operationTitle(group: ToolGroup, fallback: string, verbs?: ActivityVerbs): string {
   const parts = categories.flatMap(([key, one, many]) => {
     const n = group.counts[key];
-    return n ? [n + ' ' + (n === 1 ? one : many)] : [];
+    if (!n) return [];
+    if (group.kind === 'explore' && key !== 'edit') {
+      const category = key === 'command' ? 'run' : key;
+      return [groupVerb(group.id, category, group.running, verbs) + ' ' + n + ' ' + nouns[category][n === 1 ? 0 : 1]];
+    }
+    return [n + ' ' + (n === 1 ? one : many)];
   });
   const classified = categories.reduce((n, [key]) => n + (group.counts[key] ?? 0), 0);
   if (parts.length > 3 || (group.summary && !group.memory && classified < group.summary.calls)) return fallback;
@@ -77,12 +110,12 @@ export interface ToolGroupRow {
 }
 
 /** One grammar for all work groups. Keep denials and errors ahead of time and optional counts. */
-export function toolGroupRow(group: ToolGroup, opts: {id: string; open: boolean; width: number}): ToolGroupRow {
+export function toolGroupRow(group: ToolGroup, opts: {id: string; open: boolean; width: number; verbs?: ActivityVerbs | undefined}): ToolGroupRow {
   const {running, heading, summary} = group;
   const count = summary?.calls ?? group.messages.filter(m => m.kind === 'tool').length;
   const calls = count + (count === 1 ? ' call' : ' calls');
   const browser = group.kind === 'browser';
-  const title = heading || (browser ? 'Browser' : operationTitle(group, calls));
+  const title = heading || (browser ? 'Browser' : operationTitle(group, calls, opts.verbs));
   const room = Math.max(1, opts.width - FOLD_MARK_COLS);
   const outcomes: SceneSegment[] = [];
   if (summary?.denied) outcomes.push({text: summary.denied + ' denied', color: palette.warning});
@@ -130,13 +163,13 @@ export function connect(rows: SceneRow[], index: number, insetIndex: number): vo
 
 /** Renders a tool group as one expandable card; the caller supplies how tool calls render. */
 export function pushToolGroupCard(builder: ReturnType<typeof createBuilder>, group: ToolGroup, opts: {
-  ownerId: string; open: boolean; railColor: string; parentFrame?: FrameWrap | undefined;
+  ownerId: string; verbs?: ActivityVerbs | undefined; open: boolean; railColor: string; parentFrame?: FrameWrap | undefined;
   renderChild(message: ToolGroup['messages'][number], frame: FrameWrap): void; now?: number;
   /** A run group draws its rows (`group.items`) itself: nested groups need the fold state, merged edits their own renderer. */
   isOpen?: ((id: string) => boolean) | undefined; renderEdits?: ((messages: readonly Message[], frame: FrameWrap) => void) | undefined;
 }): void {
   const parentWidth = opts.parentFrame?.innerWidth ?? builder.contentWidth;
-  const row = toolGroupRow(group, {id: group.id, open: opts.open, width: parentWidth});
+  const row = toolGroupRow(group, {id: group.id, open: opts.open, width: parentWidth, verbs: opts.verbs});
   builder.pushOrdinaryCard({
     id: group.id, ownerId: opts.ownerId, kind: 'Tool', title: row.titleSegments[0]!.text, titleSegments: row.titleSegments,
     summarySegments: row.summarySegments, wrapTitle: Boolean(group.heading),

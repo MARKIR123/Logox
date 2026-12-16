@@ -226,6 +226,9 @@ test('in the actor window a finished run is one collapsed row that opens in plac
   assert.ok(rows.some(row => row.text.includes('All edited.')), 'the text stays visible');
   const replay = buildStageRows(restored.store.getSnapshot(), 's', 'techne', 100, {}, null);
   assert.equal(replay.find(row => row.messageId === restored.ids[0]! + '-run')?.text, header.text);
+  const prose = rows.findIndex(row => row.text === 'All edited.');
+  assert.equal(rows[prose - 1]!.tone, 'spacer');
+  assert.equal(rows[prose - 2], header, 'one blank row separates the folded run and prose');
   const foldId = live.ids[0]! + '-run';
   assert.equal(actionAt(header, header.gutterCols)?.foldId, foldId, 'a click targets the run fold');
   const opened = buildStageRows(live.store.getSnapshot(), 's', 'techne', 100, {[foldId]: true}, null);

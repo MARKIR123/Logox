@@ -14,7 +14,7 @@ import {loadReferencedImages} from '../context/images.js';
 import {summarizeRound, type RoundRecord, type RoundSummary, type RoundStatus} from '../context/contracts.js';
 import {withoutMemoryOnlyText, type TaskDelivery} from '../context/round-memory.js';
 import {storedMessage, type HistoryEntry, type HistoryStore, type RoundPlacement, type TaskCheckpoint} from '../store/journal.js';
-import {inputKind, type InputKind} from '../runtime/provenance.js';
+import {inputKind, type InputKind, type RuntimeNotice} from '../runtime/provenance.js';
 import {roundEffect} from '../runtime/round-scope.js';
 import {DeliveryQueue} from './delivery-queue.js';
 import {checkpointOrigin, type RestartDependencies} from './restart.js';
@@ -280,7 +280,7 @@ export class EnsembleRuntime<Id extends string> {
   }
 
   async injectTaskMessage(targetOwnerId: string, message: string, source = DIRECTOR_ID, summary?: string, mode: 'interrupt' | 'queue' = 'queue',
-    delivery: {activityId?: string; inputKind?: InputKind; kind?: DeliveryKind} = {}): Promise<boolean> {
+    delivery: {activityId?: string; inputKind?: InputKind; kind?: DeliveryKind; notice?: RuntimeNotice | undefined} = {}): Promise<boolean> {
     const active = this.getActiveTask(targetOwnerId);
     const inbox = active && this.inboxes.get(active.activityId);
     if (!active || !inbox || inbox.sealed || active.controller.signal.aborted ||
@@ -288,12 +288,13 @@ export class EnsembleRuntime<Id extends string> {
     const human = delivery.inputKind === 'human';
     const kind = human ? 'human_steer' : delivery.kind ?? 'collaboration';
     const input = human ? 'human' : mode === 'interrupt' ? 'collaboration_interrupt' : 'collaboration';
-    const fullText = human ? message : formatPeerEnvelope({kind: 'message', from: source, summary}, message);
+    // Automa keeps its result envelope for the model even though the timeline displays a notice.
+    const fullText = human || (delivery.notice && delivery.notice.kind !== 'automa') ? message : formatPeerEnvelope({kind: 'message', from: source, summary}, message);
     const write = this.trackWrite((async () => {
       await this.deliveries.enqueue({ownerId: targetOwnerId, targetActivityId: active.activityId,
-        source, kind, inputKind: input, text: fullText, time: Date.now()});
+        source, kind, inputKind: input, text: fullText, time: Date.now(), ...(delivery.notice ? {notice: delivery.notice} : {})});
       this.store.message(this.sessionId, targetOwnerId as Id, 'user', fullText, {
-        activityId: active.activityId, source, inputKind: input,
+        activityId: active.activityId, source, inputKind: input, ...(delivery.notice ? {notice: delivery.notice} : {}),
       });
       if (mode === 'interrupt' && !human && !active.controller.signal.aborted) {
         killActivityProcesses(active.activityId, `Interrupted by ${source}: ${summary || message.slice(0, 80)}`, 'system', this.sessionId);

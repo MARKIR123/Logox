@@ -10,7 +10,7 @@ import {formatRanges, mergeRanges, type LineRange} from '../file-views.js';
 import {decodeText, encodeText, ENCODING_NAMES} from '../file-encoding.js';
 import {editNoMatchRanges, editUnseenError} from '../../prompts/runtime/file-changes.js';
 import {findFallback, type EditSpan} from './matchers.js';
-import {recordEdit} from '../WriteTool/record.js';
+import {recordEdit, withScriptStats} from '../WriteTool/record.js';
 import {WRITE_EDIT_RUN_DESCRIPTION} from '../ShellTool/prompt.js';
 
 const editArgs = z.strictObject({
@@ -37,6 +37,7 @@ export async function executeEdit(
   signal: AbortSignal = new AbortController().signal,
   ownerId?: string,
   sessionId?: string,
+  inScript = false,
 ): Promise<ToolResult> {
   return snapshots.withLock(canonicalPath, async () => {
     const size = await stat(canonicalPath).then(info => info.size).catch(error => {
@@ -124,13 +125,15 @@ export async function executeEdit(
       cursor = end;
     }
     parts.push(decoded.text.slice(cursor));
-    const after = encodeText(parts.join(''), decoded.encoding, decoded.bom);
+    const updated = parts.join('');
+    const after = encodeText(updated, decoded.encoding, decoded.bom);
 
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB');
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);
+    const change = recordEdit(canonicalPath, normalized, spans, replacement);
     return {
-      facts: {file: recordEdit(canonicalPath, normalized, spans, replacement)},
+      facts: {file: inScript ? withScriptStats(change, decoded.text, updated) : change},
       text: (spans.length > 1 ? 'Applied ' + spans.length + ' replacements' : 'Applied') + note +
         (decoded.encoding === 'utf8' ? '' : ' (' + ENCODING_NAMES[decoded.encoding] + ' encoding kept)') + '.',
       isError: false,

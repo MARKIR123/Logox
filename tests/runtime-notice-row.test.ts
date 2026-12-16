@@ -7,6 +7,7 @@ import {loadConfig} from '../src/config/config.js';
 import {Journal} from '../src/store/journal.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {DeliveryQueue} from '../src/actors/delivery-queue.js';
+import {palette} from '../src/tui/appearance/theme.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {prosocheLabel} from '../src/actors/prosoche.js';
 import type {RuntimeNotice} from '../src/runtime/provenance.js';
@@ -33,6 +34,22 @@ test('a retried wake repeats the same Prosoche event only once, distinct checks 
   assert.deepEqual(rows.filter(row => row.text.includes('◌')).map(row => row.messageId), [first, next]);
 });
 
+test('Shell exits keep the speaker, show failures in red and separate the following answer', () => {
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: sid, activityId: act, ownerId: 'logox', kind: 'director', title: 'Work', status: 'running', stage: '', detail: ''});
+  store.message(sid, 'user', 'user', 'Run', {activityId: act, inputKind: 'human'});
+  store.message(sid, 'logox', 'assistant', 'Working', {activityId: act});
+  for (const label of ['Shell · job-1 exited 0', 'Shell · job-2 failed (exit 3)']) {
+    store.message(sid, 'logox', 'user', 'details', {activityId: act, source: 'runtime', inputKind: 'collaboration', notice: {kind: 'shell', label}});
+  }
+  store.message(sid, 'logox', 'assistant', 'Answer', {activityId: act});
+  const rows = buildStageRows(store.getSnapshot(), sid, 'logox', 100, {}, null);
+  assert.deepEqual(noticeRows(rows).map(s => s.trim()), ['◌ Shell · job-1 exited 0', '◌ Shell · job-2 failed (exit 3)']);
+  assert.equal(rows.filter(row => row.railGlyph === '◈').length, 1);
+  assert.ok(rows.find(row => row.text.includes('job-2'))!.segments!.some(s => s.color === palette.error));
+  assert.equal(rows[rows.findIndex(row => row.text === 'Answer') - 1]!.tone, 'spacer');
+});
+
 test('label is built from the check facts', () => {
   assert.equal(label, 'Prosoche · Techne 12m on "Fix the parser" · 14 calls · 2 files');
   assert.match(prosocheLabel({name: 'Techne', worked: '1h', title: 'x'.repeat(80)}, 'straggler · progressing'), /"x{47}…" · straggler/);
@@ -44,12 +61,15 @@ test('a delivery notice is its own ledger entry (never merged with peer traffic)
     const journal = new Journal(join(dir, 'journal')), queue = new DeliveryQueue(sid, journal);
     await queue.enqueue({ownerId: 'logox', source: 'techne', kind: 'collaboration', inputKind: 'collaboration', text: body, notice});
     await queue.enqueue({ownerId: 'logox', source: 'kalon', kind: 'collaboration', inputKind: 'collaboration', text: '[Message from Kalon]\nHello'});
+    await queue.enqueue({ownerId: 'logox', targetActivityId: act, source: 'runtime', kind: 'collaboration', inputKind: 'collaboration',
+      text: 'exit details', notice: {kind: 'shell', label: 'Shell · job-1 exited 0'}});
     const drained = await queue.drain('logox', act);
     assert.deepEqual(drained.notices.map(item => [item.notice.kind, item.source]), [['prosoche', 'techne']]);
     assert.match(drained.notices[0]!.text, /^\[Event .*source techne/);
     const entries = (await journal.load(sid, 'logox')).filter(entry => entry.role === 'user');
-    assert.equal(entries.length, 2);
-    assert.equal(entries.filter(entry => entry.notice).length, 1);
+    assert.equal(entries.length, 3);
+    assert.equal(entries.find(entry => entry.notice?.kind === 'shell')!.deliveryIds?.length, 1);
+    assert.equal(entries.filter(entry => entry.notice).length, 2);
     assert.equal(entries.find(entry => entry.notice)!.text.includes('Kalon'), false);
   } finally {await rm(dir, {recursive: true, force: true});}
 });

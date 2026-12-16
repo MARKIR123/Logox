@@ -1,7 +1,9 @@
 import type {ToolCall} from '../../../runtime/messages.js';
 import type {ToolRenderContext, ToolUI} from '../../ui-types.js';
+import {ASSIGNMENT_GLYPH} from '../../../tui/timeline/actor-dispatch.js';
+import {isShortMessage} from '../../../tui/timeline/peer-message.js';
 import {messageToolCall} from '../../../tui/timeline/tool-ui.js';
-import {labelledLines, renderToolCard, summaryPiece, textLines, wrapText, type ToolLine, type ToolView} from '../../../tui/timeline/tool-card.js';
+import {labelledLines, renderToolCard, summaryPiece, textLines, type ToolLine, type ToolView} from '../../../tui/timeline/tool-card.js';
 import {faintColor} from '../../../tui/appearance/colors.js';
 import {clipLine} from '../../../tui/terminal/text.js';
 import {CORNER_INDENT} from '../../../tui/timeline/corner-core.js';
@@ -26,9 +28,6 @@ function kindWord(args: Record<string, unknown>, all: boolean): string {
   return all ? 'Broadcast' : 'Inform';
 }
 
-/** Rows a short message takes at most to be read whole under its row, never folded. */
-export const SHORT_MESSAGE_ROWS = 2;
-
 /** The sender's own label for the message (the `summary` argument), one line. */
 function summaryText(args: Record<string, unknown>): string {
   return typeof args.summary === 'string' ? args.summary.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
@@ -42,7 +41,7 @@ function summaryOf(args: Record<string, unknown>, pairing: SendPairing): string 
 }
 
 /**
- * SendMessage view: the words read under the row while folded (`preview`): whole when they fit `SHORT_MESSAGE_ROWS` at `width` (the row then never folds), else one
+ * SendMessage view: the words read under the row while folded (`preview`): whole for short plain messages (the row then never folds), else one
  * faint lead-in row and the card opens to the message (`Q` and `A` rows for a conversation, the text for an inform).
  */
 export function sendMessageView(args: Record<string, unknown>, pairing: SendPairing, width = 80): ToolView {
@@ -56,14 +55,14 @@ export function sendMessageView(args: Record<string, unknown>, pairing: SendPair
     ];
   };
   const flat = text.trim();
-  const whole = flat !== '' && wrapText(flat, Math.max(8, width)).length <= SHORT_MESSAGE_ROWS;
-  const preview = !flat ? undefined : whole ? {whole, lines: (room: number) => textLines(flat, room, palette.fg)}
+  const whole = isShortMessage(flat, width);
+  const preview = !flat ? undefined : whole ? {whole, lines: (room: number) => textLines(flat, room, palette.muted)}
     : {whole, lines: (room: number): readonly ToolLine[] => {
       const clipped = clipLine(flat.replace(/\s+/g, ' '), Math.max(1, room - 2));
       return [{segments: [{text: clipped.endsWith('…') ? clipped : clipped.trimEnd() + ' …', color: faintColor()}]}];
     }};
   const summary = summaryOf(args, pairing);
-  return {...(summary ? {summary: [summaryPiece(summary)]} : {}), body: {lines, empty: 'No message'}, ...(preview ? {preview} : {})};
+  return {mark: ASSIGNMENT_GLYPH, ...(summary ? {summary: [summaryPiece(summary)]} : {}), body: {lines, empty: 'No message'}, ...(preview ? {preview} : {})};
 }
 
 export const UI: ToolUI = {
@@ -85,6 +84,7 @@ export const UI: ToolUI = {
     // The preview sits two columns in from the card's own frame.
     const width = (context.frame?.innerWidth ?? context.builder.contentWidth) - CORNER_INDENT;
     renderToolCard(context, {
+      mark: ASSIGNMENT_GLYPH,
       title: `${word} → ${label}${summary ? ' · ' + summary : ''}`,
       titleSegments: [
         {text: word + ' → ', color: context.open ? palette.fg : palette.muted},

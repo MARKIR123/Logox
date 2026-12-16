@@ -705,8 +705,8 @@ export class Tools {
       if (name === 'Write' || name === 'Edit') {
         const owner = context.via?.workerId ?? context.ownerId;
         const write = await this.withOverreachNote(path, context, () => name === 'Write'
-          ? executeWrite(schemas.Write.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), context.sessionId)
-          : executeEdit(schemas.Edit.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, context.sessionId));
+          ? executeWrite(schemas.Write.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), context.sessionId, context.inScript)
+          : executeEdit(schemas.Edit.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, context.sessionId, context.inScript));
         if (write.isError) return write;
         const workspaceWrite = inside(root, path) && !isScratchpadPath(path, getScratchpadDir(this.cwd, context.sessionId)) ? {workspaceWrite: true as const} : {};
         const file = {...write, ...workspaceWrite, fileWritten: true as const};

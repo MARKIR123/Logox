@@ -4,7 +4,7 @@ import {RuntimeStore} from '../src/runtime/store.js';
 import {recallNotice} from '../src/runtime/context-updates.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import type {Message} from '../src/runtime/contracts.js';
-import {groupToolMessages, memoryKind, summarizeGroup, type ToolGroup} from '../src/tui/timeline/tool-groups.js';
+import {groupTimeline, groupToolMessages, memoryKind, summarizeGroup, type ToolGroup} from '../src/tui/timeline/tool-groups.js';
 import {toolGroupRow} from '../src/tui/timeline/group-row.js';
 
 const sid = 'memory-rows', act = 'act-1';
@@ -84,7 +84,11 @@ test('memory calls read as memory work in the group summary; other calls keep th
   assert.equal(group.counts.search, 1);
   assert.equal(summarizeGroup(group), 'searched 1 · read 1 file · recalled 2 memories · wrote 1 memory · searched memories');
   const row = toolGroupRow(group, {id: group.id, open: false, width: 200});
-  assert.equal(row.titleSegments[0]!.text, '1 search · 1 read · Recalled 2 memories · Wrote 1 memory · Searched memories');
+  assert.equal(row.titleSegments[0]!.text, 'Searched 1 pattern · Read 1 file · Recalled 2 memories · Wrote 1 memory · Searched memories');
+  const [concise] = groupTimeline(group.messages.filter(message => message.step?.call?.name !== 'Write'));
+  assert.ok(concise?.type === 'group');
+  assert.equal(toolGroupRow(concise, {id: concise.id, open: false, width: 200}).titleSegments[0]!.text,
+    '1 search · 1 read · Recalled 2 memories · Searched memories');
 });
 
 test('a running group uses present tense; a memory-only group needs no other calls', () => {

@@ -5,9 +5,9 @@ import {palette} from '../appearance/theme.js';
 import {expandedTint, faintColor, quietRail} from '../appearance/colors.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
-import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
+import {clipLine, displayWidth} from '../terminal/text.js';
 import {contentSpan, patchRow, tintHits, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
-import {pushExpander, TOOL_BODY_LINES, wrapText} from './tool-card.js';
+import {pushExpander, TOOL_BODY_LINES} from './tool-card.js';
 import {lead as cornerLead, pushCornerRow} from './corner-core.js';
 import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents, type PeerEnvelope} from '../../runtime/envelope.js';
 import {inputKind} from '../../runtime/provenance.js';
@@ -29,11 +29,12 @@ export function peerTags(peer: PeerEnvelope, interrupt = false): string[] {
 
 /** Rows a message between actors takes at most to be read whole, never folded (the sender's `SendMessage` row uses the same limit). */
 export const SHORT_PEER_ROWS = 2;
-/** A body read whole where it lands: plain prose of at most `SHORT_PEER_ROWS` rows at `width` (no code, table or heading, which need their own layout). */
+export const SHORT_PEER_COLS = 80;
+/** Only a single line of plain prose qualifies, even on a wide terminal. */
 export function isShortMessage(body: string, width: number): boolean {
   const text = body.trim();
-  if (!text || /^\s*(?:```|\||#{1,6}\s)/m.test(text)) return false;
-  return wrapText(text, Math.max(8, width)).length <= SHORT_PEER_ROWS;
+  return !!text && !/[\r\n`]|^(?:~~~|\||#{1,6}\s)/.test(text)
+    && displayWidth(text) <= Math.min(SHORT_PEER_COLS, width * SHORT_PEER_ROWS);
 }
 
 /**
@@ -99,7 +100,7 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const inset = (text: string, segmentColor: string): FrameWrap => ({...outer, leftSegments: [...outer.leftSegments, {text, color: segmentColor, ...(outer.bg ? {bg: outer.bg} : {})}],
     leftCols: outer.leftCols + 2, innerWidth: outer.innerWidth - 2});
   const glyph = style?.symbol ?? '◇';
-  const headerFrame = nested ? inset(stringWidth(glyph) >= 2 ? glyph : glyph + ' ', color) : outer;
+  const headerFrame = nested ? inset(displayWidth(glyph) >= 2 ? glyph : glyph + ' ', color) : outer;
   const frame = nested ? inset('│ ', quietRail(color)) : outer;
   const pieces: SceneSegment[] = block.speaker?.name === '' ? [] : [
     {text: style?.name ?? block.from, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0},
@@ -111,7 +112,7 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   // A short message between actors (it has a recipient) is read where it lands: no fold, no click (`isShortMessage`). A brief, a report and anything longer fold to the header.
   const short = Boolean(block.to) && !block.speaker && !block.tags.includes('report') && isShortMessage(block.body, frame.innerWidth);
   const folding = (!block.speaker || block.fold === true) && block.body.trim().length > 0 && !short;
-  const title = block.summary ?? (folding ? block.body.split('\n').map(line => line.trim()).find(Boolean) : undefined);
+  const title = block.summary ?? (folding && (!block.to || block.body.trim().includes('\n')) ? block.body.split('\n').map(line => line.trim()).find(Boolean) : undefined);
   // The block is the sender's own (its rail, bar and band are the sender's colour), so its hover lights in the sender's colour, not the hosting window's.
   const foldId = expanderId(block.id), lit = folding && builder.hoveredFoldId === foldId;
   const push = (text: string) => {
@@ -123,21 +124,21 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const status = block.report?.status.text;
   if (title) {
     // Reserve the actual docked status before fitting the report title.
-    const taken = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0) + (pieces.length ? SEPARATOR.length : 0);
-    const room = block.fold || block.report ? frame.innerWidth - taken - FOLD_MARK_COLS - (status ? stringWidth(status) + 1 : 0)
+    const taken = pieces.reduce((sum, piece) => sum + displayWidth(piece.text), 0) + (pieces.length ? SEPARATOR.length : 0);
+    const room = block.fold || block.report ? frame.innerWidth - taken - FOLD_MARK_COLS - (status ? displayWidth(status) + 1 : 0)
       : Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS);
     const fitted = clipLine(title.replace(/\s+/g, ' '), room);
     if (fitted) push(fitted);
   }
   if (folding) pieces.push(foldMark(block.expanded, lit, color));
-  const headCols = pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0);
+  const headCols = pieces.reduce((sum, piece) => sum + displayWidth(piece.text), 0);
   // A receipt docks the activity's end state at the right edge, like a card's status.
-  if (status && headCols + 1 + stringWidth(status) <= headerFrame.innerWidth) pieces.push({text: ' '.repeat(headerFrame.innerWidth - headCols - stringWidth(status))}, {text: status, color: block.report!.status.color});
+  if (status && headCols + 1 + displayWidth(status) <= headerFrame.innerWidth) pieces.push({text: ' '.repeat(headerFrame.innerWidth - headCols - displayWidth(status))}, {text: status, color: block.report!.status.color});
   const headerAt = builder.rows.length;
   builder.pushFramedLine(block.id, color, pieces, headerFrame);
   if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
   if (!folding) {
-    if (block.body.trim()) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
+    if (block.body.trim()) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color, short ? palette.muted : palette.fg);
     return;
   }
   if (block.expanded) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
@@ -148,7 +149,7 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   if (lead) {
     // `…` says there is more: the lead-in was clipped, or the body goes on past it.
     const flat = lead.replace(/\s+/g, ' '), room = Math.max(1, frame.innerWidth - 2), clipped = clipLine(flat, room);
-    const more = clipped !== flat || block.body.trim().replace(/\s+/g, ' ') !== flat;
+    const more = Boolean(block.to) || clipped !== flat || block.body.trim().replace(/\s+/g, ' ') !== flat;
     builder.pushFramedLine(block.id + '-lead', color, [{text: more && !clipped.endsWith("…") ? clipped.trimEnd() + " …" : clipped, color: faintColor()}], frame);
   }
   const receipt = block.report, goto = receipt?.card ? block.id + '-card' : undefined;
@@ -156,16 +157,16 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   if (receipt) {
     const sep: SceneSegment = {text: SEPARATOR, color: palette.muted, separator: true};
     // Never leave a jump hit on clipped facts when its label would be off the edge.
-    const room = frame.innerWidth - stringWidth(cornerLead());
-    const link = block.expanded && goto && room >= stringWidth('Go to card') ? 'Go to card' : '';
-    const parts = block.expanded ? [link ? clipLine(receipt.facts, room - stringWidth(link + SEPARATOR)) : receipt.facts] : [receipt.conclusion, receipt.facts];
+    const room = frame.innerWidth - displayWidth(cornerLead());
+    const link = block.expanded && goto && room >= displayWidth('Go to card') ? 'Go to card' : '';
+    const parts = block.expanded ? [link ? clipLine(receipt.facts, room - displayWidth(link + SEPARATOR)) : receipt.facts] : [receipt.conclusion, receipt.facts];
     const pieces = parts.filter(Boolean).flatMap((part, index): SceneSegment[] => [...index ? [sep] : [], {text: part, color: index === 0 && !block.expanded ? palette.fg : palette.muted}]);
     if (link) pieces.push(...pieces.length ? [sep] : [], {text: link, ...hoverStyle(builder.hoveredFoldId === goto, color, {color: palette.muted})});
     if (pieces.length) {
       leadAt = builder.rows.length;
       const drawn = pushCornerRow(builder, block.id + '-receipt', pieces, {...frame, surfaceColor: color}); // the sender's rail, like its body and lead-in rows
       const row = builder.rows[leadAt]!;
-      if (link) gotoSpan = {startCol: row.gutterCols + drawn - stringWidth(link), endCol: row.gutterCols + drawn};
+      if (link) gotoSpan = {startCol: row.gutterCols + drawn - displayWidth(link), endCol: row.gutterCols + drawn};
     }
   }
   const leadRow = (index: number) => (lead || (receipt && !block.expanded)) && index === leadAt;
@@ -193,7 +194,7 @@ export function pushSpeakerHeader(builder: ReturnType<typeof createBuilder>, blo
   if (!block.frame || !(block.frame.nested || block.breakout) || block.frame.innerWidth <= 4) {builder.pushTurnHeader(block.id, block.who); return;}
   const roles = block.roles ?? cast, style = ownerStyle(block.who, roles), color = ownerColor(block.who, roles), glyph = style?.symbol ?? '◇';
   const outer = block.frame;
-  const frame: FrameWrap = {...outer, leftSegments: [...outer.leftSegments, {text: stringWidth(glyph) >= 2 ? glyph : glyph + ' ', color, ...(outer.bg ? {bg: outer.bg} : {})}],
+  const frame: FrameWrap = {...outer, leftSegments: [...outer.leftSegments, {text: displayWidth(glyph) >= 2 ? glyph : glyph + ' ', color, ...(outer.bg ? {bg: outer.bg} : {})}],
     leftCols: outer.leftCols + 2, innerWidth: outer.innerWidth - 2};
   builder.pushFramedLine(block.id, color, [{text: style?.name ?? block.who, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0}], frame);
 }

@@ -103,13 +103,15 @@ test('four interleaved streams match cold stage rows through tool changes, windo
   });
   const run = toolRunFoldId(tools[0]!);
   const open = {'techne-live': true, [run]: true};
-  assert.ok(capture('running tool', 'techne').some(row => row.text.includes('3 tool calls')));
+  const live = capture('running tool', 'techne');
+  assert.ok(live.some(row => row.messageId === run && row.text.includes('8 edits')));
+  assert.ok(live.some(row => row.text.includes('file-7.ts')), 'the current group shows the running edit');
   capture('nested live run', 'logox', 96, open);
   steps.finish(tools[7]!, 'completed', 'Edit\nok');
   capture('tool settled', 'techne');
 
   const streams = owners.map(owner => store.message(sessionId, owner, 'assistant', owner + ' reply: ', {activityId: owner + '-live'}));
-  assert.ok(capture('finished group', 'techne').some(row => row.text.includes('8 tool calls')));
+  assert.ok(capture('finished group', 'techne').some(row => row.messageId === run && row.text.includes('8 edits')));
   capture('expanded group', 'techne', 96, open, run);
   capture('all streams', 'logox', 96, open);
   for (const id of streams) store.appendMessage(id, 'Ready. ');

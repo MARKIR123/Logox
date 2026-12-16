@@ -37,6 +37,7 @@ import {permissionDecisionSchema, permissionModeSchema, permissionScopeSchema, t
 import type {ResultLine} from '../runtime/command-surface.js';
 import {isDirector} from '../runtime/director-id.js';
 import {InputRejected} from '../runtime/input-rejected.js';
+import {leadingActorMention} from '../runtime/actor-mention.js';
 import {permissionModes} from '../runtime/permission-mode.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {Journal} from '../store/journal.js';
@@ -376,11 +377,10 @@ export function createSubmit(deps: SubmitDeps) {
       await beginTask();
       await dispatchInput(source, expanded, isDirector(source) ? source : 'direct'); return;
     }
-    const mention = /^@([a-z][a-z0-9_-]*)(?:\s+([\s\S]+))?$/.exec(text);
     if (text.startsWith('@')) {
-      if (!mention || !actors.find(mention[1]!)) throw new InputRejected('Unknown actor name. Use /ensemble to view available members, then switch or message with @<actor> [message].');
-      const owner = mention[1]!;
-      const body = mention[2];
+      const mention = leadingActorMention(text);
+      if (!mention || !actors.find(mention.owner)) throw new InputRejected('Unknown actor name. Use /ensemble to view available members, then switch or message with @<actor> [message].');
+      const {owner, body} = mention;
       surfaces.requestWindow(owner);
       if (!body) return;
       await beginTask();

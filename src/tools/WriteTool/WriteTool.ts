@@ -7,7 +7,7 @@ import {pathArg, type ToolResult} from '../types.js';
 import {bytesOrMissing, type Snapshots} from '../snapshots.js';
 import {normalizeAliases} from '../aliases.js';
 import {decodeText, encodeText, type TextEncoding} from '../file-encoding.js';
-import {recordWrite} from './record.js';
+import {recordWrite, withScriptStats} from './record.js';
 import {WRITE_EDIT_RUN_DESCRIPTION} from '../ShellTool/prompt.js';
 import {WRITE_DESCRIPTION, WRITE_OVERWRITE_DESCRIPTION, WRITE_LARGE_FILE_NOTICE, WRITE_LARGE_FILE_SAVED, WRITE_LARGE_FILE_BYTES, WRITE_LARGE_FILE_LINES} from './prompt.js';
 
@@ -51,6 +51,7 @@ export async function executeWrite(
   /** The caller's scratchpad directory: a refused large-file write saves the attempted content here. */
   scratchDir?: string,
   sessionId?: string,
+  inScript = false,
 ): Promise<ToolResult> {
   return snapshots.withLock(canonicalPath, async () => {
     const size = await stat(canonicalPath).then(info => info.size).catch(error => {
@@ -78,8 +79,9 @@ export async function executeWrite(
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB. Split the output into smaller files or use a file-specific generator.');
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);
+    const change = recordWrite(canonicalPath, args.content, before ? previous : null);
     return {
-      facts: {file: recordWrite(canonicalPath, args.content, before ? previous : null)},
+      facts: {file: inScript ? withScriptStats(change, previous, args.content) : change},
       text: before ? 'Overwritten.' : 'Created.',
       isError: false,
     };

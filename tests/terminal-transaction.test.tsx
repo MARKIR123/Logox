@@ -4,8 +4,41 @@ import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {App} from '../src/tui/app.js';
-import {renderTerminal} from '../src/tui/terminal/terminal.js';
+import {useContext} from 'react';
+import {reassertInput} from '../src/tui/terminal/terminal-input.js';
+import {copyToClipboard, osc52Clipboard, COPY_TOO_LARGE} from '../src/tui/terminal/clipboard.js';
+import {renderTerminal, TerminalPlaneContext} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
+
+test('Windows input modes are restored outside the read callback, even if libuv already considers stdin raw', async () => {
+  const events: (boolean | string)[] = [];
+  const input = {isTTY: true, setRawMode(raw: boolean) {events.push(raw); return this;}} as NodeJS.ReadStream;
+  const write = (text: string) => events.push(text);
+  reassertInput(input, write, 'linux');
+  reassertInput(input, write, 'win32', true);
+  assert.deepEqual(events, []);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(events, [false, true, '\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?9001h']);
+});
+
+test('OSC 52 bypasses the synchronized Ink output and rejects oversized UTF-8 selections', async () => {
+  const output = new TerminalScreen(), input = new Input();
+  let plane: React.ContextType<typeof TerminalPlaneContext> = null;
+  function Capture() {plane = useContext(TerminalPlaneContext); return null;}
+  const ui = renderTerminal(<Capture/>, {stdout: output, stdin: input, stderr: output, alternateScreen: true,
+    interactive: true, patchConsole: false, exitOnCtrlC: false});
+  try {
+    await ui.waitUntilRenderFlush();
+    assert.ok(plane);
+    const notices: string[] = [];
+    const ctx = {plane, stdout: new PassThrough(), flash: (text: string) => notices.push(text)};
+    const start = output.text.length;
+    assert.ok(copyToClipboard(ctx, 'hello'));
+    assert.equal(copyToClipboard(ctx, '界'.repeat(35000)), false);
+    assert.deepEqual(notices, [COPY_TOO_LARGE]);
+    assert.equal(output.text.slice(start), osc52Clipboard('hello'));
+  } finally {ui.unmount(); await ui.waitUntilExit(); input.destroy(); output.destroy();}
+});
 
 class Input extends PassThrough {
   isTTY = true;

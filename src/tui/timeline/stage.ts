@@ -28,7 +28,7 @@ import {messageToolCall, renderDefaultTool} from './tool-ui.js';
 import {clipLine, displayWidth as stringWidth, safeText} from '../terminal/text.js';
 import {type ScrollerIndex, type ScrollerRound} from './scroller-geometry.js';
 import {inputKind} from '../../runtime/provenance.js';
-import {isWakeBatch, parseEventHeader, parsePeerEnvelope} from '../../runtime/envelope.js';
+import {parseEventHeader} from '../../runtime/envelope.js';
 import {summaryHeading, thinkingRequests, type ThinkingRequest} from './thinking-groups.js';
 import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
@@ -37,9 +37,9 @@ import {imageRevision} from '../terminal/image-source.js';
 import {pastedImageLines} from './image-thumb.js';
 import {pushToolBody} from './tool-card.js';
 import {pushCornerFault, pushCornerText} from './corner-row.js';
-import {incomingEnvelopes, peerTags, pushPeerMessage} from './peer-message.js';
+import {pushPeerMessage} from './peer-message.js';
 import {reportReceipt} from './report-receipt.js';
-import {speakerBlocks} from './speaker-blocks.js';
+import {isDelivery, speakerBlocks} from './speaker-blocks.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
@@ -339,7 +339,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       attempts.has(message.activityId) && attempts.get(message.activityId)![0]!.activityId !== message.activityId) &&
     isTimelineMessage(message) && isVisibleToolMessage(message) && firstCheck(message) &&
     !(message.role === 'system' && message.ownerId === 'anamnesis') &&
-    !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor'));
+    !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor' && !isDelivery(message)));
   const sessionActivities = new Map(sessionActivityList.map(item => [item.activityId, item]));
   const droppedPartials = new Map<string, Message[]>();
   for (const message of visible) {
@@ -567,8 +567,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       const actor = activity?.kind === 'actor';
       if (actor && isDirector(view)) continue;
       const source = message.role === 'user' ? inputKind(message) : undefined;
-      const collaboration = source === 'collaboration' || source === 'collaboration_interrupt';
-      const humanLike = message.role === 'user' && !collaboration;
+      const humanLike = message.role === 'user' && !isDelivery(message);
       const steered = source === 'human' && message.source === 'steered';
       const activitySystem = !message.kind && (message.role === 'system' || message.role === 'notice') &&
         Boolean(activity && isUnsuccessful(activity.status));
@@ -919,14 +918,13 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const run = runArg ?? editRuns.get(message.id)?.messages;
     const runKey = run ? run.map(item => item.id + ':' + (item.step?.state ?? '') + ':' + (item.step?.elapsedMs ?? 0) + ':' + item.text.length).join('|') : null;
     const synopsisId = synopsisFoldId(message.id);
-    const foldId = message.notice ? noticeFoldId(message.id) : message.id;
     const isCardOpen = liveScript(message) && folds[message.id] === undefined || Boolean((message.kind || systemError) && open(message.id));
     const pair = pairs.get(message.id);
     const replyId = replyFoldId(message.id), replyKey = pair?.reply ? `${pair.reply.from}:${open(expanderId(replyId)) ? 1 : 0}${hovered === expanderId(replyId) ? 1 : 0}` : '';
     const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}:${replyKey}` : '';
     const stopKey = stoppable ? `${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}` : '';
     const synOpen = message.role === 'assistant' && open(synopsisId);
-    const key = `${rev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === foldId ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
+    const key = `${rev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
     let layouts = messageLayouts.get(message);
     if (!layouts) {layouts = new Map(); messageLayouts.set(message, layouts);}
     const approvals = message.step?.script && pendingPermissions.filter(item =>
@@ -970,19 +968,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         title: message.step?.title ?? 'Thinking', bodyLines: [compactParagraphs(message.text)],
         ...(message.step ? {step: message.step} : {}),
         open: open(message.id), railColor: rail, ...(frame ? {parentFrame: frame} : {})});
-      else if (message.role === 'user' && message.notice) {
-        pushNoticeRow(chunk, {id: message.id, label: message.notice.label, text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail, frame});
-      } else if (message.role === 'user' && inputKind(message) === 'collaboration' && !isWakeBatch(message.text)) {
-        // A peer message inside an actor card reads like a chat message, with the same anatomy as in the recipient's own window.
-        const peer = parsePeerEnvelope(message.text);
-        pushPeerMessage(chunk, {id: message.id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), to: peer.broadcast ? 'all' : message.ownerId,
-          tags: [...(peer.ask ? ['ask'] : []), ...(peer.interrupt ? ['interrupt'] : [])],
-          summary: peer.summary, body: peer.body, expanded: open(expanderId(message.id)), frame, roles});
-      } else if (message.role === 'assistant' || (message.role === 'user' && inputKind(message) === 'collaboration')) {
+      else if (message.role === 'assistant') {
         // A synopsis ending the reply is round memory: it folds into one row under the text, and while streaming not a character of it shows.
-        const text = message.text;
-        chunk.pushMarkdown(message.id, message.role === 'assistant' ? visibleWhileStreaming(text) : text, rail, frame, accent);
-        const synopsis = message.role === 'assistant' ? parseSynopsis(text).synopsis : undefined;
+        chunk.pushMarkdown(message.id, visibleWhileStreaming(message.text), rail, frame, accent);
+        const synopsis = parseSynopsis(message.text).synopsis;
         if (synopsis) pushSynopsis(chunk, synopsisId, synopsis, open(synopsisId), rail, frame);
       }
       else {
@@ -1591,14 +1580,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const actor = activity?.kind === 'actor';
     if (isDirector(view) && actor && anchor && (seen.has(anchor) || activeCheckpoint?.seen.has(anchor))) continue;
     const source = message.role === 'user' ? inputKind(message) : undefined;
-    // A wake batch (`[Event ...]` headers) is peer or Director traffic, never the human's, whatever kind the batch was stored under.
-    const wake = message.role === 'user' && (source === 'actor' || source === 'collaboration') && isWakeBatch(message.text);
-    const collaboration = source === 'collaboration' || source === 'collaboration_interrupt' || wake;
+    const delivery = isDelivery(message);
     if (underAsk.has(message.id) && !(isDirector(view) && actor)) {
       if (activity && lastMessage.get(activity.activityId) === message.id) failure(activity.activityId);
       continue;
     }
-    const humanLike = message.role === 'user' && !collaboration && !(isDirector(view) && actor);
+    const humanLike = message.role === 'user' && !delivery && !(isDirector(view) && actor);
     const systemLike = !message.kind && (message.role === 'system' || (message.role === 'notice' && (!message.ownerId || message.ownerId === 'system')));
     // The speaker of this message's rows: in the Director window an actor's work is the Director's act (its card).
     const who = actor && isDirector(view) ? DIRECTOR_ID : message.ownerId || view;
@@ -1627,7 +1614,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           let rows = layouts.get(key);
           if (!rows) {
             const chunk = createBuilder(width, hovered, roles, viewColor);
-            pushToolGroupCard(chunk, group, {ownerId: message.ownerId, open: false, railColor: rail,
+            pushToolGroupCard(chunk, group, {ownerId: message.ownerId, verbs: roles[message.ownerId]?.activityVerbs, open: false, railColor: rail,
               renderChild: (child, inner) => body(child, inner)});
             rows = chunk.rows;
             if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
@@ -1635,7 +1622,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           }
           for (const row of rows) builder.rows.push(row);
         } else {
-          pushToolGroupCard(builder, group, {ownerId: message.ownerId, open: groupOpen, railColor: rail,
+          pushToolGroupCard(builder, group, {ownerId: message.ownerId, verbs: roles[message.ownerId]?.activityVerbs, open: groupOpen, railColor: rail,
             renderChild: (child, inner) => body(child, inner), isOpen: open, renderEdits: (edits, inner) => body(edits[0]!, inner, edits)});
         }
       });
@@ -1690,20 +1677,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
     // An actor's own window never wraps its tasks in an Actor card: its rounds, tool rows, failure row and footer are the task.
     if (message.role === 'user') {
-      // A runtime notice is its own dim row in this window, never a peer block from the actor it is about.
-      if (message.notice) {
-        stage.place(() => pushNoticeRow(builder, {id: message.id, label: message.notice!.label, text: message.text, expanded: open(noticeFoldId(message.id)), bodyExpanded: open(expanderId(message.id)), rail: resolveRailColor(viewColor, 'surface', false)}));
-        continue;
-      }
-      if (collaboration) {
-        for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
-          stage.incoming(() => pushPeerMessage(builder, {
-            id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), to: peer.report ? undefined : peer.broadcast ? 'all' : message.ownerId, tags: peerTags(peer, interrupt),
-            summary: peer.summary, body: peer.body, expanded: open(expanderId(id)), roles,
-            // A released report reads as a delivery receipt of the activity it reports on.
-            ...(peer.report && message.reportOf ? {report: reportReceipt(activities.get(message.reportOf), snapshot.messages, peer.body, attempts.get(message.reportOf))} : {}),
-          }));
-        }
+      if (delivery) {
+        const reportOf = message.reportOf;
+        stage.deliver(message, {rail: resolveRailColor(viewColor, 'surface', false), open,
+          receipt: body => reportOf ? reportReceipt(activities.get(reportOf), snapshot.messages, body, attempts.get(reportOf)) : undefined});
         continue;
       }
       // A steered message arrived inside a running round: it stays a row of that round instead of closing it.

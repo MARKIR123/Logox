@@ -92,6 +92,32 @@ test('@kalon switches to Kalon window, clears composer, keeps composer focus, an
   } finally {await rig.close();}
 });
 
+test('mixed-case mentions switch on one Enter and preserve the body across CJK and separator boundaries', {timeout: 15000}, async () => {
+  const rig = await createRig();
+  try {
+    await rig.type('@Kalon');
+    await rig.key('\r');
+    await waitFor(rig.statusLine, line => line.includes('Kalon'), {label: 'bare mixed-case switch'});
+    assert.equal(rig.app.store.getSnapshot().activities.length, 0);
+    const cases = [
+      ['@Kalon hello', 'hello'], ['@kalon你好', '你好'], ['@kalon，帮我看看', '帮我看看'],
+      ['@kalon: hi', 'hi'], ['@KALON：  看看，保留标点', '看看，保留标点'],
+    ] as const;
+    for (const [i, [input, body]] of cases.entries()) {
+      await rig.key('\x1b');
+      await waitFor(rig.statusLine, line => line.includes('Logox'), {label: 'back in Logox'});
+      await rig.type(input);
+      await rig.key('\r');
+      await waitFor(rig.statusLine, line => line.includes('Kalon'), {label: input});
+      await act(async () => {await rig.idle(i + 1);});
+      const messages = rig.app.store.getSnapshot().messages.filter(m => m.role === 'user');
+      assert.equal(messages.length, i + 1);
+      const last = messages.at(-1)!;
+      assert.deepEqual([last.ownerId, last.source, last.text], ['kalon', 'direct', body]);
+    }
+  } finally {await rig.close();}
+});
+
 test('@kalon <text> switches to Kalon and produces the identical record and timeline presentation as typing in Kalon window', {timeout: 15000}, async () => {
   const requests: ModelRequest[] = [];
   const rig = await createRig(async req => {requests.push(req); return done('Pelican drawn.');});
@@ -274,6 +300,8 @@ test('unknown @name keeps rejection, @<partial> completion completes the name, a
     // Unknown name rejects and stays in Logox.
     await assert.rejects(rig.app.submit('@nosuchactor', 'logox'), /Unknown actor name/);
     await assert.rejects(rig.app.submit('@nosuchactor hello', 'logox'), /Unknown actor name/);
+    await assert.rejects(rig.app.submit('@kalonfoo', 'logox'), /Unknown actor name/);
+    await assert.rejects(rig.app.submit('@KalonFoo，看看', 'logox'), /Unknown actor name/);
     assert.ok(rig.statusLine().includes('Logox'));
 
     // Completion for `@k` completes to `@kalon ` without switching yet.
@@ -307,6 +335,7 @@ test('steering keeps rejecting @ syntax', {timeout: 15000}, async () => {
     const active = rig.app.store.activities.list().find(a => a.ownerId === 'logox' && a.status === 'running')!;
     await assert.rejects(rig.app.submit('@kalon', 'logox', {mode: 'steer', activityId: active.activityId}), /command|routing/i);
     await assert.rejects(rig.app.submit('@kalon detour', 'logox', {mode: 'steer', activityId: active.activityId}), /command|routing/i);
+    await assert.rejects(rig.app.submit('@Kalon你好', 'logox', {mode: 'steer', activityId: active.activityId}), /command|routing/i);
     release.resolve();
     await act(async () => {await rig.idle();});
   } finally {release.resolve(); await rig.close();}

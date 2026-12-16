@@ -8,7 +8,7 @@ import type {ScriptCall} from '../src/runtime/contracts.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
 import type {SessionViewState} from '../src/tui/app.js';
-import {scriptChildId} from '../src/tui/timeline/fold-id.js';
+import {scriptChildId, toolRunFoldId} from '../src/tui/timeline/fold-id.js';
 
 export const cases = ['script', 'timeline', 'approval', 'flows'] as const;
 export type CaseName = typeof cases[number];
@@ -58,7 +58,8 @@ export function createUiCase(name: CaseName, picture: string) {
     const id = start('Script', {description, code});
     steps.script(id, rows);
     steps.finish(id, 'completed', 'Script\n' + output);
-    if (open) folds[id] = true;
+    // Keep the example visible when consecutive read-only Scripts share a concise run.
+    if (open) folds[toolRunFoldId(id)] = folds[id] = true;
     return id;
   };
   const complete = () => store.activities.update(sessionId, activityId, {status: 'completed'});

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {applyUiSettings, defaultUiSettings} from '../src/config/ui-settings.js';
 import assert from 'node:assert/strict';
 import stringWidth from 'string-width';
 import {RuntimeStore} from '../src/runtime/store.js';
@@ -250,6 +251,14 @@ test('actor cards use the same counts regardless of profile', () => {
   const f = fixture('kalon'); standard(f);
   const shipped: ActorStyles = Object.fromEntries(builtinActors.map(actor => [actor.id, actor]));
   assert.match(text(header(f.rows(100, {a: true}, null, shipped))), /1 search · 2 reads/);
+});
+
+test('built-in actor cards share the default verbs in verbose mode', t => {
+  applyUiSettings({toolOutput: 'verbose'});
+  t.after(() => applyUiSettings(defaultUiSettings));
+  const f = fixture('kalon'); standard(f);
+  const shipped: ActorStyles = Object.fromEntries(builtinActors.map(actor => [actor.id, actor]));
+  assert.match(f.rows(110, {a: true}, null, shipped).map(text).join('\n'), /Searched 1 pattern · Read 2 files · Listed 1 directory/);
 });
 
 test('running tool rows linger at least 700ms and finish out cleanly', () => {

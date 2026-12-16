@@ -66,7 +66,7 @@ async function direct(app: Awaited<ReturnType<typeof createApplication>>, text: 
   await app.submit('@scout ' + text);
   await waitForSnapshot(app.store, snapshot => snapshot.activities.length > count && snapshot.activities.at(-1)?.status === 'completed');
 }
-test('dynamic actors compact closed rounds while preserving ledgers, anchors and rewind behavior', async () => {
+test('dynamic actors compact expired rounds while preserving ledgers, anchors and rewind behavior', async t => {
   const requests: ModelRequest[] = [];
   const f = await fixture(async request => {requests.push(request); return complete('找到边界', '证据位于 sample.ts:2');});
   try {
@@ -89,6 +89,11 @@ test('dynamic actors compact closed rounds while preserving ledgers, anchors and
     const main = await f.app.contexts.prepare({sessionId: 'actors', ownerId: 'logox'}, {system: '检查索引', tools: []}, new AbortController().signal);
     assert.ok(main.request.messages.some(entry => entry.text.includes(first.activityId)));
     assert.ok(main.request.messages.every(entry => !entry.text.includes('sample.ts:2') && !entry.text.includes('原始工作细节')));
+    const clock = f.app.contexts.cacheClock, who = {sessionId: 'actors', ownerId: 'scout'};
+    assert.equal(clock.expired(who), false);
+    const expiredAt = Date.now() + clock.lifetime(who).ms;
+    t.mock.method(clock, 'now', () => expiredAt);
+    assert.equal(clock.expired(who), true);
     await direct(f.app, '第二次调查');
     const second = await f.app.journal.load('actors', 'scout');
     assert.deepEqual((await f.app.journal.loadContext('actors', 'scout', second))?.folded, [0], 'the unrelated second task folded the first round at the tail');

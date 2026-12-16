@@ -1,6 +1,10 @@
+import type {Message} from '../../runtime/contracts.js';
+import {isWakeBatch, parsePeerEnvelope} from '../../runtime/envelope.js';
+import {automaNotice, inputKind} from '../../runtime/provenance.js';
 import type {ActorStyles} from '../appearance/actor-style.js';
-import {speakerHeaderId} from './fold-id.js';
-import {pushSpeakerHeader} from './peer-message.js';
+import {expanderId, noticeFoldId, speakerHeaderId} from './fold-id.js';
+import {isFailureNotice, pushNoticeRow, systemNoticeLabel} from './notice-row.js';
+import {incomingEnvelopes, peerTags, pushPeerMessage, pushSpeakerHeader, type ReportReceipt} from './peer-message.js';
 import type {FrameWrap, RowBuilder} from './scene.js';
 
 interface Surface {
@@ -10,6 +14,14 @@ interface Surface {
 }
 
 type Draw = () => void;
+
+/** Deliveries include wake batches stored as actor inputs, but never a person's own text. */
+export function isDelivery(message: Message): boolean {
+  if (message.notice) return true;
+  if (message.role !== 'user') return false;
+  const kind = inputKind(message);
+  return kind === 'collaboration' || kind === 'collaboration_interrupt' || (kind === 'actor' && isWakeBatch(message.text));
+}
 
 /**
  * Reserve the opening (name and grouped thinking) until the round is known. Leading inputs precede it.
@@ -21,7 +33,6 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
   const {frame} = surface;
   const start = rows.length;
   let speaker: string | null = null;
-  let cardEnd = -1;
   let opening: {at: number; afterInput: boolean; spoken: boolean} | undefined;
 
   function begin(who: string) {
@@ -49,12 +60,42 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
   function gap(card: boolean) {
     const last = rows.at(-1);
     if (!last || last.tone === 'spacer' || opening?.at === rows.length) return;
-    if (last.bg || !last.action || (!card && (last.action.owner || rows.length === cardEnd))) builder.pushBlank(builder.surfaceColor);
+    if (!card || last.bg || !last.action) builder.pushBlank(builder.surfaceColor);
   }
 
   function place(draw: Draw) {
     gap(true);
     draw();
+  }
+
+  /** A wake can mix system events and speakers. Only a speaker breaks out of the current rail. */
+  function deliver(message: Message, options: {
+    rail: string;
+    noticeFrame?: FrameWrap;
+    open?: ((id: string) => boolean) | undefined;
+    receipt?: (body: string) => ReportReceipt | undefined;
+  }) {
+    const {rail, noticeFrame, open, receipt} = options;
+    const notice = (id: string, label: string, text: string) => place(() => pushNoticeRow(builder, {
+      id, label, text, rail, frame: noticeFrame, tone: isFailureNotice(label) ? 'error' : undefined,
+      expanded: open?.(noticeFoldId(id)) ?? false, bodyExpanded: open?.(expanderId(id)) ?? false,
+    }));
+    if (message.notice) {
+      return notice(message.id, message.notice.label, message.notice.kind === 'automa' ? parsePeerEnvelope(message.text).body : message.text);
+    }
+    for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
+      const from = (peer.from ?? message.source ?? 'peer').toLowerCase();
+      if ((from === 'runtime' || from === 'automa') && !surface.roles[from]) {
+        const label = from === 'automa' ? automaNotice(peer.summary).label : systemNoticeLabel(peer.summary ?? peer.body) || 'Runtime';
+        notice(id, label, peer.body);
+        continue;
+      }
+      incoming(() => pushPeerMessage(builder, {
+        ...surface, id, from, to: peer.report ? undefined : peer.broadcast ? 'all' : message.ownerId, tags: peerTags(peer, interrupt),
+        summary: peer.summary, body: peer.body, expanded: open?.(expanderId(id)) ?? false,
+        ...(peer.report && receipt ? {report: receipt(peer.body)} : {}),
+      }));
+    }
   }
 
   function speak(who: string, id: string, draw: Draw, spacing?: 'card' | 'prose') {
@@ -69,7 +110,6 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
       rows.length = before;
       return;
     }
-    if (spacing === 'card') cardEnd = rows.length;
     speaker = who;
     if (opening) opening.spoken = true;
   }
@@ -87,5 +127,5 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     for (const row of suffix) rows.push(row);
   }
 
-  return {begin, incoming, speak, place, finish};
+  return {begin, incoming, deliver, speak, place, finish};
 }

@@ -7,6 +7,21 @@ import {parseSgrMouse, type SgrMouseEvent} from './mouse.js';
 import {imageGraphics} from './image-graphics.js';
 import {WIN32_INPUT_MODE_OFF, WIN32_INPUT_MODE_ON, Win32InputTranslator, win32InputModeWanted} from './win32-input.js';
 
+const reporting = '\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h' + FOCUS_REPORTING_ON;
+
+/** A Windows child may have restored cooked input behind libuv's back. Run outside Ink's readable callback. */
+export function reassertInput(stdin: Pick<NodeJS.ReadStream, 'isTTY' | 'setRawMode'> = process.stdin,
+  write = (text: string): void => {process.stdout.write(text);}, platform: string = process.platform,
+  records = win32InputModeWanted(platform)): NodeJS.Immediate | undefined {
+  if (platform !== 'win32' || !stdin.isTTY) return;
+  return setImmediate(() => {
+    // libuv skips the mode change if its cached raw flag still matches.
+    stdin.setRawMode(false);
+    stdin.setRawMode(true);
+    write(reporting + (records ? WIN32_INPUT_MODE_ON : ''));
+  });
+}
+
 export interface TerminalPointerCapture {
   active(): boolean;
   cancel(): boolean;
@@ -19,7 +34,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
     if (!stdin) return;
     // On Windows the keys arrive as win32 input records (the only encoding that reports Shift+Enter there) and are translated back to VT.
     const win32 = stdin === process.stdin && process.stdin.isTTY && !process.env['NODE_TEST_CONTEXT'] && win32InputModeWanted() ? new Win32InputTranslator() : undefined;
-    stdout?.write('\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[2 q' + FOCUS_REPORTING_ON + (win32 ? WIN32_INPUT_MODE_ON : ''));
+    stdout?.write(reporting + '\x1b[2 q' + (win32 ? WIN32_INPUT_MODE_ON : ''));
     const originalRead = stdin.read.bind(stdin);
     let carry = '';
     const focusFilter = new FocusReportFilter();

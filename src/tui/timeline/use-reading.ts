@@ -12,7 +12,7 @@ import type {ScrollerHoverState} from './scroller-lens.js';
 import {createPlaneScroller} from './scroller.js';
 import {selectionRange, selectionInViewport, type ContentSelection} from './selection.js';
 import {extractSelection, normalizeSelection, viewport, type Anchor, type Row} from './viewport.js';
-import {timelineView} from './timeline-overlay.js';
+import {timelineView, type OverlaidView} from './timeline-overlay.js';
 
 export interface ReadingInput {
   plane: TerminalPlane | null;
@@ -28,7 +28,8 @@ export interface ReadingInput {
   layout: StatusbarSnapshot | null;
   contentSelection: MutableRefObject<ContentSelection | null>;
   hoveredFoldIdRef: MutableRefObject<string | null>;
-  view: ReturnType<typeof viewport>;
+  view: OverlaidView;
+  updateJump?: ((unseen: number | undefined) => void) | undefined;
   /** Per window: the row count when the person left the bottom (the jump pill's "new" count). */
   baselines: MutableRefObject<Record<string, number>>;
   selection: ReturnType<typeof selectionInViewport>;
@@ -49,12 +50,12 @@ export interface ReadingInput {
   scrollerHoverRef?: MutableRefObject<ScrollerHoverState>;
   /** O(rounds) scroller index resolver for the current rows. */
   scrollerIndex?: (rows: readonly Row[]) => ScrollerIndex;
-  /** The window colour: the scroller and the jump chip take it. */
+  /** The window colour: the scroller takes it. */
   windowColor?: string | undefined;
 }
 
 export function useReading({plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface, welcome, width, layout, contentSelection,
-  hoveredFoldIdRef, view, baselines, selection, setAnchor, side, band, perch, welcomeRows, planOverlay = false, focused = false,
+  hoveredFoldIdRef, view, updateJump, baselines, selection, setAnchor, side, band, perch, welcomeRows, planOverlay = false, focused = false,
   scrollerWidth = 0, scrollerHeight = timelineHeight, scrollerHoverRef, scrollerIndex, windowColor}: ReadingInput) {
   const [, refreshReading] = useState(0);
   const rowsRef = useRef<readonly Row[]>(messageRows);
@@ -149,7 +150,8 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     });
   };
   const presentRows = (rows: readonly Row[], streaming = false) => {
-    const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView, windowColor);
+    const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView);
+    if (plane) updateJump?.(current.overlay.unseen);
     transfer(rows, current, selectionInViewport(selectionRange(rows, contentSelection.current), current.start), streaming ? 'stream' : 'manual');
     return current;
   };

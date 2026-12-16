@@ -9,10 +9,17 @@ import {
 } from '../src/runtime/envelope.js';
 import {foldStickyIndex} from '../src/tui/timeline/timeline-overlay.js';
 import {actionAt, createBuilder} from '../src/tui/timeline/scene.js';
-import {pushPeerMessage} from '../src/tui/timeline/peer-message.js';
+import {isShortMessage, pushPeerMessage} from '../src/tui/timeline/peer-message.js';
 import {displayWidth} from '../src/tui/terminal/text.js';
 import {bandActive} from '../src/tui/timeline/row-presentation.js';
 import {cast} from '../src/actors/ensemble.js';
+
+test('short messages use display columns, even on a very wide terminal', () => {
+  assert.ok(isShortMessage('界'.repeat(40), 220));
+  assert.equal(isShortMessage('界'.repeat(41), 220), false);
+  assert.equal(isShortMessage('界'.repeat(21), 20), false);
+  for (const body of ['one\ntwo', '# Heading', '| a |', '`code`', '~~~js']) assert.equal(isShortMessage(body, 100), false);
+});
 
 const QUESTION = '[Question for you. Answer with SendMessage type "reply" to techne once you can, and before you finish.]';
 

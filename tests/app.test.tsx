@@ -132,8 +132,13 @@ test('npm run demo 场景接线：内联思考/工具卡、三角色卡、内联
     assert.match(output.text, /@kalon Take a look at the homepage colors/);
     assert.match(output.text, /◈ Logox · Techne awaiting approval/);
 
-    // 1. Enter 发送预填的 @kalon 快速派发草稿（仍留在 Logox 主窗口）
+    // 1. Enter 发送预填草稿并跳到 Kalon，单独输入角色名只切换窗口。
     await key('\r');
+    assert.match(output.text, /Kalon · .* · Own thread/);
+    const count = store.getSnapshot().messages.filter(message => message.role === 'user').length;
+    await key('@Logox');
+    await key('\r');
+    assert.equal(store.getSnapshot().messages.filter(message => message.role === 'user').length, count);
     assert.match(output.text, /Assigned in Logox/);
     assert.doesNotMatch(output.text, /no file changes yet/, '未轮到 Kalon 时不能提前生成回复');
     const accepted = store.getSnapshot().messages.find(message => message.text.includes('Take a look at the homepage colors'));

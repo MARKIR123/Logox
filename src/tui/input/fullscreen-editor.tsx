@@ -30,7 +30,7 @@ type ChangeDraft = (update: (draft: Draft) => Draft) => void;
 export function FullscreenEditor({draft, width, height, title = 'Compose', notice = '', disabled = false, onEdit, onCollapse, onSubmit, onSteer, onCopy, onInterrupt, onClose, onCursor, scrollOffset, onScroll: setScrollOffset}: {
   draft: Draft; width: number; height: number; title?: string; notice?: string; disabled?: boolean;
   onEdit: ChangeDraft; onCollapse(): void; onSubmit(): void; onSteer(): void;
-  onCopy(text: string): void; onInterrupt(): void; onClose(): void;
+  onCopy(text: string): void | boolean; onInterrupt(): void; onClose(): void;
   onCursor(position: {x: number; y: number} | undefined): void;
   /** null follows the caret; host-owned scrolling commits with the sole native cursor owner. */
   scrollOffset: number | null; onScroll(offset: number | null): void;
@@ -77,7 +77,7 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
   };
   const copy = (): boolean => {
     if (!selected) return false;
-    onCopy(graphemes(draft.text).slice(selected.start, selected.end).join('')); return true;
+    return onCopy(graphemes(draft.text).slice(selected.start, selected.end).join('')) !== false;
   };
   const wordEdge = moveWord;
   usePaste(text => {if (!disabled) replace(text);});
@@ -85,7 +85,7 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
     if (disabled || key.eventType === 'release') return;
     if (key.ctrl && input === 'd') {onClose(); return;}
     if (key.escape) {if (selected) setAnchor(null); else onCollapse(); return;}
-    if (key.ctrl && input === 'c') {if (!copy()) onInterrupt(); return;}
+    if (key.ctrl && input === 'c') {if (selected) copy(); else onInterrupt(); return;}
     if (key.ctrl && input === 'x') {if (copy()) replace(''); return;}
     if (key.ctrl && input === 'a') {setAnchor(0); setScrollOffset(null); onEdit(current => ({...move(current, Infinity), anchor: 0})); return;}
     if (key.ctrl && input === 't') {onSteer(); return;}

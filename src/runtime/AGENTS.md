@@ -6,6 +6,9 @@
 - **Design rationale**: [docs/modules/system-history.md](../../docs/modules/system-history.md) (system events, presentation, environment changes); every runtime and persistence change follows the principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#运行时与持久化).
 
 ## 2. Start Here
+
+`src/app/shell-jobs.ts:createShellJobs` passes the same structured notice to open tasks and idle recipients.
+
 | If you need to... | Start at | Then check |
 |---|---|---|
 | Read growth reports or explicitly estimate, start, cancel or replay a run | `src/store/eval-reports.ts:listEvalReportSummaries()`, `eval-runner.ts:createEvalRunnerControl()` | Keep queries read-only. `src/project-host.ts:ProjectHost` owns one `src/commands/workbench-evals.ts:WorkbenchEvals` across sessions and cancels on shutdown. Read progress via IPC and reserve stdout for standalone runs. Only accept a run ID for replay. Both the control and the child check the approved estimate before paid work. See `workbench-contracts.ts:EvalRunnerControlV1`, `evals/growth/README.md`, `tests/eval-growth-runner.test.ts`, `tests/workbench.test.ts`. |
@@ -25,9 +28,10 @@
 | Fix step timing, Thinking groups or tool clocks | `steps.ts:Steps` | `contracts.ts:stepSchema`, `steps.ts:stepElapsed()` |
 | Classify an activity as finished, open or still working | `activity-status.ts` | `contracts.ts:activityStatusSchema` |
 | Change what a snapshot contains | `contracts.ts:RuntimeSnapshot` | `store.ts:RuntimeStore`, `contracts.ts:immutable()`, `activities.ts:Activities` |
-| Change who an input came from | `provenance.ts:inputKind()` | `contracts.ts:taskOriginSchema`, `provenance.ts:inputMessage()` |
+| Change who an input came from | `provenance.ts:inputKind()` | `contracts.ts:taskOriginSchema`, `provenance.ts:inputMessage()`, `provenance.ts:runtimeNoticeSchema`, `provenance.ts:automaNotice()` (background result label) |
 | What waits in an actor's inbox for the user (mailbox rows, report blocks in the Director timeline) | `mailbox.ts:mailboxItems` | `mailbox.ts:reportBlocks`, `mailbox.ts:MailboxSource`, `src/actors/services.ts:ActorServices.releaseMailbox()`, `src/tui/input/pending-list.ts:pendingList` |
 | Queue vs steer, pending (held) human input, durable delivery metadata | `delivery.ts:deliverySchema` | `src/actors/delivery-queue.ts:DeliveryQueue`, `src/store/journal.ts:Journal.saveDeliveries()` |
+| Parse a leading actor mention | `actor-mention.ts:leadingActorMention` | `src/app/submit.ts` validates the whole normalized id before requesting a window. A bare mention only switches windows. See `tests/mention-window.test.tsx`. |
 | Environment or capability deltas for the model | `context-updates.ts:runtimeContextMessageSchema` | `src/kernel/request.ts:contextAppender()`, `src/context/continuity.ts` |
 | Persistent footer notices (pending ones derived from open approvals, questions and unusable-model errors; read ones posted by the application, saved with the session) | `notices.ts:NoticeBoard` | `notices.ts:pendingNotices`, `notices.ts:persistentNotices`, `src/app/notices.ts:createNotices`, `src/store/journal.ts:Journal.saveNotices`, `src/tui/status/notice-line.ts:noticeRow` |
 | Notices, errors, panels outside the model ledger | `system-events.ts:systemEventSchema` | `src/store/system-history.ts:SystemHistory.emit()`, `src/application.ts` (`notice()`, `receipt()`) |

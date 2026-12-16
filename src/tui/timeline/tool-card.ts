@@ -55,6 +55,7 @@ export interface ToolBody {
 }
 export type ToolFault = CornerFault;
 export interface ToolView {
+  readonly mark?: string;
   /** Pieces after the title when folded; only what the title does not already say. A ` · ` inside a segment becomes a muted separator. */
   readonly summary?: readonly SceneSegment[];
   /** Replaces `summary` in the header when expanded (e.g. only the fault word `Error`/`Denied`/`Timed out` so the body does not repeat the header). */
@@ -75,6 +76,8 @@ export interface ToolView {
   readonly preview?: {readonly lines: (width: number) => readonly ToolLine[]; readonly whole: boolean};
 }
 export interface ToolCardOptions {
+  /** Also applies while running or when the shared fault view replaces the tool view. */
+  readonly mark?: string;
   readonly title: string;
   /** Styled title pieces (a link, a coloured actor name); `title` stays the plain-text fallback. */
   readonly titleSegments?: readonly SceneSegment[];
@@ -357,6 +360,7 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
     id: message.id, ownerId: message.ownerId, kind: 'Tool', title: options.title, bodyLines: [], open: open && (!view?.fixed || !!context.ownsFold), railColor: accent,
     ...(options.titleSegments ? {titleSegments: options.titleSegments.map((segment, index) => ({...segment,
       selectionKey: segment.selectionKey ?? message.id + (index ? ':title_' + index : ':title'), selectionOffset: segment.selectionOffset ?? 0}))} : {}),
+    mark: view?.mark ?? options.mark,
     ...(view?.markColor ? {markColor: view.markColor} : {}),
     ...(view?.summary?.length ? {summarySegments: view.summary} : {}),
     ...(expandedSummary !== undefined ? {expandedSummarySegments: expandedSummary} : {}),

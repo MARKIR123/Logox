@@ -1,3 +1,4 @@
+import {clipEllipsis} from '../terminal/text.js';
 import {toolGroupFoldId, toolRunFoldId} from './fold-id.js';
 import type {Message} from '../../runtime/contracts.js';
 import {classifyShellCommand, shellExecutable} from '../../tools/ShellTool/classify.js';
@@ -131,9 +132,8 @@ function memoryCall(message: Message): {kind: 'recalled' | 'wrote' | 'searched';
   return result ?? undefined;
 }
 
-function leaf(value: string): string {
-  const name = value.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) ?? value;
-  return name.length > 40 ? name.slice(0, 37) + '...' : name;
+export function leaf(value: string): string {
+  return value.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) ?? value;
 }
 
 function hostOf(url: string): string {
@@ -158,36 +158,37 @@ function shellTarget(command: string, category: ToolGroupCategory): string | und
   return last ? leaf(last) : undefined;
 }
 
-const targetCache = new WeakMap<Message, string | null>();
+const targetCache = new WeakMap<ToolCall, string>();
+/** Stable at submission. Groups prefer a browser host or the file a shell command inspected. */
+export function toolTarget(call: ToolCall, category?: ToolGroupCategory): string {
+  if (!category && targetCache.has(call)) return targetCache.get(call)!;
+  const args = parseArgs(call.arguments), name = call.name.toLowerCase();
+  const file = text(args.file_path) ?? text(args.path);
+  let target: string | undefined;
+  if (name === 'shell') {
+    const command = text(args.command);
+    if (command) target = category ? shellTarget(command, category) : shellComment(command) ?? shellTarget(command, 'command');
+  } else if (name === 'mcp' || name.startsWith('mcp__')) {
+    const url = text(args.url);
+    const action = browseTool(call.name, args) ?? text(args.tool) ?? text(args.action) ?? name.split('__')[2];
+    target = category === 'browse' && url ? hostOf(url) : action?.replace(/^mcp__.*?__/, '').replace(/^browser_/, '');
+    if (!category && target) target = target.charAt(0).toUpperCase() + target.slice(1).replace(/_/g, ' ');
+  } else if (name === 'grep' || name === 'glob') target = text(args.pattern) ?? text(args.glob) ?? (file && leaf(file));
+  else if (file) target = leaf(file);
+  const clipped = clipEllipsis(target ?? '', 40);
+  if (!category) targetCache.set(call, clipped);
+  return clipped;
+}
+
+const groupTargets = new WeakMap<Message, string | null>();
 function callTarget(message: Message, category: ToolGroupCategory): string | undefined {
-  if (category === 'command') return undefined; // command names only count in `ran N`, never as targets
-  const cached = targetCache.get(message);
+  if (category === 'command') return undefined;
+  const cached = groupTargets.get(message);
   if (cached !== undefined) return cached ?? undefined;
   const call = messageToolCall(message);
-  if (!call) {targetCache.set(message, null); return undefined;}
-  const args = parseArgs(call.arguments);
-  let result: string | undefined;
-  switch (category) {
-    case 'browse': {
-      const url = text(args.url);
-      if (url) result = hostOf(url);
-      else {
-        const tool = browseTool(call.name, args);
-        result = tool ? tool.replace(/^.*browser_/, '').replace(/^mcp__/, '') : undefined;
-      }
-      break;
-    }
-    default: {
-      if (call.name.toLowerCase() === 'shell') result = text(args.command) ? shellTarget(String(args.command), category) : undefined;
-      else {
-        const file = text(args.file_path) ?? text(args.path);
-        if (call.name.toLowerCase() === 'read' && file) result = leaf(file);
-        else result = text(args.pattern) ?? (file ? leaf(file) : undefined);
-      }
-    }
-  }
-  targetCache.set(message, result ?? null);
-  return result;
+  const target = call && toolTarget(call, category);
+  groupTargets.set(message, target || null);
+  return target || undefined;
 }
 
 function activeLabel(message: Message): string | undefined {

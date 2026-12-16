@@ -413,6 +413,12 @@ test('moving or hiding a perch over the composer restores its hairline before dr
     show();
     assert.ok(plain(writes.join('')).includes(ruleText));
     assert.doesNotMatch(writes.join(''), /\x1bP/);
+    const inset = '── ↓ 3 ─'.padEnd(bounds.cols, '─');
+    plane.afterInkWrite(`\x1b[${border + 1};1H` + inset);
+    show(2);
+    writes.length = 0;
+    plane.hide();
+    assert.ok(plain(writes.join('')).includes(inset), 'erasing the perch restores the jump label from Ink');
   } finally {plane.dispose();}
 });
 

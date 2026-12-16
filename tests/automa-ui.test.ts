@@ -117,7 +117,7 @@ test('expanding a job shows its calls and receipt, keyed by message id and job i
   assert.ok(lines.some(l => /⎿ Error · Could not open the lock file/.test(l)));
   const jobRow = rows[at(/Map the retry.* ▾\s*$/)]!;
   assert.equal(actionAt(jobRow, jobRow.gutterCols + 4)?.kind, 'toggle_fold');
-  assert.deepEqual(actionAt(jobRow, jobRow.gutterCols + 4), {kind: 'toggle_fold', foldId: jobId});
+  assert.deepEqual(actionAt(jobRow, jobRow.gutterCols + 4), {kind: 'toggle_fold', foldId: jobId, expanded: true});
   assert.ok(f.rows({[f.id]: true}).map(text).every(l => !/Three handlers/.test(l)), 'folding back is not served from a stale layout');
   const plain = f.rows({[f.id]: true}).map(r => JSON.stringify(r.segments));
   assert.notDeepEqual(f.rows({[f.id]: true}, jobId).map(r => JSON.stringify(r.segments)), plain, 'hovering a job recolors it');
@@ -175,7 +175,7 @@ test('Automa is not swallowed by a Read/Grep tool group', () => {
   }
   const lines = f.rows().map(text);
   assert.ok(lines.some(l => HEADER.test(l)));
-  assert.ok(lines.some(l => /[A-Z][\w' -]* \d+ (?:files?|patterns?)/.test(l)), 'the Read/Grep calls still group');
+  assert.ok(lines.some(l => /1 search · 1 read/.test(l)), 'the Read/Grep calls still group');
 });
 
 test('a running header redraws its whole elapsed time, not the padded slice of it', () => {

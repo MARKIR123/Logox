@@ -7,6 +7,7 @@ import {createTestApplication as createApplication} from './runtime-fixture.js';
 import {loadConfig} from '../src/config/config.js';
 import {REASONING_CUTOFF_REMINDER} from '../src/prompts/runtime/recovery.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
+import {toolRunFoldId} from '../src/tui/timeline/fold-id.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 
 const thought = (): ModelTurn => ({message: {role: 'assistant', text: '', reasoning: '核对当前步骤的实现方式'},
@@ -110,7 +111,10 @@ test('permission denials retain a distinct disposition from execution errors', a
     const failed = messages.find(message => message.kind === 'tool' && message.step?.title.startsWith('read'))!;
     assert.equal(denied.step?.disposition, 'denied');
     assert.equal(failed.step?.disposition, 'error');
-    const rows = buildStageRows(f.app.store.getSnapshot(), 'task-flow', 'logox', 100, {}, null);
+    const snapshot = f.app.store.getSnapshot(), run = toolRunFoldId(denied.id);
+    const folded = buildStageRows(snapshot, 'task-flow', 'logox', 100, {}, null);
+    assert.match(folded.find(row => row.messageId === run)?.text ?? '', /1 denied · 1 failed/);
+    const rows = buildStageRows(snapshot, 'task-flow', 'logox', 100, {[run]: true}, null);
     assert.ok(rows.some(row => row.text.includes('Denied')));
     assert.ok(!rows.some(row => /Error\s*$/.test(row.text)), 'errors show their reason inline, never a trailing Error label');
     assert.ok(!rows.some(row => row.text.includes('许可已拒绝')));

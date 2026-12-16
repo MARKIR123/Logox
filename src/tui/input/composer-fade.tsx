@@ -6,7 +6,7 @@ import {Box, Text} from 'ink';
 import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {subscribeTerminalFocus, terminalFocus} from '../terminal/focus.js';
-import {glowStep, type GlowState} from '../timeline/timeline-overlay.js';
+import {FADE_MS, glowStep, type GlowState, type RulePill} from '../timeline/timeline-overlay.js';
 
 /** Fade length: a little slower than a hover so it reads as waking up. */
 export const COMPOSER_FADE_MS = 220;
@@ -18,11 +18,14 @@ export const fadedColor = (color: string, level: number, rest: string = palette.
 /** Eased level 0 (dim) to 1 (active) following `active` and the terminal's own focus (no report counts as focused); immediate without motion. */
 export function useComposerFade(active: boolean, motion: boolean): number {
   const windowFocused = useSyncExternalStore(subscribeTerminalFocus, () => terminalFocus() !== false);
-  const wanted = active && windowFocused;
+  return useFade(active && windowFocused, motion, COMPOSER_FADE_MS);
+}
+
+function useFade(wanted: boolean, motion: boolean, duration: number): number {
   const state = useRef<GlowState | undefined>(undefined);
   if (!state.current) state.current = {from: wanted ? 1 : 0, to: wanted ? 1 : 0, since: -Infinity};
   const [, tick] = useState(0);
-  const step = glowStep(state.current, wanted, Date.now(), motion, COMPOSER_FADE_MS);
+  const step = glowStep(state.current, wanted, Date.now(), motion, duration);
   state.current = step.state;
   useEffect(() => {
     if (!step.busy) return;
@@ -32,10 +35,38 @@ export function useComposerFade(active: boolean, motion: boolean): number {
   return step.level;
 }
 
+/** Between App renders the plane scrolls independently. Only the top rule subscribes to label changes. */
+export function ruleInset(unseen: number | undefined, layout: (count: number) => RulePill | undefined) {
+  let pill = unseen === undefined ? undefined : layout(unseen);
+  const listeners = new Set<() => void>();
+  return {
+    read: () => pill,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {listeners.delete(listener);};
+    },
+    update(count: number | undefined) {
+      if (count === unseen) return;
+      unseen = count;
+      const next = count === undefined ? undefined : layout(count);
+      if (!pill && !next) return;
+      pill = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+const emptyInset = ruleInset(undefined, () => undefined);
+
 /** One hairline above or below the composer. */
-export function ComposerRule({color, width, active, motion, paintedColor}: {color: string; width: number; active: boolean; motion: boolean; paintedColor?: RefObject<string>}) {
+export function ComposerRule({color, width, active, motion, paintedColor, inset: source = emptyInset, hovered}: {
+  inset?: ReturnType<typeof ruleInset> | undefined; hovered?: boolean; color: string; width: number; active: boolean; motion: boolean; paintedColor?: RefObject<string>}) {
   const level = useComposerFade(active, motion);
+  const inset = useSyncExternalStore(source.subscribe, source.read, source.read);
+  const glow = useFade(Boolean(inset && hovered), motion, FADE_MS);
   const ruleColor = fadedColor(color, level);
   useInsertionEffect(() => {if (paintedColor) paintedColor.current = ruleColor;}, [paintedColor, ruleColor]);
-  return <Box height={1} flexShrink={0}><Text color={ruleColor} wrap="truncate">{'─'.repeat(width)}</Text></Box>;
+  return <Box height={1} flexShrink={0}><Text color={ruleColor} wrap="truncate">{'─'.repeat(inset?.x ?? width)}{inset && <>
+    {inset.segments.map((segment, i) => <Text key={i} color={mixHex(color, segment.color ?? palette.muted, glow)} bold={glow > 0.5}>{segment.text}</Text>)}
+    {'─'.repeat(Math.max(0, width - inset.x - inset.width))}
+  </>}</Text></Box>;
 }

@@ -1,4 +1,4 @@
-import {structuredPatch} from 'diff';
+import {diffLines, structuredPatch} from 'diff';
 import {z} from 'zod';
 import type {EditSpan} from '../EditTool/matchers.js';
 
@@ -54,6 +54,21 @@ function compare(change: FileChange, before: string, after: string, offset = 0, 
     if (lines.length) hunks.push({...part, oldStart: part.oldStart + offset, newStart: part.newStart + offset, lines});
   }
   return {...change, stats, hunks, ...(MAX_ROWS - rows < stats.added + stats.removed || budget < 0 ? {truncated: true} : {})};
+}
+
+/** Script nodes can still show counts when a full preview exceeds its smaller budget. */
+export function withScriptStats(change: FileChange, before: string | undefined, after: string): FileChange {
+  if (change.stats || before === undefined || before.length + after.length > 2 * 1024 * 1024) return change;
+  try {
+    const changes = diffLines(before, after, {stripTrailingCr: true, maxEditLength: 2048, timeout: 40});
+    if (!changes) return change;
+    const stats = {added: 0, removed: 0};
+    for (const part of changes) {
+      if (part.added) stats.added += part.count;
+      if (part.removed) stats.removed += part.count;
+    }
+    return {...change, stats};
+  } catch {return change;}
 }
 
 /** null = new file; undefined = existing file without decodable text. */

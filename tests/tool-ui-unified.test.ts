@@ -184,11 +184,12 @@ test('SendMessage: the row names the kind and the recipient; a short ask reads w
   const ask = f.send('techne', {to: 'kalon', type: 'ask', message: 'Is the art ready?'});
   let rows = f.view('techne');
   let header = rows.find(row => row.messageId === ask)!;
-  assert.match(rowText(header), /^▮ Ask → ✧ Kalon · awaiting reply/);
+  assert.match(rowText(header), /^» Ask → ✧ Kalon · awaiting reply/);
   const target = header.segments!.find(segment => segment.text === '✧ Kalon')!;
   assert.equal(target.color, cast.kalon.color);
   assert.equal(target.bold, true);
   const at = rows.indexOf(header);
+  assert.equal(rows[at + 1]!.segments?.find(s => s.text.includes('Is the art'))?.color, palette.muted);
   assert.equal(rowText(rows[at + 1]!).trim(), 'Is the art ready?', 'a short message is read under its row, never a click away');
   assert.ok(!texts(rows).some(row => /^\s+[QA]  /.test(row)), 'no Q label on a message read whole');
   assert.ok(!/[▸▾]/.test(rowText(header)), 'a message read whole does not fold');
@@ -206,7 +207,7 @@ test('SendMessage: a long message folds to its row and a faint lead-in; open, a 
   const reply = f.send('kalon', {to: 'techne', type: 'reply', message: 'This is a long question about the rig, its pivots and the palette, written out in enough words to need more than two rows at this width. '.repeat(2)});
   const folded = f.view('kalon');
   const header = folded.find(row => row.messageId === reply)!, lead = folded[folded.indexOf(header) + 1]!;
-  assert.match(rowText(header), /^▮ Reply → ⊞ Techne/);
+  assert.match(rowText(header), /^» Reply → ⊞ Techne/);
   assert.match(rowText(lead), /^\s+This is a long question .*…$/, 'one faint row says how it starts');
   const open = f.view('kalon', {[reply]: true});
   assert.deepEqual(texts(open).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim().slice(0, 22)), ['Q  Is the art ready?', 'A  This is a long ques']);
@@ -215,7 +216,7 @@ test('SendMessage: a long message folds to its row and a faint lead-in; open, a 
   g.send('techne', {to: 'kalon', type: 'ask', message: 'Which palette?'});
   const follow = g.send('kalon', {to: 'techne', type: 'ask', message: 'This is a long question about the rig, its pivots and the palette, written out in enough words to need more than two rows at this width. '.repeat(2)});
   const followRows = g.view('kalon', {[follow]: true});
-  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /^▮ Ask → ⊞ Techne(?: ▾)?(?:\s*$| · \d+s)/, 'a follow-up ask carries no state of its own');
+  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /^» Ask → ⊞ Techne(?: ▾)?(?:\s*$| · \d+s)/, 'a follow-up ask carries no state of its own');
   assert.deepEqual(texts(followRows).filter(row => /^\s+Q  /.test(row)).map(row => row.trim().slice(0, 18).trimEnd()), ['Q  Which palette?', 'Q  This is a long']);
 });
 
@@ -223,10 +224,10 @@ test('SendMessage: an inform reads its text under the row; pairing follows the r
   const f = conversation();
   const inform = f.send('techne', {to: 'kalon', message: 'FYI the rig is merged.'});
   const rows = f.view('techne');
-  assert.match(rowText(rows.find(row => row.messageId === inform)!), /^▮ Inform → ✧ Kalon/);
+  assert.match(rowText(rows.find(row => row.messageId === inform)!), /^» Inform → ✧ Kalon/);
   assert.ok(texts(rows).some(row => row.trim() === 'FYI the rig is merged.'));
   const all = f.send('techne', {to: 'all', message: 'Freeze the shell.'});
-  assert.match(rowText(f.view('techne').find(row => row.messageId === all)!), /^▮ Broadcast → all/);
+  assert.match(rowText(f.view('techne').find(row => row.messageId === all)!), /^» Broadcast → all/);
 
   const g = conversation();
   const a = g.send('techne', {to: 'kalon', type: 'ask', message: 'First?'});
@@ -245,7 +246,7 @@ test('SendMessage: in the Director timeline a send is its own row in the sender\
   const logox = f.view('logox', {ka: true, ta: true});
   const sent = logox.filter(row => row.messageId === peer);
   assert.equal(sent.length, 1, 'the sender\'s card keeps the send as one row\n' + texts(logox).join('\n'));
-  assert.match(rowText(sent[0]!), /▮ Ask → ✧ Kalon/);
+  assert.match(rowText(sent[0]!), /» Ask → ✧ Kalon/);
   assert.ok(joined(logox).includes('PEER_QUESTION'), 'a short message is read under its row');
   assert.ok(logox.some(row => row.messageId === toLogox), 'addressed to Logox: shown');
   assert.ok(f.view('techne').some(row => row.messageId === peer), 'the sender\'s own window shows it');

@@ -43,8 +43,8 @@ import {draftSelection, emptyDraft, inputViewport, insert, layoutInput, selected
 import type {SceneRow, SceneSegment} from './timeline/scene.js';
 import {activityLookupId, demoActorFoldId} from './timeline/fold-id.js';
 import {timelineRows, viewport, type Anchor, type Row} from './timeline/viewport.js';
-import {timelineView} from './timeline/timeline-overlay.js';
-import {osc52Clipboard, pasteClipboard, pastedImagePath, stagePastedImage} from './terminal/clipboard.js';
+import {JUMP_ID, rulePill, timelineView} from './timeline/timeline-overlay.js';
+import {copyToClipboard, pasteClipboard, pastedImagePath, stagePastedImage} from './terminal/clipboard.js';
 import {pastedImageDir} from '../kernel/scratchpad.js';
 import {selectionRange, selectionInViewport, type ContentSelection} from './timeline/selection.js';
 import {getInteractionUI} from '../tools/ui-registry.js';
@@ -56,7 +56,7 @@ import {initialResponse, interactionState, type ResponseDraft} from './interacti
 import {TimelinePane} from './timeline/timeline-pane.js';
 import {PendingRows, useInboxFlash} from './input/pending-rows.js';
 import {ComposerLines} from './input/composer-lines.js';
-import {ComposerRule} from './input/composer-fade.js';
+import {ComposerRule, ruleInset} from './input/composer-fade.js';
 import {focusRegion} from './input/focus-regions.js';
 import {FooterBar} from './status/footer-bar.js';
 import {useComposerActions} from './input/composer-actions.js';
@@ -66,7 +66,9 @@ import {useReading} from './timeline/use-reading.js';
 import {overlayPage} from './panels/overlay-page.js';
 import {footerKeyLabel, footerNoteSegments, statusLeftText} from './status/footer-model.js';
 import {screenHeights} from './input/screen-heights.js';
-import {useTerminalInput, type TerminalPointerCapture} from './terminal/terminal-input.js';
+import {onShellProcessExit} from '../tools/process.js';
+import {subscribeTerminalFocus, terminalFocus} from './terminal/focus.js';
+import {reassertInput, useTerminalInput, type TerminalPointerCapture} from './terminal/terminal-input.js';
 import {useNotices} from './status/use-notices.js';
 import {useActivePills, useShellJobs, type ShellJobsSource} from './status/use-active-pills.js';
 import {usePersistentNotices} from './status/use-persistent-notices.js';
@@ -342,7 +344,10 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   // A page can ask for an actor's window (a detail page's "Open conversation"); only known actors are switched to.
   const switchViewRef = useRef(switchView), knownRoles = useRef(roles);
   switchViewRef.current = switchView; knownRoles.current = roles;
-  useEffect(() => surfaces?.subscribeWindow(ownerId => {if (Object.hasOwn(knownRoles.current, ownerId)) switchViewRef.current(ownerId);}), [surfaces]);
+  const switchWindow = useCallback((ownerId: string) => {
+    if (Object.hasOwn(knownRoles.current, ownerId)) switchViewRef.current(ownerId);
+  }, []);
+  useEffect(() => surfaces?.subscribeWindow(switchWindow), [surfaces, switchWindow]);
 
   const pending = useMemo(() => snapshot.interactions.filter(request =>
     request.sessionId === sessionId &&
@@ -601,8 +606,10 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     // A following viewport has no jump pill. The stage has already validated
     // the window and width. Anchored readers always recompute their baseline.
     if (!anchor && delivered?.rows === messageRows && delivered.height === timelineHeight && delivered.tail) return delivered.tail;
-    return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView, windowColor);
-  }, [messageRows, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
+    return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView);
+  }, [messageRows, timelineHeight, timelineWidth, anchor, currentView]);
+  const jump = hairlineHeight && timelineHeight > 0 && !surface && !loginState && !composerExpanded && !planOverlay
+    ? ruleInset(view.overlay.unseen, count => rulePill(timelineWidth, theater.perchArea, count, windowColor)) : undefined;
   const selection = contentSelection.current ? selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start) : null;
   const pendingY = inputY - (hairlineHeight ? 1 : 0) - pendingHeight;
   const pendingAt = (point: {x: number; y: number}) => {
@@ -745,7 +752,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     if (closing || surface?.kind === 'result') return;
     const copied = !composerExpanded && !surface && (!loginState || loginFolded)
       ? (editableComposer ? selectedText(activeDraft) : '') || copySelection() : '';
-    if (copied) {stdout?.write(osc52Clipboard(copied)); exitDeadline.current = 0; flash('Copied selection to clipboard', 3500, 'success'); return;}
+    if (copied) {exitDeadline.current = 0; if (copyToClipboard({plane, stdout, flash}, copied)) flash('Copied selection to clipboard', 3500, 'success'); return;}
     const now = Date.now();
     if (exitDeadline.current > now) {close(); return;}
     if (backgroundBusy?.()) {
@@ -773,7 +780,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   }, [snapshot.activities, snapshot.messages, stopping]);
   const region = focusRegion({focus, timelineChosen: composerBlurred, editingCustom, takeover: Boolean(surface) || Boolean(loginState)});
   const composerActive = region === 'composer';
-  const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
+  const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({updateJump: jump?.update, focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
     band: theater.band, perch: theater.perch, welcomeRows, planOverlay, scrollerWidth: scrollerReserve, scrollerHeight, scrollerHoverRef, scrollerIndex, windowColor});
   presentReadingRef.current = presentReading;
@@ -787,7 +794,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
       if (sent?.text === text && savedView.drafts?.[owner] === sent) savedView.drafts = {...savedView.drafts, [owner]: emptyDraft};
     });
   };
-  const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, onSubmit: submitWithTheater, onDraft,
+  const {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput} = useComposerActions({draft, activities, currentView, stage, demoScene, switchWindow, onSubmit: submitWithTheater, onDraft,
     onSendPending, onDiscardPending, setComposerMode, setNotice, flash, draftRevisions, historyFor, setDrafts, resetAnchor, setDraft, setCompletion, completion,
     editingCustom, setCustomDraft, setScene, focus, setFocus, request, response, changeResponse, deferApproval, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId});
 
@@ -813,6 +820,17 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   }};
   const mouseListeners = useRef(new Set<(event: SgrMouseEvent) => void>());
   const subscribeMouse = useMemo<MouseSubscriber>(() => handler => {mouseListeners.current.add(handler); return () => {mouseListeners.current.delete(handler);};}, []);
+  useEffect(() => {
+    if (process.platform !== 'win32' || stdin !== process.stdin || !process.stdin.isTTY) return;
+    let pending: NodeJS.Immediate | undefined;
+    const reclaim = () => {
+      if (pending) clearImmediate(pending);
+      pending = reassertInput();
+    };
+    const offExit = onShellProcessExit(reclaim);
+    const offFocus = subscribeTerminalFocus(() => {if (terminalFocus()) reclaim();});
+    return () => {offExit(); offFocus(); if (pending) clearImmediate(pending);};
+  }, [stdin]);
   useTerminalInput(stdin, stdout, mouseHandlerRef, foldTimerRef, pointerCapture);
 
   // A paste that is exactly one local image file (a file dropped on the terminal) becomes an `[Image #N]` tag that sends the image along; an empty
@@ -830,7 +848,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
     interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, approvalExplicit, setApprovalExplicit, actorNameOf, confirmScenePermission,
-    confirmSceneStyle, draft, latestDrafts, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY,
+    confirmSceneStyle, draft, latestDrafts, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY, jumpPill: jump?.read,
     inputHeight, promptWidth, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, pressPending, scrollPending, toggleNewestPending, handleInboxKey, setPendingHover, atExpandButton,
     setExpandHovered, menuHeight, suggestions, suggestionIndex, query, setCompletion, moveSuggestion, complete, stopActor, cancelledInputs,
     escArmedUntil, width, screenRows, timelineHeight, theater, setHoveredStageActor, activityHeight, questionHeight, messageRows, view, selection, anchors, setAnchor, scroll,
@@ -927,7 +945,8 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
         onWheelStep={moveSuggestion}/>
     </MouseHost>}
     {pendingHeight > 0 && <PendingRows shown={pendingShown} height={pendingHeight} accent={windowColor} active={composerActive} motion={layout?.motion ?? true} flash={inboxFlash}/>}
-    {hairlineHeight > 0 && <ComposerRule color={composerRule} width={width} active={composerActive} motion={layout?.motion ?? true} paintedColor={composerRulePaint}/>}
+    {hairlineHeight > 0 && <ComposerRule color={composerRule} width={width} active={composerActive} motion={layout?.motion ?? true} paintedColor={composerRulePaint}
+      inset={jump} hovered={hoveredFoldId === JUMP_ID}/>}
     <ComposerLines editable={editableComposer} height={inputHeight} width={width} textWidth={composerTextWidth} view={inputView} selection={inputSelection}
       promptWidth={promptWidth} promptGlyph={promptGlyph} promptColor={composerPrompt} active={composerActive} motion={layout?.motion ?? true} editingCustom={editingCustom} showExpandButton={showExpandButton}
       expandHovered={expandHovered} choiceSummary={choiceSummary}/>

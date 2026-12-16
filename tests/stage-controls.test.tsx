@@ -250,7 +250,7 @@ test('/status toggle Space 开关、左右排序、鼠标与取消保存互相�
   open(); const ui = mount(store, {surfaces});
   try {
     await delay(80);
-    assert.ok(ui.output.lines.join('\n').includes('[■]')); assert.ok(ui.output.lines.join('\n').includes('[ ]'));
+    assert.ok(ui.output.lines.join('\n').includes('[✓]')); assert.ok(ui.output.lines.join('\n').includes('[ ]'));
     await ui.key(' '); await ui.key('\x1b[C'); await ui.key('\x1b'); assert.equal(saved.length, 0);
     open(); await delay(80); await ui.key(' '); await ui.key('\x1b[C'); await ui.key('\r');
     assert.deepEqual(saved[0], ['model', 'effort', 'permission', 'context', 'cache']);

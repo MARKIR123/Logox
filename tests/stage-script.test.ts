@@ -34,6 +34,27 @@ function scene(calls: ScriptCall[], live = false, actor = false) {
 const text = (rows: readonly SceneRow[]) => rows.map(row => row.text).join('\n');
 const branch = () => [child('source', 'Glob', 0), ...Array.from({length: 4}, (_, i) => child('r' + i, 'Read', 1, {file_path: 'file' + i}, ['source']))];
 
+test('Script labels hold their columns until the wave settles, then show facts and clip by cells', () => {
+  const edit = {...child('a', 'Edit', 0, {path: 'src/界.ts'}), facts: {file: {path: 'src/界.ts', kind: 'edit' as const, stats: {added: 28, removed: 41}}}};
+  const shell = {...child('b', 'Shell', 0, {command: '# Verify\nnpm test'}), facts: {command: {state: 'exited' as const, exitCode: 0}}};
+  const live = scriptFlow([edit, {...shell, state: 'running'}], 80)[0]!;
+  assert.deepEqual(live.nodes.map(n => n.label), ['Edit 界.ts', 'Shell Verify']);
+  assert.deepEqual(live.nodes, scriptFlow([{...edit, state: 'running'}, {...shell, state: 'queued'}], 80)[0]!.nodes);
+  const done = scriptFlow([edit, shell], 80)[0]!;
+  assert.deepEqual(done.nodes.map(n => n.label), ['Edit 界.ts · +28 −41', 'Shell Verify · ok']);
+  for (const n of [...live.nodes, ...done.nodes]) assert.equal(n.width, displayWidth('▮ ' + n.label + n.failure + ' ▸'));
+  assert.equal(scriptFlow([edit], 15)[0]!.nodes[0]!.label, 'Edit 界.ts');
+  assert.equal(scriptFlow([edit], 12)[0]!.nodes[0]!.label, 'Edit 界…');
+  const bad = scriptFlow([{...shell, state: 'failed', facts: {command: {state: 'exited' as const, exitCode: 7}}}], 80)[0]!.nodes[0]!;
+  assert.equal(bad.failure.trim(), 'exit 7');
+  const partial = scriptFlow([{...edit, state: 'failed', facts: {...edit.facts, command: {state: 'exited', exitCode: 7}}}], 80)[0]!.nodes[0]!;
+  assert.equal(partial.label, 'Edit 界.ts · Saved · +28 −41');
+  assert.equal(partial.failure.trim(), 'exit 7');
+  assert.equal(scriptFlow([{...edit, facts: {}, state: 'waiting'}], 80)[0]!.nodes[0]!.label, 'Edit 界.ts · waiting');
+  const grep = {...child('c', 'Grep', 0, {pattern: 'target'}), facts: searchFacts('content', 3)};
+  assert.equal(scriptFlow([grep], 80)[0]!.nodes[0]!.label, 'Grep target · 3 files');
+});
+
 test('a serial Grep becomes its own native card between Read and Glob, with one stable fold', () => {
   const {id, rows} = scene([child('a', 'Read', 0), {...child('b', 'Grep', 1, {pattern: 'gap', output_mode: 'content'}),
     facts: searchFacts('content', 1), text: 'styles.css:3: gap: 4px;'}, child('c', 'Glob', 2)]);
@@ -99,7 +120,7 @@ test('Script branches use the native mark, exact click spans, keyboard order and
       assert.equal(actionAt(header, header.gutterCols)?.foldId, id);
       assert.ok(!header.segments?.find(s => s.text.includes('▮'))?.bold);
     }
-    assert.doesNotMatch(text(graph), /content-r|file0|result-0|return 77/);
+    assert.doesNotMatch(text(graph), /content-r|result-0|return 77/);
     const line = graph.find(r => r.text.includes('├'))!;
     assert.match(line.text, /^├─+┬─+┬─+╮$/);
     assert.equal(line.noSelect, true);
@@ -113,13 +134,13 @@ test('Script branches use the native mark, exact click spans, keyboard order and
     assert.equal(actionAt(wave, x - 1), undefined);
     assert.deepEqual(stageFoldIds(graph).filter(key => key.startsWith(id)), [id, ...branch().map((_, i) => scriptChildId(id, i)), code, output]);
     const hovered = rows(open, second).find(r => r.messageId === wave.messageId)!;
-    assert.match(hovered.text, /^▮ Read +▮ Read ▸/);
+    assert.match(hovered.text, /^▮ Read file0 +▮ Read file1 ▸/);
     assert.equal(displayWidth(hovered.text), displayWidth(wave.text));
     assert.equal(hovered.hits![1]!.startCol, x);
     const detail = text(rows({...open, [second]: true}));
     assert.match(detail, /file1/);
     assert.match(detail, /content-r1/);
-    assert.doesNotMatch(detail, /file0|content-r2/);
+    assert.doesNotMatch(detail, /content-r0|content-r2/);
     const sections = graph.find(row => row.text.includes('Code'))!;
     assert.equal(actionAt(sections, sections.gutterCols + sections.text.indexOf('Output'))?.foldId, output);
     const outputOnly = {...open, [output]: true};

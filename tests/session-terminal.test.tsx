@@ -505,6 +505,49 @@ test('keyboard scrolling clears mouse hints and slash search accepts shortcut le
   } finally {await ui.dispose();}
 });
 
+test('session cards share emphasis across both lines and reserve only inter-card gaps', () => {
+  const now = new Date(2026, 11, 17, 12).getTime();
+  const uuid = 'aBcDeF01-2345-4678-90ab-0123456789ab';
+  const items = [
+    {id: 'new', label: 'New', session: {state: 'new'}},
+    {id: 'a', label: 'Alpha', detail: uuid, session: {state: 'history', updated: now}},
+    {id: 'b', label: 'Beta', detail: 'custom-session', session: {state: 'approval', updated: now}},
+    {id: 'c', label: 'Gamma', detail: 'other', session: {state: 'running', updated: now - 86400000}},
+  ] as const;
+  const list = sessionList(items, 'All', '', now);
+  const panes = planSplitPane({columns: 80, rows: 18, mode: 'dual', focus: 'right'});
+  const render = (height: number, hover?: number) => sessionLayout({panes, list, scope: 'All', index: 0,
+    current: undefined, height, top: 0, padding: 2, accent: palette.accent, rightLevel: 1, searchLabel: '/ ',
+    pointer: hover === undefined ? null : {x: 10, y: hover}, empty: '', canPin: true});
+  const {rows, hits, page} = render(13);
+  const lines = rows.map(row => row.map(part => part.text).join('').trim());
+  assert.equal(page, 3);
+  assert.doesNotMatch(lines.join('\n'), /┃/);
+  assert.match(lines[1]!, /New session/);
+  assert.match(lines[3]!, /TODAY/);
+  assert.match(lines[5]!, /Saved · .* · ID aBcDeF01$/);
+  assert.match(lines[8]!, /Approval · .* · ID custom-session$/);
+  assert.match(lines[10]!, /YESTERDAY/);
+  assert.match(lines[12]!, /Running · 2026-12-16/);
+  assert.equal(sessionList(items, 'All', uuid, now).matches[0]?.id, 'a');
+  for (const y of [2, 6, 9]) {
+    assert.equal(lines[y], '');
+    assert.ok(!hits.some(hit => hit.region.y === y));
+  }
+  assert.equal(rows[5]!.at(-1)?.color, palette.fg);
+  assert.equal(rows[8]!.at(-1)?.color, palette.muted);
+  for (const y of [7, 8]) {
+    const hovered = render(13, y).rows;
+    assert.equal(hovered[7]!.find(part => part.text === 'Beta')?.color, palette.accent);
+    assert.equal(hovered[8]!.find(part => part.text.includes('Approval'))?.color, palette.warning);
+    assert.equal(hovered[8]!.at(-1)?.color, palette.fg);
+  }
+  const clipped = render(9);
+  assert.equal(clipped.page, 2);
+  assert.ok(clipped.hits.some(hit => hit.kind === 'open' && hit.index === 1 && hit.region.y === 8));
+  assert.ok(clipped.rows[3]!.at(-1)?.text.endsWith('┃'));
+});
+
 test('a scrolled selection always keeps its full card, hit area and thumb in the viewport', () => {
   const now = new Date(2026, 11, 17, 12).getTime();
   const items = Array.from({length: 40}, (_, i) => ({id: String(i), label: '会话' + i + '文'.repeat(65),

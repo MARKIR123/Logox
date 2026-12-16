@@ -49,6 +49,7 @@ import {readOnboardingPrefs, markOnboardingDone, markOnboardingSkipped, shouldOf
 import {ModelPool} from './providers/model-pool.js';
 import {ensureProjectBulletin} from './actors/bulletin.js';
 import {RuntimeStore} from './runtime/store.js';
+import {automaNotice} from './runtime/provenance.js';
 import {Journal} from './store/journal.js';
 import type {SubmitDelivery} from './runtime/delivery.js';
 export type {SubmitDelivery} from './runtime/delivery.js';
@@ -361,7 +362,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     profileReady, directorReports, harvest: anamnesis.lifecycle.harvest,
     configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPromptFor, recall: anamnesis.lifecycle.recall,
 
-    deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'automa', summary, 'queue', {activityId})});
+    deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'automa', summary, 'queue', {activityId, notice: automaNotice(summary)})});
   // The footer's cache widget reads when each cache was last refreshed and how it is kept alive; a keeper change refreshes the footer.
   sessionStatus.options.cache = ownerId => {
     const who = {sessionId: session, ownerId}, state = keepAlive.state(who);
@@ -430,7 +431,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   });
   // Background Shell jobs belong to the session: their exit notice goes into the starting actor's task while it is open, else to the Director.
   const shellJobs = createShellJobs({sessionId: session, nameOf: id => actors.list().find(item => item.id === id)?.name ?? id, closed: () => state.closed,
-    deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'runtime', summary, 'queue', {activityId}),
+    deliverToTask: (ownerId, activityId, text, summary, notice) => ensemble.injectTaskMessage(ownerId, text, 'runtime', summary, 'queue', {activityId, notice}),
     notifyDirector: (text, source, notice) => actorServices.notifyDirector(text, source, notice), storeFor: (ownerId, text, source, notice) => actorServices.storeFor(ownerId, text, source, notice)});
   // After long work the Director is asked to look at a companion that seems stuck; nothing is ever stopped (src/actors/prosoche.ts).
   const prosoche = new Prosoche({store, sessionId: session, minutes: () => config.kernel.check_after_minutes,

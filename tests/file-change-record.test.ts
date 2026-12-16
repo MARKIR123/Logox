@@ -101,4 +101,9 @@ test('unavailable comparisons stay unknown; preview limits do not change success
   const large = await write(file, 'long\n'.repeat(100000), true);
   assert.equal(large.facts?.file?.kind, 'overwrite');
   assert.equal(large.facts.file.stats, undefined);
+  const before = 'x'.repeat(140000) + '\n';
+  const counted = record.withScriptStats(large.facts.file, before, before + 'line\n');
+  assert.deepEqual(counted.stats, {added: 1, removed: 0});
+  assert.equal(counted.hunks, undefined);
+  assert.equal(record.withScriptStats(binary.facts.file, undefined, before).stats, undefined);
 });

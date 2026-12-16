@@ -23,7 +23,7 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
   const plane = new TerminalPlane(text => {
     if (restoration) restoration.push(text.replace(synchronized, ''));
     else terminal.write(text);
-  }, options.onHistoryFrame);
+  }, options.onHistoryFrame, text => {terminal.write(text);});
   let resized = false;
   let previousDock: string | undefined;
   const output = new class extends Writable {
