@@ -302,6 +302,7 @@ test('one bounded inventory feeds all actors, with summary readers and no shared
     assert.equal(techne.programs[0]!.assetId, programAssetId('design/render'));
     assert.equal(techne.programs[0]!.verification.status, 'changed_since_check');
     assert.deepEqual(techne.highlights, ['Feedback · correction', 'Changed since check · design/render', '4 calls · 20.0% cache hit']);
+    assert.deepEqual(techne.changes, ['Feedback · correction', 'Changed since check · design/render']);
     assert.equal(snapshot.actors[0]!.memory.length, 1);
     assert.equal(snapshot.actors[0]!.skills.some(s => s.name === 'lighting'), false);
     assert.equal(snapshot.telemetry!.team.usage.inputTokens, 200);

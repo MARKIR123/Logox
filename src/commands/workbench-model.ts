@@ -70,6 +70,8 @@ export interface ActorWorkbenchSnapshot {
   readonly memory: readonly WorkbenchMemory[];
   readonly telemetry?: ActorTelemetryV1;
   readonly previousWeek?: ActorTelemetryV1;
+  /** Recorded changes only, without the activity totals already shown in Pulse. */
+  readonly changes?: readonly string[];
   readonly highlights: readonly string[];
 }
 export interface TeamWorkbenchSnapshot {
@@ -106,9 +108,10 @@ export function takeWorkbenchRefresh(snapshot: TeamWorkbenchSnapshot) {
 }
 
 function highlights(runs: readonly WorkbenchRun[] | undefined, memory: readonly WorkbenchMemory[],
-  actorId: string, since: number, summary?: TelemetrySummaryV1): string[] {
+  actorId: string, since: number, summary?: TelemetrySummaryV1) {
   const telemetry = summary?.actors[actorId];
   const facts: string[] = [];
+  const counts: string[] = [];
   for (const item of memory) {
     if (item.learnedBy === actorId && item.date && Date.parse(item.date) >= since) {
       facts.push((item.type === 'feedback' ? 'Feedback' : 'Learned') + ' · ' + item.name);
@@ -118,7 +121,7 @@ function highlights(runs: readonly WorkbenchRun[] | undefined, memory: readonly 
     const status = summary?.assets.programs[item.assetId]?.verification.status;
     if (status === 'verified') facts.push('Verified · ' + item.name);
     else if (status === 'changed_since_check') facts.push('Changed since check · ' + item.name);
-    else if (item.count > 1) facts.push(item.name + ' ×' + item.count);
+    else if (item.count > 1) counts.push(item.name + ' ×' + item.count);
   }
   for (const run of runs ?? []) {
     if (run.lastRun >= since && run.acrossSessions) facts.push('Reused across sessions · ' + run.name);
@@ -128,9 +131,9 @@ function highlights(runs: readonly WorkbenchRun[] | undefined, memory: readonly 
     const {inputTokens, cacheReadTokens} = telemetry.usage;
     const activity = [calls ? calls + (calls === 1 ? ' call' : ' calls') : '',
       inputTokens ? rate(cacheReadTokens / inputTokens) + ' cache hit' : ''].filter(Boolean);
-    if (activity.length) facts.push(activity.join(' · '));
+    if (activity.length) counts.push(activity.join(' · '));
   }
-  return [...new Set(facts)];
+  return {changes: [...new Set(facts)], highlights: [...new Set([...facts, ...counts])]};
 }
 
 /** One bounded read per open. Skills and MCP connections are scoped in memory, so
@@ -222,7 +225,7 @@ export async function workbenchSnapshot(deps: Inputs, scan = listPrograms): Prom
       const previousWeek = previous?.[id];
       return {...profile, programs: own, skills: knowledge, memory: records, ...(runs ? {runs} : {}), ...(stats ? {telemetry: stats} : {}),
         ...(stats && previousWeek ? {previousWeek} : {}),
-        highlights: highlights(runs, records, id, since, telemetry)};
+        ...highlights(runs, records, id, since, telemetry)};
     });
     return immutable({actors: snapshots, tools: [...tools.values()], skills: catalog, programs, partial: files.partial,
       memory, ...(telemetry ? {telemetry} : {}), reports: reports ?? [], ...(!reports ? {reportsUnavailable: true} : {})});
