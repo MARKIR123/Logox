@@ -1,7 +1,6 @@
-import {expanderId, faultFoldId, noticeFoldId, resultId} from '../../../tui/timeline/fold-id.js';
+import {expanderId, faultFoldId, resultId} from '../../../tui/timeline/fold-id.js';
 import {isUnfinished, isUnsuccessful, workingTime} from '../../../runtime/activity-status.js';
 import {isDirector} from '../../../runtime/director-id.js';
-import {isWakeBatch} from '../../../runtime/envelope.js';
 import {userLabel} from '../../../config/user-profile.js';
 import {uiSettings} from '../../../config/ui-settings.js';
 import {basename} from 'node:path';
@@ -20,9 +19,8 @@ import type {ToolUI} from '../../ui-types.js';
 import {callLabel, createToolUI, hiddenToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
 import {groupTimeline} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
-import {incomingEnvelopes, peerTags, pushPeerMessage, type PeerBlock} from '../../../tui/timeline/peer-message.js';
-import {speakerBlocks} from '../../../tui/timeline/speaker-blocks.js';
-import {pushNoticeRow} from '../../../tui/timeline/notice-row.js';
+import {pushPeerMessage, type PeerBlock} from '../../../tui/timeline/peer-message.js';
+import {isDelivery, speakerBlocks} from '../../../tui/timeline/speaker-blocks.js';
 import {pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
 import {formatElapsed} from '../../../tui/appearance/animation.js';
 
@@ -139,8 +137,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
   const stage = speakerBlocks(builder, {roles, frame: incomingFrame, breakout: !!breakout});
   stage.begin(activity.ownerId);
   const renderableItems = groupTimeline(messages.filter(message => {
-    if (message.notice) return true;
-    if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration' || isWakeBatch(message.text) && message.role === 'user' && message.inputKind === 'actor') return true;
+    if (isDelivery(message)) return true;
     if (message.droppedByAttempt) return false;
     if (message.role === 'user' && message.inputKind === 'human' && message.source === 'steered') return true;
     if (message.role === 'user' || (message.role === 'system' && isUnsuccessful(activity.status))) return false;
@@ -168,15 +165,8 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       continue;
     }
     const message = item.message;
-    if (message.notice) {
-      pushNoticeRow(builder, {id: message.id, label: message.notice.label, text: message.text, expanded: context.isOpen?.(noticeFoldId(message.id)) ?? false,
-        bodyExpanded: context.isOpen?.(expanderId(message.id)) ?? false, rail: color, frame: actorTreeFrame});
-    } else if (message.inputKind === 'collaboration_interrupt' || message.inputKind === 'collaboration' || (message.inputKind === 'actor' && isWakeBatch(message.text))) {
-      // A peer message reads like a chat message, exactly as in the recipient's own window (`pushPeerMessage`), inline between the tool rows.
-      for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
-        stage.incoming(() => pushPeerMessage(builder, {id, from: (peer.from ?? message.source ?? 'peer').toLowerCase(), to: peer.report ? undefined : peer.broadcast ? 'all' : message.ownerId, tags: peerTags(peer, interrupt),
-          summary: peer.summary, body: peer.body, expanded: context.isOpen?.(expanderId(id)) ?? false, frame: incomingFrame, ...breakoutOpts, roles}));
-      }
+    if (isDelivery(message)) {
+      stage.deliver(message, {rail: color, noticeFrame: actorTreeFrame, open: context.isOpen});
     } else if (message.role === 'user') {
       // The person typed to this actor while it worked (its own window, or `@actor` from the Director window): they speak in the card.
       stage.incoming(() => pushPeerMessage(builder, {id: message.id, from: 'user', tags: [], body: message.text.trim(), expanded: context.isOpen?.(expanderId(message.id)) ?? false,

@@ -9,6 +9,7 @@ import {loadConfig} from '../src/config/config.js';
 import {builtinSkillsRoot} from '../src/resources/manager.js';
 import {runHeadless, type HeadlessIo} from '../src/headless.js';
 import {projectDelegations} from '../src/runtime/delegations.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {statusText} from '../src/commands/tasks-page.js';
 import {createTestApplication, finalizingProvider, waitForSnapshot} from './runtime-fixture.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
@@ -82,6 +83,9 @@ test('A dispatcher with background jobs outstanding parks with no model requests
       assert.equal(waiting.delivered, false);
       assert.match(statusText(waiting, undefined), /background/);
       release();
+      await waitForSnapshot(app.store, snapshot => snapshot.messages.some(message => message.notice?.kind === 'automa'));
+      const running = app.store.getSnapshot();
+      assert.equal(running.activities.find(activity => activity.activityId === director.activityId)!.status, 'running');
       await waitForSnapshot(app.store, snapshot => snapshot.activities.every(activity => ['completed', 'failed'].includes(activity.status)));
       assert.equal(counter.calls, 3, 'one request for the delivery');
       const settled = app.store.getSnapshot();
@@ -89,6 +93,16 @@ test('A dispatcher with background jobs outstanding parks with no model requests
       const delivered = settled.messages.filter(message => message.role === 'user' && message.text.includes('<automa-result'));
       assert.equal(delivered.length, 1, 'delivered once');
       assert.match(delivered[0]!.text, /^\[Message from automa · Automa results L1\]\n<automa-result id="L1" title="Find the answer" status="done"/);
+      assert.deepEqual(delivered[0]!.notice, {kind: 'automa', label: 'Automa · results L1'});
+      for (const snapshot of [running, settled]) {
+        const rows = buildStageRows(snapshot, 'bg-session', 'logox', 100, {}, null);
+        const notices = rows.filter(row => row.text.includes('◌ Automa'));
+        assert.deepEqual(notices.map(row => row.text.trim()), ['◌ Automa · results L1']);
+        const headers = rows.filter(row => row.railGlyph === '◈');
+        assert.equal(headers.length, 1);
+        assert.equal(notices[0]!.railColor, headers[0]!.railColor);
+        assert.ok(!rows.some(row => /automa →|<automa-result/i.test(row.text)));
+      }
       const node = projectDelegations({snapshot: settled, sessionId: 'bg-session'}).find(item => item.kind === 'automa')!;
       assert.deepEqual([node.status, node.background, node.delivered, node.result?.summary], ['done', true, true, 'the answer is 42']);
       assert.match(statusText(node, undefined), /done · .*delivered/);

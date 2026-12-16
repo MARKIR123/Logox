@@ -29,7 +29,7 @@
 | Fix step timing, Thinking groups or tool clocks | `steps.ts:Steps` | `contracts.ts:stepSchema`, `steps.ts:stepElapsed()` |
 | Classify an activity as finished, open or still working | `activity-status.ts` | `contracts.ts:activityStatusSchema` |
 | Change what a snapshot contains | `contracts.ts:RuntimeSnapshot` | `store.ts:RuntimeStore`, `contracts.ts:immutable()`, `activities.ts:Activities` |
-| Change who an input came from | `provenance.ts:inputKind()` | `contracts.ts:taskOriginSchema`, `provenance.ts:inputMessage()` |
+| Change who an input came from | `provenance.ts:inputKind()` | `contracts.ts:taskOriginSchema`, `provenance.ts:inputMessage()`, `provenance.ts:runtimeNoticeSchema`, `provenance.ts:automaNotice()` (background result label) |
 | What waits in an actor's inbox for the user (mailbox rows, report blocks in the Director timeline) | `mailbox.ts:mailboxItems` | `mailbox.ts:reportBlocks`, `mailbox.ts:MailboxSource`, `src/actors/services.ts:ActorServices.releaseMailbox()`, `src/tui/input/pending-list.ts:pendingList` |
 | Queue vs steer, pending (held) human input, durable delivery metadata | `delivery.ts:deliverySchema` | `src/actors/delivery-queue.ts:DeliveryQueue`, `src/store/journal.ts:Journal.saveDeliveries()` |
 | Parse a leading actor mention | `actor-mention.ts:leadingActorMention` | `src/app/submit.ts` validates the whole normalized id before requesting a window. A bare mention only switches windows. See `tests/mention-window.test.tsx`. |

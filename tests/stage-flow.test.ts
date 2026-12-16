@@ -12,6 +12,55 @@ import {contentPoint, selectionRange} from '../src/tui/timeline/selection.js';
 import {extractSelection} from '../src/tui/timeline/viewport.js';
 import type {ActorContext} from '../src/actors/ensemble.js';
 
+test('historical system envelopes and wake events stay on the speaker rail in windows and open cards', () => {
+  for (const ownerId of ['logox', 'techne']) {
+    const store = new RuntimeStore();
+    const task = {activityId: 'run'};
+    store.activities.create({...task, sessionId: 's', ownerId, kind: ownerId === 'logox' ? 'director' : 'actor',
+      title: 'Build', status: 'running', stage: '', detail: ''});
+    store.message('s', ownerId, 'assistant', 'Working', task);
+    store.message('s', ownerId, 'user', '[Message from automa · Automa results L1]\nFirst result', {...task, inputKind: 'collaboration'});
+    store.message('s', ownerId, 'user', '[Message from runtime · Shell · job exited 0]\nExit details', {...task, inputKind: 'collaboration'});
+    const batch = store.message('s', ownerId, 'user', [
+      '[Event one; collaboration; source runtime]', '[Context] Compacted',
+      '[Event two; collaboration; source automa]', '[Message from automa · Automa failed L2]', 'Failure details',
+    ].join('\n'), {...task, inputKind: 'actor', source: 'coordination'});
+    store.message('s', ownerId, 'assistant', 'Continuing', task);
+    for (const view of new Set([ownerId, 'logox'])) {
+      const rows = buildStageRows(store.getSnapshot(), 's', view, 100, {run: true}, null);
+      const notices = rows.filter(row => row.text.includes('◌'));
+      assert.deepEqual(notices.map(row => row.text.slice(row.text.indexOf('◌')).trim()), [
+        '◌ Automa · results L1', '◌ Shell · job exited 0', '◌ Context · Compacted', '◌ Automa · failed L2',
+      ]);
+      assert.ok(notices[3]!.segments!.some(segment => segment.color === palette.error));
+      assert.ok(!rows.some(row => row.messageId.endsWith('-speaker') || /→|\[Event|Failure details/.test(row.text)));
+      const opened = buildStageRows(store.getSnapshot(), 's', view, 100, {run: true, [batch + ':1']: true}, null);
+      assert.equal(opened.filter(row => row.text.includes('Failure details')).length, 1);
+    }
+  }
+});
+
+test('a Techne report and a Kalon message in a mixed wake each interrupt Logox exactly once', () => {
+  const store = new RuntimeStore();
+  const task = {activityId: 'run'};
+  store.activities.create({...task, sessionId: 's', ownerId: 'logox', kind: 'director', title: 'Build', status: 'running', stage: '', detail: ''});
+  store.activities.create({activityId: 'build', sessionId: 's', ownerId: 'techne', kind: 'actor', title: 'Engine', status: 'completed', stage: '', detail: ''});
+  store.message('s', 'logox', 'assistant', 'Working', task);
+  store.message('s', 'logox', 'user', '[Report from techne · Engine]\nBuild complete.', {...task, inputKind: 'collaboration', source: 'techne', reportOf: 'build'});
+  const first = store.message('s', 'logox', 'assistant', 'Checking the engine.', task);
+  store.message('s', 'logox', 'user', [
+    '[Event one; collaboration; source kalon]', '[Message from kalon · Art]', 'Ready.',
+    '[Event two; collaboration; source runtime]', '[Context] Saved',
+  ].join('\n'), {...task, inputKind: 'collaboration', source: 'coordination'});
+  const second = store.message('s', 'logox', 'assistant', 'Checking the art.', task);
+  const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null);
+  assert.ok(rows.some(row => row.text.includes('Techne · Report · Engine') && row.railGlyph === cast.techne!.symbol));
+  assert.ok(rows.some(row => row.text.includes('Kalon → Logox') && row.railGlyph === cast.kalon!.symbol));
+  assert.ok(rows.some(row => row.text.includes('◌ Context · Saved')));
+  assert.deepEqual(rows.filter(row => row.messageId.endsWith('-speaker') && row.railGlyph === '◈').map(row => row.messageId),
+    [first + '-speaker', second + '-speaker']);
+});
+
 test('one card per dispatch, in dispatch order: two tasks of one actor in one batch are two cards, each with its own assignment and status', () => {
   const store = new RuntimeStore();
   const task = (activityId: string, ownerId: string, taskTitle: string, status: 'running' | 'queued', after: string[] = [], batchId = 'pipeline') => {

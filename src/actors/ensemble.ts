@@ -288,7 +288,8 @@ export class EnsembleRuntime<Id extends string> {
     const human = delivery.inputKind === 'human';
     const kind = human ? 'human_steer' : delivery.kind ?? 'collaboration';
     const input = human ? 'human' : mode === 'interrupt' ? 'collaboration_interrupt' : 'collaboration';
-    const fullText = human || delivery.notice ? message : formatPeerEnvelope({kind: 'message', from: source, summary}, message);
+    // Automa keeps its result envelope for the model even though the timeline displays a notice.
+    const fullText = human || (delivery.notice && delivery.notice.kind !== 'automa') ? message : formatPeerEnvelope({kind: 'message', from: source, summary}, message);
     const write = this.trackWrite((async () => {
       await this.deliveries.enqueue({ownerId: targetOwnerId, targetActivityId: active.activityId,
         source, kind, inputKind: input, text: fullText, time: Date.now(), ...(delivery.notice ? {notice: delivery.notice} : {})});
