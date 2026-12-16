@@ -1,8 +1,8 @@
 import {palette} from '../appearance/theme.js';
 
 /** One fixed-width marker for every boolean / single-choice / multi-choice control. */
-export function toggleMarker(checked: boolean): string {
-  return checked ? '[■]' : '[ ]';
+export function toggleMarker(checked: boolean, mark: '■' | '✓' = '■'): string {
+  return checked ? `[${mark}]` : '[ ]';
 }
 
 /** Focus wins (in `windowColor`, the actor colour of the window showing the control); committed checks stay white rather than looking focused. */

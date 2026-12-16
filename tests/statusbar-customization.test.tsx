@@ -96,13 +96,13 @@ test('style, palette and modules preview locally; rapid edits accumulate and Esc
     await f.key('\x1b[C'); assert.match(f.text(), /Style: Starship/);
     await f.key('\x1b[B'); await f.key('\x1b[C\x1b[C'); assert.match(f.text(), /Palette: dracula/);
     await f.key('\x1b[B'); await f.key('\x1b[B'); await f.key(' '); await f.key('\x1b[C');
-    assert.ok(f.text().indexOf('[■] Model') < f.text().indexOf('[ ] Role'), 'Reordering affects the selected module, not Style or Palette');
+    assert.match(f.text(), /Model +\[✓\].*\n +❯ Role +‹ \[ \] ›/, 'Reordering affects the selected module, not Style or Palette');
     assert.match(f.text(), /\ue0b0|\ue0b6/, 'Preview uses actual Starship framing');
     assert.equal(f.app.statusbar.getSnapshot(), original, 'Preview never publishes live preferences');
     await assert.rejects(readFile(f.path, 'utf8'), {code: 'ENOENT'});
     await f.key('\x1b'); await f.open('/statusbar');
     assert.match(f.text(), /Style: Pipes/); assert.match(f.text(), /Palette: theme/);
-    assert.ok(f.text().indexOf('[■] Role') < f.text().indexOf('[■] Model'));
+    assert.match(f.text(), /Role +\[✓\].*\n +Model +\[✓\]/);
     assert.equal(f.calls, 0);
   } finally {await f.close();}
 });
@@ -112,7 +112,7 @@ test('settings saves appearance and motion through the data-driven page and keep
   try {
     await f.open('/settings');
     const page = f.app.surfaces.getSnapshot(); assert.ok(page?.kind === 'settings');
-    assert.match(f.text(), /Settings/); assert.match(f.text(), /Appearance/); assert.match(f.text(), /Animations/);
+    assert.match(f.text(), /Settings/); assert.match(f.text(), /APPEARANCE/); assert.match(f.text(), /Animations/);
     await f.key('\x1b[B'); await f.key('\x1b[C');
     await f.key('\x1b[B'); await f.key('\x1b[D');
     assert.match(f.text(), /1? ?unsaved/); assert.match(f.text(), /\[ \]/);
@@ -169,7 +169,7 @@ test('failed composition save retains the exact draft and original file, then re
     await f.key('\r');
     const failed = f.app.surfaces.getSnapshot(); assert.equal(failed?.kind, 'page');
     assert.ok(failed?.kind === 'page' && failed.error);
-    assert.match(f.text(), /Style: Starship/); assert.match(f.text(), /\[ \] Role/);
+    assert.match(f.text(), /Style: Starship/); assert.match(f.text(), /Role +(?:‹ )?\[ \]/);
     assert.equal(f.app.statusbar.getSnapshot(), before); assert.equal(await readFile(f.path, 'utf8'), '{broken');
     await writeFile(f.path, original); await f.key('\r');
     assert.equal(f.app.surfaces.getSnapshot(), null);
@@ -186,13 +186,20 @@ test('mouse controls match keyboard and narrow layouts retain an editable module
     await f.clickLabel('Style:', 94); assert.match(f.text(), /Style: Pipes/, 'Left chevron cycles backward');
     await f.clickLabel('Palette:'); assert.match(f.text(), /Palette: gruvbox/);
     await f.key('\x1b[B'); await f.key('\x1b[B');
-    await f.resize(32, 10); assert.match(f.text(), /\[■\] Role/);
-    await f.resize(24, 6); assert.match(f.text(), /\[■\] Role/);
-    await f.key(' '); await f.resize(100, 24); assert.match(f.text(), /\[ \] Role/);
+    const role = () => f.output.lines.find(line => line.includes('❯ Role'))!;
+    await f.clickLabel('❯ Role', role().indexOf('›'));
+    assert.match(f.text(), /Model +‹ \[✓\] ›.*\n +❯ Role +‹ \[✓\] ›/, 'hover stays on Model and selection follows Role');
+    await f.clickLabel('❯ Role', role().indexOf('‹'));
+    await f.clickLabel('❯ Role', role().indexOf('✓'));
+    assert.match(f.text(), /❯ Role +‹ \[ \] ›.*\n +Model/);
+    await f.clickLabel('❯ Role', role().indexOf('[ ]'));
+    await f.resize(32, 10); assert.match(f.text(), /Role +(?:‹ )?\[✓\]/);
+    await f.resize(24, 6); assert.match(f.text(), /Role +(?:‹ )?\[✓\]/);
+    await f.key(' '); await f.resize(100, 24); assert.match(f.text(), /Role +(?:‹ )?\[ \]/);
     assert.equal(f.app.statusbar.getSnapshot().modules[0]?.enabled, true, 'Mouse and resize edits remain local until saved');
     await f.resize(16, 6); await f.clickLabel('[ ]', 11);
     await f.resize(100, 24);
-    assert.match(f.text(), /\[■\] Role/, 'When chevrons are hidden, the right side of a module row toggles rather than reordering');
+    assert.match(f.text(), /Role +(?:‹ )?\[✓\]/, 'When chevrons are hidden, the right side of a module row toggles rather than reordering');
   } finally {await f.close();}
 });
 

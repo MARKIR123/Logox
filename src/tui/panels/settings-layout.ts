@@ -1,11 +1,13 @@
-import wrapAnsi from 'wrap-ansi';
+import {settingDefinitions} from '../../config/settings-definitions.js';
+import {uiPreferencesSchema} from '../../config/ui-settings.js';
 import type {SettingsItem, SettingsPageLink} from '../../runtime/command-surface.js';
 import {palette} from '../appearance/theme.js';
-import {faintColor} from '../appearance/colors.js';
-import {pointerOnRow, selectionLook} from '../appearance/selection.js';
-import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
+import {planGroupHeader} from '../components/group-header.js';
+import {editTail, planOptionRow, type OptionControl} from '../components/option-row.js';
+import {paneTiers, resolvePaneTier} from '../components/split-pane.js';
+import {clipEllipsis, displayWidth} from '../terminal/text.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
-import {panePadding, panelRows} from '../components/panel-frame.js';
+import {planPanelFrame} from '../components/panel-frame.js';
 import {scrollThumb} from '../components/scroll-thumb.js';
 
 /** The /settings page is drawn and hit-tested from this one plan: `settingsLayout` returns the styled rows and the regions they were built from. */
@@ -56,6 +58,7 @@ export type SettingsCommand =
   | {readonly kind: 'searchDone'}
   | {readonly kind: 'searchClear'}
   | {readonly kind: 'save'}
+  | {readonly kind: 'commit' | 'cancelEdit' | 'close'}
   | {readonly kind: 'discard'}
   | {readonly kind: 'confirm'; readonly yes: boolean};
 export interface SettingsHit {readonly region: Region; readonly command: SettingsCommand}
@@ -76,14 +79,12 @@ export interface SettingsLayout {
   readonly header: readonly Seg[];
   readonly rows: readonly (readonly Seg[])[];
   readonly hits: readonly SettingsHit[];
-  readonly footer: {readonly text: string; readonly actions: readonly {readonly label: string; readonly command: SettingsCommand}[]};
+  readonly floor?: string;
+  readonly footer: {readonly context: string; readonly text: string; readonly actions: readonly {readonly label: string; readonly command: SettingsCommand}[]};
   /** Normalised selection and scroll (the page stores them). */
   readonly selected: number; readonly scroll: number;
   readonly listRows: number;
 }
-
-export const widthTiers = {full: 100, arrows: 70} as const;
-const ARROWS_ALWAYS = (columns: number) => columns >= widthTiers.arrows;
 
 export function entryValue(entry: SettingsEntry, drafts: Readonly<Record<string, DraftValue>>): DraftValue | undefined {
   return entry.item ? (Object.hasOwn(drafts, entry.key) ? drafts[entry.key]! : entry.item.value) : undefined;
@@ -97,14 +98,9 @@ export function changedDrafts(items: readonly SettingsItem[], drafts: Readonly<R
   for (const item of items) if (Object.hasOwn(drafts, item.key) && drafts[item.key] !== item.value) changed[item.key] = drafts[item.key]!;
   return changed;
 }
-export function valueText(item: SettingsItem, value: DraftValue): string {
-  if (typeof value === 'boolean') return value ? '[✓]' : '[ ]';
-  if (item.kind === 'text') return String(value);
-  return item.labels?.[String(value)] ?? String(value);
-}
 /** The next draft for a step through a select, number or boolean row; selects wrap around, numbers stop at their bounds. */
 export function stepValue(item: SettingsItem, value: DraftValue, delta: -1 | 1): DraftValue {
-  if (item.kind === 'boolean') return delta > 0;
+  if (item.kind === 'boolean') return !value;
   if (item.kind === 'number') {
     const step = item.step ?? 1, min = item.min ?? -Infinity, max = item.max ?? Infinity;
     return Math.min(max, Math.max(min, Number(value) + delta * step));
@@ -130,175 +126,158 @@ export function settingsEntries(items: readonly SettingsItem[], pages: readonly 
 }
 
 type HintPart = {readonly label: string; readonly command: SettingsCommand};
-/** Footer hints for the selected entry; every label is a button. `index: -1` means the selected entry. */
-function hintParts(entry: SettingsEntry | undefined, searching: boolean): HintPart[] {
-  if (searching) return [{label: 'Enter done', command: {kind: 'searchDone'}}, {label: 'Esc clear', command: {kind: 'searchClear'}}];
-  const parts: HintPart[] = [{label: '↑↓ choose', command: {kind: 'move', delta: 1}}];
-  if (entry?.kind === 'page') parts.push({label: 'Enter open', command: {kind: 'open', index: -1}}, {label: 'Ctrl+S save', command: {kind: 'save'}});
-  else if (entry?.item?.kind === 'text') parts.push({label: 'Enter edit', command: {kind: 'edit', index: -1}}, {label: 'Ctrl+S save', command: {kind: 'save'}});
-  else parts.push({label: '←→ change', command: {kind: 'change', index: -1, delta: 1}}, {label: 'Enter save', command: {kind: 'save'}});
-  parts.push({label: '/ search', command: {kind: 'search'}}, {label: 'Esc discard', command: {kind: 'discard'}});
+type EnterCommand = Extract<SettingsCommand, {kind: 'open' | 'edit' | 'save' | 'toggle' | 'change'}>;
+export function enterCommand(entry: SettingsEntry | undefined, dirty: number): EnterCommand {
+  if (entry?.kind === 'page') return {kind: 'open', index: -1};
+  if (entry?.item?.kind === 'text') return {kind: 'edit', index: -1};
+  if (dirty) return {kind: 'save'};
+  if (entry?.item?.kind === 'boolean') return {kind: 'toggle', index: -1};
+  return {kind: 'change', index: -1, delta: 1};
+}
+
+function hintParts(entry: SettingsEntry | undefined, view: SettingsView, dirty: number, columns: number): HintPart[] {
+  if (view.confirming) return [{label: 'y Discard', command: {kind: 'confirm', yes: true}}, {label: 'n Keep editing', command: {kind: 'confirm', yes: false}}];
+  if (view.searching) return [{label: 'Enter Done', command: {kind: 'searchDone'}}, {label: 'Esc Clear', command: {kind: 'searchClear'}}];
+  if (view.editing !== undefined) return [{label: 'Enter Apply', command: {kind: 'commit'}}, {label: 'Esc Cancel', command: {kind: 'cancelEdit'}}];
+  const parts: HintPart[] = [];
+  const enter = enterCommand(entry, dirty);
+  if (entry) {
+    parts.push({label: '↑↓ Move', command: {kind: 'move', delta: 1}});
+    if (entry.item && entry.item.kind !== 'text') {
+      parts.push({label: entry.item.kind === 'boolean' ? '←→ Toggle' : '←→ Change', command: {kind: 'change', index: -1, delta: 1}});
+    }
+    const action = {open: 'Open', edit: 'Edit', save: 'Save', toggle: 'Toggle', change: 'Change'} as const;
+    parts.push({label: 'Enter ' + action[enter.kind], command: enter});
+  }
+  if (dirty && enter.kind !== 'save') parts.push({label: 'Ctrl+S Save', command: {kind: 'save'}});
+  parts.push({label: '/ Search', command: {kind: 'search'}}, {label: view.query ? 'Esc Clear' : 'Esc Close', command: {kind: 'discard'}});
+  // The header keeps Search clickable. Preserve Save and Esc down to the compact tier.
+  for (const kind of ['move', 'change', 'search', 'edit', 'open']) {
+    if (displayWidth(parts.map(part => part.label).join(' · ')) <= columns) break;
+    const at = parts.findIndex(part => part.command.kind === kind);
+    if (at >= 0) parts.splice(at, 1);
+  }
   return parts;
 }
 
-/** The plan: styled body rows, header, footer and every click region, in screen cells for a page whose top rule is at row `y`. */
+const defaults = new Map(settingDefinitions.map(item => [item.key, item.default]));
+const themeDefault = uiPreferencesSchema.shape.theme.parse(undefined);
+function customized(entry: SettingsEntry, view: SettingsView): boolean {
+  if (!entry.item) return entry.key === 'page:theme' && !!entry.value && entry.value !== themeDefault;
+  const value = entryValue(entry, view.drafts);
+  return isDirty(entry, view.drafts) || value !== (defaults.get(entry.key) ?? entry.item.value);
+}
+
+function optionControl(entry: SettingsEntry, view: SettingsView, focused: boolean): OptionControl {
+  const item = entry.item;
+  if (!item) return {kind: 'page', value: entry.value};
+  const value = entryValue(entry, view.drafts);
+  if (item.kind === 'boolean') return {kind: 'toggle', checked: value === true};
+  if (item.kind === 'text') {
+    const editing = focused && view.editing !== undefined;
+    return {kind: 'text', value: editing ? view.editing! : String(value), editing};
+  }
+  return {kind: 'step', value: item.labels?.[String(value)] ?? String(value)};
+}
+
 export function settingsLayout(input: {
   items: readonly SettingsItem[]; pages: readonly SettingsPageLink[]; view: SettingsView;
   width: number; height: number; y: number; pointer: Pointer | null; hoverColor: string;
 }): SettingsLayout {
   const {items, pages, view, width, height, y, pointer, hoverColor} = input;
-  const padding = panePadding(width), columns = Math.max(1, width - 2 * padding), frame = panelRows(height);
   const entries = settingsEntries(items, pages, view.query);
   const selected = Math.max(0, Math.min(entries.length - 1, view.selected)), entry = entries[selected];
-  const dirty = items.filter(item => Object.hasOwn(view.drafts, item.key) && view.drafts[item.key] !== item.value).length;
-  // One description row on a short page, two (wrapped) when the page is tall enough.
-  const descriptionRows = frame.bodyHeight >= 12 ? 2 : frame.bodyHeight >= 4 ? 1 : 0, showDescription = descriptionRows > 0, listRows = Math.max(1, frame.bodyHeight - descriptionRows);
-  const bodyY = y + frame.bodyY, faint = faintColor();
-  const hits: SettingsHit[] = [], rowWide: SettingsHit[] = [];
-  // The description follows the row under the pointer (any row, the selected one too), else the selected row.
+  const dirty = Object.keys(changedDrafts(items, view.drafts)).length;
+  const tier = resolvePaneTier(width, height);
+  const hits: SettingsHit[] = [], rows: Seg[][] = [];
+  if (tier === 'floor') {
+    const close = 'Esc Close', message = 'Widen to ' + paneTiers.compactColumns + ' columns · ' + close;
+    const choices: HintPart[] = view.confirming
+      ? [{label: 'y Discard', command: {kind: 'confirm', yes: true}}, {label: 'n Keep', command: {kind: 'confirm', yes: false}}]
+      : [{label: close, command: {kind: 'close'}}];
+    const text = view.confirming ? clipEllipsis(choices.map(part => part.label).join(' · '), width)
+      : width >= displayWidth(message) ? message : clipEllipsis(close, width);
+    for (const {label, command} of choices) {
+      const start = text.indexOf(label);
+      if (start < 0) continue;
+      const x0 = displayWidth(text.slice(0, start));
+      hits.push({region: {x0, x1: x0 + displayWidth(label), y}, command});
+    }
+    return {entries, selected, dirty, scroll: view.scroll, listRows: 0, header: [], hits, rows,
+      floor: text, footer: {text: '', actions: [], context: ''}};
+  }
+
+  const status = view.confirming ? 'Discard ' + dirty + ' unsaved ' + (dirty === 1 ? 'change?' : 'changes?')
+    : view.saving ? 'Saving…' : view.error || view.notice;
+  const showContext = height >= paneTiers.compactRows || !!status || !entry;
+  const frame = planPanelFrame({top: y, width, height, onClose: () => {}, tabDivider: true, contextFooter: showContext ? ' ' : ''});
+  const {padding, columns, titleWidth} = frame;
+  // PanelFrame hides context in compact mode. A tall narrow panel can still use its last body line.
+  const inlineContext = showContext && frame.context === undefined && frame.bodyHeight > 1;
+  const listRows = frame.bodyHeight - Number(inlineContext);
+  const pad = (n: number): Seg => ({text: ' '.repeat(n), color: palette.fg});
   const muted = view.hoverMuted && pointer && view.hoverMuted.x === pointer.x && view.hoverMuted.y === pointer.y;
-  let hoverEntry: SettingsEntry | undefined;
-
-  // Group headings and entries in one list of body rows.
-  type Line = {readonly kind: 'group'; readonly text: string} | {readonly kind: 'entry'; readonly index: number};
+  const hover = muted || view.confirming || view.saving || view.editing !== undefined ? null : pointer;
+  let description = entry;
+  type Line = {heading: string} | {index: number} | null;
   const lines: Line[] = [];
-  entries.forEach((item, index) => {
-    if (index === 0 || entries[index - 1]!.group !== item.group) lines.push({kind: 'group', text: groupLabel(item.group)});
-    lines.push({kind: 'entry', index});
+  entries.forEach((current, index) => {
+    if (entries[index - 1]?.group !== current.group) lines.push(null, {heading: current.group.toUpperCase()});
+    lines.push({index});
   });
-  const selectedLine = Math.max(0, lines.findIndex(line => line.kind === 'entry' && line.index === selected));
-  const heading = selectedLine > 0 && lines[selectedLine - 1]?.kind === 'group' ? 1 : 0;
-  let scroll = Math.max(0, Math.min(view.scroll, Math.max(0, lines.length - listRows)));
-  if (selectedLine - heading < scroll) scroll = selectedLine - heading;
-  if (selectedLine >= scroll + listRows) scroll = selectedLine - listRows + 1;
-  scroll = Math.max(0, Math.min(scroll, Math.max(0, lines.length - listRows)));
-
-  const arrows = ARROWS_ALWAYS(columns);
-  const rows: Seg[][] = [];
-  const pad = (text: string): Seg => ({text, color: palette.fg});
-  lines.slice(scroll, scroll + listRows).forEach((line, offset) => {
-    const rowY = bodyY + offset;
-    if (line.kind === 'group') {
-      rows.push([pad(' '.repeat(padding)), {text: clipLine(line.text, columns), color: palette.muted, bold: true}]);
-      return;
+  const selectedLine = Math.max(0, lines.findIndex(line => line && 'index' in line && line.index === selected));
+  const first = entries[selected - 1]?.group !== entry?.group;
+  let scroll = Math.max(0, Math.min(view.scroll, lines.length - listRows));
+  scroll = Math.min(scroll, Math.max(0, selectedLine - (first ? 2 : 0)));
+  scroll = Math.max(scroll, selectedLine - listRows + 1);
+  const thumb = scrollThumb({rows: listRows, offset: scroll, total: lines.length});
+  for (let offset = 0; offset < listRows; offset++) {
+    const line = lines[scroll + offset], segments = [pad(padding)];
+    if (line && 'heading' in line) {
+      segments.push(...planGroupHeader({label: line.heading, width: columns}).segments);
+    } else if (line) {
+      const {index} = line, current = entries[index]!, focused = index === selected;
+      const row = planOptionRow({x: padding, y: y + frame.bodyY + offset, width: columns, pointer: hover,
+        label: current.label, focused, windowColor: hoverColor, customized: customized(current, view),
+        control: optionControl(current, view, focused)});
+      segments.push(...row.segments);
+      if (row.hovered) description = current;
+      const {left, right, toggle, edit} = row.hits;
+      if (left) hits.push({region: left, command: {kind: 'change', index, delta: -1}});
+      if (right && current.item) hits.push({region: right, command: {kind: 'change', index, delta: 1}});
+      if (toggle) hits.push({region: toggle, command: {kind: 'toggle', index}});
+      if (edit) hits.push({region: edit, command: {kind: 'edit', index}});
+      hits.push({region: row.hits.row, command: {kind: current.kind === 'page' ? 'open' : 'select', index}});
     }
-    const index = line.index, current = entries[index]!, isSelected = index === selected;
-    if (!muted && pointerOnRow(pointer, rowY, width)) hoverEntry = current;
-    const rowHover = !isSelected && pointerOnRow(pointer, rowY, width);
-    const look = selectionLook({selected: isSelected, hovered: rowHover, windowColor: hoverColor, rest: {color: palette.muted}});
-    const marker: Seg = {text: look.lead, color: look.leadColor, bold: isSelected};
-    // Value block on the right.
-    const value = entryValue(current, view.drafts);
-    const segs: Seg[] = [];
-    let valueWidth = 0;
-    const regionFor = (x0: number, x1: number): Region => ({y: rowY, x0, x1});
-    const over = (region: Region) => inRegion(pointer, region);
-    const right = padding + columns;
-    if (current.kind === 'page') {
-      const shown = current.value ? clipLine(current.value, Math.max(4, Math.floor(columns / 2))) + ' ' : '';
-      valueWidth = stringWidth(shown) + 1;
-      const region = regionFor(right - 1, right);
-      if (shown) segs.push({text: shown, color: isSelected ? palette.fg : palette.muted});
-      segs.push({text: '›', color: isSelected ? hoverColor : over(region) ? hoverColor : palette.muted, bold: isSelected || over(region)});
-    } else {
-      const item = current.item!, dirtyRow = isDirty(current, view.drafts);
-      const valueColor = dirtyRow ? palette.warning : palette.fg;
-      if (item.kind === 'boolean') {
-        valueWidth = 3;
-        const region = regionFor(right - 3, right), hot = over(region);
-        segs.push({text: valueText(item, value!), color: hot ? hoverColor : dirtyRow ? palette.warning : isSelected ? hoverColor : palette.fg, bold: isSelected || hot});
-        hits.push({region, command: {kind: 'toggle', index}});
-      } else if (item.kind === 'text') {
-        const editing = isSelected && view.editing !== undefined;
-        const raw = editing ? view.editing! : String(value ?? '');
-        const shown = editing ? raw + '▌' : raw || '(none)';
-        const room = Math.max(4, Math.floor(columns / 2));
-        const text = clipLine(shown, room);
-        valueWidth = stringWidth(text);
-        const region = regionFor(right - valueWidth, right);
-        segs.push({text, color: editing ? hoverColor : !raw ? faint : dirtyRow ? palette.warning : palette.fg, bold: isSelected, italic: !raw && !editing});
-        hits.push({region, command: {kind: 'edit', index}});
-      } else {
-        const text = valueText(item, value!);
-        const withArrows = arrows || isSelected;
-        const valueW = stringWidth(text);
-        valueWidth = valueW + (withArrows ? 4 : 0);
-        const x0 = right - valueWidth;
-        if (withArrows) {
-          const dec = regionFor(x0, x0 + 1), inc = regionFor(right - 1, right);
-          const hotDec = over(dec), hotInc = over(inc);
-          segs.push({text: '‹', color: hotDec ? hoverColor : isSelected ? hoverColor : palette.muted, bold: isSelected || hotDec});
-          segs.push({text: ' ' + text + ' ', color: valueColor, bold: isSelected});
-          segs.push({text: '›', color: hotInc ? hoverColor : isSelected ? hoverColor : palette.muted, bold: isSelected || hotInc});
-          hits.push({region: dec, command: {kind: 'change', index, delta: -1}}, {region: inc, command: {kind: 'change', index, delta: 1}});
-        } else segs.push({text, color: valueColor});
-      }
-    }
-    const labelRoom = Math.max(1, columns - 2 - valueWidth - 2);
-    const label = clipLine(current.label, labelRoom);
-    const gap = Math.max(1, columns - 2 - stringWidth(label) - valueWidth);
-    rows.push([pad(' '.repeat(padding)), marker, {text: label, color: look.color, bold: look.bold}, pad(' '.repeat(gap)), ...segs,
-      pad(' '.repeat(padding))]);
-    rowWide.push({region: regionFor(0, width), command: current.kind === 'page' ? {kind: 'open', index} : {kind: 'select', index}});
-  });
-  while (rows.length < listRows) rows.push([pad(' ')]);
-  // A list longer than its window shows the one scroll thumb in the last cell of the right margin, so no row or hit region moves.
-  if (padding > 0) scrollThumb({rows: listRows, offset: scroll, total: lines.length}).forEach((cell, at) => {
-    // The row's own right margin gives up its last cell; blank trailing segments are trimmed to make room.
-    const segs = [...rows[at]!];
-    let used = segs.reduce((sum, seg) => sum + stringWidth(seg.text), 0);
-    while (used > width - 1 && segs.length && !segs[segs.length - 1]!.text.trim()) {
-      const last = segs.pop()!, cut = Math.min(stringWidth(last.text), used - (width - 1));
-      used -= cut;
-      if (cut < stringWidth(last.text)) segs.push({...last, text: last.text.slice(cut)});
-    }
-    rows[at] = [...segs, pad(' '.repeat(Math.max(0, width - 1 - used))), {text: cell.text, color: cell.color}];
-  });
-
-  // Description row (or the discard question) under the list.
-  const descriptionY = bodyY + listRows;
-  const footerActions: {label: string; command: SettingsCommand}[] = [];
-  const extraHits: SettingsHit[] = [];
-  if (showDescription) {
-    if (view.confirming) {
-      const prompt = 'Discard ' + dirty + ' unsaved ' + (dirty === 1 ? 'change' : 'changes') + '?  ';
-      const yes = 'y Discard', no = 'n Keep editing', sep = ' · ';
-      let x = padding + stringWidth(prompt);
-      const yesRegion = {y: descriptionY, x0: x, x1: x + stringWidth(yes)}; x += stringWidth(yes) + stringWidth(sep);
-      const noRegion = {y: descriptionY, x0: x, x1: x + stringWidth(no)};
-      extraHits.push({region: yesRegion, command: {kind: 'confirm', yes: true}}, {region: noRegion, command: {kind: 'confirm', yes: false}});
-      rows.push([pad(' '.repeat(padding)), {text: prompt, color: palette.warning, bold: true},
-        {text: yes, color: inRegion(pointer, yesRegion) ? hoverColor : palette.warning, bold: true}, {text: sep, color: faint},
-        {text: no, color: inRegion(pointer, noRegion) ? hoverColor : palette.muted, bold: inRegion(pointer, noRegion)}]);
-    } else {
-      const text = (hoverEntry ?? entry)?.description ?? (entries.length ? '' : 'No setting matches "' + view.query + '".');
-      const wrapped = wrapAnsi(text, columns, {hard: true, trim: true}).split(String.fromCharCode(10));
-      const shown = wrapped.slice(0, descriptionRows);
-      if (wrapped.length > descriptionRows) shown[descriptionRows - 1] = clipLine(shown[descriptionRows - 1]! + '…', columns);
-      for (const line of shown) rows.push([pad(' '.repeat(padding)), {text: line, color: faint, italic: true}]);
-    }
-    while (rows.length < listRows + descriptionRows) rows.push([pad(' ')]);
+    const cell = thumb[offset];
+    if (cell) segments.push(pad(width - 1 - segments.reduce((sum, part) => sum + displayWidth(part.text), 0)), cell);
+    rows.push(segments);
   }
 
-  const hints = view.confirming ? [{label: 'y Discard', command: {kind: 'confirm', yes: true} as SettingsCommand}, {label: 'n Keep editing', command: {kind: 'confirm', yes: false} as SettingsCommand}]
-    : hintParts(entry, view.searching);
-  const hintText = hints.map(part => part.label).join(' · ');
-  footerActions.push(...hints.map(part => ({label: part.label, command: part.command})));
-  const footerText = view.saving ? 'Saving…' : view.error || view.notice || hintText;
+  const suffix = description && customized(description, view) ? ' · customized' : '';
+  const detail = description?.description || (entry ? entry.label : 'No setting matches "' + view.query + '".');
+  const context = !showContext ? '' : status ? clipEllipsis(status, columns) : clipEllipsis(detail, columns - displayWidth(suffix)) + suffix;
+  if (inlineContext) rows.push([pad(padding), {text: context, color: view.error ? palette.error : palette.muted}]);
+  const actions = hintParts(entry, view, dirty, columns);
+  const footer = {text: actions.map(part => part.label).join(' · '), actions, context};
 
-  // Header: `Settings · N unsaved` on the left, the search control on the right.
-  const header: Seg[] = [{text: 'Settings', color: palette.fg, bold: true}];
-  if (dirty > 0) header.push({text: ' · ', color: faint}, {text: dirty + ' unsaved', color: palette.warning, bold: true});
-  const total = items.length + pages.length;
-  if (columns >= widthTiers.arrows) {
-    const searchText = view.searching || view.query ? '/' + view.query + (view.searching ? '▌' : '') : '/ search';
-    const count = view.query ? '  ' + entries.length + '/' + total : '';
-    const used = header.reduce((sum, seg) => sum + stringWidth(seg.text), 0), tail = clipLine(searchText + count, Math.max(0, columns - used - 2));
-    const region = {y: y + 1, x0: padding + columns - stringWidth(tail), x1: padding + columns};
-    header.push({text: ' '.repeat(Math.max(1, columns - used - stringWidth(tail))), color: palette.fg},
-      {text: tail, color: view.searching || view.query ? hoverColor : inRegion(pointer, region) ? hoverColor : palette.muted, bold: Boolean(view.query) || view.searching || inRegion(pointer, region)});
-    extraHits.push({region, command: {kind: 'search'}});
+  const header: Seg[] = [{text: 'Settings', color: hoverColor, bold: true}];
+  const counter = (entry ? selected + 1 : 0) + '/' + entries.length;
+  if (dirty) {
+    const unsaved = dirty + ' unsaved';
+    const full = titleWidth >= displayWidth('Settings · ' + unsaved + '  /▌  ' + counter);
+    header.push({text: ' · ', color: palette.muted}, {text: full ? unsaved : dirty + ' edits', color: palette.warning, bold: true});
   }
-  return {entries, dirty, header, rows, hits: [...extraHits, ...hits, ...rowWide], footer: {text: footerText, actions: footerActions}, selected, scroll, listRows};
+  const used = header.reduce((sum, part) => sum + displayWidth(part.text), 0);
+  const available = titleWidth - used - displayWidth(counter) - 4;
+  const active = view.searching || !!view.query;
+  const search = active ? '/' + editTail(view.query, available - 1 - Number(view.searching)) + (view.searching ? '▌' : '')
+    : available >= 8 ? '/ Search' : '/';
+  const gap = titleWidth - used - displayWidth(search) - displayWidth(counter) - 2;
+  const x0 = padding + used + gap;
+  const region = {x0, x1: x0 + displayWidth(search), y};
+  const hot = active || inRegion(hover, region);
+  header.push(pad(gap), {text: search, color: hot ? hoverColor : palette.muted, bold: hot}, pad(2), {text: counter, color: palette.muted});
+  hits.push({region, command: {kind: 'search'}});
+  return {entries, dirty, header, rows, hits, footer, selected, scroll, listRows};
 }
-export function groupLabel(group: string): string {return group.charAt(0).toUpperCase() + group.slice(1);}

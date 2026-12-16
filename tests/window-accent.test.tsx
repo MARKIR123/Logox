@@ -85,15 +85,16 @@ async function renderInActorWindow(element: ReactElement, columns: number, rows:
   }
 }
 
-test('in an actor window the settings page rule, title and selected row all take that actor colour, none the theme accent', async () => {
+test('in an actor window the settings title and selected row take the actor colour and the divider stays neutral', async () => {
   assert.notEqual(palette.accent.toLowerCase(), ACTOR, 'the fixture colour must differ from the theme accent');
   const f = await settingsFixture();
   try {
     const raw = await renderInActorWindow(<SettingsPage items={f.items()} pages={f.pages} width={100} height={30} saving={false} error="" sub={undefined}
       onSave={() => {}} onPreview={() => {}} onDiscard={() => {}} onOpenPage={() => {}} onCloseSub={() => {}}/>, 100, 30);
     const top = raw.indexOf('─'.repeat(40));
-    assert.ok(top >= 0, 'the page draws its top rule');
-    assert.ok(raw.slice(Math.max(0, top - 60), top).includes(ACTOR_SGR), 'the top rule is the actor colour: ' + JSON.stringify(raw.slice(Math.max(0, top - 60), top)));
+    assert.ok(top > raw.indexOf('Settings'), 'the open header has a divider underneath');
+    assert.ok(raw.slice(Math.max(0, top - 60), top).includes(sgrOf(palette.line)));
+    assert.ok(raw.slice(0, raw.indexOf('Settings')).includes(ACTOR_SGR));
     const cursor = raw.indexOf('❯ ');
     assert.match(raw.slice(Math.max(0, cursor - 40), cursor + 20), new RegExp(ACTOR_SGR + 'm(\u001b\\[[0-9;]*m)*❯ '), 'the selected row takes the actor colour');
     assert.ok(!raw.includes(sgrOf(palette.accent)), 'nothing on the page is drawn in the theme accent');

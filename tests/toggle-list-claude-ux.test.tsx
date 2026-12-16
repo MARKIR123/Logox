@@ -21,14 +21,14 @@ test('ToggleList renders option value when present with high contrast', async ()
   let instance!: ReturnType<typeof renderTerminal>;
   await act(async () => {
     instance = renderTerminal(
-      <ToggleList items={items as any} selected={0} start={0} count={2} width={60}/>,
+      <ToggleList items={items} selected={0} start={0} count={2} width={60}/>,
       {stdout: output, stdin: input, stderr: output, patchConsole: false}
     );
   });
 
   const frame = output.lines.join('\n');
-  assert.ok(frame.includes('❯ Theme preset: Logox Dark'), 'Focused option item renders pointer and value');
-  assert.ok(frame.includes('[ ] UI animations'), 'Unfocused boolean item renders checkbox');
+  assert.match(frame, /❯ Theme preset +‹ Logox Dark ›/, 'Focused option item renders pointer and value');
+  assert.match(frame, /UI animations +\[ \]/, 'Unfocused boolean item renders checkbox');
 
   await act(async () => { instance.unmount(); });
   await instance.waitUntilExit();

@@ -98,7 +98,7 @@ test('Default mode and Your name save through the same stores as /permissions an
     assert.equal(JSON.parse(await readFile(join(f.root, '.logox', 'user-profile.json'), 'utf8')).name, 'Ada');
     const receipts = f.app.store.getSnapshot().messages.filter(message => message.systemPresentation === 'status' && message.text === 'Settings saved');
     assert.equal(receipts.length, 1);
-    await f.open(); await f.key(down(modeRow)); assert.match(f.text(), /❯ Default mode +‹ auto ›/, 'reopening reads the saved mode');
+    await f.open(); await f.key(down(modeRow)); assert.match(f.text(), /❯ Default mode +•‹ auto ›/, 'reopening reads the saved mode');
     assert.equal(f.calls, 0);
   } finally {await f.close();}
 });
@@ -141,8 +141,27 @@ test('the Theme row opens /theme over the settings: it previews live, Esc restor
     assert.equal(saved?.kind, 'settings');
     assert.deepEqual({...palette}, previewed);
     const name = JSON.parse(await readFile(f.uiPath, 'utf8')).theme as string;
-    assert.notEqual(name, 'logox-dark'); assert.match(f.text(), new RegExp('Theme +' + name + ' ›'), 'the Theme row shows the new theme');
+    assert.notEqual(name, 'logox-dark'); assert.match(f.text(), new RegExp('Theme +•' + name + ' ›'), 'the Theme row shows the new theme');
     await f.key('\x1b'); assert.equal(f.app.surfaces.getSnapshot(), null); assert.deepEqual({...palette}, previewed, 'discarding the settings keeps a saved theme');
+  } finally {await f.close();}
+});
+
+test('Theme Back restores the preview and leaves parent drafts intact', async () => {
+  const f = await fixture();
+  try {
+    const original = {...palette};
+    await f.open();
+    await f.key(down(2)); await f.key(' '); await f.key('\x1b[H'); await f.key('\x1b[C');
+    await f.key(down(1));
+    assert.notDeepEqual({...palette}, original);
+    const header = f.lines().findIndex(line => line.includes('◀ Back'));
+    assert.ok(header >= 0);
+    await f.click(f.lines()[header]!.indexOf('Back'), header);
+    assert.deepEqual({...palette}, original);
+    assert.match(f.text(), /Settings · 1 unsaved/);
+    assert.match(f.text(), /Animations +•\[ \]/);
+    await f.key('\x1b'); await f.key('y');
+    assert.equal(f.app.surfaces.getSnapshot(), null);
   } finally {await f.close();}
 });
 
@@ -161,7 +180,8 @@ test('every Pages row opens its sub-page and Esc returns to the settings', async
     for (const [index, [label, pattern]] of expectations.entries()) {
       await openPage(f, index);
       const surface = f.app.surfaces.getSnapshot(); assert.ok(surface?.kind === 'settings' && surface.sub, label + ' opened a sub-page');
-      assert.match(f.text(), pattern, label); assert.doesNotMatch(f.text(), /Appearance/);
+      assert.match(f.text(), /◀ Back.*×/);
+      assert.match(f.text(), pattern, label); assert.doesNotMatch(f.text(), /APPEARANCE/);
       await f.key('\x1b');
       const back = f.app.surfaces.getSnapshot(); assert.ok(back?.kind === 'settings' && !back.sub, label + ' returned');
       assert.match(f.text(), /Settings/); assert.match(f.text(), new RegExp('❯ ' + label.replace('&', "&") + ''));

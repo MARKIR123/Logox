@@ -9,7 +9,7 @@ import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding, panelRow
 import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
 import {tabRow} from '../components/tab-row.js';
 import {ruleRow} from '../components/rule-row.js';
-import {ToggleList, moveToggle, cycleToggleOption, toggleZone} from './toggle-list.js';
+import {ToggleList, planToggleList, moveToggle, cycleToggleOption, toggleZone} from './toggle-list.js';
 import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import type {StatusbarAppearance} from '../../config/statusbar-preferences.js';
 import {StatusbarEditor} from '../status/statusbar-editor.js';
@@ -77,8 +77,8 @@ function DisplayLine({row, hovered, hoverColor}: {row: DisplayRow; hovered?: Edi
   </Box>;
 }
 
-export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClose, onSave, onAction, confirm, saving = false, error = '', notice = ''}: {
-  title: string; tabs: readonly CommandTab[]; initialTab: string; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; onClose(): void;
+export function TabbedPage({title, tabs, initialTab, width, height, y = 0, nested, onClose, onSave, onAction, confirm, saving = false, error = '', notice = ''}: {
+  title: string; tabs: readonly CommandTab[]; initialTab: string; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; nested?: boolean; onClose(): void;
   /** A pending yes/no from the host; while set, y or Enter confirms and any other key (Esc included) cancels it. */
   confirm?: {readonly tabId: string; readonly action: string; readonly prompt: string} | undefined;
   onSave?(tabId: string, items: readonly CommandToggle[], appearance?: StatusbarAppearance): void | Promise<void>;
@@ -169,7 +169,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
   const changeValue = (at: number, direction: number) => {
     if (!tab || !items || saving) return;
     changeItems(current => current.map((item, i) => i !== at ? item
-      : item.options?.length ? cycleToggleOption(item, direction) : {...item, enabled: direction > 0}));
+      : item.options?.length ? cycleToggleOption(item, direction) : {...item, enabled: !item.enabled}));
   };
   const reorder = (at: number, direction: number) => {
     if (!tab || !items || saving || !reorderable) return;
@@ -179,8 +179,17 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
   };
   const adjustItem = reorderable ? reorder : changeValue;
 
+  const back = () => {
+    if (saving || pendingSave.current) return;
+    if (confirm) onAction?.(confirm.tabId, 'cancel_confirm');
+    else if (tab?.permissions && (permissionsUi.form || permissionsUi.confirmDelete)) {
+      setPermissionsUi(reducePermissions(tab.permissions, permissionsUi, '', {escape: true}).ui);
+    } else onClose();
+  };
+
   useInput((input, key) => {
     if (key.eventType === 'release') return;
+    if (key.escape) {back(); return;}
     if (confirm) {
       onAction?.(confirm.tabId, input === 'y' || input === 'Y' || key.return ? confirm.action : 'cancel_confirm');
       return;
@@ -189,10 +198,6 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
       const step = reducePermissions(tab.permissions, permissionsUi, input, key);
       setPermissionsUi(step.ui);
       if (step.action) onAction?.(tab.id, step.action);
-      return;
-    }
-    if (key.escape) {
-      if (!saving && !pendingSave.current) onClose();
       return;
     }
     if (key.ctrl) return;
@@ -347,6 +352,8 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
   const footerView = footerParts(footerText, error || notice || saving ? [] : footerActions, width, y, height);
   const hoveredFooter = hitFooter(footerView, pointer);
 
+  const toggleRows = items && !tab?.statusbar ? planToggleList({items, saved: tab?.toggles, selected, start,
+    count: visibleToggleCount, reorderable, width: columns, x: padding, y: contentTop, pointer, disabled: saving, hoverColor}) : [];
   useMouse(event => {
     if (saving || pendingSave.current || event.x < 0 || event.x >= width || event.y < y || event.y >= y + height) return;
     const wheel = event.action === 'wheel_up' ? -1 : event.action === 'wheel_down' ? 1 : 0;
@@ -372,12 +379,12 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
       return;
     }
     if (tab && items && event.y >= contentTop && event.y < contentTop + visibleToggleCount) {
-      const at = start + event.y - contentTop, x = event.x - padding;
-      const item = items[at];
-      if (!item || x < 0 || x >= columns) return;
+      const row = toggleRows[event.y - contentTop];
+      if (!row) return;
+      const at = row.index, item = items[at]!, zone = toggleZone(row.hits, event);
+      if (!zone) return;
       setFocusArea('content');
       setFocused(previous => ({...previous, [tab.id]: at}));
-      const zone = toggleZone(item, columns, x);
       if (zone !== 'row') adjustItem(at, zone === 'dec' ? -1 : 1);
       else if (item.options?.length) changeValue(at, 1);
       else toggle(at);
@@ -388,14 +395,11 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
       if (hit) activate(hit);
     }
   });
-  const overItem = items && pointer && pointer.y >= contentTop && pointer.y < contentTop + visibleToggleCount && items[start + pointer.y - contentTop]
-    && pointer.x >= padding && pointer.x < padding + columns
-    ? {index: start + pointer.y - contentTop, zone: toggleZone(items[start + pointer.y - contentTop]!, columns, pointer.x - padding)} : undefined;
   const lineHover = (row: DisplayRow, at: number): EditorClick | undefined =>
     pointer && pointer.y === contentTop + at && pointer.x >= padding && pointer.x < padding + columns ? hitAt(row, pointer.x - padding) : undefined;
 
   return (
-    <CommandPane title={title} width={width} height={height} footer={footerText} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor}>
+    <CommandPane title={title} top={y} {...(nested ? {onBack: back, onClose: back} : {})} width={width} height={height} footer={footerText} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor}>
       {hasTabBar && (
         <>
           <Box height={1} flexShrink={0} overflow="hidden">
@@ -411,7 +415,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
           onItems={changeItems} onAppearance={changeAppearance}
           onFocusTabs={() => {if (hasTabBar) setFocusArea('tabs');}}/> : items ? (
           <>
-            <ToggleList items={items} selected={selected} start={start} count={visibleToggleCount} width={columns} disabled={saving} hover={overItem} hoverColor={hoverColor}/>
+            <ToggleList plan={toggleRows} count={visibleToggleCount}/>
             <Text color={error ? palette.error : palette.muted} wrap="truncate">
               {clipLine(error || (reorderable ? itemHelp + ' · Order sets narrow-screen priority' : itemHelp), columns)}
             </Text>

@@ -9,7 +9,7 @@ import {palette} from '../appearance/theme.js';
 import {SELECT_BLANK, SELECT_LEAD, selectionLook} from '../appearance/selection.js';
 import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {clipLine} from '../terminal/text.js';
-import {moveToggle, ToggleList, toggleZone, type ToggleZone} from '../panels/toggle-list.js';
+import {moveToggle, planToggleList, ToggleList, toggleZone} from '../panels/toggle-list.js';
 import {statusbarParts} from './statusbar.js';
 import {footerHints, notificationSegments, widgetDetail} from './notification-line.js';
 
@@ -70,11 +70,16 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
       : row >= 0 && row < HEAD ? row : row >= moduleTop && row < moduleTop + count ? start + row - moduleTop + HEAD : -1;
     return at < 0 || at >= items.length + HEAD ? undefined : {at, col};
   };
-  const zoneOf = (at: number, col: number): ToggleZone => {
-    const hasControls = at < HEAD ? width >= 12 : width >= 18;
-    return hasControls && col >= width - 4 ? (col < width - 2 ? 'dec' : 'inc') : 'row';
-  };
   const pointer = usePointer(), hoverColor = useAccent();
+  const first = tiny ? selected - HEAD : start;
+  const rows = planToggleList({items, selected: active ? selected - HEAD : -1, start: Math.max(0, first),
+    count: tiny ? (first < 0 ? 0 : height) : count, width, x, y: tiny ? y : y + moduleTop,
+    pointer, disabled, hoverColor, reorderable: true});
+  const zoneOf = (at: number, col: number) => {
+    if (at < HEAD) return width >= 12 && col >= width - 4 ? (col < width - 2 ? 'dec' : 'inc') : 'row';
+    const row = rows[at - HEAD - first];
+    return row && toggleZone(row.hits, {x: x + col, y: row.hits.row.y});
+  };
   useMouse(event => {
     if (isLocked() || event.x < x || event.x >= x + width) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
@@ -84,8 +89,9 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
     if (event.action !== 'press' || event.button !== 0) return;
     const hit = locate(event);
     if (!hit) return;
-    select(hit.at);
     const zone = zoneOf(hit.at, hit.col);
+    if (!zone) return;
+    select(hit.at);
     if (zone !== 'row') adjust(hit.at, zone === 'dec' ? -1 : 1);
     else toggle(hit.at);
   });
@@ -111,8 +117,7 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
   const gaugeValue = String(appearance.gaugeCells ?? defaultGaugeCells) + ' cells';
   if (tiny) return <Box height={height} overflow="hidden" flexDirection="column">{selected < HEAD
     ? choice(selected === 0 ? 'Style' : selected === 1 ? 'Palette' : 'Gauge', selected === 0 ? appearance.style : selected === 1 ? appearance.colorScheme : gaugeValue, selected)
-    : <ToggleList items={items} selected={selected - HEAD} start={selected - HEAD} count={height} width={width} disabled={disabled}
-      hover={hoverRow && hoverRow.at >= HEAD ? {index: hoverRow.at - HEAD, zone: hoverRow.zone} : undefined} hoverColor={hoverColor}/>}</Box>;
+    : <ToggleList plan={rows} count={height}/>}</Box>;
   return <Box height={height} overflow="hidden" flexDirection="column">
     {choice('Style', appearance.style === 'pipes' ? 'Pipes' : 'Starship', 0)}
     {choice('Palette', appearance.colorScheme, 1)}
@@ -126,8 +131,7 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
         <Text key={index} {...(segment.color ? {color: segment.color} : {})} {...(segment.bold ? {bold: true} : {})} {...(segment.italic ? {italic: true} : {})}>{segment.text}</Text>)}</Text></Box>
       {expanded && <Text color={palette.muted} wrap="truncate">{clipLine('Modules · ' + items.filter(item => item.enabled).length + ' active · ' + items.filter(item => !item.enabled).length + ' available', width)}</Text>}
     </>}
-    {count > 0 && <ToggleList items={items} selected={active && selected >= HEAD ? selected - HEAD : -1} start={start} count={count} width={width} disabled={disabled}
-      hover={hoverRow && hoverRow.at >= HEAD ? {index: hoverRow.at - HEAD, zone: hoverRow.zone} : undefined} hoverColor={hoverColor}/>}
+    {count > 0 && <ToggleList plan={rows} count={count}/>}
     {height >= 5 && <Text color={error ? palette.error : palette.muted} wrap="truncate">{clipLine(error || (selected < HEAD
       ? '←→ Style / palette / gauge width · ↓ Modules' : '←→ Reorder · Space Toggle · Order sets display order'), width)}</Text>}
   </Box>;

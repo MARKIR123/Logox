@@ -2,10 +2,9 @@ import React, {useRef, useState, type ReactElement} from 'react';
 import {Box, Text, useInput} from 'ink';
 import type {CommandToggle, SettingsItem, SettingsPageLink, SettingsSubPage, ThemePageData} from '../../runtime/command-surface.js';
 import type {StatusbarAppearance} from '../../config/statusbar-preferences.js';
-import {palette} from '../appearance/theme.js';
-import {PanelFrame, footerParts, hitFooter, panelRows, type FooterAction} from '../components/panel-frame.js';
+import {PanelFrame, footerParts, hitFooter, type FooterAction} from '../components/panel-frame.js';
 import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
-import {changedDrafts, encodeSegs, settingsLayout, stepValue, type DraftValue, type SettingsCommand, type SettingsView} from './settings-layout.js';
+import {changedDrafts, encodeSegs, enterCommand, entryValue, settingsLayout, stepValue, type DraftValue, type SettingsCommand, type SettingsView} from './settings-layout.js';
 import {TabbedPage} from './tabbed-page.js';
 import {ThemePage} from './theme-page.js';
 
@@ -40,6 +39,8 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
   const pointer = usePointer(), hoverColor = useAccent();
   const pointerRef = useRef(pointer); pointerRef.current = pointer;
   const update = (patch: Partial<SettingsView>) => {view.current = {...view.current, ...patch}; rerender(count => count + 1);};
+  const muted = view.current.hoverMuted;
+  if (muted && pointer && (pointer.x !== muted.x || pointer.y !== muted.y)) view.current = {...view.current, hoverMuted: null};
   const plan = settingsLayout({items, pages, view: {...view.current, saving, error, notice}, width, height, y, pointer, hoverColor});
   // Selection and scroll are normalised by the plan; keep them so the next event starts from what is drawn.
   view.current = {...view.current, selected: plan.selected, scroll: plan.scroll};
@@ -64,23 +65,29 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
   };
   const run = (command: SettingsCommand): void => {
     if (saving || sub || theme) return;
+    if (view.current.confirming && command.kind !== 'confirm') return;
+    if (view.current.editing !== undefined && ('index' in command || command.kind === 'search')) {
+      if ('index' in command && command.index === view.current.selected) return;
+      commitEdit();
+    }
+    if ('index' in command && view.current.searching) update({searching: false});
     const count = latest.current.entries.length;
     const select = (index: number) => update({selected: Math.max(0, Math.min(count - 1, index)), editing: undefined});
     switch (command.kind) {
       case 'move': if (command.delta !== 0 && count) select((view.current.selected + command.delta + count) % count); return;
-      case 'select': if (view.current.editing !== undefined && command.index !== view.current.selected) commitEdit(); select(command.index); return;
+      case 'select': select(command.index); return;
       case 'change': case 'toggle': {
         const index = command.index < 0 ? view.current.selected : command.index, entry = entryAt(index);
         if (index !== view.current.selected) select(index);
         if (!entry?.item || entry.item.kind === 'text') return;
-        const current = Object.hasOwn(view.current.drafts, entry.key) ? view.current.drafts[entry.key]! : entry.item.value;
-        setDraft(entry.key, stepValue(entry.item, current, command.kind === 'toggle' ? (current === true ? -1 : 1) : command.delta));
+        const current = entryValue(entry, view.current.drafts)!;
+        setDraft(entry.key, stepValue(entry.item, current, command.kind === 'toggle' ? 1 : command.delta));
         return;
       }
       case 'edit': {
         const index = command.index < 0 ? view.current.selected : command.index, entry = entryAt(index);
         if (!entry?.item || entry.item.kind !== 'text') return;
-        const current = Object.hasOwn(view.current.drafts, entry.key) ? view.current.drafts[entry.key]! : entry.item.value;
+        const current = entryValue(entry, view.current.drafts)!;
         update({selected: index, editing: String(current)});
         return;
       }
@@ -93,9 +100,14 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
       case 'searchDone': update({searching: false}); return;
       case 'searchClear': update({searching: false, query: '', selected: 0, scroll: 0}); return;
       case 'save': save(); return;
+      case 'commit': commitEdit(); return;
+      case 'cancelEdit': update({editing: undefined}); return;
       case 'discard':
-        if (view.current.query) update({query: '', searching: false, selected: 0, scroll: 0});
-        else if (latest.current.dirty > 0) update({confirming: true});
+        if (view.current.query || view.current.searching) {run({kind: 'searchClear'}); return;}
+        run({kind: 'close'}); return;
+      case 'close':
+        if (view.current.editing !== undefined) commitEdit();
+        if (Object.keys(changedDrafts(items, view.current.drafts)).length) update({confirming: true});
         else onDiscard();
         return;
       case 'confirm': if (command.yes) onDiscard(); else update({confirming: false}); return;
@@ -112,9 +124,13 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
       else if (input === 'n' || input === 'N' || key.escape) run({kind: 'confirm', yes: false});
       return;
     }
+    if (latest.current.floor !== undefined) {
+      if (key.escape) run({kind: 'close'});
+      return;
+    }
     if (state.editing !== undefined) {
-      if (key.return) commitEdit();
-      else if (key.escape) update({editing: undefined});
+      if (key.return) run({kind: 'commit'});
+      else if (key.escape) run({kind: 'cancelEdit'});
       else if (key.backspace || key.delete) update({editing: [...state.editing].slice(0, -1).join('')});
       else if (key.ctrl && input === 'u') update({editing: ''});
       else if (key.ctrl && input === 's') save();
@@ -137,50 +153,46 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
     if (key.downArrow || key.tab) {run({kind: 'move', delta: 1}); return;}
     if (key.pageUp || key.pageDown) {update({selected: Math.max(0, Math.min(count - 1, state.selected + (key.pageUp ? -1 : 1) * latest.current.listRows))}); return;}
     if (key.home || key.end) {update({selected: key.home ? 0 : Math.max(0, count - 1)}); return;}
+    if (key.rightArrow && entryAt(-1)?.kind === 'page') {run({kind: 'open', index: -1}); return;}
     if (key.leftArrow || key.rightArrow) {run({kind: 'change', index: -1, delta: key.leftArrow ? -1 : 1}); return;}
     if (input === '/') {run({kind: 'search'}); return;}
     const entry = entryAt(-1);
-    if (input === ' ') {
-      if (entry?.kind === 'page') run({kind: 'open', index: -1});
-      else if (entry?.item?.kind === 'text') run({kind: 'edit', index: -1});
-      else if (entry?.item?.kind === 'boolean') run({kind: 'toggle', index: -1});
-      else run({kind: 'change', index: -1, delta: 1});
-      return;
-    }
-    if (key.return) {
-      if (entry?.kind === 'page') run({kind: 'open', index: -1});
-      else if (entry?.item?.kind === 'text') run({kind: 'edit', index: -1});
-      else save();
-    }
+    if (input === ' ') {run(enterCommand(entry, 0)); return;}
+    if (key.return) run(enterCommand(entry, Object.keys(changedDrafts(items, state.drafts)).length));
   });
 
-  const actions: readonly FooterAction[] = error || notice || saving ? [] : plan.footer.actions.map(part => ({label: part.label, run: () => run(part.command)}));
-  const footerView = footerParts(plan.footer.text, actions, width, y, height);
+  const actions: readonly FooterAction[] = plan.footer.actions.map(part => ({label: part.label, run: () => run(part.command)}));
+  const frame = {width, height, top: y, tabDivider: true, contextFooter: plan.footer.context};
+  const footerView = footerParts(plan.footer.text, actions, width, y, height, false, frame);
   const hoveredFooter = hitFooter(footerView, pointer);
   useMouse(event => {
     if (sub || theme || saving || event.x < 0 || event.x >= width || event.y < y || event.y >= y + height) return;
     const wheel = event.action === 'wheel_up' ? -1 : event.action === 'wheel_down' ? 1 : 0;
-    if (wheel) {if (!view.current.confirming && view.current.editing === undefined) {view.current = {...view.current, hoverMuted: {x: event.x, y: event.y}}; run({kind: 'move', delta: wheel});} return;}
+    if (wheel) {
+      if (!plan.floor && !view.current.confirming && view.current.editing === undefined) {
+        view.current = {...view.current, hoverMuted: pointerRef.current};
+        run({kind: 'move', delta: wheel});
+      }
+      return;
+    }
     if (event.action !== 'press' || event.button !== 0) return;
     const clickedFooter = hitFooter(footerView, event);
     if (clickedFooter?.run) {clickedFooter.run(); return;}
     const hit = latest.current.hits.find(candidate => inRegion(event, candidate.region));
-    if (view.current.confirming && hit?.command.kind !== 'confirm') return;
     if (hit) run(hit.command);
   });
 
-  if (theme) return <ThemePage themes={theme.themes} current={theme.current} backgrounds={theme.backgrounds} width={width} height={height} y={y} saving={theme.saving ?? false} error={theme.error ?? ''} notice={notice}
+  if (theme) return <ThemePage nested themes={theme.themes} current={theme.current} backgrounds={theme.backgrounds} width={width} height={height} y={y} saving={theme.saving ?? false} error={theme.error ?? ''} notice={notice}
     onPreview={name => onPreviewTheme?.(name)} onToggleBackground={name => onToggleThemeBackground?.(name)} onChoose={name => onChooseTheme?.(name)} onCancel={() => onCloseTheme?.()}/>;
-  if (sub) return <TabbedPage key={sub.id} title={sub.title} tabs={sub.tabs} initialTab={sub.initialTab} width={width} height={height} y={y}
+  if (sub) return <TabbedPage nested key={sub.id} title={sub.title} tabs={sub.tabs} initialTab={sub.initialTab} width={width} height={height} y={y}
     onClose={onCloseSub} saving={sub.saving ?? false} error={sub.error ?? ''} notice={notice}
     {...(sub.confirm ? {confirm: sub.confirm} : {})} {...(onSubSave ? {onSave: onSubSave} : {})} {...(onSubAction ? {onAction: onSubAction} : {})}/>;
 
-  const frame = panelRows(height);
-  const bodyText = plan.rows.slice(0, frame.bodyHeight).map(encodeSegs).join('\n');
-  return <PanelFrame title="Settings" width={width} height={height} footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor} bleed
+  if (plan.floor !== undefined) return <Box width={width} height={height}><Text color={hoverColor} wrap="truncate">{plan.floor}</Text></Box>;
+  const bodyText = plan.rows.map(encodeSegs).join('\n');
+  return <PanelFrame title="Settings" {...frame} onClose={() => run({kind: 'close'})}
+    footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor} bleed
     header={<Text wrap="truncate">{encodeSegs(plan.header)}</Text>}>
-    <Box flexDirection="column" height={frame.bodyHeight} flexShrink={0} overflow="hidden">
-      <Text wrap="truncate">{bodyText}</Text>
-    </Box>
+    <Text wrap="truncate">{bodyText}</Text>
   </PanelFrame>;
 }

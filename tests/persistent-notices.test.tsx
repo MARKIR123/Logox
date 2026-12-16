@@ -339,7 +339,7 @@ test('/settings shows the description of the hovered row, and the selected row\'
     const items = f.items(), pages = f.pages;
     const plan = (pointer: {x: number; y: number} | null, extra = {}) => settingsLayout({items, pages, view: {drafts: {}, query: '', searching: false, selected: 0, scroll: 0, confirming: false, saving: false, error: '', notice: '', ...extra},
       width: 100, height: 30, y: 0, pointer, hoverColor: '#fff'});
-    const text = (layout: ReturnType<typeof plan>) => layout.rows.slice(-2).map(row => row.map(seg => seg.text).join('').trim()).join(' ').trim();
+    const text = (layout: ReturnType<typeof plan>) => layout.footer.context;
     const base = plan(null);
     const selectedDescription = text(base);
     assert.ok(selectedDescription.length > 0);
@@ -370,7 +370,7 @@ test('/settings mounted: moving the pointer onto a row changes the description, 
     const move = async (x: number, y: number) => {await act(async () => {for (const listener of listeners) listener({button: 0, x, y, action: 'move'}); await delay(5);}); await flush();};
     await flush();
     const lines = () => output.lines.map(line => line.trimEnd());
-    const descriptionRows = () => lines().slice(lines().length - 6, lines().length - 3).join('\n');
+    const descriptionRows = () => lines().at(-2)!;
     const items = f.items();
     const labelRow = (label: string) => {const at = lines().findIndex(line => line.includes(label)); assert.ok(at >= 0, label); return at;};
     const other = items.find(item => item.label !== items[0]!.label && lines().some(line => line.includes(item.label)))!;

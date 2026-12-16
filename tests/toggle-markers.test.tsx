@@ -40,10 +40,10 @@ test('choice style separates keyboard focus from checked state and keeps descrip
   assert.equal(toggleColor(true, true, true), palette.muted);
 });
 
-test('settings and inline production questions use the same checked and empty boxes', () => {
+test('settings use a checkmark and inline questions retain the square marker', () => {
   const settings = plain(renderToString(<ToggleList items={[{id: 'on', label: 'On', enabled: true}, {id: 'off', label: 'Off', enabled: false}]}
     selected={1} start={0} count={2} width={60}/>, {columns: 60}));
-  assert.match(settings, /\[■\] On/); assert.match(settings, /❯ \[ \] Off/);
+  assert.match(settings, /On +\[✓\]/); assert.match(settings, /❯ Off +\[ \]/);
   const question = plain(renderToString(<QuestionCard request={request} draft={draft} focused/>, {columns: 80}));
   assert.match(question, /\[■\] Alpha/); assert.match(question, /❯ \[ \] Beta/);
   assert.doesNotMatch(question, /\[x\]|[◉○●]/);
@@ -113,8 +113,8 @@ test('real multi-select renderers distinguish white checks, system focus and gra
     assert.equal(colorAt(preview, 'Gamma'), palette.muted.toLowerCase());
     const settings = renderToString(<ToggleList items={options.map((option, at) => ({id: option.id, label: option.label, enabled: at === 0}))}
       selected={1} start={0} count={3} width={60}/>, {columns: 60});
-    assert.equal(colorAt(settings, 'Alpha'), '#ffffff'); assert.equal(colorAt(settings, 'Beta'), palette.accent.toLowerCase());
-    assert.equal(colorAt(settings, 'Gamma'), palette.muted.toLowerCase());
+    assert.equal(colorAt(settings, '[✓]'), palette.checkedFg.toLowerCase()); assert.equal(colorAt(settings, 'Beta'), palette.accent.toLowerCase());
+    assert.equal(colorAt(settings, 'Gamma'), palette.fg.toLowerCase());
   } finally {chalk.level = level;}
 });
 
