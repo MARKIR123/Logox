@@ -71,8 +71,8 @@ export function planOptionRow(input: OptionRow) {
     append(' '.repeat(end - column - displayWidth(value) - arrows - 1));
     append(customized ? '•' : ' ', disabled ? palette.muted : accent);
     if (paired) {
-      const left = append(active ? '‹' : ' ', valueColor, active);
-      if (active) hits.left = left;
+      const left = append(focused ? '‹' : ' ', valueColor, focused);
+      if (focused) hits.left = left;
       append(' ');
     }
     switch (control.kind) {
@@ -92,8 +92,8 @@ export function planOptionRow(input: OptionRow) {
     }
     if (paired) {
       append(' ');
-      const right = append(active ? '›' : ' ', valueColor, active);
-      if (active) hits.right = right;
+      const right = append(focused ? '›' : ' ', valueColor, focused);
+      if (focused) hits.right = right;
     }
   }
   return {segments, hits, hovered};

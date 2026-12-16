@@ -31,7 +31,7 @@ function nearestUsable(themes: readonly ThemeRow[], index: number): number {
  * (`onPreview`; nothing is written), Enter or a click chooses it (`onChoose`), and Esc leaves (`onCancel`). Putting the original theme back
  * is the host's job on every way out of the page, so it never depends on a key handler here.
  */
-export function ThemePage({themes, current, backgrounds = {}, width, height, y = 0, saving = false, error = '', notice = '', onPreview, onToggleBackground, onChoose, onCancel, nested}: {
+export function ThemePage({themes, current, backgrounds = {}, width, height, y = 0, saving = false, error = '', notice = '', onPreview, onToggleBackground, onChoose, onCancel, onCloseSettings}: {
   themes: readonly ThemeRow[]; /** The saved theme (marked in the list). */ current: string;
   backgrounds?: Readonly<Record<string, boolean>> | undefined;
   width: number; height: number; /** Screen row of the page's top rule. */ y?: number;
@@ -40,7 +40,7 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
   onToggleBackground?(name: string): void;
   onChoose(name: string): void;
   onCancel(): void;
-  nested?: boolean;
+  onCloseSettings?(): void;
 }): ReactElement {
   const view = useRef<ThemeView>({selected: normalizeSelection(themes, -1, current), scroll: 0, sampleScroll: 0});
   const [, rerender] = useState(0);
@@ -86,7 +86,7 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
 
   useInput((input, key) => {
     if (key.eventType === 'release' || saving) return;
-    if (key.escape || (nested && key.leftArrow)) {run({kind: 'cancel'}); return;}
+    if (key.escape || (onCloseSettings && key.leftArrow)) {run({kind: 'cancel'}); return;}
     if (key.ctrl || key.meta) return;
     if (key.upArrow || (key.tab && key.shift)) {run({kind: 'move', delta: -1}); return;}
     if (key.downArrow || key.tab) {run({kind: 'move', delta: 1}); return;}
@@ -118,7 +118,8 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
 
   const frame = panelRows(height);
   const back = () => run({kind: 'cancel'});
-  return <PanelFrame title="Theme" top={y} {...(nested ? {onBack: back, onClose: back} : {})} width={width} height={height} footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={windowColor} bleed
+  return <PanelFrame title="Theme" top={y} {...(onCloseSettings ? {onBack: back, backLabel: 'Settings'} : {})} onClose={onCloseSettings ?? back}
+    width={width} height={height} footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={windowColor} bleed
     header={<Text wrap="truncate">{plan.header.map((seg, index) => <Text key={index} color={seg.color} bold={seg.bold === true}>{seg.text}</Text>)}</Text>}>
     <Box flexDirection="column" height={frame.bodyHeight} flexShrink={0} overflow="hidden">
       {plan.rows.map((row, index) => <Line key={index} row={row}/>)}

@@ -19,7 +19,7 @@ import {meterBarSegments} from '../components/meter-bar.js';
 import {PanelFrame, footerParts, hitFooter, planPanelFrame, type FooterAction} from '../components/panel-frame.js';
 import {SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
 import {planSplitPane, resolvePaneTier, type PaneTier} from '../components/split-pane.js';
-import {tabRow, type TabRowSegment} from '../components/tab-row.js';
+import {compactTabStep, tabRow, type TabRowSegment} from '../components/tab-row.js';
 import {inRegion, useAccent, useMouse, usePointer, type Region} from '../terminal/mouse.js';
 import {clipEllipsis, displayWidth, wrapCells} from '../terminal/text.js';
 import {FOLD_MARK_COLS, foldMarkText} from '../timeline/fold-mark.js';
@@ -623,7 +623,7 @@ export function WorkbenchPage({view, telemetry, evals, width, height, onClose}: 
     const clicked = strip.regions.find(t => inRegion(event, t.region));
     if (clicked) {
       if (clicked.id) chooseTab(clicked.id);
-      else stepTab(event.x === clicked.region.x1 - 3 ? -1 : 1);
+      else stepTab(compactTabStep(clicked, event.x));
       return;
     }
     if (hit?.hit) {

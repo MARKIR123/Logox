@@ -7,7 +7,12 @@ import {clipEllipsis, displayWidth} from '../terminal/text.js';
 
 export interface TabRowItem {readonly id: string; readonly label: string}
 export interface TabRowSegment {text: string; color: string; bold?: boolean}
-export interface TabRowRegion {readonly id: string; readonly region: Region}
+export interface TabRowRegion {readonly id: string; readonly region: Region; readonly previousX?: number}
+
+/** The whole compact label advances except for a visible previous arrow. */
+export function compactTabStep(tab: TabRowRegion, x: number): -1 | 1 {
+  return x === tab.previousX ? -1 : 1;
+}
 export interface TabRowInput {
   readonly tabs: readonly TabRowItem[];
   /** Id of the selected tab. */
@@ -39,10 +44,12 @@ export function tabRow(input: TabRowInput): TabRowResult {
   if (total > width) {
     const at = Math.max(0, tabs.findIndex(tab => tab.id === input.active));
     const counter = ' · ' + (at + 1) + '/' + tabs.length;
-    const suffix = width > counter.length + 4 ? counter + ' ‹ ›' : width > counter.length ? counter : '';
+    const arrows = width > counter.length + 4;
+    const suffix = arrows ? counter + ' ‹ ›' : width > counter.length ? counter : '';
     const label = clipEllipsis(tabs[at]?.label ?? '', width - suffix.length);
     segments.push({text: label, color: activeColor, bold: true}, {text: suffix, color: palette.muted});
-    regions.push({id: '', region: {y, x0, x1: x0 + displayWidth(label + suffix)}});
+    const x1 = x0 + displayWidth(label + suffix);
+    regions.push({id: '', region: {y, x0, x1}, ...(arrows ? {previousX: x1 - 3} : {})});
     return {segments, regions, narrow: true};
   }
   let x = x0;

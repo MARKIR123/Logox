@@ -63,6 +63,15 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
     const changes = changedDrafts(items, view.current.drafts);
     if (Object.keys(changes).length === 0) onDiscard(); else onSave(changes);
   };
+  const closeSettings = () => {
+    if (saving || theme?.saving || sub?.saving || view.current.confirming) return;
+    // Unwind the child first so its preview is restored before checking the parent draft.
+    if (theme) onCloseTheme?.();
+    else if (sub) onCloseSub();
+    if (view.current.editing !== undefined) commitEdit();
+    if (Object.keys(changedDrafts(items, view.current.drafts)).length) update({confirming: true});
+    else onDiscard();
+  };
   const run = (command: SettingsCommand): void => {
     if (saving || sub || theme) return;
     if (view.current.confirming && command.kind !== 'confirm') return;
@@ -105,11 +114,7 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
       case 'discard':
         if (view.current.query || view.current.searching) {run({kind: 'searchClear'}); return;}
         run({kind: 'close'}); return;
-      case 'close':
-        if (view.current.editing !== undefined) commitEdit();
-        if (Object.keys(changedDrafts(items, view.current.drafts)).length) update({confirming: true});
-        else onDiscard();
-        return;
+      case 'close': closeSettings(); return;
       case 'confirm': if (command.yes) onDiscard(); else update({confirming: false}); return;
     }
   };
@@ -182,15 +187,15 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
     if (hit) run(hit.command);
   });
 
-  if (theme) return <ThemePage nested themes={theme.themes} current={theme.current} backgrounds={theme.backgrounds} width={width} height={height} y={y} saving={theme.saving ?? false} error={theme.error ?? ''} notice={notice}
+  if (theme) return <ThemePage onCloseSettings={closeSettings} themes={theme.themes} current={theme.current} backgrounds={theme.backgrounds} width={width} height={height} y={y} saving={theme.saving ?? false} error={theme.error ?? ''} notice={notice}
     onPreview={name => onPreviewTheme?.(name)} onToggleBackground={name => onToggleThemeBackground?.(name)} onChoose={name => onChooseTheme?.(name)} onCancel={() => onCloseTheme?.()}/>;
-  if (sub) return <TabbedPage nested key={sub.id} title={sub.title} tabs={sub.tabs} initialTab={sub.initialTab} width={width} height={height} y={y}
+  if (sub) return <TabbedPage onCloseSettings={closeSettings} key={sub.id} title={sub.title} tabs={sub.tabs} initialTab={sub.initialTab} width={width} height={height} y={y}
     onClose={onCloseSub} saving={sub.saving ?? false} error={sub.error ?? ''} notice={notice}
     {...(sub.confirm ? {confirm: sub.confirm} : {})} {...(onSubSave ? {onSave: onSubSave} : {})} {...(onSubAction ? {onAction: onSubAction} : {})}/>;
 
   if (plan.floor !== undefined) return <Box width={width} height={height}><Text color={hoverColor} wrap="truncate">{plan.floor}</Text></Box>;
   const bodyText = plan.rows.map(encodeSegs).join('\n');
-  return <PanelFrame title="Settings" {...frame} onClose={() => run({kind: 'close'})}
+  return <PanelFrame title="Settings" {...frame} onClose={closeSettings}
     footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor} bleed
     header={<Text wrap="truncate">{encodeSegs(plan.header)}</Text>}>
     <Text wrap="truncate">{bodyText}</Text>

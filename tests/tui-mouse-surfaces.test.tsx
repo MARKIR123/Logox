@@ -246,13 +246,14 @@ test('providers page: footer actions are buttons and the logout confirmation ans
   const actions: string[] = [];
   const tab: CommandTab = {id: 'providers', title: 'Providers', lines: ['openai: connected']};
   const make = (confirm?: {tabId: string; action: string; prompt: string}) => <TabbedPage title="Providers" tabs={[tab]} initialTab="providers" width={90} height={12}
-    onClose={() => {}} onAction={(_id, action) => {actions.push(action);}} {...(confirm ? {confirm} : {})}/>;
+    onClose={() => {actions.push('close');}} onAction={(_id, action) => {actions.push(action);}} {...(confirm ? {confirm} : {})}/>;
   const ui = await mount(make(), 90, 12);
   try {
     const y = panelRows(12).footerY, line = ui.lines()[y]!;
-    for (const [label, action] of [['[t] Test', 'test'], ['[r] Refresh', 'refresh'], ['[x] Logout', 'logout']] as const) await ui.click(line.indexOf(label) + 1, y), assert.equal(actions.at(-1), action);
-    await ui.click(line.indexOf('[←') + 1, y); assert.equal(actions.at(-1), 'prev_provider');
-    await ui.click(line.indexOf('→]') + 1, y); assert.equal(actions.at(-1), 'next_provider');
+    assert.equal(line.trim(), 't Test · r Refresh · x Logout · ←/→ Provider · ↑↓ Scroll · Esc Back');
+    for (const label of ['t Test', 'r Refresh', 'x Logout', '←', '→', 'Esc Back']) await ui.click(line.indexOf(label), y);
+    await ui.click(ui.lines()[1]!.indexOf('×'), 1);
+    assert.deepEqual(actions, ['test', 'refresh', 'logout', 'prev_provider', 'next_provider', 'close', 'close']);
   } finally {await ui.close();}
   const confirming = await mount(make({tabId: 'providers', action: 'confirm_logout', prompt: 'Log out?'}), 90, 12);
   try {

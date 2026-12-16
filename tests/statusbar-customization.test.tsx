@@ -188,7 +188,7 @@ test('mouse controls match keyboard and narrow layouts retain an editable module
     await f.key('\x1b[B'); await f.key('\x1b[B');
     const role = () => f.output.lines.find(line => line.includes('❯ Role'))!;
     await f.clickLabel('❯ Role', role().indexOf('›'));
-    assert.match(f.text(), /Model +‹ \[✓\] ›.*\n +❯ Role +‹ \[✓\] ›/, 'hover stays on Model and selection follows Role');
+    assert.match(f.text(), /Model +\[✓\] *\n +❯ Role +‹ \[✓\] ›/, 'only the focused Role shows reorder arrows while Model is hovered');
     await f.clickLabel('❯ Role', role().indexOf('‹'));
     await f.clickLabel('❯ Role', role().indexOf('✓'));
     assert.match(f.text(), /❯ Role +‹ \[ \] ›.*\n +Model/);

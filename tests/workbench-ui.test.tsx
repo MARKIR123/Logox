@@ -7,6 +7,7 @@ import {WorkbenchEvals, type WorkbenchEvalActions} from '../src/commands/workben
 import {displayWidth} from '../src/tui/terminal/text.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {WorkbenchPage} from '../src/tui/panels/workbench-page.js';
+import {compactTabStep, tabRow} from '../src/tui/components/tab-row.js';
 import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -57,6 +58,18 @@ async function open(t: test.TestContext, actorId: string | null = null, rows = 1
   };
   return {text, mouse, point, key, reads, resolve, closed: () => closed};
 }
+
+test('compact tabs step back only on a visible previous arrow', () => {
+  const tabs = ['Roster', 'Assets', 'Usage'].map(label => ({id: label, label}));
+  for (const width of [6, 10, 11]) {
+    const strip = tabRow({tabs, active: 'Roster', windowColor: undefined, width, x0: 2});
+    const tab = strip.regions[0]!, text = strip.segments.map(segment => segment.text).join('');
+    assert.equal(text.includes('‹ ›'), width === 11);
+    for (let x = tab.region.x0; x < tab.region.x1; x++) {
+      assert.equal(compactTabStep(tab, x), text[x - tab.region.x0] === '‹' ? -1 : 1, text + ' at column ' + x);
+    }
+  }
+});
 
 test('Tab keeps the actor tab selected during the initial scan and Right opens the loaded asset', async t => {
   const ui = await open(t, 'techne', 20, 80, workbenchFixture(), undefined, true);

@@ -154,13 +154,18 @@ test('Theme Back restores the preview and leaves parent drafts intact', async ()
     await f.key(down(2)); await f.key(' '); await f.key('\x1b[H'); await f.key('\x1b[C');
     await f.key(down(1));
     assert.notDeepEqual({...palette}, original);
-    const header = f.lines().findIndex(line => line.includes('◀ Back'));
+    const header = f.lines().findIndex(line => line.includes('◀ Settings'));
     assert.ok(header >= 0);
-    await f.click(f.lines()[header]!.indexOf('Back'), header);
+    await f.click(f.lines()[header]!.indexOf('Settings'), header);
     assert.deepEqual({...palette}, original);
     assert.match(f.text(), /Settings · 1 unsaved/);
     assert.match(f.text(), /Animations +•\[ \]/);
-    await f.key('\x1b'); await f.key('y');
+    await f.key('\r'); await f.key(down(1));
+    assert.notDeepEqual({...palette}, original);
+    await f.click(f.lines()[header]!.indexOf('×'), header);
+    assert.deepEqual({...palette}, original);
+    assert.match(f.text(), /Discard 1 unsaved change/);
+    await f.key('y');
     assert.equal(f.app.surfaces.getSnapshot(), null);
   } finally {await f.close();}
 });
@@ -180,7 +185,7 @@ test('every Pages row opens its sub-page and Esc returns to the settings', async
     for (const [index, [label, pattern]] of expectations.entries()) {
       await openPage(f, index);
       const surface = f.app.surfaces.getSnapshot(); assert.ok(surface?.kind === 'settings' && surface.sub, label + ' opened a sub-page');
-      assert.match(f.text(), /◀ Back.*×/);
+      assert.match(f.text(), /◀ Settings.*×/);
       assert.match(f.text(), pattern, label); assert.doesNotMatch(f.text(), /APPEARANCE/);
       await f.key('\x1b');
       const back = f.app.surfaces.getSnapshot(); assert.ok(back?.kind === 'settings' && !back.sub, label + ' returned');
@@ -188,7 +193,12 @@ test('every Pages row opens its sub-page and Esc returns to the settings', async
     }
     await openPage(f, 3);
     assert.match(f.text(), /Ctrl\+T/); assert.match(f.text(), /rebinding/i);
-    await f.key('\x1b');
+    const header = f.lines().findIndex(line => line.includes('◀ Settings'));
+    await f.click(f.lines()[header]!.indexOf('◀ Settings'), header);
+    assert.match(f.text(), /❯ Shortcuts/);
+    await openPage(f, 3);
+    await f.click(f.lines()[header]!.indexOf('×'), header);
+    assert.equal(f.app.surfaces.getSnapshot(), null, '× closes the clean settings page too');
   } finally {await f.close();}
 });
 

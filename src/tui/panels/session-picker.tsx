@@ -4,7 +4,7 @@ import {palette} from '../appearance/theme.js';
 import {paintTooltipRow, planHoverTooltip, useHoverTooltip, type OverlaySegment} from '../components/hover-tooltip.js';
 import {footerParts, hitFooter, panePadding, PanelFrame, planPanelFrame, type FooterAction} from '../components/panel-frame.js';
 import {planSplitPane, resolvePaneTier} from '../components/split-pane.js';
-import {tabRow} from '../components/tab-row.js';
+import {compactTabStep, tabRow} from '../components/tab-row.js';
 import {emptyDraft, erase, graphemes, insert, type Draft} from '../input/editor.js';
 import {inRegion, useAccent, useMouse, type Pointer} from '../terminal/mouse.js';
 import {displayWidth} from '../terminal/text.js';
@@ -225,7 +225,7 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
     if (action?.run) return action.run();
     if (rename) return;
     const tab = !split && tabs.regions.find(cell => inRegion(event, cell.region));
-    if (tab) return tab.id ? changeScope(tab.id as Scope) : cycle(event.x === tab.region.x1 - 3 ? -1 : 1);
+    if (tab) return tab.id ? changeScope(tab.id as Scope) : cycle(compactTabStep(tab, event.x));
     const hit = layout.hits.find(cell => inRegion(event, cell.region));
     if (!hit) return;
     if (hit.kind === 'scope') return changeScope(hit.scope);

@@ -77,8 +77,8 @@ function DisplayLine({row, hovered, hoverColor}: {row: DisplayRow; hovered?: Edi
   </Box>;
 }
 
-export function TabbedPage({title, tabs, initialTab, width, height, y = 0, nested, onClose, onSave, onAction, confirm, saving = false, error = '', notice = ''}: {
-  title: string; tabs: readonly CommandTab[]; initialTab: string; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; nested?: boolean; onClose(): void;
+export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onCloseSettings, onClose, onSave, onAction, confirm, saving = false, error = '', notice = ''}: {
+  title: string; tabs: readonly CommandTab[]; initialTab: string; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; onCloseSettings?(): void; onClose(): void;
   /** A pending yes/no from the host; while set, y or Enter confirms and any other key (Esc included) cancels it. */
   confirm?: {readonly tabId: string; readonly action: string; readonly prompt: string} | undefined;
   onSave?(tabId: string, items: readonly CommandToggle[], appearance?: StatusbarAppearance): void | Promise<void>;
@@ -179,6 +179,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, neste
   };
   const adjustItem = reorderable ? reorder : changeValue;
 
+  const leave = (action: () => void) => {if (!saving && !pendingSave.current) action();};
   const back = () => {
     if (saving || pendingSave.current) return;
     if (confirm) onAction?.(confirm.tabId, 'cancel_confirm');
@@ -308,7 +309,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, neste
     : permissionsView_ ? permissionsView_.footer
     : modeTab ? (draftMode ? 'Enter Apply and save · Space / ←→ Change · Esc Discard' : 'Space / m / ←→ Change mode · ↑↓ Scroll · Esc Back')
     : tab?.actions?.length ? tab.actions.map(item => item.key + ' ' + item.label).join(' · ') + ' · ↑↓ Scroll · Esc Back'
-    : tab?.id === 'providers' ? '[t] Test   [r] Refresh   [x] Logout   [←→] Provider   [↑↓] Scroll   [Esc] Back'
+    : tab?.id === 'providers' ? 't Test · r Refresh · x Logout · ←/→ Provider · ↑↓ Scroll · Esc Back'
     : items ? `${hasTabBar ? focusArea === 'tabs' ? '←→ / Tab Switch · ↓ Edit · ' : 'Tab Switch · ' : ''}↑↓ Select · Enter ${hasTabBar ? 'Apply tab' : 'Save'} · Esc ${hasTabBar ? 'Close / discard unsaved' : 'Discard'}`
     : `${hasTabBar ? '←→ / Tab Switch · ' : ''}↑↓ / PgUp PgDn Scroll · Esc Back`;
 
@@ -343,9 +344,9 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, neste
       : [{label: 'a Add', run: () => activate({kind: 'add'})}, ...(ruleIndex >= 0 ? [{label: 'd / Del Delete', run: () => activate({kind: 'delete', index: ruleIndex})}] : []), {label: 'Esc Back', run: onClose}])
     : modeTab ? (draftMode ? [{label: 'Enter Apply and save', run: saveMode}, {label: 'Esc Discard', run: onClose}] : [{label: 'Esc Back', run: onClose}])
     : tab?.actions?.length ? [...tab.actions.map(item => ({label: item.key + ' ' + item.label, run: () => onAction?.(tab.id, item.id)})), {label: 'Esc Back', run: onClose}]
-    : tab?.id === 'providers' ? [{label: '[t] Test', run: () => onAction?.('providers', 'test')}, {label: '[r] Refresh', run: () => onAction?.('providers', 'refresh')},
-      {label: '[x] Logout', run: () => onAction?.('providers', 'logout')}, {label: '[←', run: () => onAction?.('providers', 'prev_provider')},
-      {label: '→]', run: () => onAction?.('providers', 'next_provider')}, {label: '[Esc] Back', run: onClose}]
+    : tab?.id === 'providers' ? [{label: 't Test', run: () => onAction?.('providers', 'test')}, {label: 'r Refresh', run: () => onAction?.('providers', 'refresh')},
+      {label: 'x Logout', run: () => onAction?.('providers', 'logout')}, {label: '←', run: () => onAction?.('providers', 'prev_provider')},
+      {label: '→', run: () => onAction?.('providers', 'next_provider')}, {label: 'Esc Back', run: onClose}]
     : items ? [{label: 'Enter ' + (hasTabBar ? 'Apply tab' : 'Save'), run: saveCurrent}, {label: 'Esc ' + (hasTabBar ? 'Close / discard unsaved' : 'Discard'), run: onClose}]
     : [{label: 'Esc Back', run: onClose}];
   const footerText = error || notice || footer;
@@ -399,7 +400,9 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, neste
     pointer && pointer.y === contentTop + at && pointer.x >= padding && pointer.x < padding + columns ? hitAt(row, pointer.x - padding) : undefined;
 
   return (
-    <CommandPane title={title} top={y} {...(nested ? {onBack: back, onClose: back} : {})} width={width} height={height} footer={footerText} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor}>
+    <CommandPane title={title} top={y} {...(onCloseSettings ? {onBack: () => leave(onClose), backLabel: 'Settings'} : {})}
+      onClose={() => leave(onCloseSettings ?? onClose)}
+      width={width} height={height} footer={footerText} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor}>
       {hasTabBar && (
         <>
           <Box height={1} flexShrink={0} overflow="hidden">

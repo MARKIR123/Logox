@@ -269,7 +269,7 @@ Logox 使用 React/Ink 的全屏界面。正式模式需要 stdin 和 stdout 都
   Settings · 1 unsaved                                  / search
   Appearance
   ❯ Theme                                           logox-dark ›
-    Cursor                                            ‹ Block █ ›
+    Cursor                                              Block █
     Animations                                              [✓]
     ……
   Pages
@@ -281,7 +281,7 @@ Logox 使用 React/Ink 的全屏界面。正式模式需要 stdin 和 stdout 都
 
 - 分组标题 muted 加粗；选中行用 `❯ ` 加窗口色标出，不用背景；未选中行保留两格空位，不挤动内容。
 - 值靠右。选项和数值行是 `‹ 值 ›`，开关是 `[✓]` / `[ ]`，文本行是纯文字，页面行是 `›`。与已保存值不同的值用警告色。
-- 宽度分级：70 列及以上每个选项行都带 `‹ ›`，标题右侧显示 `/ search`；小于 70 列只有选中行带箭头，标题不再显示搜索入口；列表随选中行滚动，分组标题随首行回到视野。
+- 只有选中行显示 `‹ ›`。悬停在另一行时，行名和值高亮，箭头位置留空。列表随选中行滚动，分组标题随首行回到视野。
 - 标题 `Settings · N unsaved`：N 是与已保存值不同的行数，大于 0 时为警告色。`/` 搜索时标题右侧变成 `/关键字▌  匹配数/总数`。
 - 页脚提示随选中行变化（选项行 `←→ change · Enter save`，页面行 `Enter open · Ctrl+S save`，文本行 `Enter edit · Ctrl+S save`，搜索时 `Enter done · Esc clear`），每一段都是按钮。
 - 有未保存改动时 Esc 在说明行位置询问 `Discard N unsaved changes?  y Discard · n Keep editing`，两个选项可点击；Enter 不会误丢弃。
@@ -289,7 +289,7 @@ Logox 使用 React/Ink 的全屏界面。正式模式需要 stdin 和 stdout 都
 
 鼠标：单击行选中；单击 `‹` `›` 后退或前进；单击复选框翻转；单击文本值进入编辑；单击页面行打开子页面；滚轮移动选中行；页脚每个按钮、标题右侧的搜索入口、说明行的 `y` / `n` 都可点击；悬停以窗口角色色高亮行、箭头和按钮。点击区域与绘制来自同一份布局（`src/tui/panels/settings-layout.ts:settingsLayout`）。
 
-Pages 分组的四行分别打开状态栏编辑器、`/permissions` 页、只读的 Models & pricing 表和只读的 Shortcuts 表；Esc 回到设置页，设置页上的草稿保持不变。`/animations` 是 `/settings` 的旧别名；`/statusbar` 与 `/permissions` 仍可直接打开，保存后收起。
+Pages 分组的四行分别打开状态栏编辑器、`/permissions` 页、只读的 Models & pricing 表和只读的 Shortcuts 表。在这些子页面和主题页，点击 `◀ Settings` 或按 Esc 回到设置页，保留草稿。点击 `×` 关闭整个设置页，有未保存的改动时先询问是否丢弃。`/animations` 是 `/settings` 的旧别名；`/statusbar` 与 `/permissions` 仍可直接打开，保存后收起。
 
 `/config` 是只读的 Effective Configuration 页，显示当前生效的模型、思考档位、Base URL、Automa 和执行限制，不编辑配置。可编辑的偏好在 `/settings`，运行状态与用量在 `/status`。
 

@@ -50,10 +50,10 @@ test('step controls reserve arrow and custom slots in every state, with exact sc
   assert.equal(idle.hits.left, undefined);
   assert.doesNotMatch(text(idle.segments), /[‹›•]/);
   assert.match(text(focus.segments), /^❯ Appearance +•‹ 界é ›$/);
-  assert.match(text(over.segments), /^  Appearance +‹ 界é ›$/);
+  assert.equal(text(over.segments), text(idle.segments));
   assert.deepEqual(focus.hits.left, {x0: 67, x1: 68, y: 7});
   assert.deepEqual(focus.hits.right, {x0: 73, x1: 74, y: 7});
-  assert.deepEqual(over.hits, focus.hits);
+  assert.deepEqual(over.hits, idle.hits);
   const value = (row: typeof idle) => row.segments.find(part => part.text.includes('界'))!;
   assert.equal(value(idle).color, palette.muted);
   assert.equal(value(custom).color, palette.strong);

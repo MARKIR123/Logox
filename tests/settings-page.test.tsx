@@ -220,7 +220,7 @@ test('mouse: click selects, ‹ › change, a checkbox toggles, wheel moves, pag
   } finally {await ui.close(); await f.close();}
 });
 
-test('hover recolours the pointed row, its arrows and the footer buttons in the window colour', async () => {
+test('hover highlights rows and footer buttons but only the focused row shows step arrows', async () => {
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages);
   try {
@@ -228,6 +228,11 @@ test('hover recolours the pointed row, its arrows and the footer buttons in the 
     const initial = count();
     await ui.move(6, cursor); assert.match(ui.screen(), /❯ Theme/, 'hover never moves the selection');
     assert.ok(count() > initial, 'the hovered row repaints in the window colour');
+    await ui.key('\x1b[B');
+    await ui.move(6, rowOf(ui.lines(), 'Tool card tint'));
+    assert.match(ui.screen(), /❯ Cursor +‹ Block █ ›/);
+    assert.equal(ui.lines().filter(line => line.includes('‹')).length, 1);
+    assert.doesNotMatch(ui.lines()[rowOf(ui.lines(), 'Tool card tint')]!, /[‹›]/);
     const footer = ui.lines().findIndex(text => text.includes('↑↓ Move')), mark = count();
     await ui.move(ui.lines()[footer]!.indexOf('Esc Close') + 2, footer);
     assert.ok(count() > mark, 'a footer button repaints too');
@@ -244,12 +249,17 @@ test('a sub-page draws over the settings, Esc returns, and the drafts underneath
     await ui.rerender({sub});
     assert.match(ui.screen(), /Shortcuts/); assert.match(ui.screen(), /Ctrl\+S {2}save/); assert.doesNotMatch(ui.screen(), /APPEARANCE/);
     await ui.key('\x1b[B'); await ui.key('\r'); assert.deepEqual(ui.calls.saved, [], 'settings keys are inert while the sub-page is open');
-    const header = rowOf(ui.lines(), '◀ Back');
-    await ui.click(ui.lines()[header]!.indexOf('Back'), header); assert.equal(ui.calls.closedSub, 1);
-    await ui.click(ui.lines()[header]!.indexOf('×'), header); assert.equal(ui.calls.closedSub, 2);
-    await ui.key('\x1b'); assert.equal(ui.calls.closedSub, 3);
+    const header = rowOf(ui.lines(), '◀ Settings');
+    await ui.click(ui.lines()[header]!.indexOf('Settings'), header); assert.equal(ui.calls.closedSub, 1);
+    await ui.key('\x1b'); assert.equal(ui.calls.closedSub, 2);
     await ui.rerender({});
     assert.match(ui.screen(), /Settings · 1 unsaved/, 'the draft survived the round trip'); assert.match(ui.screen(), /‹ Underline _ ›/);
+    await ui.rerender({sub});
+    await ui.click(ui.lines()[header]!.indexOf('×'), header);
+    await ui.rerender({});
+    assert.match(ui.screen(), /Discard 1 unsaved change/);
+    assert.equal(ui.calls.discards, 0);
+    await ui.key('y'); assert.equal(ui.calls.discards, 1);
   } finally {await ui.close(); await f.close();}
 });
 
@@ -276,7 +286,9 @@ test('the layout plan is the single source for drawing and hit regions', async (
     assert.ok(plan.header.some(seg => seg.text === '1 unsaved' && seg.color === palette.warning), 'the unsaved count uses the warning colour');
     assert.deepEqual(plan.hits.filter(hit => hit.region.y === 4).map(hit => hit.command.kind), ['open'], 'the Theme page row opens as a whole');
     assert.deepEqual(plan.hits.filter(hit => hit.region.y === 5).map(hit => hit.command.kind), ['select']);
-    const cursor = settingsLayout({...common, view, pointer: {x: 6, y: 5}}).hits.filter(hit => hit.region.y === 5);
+    const hovered = settingsLayout({...common, view, pointer: {x: 6, y: 5}});
+    assert.deepEqual(hovered.hits.filter(hit => hit.region.y === 5).map(hit => hit.command.kind), ['select'], 'hover adds no arrow hits');
+    const cursor = settingsLayout({...common, view: {...view, selected: 1}}).hits.filter(hit => hit.region.y === 5);
     assert.deepEqual(cursor.map(hit => hit.command.kind), ['change', 'change', 'select'], 'narrow regions come before the row-wide one');
     assert.ok(cursor[0]!.region.x1 === cursor[0]!.region.x0 + 1 && cursor[1]!.region.x1 === 74, 'the arrows are one cell at the value block edges');
     assert.deepEqual(changedDrafts(items, {cursor: 'Bar |', animations: true, ghost: 1}), {cursor: 'Bar |'}, 'unchanged and unknown drafts are not changes');
