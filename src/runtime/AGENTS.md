@@ -6,6 +6,8 @@
 - **Design rationale**: [docs/modules/system-history.md](../../docs/modules/system-history.md) (system events, presentation, environment changes); every runtime and persistence change follows the principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#运行时与持久化).
 
 ## 2. Start Here
+
+`contracts.ts:ScriptCall` stores optional graph facts separately from guest data. See `src/tools/ScriptTool/contracts.ts:scriptFacts`.
 | If you need to... | Start at | Then check |
 |---|---|---|
 | Read growth reports or explicitly estimate, start, cancel or replay a run | `src/store/eval-reports.ts:listEvalReportSummaries()`, `eval-runner.ts:createEvalRunnerControl()` | Keep queries read-only. `src/project-host.ts:ProjectHost` owns one `src/commands/workbench-evals.ts:WorkbenchEvals` across sessions and cancels on shutdown. Read progress via IPC and reserve stdout for standalone runs. Only accept a run ID for replay. Both the control and the child check the approved estimate before paid work. See `workbench-contracts.ts:EvalRunnerControlV1`, `evals/growth/README.md`, `tests/eval-growth-runner.test.ts`, `tests/workbench.test.ts`. |

@@ -10,7 +10,7 @@ import type {ImageBlock, ToolCall} from '../../runtime/messages.js';
 import {diagnoseToolError, failureDisposition} from '../diagnostics.js';
 import type {ToolMetadataInput} from '../metadata.js';
 import {canonicalToolName, type ToolResult} from '../types.js';
-import {scriptKind, SCRIPT_TOOLS} from './contracts.js';
+import {scriptFacts, scriptKind, SCRIPT_TOOLS} from './contracts.js';
 import {ScriptSources} from './sources.js';
 
 export const metadata: ToolMetadataInput = {name: 'Script', category: 'core', roles: 'all', terminalVisibility: 'card'};
@@ -168,7 +168,7 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     sources.settled(call.id, request.wave, name, args, result, saved!);
     update({state: result.isError ? signal.aborted ? 'cancelled' : 'failed' : 'completed',
       elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition, ...(result.denial ? {denial: result.denial} : {}),
-      ...(dependsOn ? {dependsOn} : {}),
+      facts: scriptFacts(name, result), ...(dependsOn ? {dependsOn} : {}),
       ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});
     if (!ended && !signal.aborted) {
       const payload = {text: saved!.text, file: saved!.file, data: result.scriptData, fileWritten, changedFiles: result.changedFiles,

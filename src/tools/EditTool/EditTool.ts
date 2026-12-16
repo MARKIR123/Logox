@@ -1,4 +1,5 @@
 import {stat} from 'node:fs/promises';
+import {scriptFileStats} from '../ScriptTool/contracts.js';
 import {z} from 'zod';
 import {pathArg, type ToolResult} from '../types.js';
 import {bytesOrMissing, type Snapshots} from '../snapshots.js';
@@ -33,6 +34,7 @@ export async function executeEdit(
   signal: AbortSignal = new AbortController().signal,
   ownerId?: string,
   sessionId?: string,
+  inScript = false,
 ): Promise<ToolResult> {
   return snapshots.withLock(canonicalPath, async () => {
     const size = await stat(canonicalPath).then(info => info.size).catch(error => {
@@ -120,7 +122,8 @@ export async function executeEdit(
       cursor = end;
     }
     parts.push(decoded.text.slice(cursor));
-    const after = encodeText(parts.join(''), decoded.encoding, decoded.bom);
+    const updated = parts.join('');
+    const after = encodeText(updated, decoded.encoding, decoded.bom);
 
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB');
 
@@ -129,6 +132,7 @@ export async function executeEdit(
       text: 'Updated ' + canonicalPath + note + (decoded.encoding === 'utf8' ? '' : ' (' + ENCODING_NAMES[decoded.encoding] + ' encoding kept)') +
         '; use /undo to revert file changes from this round.',
       isError: false,
+      ...(inScript ? scriptFileStats(decoded.text, updated) : {}),
     };
   });
 }

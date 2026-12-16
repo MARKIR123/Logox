@@ -4,7 +4,7 @@ import {formatElapsed} from '../appearance/animation.js';
 import type {ActivityVerbs} from '../appearance/actor-style.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import type {Message, Step} from '../../runtime/contracts.js';
-import {memoryParts, type RunSummary, type TimelineItem, type ToolGroup, type ToolGroupCategory} from './tool-groups.js';
+import {leaf, memoryParts, type RunSummary, type TimelineItem, type ToolGroup, type ToolGroupCategory} from './tool-groups.js';
 import {insetFrame, patchRow, type createBuilder, type FrameWrap, type SceneRow, type SceneSegment} from './scene.js';
 
 /** A running tool row stays on screen at least this long so fast calls do not flicker. */
@@ -143,14 +143,13 @@ export function browserGroupRow(group: ToolGroup, opts: {id: string; open: boole
   };
 }
 
-const leafName = (path: string) => path.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) ?? path;
 
 /** Keep file names separate from their counts, even when a name itself looks like a diff. */
 function runDetails(summary: RunSummary, level: number): {text: string; color: string}[] {
   const parts: {text: string; color: string}[] = [];
   const files = level >= 3 ? [] : summary.files.slice(0, level === 0 ? 2 : 1);
   files.forEach((file, index) => {
-    parts.push({text: (index ? ', ' : SEP) + leafName(file.path), color: palette.muted},
+    parts.push({text: (index ? ', ' : SEP) + leaf(file.path), color: palette.muted},
       {text: ' +' + file.added, color: file.added ? palette.diffAdded : palette.muted},
       {text: ' −' + file.removed, color: file.removed ? palette.diffRemoved : palette.muted});
   });

@@ -1,5 +1,6 @@
 import {mkdir, stat, writeFile} from 'node:fs/promises';
 import {basename, join} from 'node:path';
+import {scriptFileStats} from '../ScriptTool/contracts.js';
 import {z} from 'zod';
 import {pathArg, type ToolResult} from '../types.js';
 import {bytesOrMissing, type Snapshots} from '../snapshots.js';
@@ -49,6 +50,7 @@ export async function executeWrite(
   /** The caller's scratchpad directory: a refused large-file write saves the attempted content here. */
   scratchDir?: string,
   sessionId?: string,
+  inScript = false,
 ): Promise<ToolResult> {
   return snapshots.withLock(canonicalPath, async () => {
     const size = await stat(canonicalPath).then(info => info.size).catch(error => {
@@ -70,7 +72,8 @@ export async function executeWrite(
 
     // An existing file keeps its encoding and BOM (UTF-16, GB18030); a new file, or one that is not text, is written as UTF-8.
     let encoding: TextEncoding = 'utf8', bom = false;
-    if (before) try {({encoding, bom} = decodeText(before));} catch {/* binary or unknown: replaced as UTF-8 */}
+    let previous: string | undefined = before ? undefined : '';
+    if (before) try {({encoding, bom, text: previous} = decodeText(before));} catch {/* binary or unknown: replaced as UTF-8 */}
     const after = encoding === 'utf8' && !bom ? Buffer.from(args.content) : encodeText(args.content, encoding, bom);
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB. Split the output into smaller files or use a file-specific generator.');
 
@@ -79,6 +82,7 @@ export async function executeWrite(
     return {
       text: 'Updated ' + canonicalPath + '; use /undo to revert file changes from this round.',
       isError: false,
+      ...(inScript && previous !== undefined ? scriptFileStats(previous, args.content) : {}),
     };
   });
 }

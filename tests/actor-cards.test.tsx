@@ -162,7 +162,9 @@ test('Actor 卡片主副标题联动：运行中渲染 Main Title · SubTitle，
   const runningOpen = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {'a-title': true}, null).map(row => row.text).join('\n');
   assert.match(runningOpen, /Kalon → Techne · Shell ready/);
   assert.doesNotMatch(runningOpen, /Message from|\[Message from kalon/);
-  assert.match(runningOpen, /index\.html and styles\.css are on disk\./, 'a short peer message reads whole');
+  assert.match(runningOpen, /index\.html.*styles\.css.*…/, 'inline code gets a folded preview');
+  const expandedMessage = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {'a-title': true, [msgId + '-more']: true}, null);
+  assert.match(expandedMessage.map(row => row.text).join('\n'), /index\.html and styles\.css are on disk\./);
   assert.ok(buildStageRows(store.getSnapshot(), 's', 'logox', 100, {'a-title': true}, null).some(row => row.messageId === msgId), 'the header row carries the message id');
 
   // The person typing to the actor while it works speaks in the card as the user.

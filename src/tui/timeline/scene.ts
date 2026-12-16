@@ -190,7 +190,7 @@ export interface RowBuilder {
   pushTurnHeader(id: string, who: string, origin?: string, clock?: string, activity?: TurnActivity, userTurn?: boolean): void;
   pushProse(id: string, text: string, railColor: string, tone?: 'body' | 'direction', frame?: FrameWrap, action?: SceneAction, color?: string): void;
   /** `accent` colours inline code and other emphasis; it follows the OWNER of the text (default: the rail colour). */
-  pushMarkdown(id: string, text: string, railColor: string, frame?: FrameWrap, accent?: string): void;
+  pushMarkdown(id: string, text: string, railColor: string, frame?: FrameWrap, accent?: string, bodyColor?: string): void;
   pushFramedLine(
     id: string,
     railColor: string,
@@ -230,6 +230,7 @@ export interface RowBuilder {
     /** A static one-row card (an image): no fold action, no hover. */
     fixed?: boolean;
     /** Color of the leading `▮` when it should not follow the step state. */
+    mark?: string | undefined;
     markColor?: string;
     faultLabel?: string;
     bodyLines: readonly string[];
@@ -576,7 +577,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     }
   };
 
-  const pushMarkdown: RowBuilder['pushMarkdown'] = (id, text, railColor, frame, accent = railColor) => {
+  const pushMarkdown: RowBuilder['pushMarkdown'] = (id, text, railColor, frame, accent = railColor, bodyColor = palette.fg) => {
     const f = frame ?? topFrame();
     const rail = effectiveRail(railColor, frame);
     text = trimTrailingBlankLines(text.replace(/^(?:[ \t]*\r?\n)+/, '')); // leading and trailing blank lines are never content
@@ -601,7 +602,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       for (let i = 0; i < f.leftSegments.length; i++) segments[k++] = f.leftSegments[i]!;
       for (let i = 0; i < pieces.length; i++) {
         const piece = pieces[i]!;
-        const color = piece.muted ? palette.muted : piece.code ? accent : palette.fg;
+        const color = piece.muted ? palette.muted : piece.code ? accent : bodyColor;
         if (piece.button) {segments[k++] = {text: piece.text, color: copyHovered ? accent : palette.fg, ...(copyHovered ? {bold: true} : {})}; continue;}
         segments[k++] = piece.bold
           ? (piece.italic ? {text: piece.text, bold: true, italic: true, color} : {text: piece.text, bold: true, color})
@@ -733,7 +734,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
           : opts.status ?? '';
       const live = opts.step?.state === 'running';
       // The leading icon is a status, never the fold state: the live thinking glyph, or `▮` (red on a failure, muted on a cancel; `markColor`). The fold mark closes the row (`timeline/fold-mark.ts`).
-      const icon = thinking && opts.step ? stepIcon(opts.step, Date.now(), false) : TOOL_MARK;
+      const icon = thinking && opts.step ? stepIcon(opts.step, Date.now(), false) : opts.mark ?? TOOL_MARK;
       const collateral = opts.step?.disposition === 'skipped' || opts.step?.state === 'cancelled';
       const fault = collateral ? '' : opts.step?.disposition === 'denied' ? 'Denied' : opts.step?.disposition === 'timeout' ? 'Timed out' : opts.step?.disposition === 'error' || opts.step?.state === 'failed' ? 'Error' : '';
       const isTool = !thinking;

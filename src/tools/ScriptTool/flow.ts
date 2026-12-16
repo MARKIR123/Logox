@@ -2,6 +2,7 @@ import type {ScriptCall} from '../../runtime/contracts.js';
 import {clipEllipsis, displayWidth} from '../../tui/terminal/text.js';
 import {FOLD_MARK_COLS} from '../../tui/timeline/fold-mark.js';
 import {TOOL_MARK} from '../../tui/timeline/scene.js';
+import {toolTarget} from '../../tui/timeline/tool-groups.js';
 import {callArgs} from '../ui-format.js';
 
 export interface FlowNode {
@@ -21,17 +22,20 @@ export interface FlowRow {
   side?: '╭─ ' | '│  ' | '╰→ ';
 }
 
-const labels = new WeakMap<ScriptCall['call'], string>();
 function label({call}: ScriptCall): string {
-  if (call.name !== 'mcp') return clipEllipsis(call.name, 24) || 'Tool';
-  let text = labels.get(call);
-  if (!text) {
-    const args = callArgs(call);
-    const action = (typeof args.tool === 'string' ? args.tool : 'MCP').replace(/^browser_/, '').replace(/[_\s]+/g, ' ').trim();
-    text = clipEllipsis(action.charAt(0).toUpperCase() + action.slice(1), 24) || 'MCP';
-    labels.set(call, text);
-  }
-  return text;
+  return call.name === 'mcp' ? toolTarget(call) || 'MCP' : call.name || 'Tool';
+}
+
+function settled(call: ScriptCall): boolean {
+  return call.state === 'completed' || call.state === 'failed' || call.state === 'cancelled';
+}
+
+function receipt({facts}: ScriptCall): string {
+  const stats = facts?.file?.stats;
+  if (stats) return '+' + stats.added + ' −' + stats.removed;
+  if (facts?.command?.exitCode === 0) return 'ok';
+  if (facts?.search) return facts.search.files + (facts.search.files === 1 ? ' file' : ' files');
+  return '';
 }
 
 const edits = new WeakMap<ScriptCall['call'], string>();
@@ -46,7 +50,7 @@ function editPath({call}: ScriptCall): string {
 
 const gap = 2;
 // A range is consecutive in the ledger. The first call stays the anchor on resize.
-function node(calls: readonly ScriptCall[], first: number, last: number, room: number, serial = false): FlowNode {
+function node(calls: readonly ScriptCall[], first: number, last: number, room: number, serial: boolean, complete: boolean, showFacts: boolean): FlowNode {
   const fixed = displayWidth(TOOL_MARK + ' ') + FOLD_MARK_COLS;
   const count = last - first + 1;
   const name = label(calls[first]!);
@@ -54,19 +58,29 @@ function node(calls: readonly ScriptCall[], first: number, last: number, room: n
   const same = range.every(row => label(row) === name);
   const failed = range.filter(row => row.state === 'failed').length;
   const denied = range.filter(row => row.disposition === 'denied').length;
-  const active = range.find(row => row.state === 'waiting' || row.state === 'running' || row.state === 'queued');
-  const status = active?.state ?? (range.some(row => row.state === 'cancelled') ? 'cancelled' : '');
-  let text = count === 1 ? name : serial ? name + ' · ' + count + ' in sequence' :
-    same ? name + ' ×' + count : count + ' in parallel';
-  let failure = count > 1 && failed ? failed + (denied === failed ? ' denied' : ' failed') : denied ? 'Denied' : failed ? 'Failed' : '';
-  if (status) text += ' · ' + status;
-  if (failed && serial && !denied && displayWidth(text) + failure.length + fixed + 2 > room) {
-    text = name;
-    failure = failed + ' of ' + count + ' failed';
-  }
+  const child = calls[first]!;
+  const code = complete && count === 1 ? child.facts?.command?.exitCode : undefined;
   const free = Math.max(0, room - fixed);
-  failure = failure ? clipEllipsis('  ' + failure, free, {collapse: false}) : '';
-  text = clipEllipsis(text, Math.max(0, free - displayWidth(failure)));
+  let failure = count > 1 && failed ? failed + (denied === failed ? ' denied' : ' failed') :
+    denied ? 'Denied' : code ? 'exit ' + code : failed && complete ? 'Failed' : '';
+  if (!complete) failure = '';
+  if (complete && !failure && range.some(row => row.state === 'cancelled')) failure = 'Cancelled';
+  let suffix = count === 1 ? '' : serial ? ' · ' + count + ' in sequence' : same ? ' ×' + count : '';
+  const title = count > 1 && !same ? count + ' in parallel' : name;
+  let text = title + suffix;
+  if (failure && displayWidth(text + '  ' + failure) > free) {text = title; suffix = '';}
+  failure = failure && displayWidth(text + '  ' + failure) <= free ? '  ' + failure : '';
+  const available = free - displayWidth(failure);
+  if ((count === 1 && child.call.name !== 'mcp') || (count > 1 && serial)) {
+    const target = toolTarget(child.call);
+    const cols = available - displayWidth(text) - 1;
+    if (target && cols > 0) text = title + ' ' + clipEllipsis(target, cols) + suffix;
+  }
+  if (showFacts && count === 1) {
+    const fact = receipt(child);
+    if (fact && displayWidth(text + ' · ' + fact) <= available) text += ' · ' + fact;
+  }
+  text = clipEllipsis(text, available);
   return {first, last, label: text, failure, allFailed: failed === count, col: 0, width: fixed + displayWidth(text) + displayWidth(failure), sources: []};
 }
 
@@ -133,9 +147,10 @@ export function scriptFlow(calls: readonly ScriptCall[], width: number): FlowRow
         && !calls[end + 1]!.dependsOn?.length && editPath(calls[end + 1]!) === path
         && ![calls[end], calls[end + 1]].some(c => c!.state === 'waiting' || c!.disposition === 'denied')) end++;
     }
+    const complete = calls.slice(i, end + 1).every(settled);
     const previous = rows.at(-1)?.nodes;
-    const build = (first: number, last: number) => {
-      const item = node(calls, first, last, width, !parallel);
+    const build = (first: number, last: number, showFacts = complete) => {
+      const item = node(calls, first, last, width, !parallel, complete, showFacts);
       const ids = calls[first]!.dependsOn;
       if (ids?.length && calls.slice(first + 1, last + 1).every(c => c.dependsOn?.join() === ids.join())) {
         item.sources = [...new Set(ids.flatMap(id => owners.get(id) ?? []))];
@@ -144,6 +159,10 @@ export function scriptFlow(calls: readonly ScriptCall[], width: number): FlowRow
     };
     let nodes: FlowNode[] = [];
     if (parallel && end - i < 4) for (let j = i; j <= end; j++) nodes.push(build(j, j));
+    // Give up receipts before merging separate controls in a crowded wave.
+    if (complete && nodes.length && position(nodes, previous) > width) {
+      nodes = nodes.map(n => build(n.first, n.last, false));
+    }
     if (parallel && (!nodes.length || position(nodes, previous) > width)) {
       // Keep distinct sources separate even when their targets are all Reads.
       nodes = [];

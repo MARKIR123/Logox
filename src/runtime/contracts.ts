@@ -203,6 +203,12 @@ const denialSchema = z.strictObject({source: z.enum(['rule', 'user', 'model', 'f
 export type Denial = z.infer<typeof denialSchema>;
 const dispositionSchema = z.enum(['denied', 'error', 'skipped', 'timeout']);
 const scriptCallSchema = z.strictObject({
+  /** Compact receipt for the graph. Guest data stays outside the ledger. */
+  facts: z.strictObject({
+    file: z.strictObject({stats: z.strictObject({added: z.number().int().nonnegative(), removed: z.number().int().nonnegative()})}).optional(),
+    command: z.strictObject({exitCode: z.number().int()}).optional(),
+    search: z.strictObject({files: z.number().int().nonnegative()}).optional(),
+  }).optional(),
   wave: z.number().int().nonnegative().optional(), dependsOn: z.array(z.string()).optional(),
   call: toolCallSchema, text: z.string(), state: z.enum(['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled']),
   elapsedMs: z.number().nonnegative(), runningSince: z.number().optional(), waiting: z.string().optional(),

@@ -15,6 +15,8 @@ export interface ToolResult {
   readNextOffset?: number;
   /** A file was saved before its inline command ran, even outside the workspace. */
   fileWritten?: true;
+  /** Bounded line counts for a saved Script child, including writes followed by an inline command. */
+  fileStats?: {added: number; removed: number};
   denial?: import('../runtime/contracts.js').Denial;
   disposition?: 'denied' | 'error' | 'skipped' | 'timeout' | undefined;
   discoveredTools?: readonly string[] | undefined;

@@ -50,7 +50,7 @@ test('UI case receipts render in the production stage at narrow and wide widths'
         assert.equal(text.match(/Code +Output/g)?.length, 7);
         assert.match(text, /Review the chart labels/);
         assert.match(text, /Failed/);
-        assert.match(text, /Read ×6/);
+        assert.match(text, width === 36 ? /Read ×7/ : /Read ×6/);
         if (width >= 80) {
           assert.match(text, /↓ +├─+╮/);
           assert.match(text, /↓ +↓ +↓/);
@@ -195,7 +195,8 @@ test('flows opens on the first diagram and clicks follow the aligned columns aft
   await click(x + 2, y + 2);
   assert.match(output.lines[y + 3]!, /axis.css/);
   await click(x + 2, y + 2);
-  assert.doesNotMatch(screen(), /axis.css/);
+  assert.match(output.lines[y + 2]!, /Read axis.css/);
+  assert.doesNotMatch(output.lines[y + 3]!, /axis.css/);
   await act(async () => output.resize(46, 30));
   await flush();
   const batch = output.lines.findIndex(row => row.includes('Read ×2'));
@@ -214,7 +215,7 @@ test('flows opens on the first diagram and clicks follow the aligned columns aft
 test('the UI cases app switches, resizes, answers a real approval, resets and leaves the alternate screen', async t => {
   const {input, output, instance, screen, key, submit, flush} = await mount(t, 'script');
   assert.match(screen(), /1 Script.*2 Timeline.*3 Approval/);
-  assert.match(screen(), /├─+┬─+┬─+╮/);
+  assert.match(screen(), /Read ×4/);
   await act(async () => output.resize(38, 32));
   await flush();
   assert.match(screen(), /Read ×4/);

@@ -3,7 +3,7 @@
 import type {Activity, Message} from '../../runtime/contracts.js';
 import {palette} from '../appearance/theme.js';
 import type {ReportReceipt} from './peer-message.js';
-import {summarizeRun} from './tool-groups.js';
+import {leaf, summarizeRun} from './tool-groups.js';
 
 /** Files the receipt names before it counts the rest. */
 const NAMED_FILES = 2;
@@ -19,7 +19,6 @@ export function firstSentence(body: string): string {
   return (end ? plain.slice(0, end.index + (end[0] === '.' || end[0] === '!' || end[0] === '?' ? 1 : 0)) : plain).trim();
 }
 
-const leaf = (path: string): string => path.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) ?? path;
 /** Scratchpad scripts are the actor's own tools, not project changes. */
 const scratch = (path: string): boolean => /logox-scratchpad/i.test(path);
 
