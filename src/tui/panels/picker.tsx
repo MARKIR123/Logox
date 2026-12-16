@@ -36,6 +36,9 @@ export interface PickerProps {
   notice?: string;
   deleteLabel?: string | undefined; onDelete?(id: string): void;
   editLabel?: string | undefined; onEdit?(id: string): void;
+  onTogglePin?(id: string): void;
+  onRename?(id: string, title: string): void;
+  motion?: boolean;
   customNumber?: 'tokens' | undefined;
   effort?: string | undefined; effortLevels?: readonly string[] | undefined;
   /** Edits the marks of a model row; rows that carry marks then show the filter row and answer `1`-`4`, `v`, `0` and clicks on their marks. */

@@ -6,6 +6,7 @@ import type {AnamnesisData} from './anamnesis-view.js';
 
 /** The command surface carries public data only; credentials and business callbacks never enter the snapshot. */
 export interface SessionRow {
+  readonly pinned?: boolean;
   readonly state: 'open' | 'running' | 'approval' | 'question' | 'history' | 'new';
   readonly updated?: number;
   readonly created?: number;

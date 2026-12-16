@@ -6,6 +6,7 @@ import {InputRejected} from './runtime/input-rejected.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {SessionLease} from './store/sessions.js';
+import {SessionPins} from './store/session-pins.js';
 import {ProjectHost, type SessionApplication} from './project-host.js';
 import type {createSessionApplication, ApplicationOptions, SubmitDelivery} from './application.js';
 
@@ -19,6 +20,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   if (!sessionId) throw new Error('No session to resume');
   // The engine may be driven without ids by legacy callers: resolve them against the session this adapter currently shows.
   const pool = terminal ? createSessionPool(host) : undefined;
+  const pins = new SessionPins(host.dataDir);
   function bind(id: string) {
     if (!pool) {permissions.bindSession(id); extensions.mcp.bindSession(id);}
   }
@@ -240,13 +242,23 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       emptyText: 'No saved sessions for this project yet. Keep working; sessions are saved as you go, then use /resume again.'},
       async signal => {
         const {sessions, issues} = await manager.browse(signal);
-        return {items: sessionRows(source, sessions, pool ? [...pool.sessions()] : [], hasWork, signal), warning: issues.join('\n')};
+        const pinned = pool ? await pins.read().catch(error => {
+          issues.push(error.message);
+          return new Set<string>();
+        }) : undefined;
+        return {items: sessionRows(source, sessions, pool ? [...pool.sessions()] : [], hasWork, signal, pinned), warning: issues.join('\n')};
       }, async value => {
         const [id, mode] = z.tuple([z.string(), z.union([z.literal(false), z.literal('new')])]).parse(JSON.parse(value));
         assertCurrent(source);
         if (mode === 'new') await change(id, true); else await resume(id);
         return {};
-      }, {editLabel: 'Close session', onEdit: async value => {
+      }, {onTogglePin: async (id, pinned) => {
+        assertCurrent(source);
+        await pins.set(id, pinned);
+      }, onRename: async (id, title) => {
+        assertCurrent(source);
+        await manager.rename(id, title);
+      }, editLabel: 'Close session', onEdit: async value => {
         assertCurrent(source);
         const [id] = z.tuple([z.string(), z.literal(false)]).parse(JSON.parse(value));
         const target = pool?.live.get(id);

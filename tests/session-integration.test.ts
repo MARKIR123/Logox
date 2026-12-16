@@ -55,16 +55,21 @@ test('实际应用切换保持模型档位；每会话/角色用量独立恢复�
     assert.equal(first.length, 1); assert.equal(actor.length, 1);
     // 直接充入尚在共享队列中的合法消费，马上同 ID 重建，覆盖读写交接时序。
     f.app.contexts.meter(identities('logox')).chargeUsage({input: 7, output: 1}, 'local/second', 'summary');
-    const expected = f.app.contexts.meter(identities('logox')).usageRecords();
+    const charged = f.app.contexts.meter(identities('logox')).usageRecords();
     await f.app.submit('/resume first');
-    assert.deepEqual(f.app.contexts.meter(identities('logox')).usageRecords(), expected);
-    assert.deepEqual(f.app.contexts.meter(identities('techne')).usageRecords(), actor);
+    // UsageLedger adds the recording time on write. Check the charges, then require
+    // the exact persisted timestamps to survive the next switch and rewind.
+    const expected = f.app.contexts.meter(identities('logox')).usageRecords();
+    const actorSaved = f.app.contexts.meter(identities('techne')).usageRecords();
+    assert.ok([...expected, ...actorSaved].every(record => Number.isFinite(record.time)));
+    assert.deepEqual(expected.map(({time, ...record}) => record), charged);
+    assert.deepEqual(actorSaved.map(({time, ...record}) => record), actor);
     await f.app.submit('/new');
     assert.deepEqual(f.app.contexts.meter(identities('logox')).usageRecords(), []);
     const selected = await page(f.app, '/config'); assert.match(selected, /(?:模型：|Model: )second/); assert.match(selected, /(?:思考档位：|Thinking effort: )high/);
     await f.app.submit('/resume first'); await rewind(f.app);
     assert.deepEqual(f.app.contexts.meter(identities('logox')).usageRecords(), expected);
-    assert.deepEqual(f.app.contexts.meter(identities('techne')).usageRecords(), actor);
+    assert.deepEqual(f.app.contexts.meter(identities('techne')).usageRecords(), actorSaved);
     const ledger = new UsageLedger(join(projectDataDir(f.cwd, f.cwd), 'state', 'usage'), text => {throw new Error(text);});
     assert.deepEqual(await ledger.read('first', 'logox'), expected);
     assert.equal(f.requests.length, 2, '切换和回退不请求模型、不重算历史');

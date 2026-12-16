@@ -181,14 +181,14 @@ test('workbench keeps keyboard focus when a slow scan resolves after the first f
   try {
     await flush();
     assert.match(output.lines.join('\n'), /Loading project files/);
-    await act(async () => {input.write('\x1b[C'); await delay(5);});
+    await act(async () => {input.write('\t'); await delay(5);});
     await flush();
     await act(async () => {instance.rerender(page(workbenchFrame('techne', workbenchFixture())));});
     await flush();
     assert.match(output.lines.join('\n'), /design\/render/);
     assert.doesNotMatch(output.lines.join('\n'), /Loading project files|Environment/);
-    await act(async () => {input.write('\x1b[C'); await delay(5);});
+    await act(async () => {input.write('\t'); await delay(5);});
     await flush();
-    assert.match(output.lines.join('\n'), /Shared memory/);
+    assert.match(output.lines.join('\n'), /Decisions/);
   } finally {await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();}
 });
