@@ -191,9 +191,16 @@ export const UI: ToolUI = {
     if (!call || !step) return renderDefaultTool(context);
     const children = step.script ?? [], failed = children.filter(row => row.state === 'failed').length;
     const done = ['completed', 'cancelled', 'failed'].includes(step.state);
+    const saved = children.filter(row => row.facts?.file).length;
+    const summary: SceneSegment[] = [];
+    if (saved) summary.push({text: saved + ' saved', color: palette.muted});
+    if (step.state === 'failed' && saved || !open && failed && step.state === 'completed') {
+      if (summary.length) summary.push({text: ' · ', color: palette.muted, separator: true});
+      summary.push({text: step.state === 'failed' ? 'Error' : failed + ' failed', color: palette.error});
+    }
     builder.pushOrdinaryCard({id: message.id, ownerId: message.ownerId, kind: 'Tool', step, bodyLines: [], open, railColor: accent,
       title: title(call), ...(frame ? {parentFrame: frame} : {}),
-      ...(!open && failed && step.state === 'completed' ? {summarySegments: [{text: failed + ' failed', color: palette.error}]} : {}),
+      summarySegments: summary,
       renderBody(inner) {
         graph(context, inner, children);
         sections(context, inner, String(callArgs(call).code ?? ''), done);

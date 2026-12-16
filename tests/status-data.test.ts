@@ -22,6 +22,13 @@ test('cost: prices come from one lookup (configured prices); models without a pr
   assert.equal(costOf([record('local/some-new-model')], {models: {}} as never), undefined);
 });
 
+test('cost: each prompt selects its own highest exceeded tier, counting cached input but not output', () => {
+  const tier = (above: number, rate: number) => ({above, input: rate, output: rate * 2, cache_read: 0, cache_write: rate});
+  const config = {models: {'p/m': {prices: {currency: 'USD', input: 1, output: 2, tiers: [tier(300000, 4), tier(200000, 2)]}}}} as never;
+  const records = [record('p/m', {input: 200000}), record('p/m', {input: 200001, cacheRead: 1}), record('p/m', {input: 300001, cacheRead: 100001})];
+  assert.deepEqual(costOf(records, config), {currency: 'USD', amount: 0.4 + 0.8 + 1.6, partial: false});
+});
+
 test('cost: missing cache rates bill as input and mark the figure partial; fully priced usage is exact', () => {
   const config = {models: {'p/m': {prices: {currency: 'USD', input: 2, output: 10}}}} as never;
   const partial = costOf([record('p/m', {cacheRead: 400_000})], config)!;

@@ -88,8 +88,29 @@ export interface ToolCardOptions {
 
 /** The result text of a tool message: everything after the tool-name line. */
 export function resultText(message: Message): string {
-  const [, ...rest] = message.text.split('\n');
-  return rest.join('\n');
+  const start = message.text.indexOf('\n');
+  return start < 0 ? '' : message.text.slice(start + 1);
+}
+
+/** Index pointers and legacy receipts are plain text, never source code, paths or search hits. */
+export function receiptBody(text: string): ToolBody {
+  return {lines: () => text ? text.split('\n').map(prose => ({prose})) : [], empty: 'No output'};
+}
+
+/** Reserve icon, fold, separator and a readable title. Move a long breakdown into the open body. */
+export function resultView(body: ToolBody, summary: string, compact: string, width: number): ToolView {
+  if (summary !== compact && stringWidth(summary) + 19 > width) {
+    return {summary: [summaryPiece(compact + '…')], expandedSummary: [], body: {...body, head: room => {
+      const rows: string[] = [];
+      for (const part of summary.split(' · ')) {
+        const combined = `${rows.at(-1)} · ${part}`;
+        if (rows.length && stringWidth(combined) <= room) rows[rows.length - 1] = combined;
+        else rows.push(part);
+      }
+      return rows.map(prose => ({prose, color: palette.muted}));
+    }}};
+  }
+  return {summary: [summaryPiece(summary)], body};
 }
 
 export function cardTitle(context: ToolRenderContext, call: ToolCall): string {
@@ -285,9 +306,8 @@ export function failureView(text: string, stateOrCancelled: boolean | {readonly 
   }
 
   // 4. Timeout (red, distinct `Timed out` reason with human duration).
-  const cmdTimeout = /^Command timed out after (\d+)\s*ms/i.exec(first);
-  if (disposition === 'timeout' || cmdTimeout || /^MCP operation timed out/i.test(first)) {
-    return view({label: 'Error', tone: 'error', lines: [cmdTimeout ? `Timed out after ${formatTimeoutDuration(Number(cmdTimeout[1]))}` : 'Timed out', ...lines.slice(1)]}, palette.error);
+  if (disposition === 'timeout') {
+    return view({label: 'Error', tone: 'error', lines: ['Timed out', ...lines.slice(1)]}, palette.error);
   }
 
   // 5. General error (red): noisy boilerplate stays out of the one-row reason.
@@ -318,7 +338,9 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   const expanded = context.isOpen?.(expanderId(message.id)) ?? false;
   // Folded, the result hangs in a corner under the header; open (like an actor card) it moves into the header, `· Error · <reason>`, and any reason line the output does
   // not already carry opens the body.
-  const opened = Boolean(open && !view?.fixed && fault);
+  // A short header cannot hold both the save and the command failure. Keep the error corner visible.
+  const keepCorner = step?.facts?.file && (frame?.innerWidth ?? builder.contentWidth) < 48;
+  const opened = Boolean(open && !view?.fixed && fault && !keepCorner);
   let expandedSummary = view?.expandedSummary, body = view?.body;
   if (opened && fault) {
     const tone = toneOf(fault), sep: SceneSegment = {text: ' · ', color: palette.muted, separator: true};

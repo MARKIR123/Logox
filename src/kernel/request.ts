@@ -126,7 +126,12 @@ export async function prepareRequest(run: AgentRun, buildInstruction: (assembly:
   // A task model whose vision mark is false never receives an image: each one becomes a line of text saying why. Resolved per request, so a model switch applies at once.
   const selected = taskModel?.selection();
   const blind = selected && options.tools.marks?.vision(selected.provider, selected.model) === false ? omitImages(projected.messages, selected.provider + '/' + selected.model, 'actor') : undefined;
-  const sendable = await restoreBrokenReadStubs(blind?.messages ?? projected.messages, options.cwd);
+  const restored = await restoreBrokenReadStubs(blind?.messages ?? projected.messages, options.cwd);
+  const sendable = restored.map(message => {
+    if (message.role !== 'tool' || (!message.read && !message.readRef)) return message;
+    const {read: _read, readRef: _ref, ...receipt} = message;
+    return receipt;
+  });
   const sendsImages = visionEnabled && !blind;
   let request: ModelRequest = state.foreignSignatures.size ? {...projected, supportsVision: sendsImages, messages: sendable.map(message =>
     message.role === 'assistant' && message.signature && state.foreignSignatures.has(message.signature)

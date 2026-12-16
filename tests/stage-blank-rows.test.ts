@@ -40,7 +40,8 @@ test('trailing newlines in tool output never become an empty row, interior blank
   const f = fixture();
   const id = f.steps.tool({id: 'sh1', name: 'Shell', arguments: JSON.stringify({command: 'python build.py'})});
   f.steps.start(id); f.advance(300);
-  f.steps.finish(id, 'completed', 'Shell\nExit code: 0\nline one\n\nline three\n\n');
+  f.steps.finish(id, 'completed', 'Shell\nExit code: 0\nline one\n\nline three\n\n', undefined, undefined, undefined,
+    {command: {state: 'exited', exitCode: 0, outputStart: 13}});
   const tool = f.store.getSnapshot().messages.find(m => m.kind === 'tool')!;
   const rows = f.rows({a: true, [tool.id]: true});
   const first = rows.findIndex(r => text(r) === 'lineone');

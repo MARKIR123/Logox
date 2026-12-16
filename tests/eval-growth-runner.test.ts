@@ -90,7 +90,7 @@ test('Quick jobs pair once, reuse only verified fresh, reject stale estimates an
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const options = {tier:'quick',provider:'deepseek',model:'deepseek-chat',includePrograms:false,
-    endpoint:'http://127.0.0.1:' + address.port + '/v1',projectDir} as const;
+    endpoint:'http://127.0.0.1:' + address.port + '/v1',contextWindow:65536,projectDir} as const;
   const start = async (fingerprint:string) => {
     const {jobId} = await runner.start(options,fingerprint);
     jobs.push(jobId);

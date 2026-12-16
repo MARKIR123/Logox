@@ -131,7 +131,8 @@ test('expanded cards carry only a faint owner tint: no cap rows, inner rail unde
 
 test('an open tool card tints with its surface owner color and indents its body under the title', () => {
   const {store, steps} = round();
-  const id = steps.tool({id: 'w', name: 'Write', arguments: JSON.stringify({file_path: 'a.txt', content: 'hi'})}); steps.start(id); steps.finish(id, 'completed', 'Write\nwritten ok');
+  const id = steps.tool({id: 'w', name: 'Write', arguments: JSON.stringify({file_path: 'a.txt', content: 'hi'})}); steps.start(id); steps.finish(id, 'completed', 'Write\nwritten ok', undefined, undefined, undefined,
+    {file: {path: 'a.txt', kind: 'create', stats: {added: 1, removed: 0}}});
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {[id]: true}, null);
   const head = rows.find(row => row.messageId === id)!;
   assert.equal(head.bg, expandedTint(palette.accent));
@@ -152,7 +153,8 @@ test('a folded card shows Replying for ordinary text, never its first line', () 
 test('shell output shows the command, then the tail with an expander above it; error lines in red', () => {
   const {store, steps} = round();
   const id = steps.tool({id: 'sh', name: 'Shell', arguments: JSON.stringify({command: 'npx playwright test'})}); steps.start(id);
-  steps.finish(id, 'failed', 'Shell\nExit code: 1\n' + ['early noise', ...Array.from({length: 10}, (_, i) => 'noise ' + i), 'Running 3 tests', 'Error: pedals stay in phase'].join('\n'), 'error');
+  steps.finish(id, 'failed', 'Shell\nExit code: 1\n' + ['early noise', ...Array.from({length: 10}, (_, i) => 'noise ' + i), 'Running 3 tests', 'Error: pedals stay in phase'].join('\n'), 'error',
+    undefined, undefined, {command: {state: 'exited', exitCode: 1, outputStart: 13}});
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {[id]: true}, null);
   const at = rows.findIndex(row => row.text === '$ npx playwright test');
   assert.ok(at > 0, 'command row');

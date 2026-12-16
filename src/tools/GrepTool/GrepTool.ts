@@ -1,12 +1,15 @@
-import {realpath, stat, readdir, readFile} from 'node:fs/promises';
-import {isAbsolute, relative, resolve, sep} from 'node:path';
+import {defineTool} from '../metadata.js';
+import {diagnoseGrep} from './diagnostic.js';
+import {GREP_DESCRIPTION} from './prompt.js';
+import {lstat, realpath, stat, readdir, readFile} from 'node:fs/promises';
+import {basename, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {z} from 'zod';
 import {pathArg, type ToolResult} from '../types.js';
 import {runtimePath, searchablePath, searchExclusions} from '../../permissions/paths.js';
 import {runProcess} from '../process.js';
 import {normalizeAliases} from '../aliases.js';
 import {resolveRgPath} from './rg-path.js';
-import {contentRow, grepResult} from './results.js';
+import {contentRow, DEFAULT_HEAD_LIMIT, grepResult} from './results.js';
 import type {ScriptData} from '../ScriptTool/contracts.js';
 
 const grepArgs = z.strictObject({
@@ -21,7 +24,7 @@ const grepArgs = z.strictObject({
   '-n': z.boolean().optional().describe('Show line numbers in content mode (default true)'),
   '-i': z.boolean().optional().describe('Case insensitive search'),
   type: z.string().optional().describe('File type to search (e.g. "js", "py")'),
-  head_limit: z.number().int().min(1).max(5000).optional().describe('Limit output to the first N lines or entries. Defaults to 250.'),
+  head_limit: z.number().int().min(1).max(5000).optional().describe('Stop at N records, including context. Defaults to 250.'),
   multiline: z.boolean().optional().describe('Enable multiline mode, where "." matches newlines'),
 });
 
@@ -35,8 +38,6 @@ export const grepSchema = z.preprocess(value => {
 }, grepArgs);
 
 export type GrepArgs = z.infer<typeof grepArgs>;
-
-const DEFAULT_HEAD_LIMIT = 250;
 
 function inside(root: string, path: string): boolean {
   const remainder = relative(root, path);
@@ -131,7 +132,7 @@ async function executeJsGrep(
   if (pathStat.isFile()) await searchFile(canonicalPath);
   else await walk(canonicalPath);
 
-  return grepResult(matches, matches.length >= headLimit, args['-n']);
+  return grepResult(matches, matches.length >= headLimit, args);
 }
 
 function commonArgs(args: GrepArgs, includeRuntime: boolean): string[] {
@@ -142,7 +143,7 @@ function commonArgs(args: GrepArgs, includeRuntime: boolean): string[] {
     ...(args.glob ? ['--glob', args.glob] : []),
     ...(args.type ? ['--type', args.type] : []),
     ...(args['-i'] ? ['--ignore-case'] : []),
-    ...(args.multiline ? ['--multiline'] : []),
+    ...(args.multiline ? ['--multiline', '--multiline-dotall'] : []),
     ...(args['-B'] !== undefined ? ['-B', String(args['-B'])] : []),
     ...(args['-A'] !== undefined ? ['-A', String(args['-A'])] : []),
     ...(args['-C'] !== undefined ? ['-C', String(args['-C'])] : []),
@@ -155,8 +156,21 @@ export async function executeGrep(
   canonicalPath: string,
   originalPath: string,
   cwd: string,
-  signal: AbortSignal = new AbortController().signal
+  signal: AbortSignal = new AbortController().signal,
+  memoryBases: readonly string[] = [],
 ): Promise<ToolResult> {
+  // Memory stores are created on the first write. Searching an empty store must
+  // neither create a project directory nor mask a missing file or an outside link.
+  if (basename(originalPath).toLowerCase() === 'memory') {
+    const memoryRoot = (dir: string) => memoryBases.some(base => relative(join(base, '.logox', 'memory'), dir) === '');
+    if (memoryRoot(originalPath) && memoryRoot(canonicalPath)) {
+      try {await lstat(originalPath);}
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return grepResult([], false, args);
+        throw error;
+      }
+    }
+  }
   const includeRuntime = runtimePath(originalPath) || runtimePath(canonicalPath);
   const mode = args.output_mode ?? 'files_with_matches';
   const headLimit = args.head_limit ?? DEFAULT_HEAD_LIMIT;
@@ -200,7 +214,7 @@ export async function executeGrep(
         }
       );
       if (result.code !== 0 && result.code !== 1) throw new Error(result.stderr || `rg search failed (exit ${result.code}). Check path with Glob and retry with a narrower pattern.`);
-      return grepResult(output, output.length >= headLimit, args['-n']);
+      return grepResult(output, output.length >= headLimit, args);
     }
 
     const flag = mode === 'count' ? '--count' : '--files-with-matches';
@@ -220,15 +234,22 @@ export async function executeGrep(
     );
     if (result.code !== 0 && result.code !== 1) throw new Error(result.stderr || `rg search failed (exit ${result.code}). Check path with Glob and retry with a narrower pattern.`);
     const items: ScriptData<'Grep'>['rows'] = [];
-    for (const line of records) {
+    // Bound in-flight filesystem calls even at head_limit=5000. Preserve ripgrep's record order.
+    const batchSize = 32;
+    for (let start = 0; start < records.length; start += batchSize) {
       signal.throwIfAborted();
-      const separator = mode === 'count' ? line.lastIndexOf(':') : -1;
-      const file = separator > 0 ? line.slice(0, separator) : line;
-      const canonical = await realpath(resolve(cwd, file)).catch(() => undefined);
-      if (!canonical || !searchablePath(file, includeRuntime) || !searchablePath(canonical, includeRuntime) || !inside(canonicalPath, canonical)) continue;
-      items.push({path: displayPath(base, canonical), ...(separator > 0 ? {count: Number(line.slice(separator + 1))} : {})});
+      const rows = await Promise.all(records.slice(start, start + batchSize).map(async line => {
+        const separator = mode === 'count' ? line.lastIndexOf(':') : -1;
+        const file = separator > 0 ? line.slice(0, separator) : line;
+        if (!searchablePath(file, includeRuntime)) return;
+        const canonical = await realpath(resolve(cwd, file)).catch(() => undefined);
+        if (!canonical || !searchablePath(canonical, includeRuntime) || !inside(canonicalPath, canonical)) return;
+        return {path: displayPath(base, canonical), ...(separator > 0 ? {count: Number(line.slice(separator + 1))} : {})};
+      }));
+      signal.throwIfAborted();
+      for (const row of rows) if (row) items.push(row);
     }
-    return grepResult(items, records.length >= headLimit);
+    return grepResult(items, records.length >= headLimit, args);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT' || String(error).includes('ENOENT')) {
       return executeJsGrep(args, canonicalPath, cwd, includeRuntime, signal);
@@ -238,3 +259,4 @@ export async function executeGrep(
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'Grep', category: 'core', roles: 'all', terminalVisibility: 'card', readOnly: true, description: 'Regex search in file contents via built-in ripgrep'};
+export const tool = defineTool({metadata, schema: grepSchema, description: GREP_DESCRIPTION, diagnose: diagnoseGrep});

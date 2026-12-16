@@ -132,7 +132,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
     const openPicker = surfaces.getSnapshot() ? surfaces.replacePicker.bind(surfaces) : surfaces.openPicker.bind(surfaces);
     void openPicker({
       title: 'Select Model for ' + forActor,
-      description: 'Tab switches provider · Ctrl+E configures model · ' + MARKS_HINT + impact(),
+      description: 'Ctrl+E Details & settings · Tab switches provider · ' + MARKS_HINT + impact(),
       emptyText: 'No models available. Run /login to connect a provider, then /providers and press r to refresh its model list.',
       current: JSON.stringify([settings.provider, currentBase]),
       ...(focus ? {focus} : {}),
@@ -178,7 +178,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
         await saveSelection(candidate);
         return {message: 'Current model: ' + provider + ' / ' + displayModelName(actualModel) + (effort ? ' · Thinking effort: ' + effort : '') + impact(), presentation: 'status'};
       }, {
-        editLabel: 'Configure',
+        editLabel: 'Details & settings',
         onEdit: async id => {
           const grouped = groupedMap.get(id);
           const provider = grouped ? grouped.provider : z.tuple([z.string(), z.string()]).parse(JSON.parse(id))[0];

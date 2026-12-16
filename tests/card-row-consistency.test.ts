@@ -35,11 +35,12 @@ const cases: Case[] = [
   {name: 'finished thinking', build({store, steps, advance}) {
     const id = steps.thinking(); store.appendMessage(id, 'check first'); advance(2000); steps.finish(id, 'completed'); steps.endGroup('completed');
   }, find: rows => rows.find(r => /Thought for/.test(r.displayText ?? r.text))},
-  {name: 'collapsed tool group', build({steps, advance}) {
+  {name: 'collapsed tool group', build({store, steps, advance, surface}) {
     for (const [name, args] of [['Grep', {pattern: 'pedal'}], ['Read', {file_path: 'G:/p/a.ts'}]] as const) {
       const id = steps.tool({id: name + advance.length, name, arguments: JSON.stringify(args)}); steps.start(id); advance(400); steps.finish(id, 'completed', name + '\nok');
     }
-  }, find: rows => rows.find(r => /[A-Z][\w' -]* \d+ (?:pattern|file)/.test(r.displayText ?? r.text))},
+    store.message('s', surface, 'assistant', 'Done.', {activityId: 'a'});
+  }, find: rows => rows.find(r => /1 search · 1 read/.test(r.displayText ?? r.text))},
   {name: 'SendMessage', build({steps, advance, surface}) {
     // Actor-to-actor messages stay out of the Director's timeline, so the actor addresses the Director here.
     const id = steps.tool({id: 'send1', name: 'SendMessage', arguments: JSON.stringify({to: surface === 'kalon' ? 'logox' : 'techne', summary: 'Hand off', message: 'Palette is ready. '.repeat(20)})});
@@ -117,7 +118,8 @@ test('an actor card header highlights in the actor color on the Logox timeline, 
 test('hovering a tool header recolors every quiet segment (summary words, elapsed time), not only the separators', () => {
   const rowsFor = scene('logox', ({steps, advance}) => {
     const id = steps.tool({id: 'edit1', name: 'Edit', arguments: JSON.stringify({file_path: 'index.html', old_string: 'a\nb\nc', new_string: 'x'})});
-    steps.start(id); advance(100); steps.finish(id, 'completed', 'Edit\nok');
+    steps.start(id); advance(100); steps.finish(id, 'completed', 'Edit\nok', undefined, undefined, undefined,
+      {file: {path: 'index.html', kind: 'edit', stats: {added: 1, removed: 3}}});
   });
   const find = (rows: readonly SceneRow[]) => rows.find(r => /Edit\(index\.html\)/.test(r.displayText ?? r.text))!;
   const row = find(rowsFor(null)), hovered = find(rowsFor(row.messageId));

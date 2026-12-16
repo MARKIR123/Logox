@@ -1,9 +1,10 @@
 import type {Config} from '../config/config.js';
 import type {UsageRecord} from './budget.js';
 import type {ModelTurn, TurnUsage} from '../runtime/messages.js';
-import {tablePrice} from '../providers/model-table.js';
+import type {TablePrice} from '../providers/model-table.js';
+import {profilePrice} from '../providers/model-profile.js';
 
-export interface Price {currency: string; input?: number | undefined; output?: number | undefined; cache_read?: number | undefined; cache_write?: number | undefined;
+export interface Price {tiers?: TablePrice['tiers']; currency: string; input?: number | undefined; output?: number | undefined; cache_read?: number | undefined; cache_write?: number | undefined;
   /** 1-hour cache write rate; unset means 2x `input` (Anthropic). `cache_write` is the 5-minute rate (1.25x). */
   cache_write_1h?: number | undefined}
 export function modelKey(identity: string): string {
@@ -17,7 +18,7 @@ type PriceConfig = Pick<Config, 'models'> & Partial<Pick<Config, 'catalogs'>>;
  * `[catalogs.<provider>]`; `subscription` marks API-equivalent figures for ChatGPT/Copilot-style plans).
  */
 export function modelPrice(config: PriceConfig, provider: string, model: string): (Price & {subscription?: boolean}) | undefined {
-  return config.models[provider + '/' + model]?.prices ?? tablePrice(provider, model, {catalogs: config.catalogs});
+  return profilePrice(config, provider, model);
 }
 /** Lookup by the `provider/model` key used in usage records. */
 export function priceFor(config: PriceConfig, key: string): Price | undefined {
@@ -36,6 +37,12 @@ export function turnUsageOf(usage: NonNullable<ModelTurn['usage']>, identity: st
     ? costOf([{id: 'turn', category: 'task', input: entry.input, output: entry.output, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, ...(entry.cacheWrite1h ? {cacheWrite1h: entry.cacheWrite1h} : {}), model: key}], config) : undefined;
   return {...entry, ...(usage.estimated ? {estimated: true as const} : {}), ...(cost ? {cost: cost.amount, currency: cost.currency} : {})};
 }
+/** One prompt selects one card, including cached input. A threshold is exclusive, not a marginal bracket. */
+export function ratesForPrompt(card: Price, tokens: number): Price {
+  let hit: NonNullable<Price['tiers']>[number] | undefined;
+  for (const tier of card.tiers ?? []) if (tokens > tier.above && (!hit || tier.above > hit.above)) hit = tier;
+  return hit ? {...card, ...hit} : card;
+}
 export interface Cost {readonly amount: number; readonly currency: string; readonly partial: boolean}
 /** Sums priced usage. Missing cache rates fall back to the input rate (partial); records with no price are skipped (partial). Undefined when nothing could be priced. */
 export function costOf(records: readonly UsageRecord[], config: PriceConfig, skip: (provider: string) => boolean = () => false): Cost | undefined {
@@ -43,7 +50,8 @@ export function costOf(records: readonly UsageRecord[], config: PriceConfig, ski
   for (const record of records) {
     const key = modelKey(record.model);
     if (skip(key.split('/')[0] ?? '')) continue;
-    const price = priceFor(config, key);
+    const card = priceFor(config, key);
+    const price = card && ratesForPrompt(card, record.input);
     if (!price || price.input === undefined && price.output === undefined || currency && currency !== price.currency) {partial = true; continue;}
     currency ??= price.currency;
     const input = price.input;

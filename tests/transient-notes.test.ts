@@ -98,8 +98,10 @@ test('a Read page boundary survives the saved index and a journal reload without
   try {
     const entry = (await f.journal.loadRaw('s', 'logox')).find(entry => entry.role === 'tool');
     assert.equal(entry?.message?.role, 'tool');
-    assert.equal(entry.message.readNextOffset, 2);
-    assert.match(entry.text, /^<persisted-output>[\s\S]+Next Read offset: 2$/);
+    assert.deepEqual(entry.message.read, {kind: 'text', offset: 1, lines: 1, nextOffset: 2});
+    assert.equal(entry.step?.facts?.indexed, true);
+    assert.match(entry.text, /^<persisted-output>[\s\S]+Next Read offset: 2/);
+    assert.equal(entry.text.split('Next Read offset:').length, 2);
     assert.ok(!JSON.stringify(entry).includes('scriptData'));
   } finally {await f.cleanup();}
 });
@@ -126,7 +128,12 @@ for (const mode of ['shadow', 'on'] as const) test(`Automa ${mode} measures offl
     const raw = (await f.journal.loadRaw('s', 'logox')).filter(entry => entry.role === 'tool');
     assert.equal(f.activity?.status, 'completed', f.activity?.detail);
     assert.match(raw[0]!.text, /^<persisted-output>/);
-    assert.match(raw[2]!.text, /^Unchanged since your last read/);
+    assert.match(raw[2]!.text, /^Unchanged\./);
+    const fact = raw[2]!.step?.facts?.read;
+    assert.ok(fact?.kind === 'text' && fact.reused);
+    const repeated = raw[2]!.message;
+    assert.ok(repeated?.role === 'tool' && repeated.readRef?.callId === 'a');
+    assert.doesNotMatch(JSON.stringify(f.requests), /"readRef":|"reused":|"nextOffset":/);
     const hits = raw.filter(entry => entry.step?.automaContextSignal);
     assert.equal(hits.length, 1);
     assert.equal(hits[0]!.step?.callId, 'b');

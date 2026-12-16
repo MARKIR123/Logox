@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {diagnoseToolError} from '../src/tools/diagnostics.js';
+import {sendMessageSchema} from '../src/tools/coordination/SendMessageTool/SendMessageTool.js';
 
 test('EditTool diagnostics: string not found returns two-part context and Read prescription', () => {
   const result = diagnoseToolError(
@@ -53,11 +54,11 @@ test('WriteTool diagnostics: directory path error returns two-part context and f
 const shellCall = (command: string) => ({id: '4', name: 'Shell', arguments: JSON.stringify({command})});
 
 test('ShellTool diagnostics: exit 127 keeps the output and names the command the shell reported, not the first word', () => {
-  const bash = diagnoseToolError(shellCall('cd /app && unknown-cli --flag'), {isError: true, text: 'Exit code: 127\n\nStderr:\nbash: line 1: unknown-cli: command not found'});
+  const bash = diagnoseToolError(shellCall('cd /app && unknown-cli --flag'), {isError: true, facts: {command: {state: 'exited', exitCode: 127, outputStart: 15}}, text: 'Exit code: 127\n\nStderr:\nbash: line 1: unknown-cli: command not found'});
   assert.equal(bash.isError, true);
   assert.ok(bash.text.startsWith('Exit code: 127\n\nStderr:\nbash: line 1: unknown-cli: command not found\n\nHint: "unknown-cli" was not found on PATH.'), bash.text);
   assert.doesNotMatch(bash.text, /"cd"/);
-  const dash = diagnoseToolError(shellCall('cd /app && python3 x.py'), {isError: true, text: 'Exit code: 127\n\nStderr:\n/bin/sh: 1: python3: not found'});
+  const dash = diagnoseToolError(shellCall('cd /app && python3 x.py'), {isError: true, facts: {command: {state: 'exited', exitCode: 127, outputStart: 15}}, text: 'Exit code: 127\n\nStderr:\n/bin/sh: 1: python3: not found'});
   assert.match(dash.text, /Hint: "python3" was not found on PATH/);
 });
 
@@ -74,7 +75,7 @@ test('ShellTool diagnostics: the command output is never replaced, and words in 
 });
 
 test('ShellTool diagnostics: the runner timeout appends a hint after its own message', () => {
-  const result = diagnoseToolError(shellCall('make'), {isError: true, text: 'Command timed out after 5000ms'});
+  const result = diagnoseToolError(shellCall('make'), {isError: true, facts: {command: {state: 'timeout', timeoutMs: 5000}}, text: 'Command timed out after 5000ms'});
   assert.match(result.text, /^Command timed out after 5000ms\n\nHint: the command hit its timeout/);
 });
 
@@ -109,7 +110,10 @@ test('SendMessage diagnostics: unknown target returns two-part context and ListA
   );
   assert.equal(result.isError, true);
   assert.match(result.text, /"nobody".*ListActors.*actor ID in to/);
-  assert.match(result.text, /to: "all".*action: "inform"/);
+  const suggestion = result.text.match(/broadcast, use ({[^}]+})/);
+  assert.ok(suggestion);
+  assert.deepEqual(sendMessageSchema.parse({...JSON.parse(suggestion[1]!), message: 'hello'}),
+    {to: 'all', type: 'inform', message: 'hello'});
 });
 
 test('successful tool results pass through byte-identical with zero overhead', () => {

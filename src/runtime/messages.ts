@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {readFactSchema} from '../tools/facts.js';
 import {runtimeContextMessageSchema} from './context-updates.js';
 import type {ThinkingEffort} from '../config/model-preferences.js';
 
@@ -29,8 +30,11 @@ export const modelMessageSchema = z.discriminatedUnion('role', [
     discoveredTools: z.array(z.string()).readonly().optional(), images: z.array(imageBlockSchema).optional(),
     /** Workspace files a foreground Shell command changed, as the runtime saw them (`src/tools/ShellTool/workspace-diff.ts`); ledger only, never sent. */
     changedFiles: z.array(z.string()).readonly().optional(),
-    /** First line outside a partial Read. Ledger metadata for supersession, independent of the rendered preview. */
-    readNextOffset: z.number().int().positive().optional(),
+    /** Ledger-only facts, independent of model receipt wording and output budgeting. */
+    fileWritten: z.literal(true).optional(), exitCode: z.number().int().optional(),
+    /** The range and reuse proof stay on the ledger, never encoded in a model receipt. */
+    read: readFactSchema.optional(),
+    readRef: z.strictObject({callId: z.string(), digest: z.string(), length: z.number().int().positive()}).optional(),
     /** The call failed before it could run (invalid arguments, voided batch, truncated arguments, unknown tool, restricted tools). Ledger and projection only; never sent to a provider. */
     unexecuted: z.literal(true).optional()}),
 ]);

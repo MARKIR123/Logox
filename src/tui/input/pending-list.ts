@@ -13,7 +13,7 @@ import {ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {formatElapsed} from '../appearance/animation.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
-import {ruleRow} from '../components/rule-row.js';
+import {RULE_LEAD, ruleRow} from '../components/rule-row.js';
 import {scrollThumb} from '../components/scroll-thumb.js';
 import {FOLD_MARK_COLS} from '../timeline/fold-mark.js';
 import {expanderId} from '../timeline/fold-id.js';
@@ -59,12 +59,10 @@ export function pendingEntries(queued: readonly {id: string; time: number; owner
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------- inbox facts
-/**
- * Why the inbox holds what it holds, in a few words: companions of the held reports' plan still working (their reports release the batch), else the owner
- * running (it reads the items at its next step), else only informs (read when it next works), else it waits for the user.
- */
+/** A running owner reads at the next step. Only an idle owner needs to wait for a batch wake. */
 export function inboxStatus(input: {ownerId: string; items: readonly MailboxItem[]; activities: readonly Pick<Activity, 'activityId' | 'ownerId' | 'status' | 'rootActivityId'>[]; roles: ActorStyles}): string {
   const {ownerId, items, activities, roles} = input, owner = names(ownerId, roles);
+  if (activities.some(activity => activity.ownerId === ownerId && isWorking(activity.status))) return `delivered at ${owner}'s next step`;
   const roots = new Set(items.flatMap(item => item.kind === 'report' && item.root ? [item.root] : []));
   const working = [...new Set(activities.filter(activity => !isDirector(activity.ownerId) && isUnfinished(activity.status) &&
     roots.has(activity.rootActivityId ?? activity.activityId)).map(activity => names(activity.ownerId, roles)))];
@@ -72,7 +70,6 @@ export function inboxStatus(input: {ownerId: string; items: readonly MailboxItem
     const list = working.length === 1 ? working[0]! : working.slice(0, -1).join(', ') + ' and ' + working[working.length - 1]!;
     return 'auto-sends when ' + list + (working.length === 1 ? ' finishes' : ' finish');
   }
-  if (activities.some(activity => activity.ownerId === ownerId && isWorking(activity.status))) return `delivered at ${owner}'s next step`;
   if (items.every(item => item.kind === 'message')) return `read when ${owner} next works`;
   return 'waiting for you to send';
 }
@@ -122,7 +119,10 @@ function edgeLine(items: readonly MailboxItem[], input: PendingListInput): Pendi
   const {width, windowColor} = input, owner = names(items[0]!.ownerId, input.roles);
   const hovered = input.hover?.control === 'sendAll';
   const label = 'Send all', all = items.length >= 2 && width >= 34;
-  const full = `Inbox · held for ${owner} · ${input.status}`, head = full.slice(0, 5), rest = full.slice(5);
+  // Keep the delivery timing ahead of the redundant owner label when the rule is narrow.
+  const head = 'Inbox', detail = ' · ' + input.status, recipient = ' · held for ' + owner;
+  const chrome = RULE_LEAD.length + 3 + (all ? stringWidth(label) + 2 + RULE_LEAD.length : 0);
+  const rest = stringWidth(head + recipient + detail) + chrome <= width ? recipient + detail : detail;
   const sendAll = look(hovered, windowColor, palette.fg);
   const rule = ruleRow({width, color: windowColor, title: [{text: head, color: palette.fg, bold: true}, ...(rest ? [{text: rest, color: palette.muted}] : [])],
     ...(all ? {right: [{text: label, color: sendAll.color, ...(sendAll.bold ? {bold: true} : {})}]} : {})});

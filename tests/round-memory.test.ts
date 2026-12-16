@@ -255,7 +255,7 @@ test('runtime-written rounds open with [interrupted], [failed] or [runtime] and 
         await put({role: 'tool', callId: 'w1', name: 'Write', text: 'ok', isError: false});
         await put({role: 'tool', callId: 'e1', name: 'Edit', text: 'ok', isError: false});
         await put({role: 'tool', callId: 'e2', name: 'Edit', text: 'no match', isError: true});
-        await put({role: 'tool', callId: 's1', name: 'Shell', text: 'Exit code: 1\nfailing', isError: true});
+        await put({role: 'tool', callId: 's1', name: 'Shell', exitCode: 1, text: 'Exit code: 1\nfailing', isError: true});
       }
       await put({role: 'assistant', text: 'Answer', ...(status === 'completed' ? {memoryOnly: true as const} : {})});
       return journal.finishRecord('s', 'techne', activityId, status);

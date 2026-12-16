@@ -32,7 +32,7 @@ function touches(messages: readonly ModelMessage[], cwd: string): Touch[] {
   const calls = new Map<string, ToolCall>(), result: Touch[] = [];
   messages.forEach((message, index) => {
     if (message.role === 'assistant' && !message.contextExcluded && !message.toolsExcluded) for (const call of message.toolCalls ?? []) calls.set(call.id, call);
-    if (message.role !== 'tool' || message.isError || message.unexecuted) return;
+    if (message.role !== 'tool' || (message.isError && !message.fileWritten) || message.unexecuted) return;
     const call = calls.get(message.callId), name = call ? canonicalToolName(call.name) : undefined;
     if (!call || !name || !FILE_TOOLS.has(name)) return;
     let args: unknown;

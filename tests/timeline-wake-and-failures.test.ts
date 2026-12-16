@@ -70,7 +70,8 @@ function editRun(failure: string) {
   const call = (id: string, oldText: string, newText: string, fail?: string) => {
     const step = steps.tool({id, name: 'Edit', arguments: JSON.stringify({file_path: 'art/a.svg', old_string: oldText, new_string: newText})});
     steps.start(step);
-    steps.finish(step, fail ? 'failed' : 'completed', 'Edit\n' + (fail ?? 'Edited'), fail ? 'error' : undefined);
+    steps.finish(step, fail ? 'failed' : 'completed', 'Edit\n' + (fail ?? 'Edited'), fail ? 'error' : undefined,
+      undefined, undefined, fail ? undefined : {file: {kind: 'edit', path: 'art/a.svg', stats: {added: 3, removed: 1}}});
   };
   call('c1', 'a\nb\nc', 'a\nB\nc\nd\ne');
   call('c2', 'zzz', 'yyy', failure);
@@ -80,13 +81,13 @@ function editRun(failure: string) {
 test('a failed Edit in a run says so and labels the counts of the edits that applied', () => {
   const cwd = process.cwd().replaceAll('\\', '/');
   const out = editRun(`Not edited: lines 332-333 of ${cwd}/art/a.svg do not match.`);
-  const row = out.split('\n').find(line => line.includes('Edit(art/a.svg) ×2'))!;
+  const row = out.split('\n').find(line => line.includes('Edit(art/a.svg)'))!;
   assert.ok(row, out);
-  assert.match(row, /1 failed · 1 applied: added \d+/);
+  assert.match(row, /added 3 · removed 1/);
   assert.ok(!row.includes(cwd), row);
   assert.match(out, /⎿ Error · Not edited: lines 332-333 of art\/a\.svg/);
   assert.ok(!out.includes(cwd), out);
-  assert.ok(row.indexOf('failed') < row.indexOf('added'));
+  assert.equal(out.split('Edit(art/a.svg)').length - 1, 2, 'a failed attempt is separate from the save');
 });
 
 test('shortenPaths makes workspace paths relative and scratchpad paths scratchpad/<file>', () => {
@@ -99,17 +100,17 @@ test('shortenPaths makes workspace paths relative and scratchpad paths scratchpa
 test('a Shell failure header shows Exit N and the first meaningful error line, not PowerShell locators', () => {
   const stderr = ['Stderr:', '所在位置 行:1 字符: 180', '+ ... Select-String -Path x', '+                ~~~~', "Select-String : 找不到路径 'C:\\Users\\Administrator\\AppData\\Local\\Temp\\logox-scratchpad\\abc\\sess\\techne\\x.html'。",
     '    + CategoryInfo          : ObjectNotFound', '    + FullyQualifiedErrorId : PathNotFound'].join('\n');
-  const f = toolFixture('Shell', {command: 'Select-String -Path x'}, 'Exit code: 1\n' + stderr, 'failed');
+  const f = toolFixture('Shell', {command: 'Select-String -Path x'}, 'Exit code: 1\n' + stderr, 'failed', 0, {command: {state: 'exited', exitCode: 1, outputStart: 13}});
   const header = f.rows({[f.id]: false}, null, 160).map(rowText).find(line => line.includes('Exit 1'))!;
   assert.ok(header, 'has an Exit 1 header');
   assert.ok(!/所在位置|CategoryInfo|~~~|FullyQualifiedErrorId/.test(header), header);
   assert.match(header, /Exit 1 · Select-String : 找不到路径 'scratchpad\/x\.html/);
-  const at = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\nAt line:1 char:5\nreal problem here', 'failed');
+  const at = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\nAt line:1 char:5\nreal problem here', 'failed', 0, {command: {state: 'exited', exitCode: 1, outputStart: 13}});
   assert.match(at.rows({[at.id]: false}, null, 160).map(rowText).find(line => line.includes('Exit 1'))!, /Exit 1 · real problem here/);
-  const wrapped = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\nC:\\Temp\\logox-scratchpad\\h\\s\\techne\\pix\ndiff.ps1 : method call failed', 'failed');
+  const wrapped = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\nC:\\Temp\\logox-scratchpad\\h\\s\\techne\\pix\ndiff.ps1 : method call failed', 'failed', 0, {command: {state: 'exited', exitCode: 1, outputStart: 13}});
   assert.match(wrapped.rows({[wrapped.id]: false}, null, 160).map(rowText).find(line => line.includes('Exit 1'))!, /Exit 1 · diff\.ps1 : method call failed/);
-  const python = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\nTraceback (most recent call last):\n  File "<string>", line 1, in <module>\nNameError: name x is not defined', 'failed');
-  const syntax = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\n  File "<string>", line 1\n    import io,re; s=1 x\n                        ^\nSyntaxError: invalid syntax', 'failed');
+  const python = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\nTraceback (most recent call last):\n  File "<string>", line 1, in <module>\nNameError: name x is not defined', 'failed', 0, {command: {state: 'exited', exitCode: 1, outputStart: 13}});
+  const syntax = toolFixture('Shell', {command: 'x'}, 'Exit code: 1\nStderr:\n  File "<string>", line 1\n    import io,re; s=1 x\n                        ^\nSyntaxError: invalid syntax', 'failed', 0, {command: {state: 'exited', exitCode: 1, outputStart: 13}});
   assert.match(syntax.rows({[syntax.id]: false}, null, 160).map(rowText).find(line => line.includes('Exit 1'))!, /Exit 1 · SyntaxError: invalid syntax/);
   assert.match(python.rows({[python.id]: false}, null, 160).map(rowText).find(line => line.includes('Exit 1'))!, /Exit 1 · NameError: name x is not defined/);
 });

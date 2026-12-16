@@ -1,3 +1,5 @@
+import {defineTool} from '../../metadata.js';
+import {CRAFT_ACTOR_DESCRIPTION} from './prompt.js';
 import {z} from 'zod';
 
 export const craftActorSchema = z.strictObject({
@@ -8,3 +10,4 @@ export const craftActorSchema = z.strictObject({
 export type CraftActorArgs = z.infer<typeof craftActorSchema>;
 
 export const metadata: import('../../metadata.js').ToolMetadataInput = {name: 'CraftActor', category: 'orchestration', roles: 'director', terminalVisibility: 'card', description: 'Create and register a new persistent actor persona'};
+export const tool = defineTool({metadata, schema: craftActorSchema, description: CRAFT_ACTOR_DESCRIPTION});

@@ -96,23 +96,31 @@ async function ensembleOf(options: {busy: boolean; failing?: string[]; tasks?: o
   return {f, release, parentRelease, assigned, rework, wakes, id, logoxRuns, finish, director: () => director, wakeRuns: () => wakeRuns};
 }
 
-test('reports of a root stay held until all its work ended, then arrive as one batch', {timeout: 10000}, async () => {
+test('a working Director reads completed reports at each step without waiting for the last companion', {timeout: 10000}, async () => {
   const e = await ensembleOf({busy: true});
   try {
     const parent = e.f.ensemble.dispatch('logox', 'start', 'logox', {inputKind: 'human'}); await e.assigned.promise;
     e.release.techne.resolve(); e.release.kalon.resolve(); await done(e.f, 'techne'); await done(e.f, 'kalon');
-    assert.deepEqual(await e.director().drainInbox?.(), [], 'two of three reports do not reach the Director');
+    assert.equal(e.director().hasPendingInbox?.(), false, 'a partial batch alone does not interrupt a wait');
     assert.equal(e.f.deliveries.held('logox').length, 2);
     const early = await e.f.services.execute({id: 'read', name: 'ReadActor', arguments: JSON.stringify({ownerId: 'techne', activityId: e.id('techne')})}, e.director());
     assert.match(early.text, /techne full report\./); assert.match(early.text, /held/);
     assert.match(e.f.services.facts(e.director()), /Reported 2\/3; still running: Aletheia/);
-    e.release.aletheia.resolve(); await done(e.f, 'aletheia');
     const incoming = await e.director().drainInbox?.();
     assert.equal(incoming?.length, 1);
     const text = incoming![0]!.text;
-    for (const owner of OWNERS) assert.ok(text.includes(owner + ' full report.'), owner);
-    assert.equal(count(text, DIRECTOR_RESULTS_READY), 1); assert.equal(count(text, '[Event '), 3);
+    for (const owner of ['techne', 'kalon']) assert.ok(text.includes(owner + ' full report.'), owner);
+    assert.equal(count(text, DIRECTOR_RESULTS_READY), 1); assert.equal(count(text, '[Event '), 2);
     assert.ok(text.indexOf(DIRECTOR_RESULTS_READY) < text.indexOf('[Event '), 'the results line comes first');
+    assert.deepEqual(await e.director().drainInbox?.(), []);
+    assert.equal(e.f.deliveries.held('logox').length, 0);
+    assert.equal(e.f.store.getSnapshot().messages.filter(m => m.reportOf).length, 2);
+    e.release.aletheia.resolve(); await done(e.f, 'aletheia');
+    const last = await e.director().drainInbox?.();
+    assert.equal(last?.length, 1);
+    assert.match(last![0]!.text, /aletheia full report/);
+    assert.equal(count(last![0]!.text, '[Event '), 1);
+    assert.equal(e.f.store.getSnapshot().messages.filter(m => m.reportOf).length, 3);
     e.parentRelease.resolve(); await parent.done; await allIdle(e.f.ensemble);
     assert.equal(e.logoxRuns(), 1);
   } finally {await e.finish();}
@@ -151,7 +159,7 @@ test('a help request reaches a busy Director with the held reports', {timeout: 1
   try {
     const parent = e.f.ensemble.dispatch('logox', 'start', 'logox', {inputKind: 'human'}); await e.assigned.promise;
     e.release.techne.resolve(); await done(e.f, 'techne');
-    assert.deepEqual(await e.director().drainInbox?.(), []);
+    assert.equal(e.f.deliveries.held('logox').length, 1);
     const kalon = e.f.store.activities.list().find(activity => activity.ownerId === 'kalon')!;
     await e.f.services.execute({id: 'help', name: 'SendMessage', arguments: JSON.stringify({to: 'logox', message: 'Urgent: the API shape changed.', type: 'ask'})}, {...e.director(), ownerId: 'kalon', activityId: kalon.activityId, rootActivityId: kalon.rootActivityId});
     const incoming = await e.director().drainInbox?.();
@@ -205,18 +213,18 @@ test('an after pipeline reports once, in one batch, when its last task ends', {t
   } finally {await e.finish();}
 });
 
-test('work dispatched by the Director before the release joins the same batch', {timeout: 10000}, async () => {
+test('a closing Director does not start another step just for a partial batch', {timeout: 10000}, async () => {
   const e = await ensembleOf({busy: true, tasks: [{ownerId: 'techne', prompt: 'a'}, {ownerId: 'kalon', prompt: 'b'}]});
   try {
     const parent = e.f.ensemble.dispatch('logox', 'start', 'logox', {inputKind: 'human'}); await e.assigned.promise;
     e.release.techne.resolve(); await done(e.f, 'techne');
     await e.f.services.execute({id: 'more', name: 'Actor', arguments: JSON.stringify({tasks: [{ownerId: 'aletheia', prompt: 'c'}]})}, e.director());
     e.release.kalon.resolve(); await done(e.f, 'kalon');
-    assert.deepEqual(await e.director().drainInbox?.(), [], 'the new task keeps the batch open');
-    e.release.aletheia.resolve(); await done(e.f, 'aletheia');
-    const incoming = await e.director().drainInbox?.();
-    assert.equal(incoming?.length, 1); assert.equal(count(incoming![0]!.text, '[Event '), 3);
+    assert.deepEqual(await e.director().closeInbox?.(), [], 'the new task keeps the wake batch open');
     e.parentRelease.resolve(); await parent.done;
+    assert.equal(e.logoxRuns(), 1);
+    e.release.aletheia.resolve(); await done(e.f, 'aletheia'); await allIdle(e.f.ensemble);
+    assert.equal(e.wakeRuns(), 1); assert.equal(count(e.wakes[0]!, '[Event '), 3);
   } finally {await e.finish();}
 });
 
@@ -231,7 +239,7 @@ test('a teammate message that wakes a reported companion keeps the batch open un
     assert.equal(sent.isError, false);
     assert.equal(e.f.store.activities.list().filter(activity => activity.ownerId === 'techne').length, 2, 'the wake opens a rework activity');
     e.release.kalon.resolve(); await done(e.f, 'kalon');
-    assert.deepEqual(await e.director().drainInbox?.(), [], 'the rework keeps the batch open');
+    assert.equal(e.f.deliveries.held('logox').length, 2, 'the rework keeps the wake batch open');
     e.rework.resolve(); await waitForSnapshot(e.f.store, snapshot => snapshot.activities.filter(activity => activity.ownerId === 'techne').every(activity => activity.status === 'completed'));
     const batch = await e.director().drainInbox?.();
     assert.equal(batch?.length, 1); assert.equal(count(batch![0]!.text, '[Event '), 2);

@@ -1,7 +1,8 @@
+import type {ToolFacts} from '../facts.js';
 import type {SceneSegment} from '../../tui/timeline/scene.js';
 import type {ToolUI} from '../ui-types.js';
 import {createToolUI, messageToolCall} from '../../tui/timeline/tool-ui.js';
-import {cardTitle, renderToolCard, summaryPiece, type ToolView} from '../../tui/timeline/tool-card.js';
+import {cardTitle, receiptBody, renderToolCard, resultView, type ToolView} from '../../tui/timeline/tool-card.js';
 import {faintColor} from '../../tui/appearance/colors.js';
 import {palette} from '../../tui/appearance/theme.js';
 import {callArgs, stageText} from '../ui-format.js';
@@ -12,17 +13,15 @@ export function pathSegments(path: string): SceneSegment[] {
   return [...(at >= 0 ? [{text: path.slice(0, at + 1), color: faintColor()}] : []), {text: path.slice(at + 1), color: palette.path}];
 }
 
-/** Glob card view: one path per row, directory faint, `N files`. */
-export function globView(result: string): ToolView {
-  const rows = result.split('\n').filter(row => row.trim());
-  const limited = rows.at(-1)?.startsWith('(Showing first') ?? false;
-  if (limited) rows.pop();
-  const files = rows.filter(row => !/^(?:No files|0 files|No matching)/i.test(row));
-  if (!files.length) return {body: {lines: [], empty: 'No files matched'}};
-  return {
-    summary: [summaryPiece(`${files.length}${limited ? '+' : ''} file${files.length === 1 ? '' : 's'}`)],
-    body: {lines: files.map(file => ({segments: pathSegments(file)}))},
-  };
+export function globView(result: string, facts?: ToolFacts, width = Infinity): ToolView {
+  const search = facts?.search;
+  if (search?.mode !== 'glob') return {body: receiptBody(result)};
+  const {files, limited} = search;
+  const count = files + (files === 1 ? ' file' : ' files');
+  const summary = [limited && 'limited', facts?.indexed && 'indexed', count].filter(Boolean).join(' · ');
+  const body = facts?.indexed ? receiptBody(result) : {empty: 'No files matched',
+    lines: () => result.split('\n', files).map(path => ({segments: pathSegments(path)}))};
+  return resultView(body, summary, limited ? 'limited' : facts?.indexed ? 'indexed' : count, width);
 }
 
 export const UI: ToolUI = {
@@ -31,6 +30,7 @@ export const UI: ToolUI = {
   render(context) {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
-    renderToolCard(context, {title: cardTitle(context, call), view: globView});
+    renderToolCard(context, {title: cardTitle(context, call), view: result => globView(result, context.message.step?.facts,
+      context.frame?.innerWidth ?? context.builder.contentWidth)});
   },
 };

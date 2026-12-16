@@ -3,8 +3,26 @@ import assert from 'node:assert/strict';
 import {mkdtemp, rm, writeFile, mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {z} from 'zod';
+import {builtins, builtinToolRegistrations, schemas, isReadOnlyTool} from '../src/tools/catalog.js';
+import {canonicalToolName, toolAliases} from '../src/tools/types.js';
 import {ToolRegistry} from '../src/tools/registry.js';
 import type {ToolDefinition} from '../src/runtime/messages.js';
+
+test('built-in names, validation, batching and model definitions agree on the local contract', () => {
+  const registrations = builtinToolRegistrations();
+  assert.deepEqual(new Set(registrations.map(r => r.metadata.name)), new Set(Object.values(toolAliases)));
+  assert.equal(registrations.length, Object.keys(builtins).length);
+  for (const [name, {metadata, definition, schema}] of Object.entries(builtins)) {
+    assert.equal(canonicalToolName(name), name);
+    assert.equal(metadata.name, name);
+    assert.equal(definition.name, name);
+    assert.deepEqual(definition.parameters, z.toJSONSchema(schema, {io: 'input'}), name);
+    assert.ok(definition.description.trim(), name);
+    assert.equal(isReadOnlyTool(name), metadata.readOnly === true);
+    assert.equal(Reflect.get(schemas, name), name === 'SendMessage' ? undefined : schema, name);
+  }
+});
 
 test('ToolRegistry filters tools for director vs worker vs custom actor', () => {
   const registry = new ToolRegistry();

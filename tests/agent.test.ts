@@ -142,7 +142,8 @@ test('真实 HTTP 流 → 写入审批 → 文件 → 工具结果 → 回复 �
     assert.equal(await readFile(join(f.cwd, 'hello.ts'), 'utf8'), 'export const 你好 = 1;\n');
     const second = requests[1] as {messages: Array<{role: string; content: string}>};
     assert.equal(second.messages.at(-1)?.role, 'tool');
-    assert.match(second.messages.at(-1)!.content, /(?:Updated|已修改)/);
+    assert.equal(second.messages.at(-1)!.content, 'Created.');
+    assert.doesNotMatch(JSON.stringify(second.messages.at(-1)), /fileWritten|exitCode|facts|hunks|\/undo/);
     const sent = second.messages.find(message => message.role === 'assistant');
     assert.ok(sent && !('reasoningSource' in sent), 'display provenance is never replayed');
     assert.equal(f.app.store.getSnapshot().messages.find(m => m.text === '核对文件')?.reasoningSource, 'reasoning');

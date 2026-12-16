@@ -30,7 +30,7 @@ test('Read rejects oversized output explicitly and a smaller line range still wo
     await writeFile(path, 'x'.repeat(256 * 1024) + '\nsmall evidence\n');
     await assert.rejects(executeRead({file_path: path, limit: 1}, path), /output exceeds 256 KiB/);
     const result = await executeRead({file_path: path, offset: 2, limit: 1}, path);
-    assert.equal(result.text, '2: small evidence\n(Remaining lines omitted)');
+    assert.equal(result.text, '2: small evidence\nNext Read offset: 3');
   });
 });
 
@@ -46,7 +46,7 @@ test('Read default pagination retains line numbering and exposes the remaining r
     await writeFile(path, Array.from({length: 2001}, (_, index) => 'evidence-' + (index + 1)).join('\n'));
     const first = await executeRead({file_path: path}, path);
     assert.match(first.text, /^1: evidence-1\n/);
-    assert.match(first.text, /\n2000: evidence-2000\n\(Remaining lines omitted\)$/);
+    assert.match(first.text, /\n2000: evidence-2000\nNext Read offset: 2001$/);
     assert.doesNotMatch(first.text, /2001: evidence-2001/);
     const last = await executeRead({file_path: path, offset: 2001}, path);
     assert.equal(last.text, '2001: evidence-2001');

@@ -18,7 +18,7 @@ import {stepElapsed} from '../../../runtime/steps.js';
 import type {ToolCall} from '../../../runtime/messages.js';
 import type {ToolUI} from '../../ui-types.js';
 import {callLabel, createToolUI, hiddenToolUI, messageToolCall} from '../../../tui/timeline/tool-ui.js';
-import {groupTimeline} from '../../../tui/timeline/tool-groups.js';
+import {groupTimeline, type ToolGroup} from '../../../tui/timeline/tool-groups.js';
 import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 import {incomingEnvelopes, peerTags, pushPeerMessage, type PeerBlock} from '../../../tui/timeline/peer-message.js';
 import {speakerBlocks} from '../../../tui/timeline/speaker-blocks.js';
@@ -41,6 +41,8 @@ export interface ActorActivityContext {
   active: boolean;
   open: boolean;
   isOpen?: ((id: string) => boolean) | undefined;
+  groupExpanded?: (group: ToolGroup) => boolean;
+  renderEarlierHeadings?: (message: Message, frame: ToolFrame) => void;
   messages: readonly Message[];
   pending: readonly Interaction[];
   thinking: ReadonlyMap<string, ThinkingRequest>;
@@ -153,10 +155,13 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
     const item = renderableItems[i]!;
 
     if (item.type === 'group') {
+      if (item.headingMessage) {
+        const heading = item.headingMessage;
+        speaking(heading.id, () => context.renderEarlierHeadings?.(heading, actorTreeFrame));
+      }
       speaking(item.id, () => pushToolGroupCard(builder, item, {
-        ownerId: activity.ownerId, open: context.isOpen ? context.isOpen(item.id) : false,
+        ownerId: activity.ownerId, open: context.groupExpanded?.(item) ?? context.isOpen?.(item.id) ?? false,
         railColor: color, parentFrame: actorTreeFrame,
-        verbs: roles[activity.ownerId]?.activityVerbs,
         renderChild: (m, inner) => context.renderMessage(m, inner),
         isOpen: context.isOpen, renderEdits: (edits, inner) => context.renderMessage(edits[0]!, inner, edits),
       }));

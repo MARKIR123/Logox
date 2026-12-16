@@ -16,7 +16,7 @@ import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 export const PACKAGE = '@oh-my-pi/pi-catalog';
-export const PINNED_VERSION = '18.20.0';
+export const PINNED_VERSION = '19.7.0';
 /** Catalog providers LOGOX can meaningfully resolve against: first-party vendors, ChatGPT/Copilot subscriptions, the OpenRouter gateway and the Antigravity proxy's own catalog. */
 export const KEEP_PROVIDERS = ['anthropic', 'deepseek', 'github-copilot', 'google', 'google-antigravity', 'google-vertex', 'minimax', 'mistral', 'moonshotai',
   'openai', 'openai-codex', 'openrouter', 'xai', 'zai'];
@@ -108,7 +108,7 @@ export function chatModels(models) {
 export function buildTable(models, meta, keep = KEEP_PROVIDERS, upstream = UPSTREAM_NAMES) {
   const providers = {};
   for (const name of [...keep].sort()) {
-    const source = upstream[name] ?? name;
+    const source = name === 'google-antigravity' && models.some(m => m.provider === 'antigravity-cli') ? 'antigravity-cli' : upstream[name] ?? name;
     const rows = [...chatModels(models.filter(model => model.provider === source)).values()]
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).map(trimModel);
     if (rows.length > 0) providers[name] = {subscription: SUBSCRIPTION_PROVIDERS.includes(name), models: rows};

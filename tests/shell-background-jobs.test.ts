@@ -291,11 +291,11 @@ test('foreground Unix Shell returns when a background descendant still holds its
   try {
     for (const command of ['sleep 4 &', 'nohup sleep 4 &']) {
       const result = await executeShell({command, timeout: 1}, f.cwd);
-      assert.deepEqual(result, {text: 'Exit code: 0\n', isError: false}, command);
+      assert.deepEqual({text: result.text, isError: result.isError, code: result.facts?.command?.exitCode}, {code: 0, text: 'Exit code: 0\n', isError: false}, command);
     }
     const compound = 'cd . && nohup sleep 4 >/dev/null 2>&1 & printf ready; printf warning >&2; exit 7';
     const result = await executeShell({command: compound, timeout: 1}, f.cwd, undefined, undefined, 400);
-    assert.deepEqual(result, {text: 'Exit code: 7\nready\nStderr:\nwarning', isError: true});
+    assert.deepEqual({text: result.text, isError: result.isError, code: result.facts?.command?.exitCode}, {code: 7, text: 'Exit code: 7\nready\nStderr:\nwarning', isError: true});
   } finally {await f.cleanup();}
 });
 
@@ -419,7 +419,7 @@ test('foreground sleeps over 2s are refused across forms, short sleeps and backg
     const steps = new Steps(store, {sessionId: session, activityId: 'a1', ownerId: 'logox'});
     const callId = steps.tool({id: 'sl1', name: 'Shell', arguments: JSON.stringify({command: 'Start-Sleep -Seconds 30; Get-ChildItem', description: 'Wait for actors'})});
     steps.start(callId);
-    steps.finish(callId, 'failed', 'Shell\n' + SHELL_SLEEP_REFUSED, 'skipped');
+    steps.finish(callId, 'failed', 'Shell\n' + SHELL_SLEEP_REFUSED, 'skipped', undefined, undefined, {command: {state: 'skipped', sleepRefused: true}});
     const rows = buildStageRows(store.getSnapshot(), session, 'logox', 140, {[callId]: true}, null);
     const callRows = rows.filter(row => row.messageId === callId || (row.messageId.startsWith(callId + '-') && row.messageId !== callId + '-who'));
     assert.equal(callRows.length, 2, 'the title row and its one muted corner, even if fold toggled');

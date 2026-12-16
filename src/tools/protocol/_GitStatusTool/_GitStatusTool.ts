@@ -1,3 +1,5 @@
+import {defineTool} from '../../metadata.js';
+import {GIT_STATUS_DESCRIPTION} from './prompt.js';
 import {promisify} from 'node:util';
 import {execFile as execFileCb} from 'node:child_process';
 import {z} from 'zod';
@@ -55,3 +57,4 @@ export async function executeGitStatus(args: GitStatusArgs, cwd: string): Promis
 }
 
 export const metadata: import('../../metadata.js').ToolMetadataInput = {name: '_GitStatus', category: 'protocol', roles: 'all', terminalVisibility: 'silent', description: 'Fetch current Git branch, tracking status, and clean/dirty working tree state on demand'};
+export const tool = defineTool({metadata, schema: gitStatusSchema, description: GIT_STATUS_DESCRIPTION});

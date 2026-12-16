@@ -1,3 +1,5 @@
+import {searchFacts} from './tool-fixture.js';
+import {recordEdit, recordWrite} from '../src/tools/WriteTool/record.js';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -63,21 +65,22 @@ export function createUiCase(name: CaseName, picture: string) {
   let cancel = (id: string) => store.interactions.cancelActivity(sessionId, id);
   const files = ['axis.ts', 'bars.ts', 'legend.ts', 'scale.ts'];
   const read = (file_path: string, i: number, wave: number, source?: string) =>
-    receipt('read-' + i, 'Read', wave, {file_path}, '1: export const width = ' + (10 + i) + ';', source ? {dependsOn: [source]} : {});
+    receipt('read-' + i, 'Read', wave, {file_path}, '1: export const width = ' + (10 + i) + ';', {facts: {read: {kind: 'text', offset: 1, lines: 1}}, ...(source ? {dependsOn: [source]} : {})});
   if (name === 'script') {
     task('Review chart rendering and update the labels.');
     script('Read the chart modules', 'const files = await tools.Glob({pattern:"*.ts"});\nawait Promise.all(files.data.paths.map(file_path => tools.Read({file_path})));\nreturn files.data.paths;',
-      [receipt('glob', 'Glob', 0, {pattern: '*.ts'}, files.join('\n')), ...files.map((file, i) => read(file, i, 1, 'glob'))],
+      [receipt('glob', 'Glob', 0, {pattern: '*.ts'}, files.join('\n'), {facts: searchFacts('glob', files.length)}), ...files.map((file, i) => read(file, i, 1, 'glob'))],
       'returned · ' + JSON.stringify(files));
     const serial = script('Check layout rules in order', 'await tools.Read({file_path:"styles.css"});\nawait tools.Grep({pattern:"gap",output_mode:"content"});\nawait tools.Glob({pattern:"*.css"});',
-      [read('styles.css', 0, 0), receipt('grep', 'Grep', 1, {pattern: 'gap', output_mode: 'content'}, 'styles.css:3: gap: 4px;'),
-        receipt('list', 'Glob', 2, {pattern: '*.css'}, 'styles.css')], 'returned · undefined');
+      [read('styles.css', 0, 0), receipt('grep', 'Grep', 1, {pattern: 'gap', output_mode: 'content'}, 'styles.css:3: gap: 4px;', {facts: searchFacts('content', 1)}),
+        receipt('list', 'Glob', 2, {pattern: '*.css'}, 'styles.css', {facts: searchFacts('glob', 1)})], 'returned · undefined');
     folds[scriptChildId(serial, 1)] = true;
     const edits = Array.from({length: 12}, (_, i) => {
       const failed = i === 3 || i === 9;
       return receipt('edit-' + i, 'Edit', i, {file_path: 'labels.ts', old_string: 'label' + i, new_string: 'caption' + i},
         failed ? 'No unique match.\nCheck the current labels.' : 'Updated labels.ts',
-        failed ? {state: 'failed', disposition: 'error'} : {auto: {decision: 'approved', reason: 'Local edit'}});
+        failed ? {state: 'failed', disposition: 'error'} : {auto: {decision: 'approved', reason: 'Local edit'},
+          facts: {file: recordEdit('labels.ts', 'label' + i, [{start: 0, end: ('label' + i).length}], 'caption' + i)}});
     });
     script('Rename the chart labels', 'for (let i = 0; i < 12; i++) {\n  try { await tools.Edit({file_path:"labels.ts", old_string:"label"+i, new_string:"caption"+i}); }\n  catch (error) { log(i, error.reason); }\n}',
       edits, '3 No unique match.\n9 No unique match.');
@@ -96,18 +99,21 @@ export function createUiCase(name: CaseName, picture: string) {
   } else if (name === 'timeline') {
     task('修复图表在窄窗口里的换行，并检查英文和中文标签。');
     say('## Chart labels\nCompare **中文** and `English` at 36 and 88 columns.\n\n| Width | Mode |\n|---|---|\n| 36 | Wrap |\n| 88 | Inline |');
-    for (const row of [receipt('glob', 'Glob', 0, {pattern: '*.ts'}, files.join('\n')), ...files.map((f, i) => read(f, i, 1))]) {
+    for (const row of [receipt('glob', 'Glob', 0, {pattern: '*.ts'}, files.join('\n'), {facts: searchFacts('glob', files.length)}), ...files.map((f, i) => read(f, i, 1))]) {
       steps.finish(start(row.call.name, JSON.parse(row.call.arguments)), 'completed', row.call.name + '\n' + row.text);
     }
     say('The label width includes the padding.\n\n```ts\nconst available = width - padding;\n```');
-    const edit = start('Edit', {file_path: 'packages/charts/src/components/legend/compact/labels/measure-visible-width.ts',
-      old_string: 'return width;', new_string: 'const available = width - padding;\nreturn Math.max(0, available);'});
-    steps.finish(edit, 'completed', 'Edit\nUpdated file');
+    const editArgs = {file_path: 'packages/charts/src/components/legend/compact/labels/measure-visible-width.ts',
+      old_string: 'return width;', new_string: 'const available = width - padding;\nreturn Math.max(0, available);'};
+    const edit = start('Edit', editArgs);
+    steps.finish(edit, 'completed', 'Edit\nApplied.', undefined, undefined, undefined,
+      {file: recordEdit(editArgs.file_path, editArgs.old_string, [{start: 0, end: editArgs.old_string.length}], editArgs.new_string)});
     folds[edit] = true;
     say('Run the width matrix.');
     const check = start('Shell', {command: 'npm test -- chart-labels', description: 'Check chart labels'});
     const lines = Array.from({length: 18}, (_, i) => 'PASS label at ' + (40 + i) + ' columns');
-    steps.finish(check, 'failed', ['Shell', 'Exit code: 1', ...lines, 'Error: label overflow at 36 columns', 'Expected 32, received 34'].join('\n'), 'error');
+    steps.finish(check, 'failed', ['Shell', 'Exit code: 1', ...lines, 'Error: label overflow at 36 columns', 'Expected 32, received 34'].join('\n'), 'error',
+      undefined, undefined, {command: {state: 'exited', exitCode: 1, outputStart: 13}});
     folds[check] = true;
     say('One narrow layout still fails. The Chinese label needs two more cells.');
     complete();
@@ -142,7 +148,8 @@ export function createUiCase(name: CaseName, picture: string) {
       store.batch(() => {
         endReview('completed');
         resume();
-        steps.script(id, [check, {...write, waiting: undefined, text, state, disposition: state === 'failed' ? 'denied' : undefined}]);
+        steps.script(id, [check, {...write, waiting: undefined, text, state,
+          ...(allowed ? {facts: {file: recordWrite(args.file_path, args.content, null)}} : {}), disposition: state === 'failed' ? 'denied' : undefined}]);
         steps.finish(id, state, 'Script\n' + text, state === 'failed' ? 'denied' : undefined);
         say(text + ' · Type r and press Enter to try another decision.');
         complete();

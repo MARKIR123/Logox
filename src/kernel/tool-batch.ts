@@ -14,10 +14,12 @@ import {isReadOnlyTool} from '../tools/catalog.js';
 import {normalizeToolInput} from '../tools/normalize.js';
 import {sendMessageSchema} from '../tools/coordination/SendMessageTool/SendMessageTool.js';
 import {AUTOMA_TOOL_NAME} from '../tools/orchestration/AutomaTool/prompt.js';
+import {ledgerEffects} from '../tools/facts.js';
 import {outputForCall, settleToolResults, TurnOutputBudget} from './scratchpad.js';
 import {TOOL_CANCELLED_TEXT, DIRECTOR_INTERRUPTED_TOOL_TEXT, USER_INTERRUPTED_TOOL_TEXT} from '../prompts/runtime/interruption.js';
 import {automaContextNote, LOOP_STOP_ERROR} from '../prompts/runtime/recovery.js';
-import {readUnchangedStub} from '../prompts/runtime/file-changes.js';
+import {readContinuation} from '../tools/ReadTool/prompt.js';
+import {READ_UNCHANGED_STUB} from '../prompts/runtime/file-changes.js';
 import {baseCardTitle} from '../tools/ui-format.js';
 import {earlierIdenticalRead, readDigest} from './read-reuse.js';
 import type {Prepared, ReadyRequest} from './request.js';
@@ -274,7 +276,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
               return result;
             }
             steps.finish(id, context.signal.aborted ? 'cancelled' : result.isError ? 'failed' : 'completed', call.name + '\n' + result.text,
-              failureDisposition(result), result.planOutline, result.denial);
+              failureDisposition(result), result.planOutline, result.denial, result.facts);
             return result;
           } catch (error) {
             const rawErr: ToolResult = {text: context.signal.aborted ? 'Tool cancelled.' : String(error), isError: true};
@@ -298,7 +300,8 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           const call = group[index]!, result = finals[index]!, output = settledOutputs[index]!;
           if (output.file) options.onOffload?.(run.context.ownerId, run.context.activityId);
           const step = steps.get(toolIds.get(call.id)!);
-          const extras = result.programRuns ? {programRuns: result.programRuns} : undefined;
+          const read = result.facts?.read;
+          let readRef: Extract<ModelMessage, {role: 'tool'}>['readRef'];
           // Observe undecorated results in model order so notes cannot become part of a signature.
           let text = output.text;
           let signal: AutomaContextSignal | undefined;
@@ -307,7 +310,10 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
             // The same range, word for word, is still in the request the model last saw: point at it instead of sending it again.
             const earlier = unchanged && !result.isError && !result.images?.length && output.text === result.text
               ? earlierIdenticalRead(ready.request.messages, call, result.text, options.cwd) : undefined;
-            if (earlier) text = readUnchangedStub(earlier, readDigest(result.text));
+            if (earlier && read?.kind === 'text') {
+              text = READ_UNCHANGED_STUB + (read.nextOffset ? readContinuation(read.nextOffset) : '');
+              readRef = {callId: earlier, digest: readDigest(result.text), length: text.length};
+            }
             else if (unchanged) text += '\n' + unchanged;
             const looping = run.repeat.loopNote(call, result, run.directorWaiting());
             const failed = run.repeat.failureNote(call, result);
@@ -326,14 +332,21 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           budget.charge(text);
           const toolMessage: ModelMessage = {
             role: 'tool', callId: call.id, name: call.name,
-            text, isError: result.isError,
+            text, isError: result.isError, ...ledgerEffects(result),
             ...(result.discoveredTools ? {discoveredTools: result.discoveredTools} : {}),
             ...(result.changedFiles?.length ? {changedFiles: result.changedFiles} : {}),
-            ...(result.readNextOffset ? {readNextOffset: result.readNextOffset} : {}),
+            ...(read ? {read} : {}), ...(readRef ? {readRef} : {}),
             ...(output.images ? {images: output.images} : {}),
             ...(neverRan(call) ? {unexecuted: true as const} : {}),
           };
-          await run.persist(toolMessage, signal || extras ? {...step, ...extras, ...(signal ? {automaContextSignal: signal} : {})} : step);
+          // Live cards still have the original result; only replay receives the index/reference.
+          const facts = result.facts;
+          const replay = readRef && read?.kind === 'text' ? {...facts, read: {...read, reused: true as const}}
+            : output.file && facts?.command ? {...facts, command: {...facts.command, indexed: true as const}}
+            : output.file && (read || facts?.search) ? {...facts, indexed: true as const} : undefined;
+          await run.persist(toolMessage, signal || replay || result.programRuns ? {...step,
+            ...(replay ? {facts: replay} : {}), ...(result.programRuns ? {programRuns: result.programRuns} : {}),
+            ...(signal ? {automaContextSignal: signal} : {})} : step);
           const fingerprint = !truncated && !schemaErrors.size ? toolProgressFingerprint(call, result) : undefined;
           if (fingerprint) await run.observeProgress(fingerprint);
           completed.add(call.id);

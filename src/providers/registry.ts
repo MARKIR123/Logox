@@ -5,13 +5,14 @@ import {join} from 'node:path';
 import {z} from 'zod';
 import type {ModelCapacity} from '../context/contracts.js';
 import type {Provider} from '../runtime/messages.js';
-import {modelSettings, presets, providerFamily, resolveKnownMaxOutput, resolveMaxTokens, templateNames, type Config, type ModelSettings} from '../config/config.js';
+import {modelSettings, presets, templateNames, type Config, type ModelSettings} from '../config/config.js';
 import {modelOverrideKey, type ModelOverrideEntry} from '../config/model-overrides.js';
 import {resolveProviderCapabilities} from './capabilities.js';
 import {createProvider, ProviderError} from './http.js';
 import {modelCapacities} from './model-capacities.js';
 import {modelTable, type Resolution} from './model-table.js';
-import {type ThinkingEffort, isOpenAiReasoningModel} from '../config/model-preferences.js';
+import type {ThinkingEffort} from '../config/model-preferences.js';
+import {resolveProfile, type ServerModel, type ModelProfile, type ProfileOptions} from './model-profile.js';
 import {AuthStorage} from './auth.js';
 import {CustomProviderStorage, type CustomProviderRecord} from './custom-storage.js';
 import {createHttpTransport} from './transport.js';
@@ -22,14 +23,11 @@ import {RequestGate, type RequestGateOptions} from './request-gate.js';
 /** Anthropic's documented maximum number of images in one Messages request. */
 const ANTHROPIC_MAX_IMAGES = 100;
 const credentialSchema = z.object({type: z.literal('api_key'), key: z.string(), env: z.record(z.string(), z.string()).optional()});
-const modelsSchema = z.object({data: z.array(z.object({id: z.string().min(1),
-  context_window: z.number().int().min(256).optional(), context_length: z.number().int().min(256).optional(),
-  max_output_tokens: z.number().int().positive().optional(),
-})).max(10000)});
-/** The ChatGPT account backend lists models as `{models: [{slug, visibility, context_window}]}` instead of `{data: [{id}]}`. */
-const accountModelsSchema = z.object({models: z.array(z.object({slug: z.string().min(1), visibility: z.string().optional(),
-  context_window: z.number().int().min(256).optional(),
-})).max(10000)});
+const positive = z.number().int().positive().optional().catch(undefined);
+const windowSize = z.number().int().min(256).optional().catch(undefined);
+const metadata = {context_window: windowSize, context_length: windowSize, max_output_tokens: positive, parameters: positive, parameter_count: positive};
+const modelsSchema = z.object({data: z.array(z.object({id: z.string().min(1), ...metadata})).max(10000)});
+const accountModelsSchema = z.object({models: z.array(z.object({slug: z.string().min(1), visibility: z.string().optional(), ...metadata})).max(10000)});
 
 async function storedKey(file: string, provider: string, env: NodeJS.ProcessEnv): Promise<string> {
   const path = file.startsWith('~/') || file.startsWith('~\\') ? join(homedir(), file.slice(2)) : file;
@@ -101,7 +99,7 @@ export class ProviderRegistry {
   private transport: ReturnType<typeof createHttpTransport> | undefined;
   readonly fetcher: typeof fetch;
   private closed = false;
-  private readonly capabilities = new Map<string, {window?: number; maxOutput?: number}>();
+  private readonly capabilities = new Map<string, ServerModel>();
   readonly customProviders = new Map<string, CustomProviderRecord>();
   /** One gate per normalized endpoint, shared with candidates so every model request to an endpoint queues together. */
   /** Providers whose stored credential was seen to be an OAuth (subscription) login; set by settingsFor() and used by sync table lookups. */
@@ -205,6 +203,7 @@ export class ProviderRegistry {
   candidate(name: string, model?: string, effort?: ThinkingEffort): ProviderRegistry {
     const next = new ProviderRegistry(this.configFor(name, model), this.env, this.fetcher, this.auth, this.customStorage);
     next.gates = this.gates;
+    for (const provider of this.oauthProviders) next.oauthProviders.add(provider);
     next.gateOptions = this.gateOptions;
     for (const [k, v] of this.customProviders) next.customProviders.set(k, v);
     for (const [key, value] of this.capabilities) next.capabilities.set(key, {...value});
@@ -245,24 +244,20 @@ export class ProviderRegistry {
     modelSettings(next, this.env);
     this.config = next;
   }
-  /** Known output capacity without low-confidence inferred catalog matches (used for output caps and clamps). */
-  private knownMaxOutput(name: string, config: Config, settings: ModelSettings): number | undefined {
-    const learned = this.capabilities.get(JSON.stringify([name, settings.model]));
-    const override = config.models[name + '/' + settings.model];
-    const hit = settings.model ? this.tableHit(name, settings.model, settings.baseUrl) : undefined;
-    const tableMaxOutput = hit && hit.confidence !== 'inferred' ? hit.model.maxOutput : undefined;
-    return resolveKnownMaxOutput({providerName: name, model: settings.model, baseUrl: settings.baseUrl,
-      providerMaxOutput: config.provider.max_output_tokens, modelMaxOutput: override?.max_output_tokens,
-      learnedMaxOutput: learned?.maxOutput, tableMaxOutput});
+  private profile(config: Config, settings: ModelSettings, options: ProfileOptions = {}): ModelProfile {
+    const name = config.provider.name;
+    const learned = this.capabilities.get(JSON.stringify([name, settings.baseUrl, settings.model]));
+    return resolveProfile(config, settings, learned, this.oauthProviders.has(name) || Boolean(presets[name]?.account), options);
   }
-  /** Effective per-request output token cap for `name`/`model` (explicit `max_tokens` wins, else capacity-based default). */
+  /** Offline, credential-free facts for UI, usage replay and the next request. */
+  modelProfile(name = this.config.provider.name, model?: string, options: ProfileOptions = {}): ModelProfile {
+    const config = this.configFor(name, model);
+    return this.profile(config, modelSettings(config, this.env), options);
+  }
   effectiveMaxTokens(name = this.config.provider.name, model?: string, effort?: ThinkingEffort): number {
     const config = this.configFor(name, model);
-    if (effort !== undefined) config.provider = {...config.provider, thinking_effort: effort};
-    const settings = modelSettings(config, this.env);
-    const maxOutput = this.knownMaxOutput(name, config, settings);
-    return resolveMaxTokens({explicitMaxTokens: settings.explicitMaxTokens, maxOutput,
-      hasThinking: Boolean(settings.thinkingProtocol && settings.thinkingEffort !== 'off')});
+    if (effort !== undefined) config.provider.thinking_effort = effort;
+    return this.profile(config, modelSettings(config, this.env)).maxTokens;
   }
   /** Settings as configured for one provider/model, without credentials or network access. */
   configuredSettings(name: string, model?: string): ModelSettings {return modelSettings(this.configFor(name, model), this.env);}
@@ -277,12 +272,11 @@ export class ProviderRegistry {
   async settings(requireAuth = true): Promise<ModelSettings> {return this.settingsFor(this.config.provider.name, requireAuth);}
   private async settingsFor(name: string, requireAuth: boolean): Promise<ModelSettings> {
     const config = this.configFor(name), settings = modelSettings(config, this.env), provider = config.provider;
-    const maxOutput = this.knownMaxOutput(name, config, settings);
-    settings.maxTokens = resolveMaxTokens({explicitMaxTokens: settings.explicitMaxTokens, maxOutput,
-      hasThinking: Boolean(settings.thinkingProtocol && settings.thinkingEffort !== 'off')});
-    if (maxOutput !== undefined) settings.maxOutput = maxOutput;
     const cred = await this.auth.credential(name);
-    if (cred?.type === 'oauth') this.oauthProviders.add(name);
+    if (cred?.type === 'oauth') this.oauthProviders.add(name); else this.oauthProviders.delete(name);
+    const profile = this.profile(config, settings);
+    settings.maxTokens = profile.maxTokens;
+    settings.maxOutput = profile.output.effective;
     // The stored credential type decides; the only OAuth login Logox ships is the ChatGPT account (`oauth.ts`), so no provider name is consulted.
     if (cred?.type === 'oauth') {
       const expires = cred.expires_at ?? cred.expires ?? 0;
@@ -315,24 +309,9 @@ export class ProviderRegistry {
   capacity(name = this.config.provider.name, model?: string): ModelCapacity {
     const config = this.configFor(name, model), settings = modelSettings(config, this.env);
     if (!settings.model) throw new ProviderError('No model configured; use /model to select one');
-    const learned = this.capabilities.get(JSON.stringify([name, settings.model]));
     const override = config.models[name + '/' + settings.model];
-    const hit = this.tableHit(name, settings.model, settings.baseUrl);
-    const table = hit && hit.confidence !== 'inferred' ? {window: hit.model.window, maxOutput: hit.model.maxOutput} : undefined;
-    const guessed = hit?.confidence === 'inferred' ? {window: hit.model.window, maxOutput: hit.model.maxOutput} : undefined;
-    const base = modelCapacities[providerFamily(name) + '/' + settings.model]
-      ?? modelCapacities['openai/' + settings.model];
-    const isAntigravity = name === 'antigravity' || settings.baseUrl.includes('8045');
-    const cleanModel = settings.model.toLowerCase();
-    const isReasoning = isOpenAiReasoningModel(cleanModel);
-    const isClaudeOrGemini = cleanModel.includes('gemini') || cleanModel.includes('claude');
-    const defaultWindow = isAntigravity && isClaudeOrGemini ? 1_000_000
-      : isClaudeOrGemini ? (cleanModel.includes('opus-4-6') || cleanModel.includes('sonnet-4-6') || cleanModel.includes('gemini') ? 1_000_000 : 200_000)
-      : isReasoning ? 272_000
-      : cleanModel.includes('gpt-4') ? 128_000
-      : undefined;
-    const window = config.provider.context_window ?? override?.context_window ?? learned?.window ?? table?.window ?? base?.window ?? defaultWindow ?? guessed?.window;
-    const maxOutput = this.knownMaxOutput(name, config, settings) ?? guessed?.maxOutput;
+    const profile = this.profile(config, settings);
+    const window = profile.context.effective, maxOutput = profile.output.effective;
     if (!window) throw new ProviderError('Context window for model ' + name + '/' + settings.model + ' is unknown; open /model and press Ctrl+E to configure it (or set context_window under [models."' + name + '/' + settings.model + '"] and restart; for local models, use the actual num_ctx).', false, 'capacity');
     // Anthropic documents 100 images per request; every other protocol has no built-in limit and relies on configuration or a provider rejection.
     const maxImages = config.provider.max_images ?? override?.max_images ?? (settings.kind === 'anthropic' ? ANTHROPIC_MAX_IMAGES : undefined);
@@ -408,23 +387,20 @@ export class ProviderRegistry {
     }
     const body: unknown = await response.json().catch(() => undefined);
     const payload = modelsSchema.safeParse(body);
-    if (!payload.success) {
-      const account = accountModelsSchema.safeParse(body);
-      if (account.success) {
-        // Models the backend marks hidden (`hide` / `none`) are not offered.
-        const listed = account.data.models.filter(model => model.visibility !== 'hide' && model.visibility !== 'none');
-        for (const model of listed) if (model.context_window) this.capabilities.set(JSON.stringify([name, model.slug]), {window: model.context_window});
-        if (listed.length > 0) return [...new Set(listed.map(model => model.slug))].sort();
-      }
+    const account = !payload.success ? accountModelsSchema.safeParse(body) : undefined;
+    const listed = payload.success ? payload.data.data : account?.success ? account.data.models
+      .filter(m => m.visibility !== 'hide' && m.visibility !== 'none').map(m => ({...m, id: m.slug})) : undefined;
+    if (!listed || (!payload.success && !listed.length)) {
       const offline = this.offlineModels(name);
       if (offline.length > 0) return offline;
       throw new ProviderError('Model list format is invalid');
     }
-    for (const model of payload.data.data) {
-      const window = model.context_window ?? model.context_length;
-      this.capabilities.set(JSON.stringify([name, model.id]), {...(window ? {window} : {}), ...(model.max_output_tokens ? {maxOutput: model.max_output_tokens} : {})});
+    for (const model of listed) {
+      const window = model.context_window ?? model.context_length, parameters = model.parameter_count ?? model.parameters;
+      this.capabilities.set(JSON.stringify([name, settings.baseUrl, model.id]), {...(window ? {window} : {}),
+        ...(model.max_output_tokens ? {maxOutput: model.max_output_tokens} : {}), ...(parameters ? {parameters} : {})});
     }
-    return [...new Set(payload.data.data.map(model => model.id))].sort();
+    return [...new Set(listed.map(model => model.id))].sort();
   }
   /** What to offer when the live list is unavailable: the union of the stored list and the built-in catalog. The pool stores only the enabled subset, so stored-first would shrink the editor to what is already enabled; the stored list stays as a member because it may hold models the catalog lacks. */
   private offlineModels(name: string): string[] {

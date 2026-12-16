@@ -31,11 +31,11 @@ test('新活动开始不再强制折叠已关闭轮：Actor 与 Logox 都保持�
     }
   } finally {await rm(directory, {recursive: true, force: true});}
 });
-test('Actor 新任务开始时用零旧轮和2/2/0工具组装实际请求，Logox 不折叠，重启与回退沿有效分支', async () => {
+test('Actor 缓存过期后新任务开始时用零旧轮和2/2/0工具组装实际请求，Logox 不折叠，重启与回退沿有效分支', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'logox-actor-context-'));
   try {
     const journal = new Journal(directory);
-    const options = {journal, policy: ({ownerId}: {ownerId: string}) => contextPolicySchema.parse({keep_recent_rounds: ownerId === 'logox' ? 2 : 0, keep_recent_tools: ownerId === 'kalon' ? 0 : 2}),
+    const options = {journal, now: () => Date.now() + 7_200_000, policy: ({ownerId}: {ownerId: string}) => contextPolicySchema.parse({keep_recent_rounds: ownerId === 'logox' ? 2 : 0, keep_recent_tools: ownerId === 'kalon' ? 0 : 2}),
       contract: ({ownerId}: {ownerId: string}) => ownerId + '：保留实际验证和未完成事项', maxOutput: 1024,
       model: () => ({identity: 'test', window: 131072}), summarizer: () => {throw new Error('常规折叠禁止多发汇总请求');}};
     const contexts = new ContextManager(options);
@@ -111,12 +111,12 @@ const gateOptions = (journal: Journal, extra: object = {}) => ({journal, maxOutp
 const savedFolds = async (journal: Journal, identity: {sessionId: string; ownerId: string}) =>
   (await journal.loadContext(identity.sessionId, identity.ownerId, await journal.load(identity.sessionId, identity.ownerId)))?.folded ?? [];
 
-test('新任务开始时折叠全部已结束轮：没有半水位下限，不发模型请求，思考一并截断', async () => {
+test('缓存过期后新任务开始时折叠全部已结束轮：没有半水位下限，不发模型请求，思考一并截断', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'logox-tail-fold-'));
   try {
     const journal = new Journal(directory), options = gateOptions(journal), reports: string[] = [];
     const small = await seed(journal, 'techne', 3, 400, 60);          // far below any share of the high watermark
-    await new ContextManager({...options, report: (_who: unknown, text: string) => {reports.push(text);}}).roundStart(small, base, signal, {keepLast: false});
+    await new ContextManager({...options, now: () => Date.now() + 7_200_000, report: (_who: unknown, text: string) => {reports.push(text);}}).roundStart(small, base, signal, {keepLast: false});
     const entries = await journal.load('s', 'techne'), state = await journal.loadContext('s', 'techne', entries);
     assert.equal(state?.folded.length, 3, 'every closed round is folded however small the context is');
     assert.equal(state?.thinkingCut, entries.length, 'a fold strips earlier thinking like any compaction');
@@ -124,13 +124,13 @@ test('新任务开始时折叠全部已结束轮：没有半水位下限，不�
   } finally {await rm(directory, {recursive: true, force: true});}
 });
 
-test('新任务开始时的折叠没有25%收益门槛：只折叠很小的一轮也保存', async () => {
+test('热缓存下新任务不触发小幅折叠', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'logox-tail-fold-benefit-'));
   try {
     const journal = new Journal(directory), options = gateOptions(journal);
     const identity = await seed(journal, 'techne', 1, 50, 7600);     // tiny closed round + large open round
     await new ContextManager(options).roundStart(identity, base, signal, {keepLast: false});
-    assert.equal((await savedFolds(journal, identity)).length, 1);
+    assert.equal((await savedFolds(journal, identity)).length, 0);
   } finally {await rm(directory, {recursive: true, force: true});}
 });
 
@@ -139,7 +139,7 @@ test('同一根任务的续做保留上一轮细节且什么都不折叠；之�
   try {
     const journal = new Journal(directory), options = gateOptions(journal);
     const identity = await seed(journal, 'techne', 2, 400, 60);
-    const manager = new ContextManager(options);
+    const manager = new ContextManager({...options, now: () => Date.now() + 7_200_000});
     await manager.roundStart(identity, base, signal, {keepLast: true});
     assert.deepEqual(await savedFolds(journal, identity), [], 'the follow-up keeps everything in full');
     await manager.roundStart(identity, base, signal, {keepLast: false});

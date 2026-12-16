@@ -1,7 +1,9 @@
+import {defineTool} from '../metadata.js';
 import {z} from 'zod';
+import {jobFact} from '../facts.js';
 import type {ToolResult} from '../types.js';
 import {findBackgroundJob, stopBackgroundJob, takeBackgroundOutput, waitForBackgroundJob} from '../process.js';
-import {SHELL_JOB_WAIT_DESCRIPTION, SHELL_JOB_WAIT_INVALID, shellJobUnknownText, shellJobWaitText} from './prompt.js';
+import {SHELL_JOB_DESCRIPTION, SHELL_JOB_WAIT_DESCRIPTION, SHELL_JOB_WAIT_INVALID, shellJobUnknownText, shellJobWaitText} from './prompt.js';
 
 const DEFAULT_WAIT_MS = 10 * 60_000;
 const MAX_WAIT_MS = 60 * 60_000;
@@ -27,7 +29,7 @@ export async function executeShellJob(args: ShellJobArgs, sessionId?: string, co
     if (!job) return {text: shellJobUnknownText(args.id), isError: true};
     const limit = args.wait === 'unlimited' ? undefined : args.wait === true ? DEFAULT_WAIT_MS : durationMs(args.wait);
     const reason = await waitForBackgroundJob(job, limit, context?.signal, context?.hasPendingInbox);
-    return {text: shellJobWaitText(job, reason), isError: false};
+    return {text: shellJobWaitText(job, reason), isError: false, facts: {command: jobFact(job)}};
   }
   if (args.stop && !stopBackgroundJob(args.id, sessionId)) return {text: shellJobUnknownText(args.id), isError: true};
   if (args.stop) await new Promise(settle => setTimeout(settle, 150));
@@ -38,7 +40,8 @@ export async function executeShellJob(args: ShellJobArgs, sessionId?: string, co
     ? job.stopped ? 'stopping' : 'running'
     : job.stopped ? 'stopped' : `exited with code ${job.exitCode}`;
   const seconds = Math.round((Date.now() - job.startedAt) / 1000);
-  return {text: `Job ${job.id} (pid ${job.pid}) ${state}, started ${seconds}s ago.${job.logPath ? '\nFull output: ' + job.logPath : ''}\n${dropped ? '[Older output dropped]\n' : ''}${output || '(no new output)'}`, isError: false};
+  return {facts: {command: jobFact(job)}, text: `Job ${job.id} (pid ${job.pid}) ${state}, started ${seconds}s ago.${job.logPath ? '\nFull output: ' + job.logPath : ''}\n${dropped ? '[Older output dropped]\n' : ''}${output || '(no new output)'}`, isError: false};
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'ShellJob', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Read output of, wait for, or stop a background Shell job'};
+export const tool = defineTool({metadata, schema: shellJobSchema, description: SHELL_JOB_DESCRIPTION});

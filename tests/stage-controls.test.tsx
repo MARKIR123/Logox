@@ -9,6 +9,7 @@ import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {App} from '../src/tui/app.js';
 import {RuntimeStore} from '../src/runtime/store.js';
+import {Steps} from '../src/runtime/steps.js';
 import {CommandSurfaces} from '../src/commands/surfaces.js';
 import {StatusbarPreferences, defaultStatusbar} from '../src/config/statusbar-preferences.js';
 import {statusbarText} from '../src/tui/status/statusbar.js';
@@ -39,6 +40,34 @@ function mount(store: RuntimeStore, extra: Partial<React.ComponentProps<typeof A
   const cleanup = async () => {instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy();};
   return {input, output, instance, key, cleanup, stopped, closed: () => closed};
 }
+
+test('intent group toggles from the rendered live state by mouse and keyboard and keeps manual expansion', async () => {
+  const store = new RuntimeStore();
+  task(store, 'a', 'logox');
+  const steps = new Steps(store, {sessionId: 's', ownerId: 'logox', activityId: 'a'});
+  const heading = steps.thinking();
+  store.updateMessage(heading, {reasoningSource: 'summary', text: '**Inspect layout**'});
+  steps.finish(heading, 'completed');
+  const id = steps.tool({id: 'one', name: 'Read', arguments: JSON.stringify({file_path: 'example.ts'})});
+  steps.start(id); steps.finish(id, 'completed', 'Read\nexample');
+  const ui = mount(store);
+  const text = () => ui.output.lines.join('\n');
+  try {
+    await ui.instance.waitUntilRenderFlush();
+    assert.match(text(), /Read\(example.ts\)/);
+    const y = ui.output.lines.findIndex(line => line.includes('Inspect layout'));
+    assert.ok(y >= 0, text());
+    const pos = (ui.output.lines[y]!.indexOf('Inspect layout') + 2) + ';' + (y + 1);
+    await ui.key('\x1b[<0;' + pos + 'M\x1b[<0;' + pos + 'm');
+    assert.doesNotMatch(text(), /Read\(example.ts\)/);
+    await ui.key('\x0f'); // Ctrl+O reopens the same group
+    assert.match(text(), /Read\(example.ts\)/);
+    store.message('s', 'logox', 'assistant', 'Done.', {activityId: 'a'});
+    await delay(60); await ui.instance.waitUntilRenderFlush();
+    assert.match(text(), /Read\(example.ts\)/);
+    assert.doesNotMatch(buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null).map(r => r.text).join('\n'), /Read\(example.ts\)/);
+  } finally {await ui.cleanup();}
+});
 
 test('用户状态栏偏好原子保存、重读与坏文件保护，模块顺序决定窄屏收起', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'logox-statusbar-'));

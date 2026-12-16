@@ -1,3 +1,4 @@
+import {recordEdit, recordWrite} from '../src/tools/WriteTool/record.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
@@ -239,8 +240,10 @@ test('Plan shows one act with its own tasks and progress, a fixed pager, Program
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------- pure: Changes and Usage pages
-const tool = (id: string, ownerId: string, name: string, args: object, state: 'completed' | 'failed' = 'completed', time = 1): Message => ({id, sessionId: 's', ownerId, role: 'assistant', kind: 'tool',
-  text: name + '\n' + JSON.stringify(args), time, step: {title: name, state, elapsedMs: 5, call: {id, name, arguments: JSON.stringify(args)}}} as Message);
+const tool = (id: string, ownerId: string, name: string, args: {file_path: string; old_string?: string; new_string?: string; content?: string}, state: 'completed' | 'failed' = 'completed', time = 1): Message => ({id, sessionId: 's', ownerId, role: 'assistant', kind: 'tool',
+  text: name + '\n' + JSON.stringify(args), time, step: {title: name, state, elapsedMs: 5,
+    facts: state === 'failed' ? undefined : {file: name === 'Write' ? recordWrite(args.file_path, args.content!, null)
+      : recordEdit(args.file_path, args.old_string!, [{start: 0, end: args.old_string!.length}], args.new_string!)}, call: {id, name, arguments: JSON.stringify(args)}}} as Message);
 
 test('Changes lists the files the session edited with added and removed lines, newest first; failed calls and other sessions do not count', () => {
   const messages = [
@@ -262,7 +265,7 @@ test('Changes lists the files the session edited with added and removed lines, n
   assert.match(text(model.items[0]!.lines[1]), /^ {2}\/p\/src · 2 edits · techne$/);
   const detail = changeDetail(a, id => id);
   assert.match(detail, /^2 edits · \+2 −2/);
-  assert.match(detail, /### 1\. Edit by techne · \+2 −1\n\n```diff\n@@ [^\n]*\n one\n-two\n\+TWO\n\+three/);
+  assert.match(detail, /### 1\. Edit by techne · \+2 −1\n\n```diff\n@@ [^\n]*\n-two\n\+TWO\n\+three/);
   assert.equal(text(changesModel([], 32, {name: id => id}).head[0]!), 'No files changed yet');
 });
 

@@ -88,7 +88,7 @@ test('/model Ctrl+E and /model config let the user inherit a built-in profile or
       await app.submit('/model');
       let surface = app.surfaces.getSnapshot();
       assert.ok(surface?.kind === 'picker');
-      assert.equal(surface.editLabel, 'Configure');
+      assert.equal(surface.editLabel, 'Details & settings');
       const row = surface.items.find(item => item.group === 'workbuddy')!;
       assert.ok(row && row.editable);
       assert.ok(row.description?.startsWith('? · '), row.description);
@@ -97,6 +97,16 @@ test('/model Ctrl+E and /model config let the user inherit a built-in profile or
       // 2. Inherit profile -> pick openrouter/deepseek/deepseek-v4.1-flash.
       surface = app.surfaces.getSnapshot();
       assert.ok(surface?.kind === 'picker' && surface.title.includes('Configure workbuddy'));
+      assert.equal(surface.focus, 'alias');
+      await app.surfaces.choose(surface.id, 'details');
+      surface = app.surfaces.getSnapshot();
+      assert.ok(surface?.kind === 'page' && surface.title === 'Model details');
+      assert.match(JSON.stringify(surface.tabs), /Unknown/);
+      assert.doesNotMatch(JSON.stringify(surface.tabs), /127.0.0.1/);
+      app.surfaces.cancel();
+      await Promise.resolve();
+      surface = app.surfaces.getSnapshot();
+      assert.ok(surface?.kind === 'picker' && surface.focus === 'details');
       await app.surfaces.choose(surface.id, 'alias');
       surface = app.surfaces.getSnapshot();
       assert.ok(surface?.kind === 'picker' && surface.title.includes('Inherit profile'));

@@ -1,3 +1,5 @@
+import {defineTool} from '../../metadata.js';
+import {LIST_ACTORS_DESCRIPTION} from './prompt.js';
 import {isQueuedOrPaused, isWorking} from '../../../runtime/activity-status.js';
 import {DIRECTOR_ID} from '../../../runtime/director-id.js';
 import {z} from 'zod';
@@ -66,3 +68,4 @@ export function executeListActors(_args: ListActorsArgs, context: {
 }
 
 export const metadata: import('../../metadata.js').ToolMetadataInput = {name: 'ListActors', category: 'coordination', loading: 'eager', roles: 'all', terminalVisibility: 'card', description: 'List available actors in the active ensemble'};
+export const tool = defineTool({metadata, schema: listActorsSchema, description: LIST_ACTORS_DESCRIPTION});

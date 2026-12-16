@@ -1,5 +1,4 @@
 import {isAbsolute, relative} from 'node:path';
-import {structuredPatch} from 'diff';
 import type {ToolCall} from '../runtime/messages.js';
 import {cast} from '../actors/ensemble.js';
 
@@ -53,30 +52,6 @@ export function formatByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const IMAGE_EXT_REGEX = /\.(png|jpe?g|gif|webp)$/i;
-
-export function isImageFile(path: string, text?: string): boolean {
-  if (IMAGE_EXT_REGEX.test(path)) return true;
-  if (text && (text.startsWith('[Image file:') || text.includes('format: image/'))) return true;
-  return false;
-}
-
-export function parseImageMetadata(text: string, path: string): {sizeStr: string; formatStr: string} | undefined {
-  const sizeMatch = /size:\s*(\d+)\s*bytes/i.exec(text);
-  const formatMatch = /format:\s*image\/(\w+)/i.exec(text);
-  const ext = path.slice(path.lastIndexOf('.') + 1).toUpperCase();
-  if (sizeMatch) {
-    const bytes = Number(sizeMatch[1]);
-    const sizeStr = formatByteSize(bytes);
-    const formatStr = formatMatch ? formatMatch[1]!.toUpperCase() : ext || 'IMAGE';
-    return {sizeStr, formatStr};
-  }
-  if (IMAGE_EXT_REGEX.test(path)) {
-    return {sizeStr: 'Image', formatStr: ext || 'IMAGE'};
-  }
-  return undefined;
-}
-
 export function truncateDisplayPath(fullPath: string, maxLength = 45): string {
   if (!fullPath || fullPath.length <= maxLength) return fullPath;
   const isBackslash = fullPath.includes('\\');
@@ -116,7 +91,7 @@ export function truncateCommand(cmd: string, maxLen = 60): string {
 }
 
 /** Formats rich coordinates and outcome in tool card title (modeled after Claude Code). */
-export function formatToolCardTitle(call: ToolCall, resultText?: string, isCompleted?: boolean, fallbackTitle?: string): string {
+export function formatToolCardTitle(call: ToolCall, resultText?: string, _isCompleted?: boolean, fallbackTitle?: string): string {
   let args: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(call.arguments);
@@ -124,10 +99,6 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, isCompl
   } catch {}
 
   const name = call.name.toLowerCase();
-  const cleanResult = resultText && resultText.startsWith(call.name + '\n')
-    ? resultText.slice(call.name.length + 1).trim()
-    : (resultText?.trim() ?? '');
-
   if (name === 'read') {
     let rawPath = String(args.file_path ?? args.path ?? '');
     if (!rawPath && fallbackTitle) {
@@ -135,30 +106,7 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, isCompl
       if (match) rawPath = match[1]!;
     }
     const displayPath = truncateDisplayPath(relativeToCwd(rawPath));
-    const offset = typeof args.offset === 'number' ? args.offset : undefined;
-    const limit = typeof args.limit === 'number' ? args.limit : undefined;
-
-    if (isImageFile(rawPath, cleanResult)) {
-      const meta = cleanResult ? parseImageMetadata(cleanResult, rawPath) : undefined;
-      const sizePart = meta && meta.sizeStr !== 'Image' ? ` · ${meta.sizeStr} ${meta.formatStr}` : ` · ${rawPath.slice(rawPath.lastIndexOf('.') + 1).toUpperCase() || 'PNG'}`;
-      return `Read(${displayPath})${sizePart}`;
-    }
-
-    if (offset !== undefined) {
-      const end = limit !== undefined ? offset + limit - 1 : offset;
-      return `Read(${displayPath}, lines ${offset}-${end})`;
-    }
-
-    let linePart = '';
-    if (isCompleted && cleanResult) {
-      const lineRows = cleanResult.split('\n').filter(l => /^\d+:/.test(l));
-      const count = lineRows.length > 0 ? lineRows.length : cleanResult.split('\n').filter(Boolean).length;
-      if (count > 0) {
-        linePart = ` · ${count} line${count === 1 ? '' : 's'}`;
-      }
-    }
-
-    return rawPath ? `Read(${displayPath})${linePart}` : call.name;
+    return rawPath ? `Read(${displayPath})` : call.name;
   }
 
   if (name === 'edit') {
@@ -169,25 +117,10 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, isCompl
     }
     const displayPath = truncateDisplayPath(relativeToCwd(rawPath));
     const desc = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : '';
-    const oldStr = typeof args.old_string === 'string' ? args.old_string : typeof args.old_text === 'string' ? args.old_text : '';
-    const newStr = typeof args.new_string === 'string' ? args.new_string : typeof args.new_text === 'string' ? args.new_text : '';
-
-    const oldCount = isCompleted && oldStr ? oldStr.split('\n').length : 0;
-    const newCount = isCompleted && newStr ? newStr.split('\n').length : 0;
-
-    let diffPart = '';
-    if (oldCount > 0 && newCount > 0) {
-      diffPart = ` · Added ${newCount} line${newCount === 1 ? '' : 's'}, removed ${oldCount} line${oldCount === 1 ? '' : 's'}`;
-    } else if (newCount > 0) {
-      diffPart = ` · Added ${newCount} line${newCount === 1 ? '' : 's'}`;
-    } else if (oldCount > 0) {
-      diffPart = ` · Removed ${oldCount} line${oldCount === 1 ? '' : 's'}`;
-    }
-
     if (desc) {
-      return `Edit · ${desc} (${displayPath})${diffPart}`;
+      return `Edit · ${desc} (${displayPath})`;
     }
-    return rawPath ? `Edit(${displayPath})${diffPart}` : `Edit${diffPart}`;
+    return rawPath ? `Edit(${displayPath})` : `Edit`;
   }
 
   if (name === 'write') {
@@ -213,15 +146,10 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, isCompl
     const rawPath = args.path ? truncateDisplayPath(relativeToCwd(String(args.path))) : '';
     const desc = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : '';
     const target = rawPath ? `"${pattern}" in ${rawPath}` : `"${pattern}"`;
-    let matchPart = '';
-    if (isCompleted && cleanResult) {
-      const count = cleanResult.split('\n').filter(l => Boolean(l.trim()) && !l.startsWith('(') && !l.startsWith('No matches')).length;
-      matchPart = ` · ${count === 1 ? '1 match' : `${count} matches`}`;
-    }
     if (desc) {
-      return `Grep · ${desc} (${target})${matchPart}`;
+      return `Grep · ${desc} (${target})`;
     }
-    return `Grep(${target})${matchPart}`;
+    return `Grep(${target})`;
   }
 
   if (name === 'glob') {
@@ -229,34 +157,19 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, isCompl
     const rawPath = args.path ? truncateDisplayPath(relativeToCwd(String(args.path))) : '';
     const desc = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : '';
     const target = rawPath ? `${pattern} in ${rawPath}` : pattern;
-    let filePart = '';
-    if (isCompleted && cleanResult) {
-      const count = cleanResult.split('\n').filter(Boolean).filter(l => !l.startsWith('0 files') && !l.startsWith('No ')).length;
-      filePart = ` · ${count === 1 ? '1 file' : `${count} files`}`;
-    }
     if (desc) {
-      return `Glob · ${desc} (${target})${filePart}`;
+      return `Glob · ${desc} (${target})`;
     }
-    return `Glob(${target})${filePart}`;
+    return `Glob(${target})`;
   }
 
   if (name === 'shell' || name === 'bash') {
     const cmd = truncateCommand(String(args.command ?? ''));
     const desc = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : '';
-    let exitPart = '';
-    if (isCompleted && cleanResult) {
-      const exitMatch = /Exit code:\s*(\d+)/i.exec(cleanResult);
-      if (exitMatch) {
-        const code = exitMatch[1]!;
-        if (code !== '0') {
-          exitPart = ` · Exit ${code}`;
-        }
-      }
-    }
     if (desc) {
-      return `Shell · ${desc} (${cmd})${exitPart}`;
+      return `Shell · ${desc}`;
     }
-    return cmd ? `Shell(${cmd})${exitPart}` : 'Shell';
+    return cmd ? `Shell(${cmd})` : 'Shell';
   }
 
   if (name === 'sendmessage') {
@@ -268,7 +181,7 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, isCompl
       : typeof args.summary === 'string' && args.summary.trim()
         ? args.summary.trim()
         : '';
-    const mode = args.mode === 'interrupt' || cleanResult.includes('interrupt') ? 'interrupt' : 'queued';
+    const mode = args.mode === 'interrupt' || resultText?.includes('interrupt') ? 'interrupt' : 'queued';
     const descStr = desc ? ` · ${desc}` : '';
     return `SendMessage to ${targetLabel}${descStr} · ${mode}`;
   }
@@ -276,143 +189,13 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, isCompl
   return fallbackTitle ?? defaultToolTitle(call);
 }
 
-/** Formats card body for opened tools: limits long reads to 20 lines, presents image metadata and git diffs. */
-export function formatToolCardBody(call: ToolCall, rawText: string, maxLines = 20): string[] {
-  if (!rawText) return [];
-  const lines = rawText.split(/\r?\n/);
-  const bodyLines = lines.length > 1 && lines[0] === call.name ? lines.slice(1) : lines;
-  const cleanBody = bodyLines.join('\n').trim();
-  if (!cleanBody) return [];
-
-  let args: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(call.arguments);
-    if (parsed && typeof parsed === 'object') args = parsed as Record<string, unknown>;
-  } catch {}
-
-  const name = call.name.toLowerCase();
-  const rawPath = String(args.file_path ?? args.path ?? '');
-
-  if (name === 'read') {
-    if (isImageFile(rawPath, cleanBody)) {
-      const meta = parseImageMetadata(cleanBody, rawPath);
-      return [
-        `[Image file: ${rawPath}]`,
-        `Format: ${meta?.formatStr ?? 'Image'} · Size: ${meta?.sizeStr ?? 'Unknown'}`,
-        'Multimodal: Attached to conversation context for visual inspection',
-      ];
-    }
-    const contentLines = bodyLines.filter((_, idx) => idx > 0 || bodyLines[0] !== '');
-    if (contentLines.length > maxLines) {
-      return [
-        ...contentLines.slice(0, maxLines),
-        `... (${contentLines.length - maxLines} more lines omitted)`,
-      ];
-    }
-    return contentLines;
-  }
-
-  if (name === 'edit') {
-    const oldStr = typeof args.old_string === 'string' ? args.old_string : typeof args.old_text === 'string' ? args.old_text : '';
-    const newStr = typeof args.new_string === 'string' ? args.new_string : typeof args.new_text === 'string' ? args.new_text : '';
-    const patch = structuredPatch(rawPath || 'file', rawPath || 'file', oldStr, newStr, '', '', {context: 2});
-    const diffLines: string[] = [];
-    for (const hunk of patch.hunks) {
-      for (const rawLine of hunk.lines) {
-        if (rawLine.startsWith('\\')) continue;
-        diffLines.push(rawLine);
-      }
-    }
-    if (diffLines.length > maxLines) {
-      return [
-        ...diffLines.slice(0, maxLines),
-        `... (${diffLines.length - maxLines} more diff lines omitted)`,
-      ];
-    }
-    return diffLines.length > 0 ? diffLines : [cleanBody];
-  }
-
-  if (bodyLines.length > maxLines) {
-    return [
-      ...bodyLines.slice(0, maxLines),
-      `... (${bodyLines.length - maxLines} more lines omitted)`,
-    ];
-  }
-  return bodyLines;
-}
-
-/** Formats a concise, single-line outcome summary for a completed tool (modeled after Claude Code). */
-export function formatToolSummary(toolName: string, rawText: string): string | undefined {
-  if (!rawText) return undefined;
-  const lines = rawText.split(/\r?\n/);
-  const body = lines[0] === toolName ? lines.slice(1).join('\n').trim() : rawText.trim();
-  if (!body) return undefined;
-
-  const lower = toolName.toLowerCase();
-  if (body.startsWith('Error:') || body.includes('failed') || body.includes('Exception') || body.startsWith('Operation denied') || body.startsWith('Tool cancelled')) {
-    const firstLine = body.split('\n')[0]?.trim().slice(0, 80);
-    return firstLine;
-  }
-
-  if (lower === 'read') {
-    if (body.startsWith('[Image file:')) {
-      const match = /size:\s*(\d+)\s*bytes,\s*format:\s*image\/(\w+)/i.exec(body);
-      if (match) return `Image (${(Number(match[1]) / 1024).toFixed(1)} KB ${match[2]!.toUpperCase()})`;
-      return 'Image preview';
-    }
-    const count = body.split('\n').filter(line => /^\d+:/.test(line)).length;
-    return count > 0 ? `Read ${count} lines` : undefined;
-  }
-
-  if (lower === 'write') {
-    return 'Wrote file successfully';
-  }
-
-  if (lower === 'edit') {
-    return 'Applied 1 replacement';
-  }
-
-  if (lower === 'glob') {
-    if (body === 'No files found' || body === 'No matching files found' || body.startsWith('0 files')) return 'Found 0 files';
-    const count = body.split('\n').filter(Boolean).length;
-    return `Found ${count} file${count === 1 ? '' : 's'}`;
-  }
-
-  if (lower === 'grep') {
-    if (body === 'No matches found.' || body.includes('0 matches')) return 'Found 0 matches';
-    const count = body.split('\n').filter(l => Boolean(l.trim()) && !l.startsWith('(')).length;
-    return `Found ${count} match${count === 1 ? '' : 'es'}`;
-  }
-
-  if (lower === 'shell') {
-    const exitMatch = /Exit code:\s*(\d+)/i.exec(body);
-    if (exitMatch) {
-      const code = Number(exitMatch[1]);
-      return code === 0 ? 'Exit code: 0' : `Exit code: ${code}`;
-    }
-    return undefined;
-  }
-
-  if (lower === 'webfetch') {
-    const count = body.split('\n').length;
-    return `Fetched ${count} lines`;
-  }
-
-  if (lower === 'sendmessage') {
-    return body.slice(0, 60);
-  }
-
-  return undefined;
-}
-
-/** Compatibility for callers without a tool-specific UI adapter. */
+/** Fallback for callers without a tool-specific UI adapter. */
 export const defaultToolTitle = (call: ToolCall): string => formatToolTitle(call, ['file_path', 'path', 'command', 'tool', 'to', 'actor', 'ownerId', 'name', 'url']);
 
 /** The card title without outcome parts (those belong to the summary): `Read(path)`, `Edit · intent (path)`, `Shell(command)`. */
 export function baseCardTitle(call: ToolCall, fallbackTitle?: string): string {
   const title = formatToolCardTitle(call, undefined, false, fallbackTitle);
   const name = call.name.toLowerCase();
-  if (name === 'read') return title.replace(/, lines \d+-\d+\)$/, ')').replace(/\) · (?:[\d.]+ \w+ )?[A-Z]{2,5}$/, ')');
   if (name === 'write') return title.replace(/ · \d+ lines?$/, '');
   return title;
 }

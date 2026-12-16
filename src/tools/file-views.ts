@@ -138,21 +138,23 @@ export class FileViews {
     return {lines: bytes.length > VIEW_TEXT_LIMIT ? undefined : linesOf(bytes), hash: digest(bytes), unseen, seq: this.seq, readActivity};
   }
 
-  /** The actor read the file (`range` is the part it was shown, or all). Changes it has not been shown stay unseen outside that range. */
-  read(path: string, bytes: Uint8Array, ownerId: string, sessionId: string | undefined, range?: LineRange, activityId?: string): void {
+  /** Record the shown range, retaining unseen changes outside it. Return the full digest for the snapshot guard. */
+  read(path: string, bytes: Uint8Array, ownerId: string, sessionId: string | undefined, range?: LineRange, activityId?: string): string {
     const views = this.owner(ownerId, sessionId), previous = views.get(path);
-    let unseen: LineRange[] = [];
-    if (previous && previous.hash !== digest(bytes)) {
-      // Another change landed in between: whatever it touched is unseen unless this read shows it.
-      const lines = linesOf(bytes);
-      unseen = previous.lines ? remapRanges(previous.unseen, lineDiff(previous.lines, lines), lines.length) : [];
-      if (previous.lines) unseen = mergeRanges([...unseen, ...lineDiff(previous.lines, lines).map(hunk => hunkRange(hunk, lines.length))]);
-    } else if (previous) unseen = previous.unseen;
+    const hash = digest(bytes), unchanged = previous?.hash === hash;
+    const lines = bytes.length > VIEW_TEXT_LIMIT ? undefined : unchanged ? previous.lines : linesOf(bytes);
+    let unseen = unchanged ? previous.unseen : [];
+    if (!unchanged && previous?.lines) {
+      const current = lines ?? linesOf(bytes);
+      const hunks = lineDiff(previous.lines, current);
+      unseen = mergeRanges([...remapRanges(previous.unseen, hunks, current.length), ...hunks.map(hunk => hunkRange(hunk, current.length))]);
+    }
     if (range) unseen = unseen.flatMap(item => [
       ...item.from < range.from ? [{from: item.from, to: Math.min(item.to, range.from - 1)}] : [],
       ...item.to > range.to ? [{from: Math.max(item.from, range.to + 1), to: item.to}] : [],
     ]); else unseen = [];
-    this.put(views, path, this.make(bytes, unseen, activityId));
+    this.put(views, path, {lines, hash, unseen, seq: this.seq, readActivity: activityId});
+    return hash;
   }
 
   private logWrite(path: string, ownerId: string, sessionId: string | undefined, hash: string | null): void {

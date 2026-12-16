@@ -40,7 +40,7 @@
 - Tests: `tests/theme-colors.test.ts`, `tests/theme-presets.test.ts`, `tests/color-literals.test.ts`.
 
 ### Add a shipped theme
-1. Create `themes/<name>.json` with `colors` and optionally `base` (`logox-dark` is the root).
+1. Model `themes/<name>.json` on `themes/tokyo-night.json`: choose a `base` and override semantic `colors`. `themes/logox-dark.json` is the root. Let `theme-presets.ts:loadThemePresets()` and `theme-palette.ts:resolveThemeColors()` resolve inheritance. Do not branch on a preset name in a renderer.
 2. Update the shipped-theme count assertions and list in `tests/theme-presets.test.ts` (it expects exactly the shipped set). Build copies `themes/*.json` to `dist`. Check the new theme on `/theme` (the legibility block) and add its row to the table in `docs/COLORS.md`.
 - Tests: `tests/theme-presets.test.ts`.
 
@@ -78,7 +78,7 @@ Mention prompt-cache impact when a setting changes the tool list, as for Script 
 - **Theme application is atomic**: aliases resolve after inheritance; an invalid overlay changes nothing. Enforced by `tests/theme-colors.test.ts`.
 - **Bad user theme files are skipped and reported by `themeIssues()`; a bad shipped file throws**: Enforced by `tests/theme-presets.test.ts` (user side); the shipped-file throw is *Unenforced*.
 - **Thinking levels per protocol** (`deepseek` has no `medium`; `anthropic-adaptive` on Opus adds `max`; others default to five levels). Enforced by `tests/model-preferences-usage.test.ts`; a user `thinking_levels` always wins.
-- **Default `max_tokens` scales with known capacity for thinking models**: `config.ts:resolveMaxTokens()` honours explicit `max_tokens` (model > active provider > named provider, clamped to known output capacity); when unset, thinking models use `min(maxOutput, DEFAULT_REASONING_MAX_TOKENS)` (65536) and non-thinking or unknown-capacity models use `min(maxOutput, DEFAULT_MAX_TOKENS)` (16384). Low-confidence `inferred` catalog rows never feed output caps (`config.ts:resolveKnownMaxOutput()`). Enforced by `tests/thinking-cutoff.test.ts`.
+- **Default `max_tokens` scales with known capacity for thinking models**: `config.ts:resolveMaxTokens()` honours explicit `max_tokens` (model > active provider > named provider, clamped to known output capacity); when unset, thinking models use `min(maxOutput, DEFAULT_REASONING_MAX_TOKENS)` (65536) and non-thinking or unknown-capacity models use `min(maxOutput, DEFAULT_MAX_TOKENS)` (16384). Low-confidence `inferred` catalog rows never feed output caps (`src/providers/model-limits.ts:modelLimits()`). Enforced by `tests/thinking-cutoff.test.ts`.
 - **`reasoning_soft_cap` follows model, active provider, named provider precedence**. `config.ts:modelSettings()` defaults to 64000 estimated reasoning tokens per reply. Set 0 to disable. Enforced by `tests/thinking-cutoff.test.ts`.
 
 ## 5. Dependencies

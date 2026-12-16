@@ -8,17 +8,12 @@ import {outputForCall, persistedIndex, persistToolOutput, settleToolResults} fro
 import type {ScriptCall} from '../../runtime/contracts.js';
 import type {ImageBlock, ToolCall} from '../../runtime/messages.js';
 import {diagnoseToolError, failureDisposition} from '../diagnostics.js';
-import type {ToolMetadataInput} from '../metadata.js';
+import type {scriptSchema} from './contracts.js';
 import {canonicalToolName, type ToolResult} from '../types.js';
 import {scriptKind, SCRIPT_TOOLS} from './contracts.js';
 import {ScriptSources} from './sources.js';
 
-export const metadata: ToolMetadataInput = {name: 'Script', category: 'core', roles: 'all', terminalVisibility: 'card'};
-export const scriptSchema = z.strictObject({
-  description: z.string().trim().min(1).describe('One sentence summarizing the work'),
-  code: z.string().min(1).describe('Async JavaScript function body'),
-  timeout: z.number().positive().max(600).optional().describe('Seconds, excluding approval waits (default 120)'),
-});
+export {scriptSchema} from './contracts.js';
 
 interface Request {id: number; wave: number; received: number; name: string; args: string; program: boolean}
 const outputSchema = z.object({durations: z.record(z.string(), z.number().nonnegative()), outcomes: z.record(z.string(), z.enum(['returned', 'blocked', 'threw'])), error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
@@ -166,8 +161,11 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     const disposition = failureDisposition(result);
     const dependsOn = !disposition && source?.();
     sources.settled(call.id, request.wave, name, args, result, saved!);
+    // Avoid copying offloaded read/search pages into the parent Script's journal step.
+    const indexed = saved!.file && (result.facts?.read || result.facts?.search);
     update({state: result.isError ? signal.aborted ? 'cancelled' : 'failed' : 'completed',
-      elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: result.text, disposition, ...(result.denial ? {denial: result.denial} : {}),
+      elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: indexed ? saved!.text : result.text, disposition,
+      ...(result.facts ? {facts: indexed ? {...result.facts, indexed: true} : result.facts} : {}), ...(result.denial ? {denial: result.denial} : {}),
       ...(dependsOn ? {dependsOn} : {}),
       ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});
     if (!ended && !signal.aborted) {

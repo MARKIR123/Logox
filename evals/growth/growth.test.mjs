@@ -256,7 +256,7 @@ test('headless CLI with loopback model, paired snapshots, report and offline rep
     'return statuses.join("-");',
   ].join('\n'));
   const result = await runCommand(process.execPath,[cli,'live','--include-programs','--provider','deepseek','--model','deepseek-chat',
-    '--endpoint','http://127.0.0.1:' + server.address().port + '/v1','--tasks','t02','--out',root,'--project',root],
+    '--context-window','65536','--endpoint','http://127.0.0.1:' + server.address().port + '/v1','--tasks','t02','--out',root,'--project',root],
     {env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,USERPROFILE:root,HOME:root,LOGOX_EVAL_API_KEY:'fixture-credential'}});
   assert.equal(result.code,0,result.stderr + result.stdout);
   assert.equal(count,4);

@@ -155,7 +155,8 @@ test('a lone call after a heading message is never a group', () => {
 });
 
 test('consecutive edits of one file by one owner fold into one edits item; other rows, files or owners break it', () => {
-  const edit = (path: string, owner = 'logox') => ({...tool('Edit', {file_path: path, old_string: 'a', new_string: 'b'}), ownerId: owner});
+  const edit = (path: string, owner = 'logox') => ({...tool('Edit', {file_path: path, old_string: 'a', new_string: 'b'}, {facts: {file: {path, kind: 'edit', stats: {added: 1, removed: 1},
+    hunks: [{oldStart: 1, newStart: 1, oldLines: 1, newLines: 1, lines: ['-a', '+b']}]}}}), ownerId: owner});
   const a1 = edit('a.css'), a2 = edit('a.css'), a3 = edit('a.css');
   const items = groupToolMessages([a1, thinking(), a2, a3]);
   assert.deepEqual(shape(items), ['E3', 'M'], 'thinking draws nothing and does not break the run');

@@ -24,7 +24,7 @@ async function workspace(window = 131072, keep = 0) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'logox-fold-restore-')));
   const journal = new Journal(join(directory, 'state'));
   const reads: string[][] = [];
-  const clock = {now: T0};
+  const clock = {now: T0 + LIFETIME};
   const options = (extra: Partial<ContextOptions> = {}, journalOverride = journal): ContextOptions => ({journal: journalOverride, maxOutput: 256, cwd: directory, now: () => clock.now,
     cacheLifetime: () => ({ms: LIFETIME, confidence: 'known'}), model: () => ({identity: 'test', window}), summarizer: noModel,
     policy: () => contextPolicySchema.parse({keep_recent_rounds: keep, keep_recent_tools: 0}),
@@ -59,9 +59,10 @@ const requestOf = async (f: Workspace, owner = 'techne', manager = f.manager) =>
 const restoredText = (request: ModelRequest) => request.messages.find(message => message.role === 'assistant' && message.text.startsWith(RESTORED_FILES_HEADER))?.text;
 const sections = (text: string | undefined) => (text ?? '').split('\n\nFile: ').slice(1).map(part => part.split('\n')[0]!);
 
-test('a warm Director fold counts restored file bytes before saving or notifying the Edit guard', async () => {
+test('a warm Director neither snapshots files nor notifies the Edit guard before expiry', async () => {
   const f = await workspace(131072, 1);
   try {
+    f.clock.now = T0;
     const path = await file(f, 'large.ts', lines(400));
     await round(f, 'logox', 'old', [{path}], T0, 1600);
     await round(f, 'logox', 'recent', [], T0, 3200);
@@ -71,7 +72,8 @@ test('a warm Director fold counts restored file bytes before saving or notifying
     await fold(f, 'logox', manager);
     assert.deepEqual(f.reads, []);
     assert.deepEqual(await requestOf(f, 'logox', manager), before);
-    // Same rounds and warm clock: the batch is worthwhile without the large attachment.
+    // Expiry, not the changing size of a workspace file, permits a snapshot.
+    f.clock.now = T0 + LIFETIME;
     await writeFile(path, 'short');
     await fold(f, 'logox', manager);
     assert.deepEqual(f.reads, [[path]]);
@@ -192,7 +194,7 @@ test('the snapshot is stable: later requests and later changes on disk replay th
     assert.equal(state?.restored?.length, 1);
     assert.match(state!.restored![0]!.hash, /^[a-f0-9]{64}$/);
     // A later fold is the only thing that refreshes it, from the disk as it is then.
-    await f.journal.append({version: 1, sessionId: SESSION, ownerId: 'techne', activityId: 'next', role: 'assistant', text: 'ok\n\n<synopsis title="next">\nDone.\n</synopsis>'});
+    await f.journal.append({version: 1, sessionId: SESSION, ownerId: 'techne', activityId: 'next', role: 'assistant', time: T0, text: 'ok\n\n<synopsis title="next">\nDone.\n</synopsis>'});
     await f.journal.finishRecord(SESSION, 'techne', 'next', 'completed');
     await f.journal.append({version: 1, sessionId: SESSION, ownerId: 'techne', activityId: 'later', role: 'user', text: 'again', time: T0});
     await f.manager.roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'later'}, base, signal, {keepLast: false});
@@ -245,6 +247,7 @@ test('a re-attached file counts as read at its snapshot: an Edit right after pas
 test('the cliff compaction restores files too, once it is applied', async () => {
   const f = await workspace(8000, 2);
   try {
+    f.clock.now = T0;
     const a = await file(f, 'a.ts', lines(10, 'a')), b = await file(f, 'b.ts', lines(10, 'b')), c = await file(f, 'c.ts', lines(10, 'c'));
     await round(f, 'logox', 'r1', [{path: a}], T0 - 5000, 600);
     await round(f, 'logox', 'r2', [{path: b}], T0 - 4000, 600);

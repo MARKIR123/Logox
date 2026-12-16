@@ -64,9 +64,13 @@ function node(calls: readonly ScriptCall[], first: number, last: number, room: n
     text = name;
     failure = failed + ' of ' + count + ' failed';
   }
+  const saved = range.filter(row => row.facts?.file).length;
+  const effect = saved ? (count === 1 ? 'Saved' : saved + ' saved') : '';
   const free = Math.max(0, room - fixed);
   failure = failure ? clipEllipsis('  ' + failure, free, {collapse: false}) : '';
-  text = clipEllipsis(text, Math.max(0, free - displayWidth(failure)));
+  const available = Math.max(0, free - displayWidth(failure));
+  const tail = effect ? clipEllipsis(' · ' + effect, available) : '';
+  text = clipEllipsis(text, Math.max(0, available - displayWidth(tail))) + tail;
   return {first, last, label: text, failure, allFailed: failed === count, col: 0, width: fixed + displayWidth(text) + displayWidth(failure), sources: []};
 }
 

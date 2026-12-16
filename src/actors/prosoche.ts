@@ -58,9 +58,9 @@ export function callsOf(messages: readonly Message[], activityId: string): CallR
     let args: Record<string, unknown> = {};
     try {const parsed: unknown = JSON.parse(step.call.arguments); if (parsed && typeof parsed === 'object') args = parsed as Record<string, unknown>;} catch {}
     const tool = step.call.name, result = message.text.startsWith(tool + '\n') ? message.text.slice(tool.length + 1) : message.text;
-    const exit = tool === 'Shell' ? /^Exit code:\s*(-?\d+)/im.exec(result)?.[1] : undefined;
-    const failed = step.state === 'failed' || exit !== undefined && exit !== '0';
-    const file = (tool === 'Write' || tool === 'Edit') && !failed && typeof args.file_path === 'string' ? args.file_path : undefined;
+    const exit = tool === 'Shell' ? step.facts?.command?.exitCode : undefined;
+    const failed = step.state === 'failed' || exit !== undefined && exit !== 0;
+    const file = (tool === 'Write' || tool === 'Edit') && (!failed || step.facts?.file) && typeof args.file_path === 'string' ? args.file_path : undefined;
     calls.push({tool, target: mainArgument(args), failed, error: failed ? normalise(result.split('\n').find(line => line.trim()) ?? 'failed') : '', ...(file ? {file} : {})});
   }
   return calls;

@@ -45,6 +45,29 @@ const OLD_ROUNDS = 40;
 const closing = (title: string, summary: string) => '完成。\n\n' + synopsisBlock({title, summary});
 const final = (name: string): ModelMessage => ({role: 'assistant', text: name.repeat(1000) + '\n【轮次摘要】\n标题：完成' + name + '\n报告：保留' + name + '的结果，未做额外验证。'});
 
+test('a warm watermark uses the saved synopsis before archiving tools and leaves the next append alone', async t => {
+  const f = await fixture({keep_recent_rounds: 0, keep_recent_tools: 0, max_budget_tokens: 6000, target_budget_tokens: 3000});
+  try {
+    await f.append('old', {role: 'user', text: 'prior task'});
+    await f.append('old', {role: 'assistant', text: 'x'.repeat(28000) + closing('Old goal', 'Keep the evidence')});
+    await f.journal.finish('s', 'logox', 'old', 'completed');
+    await f.append('active', {role: 'user', text: 'Continue'});
+    await f.append('active', {role: 'assistant', text: '', toolCalls: [{id: 'c', name: 'Read', arguments: '{}'}]});
+    const text = 'evidence'.repeat(200);
+    await f.append('active', {role: 'tool', name: 'Read', callId: 'c', isError: false, text});
+    const archive = t.mock.method(f.journal, 'archive'), save = t.mock.method(f.journal, 'saveContext');
+    const result = await f.contexts.prepare(identity, base, signal, false, {keepLast: false});
+    assert.ok(result.compacted);
+    assert.ok(result.request.messages.some(m => m.text.startsWith('T1|Old goal|Keep the evidence|1-2')));
+    assert.ok(result.request.messages.some(m => m.text === text));
+    assertPairs(result.request.messages);
+    await f.append('active', {role: 'assistant', text: 'still working'});
+    assert.equal((await f.contexts.prepare(identity, base, signal)).compacted, false);
+    assert.equal(save.mock.callCount(), 1);
+    assert.equal(archive.mock.callCount(), 0);
+  } finally {await f.cleanup();}
+});
+
 test('compaction retains recent rounds, current input and paired recent tools across batches', async () => {
   const f = await fixture();
   try {

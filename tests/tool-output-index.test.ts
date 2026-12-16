@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
-import {cleanScratchpadDir, getActorScratchpadDir, maybePersistLargeOutput, persistedIndex, settleToolResults, summarizeArguments, TOOL_OUTPUT_LIMIT} from '../src/kernel/scratchpad.js';
+import {outputForCall, cleanScratchpadDir, getActorScratchpadDir, maybePersistLargeOutput, persistedIndex, settleToolResults, summarizeArguments, TOOL_OUTPUT_LIMIT} from '../src/kernel/scratchpad.js';
 
 const lines = (count: number, width = 60) => Array.from({length: count}, (_, index) => `line ${index + 1} `.padEnd(width, '.')).join('\n');
 const section = (text: string, from: string, to: string) => text.slice(text.indexOf(from) + from.length, text.indexOf(to));
@@ -17,7 +17,7 @@ test('an offloaded result is an index: what ran, how big, where it lives, how to
     assert.equal(open, '<persisted-output>');
     assert.equal(tool, 'Tool: Shell npm test -- --all');
     assert.match(size!, /^Size: \d+\.\d KB, 1000 lines\. Full output: .*call-1\.txt$/);
-    assert.equal(hint, 'Read it with Read (offset/limit by line) or search it with Grep; do not re-run the tool to see it again.');
+    assert.equal(hint, 'Read or Grep the saved output instead of re-running.');
     assert.equal(rest.at(-1), '</persisted-output>');
     const file = size!.split('Full output: ')[1]!;
     assert.equal(await readFile(file, 'utf8'), text, 'the full output is on disk');
@@ -109,4 +109,17 @@ test('a tight budget drops previews before losing saved file or image references
   const [later] = await settleToolResults([{callId: 'one', text: '', images: [{data: 'ZGVm', mimeType: 'image/png'}]}], cwd, 'session', 'techne');
   assert.equal(await readFile(later!.images![0]!.path!, 'utf8'), 'def');
   assert.equal(await readFile(outputs[0]!.images![0]!.path!, 'utf8'), 'abc');
+});
+
+test('even the compact index distinguishes receipt offload from a limited or clipped search', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-index-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  t.after(() => cleanScratchpadDir(cwd, 'session'));
+  const item = outputForCall({id: 'search', name: 'Grep', arguments: '{}'}, {text: lines(1000), isError: false,
+    facts: {search: {mode: 'content', files: 2, matches: 240, context: 10, limit: 250, limited: true, clipped: 3}}});
+  for (const allowance of [1, 200_000]) {
+    const [output] = await settleToolResults([item], cwd, 'session', 'logox', allowance);
+    assert.match(output!.text, /240 matching records, 10 context; limited, narrow search; 3 clipped/);
+    assert.equal(await readFile(output!.file!, 'utf8'), item.text);
+  }
 });

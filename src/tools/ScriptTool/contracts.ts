@@ -1,5 +1,13 @@
 import {z} from 'zod';
 import type {CanonicalToolName} from '../types.js';
+import type {ToolMetadataInput} from '../metadata.js';
+
+export const metadata: ToolMetadataInput = {name: 'Script', category: 'core', roles: 'all', terminalVisibility: 'card'};
+export const scriptSchema = z.strictObject({
+  description: z.string().trim().min(1).describe('One sentence summarizing the work'),
+  code: z.string().min(1).describe('Async JavaScript function body'),
+  timeout: z.number().positive().max(600).optional().describe('Seconds, excluding approval waits (default 120)'),
+});
 
 /** Only these built-ins cross the Script bridge. Scheduling and the guest API use the same list. */
 const contracts = {

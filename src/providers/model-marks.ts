@@ -63,8 +63,8 @@ function peerPrices(table: ModelTable, provider: string, options: ResolveOptions
 
 /** Input price (USD per 1M) of a model from the model table; undefined when the table does not know it or lists no price. */
 export function inputPrice(provider: string, model: string, options: ResolveOptions = {}, table: ModelTable = modelTable): number | undefined {
-  const hit = table.resolve(provider, model, options);
-  const price = hit ? priceOf(hit).input : 0;
+  const hit = table.trusted(provider, model, options);
+  const price = hit ? priceOf(hit, options.at).input : 0;
   return price > 0 ? price : undefined;
 }
 

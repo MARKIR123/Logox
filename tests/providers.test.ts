@@ -273,10 +273,11 @@ test('内置 antigravity 预设走本地 8045 端口与 openai_compat 协议，�
     assert.equal(f.registry.capacity('antigravity', 'gemini-9-unlisted').window, 1_000_000);
     assert.equal(f.registry.capacity('antigravity', 'gemini-9-unlisted').maxOutput, 64_000);
 
-    // Claude 模型经 antigravity 走 openai_compat；目录（google-antigravity）给出 250,000 上下文、64,000 最大输出（原先靠名称推导 1,000,000 / 128,000）
+    // 新版代理目录不再列出此型号，按默认镜像顺序回落到 Anthropic 的目录。
     const claudeCapacity = f.registry.capacity('antigravity', 'claude-sonnet-4-6');
-    assert.equal(claudeCapacity.window, 250_000);
-    assert.equal(claudeCapacity.maxOutput, 64_000);
+    assert.equal(f.registry.modelProfile('antigravity', 'claude-sonnet-4-6').catalog?.name, 'anthropic');
+    assert.equal(claudeCapacity.window, 1_000_000);
+    assert.equal(claudeCapacity.maxOutput, 128_000);
     // 目录里没有的 Claude 名字仍走名称推导
     assert.equal(f.registry.capacity('antigravity', 'claude-unlisted-9').window, 1_000_000);
     assert.equal(f.registry.capacity('antigravity', 'claude-unlisted-9').maxOutput, 128_000);

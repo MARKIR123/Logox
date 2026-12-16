@@ -1,3 +1,4 @@
+import {searchFacts} from './tool-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {ScriptCall} from '../src/runtime/contracts.js';
@@ -35,7 +36,7 @@ const branch = () => [child('source', 'Glob', 0), ...Array.from({length: 4}, (_,
 
 test('a serial Grep becomes its own native card between Read and Glob, with one stable fold', () => {
   const {id, rows} = scene([child('a', 'Read', 0), {...child('b', 'Grep', 1, {pattern: 'gap', output_mode: 'content'}),
-    text: 'styles.css:3: gap: 4px;'}, child('c', 'Glob', 2)]);
+    facts: searchFacts('content', 1), text: 'styles.css:3: gap: 4px;'}, child('c', 'Glob', 2)]);
   const grep = scriptChildId(id, 1), closed = {[id]: true};
   const before = rows(closed), at = before.findIndex(r => r.text.startsWith('▮ Grep'));
   assert.equal(actionAt(before[at]!, before[at]!.gutterCols)?.foldId, grep);

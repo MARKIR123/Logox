@@ -1,8 +1,9 @@
+import {defineTool} from '../metadata.js';
 import {readFile} from 'node:fs/promises';
 import {z} from 'zod';
 import type {ToolResult} from '../types.js';
 import type {SkillResource} from '../../resources/manager.js';
-import {SKILL_LOAD_NEEDS_NAME, SKILL_NO_LIBRARY, SKILL_SEARCH_NEEDS_QUERY, skillLoadUnknown, skillSearchEmpty} from './prompt.js';
+import {SKILL_DESCRIPTION, SKILL_LOAD_NEEDS_NAME, SKILL_NO_LIBRARY, SKILL_SEARCH_NEEDS_QUERY, skillLoadUnknown, skillSearchEmpty} from './prompt.js';
 
 export const skillSchema = z.strictObject({
   action: z.enum(['search', 'load']).describe('"search" finds skills by topic words; "load" returns one skill\'s instructions'),
@@ -83,3 +84,4 @@ export async function executeSkill(args: SkillArgs, actorId: string, library: Sk
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'Skill', category: 'core', roles: 'all', terminalVisibility: 'card', readOnly: true, description: 'Search and load skills'};
+export const tool = defineTool({metadata, schema: skillSchema, description: SKILL_DESCRIPTION});

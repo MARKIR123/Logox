@@ -61,7 +61,7 @@ test('Shell stopped by the user returns the static notice plus the partial outpu
 
 test('the Shell card shows a user stop as a muted reason with the partial output, never error red', () => {
   const text = SHELL_STOPPED_BY_USER + '\n\n' + SHELL_CUT_SHORT_LINE + '\npartial-out\n\nStderr:\npartial-err';
-  const card = toolFixture('Shell', {command: 'npm run dev'}, text, 'failed');
+  const card = toolFixture('Shell', {command: 'npm run dev'}, text, 'failed', 0, {command: {state: 'stopped', by: 'user', outputStart: text.indexOf('partial-out')}});
   const folded = card.rows({[card.id]: false}).find(row => row.messageId === card.id)!;
   assert.ok(!rowText(folded).includes('Stopped'), 'the title row carries no reason');
   const rows = card.rows();

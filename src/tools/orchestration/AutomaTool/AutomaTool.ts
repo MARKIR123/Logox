@@ -1,3 +1,4 @@
+import {defineTool} from '../../metadata.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {appendFile, mkdir, readFile} from 'node:fs/promises';
 import {dirname, relative} from 'node:path';
@@ -13,31 +14,23 @@ import {promptCacheKey} from '../../../kernel/request.js';
 import {runWorker, type WorkerProvider} from '../../../kernel/worker-run.js';
 import {imagesOmittedNote} from '../../../providers/vision-fallback.js';
 import type {ToolResult} from '../../types.js';
-import {scriptSchema} from '../../ScriptTool/ScriptTool.js';
+import {scriptSchema} from '../../ScriptTool/contracts.js';
 import {WORKER_SCRIPT_DESCRIPTION} from '../../ScriptTool/prompt.js';
-import {readSchema} from '../../ReadTool/ReadTool.js';
-import {READ_DESCRIPTION} from '../../ReadTool/prompt.js';
-import {globSchema} from '../../GlobTool/GlobTool.js';
-import {GLOB_DESCRIPTION} from '../../GlobTool/prompt.js';
-import {grepSchema} from '../../GrepTool/GrepTool.js';
-import {GREP_DESCRIPTION} from '../../GrepTool/prompt.js';
-import {webFetchSchema} from '../../WebFetchTool/WebFetchTool.js';
-import {WEB_FETCH_DESCRIPTION} from '../../WebFetchTool/prompt.js';
-import {webSearchSchema} from '../../WebSearchTool/WebSearchTool.js';
-import {WEB_SEARCH_DESCRIPTION} from '../../WebSearchTool/prompt.js';
-import {writeSchema} from '../../WriteTool/WriteTool.js';
-import {WRITE_DESCRIPTION} from '../../WriteTool/prompt.js';
-import {editSchema} from '../../EditTool/EditTool.js';
-import {EDIT_DESCRIPTION} from '../../EditTool/prompt.js';
-import {shellSchema} from '../../ShellTool/ShellTool.js';
-import {SHELL_DESCRIPTION} from '../../ShellTool/prompt.js';
+import {tool as Read} from '../../ReadTool/ReadTool.js';
+import {tool as Glob} from '../../GlobTool/GlobTool.js';
+import {tool as Grep} from '../../GrepTool/GrepTool.js';
+import {tool as WebFetch} from '../../WebFetchTool/WebFetchTool.js';
+import {tool as WebSearch} from '../../WebSearchTool/WebSearchTool.js';
+import {tool as Write} from '../../WriteTool/WriteTool.js';
+import {tool as Edit} from '../../EditTool/EditTool.js';
+import {tool as Shell} from '../../ShellTool/ShellTool.js';
 import {maxProgramPins, programName} from '../../../store/program-usage.js';
 import {grantTools, titleFrom, type JobGrant, type PlannedJob} from './grant.js';
 import {AUTOMA_RETAINED_INPUT_LIMIT, type IdleWorker, type WorkerShelf} from './workers.js';
 import {Semaphore} from '../../../kernel/semaphore.js';
 import {finishSchema, parseFinish, type FinishArgs} from './finish.js';
 import {WORKER_ROUTES, type AutomaModelChoice, type AutomaRoute} from './preset.js';
-import {AUTOMA_FINISH_ACCEPTED, AUTOMA_FINISH_ALONE, AUTOMA_FINISH_REFUSED_SUMMARY, AUTOMA_NO_TOOL_REMINDER, AUTOMA_STALLED_SUMMARY, FINISH_DESCRIPTION, FINISH_TOOL_NAME, FORK_PLAIN_END_NOTE, forkCacheNote, queuedForksLine, queuedJobsLine} from './prompt.js';
+import {AUTOMA_DESCRIPTION, AUTOMA_FINISH_ACCEPTED, AUTOMA_FINISH_ALONE, AUTOMA_FINISH_REFUSED_SUMMARY, AUTOMA_NO_TOOL_REMINDER, AUTOMA_STALLED_SUMMARY, FINISH_DESCRIPTION, FINISH_TOOL_NAME, FORK_PLAIN_END_NOTE, forkCacheNote, queuedForksLine, queuedJobsLine} from './prompt.js';
 import {forkOpening, type ForkBase} from './fork.js';
 
 /** A fork whose first response read less than this share of its input from cache gets the cost note. */
@@ -235,22 +228,15 @@ export function workerSystem(rules: string, context: string | undefined): string
   return [AUTOMA_SYSTEM_PROMPT, rules.trim(), context?.trim() ? '# Shared context\n\n' + context.trim().replace(/^# /gm, '## ') : ''].filter(Boolean).join('\n\n');
 }
 
-const toolDefinitions: Readonly<Record<string, ToolDefinition>> = {
-  Read: {name: 'Read', description: READ_DESCRIPTION, parameters: z.toJSONSchema(readSchema)},
-  Glob: {name: 'Glob', description: GLOB_DESCRIPTION, parameters: z.toJSONSchema(globSchema)},
-  Grep: {name: 'Grep', description: GREP_DESCRIPTION, parameters: z.toJSONSchema(grepSchema)},
-  WebFetch: {name: 'WebFetch', description: WEB_FETCH_DESCRIPTION, parameters: z.toJSONSchema(webFetchSchema)},
-  WebSearch: {name: 'WebSearch', description: WEB_SEARCH_DESCRIPTION, parameters: z.toJSONSchema(webSearchSchema, {io: 'input'})},
-  Edit: {name: 'Edit', description: EDIT_DESCRIPTION, parameters: z.toJSONSchema(editSchema)},
-  Write: {name: 'Write', description: WRITE_DESCRIPTION, parameters: z.toJSONSchema(writeSchema)},
-  Shell: {name: 'Shell', description: SHELL_DESCRIPTION, parameters: z.toJSONSchema(shellSchema)},
-};
+// This explicit allowlist is independent of the host catalog. Reuse only the wire contracts.
+const toolDefinitions = new Map([Read, Glob, Grep, WebFetch, WebSearch, Write, Edit, Shell]
+  .map(({definition}) => [definition.name, definition]));
 const scriptDefinition: ToolDefinition = {name: 'Script', description: WORKER_SCRIPT_DESCRIPTION, parameters: z.toJSONSchema(scriptSchema)};
 const finishDefinition: ToolDefinition = {name: FINISH_TOOL_NAME, description: FINISH_DESCRIPTION, parameters: z.toJSONSchema(finishSchema)};
 
 /** The tools of a worker: the granted business tools, then `Finish` (the only tool it alone has). */
 export function automaToolDefinitions(grant: JobGrant, webSearch = true, script = false): readonly ToolDefinition[] {
-  return [...grantTools(grant).filter(name => webSearch || name !== 'WebSearch').map(name => toolDefinitions[name]!), ...(script && !grant.tools ? [scriptDefinition] : []), finishDefinition];
+  return [...grantTools(grant).filter(name => webSearch || name !== 'WebSearch').map(name => toolDefinitions.get(name)!), ...(script && !grant.tools ? [scriptDefinition] : []), finishDefinition];
 }
 
 const DEFAULT_PROVIDER_RETRIES = 3;
@@ -406,7 +392,7 @@ function callTitle(call: ToolCall): string {
 
 /** Preserve exit information separately: clipping an arbitrary command must never hide its outcome. */
 function ranEntry(command: string, result: ToolResult) {
-  const code = /^Exit code: (-?\d+)/.exec(result.text)?.[1];
+  const code = result.facts?.command?.exitCode;
   return {command, outcome: code !== undefined ? 'exit ' + code : result.isError ? 'failed' : 'no exit code'};
 }
 
@@ -840,3 +826,4 @@ export async function markInterruptedJobs(journalPath: string): Promise<number> 
 }
 
 export const metadata: import('../../metadata.js').ToolMetadataInput = {name: 'Automa', category: 'orchestration', roles: 'all', loading: 'eager', terminalVisibility: 'card', description: 'Dispatch stateless parallel workers for mechanical work'};
+export const tool = defineTool({metadata, schema: automaSchema, description: AUTOMA_DESCRIPTION});

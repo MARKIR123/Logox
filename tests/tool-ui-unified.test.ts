@@ -298,6 +298,7 @@ const hiddenCases: [string, Record<string, unknown>, string][] = [
   ['ReadActor', {ownerId: 'kalon'}, 'ReadActor(kalon)'],
   ['LoadTools', {names: ['x']}, 'LoadTools'],
   ['_GitStatus', {}, '_GitStatus'],
+  ['Reload', {}, 'Reload'],
 ];
 for (const [name, args, label] of hiddenCases) {
   test(`${name}: nothing on success; one quiet row (red mark, muted title, red reason) on failure`, () => {
@@ -326,10 +327,11 @@ test('hidden tools leave no blank rows and never appear in tool-group summaries'
   f.call('Read', {file_path: 'b.ts'});
   const rows = f.rows();
   const text = texts(rows);
-  assert.ok(text.some(row => /^[A-Z][\w' -]* 2 files/.test(row.trim())), 'the two reads still form one group: ' + text.join('|'));
+  assert.ok(text.some(row => /^2 reads/.test(row.trim())), 'the two reads still form one group: ' + text.join('|'));
   assert.ok(!text.some(row => /Listed actors|ListActors|Actor\(|_GitStatus/.test(row)));
   for (let index = 1; index < text.length; index++) assert.ok(!(text[index]!.trim() === '' && text[index - 1]!.trim() === ''), 'no double blank rows');
-  const expanded = f.rows({[f.groupId()]: true});
+  const id = rows.find(row => row.text.includes('2 reads'))!.messageId;
+  const expanded = f.rows({[id]: true});
   assert.ok(!texts(expanded).some(row => /ListActors|Actor\(|_GitStatus/.test(row)));
 });
 

@@ -31,7 +31,7 @@ export class ProcessStoppedError extends Error {
 }
 
 export class ProcessTimeoutError extends ProcessStoppedError {
-  constructor(timeoutMs: number) {
+  constructor(readonly timeoutMs: number) {
     super(`Command timed out after ${timeoutMs}ms`);
     this.name = 'ProcessTimeoutError';
   }

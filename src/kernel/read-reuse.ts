@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 import type {ModelMessage, ToolCall} from '../runtime/messages.js';
 import {executeRead} from '../tools/ReadTool/ReadTool.js';
-import {READ_STUB_UNAVAILABLE, READ_UNCHANGED_STUB} from '../prompts/runtime/file-changes.js';
+import {READ_STUB_UNAVAILABLE} from '../prompts/runtime/file-changes.js';
 import {canonicalToolName} from '../tools/types.js';
 import {readPathKey} from '../context/supersession.js';
 
@@ -41,32 +41,25 @@ export function earlierIdenticalRead(history: readonly ModelMessage[], call: Too
   return found;
 }
 
-/** Fingerprint of a read result, carried by its stub. */
+/** Ledger fingerprint for a referenced read. */
 export function readDigest(text: string): string {return createHash('sha256').update(text).digest('hex').slice(0, 12);}
-
-/** The call id and result digest a stub carries (`prompts/runtime/file-changes.ts:readUnchangedStub()`), or null for any other text. */
-function parseStub(text: string): string[] | null {
-  if (!text.startsWith(READ_UNCHANGED_STUB) || !text.endsWith(').')) return null;
-  const [id, digest, ...rest] = text.slice(READ_UNCHANGED_STUB.length, -2).split(', result ');
-  return id && digest && /^[0-9a-f]{12}$/.test(digest) && !rest.length ? [id, digest] : null;
-}
 
 /**
  * After folding, a stub whose earlier result is no longer in the request word for word (checked by digest) must not point at nothing:
  * for this request only, it is replaced by the current content of the same range, read again like a normal Read. The ledger keeps the stub.
  */
 export async function restoreBrokenReadStubs(messages: readonly ModelMessage[], cwd: string, read: typeof executeRead = executeRead): Promise<readonly ModelMessage[]> {
-  if (!messages.some(message => message.role === 'tool' && message.text.startsWith(READ_UNCHANGED_STUB))) return messages;
+  if (!messages.some(message => message.role === 'tool' && message.readRef)) return messages;
   const calls = new Map<string, ToolCall>(), present = new Set<string>();
   for (const message of messages) {
     if (message.role === 'assistant') for (const call of message.toolCalls ?? []) calls.set(call.id, call);
-    else if (message.role === 'tool' && !message.isError && !message.text.startsWith(READ_UNCHANGED_STUB)) present.add(message.callId + ':' + readDigest(message.text));
+    else if (message.role === 'tool' && !message.isError && !message.readRef && canonicalToolName(message.name) === 'Read') present.add(message.callId + ':' + readDigest(message.text));
   }
   const output: ModelMessage[] = [];
   for (const message of messages) {
-    const stub = message.role === 'tool' ? message.text.split('\n\n', 1)[0]! : '';
-    const match = parseStub(stub);
-    if (message.role !== 'tool' || !match || present.has(match[0] + ':' + match[1])) {output.push(message); continue;}
+    if (message.role !== 'tool' || !message.readRef || present.has(message.readRef.callId + ':' + message.readRef.digest)) {
+      output.push(message); continue;
+    }
     let text = READ_STUB_UNAVAILABLE;
     try {
       const args = JSON.parse(calls.get(message.callId)?.arguments ?? '') as {file_path?: string; path?: string; offset?: number; limit?: number};
@@ -76,7 +69,7 @@ export async function restoreBrokenReadStubs(messages: readonly ModelMessage[], 
         if (!result.isError) text = result.text;
       }
     } catch {/* keeps the unavailable text */}
-    output.push({...message, text: text + message.text.slice(stub.length)});
+    output.push({...message, text: text + message.text.slice(message.readRef.length)});
   }
   return output;
 }

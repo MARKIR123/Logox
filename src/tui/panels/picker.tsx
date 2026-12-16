@@ -192,14 +192,16 @@ export function Picker({title, description = '', items, current = '', status = '
       cells: levels.slice(first, first + visible).map((tier, offset) => ({tier, idx: first + offset,
         region: {y: effortY, x0: padding + stringWidth(effortPrefix) + offset * (markerWidth + dashCount), x1: padding + stringWidth(effortPrefix) + offset * (markerWidth + dashCount) + markerWidth}}))};
   })();
-  const footer = status === 'saving' ? 'Processing...' : nothing ? 'Esc Back' : '↑↓ Select' + (tabbed ? ' · Tab Provider' : '') + (hasEffortBar ? ' · ←→ Thinking' : '') + ' · Enter Confirm · Esc Back' + (selected?.editable && editLabel ? ' · Ctrl+E ' + editLabel : '') + (selected?.deletable && deleteLabel ? ' · Ctrl+X ' + deleteLabel : '');
+  // Tabbed pickers have no description row. Keep the edit shortcut visible even on narrow screens.
+  const editHint = selected?.editable && editLabel ? 'Ctrl+E ' + editLabel : '';
+  const footer = status === 'saving' ? 'Processing...' : nothing ? 'Esc Back' : (editHint ? editHint + ' · ' : '') + '↑↓ Select' + (tabbed ? ' · Tab Provider' : '') + (hasEffortBar ? ' · ←→ Thinking' : '') + ' · Enter Confirm · Esc Back' + (selected?.deletable && deleteLabel ? ' · Ctrl+X ' + deleteLabel : '');
   const footerText = notice || footer;
   const nextTab = () => {if (tabbed) {setPickedTab(tabs[(Math.max(0, tabs.indexOf(activeTab)) + 1) % tabs.length]!); setFocused('');}};
   const footerView = footerParts(footerText, notice || status === 'saving' ? [] : [
+    ...(selected && editHint && onEdit ? [{label: editHint, run: () => onEdit(selected.id)}] : []),
     ...(tabbed ? [{label: 'Tab Provider', run: nextTab}] : []),
     ...(nothing ? [] : [{label: 'Enter Confirm', run: () => {if (selected) onSelect(selected.id, currentEffort);}}]),
     {label: 'Esc Back', run: onCancel},
-    ...(selected?.editable && editLabel && onEdit ? [{label: 'Ctrl+E ' + editLabel, run: () => onEdit(selected.id)}] : []),
     ...(selected?.deletable && deleteLabel && onDelete ? [{label: 'Ctrl+X ' + deleteLabel, run: () => onDelete(selected.id)}] : [])], width, y, height, true);
   const move = (delta: number) => {
     const at = enabled.findIndex(item => item.id === selected?.id);

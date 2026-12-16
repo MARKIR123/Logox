@@ -83,8 +83,8 @@ test('memory calls read as memory work in the group summary; other calls keep th
   assert.equal(group.counts.read, 1);
   assert.equal(group.counts.search, 1);
   assert.equal(summarizeGroup(group), 'searched 1 · read 1 file · recalled 2 memories · wrote 1 memory · searched memories');
-  const row = toolGroupRow(group, {id: group.id, open: false, width: 200, verbs: {search: ['Scouting/Scouted'], read: ['Examining/Examined']}});
-  assert.equal(row.titleSegments[0]!.text, 'Scouted 1 pattern · Examined 1 file · Recalled 2 memories · Wrote 1 memory · Searched memories');
+  const row = toolGroupRow(group, {id: group.id, open: false, width: 200});
+  assert.equal(row.titleSegments[0]!.text, '1 search · 1 read · Recalled 2 memories · Wrote 1 memory · Searched memories');
 });
 
 test('a running group uses present tense; a memory-only group needs no other calls', () => {

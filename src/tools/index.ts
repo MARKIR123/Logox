@@ -1,11 +1,10 @@
 import {isFinished} from '../runtime/activity-status.js';
-import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {ThinkingEffort} from '../config/model-preferences.js';
 import type {Activity} from '../runtime/contracts.js';
-import {isDirector} from '../runtime/director-id.js';
 import {inside, overreach, overreachNote, patternHolder, patternsOverlap} from './ownership.js';
-import {lstat, realpath} from 'node:fs/promises';
+import {realpath} from 'node:fs/promises';
 import {existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {z} from 'zod';
@@ -22,35 +21,23 @@ import {Snapshots, bytesOrMissing} from './snapshots.js';
 import {projectDataDir} from '../config/project-data.js';
 import {DEFAULT_WEB_CONFIG} from '../config/config.js';
 import {argumentFixes, invalidToolJson, permissionDenied, toolArgumentsObject, toolUnavailable} from './tool-errors.js';
-
+import {builtins, schemas, type ToolName} from './catalog.js';
 import type {ToolRegistry} from './registry.js';
 import {pathArg, toolAliases, canonicalToolName, type ToolResult, type CanonicalToolName} from './types.js';
 import {filePathOf} from './aliases.js';
-import {readSchema, executeRead} from './ReadTool/ReadTool.js';
-import {READ_DESCRIPTION} from './ReadTool/prompt.js';
-import {skillSchema, executeSkill, type SkillLibrary} from './SkillTool/SkillTool.js';
-import {SKILL_DESCRIPTION} from './SkillTool/prompt.js';
-import {writeSchema, executeWrite} from './WriteTool/WriteTool.js';
-import {WRITE_DESCRIPTION} from './WriteTool/prompt.js';
-import {editSchema, executeEdit} from './EditTool/EditTool.js';
-import {EDIT_DESCRIPTION} from './EditTool/prompt.js';
-import {globSchema, executeGlob} from './GlobTool/GlobTool.js';
-import {GLOB_DESCRIPTION} from './GlobTool/prompt.js';
-import {grepResult} from './GrepTool/results.js';
-import {grepSchema, executeGrep} from './GrepTool/GrepTool.js';
-import {GREP_DESCRIPTION} from './GrepTool/prompt.js';
-import {shellSchema, executeShell, refusedForegroundSleep, stoppedBeforeStart, shellTimeoutResult} from './ShellTool/ShellTool.js';
-import {SHELL_DESCRIPTION, WRITE_EDIT_RUN_RESULT} from './ShellTool/prompt.js';
-import {shellJobSchema, executeShellJob} from './ShellJobTool/ShellJobTool.js';
-import {SHELL_JOB_DESCRIPTION} from './ShellJobTool/prompt.js';
-import {askUserQuestionSchema, executeAskUserQuestion} from './AskUserQuestionTool/AskUserQuestionTool.js';
-import {ASK_USER_QUESTION_DESCRIPTION} from './AskUserQuestionTool/prompt.js';
-import {webFetchSchema, executeWebFetch} from './WebFetchTool/WebFetchTool.js';
-import {WEB_FETCH_DESCRIPTION} from './WebFetchTool/prompt.js';
+import {executeRead} from './ReadTool/ReadTool.js';
+import {executeSkill, type SkillLibrary} from './SkillTool/SkillTool.js';
+import {executeWrite} from './WriteTool/WriteTool.js';
+import {executeEdit} from './EditTool/EditTool.js';
+import {executeGlob} from './GlobTool/GlobTool.js';
+import {executeGrep} from './GrepTool/GrepTool.js';
+import {executeShell, refusedForegroundSleep, stoppedBeforeStart, shellTimeoutResult} from './ShellTool/ShellTool.js';
+import {withCommand} from './facts.js';
+import {executeShellJob} from './ShellJobTool/ShellJobTool.js';
+import {executeAskUserQuestion} from './AskUserQuestionTool/AskUserQuestionTool.js';
+import {executeWebFetch} from './WebFetchTool/WebFetchTool.js';
 import {explicitlyRequestedOrigin, WebFetchClient, webUrl} from './WebFetchTool/http.js';
-import {executeWebSearch, type WebSearchOptions} from './WebSearchTool/backends.js';
-import {webSearchSchema} from './WebSearchTool/WebSearchTool.js';
-import {WEB_SEARCH_DESCRIPTION} from './WebSearchTool/prompt.js';
+import {executeWebSearch} from './WebSearchTool/backends.js';
 import {actorSchema, type ActorArgs, type TaskSpec} from './orchestration/ActorTool/ActorTool.js';
 import {ACTOR_DESCRIPTION, ACTOR_TOOL_NAME, briefCheckOutsideRoot} from './orchestration/ActorTool/prompt.js';
 import {BRIEF_CHECK_TIMEOUT_MS, type BriefCheckInput, type BriefCheckOutcome} from './orchestration/ActorTool/brief-check.js';
@@ -69,26 +56,15 @@ import {RELOAD_DESCRIPTION} from './coordination/ReloadTool/prompt.js';
 import {planSchema, executePlan, formatPlanValidationError, type PlanArgs} from './coordination/PlanTool/PlanTool.js';
 import {normalizeToolInput} from './normalize.js';
 import {PLAN_DESCRIPTION, PLAN_TOOL_NAME} from './coordination/PlanTool/prompt.js';
-import {loadToolsSchema} from './protocol/LoadToolsTool/LoadToolsTool.js';
-import {LOAD_TOOLS_DESCRIPTION} from './protocol/LoadToolsTool/prompt.js';
-import {projectRulesSection} from '../prompts/boundary.js';
-import {planUnknownLinkNode} from '../prompts/runtime/plan.js';
-import {workerPromptHash, workerSystem, automaSchema, executeAutomaDispatch, startAutomaDispatch, normalizeAutomaInput, TRUST_LINE, type AutomaArgs, type DispatchOptions, type DispatchRun, type ResolvedAutomaModel} from './orchestration/AutomaTool/AutomaTool.js';
+import {automaSchema, executeAutomaDispatch, normalizeAutomaInput, type AutomaArgs} from './orchestration/AutomaTool/AutomaTool.js';
+import {runAutoma} from './orchestration/AutomaTool/dispatch.js';
 import {WorkerHost, type AutomaEnvironment, type WebEnvironment} from './orchestration/AutomaTool/worker-host.js';
-import {BackgroundBoard, type BackgroundDispatch} from '../runtime/background-jobs.js';
-import {Semaphore} from '../kernel/semaphore.js';
+import {type BackgroundBoard} from '../runtime/background-jobs.js';
 import {ProgramHistory} from '../store/program-usage.js';
 import {executeScript, scriptSchema} from './ScriptTool/ScriptTool.js';
-import {scriptDescription} from './ScriptTool/prompt.js';
-import {isReadOnlyTool} from './catalog.js';
-import {grantTools, isExclusiveCommand, pathDenial, planDispatch, type JobGrant} from './orchestration/AutomaTool/grant.js';
-import {DEFAULT_AUTOMA_PROFILE, type AutomaProfile} from './orchestration/AutomaTool/preset.js';
+import {grantTools, isExclusiveCommand, pathDenial} from './orchestration/AutomaTool/grant.js';
 import {getActorScratchpadDir, getScratchpadDir, isScratchpadPath} from '../kernel/scratchpad.js';
-import type {ModelTurn} from '../runtime/messages.js';
-import {AUTOMA_DESCRIPTION, AUTOMA_TOOL_NAME, BACKGROUND_RECEIPT_SENTENCE, BACKGROUND_UNAVAILABLE, FORK_NOT_HERE, FORK_NO_CONTEXT, FORK_REFUSAL, FORK_REFUSED_TOOLS, WAIT_ALONE, backgroundDeliverySummary, backgroundReceiptLine, forksUncachedLine, waitUnknown} from './orchestration/AutomaTool/prompt.js';
-import {forkBase} from './orchestration/AutomaTool/fork.js';
-import {looksLikeId, refKey} from './orchestration/AutomaTool/names.js';
-import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
+import {AUTOMA_DESCRIPTION, AUTOMA_TOOL_NAME, FORK_NOT_HERE, FORK_REFUSAL, FORK_REFUSED_TOOLS} from './orchestration/AutomaTool/prompt.js';
 import {gitStatusSchema, executeGitStatus, type GitStatusArgs} from './protocol/_GitStatusTool/_GitStatusTool.js';
 import {GIT_STATUS_DESCRIPTION, GIT_STATUS_TOOL_NAME} from './protocol/_GitStatusTool/prompt.js';
 import {TOOL_CANCELLED_TEXT} from '../prompts/runtime/interruption.js';
@@ -148,66 +124,11 @@ export {
   type ToolModel,
   type ToolModelMap,
 };
-
-export const schemas = {
-  Script: scriptSchema,
-  LoadTools: loadToolsSchema,
-  Read: readSchema,
-  Skill: skillSchema,
-  Write: writeSchema,
-  Edit: editSchema,
-  Glob: globSchema,
-  Grep: grepSchema,
-  Shell: shellSchema,
-  ShellJob: shellJobSchema,
-  AskUserQuestion: askUserQuestionSchema,
-  WebFetch: webFetchSchema,
-  WebSearch: webSearchSchema,
-  Actor: actorSchema,
-  CraftActor: craftActorSchema,
-  ReadActor: readActorSchema,
-  ListActors: listActorsSchema,
-  CancelActor: cancelActorSchema,
-  Reload: reloadSchema,
-  Plan: planSchema,
-  Automa: automaSchema,
-  _GitStatus: gitStatusSchema,
-} as const;
-
-export type ToolName = keyof typeof schemas;
-
-export const descriptions: Record<ToolName, string> = {
-  Script: scriptDescription(schemas),
-  LoadTools: LOAD_TOOLS_DESCRIPTION,
-  Read: READ_DESCRIPTION,
-  Skill: SKILL_DESCRIPTION,
-  Write: WRITE_DESCRIPTION,
-  Edit: EDIT_DESCRIPTION,
-  Glob: GLOB_DESCRIPTION,
-  Grep: GREP_DESCRIPTION,
-  Shell: SHELL_DESCRIPTION,
-  ShellJob: SHELL_JOB_DESCRIPTION,
-  AskUserQuestion: ASK_USER_QUESTION_DESCRIPTION,
-  WebFetch: WEB_FETCH_DESCRIPTION,
-  WebSearch: WEB_SEARCH_DESCRIPTION,
-  Actor: ACTOR_DESCRIPTION,
-  CraftActor: CRAFT_ACTOR_DESCRIPTION,
-  ReadActor: READ_ACTOR_DESCRIPTION,
-  ListActors: LIST_ACTORS_DESCRIPTION,
-  CancelActor: CANCEL_ACTOR_DESCRIPTION,
-  Reload: RELOAD_DESCRIPTION,
-  Plan: PLAN_DESCRIPTION,
-  Automa: AUTOMA_DESCRIPTION,
-  _GitStatus: GIT_STATUS_DESCRIPTION,
-};
+export {schemas, descriptions, type ToolName} from './catalog.js';
 
 export const toolDefinitions: readonly ToolDefinition[] = (
   ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Shell', 'ShellJob', 'AskUserQuestion', 'WebFetch', 'WebSearch', 'Automa'] as const
-).map(name => ({
-  name,
-  description: descriptions[name],
-  parameters: z.toJSONSchema(schemas[name]),
-}));
+).map(name => builtins[name].definition);
 
 export function formatToolValidationError(tool: string, issues: readonly z.ZodIssue[], input?: unknown): string | undefined {
   if ((canonicalToolName(tool) ?? tool) === 'Plan') return formatPlanValidationError(issues, input);
@@ -270,11 +191,6 @@ async function resolvedPath(path: string): Promise<string> {
     }
   }
 }
-
-const AUTOMA_DEFAULT_PARALLEL = 4;
-const AUTOMA_DEFAULT_PER_DISPATCH = 16;
-const AUTOMA_DEFAULT_RUNNING = 24;
-const AUTOMA_DEFAULT_FORKS = 3;
 
 async function fileVersion(path: string): Promise<string> {
   const bytes = await bytesOrMissing(path);
@@ -498,182 +414,6 @@ export class Tools {
     return `Not written: ${relative(root, canonical).replaceAll('\\', '/')} belongs to ${actor}'s active assignment. Report it under "Not verified".`;
   }
 
-  /** The single Automa entry: every worker tool call re-enters `execute()` under the principal's identity. */
-  private async runAutoma(args: AutomaArgs, context: ActorContext, inputNotes: readonly string[] = [], call?: ToolCall): Promise<ToolResult> {
-    const environment = this.automaFor(context.sessionId);
-    if (!environment) return {text: 'Automa requires a model provider, and none is configured. Continue with the available tools or ask the user to configure a model.', isError: true};
-    const refuse = (text: string): ToolResult => ({text, isError: true, disposition: 'denied'});
-    if (args.wait) return args.jobs?.length || args.release?.length ? refuse(WAIT_ALONE) : this.waitForBackground(args.wait, context);
-    // Awaited before the one-dispatch check: from that check to `starting.add()` nothing may yield, or two calls of one actor would both pass.
-    const rules = projectRulesSection(await environment.guidelines?.(context) ?? []);
-    const {sessionId, ownerId, activityId} = context;
-    const key = JSON.stringify([sessionId, ownerId]);
-    // An identical call that was already refused gets the same answer at once: nothing changed, so nothing can run differently.
-    const fingerprint = JSON.stringify(args);
-    const refusals = this.host.refusals.get(key) ?? this.host.refusals.set(key, new Map()).get(key)!;
-    const earlier = refusals.get(fingerprint);
-    if (earlier) return refuse('Identical call, refused again without running. ' + earlier);
-    const refuseAndRemember = (text: string): ToolResult => {
-      if (refusals.size >= 16) refusals.delete(refusals.keys().next().value!);
-      refusals.set(fingerprint, text);
-      return refuse(text);
-    };
-    if (!args.jobs?.length && !args.release?.length) return refuseAndRemember('Automa needs `jobs`. Fix: send {"jobs":[{"brief":"Find every caller of parseConfig and list path:line"}]}, or `release` with ids of finished workers.');
-    // A worker may be named by its id (`T1`) or by the name it was given (`scout`), in any letter case: `continue`, `release` and `after` are read as ids from here on.
-    const followedRefs = [...new Set((args.jobs ?? []).flatMap(job => job.after ?? []).filter(entry => !/^#\d+$/.test(entry)))];
-    const refs = [...(args.jobs ?? []).flatMap(job => job.continue ? [job.continue] : []), ...(args.release ?? []), ...followedRefs];
-    // The shelf's names are read (parked files included) only when a name is in play.
-    const shelfNames = (args.jobs ?? []).some(job => job.name !== undefined) || refs.some(ref => !looksLikeId(ref)) ? await this.host.shelf.names(sessionId, ownerId, activityId) : new Map<string, string>();
-    const idOf = (ref: string): string => looksLikeId(ref) ? ref.trim().charAt(0).toUpperCase() + ref.trim().slice(1) : shelfNames.get(refKey(ref)) ?? ref;
-    const aliases = new Map(followedRefs.map(entry => [refKey(entry), idOf(entry)] as const));
-    args = {...args, ...(args.jobs ? {jobs: args.jobs.map(job => job.continue ? {...job, continue: idOf(job.continue)} : job)} : {}), ...(args.release ? {release: args.release.map(idOf)} : {})};
-    // A fork is a copy of an actor: never inside a worker or a fork, and only where the request behind this call is known.
-    const forking = (args.jobs ?? []).some(job => job.fork);
-    if (forking && context.via) return refuse(FORK_NOT_HERE);
-    if (forking && !context.parentTurn && (args.jobs ?? []).some(job => job.fork && !job.continue)) return refuse(FORK_NO_CONTEXT);
-    // A job that names a plan node needs that node in the active plan; the refusal says which ids exist (not remembered: the plan may gain the node next).
-    for (const job of args.jobs ?? []) if (job.node) {
-      const refusal = environment.plans ? environment.plans.check(job.node) : planUnknownLinkNode(job.node, []);
-      if (refusal) return refuse(refusal);
-    }
-    // The workers this call names are looked up first (a parked one is read back from disk), awaited before the one-dispatch check.
-    // A job may follow a finished worker (`after`), so those are looked up too.
-    const followed = followedRefs.map(idOf);
-    const named = new Set([...(args.jobs ?? []).flatMap(job => job.continue ? [job.continue] : []), ...(args.release ?? []), ...followed]);
-    const retained = (await Promise.all([...named].map(id => this.host.shelf.find(sessionId, ownerId, activityId, id))))
-      .flatMap(worker => worker ? [{id: worker.id, ...(worker.name ? {name: worker.name} : {}), grant: worker.grant, system: worker.system, route: worker.route, ...(worker.kind === 'fork' ? {fork: true} : {})}] : []);
-    await this.host.shelf.prepare(sessionId, ownerId);
-    if (this.host.starting.has(key)) return refuse('You already have an Automa dispatch in progress; wait for it to return.');
-    const background = args.mode === 'background';
-    if (background && !environment.deliver) return refuse(BACKGROUND_UNAVAILABLE);
-    const profile = environment.profile?.(ownerId) ?? DEFAULT_AUTOMA_PROFILE;
-    // The ids the new jobs will get, previewed without taking them: a call refused for its `after` burns none, so the ids the model wrote still hold when it sends the call again.
-    const preview = this.host.shelf.reserve(sessionId, ownerId, (args.jobs ?? []).filter(job => !job.continue).length, false);
-    const ids = (args.jobs ?? []).map(job => job.continue ?? preview.shift()!);
-    const foreign = new Map<string, string>();
-    for (const name of followed) {
-      const owner = retained.some(item => item.id === name) ? undefined : this.host.shelf.ownerOf(sessionId, name);
-      if (owner && owner !== ownerId) foreign.set(name, owner);
-    }
-    // Names a new job may not take: every live or parked worker of this dispatcher, and its background jobs still running.
-    const taken = new Map([...shelfNames, ...this.background.names({sessionId, ownerId, activityId})]);
-    const plan = planDispatch({jobs: args.jobs ?? [], style: args.style, release: args.release ?? [], profile, cwd: this.cwd, retained, ids, foreign, taken, aliases,
-      maxJobs: environment.maxPerDispatch?.() ?? AUTOMA_DEFAULT_PER_DISPATCH,
-      scratch: getActorScratchpadDir(this.cwd, sessionId, ownerId), system: workerSystem(rules, args.context),
-      holder: pattern => this.patternHolder(ownerId, pattern, sessionId)});
-    if (!plan.ok) return refuseAndRemember(plan.error);
-    if (plan.jobs.some(job => job.grant.pins)) {
-      const tools = this.registryFor(sessionId)?.getToolsForActor(ownerId);
-      if (!tools?.some(item => item.name === 'Script') || !tools.some(item => item.name === 'Read')) {
-        return refuse('Program pins require Script and Read for the dispatcher.');
-      }
-    }
-    this.host.starting.add(key);
-    const dispatchKey = this.host.nextDispatchKey(sessionId, ownerId);
-    this.host.dispatches.set(dispatchKey, {sessionId, ownerId, files: plan.jobs.flatMap(job => job.denial ? [] : job.grant.writes)});
-    let detached = false;
-    try {
-      await this.host.shelf.closeStale(sessionId, ownerId, activityId);
-      const note = [...inputNotes, plan.note].filter(Boolean).join('\n');
-      const released = plan.release;
-      for (const id of released) await this.host.shelf.close(sessionId, id);
-      if (!plan.jobs.length) return {text: [`Released ${released.join(', ') || 'nothing'}.`, note].filter(Boolean).join('\n'), isError: false};
-      const name = (environment.actorName?.(ownerId) ?? ownerId.charAt(0).toUpperCase() + ownerId.slice(1));
-      const {startTool: _principalStep, reportSwarm, parentTurn: _parentTurn, autoReviewed: _autoReviewed, ...principal} = context;
-      const parallel = args.parallel ?? plan.parallel ?? environment.maxParallel?.() ?? AUTOMA_DEFAULT_PARALLEL;
-      // The ids were previewed above; taking them is synchronous, so they are the ones the model was told.
-      const fresh = this.host.shelf.reserve(sessionId, ownerId, plan.jobs.filter(job => !job.job.continue).length, true);
-      const jobs = plan.jobs.map(job => ({...job, id: job.job.continue ?? fresh.shift()!}));
-      for (const job of jobs) if (job.job.node) environment.plans?.link(job.job.node, {automaJob: activityId + '/' + job.id});
-      const slots = this.host.slots.get(sessionId) ?? this.host.slots.set(sessionId, new Semaphore(() => environment.maxRunning?.() ?? AUTOMA_DEFAULT_RUNNING)).get(sessionId)!;
-      // A background dispatch has its own signal: it follows the dispatcher's task and is cancelled with it (`BackgroundBoard.cancelActivity()`), whichever way the task ends.
-      const controller = new AbortController();
-      // The dispatcher's task was cancelled: its background jobs are cancelled with it and nothing they return is delivered.
-      const link = () => {controller.abort(context.signal.reason); this.background.cancelActivity(activityId);};
-      if (background) {if (context.signal.aborted) link(); else context.signal.addEventListener('abort', link, {once: true});}
-      const signal = background ? controller.signal : context.signal;
-      // Forks: this dispatcher's own request, captured by the kernel for this very call; its limit of forks at once; and whether its provider caches prefixes.
-      const forkJobs = jobs.filter(job => job.fork);
-      let fork: DispatchOptions['fork'], forkNote: string | undefined;
-      if (forkJobs.length) {
-        const parent = context.parentTurn;
-        const forkKey = JSON.stringify([sessionId, ownerId]);
-        const forkSlots = this.host.forkSlots.get(forkKey) ?? this.host.forkSlots.set(forkKey, new Semaphore(() => environment.maxForks?.() ?? AUTOMA_DEFAULT_FORKS)).get(forkKey)!;
-        const capabilities = parent ? await parent.provider.resolveCapabilities?.(signal).catch(() => undefined) ?? parent.provider.capabilities ?? FALLBACK_CAPABILITIES : FALLBACK_CAPABILITIES;
-        const caching = capabilities.caching !== 'none';
-        fork = {base: parent && call ? forkBase(parent, call.id) : undefined, caching, slots: forkSlots};
-        if (parent && !caching) forkNote = forksUncachedLine(parent.model.split('/')[0] || 'this provider');
-      }
-      const common: DispatchOptions = {
-        ...(fork ? {fork} : {}),
-        jobs, parallel, swarmName: profile.name, signal, ...(args.continueAct && isDirector(ownerId) ? {continueAct: true} : {}),
-        cwd: this.cwd, root: await realpath(this.cwd), sessionId, principal: ownerId, activityId, released,
-        resolveModel: environment.resolveModel,
-        script: !!this.registryFor(sessionId)?.scriptEnabled,
-        webSearch: await this.host.webFor(sessionId)?.available(context) ?? true,
-        ...(environment.retries ? {retries: environment.retries()} : {}),
-        ...(environment.reasoningSoftCap ? {reasoningSoftCap: environment.reasoningSoftCap} : {}),
-        onReasoningRetry: notice => environment.onReasoningRetry?.(context, notice),
-        ...(context.onRepeatLimit ? {onRepeatLimit: context.onRepeatLimit} : {}),
-        workers: this.host.shelf, slots, promptHash: workerPromptHash(rules),
-        ...(context.stopReason ? {stopCause: context.stopReason} : {}),
-        ...(environment.readonlyConcurrency ? {readonlyConcurrency: environment.readonlyConcurrency()} : {}),
-        readOnly: call => isReadOnlyTool(call.name),
-        onOffload: () => context.onOffload?.(),
-        executeTool: ({workerId, grant, fork: forked}, call, observe) => this.execute(call, {...principal, signal, callId: call.id,
-          scriptTool: async (child, nested) => {
-            const start = performance.now();
-            const result = await this.executeScriptChild(child, nested);
-            await observe?.(child, result, performance.now() - start);
-            return result;
-          },
-          via: {label: forked ? `${name}'s fork` : `${name}'s ${profile.name}`, workerId, grant, ...(forked ? {fork: true} : {})}}),
-        trackWrites: (workerId, listener) => this.snapshots.trackWrites(workerId, listener, sessionId),
-        journalPath: environment.journalPath?.(sessionId),
-        ...(reportSwarm ? {onProgress: reportSwarm} : {}),
-        ...(environment.priceUsage ? {priceUsage: environment.priceUsage} : {}),
-        countRequest: category => environment.countRequest?.(context, category),
-        ...(environment.charge ? {charge: (usage: ModelTurn['usage'], model: string, category?: 'fork') => environment.charge!(context, usage, model, category)} : {}),
-      };
-      if (!background) {
-        const result = await executeAutomaDispatch(common);
-        const notes = [note, forkNote].filter(Boolean).join('\n');
-        return notes ? {...result, text: result.text + '\n\n' + notes} : result;
-      }
-      const scope = {sessionId, ownerId, activityId};
-      let run!: DispatchRun, board!: BackgroundDispatch;
-      run = startAutomaDispatch({...common, background: true,
-        onResults: results => this.background.ended(board, results.map(result => ({id: result.id, status: result.status, block: result.block})))});
-      board = this.background.start(scope, controller, run.initial.map(item => ({id: item.id, ...(item.name ? {name: item.name} : {}), title: item.title, state: item.state})), {
-        deliver: (text, delivered) => environment.deliver!(scope, text + '\n\n' + TRUST_LINE, backgroundDeliverySummary(delivered)),
-        delivered: delivered => run.markDelivered(delivered),
-        ...(environment.coalesceMs ? {coalesceMs: environment.coalesceMs()} : {}),
-      });
-      // The call is over; the dispatch carries on until its jobs have ended, holding its write patterns until then.
-      detached = true;
-      void run.done.catch(() => {}).finally(() => {
-        context.signal.removeEventListener('abort', link);
-        this.host.dispatches.delete(dispatchKey);
-      });
-      return {text: [...run.initial.map(item => backgroundReceiptLine(item.id, item.title, item.state, item.after, item.name)), BACKGROUND_RECEIPT_SENTENCE, ...(released.length ? [`Released ${released.join(', ')}.`] : []), ...(note ? [note] : []), ...(forkNote ? [forkNote] : [])].join('\n'), isError: false};
-    } finally {
-      this.host.starting.delete(key);
-      if (!detached) this.host.dispatches.delete(dispatchKey);
-    }
-  }
-
-  /** `Automa({"wait": [...]})`: returns when the named background jobs have ended, with their result blocks; with no model requests while it waits. */
-  private async waitForBackground(ids: readonly string[], context: ActorContext): Promise<ToolResult> {
-    const {found, unknown, known} = this.background.find({sessionId: context.sessionId, ownerId: context.ownerId, activityId: context.activityId}, ids);
-    if (unknown.length) return {text: waitUnknown(unknown, known), isError: true, disposition: 'denied'};
-    // Claimed first: their results come back here and are not sent as messages, even by the job that ends last.
-    this.background.claim(found.map(item => item.job));
-    try {await this.background.untilEnded(found.map(item => item.job), context.signal);}
-    catch (error) {this.background.unclaim(found); throw error;}
-    this.background.take(found);
-    return {text: [`Automa wait · ${found.map(item => item.job.id).join(', ')} ended`, ...found.map(item => item.job.block ?? ''), TRUST_LINE].join('\n\n'), isError: false};
-  }
-
   /** The brief check before a larger `Actor` dispatch (`orchestration/ActorTool/brief-check-run.ts:runBriefCheck`); it never throws for a failed run. */
   runBriefCheck(input: BriefCheckInput, context: ActorContext, timeoutMs = BRIEF_CHECK_TIMEOUT_MS): Promise<BriefCheckOutcome> {
     return runBriefCheck({cwd: this.cwd, environment: this.automaFor(context.sessionId), execute: (call, ctx) => this.execute(call, ctx), snapshots: this.snapshots}, input, context, timeoutMs);
@@ -831,7 +571,20 @@ export class Tools {
           return refused(access);
         }
         context.startTool?.();
-        return await this.runAutoma(args, context, automaNotes, call);
+        return await runAutoma({
+          cwd: this.cwd, host: this.host,
+          registry: () => this.registryFor(context.sessionId),
+          holder: pattern => this.patternHolder(context.ownerId, pattern, context.sessionId),
+          trackWrites: (workerId, listener) => this.snapshots.trackWrites(workerId, listener, context.sessionId),
+          executeWorker: (call, principal, observe) => this.execute(call, {...principal,
+            scriptTool: async (child, nested) => {
+              const start = performance.now();
+              const result = await this.executeScriptChild(child, nested);
+              await observe?.(child, result, performance.now() - start);
+              return result;
+            },
+          }),
+        }, args, context, automaNotes, call);
       }
 
       if (name === 'Skill') {
@@ -960,26 +713,14 @@ export class Tools {
         if (fileRun === undefined) return file;
         // Re-enter the normal Shell path after the edit lock is released. The step id still owns permission UI, process stop and the log.
         const shell = await this.execute({id: call.id, name: 'Shell', arguments: JSON.stringify({command: fileRun})}, context);
-        return {...shell, ...workspaceWrite, fileWritten: true, text: file.text + WRITE_EDIT_RUN_RESULT + shell.text};
+        return withCommand(file, shell);
       }
       if (name === 'Glob') {
         return await executeGlob(schemas.Glob.parse(parsed), path, originalPath, context.signal);
       }
       if (name === 'Grep') {
         const grep = schemas.Grep.parse(parsed);
-        // Memory stores are created on the first write. Searching an empty store must
-        // neither create a project directory nor mask a missing file or an outside link.
-        if (basename(originalPath).toLowerCase() === 'memory') {
-          const memoryRoot = (dir: string) => [this.cwd, root, ...homes].some(base => relative(join(base, '.logox', 'memory'), dir) === '');
-          if (memoryRoot(originalPath) && memoryRoot(path)) {
-            try {await lstat(originalPath);}
-            catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') return grepResult([], false);
-              throw error;
-            }
-          }
-        }
-        return await executeGrep(grep, path, originalPath, this.cwd, context.signal);
+        return await executeGrep(grep, path, originalPath, this.cwd, context.signal, [this.cwd, root, ...homes]);
       }
       if (name === 'Shell') {
         const args = schemas.Shell.parse(parsed);

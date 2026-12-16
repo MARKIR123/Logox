@@ -131,26 +131,31 @@ test('a human message to an idle owner carries its whole mailbox', {timeout: 200
   } finally {await f.close(app);}
 });
 
-test('Send now on a running Director releases through the queue and the report is read at its next step boundary, without another activity', {timeout: 20000}, async () => {
+for (const manual of [false, true]) test(`${manual ? 'Send now' : 'Automatic delivery'}: a running Director sees the report in its next scheduled request`, {timeout: 20000}, async () => {
   const requests: ModelRequest[] = [];
+  let entered!: () => void; const firstRequest = new Promise<void>(resolve => {entered = resolve;});
   let release!: () => void; const gate = new Promise<void>(resolve => {release = resolve;});
   const cwd = await mkdtemp(join(tmpdir(), 'logox-test-mailbox-running-'));
   const config = await loadConfig(cwd, {provider: {model: 'fixture', context_window: 131072}, kernel: {max_retries: 0}, permissions: {mode: 'creative'}}, {}, cwd, cwd);
   const provider: Provider = {async respond(request) {
     requests.push(request);
-    if (requests.length === 1) {await gate; return {stop: 'tools' as const, message: {role: 'assistant' as const, text: '', toolCalls: [{id: 'label', name: 'Glob', arguments: '{"pattern":"*.logox-none"}'}]}};}
+    if (requests.length === 1) {entered(); await gate; return {stop: 'tools' as const, message: {role: 'assistant' as const, text: '', toolCalls: [{id: 'label', name: 'Glob', arguments: '{"pattern":"*.logox-none"}'}]}};}
     return {stop: 'complete' as const, message: {role: 'assistant' as const, text: 'Completed the requested work.'}};
   }};
   const app = await createTestApplication({cwd, config, sessionId: 's', provider, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json')});
   try {
-    await app.submit('original goal');
+    await app.submit('original goal'); await firstRequest;
     await app.ensemble.deliveries.enqueue(reportInput('r1'));
     assert.equal(app.ensemble.deliveries.held('logox').length, 1);
-    await app.mailbox.send('logox');
-    assert.equal(app.ensemble.deliveries.held('logox').length, 0, 'the hold was cleared by the queue release');
+    if (manual) {
+      await app.mailbox.send('logox');
+      assert.equal(app.ensemble.deliveries.held('logox').length, 0, 'the hold was cleared by the queue release');
+    }
     assert.equal(app.store.activities.list().filter(item => item.ownerId === 'logox').length, 1, 'no second Director activity');
     release(); await idle(app);
-    assert.ok(requests.slice(1).some(request => request.messages.some(message => message.text.includes('item one of r1'))));
+    assert.equal(requests[1]?.messages.filter(message => message.text.includes('item one of r1')).length, 1);
+    assert.equal(app.mailbox.items('logox').length, 0);
+    assert.equal(app.store.activities.list().filter(item => item.ownerId === 'logox').length, 1);
     assert.equal(blocks(app).length, 1);
   } finally {release(); await app.close(); await rm(cwd, {recursive: true, force: true});}
 });

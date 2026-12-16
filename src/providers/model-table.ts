@@ -142,12 +142,34 @@ export class ModelTable {
       return exact ? wrap(exact, 'alias', 'alias ' + target + ' in ' + catalogName) : undefined;
     };
     if (aliasTarget) {
-      const hit = within(aliasTarget, 'alias', 'alias ' + aliasTarget + ' in ')
-        ?? qualifiedAlias(aliasTarget)
+      const hit = qualifiedAlias(aliasTarget)
+        ?? within(aliasTarget, 'alias', 'alias ' + aliasTarget + ' in ')
         ?? this.inferred(aliasTarget, (found, _confidence, via) => wrap(found, 'alias', 'alias ' + aliasTarget + ' (' + via + ')'));
       if (hit) return hit;
     }
     return within(model, 'exact', 'catalog ') ?? this.inferred(model, wrap);
+  }
+  /** Unlike discovery suggestions, runtime limits and billing must not borrow a bare id from another vendor. */
+  trusted(provider: string, model: string, options: ResolveOptions = {}): Resolution | undefined {
+    const mapping = options.catalogs?.[provider];
+    const alias = Object.entries(mapping?.aliases ?? {}).find(([key]) => key.toLowerCase() === model.toLowerCase())?.[1];
+    const host = hostOf(options.baseUrl);
+    const endpoint = host && HOST_CATALOGS.find(([pattern]) => pattern.test(host))?.[1];
+    const proxy = provider === 'antigravity' && options.baseUrl?.replace(/\/$/, '') === 'http://127.0.0.1:8045/v1';
+    if (options.baseUrl && !endpoint && !proxy && !mapping?.mirror && !alias) return undefined;
+    if (mapping?.mirror && ![mapping.mirror].flat().some(name => this.has(name)) && !alias) return undefined;
+    const hit = this.resolve(provider, model, options);
+    if (!hit || hit.confidence === 'inferred' || (alias && hit.confidence !== 'alias')) return undefined;
+    if (alias) {
+      const target = alias.toLowerCase(), id = hit.model.id.toLowerCase();
+      if (target !== id && target !== hit.model.catalog + '/' + id) return undefined;
+    }
+    if (!alias && !mapping?.mirror && endpoint && hit.model.catalog !== endpoint &&
+      !(endpoint === 'openai' && options.oauth && hit.model.catalog === 'openai-codex')) return undefined;
+    // A new vendor prefix or service variant (notably :free/:batch) must never turn into a paid sibling.
+    if (hit.confidence === 'normalized' && (model.includes(':') || hit.model.id.includes(':') ||
+      model.slice(0, model.lastIndexOf('/') + 1) !== hit.model.id.slice(0, hit.model.id.lastIndexOf('/') + 1))) return undefined;
+    return hit;
   }
   /** Every model across the built-in catalogs, sorted by catalog priority and model id (for user alias selection). */
   allModels(): readonly CatalogModel[] {
@@ -173,7 +195,7 @@ export class ModelTable {
     return undefined;
   }
   price(provider: string, model: string, options: ResolveOptions = {}): TablePrice | undefined {
-    const hit = this.resolve(provider, model, options);
+    const hit = this.trusted(provider, model, options);
     return hit ? priceOf(hit, options.at) : undefined;
   }
 }

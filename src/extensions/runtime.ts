@@ -38,8 +38,14 @@ export function observeTools(tools: Tools, hooks: Hooks): Tools {
   return tools;
 }
 export function observeTool(hooks: Hooks, call: ToolCall, context: ActorContext, result: ToolResult): void {
+  const command = result.facts?.command;
+  // Explicit allowlist: no paths, arguments, diff contents, stdout or diagnostic text.
   hooks.emit('post_tool_use', {session_id: context.sessionId, activity_id: context.activityId,
-    owner_id: context.ownerId, call_id: call.id, tool: call.name, ok: !result.isError});
+    owner_id: context.ownerId, call_id: call.id, tool: call.name, ok: !result.isError,
+    ...(result.disposition ? {disposition: result.disposition} : {}),
+    ...(result.fileWritten ? {file_written: true} : {}),
+    ...(command ? {command_state: command.state} : {}),
+    ...(command?.exitCode !== undefined ? {exit_code: command.exitCode} : {})});
 }
 export function observeExtra(hooks: Hooks, execute: (call: ToolCall, context: ActorContext) => Promise<ToolResult>) {
   return async (call: ToolCall, context: ActorContext): Promise<ToolResult> => {

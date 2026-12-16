@@ -1,3 +1,4 @@
-import {createToolUI} from '../../../tui/timeline/tool-ui.js';
+import {hiddenToolUI} from '../../../tui/timeline/tool-ui.js';
 
-export const UI = createToolUI();
+// A reservation is a model receipt, not the outcome of the terminal handoff.
+export const UI = hiddenToolUI({visibility: 'hidden', title: () => ''}, () => 'Reload');

@@ -138,7 +138,7 @@ test('the runtime record lists Shell changes beside Edit and Write, and flags th
   const messages: ModelMessage[] = [
     {role: 'assistant', text: '', toolCalls: [{id: 'w', name: 'Write', arguments: JSON.stringify({file_path: 'src/engine.js'})}, {id: 's', name: 'Shell', arguments: JSON.stringify({command: 'node build.mjs'})}]},
     {role: 'tool', callId: 'w', name: 'Write', text: 'ok', isError: false},
-    {role: 'tool', callId: 's', name: 'Shell', text: 'Exit code: 0\nFiles changed: index.html, src/engine.js', isError: false, changedFiles: ['index.html', 'src/engine.js']},
+    {role: 'tool', callId: 's', name: 'Shell', exitCode: 0, text: 'Exit code: 0\nFiles changed: index.html, src/engine.js', isError: false, changedFiles: ['index.html', 'src/engine.js']},
   ];
   const record = buildRuntimeRecord({actor: 'Techne', messages, cwd: tmpdir(), ownedFiles: ['src/']});
   assert.match(record, /src\/engine\.js, index\.html/, 'first-touch order, no duplicates');

@@ -58,8 +58,10 @@ const edgeLine = (f: Awaited<ReturnType<typeof fixture>>) => f.output.lines.find
 const roleActivity = (ownerId: string, status: string, rootActivityId = 'root') => ({activityId: ownerId + '-' + status, ownerId, status, rootActivityId}) as never;
 
 test('the Inbox rule carries the title and Send all (from two items); inbox rows sit above the user\'s own rows, split by a plain rule', {timeout: 10000}, async () => {
-  const f = await fixture([item('r1', {time: Date.now() + 5000}), item('m1', {from: 'kalon', kind: 'message', title: 'heads up', time: Date.now() + 9000})], 24, ['my queued message']);
+  const f = await fixture([item('r1', {root: 'root', time: Date.now() + 5000}), item('m1', {from: 'kalon', kind: 'message', title: 'heads up', time: Date.now() + 9000})], 24, ['my queued message']);
   try {
+    await act(async () => {f.store.activities.create({sessionId: 's', activityId: 'sibling', rootActivityId: 'root', ownerId: 'kalon', kind: 'actor', title: 'review', status: 'running', stage: 'Working', detail: ''});});
+    await f.flush();
     const edge = edgeLine(f)!;
     assert.match(edge, /^─── Inbox · held for Logox · delivered at Logox's next step ─+ Send all ───$/u);
     const r = f.row('Techne · '), m = f.row('Kalon · '), q = f.row('my queued message');
@@ -174,11 +176,19 @@ test('the list follows the window: a mailbox shows only in its owner\'s window',
 test('the status words: companions of the held reports\' plan, the running owner, only informs, or waiting for the user', () => {
   const report = item('r1', {root: 'root'}), note = item('m1', {kind: 'message', from: 'kalon'});
   const say = (items: MailboxItem[], activities: unknown[]) => inboxStatus({ownerId: 'logox', items, activities: activities as never, roles: cast});
+  assert.equal(say([report, note], [roleActivity('logox', 'running'), roleActivity('kalon', 'running')]), "delivered at Logox's next step");
   assert.equal(say([report], [roleActivity('aletheia', 'running')]), 'auto-sends when Aletheia finishes');
   assert.equal(say([report], [roleActivity('aletheia', 'queued'), roleActivity('kalon', 'waiting_input'), roleActivity('techne', 'completed')]), 'auto-sends when Aletheia and Kalon finish');
   assert.equal(say([report], [roleActivity('aletheia', 'running'), roleActivity('kalon', 'running'), roleActivity('techne', 'queued')]), 'auto-sends when Aletheia, Kalon and Techne finish');
   assert.equal(say([report], [roleActivity('aletheia', 'running', 'another-root')]), 'waiting for you to send', 'another plan\'s work does not count');
   assert.equal(say([report], [roleActivity('logox', 'running')]), "delivered at Logox's next step");
+  for (const activities of [[roleActivity('logox', 'running'), roleActivity('kalon', 'running')], [roleActivity('kalon', 'running')]]) {
+    const status = say([report, note], activities);
+    const {edge} = pendingList({entries: pendingEntries([], [report, note]), width: 60, currentView: 'logox', roles: cast,
+      hover: null, windowColor: '#88aaff', status, summaries: new Map(), open: new Set()});
+    const line = edge!.segments.map(part => part.text).join('');
+    assert.ok(line.includes(status) && line.includes('Send all'), line);
+  }
   assert.equal(say([note], []), 'read when Logox next works');
   assert.equal(say([note], [roleActivity('aletheia', 'running')]), 'read when Logox next works', 'informs have no root to wait for');
   assert.equal(say([report, note], []), 'waiting for you to send');

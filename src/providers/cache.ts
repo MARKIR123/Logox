@@ -46,7 +46,7 @@ export interface CacheLifetime {
 export function cacheLifetime(settings: Pick<ModelSettings, 'kind' | 'cacheRetention' | 'cacheTtlMs' | 'model'> & {readonly baseUrl?: string | undefined}, request: Pick<ModelRequest, 'cacheRetention'>): CacheLifetime | undefined {
   const known = cacheLifetimeMs(settings, request);
   if (known !== undefined) return {ms: known, confidence: 'known'};
-  if (settings.kind === 'anthropic') return undefined;
+  if (settings.kind === 'anthropic' || settings.baseUrl && !/^https:\/\/(?:api\.openai\.com|chatgpt\.com)(?:\/|$)/i.test(settings.baseUrl)) return undefined;
   const match = /^gpt-(\d+)(?:\.(\d+))?/i.exec(settings.model);
   if (!match) return undefined;
   const major = Number(match[1]), minor = Number(match[2] ?? 0), long = settings.cacheRetention === 'long';

@@ -1,8 +1,9 @@
+import {defineTool} from '../metadata.js';
 import {domainToASCII} from 'node:url';
 import {z} from 'zod';
 import type {ToolResult} from '../types.js';
 import {domainMatches, type SearchQuery, type SearchResult} from './search-types.js';
-import {EXTERNAL_WEB_DATA} from './prompt.js';
+import {WEB_SEARCH_DESCRIPTION, EXTERNAL_WEB_DATA} from './prompt.js';
 
 // Validate Unicode hostnames in `.refine()` rather than `.regex(/.../u)`: JSON Schema `pattern` is not guaranteed
 // to compile with Unicode mode and strict provider schema validators reject `\p{L}` / `\p{N}` escapes with HTTP 400.
@@ -54,3 +55,4 @@ export function formatWebSearch(result: SearchResult, backend: string): ToolResu
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'WebSearch', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Search the web for numbered source links'};
+export const tool = defineTool({metadata, schema: webSearchSchema, description: WEB_SEARCH_DESCRIPTION});

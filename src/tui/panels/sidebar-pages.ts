@@ -152,11 +152,13 @@ export interface ChangesNames {readonly name: (ownerId: string) => string}
 /** `3 files · +42 −7` over the changed files, newest first: `● name.ts   +12 −3` over `src/dir · 2 edits · Techne`. */
 export function changesModel(changes: readonly FileChange[], content: number, names: ChangesNames): ListModel {
   const added = changes.reduce((sum, change) => sum + change.added, 0), removed = changes.reduce((sum, change) => sum + change.removed, 0);
-  const summary: Line = changes.length ? [seg(`${changes.length} ${changes.length === 1 ? 'file' : 'files'}`, palette.strong, {bold: true}), seg(' · ', palette.muted), seg(`+${added}`, palette.success), seg(' ', palette.fg), seg(`−${removed}`, palette.error)]
+  const counts = (added: number, removed: number, unknown: boolean) => unknown ? [seg('±?', palette.muted)] :
+    [seg(`+${added}`, palette.success), seg(' ', palette.fg), seg(`−${removed}`, palette.error)];
+  const summary: Line = changes.length ? [seg(`${changes.length} ${changes.length === 1 ? 'file' : 'files'}`, palette.strong, {bold: true}), seg(' · ', palette.muted), ...counts(added, removed, changes.some(c => c.edits.some(e => e.unknown)))]
     : [seg('No files changed yet', palette.muted)];
   const items = changes.map((change): ListItem => {
     const at = Math.max(change.path.lastIndexOf('/'), change.path.lastIndexOf('\\')), base = change.path.slice(at + 1), dir = at > 0 ? change.path.slice(0, at) : '';
-    const figures = [seg(`+${change.added}`, palette.success), seg(' ', palette.fg), seg(`−${change.removed}`, palette.error)];
+    const figures = counts(change.added, change.removed, change.edits.some(e => e.unknown));
     const who = change.owners.map(names.name).join(', ');
     const detail = [dir ? fit(tail(dir, Math.max(8, content - 4 - stringWidth(who) - 14)), content) : '', change.edits.length === 1 ? '1 edit' : change.edits.length + ' edits', who].filter(Boolean).join(' · ');
     return {id: change.path, lines: [split(content, [seg('● ', palette.accent), seg(base, palette.strong, {bold: true})], figures), [seg('  ' + fit(detail, Math.max(1, content - 2)), faintColor())]]};

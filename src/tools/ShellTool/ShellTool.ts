@@ -1,9 +1,12 @@
+import {defineTool} from '../metadata.js';
+import {diagnoseShell} from './diagnostic.js';
 import {accessSync, constants} from 'node:fs';
 import {z} from 'zod';
+import {jobFact} from '../facts.js';
 import type {ToolResult} from '../types.js';
 import {ProcessStoppedError, ProcessTimeoutError, autoBackgroundJob, runProcess, startBackgroundProcess, type JobMetadata, type StopSource} from '../process.js';
 import {wakeProblem} from './wake.js';
-import {SHELL_CUT_SHORT_LINE, SHELL_SLEEP_REFUSED, SHELL_STOPPED_BY_USER, autoBackgroundedText, backgroundStartedText, shellStoppedByDirector} from './prompt.js';
+import {SHELL_DESCRIPTION, SHELL_CUT_SHORT_LINE, SHELL_SLEEP_REFUSED, SHELL_STOPPED_BY_USER, autoBackgroundedText, backgroundStartedText, shellStoppedByDirector} from './prompt.js';
 
 const DEFAULT_TIMEOUT_SECONDS = 120;
 const MAX_TIMEOUT_SECONDS = 600;
@@ -29,7 +32,7 @@ export function unixShell(): string {
 /** The result of a command stopped while the workspace audit ran, before it started: worded like any stopped command, with no output. */
 export function stoppedBeforeStart(by: StopSource, reason: string): ToolResult {
   if (by === 'system') return {text: reason, isError: true};
-  return {text: (by === 'user' ? SHELL_STOPPED_BY_USER : shellStoppedByDirector(reason)) + '\n\n' + SHELL_CUT_SHORT_LINE + '\n', isError: true};
+  return {facts: {command: {state: 'stopped', by}}, text: (by === 'user' ? SHELL_STOPPED_BY_USER : shellStoppedByDirector(reason)) + '\n\n' + SHELL_CUT_SHORT_LINE + '\n', isError: true};
 }
 
 /**
@@ -80,7 +83,7 @@ export function refusedForegroundSleep(args: Pick<ShellArgs, 'command' | 'run_in
   if (args.run_in_background) return undefined;
   const seconds = leadingSleepSeconds(args.command);
   if (seconds !== undefined && seconds > FOREGROUND_SLEEP_LIMIT_SECONDS) {
-    return {text: SHELL_SLEEP_REFUSED, isError: true, disposition: 'skipped'};
+    return {text: SHELL_SLEEP_REFUSED, isError: true, disposition: 'skipped', facts: {command: {state: 'skipped', sleepRefused: true}}};
   }
   return undefined;
 }
@@ -90,7 +93,7 @@ export function shellTimeoutResult(error: unknown): ToolResult {
   if (!(error instanceof ProcessTimeoutError)) throw error;
   const {stdout, stderr} = error;
   return {text: error.message + (stdout ? '\n' + stdout : '') + (stderr ? '\nStderr:\n' + stderr : ''),
-    isError: true, disposition: 'timeout', scriptData: {stdout, stderr}};
+    isError: true, disposition: 'timeout', facts: {command: {state: 'timeout', timeoutMs: error.timeoutMs, outputStart: error.message.length + (stdout ? 1 : 0)}}, scriptData: {stdout, stderr}};
 }
 
 export async function executeShell(
@@ -117,7 +120,7 @@ export async function executeShell(
     const job = await startBackgroundProcess(executable, shellArgs, cwd, wake ? {...metadata, wake} : metadata);
     const initial = job.unread;
     job.unread = ''; job.dropped = false;
-    return {text: backgroundStartedText(job, initial), isError: job.exitCode !== undefined && job.exitCode !== 0};
+    return {text: backgroundStartedText(job, initial), facts: {command: jobFact(job)}, isError: job.exitCode !== undefined && job.exitCode !== 0};
   }
 
   let result;
@@ -137,15 +140,19 @@ export async function executeShell(
     if (!(error instanceof ProcessStoppedError) || error.by === 'system') throw error;
     const opening = error.by === 'user' ? SHELL_STOPPED_BY_USER : shellStoppedByDirector(error.reason);
     const stderr = error.stderr ? '\nStderr:\n' + error.stderr : '';
-    return {text: opening + '\n\n' + SHELL_CUT_SHORT_LINE + '\n' + error.stdout + stderr, isError: true};
+    const header = opening + '\n\n' + SHELL_CUT_SHORT_LINE + '\n';
+    return {text: header + error.stdout + stderr, isError: true, facts: {command: {state: 'stopped', by: error.by, outputStart: header.length}}};
   }
 
-  if (result.background) return {text: autoBackgroundedText(result.background, Math.round(autoBackgroundMs / 1000), result.stdout + (result.stderr ? '\nStderr:\n' + result.stderr : '')), isError: false, backgroundStarted: true};
+  if (result.background) return {facts: {command: jobFact(result.background)}, text: autoBackgroundedText(result.background, Math.round(autoBackgroundMs / 1000), result.stdout + (result.stderr ? '\nStderr:\n' + result.stderr : '')), isError: false, backgroundStarted: true};
+  const header = 'Exit code: ' + result.code + '\n';
   return {
-    text: 'Exit code: ' + result.code + '\n' + result.stdout + (result.stderr ? '\nStderr:\n' + result.stderr : ''),
+    facts: {command: {state: 'exited', exitCode: result.code, outputStart: header.length}},
+    text: header + result.stdout + (result.stderr ? '\nStderr:\n' + result.stderr : ''),
     scriptData: {exitCode: result.code, stdout: result.stdout, stderr: result.stderr},
     isError: result.code !== 0,
   };
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'Shell', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Execute shell commands with timeout and permission controls'};
+export const tool = defineTool({metadata, schema: shellSchema, description: SHELL_DESCRIPTION, diagnose: diagnoseShell});

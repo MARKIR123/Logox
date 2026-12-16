@@ -144,6 +144,8 @@ test('a follow-up that repeats the answer shows only its synopsis, before and af
     assert.equal(seen.length, 2, 'a restart requests no model');
     for (const text of rows()) assert.ok(!text.includes('PRIVATE_REPAIR_TEXT') && !text.includes('PRIVATE_SUMMARY'));
     assert.ok(rows()[1]!.includes('Synopsis · Folded title'), 'the restored follow-up synopsis still folds under the answer');
+    // A restart alone is not permission to rewrite a hot prefix. Simulate expiry before the next task.
+    app.contexts.cacheClock.refresh({sessionId: 's', ownerId: 'techne'}, 1);
     await app.ensemble.dispatch('techne', 'Continue', 'direct', {inputKind: 'human'}).done;
     const history = JSON.stringify(seen[2]!.messages);
     assert.ok(history.includes('T1|Folded title|PRIVATE_SUMMARY|'), 'the closed round is its index line: the synopsis is the memory'); assert.ok(!history.includes('PRIVATE_REPAIR_TEXT') && !history.includes('<synopsis') && !history.includes('Round closure'));

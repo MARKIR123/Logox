@@ -18,7 +18,11 @@ export function providerEndpoint(options) {
 }
 
 export function examEnvironment(home, options) {
+  if (options.contextWindow !== undefined && (!Number.isSafeInteger(options.contextWindow) || options.contextWindow < 256)) {
+    throw Error('Invalid --context-window. Specify the deployed window in tokens.');
+  }
   return {
+    ...(options.contextWindow ? {LOGOX__PROVIDER__CONTEXT_WINDOW:String(options.contextWindow)} : {}),
     ...(process.platform === 'win32' ? {SystemRoot:process.env.SystemRoot} : {}),
     HOME:home, USERPROFILE:home, APPDATA:join(home,'roaming'), LOCALAPPDATA:join(home,'local'),
     TMP:home, TEMP:home, TMPDIR:home, LOGOX_EVAL:'1', LOGOX__TOOLS__SCRIPT:'true',

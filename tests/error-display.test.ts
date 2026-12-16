@@ -58,17 +58,20 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
   // 3. Shell timeout shows red Timed out with human duration (not hidden by quietFault)
   const timeoutId = f.steps.tool({id: 't1', name: 'Shell', arguments: JSON.stringify({command: 'npm test'})});
   f.steps.start(timeoutId); f.advance(120_000);
-  f.steps.finish(timeoutId, 'failed', 'Shell\nCommand timed out after 120000ms\npartial output line', 'timeout');
+  f.steps.finish(timeoutId, 'failed', 'Shell\nCommand timed out after 120000ms\npartial output line', 'timeout', undefined, undefined,
+    {command: {state: 'timeout', timeoutMs: 120000, outputStart: 'Command timed out after 120000ms\n'.length}});
 
   // 4. Shell non-zero exit shows Exit 1 + first stderr line folded, Exit 1 alone expanded
   const exitId = f.steps.tool({id: 'e1', name: 'Shell', arguments: JSON.stringify({command: 'npm run build'})});
   f.steps.start(exitId); f.advance(1400);
-  f.steps.finish(exitId, 'failed', 'Shell\nExit code: 1\nStderr:\nTS2345: Type mismatch in stage.ts', 'error');
+  f.steps.finish(exitId, 'failed', 'Shell\nExit code: 1\nStderr:\nTS2345: Type mismatch in stage.ts', 'error', undefined, undefined,
+    {command: {state: 'exited', exitCode: 1, outputStart: 13}});
 
   // 5. EditRun where edit 1 succeeded and edit 2 failed still exposes edit 2 error in body
   const editOk = f.steps.tool({id: 'ed1', name: 'Edit', arguments: JSON.stringify({file_path: 'src/app.ts', old_string: 'a', new_string: 'b'})});
   f.steps.start(editOk); f.advance(50);
-  f.steps.finish(editOk, 'completed', 'Edit\nUpdated src/app.ts');
+  f.steps.finish(editOk, 'completed', 'Edit\nApplied.', undefined, undefined, undefined,
+    {file: {path: 'src/app.ts', kind: 'edit', stats: {added: 1, removed: 1}}});
   const editFail = f.steps.tool({id: 'ed2', name: 'Edit', arguments: JSON.stringify({file_path: 'src/app.ts', old_string: 'missing', new_string: 'x'})});
   f.steps.start(editFail); f.advance(50);
   f.steps.finish(editFail, 'failed', 'Edit\nNo match found for old_string\nRe-read src/app.ts before retrying.', 'error');
@@ -95,19 +98,19 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
   assert.match(corner(folded, exitId), /^⎿ Error · Exit 1 · TS2345: Type mismatch/);
 
   const editFolded = text(folded.find(r => r.messageId === editOk)!);
-  assert.match(editFolded, /Edit\(src\/app\.ts\) ×2 · 1 failed · 1 applied: added 1 · removed 1/);
-  assert.match(corner(folded, editOk), /^⎿ Error · No match found for old_string/);
+  assert.match(editFolded, /Edit\(src\/app\.ts\) · added 1 · removed 1/);
+  assert.match(corner(folded, editFail), /^⎿ Error · No match found for old_string/);
 
   assert.match(text(folded.find(r => r.messageId === sysId)!), /Provider check/);
   assert.match(corner(folded, sysId), /^⎿ Error · Model authentication or permission unavailable/);
 
   // Expanded: the corner keeps the label and the full reason follows once (zero duplication).
-  const expanded = f.rows({[readId + '-fault']: true, [denyId]: true, [timeoutId + '-fault']: true, [exitId + '-fault']: true, [editOk + '-fault']: true, [sysId + '-fault']: true});
+  const expanded = f.rows({[readId + '-fault']: true, [denyId]: true, [timeoutId + '-fault']: true, [exitId + '-fault']: true, [editFail + '-fault']: true, [sysId + '-fault']: true});
   assert.equal(expanded.filter(r => r.text.includes('File not found: src/missing.ts')).length, 1);
   assert.equal(expanded.filter(r => r.text.includes('keep build cache')).length, 1);
   assert.equal(expanded.filter(r => r.text.includes('Command timed out') || r.text.includes('Timed out after 2m')).length, 1);
   assert.equal(expanded.filter(r => r.text.includes('TS2345: Type mismatch')).length, 1);
-  assert.equal(corner(expanded, editOk), '⎿ Error ▾');
+  assert.equal(corner(expanded, editFail), '⎿ Error ▾');
   assert.ok(expanded.some(r => r.text.includes('No match found for old_string') && r.color === palette.error), 'failed edit error visible even after edit 1 succeeded');
   assert.equal(corner(expanded, sysId), '⎿ Error ▾');
   assert.equal(expanded.filter(r => r.text.includes('Model authentication or permission unavailable')).length, 1);

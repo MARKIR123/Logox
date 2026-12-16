@@ -13,20 +13,23 @@ import type {ModelMessage} from '../src/runtime/messages.js';
 
 const CWD = process.platform === 'win32' ? 'C:\\work' : '/work';
 const FILE = join(CWD, 'big.ts');
-const OMITTED = '(Remaining lines omitted)';
 const signal = new AbortController().signal;
 const base = {system: 'rules', tools: []};
 
 /** What `Read` returns for lines `from..to` of a file whose lines are 40 characters wide; `omitted` mirrors a tool-truncated read. */
 const body = (from: number, to: number, omitted = false) =>
-  Array.from({length: to - from + 1}, (_, index) => (from + index) + ': ' + 'x'.repeat(40)).join('\n') + (omitted ? '\n' + OMITTED : '');
-interface ReadOptions {offset?: number; limit?: number; path?: string; text?: string; fail?: boolean; name?: string}
+  Array.from({length: to - from + 1}, (_, index) => (from + index) + ': ' + 'x'.repeat(40)).join('\n') + (omitted ? '\nNext Read offset: ' + (to + 1) : '');
+interface ReadOptions {noFacts?: boolean; offset?: number; limit?: number; path?: string; text?: string; fail?: boolean; name?: string}
 let counter = 0;
 function read(options: ReadOptions = {}): ModelMessage[] {
   const id = 'call-' + ++counter;
   const args = {file_path: options.path ?? FILE, ...(options.offset ? {offset: options.offset} : {}), ...(options.limit ? {limit: options.limit} : {})};
+  const offset = options.offset ?? 1, lines = options.limit ?? 50;
+  const fact = options.noFacts || options.fail ? undefined : options.path?.endsWith('.png')
+    ? {kind: 'image' as const, bytes: 100, mimeType: 'image/png'}
+    : {kind: 'text' as const, offset, lines, ...(options.limit ? {nextOffset: offset + lines} : {})};
   return [{role: 'assistant', text: '', toolCalls: [{id, name: options.name ?? 'Read', arguments: JSON.stringify(args)}]},
-    {role: 'tool', callId: id, name: options.name ?? 'Read', text: options.text ?? body(options.offset ?? 1, (options.offset ?? 1) + (options.limit ?? 50) - 1, options.limit !== undefined), isError: options.fail === true}];
+    {role: 'tool', callId: id, read: fact, name: options.name ?? 'Read', text: options.text ?? body(options.offset ?? 1, (options.offset ?? 1) + (options.limit ?? 50) - 1, options.limit !== undefined), isError: options.fail === true}];
 }
 const idOf = (messages: ModelMessage[], index: number) => (messages[index * 2] as Extract<ModelMessage, {role: 'assistant'}>).toolCalls![0]!.id;
 const superseded = (...reads: ModelMessage[][]) => supersededReads(reads.flat(), CWD);
@@ -48,7 +51,7 @@ test('a later read supersedes an older one only when its range contains it', () 
 test('a full read contains every range, unless the tool truncated it', () => {
   const ranged = read({offset: 300, limit: 40}), full = read({text: body(1, 120)});
   assert.equal(superseded(ranged, full).get(idOf(ranged, 0)), 'whole file');
-  const cut = read({text: body(1, 2000, true)});
+  const cut = read({limit: 2000, text: 'a preview with no visible continuation'});
   assert.equal(superseded(read({offset: 300, limit: 40}), cut).size, 1, 'inside what the truncated read returned');
   const beyond = read({offset: 2500, limit: 40});
   assert.equal(superseded(beyond, cut).size, 0, 'beyond what the truncated read returned');
@@ -59,11 +62,11 @@ test('a full read contains every range, unless the tool truncated it', () => {
 
 test('a byte-limited page only supersedes its delivered lines, including after output offload', () => {
   const before = read({offset: 3, limit: 2}), beyond = read({offset: 5, limit: 1});
-  const later = read({offset: 2, limit: 100, text: '<persisted-output>\npreview\n</persisted-output>'});
+  const later = read({noFacts: true, offset: 2, limit: 100, text: '<persisted-output>\npreview\n</persisted-output>'});
   assert.equal(superseded(before, beyond, later).size, 0, 'no recorded range for an old preview');
   const result = later[1]!;
   assert.equal(result.role, 'tool');
-  result.readNextOffset = 5;
+  result.read = {kind: 'text', offset: 2, lines: 3, nextOffset: 5};
   const replacements = superseded(before, beyond, later);
   assert.equal(replacements.get(idOf(before, 0)), 'lines 2-4');
   assert.ok(!replacements.has(idOf(beyond, 0)));
@@ -211,10 +214,10 @@ test('gate (c): a routine fold tombstones the covered reads in its own save', as
     await f.journal.append({version: 1, sessionId: 's', ownerId: 'techne', activityId: 'open', role: 'assistant', text: 'z'.repeat(SUPERSEDE_SUFFIX_TOKENS * 8), time: NOW - 500});
     await f.journal.finishRecord('s', 'techne', 'open', 'completed');
     await f.journal.append({version: 1, sessionId: 's', ownerId: 'techne', activityId: 'next', role: 'user', inputKind: 'human', text: 'Next task', time: NOW - 100});
-    await f.manager({lifetime: WARM}).roundStart({sessionId: 's', ownerId: 'techne', activityId: 'next'}, base, signal, {keepLast: false});
+    await f.manager({lifetime: 100}).roundStart({sessionId: 's', ownerId: 'techne', activityId: 'next'}, base, signal, {keepLast: false});
     const saved = await f.journal.loadContext('s', 'techne', await f.journal.load('s', 'techne'));
     assert.deepEqual(saved?.folded, [0]);
-    assert.deepEqual(saved?.superseded, {[idOf(older, 0)]: 'lines 1-80'}, 'decided with the fold although the suffix is large and the cache warm');
+    assert.deepEqual(saved?.superseded, {[idOf(older, 0)]: 'lines 1-80'}, 'decided with the fold although the suffix is large and the cache cold');
   } finally {await f.cleanup();}
 });
 

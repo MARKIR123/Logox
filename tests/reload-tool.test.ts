@@ -42,6 +42,7 @@ test('Reload accepts only a direct authorized Director request, with no argument
     const {services} = f;
     assert.ok(services.tools('logox').some(tool => tool.name === 'Reload'));
     assert.equal(toolRegistry.getMetadata('Reload')?.loading, 'eager');
+    assert.equal(toolRegistry.getTerminalVisibility('Reload'), 'silent');
     assert.ok(!services.tools('techne').some(tool => tool.name === 'Reload'));
     toolRegistry.register({name: 'Reload', category: 'coordination', roles: 'all', terminalVisibility: 'card'});
     assert.ok(!toolRegistry.getToolsForActor('techne').some(tool => tool.name === 'Reload'));

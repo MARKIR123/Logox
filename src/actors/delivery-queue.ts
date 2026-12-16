@@ -26,11 +26,15 @@ export class DeliveryQueue {
   /** Moves whenever the stored records change (the mailbox rows follow it). */
   revision(): number {return this.changes;}
   subscribe(listener: () => void): () => void {this.listeners.add(listener); return () => {this.listeners.delete(listener);};}
-  pending(ownerId: string, activityId?: string): readonly Delivery[] {
-    return this.records.filter(item => item.status === 'pending' && !item.hold && item.ownerId === ownerId &&
+  private addressed(ownerId: string, activityId?: string): Delivery[] {
+    return this.records.filter(item => item.status === 'pending' && item.ownerId === ownerId &&
       (!item.targetActivityId || item.targetActivityId === activityId));
   }
-  /** Pending deliveries kept back until their root has no open work (see `Delivery.hold`). */
+  /** Wake and wait checks exclude reports that can ride along with an already scheduled step. */
+  pending(ownerId: string, activityId?: string): readonly Delivery[] {
+    return this.addressed(ownerId, activityId).filter(item => !item.hold);
+  }
+  /** Reports still waiting for a step or a batch wake. */
   held(ownerId: string): readonly Delivery[] {
     return this.records.filter(item => item.status === 'pending' && item.hold && item.ownerId === ownerId);
   }
@@ -103,11 +107,12 @@ export class DeliveryQueue {
       return item;
     });
   }
-  drain(ownerId: string, activityId: string): Promise<{messages: ModelMessage[]; humanInputs: string[]; userOrDirector: boolean; notes: readonly Delivery[]; reports: readonly ReportBlock[]; notices: readonly {readonly notice: RuntimeNotice; readonly source: string; readonly text: string}[]}> {
+  drain(ownerId: string, activityId: string, boundary: 'step' | 'close' = 'step'): Promise<{messages: ModelMessage[]; humanInputs: string[]; userOrDirector: boolean; notes: readonly Delivery[]; reports: readonly ReportBlock[]; notices: readonly {readonly notice: RuntimeNotice; readonly source: string; readonly text: string}[]}> {
     return this.run(async () => {
-      const selected = [...this.pending(ownerId, activityId)].filter(item => !item.deferredUntilHuman)
-        .sort((a, b) => deliveryPriority[a.kind] - deliveryPriority[b.kind]);
-      if (!selected.length) return {messages: [], humanInputs: [], userOrDirector: false, notes: [], reports: [], notices: []};
+      // A hold coalesces wakes, not reads. At close a partial batch alone must not force another model request.
+      const selected = this.addressed(ownerId, activityId).filter(item => !item.deferredUntilHuman);
+      if (!selected.length || (boundary === 'close' && selected.every(item => item.hold))) return {messages: [], humanInputs: [], userOrDirector: false, notes: [], reports: [], notices: []};
+      selected.sort((a, b) => deliveryPriority[a.kind] - deliveryPriority[b.kind]);
       const entries = await this.history.load(this.sessionId, ownerId);
       const received = new Set(entries.filter(entry => entry.activityId === activityId).flatMap(entry => entry.deliveryIds ?? []));
       const fresh = selected.filter(item => !received.has(item.id));

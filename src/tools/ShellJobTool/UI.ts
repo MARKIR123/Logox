@@ -2,16 +2,17 @@ import type {ToolUI} from '../ui-types.js';
 import {createToolUI, defaultView, messageToolCall} from '../../tui/timeline/tool-ui.js';
 import {renderToolCard, summaryPiece} from '../../tui/timeline/tool-card.js';
 
-/** Only the host's first line is authoritative. A non-zero job exit is not a failed wait/read call. */
-export function shellJobStatus(result: string, compact = false) {
-  const state = /^(?:Background job \S+ |Job \S+ \(pid \d+\) )([^\r\n]+)/.exec(result)?.[1];
-  if (!state) return;
-  const code = /^exited with code (-?\d+)[.,]/.exec(state)?.[1];
-  if (code) return summaryPiece((compact ? 'Exit ' : 'Job exit ') + code, code === '0' ? 'muted' : 'error');
-  if (/^(?:stopped|exited with code null)\b/.test(state)) return summaryPiece('Job stopped');
-  if (/^stopping\b/.test(state)) return summaryPiece('Job stopping');
-  if (/^is probably waiting for input\b/.test(state)) return summaryPiece('Job may need input');
-  if (/^(?:is still )?running\b/.test(state)) return summaryPiece('Job running');
+import type {CommandFact} from '../facts.js';
+
+/** The querying tool may succeed even when the observed process did not. */
+export function shellJobStatus(fact?: CommandFact, compact = false) {
+  if (fact?.state === 'exited' && fact.exitCode !== undefined) {
+    return summaryPiece((compact ? 'Exit ' : 'Job exit ') + fact.exitCode, fact.exitCode === 0 ? 'muted' : 'error');
+  }
+  if (fact?.state === 'stopped') return summaryPiece('Job stopped');
+  if (fact?.state === 'stopping') return summaryPiece('Job stopping');
+  if (fact?.state === 'running') return summaryPiece(fact.stalled ? 'Job may need input' : 'Job running');
+  return summaryPiece('Job unknown');
 }
 
 export const UI: ToolUI = {
@@ -20,8 +21,8 @@ export const UI: ToolUI = {
     const call = context.call ?? messageToolCall(context.message);
     renderToolCard(context, {title: call ? UI.title(call) : 'ShellJob', view(result) {
       const width = context.frame?.innerWidth ?? context.builder.contentWidth;
-      const status = shellJobStatus(result, width < 24);
-      return {...defaultView(call, result), ...(status ? {summary: [status]} : {})};
+      const status = shellJobStatus(context.message.step?.facts?.command, width < 24);
+      return {...defaultView(call, result), summary: [status]};
     }});
   },
 };

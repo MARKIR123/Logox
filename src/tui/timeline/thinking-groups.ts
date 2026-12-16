@@ -11,8 +11,8 @@ const tokenCache = new WeakMap<Message, number>();
 
 interface SummaryHeading {
   readonly title: string;
-  /** Clean text in source order, with and without the heading promoted to the row. */
-  readonly full: string;
+  /** All confirmed headings in source order. None belongs to the thought body. */
+  readonly titles: readonly string[];
   readonly body: string;
 }
 const headings = new WeakMap<Message, SummaryHeading | null>();
@@ -23,7 +23,8 @@ export function summaryHeading(message: Message): SummaryHeading | undefined {
   const cached = headings.get(message);
   if (cached !== undefined) return cached ?? undefined;
   const lines = message.text.split(/\r?\n/);
-  let fence = '', last = -1;
+  const titles: string[] = [];
+  let fence = '';
   for (const [i, line] of lines.entries()) {
     if (fence) {
       const close = line.trim();
@@ -38,10 +39,10 @@ export function summaryHeading(message: Message): SummaryHeading | undefined {
     const atx = complete ? /^ {0,3}#{1,6} +(.+)$/.exec(line)?.[1]?.replace(/ +#+ *$/, '') : undefined;
     const title = bold ?? atx?.trim();
     if (!title || title !== title.trim() || title.length > 120 || /[`*\p{Cc}\u2028\u2029]/u.test(title) || !/[\p{L}\p{N}]/u.test(title)) continue;
-    lines[i] = title;
-    last = i;
+    titles.push(title);
+    lines[i] = '';
   }
-  const heading = last < 0 ? null : {title: lines[last]!, full: lines.join('\n'), body: lines.filter((_, i) => i !== last).join('\n').trim()};
+  const heading = titles.length ? {title: titles.at(-1)!, titles, body: lines.join('\n').trim()} : null;
   headings.set(message, heading);
   return heading ?? undefined;
 }

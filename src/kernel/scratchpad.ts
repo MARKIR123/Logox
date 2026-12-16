@@ -5,6 +5,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, rm, writeFile} from 'node:fs/promises';
 import type {ImageBlock, ToolCall} from '../runtime/messages.js';
 import {canonicalToolName, type ToolResult} from '../tools/types.js';
+import {effectSummary} from '../tools/facts.js';
 import {readContinuation} from '../tools/ReadTool/prompt.js';
 
 /**
@@ -137,7 +138,7 @@ export function persistedIndex(text: string, file: string, source?: OutputSource
   return ['<persisted-output>',
     ...(source ? ['Tool: ' + source.tool + (summary ? ' ' + summary : '')] : []),
     `Size: ${(Buffer.byteLength(text) / 1024).toFixed(1)} KB, ${total} line${total === 1 ? '' : 's'}. Full output: ${file}`,
-    'Read it with Read (offset/limit by line) or search it with Grep; do not re-run the tool to see it again.',
+    'Read or Grep the saved output instead of re-running.',
     `First lines (1-${head}):`, first, '...',
     ...(tailStart <= total ? [`Last lines (${tailStart}-${total}):`, last] : []),
     '</persisted-output>'].join('\n');
@@ -218,13 +219,24 @@ interface PendingOutput {
   images?: readonly ImageBlock[] | undefined;
   tool?: string;
   arguments?: string;
-  readNextOffset?: number | undefined;
+  notice?: string;
+}
+
+/** The saved file is the full receipt, not necessarily the full set of matches or the entire source. */
+function indexNotice(result: ToolResult): string {
+  const {read, search} = result.facts ?? {};
+  if (read?.kind === 'text') return read.nextOffset ? readContinuation(read.nextOffset) : '';
+  if (!search) return effectSummary(result);
+  const unit = search.mode === 'content' ? search.matches + ' matching records, ' + search.context + ' context'
+    : search.files + ' files';
+  return '\nSaved: ' + unit + (search.limited ? '; limited, narrow search' : '') +
+    (search.clipped ? '; ' + search.clipped + ' clipped' : '') + '.';
 }
 
 /** Only this projection participates in output budgeting, for actors, workers and Script children. */
 export function outputForCall(call: ToolCall, result: ToolResult): PendingOutput {
   return {callId: call.id, tool: canonicalToolName(call.name) ?? call.name, arguments: call.arguments,
-    text: result.text, images: result.images, readNextOffset: result.readNextOffset};
+    text: result.text, images: result.images, notice: indexNotice(result)};
 }
 
 /**
@@ -250,8 +262,8 @@ export async function settleToolResults(items: readonly PendingOutput[],
     if (!saved.file) continue;
     const output = outputs[index]!;
     const notes = output.images?.flatMap(image => image.path && !saved.text.includes(image.path) ? ['\n[image: ' + image.path + ']'] : []).join('') ?? '';
-    const continuation = item.readNextOffset ? readContinuation(item.readNextOffset) : '';
-    const preview = saved.text + notes + continuation;
+    const continuation = item.notice ?? '';
+    const preview = saved.text + notes + (continuation && saved.text.endsWith(continuation + '\n</persisted-output>') ? '' : continuation);
     const text = preview.length < output.text.length ? preview : compactIndex(saved.file, output.images) + continuation;
     if (text.length >= output.text.length) continue;
     total += text.length - output.text.length;
@@ -262,7 +274,7 @@ export async function settleToolResults(items: readonly PendingOutput[],
     if (total <= turnLimit) break;
     const output = outputs[index]!;
     if (!output.file) continue;
-    const text = compactIndex(output.file, output.images) + (item.readNextOffset ? readContinuation(item.readNextOffset) : '');
+    const text = compactIndex(output.file, output.images) + (item.notice ?? '');
     total += text.length - output.text.length;
     output.text = text;
   }

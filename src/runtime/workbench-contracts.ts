@@ -174,6 +174,7 @@ export interface EvalRunOptionsV1 {
   readonly provider: string;
   readonly model: string;
   readonly endpoint?: string;
+  readonly contextWindow?: number;
   readonly reasoningEffort?: string;
   readonly includePrograms: boolean;
   readonly projectDir?: string;

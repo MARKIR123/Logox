@@ -296,7 +296,7 @@ test('Read 工具默认读取全文且参数完全可选（对齐 Claude Code）
     assert.equal(res.isError, false);
     assert.match(res.text, /^1: Line 1: code block/);
     assert.match(res.text, /150: Line 150: code block$/);
-    assert.ok(!res.text.includes('(Remaining lines omitted)'));
+    assert.ok(!res.text.includes('Next Read offset:'));
   } finally {
     await rm(cwd, {recursive: true, force: true});
   }

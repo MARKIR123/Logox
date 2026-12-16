@@ -655,11 +655,11 @@ export class EnsembleRuntime<Id extends string> {
       const authorization = [...origin.authorization ?? [], ...entries.filter(entry => entry.role === 'user' && inputKind(entry) === 'human').map(entry => entry.text),
         ...(origin.inputKind === 'human' ? [prompt] : [])].slice(-8);
       let inboundUserOrDirector = false;
-      const drain = async () => {
+      const drain = async (boundary: 'step' | 'close' = 'step') => {
         const inbox = this.inboxes.get(activityId);
         if (inbox) await Promise.all([...inbox.pending]);
         signal.throwIfAborted();
-        const received = await this.deliveries.drain(ownerId, activityId);
+        const received = await this.deliveries.drain(ownerId, activityId, boundary);
         // Inbox notes reach the recipient's window when it reads them (the Director's view hides peer input).
         if (!isDirector(ownerId)) for (const note of received.notes) this.store.message(this.sessionId, ownerId, 'user', note.text, {activityId, source: note.source, inputKind: 'collaboration'});
         // Reports reach the Director's timeline as foldable blocks (a companion's own window shows no reports); a restore draws the same ones from the ledger.
@@ -682,7 +682,7 @@ export class EnsembleRuntime<Id extends string> {
           const inbox = this.inboxes.get(activityId);
           if (!inbox) return [];
           inbox.sealed = true;
-          const incoming = await drain();
+          const incoming = await drain('close');
           if (incoming.length) inbox.sealed = false;
           return incoming;
         },

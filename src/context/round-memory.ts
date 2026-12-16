@@ -4,7 +4,6 @@ import type {ModelMessage} from '../runtime/messages.js';
 import type {RoundStatus} from './contracts.js';
 import {truncateToTokens} from './budget.js';
 import {canonicalToolName} from '../tools/types.js';
-import {WRITE_EDIT_RUN_RESULT} from '../tools/ShellTool/prompt.js';
 
 /** Estimated-token caps (`budget.ts:estimateText`) on a round's memory; over-long values are truncated, never rejected. */
 export const ROUND_TITLE_TOKENS = 30;
@@ -68,14 +67,12 @@ export function ledgerFacts(messages: readonly ModelMessage[]): {files: string[]
       try {args = JSON.parse(call.arguments) as Record<string, unknown>;} catch {continue;}
       if (!args || typeof args !== 'object') continue;
       const fileTool = name === 'Edit' || name === 'Write';
-      const shellStart = fileTool && typeof args.run === 'string' ? result.text.indexOf(WRITE_EDIT_RUN_RESULT) : -1;
-      if (fileTool && (!result.isError || shellStart >= 0) && typeof args.file_path === 'string' && !files.includes(args.file_path)) files.push(args.file_path);
+      if (fileTool && (!result.isError || result.fileWritten) && typeof args.file_path === 'string' && !files.includes(args.file_path)) files.push(args.file_path);
       // A foreground command's own changes, as the runtime saw them on disk (`src/tools/ShellTool/workspace-diff.ts`).
       for (const path of result.changedFiles ?? []) if (!files.includes(path)) files.push(path);
-      const command = shellStart >= 0 ? args.run : name === 'Shell' && args.run_in_background !== true ? args.command : undefined;
+      const command = fileTool && result.fileWritten ? args.run : name === 'Shell' && args.run_in_background !== true ? args.command : undefined;
       if (typeof command === 'string') {
-        const output = shellStart >= 0 ? result.text.slice(shellStart + WRITE_EDIT_RUN_RESULT.length) : result.text;
-        const exit = /^Exit code:\s*(-?\d+)/i.exec(output)?.[1];
+        const exit = result.exitCode?.toString();
         if (exit !== undefined) commands.push({text: truncateToTokens(command.replace(/\s+/g, ' '), COMMAND_TOKENS), exit});
       }
     }

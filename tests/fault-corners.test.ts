@@ -12,13 +12,14 @@ import {rowText} from './tool-fixture.js';
 const lines = (rows: readonly SceneRow[]) => rows.map(row => rowText(row).replace(/\s+/g, ' ').replace(/^[│ ]+/, '').trim());
 const cornerColor = (rows: readonly SceneRow[]) => rows.find(row => rowText(row).includes('⎿'))?.segments?.find(segment => /Error|Denied|Cancelled/.test(segment.text))?.color;
 
-function call(name: string, args: Record<string, unknown>, result: string, state: 'completed' | 'failed' | 'cancelled', disposition?: 'denied' | 'error') {
+function call(name: string, args: Record<string, unknown>, result: string, state: 'completed' | 'failed' | 'cancelled', disposition?: 'denied' | 'error', exitCode?: number) {
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'main', ownerId: 'logox', kind: 'director', title: 'Main', status: 'running', stage: 'x', detail: ''});
   store.message('s', 'user', 'user', 'Go.', {activityId: 'main', inputKind: 'human'});
   const steps = new Steps(store, {sessionId: 's', activityId: 'main', ownerId: 'logox'});
   const id = steps.tool({id: 'c1', name, arguments: JSON.stringify(args)});
-  steps.start(id); steps.finish(id, state, name + '\n' + result, disposition);
+  steps.start(id); steps.finish(id, state, name + '\n' + result, disposition, undefined, undefined,
+    exitCode === undefined ? undefined : {command: {state: 'exited', exitCode, outputStart: 13}});
   return {id, rows: (folds: Record<string, boolean> = {}) => buildStageRows(store.getSnapshot(), 's', 'logox', 100, folds, null)};
 }
 
@@ -57,7 +58,7 @@ test('a denied call is `⎿ Denied · reason` and a cancelled one `⎿ Cancelled
 });
 
 test('a non-zero Shell exit keeps its output; the failure is in the corner folded and in the header open', () => {
-  const f = call('Shell', {command: 'make'}, 'Exit code: 2\nlinker exploded', 'failed', 'error');
+  const f = call('Shell', {command: 'make'}, 'Exit code: 2\nlinker exploded', 'failed', 'error', 2);
   assert.ok(lines(f.rows({[f.id]: false})).some(line => /^⎿ Error · Exit 2/.test(line)));
   const open = lines(f.rows({[f.id]: true}));
   assert.ok(open.some(line => /Shell\(make\).* · Error · Exit 2/.test(line)) && !open.some(line => line.startsWith('⎿')));

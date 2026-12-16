@@ -17,6 +17,7 @@ interface Job {status: Status; cancel(): Promise<void>}
 function args(options: EvalRunOptionsV1, root: string): string[] {
   const result = ['--paired','--out',root,'--tier',options.tier,'--provider',options.provider,'--model',options.model];
   if (options.includePrograms) result.push('--include-programs');
+  if (options.contextWindow !== undefined) result.push('--context-window',String(options.contextWindow));
   for (const [name,value] of Object.entries({endpoint:options.endpoint,project:options.projectDir,user:options.userDir,
     'reasoning-effort':options.reasoningEffort,seed:options.seed,budget:options.budget})) {
     if (value !== undefined) result.push('--' + name,value);

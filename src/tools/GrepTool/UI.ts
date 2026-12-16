@@ -1,7 +1,8 @@
+import type {ToolFacts} from '../facts.js';
 import type {SceneSegment} from '../../tui/timeline/scene.js';
 import type {ToolUI} from '../ui-types.js';
 import {createToolUI, messageToolCall} from '../../tui/timeline/tool-ui.js';
-import {cardTitle, renderToolCard, summaryPiece, type ToolLine, type ToolView} from '../../tui/timeline/tool-card.js';
+import {cardTitle, receiptBody, renderToolCard, resultView, type ToolLine, type ToolView} from '../../tui/timeline/tool-card.js';
 import {faintColor} from '../../tui/appearance/colors.js';
 import {palette} from '../../tui/appearance/theme.js';
 import {callArgs, stageText} from '../ui-format.js';
@@ -11,33 +12,30 @@ interface Hit {readonly line: string; readonly text: string; readonly context: b
 interface Group {readonly path: string; readonly hits: Hit[]; count?: number}
 
 /** Parses Grep output (content, files_with_matches or count mode) into per-file groups. */
-export function parseGrep(result: string, mode: string): {groups: Group[]; matches: number; limited: boolean} {
+function parseGrep(result: string, mode: string, limited: boolean): Group[] {
   const rows = result.split('\n');
-  const limited = rows.at(-1)?.startsWith('(Display limit reached') ?? false;
   if (limited) rows.pop();
   const groups: Group[] = [], byPath = new Map<string, Group>();
-  let matches = 0;
   const group = (path: string): Group => {
     let found = byPath.get(path);
     if (!found) {found = {path, hits: []}; byPath.set(path, found); groups.push(found);}
     return found;
   };
   for (const row of rows) {
-    if (!row.trim() || row === 'No matches found.') continue;
-    if (mode === 'files_with_matches') {group(row); matches++; continue;}
+    if (mode === 'files_with_matches') {group(row); continue;}
     if (mode === 'count') {
       const at = row.lastIndexOf(':'), count = Number(row.slice(at + 1));
       group(at > 0 ? row.slice(0, at) : row).count = Number.isFinite(count) ? count : 0;
-      matches += Number.isFinite(count) ? count : 0; continue;
+      continue;
     }
     const hit = /^(.*?):(\d+): (.*)$/.exec(row);
     const context = hit ? undefined : /^(.*?)-(\d+)- (.*)$/.exec(row);
     const bare = hit || context ? undefined : /^(.*?): (.*)$/.exec(row);
-    if (hit) {group(hit[1]!).hits.push({line: hit[2]!, text: hit[3]!, context: false}); matches++;}
+    if (hit) {group(hit[1]!).hits.push({line: hit[2]!, text: hit[3]!, context: false});}
     else if (context) group(context[1]!).hits.push({line: context[2]!, text: context[3]!, context: true});
-    else if (bare) {group(bare[1]!).hits.push({line: '', text: bare[2]!, context: false}); matches++;}
+    else if (bare) {group(bare[1]!).hits.push({line: '', text: bare[2]!, context: false});}
   }
-  return {groups, matches, limited};
+  return groups;
 }
 
 /** Splits `text` so every match of `pattern` is bold in the warm highlight color. */
@@ -57,25 +55,35 @@ export function highlightMatches(text: string, pattern: RegExp | undefined, base
 
 const plural = (count: number, one: string, many = one + 's') => `${count} ${count === 1 ? one : many}`;
 
-/** Grep card view: hits grouped by file (path plus faint count), matched text highlighted; files-only and count modes list files. */
-export function grepView(args: Record<string, unknown>, result: string): ToolView {
-  const mode = typeof args.output_mode === 'string' ? args.output_mode : 'files_with_matches';
-  const parsed = parseGrep(result, mode);
-  if (!parsed.groups.length) return {body: {lines: [], empty: 'No matches'}};
+/** Group only the displayed body. Neither context rows nor paths carry outcome metadata. */
+export function grepView(args: Record<string, unknown>, result: string, facts?: ToolFacts, width = Infinity): ToolView {
+  const search = facts?.search;
+  if (!search || search.mode === 'glob') return {body: receiptBody(result)};
+  const {mode, files, matches, limited, context, clipped} = search;
+  const count = mode === 'files_with_matches' ? plural(files, 'file') : plural(matches, 'match', 'matches');
+  const total = mode === 'files_with_matches' ? count : count + ' in ' + plural(files, 'file');
+  const flags = [limited && 'limited', clipped && (clipped + ' clipped'), facts?.indexed && 'indexed'].filter(Boolean);
+  const summary = [...flags, total, context && (context + ' context')].filter(Boolean).join(' · ');
+  // A continuation can itself look like a path:line: hit. Keep the original multiline records intact.
+  const body = facts?.indexed || (mode === 'content' && args.multiline === true && files) ? receiptBody(result) : {empty: limited ? 'No records returned' : 'No matches',
+    lines: () => files ? grepLines(args, parseGrep(result, mode, limited), mode) : []};
+  return resultView(body, summary, String(flags[0] || count), width);
+}
+
+function grepLines(args: Record<string, unknown>, groups: Group[], mode: string): ToolLine[] {
   let pattern: RegExp | undefined;
   try {pattern = new RegExp(String(args.pattern ?? ''), 'g' + (args['-i'] === true ? 'i' : '') + 'u');} catch {pattern = undefined;}
   const faint = faintColor();
   const lines: ToolLine[] = [];
-  const width = Math.max(1, ...parsed.groups.flatMap(group => group.hits.map(hit => hit.line.length)));
-  for (const group of parsed.groups) {
+  const width = Math.max(1, ...groups.flatMap(group => group.hits.map(hit => hit.line.length)));
+  for (const group of groups) {
     const count = mode === 'count' ? group.count ?? 0 : group.hits.filter(hit => !hit.context).length;
     lines.push({segments: [...pathSegments(group.path), ...(mode === 'files_with_matches' ? [] : [{text: '  ' + count, color: faint}])]});
     for (const hit of group.hits) lines.push({segments: [
       {text: '  ' + hit.line.padStart(width) + '  ', color: faint},
       ...(hit.context ? [{text: hit.text, color: palette.muted}] : highlightMatches(hit.text, pattern, {color: palette.fg}))]});
   }
-  const summary = mode === 'files_with_matches' ? plural(parsed.groups.length, 'file') : `${plural(parsed.matches, 'match', 'matches')} in ${plural(parsed.groups.length, 'file')}`;
-  return {summary: [summaryPiece(summary + (parsed.limited ? ' · limit reached' : ''))], body: {lines}};
+  return lines;
 }
 
 export const UI: ToolUI = {
@@ -85,6 +93,7 @@ export const UI: ToolUI = {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
     const args = callArgs(call);
-    renderToolCard(context, {title: cardTitle(context, call), view: result => grepView(args, result)});
+    renderToolCard(context, {title: cardTitle(context, call), view: result => grepView(args, result, context.message.step?.facts,
+      context.frame?.innerWidth ?? context.builder.contentWidth)});
   },
 };

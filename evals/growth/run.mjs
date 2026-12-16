@@ -7,11 +7,12 @@ import {loadSuite, hash, markdown, compare} from './suite.mjs';
 const string = {type:'string'}, flag = {type:'boolean'};
 const {values, positionals} = parseArgs({allowPositionals:true,options:{
   tasks:string, tier:string, provider:string, model:string, endpoint:string, project:string, user:string, out:string,
-  'include-programs':flag, 'reuse-fresh':flag, 'reasoning-effort':string, seed:string, budget:string,
+  'context-window':string, 'include-programs':flag, 'reuse-fresh':flag, 'reasoning-effort':string, seed:string, budget:string,
   'expected-estimate':string, paired:flag,
 }});
 const [action = 'check', a, b] = positionals;
 const options = {...values, includePrograms:values['include-programs'], reasoningEffort:values['reasoning-effort'],
+  contextWindow:values['context-window'] === undefined ? undefined : Number(values['context-window']),
   reuseFresh:values['reuse-fresh']};
 const controller = new AbortController();
 const cancel = () => controller.abort();

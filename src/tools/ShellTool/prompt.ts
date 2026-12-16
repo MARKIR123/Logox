@@ -2,7 +2,6 @@ import {SHELL_JOB_SERVICE_ADVICE} from '../ShellJobTool/prompt.js';
 
 export const SHELL_TOOL_NAME = 'Shell';
 export const WRITE_EDIT_RUN_DESCRIPTION = 'Omit unless a follow-up command is needed. After a successful change, run it under Shell rules (foreground with a 120 s auto-background threshold by default).';
-export const WRITE_EDIT_RUN_RESULT = '\n\nShell result:\n';
 
 export const SHELL_DESCRIPTION =
   'Run in the workspace using PowerShell on Windows or bash on Unix (sh if bash is missing). PowerShell has no Bash heredocs. Write multiline or templated scripts to the scratchpad and run the file. Avoid `Select-Object -First` and `head` for truncation. They can kill the producer and turn success into a nonzero exit. Long output is already capped and offloaded. Chain dependent steps so failure stops the rest (`a && b` in sh, `a; if ($?) { b }` in PowerShell 5.1). Use a bare semicolon only if failure does not matter. Always give `description`: a plain-language purpose the user reads when the command needs approval. Returns stdout, stderr and the exit code. Nonzero, timeout and cancellation are errors. Start long runs or services with run_in_background: true. Foreground commands auto-background after 120 seconds by default, except sleep commands. Background jobs return an id, PID and initial output, survive the task, have no timeout and skip file auditing. ' +

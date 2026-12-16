@@ -4,7 +4,7 @@ import type {Activity} from '../../../runtime/contracts.js';
 export const ACTOR_TOOL_NAME = 'Actor';
 
 export const ACTOR_DESCRIPTION =
-  'Dispatch work to persistent ensemble companions (Techne, Kalon, Aletheia or custom actors). Each task takes a short `title` and a concise colleague `prompt`. `owns` lists the paths the task may change, and two tasks that may run at the same time cannot own the same path; `acceptance` lists the checks that define done, and comes back to you beside the report. Tasks without `after` run in parallel. For dependencies, `after` accepts a task `id` (this call first, then your latest use in this session, including rework), `#position` in this call or an activity ID from an earlier receipt. The dependent waits for the work to end and gets its report from the author. You wake once when all work ends. ' +
+  'Dispatch work to persistent ensemble companions (Techne, Kalon, Aletheia or custom actors). Each task takes a short `title` and a concise colleague `prompt`. `owns` lists the paths the task may change, and two tasks that may run at the same time cannot own the same path; `acceptance` lists the checks that define done, and comes back to you beside the report. Tasks without `after` run in parallel. For dependencies, `after` accepts a task `id` (this call first, then your latest use in this session, including rework), `#position` in this call or an activity ID from an earlier receipt. The dependent waits for the work to end and gets its report from the author. Reports join your next step; if idle, you wake once when all work ends. ' +
   'Use `resumeTask` for an individual activity and `resumeBatch` for a paused batch. Resume dependents only if their available inputs are enough.';
 
 export const actorResumeCall = (ownerId: string, resumeTask: string): string =>
@@ -28,7 +28,7 @@ export const actorResumeMixedRoots = 'The requested activities belong to differe
 
 
 /** What the Director needs to know while dispatched work runs; the tool result is the one place that says it. */
-const WAITING_CONTRACT = 'They work in the background, and their reports wake you automatically once all of this work has ended, or earlier with an urgent message. Until then you know nothing about their results: do not report, assume or predict them, and do not re-check their files or progress. Do your own independent work, or tell the user in one line what is running and end your reply.';
+const WAITING_CONTRACT = 'They work in the background. Reports join your next step. If idle, you wake once when the work ends, or earlier for urgent events. Do not poll or predict missing results. Continue independent work or end your reply.';
 
 /** One dispatched task of a receipt. */
 export interface DispatchedTask {activityId: string; ownerId: string; title: string; owns: readonly string[]; after: readonly string[]; id?: string | undefined}

@@ -1,3 +1,4 @@
+import {searchFacts} from './tool-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import stringWidth from 'string-width';
@@ -28,17 +29,18 @@ function scene(owner: Owner, build: (steps: Steps, advance: (ms: number) => void
     buildStageRows(store.getSnapshot(), 's', 'logox', width, {a: true, ...folds}, hovered, {}, undefined, controls);
   return {store, rows};
 }
-function call(steps: Steps, advance: (ms: number) => void, name: string, args: Record<string, unknown>, result?: string, state: 'completed' | 'failed' = 'completed') {
+function call(steps: Steps, advance: (ms: number) => void, name: string, args: Record<string, unknown>, result?: string, state: 'completed' | 'failed' = 'completed', exitCode?: number, facts?: import('../src/tools/facts.js').ToolFacts) {
   const id = steps.tool({id: name + Math.random(), name, arguments: JSON.stringify(args)});
   steps.start(id); advance(1800);
-  if (result !== undefined) steps.finish(id, state, name + '\n' + result, state === 'failed' ? 'error' : undefined);
+  if (result !== undefined) steps.finish(id, state, name + '\n' + result, state === 'failed' ? 'error' : undefined, undefined, undefined,
+    exitCode === undefined ? facts : {command: {state: 'exited', exitCode, outputStart: 13}});
   return id;
 }
 const header = (rows: readonly SceneRow[], id: string) => rows.find(row => row.messageId === id)!;
 
 test('a card answers over its content: folded, the header up to its fold mark; open, also its body and blank tint without header hover', () => {
   let id = '';
-  const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Glob', {pattern: '*.ts'}, 'a.ts\nb.ts');});
+  const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Glob', {pattern: '*.ts'}, 'a.ts\nb.ts', 'completed', undefined, searchFacts('glob', 2));});
   const folded = header(rows({}), id);
   // The folded row is interactive over its text and the two reserved cells of its (hidden) fold mark.
   const end = folded.gutterCols + stringWidth(folded.text.trimEnd()) + FOLD_MARK_COLS;
@@ -82,7 +84,7 @@ test('nested open cards tint at stepped strengths in the owner colour: a child n
     two = call(steps, advance, 'Read', {file_path: 'b.ts'}, '1: z');
   });
   const all = rows({});
-  groupId = all.find(row => row.messageId.endsWith('-group'))?.messageId ?? '';
+  groupId = all.find(row => row.messageId.endsWith('-run'))?.messageId ?? '';
   assert.ok(groupId, 'the two reads form a group');
   const bgOf = (list: readonly SceneRow[], id: string) => list.find(row => row.messageId === id)!.segments!.find(segment => segment.selectionKey === id + ':title' || segment.selectionKey === id + ':icon')!.bg;
   const kalon = cast.kalon!.color;
@@ -101,7 +103,7 @@ test('nested open cards tint at stepped strengths in the owner colour: a child n
     l1 = call(steps, advance, 'Read', {file_path: 'a.ts'}, '1: x');
     call(steps, advance, 'Read', {file_path: 'b.ts'}, '1: y');
   });
-  lg = logox.rows({}).find(row => row.messageId.endsWith('-group'))!.messageId;
+  lg = logox.rows({}).find(row => row.messageId.endsWith('-run'))!.messageId;
   assert.equal(bgOf(logox.rows({[lg]: true}), lg), expandedTint(palette.accent, 1));
   assert.equal(bgOf(logox.rows({[lg]: true, [l1]: true}), l1), expandedTint(palette.accent, 2));
 });
@@ -141,7 +143,7 @@ test('the diff summary uses faint words and leaves out a zero side', () => {
 test('bodies use the full terminal width instead of a 100-column cap', () => {
   const long = 'x'.repeat(150);
   let id = '';
-  const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Shell', {command: 'echo'}, 'Exit code: 0\n' + long);});
+  const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Shell', {command: 'echo'}, 'Exit code: 0\n' + long, 'completed', 0);});
   const all = rows({[id]: true}, null, 200);
   const body = all.filter(row => row.text.startsWith('xxxx'));
   assert.equal(body.length, 1, 'the 150-column line is not wrapped');
@@ -152,11 +154,11 @@ test('time follows the content inline, a running Shell shows ■ Stop at the far
   let running = '', done = '', read = '';
   const {rows} = scene('logox', (steps, advance) => {
     running = call(steps, advance, 'Shell', {command: 'sleep 30'});
-    done = call(steps, advance, 'Shell', {command: 'ls'}, 'Exit code: 0\nok');
+    done = call(steps, advance, 'Shell', {command: 'ls'}, 'Exit code: 0\nok', 'completed', 0);
     read = call(steps, advance, 'Read', {file_path: 'a.ts'});
   });
-  const group = rows({}).find(row => row.messageId.endsWith('-group'))!.messageId;
-  const collapsed = rows({}, null, 100);
+  const group = rows({}).find(row => row.messageId.endsWith('-run'))!.messageId;
+  const collapsed = rows({[group]: false}, null, 100);
   const peek = header(collapsed, running);
   assert.match(text(peek), /^└ ▮ Shell\(sleep 30\) · (?:<1s|\d+s) +■ Stop\s*$/, 'a running call under a collapsed group has its own Stop');
   const all = rows({[group]: true}, null, 100);
@@ -200,7 +202,7 @@ test('a browser failure reads as one clean reason, never raw markdown', () => {
 test('a long Shell title clips with an ellipsis inside the row instead of wrapping', () => {
   let id = '';
   const command = 'Get-ChildItem -Recurse ' + 'very-long-directory-name/'.repeat(12) + ' | Measure-Object';
-  const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Shell', {command}, 'Exit code: 1\nboom', 'failed');});
+  const {rows} = scene('logox', (steps, advance) => {id = call(steps, advance, 'Shell', {command}, 'Exit code: 1\nboom', 'failed', 1);});
   const own = rows({}, null, 80).filter(row => row.messageId === id);
   assert.equal(own.length, 1, 'one row, no continuation line');
   assert.ok(own[0]!.text.includes('…'));

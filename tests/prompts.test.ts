@@ -129,7 +129,7 @@ test('the empty-reply reminder is one static constant', () => {
 
 test('Director sets after for dependent work and accepts reports against the runtime record', () => {
   const director = profile('logox', 'collaboration.md');
-  assert.ok(director.includes('The wake carries the full reports'));
+  assert.ok(director.includes('Full reports arrive at your next step, or in one wake if idle'));
   assert.ok(director.includes('Check every requested user-visible outcome against that evidence'));
   assert.ok(director.includes('Close it with a synopsis once you accept the reports'));
   assert.match(ACTOR_DESCRIPTION, /this call first, then your latest use in this session, including rework/);
@@ -177,7 +177,7 @@ test('light Director dispatch stance lives once in logox/collaboration.md and al
 
 test('peer replies use type reply, help is for decisions, and the synopsis ends the answer itself', () => {
   assert.match(collaborationFor('logox'), /Answer an ask with type "reply", never "inform"/);
-  assert.match(collaborationFor('techne'), /`ask` to Logox wakes it at once; an `inform` waits until it next wakes; your task report waits until your teammates' reports are in/);
+  assert.match(collaborationFor('techne'), /`ask` to Logox wakes it at once; an `inform` never wakes it.*Reports join its next step; an idle Logox wakes once for the batch/);
   assert.match(collaborationFor('techne'), /found something urgent that changes the plan; never message it for status/);
   assert.match(ROUND_SYNOPSIS_CONTRACT, /End the reply that finishes your work with a synopsis block/);
   assert.doesNotMatch(ROUND_SYNOPSIS_CONTRACT, /_FinishRound/);

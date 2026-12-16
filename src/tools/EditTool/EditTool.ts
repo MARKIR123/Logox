@@ -1,3 +1,6 @@
+import {defineTool} from '../metadata.js';
+import {diagnoseEdit} from './diagnostic.js';
+import {EDIT_DESCRIPTION} from './prompt.js';
 import {stat} from 'node:fs/promises';
 import {z} from 'zod';
 import {pathArg, type ToolResult} from '../types.js';
@@ -7,6 +10,7 @@ import {formatRanges, mergeRanges, type LineRange} from '../file-views.js';
 import {decodeText, encodeText, ENCODING_NAMES} from '../file-encoding.js';
 import {editNoMatchRanges, editUnseenError} from '../../prompts/runtime/file-changes.js';
 import {findFallback, type EditSpan} from './matchers.js';
+import {recordEdit} from '../WriteTool/record.js';
 import {WRITE_EDIT_RUN_DESCRIPTION} from '../ShellTool/prompt.js';
 
 const editArgs = z.strictObject({
@@ -126,11 +130,13 @@ export async function executeEdit(
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);
     return {
-      text: 'Updated ' + canonicalPath + note + (decoded.encoding === 'utf8' ? '' : ' (' + ENCODING_NAMES[decoded.encoding] + ' encoding kept)') +
-        '; use /undo to revert file changes from this round.',
+      facts: {file: recordEdit(canonicalPath, normalized, spans, replacement)},
+      text: (spans.length > 1 ? 'Applied ' + spans.length + ' replacements' : 'Applied') + note +
+        (decoded.encoding === 'utf8' ? '' : ' (' + ENCODING_NAMES[decoded.encoding] + ' encoding kept)') + '.',
       isError: false,
     };
   });
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'Edit', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Perform exact string replacement in a file'};
+export const tool = defineTool({metadata, schema: editSchema, description: EDIT_DESCRIPTION, diagnose: diagnoseEdit});

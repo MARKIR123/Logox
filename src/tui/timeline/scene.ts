@@ -67,6 +67,8 @@ export interface SceneAction {
     | 'later';
   readonly requestId?: string;
   readonly foldId?: string;
+  /** Visible state (a live work group defaults open even without a fold override). */
+  readonly expanded?: boolean;
   readonly owner?: string;
   readonly value?: string;
   /** What a `copy_text` action copied, for its notice: `code`, `table`, `math` or `mermaid`. */
@@ -188,7 +190,7 @@ export interface RowBuilder {
   inlineTimeline(ownerId: string, parent?: FrameWrap, bg?: string): FrameWrap;
   pushBlank(railColor?: string, frame?: FrameWrap, action?: SceneAction): void;
   pushTurnHeader(id: string, who: string, origin?: string, clock?: string, activity?: TurnActivity, userTurn?: boolean): void;
-  pushProse(id: string, text: string, railColor: string, tone?: 'body' | 'direction', frame?: FrameWrap, action?: SceneAction, color?: string): void;
+  pushProse(id: string, text: string, railColor: string, tone?: 'body' | 'direction' | 'header', frame?: FrameWrap, action?: SceneAction, color?: string): void;
   /** `accent` colours inline code and other emphasis; it follows the OWNER of the text (default: the rail colour). */
   pushMarkdown(id: string, text: string, railColor: string, frame?: FrameWrap, accent?: string): void;
   pushFramedLine(
@@ -242,7 +244,8 @@ export interface RowBuilder {
     step?: Step;
     tokens?: number;
     renderBody?(frame: FrameWrap): void;
-    /** Expandable cards (▸/▾ leading glyph in the title) draw no `▮` icon, and the whole header row hovers and toggles. */
+    /** Group titles have no tool icon. An open heading wraps; every line toggles the same fold. */
+    wrapTitle?: boolean;
     expandable?: boolean;
     /** Rows drawn under a collapsed header (for example the running tools of a group). Their hover and clicks belong to this card. */
     renderAfterHeader?(frame: FrameWrap): void;
@@ -707,7 +710,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const pf = opts.parentFrame ?? topFrame();
     const firstRow = rows.length;
     let subFrom = -1, subTo = -1, ownFrom = -1, ownTo = -1, leadFrom = -1, leadTo = -1, deferred: ((frame: FrameWrap) => void) | undefined;
-    let headerCols = -1;
+    let headerCols = -1, headerEnd = firstRow + 1;
     const bright = opts.open || hoveredFoldId === opts.id;
     const simple = opts.kind === 'Thinking' || opts.kind === 'Tool' || opts.kind === 'Task';
     // Background color only ever means "expanded": the surface owner's color stepped by nesting depth (a child never matches its parent). Folded rows never carry one.
@@ -717,7 +720,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     // Simple cards start right after the rail (header flush, body indented under the title, full width); other cards keep their inset frame.
     const frame = simple ? (cardBg && cardBg !== pf.bg ? {...pf, bg: cardBg, ...(tinted ? {depth} : {})} : pf) : insetFrame(pf, cardBg);
     const bodyFrame = insetFrame(tinted ? frame : pf, cardBg, 2, 2);
-    const action: SceneAction = {kind: 'toggle_fold', foldId: opts.id};
+    const action: SceneAction = {kind: 'toggle_fold', foldId: opts.id, expanded: opts.open};
     // Hover highlights belong to the surface that hosts the row (the card owner), never to the card's sender or tool owner.
     const highlightColor = pf.surfaceColor ?? palette.accent;
     const labelColor = opts.toneColor ?? (bright ? highlightColor : palette.muted);
@@ -763,7 +766,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         : [{text: title, color: titleColor, selectionKey: opts.id + ':title', selectionOffset: 0}];
       const titlePieces: SceneSegment[] = titleSource.flatMap(splitSeparators).map(s => {
         if (s.text === SEPARATOR) return {...s, color: isHovered ? highlightColor : palette.muted};
-        const recolor = isHovered && (!s.color || s.color === palette.muted || s.color === titleColor || (opts.expandable && opts.step?.state === 'running' && s.color === palette.fg));
+        const recolor = isHovered && (!s.color || s.color === palette.muted || s.color === titleColor || (opts.expandable && s.color === palette.fg));
         return recolor ? {...s, ...hoverStyle(true, highlightColor)} : s;
       });
       const tokenText = (opts.tokens ?? 0) > 0 ? opts.tokens + ' Tokens' : '';
@@ -804,12 +807,24 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const room = frame.innerWidth - (stop ? stop.width + 1 : 0);
       // A result outranks elapsed time. Reserve enough of the title to identify the call even in a nested card.
       const titleAndResult = room - cells(lead) - cells(markPieces);
-      if (isTool && terminal && summaryPieces.length && (fault || opts.step?.call?.name === 'ShellJob')
+      if (isTool && terminal && summaryPieces.length && (fault || opts.step?.facts || opts.step?.script?.some(child => child.facts?.file) || /^(?:ShellJob|Write|Edit|Shell)$/i.test(opts.step?.call?.name ?? ''))
           && titleAndResult < cells(tail) + Math.min(12, cells(titlePieces))) {
         tail = clipSegments(summaryPieces, Math.max(0, titleAndResult - Math.min(6, cells(titlePieces))));
       }
       let left: SceneSegment[] = [...lead, ...titlePieces, ...tail];
-      if (cells(left) + cells(markPieces) > room) {
+      if (opts.wrapTitle && opts.open && cells(left) + cells(markPieces) > room) {
+        // Keep the statistics and fold mark intact on the last line. Never repeat a clipped heading in the body.
+        const lines = wrapSegments(titlePieces, Math.max(1, titleAndResult), true);
+        const last = lines.at(-1)!;
+        if (cells(last) + cells(tail) <= titleAndResult) last.push(...tail);
+        else if (tail.length) lines.push(tail[0]?.separator ? tail.slice(1) : tail);
+        left = lines.pop()!;
+        for (const line of lines) {
+          pushFramedLine(opts.id, opts.railColor, line, frame, action);
+          rows[rows.length - 1] = patchRow(rows.at(-1)!, {softWrap: true});
+        }
+        headerEnd = rows.length + 1;
+      } else if (cells(left) + cells(markPieces) > room) {
         // Long titles clip with `…` inside the row; the icon, the summary, the elapsed time and the fold mark keep their place.
         const titleRoom = room - cells(lead) - cells(tail) - cells(markPieces);
         left = titleRoom >= 6 ? [...lead, ...clipSegments(titlePieces, titleRoom), ...tail] : clipSegments(left, Math.max(1, room - cells(markPieces)));
@@ -861,11 +876,11 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
         continue;
       }
       // A folded result opens with its header. An open card takes clicks across its tint, behind any child actions.
-      const header = index === firstRow;
+      const header = index < headerEnd;
       const ownHits = row.hits ?? (row.action && row.action !== action ? [{...contentSpan(row), action: row.action}] : []);
       const tint = opts.open ? tintHits(baseGutterCols + pf.leftCols, width - pf.rightCols, action) : [];
       if (opts.open && !header) {rows[index] = patchRow(row, {hits: [...ownHits, ...tint]}); continue;}
-      const span = header && headerCols >= 0 ? contentSpan(row, headerCols) : row.hover?.foldId === opts.id ? {startCol: row.hover.startCol, endCol: row.hover.endCol} : contentSpan(row);
+      const span = header && headerCols >= 0 ? contentSpan(row, index === headerEnd - 1 ? headerCols : undefined) : row.hover?.foldId === opts.id ? {startCol: row.hover.startCol, endCol: row.hover.endCol} : contentSpan(row);
       rows[index] = patchRow(row, {hits: [...ownHits, {...span, action}, ...tint],
         ...(row.hoverColor ? {} : {hoverColor: highlightColor}), hover: {foldId: opts.id, ...span}});
     }

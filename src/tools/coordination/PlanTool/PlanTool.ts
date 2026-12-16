@@ -1,3 +1,5 @@
+import {defineTool} from '../../metadata.js';
+import {PLAN_DESCRIPTION} from './prompt.js';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import type {ToolResult} from '../../types.js';
@@ -232,3 +234,4 @@ export async function executePlan(args: PlanArgs, context: {caller: string; /** 
 }
 
 export const metadata: import('../../metadata.js').ToolMetadataInput = {name: 'Plan', category: 'coordination', loading: 'eager', roles: 'all', terminalVisibility: 'card', description: 'Maintain the plan for the current request'};
+export const tool = defineTool({metadata, schema: planSchema, description: PLAN_DESCRIPTION});

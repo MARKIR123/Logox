@@ -90,6 +90,8 @@
     "perf": "node scripts/perf/run.mjs",
     "perf:live": "node --expose-gc scripts/perf/bench-live-input.mjs",
     "perf:store": "node --expose-gc scripts/perf/bench-runtime-store.mjs",
+    "perf:tools": "node --expose-gc scripts/perf/bench-tools.mjs",
+    "perf:context": "node scripts/perf/bench-context.mjs",
     "sync:models": "node scripts/sync-model-table.mjs",
     "score:session": "node scripts/score-session.mjs"
   },

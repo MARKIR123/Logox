@@ -65,10 +65,26 @@ test('held deliveries are hidden from pending and released explicitly', async ()
     await f.queue.enqueue(input('other', 'report', {hold: 'root', rootActivityId: 'q'}));
     assert.equal(f.queue.pending('logox').length, 0);
     assert.deepEqual(f.queue.held('logox').map(item => item.id), ['report', 'other']);
-    assert.deepEqual((await f.queue.drain('logox', 'a')).messages, []);
+    assert.deepEqual((await f.queue.drain('kalon', 'a')).messages, []);
     assert.equal(await f.queue.release('logox', item => item.rootActivityId === 'r'), true);
     assert.deepEqual(f.queue.pending('logox').map(item => item.id), ['report']);
     assert.equal(await f.queue.release('logox', item => item.rootActivityId === 'r'), false);
+  } finally {await f.close();}
+});
+
+test('an active step collects a held report once, along with notes but not deferred or differently targeted items', async () => {
+  const f = await queue();
+  try {
+    await f.queue.enqueue(input('ready', 'report', {hold: 'root'}));
+    await f.queue.enqueue(input('note', 'collaboration', {passive: true}));
+    await f.queue.enqueue(input('other', 'report', {hold: 'root', targetActivityId: 'b'}));
+    await f.queue.enqueue(input('deferred', 'failure', {deferredUntilHuman: true}));
+    const [one, two] = await Promise.all([f.queue.drain('logox', 'a'), f.queue.drain('logox', 'a')]);
+    assert.deepEqual(one.reports.map(r => r.id), ['ready']);
+    assert.deepEqual(one.notes.map(n => n.id), ['note']);
+    assert.equal(two.messages.length, 0);
+    assert.deepEqual((await f.journal.load('s', 'logox')).flatMap(item => item.deliveryIds), ['note', 'ready']);
+    assert.deepEqual(f.queue.snapshot().filter(d => d.status === 'pending').map(d => d.id), ['other', 'deferred']);
   } finally {await f.close();}
 });
 

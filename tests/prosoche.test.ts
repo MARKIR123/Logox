@@ -21,9 +21,9 @@ function setup(options: {minutes?: number; expectMinutes?: number; owner?: strin
   const prosoche = new Prosoche(deps);
   store.activities.create({sessionId: S, activityId: 'a1', ownerId: options.owner ?? 'techne', kind: options.kind ?? 'actor', title: 'Techne · Fix parser', status: 'running',
     stage: '', detail: '', taskTitle: 'Fix the parser', ...(options.root ? {rootActivityId: options.root} : {}), ...(options.expectMinutes ? {expectMinutes: options.expectMinutes} : {})});
-  const call = (name: string, args: Record<string, unknown>, state: 'completed' | 'failed' = 'completed', result = 'ok') => {
+  const call = (name: string, args: Record<string, unknown>, state: 'completed' | 'failed' = 'completed', result = 'ok', facts?: Step['facts']) => {
     const id = 'c' + ++calls;
-    const step: Step = {title: name, callId: id, call: {id, name, arguments: JSON.stringify(args)}, state, elapsedMs: 0};
+    const step: Step = {facts, title: name, callId: id, call: {id, name, arguments: JSON.stringify(args)}, state, elapsedMs: 0};
     store.message(S, options.owner ?? 'techne', 'notice', name + '\n' + result, {activityId: 'a1', kind: 'tool', step});
   };
   /** Advances the fake clock in coarse ticks so a long wait is sampled like the real timer would. */
@@ -160,7 +160,7 @@ test('a finished activity is dropped and the service disposes cleanly', () => {
 
 test('callsOf reads finished tool steps of one activity and flags failed Shell exits', () => {
   const {store, call} = setup();
-  call('Shell', {command: 'make'}, 'completed', 'Exit code: 2\nboom');
+  call('Shell', {command: 'make'}, 'completed', 'Exit code: 0\nboom', {command: {state: 'exited', exitCode: 2}});
   call('Read', {file_path: 'x'});
   const calls = callsOf(store.getSnapshot().messages, 'a1');
   assert.deepEqual(calls.map(item => [item.tool, item.failed]), [['Shell', true], ['Read', false]]);

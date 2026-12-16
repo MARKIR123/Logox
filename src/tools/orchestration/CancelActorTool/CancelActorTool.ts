@@ -1,3 +1,5 @@
+import {defineTool} from '../../metadata.js';
+import {CANCEL_ACTOR_DESCRIPTION} from './prompt.js';
 import {isDirector} from '../../../runtime/director-id.js';
 import {z} from 'zod';
 import type {ToolResult} from '../../types.js';
@@ -53,3 +55,4 @@ export function executeCancelActor(
 }
 
 export const metadata: import('../../metadata.js').ToolMetadataInput = {name: 'CancelActor', category: 'orchestration', loading: 'eager', roles: 'director', terminalVisibility: 'card', description: 'Cancel a running, queued, or paused actor task'};
+export const tool = defineTool({metadata, schema: cancelActorSchema, description: CANCEL_ACTOR_DESCRIPTION});

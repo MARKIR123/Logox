@@ -1,3 +1,6 @@
+import {defineTool} from '../metadata.js';
+import {diagnoseGlob} from './diagnostic.js';
+import {GLOB_DESCRIPTION} from './prompt.js';
 import {glob, lstat, realpath} from 'node:fs/promises';
 import {isAbsolute, join, relative, sep} from 'node:path';
 import {z} from 'zod';
@@ -28,6 +31,19 @@ export async function executeGlob(
   const results: string[] = [];
   const includeRuntime = runtimePath(originalPath) || runtimePath(canonicalPath) || runtimePath(args.pattern);
 
+  // Overlap independent filesystem checks, never reading past the remaining candidate budget.
+  const batch: string[] = [];
+  const flush = async () => {
+    const files = await Promise.all(batch.map(async candidate => {
+      const full = join(canonicalPath, candidate);
+      if (!searchablePath(full, includeRuntime) || !(await lstat(full)).isFile()) return false;
+      return inside(canonicalPath, await realpath(full));
+    }));
+    signal?.throwIfAborted();
+    for (const [index, ok] of files.entries()) if (ok) results.push(batch[index]!);
+    batch.length = 0;
+  };
+  signal?.throwIfAborted();
   for await (const candidate of glob(args.pattern, {
     cwd: canonicalPath,
     exclude: candidate =>
@@ -35,20 +51,24 @@ export async function executeGlob(
       candidate.split(/[\\/]/).some(part => ['node_modules', 'dist'].includes(part.toLowerCase())),
   })) {
     signal?.throwIfAborted();
-    const full = join(canonicalPath, candidate);
-    if (!searchablePath(full, includeRuntime) || !(await lstat(full)).isFile() || !inside(canonicalPath, await realpath(full))) {
-      continue;
-    }
-    results.push(candidate);
+    batch.push(candidate);
+    if (batch.length >= Math.min(32, 1000 - results.length)) await flush();
     if (results.length >= 1000) break;
   }
+  if (batch.length) await flush();
 
-  const paths = results.sort().slice(0, 200), limited = results.length > paths.length;
+  return globResult(results.sort().slice(0, DISPLAY_LIMIT), results.length > DISPLAY_LIMIT);
+}
+
+const DISPLAY_LIMIT = 200;
+export function globResult(paths: string[], limited: boolean): ToolResult {
   return {
-    text: paths.join('\n') + (limited ? '\n(Showing first 200 items)' : ''),
+    text: (paths.join('\n') || 'No matches found.') + (limited ? '\n(Limit: ' + DISPLAY_LIMIT + ' paths; narrow the pattern.)' : ''),
+    facts: {search: {mode: 'glob', files: paths.length, matches: paths.length, context: 0, clipped: 0, limited, limit: DISPLAY_LIMIT}},
     scriptData: {paths, limited},
     isError: false,
   };
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'Glob', category: 'core', roles: 'all', terminalVisibility: 'card', readOnly: true, description: 'Fast pattern matching of file paths'};
+export const tool = defineTool({metadata, schema: globSchema, description: GLOB_DESCRIPTION, diagnose: diagnoseGlob});

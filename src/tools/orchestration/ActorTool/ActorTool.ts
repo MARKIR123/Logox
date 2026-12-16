@@ -1,3 +1,5 @@
+import {defineTool} from '../../metadata.js';
+import {ACTOR_DESCRIPTION} from './prompt.js';
 import {z} from 'zod';
 import {parseExpectMinutes} from './expect.js';
 
@@ -25,3 +27,4 @@ export const actorSchema = z.strictObject({
 export type ActorArgs = z.infer<typeof actorSchema>;
 
 export const metadata: import('../../metadata.js').ToolMetadataInput = {name: 'Actor', category: 'orchestration', loading: 'eager', roles: 'director', terminalVisibility: 'card', description: 'Dispatch tasks to ensemble actors'};
+export const tool = defineTool({metadata, schema: actorSchema, description: ACTOR_DESCRIPTION});

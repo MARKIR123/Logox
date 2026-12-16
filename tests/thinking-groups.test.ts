@@ -7,7 +7,7 @@ import {palette} from '../src/tui/appearance/theme.js';
 import {expandedTint, faintColor} from '../src/tui/appearance/colors.js';
 import {thinkingRequests} from '../src/tui/timeline/thinking-groups.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
-import {decorateRow} from '../src/tui/timeline/row-presentation.js';
+import {decorateRow, rowSegments} from '../src/tui/timeline/row-presentation.js';
 import {contentPoint, selectionRange, type ContentSelection} from '../src/tui/timeline/selection.js';
 import {extractSelection} from '../src/tui/timeline/viewport.js';
 
@@ -153,7 +153,8 @@ test('工具运行中呈现角色流光动效，完成恢复浅灰，异常红�
   f.steps.finish(tool, 'completed');
   for (const state of ['completed', 'failed', 'cancelled'] as const) {
     const id = state === 'completed' ? tool : f.steps.tool({id: state, name: 'shell', arguments: '{}'});
-    if (id !== tool) f.steps.finish(id, state, state === 'failed' ? 'shell\nExit code: 1\nboom' : 'shell\nStopped by user\npartial output');
+    if (id !== tool) f.steps.finish(id, state, state === 'failed' ? 'shell\nExit code: 1\nboom' : 'shell\nStopped by user\npartial output',
+      undefined, undefined, undefined, state === 'failed' ? {command: {state: 'exited', exitCode: 1, outputStart: 13}} : undefined);
     for (const open of [false, true]) {
       row = header(id, open);
       assert.match(row.displayText!, open && state !== 'cancelled' ? /▮\s*(read|shell).* ▾\s*$/i : /▮\s*(read|shell)(?!.*[▸▾])/i);
@@ -185,37 +186,79 @@ test('展开工具的中英文选区跨追加和缩放保留', () => {
   assert.equal(text, '可复制的工具结果 abcd');
 });
 
-test('摘要标题等待闭合；纯标题没有折叠命中，正文只展开一次', () => {
+test('流式标题闭合后成为正文，完成后不留下空思考框', () => {
   const f = fixture(), id = f.steps.thinking();
-  const rows = (width = 99) => buildStageRows(f.store.getSnapshot(), 's', 'logox', width, {[id]: true}, null);
-  const head = () => thinkingRow(rows(), id)!;
+  const rows = () => buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {}, null);
   f.store.updateMessage(id, {reasoningSource: 'summary', text: '**校准踏频'});
-  assert.match(head().text, /Thinking/);
+  assert.match(thinkingRow(rows(), id)!.text, /Thinking/);
+  assert.ok(!rows().some(row => row.tone === 'header' && row.text.includes('校准')));
   f.store.appendMessage(id, '**');
-  assert.match(head().text, /校准踏频/);
-  assert.ok(head().animation?.step);
-  assert.match(decorateRow(head(), Date.now()).segments!.map(s => s.text).join(''), /校准踏频/);
+  const live = rows();
+  assert.ok(thinkingRow(live, id)?.animation?.step);
+  const title = live.find(row => row.text === '校准踏频')!;
+  assert.ok(title && !title.action && !title.hits?.length && !title.noSelect);
+  assert.ok(rowSegments(title).some(s => s.bold && s.text.includes('校准踏频')));
   f.steps.finish(id, 'completed');
-  assert.doesNotMatch(head().text, /Thinking|Thought|\*|▾|▸/);
-  assert.ok(!head().action && !head().hits?.length && !head().hover);
-  f.store.message('s', 'logox', 'assistant', '⏵ 校准踏频\n验证结果', {activityId: 'a'});
-  f.store.updateMessage(id, {text: '**校准踏频**\n\n检查齿轮'});
-  const text = rows().map(row => row.text).join('\n');
-  assert.match(text, /校准踏频.*▾[\s\S]*∴ 检查齿轮[\s\S]*验证结果/);
-  assert.equal(text.split('校准踏频').length, 3, '同名正文不与摘要去重');
-  assert.match(text, /⏵ 校准踏频/);
-  assert.doesNotMatch(text, /\*\*|§/);
-  assert.match(thinkingRow(rows(26), id)!.text, /▾/);
+  assert.ok(!anyThinkingRow(rows()));
+  assert.equal(rows().filter(r => r.text === '校准踏频').length, 1);
   const second = f.steps.thinking();
   f.store.updateMessage(second, {reasoningSource: 'summary', text: '## 修正轮速'});
-  assert.match(head().text, /Thinking/);
+  assert.ok(!rows().some(r => r.text === '修正轮速'));
   f.store.appendMessage(second, '\n保持同步');
-  assert.match(head().text, /修正轮速/);
-  f.steps.finish(second, 'completed');
-  f.store.message('s', 'logox', 'assistant', '⏵ 校准踏频', {activityId: 'a'});
-  const all = rows().map(row => row.text).join('\n');
-  assert.match(all, /Thought 2 times[\s\S]*∴ 校准踏频[\s\S]*∴ 修正轮速[\s\S]*保持同步[\s\S]*⏵ 校准踏频/);
-  assert.doesNotMatch(all, /\*\*|##/);
+  assert.ok(rows().some(r => r.text === '修正轮速'));
+});
+
+test('每段意图紧跟自己的工具，展开一组或思考不改变下一组，角色卡与独立窗口一致', () => {
+  for (const owner of ['logox', 'techne']) {
+    const f = fixture(owner);
+    const phase = (title: string, prefix: string, body = '') => {
+      const id = f.steps.thinking();
+      f.store.updateMessage(id, {reasoningSource: 'summary', text: '**' + title + '**' + body});
+      f.steps.finish(id, 'completed');
+      const calls = [1, 2].map(n => {
+        const tool = f.steps.tool({id: prefix + n, name: 'Read', arguments: JSON.stringify({file_path: prefix + n + '.ts'})});
+        f.steps.start(tool); f.steps.finish(tool, 'completed', 'Read\ncontent'); return tool;
+      });
+      f.steps.endGroup('completed');
+      return {id, group: calls[0] + '-run', firstTool: calls[0]};
+    };
+    const first = phase('Inspecting the actual content', 'alpha', '\n核对输入');
+    const second = phase('Targeting the actual index', 'beta');
+    f.store.message('s', owner, 'assistant', 'Done.', {activityId: 'a'});
+    for (const view of new Set(['logox', owner])) {
+      const draw = (width: number, folds: Record<string, boolean>) => buildStageRows(f.store.getSnapshot(), 's', view, width, {a: true, ...folds}, null);
+      for (const expanded of [false, true]) {
+        const rows = draw(100, {[first.id]: expanded, [first.group]: expanded});
+        const text = rows.map(r => r.text).join('\n');
+        const positions = [first.group, second.group].map(id => rows.findIndex(r => r.messageId === id));
+        assert.ok(positions.every((p,i) => p > (positions[i-1] ?? -1)), text);
+        assert.equal(text.split('Inspecting the actual content').length, 2, text);
+        assert.equal(text.includes('核对输入'), expanded, text);
+        assert.equal(rows.some(r => r.messageId === first.firstTool), expanded);
+        assert.ok(!rows.some(r => r.messageId === second.firstTool));
+        assert.equal(rows.find(r => r.messageId === first.group)?.action?.foldId, first.group);
+        assert.doesNotMatch(text, /earlier title|∴ (Inspecting|Targeting)|\*\*/);
+      }
+      const narrow = draw(25, {[first.group]: true});
+      assert.match(narrow.map(r => r.text).join('').replace(/\s+/g, ''), /Inspectingtheactualcontent/);
+    }
+  }
+});
+
+test('多级标题按原序留在正文，折叠区只有摘要余文和普通推理', () => {
+  const f = fixture(), id = f.steps.thinking();
+  f.store.updateMessage(id, {reasoningSource: 'summary', text: '**初查**\n记录一\n## 复查\n记录二'});
+  f.steps.finish(id, 'completed');
+  const next = f.steps.thinking();
+  f.store.updateMessage(next, {reasoningSource: 'reasoning', text: '**推理正文**'});
+  f.steps.finish(next, 'completed');
+  for (const open of [false, true]) {
+    const text = buildStageRows(f.store.getSnapshot(), 's', 'logox', 95, {[id]: open}, null).map(row => row.text).join('\n');
+    assert.match(text, /初查\n复查/);
+    assert.equal(text.includes('记录一'), open);
+    assert.equal(text.includes('**推理正文**'), open);
+    if (open) assert.match(text, /∴ 记录一[\s\S]*记录二[\s\S]*∴ \*\*推理正文\*\*/);
+  }
 });
 
 test('普通正文、围栏、缩进代码与非摘要来源不能晋升标题', () => {

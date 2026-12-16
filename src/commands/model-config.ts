@@ -13,6 +13,7 @@ import {modelTable} from '../providers/model-table.js';
 import type {ProviderRegistry} from '../providers/registry.js';
 import type {CommandResult, PickerItem} from '../runtime/command-surface.js';
 import type {Tools} from '../tools/tools.js';
+import {modelDetails} from './model-details.js';
 import type {CommandSurfaces} from './surfaces.js';
 
 export interface ModelConfigDeps {
@@ -188,6 +189,7 @@ export async function openModelConfig(
     : 'None';
 
   const items: PickerItem[] = [
+    {id: 'details', label: 'Model details', description: 'Limits, pricing, cache and parameters'},
     {id: 'alias', label: 'Inherit profile', description: aliasSummary},
     {id: 'context_window', label: 'Context window', description: windowSummary, ...(!capacity ? {valueTone: 'warning' as const} : {})},
     {id: 'max_output_tokens', label: 'Max output tokens', description: outputSummary},
@@ -200,9 +202,18 @@ export async function openModelConfig(
     title,
     description: 'Inherit a built-in model profile or edit parameters directly · saved to ~/.logox/model-overrides.json · takes effect immediately',
     current: '',
-    ...(focus ? {focus} : {}),
+    focus: focus ?? 'alias',
     items,
   }, async () => ({items}), async choice => {
+    if (choice === 'details') {
+      const tab = modelDetails(registry.modelProfile(provider, model));
+      surfaces.close();
+      surfaces.openPage('Model details', [tab], tab.id, {
+        onSaveToggles: () => ({}),
+        onBack: () => openModelConfig(deps, provider, model, onBack, 'details'),
+      });
+      return {};
+    }
     if (choice === 'alias') {await openAliasPicker(); return {};}
     if (choice === 'context_window') {await openTokenPicker('context_window', WINDOW_PRESETS, 256, saved?.context_window); return {};}
     if (choice === 'max_output_tokens') {await openTokenPicker('max_output_tokens', OUTPUT_PRESETS, 1, saved?.max_output_tokens); return {};}

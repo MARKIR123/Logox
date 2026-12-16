@@ -200,7 +200,13 @@ test('Script composes Glob, Grep and whole-line Read pages without parsing displ
     return [limited,counts.rows,lines.rows,!!a.file,a.data.lines[0].length,a.data.nextOffset,
       b.data.lines[0].length,b.data.lines.slice(1),!!b.data.nextOffset];
   `;
-  const result = await tools.execute({id: 'pages', name: 'Script', arguments: JSON.stringify(script(code))}, actor());
+  let children: readonly ScriptCall[] = [];
+  const result = await tools.execute({id: 'pages', name: 'Script', arguments: JSON.stringify(script(code))},
+    {...actor(), reportScript: steps => {children = steps;}});
+  const pages = children.filter(row => row.facts?.read);
+  assert.equal(pages.length, 2);
+  assert.ok(pages.every(row => row.facts?.indexed && row.text.includes('Full output:') && row.text.length < 4000));
+  assert.deepEqual(pages[0]?.facts?.read, {kind: 'text', offset: 1, lines: 1, nextOffset: 2});
   assert.equal(result.isError, false, result.text);
   assert.deepEqual(JSON.parse(result.text.slice('returned · '.length)), [
     false, [{path: 'a b.txt', count: 1}],
@@ -223,7 +229,10 @@ test('Script distinguishes a saved file from its denied follow-up and leaves the
     throw Error('ENOENT');
   `;
   const call = {id: 'partial', name: 'Script', arguments: JSON.stringify(script(code))};
-  const result = diagnoseToolError(call, await tools.execute(call, actor()));
+  let children: readonly ScriptCall[] = [];
+  const result = diagnoseToolError(call, await tools.execute(call, {...actor(), reportScript: rows => {children = rows;}}));
+  assert.equal(children[0]?.facts?.file?.kind, 'create');
+  assert.equal(children[0]?.facts?.command?.state, 'denied');
   assert.ok(result.isError);
   assert.match(result.text, /ENOENT\nApplied effects: #1 Write kept.txt\nwrite denied true\ndenied Background commands/);
   assert.equal(await readFile(join(cwd, 'kept.txt'), 'utf8'), 'saved');
@@ -462,6 +471,7 @@ log("measured"); return 42;`;
     const record = (await app.journal.load(sessionId, 'logox')).find(entry => entry.role === 'tool');
     const step = record!.step!, calls = step.script!;
     assert.match(calls[0]!.text, /ledger-only-text/);
+    assert.equal(calls.find(c => c.call.name === 'Write')?.facts?.file?.kind, 'create');
     assert.deepEqual(calls.map(row => row.wave), [0, 1, 2, 3]);
     assert.deepEqual(calls[2]!.dependsOn, [calls[1]!.call.id]);
     assert.doesNotMatch(JSON.stringify(result), /"(?:wave|dependsOn)":/);
@@ -476,6 +486,7 @@ log("measured"); return 42;`;
   const restored = await createTestApplication({...options, config: {...config, tools: {script: false}}, resume: true});
   try {
     const snapshot = restored.store.getSnapshot(), id = snapshot.messages.find(m => m.step?.callId === 'measure')!.id;
+    assert.equal(snapshot.messages.find(m => m.id === id)?.step?.script?.find(c => c.call.name === 'Write')?.facts?.file?.kind, 'create');
     const codeId = scriptCodeId(id), first = scriptChildId(id, 0), outputId = scriptOutputId(id);
     const render = (folds: Record<string, boolean>, hover: string | null = null) => buildStageRows(snapshot, sessionId, 'logox', 150, folds, hover);
     const folded = render({});

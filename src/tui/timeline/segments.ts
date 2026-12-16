@@ -10,7 +10,7 @@ export function isPrintableAscii(text: string): boolean {
 }
 
 // Preserve segment styling while wrapping at display-cell boundaries.
-export function wrapSegments(segments: readonly SceneSegment[], width: number): SceneSegment[][] {
+export function wrapSegments(segments: readonly SceneSegment[], width: number, preferWords = false): SceneSegment[][] {
   const lines: SceneSegment[][] = [[]];
   let used = 0;
   const pushMerged = (line: SceneSegment[], segment: SceneSegment, text: string, selectionOffset: number) => {
@@ -35,10 +35,16 @@ export function wrapSegments(segments: readonly SceneSegment[], width: number): 
         while (pos < clean.length) {
           if (used >= width && used > 0) {lines.push([]); used = 0;}
           const room = Math.max(1, width - used);
-          const take = Math.min(room, clean.length - pos);
+          let take = Math.min(room, clean.length - pos);
+          // Keep short words intact in multi-line headings, retaining the space for selection.
+          if (preferWords && pos + take < clean.length && clean[pos + take] !== ' ') {
+            const space = clean.lastIndexOf(' ', pos + take - 1);
+            if (space > pos) take = space - pos + 1;
+          }
           pushMerged(lines[lines.length - 1]!, segment, clean.slice(pos, pos + take), offset + pos);
           used += take;
           pos += take;
+          if (pos < clean.length) {lines.push([]); used = 0;}
         }
         continue;
       }

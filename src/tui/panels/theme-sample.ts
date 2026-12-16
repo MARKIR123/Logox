@@ -1,3 +1,4 @@
+import {recordEdit} from '../../tools/WriteTool/record.js';
 import {toolGroupFoldId} from '../timeline/fold-id.js';
 import stringWidth from 'string-width';
 import {themeRevision} from '../../config/theme-palette.js';
@@ -30,7 +31,10 @@ function sampleStore(now: number): {store: RuntimeStore; open: Record<string, bo
   const steps = new Steps(store, {sessionId: S, activityId: 'main', ownerId: 'logox'}, () => clock);
   const tool = (id: string, name: string, args: Record<string, unknown>, result: string, ms: number): string => {
     const messageId = steps.tool({id, name, arguments: JSON.stringify(args)});
-    steps.start(messageId); clock += ms; steps.finish(messageId, 'completed', name + '\n' + result);
+    steps.start(messageId); clock += ms; steps.finish(messageId, 'completed', name + '\n' + result, undefined, undefined, undefined,
+      name === 'Edit' ? {file: recordEdit(sample.edit.file_path, sample.edit.old_string, [{start: 0, end: sample.edit.old_string.length}], sample.edit.new_string)}
+      : name === 'Glob' ? {search: {mode: 'glob', files: 3, matches: 3, context: 0, limited: false, limit: 200, clipped: 0}}
+      : name === 'Grep' ? {search: {mode: 'content', files: 1, matches: 2, context: 1, limited: false, limit: 250, clipped: 0}} : undefined);
     return messageId;
   };
   tool('c-glob', 'Glob', {pattern: sample.glob.pattern}, sample.glob.result, 120);

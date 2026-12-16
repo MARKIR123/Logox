@@ -8,7 +8,7 @@ import {hooksSchema, mcpServerSchema} from '../extensions/config.js';
 import {defaultPalette, hexColorSchema} from './theme-palette.js';
 import {projectDataDir} from './project-data.js';
 import {MODEL_OVERRIDES_FILE, modelOverridesSchema, overrideModelParams, splitOverrideKey} from './model-overrides.js';
-import {modelCapacities} from '../providers/model-capacities.js';
+import {modelLimits} from '../providers/model-limits.js';
 import {modelTable, thinkingHint} from '../providers/model-table.js';
 import {CustomProviderStorage} from '../providers/custom-storage.js';
 
@@ -29,6 +29,7 @@ export const cacheRetentionSchema = z.enum(['short', 'long']);
 const cacheTtlSchema = z.number().finite().positive();
 export const toolDiscoverySchema = z.enum(['auto', 'none', 'anthropic', 'openai-responses']);
 const capacitySchema = z.object({
+  parameters: z.number().int().positive().optional(),
   tool_discovery: toolDiscoverySchema.optional(),
   prompt_cache_key: z.boolean().optional(),
   stream_thoughts: z.boolean().optional(),
@@ -353,31 +354,6 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
   }
   return schema.parse(merge(merge(raw, environment), overrides));
 }
-/** Known output capacity from explicit config, non-inferred catalog rows, built-in table and name heuristics (never low-confidence inferred rows). */
-export function resolveKnownMaxOutput(options: {
-  readonly providerName: string;
-  readonly model: string;
-  readonly baseUrl: string;
-  readonly providerMaxOutput?: number | undefined;
-  readonly modelMaxOutput?: number | undefined;
-  readonly learnedMaxOutput?: number | undefined;
-  readonly tableMaxOutput?: number | undefined;
-}): number | undefined {
-  const {providerName, model, baseUrl, providerMaxOutput, modelMaxOutput, learnedMaxOutput, tableMaxOutput} = options;
-  if (!model) return providerMaxOutput ?? modelMaxOutput ?? learnedMaxOutput;
-  const base = modelCapacities[providerFamily(providerName) + '/' + model] ?? modelCapacities['openai/' + model];
-  const isAntigravity = providerName === 'antigravity' || baseUrl.includes('8045');
-  const cleanModel = model.toLowerCase();
-  const isReasoning = isOpenAiReasoningModel(cleanModel);
-  const isClaudeOrGemini = cleanModel.includes('gemini') || cleanModel.includes('claude');
-  const defaultOutput = isAntigravity && cleanModel.includes('claude') ? 128_000
-    : isClaudeOrGemini ? 64_000
-    : isReasoning ? 128_000
-    : cleanModel.includes('gpt-4') ? 16_384
-    : undefined;
-  return providerMaxOutput ?? modelMaxOutput ?? learnedMaxOutput ?? tableMaxOutput ?? base?.maxOutput ?? defaultOutput;
-}
-
 /** Resolves the per-request output token cap: explicit `max_tokens` always wins (clamped to known capacity); otherwise reasoning models scale up to `DEFAULT_REASONING_MAX_TOKENS` and others stay at `DEFAULT_MAX_TOKENS` (or smaller known capacity). */
 export function resolveMaxTokens(options: {
   readonly explicitMaxTokens?: number | undefined;
@@ -415,7 +391,7 @@ export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.e
   const toolDiscovery = declared?.tool_discovery ?? provider.tool_discovery ?? config.providers[provider.name]?.tool_discovery ?? 'auto';
   if (toolDiscovery === 'anthropic' && kind !== 'anthropic') throw new Error('Anthropic tool discovery requires the Anthropic message protocol.');
   if (toolDiscovery === 'openai-responses' && kind !== 'openai_compat') throw new Error('OpenAI Responses discovery requires the OpenAI protocol.');
-  const tableHit = model ? modelTable.resolve(provider.name, model, {catalogs: config.catalogs, baseUrl, oauth: Boolean(presets[template]?.account)}) : undefined;
+  const tableHit = model ? modelTable.trusted(provider.name, model, {catalogs: config.catalogs, baseUrl, oauth: Boolean(presets[template]?.account)}) : undefined;
   const aliasModel = tableHit?.confidence === 'alias' ? tableHit.model : undefined;
   const aliasProtocol = aliasModel
     ? (aliasModel.catalog === 'deepseek' || aliasModel.id.toLowerCase().includes('deepseek')) && kind === 'openai_compat' ? 'deepseek'
@@ -440,8 +416,7 @@ export function modelSettings(config: Config, env: NodeJS.ProcessEnv = process.e
   const explicitMaxTokens = declared?.max_tokens ?? provider.max_tokens ?? config.providers[provider.name]?.max_tokens;
   const reasoningSoftCap = declared?.reasoning_soft_cap ?? provider.reasoning_soft_cap ?? config.providers[provider.name]?.reasoning_soft_cap ?? DEFAULT_REASONING_SOFT_CAP;
   const thinkingEffort = effortInName(model) ?? provider.thinking_effort;
-  const tableMaxOutput = tableHit && tableHit.confidence !== 'inferred' ? tableHit.model.maxOutput : undefined;
-  const maxOutput = resolveKnownMaxOutput({providerName: provider.name, model, baseUrl, providerMaxOutput: provider.max_output_tokens, modelMaxOutput: declared?.max_output_tokens, tableMaxOutput});
+  const maxOutput = modelLimits(config, model, official ? providerFamily(template) : undefined, tableHit).output.effective;
   const maxTokens = resolveMaxTokens({explicitMaxTokens, maxOutput, hasThinking: Boolean(protocol && thinkingEffort !== 'off')});
   return {kind, providerKind, baseUrl, toolDiscovery, promptCacheKey, ...(streamThoughts !== undefined ? {streamThoughts} : {}), cacheRetention, ...(cacheTtl !== undefined ? {cacheTtlMs: Math.round(cacheTtl * 1000)} : {}), api: provider.api ?? config.providers[provider.name]?.api,
     model, thinkingEffort, reasoningSoftCap,

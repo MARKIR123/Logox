@@ -18,7 +18,7 @@ export const deliverySchema = z.strictObject({
   targetActivityId: z.string().optional(), kind: deliveryKindSchema, inputKind: inputKindSchema,
   text: z.string().min(1), time: z.number(), origin: taskOriginSchema.optional(),
   status: z.enum(['pending', 'delivered', 'cancelled']), recipientActivityId: z.string().optional(), deferredUntilHuman: z.boolean().optional(),
-  /** A finished task's report waits here, hidden from every reader, until its root has no open work or something urgent reaches the same owner. */
+  /** A report can join the next active step, but cannot by itself wake the owner or prolong a closing round until the root is released. */
   hold: z.literal('root').optional(),
   /** An inbox note (a teammate's `inform` to an idle recipient): read at the owner's next step boundary, whatever starts that activity; it never wakes the owner. */
   passive: z.literal(true).optional(),

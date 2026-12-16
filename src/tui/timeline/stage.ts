@@ -1,5 +1,5 @@
 import {expanderId, faultFoldId, healedNoticeFoldId, imageFoldId, interactionOptionId, isCopyTargetFor, isJobFoldFor, jobFoldId,
-  noticeFoldId, outageGroupFoldId, replyFoldId, resultId, synopsisFoldId, turnHeaderId} from './fold-id.js';
+  noticeFoldId, outageGroupFoldId, replyFoldId, resultId, synopsisFoldId, intentHeadingId, turnHeaderId} from './fold-id.js';
 import {actorAttempts, isFinished, isOpen, isQueuedOrPaused, isUnfinished, isUnsuccessful, isWorking} from '../../runtime/activity-status.js';
 import {performance} from 'node:perf_hooks';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
@@ -83,14 +83,6 @@ function activityStatus(activity: RuntimeSnapshot['activities'][number], pending
 // Weak ownership releases old streams/history; keep at most two layouts per message on resize.
 const messageLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
 const toolGroupLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
-const verbIds = new WeakMap<object, number>();
-let nextVerbId = 1;
-const verbIdOf = (verbs: object | undefined): number => {
-  if (!verbs) return 0;
-  let id = verbIds.get(verbs);
-  if (id === undefined) {id = nextVerbId++; verbIds.set(verbs, id);}
-  return id;
-};
 const actorCardLayouts = new WeakMap<ActorActivity, Map<string, readonly SceneRow[]>>();
 const roundHeaderLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
 const roundFooterLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
@@ -473,8 +465,9 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       const live = !ended && status !== undefined && isUnfinished(status);
       for (const item of groupTimeline(run, {live, ended, verbose: toolOutput === 'verbose'})) {
         if (item.type === 'group') {
-          groupAt.set(item.messages[0]!.id, item);
-          for (const member of item.messages.slice(1)) absorbed.add(member.id);
+          const anchor = item.headingMessage ?? item.messages[0]!;
+          groupAt.set(anchor.id, item);
+          for (const member of item.messages) if (member !== anchor) absorbed.add(member.id);
         } else if (item.type === 'edits') {
           editRuns.set(item.messages[0]!.id, item);
           for (const member of item.messages.slice(1)) editAbsorbed.add(member.id);
@@ -629,6 +622,8 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
         a.droppedByAttempt !== b.droppedByAttempt) return undefined;
     if (a.role !== 'assistant' || (a.kind && a.kind !== 'thinking')) return undefined;
     if (Boolean(a.text.trim()) !== Boolean(b.text.trim())) return undefined;
+    // A streamed heading can close (or reopen) a tool run without changing the message list.
+    if (a.kind === 'thinking' && summaryHeading(a)?.title !== summaryHeading(b)?.title) return undefined;
     changed.push({oldMsg: a, newMsg: b});
   }
   if (!changed.length) return prev.projection;
@@ -720,13 +715,15 @@ function liveScript(message: Message): boolean {
     (step.script.length >= 4 || step.script.some(row => row.state === 'failed' || row.state === 'waiting' || row.elapsedMs >= 3000));
 }
 
-export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Readonly<Record<string, boolean>>): boolean {
+export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Readonly<Record<string, boolean>>, expanded?: boolean): boolean {
   const primaryId = actorAttempts(snapshot.activities).get(id)?.at(-1)?.activityId ?? id;
   // A pending approval and the actor card containing it stay unfolded so they are impossible to miss and clicking them never folds the card.
   if (snapshot.interactions.some(request => request.status === 'pending' && request.kind === 'permission' && (request.activityId === primaryId || request.activityId === id || request.requestId === id))) {
     return true;
   }
   if (folds[id] !== undefined) return folds[id];
+  // Group defaults are view-dependent (active tail vs. closed history). Use the rendered control.
+  if (expanded !== undefined) return expanded;
   let live = activeScripts.get(snapshot);
   if (!live) {live = new Set(snapshot.messages.filter(liveScript).map(message => message.id)); activeScripts.set(snapshot, live);}
   return live.has(id) || snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === primaryId || request.requestId === id))
@@ -849,6 +846,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const seen = new Set<string>();
   type Frame = Parameters<typeof insetFrame>[0];
   const defaultFolds = !hasAnyPending && thinkingDisplay === 'folded' && !Object.keys(folds).length;
+  const groupExpanded = (group: ToolGroup) => folds[group.id] ?? !!group.live;
   const open = (id: string) => hasAnyPending
     ? stageFoldOpen(snapshot, id, folds)
     : !defaultFolds && (folds[id] ?? (thinkingDisplay !== 'folded' && thinking.has(id)));
@@ -875,10 +873,19 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }).join('');
     return more + jobState + '|' + (hovered !== null && isJobFoldFor(hovered, message.id) ? hovered : '');
   };
+  // Only the last heading names the following work. Earlier headings remain ordinary prose.
+  const drawHeading = (message: Message, frame?: Frame, grouped = false) => {
+    const heading = summaryHeading(message);
+    if (!heading) return;
+    const titles = grouped ? heading.titles.slice(0, -1) : heading.titles;
+    if (!titles.length) return;
+    const rail = resolveRailColor(viewColor, 'surface', Boolean(frame?.nested || frame?.leftCols));
+    builder.pushProse(intentHeadingId(message.id), titles.join('\n'), rail, 'header', frame, undefined, palette.fg);
+  };
   const body = (message: Message, frame?: Frame, runArg?: readonly Message[]) => {
     const activity = message.activityId ? activities.get(message.activityId) : undefined;
-    // Non-interrupted thinking folds into one row under its header; retry bursts render in chronological position at their last interrupted attempt.
     if (thinking.has(message.id)) {
+      drawHeading(message, frame);
       const burst = retryBurstAt.get(message.id);
       if (burst) retryBurstRow(builder, burst, frame, message.ownerId);
       const healed = healRows.get(message.id);
@@ -1320,14 +1327,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (rest.length) thinkingRow(target, rest, frame, ownerId);
   };
   const thinkingRow = (target: RowBuilder, requests: readonly ThinkingEntry[], frame?: FrameWrap, ownerId?: string) => {
-    const id = requests[0]!.item.id; // the fold id is the first thought's message id, so the row maps back to its activity
+    const id = requests[0]!.item.id;
     const now = Date.now();
     const active = requests.findLast(entry => entry.request.step.state === 'running');
     const live = !!active;
     const drafting = requests.findLast(entry => entry.request.step.state === 'running' && entry.request.step.drafting)?.request.step.drafting;
-    const promoted = drafting ? undefined : active ?? (requests.length === 1 ? requests[0] : undefined);
-    const heading = promoted && summaryHeading(promoted.item);
-    const fixed = !live && !!heading && !heading.body;
+    const parts = requests.map(({item}) => summaryHeading(item)?.body ?? item.text);
+    const fixed = !parts.some(body => body.trim());
+    if (!live && fixed) return;
     const totalMs = requests.reduce((sum, entry) => sum + stepElapsed(entry.request.step, now), 0);
     const tokens = requests.reduce((sum, entry) => sum + entry.request.tokens, 0);
     // A running thought stays folded unless the reader opened it; finished ones follow `Thinking display`.
@@ -1335,7 +1342,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const bodyCap = uiSettings().thinkingDisplay === 'preview' ? PREVIEW_THOUGHT_LINES : TOOL_BODY_LINES;
     const tokenText = tokens > 0 ? tokens.toLocaleString('en-US') + ' tokens' : '';
     const count = requests.length;
-    const label = live ? 'Thinking' : heading ? heading.title + ' · ' + formatDuration(totalMs) : count === 1 ? 'Thought for ' + formatDuration(totalMs) : `Thought ${count} times · ${formatDuration(totalMs)}`;
+    const label = live ? 'Thinking' : count === 1 ? 'Thought for ' + formatDuration(totalMs) : `Thought ${count} times · ${formatDuration(totalMs)}`;
     const text = label + (!live && tokenText ? ' · ' + tokenText : '');
     const runningStep = live ? (() => {
       const running = requests.filter(entry => entry.request.step.state === 'running').map(entry => entry.request.step);
@@ -1346,7 +1353,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     })() : undefined;
     // A finished row is an italic summary (`Thought 6 times · …`); a running one keeps the actor's own thinking glyph, `Thinking` with the shimmer and the live clock.
     const summary: readonly SceneSegment[] = [{text, color: isOpen ? palette.fg : palette.muted, italic: true, selectionKey: id + ':title', selectionOffset: 0}];
-    const liveLabel = drafting ? draftingLabel(drafting) : heading?.title ?? 'Thinking';
+    const liveLabel = drafting ? draftingLabel(drafting) : 'Thinking';
     const liveSegments: readonly SceneSegment[] = [{text: liveLabel, italic: true, selectionKey: id + ':title', selectionOffset: 0}];
     target.pushOrdinaryCard({id, ownerId: ownerId ?? DIRECTOR_ID, kind: live ? 'Thinking' : 'Tool', title: live ? liveLabel : text, expandable: !live, fixed, bodyLines: [], open: isOpen,
       railColor: viewColor, ...(frame ? {parentFrame: frame} : {}), ...(runningStep ? {step: runningStep} : {}),
@@ -1359,8 +1366,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const rows: {id: string; weight: number; segments?: SceneSegment[]; blank?: true}[] = [];
         const textWidth = Math.max(1, inner.innerWidth - THOUGHT_MARK.length);
         let first = true;
-        for (const [index, entry] of requests.entries()) {
-          const content = entry === promoted && heading ? heading.body : summaryHeading(entry.item)?.full ?? entry.item.text;
+        for (const [index, content] of parts.entries()) {
           if (!content.trim()) continue;
           if (!first) rows.push({id: `${id}-gap${index}`, weight: 1, blank: true});
           first = false;
@@ -1425,7 +1431,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const title = override && override !== mainTitle && (isWorking(activity.status) || activity.status === 'paused')
       ? mainTitle + ' · ' + override : mainTitle;
     return {builder, activity, ...(chain ? {attempts: chain} : {}), roles, railColor: viewColor, title, brief, tag: tags.get(origin.activityId), ...(live ? {live} : {}), status: activityStatus(activity, pendingList.some(item => item.kind === 'permission')),
-      active: animated(activity), open: openCard, isOpen: open, stop: activeStop(activity.activityId),
+      active: animated(activity), open: openCard, isOpen: open, groupExpanded, renderEarlierHeadings: (message, frame) => drawHeading(message, frame, true), stop: activeStop(activity.activityId),
       messages, pending: pendingList.filter(item => item.kind !== 'permission' || !item.scriptCallId), renderThinking,
       thinking, renderMessage: body, renderInteraction: interaction};
   };
@@ -1517,7 +1523,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const req = thinking.get(m.id);
       const id = m.id;
       const act = m.activityId ? activities.get(m.activityId) : undefined;
-      return `${id}:${m.text.length}:${summaryHeading(m)?.title ?? ''}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
+      return `${id}:${m.text.length}:${summaryHeading(m)?.titles.join('\n') ?? ''}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
     }).join('|');
     const key = `${rev}|${width}|${viewColor}|${r.who}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${thinkingDisplay}|${thinkingSig}`;
     let layouts = roundHeaderLayouts.get(r.firstMessage);
@@ -1611,16 +1617,17 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const group = groupAt.get(message.id);
       if (group) stage.speak(who, message.id, () => {
         const rail = resolveRailColor(viewColor, 'surface', false);
-        const groupOpen = open(group.id);
+        if (group.headingMessage) drawHeading(group.headingMessage, undefined, true);
+        const groupOpen = groupExpanded(group);
         if (!group.running && !groupOpen) {
-          const anchorMsg = group.messages[0]!;
-          const key = `${rev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.sig ?? ''}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${verbIdOf(roles[message.ownerId]?.activityVerbs)}`;
+          const anchorMsg = group.headingMessage ?? group.messages[0]!;
+          const key = `${rev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.sig ?? ''}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${group.live ? 1 : 0}`;
           let layouts = toolGroupLayouts.get(anchorMsg);
           if (!layouts) {layouts = new Map(); toolGroupLayouts.set(anchorMsg, layouts);}
           let rows = layouts.get(key);
           if (!rows) {
             const chunk = createBuilder(width, hovered, roles, viewColor);
-            pushToolGroupCard(chunk, group, {ownerId: message.ownerId, open: false, railColor: rail, verbs: roles[message.ownerId]?.activityVerbs,
+            pushToolGroupCard(chunk, group, {ownerId: message.ownerId, open: false, railColor: rail,
               renderChild: (child, inner) => body(child, inner)});
             rows = chunk.rows;
             if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
@@ -1628,7 +1635,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           }
           for (const row of rows) builder.rows.push(row);
         } else {
-          pushToolGroupCard(builder, group, {ownerId: message.ownerId, open: groupOpen, railColor: rail, verbs: roles[message.ownerId]?.activityVerbs,
+          pushToolGroupCard(builder, group, {ownerId: message.ownerId, open: groupOpen, railColor: rail,
             renderChild: (child, inner) => body(child, inner), isOpen: open, renderEdits: (edits, inner) => body(edits[0]!, inner, edits)});
         }
       });
@@ -1760,7 +1767,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
             if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
           }
         }
-        stage.speak(who, message.id, () => body(message), message.kind ? undefined : 'prose');
+        stage.speak(who, message.id, () => body(message), !message.kind || summaryHeading(message) ? 'prose' : undefined);
       }
     }
     if (activity && (!actor || !isDirector(view)) && lastMessage.get(activity.activityId) === message.id) failure(activity.activityId);

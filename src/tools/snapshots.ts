@@ -60,13 +60,13 @@ export class Snapshots {
   /** The actor read the file; `range` is the part of it the result showed, null for a file that is not text. */
   observe(path: string, bytes: Uint8Array | null, ownerId?: string, sessionId?: string, range?: LineRange | null, activityId?: string): void {
     if (!ownerId || !bytes) return;
-    if (range !== null) this.views.read(path, bytes, ownerId, sessionId, range, activityId);
-    this.observeHash(path, bytes, ownerId, sessionId);
+    const observed = range === null ? hash(bytes) : this.views.read(path, bytes, ownerId, sessionId, range, activityId);
+    this.observeHash(path, observed, ownerId, sessionId);
   }
-  private observeHash(path: string, bytes: Uint8Array, ownerId: string, sessionId?: string): void {
+  private observeHash(path: string, observed: string, ownerId: string, sessionId?: string): void {
     let byOwner = this.observations.get(path);
     if (!byOwner) {byOwner = new Map(); this.observations.set(path, byOwner);}
-    byOwner.set(identity(sessionId, ownerId), hash(bytes));
+    byOwner.set(identity(sessionId, ownerId), observed);
   }
   stalePeerWriter(path: string, currentBytes: Uint8Array | null, ownerId?: string, sessionId?: string): string | undefined {
     if (!ownerId || !currentBytes) return undefined;
@@ -94,7 +94,7 @@ export class Snapshots {
       await atomicWrite(path, after, {durable: true});
       if (ownerId) {
         this.writers.set(path, {ownerId, activityId, afterHash, time: this.lastTime, ...(sessionId ? {sessionId} : {})});
-        this.observeHash(path, after, ownerId, sessionId);
+        this.observeHash(path, afterHash, ownerId, sessionId);
         this.views.wrote(path, before, after, ownerId, sessionId);
         this.writeListeners.get(identity(sessionId, ownerId))?.({path, before, after});
       }

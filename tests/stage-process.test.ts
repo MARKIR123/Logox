@@ -10,6 +10,7 @@ import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {faintColor} from '../src/tui/appearance/colors.js';
 import {cast} from '../src/actors/ensemble.js';
+import {structuredPatch} from 'diff';
 import {recordWrite} from '../src/tools/WriteTool/record.js';
 
 const text = (row: SceneRow) => row.displayText ?? row.text;
@@ -30,7 +31,10 @@ function fixture(owner: 'logox' | 'techne' = 'logox') {
   const call = (name: string, args: Record<string, unknown>, opts: {fail?: boolean; reason?: string; run?: boolean} = {}) => {
     const id = steps.tool({id: name + store.getSnapshot().messages.length, name, arguments: JSON.stringify(args)});
     steps.start(id); now += 400;
-    if (!opts.run) steps.finish(id, opts.fail ? 'failed' : 'completed', name + '\n' + (opts.reason ?? 'ok'), opts.fail ? 'error' : undefined);
+    const path = String(args.file_path), prev = String(args.old_string), next = String(args.new_string);
+    const facts = opts.fail ? undefined : name === 'Write' ? {file: recordWrite(path, String(args.content), 'old\ncontent\n')} : name === 'Edit' ?
+      {file: {path, kind: 'edit' as const, stats: {added: next.split('\n').length, removed: prev.split('\n').length}, hunks: structuredPatch('', '', prev, next).hunks}} : undefined;
+    if (!opts.run) steps.finish(id, opts.fail ? 'failed' : 'completed', name + '\n' + (opts.reason ?? 'ok'), opts.fail ? 'error' : undefined, undefined, undefined, facts);
     return id;
   };
   const reply = (line: string) => store.message('s', owner, 'assistant', line, {activityId});
@@ -100,11 +104,11 @@ test('thinking: the title row is an italic summary; a running one keeps the acto
   assert.equal(decorateRow(liveRow, live.now()).displayText!.length, decorateRow(liveRow, live.now() + 5000).displayText!.length, 'fixed-width slots');
 });
 
-test('tool-group titles are italic while their tool rows stay upright', () => {
+test('operation counts and individual tool rows stay upright', () => {
   const f = fixture();
   f.call('Read', {file_path: 'a.ts'}); f.call('Read', {file_path: 'b.ts'}); f.call('Grep', {pattern: 'x'});
-  const rows = f.rows(100, {}), title = rows.find(r => /^[A-Z][\w' -]* \d+ /.test(plain(r)))!;
-  assert.ok(title.segments!.filter(s => s.selectionKey?.endsWith(':title') && s.text.trim()).every(s => s.italic));
+  const rows = f.rows(100, {}), title = rows.find(r => /^1 search · 2 reads/.test(plain(r)))!;
+  assert.ok(!title.segments!.some(s => s.italic));
   const open = f.rows(100, {[title.messageId]: true});
   const child = open.find(r => /▮ Read\(a\.ts\)/.test(text(r)))!;
   assert.ok(!child.segments!.some(s => s.italic), 'individual tool rows stay upright');
@@ -124,12 +128,12 @@ test('ordinary replies separate runs and never enter group titles', () => {
     f.call('Shell', {command: 'npm test'}); f.call('Shell', {command: 'ls'});
     const rows = f.rows(100).filter(row => !row.railGlyph), lines = rows.map(plain); // the speaker header may still name the latest line
     assert.ok(rows.filter(row => /Mapping|Applying|Checking/.test(plain(row))).every(row => !row.noSelect));
-    const groups = lines.filter(line => /^[A-Z][\w' -]* \d+ .*(?:pattern|file|command|directory)/.test(line));
-    assert.equal(groups.length, 2, owner + ' prose ends the run before it: Read+Grep fold, the lone Read and Edit stay rows, the shell calls fold: ' + groups.join('|'));
-    assert.match(groups[0]!, /1 pattern · .*1 file/, 'the first group is Read and Grep only');
+    const groups = rows.filter(row => row.messageId.endsWith('-run')).map(plain);
+    assert.equal(groups.length, 3, owner + ': ' + lines.join('|'));
+    assert.match(groups[0]!, /^1 search · 1 read/, 'the first group is Read and Grep only');
     assert.ok(groups.every(line => !/Mapping|Applying|Checking/.test(line)), 'never inside a group title');
     const at = (pattern: RegExp, from = 0) => lines.findIndex((line, index) => index >= from && pattern.test(line));
-    const order = [at(/^Mapping the current/), at(/^[A-Z][\w' -]* \d+ .*(file|pattern)/), at(/^Applying the fix/), at(/^▮ Read\(b\.ts\)/), at(/^▮ Edit/), at(/^Checking that/), at(/^[A-Z][\w' -]* \d+ .*(command|directory)/, 1)];
+    const order = [at(/^Mapping the current/), at(/^1 search/), at(/^Applying the fix/), at(/^1 read · 1 edit/), at(/^Checking that/), at(/^1 listing · 1 command|^2 commands/)];
     assert.ok(order.every(index => index >= 0) && order.every((index, n) => n === 0 || index > order[n - 1]!), owner + ' each heading sits above its own calls\n' + lines.join('\n'));
   }
 });
@@ -180,11 +184,11 @@ test('consecutive edits of one file fold into one summed row; expanded it shows 
   assert.match(cut[0]!.text, /^… \d+ more (lines|hunks)$/);
 });
 
-test('a merged edit row is red with the failed edit’s reason; other files, other rows and prose break the merge', t => {
+test('a failed edit has its own reason and breaks the merge; other files, other rows and prose break the merge', t => {
   applyUiSettings({toolOutput: 'verbose'}); t.after(() => applyUiSettings({toolOutput: 'concise'})); // these assert individual tool rows
   const f = fixture('techne');
   const a = f.call('Edit', {file_path: 'a.css', old_string: 'x', new_string: 'y'});
-  f.call('Edit', {file_path: 'a.css', old_string: 'zzz', new_string: 'y'}, {fail: true, reason: 'Error: old_string not found in a.css'});
+  const b = f.call('Edit', {file_path: 'a.css', old_string: 'zzz', new_string: 'y'}, {fail: true, reason: 'Error: old_string not found in a.css'});
   f.call('Edit', {file_path: 'a.css', old_string: 'q', new_string: 'r'});
   f.call('Edit', {file_path: 'b.css', old_string: 'q', new_string: 'r'});
   f.call('Read', {file_path: 'c.ts'});
@@ -192,21 +196,18 @@ test('a merged edit row is red with the failed edit’s reason; other files, oth
   f.reply('Now the second file');
   f.call('Edit', {file_path: 'b.css', old_string: 'q', new_string: 'r'});
   const rows = f.rows(110);
-  const merged = rows.find(row => row.messageId === a)!;
-  assert.match(plain(merged), /^▮ Edit\(a\.css\) ×3 · 1 failed · 2 applied: added 2 · removed 2 · /);
-  assert.match(plain(rows.find(row => row.messageId === a + '-fault')!), /⎿ Error · old_string not found in a\.css/);
-  const mark = merged.segments!.find(s => s.selectionKey === a + ':icon')!;
-  assert.equal(mark.color, palette.error, 'red mark');
+  assert.match(plain(rows.find(row => row.messageId === a)!), /added 1 · removed 1/);
+  assert.match(plain(rows.find(row => row.messageId === b + '-fault')!), /⎿ Error · old_string not found in a\.css/);
+  assert.equal(rows.find(row => row.messageId === b)!.segments!.find(s => s.selectionKey === b + ':icon')!.color, palette.error);
   const edits = rows.filter(row => /Edit\(/.test(text(row)));
-  assert.equal(edits.length, 4, 'a.css ×3, b.css, b.css after the Read, b.css after the heading: ' + edits.map(text).join('|'));
-  assert.equal(edits.filter(row => /×\d/.test(text(row))).length, 1);
+  assert.equal(edits.length, 6);
+  assert.ok(!edits.some(row => /×\d/.test(text(row))));
   assert.ok(rows.some(row => plain(row) === 'Now the second file'), 'prose is drawn between the edits');
 });
 
 test('a Write that overwrote a known file folds into the surrounding edits of that file', () => {
   const f = fixture('techne');
   const first = f.call('Edit', {file_path: 'merge-target.css', old_string: 'a', new_string: 'b'});
-  recordWrite('merge-target.css', 'fresh\ncontent\n', Buffer.from('old\ncontent\n'));
   f.call('Write', {file_path: 'merge-target.css', content: 'fresh\ncontent\n'});
   const rows = f.rows(110);
   const merged = rows.filter(row => /^▮ .*merge-target\.css/.test(plain(row))); // the card subtitle may name the file too
@@ -226,7 +227,7 @@ test('the outer rail always keeps the round speaker colour next to an open actor
   f.call('Edit', {file_path: 'a.css', old_string: 'x', new_string: 'y'}); f.call('Edit', {file_path: 'a.css', old_string: 'y', new_string: 'z'});
   f.call('Shell', {command: 'npm test'}, {fail: true, reason: 'Exit code: 1\nboom'});
   f.store.message('s', 'kalon', 'user', '[Message from kalon · hi]\nbody', {activityId: 'b', inputKind: 'collaboration'});
-  const group = f.store.getSnapshot().messages.find(m => m.kind === 'tool')!.id + '-group';
+  const group = f.store.getSnapshot().messages.find(m => m.kind === 'tool')!.id + '-run';
   const rows = f.rows(100, {[group]: true});
   const start = rows.findIndex(row => /^⊞ Techne/.test(plain(row)));
   assert.ok(start > 0, rows.map(text).join('\n'));
@@ -251,13 +252,14 @@ test('long titles clip with … inside the row at every width, inside actor card
     f.call('Shell', {command: cmd}, {fail: true, reason: 'Exit code: 1\nboom'}), f.call('Shell', {command: cmd}, {run: true}),
     f.call('mcp', {server: 'playwright', action: 'call', tool: 'browser_navigate', arguments: {url: 'file:///C:/Users/Administrator/AppData/Local/Temp/logox-scratchpad/ca103dacd2a4/preview/index.html'}}, {fail: true, reason: 'Error: net::ERR_FILE_NOT_FOUND'})];
   f.call('Read', {file_path: 'C:/very/long/path/' + 'segment/'.repeat(12) + 'file.ts'}); f.call('Read', {file_path: 'b.ts'});
-  const group = f.store.getSnapshot().messages.find(m => m.kind === 'tool' && /Read/.test(m.text))!.id + '-group';
+  const group = f.store.getSnapshot().messages.find(m => m.kind === 'tool' && /Read/.test(m.text))!.id + '-run';
   for (const width of [28, 40, 60, 77, 120]) for (const open of [false, true]) {
-    const rows = f.rows(width, {[group]: open});
+    const rows = f.rows(width, {[group]: open, [ids[0] + '-run']: true});
     for (const row of rows) assert.ok(stringWidth(decorateRow(row, Date.now()).displayText ?? row.text) <= width, `${width}: ${text(row)}`);
     for (const id of ids.slice(0, 3)) {
       const row = rows.find(r => r.messageId === id)!;
-      if (width <= 60) assert.ok(text(row).includes('…'), `${width} clipped with an ellipsis: ${text(row)}`);
+      if (id === ids[0] && width >= 60) assert.ok(!text(row).includes('node C:'), 'do not repeat the command after a description');
+      if (width <= (id === ids[0] ? 40 : 60)) assert.ok(text(row).includes('…'), `${width} clipped with an ellipsis: ${text(row)}`);
     }
   }
 });

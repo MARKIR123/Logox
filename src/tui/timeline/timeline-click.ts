@@ -84,7 +84,7 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
     const id = act.foldId;
     const cardApproval = stage ? pending.find(item => item.kind === 'permission' && (item.requestId === id || item.activityId === id)) : undefined;
     if (cardApproval) {ctx.focusRequest(cardApproval); return;}
-    setScene(prev => ({...prev, folds: {...prev.folds, [id]: !(stage ? stageFoldOpen(snapshot, id, prev.folds) : isFoldOpen(prev, id, false))}}));
+    setScene(prev => ({...prev, folds: {...prev.folds, [id]: !(stage ? stageFoldOpen(snapshot, id, prev.folds, act.expanded) : isFoldOpen(prev, id, false))}}));
     return;
   }
   if ((act.kind === 'actor_summary' || act.kind === 'actor_body') && act.foldId && act.owner) {

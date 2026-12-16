@@ -12,7 +12,7 @@ import {earlierIdenticalRead, readDigest, restoreBrokenReadStubs} from '../src/k
 import {executionRecoveryInstruction} from '../src/prompts/runtime/recovery.js';
 import {WRITE_DESCRIPTION} from '../src/tools/WriteTool/prompt.js';
 import {supersededReads} from '../src/context/supersession.js';
-import {READ_UNCHANGED_STUB, readUnchangedStub} from '../src/prompts/runtime/file-changes.js';
+import {READ_UNCHANGED_STUB} from '../src/prompts/runtime/file-changes.js';
 import type {ModelMessage} from '../src/runtime/messages.js';
 import {Tools} from '../src/tools/tools.js';
 import type {ActorContext} from '../src/actors/ensemble.js';
@@ -31,6 +31,30 @@ async function fixture(t: TestContext, content: string) {
   const edit = (owner: string, old_string: string, new_string: string) => executeEdit({file_path: file, old_string, new_string}, file, snapshots, 'a-' + owner, signal, owner, 's');
   return {root, file, snapshots, read, edit};
 }
+
+test('large UTF-8 pages preserve BOM, CRLF, final blanks and validate even the unseen tail', async t => {
+  const body = '\uFEFF文🙂\r\n' + 'x'.repeat(2 ** 21) + '\n末\r\n';
+  const f = await fixture(t, body);
+  assert.deepEqual((await f.read('techne')).scriptData, {lines: ['文🙂'], nextOffset: 2});
+  await assert.rejects(f.read('techne', 2), /exceeds 256 KiB/);
+  assert.deepEqual((await f.read('techne', 3)).scriptData, {lines: ['末', '']});
+  assert.deepEqual((await f.read('techne', 5)).scriptData, {lines: []});
+  await writeFile(f.file, body + '\0');
+  await assert.rejects(f.read('techne', 1, 1), /Binary files/);
+  await writeFile(f.file, Buffer.concat([Buffer.from(body), Buffer.of(0xff)]));
+  await assert.rejects(f.read('techne', 1, 1), /not valid UTF-8 or GB18030/);
+});
+
+test('repeated partial reads keep same-size changes outside the shown range guarded', async t => {
+  const f = await fixture(t, numbered(40000));
+  await f.read('techne', 1, 2);
+  await writeFile(f.file, numbered(40000).replace('line 30000', 'LINE 30000'));
+  await f.read('techne', 1, 2);
+  await f.read('techne', 1, 2);
+  await assert.rejects(f.edit('techne', 'LINE 30000\n', 'x\n'), /changed since you last saw them/);
+  assert.deepEqual((await f.read('techne', 30000, 1)).scriptData, {lines: ['LINE 30000'], nextOffset: 30001});
+  assert.equal((await f.edit('techne', 'LINE 30000\n', 'x\n')).isError, false);
+});
 
 test('lineDiff finds separate hunks and remapRanges follows them', () => {
   const before = ['a', 'b', 'c', 'd', 'e', 'f'], after = ['a', 'B', 'c', 'd', 'x', 'y', 'e', 'f'];
@@ -158,8 +182,8 @@ test('a stub never supersedes the full result it points at', () => {
   const body = Array.from({length: 40}, (_, index) => `${index + 1}: some source line ${index}`).join('\n');
   const read = (id: string) => ({id, name: 'Read', arguments: JSON.stringify({file_path: '/p/a.ts'})});
   const history: ModelMessage[] = [
-    {role: 'assistant', text: '', toolCalls: [read('c1')]}, {role: 'tool', callId: 'c1', name: 'Read', text: body, isError: false},
-    {role: 'assistant', text: '', toolCalls: [read('c2')]}, {role: 'tool', callId: 'c2', name: 'Read', text: READ_UNCHANGED_STUB + 'c1).', isError: false},
+    {role: 'assistant', text: '', toolCalls: [read('c1')]}, {role: 'tool', callId: 'c1', name: 'Read', text: body, read: {kind: 'text', lines: 40, offset: 1}, isError: false},
+    {role: 'assistant', text: '', toolCalls: [read('c2')]}, {role: 'tool', callId: 'c2', name: 'Read', text: READ_UNCHANGED_STUB, read: {kind: 'text', lines: 40, offset: 1}, readRef: {callId: 'c1', digest: readDigest(body), length: READ_UNCHANGED_STUB.length}, isError: false},
   ];
   assert.equal(supersededReads(history, '/p').size, 0);
 });
@@ -171,14 +195,14 @@ test('a stub whose earlier result was folded away is replaced by the current con
   await writeFile(file, numbered(60));
   const body = (await executeRead({file_path: file}, file)).text;
   const call = (id: string) => ({id, name: 'Read', arguments: JSON.stringify({file_path: file})});
-  const stub = {role: 'tool' as const, callId: 'c2', name: 'Read', text: readUnchangedStub('c1', readDigest(body)), isError: false};
+  const stub = {role: 'tool' as const, callId: 'c2', name: 'Read', text: READ_UNCHANGED_STUB, readRef: {callId: 'c1', digest: readDigest(body), length: READ_UNCHANGED_STUB.length}, isError: false};
   const second = {role: 'assistant' as const, text: '', toolCalls: [call('c2')]};
   const full: ModelMessage[] = [{role: 'assistant', text: '', toolCalls: [call('c1')]}, {role: 'tool', callId: 'c1', name: 'Read', text: body, isError: false}, second, stub];
   assert.deepEqual(await restoreBrokenReadStubs(full, root), full, 'a stub with its earlier result in the request stays');
   const folded = [second, stub];
   const restored = await restoreBrokenReadStubs(folded, root);
   assert.equal((restored[1] as {text: string}).text, body);
-  assert.equal(stub.text.startsWith('Unchanged since'), true, 'the ledger message is untouched');
+  assert.equal(stub.text, READ_UNCHANGED_STUB, 'the ledger message is untouched');
   await writeFile(file, numbered(60).replace('line 7\n', 'line 7 new\n'));
   assert.match((await restoreBrokenReadStubs(folded, root))[1]!.role === 'tool' ? ((await restoreBrokenReadStubs(folded, root))[1] as {text: string}).text : '', /7: line 7 new/);
   const tombstoned = [full[0]!, {...full[1]!, text: 'Superseded by a later read'} as ModelMessage, second, stub];

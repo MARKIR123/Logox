@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, realpath, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {ActorContext} from '../src/actors/ensemble.js';
 import {Tools, schemas, toolDefinitions} from '../src/tools/tools.js';
 import {validateToolCall} from '../src/tools/index.js';
+import {executeGlob} from '../src/tools/GlobTool/GlobTool.js';
 import {resolveRgPath} from '../src/tools/GrepTool/rg-path.js';
 import {getInteractionUI} from '../src/tools/ui-registry.js';
 import type {Interaction} from '../src/runtime/contracts.js';
@@ -92,6 +93,7 @@ test('Grep 三种 output_mode、glob、大小写与 head_limit', async () => {
 
     const files = await run({pattern: 'needle'});
     assert.equal(files.isError, false);
+    assert.deepEqual(files.facts?.search, {mode: 'files_with_matches', files: 1, matches: 1, context: 0, clipped: 0, limited: false, limit: 250});
     assert.match(files.text, /a\.js/);
     assert.doesNotMatch(files.text, /b\.ts/);
 
@@ -108,6 +110,7 @@ test('Grep 三种 output_mode、glob、大小写与 head_limit', async () => {
 
     const limited = await run({pattern: 'NEEDLE', output_mode: 'content', head_limit: 1});
     assert.equal(limited.text.split('\n').filter(line => line.includes('b.ts')).length, 1);
+    assert.deepEqual(limited.facts?.search, {mode: 'content', files: 1, matches: 1, context: 0, clipped: 0, limited: true, limit: 1});
     assert.deepEqual(limited.scriptData, {rows: [{path: 'b.ts', line: 1, text: 'const NEEDLE = 3;'}], limited: true});
 
     const counted = await run({pattern: 'NEEDLE', output_mode: 'count'});
@@ -117,6 +120,45 @@ test('Grep 三种 output_mode、glob、大小写与 head_limit', async () => {
   } finally {
     await rm(cwd, {recursive: true, force: true});
   }
+});
+
+test('file search retains scope, ordering, limits and counts across full and partial batches', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-batched-files-')));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const tree = join(root, 'tree');
+  await mkdir(tree);
+  const paths = Array.from({length: 211}, (_, i) => String(i).padStart(3, '0') + '.ts');
+  for (let i = 0; i < paths.length; i += 32) {
+    await Promise.all(paths.slice(i, i + 32).map(name => writeFile(join(tree, name), 'needle\nneedle\n')));
+  }
+  for (const dir of ['dist', 'node_modules', '.git', '.logox', 'legacy']) {
+    await mkdir(join(tree, dir));
+    await writeFile(join(tree, dir, 'hidden.ts'), 'needle');
+  }
+  await writeFile(join(tree, '.env.ts'), 'needle');
+  const tools = new Tools(tree), ctx = context(tree);
+  const list = await tools.execute({id: 'glob', name: 'Glob', arguments: JSON.stringify({pattern: '**/*.ts'})}, ctx);
+  assert.deepEqual(list.scriptData, {paths: paths.slice(0, 200), limited: true});
+  assert.deepEqual(list.facts?.search, {mode: 'glob', files: 200, matches: 200, context: 0, clipped: 0, limited: true, limit: 200});
+  assert.match(list.text, /Limit: 200 paths/);
+  const count = await tools.execute({id: 'count', name: 'Grep', arguments: JSON.stringify({pattern: 'needle', output_mode: 'count'})}, ctx);
+  assert.equal(count.isError, false);
+  assert.deepEqual(count.facts?.search, {mode: 'count', files: 211, matches: 422, context: 0, clipped: 0, limited: false, limit: 250});
+  assert.deepEqual(count.text.split('\n').sort(), paths.map(name => name + ':2'));
+  const abort = AbortSignal.abort();
+  await assert.rejects(executeGlob({pattern: '**/*.ts'}, tree, tree, abort), {name: 'AbortError'});
+});
+
+test('Glob rejects a directory link leading outside the requested root', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-glob-scope-')));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const tree = join(root, 'tree'), outside = join(root, 'outside');
+  await mkdir(tree);
+  await mkdir(outside);
+  await writeFile(join(outside, 'escape.ts'), 'needle');
+  await symlink(outside, join(tree, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  const result = await executeGlob({pattern: 'link/*.ts'}, tree, tree);
+  assert.deepEqual(result.scriptData, {paths: [], limited: false});
 });
 
 test('Shell timeout 统一使用秒，允许小数且拒绝超过上限的值', () => {

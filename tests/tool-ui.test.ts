@@ -9,7 +9,7 @@ import {RuntimeStore} from '../src/runtime/store.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {timelineRows} from '../src/tui/timeline/viewport.js';
 import {cast} from '../src/actors/ensemble.js';
-import {formatToolSummary, formatToolCardTitle, formatToolCardBody} from '../src/tools/ui-format.js';
+import {formatToolCardTitle} from '../src/tools/ui-format.js';
 import {messageToolCall, type Interaction} from '../src/runtime/contracts.js';
 
 async function registry() {
@@ -24,7 +24,7 @@ test('all built-in and collaboration tool names resolve to explicitly owned pres
   for (const name of [...Object.keys(schemas), 'SendMessage']) {
     assert.ok(Object.hasOwn(toolUIs, name), name);
     assert.equal(getToolUI(name), toolUIs[name]);
-    assert.equal(getToolUI(name).visibility, ['_GitStatus', 'LoadTools', 'Actor', 'ListActors', 'ReadActor'].includes(name) ? 'hidden' : 'visible');
+    assert.equal(getToolUI(name).visibility, ['_GitStatus', 'LoadTools', 'Actor', 'ListActors', 'ReadActor', 'Reload'].includes(name) ? 'hidden' : 'visible');
   }
   assert.equal(getToolUI('bash'), getToolUI('Shell'));
   assert.equal(getToolUI('read'), getToolUI('Read'));
@@ -51,15 +51,6 @@ test('tool-owned titles retain intention and relevant arguments', async () => {
   assert.equal(title('Glob', {pattern: '**/*.ts'}), 'Glob **/*.ts');
   assert.equal(title('AskUserQuestion', {questions: [{header: 'Themes', question: 'Which?'}]}), 'AskUserQuestion · Themes');
 
-  // Outcome summary test (aligned with Claude Code ⎿ summaries)
-  assert.equal(formatToolSummary('Read', '1: hello\n2: world\n3: !'), 'Read 3 lines');
-  assert.equal(formatToolSummary('Read', '[Image file: test.png, size: 20480 bytes, format: image/png.]'), 'Image (20.0 KB PNG)');
-  assert.equal(formatToolSummary('Write', 'Updated /path/to/file; use /undo to revert'), 'Wrote file successfully');
-  assert.equal(formatToolSummary('Edit', 'Updated /path/to/file; use /undo to revert'), 'Applied 1 replacement');
-  assert.equal(formatToolSummary('Glob', 'src/a.ts\nsrc/b.ts'), 'Found 2 files');
-  assert.equal(formatToolSummary('Grep', 'src/a.ts:1: x\nsrc/b.ts:2: y'), 'Found 2 matches');
-  assert.equal(formatToolSummary('Shell', 'Exit code: 0\nAll tests passed'), 'Exit code: 0');
-  assert.equal(formatToolSummary('Shell', 'Exit code: 1\nCommand failed'), 'Exit code: 1');
 });
 
 test('a silent repository query leaves no visible card or selectable surface in any state short of failure', () => {
@@ -178,7 +169,7 @@ test('completed tool cards format titles with coordinates and outcomes without �
   const store = new RuntimeStore();
   store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'logox', kind: 'director', title: 'Task', status: 'running', stage: 'Run', detail: ''});
   store.message('s', 'logox', 'notice', 'Read\n1: const a = 1;\n2: const b = 2;\n3: const c = 3;', {
-    activityId: 'a', kind: 'tool', step: {title: 'Read src/app.ts', state: 'completed', elapsedMs: 120, call: {id: '1', name: 'Read', arguments: JSON.stringify({file_path: 'src/app.ts'})}},
+    activityId: 'a', kind: 'tool', step: {title: 'Read src/app.ts', facts: {read: {kind: 'text', offset: 1, lines: 3}}, state: 'completed', elapsedMs: 120, call: {id: '1', name: 'Read', arguments: JSON.stringify({file_path: 'src/app.ts'})}},
   });
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 80, {}, null);
   // Title contains path inside parenthesis and outcome outside; sub-second duration omitted on finished rows
@@ -187,11 +178,11 @@ test('completed tool cards format titles with coordinates and outcomes without �
   assert.ok(rows.every(row => !row.text.includes('⎿')));
 });
 
-test('formatToolCardTitle handles slices, images, and diff summaries', () => {
+test('formatToolCardTitle handles slices and images without guessing file or command outcomes', () => {
   // Read slice
   assert.equal(
     formatToolCardTitle({id: '1', name: 'Read', arguments: JSON.stringify({file_path: 'src/tui/scene.ts', offset: 22, limit: 19})}),
-    'Read(src/tui/scene.ts, lines 22-40)'
+    'Read(src/tui/scene.ts)'
   );
 
   // Read image with size (outcome outside)
@@ -201,7 +192,7 @@ test('formatToolCardTitle handles slices, images, and diff summaries', () => {
       '[Image file: assets/logo.png, size: 20480 bytes, format: image/png. Visual content presented to model.]',
       true
     ),
-    'Read(assets/logo.png) · 20.0 KB PNG'
+    'Read(assets/logo.png)'
   );
 
   // Read full file completed (outcome outside)
@@ -211,16 +202,16 @@ test('formatToolCardTitle handles slices, images, and diff summaries', () => {
       Array.from({length: 143}, (_, i) => `${i + 1}: code`).join('\n'),
       true
     ),
-    'Read(src/app.ts) · 143 lines'
+    'Read(src/app.ts)'
   );
 
-  // Edit with line differences (outcome outside)
+  // A requested patch is not evidence of what applied.
   assert.equal(
     formatToolCardTitle({
       id: '4', name: 'Edit',
       arguments: JSON.stringify({file_path: 'src/app.ts', old_string: 'line1', new_string: 'line1\nline2\nline3'}),
     }, 'Updated src/app.ts', true),
-    'Edit(src/app.ts) · Added 3 lines, removed 1 line'
+    'Edit(src/app.ts)'
   );
 
   // Shell with exit 0 (Option B: silent success, no redundant Exit 0)
@@ -233,14 +224,14 @@ test('formatToolCardTitle handles slices, images, and diff summaries', () => {
     'Shell(npm test)'
   );
 
-  // Shell with exit 1 (non-zero exit code outside)
+  // Even a plausible exit line has no authority without the process facts.
   assert.equal(
     formatToolCardTitle(
       {id: '6', name: 'Shell', arguments: JSON.stringify({command: 'npm test'})},
       'Exit code: 1\nTests failed',
       true
     ),
-    'Shell(npm test) · Exit 1'
+    'Shell(npm test)'
   );
 
   // Scratchpad paths render relative to the scratchpad root
@@ -261,35 +252,8 @@ test('formatToolCardTitle handles slices, images, and diff summaries', () => {
         file_path: 'C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\logox-scratchpad\\45bca51707c7\\7f63f9d0-0138-47ec-9fe1-de42377c33e7\\logox\\qa\\logox\\seam-01.png',
       }),
     }),
-    'Read(scratchpad/qa/logox/seam-01.png) · PNG'
+    'Read(scratchpad/qa/logox/seam-01.png)'
   );
-});
-
-test('formatToolCardBody limits read to 20 lines, formats image metadata and diff block', () => {
-  // 143 lines read text capped at 20 lines
-  const largeReadText = Array.from({length: 143}, (_, i) => `${i + 1}: line ${i + 1}`).join('\n');
-  const readBody = formatToolCardBody({id: '1', name: 'Read', arguments: JSON.stringify({file_path: 'src/app.ts'})}, largeReadText);
-  assert.equal(readBody.length, 21); // 20 lines + omission indicator
-  assert.equal(readBody[0], '1: line 1');
-  assert.equal(readBody[19], '20: line 20');
-  assert.equal(readBody[20], '... (123 more lines omitted)');
-
-  // Image body
-  const imageBody = formatToolCardBody(
-    {id: '2', name: 'Read', arguments: JSON.stringify({file_path: 'src/assets/logo.png'})},
-    '[Image file: src/assets/logo.png, size: 20480 bytes, format: image/png. Visual content presented to model.]'
-  );
-  assert.ok(imageBody.some(line => line.includes('20.0 KB')));
-  assert.ok(imageBody.some(line => line.includes('PNG')));
-
-  // Edit diff body
-  const editBody = formatToolCardBody(
-    {id: '3', name: 'Edit', arguments: JSON.stringify({file_path: 'src/app.ts', old_string: 'old code', new_string: 'new code'})},
-    'Updated src/app.ts'
-  );
-  assert.ok(editBody.some(line => line.startsWith('-') && line.includes('old code')));
-  assert.ok(editBody.some(line => line.startsWith('+') && line.includes('new code')));
-  assert.ok(!editBody.some(line => line.includes('---')));
 });
 
 test('Edit titles do not claim applied changes before successful completion', async () => {
@@ -327,6 +291,8 @@ test('expanded Edit card renders colored diff lines with line numbers and red/gr
     activityId: 'a', kind: 'tool',
     step: {
       title: 'Edit README.md',
+      facts: {file: {path: 'README.md', kind: 'edit', stats: {added: 1, removed: 1},
+        hunks: [{oldStart: 1, newStart: 1, oldLines: 1, newLines: 1, lines: ['-const oldVar = 1;', '+const newVar = 2;']}] }},
       state: 'completed',
       elapsedMs: 200,
       call: {
@@ -429,8 +395,9 @@ test('SendMessage card turns leading square icon red on failure', () => {
   assert.match(rows.find(r => r.messageId === failId + '-fault')!.text, /⎿ Error · Target actor not found/);
 });
 
-test('expanded Edit card extracts surrounding file context lines when file exists', async () => {
+test('expanded Edit card uses recorded lines, never context from the current file', async t => {
   const root = await mkdtemp(join(tmpdir(), 'logox-edit-context-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
   const filePath = join(root, 'source.ts');
   const updatedLines = [
     'function setupApp() {',
@@ -448,6 +415,8 @@ test('expanded Edit card extracts surrounding file context lines when file exist
     activityId: 'a', kind: 'tool',
     step: {
       title: 'Edit source.ts',
+      facts: {file: {path: filePath, kind: 'edit', stats: {added: 2, removed: 1}, hunks: [{oldStart: 42, newStart: 42, oldLines: 1, newLines: 2,
+        lines: ['-  const oldSetting = false;', '+  const newSetting = true;', '+  const extraSetting = 100;']}] }},
       state: 'completed',
       elapsedMs: 100,
       call: {
@@ -462,16 +431,11 @@ test('expanded Edit card extracts surrounding file context lines when file exist
     },
   });
 
-  const rows = buildStageRows(store.getSnapshot(), 's', 'techne', 80, {[id]: true}, id);
-  // Context lines from before the edit:
-  assert.ok(rows.some(r => r.text.includes('function setupApp()')));
-  assert.ok(rows.some(r => r.text.includes('const logger = initLogger()')));
-  // Removed line:
-  assert.ok(rows.some(r => r.text.includes('const oldSetting = false;')));
-  // Added lines:
-  assert.ok(rows.some(r => r.text.includes('const newSetting = true;')));
-  assert.ok(rows.some(r => r.text.includes('const extraSetting = 100;')));
-  // Context line from after the edit:
-  assert.ok(rows.some(r => r.text.includes('return config;')));
-  await rm(root, {recursive: true, force: true});
+  const replay = () => buildStageRows(structuredClone(store.getSnapshot()), 's', 'techne', 80, {[id]: true}, id).map(r => r.text);
+  const before = replay();
+  assert.ok(before.some(line => line.includes('42 −   const oldSetting')));
+  assert.ok(before.some(line => line.includes('43 +   const extraSetting')));
+  assert.doesNotMatch(before.join('\n'), /logger|setupApp|return config/);
+  await writeFile(filePath, 'no connection to the original file');
+  assert.deepEqual(replay(), before);
 });

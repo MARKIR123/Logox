@@ -1,3 +1,5 @@
+import {defineTool} from '../metadata.js';
+import {diagnoseWrite} from './diagnostic.js';
 import {mkdir, stat, writeFile} from 'node:fs/promises';
 import {basename, join} from 'node:path';
 import {z} from 'zod';
@@ -7,7 +9,7 @@ import {normalizeAliases} from '../aliases.js';
 import {decodeText, encodeText, type TextEncoding} from '../file-encoding.js';
 import {recordWrite} from './record.js';
 import {WRITE_EDIT_RUN_DESCRIPTION} from '../ShellTool/prompt.js';
-import {WRITE_OVERWRITE_DESCRIPTION, WRITE_LARGE_FILE_NOTICE, WRITE_LARGE_FILE_SAVED, WRITE_LARGE_FILE_BYTES, WRITE_LARGE_FILE_LINES} from './prompt.js';
+import {WRITE_DESCRIPTION, WRITE_OVERWRITE_DESCRIPTION, WRITE_LARGE_FILE_NOTICE, WRITE_LARGE_FILE_SAVED, WRITE_LARGE_FILE_BYTES, WRITE_LARGE_FILE_LINES} from './prompt.js';
 
 const writeArgs = z.strictObject({
   file_path: pathArg.describe('The absolute path to the file to write'),
@@ -70,17 +72,19 @@ export async function executeWrite(
 
     // An existing file keeps its encoding and BOM (UTF-16, GB18030); a new file, or one that is not text, is written as UTF-8.
     let encoding: TextEncoding = 'utf8', bom = false;
-    if (before) try {({encoding, bom} = decodeText(before));} catch {/* binary or unknown: replaced as UTF-8 */}
+    let previous: string | undefined;
+    if (before) try {({encoding, bom, text: previous} = decodeText(before));} catch {/* binary or unknown: replaced as UTF-8 */}
     const after = encoding === 'utf8' && !bom ? Buffer.from(args.content) : encodeText(args.content, encoding, bom);
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB. Split the output into smaller files or use a file-specific generator.');
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);
-    recordWrite(canonicalPath, args.content, before);
     return {
-      text: 'Updated ' + canonicalPath + '; use /undo to revert file changes from this round.',
+      facts: {file: recordWrite(canonicalPath, args.content, before ? previous : null)},
+      text: before ? 'Overwritten.' : 'Created.',
       isError: false,
     };
   });
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'Write', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Write or overwrite file contents completely'};
+export const tool = defineTool({metadata, schema: writeSchema, description: WRITE_DESCRIPTION, diagnose: diagnoseWrite});

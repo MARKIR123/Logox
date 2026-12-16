@@ -283,7 +283,7 @@ test('the antigravity endpoint resolves hydrogen variants through its default mi
   const f = await registryWith({provider: {name: 'antigravity', model: 'gemini-4-hydrogen-high'}});
   try {
     const hit = f.registry.tableHit('antigravity', 'gemini-4-hydrogen-high');
-    assert.deepEqual([hit?.confidence, hit?.model.catalog, hit?.model.id], ['normalized', 'google', 'gemini-4-hydrogen']);
+    assert.deepEqual([hit?.confidence, hit?.model.catalog, hit?.model.id], ['normalized', 'google-antigravity', 'gemini-4-hydrogen']);
     assert.equal(f.registry.capacity().window, 1048576);
   } finally {await f.cleanup();}
 });

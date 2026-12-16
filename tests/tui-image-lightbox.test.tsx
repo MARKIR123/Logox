@@ -38,7 +38,8 @@ const readResult = (file: string) => `[Image file: ${file}, size: 400 bytes, for
 test('Read image row: expanded, it shows a half-block thumbnail that is one hover and click target (and a loading box before the decode ends)', async () => {
   clearImages();
   await withImage(async file => {
-    const fixture = toolFixture('Read', {file_path: file}, readResult(file));
+    const fixture = toolFixture('Read', {file_path: file}, readResult(file), 'completed', 0,
+      {read: {kind: 'image', bytes: 400, mimeType: 'image/png', width: 64, height: 32}});
     const loading = fixture.rows().map(rowText).join('\n');
     assert.match(loading, /Loading preview…/, 'the decode runs off the render path: the first layout draws a placeholder');
     assert.ok(!/▀/.test(loading));
@@ -69,7 +70,8 @@ test('Read image row: a file that cannot be decoded shows why and a retry target
   const dir = await mkdtemp(join(tmpdir(), 'logox-test-')), file = join(dir, 'x.png');
   try {
     await writeFile(file, Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(40)]));
-    const fixture = toolFixture('Read', {file_path: file}, readResult(file));
+    const fixture = toolFixture('Read', {file_path: file}, readResult(file), 'completed', 0,
+      {read: {kind: 'image', bytes: 400, mimeType: 'image/png', width: 64, height: 32}});
     await imageSettled(file);
     const rows = fixture.rows(), text = rows.map(rowText).join('\n');
     assert.match(text, /Preview unavailable · cannot decode PNG/); assert.match(text, /Click to retry/);

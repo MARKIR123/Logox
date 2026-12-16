@@ -1,5 +1,7 @@
 import {isDirector} from '../runtime/director-id.js';
 import {z} from 'zod';
+import type {ToolDefinition} from '../runtime/messages.js';
+import type {CommandFact} from './facts.js';
 
 export const toolCategorySchema = z.string().min(1).max(160).regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/);
 export type ToolCategory = z.infer<typeof toolCategorySchema>;
@@ -28,6 +30,23 @@ export const toolMetadataSchema = z.strictObject({
 }).transform(meta => ({...meta, loading: meta.loading ?? (meta.category === 'core' ? 'eager' : 'deferred')}));
 export type ToolMetadata = z.infer<typeof toolMetadataSchema>;
 export type ToolMetadataInput = z.input<typeof toolMetadataSchema>;
+
+export type DiagnosticFn = (args: Record<string, unknown>, rawError: string, command?: CommandFact) => string | undefined;
+
+/** Assemble the public contract without importing a dispatcher, granting execution or loading the TUI. */
+export function defineTool<S extends z.ZodType>(spec: {
+  metadata: ToolMetadataInput;
+  schema: S;
+  description: string;
+  diagnose?: DiagnosticFn;
+}) {
+  const definition: ToolDefinition = {
+    name: spec.metadata.name,
+    description: spec.description,
+    parameters: z.toJSONSchema(spec.schema, {io: 'input'}),
+  };
+  return {metadata: spec.metadata, schema: spec.schema, definition, diagnose: spec.diagnose};
+}
 
 export const userToolConfigSchema = z.strictObject({
   loading: toolLoadingSchema.optional(),

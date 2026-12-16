@@ -1,3 +1,4 @@
+import {recordEdit} from '../src/tools/WriteTool/record.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
@@ -48,9 +49,11 @@ function buildFixtureStore(sessionId = 'golden-s') {
       new_string: 'const x = 1;\nconst y = 20;\nconst w = 4;\nconst z = 3;',
     }),
   };
+  const {file_path, old_string, new_string} = JSON.parse(editCall.arguments);
   const editMsgId = store.message(sessionId, 'logox', 'notice', 'Edit\nUpdated nonexistent-fixture-file.ts', {
     activityId: r1, kind: 'tool', time: clock += 100,
-    step: {title: 'Edit', state: 'completed', elapsedMs: 85, callId: editCall.id, call: editCall},
+    step: {title: 'Edit', state: 'completed', elapsedMs: 85, callId: editCall.id, call: editCall,
+      facts: {file: recordEdit(file_path, old_string, [{start: 0, end: old_string.length}], new_string)}},
   });
 
   // Companion activity in round 1

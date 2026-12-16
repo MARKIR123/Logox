@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {toolFactsSchema} from '../tools/facts.js';
 import {programRunSchema} from '../store/program-usage.js';
 import {effortSchema} from '../config/model-preferences.js';
 import {toolCallSchema, type ReasoningSource, type ToolCall} from './messages.js';
@@ -203,6 +204,7 @@ const denialSchema = z.strictObject({source: z.enum(['rule', 'user', 'model', 'f
 export type Denial = z.infer<typeof denialSchema>;
 const dispositionSchema = z.enum(['denied', 'error', 'skipped', 'timeout']);
 const scriptCallSchema = z.strictObject({
+  facts: toolFactsSchema.optional(),
   wave: z.number().int().nonnegative().optional(), dependsOn: z.array(z.string()).optional(),
   call: toolCallSchema, text: z.string(), state: z.enum(['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled']),
   elapsedMs: z.number().nonnegative(), runningSince: z.number().optional(), waiting: z.string().optional(),
@@ -210,6 +212,7 @@ const scriptCallSchema = z.strictObject({
 });
 export type ScriptCall = z.infer<typeof scriptCallSchema>;
 export const stepSchema = z.strictObject({title: z.string(), callId: z.string().optional(), call: toolCallSchema.optional(),
+  facts: toolFactsSchema.optional(),
   swarm: automaSwarmSchema.optional(),
   /** Ledger/UI only. The provider receives the outer Script tool result. */
   script: z.array(scriptCallSchema).optional(),

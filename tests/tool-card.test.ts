@@ -5,7 +5,7 @@ import {failureView, linkSegments} from '../src/tui/timeline/tool-card.js';
 import {encodeRow} from '../src/tui/terminal/terminal-plane.js';
 import {faintColor} from '../src/tui/appearance/colors.js';
 import {palette} from '../src/tui/appearance/theme.js';
-import {toolFixture, rowText} from './tool-fixture.js';
+import {searchFacts, toolFixture, rowText} from './tool-fixture.js';
 import {displayWidth as stringWidth} from '../src/tui/terminal/text.js';
 
 const strip = (text: string) => text.replace(/\x1b\[[\d;]*m/g, '');
@@ -13,7 +13,7 @@ const lines = (count: number) => Array.from({length: count}, (_, i) => `line ${i
 
 test('a Git line-ending warning remains in output, not the reason for an unrelated exit', () => {
   const {rows} = toolFixture('Shell', {command: 'git diff --numstat; git grep oldName'},
-    'Exit code: 1\n\nStderr:\nwarning: LF will be replaced by CRLF', 'failed');
+    'Exit code: 1\n\nStderr:\nwarning: LF will be replaced by CRLF', 'failed', 0, {command: {state: 'exited', exitCode: 1, outputStart: 13}});
   const texts = rows().map(rowText);
   assert.ok(texts.some(line => line.includes('Exit 1') && !line.includes('warning:')));
   assert.equal(texts.filter(line => line.includes('warning:')).length, 1);
@@ -79,7 +79,8 @@ test('empty results render one italic faint line, never nothing, and the header 
     ['Read', {file_path: 'empty.txt'}, '1: ', 'Empty file'],
   ];
   for (const [name, args, result, expected] of cases) {
-    const {id, rows} = toolFixture(name, args, result);
+    const {id, rows} = toolFixture(name, args, result, 'completed', 0, name === 'Shell' ? {command: {state: 'exited', exitCode: 0, outputStart: result.length}} :
+      name === 'Read' ? {read: {kind: 'text', offset: 1, lines: 0}} : searchFacts(name === 'Glob' ? 'glob' : 'files_with_matches', 0));
     const all = rows();
     const empty = all.find(row => row.text === expected);
     assert.ok(empty, name + ' shows ' + expected);
@@ -91,7 +92,7 @@ test('empty results render one italic faint line, never nothing, and the header 
 });
 
 test('header anatomy: `▮` status icon, open ends in ▾ with the title in fg, folded shows ▸ only on hover (cells reserved), elapsed time faint and inline elapsed time faint and inline (>=1s; <1s omitted)', () => {
-  const {id, rows} = toolFixture('Glob', {pattern: 'src/*.ts'}, 'src/a.ts\nsrc/b.ts');
+  const {id, rows} = toolFixture('Glob', {pattern: 'src/*.ts'}, 'src/a.ts\nsrc/b.ts', 'completed', 0, searchFacts('glob', 2));
   const open = rows().find(row => row.messageId === id)!;
   assert.match(open.text, /^▮ Glob\(src\/\*\.ts\) · 2 files ▾\s*$/);
   const folded = rows({[id]: false}).find(row => row.messageId === id)!;
@@ -103,7 +104,7 @@ test('header anatomy: `▮` status icon, open ends in ▾ with the title in fg, 
   assert.equal(stringWidth(lit.text), stringWidth(folded.text), 'the mark cells are reserved, nothing moves');
   assert.ok(lit.segments!.every(segment => segment.bg === undefined), 'hover never sets a background');
   assert.equal(open.segments!.find(segment => segment.selectionKey === id + ':title')!.color, palette.fg);
-  const slow = toolFixture('Glob', {pattern: 'src/*.ts'}, 'src/a.ts\nsrc/b.ts', 'completed', 2300);
+  const slow = toolFixture('Glob', {pattern: 'src/*.ts'}, 'src/a.ts\nsrc/b.ts', 'completed', 2300, searchFacts('glob', 2));
   const slowFolded = slow.rows({[slow.id]: false}).find(row => row.messageId === slow.id)!;
   assert.match(slowFolded.text, /^▮ Glob\(src\/\*\.ts\) · 2 files · 2s\s*$/);
   const time = slowFolded.segments!.find(segment => segment.selectionKey === slow.id + ':status')!;
@@ -136,7 +137,7 @@ test('links, URLs and domains are underlined in the link color; the terminal enc
 });
 
 test('shell shows the command, then the output tail with the expander above it; expanding reveals the earlier lines', () => {
-  const {id, rows} = toolFixture('Shell', {command: 'npm test'}, 'Exit code: 1\n' + lines(20).join('\n') + '\nStderr:\nboom', 'failed');
+  const {id, rows} = toolFixture('Shell', {command: 'npm test'}, 'Exit code: 1\n' + lines(20).join('\n') + '\nStderr:\nboom', 'failed', 0, {command: {state: 'exited', exitCode: 1, outputStart: 13}});
   const closed = rows();
   const at = (text: string) => closed.findIndex(row => row.text === text);
   assert.ok(at('$ npm test') > 0);
@@ -164,12 +165,13 @@ test('an expanded tool group lists each member as its own folded row with its su
   store.message('s', 'user', 'user', 'Go.', {activityId: 'main', inputKind: 'human'});
   const steps = new Steps(store, {sessionId: 's', activityId: 'main', ownerId: 'logox'});
   const call = (name: string, args: Record<string, unknown>, result: string) => {
-    const id = steps.tool({id: name + Math.random(), name, arguments: JSON.stringify(args)}); steps.start(id); steps.finish(id, 'completed', name + '\n' + result); return id;
+    const id = steps.tool({id: name + Math.random(), name, arguments: JSON.stringify(args)}); steps.start(id); steps.finish(id, 'completed', name + '\n' + result, undefined, undefined, undefined,
+      name === 'Read' ? {read: {kind: 'text', offset: 1, lines: 2}} : searchFacts('content', 1)); return id;
   };
   const read = call('Read', {file_path: 'src/a.ts'}, '1: x\n2: y');
   call('Grep', {pattern: 'x', output_mode: 'content'}, 'src/a.ts:1: x');
   const snapshot = store.getSnapshot();
-  const group = snapshot.messages.find(message => message.kind === 'tool')!.id + '-group';
+  const group = snapshot.messages.find(message => message.kind === 'tool')!.id + '-run';
   const rows = (folds: Record<string, boolean>) => buildStageRows(snapshot, 's', 'logox', 90, folds, null).map(rowText);
   const folded = rows({[group]: true});
   assert.ok(folded.some(text => /^ {2}▮ Read\(src\/a\.ts\) · 2 lines\s*$/.test(text)));

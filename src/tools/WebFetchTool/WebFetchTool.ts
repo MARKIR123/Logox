@@ -1,3 +1,5 @@
+import {defineTool} from '../metadata.js';
+import {WEB_FETCH_DESCRIPTION} from './prompt.js';
 import {z} from 'zod';
 import type {ToolResult} from '../types.js';
 import {persistToolOutput} from '../../kernel/scratchpad.js';
@@ -59,3 +61,4 @@ export async function executeWebFetch(args: WebFetchArgs, signal?: AbortSignal, 
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'WebFetch', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Fetch a readable page and save its text for follow-up reads'};
+export const tool = defineTool({metadata, schema: webFetchSchema, description: WEB_FETCH_DESCRIPTION});

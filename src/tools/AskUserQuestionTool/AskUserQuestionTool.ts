@@ -1,3 +1,5 @@
+import {defineTool} from '../metadata.js';
+import {ASK_USER_QUESTION_DESCRIPTION} from './prompt.js';
 import {z} from 'zod';
 import type {ActorContext} from '../../actors/ensemble.js';
 import type {ToolResult} from '../types.js';
@@ -74,3 +76,4 @@ export async function executeAskUserQuestion(
 }
 
 export const metadata: import('../metadata.js').ToolMetadataInput = {name: 'AskUserQuestion', category: 'core', roles: 'all', terminalVisibility: 'card', description: 'Present structured clarification questions to user'};
+export const tool = defineTool({metadata, schema: askUserQuestionSchema, description: ASK_USER_QUESTION_DESCRIPTION});

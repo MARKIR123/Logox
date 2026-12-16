@@ -182,13 +182,11 @@ export class ContextManager {
     const key = this.key(identity);
     if (this.statistics.has(key)) return;
     try {
-      const entries = await this.options.journal.load(identity.sessionId, identity.ownerId);
-      if (!entries.length) return;
-      const model = this.options.model(identity);
-      const policy = typeof this.options.policy === 'function' ? this.options.policy(identity) : this.options.policy;
-      const marks = watermarks(model, policy);
-      const input = estimateRequest({system: '', tools: [], messages: normalizeMessages(entries.map(message))});
-      const restored = normalizeMessages(entries.map(message)), categories = allocateContext(input, categoryWeights({system: '', tools: [], messages: restored}));
+      // Project only the saved state. prepare() would run maintenance, and recovery notices would write to history.
+      const view = await this.buildView(identity, {system: '', tools: []}, 'restore');
+      if (!view.entries.length || this.statistics.has(key)) return;
+      const {model, marks} = view, request = view.requestFor(view.state);
+      const input = estimateRequest(request), categories = allocateContext(input, categoryWeights(request));
       const configuredOutput = typeof this.options.maxOutput === 'function' ? this.options.maxOutput(identity) : this.options.maxOutput;
       if (!this.statistics.has(key)) this.statistics.set(key, {input, high: marks.high, low: marks.low, window: model.window, estimated: true, ...(categories ? {categories} : {}),
         output: Math.max(0, Math.floor(Math.min(configuredOutput, model.maxOutput ?? Infinity, model.window - input - marks.safety)))});
@@ -198,7 +196,7 @@ export class ContextManager {
   foldListener?: (identity: Identity, event: FoldEvent, fold: PendingFold) => void;
   /**
    * Is a cliff compaction worth asking for? Only when `cliff_compaction` is on, no peer work is pending, the request that the harvest forks is at least half
-   * way to the high watermark (the bar of the routine fold) and there are closed rounds older than the `keep_recent_rounds` most recent ones that no stopped
+   * way to the high watermark and there are closed rounds older than the `keep_recent_rounds` most recent ones that no stopped
    * round pins. Undefined means no.
    */
   async cliffPlan(identity: Identity, request: ModelRequest): Promise<CliffPlan | undefined> {
@@ -276,9 +274,8 @@ export class ContextManager {
     return base;
   }
   /**
-   * Called when an activity that opens a round (or a Director activity that continues one) starts, before its first model request. It runs
-   * the routine fold of `prepare()`: a companion folds every closed round at the end of the history unless the new task continues the root
-   * task of its latest round; outside a plan Logox considers older rounds on expiry or from half the high watermark.
+   * Called once before the activity's first request. Task and plan boundaries change eligibility, not cache lifetime.
+   * An expired prefix can use saved round summaries; a warm one waits for the normal budget check.
    */
   async roundStart(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, signal: AbortSignal, fold: RoundStartFold, appendOnly = false): Promise<void> {
     await this.prepare(identity, base, signal, false, fold, appendOnly);
@@ -341,7 +338,7 @@ export class ContextManager {
     return pinned;
   }
   /** The request projection of one owner at this moment: its ledger, rounds, saved view and the closures that turn a candidate view into messages. */
-  private async buildView(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>) {
+  private async buildView(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, mode: 'request' | 'restore' = 'request') {
     const model = this.options.model(identity), {journal} = this.options;
     const policy = typeof this.options.policy === 'function' ? this.options.policy(identity) : this.options.policy;
     const marks = watermarks(model, policy);
@@ -351,14 +348,14 @@ export class ContextManager {
     const anchors = await this.options.anchors?.(identity) ?? [];
     let records: RoundRecord[];
     try {records = await journal.rounds(identity.sessionId, identity.ownerId, entries);}
-    catch {records = []; this.options.report?.(identity, '[Context] Invalid round memory; falling back to raw history.');}
+    catch {records = []; if (mode === 'request') this.options.report?.(identity, '[Context] Invalid round memory; falling back to raw history.');}
     const rounds = splitRounds(entries, records), pairs = toolPairs(entries);
     const sourceMessages = entries.map(message);
     const discoveryIds = new Set(retainDiscoveryPairs(sourceMessages, extractDiscoveredToolNames(sourceMessages))
       .flatMap(value => value.role === 'tool' ? [value.callId] : []));
     let state: ContextState | undefined;
     try {state = await journal.loadContext(identity.sessionId, identity.ownerId, entries);}
-    catch {this.options.report?.(identity, '[Context] Invalid saved view; rebuilding from the raw ledger.');}
+    catch {if (mode === 'request') this.options.report?.(identity, '[Context] Invalid saved view; rebuilding from the raw ledger.');}
     const empty: ContextState = {version: 1, sessionId: identity.sessionId, ownerId: identity.ownerId, sourceLength: entries.length, sourceHash: digest(entries), folded: [], archives: []};
     state ??= empty;
     if (rounds.some(round => !round.closed && (state!.folded.includes(round.start) || state!.memo && round.start < state!.memo.end))) state = empty;
@@ -495,8 +492,7 @@ export class ContextManager {
     let pinnedStarts: Set<number> | undefined;
     const pinned = async () => pinnedStarts ??= await this.pinnedStarts(identity, rounds);
     const snapshot = (value: ContextState): ContextState => ({...structuredClone(value), ...contextSnapshot(sourceMessages), sourceLength: entries.length, sourceHash: digest(entries)});
-    // The routine fold is mechanical: it only lists closed rounds as folded and never calls the model. A companion's replacement point is the
-    // end of its history. A warm Director can defer a low-yield batch without marking its rounds as folded.
+    // Summaries are recorded when rounds close. Replacing the history is a separate, batched decision.
     // Share one expiry decision across folding, earlier thinking and superseded reads.
     let expired: boolean | undefined;
     const cacheCold = () => expired ??= this.cacheExpired(identity, entries.findLast(entry => entry.role === 'assistant')?.time);
@@ -545,50 +541,51 @@ export class ContextManager {
         }
       }
     }
-    if (routine && !force && !waitingForExpiry) {
-      // Working in the newest plan: every closed round of an earlier segment folds, every round of this plan's segment stays, whoever the actor is and whatever the cache says.
-      // Anything else (no plan, or this round is outside the newest plan) keeps the cost rule (Logox) and the `keepLast` rule (companions).
-      let segments: PlanSegments | undefined, roots: Map<number, string | undefined> | undefined, inPlan = false;
-      try {
-        segments = await this.options.segments?.(identity);
-        if (segments?.planRoot) {
-          roots = await this.segmentRoots(identity, entries, rounds);
-          const tasks = await journal.activeTasks(identity.sessionId);
-          inPlan = !!identity.activityId && (tasks.find(task => task.activityId === identity.activityId)?.rootActivityId ?? identity.activityId) === segments.planRoot;
-        }
-      } catch {inPlan = false;}
-      let due = !isDirector(identity.ownerId) || inPlan;
-      if (!due) due = cacheCold() || before >= marks.high / 2;
-      const targets = inPlan ? closed.filter(round => roots?.get(round.start) !== segments?.planRoot)
-        : isDirector(identity.ownerId) ? closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds)) : routine.keepLast ? [] : closed;
-      const already = new Set(state.folded), fresh = due ? targets.filter(round => !already.has(round.start)) : [];
-      if (fresh.length) {
-        const held = await pinned();
-        const starts = fresh.filter(round => !held.has(round.start)).map(round => round.start);
-        if (starts.length) {
-          // The fold already changes the request bytes after its first replaced round, so every covered read is tombstoned in the same save.
-          const covered = {...state.superseded, ...unseen(state)};
-          const folded = [...state.folded, ...starts], plans = {...state.plans, ...(segments && roots ? this.planDigests(rounds, roots, folded, starts, state.plans, segments) : {})};
-          const next = snapshot({...state, thinkingCut: entries.length, folded, ...(Object.keys(covered).length ? {superseded: covered} : {}), ...(Object.keys(plans).length ? {plans} : {})});
-          try {
-            // Only an optional Director fold can wait for a larger batch. Compare like with like: 'before' may be
-            // anchored to provider usage, whereas rewriting the prefix loses that anchor. Count restored files too.
-            const protect = isDirector(identity.ownerId) && !inPlan && before < marks.high && !cacheCold();
-            const previous = protect ? estimateRequest(requestFor(state)) : before;
-            const reads = await this.attachFiles(view, next);
+    // Same first pass on expiry and under pressure. No plan lookups or file snapshots on ordinary warm starts.
+    const foldOlder = async (candidate: ContextState) => {
+      let segments: PlanSegments | undefined, roots: Map<number, string | undefined> | undefined;
+      let eligible = closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds));
+      if (!force) {
+        if (routine && !isDirector(identity.ownerId)) eligible = routine.keepLast ? [] : closed;
+        try {
+          segments = await this.options.segments?.(identity);
+          if (segments?.planRoot) {
+            roots = await this.segmentRoots(identity, entries, rounds);
+            const tasks = await journal.activeTasks(identity.sessionId);
+            const inPlan = !!identity.activityId && (tasks.find(task => task.activityId === identity.activityId)?.rootActivityId ?? identity.activityId) === segments.planRoot;
+            if (inPlan) eligible = closed.filter(round => roots?.get(round.start) !== segments?.planRoot);
+          }
+        } catch {return 0;}
+      }
+      const held = await pinned(), done = new Set(candidate.folded);
+      const starts = eligible.filter(round => !held.has(round.start) && !done.has(round.start)).map(round => round.start);
+      candidate.folded.push(...starts);
+      if (segments && roots && starts.length) {
+        const plans = this.planDigests(rounds, roots, candidate.folded, starts, state.plans, segments);
+        if (Object.keys(plans).length) candidate.plans = {...state.plans, ...plans};
+      }
+      return starts.length;
+    };
+    if (routine && !force && !waitingForExpiry && before < marks.high && cacheCold()) {
+      const next = snapshot({...state, thinkingCut: entries.length});
+      const count = await foldOlder(next);
+      if (count) {
+        const covered = {...state.superseded, ...unseen(state)};
+        if (Object.keys(covered).length) next.superseded = covered;
+        try {
+          const reads = await this.attachFiles(view, next);
+          signal.throwIfAborted();
+          const after = estimateRequest(requestFor(next));
+          if (after < marks.high) {
+            await journal.saveContext(next);
             signal.throwIfAborted();
-            const after = estimateRequest(requestFor(next));
-            if (!protect || after <= previous * 0.75) {
-              await journal.saveContext(next);
-              signal.throwIfAborted();
-              state = next; original = next; meter.invalidate();
-              this.options.folded?.(identity);
-              if (reads.length) this.options.restored?.(identity, reads);
-              if (isDirector(identity.ownerId)) this.options.report?.(identity, `[Context] Folded ${starts.length} closed round${starts.length === 1 ? '' : 's'} into index lines (~${previous} to ~${after} tokens).`);
-              before = after;
-            }
-          } catch (error) {signal.throwIfAborted();}
-        }
+            state = next; original = next; meter.invalidate();
+            this.options.folded?.(identity);
+            if (reads.length) this.options.restored?.(identity, reads);
+            if (isDirector(identity.ownerId)) this.options.report?.(identity, `[Context] Folded ${count} closed round${count === 1 ? '' : 's'} into index lines (~${before} to ~${after} tokens).`);
+            before = after;
+          }
+        } catch {signal.throwIfAborted();}
       }
     }
     // A rework or a delivered message can start a turn without closing the round. Keep this turn's tool loop intact.
@@ -646,13 +643,13 @@ export class ContextManager {
           }
         };
         const fold = (list: readonly Round[]) => {for (const round of list) if (!candidate.folded.includes(round.start)) candidate.folded.push(round.start);};
-        const held = await pinned(), foldable = closed.filter(round => !held.has(round.start));
-        await archiveTools(false);
-        // The recent rounds stay unless that is not enough; `/compact` takes the same ladder.
-        fold(closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds)).filter(round => !held.has(round.start)));
+        await foldOlder(candidate);
+        // Existing summaries cost no request. Do not archive working tools if they already leave enough room.
+        if (force || estimateRequest(requestFor(candidate)) > marks.low) await archiveTools(false);
         if (estimateRequest(requestFor(candidate)) > marks.low) {
-          fold(foldable);
-          await archiveTools(true);
+          const held = await pinned();
+          fold(closed.filter(round => !held.has(round.start)));
+          if (estimateRequest(requestFor(candidate)) > marks.low) await archiveTools(true);
         }
         // Last resort before any model call: stopped or failed rounds fold too.
         if (estimateRequest(requestFor(candidate)) >= marks.high) fold(closed);

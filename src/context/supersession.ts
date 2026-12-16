@@ -1,11 +1,6 @@
 import {resolve} from 'node:path';
 import type {ModelMessage, ToolCall} from '../runtime/messages.js';
 import {canonicalToolName} from '../tools/types.js';
-import {READ_UNCHANGED_STUB} from '../prompts/runtime/file-changes.js';
-import {READ_OMITTED} from '../tools/ReadTool/prompt.js';
-
-const READ_DEFAULT_LIMIT = 2000;
-const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i;
 
 /** Path as the Read tool resolves it, compared the way the platform compares file names. */
 export function readPathKey(cwd: string, path: string): string {
@@ -37,17 +32,14 @@ function parseRead(call: ToolCall, result: Extract<ModelMessage, {role: 'tool'}>
   const record = args as Record<string, unknown>, path = record.file_path ?? record.path;
   if (typeof path !== 'string' || !path) return undefined;
   // A stub points at an earlier result that is still in full: it must never replace that result.
-  if (result.text.startsWith(READ_UNCHANGED_STUB)) return undefined;
+  const read = result.read;
+  if (result.readRef || !result.isError && !read) return undefined;
   const offset = record.offset, limit = record.limit;
   if (offset !== undefined && (!Number.isInteger(offset) || (offset as number) < 1)) return undefined;
   if (limit !== undefined && (!Number.isInteger(limit) || (limit as number) < 1)) return undefined;
   const key = readPathKey(cwd, path), selector = JSON.stringify([key, offset ?? null, limit ?? null]);
-  const image = IMAGE_FILE.test(path);
-  const from = image ? 1 : (offset as number | undefined) ?? 1;
-  // A preview with no recorded continuation cannot prove coverage.
-  if (!image && !result.readNextOffset && result.text.startsWith('<persisted-output>')) return undefined;
-  const to = result.readNextOffset ? result.readNextOffset - 1
-    : image || !result.text.includes('\n' + READ_OMITTED) ? Infinity : from + ((limit as number | undefined) ?? READ_DEFAULT_LIMIT) - 1;
+  const from = read?.kind === 'text' ? read.offset : 1;
+  const to = read?.kind === 'text' && read.nextOffset ? read.nextOffset - 1 : Infinity;
   return {callId: call.id, index, key, from, to, failed: result.isError, selector};
 }
 

@@ -23,6 +23,15 @@
 | Teach actors how to extend Logox | `builtin-skills/public/extend-logox.reference.md` | `tests/workspace-guide.test.ts` runs its examples, including a role Skill paired with a project Program. `tests/automa-background-app.test.ts` checks the pinned handoff after edits |
 
 ## 3. Common Changes
+### Extend a workspace before adding a built-in
+Use the worked examples in `builtin-skills/public/extend-logox.reference.md`. `tests/workspace-guide.test.ts` runs them verbatim. Keep project-specific behavior and credentials out of the installed examples.
+
+| Need | Reference | Boundary |
+|---|---|---|
+| Repeat a calculation | `count-source-files` Program under `.logox/programs/` | The Program returns the count and limit flag. The caller checks completeness. Script supplies tools under the caller's permissions. |
+| Teach when to run it | `techne-source-count` Skill under `.logox/skills/techne/` | The Skill owns the trigger, expected evidence and stop rule. Adapt the role filter; call the Program rather than copying its code. |
+| Add a local terminal command | `session-id` plugin in the same guide | Register on activation, use the handler's current session and release resources on disposal. A plugin runs with Node privileges, not as a model tool. |
+
 ### Add a built-in skill
 1. Pick the tier by path: `builtin-skills/<actor>/<name>.md` is a core principle (always listed with its path), `builtin-skills/<actor>/<category>/<name>.md` is a domain SOP (collapsed to its category), `builtin-skills/public/` is visible to every actor. `<actor>` is `logox`, `techne`, `kalon` or `aletheia`.
 2. Write frontmatter with `name` and `description`; optional `actors: [...]` overrides path-based visibility. Follow the 4-section SOP shape in `builtin-skills/public/skill-internalization.md`.

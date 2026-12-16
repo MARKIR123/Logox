@@ -1,34 +1,15 @@
 import type {ToolCall} from '../runtime/messages.js';
 import type {ToolResult} from './types.js';
 import {canonicalToolName} from './types.js';
-import {diagnoseEdit} from './EditTool/diagnostic.js';
-import {diagnoseRead} from './ReadTool/diagnostic.js';
-import {diagnoseWrite} from './WriteTool/diagnostic.js';
-import {diagnoseShell} from './ShellTool/diagnostic.js';
-import {WRITE_EDIT_RUN_RESULT} from './ShellTool/prompt.js';
-import {diagnoseGrep} from './GrepTool/diagnostic.js';
-import {diagnoseGlob} from './GlobTool/diagnostic.js';
+import {commandText} from './facts.js';
+import {builtins} from './catalog.js';
 import {diagnoseMcp} from '../extensions/diagnostic.js';
-import {diagnoseSendMessage} from './coordination/SendMessageTool/diagnostic.js';
-
-export type DiagnosticFn = (args: Record<string, unknown>, rawError: string) => string | undefined;
 
 /** Direct and nested cards, and caught Script failures, use the same classification. */
 export function failureDisposition(result: ToolResult): ToolResult['disposition'] {
   if (!result.isError) return undefined;
-  return result.disposition ?? (/^(?:Command|MCP operation) timed out/i.test(result.text) ? 'timeout' : 'error');
+  return result.disposition ?? (result.facts?.command?.state === 'timeout' || /^MCP operation timed out/i.test(result.text) ? 'timeout' : 'error');
 }
-
-export const diagnosticHandlers: Record<string, DiagnosticFn> = {
-  Edit: diagnoseEdit,
-  Read: diagnoseRead,
-  Write: diagnoseWrite,
-  Shell: diagnoseShell,
-  Grep: diagnoseGrep,
-  Glob: diagnoseGlob,
-  SendMessage: diagnoseSendMessage,
-  mcp: diagnoseMcp,
-};
 
 /** The missing path: a path argument, else the quoted path the OS error names (`open 'x'`, `cannot access 'x'`); undefined when neither is known. */
 export function missingPath(args: Record<string, unknown>, rawError: string): string | undefined {
@@ -56,22 +37,19 @@ export function diagnoseToolError(call: ToolCall, result: ToolResult): ToolResul
   // Direct MCP names (mcp__<server>__<tool>) share the generic `mcp` handler.
   const direct = /^mcp__(.+?)__(.+)$/.exec(call.name);
   if (direct) args = {...args, __server: direct[1], __tool: direct[2]};
-  const canonical = direct ? 'mcp' : canonicalToolName(call.name) ?? call.name;
-  const handler = diagnosticHandlers[canonical];
+  const canonical = canonicalToolName(call.name);
+  const handler = canonical ? builtins[canonical].diagnose : direct || call.name === 'mcp' ? diagnoseMcp : undefined;
 
-  if ((canonical === 'Write' || canonical === 'Edit') && typeof args.run === 'string' && result.text.startsWith('Updated ')) {
-    const marker = result.text.indexOf(WRITE_EDIT_RUN_RESULT);
-    if (marker >= 0) {
-      const offset = marker + WRITE_EDIT_RUN_RESULT.length;
-      const shell = diagnoseToolError({id: call.id, name: 'Shell', arguments: JSON.stringify({command: args.run})}, {...result, text: result.text.slice(offset)});
-      return {...result, text: result.text.slice(0, offset) + shell.text};
-    }
+  if ((canonical === 'Write' || canonical === 'Edit') && result.fileWritten && typeof args.run === 'string') {
+    const output = commandText(result.text, result.facts);
+    const shell = diagnoseToolError({id: call.id, name: 'Shell', arguments: JSON.stringify({command: args.run})}, {...result, text: output});
+    return {...result, text: result.text.slice(0, result.facts?.commandStart ?? 0) + shell.text};
   }
 
   // 1. Tool-specific diagnostic recipe. A Shell result is the command's own output: the hint follows it, and no generic rewrite below
   // ever replaces it (a compiler's "No such file or directory" is evidence, not a missing argument path).
   if (canonical === 'Shell') {
-    const hint = handler?.(args, result.text);
+    const hint = handler?.(args, result.text, result.facts?.command);
     return hint ? {...result, text: result.text.replace(/\s+$/, '') + '\n\n' + hint} : result;
   }
   if (handler) {

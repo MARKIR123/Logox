@@ -1,5 +1,6 @@
 /** Stable keys shared by timeline rows, interactions and layout caches. */
 const MORE = '-more';
+const INTENT = '-intent';
 const FAULT = '-fault';
 const IMAGE = '-image';
 const TURN_HEADER = '-who';
@@ -8,6 +9,7 @@ const COPY = ':copy:';
 const PEER_BODY = '-body';
 const MESSAGE_HEADER = ':header';
 
+export const intentHeadingId = (id: string): string => id + INTENT;
 export const expanderId = (id: string): string => id + MORE;
 /** The fault corner's body expander is expanderId(faultFoldId(id)). */
 export const faultFoldId = (id: string): string => id + FAULT;
@@ -61,12 +63,12 @@ export function turnMessageId(id: string): string {
 export function activityLookupId(id: string): string {
   const job = /-job-\d+(?:-|$)/.exec(id);
   if (job) return id.slice(0, job.index);
-  const suffix = [MORE, IMAGE].find(part => id.endsWith(part));
+  const suffix = [MORE, IMAGE, INTENT].find(part => id.endsWith(part));
   return suffix ? id.slice(0, -suffix.length) : id;
 }
 
 /** Deduplicate the known row variants when counting unseen messages. */
 export function unseenMessageId(id: string): string {
-  const suffix = [TURN_HEADER, PEER_BODY, MORE, MESSAGE_HEADER].find(part => id.endsWith(part));
+  const suffix = [TURN_HEADER, PEER_BODY, MORE, MESSAGE_HEADER, INTENT].find(part => id.endsWith(part));
   return suffix ? id.slice(0, -suffix.length) : id;
 }

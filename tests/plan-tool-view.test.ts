@@ -98,7 +98,8 @@ test('Read: an image row opens a detail with path, format, pixel size and file s
   try {
     const png = Buffer.alloc(64); Buffer.from('89504e470d0a1a0a', 'hex').copy(png); png.writeUInt32BE(13, 8); png.write('IHDR', 12, 'latin1'); png.writeUInt32BE(1280, 16); png.writeUInt32BE(720, 20);
     const file = join(dir, 'p.png'); writeFileSync(file, png);
-    const {id, rows} = toolFixture('Read', {file_path: file}, `[Image file: ${file}, size: 86016 bytes, format: image/png. Visual content presented to model.]`);
+    const {id, rows} = toolFixture('Read', {file_path: file}, 'Image read.', 'completed', 0,
+      {read: {kind: 'image', mimeType: 'image/png', bytes: 86016, width: 1280, height: 720}});
     const open = rows();
     const header = open.find(row => row.messageId === id)!;
     assert.ok(header.action, 'the image row can be toggled');

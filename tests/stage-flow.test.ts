@@ -50,7 +50,8 @@ function fixture() {
   const steps = new Steps(store, {sessionId: 's', activityId: 'a', ownerId: 'techne'}, () => now, () => current);
   const first = steps.thinking(); store.appendMessage(first, '明确SVG场景'); now += 1000; steps.finish(first, 'completed');
   const tool = steps.tool({id: 'write', name: 'write', arguments: '{"file_path":"pelican.html"}'});
-  steps.start(tool); now += 200; steps.finish(tool, 'completed', 'write\n文件已创建');
+  steps.start(tool); now += 200; steps.finish(tool, 'completed', 'write\n文件已创建', undefined, undefined, undefined,
+    {file: {path: 'pelican.html', kind: 'create', stats: {added: 0, removed: 0}}});
   current = riding;
   const second = steps.thinking(); store.appendMessage(second, '核对传动比例');
   return {store, steps, first, second, tool, now: () => now};

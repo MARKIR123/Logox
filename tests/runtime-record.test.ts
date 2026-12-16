@@ -8,12 +8,12 @@ import type {ModelMessage} from '../src/runtime/messages.js';
 
 const cwd = join(tmpdir(), 'proj');
 let n = 0;
-const step = (name: string, args: Record<string, unknown>, result: string, isError = false): ModelMessage[] => {
+const step = (name: string, args: Record<string, unknown>, result: string, isError = false, exitCode?: number): ModelMessage[] => {
   const id = 'c' + n++;
-  return [{role: 'assistant', text: '', toolCalls: [{id, name, arguments: JSON.stringify(args)}]}, {role: 'tool', callId: id, name, text: result, isError}];
+  return [{role: 'assistant', text: '', toolCalls: [{id, name, arguments: JSON.stringify(args)}]}, {role: 'tool', callId: id, name, text: result, isError, exitCode}];
 };
 const edit = (file: string) => step('Edit', {file_path: file}, 'Edited ' + file);
-const shell = (command: string, exit: number) => step('Shell', {command}, `Exit code: ${exit}\noutput`, exit !== 0);
+const shell = (command: string, exit: number) => step('Shell', {command}, `Exit code: ${exit}\noutput`, exit !== 0, exit);
 
 test('the record lists changed files, the last five commands with exit codes and the acceptance as written', () => {
   const messages = [...edit(join(cwd, 'src', 'a.ts')), ...edit('src/b.ts'), ...edit(join(cwd, 'src', 'a.ts')),

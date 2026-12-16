@@ -1,10 +1,8 @@
 /** Opens the model-only note that reports files an actor had seen and someone else changed (`src/tools/file-views.ts:FileViews.collect`). */
 export const FILE_CHANGES_HEADER = 'Files you read in this round changed outside your own tools. Shown hunks count as seen. Read unshown lines before editing them. Line numbers refer to the current file.';
 
-/** Start of the Read result that repeats a read whose identical result is still earlier in the conversation (`src/kernel/read-reuse.ts`). */
-export const READ_UNCHANGED_STUB = 'Unchanged since your last read of this range; the content is earlier in this conversation (tool call ';
-/** The whole stub; `digest` fingerprints the earlier result so a request can tell whether it is still there word for word. */
-export function readUnchangedStub(callId: string, digest: string): string {return READ_UNCHANGED_STUB + callId + ', result ' + digest + ').';}
+/** The reference itself is ledger metadata; the model needs only the result. */
+export const READ_UNCHANGED_STUB = 'Unchanged. See the earlier Read of this range.';
 /** Request-only replacement for a stub whose earlier result is gone and whose file could not be read again. */
 export const READ_STUB_UNAVAILABLE = 'The earlier result of this read is no longer in the conversation; Read the range again.';
 

@@ -8,7 +8,7 @@ import {Journal} from '../src/store/journal.js';
 import {createTestApplication} from './runtime-fixture.js';
 import {ContextManager, type ContextOptions} from '../src/context/manager.js';
 import {formatPlanDigest} from '../src/context/round-memory.js';
-import {estimateText} from '../src/context/budget.js';
+import {estimateRequest, estimateText} from '../src/context/budget.js';
 import {contextPolicySchema, loadConfig, modelSettings} from '../src/config/config.js';
 import {cacheLifetimeMs, LONG_CACHE_MS, SHORT_CACHE_MS} from '../src/providers/cache.js';
 import {builtinActors} from '../src/actors/builtins.js';
@@ -43,7 +43,46 @@ const folds = async (journal: Journal, ownerId: string) =>
 const options = (journal: Journal, extra: Partial<ContextOptions> = {}, policy: object = {}): ContextOptions => ({journal, maxOutput: 256,
   model: () => ({identity: 'test', window: 131072}), summarizer: noModel,
   policy: ({ownerId}) => contextPolicySchema.parse({keep_recent_rounds: ownerId === 'logox' ? 2 : 0, keep_recent_tools: 0, ...policy}), ...extra});
+const coldClock = {now: () => Date.now() + 2 * 3_600_000};
 const texts = (request: ModelRequest) => request.messages.map(message => message.text);
+
+test('resume measures the saved projection without performing maintenance or clipping an invalid view', async t => {
+  const f = await workspace(), identity = {sessionId: SESSION, ownerId: 'techne'};
+  try {
+    await round(f.journal, identity.ownerId, 'past', 'completed', 80_000);
+    await open(f.journal, identity.ownerId, 'next');
+    const active = new ContextManager(options(f.journal, coldClock));
+    const {request} = await active.prepare(identity, {system: '', tools: []}, signal, false, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, identity.ownerId), [0]);
+    const save = t.mock.method(f.journal, 'saveContext'), report = t.mock.fn(), summarizer = t.mock.fn(noModel);
+    const config = options(f.journal, {model: () => ({identity: 'test', window: 16_000}), report, summarizer});
+    const resumed = new ContextManager(config);
+    await resumed.restoreReading(identity);
+    const reading = resumed.status(identity)!;
+    assert.equal(reading.input, estimateRequest(request));
+    assert.equal(reading.estimated, true);
+    assert.deepEqual(reading.categories, active.status(identity)?.categories);
+    t.mock.method(f.journal, 'loadContext', async () => {throw new Error('Invalid saved view');});
+    const fallback = new ContextManager(config);
+    await fallback.restoreReading(identity);
+    assert.ok(fallback.status(identity)!.input > 16_000);
+    for (const fn of [save, report, summarizer]) assert.equal(fn.mock.callCount(), 0);
+  } finally {await f.cleanup();}
+});
+
+test('an in-flight resume never replaces a provider reading', async () => {
+  const f = await workspace(), identity = {sessionId: SESSION, ownerId: 'techne'};
+  try {
+    await open(f.journal, identity.ownerId, 'next');
+    const config = options(f.journal), manager = new ContextManager(config);
+    const restoring = manager.restoreReading(identity);
+    manager.observe(identity, {...base, messages: []}, {message: {role: 'assistant', text: 'ok'}, stop: 'complete',
+      usage: {input: 900, output: 10}}, config.model(identity));
+    await restoring;
+    assert.equal(manager.status(identity)?.input, 910);
+    assert.equal(manager.status(identity)?.estimated, false);
+  } finally {await f.cleanup();}
+});
 
 test('a failed or cancelled companion round stays in full until its Director round is closed, then folds as its runtime line', async () => {
   const f = await workspace();
@@ -56,7 +95,7 @@ test('a failed or cancelled companion round stays in full until its Director rou
       await root(f.journal, owner, 'fine-' + owner, 'other-root');
       await open(f.journal, owner, 'next-' + owner);
       const identity = {sessionId: SESSION, ownerId: owner, activityId: 'next-' + owner};
-      const manager = new ContextManager(options(f.journal));
+      const manager = new ContextManager(options(f.journal, coldClock));
       await manager.roundStart(identity, base, signal, {keepLast: false});
       assert.deepEqual(await folds(f.journal, owner), [2], owner + ': only the ordinary round folds while the Director round is open');
       assert.ok(texts((await manager.prepare(identity, base, signal)).request).some(text => text.startsWith('work ')), 'the stopped round keeps its detail');
@@ -78,7 +117,7 @@ test('the folded callback fires once per saved fold and never when nothing folds
     await round(f.journal, 'techne', 'r1'); await root(f.journal, 'techne', 'r1', 'old-root');
     await open(f.journal, 'techne', 'next');
     const folded: string[] = [];
-    const manager = new ContextManager(options(f.journal, {folded: identity => {folded.push(identity.ownerId);}}));
+    const manager = new ContextManager(options(f.journal, {...coldClock, folded: identity => {folded.push(identity.ownerId);}}));
     const identity = {sessionId: SESSION, ownerId: 'techne', activityId: 'next'};
     await manager.roundStart(identity, base, signal, {keepLast: true});
     assert.deepEqual(folded, [], 'a task that continues the latest root folds nothing');
@@ -98,7 +137,7 @@ test('a stopped round that was resumed to completion is an ordinary round', asyn
     await round(f.journal, 'techne', 'retry'); // `resumeTask` starts a new activity of the same root task
     await root(f.journal, 'techne', 'retry', 'dir', {resumeTaskId: 'stopped'});
     await open(f.journal, 'techne', 'next');
-    await new ContextManager(options(f.journal)).roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'next'}, base, signal, {keepLast: false});
+    await new ContextManager(options(f.journal, coldClock)).roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'next'}, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'techne'), [0, 2], 'the Director round is still open, yet the resumed round no longer holds');
   } finally {await f.cleanup();}
 });
@@ -112,7 +151,7 @@ test('a stopped round whose resumption was not completed stays pinned', async ()
     await round(f.journal, 'techne', 'retry', 'failed');
     await root(f.journal, 'techne', 'retry', 'dir', {resumeTaskId: 'stopped'});
     await open(f.journal, 'techne', 'next');
-    await new ContextManager(options(f.journal)).roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'next'}, base, signal, {keepLast: false});
+    await new ContextManager(options(f.journal, coldClock)).roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'next'}, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'techne'), []);
   } finally {await f.cleanup();}
 });
@@ -338,7 +377,7 @@ test('the application uses the GPT estimate for context expiry and honors longer
   try {
     for (const [settings, minutes] of [[{}, 30], [{cache_retention: 'long'}, 720], [{cache_ttl_seconds: 5400}, 90]] as const) {
       const config = await loadConfig(cwd, {provider: {name: 'test', kind: 'openai_compat', model: 'gpt-5.6',
-        base_url: 'http://127.0.0.1:1/v1', context_window: 131072, ...settings}}, {}, cwd, cwd);
+        base_url: 'https://api.openai.com/v1', context_window: 131072, ...settings}}, {}, cwd, cwd);
       const app = await createTestApplication({cwd, config, provider: {respond: noModel}, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json')});
       try {
         const identity = {sessionId: app.sessionId, ownerId: 'logox', activityId: 'test'};
@@ -350,7 +389,7 @@ test('the application uses the GPT estimate for context expiry and honors longer
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
-test('a small warm fold preserves the request and joins the next worthwhile batch, even across restart', async () => {
+test('a small warm fold preserves the request and joins the next cold batch, even across restart', async () => {
   const f = await workspace();
   try {
     const ownerId = 'logox', identity = {sessionId: SESSION, ownerId, activityId: 'next'};
@@ -371,7 +410,7 @@ test('a small warm fold preserves the request and joins the next worthwhile batc
     assert.deepEqual(await new ContextManager(config).prepare(identity, base, signal), before);
     await f.journal.finishRecord(SESSION, ownerId, 'next', 'completed');
     await open(f.journal, ownerId, 'later');
-    await new ContextManager(config).roundStart({...identity, activityId: 'later'}, base, signal, {keepLast: false});
+    await new ContextManager({...config, ...coldClock}).roundStart({...identity, activityId: 'later'}, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, ownerId), [0, 2]);
     assert.equal(notices[0], 'saved');
     assert.match(notices[1]!, /Folded 2 closed rounds/);
@@ -391,7 +430,7 @@ test('a small fold can still bring a warm request below the high watermark', asy
   } finally {await f.cleanup();}
 });
 
-test('Logox folds a large enough batch at half the high watermark even with an unknown cache lifetime', async () => {
+test('a warm half-full request keeps its prefix until expiry even when a large batch is available', async () => {
   const f = await workspace();
   try {
     for (const id of ['l1', 'l2', 'l3', 'l4']) await round(f.journal, 'logox', id, 'completed', 2400);
@@ -399,6 +438,10 @@ test('Logox folds a large enough batch at half the high watermark even with an u
     const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'l5'}, reports: string[] = [];
     // The high watermark is 4000 tokens; four rounds of about 600 tokens reach half of it (2000).
     await new ContextManager(options(f.journal, {report: (_who, text) => {reports.push(text);}}, {max_budget_tokens: 4000}))
+      .roundStart(identity, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'logox'), []);
+    assert.equal(reports.length, 0);
+    await new ContextManager(options(f.journal, {...coldClock, report: (_who, text) => reports.push(text)}, {max_budget_tokens: 4000}))
       .roundStart(identity, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'logox'), [0, 2]);
     assert.equal(reports.length, 1);
@@ -420,7 +463,7 @@ test('folding at twenty-one or more index lines asks the model for nothing', asy
     for (let n = 1; n <= 25; n++) await round(f.journal, 'techne', 'r' + n, 'completed', 100);
     await open(f.journal, 'techne', 'next');
     const identity = {sessionId: SESSION, ownerId: 'techne', activityId: 'next'};
-    const manager = new ContextManager(options(f.journal));
+    const manager = new ContextManager(options(f.journal, coldClock));
     await manager.roundStart(identity, base, signal, {keepLast: false});
     const forced = await manager.prepare(identity, base, signal, true);
     const lines = texts(forced.request).filter(text => /^T\d+\|/.test(text));
@@ -462,7 +505,7 @@ test('routine fold state survives a restart', async () => {
     await round(f.journal, 'techne', 'old');
     await open(f.journal, 'techne', 'next');
     const identity = {sessionId: SESSION, ownerId: 'techne', activityId: 'next'};
-    await new ContextManager(options(f.journal)).roundStart(identity, base, signal, {keepLast: false});
+    await new ContextManager(options(f.journal, coldClock)).roundStart(identity, base, signal, {keepLast: false});
     const restarted = await new ContextManager(options(new Journal(f.directory))).prepare(identity, base, signal);
     assert.equal(restarted.compacted, false, 'nothing is compacted again');
     assert.ok(texts(restarted.request).some(text => text.startsWith('T1|')));
@@ -548,7 +591,7 @@ test('actor profiles reject unknown context keys', () => {
 // ---------------------------------------------------------------------------------------------------------------------------------- plan segments
 const segmentsOf = (planRoot?: string, openRoot?: string, digests: Record<string, string> = {}) => () => ({planRoot, openRoot, digest: (root: string) => digests[root]});
 
-test('Logox in an open plan keeps every round of the plan across a cold cache and folds an earlier segment at the first round start inside it', async () => {
+test('a new plan waits for expiry before indexing earlier segments, preserving its own rounds', async () => {
   const f = await workspace();
   try {
     const stamp = 5_000_000;
@@ -559,7 +602,7 @@ test('Logox in an open plan keeps every round of the plan across a cold cache an
     // The cache is warm and the request small: the cost rule alone would fold nothing.
     const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P'), cacheLifetime: () => ({ms: 300_000, confidence: 'known'}), now: () => stamp + 1}));
     await manager.roundStart(identity, base, signal, {keepLast: false});
-    assert.deepEqual(await folds(f.journal, 'logox'), [0, 2], 'the earlier segment folds unconditionally; the three plan rounds stay in full (more than keep_recent_rounds)');
+    assert.deepEqual(await folds(f.journal, 'logox'), [], 'changing plan is not a reason to rewrite a warm prefix');
     const cold = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P'), cacheLifetime: () => ({ms: 300_000, confidence: 'known'}), now: () => stamp + 1e9}));
     await cold.roundStart(identity, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'logox'), [0, 2], 'a cold cache does not fold the plan rounds');
@@ -585,12 +628,12 @@ test('loose rounds after a closed plan keep the cost rule: warm and small folds 
   } finally {await f.cleanup();}
 });
 
-test('a companion folds the previous plan at its first task in a new plan and keeps all plan rounds at later tasks', async () => {
+test('a cold companion folds the previous plan at its first task in a new plan and keeps all plan rounds at later tasks', async () => {
   const f = await workspace();
   try {
     await round(f.journal, 'techne', 'a1'); await root(f.journal, 'techne', 'a1', 'old');
     await open(f.journal, 'techne', 'a2'); await root(f.journal, 'techne', 'a2', 'P');
-    const manager = new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P')}));
+    const manager = new ContextManager(options(f.journal, {...coldClock, segments: segmentsOf('P', 'P')}));
     await manager.roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'a2'}, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'techne'), [0], 'the old plan folds');
     await f.journal.finishRecord(SESSION, 'techne', 'a2', 'completed');
@@ -612,7 +655,7 @@ test('inside a plan a stopped round of an earlier segment stays pinned', async (
     await round(f.journal, 'techne', 'stopped', 'failed'); await root(f.journal, 'techne', 'stopped', 'dir-x');
     await round(f.journal, 'techne', 'fine'); await root(f.journal, 'techne', 'fine', 'old');
     await open(f.journal, 'techne', 'next'); await root(f.journal, 'techne', 'next', 'P');
-    await new ContextManager(options(f.journal, {segments: segmentsOf('P', 'P')})).roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'next'}, base, signal, {keepLast: false});
+    await new ContextManager(options(f.journal, {...coldClock, segments: segmentsOf('P', 'P')})).roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'next'}, base, signal, {keepLast: false});
     assert.deepEqual(await folds(f.journal, 'techne'), [2], 'only the ordinary round folds while the Director round of the stopped one is open');
   } finally {await f.cleanup();}
 });

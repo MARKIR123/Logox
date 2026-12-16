@@ -121,7 +121,7 @@ export function heldProgress(snapshot: RuntimeSnapshot, deliveries: readonly Del
 }
 
 /**
- * What still keeps the reports of a root from being delivered: companion activities of that root that are queued, running or waiting for input
+ * What still keeps the reports of a root from waking an idle Director: companion activities of that root that are queued, running or waiting for input
  * (`paused` ones are not open: a pause follows a failure or stop), and pending Logox deliveries of the root that wait for the next human input
  * (the user stopped something and has not spoken yet). Logox's own activities never count, and `exclude` leaves out the activities that are
  * reporting or settling now, so the result does not depend on whether its status is already terminal.
