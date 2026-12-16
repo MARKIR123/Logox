@@ -13,7 +13,7 @@ import {approvalModel, optionIndex} from '../interactions/approval-view.js';
 import {reduceResponse} from '../interactions/response-draft.js';
 import {completionQuery} from '../commands/completion.js';
 import {pastedImageDir} from '../../kernel/scratchpad.js';
-import {osc52Clipboard, pasteClipboard} from '../terminal/clipboard.js';
+import {copyToClipboard, pasteClipboard} from '../terminal/clipboard.js';
 import type {SceneRow} from '../timeline/scene.js';
 import {stageFoldIds, stageFoldOpen} from '../timeline/stage.js';
 import {imagePathAt} from '../timeline/image-thumb.js';
@@ -41,7 +41,7 @@ export function useKeyboard(ctx: ShellContext): void {
       historyFor, inlineRequest, inputColumns, inputLayout, interrupt, loginFolded, loginState, menuHeight, messageRows, moveSuggestion,
       notice, onCancel, pending, plane, questionPanel, request, response, roles, scene, selection, sendSceneInput, sessionId, setAnchor,
       setCardCursor, setCompletion, setDetailOffset, setDraft, setEditingCustom, setExpanded, setFocus, setFocusedStop, setNotice,
-      setScene, setSelectedActivityId, setSelectedRequestId, snapshot, stage, stdout, steerInput, stopActor, store, suggestionIndex,
+      setScene, setSelectedActivityId, setSelectedRequestId, snapshot, stage, steerInput, stopActor, store, suggestionIndex,
       suggestions, surface, switchView, timelineHeight, theater, planSidebar, anchors, composerBlurred, setComposerBlurred, keepTimeline} = ctx;
     plane?.noteInput();
     if (closing || key.eventType === 'release') return;
@@ -84,7 +84,7 @@ export function useKeyboard(ctx: ShellContext): void {
     }
     if (editableComposer && key.ctrl && input === 'x') {
       const text = selectedText(activeDraft);
-      if (text) {stdout?.write(osc52Clipboard(text)); edit(removeDraftSelection);}
+      if (text && copyToClipboard(ctx, text)) edit(removeDraftSelection);
       return;
     }
     if (editableComposer && key.ctrl && ['u', 'k', 'w'].includes(input)) {

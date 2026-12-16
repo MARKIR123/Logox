@@ -43,7 +43,7 @@
 3. If the field is layered text, add it to `mergeActorPromptLayer()`; user, then project, assets append to the shipped base.
 4. `serializeActor()` follows the schema. Surface the field in `management.ts` (the actor detail text) only if users should see it.
 5. If `builtins.ts:role()` should set it, pass it through there too.
-- Example: `activity_verbs` (`definitions.ts:actorDefinitionSchema`) holds Gerund-slash-Past pools per tool-group category; missing categories fall back to `src/tui/timeline/group-row.ts:defaultActivityVerbs`.
+- Example: `activity_verbs` (`definitions.ts:actorDefinitionSchema`) holds Gerund-slash-Past pools per tool-group category; built-ins omit it and missing categories fall back to `src/tui/timeline/group-row.ts:defaultActivityVerbs`.
 - Example: `automa` (`src/tools/orchestration/AutomaTool/preset.ts:automaProfileSchema`) holds the swarm name, presets and worker model; when it is missing the actor gets `src/tools/orchestration/AutomaTool/preset.ts:DEFAULT_AUTOMA_PROFILE`, which is read-only. Installed copies in `~/.logox/actors` gain it only after `npm run sync:profiles`.
 - Tests: `tests/actor-definitions.test.ts`, `tests/prompt-composition.test.ts`.
 

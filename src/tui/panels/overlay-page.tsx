@@ -5,7 +5,7 @@ import type {ReactElement} from 'react';
 import {FullscreenEditor} from '../input/fullscreen-editor.js';
 import type {ShellContext} from '../input/shell-context.js';
 import {MouseHost} from '../terminal/mouse.js';
-import {osc52Clipboard} from '../terminal/clipboard.js';
+import {copyToClipboard} from '../terminal/clipboard.js';
 import {CommandResultPanel} from './command-result.js';
 import {AnamnesisPage} from './anamnesis-page.js';
 import {EnsemblePage} from './ensemble-page.js';
@@ -20,21 +20,21 @@ import {ThemePage} from './theme-page.js';
 
 export function overlayPage(ctx: ShellContext): ReactElement | null {
   const {close, closing, composerExpanded, composerMode, currentView, draft, exitDeadline, flash, interrupt, notice, onDraft, roles, screenRows,
-      sendSceneInput, setComposerMode, setCursorPosition, setDraft, setNotice, stdout, steerInput, subscribeMouse, surface, surfaces,
+      sendSceneInput, setComposerMode, setCursorPosition, setDraft, setNotice, steerInput, subscribeMouse, surface, surfaces,
       width, windowColor, planSidebar, notices, noticeBoard} = ctx;
   if (composerExpanded) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
     <FullscreenEditor draft={draft} width={width} height={screenRows} disabled={closing} title={'Compose · ' + (roles[currentView]?.name ?? currentView)} notice={notice}
       onEdit={update => {setDraft(update); onDraft?.(); exitDeadline.current = 0; if (notice) setNotice('');}}
       onCollapse={() => {setComposerMode(null); exitDeadline.current = 0;}}
       onSubmit={() => sendSceneInput()} onSteer={steerInput}
-      onCopy={text => {stdout?.write(osc52Clipboard(text)); exitDeadline.current = 0;}}
+      onCopy={text => {exitDeadline.current = 0; return copyToClipboard(ctx, text);}}
       onInterrupt={interrupt} onClose={close} onCursor={setCursorPosition}
       scrollOffset={composerMode?.scrollOffset ?? null}
       onScroll={scrollOffset => setComposerMode(previous => previous && previous.scrollOffset !== scrollOffset ? {...previous, scrollOffset} : previous)}/>
   </MouseHost>;
   if (surface?.kind === 'result' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
     <CommandResultPanel key={surface.id} title={surface.title} text={surface.text} styled={surface.lines} markdown={surface.markdown === true} width={width} height={screenRows}
-      onClose={() => surfaces.cancel()} onCopy={text => {stdout?.write(osc52Clipboard(text)); exitDeadline.current = 0;}}/>
+      onClose={() => surfaces.cancel()} onCopy={text => {exitDeadline.current = 0; return copyToClipboard(ctx, text);}}/>
   </MouseHost>;
   if (surface?.kind === 'image' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
     <ImageLightbox key={surface.id} path={surface.path} width={width} height={screenRows} onClose={() => surfaces.cancel()}/>

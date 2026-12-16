@@ -44,7 +44,7 @@ import type {SceneRow, SceneSegment} from './timeline/scene.js';
 import {activityLookupId, demoActorFoldId} from './timeline/fold-id.js';
 import {timelineRows, viewport, type Anchor, type Row} from './timeline/viewport.js';
 import {timelineView} from './timeline/timeline-overlay.js';
-import {osc52Clipboard, pasteClipboard, pastedImagePath, stagePastedImage} from './terminal/clipboard.js';
+import {copyToClipboard, pasteClipboard, pastedImagePath, stagePastedImage} from './terminal/clipboard.js';
 import {pastedImageDir} from '../kernel/scratchpad.js';
 import {selectionRange, selectionInViewport, type ContentSelection} from './timeline/selection.js';
 import {getInteractionUI} from '../tools/ui-registry.js';
@@ -66,7 +66,9 @@ import {useReading} from './timeline/use-reading.js';
 import {overlayPage} from './panels/overlay-page.js';
 import {footerKeyLabel, footerNoteSegments, statusLeftText} from './status/footer-model.js';
 import {screenHeights} from './input/screen-heights.js';
-import {useTerminalInput, type TerminalPointerCapture} from './terminal/terminal-input.js';
+import {onShellProcessExit} from '../tools/process.js';
+import {subscribeTerminalFocus, terminalFocus} from './terminal/focus.js';
+import {reassertInput, useTerminalInput, type TerminalPointerCapture} from './terminal/terminal-input.js';
 import {useNotices} from './status/use-notices.js';
 import {useActivePills, useShellJobs, type ShellJobsSource} from './status/use-active-pills.js';
 import {usePersistentNotices} from './status/use-persistent-notices.js';
@@ -745,7 +747,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     if (closing || surface?.kind === 'result') return;
     const copied = !composerExpanded && !surface && (!loginState || loginFolded)
       ? (editableComposer ? selectedText(activeDraft) : '') || copySelection() : '';
-    if (copied) {stdout?.write(osc52Clipboard(copied)); exitDeadline.current = 0; flash('Copied selection to clipboard', 3500, 'success'); return;}
+    if (copied) {exitDeadline.current = 0; if (copyToClipboard({plane, stdout, flash}, copied)) flash('Copied selection to clipboard', 3500, 'success'); return;}
     const now = Date.now();
     if (exitDeadline.current > now) {close(); return;}
     if (backgroundBusy?.()) {
@@ -813,6 +815,17 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   }};
   const mouseListeners = useRef(new Set<(event: SgrMouseEvent) => void>());
   const subscribeMouse = useMemo<MouseSubscriber>(() => handler => {mouseListeners.current.add(handler); return () => {mouseListeners.current.delete(handler);};}, []);
+  useEffect(() => {
+    if (process.platform !== 'win32' || stdin !== process.stdin || !process.stdin.isTTY) return;
+    let pending: NodeJS.Immediate | undefined;
+    const reclaim = () => {
+      if (pending) clearImmediate(pending);
+      pending = reassertInput();
+    };
+    const offExit = onShellProcessExit(reclaim);
+    const offFocus = subscribeTerminalFocus(() => {if (terminalFocus()) reclaim();});
+    return () => {offExit(); offFocus(); if (pending) clearImmediate(pending);};
+  }, [stdin]);
   useTerminalInput(stdin, stdout, mouseHandlerRef, foldTimerRef, pointerCapture);
 
   // A paste that is exactly one local image file (a file dropped on the terminal) becomes an `[Image #N]` tag that sends the image along; an empty

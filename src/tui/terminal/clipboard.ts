@@ -22,6 +22,24 @@ export async function readQuestionClipboard(): Promise<string | null> {
   }
   return null;
 }
+export const COPY_TOO_LARGE = 'Selection too large to copy';
+
+/** OSC 52 is terminal control traffic. Keep it out of Ink's frame transactions and shadow. */
+export function copyToClipboard(ctx: {
+  plane: {writeRaw(text: string): void} | null;
+  stdout: NodeJS.WritableStream;
+  flash(text: string, duration: number, tone: 'warning'): void;
+}, text: string): boolean {
+  if (Buffer.byteLength(text) > 100 * 1024) {
+    ctx.flash(COPY_TOO_LARGE, 3500, 'warning');
+    return false;
+  }
+  const payload = osc52Clipboard(text);
+  if (ctx.plane) ctx.plane.writeRaw(payload);
+  else ctx.stdout.write(payload);
+  return true;
+}
+
 export function osc52Clipboard(text: string): string {
   return `\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`;
 }

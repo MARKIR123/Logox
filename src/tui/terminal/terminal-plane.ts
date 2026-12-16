@@ -319,7 +319,8 @@ export class TerminalPlane {
   private thumbSettleAt = 0;
   private thumbTimer: ReturnType<typeof setTimeout> | undefined;
   private lastBg: string | undefined = undefined;
-  constructor(private readonly write: (text: string) => void, private readonly onFrame?: (metrics: PlaneMetrics) => void) {
+  constructor(private readonly write: (text: string) => void, private readonly onFrame?: (metrics: PlaneMetrics) => void,
+    readonly writeRaw: (text: string) => void = write) {
     this.stopFocus = subscribeTerminalFocus(() => {if (!this.closed && this.frame?.focus) this.flush();});
     this.stopImages = imageGraphics.subscribe(() => {if (this.closed) return; this.drawOverlay(); if (this.frame) this.flush();});
   }

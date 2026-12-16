@@ -6,6 +6,14 @@ import {chunkDecoder} from './stream-decoding.js';
 import {FileProcessOutput} from './process-output.js';
 import {WakeWatch} from './ShellTool/wake.js';
 
+// Console modes are shared across all sessions, even for a stopped or promoted child.
+const exitListeners = new Set<() => void>();
+export function onShellProcessExit(listener: () => void): () => void {
+  exitListeners.add(listener);
+  return () => {exitListeners.delete(listener);};
+}
+function notifyExit(): void {for (const listener of exitListeners) listener();}
+
 export interface ProcessResult {code: number; stdout: string; stderr: string; /** Set when the command ran past `autoBackground.afterMs` and was moved to the background: the process is still running as this job. */ background?: BackgroundJob}
 
 /** Moves a foreground command that is still running after `afterMs` to the background in place (`runProcess()` resolves with `background` set). */
@@ -108,6 +116,7 @@ export function runProcess(
       stdio,
     });
     const child = files ? files.spawn(start) : start(['ignore', 'pipe', 'pipe']);
+    child.once('exit', notifyExit);
 
     let stdout = '', stderr = '', lineBuffer = '', stopped: Error | undefined, limited = false;
     let settled = false;
@@ -514,6 +523,7 @@ export function startBackgroundProcess(
     const start = (stdio: SpawnOptions['stdio']) =>
       spawn(command, [...args], {cwd, env: projectEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio});
     const child = files ? files.spawn(start) : start(['ignore', 'pipe', 'pipe']);
+    child.once('exit', notifyExit);
     let started = false;
     child.once('error', error => {if (!started) reject(error);});
     if (!child.pid) return;

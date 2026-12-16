@@ -16,7 +16,7 @@ import {widgetCommand} from '../status/notification-line.js';
 import {regionAt} from '../status/notice-line.js';
 import {JOBS_PILL_ID} from '../status/actor-pills.js';
 import {clickNoticeRegion, runNoticeAction} from './notice-actions.js';
-import {osc52Clipboard} from '../terminal/clipboard.js';
+import {copyToClipboard} from '../terminal/clipboard.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import {cursorAt, imageTagAt} from './editor.js';
 import {pastedImageFile} from '../../context/images.js';
@@ -53,7 +53,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       inputDrag, inputHeight, inputKey, inputLayout, inputView, inputY, lastClickRef, lastHoverRef, loginFolded, loginState, menuHeight,
       messageRows, mouseListeners, noticeInline, onSubmit, pendingAt, presentReading, promptWidth, questionHeight, readingRows, roles,
       screenRows, sendPending, setAnchor, setComposerMode, setEditingCustom, setExpandHovered, setExpanded, setFocus, setHoveredFoldId,
-      setHoveredPill, setHoveredStop, setHoveredWidget, setHoveredNotice, hoveredNoticeRef, noticeRow, setNotice, setPendingHover, stage, statusSelectionRef, stdout, stopEdgeScroll,
+      setHoveredPill, setHoveredStop, setHoveredWidget, setHoveredNotice, hoveredNoticeRef, noticeRow, setNotice, setPendingHover, stage, statusSelectionRef, stopEdgeScroll,
       surface, switchView, takePendingBack, timelineHeight, theater, setHoveredStageActor, width, planSidebar, setComposerBlurred,
       scrollerReserve, scrollerX, scrollerHeight: fallbackScrollerHeight, scrollerHoverRef, scrollerDragRef, scrollerIndex} = ctx;
     // Use the real scroller height computed by TerminalPlane directly above active perch sprites (no fixed offset).
@@ -478,9 +478,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
           const rawText = text;
           const copied = extractStatusBarSlice(rawText, startX, currentX);
           if (copied) {
-            stdout?.write(osc52Clipboard(copied));
             exitDeadline.current = 0;
-            flash('Copied statusbar content', 3500, 'success');
+            if (copyToClipboard(ctx, copied)) flash('Copied statusbar content', 3500, 'success');
           }
         }
         return;
@@ -495,7 +494,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         return;
       }
       const copied = copySelection();
-      if (copied) {stdout?.write(osc52Clipboard(copied)); exitDeadline.current = 0; flash('Copied selection (excluding rail)', 3500, 'success');}
+      if (copied) {exitDeadline.current = 0; if (copyToClipboard(ctx, copied)) flash('Copied selection (excluding rail)', 3500, 'success');}
     }
   };
 }

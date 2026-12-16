@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Box, Text, useInput} from 'ink';
 import {PanelFrame, footerParts, hitFooter, panePadding} from '../components/panel-frame.js';
+import {COPY_TOO_LARGE} from '../terminal/clipboard.js';
 import {palette} from '../appearance/theme.js';
 import {layoutInput} from '../input/editor.js';
 import {clipLine, safeText} from '../terminal/text.js';
@@ -17,7 +18,7 @@ const toneColor = (tone: ResultTone | undefined, accent: string): string => tone
 /** Read-only command output. Copy retains the original text, not its display wraps. */
 export function CommandResultPanel({title, text, styled, markdown = false, width, height, onClose, onCopy}: {
   title: string; text: string; styled?: readonly ResultLine[] | undefined; markdown?: boolean; width: number; height: number;
-  onClose(): void; onCopy(text: string): void;
+  onClose(): void; onCopy(text: string): void | boolean;
 }) {
   const columns = Math.max(1, width - 2 * panePadding(width));
   const contentHeight = Math.max(0, height - (height >= 4 ? 4 : 3));
@@ -35,14 +36,13 @@ export function CommandResultPanel({title, text, styled, markdown = false, width
   const [position, setPosition] = useState(0);
   const textColumns = columns - (bar ? SCROLL_BAR_COLS : 0);
   const max = Math.max(0, lines.length - contentHeight), offset = Math.min(max, position);
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => {if (copyTimer.current) clearTimeout(copyTimer.current);}, []);
   const copy = () => {
-    onCopy(text);
-    setCopied(true);
+    setCopyStatus(onCopy(text) === false ? COPY_TOO_LARGE : 'Copied result');
     if (copyTimer.current) clearTimeout(copyTimer.current);
-    copyTimer.current = setTimeout(() => setCopied(false), 1800);
+    copyTimer.current = setTimeout(() => setCopyStatus(''), 1800);
   };
   const pointer = usePointer(), hoverColor = useAccent();
   const thumb = bar ? scrollThumb({rows: contentHeight, offset, total: lines.length}) : [];
@@ -57,7 +57,7 @@ export function CommandResultPanel({title, text, styled, markdown = false, width
     if (key.home || key.end) setPosition(key.home ? 0 : max);
   });
   const help = width < 55 ? 'Ctrl+C Copy all · Esc Back' : '↑↓ / PgUp PgDn / Home End Scroll · Ctrl+C Copy all · Esc Back';
-  const footer = copied ? 'Copied result · Ctrl+C Copy all · Esc Back' : help;
+  const footer = copyStatus ? copyStatus + ' · Ctrl+C Copy all · Esc Back' : help;
   const footerView = footerParts(footer, [{label: 'Ctrl+C Copy all', run: copy}, {label: 'Esc Back', run: onClose}], width, 0, height);
   useMouse(event => {
     if (event.action === 'wheel_up') scroll(-3);

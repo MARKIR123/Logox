@@ -17,6 +17,14 @@ async function fixture() {
   const put = async (path: string, text: string) => {await mkdir(dirname(path), {recursive: true}); await writeFile(path, text);};
   return {root, home, cwd, catalog, put, close: () => rm(root, {recursive: true, force: true})};
 }
+test('Built-in actors share the fixed activity verbs', async () => {
+  const {groupVerb} = await import('../src/tui/timeline/group-row.js');
+  for (const actor of builtinActors) assert.equal(actor.activityVerbs, undefined, actor.id);
+  assert.deepEqual((['search', 'read', 'list', 'browse', 'run'] as const).map(category =>
+    [true, false].map(running => groupVerb('group', category, running)).join('/')),
+    ['Searching/Searched', 'Reading/Read', 'Listing/Listed', 'Browsing/Browsed', 'Running/Ran']);
+});
+
 const draft = () => ({...builtinActors[1]!, id: 'scout', name: '新侦察者'});
 test('内置身份、颜色、参数和嵌套快照不可变', () => {
   const catalog = new ActorCatalog('.');

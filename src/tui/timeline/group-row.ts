@@ -15,11 +15,11 @@ export type VerbCategory = 'search' | 'read' | 'list' | 'browse' | 'run';
 
 /** Generic pool for crafted actors and installed profiles that predate `activity_verbs`. */
 export const defaultActivityVerbs: Readonly<Record<VerbCategory, readonly string[]>> = {
-  search: ['Searching/Searched', 'Scanning/Scanned', 'Looking up/Looked up'],
-  read: ['Reading/Read', 'Reviewing/Reviewed', 'Opening/Opened'],
-  list: ['Listing/Listed', 'Mapping/Mapped'],
-  browse: ['Browsing/Browsed', 'Viewing/Viewed'],
-  run: ['Running/Ran', 'Executing/Executed'],
+  search: ['Searching/Searched'],
+  read: ['Reading/Read'],
+  list: ['Listing/Listed'],
+  browse: ['Browsing/Browsed'],
+  run: ['Running/Ran'],
 };
 const nouns: Readonly<Record<VerbCategory, readonly [string, string]>> = {
   search: ['pattern', 'patterns'], read: ['file', 'files'], list: ['directory', 'directories'],
