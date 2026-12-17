@@ -5,7 +5,7 @@ import {existsSync, readdirSync, readFileSync} from 'node:fs';
 const source = new URL('../../src/tui/', import.meta.url);
 const output = new URL('../src/tui/', import.meta.url);
 const layout: Record<string, string[]> = {
-  appearance: ['accent.ts', 'actor-style.ts', 'animation.ts', 'colors.ts', 'emblem.ts', 'hover.ts', 'plan-status.ts', 'selection.ts', 'theme.ts'],
+  appearance: ['accent.ts', 'actor-style.ts', 'animation.ts', 'colors.ts', 'emblem.ts', 'hover.ts', 'lighting.ts', 'plan-status.ts', 'selection.ts', 'theme.ts'],
   commands: ['command-menu.tsx', 'command-suggestions.tsx', 'completion.ts', 'query-match.ts'],
   components: ['activity-heatmap.ts', 'card.tsx', 'group-header.ts', 'hover-tooltip.ts', 'kpi-grid.ts', 'list-frame.tsx', 'meter-bar.ts', 'option-row.ts', 'panel-frame.tsx', 'rule-row.ts', 'scroll-thumb.ts', 'split-pane.ts', 'tab-row.ts', 'toggle-marker.ts'],
   input: ['composer-actions.ts', 'composer-fade.tsx', 'composer-lines.tsx', 'draft-line.tsx', 'editor.ts', 'focus-regions.ts', 'fullscreen-editor.tsx', 'input-delivery.ts', 'keyboard.ts', 'mouse-router.ts', 'notice-actions.ts', 'pending-list.ts', 'pending-rows.tsx', 'screen-heights.ts', 'shell-context.ts', 'title-editor.ts', 'use-input-history.ts'],
@@ -59,7 +59,7 @@ test('primitive controls have no business imports and production never imports p
         const local = dependency.pathname.startsWith(source.pathname) ? dependency.pathname.slice(source.pathname.length) : '../outside-tui';
         if (directory !== 'previews') assert.ok(!local.startsWith('previews/'), directory + '/' + name + ' imports an acceptance preview');
         if (directory === 'components') assert.match(local,
-          /^(?:components\/|appearance\/(?:theme|accent|hover|selection)\.js$|terminal\/(?:text|mouse)\.js$|input\/editor\.js$)/,
+          /^(?:components\/|appearance\/(?:theme|accent|hover|lighting|selection)\.js$|terminal\/(?:text|mouse)\.js$|input\/editor\.js$)/,
           name + ' must depend only on neutral UI foundations: ' + specifier);
       }
     }

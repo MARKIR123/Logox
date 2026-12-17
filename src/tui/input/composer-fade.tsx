@@ -4,9 +4,10 @@
 import {useEffect, useInsertionEffect, useRef, useState, useSyncExternalStore, type RefObject} from 'react';
 import {Box, Text} from 'ink';
 import {mixHex} from '../appearance/colors.js';
+import {HALO_WEIGHTS, haloColor} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
 import {subscribeTerminalFocus, terminalFocus} from '../terminal/focus.js';
-import {glowStep, HALO_WEIGHTS, haloColor, NAV_FADE_MS, type GlowState, type OverlayInfo, type RulePill} from '../timeline/timeline-overlay.js';
+import {glowStep, NAV_FADE_MS, type GlowState, type OverlayInfo, type RulePill} from '../timeline/timeline-overlay.js';
 
 /** Fade length: a little slower than a hover so it reads as waking up. */
 export const COMPOSER_FADE_MS = 220;

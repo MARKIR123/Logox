@@ -1,6 +1,11 @@
 import stringWidth from 'string-width';
 import {clipLine} from '../terminal/text.js';
 import {mixHex} from './colors.js';
+import {
+  bevelLightColor, litRuleSegments, pointLightPixelColor, pointLightRuleLights,
+  pointLightTextSegments, type SplashLight,
+} from './lighting.js';
+import {palette} from './theme.js';
 
 /**
  * The LOGOX flower at 26x26, identical to `assets/brand/draft-26.json` (checked by `tests/tui-splash.test.ts`): '.' empty, 'b' Director blue, 'w' bone.
@@ -28,23 +33,21 @@ export type EmblemSize = 'auto' | 'small' | 'large';
 
 export interface SplashSegment {readonly text: string; readonly color?: string; readonly bg?: string; readonly bold?: boolean; readonly italic?: boolean}
 export type SplashLine = readonly SplashSegment[];
-export interface SplashColors {readonly blue: string; readonly bone: string; readonly title: string; readonly muted: string}
+export interface SplashColors {readonly blue: string; readonly bone: string; readonly title: string; readonly muted: string; readonly line?: string | undefined}
 
 const EMBLEM_WIDTH = 26, EMBLEM_ROWS = 13, GAP = 4;
 const MASTER_WIDTH = 52, MASTER_ROWS = 26, WORD_WIDTH = 72, BIG_GAP = 6, MARGIN = 2;
 
 const isHex = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
-// Pure white and black are built rather than written so UI source holds no colour literals.
-const WHITE = '#' + 'f'.repeat(6), BLACK = '#' + '0'.repeat(6);
 
 /** Half-block cells from a pixel grid: foreground is the top pixel and background the bottom one where both are drawn. */
-function pixelLines(grid: readonly string[], colorAt: (pixel: string, row: number) => string | undefined): SplashLine[] {
+function pixelLines(grid: readonly string[], colorAt: (pixel: string, row: number, col: number) => string | undefined): SplashLine[] {
   const lines: SplashLine[] = [];
   for (let row = 0; row < grid.length; row += 2) {
     const top = grid[row]!, bottom = grid[row + 1] ?? '.'.repeat(top.length);
     const segments: SplashSegment[] = [];
     for (let column = 0; column < top.length; column++) {
-      const upper = colorAt(top[column]!, row), lower = colorAt(bottom[column]!, row + 1);
+      const upper = colorAt(top[column]!, row, column), lower = colorAt(bottom[column]!, row + 1, column);
       const cell: SplashSegment = !upper && !lower ? {text: ' '}
         : upper === lower ? {text: '█', color: upper!}
         : !lower ? {text: '▀', color: upper!}
@@ -60,9 +63,34 @@ function pixelLines(grid: readonly string[], colorAt: (pixel: string, row: numbe
   return lines;
 }
 
-/** One line per cell row of the flat 26-pixel draft. */
-export function emblemLines(colors: Pick<SplashColors, 'blue' | 'bone'>): SplashLine[] {
-  return pixelLines(EMBLEM_PIXELS, pixel => pixel === 'b' ? colors.blue : pixel === 'w' ? colors.bone : undefined);
+/** Outward surface normal + edge strength of pixel `(row, col)` relative to differently-coloured / empty neighbours. */
+function pixelNormal(grid: readonly string[], row: number, col: number, ch: string): {nx: number; ny: number; edge: number} {
+  const open = (r: number, c: number) => (grid[r]?.[c] ?? '.') !== ch;
+  const rawNx = (open(row, col + 1) ? 1 : 0) + (open(row - 1, col + 1) ? 0.35 : 0) + (open(row + 1, col + 1) ? 0.35 : 0)
+    - ((open(row, col - 1) ? 1 : 0) + (open(row - 1, col - 1) ? 0.35 : 0) + (open(row + 1, col - 1) ? 0.35 : 0));
+  const rawNy = (open(row + 1, col) ? 1 : 0) + (open(row + 1, col - 1) ? 0.35 : 0) + (open(row + 1, col + 1) ? 0.35 : 0)
+    - ((open(row - 1, col) ? 1 : 0) + (open(row - 1, col - 1) ? 0.35 : 0) + (open(row - 1, col + 1) ? 0.35 : 0));
+  const len = Math.hypot(rawNx, rawNy);
+  if (len <= 0.05) return {nx: 0, ny: 0, edge: 0};
+  return {nx: rawNx / len, ny: rawNy / len, edge: Math.min(1, len)};
+}
+
+/** One line per cell row of the 26-pixel emblem: calm at rest, and 3D point-lit with dynamic bevels & cast shadows under `light`. */
+export function emblemLines(
+  colors: Pick<SplashColors, 'blue' | 'bone'>,
+  light?: SplashLight | undefined,
+  origin: {readonly col: number; readonly row: number} = {col: 0, row: 0},
+): SplashLine[] {
+  const active = Boolean(light && light.intensity > 0.005 && isHex(colors.blue) && isHex(colors.bone));
+  const lightPx = light ? light.x - origin.col : 0;
+  const lightPy = light ? (light.y - origin.row) * 2 + 0.5 : 0;
+  return pixelLines(EMBLEM_PIXELS, (pixel, row, col) => {
+    const base = pixel === 'b' ? colors.blue : pixel === 'w' ? colors.bone : undefined;
+    if (!base) return undefined;
+    if (!active || !light) return base;
+    const {nx, ny, edge} = pixelNormal(EMBLEM_PIXELS, row, col, pixel);
+    return pointLightPixelColor(base, nx, ny, edge, lightPx - col, lightPy - row, 14, light.intensity);
+  });
 }
 
 /**
@@ -88,19 +116,48 @@ export function shadeEmblem(grid: readonly string[]): string[] {
   }).join(''));
 }
 
-/** The shaded 52-pixel master as 26 cell rows; tones are derived from the theme blue and bone (flat when they are not hex colours). */
-export function masterLines(colors: Pick<SplashColors, 'blue' | 'bone'>): SplashLine[] {
-  const derive = (color: string) => isHex(color) ? {lit: mixHex(WHITE, color, 0.25), dim: mixHex(BLACK, color, 0.15)} : {lit: color, dim: color};
+/** The shaded 52-pixel master as 26 cell rows; subtle 6-tone edge relief at rest, dynamic cursor point-light bevels & shadows under `light`. */
+export function masterLines(
+  colors: Pick<SplashColors, 'blue' | 'bone'>,
+  light?: SplashLight | undefined,
+  origin: {readonly col: number; readonly row: number} = {col: 0, row: 0},
+): SplashLine[] {
+  if (light && light.intensity > 0.005 && isHex(colors.blue) && isHex(colors.bone)) {
+    const lightPx = light.x - origin.col, lightPy = (light.y - origin.row) * 2 + 0.5;
+    return pixelLines(EMBLEM_MASTER, (pixel, row, col) => {
+      const base = pixel === 'b' ? colors.blue : pixel === 'w' ? colors.bone : undefined;
+      if (!base) return undefined;
+      const {nx, ny, edge} = pixelNormal(EMBLEM_MASTER, row, col, pixel);
+      return pointLightPixelColor(base, nx, ny, edge, lightPx - col, lightPy - row, 26, light.intensity);
+    });
+  }
+  const derive = (color: string) => ({lit: bevelLightColor(color, 1, 0.35), dim: bevelLightColor(color, -1, -0.35)});
   const blue = derive(colors.blue), bone = derive(colors.bone);
   const tones: Record<string, string> = {b: colors.blue, B: blue.lit, d: blue.dim, w: colors.bone, W: bone.lit, e: bone.dim};
   return pixelLines(shadeEmblem(EMBLEM_MASTER), pixel => tones[pixel]);
 }
 
-/** The big wordmark as 8 cell rows: letters fade from blue at the top pixel row to bone at the bottom, the ring is blue and the core bone. */
-export function wordmarkLines(colors: Pick<SplashColors, 'blue' | 'bone'>): SplashLine[] {
-  const last = EMBLEM_WORDMARK_PIXELS.length - 1, gradient = isHex(colors.blue) && isHex(colors.bone);
-  return pixelLines(EMBLEM_WORDMARK_PIXELS, (pixel, row) => pixel === 'b' ? colors.blue : pixel === 'w' ? colors.bone
-    : pixel === 't' ? (gradient ? mixHex(colors.bone, colors.blue, row / last) : colors.blue) : undefined);
+/** The big wordmark as 8 cell rows: vertical blue-to-bone gradient at rest, dynamic cursor point-light bevel relief under `light`. */
+export function wordmarkLines(
+  colors: Pick<SplashColors, 'blue' | 'bone'>,
+  light?: SplashLight | undefined,
+  origin: {readonly col: number; readonly row: number} = {col: 0, row: 0},
+): SplashLine[] {
+  const lastRow = EMBLEM_WORDMARK_PIXELS.length - 1;
+  const gradient = isHex(colors.blue) && isHex(colors.bone);
+  const active = Boolean(light && light.intensity > 0.005 && gradient);
+  const lightPx = light ? light.x - origin.col : 0;
+  const lightPy = light ? (light.y - origin.row) * 2 + 0.5 : 0;
+  return pixelLines(EMBLEM_WORDMARK_PIXELS, (pixel, row, col) => {
+    const base = pixel === 'b' ? colors.blue
+      : pixel === 'w' ? colors.bone
+      : pixel === 't' ? (gradient ? mixHex(colors.bone, colors.blue, row / lastRow) : colors.blue)
+      : undefined;
+    if (!base) return undefined;
+    if (!active || !light) return base;
+    const {nx, ny, edge} = pixelNormal(EMBLEM_WORDMARK_PIXELS, row, col, pixel);
+    return pointLightPixelColor(base, nx, ny, edge, lightPx - col, lightPy - row, 18, light.intensity);
+  });
 }
 
 const lineText = (line: SplashLine) => line.map(segment => segment.text).join('');
@@ -122,13 +179,14 @@ const clip = (line: SplashLine, room: number): SplashLine => {
  * Every line stays within `width`.
  */
 export function splashLines(input: {width: number; height: number; colors: SplashColors; title?: string | undefined; info: readonly string[]; version?: string | undefined;
-  emblem?: EmblemSize | undefined; tagline?: string | undefined}): SplashLine[] | undefined {
-  const {width, height, colors} = input;
+  emblem?: EmblemSize | undefined; tagline?: string | undefined; light?: SplashLight | undefined}): SplashLine[] | undefined {
+  const {width, height, colors, light} = input;
   const tagColor = isHex(colors.blue) && isHex(colors.bone) ? mixHex(colors.bone, colors.blue, 0.55) : colors.bone;
   const tagText = input.tagline ?? EMBLEM_TAGLINE;
-  const tagline: SplashLine = [{text: tagText, color: tagColor, bold: true}];
-  // The etymology line is the second line unless the tagline already is it.
-  const etymology: SplashLine = tagText === EMBLEM_ETYMOLOGY ? [{text: EMBLEM_TAGLINE, color: colors.muted, italic: true}] : [{text: EMBLEM_ETYMOLOGY, color: colors.muted, italic: true}];
+  const makeTagline = (col: number, row: number): SplashLine =>
+    pointLightTextSegments(tagText, tagColor, col, row, light, {bold: true, crestTint: colors.blue});
+  const etymText = tagText === EMBLEM_ETYMOLOGY ? EMBLEM_TAGLINE : EMBLEM_ETYMOLOGY;
+  const etymology: SplashLine = [{text: etymText, color: colors.muted, italic: true}];
   const pad = (cells: number): SplashSegment => ({text: ' '.repeat(Math.max(0, cells))});
   const centred = (line: SplashLine, span: number): SplashLine => [pad(MARGIN + Math.floor((span - stringWidth(lineText(line))) / 2)), ...line];
 
@@ -137,47 +195,81 @@ export function splashLines(input: {width: number; height: number; colors: Splas
     const cut = index === 0 ? line.indexOf(' · ') : -1;
     return cut > 0 ? [{text: line.slice(0, cut), color: colors.bone}, {text: line.slice(cut), color: colors.muted}] : [{text: line, color: colors.muted}];
   });
-  const header: SplashLine = [{text: '◈ LOGOX', color: colors.blue, bold: true}, ...(input.version ? [{text: '  v' + input.version, color: colors.muted}] : [])];
+  const makeHeader = (col: number, row: number): SplashLine => [
+    ...pointLightTextSegments('◈ LOGOX', colors.blue, col, row, light, {bold: true}),
+    ...(input.version ? [{text: '  v' + input.version, color: colors.muted}] : []),
+  ];
   const infoBlock: SplashLine[] = [...(infoLines.length ? [infoLines[0]!] : []), ...(input.title ? [[{text: input.title, color: colors.title}]] : []), ...infoLines.slice(1)];
+  const splashRule = (span: number, col: number, row: number): SplashLine => litRuleSegments({
+    width: span,
+    color: colors.blue,
+    baseColor: colors.line ?? palette.line,
+    lights: pointLightRuleLights(span, col, row, light),
+    spread: Math.max(4, Math.floor(span / 2)),
+  });
 
-  const sideBySide = (emblem: SplashLine[], emblemWidth: number, right: SplashLine[]): SplashLine[] => {
-    const rows = emblem.length, offset = Math.max(0, Math.floor((rows - right.length) / 2)), room = width - MARGIN - emblemWidth - BIG_GAP;
+  const sideBySide = (emblem: SplashLine[], emblemWidth: number, buildRight: (col: number, startRow: number) => SplashLine[], rightCount: number): SplashLine[] => {
+    const rows = emblem.length, offset = Math.max(0, Math.floor((rows - rightCount) / 2)), room = width - MARGIN - emblemWidth - BIG_GAP;
+    const rightCol = MARGIN + emblemWidth + BIG_GAP;
+    const right = buildRight(rightCol, 1 + offset);
+    const tagRow = rows + 2;
+    const tagCol = MARGIN + Math.floor((emblemWidth - stringWidth(tagText)) / 2);
     return [[], ...emblem.map((line, index) => {
       const words = right[index - offset];
       return [pad(MARGIN), ...line, ...(words ? [pad(BIG_GAP), ...clip(words, room)] : [])];
-    }), [], centred(tagline, emblemWidth), centred(etymology, emblemWidth)];
+    }), [], centred(makeTagline(tagCol, tagRow), emblemWidth), centred(etymology, emblemWidth)];
   };
-  const bigRight = (rows: number): SplashLine[] => {
-    const full = [header, ...wordmarkLines(colors), [], ...infoBlock];
-    return (full.length <= rows ? full : [header, ...wordmarkLines(colors), ...infoBlock]).slice(0, rows);
+  const bigRightCount = (rows: number): number => {
+    const airy = 1 + 8 + 3 + infoBlock.length;
+    if (airy <= rows) return airy;
+    const full = 1 + 8 + 1 + infoBlock.length;
+    return Math.min(rows, full <= rows ? full : 1 + 8 + infoBlock.length);
   };
-  if (input.emblem !== 'small' && width >= MARGIN + MASTER_WIDTH + BIG_GAP + WORD_WIDTH + 2 && height >= MASTER_ROWS + 4) return sideBySide(masterLines(colors), MASTER_WIDTH, bigRight(MASTER_ROWS));
+  const bigRight = (rows: number) => (col: number, startRow: number): SplashLine[] => {
+    const header = makeHeader(col, startRow);
+    const wordmark = wordmarkLines(colors, light, {col, row: startRow + 1});
+    const airy = [header, ...wordmark, [], splashRule(36, col, startRow + 10), [], ...infoBlock];
+    if (airy.length <= rows) return airy;
+    const full = [header, ...wordmark, [], ...infoBlock];
+    return (full.length <= rows ? full : [header, ...wordmark, ...infoBlock]).slice(0, rows);
+  };
+  if (input.emblem !== 'small' && width >= MARGIN + MASTER_WIDTH + BIG_GAP + WORD_WIDTH + 2 && height >= MASTER_ROWS + 4) {
+    return sideBySide(masterLines(colors, light, {col: MARGIN, row: 1}), MASTER_WIDTH, bigRight(MASTER_ROWS), bigRightCount(MASTER_ROWS));
+  }
   // `large` takes the master beside the plain header and info when the wordmark would not fit next to it.
   if (input.emblem === 'large' && width >= MARGIN + MASTER_WIDTH + BIG_GAP + 24 && height >= MASTER_ROWS + 4) {
-    return sideBySide(masterLines(colors), MASTER_WIDTH, [header, [], ...infoBlock]);
+    return sideBySide(masterLines(colors, light, {col: MARGIN, row: 1}), MASTER_WIDTH, (col, startRow) => [makeHeader(col, startRow), [], ...infoBlock], 2 + infoBlock.length);
   }
-  if (width >= MARGIN + EMBLEM_WIDTH + BIG_GAP + WORD_WIDTH + 2 && height >= EMBLEM_ROWS + 4) return sideBySide(emblemLines(colors), EMBLEM_WIDTH, bigRight(EMBLEM_ROWS));
+  if (width >= MARGIN + EMBLEM_WIDTH + BIG_GAP + WORD_WIDTH + 2 && height >= EMBLEM_ROWS + 4) {
+    return sideBySide(emblemLines(colors, light, {col: MARGIN, row: 1}), EMBLEM_WIDTH, bigRight(EMBLEM_ROWS), bigRightCount(EMBLEM_ROWS));
+  }
 
-  const text: SplashLine[] = [
-    [{text: EMBLEM_WORDMARK, color: colors.bone, bold: true}],
-    [],
-    tagline,
+  const buildSmallText = (colFor: (lineWidth: number) => number, startRow: number): SplashLine[] => [
+    pointLightTextSegments(EMBLEM_WORDMARK, colors.bone, colFor(EMBLEM_WORDMARK.length), startRow, light, {bold: true, crestTint: colors.blue}),
+    splashRule(EMBLEM_WORDMARK.length, colFor(EMBLEM_WORDMARK.length), startRow + 1),
+    makeTagline(colFor(stringWidth(tagText)), startRow + 2),
     etymology,
     [],
     ...(input.title ? [[{text: input.title, color: colors.title}]] : []),
     ...input.info.map(line => [{text: line, color: colors.muted}]),
   ];
-  const emblem = emblemLines(colors);
-  const textWidth = Math.max(...text.map(line => stringWidth(lineText(line))));
-  if (width >= MARGIN + EMBLEM_WIDTH + GAP + Math.min(textWidth, EMBLEM_ETYMOLOGY.length) && height >= EMBLEM_ROWS + 2 && text.length <= EMBLEM_ROWS) {
-    const offset = Math.floor((EMBLEM_ROWS - text.length) / 2), room = width - MARGIN - EMBLEM_WIDTH - GAP;
+  const measureText = buildSmallText(() => 0, 0);
+  const textWidth = Math.max(...measureText.map(line => stringWidth(lineText(line))));
+  if (width >= MARGIN + EMBLEM_WIDTH + GAP + Math.min(textWidth, EMBLEM_ETYMOLOGY.length) && height >= EMBLEM_ROWS + 2 && measureText.length <= EMBLEM_ROWS) {
+    const offset = Math.floor((EMBLEM_ROWS - measureText.length) / 2), room = width - MARGIN - EMBLEM_WIDTH - GAP;
+    const textCol = MARGIN + EMBLEM_WIDTH + GAP;
+    const emblem = emblemLines(colors, light, {col: MARGIN, row: 1});
+    const text = buildSmallText(() => textCol, 1 + offset);
     return [[], ...emblem.map((line, index) => {
       const words = text[index - offset];
       return [pad(MARGIN), ...line, pad(GAP), ...(words ? clip(words, room) : [])];
     }), []];
   }
-  if (width >= EMBLEM_WIDTH + 2 && height >= EMBLEM_ROWS + text.length + 3) {
-    const center = (cells: number) => pad(Math.floor((width - cells) / 2));
+  if (width >= EMBLEM_WIDTH + 2 && height >= EMBLEM_ROWS + measureText.length + 3) {
+    const centerCol = (cells: number) => Math.floor((width - cells) / 2);
+    const center = (cells: number) => pad(centerCol(cells));
+    const emblem = emblemLines(colors, light, {col: centerCol(EMBLEM_WIDTH), row: 1});
+    const text = buildSmallText(cells => centerCol(Math.min(cells, width)), EMBLEM_ROWS + 2);
     return [[], ...emblem.map(line => [center(EMBLEM_WIDTH), ...line]), [],
       ...text.map(line => { const shown = clip(line, width); return [center(stringWidth(lineText(shown))), ...shown]; })];
   }

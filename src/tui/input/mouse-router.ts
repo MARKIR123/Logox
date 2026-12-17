@@ -330,6 +330,10 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       }
       if (lastHoverRef.current.x === event.x && lastHoverRef.current.y === event.y) return;
       lastHoverRef.current = {x: event.x, y: event.y};
+      if (ctx.splashActive && ctx.setSplashPointer) {
+        const overSplash = !underCritter && event.y >= 0 && event.y < timelineHeight && event.x >= 0 && event.x < ctx.timelineWidth;
+        ctx.setSplashPointer(overSplash ? {x: event.x, y: event.y} : null);
+      }
       const rows = readingRows();
       const row = event.y < timelineHeight && theaterHit?.kind !== 'actor' ? (rows[event.y] as SceneRow | undefined) : undefined;
       const control = row?.controls?.find(item => event.x >= item.startCol && event.x < item.endCol && !item.disabled);

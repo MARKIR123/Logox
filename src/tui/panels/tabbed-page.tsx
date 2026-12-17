@@ -5,9 +5,9 @@ import type {CommandTab, CommandToggle, TabRow} from '../../runtime/command-surf
 import {palette} from '../appearance/theme.js';
 import {safeText, wrapCells} from '../terminal/text.js';
 import {clipLine} from '../terminal/text.js';
-import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
+import {PanelFrame as CommandPane, TabDividerRule, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
-import {tabRow} from '../components/tab-row.js';
+import {tabRow, tabRowLights} from '../components/tab-row.js';
 import {ruleRow} from '../components/rule-row.js';
 import {ToggleList, planToggleList, moveToggle, cycleToggleOption, toggleZone} from './toggle-list.js';
 import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
@@ -77,8 +77,8 @@ function DisplayLine({row, hovered, hoverColor}: {row: DisplayRow; hovered?: Edi
   </Box>;
 }
 
-export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onCloseSettings, onClose, onSave, onAction, confirm, saving = false, error = '', notice = ''}: {
-  title: string; tabs: readonly CommandTab[]; initialTab: string; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; onCloseSettings?(): void; onClose(): void;
+export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motion = true, onCloseSettings, onClose, onSave, onAction, confirm, saving = false, error = '', notice = ''}: {
+  title: string; tabs: readonly CommandTab[]; initialTab: string; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; motion?: boolean; onCloseSettings?(): void; onClose(): void;
   /** A pending yes/no from the host; while set, y or Enter confirms and any other key (Esc included) cancels it. */
   confirm?: {readonly tabId: string; readonly action: string; readonly prompt: string} | undefined;
   onSave?(tabId: string, items: readonly CommandToggle[], appearance?: StatusbarAppearance): void | Promise<void>;
@@ -408,7 +408,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, onClo
           <Box height={1} flexShrink={0} overflow="hidden">
             {tabStrip?.segments.map((part, at) => <Text key={at} bold={part.bold === true} color={part.color} wrap="truncate">{part.text}</Text>)}
           </Box>
-          <Box height={1} flexShrink={0}/>
+          <TabDividerRule columns={columns} color={hoverColor} lights={tabRowLights(tabStrip)} motion={motion}/>
         </>
       )}
       <Box height={contentHeight} flexShrink={0} overflow="hidden" flexDirection="column">

@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import stringWidth from 'string-width';
 import {readFileSync} from 'node:fs';
 import {EMBLEM_PIXELS, EMBLEM_MASTER, EMBLEM_WORDMARK_PIXELS, emblemLines, masterLines, wordmarkLines, shadeEmblem, splashLines, EMBLEM_WORDMARK, EMBLEM_TAGLINE} from '../src/tui/appearance/emblem.js';
+import {activeTheme, setActiveTheme} from '../src/config/theme-palette.js';
+import {applyTheme, palette} from '../src/tui/appearance/theme.js';
+import {
+  bevelLightColor, hexLuminance, keyLightColor, pointLightTextSegments,
+  specularTextSegments, stepSplashLight, TAB_GLIDE_MS,
+} from '../src/tui/appearance/lighting.js';
+import {applyThemePreset} from '../src/config/theme-presets.js';
 
 const colors = {blue: 'blue', bone: 'bone', title: 'title', muted: 'muted'};
 const text = (line: readonly {text: string}[]) => line.map(segment => segment.text).join('');
@@ -87,4 +94,88 @@ test('the splash picks the largest layout that fits and never exceeds the width'
 test('the splash emblem is the brand draft in assets/brand/draft-26.json', () => {
   const draft = JSON.parse(readFileSync(new URL('../../assets/brand/draft-26.json', import.meta.url), 'utf8')) as string[];
   assert.deepEqual([...EMBLEM_PIXELS], draft);
+});
+
+test('interactive cursor point-light rotates 3D bevel rims, cast shadows, wordmark relief and hairline across dark and light themes', () => {
+  const previous = {...palette}, previousName = activeTheme();
+  try {
+    const pixelColors = (lines: ReturnType<typeof emblemLines>) => {
+      const cells: {top?: string | undefined; bottom?: string | undefined}[][] = [];
+      for (const line of lines) {
+        const row: {top?: string | undefined; bottom?: string | undefined}[] = [];
+        for (const seg of line) {
+          for (const ch of seg.text) {
+            row.push(ch === '█' ? {top: seg.color, bottom: seg.color}
+              : ch === '▀' ? {top: seg.color, bottom: seg.bg}
+              : ch === '▄' ? {bottom: seg.color} : {});
+          }
+        }
+        cells.push(row);
+      }
+      return cells;
+    };
+    for (const preset of ['logox-dark', 'antigravity-light'] as const) {
+      applyThemePreset(preset);
+      const themeColors = {blue: palette.accent, bone: palette.fg, title: palette.accent, muted: palette.muted, line: palette.line};
+      // At rest (no light): calm flat 26x26 emblem with zero noise.
+      const restLines = emblemLines(themeColors);
+      const restTones = new Set(restLines.flatMap(line => line.flatMap(s => [s.color, s.bg])).filter(Boolean));
+      assert.equal(restTones.size, 2, `${preset} resting emblem stays calm`);
+
+      // Moving the cursor from top-left to bottom-right flips which edges catch the bright bevel vs opposite shadow!
+      const topLeft = pixelColors(emblemLines(themeColors, {x: 4, y: 0, intensity: 1}, {col: 0, row: 0}));
+      const bottomRight = pixelColors(emblemLines(themeColors, {x: 22, y: 13, intensity: 1}, {col: 0, row: 0}));
+      // Top-left petal tip (col 12, pixel row 1 -> cell row 0 bottom) vs bottom-right petal tip (col 13, pixel row 24 -> cell row 12 top).
+      const topTipTL = hexLuminance(topLeft[0]![12]!.bottom!);
+      const botTipTL = hexLuminance(topLeft[12]![13]!.top!);
+      const topTipBR = hexLuminance(bottomRight[0]![12]!.bottom!);
+      const botTipBR = hexLuminance(bottomRight[12]![13]!.top!);
+      assert.ok(topTipTL > botTipTL + 0.08, `${preset} top-left light makes top-left rim brighter than bottom-right shadow (${topTipTL.toFixed(3)} vs ${botTipTL.toFixed(3)})`);
+      assert.ok(botTipBR > topTipBR + 0.08, `${preset} bottom-right light flips brightness to bottom-right rim (${botTipBR.toFixed(3)} vs ${topTipBR.toFixed(3)})`);
+
+      // Wordmark peak illumination follows light.x (left 'L' vs right 'X').
+      const leftLit = pointLightTextSegments(EMBLEM_WORDMARK, themeColors.bone, 32, 5, {x: 32, y: 5, intensity: 1}, {bold: true, crestTint: themeColors.blue});
+      const rightLit = pointLightTextSegments(EMBLEM_WORDMARK, themeColors.bone, 32, 5, {x: 48, y: 5, intensity: 1}, {bold: true, crestTint: themeColors.blue});
+      assert.equal(text(leftLit), EMBLEM_WORDMARK);
+      assert.equal(text(rightLit), EMBLEM_WORDMARK);
+      assert.notEqual(leftLit[0]!.color, leftLit.at(-1)!.color);
+      assert.notEqual(leftLit[0]!.color, rightLit[0]!.color);
+      if (preset === 'logox-dark') {
+        assert.ok(hexLuminance(leftLit[0]!.color) > hexLuminance(leftLit.at(-1)!.color), 'dark: left cursor illuminates L brighter than X');
+        assert.ok(hexLuminance(rightLit.at(-1)!.color) > hexLuminance(rightLit[0]!.color), 'dark: right cursor illuminates X brighter than L');
+      } else {
+        assert.ok(hexLuminance(leftLit[0]!.color) < 0.15, 'light: lit wordmark stays crisp dark');
+      }
+
+      // Static helpers remain theme-valid too.
+      const staticMark = specularTextSegments(EMBLEM_WORDMARK, themeColors.bone, {bold: true, crestTint: themeColors.blue});
+      assert.equal(text(staticMark), EMBLEM_WORDMARK);
+      assert.notEqual(bevelLightColor(themeColors.blue, 1, 0.5), bevelLightColor(themeColors.blue, -1, -0.5));
+      assert.notEqual(keyLightColor(themeColors.blue, 1), keyLightColor(themeColors.blue, -1));
+    }
+
+    // stepSplashLight eases 0 -> 1 on enter, tracks cursor with zero lag, eases 1 -> 0 on leave, and snaps when motion = false.
+    const t0 = 1000;
+    assert.equal(stepSplashLight(undefined, null, t0, true, TAB_GLIDE_MS).busy, false);
+    const enter = stepSplashLight(undefined, {x: 10, y: 4}, t0, true, TAB_GLIDE_MS);
+    assert.equal(enter.busy, true);
+    const mid = stepSplashLight(enter.state, {x: 14, y: 5}, t0 + TAB_GLIDE_MS * 0.5, true, TAB_GLIDE_MS);
+    assert.equal(mid.busy, true);
+    assert.equal(mid.light?.x, 14);
+    assert.ok(mid.light!.intensity > 0.5 && mid.light!.intensity < 1);
+    const full = stepSplashLight(mid.state, {x: 16, y: 5}, t0 + TAB_GLIDE_MS, true, TAB_GLIDE_MS);
+    assert.equal(full.busy, false);
+    assert.deepEqual(full.light, {x: 16, y: 5, intensity: 1});
+    const leave = stepSplashLight(full.state, null, t0 + 400, true, TAB_GLIDE_MS);
+    assert.equal(leave.busy, true);
+    const gone = stepSplashLight(leave.state, null, t0 + 400 + TAB_GLIDE_MS, true, TAB_GLIDE_MS);
+    assert.equal(gone.busy, false);
+    assert.equal(gone.light, undefined);
+    const snapped = stepSplashLight(undefined, {x: 10, y: 4}, t0, false, TAB_GLIDE_MS);
+    assert.equal(snapped.busy, false);
+    assert.deepEqual(snapped.light, {x: 10, y: 4, intensity: 1});
+  } finally {
+    setActiveTheme(previousName);
+    applyTheme(previous);
+  }
 });

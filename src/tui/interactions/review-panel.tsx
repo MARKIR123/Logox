@@ -3,19 +3,21 @@
 import {useState} from 'react';
 import {Box, Text, useInput} from 'ink';
 import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
+import {TabDividerRule} from '../components/panel-frame.js';
 import {palette} from '../appearance/theme.js';
 import {pointerOnRow} from '../appearance/selection.js';
 import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
 import {buildReviewRows} from './review-rows.js';
 import type {QuestionTab} from './tab-bar.js';
 
-export function ReviewPanel({items, tabs, width, height, y = 0, error, onJump, onSubmit, onCancel}: {
+export function ReviewPanel({items, tabs, width, height, y = 0, error, motion = true, onJump, onSubmit, onCancel}: {
   readonly items: readonly ReviewItem[];
   readonly tabs: readonly QuestionTab[];
   readonly width: number;
   readonly height: number;
   readonly y?: number;
   readonly error?: string | undefined;
+  readonly motion?: boolean;
   /** Open question `index` to change its answer. */
   readonly onJump: (index: number) => void;
   readonly onSubmit: () => void;
@@ -23,7 +25,8 @@ export function ReviewPanel({items, tabs, width, height, y = 0, error, onJump, o
 }) {
   const [selected, setSelected] = useState(items.length);
   const pointer = usePointer(), hoverColor = useAccent();
-  const {rows} = buildReviewRows({items, selected, width, height, tabs, windowColor: hoverColor, ...error ? {error} : {}});
+  const hoveredTabX = pointer && pointer.y === y + 1 ? pointer.x : undefined;
+  const {rows} = buildReviewRows({items, selected, width, height, tabs, windowColor: hoverColor, hoveredTabX, ...error ? {error} : {}});
   const choose = (index: number) => {if (index >= items.length) onSubmit(); else onJump(index);};
   useInput((input, key) => {
     if (key.eventType === 'release') return;
@@ -42,6 +45,7 @@ export function ReviewPanel({items, tabs, width, height, y = 0, error, onJump, o
   });
   return <Box width={width} flexDirection="column" flexShrink={0}>
     {rows.map((row, index) => {
+      if (row.tabLights) return <TabDividerRule key={index} columns={Math.max(1, width)} color={hoverColor} lights={row.tabLights} motion={motion}/>;
       const hovered = row.action !== undefined && pointerOnRow(pointer, y + index, width);
       return <Box key={index} width={width} height={1} flexShrink={0}><Text wrap="truncate">{row.segments.map((segment, at) =>
         <Text key={at} color={hovered && !segment.lead ? hoverColor : segment.color} bold={Boolean(segment.bold) || hovered && !segment.lead}>{segment.text}</Text>)}</Text></Box>;

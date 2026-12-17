@@ -1,5 +1,9 @@
-import type {ReactNode} from 'react';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Box, Text} from 'ink';
+import {
+  litRuleSegments, stepSlidingTabLights, TAB_GLIDE_MS, TAB_GLIDE_TICK_MS, TAB_SPECULAR_SPREAD,
+  type RuleLight, type SlidingTabLightsState,
+} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
 import {clipEllipsis, clipLine, displayWidth, safeText} from '../terminal/text.js';
 import {inRegion, useAccent, useMouse, usePointer, type Pointer, type Region} from '../terminal/mouse.js';
@@ -78,6 +82,33 @@ function HeaderControl({control}: {control: Control}) {
   return <Text color={hovered ? accent : palette.muted} bold={hovered}>{control.text}</Text>;
 }
 
+/** Smoothly glides the active tab specular crest and fades/glides any hovered tab pool over `TAB_GLIDE_MS` (180 ms). */
+export function useSlidingTabLights(lights: readonly RuleLight[] | undefined, motion = true): readonly RuleLight[] {
+  const state = useRef<SlidingTabLightsState>({});
+  const [, tick] = useState(0);
+  const step = stepSlidingTabLights(state.current, lights, Date.now(), motion, TAB_GLIDE_MS);
+  state.current = step.state;
+  useEffect(() => {
+    if (!step.busy) return;
+    const timer = setTimeout(() => tick(count => count + 1), TAB_GLIDE_TICK_MS);
+    return () => clearTimeout(timer);
+  });
+  return step.lights;
+}
+
+/** Single-row tactile specular divider that owns its own 180 ms glide ticks so gliding never re-renders the panel body. */
+export function TabDividerRule({columns, color, lights, motion = true, padding = 0}: {
+  columns: number; color: string; lights?: readonly RuleLight[] | undefined; motion?: boolean; padding?: number;
+}) {
+  const animatedLights = useSlidingTabLights(lights, motion);
+  const divider = animatedLights.length
+    ? litRuleSegments({width: columns, color, baseColor: palette.line, lights: animatedLights, spread: TAB_SPECULAR_SPREAD})
+    : undefined;
+  return <Box height={1} flexShrink={0} paddingX={padding}>{divider
+    ? <Text wrap="truncate">{divider.map((part, at) => <Text key={at} color={part.color}>{part.text}</Text>)}</Text>
+    : <Text color={palette.line}>{'─'.repeat(columns)}</Text>}</Box>;
+}
+
 /** Shared whitespace and fixed viewport; content components own their keyboard behavior. */
 export function PanelFrame(props: FrameLayoutInput & {
   title: string; footer: string; children: ReactNode;
@@ -87,8 +118,12 @@ export function PanelFrame(props: FrameLayoutInput & {
   header?: ReactNode;
   /** The body draws its own side padding, so rows can carry a full-width background. */
   bleed?: boolean;
+  /** Specular hairline lights for `tabDivider` (active tab crest + softer hover pool). */
+  tabLights?: readonly RuleLight[] | undefined;
+  /** Enables smooth 180 ms gliding tab rail transitions; false snaps immediately with zero timers. */
+  motion?: boolean;
 }) {
-  const {title, width, height, footer, children, docked, parts, hovered, hoverColor, header, bleed, tabs, tabDivider} = props;
+  const {title, width, height, footer, children, docked, parts, hovered, hoverColor, header, bleed, tabs, tabDivider, tabLights, motion = true} = props;
   const {padding, columns, titleWidth, back, close, context, bodyHeight} = planPanelFrame(props);
   const accent = useAccent();
   const bottomRule = !tabDivider && !docked && height >= 4;
@@ -102,7 +137,7 @@ export function PanelFrame(props: FrameLayoutInput & {
       {close && <Box flexGrow={1} justifyContent="flex-end"><HeaderControl control={close}/></Box>}
     </Box>
     {tabs != null && <Box height={1} flexShrink={0} paddingX={padding} overflow="hidden">{tabs}</Box>}
-    {tabDivider && <Box height={1} flexShrink={0} paddingX={padding}><Text color={palette.line}>{'─'.repeat(columns)}</Text></Box>}
+    {tabDivider && <TabDividerRule columns={columns} color={accent} lights={tabLights} motion={motion} padding={padding}/>}
     <Box height={bodyHeight} flexShrink={0} overflow="hidden" flexDirection="column" paddingX={bleed ? 0 : padding}>{children}</Box>
     {context !== undefined && <Box height={1} flexShrink={0} paddingX={padding}><Text color={palette.muted} wrap="truncate">{context}</Text></Box>}
     <Box height={1} flexShrink={0} paddingX={padding}><Text color={palette.muted} wrap="truncate">{parts

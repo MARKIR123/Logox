@@ -2,7 +2,9 @@ import {useEffect, useRef, useState} from 'react';
 import {Box, Text, useCursor, useInput, usePaste} from 'ink';
 import stringWidth from 'string-width';
 import {accentFor} from '../appearance/accent.js';
+import type {RuleLight} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
+import {TabDividerRule} from '../components/panel-frame.js';
 import {ruleRow} from '../components/rule-row.js';
 import {pointerOnRow} from '../appearance/selection.js';
 import {safeText, clipLine, wrapCells} from '../terminal/text.js';
@@ -51,12 +53,15 @@ export interface QuestionPanelProps {
   /** Tabs of a multi-question form, drawn as a tab bar; a click on one calls `onJump` with its index (the question count is Submit). */
   readonly tabs?: readonly QuestionTab[] | undefined;
   readonly onJump?: ((index: number) => void) | undefined;
+  readonly motion?: boolean;
 }
 /** `lead`: the cursor and checkbox lead of a selectable row; hover lights the label after it, never this part. */
 interface Segment {text: string; color: string; bold?: boolean; lead?: boolean}
 export interface QuestionRow {segments: readonly Segment[]; action?: 'fold' | 'input' | 'submit' | number;
   /** Clickable column ranges on this row (the tab bar): each jumps to a question, or to Submit. */
-  targets?: readonly RowTarget[]}
+  targets?: readonly RowTarget[];
+  /** Specular hairline lights for a tab-bar divider row (drives 180 ms gliding in live panels). */
+  tabLights?: readonly RuleLight[]}
 export interface QuestionRowsInput {
   readonly question: PanelQuestion;
   readonly position: number;
@@ -78,6 +83,8 @@ export interface QuestionRowsInput {
   readonly windowColor?: string | undefined;
   /** One tab per question of a multi-question form; the tab bar replaces the title line when there are two or more. */
   readonly tabs?: readonly QuestionTab[] | undefined;
+  /** Pointer column over the tab bar row, for secondary specular hover highlight. */
+  readonly hoveredTabX?: number | undefined;
 }
 
 function row(text: string, color: string, action?: QuestionRow['action']): QuestionRow {
@@ -121,7 +128,7 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   if (height === 1) return {rows: [row('─'.repeat(width), palette.line)], bodyMaxOffset: 0};
   // A click on the tab bar outside every tab folds the panel, like a click on the title line.
   const headerRows: QuestionRow[] = input.tabs && input.tabs.length > 1 && height >= 5
-    ? tabHeaderRows(input.tabs, input.position - 1, width, input.windowColor).map((item, at) => at === 1 && input.foldAction !== false ? {...item, action: 'fold' as const} : item) : [header];
+    ? tabHeaderRows(input.tabs, input.position - 1, width, input.windowColor, input.hoveredTabX).map((item, at) => at === 1 && input.foldAction !== false ? {...item, action: 'fold' as const} : item) : [header];
   const body = [question.question, question.detail, question.link].filter((value): value is string => !!value).flatMap(value => wrapCells(value, Math.max(1, width - 2)));
   const optionRows = options.map((option, index) => {
     const active = focus === index;
@@ -210,7 +217,7 @@ function initialAnswer(question: PanelQuestion, initial?: QuestionSelection): Lo
 
 /** Standalone controller. Production hosts can call the pure planner while retaining keyboard ownership. */
 export function QuestionPanel({question, position, total, width, height, y = 0, initialDraft, onAnswer, onDraftChange,
-  onCancel, onBack, onForward, collapsed = false, onToggleFold, readClipboard, tabs, onJump}: QuestionPanelProps) {
+  onCancel, onBack, onForward, collapsed = false, onToggleFold, readClipboard, tabs, onJump, motion = true}: QuestionPanelProps) {
   const [local, setLocal] = useState(() => initialAnswer(question, initialDraft));
   const current = useRef(local); current.current = local;
   const identity = useRef({question, position});
@@ -294,9 +301,10 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   });
   const state = identity.current.question === question && identity.current.position === position ? local : initialAnswer(question, initialDraft);
   const pointer = usePointer(), hoverColor = useAccent();
+  const hoveredTabX = pointer && pointer.y === y + 1 ? pointer.x : undefined;
   const layout = buildQuestionRows({question, position, total, width, height, y, tabs, focus: state.focus, checked: state.checked,
     text: state.draft.text, cursor: state.draft.cursor, attached: !question.multiSelect && state.focus < options.length && state.draft.text ? options[state.focus]?.label ?? null : null,
-    error: state.error, bodyOffset: state.bodyOffset, canNavigate: !!onBack || !!onForward, windowColor: hoverColor});
+    error: state.error, bodyOffset: state.bodyOffset, canNavigate: !!onBack || !!onForward, windowColor: hoverColor, hoveredTabX});
   useMouse(event => {
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + (collapsed ? 1 : layout.rows.length)) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
@@ -321,7 +329,8 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   if (collapsed) return <Text color={palette.muted} wrap="truncate">{clipLine('Waiting for your answer · Ctrl+K Expand', Math.max(1, width))}</Text>;
   return <Box flexDirection="column" width={Math.max(1, width)}>
     {layout.rows.map((line, index) => {
-      const hovered = line.action !== undefined && pointerOnRow(pointer, y + index, width);
+      if (line.tabLights) return <TabDividerRule key={index} columns={Math.max(1, width)} color={hoverColor} lights={line.tabLights} motion={motion}/>;
+      const hovered = line.action !== undefined && !line.targets && pointerOnRow(pointer, y + index, width);
       return <Box key={index} height={1} flexShrink={0} width={Math.max(1, width)}>
       <Text wrap="truncate">{line.segments.some(segment => segment.text.length > 0)
         ? line.segments.map((segment, at) => <Text key={at} color={hovered && !segment.lead ? hoverColor : segment.color} bold={!!segment.bold || hovered && !segment.lead}>{segment.text}</Text>)

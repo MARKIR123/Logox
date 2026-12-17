@@ -97,6 +97,7 @@ export interface ShellContext {
   setCursorPosition: ReturnType<typeof useCursor>['setCursorPosition'];
   subscribeMouse: MouseSubscriber;
   windowColor: string;
+  motion?: boolean;
   composerExpanded: boolean;
   setComposerMode: Setter<{sessionId: string; ownerId: string; scrollOffset: number | null} | null>;
   closing: boolean;
@@ -217,6 +218,9 @@ export interface ShellContext {
   // The plan sidebar (docked or overlay), its footer chip and the timeline width it leaves.
   planSidebar: TeamSidebar;
   timelineWidth: number;
+  /** Interactive splash point-light tracking (active only while the welcome splash is visible). */
+  splashActive?: boolean;
+  setSplashPointer?(pointer: {readonly x: number; readonly y: number} | null): void;
   /** Right-edge side scroller geometry, hover/drag refs and O(rounds) index resolver. */
   scrollerReserve: number;
   scrollerX: number;

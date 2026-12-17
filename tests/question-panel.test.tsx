@@ -438,4 +438,17 @@ test('tab bar: one tab per question plus Submit, click ranges match the text, an
   assert.ok(stringWidth(narrow) <= 30 && narrow.includes('Voice') && narrow.includes('…'), narrow);
   const first = tabBarRow(tabs, 0, 90);
   assert.ok(!first.targets.some(item => item.index < 0), 'no back target on the first tab');
+  // Bottom hairline beneath question tabs carries the unified tactile specular crest + secondary hover pool.
+  const {tabHeaderRows} = await import('../src/tui/interactions/tab-bar.js');
+  const {TAB_HOVER_INTENSITY} = await import('../src/tui/appearance/lighting.js');
+  const {palette} = await import('../src/tui/appearance/theme.js');
+  const submitTarget = wide.targets.find(item => item.index === 4)!;
+  const header = tabHeaderRows(tabs, 1, 90, palette.accent, submitTarget.start + 1);
+  assert.equal(header.length, 3);
+  const bottom = header[2] as {segments: readonly {text: string; color: string}[]; tabLights?: readonly {x0: number; x1: number; intensity?: number}[]};
+  assert.equal(bottom.segments.map(s => s.text).join(''), '─'.repeat(90));
+  assert.equal(bottom.tabLights?.length, 2);
+  assert.equal(bottom.tabLights?.[0]?.intensity, 1);
+  assert.equal(bottom.tabLights?.[1]?.intensity, TAB_HOVER_INTENSITY);
+  assert.ok(new Set(bottom.segments.map(s => s.color)).size > 2, 'bottom divider has specular gradient under active and hovered tabs');
 });

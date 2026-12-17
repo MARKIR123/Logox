@@ -8,11 +8,12 @@ import type {
   AnamnesisControlId, AnamnesisData, AnamnesisMemoryFilter, AnamnesisMemoryItem,
   AnamnesisOverview, AnamnesisOverviewCostBucket, AnamnesisSkillFilter, AnamnesisSkillItem, AnamnesisTabId,
 } from '../../runtime/anamnesis-view.js';
+import {litRuleSegments, TAB_SPECULAR_SPREAD, type RuleLight} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
 import {panePadding, panelRows} from '../components/panel-frame.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
 import {clipLine, displayWidth as stringWidth, safeText, wrapCells} from '../terminal/text.js';
-import {tabRow} from '../components/tab-row.js';
+import {tabRow, tabRowLights} from '../components/tab-row.js';
 import {CARD_HEIGHT, roundedCard, roundedGroupCard, type GroupCardRow} from './card-frame.js';
 import type {Seg} from './settings-layout.js';
 import {selectionLook} from '../appearance/selection.js';
@@ -74,6 +75,8 @@ export type AnamnesisEffect =
 export interface AnamnesisHit {readonly region: Region; readonly command: AnamnesisCommand}
 export interface AnamnesisLayout {
   readonly tabs: readonly Seg[];
+  readonly tabRule: readonly Seg[];
+  readonly tabLights?: readonly RuleLight[] | undefined;
   readonly rows: readonly (readonly Seg[])[];
   readonly hits: readonly AnamnesisHit[];
   readonly footer: {readonly text: string; readonly actions: readonly {readonly label: string; readonly command: AnamnesisCommand}[]};
@@ -399,6 +402,8 @@ export function anamnesisLayout(input: {
   // Row 0 of body: tab strip (or detail breadcrumb when an item is open).
   const tabRowY = bodyY;
   const tabsSegs: Seg[] = [padSeg()];
+  let tabRuleSegs: Seg[];
+  let tabLights: readonly RuleLight[] | undefined;
   if (open) {
     const backLabel = '← Back';
     const backRegion: Region = {y: tabRowY, x0: padding, x1: padding + stringWidth(backLabel)};
@@ -408,10 +413,13 @@ export function anamnesisLayout(input: {
     const detail = detailRows(data, open, columns, hoverColor);
     const crumb = ' · ' + (detail?.title ?? open.id);
     tabsSegs.push({text: clipLine(crumb, Math.max(1, columns - stringWidth(backLabel))), color: hoverColor, bold: true});
+    tabRuleSegs = [padSeg(), {text: '─'.repeat(columns), color: palette.line}];
   } else {
     const strip = tabRow({tabs: ANAMNESIS_TABS.map(id => ({id, label: tabLabel(id, data)})), active: tab, windowColor: hoverColor, width: columns, y: tabRowY, x0: padding, pointer});
     for (const cell of strip.regions) hits.push({region: cell.region, command: cell.id === '' ? {kind: 'tabStep', delta: 1} : {kind: 'tab', tab: cell.id as AnamnesisTabId}});
     tabsSegs.push(...strip.segments);
+    tabLights = tabRowLights(strip);
+    tabRuleSegs = [padSeg(), ...litRuleSegments({width: columns, color: hoverColor, baseColor: palette.line, lights: tabLights, spread: TAB_SPECULAR_SPREAD})];
   }
 
   const contentTop = bodyY + 2;
@@ -701,6 +709,8 @@ export function anamnesisLayout(input: {
 
   return {
     tabs: tabsSegs,
+    tabRule: tabRuleSegs,
+    ...(tabLights ? {tabLights} : {}),
     rows,
     hits,
     footer: {text: footerText, actions: error || notice || status ? [] : footerActions},

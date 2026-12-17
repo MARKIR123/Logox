@@ -18,6 +18,7 @@ export interface QuestionDockProps {
   /** Row of the panel's top edge on screen. */
   y: number;
   focused: boolean;
+  motion?: boolean;
   windowColor: string;
   subscribeMouse: MouseSubscriber;
   setFocus: Dispatch<SetStateAction<'input' | 'question' | 'stop' | 'plan'>>;
@@ -53,12 +54,12 @@ export function questionDockRows(questionPanel: QuestionDockProps['panel'], resp
     review: response.review ? reviewItems(questionPanel, response.answers) : undefined, tabs: dockTabs(questionPanel, response)}).shown.length;
 }
 
-export function QuestionDock({panel: questionPanel, response, height: questionHeight, detailStart, width, y, focused, windowColor, subscribeMouse, setFocus, changeResponse, commit}: QuestionDockProps) {
+export function QuestionDock({panel: questionPanel, response, height: questionHeight, detailStart, width, y, focused, motion = true, windowColor, subscribeMouse, setFocus, changeResponse, commit}: QuestionDockProps) {
   return <Box height={questionHeight} flexShrink={0} overflow="hidden" contentOffsetY={detailStart} flexDirection="column">
       <MouseHost subscribe={subscribeMouse} color={windowColor}>
         <ProductionQuestionPanel question={dockQuestion(questionPanel, response)}
           position={response.questionIndex + 1} total={questionPanel.questions.length}
-          width={width} height={questionHeight} y={y}
+          width={width} height={questionHeight} y={y} motion={motion}
           review={response.review ? reviewItems(questionPanel, response.answers) : undefined}
           tabs={dockTabs(questionPanel, response)}
           onJump={index => {setFocus('question'); changeResponse(current => reduceResponse(questionPanel, current, {kind: 'jump', index}));}}

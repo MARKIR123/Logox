@@ -1,8 +1,7 @@
 import React, {useRef, useState, type ReactElement} from 'react';
 import {Box, Text, useInput} from 'ink';
 import type {AnamnesisControlId, AnamnesisData} from '../../runtime/anamnesis-view.js';
-import {palette} from '../appearance/theme.js';
-import {PanelFrame, footerParts, hitFooter, panelRows, type FooterAction} from '../components/panel-frame.js';
+import {PanelFrame, TabDividerRule, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {anamnesisLayout, initialAnamnesisState, stepAnamnesis, type AnamnesisCommand, type AnamnesisEffect, type AnamnesisViewState} from './anamnesis-layout.js';
 import {encodeSegs} from './settings-layout.js';
@@ -13,8 +12,8 @@ const WHEEL_DETAIL_LINES = 3;
  * `/anamnesis` page: Memory and learned Skills as rounded-corner cards (unread cards carry an accent frame and `NEW!`), plus a Controls tab
  * for manual recap/dream, model selection and auto-harvest switches. Keyboard, mouse and clickable footer hints share `stepAnamnesis`.
  */
-export function AnamnesisPage({data, width, height, y = 0, error = '', notice = '', onClose, onMarkRead, onEdit, onRemove, onPromote, onControl}: {
-  data: AnamnesisData; width: number; height: number; /** Screen row of the page's top rule. */ y?: number;
+export function AnamnesisPage({data, width, height, y = 0, motion = true, error = '', notice = '', onClose, onMarkRead, onEdit, onRemove, onPromote, onControl}: {
+  data: AnamnesisData; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; motion?: boolean;
   error?: string; notice?: string;
   onClose(): void;
   onMarkRead(kind: 'memory' | 'skill', id: string): void;
@@ -94,9 +93,10 @@ export function AnamnesisPage({data, width, height, y = 0, error = '', notice = 
   const frame = panelRows(height);
   const bodyRowsHeight = Math.max(0, frame.bodyHeight - 2);
   const bodyText = plan.rows.slice(0, bodyRowsHeight).map(encodeSegs).join('\n');
+  const padding = panePadding(width), columns = Math.max(1, width - padding * 2);
   return <PanelFrame title="Anamnesis" width={width} height={height} footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor} bleed>
     <Box height={1} flexShrink={0} overflow="hidden"><Text wrap="truncate">{encodeSegs(plan.tabs)}</Text></Box>
-    <Box height={1} flexShrink={0}/>
+    <TabDividerRule columns={columns} color={hoverColor} lights={plan.tabLights} motion={motion} padding={padding}/>
     <Box flexDirection="column" height={bodyRowsHeight} flexShrink={0} overflow="hidden">
       <Text wrap="truncate">{bodyText}</Text>
     </Box>

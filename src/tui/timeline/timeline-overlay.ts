@@ -3,6 +3,7 @@ import {isFoldRow, turnMessageId, unseenMessageId} from './fold-id.js';
 import type {MutableRefObject} from 'react';
 import {mixHex} from '../appearance/colors.js';
 import {accentFor} from '../appearance/accent.js';
+import {HALO_WEIGHTS, haloColor} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
 import {displayWidth as stringWidth, safeText, segmenter as graphemes} from '../terminal/text.js';
 import {railCell, rowSegments} from './row-presentation.js';
@@ -17,16 +18,7 @@ export const STICKY_ID = '__sticky_message__';
 export const FADE_MS = 150;
 /** Navigation hover fade length (sticky turn header glass bar + composer jump radial halo). */
 export const NAV_FADE_MS = 180;
-/** Ten-cell smooth nonlinear radial falloff weights from nearest to farthest. */
-export const HALO_WEIGHTS = [1.00, 0.88, 0.75, 0.61, 0.48, 0.36, 0.25, 0.16, 0.09, 0.04] as const;
-
-/** Actor-colored radial bleed on one rule cell: luminous actor highlight near the control, tapering through the actor hue into `ruleColor`. */
-export function haloColor(color: string, ruleColor: string, weight: number, glow: number): string {
-  const t = weight * glow;
-  const peak = mixHex(palette.strong, color, 0.38);
-  const body = mixHex(color, ruleColor, Math.min(1, t * 1.6));
-  return mixHex(peak, body, t);
-}
+export {HALO_WEIGHTS, haloColor};
 
 export interface TimelineView {readonly rows: readonly Row[]; readonly start: number; readonly following: boolean}
 export interface OverlayInfo {

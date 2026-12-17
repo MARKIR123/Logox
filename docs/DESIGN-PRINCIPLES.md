@@ -92,19 +92,25 @@ Logox 开发中的所有设计都遵守这里的原则，目的是让设计前�
 - 亮点文案只说实测事实，例如最长连续活跃天数。未经测量的假设性比较（如关闭缓存后会多花多少钱）不写进亮点。
 - 一屏只有一种强调色，就是当前窗口的角色色：悬停、选中、标题、分隔线、菜单等所有强调都用它，在窗口里打开的系统页面（设置、命令菜单等）也跟随窗口。Logox 的颜色就是主题强调色（`palette.accent`）；`palette.accent` 只在不属于任何窗口的地方直接使用（欢迎页、登录向导）。表示含义的颜色（错误、成功、灰色）不受影响。属于某个角色的块（别人发来的消息、汇报、角色卡片）用该角色的颜色，与它的导轨和展开底色一致。
 
-**三层轻盈照亮语法**：
+**美学三支柱（留白 · 统一 · 光照塑形）与三层轻盈照亮语法**：
+
+- **留白（Whitespace）**：慷慨留白、冷静克制，不在正文阅读区叠装饰性发光、粗重边框或多余分隔线。
+- **统一（Unity）**：全界面共用同一套物理材质与光学衰减公式（`src/tui/appearance/lighting.ts`），禁止互不关联的装饰性循环待机动画、炫技扫光或各处各写一套渐变。
+- **光照塑形（Tactile Lighting）**：通过细腻的边缘高光衰减（`haloColor`、`litRuleSegments`）与受光面/背光面键光渐变（`keyLightColor`、`specularTextSegments`），让纯 2D 等宽终端里的标签栏、边界导航控件与启动徽章拥有含蓄的立体微凸触感，同时在深色与浅色主题下均保持清晰对比度。
+
+三层照亮分级：
 
 - **L1 行内悬停高亮（Element Hover Highlight）**：普通可点文字、折叠标题、行内图标悬停时仅改前景色与字重（即时 0 ms，绝不加底色、不挤动布局），亮出对应角色色。
 - **L2 区域焦点照亮（Region Focus Illumination）**：焦点在输入框、时间线、侧栏、双列面板左右栏之间切换时，用亮度差区分主次（220 ms 缓动唤醒），焦点区保持全亮 + 唯一亮色 `❯` + 窗口角色色边线；主从预览的右栏详情卡永不退暗。
-- **L3 导航渐变高光与图底分离（Gradient Glow & Figure-Ground Separation）**：
-  - 嵌于结构边线的边界导航控件（底部输入框顶线 `↓ N new · End`）保持零底色，悬停时经 180 ms 缓动提亮至角色高光色，并沿所在细线向两侧各十格晕开细腻的非线性角色色溢色渐变（保持角色色相，不漂白成纯白；全屏同刻仅一处发光，关闭动效时即时到位）。
+- **L3 触感光轨与图底分离（Tactile Specular Hairlines & Figure-Ground Separation）**：
+  - 嵌于结构细线的交互控件共用 `src/tui/appearance/lighting.ts` 的非线性高光衰减（零底色，保留角色色相、不漂白成纯白）：底部输入框顶线 `↓ N new · End` 悬停时经 180 ms 缓动沿两侧十格晕开；**凡在标签栏下方带有水平细线的界面**（`PanelFrame` `tabDivider`、`/workbench`、`/anamnesis`、多标签页以及 `AskUserQuestion` 多问题标签栏，未来新增同类带细线的标签栏同样遵守）一律共用 `litRuleSegments` 与 180 ms 三次缓出滑动光轨（`useSlidingTabLights` / `TabDividerRule`），在当前标签下方形成柔和中心高光脊并在切换标签时平滑滑行，悬停其他标签时在对应下方淡入/滑行较轻的次级高光池（~50% 强度），关闭动效时即时到位；启动页头图（徽章、`L O G O X` 字标与下方细线）静息时克制沉静、无循环待机动画，鼠标移入后经 180 ms 缓动化为实时点光源（`pointLightPixelColor`、`pointLightTextSegments`、`pointLightRuleLights`），照亮朝向光标的立体倒角边缘、在背向一侧投下真实阴影、浮雕提亮字标并驱动下方细线随光标横向追光。
   - 直接遮挡滚动正文的悬浮吸顶标题（顶部吸顶回合栏 `↑ Jump` 与展开块吸顶标题）使用单行半透明由暗至亮的混色玻璃带（180 ms 缓动）建立清晰的图底分离，既不与下方滚动表格/导轨粘连，也不多占一行视口高度。
 
 状态栏的小部件和右侧的提醒属于徽章类控件，悬停时可以加淡底色。
 
 一个信号不能在不同地方表示不同的事。
 
-落地：`src/tui/appearance/colors.ts`（展开底色、窗口强调色），`src/tui/timeline/timeline-overlay.ts`（单行吸顶玻璃带与共享十格溢色工具），`src/tui/input/composer-fade.tsx`（输入框顶线与区域焦点），`src/tui/AGENTS.md`（"Background means expanded"、选中光标规则）。
+落地：`src/tui/appearance/lighting.ts`（共享高光衰减、`litRuleSegments`、键光塑形），`src/tui/appearance/colors.ts`（展开底色、窗口强调色），`src/tui/appearance/emblem.ts`（启动徽章与字标塑形），`src/tui/components/panel-frame.tsx` 与 `src/tui/components/tab-row.ts`（标签栏触感光轨），`src/tui/timeline/timeline-overlay.ts`（单行吸顶玻璃带），`src/tui/input/composer-fade.tsx`（输入框顶线与区域焦点），`src/tui/AGENTS.md`（"Background means expanded"、选中光标规则）。
 
 ### 4. 鼠标和键盘同等完整
 

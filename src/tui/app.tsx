@@ -266,6 +266,14 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     stageScrollerIndex(rows as readonly SceneRow[]) ?? scrollerIndexFromRows(rows), []);
   const [hoveredPill, setHoveredPill] = useState<string | null>(null);
   const [hoveredStageActor, setHoveredStageActor] = useState<StageHover | null>(null);
+  const [splashPointer, setSplashPointer] = useState<{readonly x: number; readonly y: number} | null>(null);
+  const splashPointerRef = useRef<{readonly x: number; readonly y: number} | null>(null);
+  const updateSplashPointer = useCallback((next: {readonly x: number; readonly y: number} | null) => {
+    const prev = splashPointerRef.current;
+    if (prev === next || (prev && next && prev.x === next.x && prev.y === next.y)) return;
+    splashPointerRef.current = next;
+    setSplashPointer(next);
+  }, []);
   const hoveredPillRef = useRef<string | null>(null);
   const [hoveredNotice, setHoveredNotice] = useState<string | null>(null);
   const hoveredNoticeRef = useRef<string | null>(null);
@@ -608,7 +616,12 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   [hoveredPill, activePills, jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
     width, footerHeight, own, queuedHere, menuHeight, closing, demoScene, persistentList, hoveredNotice, theater.top, hoveredStageActor, facts]);
   const timelineWelcome = theater.full && theater.rows ? undefined : welcome;
-  const splash = useSplash({welcome: timelineWelcome, width: paneWidth, timelineHeight, roles, themeVersion});
+  const splashActive = Boolean(timelineWelcome && !surface);
+  useEffect(() => {
+    if (!splashActive) updateSplashPointer(null);
+  }, [splashActive, updateSplashPointer]);
+  const splash = useSplash({welcome: timelineWelcome, width: paneWidth, timelineHeight, roles, themeVersion,
+    pointer: splashActive ? splashPointer : null, motion: layout?.motion ?? true});
   const welcomeUnderPerch = Boolean(timelineWelcome && theater.perch);
   const welcomeRows = useMemo(() => {
     if (!welcomeUnderPerch || !timelineWelcome) return undefined;
@@ -899,7 +912,8 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     lastClickRef, foldTimerRef, lastHoverRef, mouseListeners, hoveredFoldIdRef, setHoveredFoldId, hoveredStopRef, setHoveredStop, hoveredPillRef,
     setHoveredPill, hoveredWidgetRef, setHoveredWidget, notices: persistentList, noticeBoard, noticeRow: footerNote.notice, hoveredNoticeRef, setHoveredNotice,
     jumpLater: action => {jumpAfterSwitch.current = action;}, footerHeight, footerStatusY, footerLayout, footerStatusText, noticeInline, activePills,
-    surfaces, composerMode, setCursorPosition, subscribeMouse, windowColor, planSidebar, timelineWidth,
+    surfaces, composerMode, setCursorPosition, subscribeMouse, windowColor, motion: layout?.motion ?? true, planSidebar, timelineWidth,
+    splashActive, setSplashPointer: updateSplashPointer,
     scrollerReserve, scrollerX: timelineWidth, scrollerHeight, scrollerHoverRef, scrollerDragRef, scrollerIndex,
     locateActor: ownerId => {if (!locateActor(shell, ownerId)) flash(`${roles[ownerId]?.name ?? ownerId} has no card in the timeline yet.`, 3000, 'info');},
   };
@@ -983,7 +997,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       <Box ref={activityRef} flexDirection="column" flexShrink={0}><ActivityCard activity={activity} expanded={expanded} hovered={hoveredFoldId === activity.activityId}/></Box>
     </Box>}
     {questionPanel && response && questionHeight > 0 && <QuestionDock panel={questionPanel} response={response} height={questionHeight} detailStart={detailStart}
-      width={width} y={readingHeight + activityHeight - detailStart} focused={focus === 'question'} windowColor={windowColor} subscribeMouse={subscribeMouse}
+      width={width} y={readingHeight + activityHeight - detailStart} focused={focus === 'question'} motion={layout?.motion ?? true} windowColor={windowColor} subscribeMouse={subscribeMouse}
       setFocus={setFocus} changeResponse={changeResponse} commit={commitAnswer}/>}
     {!questionPanel && !stage && (!demoScene || !inlineRequest) && request && response && questionHeight > 0 && <Box height={questionHeight} flexShrink={0} overflow="hidden" contentOffsetY={detailStart} flexDirection="column">
       <Box ref={detailRef} flexDirection="column" flexShrink={0}>

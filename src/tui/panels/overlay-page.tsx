@@ -19,7 +19,7 @@ import {TabbedPage} from './tabbed-page.js';
 import {ThemePage} from './theme-page.js';
 
 export function overlayPage(ctx: ShellContext): ReactElement | null {
-  const {close, closing, composerExpanded, composerMode, currentView, draft, exitDeadline, flash, interrupt, notice, onDraft, roles, screenRows,
+  const {close, closing, composerExpanded, composerMode, currentView, draft, exitDeadline, flash, interrupt, motion = true, notice, onDraft, roles, screenRows,
       sendSceneInput, setComposerMode, setCursorPosition, setDraft, setNotice, steerInput, subscribeMouse, surface, surfaces,
       width, windowColor, planSidebar, notices, noticeBoard} = ctx;
   if (composerExpanded) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
@@ -59,7 +59,7 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
     onNotice={text => flash(text, 3500, 'info')}
     onRestore={name => {void surfaces.ensembleRestore(surface.id, name).then(result => flash(result.message, 3500, result.ok ? 'success' : 'error'));}}
     onEdit={path => {void surfaces.ensembleEdit(surface.id, path).then(result => flash(result.message, 5000, result.ok ? 'success' : 'error'));}}/></MouseHost>;
-  if (surface?.kind === 'anamnesis' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><AnamnesisPage key={surface.id} data={surface.data} width={width} height={screenRows} error={surface.error ?? ''} notice={notice}
+  if (surface?.kind === 'anamnesis' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><AnamnesisPage key={surface.id} data={surface.data} width={width} height={screenRows} motion={motion} error={surface.error ?? ''} notice={notice}
     onClose={() => surfaces.cancel()}
     onMarkRead={(kind, id) => {void surfaces.anamnesisMarkRead(surface.id, kind, id);}}
     onEdit={(kind, id) => {void surfaces.anamnesisEdit(surface.id, kind, id).then(result => {if (result.message) flash(result.message, 5000, result.ok ? 'success' : 'error');});}}
@@ -68,10 +68,10 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
     onControl={id => {void surfaces.anamnesisControl(surface.id, id).then(result => {if (!result.close && result.message) flash(result.message, 3500, result.ok ? 'success' : 'error');});}}/></MouseHost>;
   if (surface?.kind === 'page' && surface.workbench && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
     <WorkbenchPage key={surface.id} view={surface.workbench} telemetry={surfaces.workbenchTelemetry} evals={surfaces.workbenchEvals}
-      width={width} height={screenRows} onClose={() => surfaces.cancel()}/>
+      width={width} height={screenRows} motion={motion} onClose={() => surfaces.cancel()}/>
   </MouseHost>;
   if (surface?.kind === 'page' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><TabbedPage key={surface.id} title={surface.title} tabs={surface.tabs}
-    initialTab={surface.initialTab} width={width} height={screenRows} onClose={() => surfaces.cancel()}
+    initialTab={surface.initialTab} width={width} height={screenRows} motion={motion} onClose={() => surfaces.cancel()}
     saving={surface.saving ?? false} error={surface.error ?? ''} notice={notice} onSave={(tabId, items, appearance) => surfaces.saveToggles(surface.id, tabId, items, appearance)}
     {...(surface.confirm ? {confirm: surface.confirm} : {})}
     onAction={(tabId, action) => {void surfaces.triggerTabAction(surface.id, tabId, action);}}/></MouseHost>;

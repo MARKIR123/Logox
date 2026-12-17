@@ -19,7 +19,7 @@ import {meterBarSegments} from '../components/meter-bar.js';
 import {PanelFrame, footerParts, hitFooter, planPanelFrame, type FooterAction} from '../components/panel-frame.js';
 import {SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
 import {planSplitPane, resolvePaneTier, type PaneTier} from '../components/split-pane.js';
-import {compactTabStep, tabRow, type TabRowSegment} from '../components/tab-row.js';
+import {compactTabStep, tabRow, tabRowLights, type TabRowSegment} from '../components/tab-row.js';
 import {inRegion, useAccent, useMouse, usePointer, type Region} from '../terminal/mouse.js';
 import {clipEllipsis, displayWidth, wrapCells} from '../terminal/text.js';
 import {FOLD_MARK_COLS, foldMarkText} from '../timeline/fold-mark.js';
@@ -333,8 +333,8 @@ function Cells({cells, accent, highlight = false, hover}: {cells: readonly Cell[
 
 const noSubscription = () => () => {};
 const noProgress = () => undefined;
-export function WorkbenchPage({view, telemetry, evals, width, height, onClose}: {
-  view: WorkbenchView; telemetry?: WorkbenchProviders['telemetry']; width: number; height: number; onClose(): void;
+export function WorkbenchPage({view, telemetry, evals, width, height, motion = true, onClose}: {
+  view: WorkbenchView; telemetry?: WorkbenchProviders['telemetry']; width: number; height: number; motion?: boolean; onClose(): void;
   evals?: WorkbenchEvalActions | undefined;
 }) {
   const [pos, go] = useState<Position>({actorId: view.actorId, tab: 'overview'});
@@ -653,6 +653,7 @@ export function WorkbenchPage({view, telemetry, evals, width, height, onClose}: 
     </Box>;
   }
   return <PanelFrame {...frameOptions} title={title} header={heading} tabs={<Text><Cells cells={strip.segments} accent={accent}/></Text>}
+    tabLights={tabRowLights(strip)} motion={motion}
     contextFooter={context} footer={footer} parts={parts} hovered={hitFooter(parts, pointer)} hoverColor={accent}>
     {gap > 0 && <Box height={gap} flexShrink={0}/>}
     {Array.from({length: Math.min(rows, Math.max(active.visible.length, split ? right.visible.length : 0))}, (_, i) =>

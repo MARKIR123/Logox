@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mixHex, palette} from '../src/tui/appearance/theme.js';
+import {activeTheme, setActiveTheme} from '../src/config/theme-palette.js';
+import {applyTheme, mixHex, palette} from '../src/tui/appearance/theme.js';
+import {
+  easeOutCubic, HALO_WEIGHTS, haloColor, hexLuminance, interpolateRuleLight, litRuleSegments,
+  specularFalloff, stepSlidingTabLights, TAB_GLIDE_MS, TAB_HOVER_INTENSITY, TAB_SPECULAR_SPREAD,
+} from '../src/tui/appearance/lighting.js';
+import {applyThemePreset} from '../src/config/theme-presets.js';
 import {planActivityHeatmap} from '../src/tui/components/activity-heatmap.js';
 import {planGroupHeader} from '../src/tui/components/group-header.js';
 import {planKpiGrid} from '../src/tui/components/kpi-grid.js';
 import {meterBarSegments} from '../src/tui/components/meter-bar.js';
 import {footerParts, panelRows, planPanelFrame} from '../src/tui/components/panel-frame.js';
 import {paneTiers, planSplitPane, resolvePaneTier} from '../src/tui/components/split-pane.js';
-import {tabRow} from '../src/tui/components/tab-row.js';
+import {tabRow, tabRowLights} from '../src/tui/components/tab-row.js';
 import {themeTiers} from '../src/tui/panels/theme-layout.js';
 import {displayWidth} from '../src/tui/terminal/text.js';
 
@@ -147,4 +153,99 @@ test('UTC heatmap fits 8–16 weeks with exact hits, theme-derived levels and no
   assert.ok(midweek.hits.every(hit => hit.day <= todayUtcDay - 3));
   assert.equal(midweek.rows[4]!.at(-2)?.bold, true);
   assert.equal(midweek.rows[3]!.at(-2)?.bold, undefined);
+});
+
+test('tactile specular tab rail crests under the active tab, casts a softer hover pool, and adapts to light themes', () => {
+  const previous = {...palette}, previousName = activeTheme();
+  try {
+    for (const preset of ['logox-dark', 'antigravity-light'] as const) {
+      applyThemePreset(preset);
+      const tabs = [{id: 'overview', label: 'Overview'}, {id: 'assets', label: 'Assets'}, {id: 'telemetry', label: 'Telemetry'}];
+      const strip = tabRow({tabs, active: 'overview', windowColor: palette.accent, width: 64, y: 1, x0: 2, pointer: {x: 28, y: 1}});
+      assert.deepEqual(strip.activeSpan, {x0: 2, x1: 10});
+      assert.deepEqual(strip.hoveredSpan, {x0: 24, x1: 33});
+      const lights = tabRowLights(strip);
+      assert.equal(lights.length, 2);
+      assert.equal(lights[0]!.intensity, 1);
+      assert.equal(lights[1]!.intensity, TAB_HOVER_INTENSITY);
+      const rule = litRuleSegments({width: 64, color: palette.accent, baseColor: palette.line, lights, spread: TAB_SPECULAR_SPREAD});
+      assert.equal(text(rule), '─'.repeat(64));
+      const cells = rule.flatMap(seg => [...seg.text].map(() => seg.color));
+      // Active center crest is brightest/highest-contrast, tapering into palette.line outside spread.
+      assert.notEqual(cells[5], palette.line);
+      assert.notEqual(cells[5], cells[12]);
+      assert.equal(cells[63], palette.line);
+      // Hovered inactive tab casts a distinct, softer secondary specular highlight beneath it.
+      assert.notEqual(cells[28], palette.line);
+      assert.notEqual(cells[28], cells[5]);
+      // Shared falloff matches HALO_WEIGHTS at full spread.
+      assert.equal(specularFalloff(1, HALO_WEIGHTS.length), HALO_WEIGHTS[0]);
+      assert.equal(haloColor(palette.accent, palette.line, 1, 1), mixHex(palette.strong, palette.accent, 0.38));
+      // On light canvas, crest stays dark/crisp (lower luminance than canvas) instead of washing into white.
+      if (preset === 'antigravity-light') {
+        assert.ok(hexLuminance(cells[5]!) < hexLuminance(palette.bg) - 0.5, `light crest contrast: ${cells[5]}`);
+      }
+    }
+    // Narrow compact tab still exposes activeSpan for its visible label (`Overv…` = 6 cols beside ` · 1/2 ‹ ›`).
+    const narrow = tabRow({tabs: [{id: 'overview', label: 'Overview'}, {id: 'assets', label: 'Assets'}], active: 'overview', windowColor: palette.accent, width: 16, y: 1, x0: 2});
+    assert.equal(narrow.narrow, true);
+    assert.deepEqual(narrow.activeSpan, {x0: 0, x1: 6});
+  } finally {
+    setActiveTheme(previousName);
+    applyTheme(previous);
+  }
+});
+
+test('sliding tab lights glide smoothly with cubic ease-out over 180 ms and snap instantly when motion is off', () => {
+  const from = {x0: 2, x1: 10, intensity: 1};
+  const to = {x0: 24, x1: 33, intensity: 1};
+  // Pure cubic ease-out interpolation across t = 0.25, 0.5, 0.75, 1.0
+  for (const t of [0.25, 0.5, 0.75, 1.0]) {
+    const mid = interpolateRuleLight(from, to, t);
+    const eased = easeOutCubic(t);
+    assert.ok(Math.abs(mid.x0 - (from.x0 + (to.x0 - from.x0) * eased)) < 1e-9);
+    assert.ok(Math.abs(mid.x1 - (from.x1 + (to.x1 - from.x1) * eased)) < 1e-9);
+  }
+  // Initial mount snaps immediately with zero timers.
+  const t0 = 1000;
+  const mounted = stepSlidingTabLights({}, [from], t0, true, TAB_GLIDE_MS);
+  assert.equal(mounted.busy, false);
+  assert.deepEqual(mounted.lights, [from]);
+
+  // Switching active tab starts a 180 ms cubic ease-out glide; check intermediate frames at 25%, 50%, 75%, 100%.
+  const started = stepSlidingTabLights(mounted.state, [to], t0, true, TAB_GLIDE_MS);
+  assert.equal(started.busy, true);
+  assert.equal(started.lights[0]!.x0, from.x0);
+  let lastX0 = from.x0;
+  for (const frac of [0.25, 0.5, 0.75]) {
+    const frame = stepSlidingTabLights(started.state, [to], t0 + TAB_GLIDE_MS * frac, true, TAB_GLIDE_MS);
+    assert.equal(frame.busy, true);
+    assert.ok(frame.lights[0]!.x0 > lastX0 && frame.lights[0]!.x0 < to.x0, `monotonic glide at ${frac}`);
+    lastX0 = frame.lights[0]!.x0;
+  }
+  const done = stepSlidingTabLights(started.state, [to], t0 + TAB_GLIDE_MS, true, TAB_GLIDE_MS);
+  assert.equal(done.busy, false);
+  assert.deepEqual(done.lights, [to]);
+
+  // Hovered secondary light fades in smoothly, glides on direct tab transfer, and fades out on leave.
+  const hoverA = {x0: 12, x1: 18, intensity: TAB_HOVER_INTENSITY};
+  const hoverB = {x0: 35, x1: 42, intensity: TAB_HOVER_INTENSITY};
+  const hStart = stepSlidingTabLights(done.state, [to, hoverA], t0 + 300, true, TAB_GLIDE_MS);
+  assert.equal(hStart.busy, true);
+  const hMid = stepSlidingTabLights(hStart.state, [to, hoverA], t0 + 300 + TAB_GLIDE_MS * 0.5, true, TAB_GLIDE_MS);
+  assert.equal(hMid.busy, true);
+  assert.ok(hMid.lights[1]!.intensity! > 0.2 && hMid.lights[1]!.intensity! < TAB_HOVER_INTENSITY);
+  const hMove = stepSlidingTabLights(hMid.state, [to, hoverB], t0 + 300 + TAB_GLIDE_MS * 0.5, true, TAB_GLIDE_MS);
+  const hMoveMid = stepSlidingTabLights(hMove.state, [to, hoverB], t0 + 300 + TAB_GLIDE_MS, true, TAB_GLIDE_MS);
+  assert.ok(hMoveMid.lights[1]!.x0 > hoverA.x0 && hMoveMid.lights[1]!.x0 < hoverB.x0, 'direct hover change glides');
+  const hLeave = stepSlidingTabLights(hMoveMid.state, [to], t0 + 600, true, TAB_GLIDE_MS);
+  assert.equal(hLeave.busy, true);
+  const hGone = stepSlidingTabLights(hLeave.state, [to], t0 + 600 + TAB_GLIDE_MS, true, TAB_GLIDE_MS);
+  assert.equal(hGone.busy, false);
+  assert.equal(hGone.lights.length, 1);
+
+  // Reduced motion (`motion = false`) snaps immediately with zero timers.
+  const snapped = stepSlidingTabLights(mounted.state, [to, hoverA], t0, false, TAB_GLIDE_MS);
+  assert.equal(snapped.busy, false);
+  assert.deepEqual(snapped.lights, [to, hoverA]);
 });
