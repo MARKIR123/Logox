@@ -106,3 +106,55 @@ test('ModelPool hydrates stale cached windows from registry capacity and preserv
     await rm(tempDir, {recursive: true, force: true});
   }
 });
+
+test('shared ModelPool merges by provider so one workspace sync or refresh preserves another projects custom providers', async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), 'logox-pool-shared-'));
+  const cachePath = join(tempDir, 'models-store.json');
+  const auth = new AuthStorage(join(tempDir, 'auth.json'));
+  const custom = new CustomProviderStorage(join(tempDir, 'custom-providers.json'));
+  const fetcher: typeof fetch = async input => {
+    const url = String(input);
+    if (url.includes('127.0.0.1:4101')) return Response.json({data: [{id: 'alpha-1'}]});
+    if (url.includes('127.0.0.1:4102')) return Response.json({data: [{id: 'beta-1'}]});
+    if (url.includes('127.0.0.1:4103')) return Response.json({data: [{id: 'shared-1'}]});
+    return Response.json({data: []});
+  };
+  try {
+    const configA = await loadConfig(tempDir, {
+      provider: {name: 'shared-gw', model: 'shared-1'},
+      providers: {
+        'shared-gw': {base_url: 'http://127.0.0.1:4103/v1', kind: 'openai_compat'},
+        'alpha-local': {base_url: 'http://127.0.0.1:4101/v1', kind: 'openai_compat'},
+      },
+    }, {}, tempDir, tempDir);
+    const configB = await loadConfig(tempDir, {
+      provider: {name: 'shared-gw', model: 'shared-1'},
+      providers: {
+        'shared-gw': {base_url: 'http://127.0.0.1:4103/v1', kind: 'openai_compat'},
+        'beta-local': {base_url: 'http://127.0.0.1:4102/v1', kind: 'openai_compat'},
+      },
+    }, {}, tempDir, tempDir);
+    const registryA = new ProviderRegistry(configA, {}, fetcher, auth, custom);
+    const registryB = new ProviderRegistry(configB, {}, fetcher, auth, custom);
+    const shared = new ModelPool(undefined, cachePath);
+    const poolA = shared.forRegistry(registryA);
+    const poolB = shared.forRegistry(registryB);
+
+    await poolA.syncProvider('alpha-local');
+    assert.deepEqual(poolA.snapshot().map(m => `${m.provider}/${m.id}`), ['alpha-local/alpha-1']);
+    assert.deepEqual(poolB.snapshot(), [], 'workspace B does not expose workspace A private provider');
+
+    await poolB.syncProvider('shared-gw');
+    assert.deepEqual(poolA.snapshot().map(m => `${m.provider}/${m.id}`).sort(), ['alpha-local/alpha-1', 'shared-gw/shared-1']);
+    assert.deepEqual(poolB.snapshot().map(m => `${m.provider}/${m.id}`), ['shared-gw/shared-1']);
+
+    await poolB.refresh();
+    assert.deepEqual(poolB.snapshot().map(m => `${m.provider}/${m.id}`).sort(), ['beta-local/beta-1', 'shared-gw/shared-1']);
+    assert.deepEqual(poolA.snapshot().map(m => `${m.provider}/${m.id}`).sort(), ['alpha-local/alpha-1', 'shared-gw/shared-1']);
+
+    const reloadedA = new ModelPool(registryA, cachePath);
+    assert.deepEqual(reloadedA.snapshot().map(m => `${m.provider}/${m.id}`).sort(), ['alpha-local/alpha-1', 'shared-gw/shared-1']);
+  } finally {
+    await rm(tempDir, {recursive: true, force: true});
+  }
+});

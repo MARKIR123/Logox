@@ -523,11 +523,14 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
       return closeLive(entry);
     },
     shutdown() {
-      closeAll ??= (async () => {
+      if (closeAll) return closeAll;
+      const task = (async () => {
         closed = true;
         try {await shutdown();} finally {catalog.clear(); publish();}
       })();
-      return closeAll;
+      closeAll = task;
+      void task.catch(() => {if (closeAll === task) closeAll = undefined;});
+      return task;
     },
   };
   publish();

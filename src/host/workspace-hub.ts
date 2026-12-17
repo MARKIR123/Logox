@@ -33,6 +33,7 @@ interface ActiveHost {
   lastFocusedAt: number;
   timer: NodeJS.Timeout;
   closing?: Promise<void>;
+  closeFailed?: boolean;
 }
 
 function message(error: unknown) {return error instanceof Error ? error.message : String(error);}
@@ -290,7 +291,7 @@ export class WorkspaceHub {
   }
 
   private reason(key: string, active: ActiveHost, hasDraft = this.options.hasDraft) {
-    if (active.closing) return 'closing';
+    if (active.closing || active.closeFailed) return 'closing';
     if (this.opening.has(key) || this.operations.has(key)) return 'session operation in progress';
     for (const app of active.hub.applications()) if (hasDraft?.(key, app.sessionId)) return 'unsent draft';
     return active.hub.busyReason();
@@ -300,7 +301,7 @@ export class WorkspaceHub {
   }
   private evictIdle(key: string, idle: number) {
     const active = this.active.get(key);
-    if (!active || this.closing || active.closing) return;
+    if (!active || this.closing || active.closing || active.closeFailed) return;
     if (this.evictionBlock(key, active)) active.idleSince = Date.now();
     else if (Date.now() - active.idleSince >= idle) void this.closeHost(key, active, 'idle').catch(() => {});
   }
@@ -314,6 +315,10 @@ export class WorkspaceHub {
     if (this.opening.has(key)) throw this.busy(key, 'opening');
     const active = this.active.get(key);
     if (!active) return;
+    if (active.closeFailed) {
+      if (active.closing) throw this.busy(key, 'closing');
+      return this.closeHost(key, active);
+    }
     const reason = this.evictionBlock(key, active);
     if (reason) throw this.busy(key, reason);
     return this.closeHost(key, active);
@@ -322,17 +327,25 @@ export class WorkspaceHub {
     if (active.closing) return active.closing;
     clearInterval(active.timer);
     active.unsubscribe();
-    active.closing = Promise.resolve().then(() => active.hub.shutdown()).then(() => {
+    active.closeFailed = false;
+    this.failures.delete(key);
+    const task = Promise.resolve().then(() => active.hub.shutdown()).then(() => {
       this.active.delete(key);
+      this.failures.delete(key);
       this.catalog.invalidate(key);
       this.publish();
       this.emit({type: 'host.evicted', workspaceKey: key, reason});
     }).catch(error => {
+      active.closeFailed = true;
       this.failures.set(key, message(error));
       throw this.hostError(error);
-    }).finally(() => this.publish());
+    }).finally(() => {
+      if (active.closing === task) delete active.closing;
+      this.publish();
+    });
+    active.closing = task;
     this.publish();
-    return active.closing;
+    return task;
   }
 
   private track<T>(key: string, action: () => Promise<T>): Promise<T> {
@@ -358,9 +371,21 @@ export class WorkspaceHub {
   private async startSession(key: string, id?: string, create = false): Promise<WorkspaceSessionHandle> {
     const entry = this.entry(key);
     if (entry.state === 'missing') throw new WorkspaceHubError('WORKSPACE_MISSING', 'Missing project directory: ' + entry.path);
-    const active = this.active.get(key) ?? await this.activate(entry);
+    while (true) {
+      this.checkOpen();
+      const current = this.active.get(key);
+      if (!current) break;
+      if (current.closing) {
+        await current.closing.catch(() => {});
+        continue;
+      }
+      if (current.closeFailed) throw this.busy(key, 'closing');
+      break;
+    }
+    const latest = this.entries.find(w => w.key === key) ?? entry;
+    const active = this.active.get(key) ?? await this.activate(latest);
     this.checkOpen();
-    if (active.closing) throw this.busy(key, 'closing');
+    if (active.closing || active.closeFailed) throw this.busy(key, 'closing');
     return this.track(key, async () => {
       const handle = await (create || id === undefined ? active.hub.create(id) : active.hub.open(id));
       if (this.foreground?.key !== key || this.foreground.id !== handle.id)
@@ -439,7 +464,7 @@ export class WorkspaceHub {
   session(key: string, id: string): WorkspaceSessionHandle | undefined {
     const active = this.active.get(key);
     const handle = active?.hub.getSession(id);
-    return active && !active.closing && handle ? this.wrap(key, active, handle) : undefined;
+    return active && !active.closing && !active.closeFailed && handle ? this.wrap(key, active, handle) : undefined;
   }
   /** Local adapter access, never serialized. */
   application(key: string, id: string): SessionApplication | undefined {
@@ -450,7 +475,7 @@ export class WorkspaceHub {
   cachedSessions(key: string) {return this.catalog.cached(this.entry(key));}
   async sessions(key: string, options: BrowseSessions = {}): Promise<readonly WorkspaceSessionSummary[]> {
     const entry = this.entry(key), active = this.active.get(key);
-    if (!active || active.closing) return this.catalog.sessions(entry, options);
+    if (!active || active.closing || active.closeFailed) return this.catalog.sessions(entry, options);
     const read = async () => {
       const [pins, snapshot] = await Promise.all([new SessionPins(active.host.dataDir).read(), active.hub.refresh(options.signal)]);
       options.signal?.throwIfAborted();
@@ -487,7 +512,7 @@ export class WorkspaceHub {
     this.entry(key);
     const active = this.active.get(key);
     if (!active) throw new WorkspaceHubError('SESSION_NOT_FOUND', 'No open sessions in workspace: ' + key);
-    if (active.closing) throw this.busy(key, 'closing');
+    if (active.closing || active.closeFailed) throw this.busy(key, 'closing');
     return active.hub;
   }
   private sync<T>(key: string, action: (hub: SessionHub) => T): T {

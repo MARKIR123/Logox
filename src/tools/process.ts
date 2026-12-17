@@ -341,7 +341,7 @@ const BACKGROUND_SETTLE_MS = 1_000;
 export const LOG_MAX_BYTES = 8 * 1024 * 1024;
 export const LOG_KEEP_BYTES = 5 * 1024 * 1024;
 /** Timings the runtime uses; tests shorten them. `forgetMs` is how long a finished job stays listed and readable. */
-export const backgroundTuning = {stallMs: 45_000, stallCheckMs: 5_000, forgetMs: 10 * 60_000};
+export const backgroundTuning = {stallMs: 45_000, stallCheckMs: 5_000, forgetMs: 10 * 60_000, closeDrainMs: 10_000};
 const backgroundJobs = new Map<string, BackgroundJob>();
 const listeners = new Map<string, Set<BackgroundJobListener>>();
 const wakeListeners = new Map<string, Set<BackgroundJobWakeListener>>();
@@ -643,13 +643,18 @@ export function killBackgroundJobs(activityId?: string, sessionId?: string): num
 /** A closed session has no job reader. Keep its entries until the child and log writer finish. */
 export async function closeBackgroundJobs(sessionId: string): Promise<void> {
   const jobs = listBackgroundJobs(sessionId);
+  const stuck: string[] = [];
   await Promise.all(jobs.map(async job => {
     stopJob(job);
-    if (await waitForBackgroundJob(job, 10_000) !== 'exit') throw new Error('Background job did not exit: ' + job.id);
+    if (await waitForBackgroundJob(job, backgroundTuning.closeDrainMs) !== 'exit') {
+      stuck.push(job.id);
+      return;
+    }
     clearTimeout(job.forgetTimer);
     backgroundJobs.delete(scopeKey(sessionId, job.id));
   }));
   if (jobs.length) changed(sessionId);
+  if (stuck.length) throw new Error('Background job did not exit: ' + stuck.join(', '));
 }
 
 /** Assigns surviving file-backed jobs to the operating system when a headless run completes. */

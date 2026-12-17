@@ -425,6 +425,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       notice(text, 'task_notice', DIRECTOR_ID);
     },
     settled: async (activityId, status) => {directorReports.delete(activityId); await actorServices.settled(activityId, status);},
+    closeWarning: text => notice(text, 'task_notice', DIRECTOR_ID, undefined, {presentation: 'silent'}),
   });
   // Background Shell jobs belong to the session: their exit notice goes into the starting actor's task while it is open, else to the Director.
   const shellJobs = createShellJobs({sessionId: session, nameOf: id => actors.list().find(item => item.id === id)?.name ?? id, closed: () => state.closed,
@@ -636,8 +637,13 @@ export async function createSessionApplication(options: SessionApplicationOption
       stopProfile(); stopEvalUpdates();
       state.closed = true; shellJobs.dispose(); prosoche.dispose(); actorServices.close(); keepAlive.dispose(); commands.abort(); surfaces.close(); stopPageUpdates(); stopNotifier(); store.interactions.close(); state.compactTask?.controller.abort();
       try {
-        await Promise.all([authentication.close(), ensemble.close(), anamnesis.lifecycle.close(), state.compactTask?.done, state.reloadTask, state.permissionTask, sessionStatus.meterRestore, sessionStatus.subscriptionsDone(), permissions.flushStats()]);
-        await Promise.allSettled([modelSelection.selectionDone(), ...telemetryJobs]); await actorServices.flush(); await plans.flush(); await usage.flush(); await systems.flush(); await replayed.heldTail(); await notices.tail();
+        const settled = await Promise.allSettled([authentication.close(), ensemble.close(), anamnesis.lifecycle.close(), state.compactTask?.done, state.reloadTask, state.permissionTask, sessionStatus.meterRestore, sessionStatus.subscriptionsDone(), permissions.flushStats()]);
+        const errors = settled.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+        await Promise.allSettled([modelSelection.selectionDone(), ...telemetryJobs]);
+        for (const flush of [() => actorServices.flush(), () => plans.flush(), () => usage.flush(), () => systems.flush(), () => replayed.heldTail(), () => notices.tail()]) {
+          try {await flush();} catch (error) {errors.push(error);}
+        }
+        if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Session close did not complete');
       } finally {replayed.stopHeld(); sessionStatus.stopGitWatch(); stopPermissionPolicy(); stopPermissions(); stopSystemUpdates(); input.stopPending(); stopSurfaceErrors(); stopLoginErrors();}
     },
     async submit(raw: string, source = DIRECTOR_ID, inputDelivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {

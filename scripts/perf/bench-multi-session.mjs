@@ -51,8 +51,9 @@ export function multiSessionFailures(metrics) {
   check('S2-input-frame', 50, 'p99');
   check('S3-extra-commits', 0);
   check('S4-left-frame', 15);
+  check('S4-left-commit', 50);
   check('S4-right-cold', 120);
-  check('S4-right-warm', 30);
+  check('S4-right-warm (cache hit)', 30);
   check('S4-hosts', 0);
   check('S5-switch-frame', 100);
   check('S5-cancels', 0);
@@ -202,18 +203,30 @@ async function timed(promise, label) {
   } finally {clearTimeout(timer);}
 }
 
-async function painted(output, marker, action) {
-  const frame = Promise.withResolvers();
+async function paintedAll(output, markers, action) {
+  const times = new Array(markers.length);
+  let remaining = markers.length;
+  const done = Promise.withResolvers();
   let buffer = '';
   output.onWrite = text => {
     buffer += text;
-    if (buffer.includes(marker)) frame.resolve(performance.now());
+    const now = performance.now();
+    for (let i = 0; i < markers.length; i++) {
+      if (times[i] === undefined && buffer.includes(markers[i])) {
+        times[i] = now;
+        if (--remaining === 0) done.resolve();
+      }
+    }
   };
   const start = performance.now();
   try {
-    const [end] = await timed(Promise.all([frame.promise, action()]), marker);
-    return end - start;
+    await timed(Promise.all([done.promise, action()]), markers.join(' + '));
+    return times.map(end => end - start);
   } finally {output.onWrite = null;}
+}
+
+async function painted(output, marker, action) {
+  return (await paintedAll(output, [marker], action))[0];
 }
 
 async function browse(app, input, output, keys, metrics, ui) {
@@ -226,16 +239,17 @@ async function browse(app, input, output, keys, metrics, ui) {
   const original = ProjectHost.open;
   ProjectHost.open = function (...args) {openings++; return original.apply(this, args);};
   try {
-    const left = await painted(output, 'WORKSPACES', () => input.write('\x12'));
+    const [left, commit] = await paintedAll(output, ['WORKSPACES', 'Esc Close'], () => input.write('\x12'));
     metrics['multi:S4-left-frame'] = summarize([left]);
+    metrics['multi:S4-left-commit'] = summarize([commit]);
     const id = app.surfaces.getSnapshot().id;
     // Time the read itself separately from the intentional 80 ms navigation debounce.
-    for (const name of ['cold', 'warm']) {
+    for (const metric of ['S4-right-cold', 'S4-right-warm (cache hit)']) {
       const start = performance.now();
       await app.surfaces.previewWorkspace(id, keys[1], true);
       const duration = performance.now() - start;
       assert.equal(app.surfaces.getSnapshot().items.filter(i => i.session.state !== 'new').length, 100);
-      metrics['multi:S4-right-' + name] = summarize([duration]);
+      metrics['multi:' + metric] = summarize([duration]);
     }
     assert.equal(openings, 0);
     metrics['multi:S4-hosts'] = summarize([openings], 'hosts');

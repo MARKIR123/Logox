@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {RuntimeStore} from '../src/runtime/store.js';
@@ -16,6 +16,9 @@ import {jobEndedNotice, jobStalledNotice, lastLines} from '../src/tools/ShellJob
 import {LOG_MAX_BYTES, LOG_KEEP_BYTES, waitForBackgroundJob, backgroundTuning, killBackgroundJobs, listBackgroundJobs, looksInteractive, onBackgroundJobEvent, startBackgroundProcess, stopBackgroundJob,
   type BackgroundJobEvent, type JobMetadata} from '../src/tools/process.js';
 import {createShellJobs} from '../src/app/shell-jobs.js';
+import {loadConfig} from '../src/config/config.js';
+import {createSessionApplication} from '../src/application.js';
+import {ProjectHost} from '../src/project-host.js';
 import {waitFor} from './wait-for.js';
 
 const node = process.platform === 'win32' ? `& '${process.execPath}'` : `'${process.execPath}'`;
@@ -446,4 +449,60 @@ test('a live log read drains the batch and exit preserves the latest bytes acros
     assert.equal(await waitForBackgroundJob(job, 5000), 'exit');
     assert.equal(await readFile(file, 'utf8'), log);
   } finally {jobs.dispose(); await f.cleanup(sessionId);}
+});
+
+test('session close still runs pendingWrites and plans, usage and systems flushes when background job drain times out or ensemble.close rejects', {timeout: 20_000}, async t => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-close-flush-')));
+  const saved = {...backgroundTuning};
+  let host: ProjectHost | undefined;
+  let job: Awaited<ReturnType<typeof startBackgroundProcess>> | undefined;
+  try {
+    const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
+    host = await ProjectHost.open({cwd, config, env: {}, interactive: false, resourceOptions: {home: cwd, boundary: cwd},
+      provider: {async respond() {return {stop: 'complete', message: {role: 'assistant', text: 'Done'}};}}}, createSessionApplication);
+    const app = await host.createSession({sessionId: 'stuck-job', sessionCommand: async () => false, beforeTask: async () => {}, isPersistent: () => true, interactive: false});
+    let checkpointFinished = false;
+    const originalCheckpoint = app.journal.checkpoint.bind(app.journal);
+    app.journal.checkpoint = async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 60));
+      await originalCheckpoint(...args);
+      checkpointFinished = true;
+    };
+    const plansFlush = t.mock.method(app.plans, 'flush');
+    const usageFlush = t.mock.method(host.usage, 'flush');
+    app.ensemble.restoreQueued([{activityId: 'q1', ownerId: 'techne', batchId: 'b1', prompt: 'Queued work', source: 'logox', status: 'queued', time: Date.now()}], {interrupted: new Map(), ended: new Map()});
+    job = await startBackgroundProcess(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], cwd, {sessionId: 'stuck-job', ownerId: 'logox'}, 25);
+    backgroundTuning.closeDrainMs = 0;
+
+    await app.close();
+
+    assert.equal(checkpointFinished, true, 'pendingWrites still finish after background job drain timeout');
+    assert.ok(plansFlush.mock.callCount() >= 1, 'plans.flush runs');
+    assert.ok(usageFlush.mock.callCount() >= 1, 'usage.flush runs');
+    const events = await host.journal.systemEvents('stuck-job');
+    assert.ok(events.some(event => event.text.includes('Background job did not exit')), 'non-exiting job warning is flushed to events.json');
+
+    await waitForBackgroundJob(job, 5000);
+    job = undefined;
+
+    // Even if a shutdown step in SessionApplication.close rejects directly, all downstream flushes still execute.
+    const app2 = await host.createSession({sessionId: 'reject-close', sessionCommand: async () => false, beforeTask: async () => {}, isPersistent: () => true, interactive: false});
+    const plansFlush2 = t.mock.method(app2.plans, 'flush');
+    const usageFlushBefore = usageFlush.mock.callCount();
+    app2.systemNotice('survives close error', 'task_notice');
+    t.mock.method(app2.ensemble, 'close', async () => {throw new Error('ensemble close failed');});
+
+    await assert.rejects(app2.close(), /ensemble close failed/);
+    assert.ok(plansFlush2.mock.callCount() >= 1, 'plans.flush runs despite rejection');
+    assert.ok(usageFlush.mock.callCount() > usageFlushBefore, 'usage.flush runs despite rejection');
+    assert.ok((await host.journal.systemEvents('reject-close')).some(event => event.text.includes('survives close error')), 'systems.flush runs despite rejection');
+  } finally {
+    Object.assign(backgroundTuning, saved);
+    if (job) {
+      killBackgroundJobs(undefined, 'stuck-job');
+      await waitForBackgroundJob(job, 5000).catch(() => {});
+    }
+    await host?.close().catch(() => {});
+    await rm(cwd, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
+  }
 });

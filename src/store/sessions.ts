@@ -147,6 +147,7 @@ export class SessionManager {
       }
     }, signal);
     visible.sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
+    issues.sort();
     return {sessions: visible, issues};
   }
   private async journals(issues: string[] = [], preview = false, signal?: AbortSignal): Promise<IndexedJournal[]> {

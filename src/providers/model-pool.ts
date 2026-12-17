@@ -133,7 +133,7 @@ export class ModelPool {
     return {};
   }
 
-  /** Syncs one provider's models; runs after the registry loaded its store, so it also drops cached entries of providers that are no longer listed. */
+  /** Syncs one provider's models, replacing only that provider's entries so other projects' cached providers remain intact. */
   async syncProvider(name: string, signal?: AbortSignal): Promise<DiscoveredModel[]> {
     if (!this.registry) return this.models;
     const timeoutSignal = AbortSignal.any([
@@ -142,11 +142,11 @@ export class ModelPool {
     ]);
     try {
       const result = await this.registry.modelsFor(name, timeoutSignal);
-      this.models = this.visible().filter(m => m.provider !== name);
+      const next: DiscoveredModel[] = [];
       for (const modelId of result) {
         const {window, maxOutput} = this.modelCapacity(name, modelId);
         const levels = detectEffortLevels(modelId, name);
-        this.models.push({
+        next.push({
           provider: name,
           id: modelId,
           ...(window ? {window} : {}),
@@ -156,6 +156,7 @@ export class ModelPool {
           lastSeen: Date.now(),
         });
       }
+      this.models = [...this.models.filter(m => m.provider !== name), ...next];
       await this.saveCache().catch(() => {});
     } catch {}
     return this.visible();
@@ -202,7 +203,8 @@ export class ModelPool {
     }));
 
     if (discovered.length) {
-      this.models = discovered;
+      const refreshed = new Set(names);
+      this.models = [...this.models.filter(m => !refreshed.has(m.provider)), ...discovered];
       await this.saveCache().catch(() => {});
     }
     return this.visible();

@@ -180,7 +180,8 @@ export class ProjectHost {
   }
 
   async close(): Promise<void> {
-    this.closeTask ??= (async () => {
+    if (this.closeTask) return this.closeTask;
+    const task = (async () => {
       this.closed = true;
       const failures: unknown[] = [];
       this.stopGitWatch();
@@ -193,7 +194,12 @@ export class ProjectHost {
       try {await this.registry.close();} catch (error) {failures.push(error);}
       if (failures.length) throw new AggregateError(failures, 'Some project services did not close');
     })();
-    return this.closeTask;
+    this.closeTask = task;
+    try {return await task;}
+    catch (error) {
+      if (this.closeTask === task) this.closeTask = undefined;
+      throw error;
+    }
   }
 }
 

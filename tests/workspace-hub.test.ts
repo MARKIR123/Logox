@@ -379,3 +379,65 @@ test('failed cleanup still flushes usage and prevents a second host activation',
   assert.equal(hub.project(key), host);
   await assert.rejects(hub.shutdown(), AggregateError);
 });
+
+test('explicit closeWorkspace retries and releases a workspace after a failed close', async t => {
+  const {hub, add, summary} = await fixture(t);
+  const key = await add('retry-close');
+  await hub.createSession(key);
+  const host = hub.project(key)!;
+  let shouldFail = true;
+  let attempts = 0;
+  const original = host.permissions.flushStats.bind(host.permissions);
+  t.mock.method(host.permissions, 'flushStats', async () => {
+    attempts++;
+    if (shouldFail) throw new Error('transient stats failure');
+    return original();
+  });
+  await assert.rejects(hub.closeWorkspace(key));
+  assert.equal(summary(key).host, 'failed');
+  assert.equal(hub.project(key), host);
+  await assert.rejects(hub.createSession(key), {code: 'WORKSPACE_BUSY'});
+
+  const beforeRetry = attempts;
+  shouldFail = false;
+  await hub.closeWorkspace(key);
+  assert.ok(attempts > beforeRetry);
+  assert.equal(summary(key).host, 'cold');
+  assert.equal(summary(key).error, undefined);
+  assert.equal(hub.project(key), undefined);
+
+  await hub.createSession(key);
+  assert.equal(summary(key).host, 'active');
+  assert.notEqual(hub.project(key), host);
+});
+
+test('opening a session in a workspace mid-LRU-close awaits close and cleanly re-activates', async t => {
+  const {hub, add, summary} = await fixture(t);
+  const a = await add('victim'), b = await add('second'), c = await add('third');
+  await hub.createSession(a);
+  await hub.createSession(b);
+  const hostA = hub.project(a)!;
+  let releaseClose!: () => void;
+  const gate = new Promise<void>(resolve => {releaseClose = resolve;});
+  let markStarted!: () => void;
+  const closeStarted = new Promise<void>(resolve => {markStarted = resolve;});
+  const originalFlush = hostA.usage.flush.bind(hostA.usage);
+  t.mock.method(hostA.usage, 'flush', async () => {
+    markStarted();
+    await gate;
+    return originalFlush();
+  });
+
+  const openingC = hub.createSession(c);
+  await closeStarted;
+  assert.equal(summary(a).host, 'closing');
+
+  const reopenA = hub.createSession(a);
+  releaseClose();
+  const [sessionC, sessionA] = await Promise.all([openingC, reopenA]);
+  assert.equal(sessionC.workspaceKey, c);
+  assert.equal(sessionA.workspaceKey, a);
+  assert.equal(summary(a).host, 'active');
+  assert.equal(summary(c).host, 'active');
+  assert.notEqual(hub.project(a), hostA);
+});
