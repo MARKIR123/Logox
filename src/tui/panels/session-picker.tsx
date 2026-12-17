@@ -1,4 +1,5 @@
-import {useEffect, useMemo, useState} from 'react';
+import {useContext, useEffect, useInsertionEffect, useMemo, useState} from 'react';
+import {TerminalPlaneContext} from '../terminal/terminal.js';
 import {Text, useCursor, useInput, usePaste} from 'ink';
 import {palette} from '../appearance/theme.js';
 import {paintTooltipRow, planHoverTooltip, useHoverTooltip, type OverlaySegment} from '../components/hover-tooltip.js';
@@ -278,8 +279,20 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
     if (hit.kind === 'open') {selectAt(hit.index); if (!hit.item.disabled) onSelect(hit.item.id);}
   });
 
+  // Ink owns the header, footer and cursor. The plane can paint the already measured
+  // body as one band, without mounting an Ink text node for every styled run.
+  const plane = useContext(TerminalPlaneContext);
+  const rows = layout.rows.map((row, i) => paintTooltipRow(row, layout.bounds.y0 + i, tooltip));
+  useInsertionEffect(() => () => plane?.hide(), [plane]);
+  useInsertionEffect(() => {
+    if (!plane) return;
+    plane.present({rows: [], start: 0, height: 0, width, selection: null,
+      band: {y: layout.bounds.y0, width, height: bodyHeight,
+        animate: () => ({lines: rows, sprites: [], busy: false})}});
+    plane.flush();
+  });
   return <PanelFrame {...frame} bleed title={split ? 'Resume Session' : left ? 'WORKSPACES' : ''} footer={footer} parts={parts}
     hovered={hitFooter(parts, pointer)} hoverColor={accent}>
-    {layout.rows.map((row, i) => <Text key={i} wrap="truncate">{line(paintTooltipRow(row, layout.bounds.y0 + i, tooltip))}</Text>)}
+    {!plane && rows.map((row, i) => <Text key={i} wrap="truncate">{line(row)}</Text>)}
   </PanelFrame>;
 }

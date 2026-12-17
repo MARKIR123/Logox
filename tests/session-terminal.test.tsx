@@ -968,3 +968,36 @@ test('focus transfers stream cadence and all writers in one project share its gi
   assert.deepEqual(first.mock.calls.at(-1)?.arguments, [250]);
   assert.deepEqual(second.mock.calls.at(-1)?.arguments, [50]);
 });
+
+test('switching an open writer publishes focus synchronously and coalesces deferred recency writes', async t => {
+  const {app, cleanup} = await fixture();
+  t.after(cleanup);
+  const hub = app.workspaceHub!, {workspaceKey: key, sessionId: first} = app.getSessionSnapshot();
+  const second = await hub.createSession(key);
+  await hub.persistSession(key, first);
+  await hub.persistSession(key, second.id);
+  const touch = t.mock.method(hub.registry, 'touch'), remember = t.mock.method(app.sessions, 'remember');
+  const opening = app.switchWorkspace(key, second.id);
+  assert.equal(app.getSessionSnapshot().sessionId, second.id);
+  assert.equal(touch.mock.callCount() + remember.mock.callCount(), 0);
+  await opening;
+  await app.switchWorkspace(key, first);
+  await waitFor(() => remember.mock.callCount(), count => count === 1);
+  assert.equal(touch.mock.callCount(), 1);
+  assert.deepEqual(remember.mock.calls[0]?.arguments, [first]);
+});
+
+test('browser publishes one ready snapshot before the deferred preview', async t => {
+  const {app, cleanup} = await fixture();
+  t.after(cleanup);
+  const reads = t.mock.method(app.workspaceHub!, 'sessions');
+  const changed = t.mock.fn();
+  const stop = app.surfaces.subscribe(changed);
+  const open = app.openWorkspaceBrowser();
+  assert.equal(picker(app).status, 'ready');
+  assert.equal(changed.mock.callCount(), 1);
+  assert.equal(reads.mock.callCount(), 0);
+  await open;
+  assert.equal(picker(app).browser?.loading, false);
+  stop();
+});

@@ -121,6 +121,7 @@ export interface AppProps {
   demoScene?: boolean;
   stage?: boolean;
   scenario?: PortfolioActivities;
+  openWorkspaceBrowser?(): Promise<void>;
   onSubmit(text: string, source?: string, delivery?: SubmitDelivery): Promise<void>;
   getQueuedCount?(ownerId: string): number;
   /** Steers a pending message into its target's running round (`Send now`). */
@@ -155,7 +156,7 @@ const noLoginSnapshot = () => null;
 const noMailboxRevision = () => 0;
 const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
-export function App({projectRoot, store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
+export function App({projectRoot, store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, openWorkspaceBrowser, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
   const plane = useContext(TerminalPlaneContext);
   setLivePlans(plans); // a Plan card in the timeline reads the plan as it stands now
   const directPlaneStream = Boolean(plane) && stage && !demoScene;
@@ -548,6 +549,8 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     if (!directPlaneStream || streamFrame.current === delivered) streamFrame.current = null;
   });
   const {messageRows, scrollerReserve, contentWidth: timelineWidth} = useMemo(() => {
+    if (timelineHeight === 0 && surface?.kind === 'picker' && surface.layout === 'sessions')
+      return {messageRows: [], scrollerReserve: 0, contentWidth: paneWidth};
     const canShow = !welcome && timelineHeight >= 3 && scrollerHeight >= 3 && paneWidth >= 20;
     const key = sessionId + '\0' + currentView;
     const buildAt = (w: number): readonly Row[] => {
@@ -575,7 +578,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     }
     scrollerVisibleMapRef.current.set(key, overflows);
     return {messageRows: built, scrollerReserve: prevReserve, contentWidth: firstWidth};
-  }, [themeVersion, demoScene, stage, responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, paneWidth, timelineHeight, scrollerHeight, welcome, hoveredFoldId, roles, stageControls]);
+  }, [themeVersion, demoScene, stage, surface?.kind === 'picker' && surface.layout === 'sessions', responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, paneWidth, timelineHeight, scrollerHeight, welcome, hoveredFoldId, roles, stageControls]);
   const foldActivityId = (id: string | undefined) => {
     if (!id) return '';
     const target = (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
@@ -856,7 +859,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     else pasteClipboard(dir, add, (message, tone) => flash(message, 2500, tone));
   }});
   const shell: ShellContext = {
-    store, projectRoot, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
+    store, projectRoot, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, openWorkspaceBrowser, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
     activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldActivityId, cardCursor,
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,

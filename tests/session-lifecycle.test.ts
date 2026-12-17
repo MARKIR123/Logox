@@ -245,3 +245,17 @@ test('索引扫描在元数据读取变慢时仍能结束，不遗漏已经流�
     assert.deepEqual(JSON.parse(stdout), ['slow-stat']);
   } finally {await f.close();}
 });
+
+test('preview bounds large ledgers while complete indexing still sees a late submission', async () => {
+  const f = await fixture();
+  try {
+    const manager = await SessionManager.open(f.cwd, {home: f.cwd});
+    const journal = new Journal(join(manager.directory, 'sessions'));
+    const base = {version: 1, sessionId: 'large', ownerId: 'logox'} as const;
+    await journal.append({...base, role: 'assistant', text: 'start'});
+    await journal.append({...base, role: 'assistant', text: 'x'.repeat(100_000)});
+    await journal.append({...base, role: 'user', text: 'After preview limit'});
+    assert.equal((await manager.browse()).sessions[0]?.title, 'Previous session');
+    assert.equal((await manager.list()).sessions[0]?.title, 'After preview limit');
+  } finally {await f.close();}
+});

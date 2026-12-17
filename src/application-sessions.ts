@@ -110,16 +110,15 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   };
   async function focusSession(key: string, id?: string, create = false) {
     if (!hub) throw new InputRejected('Workspace switching requires a terminal.');
-    const existing = id && hub.application(key, id);
-    if (existing && existing === current) return;
-    const handle = create || !id ? await hub.createSession(key, id) : await hub.openSession(key, id);
-    const nextHost = hub.project(key)!;
-    if (existing && existing.isPersistent()) await nextHost.manager.remember(handle.id);
-    host = nextHost;
+    const existing = !create && id ? hub.session(key, id) : undefined;
+    if (existing && key === focus.workspaceKey && id === focus.sessionId) return;
+    const handle = existing ?? (create || !id ? await hub.createSession(key, id) : await hub.openSession(key, id));
+    host = hub.project(key)!;
     focus = {workspaceKey: key, sessionId: handle.id};
     current = hub.application(key, handle.id)!;
     hub.setForeground(key, handle.id);
     publish();
+    if (existing) hub.rememberFocus(key, handle.id);
   }
   const change = (id: string | undefined, fresh = false, key = focus.workspaceKey): Promise<void> => {
     requireIdle(true);
@@ -391,7 +390,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   }
   let closeTask: Promise<void> | undefined;
   return {
-    terminal, backgroundBusy, activeSession, workspaceHub: hub,
+    terminal, backgroundBusy, activeSession, workspaceHub: hub, openWorkspaceBrowser: openResume,
     get projectRoot() {return hub?.session(focus.workspaceKey, focus.sessionId)?.projectRoot ?? current.projectRoot;},
     switchWorkspace: (key: string, id?: string) => change(id, !id, key),
     bindViews(check: typeof draftCheck, forget: typeof forgetView, reset: typeof resetView) {draftCheck = check; forgetView = forget; resetView = reset;},

@@ -1,7 +1,7 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {hostname} from 'node:os';
-import {mkdir, readFile, readdir, stat, unlink} from 'node:fs/promises';
+import {mkdir, open, readFile, readdir, stat, unlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {z} from 'zod';
@@ -25,6 +25,45 @@ async function readOptional(path: string): Promise<string | undefined> {
   try {return await readFile(path, 'utf8');}
   catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error;}
 }
+/** Keep file handles bounded while retaining directory order for diagnostics and joins. */
+async function mapCatalog<T, R>(items: T[], visit: (item: T) => Promise<R>, signal?: AbortSignal) {
+  const result = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({length: Math.min(16, items.length)}, async () => {
+    while (next < items.length) {
+      signal?.throwIfAborted();
+      const index = next++;
+      result[index] = await visit(items[index]!);
+    }
+  }));
+  signal?.throwIfAborted();
+  return result;
+}
+
+async function directoryFiles(directory: string) {
+  try {return await readdir(directory);}
+  catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error;}
+}
+
+const stampOf = (s: import('node:fs').Stats) => [s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':');
+const PREVIEW_BYTES = 64 * 1024;
+
+async function previewLines(path: string, size: number) {
+  const file = await open(path, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(Math.min(size, PREVIEW_BYTES));
+    let offset = 0;
+    while (offset < buffer.length) {
+      const {bytesRead} = await file.read(buffer, offset, buffer.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    const lines = buffer.toString('utf8', 0, offset).split(/\r?\n/);
+    if (size > offset || lines.at(-1) === '') lines.pop();
+    return lines;
+  } finally {await file.close();}
+}
+
 export class SessionManager {
   private constructor(readonly directory: string, readonly project: string, private readonly readOnly = false) {}
   /** Browse a catalog even when its project has been moved or unmounted. */
@@ -49,24 +88,34 @@ export class SessionManager {
     if (info.id !== id || !samePath(info.project, this.project)) throw new Error('Session metadata project or ID mismatch');
     return info;
   }
+  /** Clone cached metadata before applying ledger timestamps or titles. */
+  private readonly metadata = new Map<string, {stamp: string; info: SessionInfo}>();
   /** Only a title and submission marker per ledger. Never used for restore or cleanup decisions. */
   private readonly previews = new Map<string, {stamp: string; record: IndexedJournal}>();
   browse(signal?: AbortSignal) {return this.catalog(false, signal);}
   list() {return this.catalog(!this.readOnly);}
   private async catalog(cleanup: boolean, signal?: AbortSignal): Promise<{sessions: SessionInfo[]; issues: string[]}> {
     signal?.throwIfAborted();
-    let files: string[] = [];
-    try {files = await readdir(join(this.directory, 'catalog'));}
-    catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;}
+    const [files, markers] = await Promise.all([
+      directoryFiles(join(this.directory, 'catalog')), directoryFiles(join(this.directory, 'deleted')),
+    ]);
+    const deleted = new Set(markers);
+    const available = (id: string) => !deleted.has(key(id) + '.json');
+    const names = new Set(files.filter(file => /^[a-f0-9]{64}\.json$/.test(file)));
+    for (const file of this.metadata.keys()) if (!names.has(file)) this.metadata.delete(file);
     const sessions = new Map<string, SessionInfo>(), issues: string[] = [];
-    for (const file of files.filter(file => /^[a-f0-9]{64}\.json$/.test(file))) {
-      signal?.throwIfAborted();
+    const entries = await mapCatalog([...names], async file => {
       try {
-        const info = metadataSchema.parse(JSON.parse(await readFile(join(this.directory, 'catalog', file), 'utf8')));
+        const path = join(this.directory, 'catalog', file);
+        const stamp = stampOf(await stat(path)), cached = this.metadata.get(file);
+        if (cached?.stamp === stamp) return cached.info;
+        const info = metadataSchema.parse(JSON.parse(await readFile(path, 'utf8')));
         if (!samePath(info.project, this.project) || file !== key(info.id) + '.json') throw new Error('Project or ID mismatch');
-        if (!await this.trash.isDeleted(info.id)) sessions.set(info.id, info);
-      } catch {issues.push('Session index corrupt: ' + file);}
-    }
+        this.metadata.set(file, {stamp, info});
+        return info;
+      } catch {issues.push('Session index corrupt: ' + file); return undefined;}
+    }, signal);
+    for (const info of entries) if (info && available(info.id)) sessions.set(info.id, {...info});
     const records = await this.journals(issues, !cleanup, signal);
     const bySession = new Map<string, IndexedJournal[]>();
     for (const record of records) {
@@ -80,11 +129,11 @@ export class SessionManager {
         if (existing.title === 'New session' && record.title) existing.title = record.title;
         continue;
       }
-      if ((record.submitted || record.uncertain) && !await this.trash.isDeleted(record.sessionId)) sessions.set(record.sessionId, {version: 1, id: record.sessionId, project: this.project,
+      if ((record.submitted || record.uncertain) && available(record.sessionId)) sessions.set(record.sessionId, {version: 1, id: record.sessionId, project: this.project,
         created: record.created, updated: record.updated, title: record.title ?? 'Previous session'});
     }
     const visible: SessionInfo[] = [];
-    for (const info of sessions.values()) {
+    await mapCatalog([...sessions.values()], async info => {
       signal?.throwIfAborted();
       if (await this.submitted(info.id, bySession.get(info.id) ?? [], issues)) visible.push(info);
       else if (cleanup) {
@@ -96,31 +145,31 @@ export class SessionManager {
           catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;}
         });
       }
-    }
+    }, signal);
     visible.sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
     return {sessions: visible, issues};
   }
   private async journals(issues: string[] = [], preview = false, signal?: AbortSignal): Promise<IndexedJournal[]> {
     const directory = join(this.directory, 'sessions');
-    let files: string[] = [];
-    try {files = await readdir(directory);} catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;}
-    const records: IndexedJournal[] = [];
+    const files = await directoryFiles(directory);
     const ledgers = new Set(files.filter(file => /^[a-f0-9]{64}\.jsonl$/.test(file)));
     if (preview) for (const file of this.previews.keys()) if (!ledgers.has(file)) this.previews.delete(file);
-    for (const file of ledgers) {
+    const records = await mapCatalog([...ledgers], async file => {
       signal?.throwIfAborted();
       const path = join(directory, file);
       let stream: ReturnType<typeof createReadStream> | undefined, lines: ReturnType<typeof createInterface> | undefined;
       let record: IndexedJournal | undefined;
       try {
         const info = await stat(path);
-        const stamp = preview ? [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':') : '';
+        const stamp = preview ? stampOf(info) : '';
         const cached = preview && this.previews.get(file);
-        if (cached && cached.stamp === stamp) {records.push(cached.record); continue;}
-        stream = createReadStream(path, {encoding: 'utf8', signal});
-        lines = createInterface({input: stream, crlfDelay: Infinity});
-        // Subscribe immediately after creating readline so line/close are not missed during other awaits.
-        for await (const line of lines) {
+        if (cached && cached.stamp === stamp) return cached.record;
+        const prefix = preview ? await previewLines(path, info.size) : undefined;
+        if (!prefix) {
+          stream = createReadStream(path, {encoding: 'utf8', signal});
+          lines = createInterface({input: stream, crlfDelay: Infinity});
+        }
+        for await (const line of prefix ?? lines!) {
           const entry = indexEntrySchema.parse(JSON.parse(line));
           if (file !== createHash('sha256').update(JSON.stringify([entry.sessionId, entry.ownerId])).digest('hex') + '.jsonl') throw new Error('Ledger identity mismatch');
           record ??= {sessionId: entry.sessionId, ownerId: entry.ownerId, created: entry.time ?? info.birthtimeMs,
@@ -129,15 +178,20 @@ export class SessionManager {
             record.submitted = true; record.title = entry.text.replace(/\s+/g, ' ').slice(0, 100); break;
           }
         }
+        if (preview && info.size > PREVIEW_BYTES && !record?.submitted) {
+          // A partial preview cannot prove a session is empty. Cleanup always reads the full ledger.
+          if (!record) throw new Error('Ledger header exceeds preview size');
+          record.uncertain = true;
+        }
         if (preview && record) this.previews.set(file, {stamp, record});
       } catch {
         signal?.throwIfAborted();
         if (record) record.uncertain = true;
         issues.push('Session ledger could not be fully indexed: ' + file);
       } finally {lines?.close(); stream?.destroy();}
-      if (record) records.push(record);
-    }
-    return records;
+      return record;
+    }, signal);
+    return records.filter(record => record !== undefined);
   }
   private async hasCheckpoint(id: string, issues?: string[]): Promise<boolean> {
     const journal = new Journal(join(this.directory, 'sessions'));

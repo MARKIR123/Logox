@@ -454,17 +454,19 @@ export class CommandSurfaces {
     const state = this.state;
     if (state?.kind === 'settings' && state.id === surfaceId && state.sub && !state.sub.saving) this.leavePage();
   }
-  async openPicker(spec: PickerSpec, load: (signal: AbortSignal) => Promise<{items: readonly PickerItem[]; warning?: string}>,
+  async openPicker(spec: PickerSpec, load: (signal: AbortSignal) => void | Promise<{items: readonly PickerItem[]; warning?: string}>,
     select: (id: string, effort?: string) => CommandResult | Promise<CommandResult>, actions?: PickerActions, back?: () => void | Promise<void>, marks?: PickerMarks): Promise<void> {
     this.assertIdle();
     const id = randomUUID(), controller = new AbortController();
     this.controller = controller; this.select = select; this.pickerActions = actions; this.pickerBack = back; this.pickerMarks = marks;
     const initialItems = spec.items ?? [];
-    this.publish({id, kind: 'picker', ...spec, ...this.origin?.(), items: initialItems, status: initialItems.length ? 'ready' : 'loading', error: '',
+    this.publish({id, kind: 'picker', ...spec, ...this.origin?.(), items: initialItems, status: spec.browser || initialItems.length ? 'ready' : 'loading', error: '',
       ...(actions?.deleteLabel ? {deleteLabel: actions.deleteLabel} : {}),
       ...(actions?.editLabel ? {editLabel: actions.editLabel} : {})});
     try {
-      const result = await load(controller.signal);
+      const pending = load(controller.signal);
+      if (!pending) return;
+      const result = await pending;
       if (this.state?.id === id && this.state.kind === 'picker' && !controller.signal.aborted)
         this.publish({...this.state, items: result.items, status: 'ready', error: result.warning ?? ''});
     } catch (error) {
@@ -473,7 +475,8 @@ export class CommandSurfaces {
     }
   }
   async replacePicker(...args: Parameters<CommandSurfaces['openPicker']>): Promise<void> {
-    this.dismiss(); await this.openPicker(...args);
+    if (this.state) this.dismiss();
+    await this.openPicker(...args);
   }
   async deleteItem(surfaceId: string, itemId: string): Promise<void> {
     const state = this.state, actions = this.pickerActions;
@@ -501,7 +504,8 @@ export class CommandSurfaces {
     this.preview?.abort();
     this.preview = new AbortController();
     const signal = AbortSignal.any([this.preview.signal, this.controller.signal]);
-    this.publish({...state, error: '', browser: {...state.browser, selected: key, loading: true}});
+    if (state.browser.selected !== key || (!immediate && !state.browser.loading))
+      this.publish({...state, error: '', browser: {...state.browser, selected: key, loading: true}});
     let items: readonly PickerItem[] = [], error = '';
     try {
       if (!immediate) await delay(80, undefined, {signal});
@@ -510,6 +514,11 @@ export class CommandSurfaces {
     const now = this.state;
     if (signal.aborted || now?.kind !== 'picker' || now.id !== surfaceId || !now.browser) return;
     this.publish({...now, items, error, browser: {...now.browser, loading: false}});
+  }
+  refreshPreview(key: string, items: readonly PickerItem[]) {
+    const state = this.state;
+    if (state?.kind === 'picker' && state.browser?.selected === key && !state.browser.loading && state.status === 'ready')
+      this.publish({...state, items});
   }
   refreshWorkspaces(surfaceId: string, workspaces: readonly WorkspaceRow[], update: (item: PickerItem) => PickerItem) {
     const state = this.state;

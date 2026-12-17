@@ -9,7 +9,7 @@ import {onAnyBackgroundJobsChanged} from '../tools/process.js';
 import {WorkspaceHubError, type WorkspaceHubSnapshot, type WorkspaceSessionSummary,
   type WorkspaceSummary, type NeedsYouItem} from './contracts.js';
 import {createSharedServices, type SharedServices} from './shared-services.js';
-import {WorkspaceCatalog} from './workspace-catalog.js';
+import {WorkspaceCatalog, type BrowseSessions} from './workspace-catalog.js';
 import {WorkspaceRegistry} from './workspace-registry.js';
 
 type DraftCheck = (key: string, id: string) => boolean;
@@ -55,6 +55,8 @@ export class WorkspaceHub {
   private readonly opening = new Map<string, Promise<ActiveHost>>();
   private readonly failures = new Map<string, string>();
   private readonly operations = new Map<string, Set<Promise<unknown>>>();
+  private readonly focusWrites = new Map<string, {host: ProjectHost; id: string | undefined}>();
+  private savingFocus: Promise<void> | undefined;
   private foreground: {key: string; id: string} | undefined;
   private readonly handles = new WeakMap<SessionHandle, WorkspaceSessionHandle>();
   private readonly listeners = new Set<() => void>();
@@ -261,6 +263,7 @@ export class WorkspaceHub {
     active.unsubscribe();
     active.closing = Promise.resolve().then(() => active.hub.shutdown()).then(() => {
       this.active.delete(key);
+      this.catalog.invalidate(key);
     }).catch(error => {
       this.failures.set(key, message(error));
       throw this.hostError(error);
@@ -308,8 +311,35 @@ export class WorkspaceHub {
         if (create || id === undefined) await active.hub.close(handle.id);
         throw this.hostError(error);
       }
+      this.catalog.invalidate(key);
       return this.wrap(key, active, handle);
     });
+  }
+  /** Coalesce rapid switches, persisting the last saved session of each visited project in focus order. */
+  rememberFocus(key: string, id: string) {
+    const app = this.application(key, id), host = this.project(key);
+    if (!app || !host) return;
+    const saved = app.isPersistent() ? id : this.focusWrites.get(key)?.id;
+    this.focusWrites.delete(key);
+    this.focusWrites.set(key, {host, id: saved});
+    this.savingFocus ??= this.saveFocus(host);
+  }
+  private async saveFocus(host: ProjectHost) {
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      while (this.focusWrites.size) {
+        const writes = [...this.focusWrites];
+        this.focusWrites.clear();
+        for (const [workspace, {host, id}] of writes) {
+          try {
+            await this.registry.touch(workspace);
+            if (id) await host.manager.remember(id);
+          } catch (error) {host.noticeSink('Could not save recent session: ' + message(error));}
+        }
+        if (!this.closing) try {await this.refresh();}
+        catch (error) {host.noticeSink('Could not refresh workspaces: ' + message(error));}
+      }
+    } finally {this.savingFocus = undefined;}
   }
   /** A hub with no focused client keeps all sessions at background cadence. */
   setForeground(key: string, id: string) {
@@ -323,9 +353,13 @@ export class WorkspaceHub {
     this.application(key, id)?.store.setStreamCadence(STREAM_COALESCE_MS);
   }
   createSession(key: string, id?: string) {return this.startSession(key, id, true);}
-  persistSession(key: string, id: string) {return this.perform(key, hub => hub.persist(id));}
+  async persistSession(key: string, id: string) {
+    await this.perform(key, hub => hub.persist(id));
+    this.catalog.invalidate(key);
+  }
   async rebuildSession(key: string, id: string, commit: () => Promise<void>) {
     await this.perform(key, hub => hub.rebuild(id, commit));
+    this.catalog.invalidate(key);
     if (this.foreground?.key !== key || this.foreground.id !== id)
       this.application(key, id)?.store.setStreamCadence(BACKGROUND_STREAM_MS);
   }
@@ -344,19 +378,26 @@ export class WorkspaceHub {
   }
   project(key: string): ProjectHost | undefined {return this.active.get(key)?.host;}
 
-  async sessions(key: string, {signal}: {signal?: AbortSignal} = {}): Promise<readonly WorkspaceSessionSummary[]> {
-    const entry = this.entry(key);
-    signal?.throwIfAborted();
-    const active = this.active.get(key);
-    if (!active || active.closing) return this.catalog.sessions(entry, signal ? {signal} : {});
-    const [pins, snapshot] = await Promise.all([new SessionPins(active.host.dataDir).read(), active.hub.refresh(signal)]);
-    signal?.throwIfAborted();
-    return Object.freeze(snapshot.sessions.map(session =>
-      Object.freeze({...session, workspaceKey: key, pinned: pins.has(session.id)})));
+  cachedSessions(key: string) {return this.catalog.cached(this.entry(key));}
+  async sessions(key: string, options: BrowseSessions = {}): Promise<readonly WorkspaceSessionSummary[]> {
+    const entry = this.entry(key), active = this.active.get(key);
+    if (!active || active.closing) return this.catalog.sessions(entry, options);
+    const read = async () => {
+      const [pins, snapshot] = await Promise.all([new SessionPins(active.host.dataDir).read(), active.hub.refresh(options.signal)]);
+      options.signal?.throwIfAborted();
+      return Object.freeze(snapshot.sessions.map(session =>
+        Object.freeze({...session, workspaceKey: key, pinned: pins.has(session.id)})));
+    };
+    // Live API consumers require a current snapshot. The browser accepts a cached list followed by a diff.
+    return options.onChange ? this.catalog.sessions(entry, options, read) : read();
   }
   async renameSession(key: string, id: string, title: string): Promise<void> {
     const entry = this.entry(key);
-    if (this.session(key, id)) return this.perform(key, hub => hub.rename(id, title));
+    if (this.session(key, id)) {
+      await this.perform(key, hub => hub.rename(id, title));
+      this.catalog.invalidate(key);
+      return;
+    }
     await this.catalog.renameSession(entry, id, title);
     await this.active.get(key)?.hub.refresh();
   }
@@ -364,6 +405,7 @@ export class WorkspaceHub {
     const entry = this.entry(key);
     if (!this.session(key, id)) return this.catalog.pinSession(entry, id, pinned);
     await new SessionPins(workspaceDataDir(key, this.shared.home)).set(id, pinned);
+    this.catalog.invalidate(key);
   }
   async deleteSession(key: string, id: string): Promise<void> {
     const entry = this.entry(key);
@@ -386,7 +428,10 @@ export class WorkspaceHub {
     const hub = this.target(key);
     return this.track(key, () => action(hub));
   }
-  closeSession(key: string, id: string) {return this.perform(key, hub => hub.close(id));}
+  async closeSession(key: string, id: string) {
+    await this.perform(key, hub => hub.close(id));
+    this.catalog.invalidate(key);
+  }
   stopSession(key: string, id: string) {return this.perform(key, hub => hub.stopSession(id));}
   submit(key: string, ...args: Parameters<SessionHub['submit']>) {return this.perform(key, hub => hub.submit(...args));}
   respond(key: string, ...args: Parameters<SessionHub['respond']>) {return this.sync(key, hub => hub.respond(...args));}
@@ -406,6 +451,7 @@ export class WorkspaceHub {
   shutdown(): Promise<void> {
     return this.closing ??= (async () => {
       this.unsubscribeJobs();
+      await this.savingFocus;
       this.listeners.clear();
       clearTimeout(this.notification);
       await Promise.allSettled([...this.opening.values(), ...[...this.operations.values()].flatMap(set => [...set])]);

@@ -66,7 +66,11 @@ export function useKeyboard(ctx: ShellContext): void {
     exitDeadline.current = 0; if (notice) setNotice('');
     if (loginState && (!loginFolded || key.ctrl && input === 'k' || key.escape)) return;
     if (surface) return;
-    if (stage && !demoScene && key.ctrl && input === 'r') {sendSceneInput('/resume'); return;}
+    if (stage && !demoScene && key.ctrl && input === 'r') {
+      if (ctx.openWorkspaceBrowser) void ctx.openWorkspaceBrowser().catch(error => flash(String(error), 2500, 'error'));
+      else sendSceneInput('/resume');
+      return;
+    }
     if (key.ctrl && input === 'y' && theater.canToggle) {theater.setFull(!theater.full); return;}
     if (key.escape && theater.full && theater.rows) {theater.setFull(false); return;}
     // Ctrl+B: the plan sidebar (show and focus; again to hide). While it has the keyboard it takes arrows, Enter, Esc and paging first.

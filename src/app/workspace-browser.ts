@@ -1,5 +1,6 @@
 import {isWorking} from '../runtime/activity-status.js';
 import {resolve} from 'node:path';
+import type {WorkspaceSessionSummary} from '../host/contracts.js';
 import type {WorkspaceHub} from '../host/workspace-hub.js';
 import type {SessionApplication} from '../project-host.js';
 import type {PickerItem} from '../runtime/command-surface.js';
@@ -44,8 +45,14 @@ export async function openWorkspaceBrowser(options: BrowserOptions) {
       session: {...item.session, state, running}};
   }
   async function previewWorkspace(key: string, signal: AbortSignal) {
-    const sessions = await hub.sessions(key, {signal});
+    const sessions = await hub.sessions(key, {signal, onChange: rows => {
+      signal.throwIfAborted();
+      surfaces.refreshPreview(key, rowsFor(key, rows));
+    }});
     signal.throwIfAborted();
+    return rowsFor(key, sessions);
+  }
+  function rowsFor(key: string, sessions: readonly WorkspaceSessionSummary[]) {
     const workspace = snapshot().find(row => row.key === key)!;
     const items = sessions.map((row): PickerItem => {
       const unavailable = row.state === 'closing' || row.state === 'opening';
@@ -80,13 +87,13 @@ export async function openWorkspaceBrowser(options: BrowserOptions) {
       return {};
     });
   }
-  await surfaces.replacePicker({title: resumeTitle, description: 'Search by title or ID', layout: 'sessions',
-    current: token(current, source.sessionId), browser: {workspaces: snapshot(), current, selected, loading: true}},
-  async signal => {
+  const cached = hub.cachedSessions(selected);
+  await surfaces.replacePicker({title: resumeTitle, items: cached ? rowsFor(selected, cached) : [], description: 'Search by title or ID', layout: 'sessions',
+    current: token(current, source.sessionId), browser: {workspaces: snapshot(), current, selected, loading: !cached}},
+  signal => {
     const id = picker().id;
     const refresh = () => surfaces.refreshWorkspaces(id, snapshot(), update);
     signal.addEventListener('abort', hub.subscribe(refresh), {once: true});
-    return {items: []};
   }, async value => {
     const item = picker().items.find(row => row.id === value);
     if (item?.session?.workspaceKey) await options.open(item.session.workspaceKey, item.detail);
@@ -111,5 +118,9 @@ export async function openWorkspaceBrowser(options: BrowserOptions) {
     deleteLabel: 'Delete session', onDelete: value => confirm(value, 'delete'),
   });
   const state = surfaces.getSnapshot();
-  if (state?.kind === 'picker' && state.browser) await surfaces.previewWorkspace(state.id, selected, true);
+  if (state?.kind !== 'picker' || !state.browser) return;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const now = surfaces.getSnapshot();
+  if (now?.kind === 'picker' && now.id === state.id && now.browser?.selected === selected)
+    await surfaces.previewWorkspace(state.id, selected, true);
 }

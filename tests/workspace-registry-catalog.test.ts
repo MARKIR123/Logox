@@ -136,3 +136,25 @@ test('registration reserves foreign history and standalone hosts use the same su
   assert.equal((await saved.info('history'))?.title, 'Preserved');
   assert.ok((await registry.read()).every(w => w.lastOpenedAt === 0));
 });
+
+test('warm previews return the previous rows immediately, refresh edits once and never revive deleted rows', async t => {
+  const {registry, home, catalog, project} = await fixture(t);
+  const entry = await registry.register(await project('warm'));
+  const writer = await SessionManager.open(entry.path, {home});
+  await writer.touch('row', 'Before');
+  await new Journal(join(writer.directory, 'sessions')).append({version: 1, sessionId: 'row', ownerId: 'logox', role: 'user', text: 'Hello'});
+  const before = await catalog.sessions(entry);
+  assert.equal(before[0]?.title, 'Before');
+  await writer.rename('row', 'After');
+  let resolve!: (title: string) => void;
+  const changed = new Promise<string>(done => {resolve = done;});
+  const warm = await catalog.sessions(entry, {onChange: rows => resolve(rows[0]!.title)});
+  assert.equal(warm, before);
+  assert.equal(await changed, 'After');
+  const controller = new AbortController();
+  const current = await catalog.sessions(entry, {signal: controller.signal, onChange: () => assert.fail('stale diff')});
+  controller.abort();
+  assert.equal(current[0]?.title, 'After');
+  await catalog.deleteSession(entry, 'row');
+  assert.deepEqual(await catalog.sessions(entry), []);
+});

@@ -16,6 +16,17 @@ import type {ShellContext} from '../src/tui/input/shell-context.js';
 const texts = (source: string, width: number, copy = true) => layoutMarkdown(source, width, copy).map(row => row.text);
 const copyOf = (source: string, width: number) => layoutMarkdown(source, width, true).find(row => row.copy)?.copy;
 
+test('plain history rows preserve source cells across resize and streaming markup', () => {
+  const source = '新消息 12';
+  const wide = layoutMarkdown(source, 20, true);
+  assert.equal(wide.length, 1);
+  assert.deepEqual(wide[0]!.cells[0], {column: 0, width: 2, start: 0, end: 1});
+  const narrow = layoutMarkdown(source, 6, true);
+  assert.equal(narrow.length, 2);
+  assert.equal(narrow.at(-1)!.end, source.length);
+  assert.equal(layoutMarkdown(source + ' **done**', 20, true)[0]!.pieces.at(-1)!.bold, true);
+});
+
 test('long mixed lines keep grapheme source offsets and the Copy hit area at different widths', () => {
   const code = '表格─┬，Ａ。e\u0301👩‍💻'.repeat(12);
   const opening = '```ts\n';

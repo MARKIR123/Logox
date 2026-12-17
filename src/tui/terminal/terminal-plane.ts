@@ -315,7 +315,7 @@ export class TerminalPlane {
   private thumbTimer: ReturnType<typeof setTimeout> | undefined;
   private lastBg: string | undefined = undefined;
   constructor(private readonly write: (text: string) => void, private readonly onFrame?: (metrics: PlaneMetrics) => void,
-    readonly writeRaw: (text: string) => void = write) {
+    readonly writeRaw: (text: string) => void = write, private readonly flushInput?: () => void) {
     this.stopFocus = subscribeTerminalFocus(() => {if (!this.closed && this.frame?.focus) this.flush();});
     this.stopImages = imageGraphics.subscribe(() => {if (this.closed) return; this.drawOverlay(); if (this.frame) this.flush();});
   }
@@ -333,7 +333,7 @@ export class TerminalPlane {
     return frame.height + (frame.band?.y === frame.height ? frame.band.height : 0);
   }
   get perchEdge(): number | undefined {return this.frame?.perch?.rule?.y;}
-  noteInput(): void {this.lastInputAt = performance.now();}
+  noteInput(): void {this.lastInputAt = performance.now(); this.flushInput?.();}
   present(frame: PlaneFrame): void {
     if (frame.streaming) this.lastStreamAt = performance.now();
     else this.lastPerchAt = -Infinity;

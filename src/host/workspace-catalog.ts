@@ -7,6 +7,8 @@ import {workspaceKeySchema, WorkspaceHubError, type WorkspaceSummary, type Works
 import {recover, WorkspaceRegistry} from './workspace-registry.js';
 
 type Browse = {signal?: AbortSignal};
+type Rows = readonly WorkspaceSessionSummary[];
+export type BrowseSessions = Browse & {onChange?: (rows: Rows) => void};
 type Project = Pick<WorkspaceSummary, 'key' | 'path'>;
 const cold = {host: 'cold', open: 0, running: 0, waiting: 0, backgroundJobs: 0} as const;
 
@@ -47,6 +49,7 @@ function distinguish(entries: WorkspaceSummary[]): readonly WorkspaceSummary[] {
 }
 
 export class WorkspaceCatalog {
+  private readonly results = new Map<string, {path: string | undefined; rows?: Rows}>();
   private readonly readers = new Map<string, SessionManager>();
   constructor(readonly registry = new WorkspaceRegistry()) {}
 
@@ -72,6 +75,7 @@ export class WorkspaceCatalog {
     signal?.throwIfAborted();
     const visible = new Set(result.map(w => w.key));
     for (const key of this.readers.keys()) if (!visible.has(key)) this.readers.delete(key);
+    for (const key of this.results.keys()) if (!visible.has(key)) this.results.delete(key);
     return distinguish(result);
   }
 
@@ -87,7 +91,32 @@ export class WorkspaceCatalog {
   }
   private pins(key: string) {return new SessionPins(workspaceDataDir(key, this.registry.home));}
 
-  async sessions(entry: Project, {signal}: Browse = {}): Promise<readonly WorkspaceSessionSummary[]> {
+  invalidate(key: string) {this.results.delete(key);}
+  cached(entry: Project) {
+    const result = this.results.get(entry.key);
+    return result?.path === entry.path ? result?.rows : undefined;
+  }
+
+  async sessions(entry: Project, {signal, onChange}: BrowseSessions = {}, load?: () => Promise<Rows>): Promise<Rows> {
+    signal?.throwIfAborted();
+    const cached = this.cached(entry);
+    const result = {path: entry.path, ...(cached ? {rows: cached} : {})};
+    this.results.set(entry.key, result);
+    const refresh = async () => {
+      const rows = await (load ? load() : this.readRows(entry, signal));
+      signal?.throwIfAborted();
+      if (this.results.get(entry.key) !== result || (cached && JSON.stringify(rows) === JSON.stringify(cached))) return rows;
+      result.rows = rows;
+      if (cached) onChange?.(rows);
+      return rows;
+    };
+    if (!cached) return refresh();
+    // Navigation can supersede this preview before the next turn. Keep the last good list on read failure.
+    setImmediate(() => {if (!signal?.aborted && this.results.get(entry.key) === result) void refresh().catch(() => {});});
+    return cached;
+  }
+
+  private async readRows(entry: Project, signal?: AbortSignal): Promise<Rows> {
     signal?.throwIfAborted();
     const [{sessions}, pins] = await Promise.all([this.manager(entry).browse(signal), this.pins(entry.key).read()]);
     signal?.throwIfAborted();
@@ -101,6 +130,7 @@ export class WorkspaceCatalog {
     const manager = this.manager(entry, true);
     try {
       await action(manager);
+      this.invalidate(entry.key);
     } catch (error) {
       const reason = String(error);
       const code = /in use|lock owner|another process/i.test(reason) ? 'SESSION_IN_USE'
@@ -121,6 +151,7 @@ export class WorkspaceCatalog {
       throw new WorkspaceHubError('SESSION_NOT_FOUND', 'Unknown session: ' + id);
     }
     await this.pins(entry.key).set(id, pinned);
+    this.invalidate(entry.key);
   }
   deleteSession(entry: Project, id: string): Promise<void> {
     return this.edit(entry, id, async manager => {

@@ -111,6 +111,10 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       if (source !== 'commit') refreshReading(value => value + 1);
       return;
     }
+    if (surface?.kind === 'picker' && surface.layout === 'sessions') {
+      lastPresentedRef.current = null;
+      return;
+    }
     const isCovered = Boolean(covered());
     const motion = layout?.motion ?? true;
     const hovered = hoveredFoldIdRef.current;

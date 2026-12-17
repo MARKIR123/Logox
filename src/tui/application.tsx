@@ -124,6 +124,7 @@ export function ApplicationStage({application, registerInterrupt}: {application:
     authentication={active.authentication} surfaces={active.surfaces} notices={active.notices} getCommandContext={application.commandContext}
     getActors={() => active.actors.list()}
     getStatus={active.status} getQueuedCount={owner => active.getInputQueue(isDirector(owner) ? undefined : owner).queued.length} statusbar={active.statusbar} shellJobs={active.shellJobs} {...(registerInterrupt ? {registerInterrupt} : {})}
+    {...(application.terminal ? {openWorkspaceBrowser: application.openWorkspaceBrowser} : {})}
     onSubmit={async (text, owner, delivery) => {
       if (session !== application.getSessionSnapshot()) throw new InputRejected('The session view changed. Submit again.');
       await application.submit(text, owner, delivery);
