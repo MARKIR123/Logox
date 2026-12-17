@@ -4,7 +4,6 @@ import {palette} from '../appearance/theme.js';
 import {paintTooltipRow, planHoverTooltip, useHoverTooltip, type OverlaySegment} from '../components/hover-tooltip.js';
 import {footerParts, hitFooter, panePadding, PanelFrame, planPanelFrame, type FooterAction} from '../components/panel-frame.js';
 import {planSplitPane, resolvePaneTier} from '../components/split-pane.js';
-import {compactTabStep, tabRow} from '../components/tab-row.js';
 import {emptyDraft, erase, graphemes, insert, type Draft} from '../input/editor.js';
 import {inRegion, useAccent, useMouse, type Pointer} from '../terminal/mouse.js';
 import {displayWidth} from '../terminal/text.js';
@@ -39,10 +38,16 @@ function trailing(text: string, room: number) {
 }
 
 export function SessionPicker({items, current, focus, status = 'ready', error, width, height, y = 0, notice, motion = true,
+  browser, opening, onPreview, onPinWorkspace, onAddWorkspace, onStop,
   onSelect, onCancel, onEdit, onDelete, onTogglePin, onRename}: PickerProps) {
   const accent = useAccent();
   const tier = resolvePaneTier(width, height), split = tier === 'split', ready = status === 'ready';
-  const [pane, setPane] = useState<'left' | 'right'>('left');
+  const [pane, setPane] = useState<'left' | 'right'>(tier === 'floor' ? 'right' : 'left');
+  const [adding, setAdding] = useState<Draft>();
+  const [addRow, setAddRow] = useState(false);
+  const workspaces = browser?.workspaces ?? [];
+  const workspaceIndex = addRow ? workspaces.length : Math.max(0, workspaces.findIndex(w => w.key === browser?.selected));
+  const workspace = workspaces[workspaceIndex], floor = tier === 'floor';
   const [scope, setScope] = useState<Scope>('All');
   const [search, setSearch] = useState(emptyDraft);
   const [typing, setTyping] = useState(false);
@@ -51,26 +56,45 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   const initial = focus || current;
   const [cursor, setCursor] = useState({id: initial, index: 0});
   const list = useMemo(() => sessionList(items, scope, search.text), [items, scope, search.text]);
-  const {matches, counts, create, showNew} = list;
+  const {matches, create, showNew} = list;
   const found = matches.findIndex(item => item.id === cursor.id);
   const index = showNew && cursor.id === create?.id ? -1 :
     found >= 0 ? found : Math.min(Math.max(0, cursor.index), matches.length - 1);
   const session = matches[index], selected = session ?? (showNew ? create : undefined);
   // Live status changes and pinning can move a row without changing its identity.
   if (ready && session && (cursor.id !== session.id || cursor.index !== index)) setCursor({id: session.id, index});
-  const focusPane = split ? pane : 'right';
-  const left = focusPane === 'left';
-  const panes = planSplitPane({columns: width, rows: height, mode: 'dual', focus: focusPane});
+
+  const left = pane === 'left';
+  const panes = planSplitPane({columns: width, rows: height, mode: 'dual', focus: pane});
   const rightLevel = usePaneFade(!left, split && motion);
   const padding = panePadding(width), columns = width - padding * 2;
-  const tabs = tabRow({tabs: scopes.map(id => ({id, label: id})), active: scope, width: tier === 'compact' ? Math.min(24, columns) : width,
-    windowColor: accent, y: y + 1, x0: tier === 'compact' ? padding : 0, pointer});
-  // The outer frame already supplies the strip's two edge pads.
-  const strip = tabs.narrow ? tabs.segments : tabs.segments.slice(1, -1);
+  const selectWorkspace = (i: number) => {
+    const at = Math.max(0, Math.min(workspaces.length, i));
+    const target = workspaces[at];
+    setAddRow(!target);
+    setPane('left'); setTyping(false); setSearch(emptyDraft); setScope('All');
+    if (target && target.key !== browser?.selected) {
+      setCursor({id: current, index: 0});
+      onPreview?.(target.key);
+    }
+  };
+  const enter = () => {
+    if (addRow) return setAdding(emptyDraft);
+    setPane('right');
+  };
+  const add = () => {
+    const path = adding?.text.trim();
+    if (!path) return;
+    setAdding(undefined); setAddRow(false);
+    onAddWorkspace?.(path);
+  };
+  const pinWorkspace = () => {
+    if (workspace && workspace.state !== 'history-only') onPinWorkspace?.(!workspace.pinned);
+  };
   const canRename = !!session && (onRename ? session.session?.created !== undefined : !!onEdit && session.editable);
   const selectAt = (i: number) => {
     const at = Math.max(showNew ? -1 : 0, Math.min(i, matches.length - 1));
-    setPane('right');
+    setPane('right'); setAddRow(false);
     setTyping(false);
     const item = at < 0 ? create : matches[at];
     if (item) setCursor({id: item.id, index: at});
@@ -78,28 +102,26 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   const changeScope = (next: Scope) => {
     setScope(next);
     setTyping(false);
-    setPane(split ? 'left' : 'right');
+    setPane('right'); setAddRow(false);
     setCursor({id: next === 'All' && !search.text ? initial : session?.id, index: 0});
   };
   const cycle = (delta = 1) => changeScope(scopes[(scopes.indexOf(scope) + delta + scopes.length) % scopes.length]!);
   const edit = (draft: Draft) => {
+    if (adding) {setAdding(draft); return;}
     if (rename) {
       if (draft.text.length <= 100) setRename({...rename, draft});
     } else if (draft.text.length <= 512) {
-      setPane('right');
+      setPane('right'); setAddRow(false);
       setTyping(true);
       setSearch(draft);
       setCursor({id: draft.text ? undefined : initial, index: 0});
     }
   };
   const back = () => {
+    if (adding) return setAdding(undefined);
     if (rename) return setRename(undefined);
-    if (typing || search.text) {
-      setTyping(false);
-      setSearch(emptyDraft);
-      if (!split) return;
-    }
-    if (split && !left) return setPane('left');
+    if (typing || search.text) {setTyping(false); setSearch(emptyDraft); return;}
+    if (!left) return setPane('left');
     onCancel();
   };
   const saveName = () => {
@@ -107,8 +129,8 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
     onRename?.(rename.id, rename.draft.text.trim().replace(/\s+/g, ' '));
     setRename(undefined);
   };
-  const open = () => {if (selected) onSelect(selected.id);};
-  const newSession = () => {if (create) onSelect(create.id);};
+  const open = () => {if (selected && !selected.disabled) onSelect(selected.id);};
+  const newSession = () => {if (create && !addRow) onSelect(create.id);};
   const startRename = () => {
     if (!canRename || !session) return;
     if (!onRename) return onEdit?.(session.id);
@@ -116,36 +138,33 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   };
   const actions: FooterAction[] = [];
   const hint = (label: string, run: () => void) => actions.push({label, run});
-  if (rename) {
-    hint('Enter Save', saveName);
+  if (adding || rename) {
+    hint(adding ? 'Enter Add' : 'Enter Save', adding ? add : saveName);
     hint('Esc Cancel', back);
   } else {
     if (left) {
-      hint('↑↓ Scope', () => cycle());
-      hint('→/Enter Sessions', () => setPane('right'));
+      hint(addRow ? 'Enter Add' : '→/Enter Sessions', enter);
+      if (workspace && workspace.state !== 'history-only') hint(workspace.pinned ? 's Unpin' : 's Pin', pinWorkspace);
     } else {
-      if (selected) hint(tier === 'compact' ? 'Enter' : selected === create ? 'Enter New' : 'Enter Open', open);
-      if (!typing && session && onTogglePin) {
-        const label = tier === 'compact' ? pinHint(session) : session.session?.pinned ? 's Unpin' : 's Pin';
-        hint(label, () => onTogglePin(session.id));
-      }
+      if (selected && !selected.disabled) hint(selected === create ? 'Enter New' : 'Enter Open', open);
+      if (!typing && session?.session?.running && onStop) hint('Ctrl+X Stop', () => onStop(session.id));
+      if (!typing && session && onTogglePin) hint(session.session?.pinned ? 's Unpin' : 's Pin', () => onTogglePin(session.id));
     }
-    hint(split && !left ? '←/Esc Back' : !split && (typing || search.text) ? 'Esc Clear' : 'Esc Close', back);
+    hint(floor ? 'Tab Switch' : left ? 'Esc Close' : '←/Esc Back', floor ? () => left ? enter() : setPane('left') : back);
     if (!left && !typing && session) {
       if (canRename) hint('e Rename', startRename);
       if (session.deletable && onDelete) hint('d Delete', () => onDelete(session.id));
       if (session.editable && onEdit && onRename) hint('Ctrl+E Close', () => onEdit(session.id));
     }
-    if (create) hint('Ctrl+N New', newSession);
-    if (!typing) hint('/ Search', () => edit(search));
-    if (!split) hint('Tab Scope', () => cycle());
+    if (create && !addRow) hint('Ctrl+N New', newSession);
+    if (!typing && !floor) hint('/ Search', () => edit(search));
   }
   const contextFooter = error || notice || (rename ? 'Rename session' : typing ? 'Filter by title, ID or status' :
-    left ? scope + ' · ' + counts[scope] + ' sessions · → or Enter to browse' :
+    left ? workspace?.path ?? workspace?.name ?? 'Enter a project directory' :
     session ? [onTogglePin && pinHint(session), session.detail && sessionIdLabel(session.detail), session.label].filter(Boolean).join(' · ') :
     selected?.description || 'No matching sessions');
   const frame = {width, height, top: y, tabDivider: true, docked: true, onClose: onCancel, contextFooter,
-    tabs: split ? null : <Text wrap="truncate">{line(strip)}</Text>};
+    ...(!split && !left ? {backLabel: workspace?.name ?? 'Workspaces', backIcon: '‹', onBack: () => setPane('left')} : {})};
   const {bodyHeight, bodyY, context} = planPanelFrame(frame);
   const visible: FooterAction[] = [];
   let footer = '';
@@ -155,85 +174,90 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
     visible.push(action);
     footer = next;
   }
-  const message = !ready ? status === 'saving' ? 'Processing…' : 'Loading sessions…' : !context && (error || notice);
+  const message = opening ? 'Opening…' : !ready ? status === 'saving' ? 'Processing…' : 'Loading sessions…' : !context && (error || notice);
   const parts = footerParts(message || footer, message ? [] : visible, width, y, height, true, frame);
-  const empty = !ready ? 'Loading sessions…' : search.text ? 'No matches. Ctrl+U clears the search.' :
+  const empty = browser?.loading || !ready ? 'Loading sessions…' : search.text ? 'No matches. Ctrl+U clears the search.' :
     scope === 'Waiting' ? 'No sessions need input.' : scope === 'Pinned' ? 'No pinned sessions.' : 'No saved sessions here.';
   const prefix = rename ? 'Rename: ' : '/ ';
   const room = width - padding - (split ? panes.right!.x0 : padding) - prefix.length - 1;
   const query = trailing((rename?.draft ?? search).text, room);
   const searchLabel = prefix + (query || (typing || rename ? '' : 'Type to filter…'));
   const layout = sessionLayout({panes, top: y + bodyY, height: bodyHeight, padding, scope, list, index, current,
-    accent, pointer, rightLevel, searchLabel, empty, canPin: !!onTogglePin});
+    accent, pointer, rightLevel, searchLabel, empty, canPin: !!onTogglePin, browser, workspaceIndex, columns: width,
+    addLabel: adding ? 'Path: ' + trailing(adding.text, (panes.divider?.col ?? width) - 12) : undefined});
   const hovered = pointer && layout.hits.find(hit => hit.kind === 'pin' && inRegion(pointer, hit.region));
   const pin = ready && !rename && hovered?.kind === 'pin' ? hovered : null;
   const shown = useHoverTooltip(pin ? JSON.stringify([pin.item.id, pin.region.y, pin.region.x0]) : null, motion);
   const tooltip = shown && pin ? planHoverTooltip({anchorCol: pin.region.x0, anchorRow: pin.region.y, text: pinHint(pin.item), bounds: layout.bounds}) : undefined;
   const {setCursorPosition} = useCursor();
-  setCursorPosition(ready && (typing || rename) && tier !== 'floor' ?
+  setCursorPosition(ready && adding ? {
+    x: padding + 8 + displayWidth(trailing(adding.text, (panes.divider?.col ?? width) - 12)),
+    y: y + bodyY + bodyHeight - 1,
+  } : ready && (typing || rename) && tier !== 'floor' ?
     {x: layout.bounds.x0 + displayWidth(prefix + query), y: layout.bounds.y0 + layout.searchRow} : undefined);
 
-  const type = (input: string) => edit(insert(rename?.draft ?? search, input.replace(/[\r\n\t]/g, ' ')));
-  usePaste(text => {if (ready && tier !== 'floor') {setPointer(null); type(text);}});
+  const type = (input: string) => edit(insert(adding ?? rename?.draft ?? search, input.replace(/[\r\n\t]/g, ' ')));
+  usePaste(text => {if (ready && (!floor || adding)) {setPointer(null); type(text);}});
   useInput((input, key) => {
     if (key.eventType === 'release' || status === 'saving') return;
     setPointer(null);
-    if (tier === 'floor') {if (key.escape) onCancel(); return;}
     if (key.escape) return back();
     if (!ready) return;
+    if (floor && !adding && !rename && (key.backspace || key.delete || (key.ctrl && input === 'u'))) return;
     if (key.ctrl && input === 'u') return edit(emptyDraft);
-    if (key.backspace || key.delete) return edit(erase(rename?.draft ?? search, true));
-    if (rename) {
-      if (key.return) return saveName();
+    if (key.backspace || key.delete) return edit(erase(adding ?? rename?.draft ?? search, true));
+    if (rename || adding) {
+      if (key.return) return adding ? add() : saveName();
       if (input && !key.ctrl && !key.meta) type(input);
       return;
     }
     if (key.ctrl && input === 'n') return newSession();
     if (!left && key.ctrl && input === 'e' && session?.editable) return onEdit?.(session.id);
-    if (!left && key.ctrl && input === 'x' && session?.deletable) return onDelete?.(session.id);
-    if (key.tab) return cycle(key.shift ? -1 : 1);
-    if (split && key.leftArrow) {setPane('left'); setTyping(false); return;}
-    if (left && (key.rightArrow || key.return)) return setPane('right');
-    if (!split && (key.leftArrow || key.rightArrow)) return cycle(key.leftArrow ? -1 : 1);
-    if (key.return) return open();
-    if (key.home || key.end) return left ? changeScope(key.home ? 'All' : 'History') : selectAt(key.home ? 0 : matches.length - 1);
-    if (key.pageUp || key.pageDown) return left ? cycle(key.pageUp ? -1 : 1) : selectAt(index + (key.pageUp ? -layout.page : layout.page));
-    if (key.upArrow || key.downArrow) return left ? cycle(key.upArrow ? -1 : 1) : selectAt(index + (key.upArrow ? -1 : 1));
+    if (!left && key.ctrl && input === 'x' && session?.session?.running) return onStop?.(session.id);
+    if (key.tab) {
+      if (floor) return left ? enter() : setPane('left');
+      return cycle(key.shift ? -1 : 1);
+    }
+    if (key.leftArrow) {setTyping(false); return left ? onCancel() : setPane('left');}
+    if (key.rightArrow || key.return) return left ? enter() : open();
+    if (key.home || key.end) return left ? selectWorkspace(key.home ? 0 : workspaces.length) : selectAt(key.home ? 0 : matches.length - 1);
+    if (key.pageUp || key.pageDown || key.upArrow || key.downArrow) {
+      const step = (key.pageUp || key.upArrow ? -1 : 1) * (key.pageUp || key.pageDown ? layout.page : 1);
+      return left ? selectWorkspace(workspaceIndex + step) : selectAt(index + step);
+    }
     if (!input || key.ctrl || key.meta) return;
     if (!typing) {
-      if (input === '/') return edit(search);
-      if (input === 's') {if (!left && session) onTogglePin?.(session.id); return;}
-      if (input === 'e') {if (!left) startRename(); return;}
-      if (input === 'd') {if (!left && session?.deletable) onDelete?.(session.id); return;}
+      if (input === '/' && !floor) return edit(search);
+      if (input === 's') {if (left) pinWorkspace(); else if (session) onTogglePin?.(session.id); return;}
+      if (input === 'e' && !left) return startRename();
+      if (input === 'd' && !left) {if (session?.deletable) onDelete?.(session.id); return;}
     }
-    type(input);
+    if (!floor) type(input);
   });
   useMouse(event => {
     if (event.action === 'move') {
       setPointer(event);
-      if (ready && split && !rename && !typing && panes.divider &&
+      if (ready && split && !adding && !rename && !typing && panes.divider &&
         event.x >= 0 && event.x < width && event.y >= y + bodyY && event.y < y + bodyY + bodyHeight) {
-        if (event.x > panes.divider.col && pane !== 'right') setPane('right');
+        if (event.x > panes.divider.col && pane !== 'right') {setAddRow(false); setPane('right');}
         else if (event.x < panes.divider.col && pane !== 'left') setPane('left');
       }
       return;
     }
     if (event.action === 'drag') {setPointer(null); return;}
-    if (!ready || tier === 'floor' || event.y < y || event.y >= y + height || event.x < 0 || event.x >= width) return;
+    if (!ready || event.y < y || event.y >= y + height || event.x < 0 || event.x >= width) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
-      if (rename) return;
+      if (rename || adding) return;
       setPointer(null);
       const delta = event.action === 'wheel_up' ? -1 : 1;
-      if (panes.divider && event.x < panes.divider.col) return cycle(delta);
+      if (panes.divider ? event.x < panes.divider.col : left) return selectWorkspace(workspaceIndex + delta);
       return selectAt(index + delta);
     }
     if (event.action !== 'press' || event.button !== 0) return;
     setPointer(null);
     const action = hitFooter(parts, event);
     if (action?.run) return action.run();
-    if (rename) return;
-    const tab = !split && tabs.regions.find(cell => inRegion(event, cell.region));
-    if (tab) return tab.id ? changeScope(tab.id as Scope) : cycle(compactTabStep(tab, event.x));
+    if (rename || adding) return;
     const hit = layout.hits.find(cell => inRegion(event, cell.region));
     if (!hit) {
       if (panes.divider && event.y >= y + bodyY && event.y < y + bodyY + bodyHeight) {
@@ -242,15 +266,19 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
       }
       return;
     }
+    if (hit.kind === 'workspace') {
+      selectWorkspace(hit.index);
+      if (hit.index === workspaces.length) setAdding(emptyDraft);
+      return;
+    }
+    if (hit.kind === 'cycle') return cycle();
     if (hit.kind === 'scope') return changeScope(hit.scope);
     if (hit.kind === 'search') return edit(search);
     if (hit.kind === 'pin') {selectAt(hit.index); onTogglePin?.(hit.item.id); return;}
-    selectAt(hit.index);
-    onSelect(hit.item.id);
+    if (hit.kind === 'open') {selectAt(hit.index); if (!hit.item.disabled) onSelect(hit.item.id);}
   });
 
-  if (tier === 'floor') return <Text wrap="truncate" color={palette.muted}>Widen to 38 columns · Esc Close</Text>;
-  return <PanelFrame {...frame} bleed title="Sessions · Current project" footer={footer} parts={parts}
+  return <PanelFrame {...frame} bleed title={split ? 'Resume Session' : left ? 'WORKSPACES' : ''} footer={footer} parts={parts}
     hovered={hitFooter(parts, pointer)} hoverColor={accent}>
     {layout.rows.map((row, i) => <Text key={i} wrap="truncate">{line(paintTooltipRow(row, layout.bounds.y0 + i, tooltip))}</Text>)}
   </PanelFrame>;

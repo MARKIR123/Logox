@@ -52,6 +52,7 @@ interface FrameLayoutInput extends FrameOptions {
   onClose?: () => void;
   onBack?: () => void;
   backLabel?: string;
+  backIcon?: string;
 }
 
 export function planPanelFrame(input: FrameLayoutInput) {
@@ -61,7 +62,7 @@ export function planPanelFrame(input: FrameLayoutInput) {
   const right = padding + columns;
   const close = onClose ? {text: '×', region: {y, x0: right - 1, x1: right}, run: onClose} : undefined;
   const room = Math.max(0, columns - (close ? 2 : 0));
-  const label = '◀ ' + clipEllipsis(backLabel, room - 2);
+  const label = (input.backIcon ?? '◀') + ' ' + clipEllipsis(backLabel, room - 2);
   const back = onBack && room >= 3 ? {text: label, region: {y, x0: padding, x1: padding + displayWidth(label)}, run: onBack} : undefined;
   const titleWidth = Math.max(0, room - (back ? displayWidth(label) + 2 : 0));
   const context = input.contextFooter && rows.footerY > rows.bodyY + rows.bodyHeight ? clipEllipsis(input.contextFooter, columns) : undefined;

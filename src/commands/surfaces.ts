@@ -1,3 +1,5 @@
+import {setTimeout as delay} from 'node:timers/promises';
+import type {WorkspaceBrowser, WorkspaceRow} from '../runtime/command-surface.js';
 import type {QueryPage} from '../application-commands.js';
 import {formatSessionOpenError} from '../app/session-browser.js';
 import type {WorkbenchProviders} from './workbench-model.js';
@@ -13,6 +15,7 @@ import type {ActorDetail} from '../runtime/team-stage.js';
 import type {ResultLine, CommandOrigin, CommandSurface, CommandTab, CommandToggle, CommandResult, ItemMarks, MarkChange, PickerItem, SettingsItem, SettingsPageLink, SettingsSubPage, ThemePageData} from '../runtime/command-surface.js';
 export type PickerSpec = Pick<Extract<CommandSurface, {kind: 'picker'}>, 'title' | 'description' | 'current'> & {
   readonly layout?: 'sessions';
+  readonly browser?: WorkspaceBrowser;
   /** Shown instead of the search box when the list loads empty; say what to do next. */
   readonly emptyText?: string;
   readonly focus?: string;
@@ -45,6 +48,10 @@ export interface AnamnesisActions {
   control(id: import('../runtime/anamnesis-view.js').AnamnesisControlId): Promise<AnamnesisActionResult>;
 }
 export interface PickerActions {
+  previewWorkspace?(key: string, signal: AbortSignal): Promise<readonly PickerItem[]>;
+  addWorkspace?(path: string): Promise<WorkspaceRow>;
+  pinWorkspace?(key: string, pinned: boolean): Promise<void>;
+  stopSession?(key: string, id: string): Promise<void>;
   onTogglePin?(id: string, pinned: boolean): Promise<void>;
   onRename?(id: string, title: string): Promise<void>;
   readonly deleteLabel?: string;
@@ -92,6 +99,7 @@ export interface CommandCompletion extends Partial<CommandOrigin> {readonly surf
 export class CommandSurfaces {
   private state: CommandSurface | null = null;
   private listeners = new Set<() => void>();
+  private preview: AbortController | undefined;
   private controller: AbortController | undefined;
   private select: ((id: string, effort?: string) => CommandResult | Promise<CommandResult>) | undefined;
   private pickerActions: PickerActions | undefined;
@@ -487,6 +495,46 @@ export class CommandSurfaces {
     try {await actions.onEdit(itemId);}
     catch (error) {if (this.state?.id === surfaceId) this.publish({...state, error: error instanceof Error ? error.message : 'Edit failed'});}
   }
+  async previewWorkspace(surfaceId: string, key: string, immediate = false) {
+    const state = this.state, read = this.pickerActions?.previewWorkspace;
+    if (state?.kind !== 'picker' || state.id !== surfaceId || !state.browser || !read || state.status !== 'ready' || !this.controller) return;
+    this.preview?.abort();
+    this.preview = new AbortController();
+    const signal = AbortSignal.any([this.preview.signal, this.controller.signal]);
+    this.publish({...state, items: [], error: '', browser: {...state.browser, selected: key, loading: true}});
+    let items: readonly PickerItem[] = [], error = '';
+    try {
+      if (!immediate) await delay(80, undefined, {signal});
+      items = await read(key, signal);
+    } catch (cause) {error = formatSessionOpenError(cause);}
+    const now = this.state;
+    if (signal.aborted || now?.kind !== 'picker' || now.id !== surfaceId || !now.browser) return;
+    this.publish({...now, items, error, browser: {...now.browser, loading: false}});
+  }
+  refreshWorkspaces(surfaceId: string, workspaces: readonly WorkspaceRow[], update: (item: PickerItem) => PickerItem) {
+    const state = this.state;
+    if (state?.kind !== 'picker' || state.id !== surfaceId || !state.browser || state.status !== 'ready') return;
+    const items = state.items.map(update);
+    if (state.browser.workspaces !== workspaces || items.some((item, i) => item !== state.items[i]))
+      this.publish({...state, items, browser: {...state.browser, workspaces}});
+  }
+  async workspaceAction(surfaceId: string, action: {path: string} | {pin: boolean} | {stop: string}) {
+    const state = this.state, actions = this.pickerActions;
+    if (state?.kind !== 'picker' || state.id !== surfaceId || !state.browser || !actions || state.status !== 'ready') return;
+    const key = state.browser.selected;
+    try {
+      if ('path' in action) {
+        const entry = await actions.addWorkspace?.(action.path);
+        if (entry) await this.previewWorkspace(surfaceId, entry.key, true);
+      } else if ('pin' in action) await actions.pinWorkspace?.(key, action.pin);
+      else {
+        const item = state.items.find(row => row.id === action.stop);
+        if (item?.detail && item.session?.running) await actions.stopSession?.(key, item.detail);
+      }
+    } catch (cause) {
+      if (this.state?.kind === 'picker' && this.state.id === surfaceId) this.publish({...this.state, error: formatSessionOpenError(cause)});
+    }
+  }
   /** Update the row in place, keeping the picker identity, filter and cursor. */
   async updateSession(surfaceId: string, itemId: string, action: {pin: true} | {title: string}): Promise<void> {
     const state = this.state, actions = this.pickerActions;
@@ -536,7 +584,7 @@ export class CommandSurfaces {
     const item = state.items.find(item => item.id === itemId);
     if (!customOk && (!item || item.disabled)) return;
     const select = this.select;
-    this.publish({...state, status: 'saving', error: ''});
+    this.publish({...state, status: 'saving', error: '', ...(state.browser ? {opening: true} : {})});
     try {
       const result = await select(itemId, effort);
       if (this.state?.id === surfaceId) {this.dismiss(); this.onDone(result, this.completion(state, true));}

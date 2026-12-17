@@ -30,6 +30,12 @@ export const effortStyles: Record<string, EffortStyle> = {
 };
 
 export interface PickerProps {
+  browser?: import('../../runtime/command-surface.js').WorkspaceBrowser | undefined;
+  opening?: boolean | undefined;
+  onPreview?(key: string): void;
+  onPinWorkspace?(pin: boolean): void;
+  onAddWorkspace?(path: string): void;
+  onStop?(id: string): void;
   title: string; description?: string; items: readonly PickerItem[]; current?: string;
   status?: 'loading' | 'ready' | 'saving'; error?: string; emptyText?: string; focus?: string;
   width: number; height: number; y?: number;

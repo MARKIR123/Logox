@@ -932,6 +932,11 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       {...(surface.deleteLabel !== undefined ? {deleteLabel: surface.deleteLabel} : {})} onDelete={id => {void surfaces.deleteItem(surface.id, id);}}
       {...(surface.editLabel !== undefined ? {editLabel: surface.editLabel} : {})} onEdit={id => {void surfaces.editItem(surface.id, id);}}
       {...(surface.layout === 'sessions' ? {motion: layout?.motion ?? true,
+        browser: surface.browser, opening: surface.opening,
+        onPreview: (key: string) => {void surfaces.previewWorkspace(surface.id, key);},
+        onPinWorkspace: (pin: boolean) => {void surfaces.workspaceAction(surface.id, {pin});},
+        onAddWorkspace: (path: string) => {void surfaces.workspaceAction(surface.id, {path});},
+        onStop: (id: string) => {void surfaces.workspaceAction(surface.id, {stop: id});},
         onTogglePin: (id: string) => {void surfaces.updateSession(surface.id, id, {pin: true});},
         onRename: (id: string, title: string) => {void surfaces.updateSession(surface.id, id, {title});}} : {})}
       {...(surface.customNumber !== undefined ? {customNumber: surface.customNumber} : {})}

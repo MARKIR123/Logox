@@ -9,7 +9,7 @@ import {InputRejected} from './runtime/input-rejected.js';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import type {SessionLease} from './store/sessions.js';
-import {SessionPins} from './store/session-pins.js';
+import {openWorkspaceBrowser} from './app/workspace-browser.js';
 import {ProjectHost, type SessionApplication} from './project-host.js';
 import type {createSessionApplication, ApplicationOptions, SubmitDelivery} from './application.js';
 
@@ -261,50 +261,32 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   }
   async function openResume(): Promise<void> {
     const source = current;
-    const {manager, usage, actors} = host, {workspaceKey: key} = focus;
-    const pins = new SessionPins(host.dataDir);
+    const {manager, usage, actors} = host;
+    if (hub) return openWorkspaceBrowser({hub, source, current: focus.workspaceKey, selected: focus.workspaceKey,
+      assertCurrent: () => assertCurrent(source), hasWork,
+      open: (key, id) => id && key === focus.workspaceKey ? resume(id) : change(id, !id, key),
+      async close(key, id) {
+        requireIdle(true);
+        const target = hub.application(key, id);
+        if (!target || target === source || hasWork(target)) throw new InputRejected('Select an idle background session.');
+        transition = hub.closeSession(key, id).then(() => forgetView(key, id));
+        try {await transition;} finally {transition = undefined;}
+      },
+    });
     await source.surfaces.replacePicker({title: resumeTitle, description: 'Current project · Search by title or ID', current: sessionItemId(source.sessionId),
-      ...(hub ? {layout: 'sessions' as const} : {}),
       emptyText: 'No saved sessions for this project yet. Keep working; sessions are saved as you go, then use /resume again.'},
       async signal => {
         const {sessions, issues} = await manager.browse(signal);
-        const pinned = hub ? await pins.read().catch(error => {
-          issues.push(error.message);
-          return new Set<string>();
-        }) : undefined;
-        return {items: sessionRows(source, sessions, hub ? [...hub.applications(key)] : [], hasWork, signal, pinned), warning: issues.join('\n')};
+        return {items: sessionRows(source, sessions), warning: issues.join('\n')};
       }, async value => {
         const [id, mode] = z.tuple([z.string(), z.union([z.literal(false), z.literal('new')])]).parse(JSON.parse(value));
         assertCurrent(source);
         if (mode === 'new') await change(id, true); else await resume(id);
         return {};
-      }, {onTogglePin: async (id, pinned) => {
-        assertCurrent(source);
-        await pins.set(id, pinned);
-      }, onRename: async (id, title) => {
-        assertCurrent(source);
-        await manager.rename(id, title);
-      }, editLabel: 'Close session', onEdit: async value => {
-        assertCurrent(source);
-        const [id] = z.tuple([z.string(), z.literal(false)]).parse(JSON.parse(value));
-        const target = hub?.application(key, id);
-        if (!hub || !target || target === source) throw new InputRejected('Select a background session.');
-        await source.surfaces.replacePicker({title: 'Close Session', description: 'Discard unsent drafts and release this session. Saved history stays on disk.', current: 'cancel'},
-          async () => ({items: [{id: 'cancel', label: 'Cancel'}, {id: 'close', label: 'Close session'}]}), async choice => {
-            assertCurrent(source);
-            if (choice === 'close') {
-              requireIdle(true);
-              if (target !== hub.application(key, id) || hasWork(target)) throw new InputRejected('Wait for this session to finish before closing it.');
-              transition = hub.closeSession(key, id).then(() => forgetView(key, id));
-              try {await transition;} finally {transition = undefined;}
-            }
-            await openResume(); return {};
-          });
-      }, deleteLabel: 'Delete session', onDelete: async value => {
+      }, {deleteLabel: 'Delete session', onDelete: async value => {
         assertCurrent(source);
         requireIdle(true);
         const [id] = z.tuple([z.string(), z.boolean()]).parse(JSON.parse(value));
-        if (hub?.session(key, id)) throw new InputRejected('Close the session before deleting it.');
         if (id === current.sessionId) throw new Error('The current session cannot be deleted. Use /new first.');
         const info = await manager.info(id), title = info?.title ?? id;
         assertCurrent(source);
@@ -313,7 +295,6 @@ export async function createManagedApplication(options: ApplicationOptions, crea
             assertCurrent(source);
             if (choice === 'delete') {
               requireIdle(true);
-              if (hub?.session(key, id)) throw new InputRejected('Close the session before deleting it.');
               if (id === current.sessionId) throw new Error('The current session cannot be deleted. Use /new first.');
               const operation = (async () => {
                 await usage.flush();
