@@ -83,10 +83,10 @@ import {useKeyboard} from './input/keyboard.js';
 import type {Gesture, ShellContext} from './input/shell-context.js';
 import {QuestionDock, questionDockRows} from './interactions/question-dock.js';
 import {useTeamSidebar} from './panels/use-team-sidebar.js';
-import {projectDelegations} from '../runtime/delegations.js';
+import {messageFrame} from '../runtime/message-frame.js';
 import {sameTeamInputs, TeamStream} from '../runtime/team-events.js';
-import {directorCloses} from '../runtime/team-acts.js';
-import {fileChanges} from './panels/changes-model.js';
+import {DirectorCloseStream} from '../runtime/team-acts.js';
+import {FileChangeStream} from './panels/changes-model.js';
 import type {UsageEntry} from './panels/sidebar-pages.js';
 import type {PlanBoard} from '../store/plans.js';
 import {stageFacts} from './theater/facts.js';
@@ -385,29 +385,31 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     activities.findLast(item => isRunnable(item.status) || item.status === 'paused') ??
     activities.at(-1), [activities, selectedActivityId]);
 
-  const visibleMessages = useMemo(() => snapshot.messages.filter(message =>
-    message.sessionId === sessionId &&
-    (isDirector(currentView) || message.ownerId === currentView)
-  ), [snapshot.messages, sessionId, currentView]);
-
-  const welcome = useMemo(() => !demoScene && !activities.length && !pending.length && !visibleMessages.some(message =>
-    message.role !== 'system' || !message.systemPresentation || message.systemPresentation === 'timeline'
-  ) ? visibleMessages.findLast(message => message.role === 'system' && message.systemPresentation === 'welcome') : undefined,
-  [demoScene, activities.length, pending.length, visibleMessages]);
+  const frame = messageFrame(snapshot);
+  const visibleMessages = useMemo(() => frame.visible(sessionId, isDirector(currentView) ? undefined : currentView),
+    [frame, sessionId, currentView]);
+  const welcome = useMemo(() => {
+    if (demoScene || activities.length || pending.length) return;
+    const messages = visibleMessages.list();
+    if (messages.some(message => message.role !== 'system' || !message.systemPresentation || message.systemPresentation === 'timeline')) return;
+    return messages.findLast(message => message.systemPresentation === 'welcome');
+  }, [demoScene, activities.length, pending.length, visibleMessages]);
   // The sidebar (the team stage): docked beside the timeline (the timeline is then `timelineWidth` wide) or, in a narrow terminal, an overlay opened on request.
   const locateRef = useRef<(ownerId: string) => void>(() => {});
   // Progress inside an existing tool or thought changes the live cards and theater labels,
   // not the task graph or event stream. Keep changes/usage on the full structure revision.
   const teamStream = useMemo(() => new TeamStream(), [store]);
+  const changes = useMemo(() => new FileChangeStream(sessionId), [store, sessionId]);
+  const closes = useMemo(() => new DirectorCloseStream(sessionId), [store, sessionId]);
   const teamSource = useRef(snapshot);
   const teamSnapshot = useMemo(() => {
     if (!sameTeamInputs(teamSource.current, snapshot)) teamSource.current = snapshot;
     return teamSource.current;
   }, [snapshot]);
   const events = useMemo(() => teamStream.get({snapshot: teamSnapshot, sessionId}), [teamStream, teamSnapshot, sessionId]);
-  const planSidebar = useTeamSidebar({board: plans, surfaces, revision: structureRev, teamRevision: teamSnapshot.revision, sessionId, delegations: () => projectDelegations({snapshot: teamSnapshot, sessionId}),
-    team: () => events, closes: () => directorCloses(teamSnapshot, sessionId),
-    changes: () => fileChanges(snapshot.messages, sessionId), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus, windowColor: windowAccent(currentView, ownerColor(currentView, roles)),
+  const planSidebar = useTeamSidebar({board: plans, surfaces, revision: structureRev, teamRevision: teamSnapshot.revision, sessionId, delegations: () => teamStream.delegations,
+    team: () => events, closes: () => closes.get(teamSnapshot.activities),
+    changes: () => changes.get(frame), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus, windowColor: windowAccent(currentView, ownerColor(currentView, roles)),
     setFocus, flash});
   const paneWidth = planSidebar.timelineWidth;
   const welcomeLines = useMemo(() => welcome
@@ -599,7 +601,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
         if (doc.blocks.length <= timelineHeight + 1) doc.materializeWindow(doc.length, 0, timelineHeight + 1);
         return doc;
       }
-      return timelineRows(visibleMessages, w);
+      return timelineRows(visibleMessages.list(), w);
     };
     if (!canShow) {
       scrollerVisibleMapRef.current.set(key, false);
@@ -838,16 +840,16 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     if (stoppingIds.current.has(activityId)) return;
     const target = snapshot.activities.find(item => item.activityId === activityId && item.kind === 'actor' && isUnfinished(item.status));
     // A tool row's `■ Stop` carries the message id: it stops that one call only.
-    const tool = target ? undefined : snapshot.messages.find(item => item.id === activityId && item.step?.state === 'running' && item.step.call);
+    const tool = target ? undefined : store.runningStep(activityId)?.call;
     if (!target && !tool) return;
     stoppingIds.current.add(activityId); setStopping(new Set(stoppingIds.current));
-    if (tool) onCancelTool?.(tool.step!.call!.id); else onCancel(activityId);
+    if (tool) onCancelTool?.(tool.id); else onCancel(activityId);
   };
   useEffect(() => {
     const next = new Set([...stopping].filter(id => snapshot.activities.some(item => item.activityId === id && isUnfinished(item.status)) ||
-      snapshot.messages.some(item => item.id === id && item.step?.state === 'running')));
+      store.runningStep(id)));
     if (next.size !== stopping.size) {stoppingIds.current = next; setStopping(next);}
-  }, [snapshot.activities, snapshot.messages, stopping]);
+  }, [store, snapshot.activities, frame, stopping]);
   const region = focusRegion({focus, timelineChosen: composerBlurred, editingCustom, takeover: Boolean(surface) || Boolean(loginState)});
   const composerActive = region === 'composer';
   const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({updateJump: jump.update, focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,

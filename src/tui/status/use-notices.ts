@@ -3,6 +3,7 @@
 // so replays and window switches never re-toast history.
 import {useEffect, useRef, useState} from 'react';
 import {isDirector} from '../../runtime/director-id.js';
+import {messageFrame} from '../../runtime/message-frame.js';
 import type {RuntimeSnapshot} from '../../runtime/contracts.js';
 import type {RuntimeStore} from '../../runtime/store.js';
 import {safeText} from '../terminal/text.js';
@@ -37,16 +38,16 @@ export function useNotices({store, sessionId, currentView, snapshot}: {store: Ru
       setNotice('');
     }
     // Fast path: when no new messages were appended to the end, skip scanning the whole history.
-    const msgs = snapshot.messages;
+    const msgs = messageFrame(snapshot);
     const prefixStable = msgs.length >= previous.checkedLength &&
-      (previous.checkedLength === 0 || msgs[previous.checkedLength - 1]?.id === previous.lastId);
+      (previous.checkedLength === 0 || msgs.at(previous.checkedLength - 1)?.id === previous.lastId);
     const startIndex = prefixStable ? previous.checkedLength : 0;
     previous.checkedLength = msgs.length;
     previous.lastId = msgs.at(-1)?.id ?? '';
     if (startIndex >= msgs.length) return;
     let latest = '', latestTone: NoticeTone = 'info';
     for (let i = startIndex; i < msgs.length; i++) {
-      const message = msgs[i]!;
+      const message = msgs.at(i)!;
       if (previous.ids.has(message.id)) continue;
       previous.ids.add(message.id);
       if (message.role === 'system' && message.systemPresentation === 'status' && !message.systemReplay &&
@@ -56,6 +57,6 @@ export function useNotices({store, sessionId, currentView, snapshot}: {store: Ru
       }
     }
     if (latest) flash(safeText(latest).replace(/\n/g, ' '), 3500, latestTone);
-  }, [store, sessionId, currentView, snapshot.messages]);
+  }, [store, sessionId, currentView, messageFrame(snapshot)]);
   return {notice, noticeTone, setNotice, flash};
 }

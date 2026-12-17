@@ -1,4 +1,6 @@
 import {randomUUID} from 'node:crypto';
+import {MessageFrame, messageFrame} from './message-frame.js';
+export {appendedMessageIndices} from './message-frame.js';
 import {Activities, activityKey} from './activities.js';
 import {Interactions} from './interactions.js';
 import {immutable, isOpenStep, settleStep, type Message, type PendingInput, type RuntimeSnapshot, type Step} from './contracts.js';
@@ -9,24 +11,17 @@ export const STREAM_COALESCE_MS = 50;
 export const BACKGROUND_STREAM_MS = 250;
 type Collection = 'messages' | 'activities' | 'interactions' | 'pending';
 
-// Only consecutive, append-only publications have a shortcut. Keep both arrays weak:
-// a consumer may retain a snapshot long after the preceding one becomes obsolete.
-type Messages = RuntimeSnapshot['messages'];
-const appendSources = new WeakMap<Messages, {source: WeakRef<Messages>; indices: readonly number[]}>();
-export function appendedMessageIndices(before: Messages, after: Messages): readonly number[] | undefined {
-  const change = appendSources.get(after);
-  return change?.source.deref() === before ? change.indices : undefined;
-}
-
 export class RuntimeStore {
   private readonly listeners = new Set<() => void>();
   private readonly messages: Message[] = [];
   private readonly messageIndex = new Map<string, number>();
   // IDs survive replay sorting and in-place compaction. Finished history needs no entries.
   private readonly openSteps = new Map<string, Set<string>>();
+  private readonly dirty = new Set<number>();
+  private reordered = false;
   private readonly pendingAppends = new Map<string, string>();
   private pending: readonly PendingInput[] = Object.freeze([]);
-  private snapshot: RuntimeSnapshot = immutable({revision: 0, pending: this.pending, activities: [], interactions: [], messages: []});
+  private snapshot: RuntimeSnapshot = new MessageFrame([]).publish({revision: 0, pending: this.pending, activities: Object.freeze([]), interactions: Object.freeze([])});
   private publishTimer: ReturnType<typeof setTimeout> | undefined;
   private streamCadence = STREAM_COALESCE_MS;
   private _structureRevision = 0;
@@ -62,7 +57,7 @@ export class RuntimeStore {
       const previous = seen;
       // Advance before calling out: a listener may synchronously publish again.
       seen = this.snapshot;
-      if (collections.some(key => previous[key] !== seen[key])) listener(seen);
+      if (collections.some(key => key === 'messages' ? messageFrame(previous) !== messageFrame(seen) : previous[key] !== seen[key])) listener(seen);
     });
   }
 
@@ -94,14 +89,18 @@ export class RuntimeStore {
     // One revision includes both the buffered tail and the control event.
     // Collections own frozen entries. Keep untouched arrays stable for selectors.
     const previous = this.snapshot;
-    this.snapshot = Object.freeze({
+    const prior = messageFrame(previous);
+    const frame = applied || this.changed.has('messages')
+      ? this.reordered ? new MessageFrame(this.messages) : new MessageFrame(this.messages, {previous: prior, changed: [...this.dirty], appended: indices})
+      : prior;
+    this.dirty.clear();
+    this.reordered = false;
+    this.snapshot = frame.publish({
       revision: previous.revision + 1,
       pending: this.pending,
       activities: this.changed.has('activities') ? this.activities.list() : previous.activities,
       interactions: this.changed.has('interactions') ? this.interactions.list() : previous.interactions,
-      messages: applied || this.changed.has('messages') ? Object.freeze([...this.messages]) : previous.messages,
     });
-    if (indices) appendSources.set(this.snapshot.messages, {source: new WeakRef(previous.messages), indices: Object.freeze(indices)});
     this.changed.clear();
     for (const listener of this.listeners) listener();
   }
@@ -115,6 +114,7 @@ export class RuntimeStore {
     const id = randomUUID();
     this.messageIndex.set(id, this.messages.length);
     const message = immutable({id, sessionId, ownerId, role, text, time: Date.now(), ...origin});
+    this.dirty.add(this.messages.length);
     this.messages.push(message);
     if (isOpenStep(message.step)) this.trackStep(message, true);
     this.publish('messages');
@@ -129,9 +129,11 @@ export class RuntimeStore {
       ...(title !== undefined ? {systemTitle: title} : {}), ...(event.kind !== undefined ? {systemEventKind: event.kind} : {}),
       ...(event.networkNotice ? {networkNotice: event.networkNotice} : {})});
     const lastTime = this.messages.at(-1)?.time ?? -Infinity;
+    this.dirty.add(this.messages.length);
     this.messages.push(entry);
     if ((entry.time ?? 0) < lastTime) {
       this.messages.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+      this.reordered = true;
       this.rebuildIndex();
     } else {
       this.messageIndex.set(id, this.messages.length - 1);
@@ -161,6 +163,11 @@ export class RuntimeStore {
     this.pendingAppends.set(id, existing !== undefined ? existing + text : text);
     if (!this.publishTimer) this.scheduleStream();
   }
+  /** The stop button tracks a single running call, including calls without an activity. */
+  runningStep(id: string): Step | undefined {
+    const step = this.currentStep(id);
+    return step?.state === 'running' ? step : undefined;
+  }
   /** For step writers only. Within a batch the last published snapshot may be behind. */
   currentStep(id: string): Step | undefined {
     const index = this.messageIndex.get(id);
@@ -173,6 +180,7 @@ export class RuntimeStore {
     if (this.pendingAppends.has(id)) this.applyPendingAppends();
     const previous = this.messages[index]!;
     const next = immutable({...previous, ...patch});
+    this.dirty.add(index);
     this.messages[index] = next;
     if (previous.step !== next.step) {
       const open = isOpenStep(next.step);
@@ -230,6 +238,7 @@ export class RuntimeStore {
       write++;
     }
     if (write === this.messages.length) return;
+    this.reordered = true;
     this.messages.length = write;
     this.publish('messages');
   }
@@ -254,6 +263,7 @@ export class RuntimeStore {
     for (const id of ids) {
       const index = this.messageIndex.get(id)!;
       const message = this.messages[index]!;
+      this.dirty.add(index);
       this.messages[index] = immutable({...message, step: settleStep(message.step!, status, at)});
     }
     this.openSteps.delete(key);
@@ -270,6 +280,7 @@ export class RuntimeStore {
       const index = this.messageIndex.get(id);
       const message = index !== undefined ? this.messages[index] : undefined;
       if (index === undefined || !message) continue;
+      this.dirty.add(index);
       indices?.push(index);
       const before = message.text;
       const nextText = before + delta;

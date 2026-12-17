@@ -1,11 +1,12 @@
 import {RowDocument, type TimelineBlock} from './row-document.js';
 import {expanderId, faultFoldId, healedNoticeFoldId, imageFoldId, interactionOptionId, isCopyTargetFor, isJobFoldFor, jobFoldId,
   noticeFoldId, outageGroupFoldId, replyFoldId, resultId, synopsisFoldId, intentHeadingId, turnHeaderId} from './fold-id.js';
+import {activityLineage} from '../../runtime/activities.js';
 import {actorAttempts, isFinished, isOpen, isQueuedOrPaused, isUnfinished, isUnsuccessful, isWorking} from '../../runtime/activity-status.js';
 import {performance} from 'node:perf_hooks';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import {perf} from '../../runtime/perf.js';
-import {appendedMessageIndices} from '../../runtime/store.js';
+import {changedIndices, messageFrame, type MessageFrame} from '../../runtime/message-frame.js';
 import {type Interaction, type Message, type RuntimeSnapshot, type Step} from '../../runtime/contracts.js';
 import {hiddenOutageNotices, isOutageWake} from '../../runtime/outage.js';
 import type {RetryNotice} from '../../runtime/retry-notice.js';
@@ -295,7 +296,23 @@ interface RetryBurst {
   readonly hasLater: boolean;
   readonly inActorCard: boolean;
 }
+interface SettledPrefix {
+  readonly settledVersion: number;
+  readonly raw: number;
+  readonly splitIdx: number;
+  readonly activityIds: ReadonlySet<string>;
+  readonly activityTail: readonly ActorActivity[];
+  readonly activityPositions: readonly number[];
+  readonly liveCards: readonly Message[];
+  readonly liveIndex: ReadonlyMap<Message, number>;
+}
+let settledVersion = 0;
 interface StageProjection {
+  readonly settledPrefix?: SettledPrefix;
+  /** Absolute index of messages[0]. The initial walk includes the settled rows. */
+  readonly offset: number;
+  readonly streamLast?: Message;
+  readonly liveIndex: ReadonlyMap<Message, number>;
   readonly messages: readonly Message[];
   /** A prefix checkpoint needs identity only. Never retain a chain of prior projections. */
   readonly identity: symbol;
@@ -437,9 +454,10 @@ function regroupTools(prev: StageProjection, messages: readonly Message[], first
   return {groups, start};
 }
 
-function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: string, toolOutput: 'concise' | 'verbose'): StageProjection {
-  const sessionMessages = snapshot.messages.filter(message => message.sessionId === sessionId);
-  const sessionActivityList = snapshot.activities.filter(item => item.sessionId === sessionId);
+function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: string, toolOutput: 'concise' | 'verbose', prefix?: SettledPrefix): StageProjection {
+  const raw = messageFrame(snapshot);
+  const sessionMessages = raw.slice(prefix?.raw).filter(message => message.sessionId === sessionId);
+  const sessionActivityList = prefix?.activityTail ?? snapshot.activities.filter(item => item.sessionId === sessionId);
   // A round the person started in an actor's own window (or with `@actor`) is theirs with that actor: the Director timeline draws no card for it.
   const humanRounds = isDirector(view) ? new Set(sessionActivityList.filter(item => item.kind === 'actor' && item.inputKind === 'human').map(item => item.activityId)) : new Set<string>();
   const attempts = actorAttempts(snapshot.activities);
@@ -549,7 +567,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   }
   const liveActivities = sessionActivityList.filter(item => isWorking(item.status));
   const ungrouped = sessionActivityList.filter(item => item.ownerId === view && item.kind !== 'anamnesis' &&
-    !lastMessage.has(item.activityId) && (!attempts.has(item.activityId) || attempts.get(item.activityId)!.at(-1) === item));
+    !prefix?.activityIds.has(item.activityId) && !lastMessage.has(item.activityId) && (!attempts.has(item.activityId) || attempts.get(item.activityId)!.at(-1) === item));
   const thinking = thinkingRequests(messages);
   const staged = new Map<string, Message[]>();
   for (const message of candidates) if (message.activityId && activities.get(message.activityId)?.kind === 'actor') {
@@ -703,8 +721,61 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     const name = messageToolCall(message)?.name;
     return name && getToolUI(name).layoutKey?.(message);
   });
-  return {messages, identity: Symbol(), liveCards, shellReceipts, staged, activities, actorsByRoot, tags, anamnesisNotes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
+  const offset = prefix?.splitIdx ?? 0;
+  const liveIndex = new Map<Message, number>();
+  if (liveCards.length) {
+    const cards = new Set(liveCards);
+    messages.forEach((message, index) => {if (cards.has(message)) liveIndex.set(message, offset + index);});
+  }
+  const settledPrefix = prefix ?? freezeRounds(raw, messages, activities, view, sessionId, liveIndex, pairs, underAsk, snapshot.activities);
+  return {messages, offset, ...(settledPrefix && {settledPrefix}), liveIndex, identity: Symbol(), liveCards, shellReceipts, staged, activities, actorsByRoot, tags, anamnesisNotes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
 }
+// These records can change how an earlier round is drawn. Rebuild on a
+// cross-boundary dependency, never infer independence from the last ID alone.
+function reachesBack(m: Message) {
+  return m.step?.call?.name.toLowerCase() === 'sendmessage' || m.step?.facts?.launchId ||
+    m.networkNotice || m.notice?.kind === 'shell' || m.notice?.kind === 'prosoche' || isDelivery(m);
+}
+function startsRound(m: Message) {
+  return m.role === 'user' && m.source !== 'steered' && !isDelivery(m);
+}
+
+function freezeRounds(raw: MessageFrame, messages: readonly Message[], activities: StageProjection['activities'],
+    view: string, sessionId: string, liveIndex: Map<Message, number>, pairs: StageProjection['pairs'], underAsk: StageProjection['underAsk'],
+    all: readonly ActorActivity[]): SettledPrefix | undefined {
+  let splitIdx = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!, activity = activities.get(m.activityId ?? '');
+    if (startsRound(m) && !(isDirector(view) && activity?.kind === 'actor')) splitIdx = i;
+    if (activity && !isFinished(activity.status) || m.step?.state === 'waiting' || m.step?.state === 'running') break;
+  }
+  if (!splitIdx) return;
+  const boundary = messages[splitIdx]!;
+  let start = raw.length - 1;
+  while (start >= 0 && raw.at(start) !== boundary) start--;
+  if (start <= 0) return;
+  const activityIds = new Set<string>();
+  for (let i = 0; i < splitIdx; i++) {
+    const id = messages[i]!.activityId;
+    if (id) activityIds.add(id);
+  }
+  // A reply or receipt already spanning this split cannot be paired locally.
+  for (let i = start; i < raw.length; i++) {
+    const m = raw.at(i)!;
+    if (m.sessionId !== sessionId) continue;
+    if (m.activityId && activityIds.has(m.activityId) || underAsk.has(m.id) ||
+        reachesBack(m) && (pairs.size || m.notice || m.networkNotice || m.step?.facts?.launchId)) return;
+  }
+  const liveCards = [...liveIndex.keys()].filter(m => liveIndex.get(m)! < splitIdx);
+  const activityPositions: number[] = [];
+  const activityTail = all.filter((a, index) => {
+    if (a.sessionId !== sessionId || a.kind === 'director' && activityIds.has(a.activityId)) return false;
+    activityPositions.push(index);
+    return true;
+  });
+  return Object.freeze({settledVersion: ++settledVersion, raw: start, splitIdx, activityIds, activityTail, activityPositions, liveCards, liveIndex});
+}
+
 /** Actor transcripts are grouped inside their own cards, not in the Director's tool runs.
  * Only live progress may change here; a state transition or new call needs normal projection. */
 function actorProgress(a: Message, b: Message, projection: StageProjection, view: string): boolean {
@@ -721,17 +792,32 @@ function actorProgress(a: Message, b: Message, projection: StageProjection, view
 
 /** Patch text deltas and tool progress that preserve visibility, pairing and activity state. */
 function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProjection}, next: RuntimeSnapshot, sessionId: string, view: string, verbose: boolean): StageProjection | undefined {
-  if (prev.snapshot.activities !== next.activities || prev.snapshot.messages.length !== next.messages.length) return undefined;
-  const oldMsgs = prev.snapshot.messages, newMsgs = next.messages;
+  const oldMsgs = messageFrame(prev.snapshot), newMsgs = messageFrame(next);
+  if (prev.snapshot.activities !== next.activities || oldMsgs.length !== newMsgs.length) return undefined;
   if (oldMsgs === newMsgs) return prev.projection;
-  const indices = appendedMessageIndices(oldMsgs, newMsgs);
+  const indices = changedIndices(oldMsgs, newMsgs);
+  const prefix = prev.projection.settledPrefix;
+  // Streaming a single reply also stays constant-cost in a transcript with
+  // no user-turn boundary. Do not copy the visible list for a last-slot edit.
+  const last = prev.projection.streamLast ?? prev.projection.messages.at(-1);
+  if (indices?.length === 1 && newMsgs.source?.deref() === oldMsgs && newMsgs.appended && last && last.role === 'assistant' && !last.kind &&
+      !last.droppedByAttempt && oldMsgs.at(indices[0]!) === last && !prev.projection.staged.has(last.activityId ?? '')) {
+    const streamLast = newMsgs.at(indices[0]!)!;
+    if (streamLast.id === last.id && streamLast.role === last.role && streamLast.step === last.step && streamLast.text.trim()) {
+      return {...prev.projection, streamLast, identity: Symbol(),
+        patchedFrom: {base: prev.projection.identity, minChangedIndex: prev.projection.offset + prev.projection.messages.length - 1}};
+    }
+  }
+  if (prev.projection.streamLast) return;
+  if (prefix && indices && (indices.some(i => i < prefix.raw) || !prev.projection.offset)) return;
+  if (prefix && !indices && prev.projection.offset) return;
   const changed: {oldMsg: Message; newMsg: Message; regroup?: boolean}[] = [];
   const count = indices?.length ?? newMsgs.length;
   for (let j = 0; j < count; j++) {
     const i = indices ? indices[j]! : j;
-    const a = oldMsgs[i]!, b = newMsgs[i]!;
+    const a = oldMsgs.at(i)!, b = newMsgs.at(i)!;
     if (a === b) continue;
-    if (changed.length >= 8) return undefined;
+    if (prefix && i < prefix.raw || changed.length >= 8) return undefined;
     if (a.id !== b.id || a.sessionId !== b.sessionId || a.ownerId !== b.ownerId || a.role !== b.role || a.kind !== b.kind ||
         a.activityId !== b.activityId || a.inputKind !== b.inputKind || a.systemPresentation !== b.systemPresentation ||
         a.droppedByAttempt !== b.droppedByAttempt) return undefined;
@@ -808,9 +894,46 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
     identity: Symbol(),
     ...(streamed && {streamed}),
     thinking: thinking ?? prev.projection.thinking,
-    patchedFrom: {base: prev.projection.identity, minChangedIndex},
+    patchedFrom: {base: prev.projection.identity, minChangedIndex: prev.projection.offset + minChangedIndex},
   };
 }
+function advanceProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProjection}, next: RuntimeSnapshot,
+    sessionId: string, view: string, policy: 'concise' | 'verbose'): StageProjection | undefined {
+  let prefix = prev.projection.settledPrefix;
+  const patched = patchProjection(prev, next, sessionId, view, policy === 'verbose');
+  if (patched || !prefix) return patched;
+  if (prev.snapshot.activities !== next.activities) {
+    const lineage = activityLineage(next.activities);
+    if (!lineage || lineage !== activityLineage(prev.snapshot.activities) ||
+        prev.snapshot.activities.length !== next.activities.length) return;
+    // Finished Director activities are immutable within this lineage. Changes
+    // to a companion can affect an earlier card, a harvest or an open ask.
+    const activityTail = prefix.activityPositions.map(i => next.activities[i]!);
+    const prior = prefix.activityTail;
+    if (activityTail.some((a, i) => a !== prior[i] && a.kind !== 'director')) return;
+    prefix = Object.freeze({...prefix, activityTail});
+  }
+  const before = messageFrame(prev.snapshot), after = messageFrame(next);
+  let changes = changedIndices(before, after);
+  if (!changes) {
+    // Non-store snapshots (e.g. imported arrays) have no ancestry. Verify the
+    // prefix by identity once before using the same tail walk.
+    if (after.length < prefix.raw) return;
+    for (let i = 0; i < prefix.raw; i++) if (before.at(i) !== after.at(i)) return;
+    if (after.at(prefix.raw) !== before.at(prefix.raw)) return;
+    const edits: number[] = [];
+    for (let i = prefix.raw + 1; i < after.length; i++) if (before.at(i) !== after.at(i)) edits.push(i);
+    changes = edits;
+  }
+  for (const index of changes) {
+    if (index < prefix.raw) return;
+    const m = after.at(index)!;
+    if (m.sessionId !== sessionId) continue;
+    if (m.activityId && prefix.activityIds.has(m.activityId) || startsRound(m) || reachesBack(m)) return;
+  }
+  return projectMessages(next, sessionId, view, policy, prefix);
+}
+
 function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: string, toolOutput: 'concise' | 'verbose'): StageProjection {
   let views = projections.get(snapshot);
   if (!views) {views = new Map(); projections.set(snapshot, views);}
@@ -818,7 +941,7 @@ function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: s
   let projection = views.get(key);
   if (!projection) {
     const prev = lastProjections.get(key);
-    projection = (prev && patchProjection(prev, snapshot, sessionId, view, toolOutput === 'verbose')) ?? projectMessages(snapshot, sessionId, view, toolOutput);
+    projection = (prev && advanceProjection(prev, snapshot, sessionId, view, toolOutput)) ?? projectMessages(snapshot, sessionId, view, toolOutput);
     views.set(key, projection);
     if (lastProjections.size >= MAX_LAST_PROJECTIONS && !lastProjections.has(key)) {
       lastProjections.delete(lastProjections.keys().next().value!);
@@ -829,14 +952,6 @@ function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: s
 }
 /** Rows of a finished thought shown by `Thinking display: preview` before the `… N more lines` expander. */
 const PREVIEW_THOUGHT_LINES = 3;
-const thinkingIds = new WeakMap<RuntimeSnapshot, ReadonlySet<string>>();
-/** True when `id` is a thought message; `Thinking display` preview and full open those cards by default. */
-function isThinkingId(snapshot: RuntimeSnapshot, id: string): boolean {
-  let ids = thinkingIds.get(snapshot);
-  if (!ids) {ids = new Set(snapshot.messages.filter(message => message.kind === 'thinking').map(message => message.id)); thinkingIds.set(snapshot, ids);}
-  return ids.has(id);
-}
-/** One expandable row for a synopsis, `Synopsis · <title>`, folded by default; open, it shows the summary. */
 function pushSynopsis(target: RowBuilder, id: string, synopsis: Synopsis, isOpen: boolean, rail: string, frame?: FrameWrap): void {
   const text = 'Synopsis' + (synopsis.title ? ' · ' + synopsis.title : '');
   target.pushOrdinaryCard({id, kind: 'Tool', title: text, expandable: true, bodyLines: [synopsis.summary], open: isOpen, railColor: rail,
@@ -844,7 +959,6 @@ function pushSynopsis(target: RowBuilder, id: string, synopsis: Synopsis, isOpen
     ...(frame ? {parentFrame: frame} : {})});
 }
 
-const activeScripts = new WeakMap<RuntimeSnapshot, ReadonlySet<string>>();
 function liveScript(message: Message): boolean {
   const step = message.step;
   return !!step?.script && (step.state === 'running' || step.state === 'waiting') &&
@@ -860,16 +974,16 @@ export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Read
   if (folds[id] !== undefined) return folds[id];
   // Group defaults are view-dependent (active tail vs. closed history). Use the rendered control.
   if (expanded !== undefined) return expanded;
-  let live = activeScripts.get(snapshot);
-  if (!live) {live = new Set(snapshot.messages.filter(liveScript).map(message => message.id)); activeScripts.set(snapshot, live);}
-  return live.has(id) || snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === primaryId || request.requestId === id))
-    || uiSettings().thinkingDisplay !== 'folded' && isThinkingId(snapshot, id);
+  const message = messageFrame(snapshot).byId(id);
+  return !!message && liveScript(message) || snapshot.interactions.some(request => request.status === 'pending' && (request.activityId === primaryId || request.requestId === id))
+    || uiSettings().thinkingDisplay !== 'folded' && message?.kind === 'thinking';
 }
 
 function liveCardState(projection: StageProjection, splitIdx = Infinity): LiveState {
   const state = new Map<Message, string>();
-  for (const message of projection.liveCards) {
-    if (splitIdx !== Infinity && projection.messages.indexOf(message) >= splitIdx) continue;
+  const cards = projection.offset ? [...projection.settledPrefix!.liveCards, ...projection.liveCards] : projection.liveCards;
+  for (const message of cards) {
+    if (splitIdx !== Infinity && (projection.liveIndex.get(message) ?? projection.settledPrefix?.liveIndex.get(message) ?? Infinity) >= splitIdx) continue;
     const name = messageToolCall(message)?.name;
     if (name) state.set(message, getToolUI(name).layoutKey?.(message) ?? '');
   }
@@ -887,12 +1001,14 @@ function harvestSignature(projection: StageProjection, ids: ReadonlyMap<string, 
 // Pairing is projected afresh on a structural change. A later reply may move
 // an incoming message under an earlier ask without replacing the ask itself.
 function sameMessages(a: StageProjection, b: StageProjection, start: number, end: number): boolean {
-  if (a.messages.length < end) return false;
+  if (a.offset + a.messages.length < end) return false;
   if (a === b) return true;
   if (a.patchedFrom?.base === b.identity) return a.patchedFrom.minChangedIndex >= end;
+  if (start < a.offset || start < b.offset) return false;
   for (let i = start; i < end; i++) {
-    const message = a.messages[i]!;
-    if (message !== b.messages[i]) return false;
+    const message = i === a.offset + a.messages.length - 1 && a.streamLast ? a.streamLast : a.messages[i - a.offset]!;
+    const previous = i === b.offset + b.messages.length - 1 && b.streamLast ? b.streamLast : b.messages[i - b.offset];
+    if (message !== previous) return false;
     const id = message.id;
     if (message.role === 'user' && a.underAsk.has(id) !== b.underAsk.has(id)) return false;
     if (message.step?.call?.name.toLowerCase() !== 'sendmessage') continue;
@@ -905,6 +1021,8 @@ function sameMessages(a: StageProjection, b: StageProjection, start: number, end
 
 function samePrefix(cp: StagePrefixCheckpoint, entry: StageCacheEntry, projection: StageProjection, snapshot: RuntimeSnapshot): boolean {
   const prev = entry.projection;
+  const frozen = projection.settledPrefix;
+  if (frozen && frozen.settledVersion === prev.settledPrefix?.settledVersion && cp.splitIdx === frozen.splitIdx) return true;
   if (!sameMessages(projection, prev, 0, cp.splitIdx)) return false;
   if (prev === projection || projection.patchedFrom?.base === prev.identity) return true;
   for (let n = 0; n < cp.notesPlaced; n++) {
@@ -926,7 +1044,18 @@ export function buildStageRows(...args: [...StageArgs, streamedRows?: readonly S
   return renderStage(undefined, ...args);
 }
 
+interface PlanPrefix {
+  readonly version: number;
+  readonly blocks: number;
+  readonly rounds: number;
+  readonly notes: number;
+  readonly seen: ReadonlySet<string>;
+  readonly footers: ReadonlySet<string>;
+  readonly refresh: (hovered: string | null) => void;
+}
 interface StagePlan {
+  prefix?: PlanPrefix;
+  reuse?: RowDocument;
   document?: RowDocument;
   refresh?: (hovered: string | null) => void;
   tail?: {message: Message; round: TailRound};
@@ -952,7 +1081,7 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
   const [snapshot, sessionId, view, width, folds, hovered, responses, roles = cast, controls = {}, previous, streamed] = args;
   const finish = (doc: RowDocument) => {
     if (perf.active) perf.recordRender('stage_rows', performance.now() - started,
-      {messages: snapshot.messages.length, rows: doc.length, reusedStream: doc === streamed});
+      {messages: messageFrame(snapshot).length, rows: doc.length, reusedStream: doc === streamed});
     return doc;
   };
   const ui = uiSettings();
@@ -968,9 +1097,9 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
       snapshot.interactions === old.snapshot.interactions && old.live.size === live.size &&
       [...live].every(([m, value]) => old.live.get(m) === value)) {
     const tail = old.plan.tail;
-    const last = projection.messages.at(-1);
+    const last = projection.streamLast ?? projection.messages.at(-1);
     const stream = tail && last && last.id === tail.message.id && projection.patchedFrom?.base === old.projection.identity &&
-      projection.patchedFrom.minChangedIndex === projection.messages.length - 1;
+      projection.patchedFrom.minChangedIndex === projection.offset + projection.messages.length - 1;
     const changed = old.rev !== rev || old.width !== width || old.hovered !== hovered;
     if ((projection === old.projection || stream) && !(changed && old.plan.fixed)) {
       if (stream && tail && last) {
@@ -981,6 +1110,7 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
         previous.invalidate(previous.blockByMessageId.get(last.id)!, true);
       }
       if (changed) {
+        old.plan.prefix?.refresh(hovered);
         old.plan.refresh?.(hovered);
         if (old.width !== width) previous.rescaleForWidth(width);
         else if (old.rev !== rev) previous.invalidateAppearance();
@@ -997,9 +1127,17 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
     }
   }
   const plan: StagePlan = {};
+  const prefix = old?.plan.prefix;
+  if (previous && old && prefix && prefix.version === projection.settledPrefix?.settledVersion &&
+      old.key === key && roles === old.roles && old.rev === rev && old.width === width && old.hovered === hovered &&
+      !old.plan.fixed && shallowEqualBoolMap(old.folds, folds) && !snapshot.interactions.length && !old.snapshot.interactions.length &&
+      !projection.groupedOutages.length && [...projection.settledPrefix.liveCards].every(m => old.live.get(m) === live.get(m))) {
+    plan.prefix = prefix;
+    plan.reuse = previous;
+  }
   renderStage(plan, snapshot, sessionId, view, width, folds, hovered, responses, roles, controls);
   const doc = plan.document!;
-  if (previous && old?.key === key) doc.inheritAnchors(previous);
+  if (previous && doc !== previous && old?.key === key) doc.inheritAnchors(previous);
   stages.set(doc, {snapshot, projection, key, roles, rev, width, hovered, folds: {...folds}, live, plan});
   return finish(doc);
 }
@@ -1008,13 +1146,13 @@ interface PlannedRow extends SceneRow {readonly block?: TimelineBlock}
 
 function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
   folds: Readonly<Record<string, boolean>>, hovered: string | null, responses: Responses = {}, roles: ActorStyles = cast, controls: StageControls = {},
-  streamedRows?: readonly SceneRow[]): readonly SceneRow[] {
+  streamedRows?: readonly SceneRow[], full?: StageProjection): readonly SceneRow[] {
   const perfStart = perf.active ? performance.now() : 0;
   let viewColor = windowAccent(view, ownerColor(view, roles));
   let builder = createBuilder(width, hovered, roles, viewColor);
   const {projectRoot} = controls;
   const attempts = actorAttempts(snapshot.activities);
-  const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
+  const projection = full ?? messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
   const transcriptFor = (id: string) => projection.streamed?.get(id) ?? projection.staged.get(id);
   const {messages, activities, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
@@ -1044,7 +1182,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
       }
       const sameLive = liveKeys.size === entry.liveCardState.size && [...liveKeys].every(([m, key]) => entry.liveCardState.get(m) === key);
       if (entry.snapshot === snapshot && entry.interactionKey === interactionKey && sameLive && sameHover && !repaint.size) {
-        if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: entry.rows.length, reusedStream: entry.rows === streamedRows});
+        if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: messageFrame(snapshot).length, rows: entry.rows.length, reusedStream: entry.rows === streamedRows});
         return entry.rows;
       }
       if (!groupedOutages.length && !entry.groupedOutageCount && entry.notesCount === notes.length) {
@@ -1064,6 +1202,12 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
             sameMessages(projection, entry.projection, cp?.splitIdx ?? 0, saved.splitIdx)) continuation = saved;
       }
     }
+  }
+  // A new layout (fold policy, changed prefix control, different mount)
+  // needs all descriptors. The usual update starts at the exact saved turn.
+  if (projection.offset && !plan?.reuse && (activeCheckpoint?.splitIdx !== projection.offset || repaint.size)) {
+    return renderStage(plan, snapshot, sessionId, view, width, folds, hovered, responses, roles, controls, streamedRows,
+      {...projectMessages(snapshot, sessionId, view, controls.toolOutput ?? ui.toolOutput), settledPrefix: projection.settledPrefix!});
   }
   const pendingPermissions = pending.filter(request => request.kind === 'permission');
   const renderedRequests = new Set<string>();
@@ -1290,12 +1434,13 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     if (activeCheckpoint) activeCheckpoint = {...cp, rows, prefixLiveCardState: liveCardState(projection, cp.splitIdx)};
   }
   const settledRounds = activeCheckpoint?.settledRounds ?? [];
+  const roundBase = plan?.prefix?.rounds ?? settledRounds.length;
   const tailRounds: TailRound[] = [];
   let activeTailRound: TailRound | undefined;
   const openTailRound = (startRawIdx: number, headerMessageId: string, prompt: string, startAt = 0): TailRound => {
     if (activeTailRound) activeTailRound.endRawIdx = Math.max(activeTailRound.startRawIdx, startRawIdx - 1);
     const created: TailRound = {
-      index: settledRounds.length + tailRounds.length,
+      index: roundBase + tailRounds.length,
       startRawIdx,
       endRawIdx: startRawIdx,
       headerMessageId,
@@ -1740,7 +1885,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
       thinking, renderMessage: body, renderInteraction: interaction};
   };
   const emittedFooters = new Set<string>();
-  const hasFooter = (id: string) => emittedFooters.has(id) || activeCheckpoint?.emittedFooters.has(id);
+  const hasFooter = (id: string) => emittedFooters.has(id) || plan?.prefix?.footers.has(id) || activeCheckpoint?.emittedFooters.has(id);
   const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number, cacheKeyMsg?: Message) => {
     const tone = status === 'failed' ? palette.error : palette.muted;
     const rail = resolveRailColor(viewColor, 'surface', false);
@@ -1859,7 +2004,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     round = {who, id: message.id, firstMessage: message, since: lastUserTime ?? message.time ?? Date.now(), thinking: [], messages: [], actors: new Map()};
     return round;
   };
-  let notesPlaced = activeCheckpoint?.notesPlaced ?? 0;
+  let notesPlaced = plan?.prefix?.notes ?? activeCheckpoint?.notesPlaced ?? 0;
   const placeNote = (activity: (typeof notes)[number]) => {
     flushRound();
     builder.pushBlank();
@@ -1881,7 +2026,8 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     readonly notesPlaced: number;
     readonly tailRoundsCount: number;
   } | undefined;
-  const startIdx = activeCheckpoint?.splitIdx ?? 0;
+  const startIdx = plan?.reuse ? projection.settledPrefix!.splitIdx : activeCheckpoint?.splitIdx ?? 0;
+  const count = projection.offset + messages.length;
   // A round has no final header until its last message. Keep the pre-header
   // rows and speaker state separate from the fully settled user turns.
   if (continuation) {
@@ -1895,8 +2041,8 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
   }
   let nextContinuation = continuation;
   // Keep an unfinished step in the suffix even when assistant text follows it.
-  let saveAt = messages.length - 1;
-  while (saveAt > startIdx && messages[saveAt - 1]!.step?.state === 'running') saveAt--;
+  let saveAt = count - 1;
+  while (saveAt > startIdx && messages[saveAt - 1 - projection.offset]!.step?.state === 'running') saveAt--;
   const saveRound = (current: Round | null, tail: TailRound | undefined) => {
     const offset = latestBoundary?.rowsLen ?? 0;
     if (!current || !tail || tail.startRawIdx < offset || current.actors.size ||
@@ -1911,8 +2057,8 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
       tail: {...tail, activityIds: new Set(tail.activityIds), startRawIdx: tail.startRawIdx - offset, endRawIdx: tail.endRawIdx - offset},
     };
   };
-  for (let msgIndex = continuation?.splitIdx ?? startIdx; msgIndex < messages.length; msgIndex++) {
-    const message = messages[msgIndex]!;
+  for (let msgIndex = continuation?.splitIdx ?? startIdx; msgIndex < count; msgIndex++) {
+    const message = msgIndex === count - 1 && projection.streamLast ? projection.streamLast : messages[msgIndex - projection.offset]!;
     const settledBefore = prefixSettled;
     if (msgIndex === saveAt && !continuation && !pending.length && cacheable && !groupedOutages.length &&
         (message.role === 'assistant' || message.kind === 'tool') && msgIndex > startIdx + 1) saveRound(round, activeTailRound);
@@ -1929,7 +2075,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     if (activity && !isFinished(activity.status) || pending.some(request =>
         request.activityId === message.activityId || request.requestId === message.id || request.activityId === anchor)) prefixSettled = false;
     const actor = activity?.kind === 'actor';
-    if (isDirector(view) && actor && anchor && (seen.has(anchor) || activeCheckpoint?.seen.has(anchor))) continue;
+    if (isDirector(view) && actor && anchor && (seen.has(anchor) || plan?.prefix?.seen.has(anchor) || activeCheckpoint?.seen.has(anchor))) continue;
     const source = message.role === 'user' ? inputKind(message) : undefined;
     const delivery = isDelivery(message);
     if (underAsk.has(message.id) && !(isDirector(view) && actor)) {
@@ -2044,7 +2190,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
       const steered = source === 'human' && message.source === 'steered';
       if (!steered) {
         flushRound();
-        if (settledBefore && msgIndex > startIdx && groupedOutages.length === 0 && cacheable) {
+        if (settledBefore && msgIndex > startIdx && groupedOutages.length === 0 && (cacheable || plan && projection.settledPrefix?.splitIdx === msgIndex)) {
           latestBoundary = {
             splitIdx: msgIndex,
             rowsLen: builder.rows.length,
@@ -2093,7 +2239,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
       } else {
         const msgRawIdx = builder.rows.length;
         const roundTarget = activeTailRound ?? (!systemLike ? openTailRound(msgRawIdx, message.id, '', message.time ?? 0) : undefined);
-        const tail = plan && msgIndex === messages.length - 1 && roundTarget &&
+        const tail = plan && msgIndex === count - 1 && roundTarget &&
           message.role === 'assistant' && !message.kind && !message.droppedByAttempt
           ? plan.tail = {message, round: roundTarget} : undefined;
         if (roundTarget) {
@@ -2145,7 +2291,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
   const assembled = builder.rows;
   if (plan) {
     let lead = 0;
-    while (assembled[lead]?.tone === 'spacer') lead++;
+    while (!plan.reuse && assembled[lead]?.tone === 'spacer') lead++;
     const blocks: TimelineBlock[] = [];
     for (let i = lead; i < assembled.length; i++) {
       const row = assembled[i] as PlannedRow;
@@ -2165,16 +2311,24 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
       }
     }
     assembled.length = 0;
-    const doc = plan.document = new RowDocument(blocks, width);
+    const base = plan.prefix?.blocks ?? 0;
+    const doc = plan.document = plan.reuse ?? new RowDocument(blocks, width);
+    if (plan.reuse) doc.replaceTail(base, blocks);
+    if (!plan.reuse && latestBoundary && projection.settledPrefix && !plan.fixed) {
+      plan.prefix = {version: projection.settledPrefix.settledVersion, blocks: latestBoundary.rowsLen - lead,
+        rounds: latestBoundary.tailRoundsCount, notes: latestBoundary.notesPlaced, refresh: plan.refresh!,
+        seen: new Set([...seen].slice(0, latestBoundary.seenSize)),
+        footers: new Set([...emittedFooters].slice(0, latestBoundary.emittedFootersSize))};
+    }
     const rounds = tailRounds.map((r, i): ScrollerRound => {
-      const at = Math.max(0, r.startRawIdx - lead);
+      const at = base + Math.max(0, r.startRawIdx - lead);
       const next = tailRounds[i + 1];
       const finishedAt = r.finishedAt ?? (r.endAt > 0 ? r.endAt : undefined);
       return {
         index: r.index, headerMessageId: r.headerMessageId,
         get prompt() {return safeText(r.prompt).replace(/\s+/g, ' ').trim();},
         get startRow() {return doc.bit.prefixSum(at);},
-        get endRow() {return Math.max(this.startRow, (next ? doc.bit.prefixSum(next.startRawIdx - lead) : doc.length) - 1);},
+        get endRow() {return Math.max(this.startRow, (next ? doc.bit.prefixSum(base + next.startRawIdx - lead) : doc.length) - 1);},
         get synopsis() {
           if (!r.synopsis && r.synopsisSources) {
             for (let j = r.synopsisSources.length - 1; j >= 0; j--) {
@@ -2188,6 +2342,12 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
         ...(finishedAt ? {finishedAt} : {}),
       };
     });
+    if (plan.reuse) {
+      const prior = scrollerIndices.get(doc)!.rounds as ScrollerRound[];
+      prior.length = roundBase;
+      for (const round of rounds) prior.push(round);
+      return [];
+    }
     scrollerIndices.set(doc, {get revision() {return doc.revision;}, get totalRows() {return doc.length;}, rounds});
     return [];
   }
@@ -2241,7 +2401,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     if (prefixEnd > 0 && prefixEnd <= result.length) {
       const prefixActivities = new Map<string, ActorActivity>(activeCheckpoint?.prefixActivities);
       for (let m = startIdx; m < latestBoundary.splitIdx; m++) {
-        const aid = messages[m]!.activityId;
+        const aid = messages[m - projection.offset]!.activityId;
         if (!aid) continue;
         const act = activities.get(aid);
         if (act) {
@@ -2288,6 +2448,6 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
       rows: result, layoutHoverIds, ...(nextCheckpoint ? {checkpoint: nextCheckpoint} : {}),
     });
   }
-  if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: result.length});
+  if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: messageFrame(snapshot).length, rows: result.length});
   return result;
 }

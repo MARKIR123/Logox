@@ -23,6 +23,8 @@
  * Settled-ness follows the replay point, not the present: a node counts as settled at index i when the last event linked to it up to i is its report or result,
  * and a node that never had an event takes its derived status (a plan node accepted by hand counts from its `accepted.at`).
  */
+import {activityLineage} from './activities.js';
+import {isFinished} from './activity-status.js';
 import {isDirector} from './director-id.js';
 import type {RuntimeSnapshot} from './contracts.js';
 import {AUTOMA_OWNER, PLAN_USER, type DerivedNode, type NodeStatus} from './plan.js';
@@ -32,13 +34,33 @@ import {stageAt, type StageActor, type StageCard, type StageSnapshot} from './te
 
 /** The times (ms) at which a Director activity of the session ended normally (`completed`): the candidates for the close of an act. */
 export function directorCloses(snapshot: RuntimeSnapshot, sessionId: string): number[] {
-  const times: number[] = [];
-  for (const activity of snapshot.activities) {
-    if (activity.sessionId !== sessionId || !isDirector(activity.ownerId) || activity.kind !== 'director' || activity.status !== 'completed' || activity.finishedAt === undefined) continue;
-    const stop = activity.stopReason;
-    if (stop === undefined || stop === 'completed') times.push(activity.finishedAt);
+  return new DirectorCloseStream(sessionId).get(snapshot.activities);
+}
+
+export class DirectorCloseStream {
+  private prior?: RuntimeSnapshot['activities'];
+  private open = new Set<number>();
+  private times: number[] = [];
+  constructor(private readonly sessionId: string) {}
+  get(list: RuntimeSnapshot['activities']) {
+    if (this.prior === list) return this.times;
+    const lineage = activityLineage(list);
+    const start = this.prior && lineage && lineage === activityLineage(this.prior) && this.prior.length <= list.length ? this.prior.length : 0;
+    if (!start) {this.open.clear(); this.times = [];}
+    this.prior = list;
+    const fresh: number[] = [];
+    const observe = (index: number) => {
+      const a = list[index]!;
+      if (a.sessionId !== this.sessionId || !isDirector(a.ownerId) || a.kind !== 'director') return;
+      if (!isFinished(a.status)) {this.open.add(index); return;}
+      this.open.delete(index);
+      if (a.status === 'completed' && a.finishedAt !== undefined && (!a.stopReason || a.stopReason === 'completed')) fresh.push(a.finishedAt);
+    };
+    for (const index of this.open) observe(index);
+    for (let i = start; i < list.length; i++) observe(i);
+    if (fresh.length) this.times = this.times.concat(fresh).sort((a, b) => a - b);
+    return this.times;
   }
-  return times.sort((a, b) => a - b);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------- the acts

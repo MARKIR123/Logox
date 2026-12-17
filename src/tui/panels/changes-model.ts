@@ -1,3 +1,4 @@
+import {changedIndices, type MessageFrame} from '../../runtime/message-frame.js';
 import type {Message} from '../../runtime/contracts.js';
 import type {FileChange as FileFact} from '../../tools/WriteTool/record.js';
 
@@ -58,9 +59,66 @@ export function fileChanges(messages: readonly Message[], sessionId: string): Fi
       byPath.set(file.path, edits);
     }
   }
-  return [...byPath].map(([path, edits]) => ({path, edits, added: edits.reduce((sum, edit) => sum + edit.added, 0), removed: edits.reduce((sum, edit) => sum + edit.removed, 0),
-    owners: [...new Set(edits.map(edit => edit.ownerId))], time: Math.max(...edits.map(edit => edit.time))})).sort((a, b) => b.time - a.time || a.path.localeCompare(b.path));
+  return [...byPath].map(([path, edits]) => summarizeEdits(path, edits)).sort(newestFirst);
 }
+function newestFirst(a: FileChange, b: FileChange) {
+  return b.time - a.time || a.path.localeCompare(b.path);
+}
+function summarizeEdits(path: string, edits: readonly FileEdit[]): FileChange {
+  return {path, edits, added: edits.reduce((sum, edit) => sum + edit.added, 0), removed: edits.reduce((sum, edit) => sum + edit.removed, 0),
+    owners: [...new Set(edits.map(edit => edit.ownerId))], time: Math.max(...edits.map(edit => edit.time))};
+}
+/** Only file-bearing steps enter the projection. Replacing a Script may
+ * remove earlier child edits, so keep their source positions, not just totals. */
+export class FileChangeStream {
+  private frame?: MessageFrame;
+  private sources = new Map<number, string[]>();
+  private byPath = new Map<string, Map<number, readonly FileEdit[]>>();
+  private totals = new Map<string, FileChange>();
+  private result: FileChange[] = [];
+  constructor(private readonly sessionId: string) {}
+  get(frame: MessageFrame) {
+    const changed = this.frame && changedIndices(this.frame, frame);
+    this.frame = frame;
+    if (!changed) {
+      this.sources.clear();
+      this.byPath.clear();
+      this.totals.clear();
+    }
+    const dirty = new Set<string>();
+    for (let n = 0; n < (changed?.length ?? frame.length); n++) {
+      const i = changed?.[n] ?? n;
+      const message = frame.at(i)!;
+      if (message.sessionId !== this.sessionId || message.kind !== 'tool') continue;
+      for (const path of this.sources.get(i) ?? []) {
+        this.byPath.get(path)?.delete(i);
+        dirty.add(path);
+      }
+      this.sources.delete(i);
+      const current = fileChanges([message], this.sessionId);
+      if (current.length) this.sources.set(i, current.map(change => change.path));
+      for (const {path, edits} of current) {
+        const records = this.byPath.get(path) ?? new Map<number, readonly FileEdit[]>();
+        records.set(i, edits);
+        this.byPath.set(path, records);
+        dirty.add(path);
+      }
+    }
+    for (const path of dirty) {
+      const records = this.byPath.get(path)!;
+      if (!records.size) {
+        this.totals.delete(path);
+        this.byPath.delete(path);
+      } else {
+        const edits = [...records].sort(([a], [b]) => a - b).flatMap(([, items]) => items);
+        this.totals.set(path, summarizeEdits(path, edits));
+      }
+    }
+    if (!changed || dirty.size) this.result = [...this.totals.values()].sort(newestFirst);
+    return this.result;
+  }
+}
+
 /** The detail page of one file as Markdown: one heading and one `diff` fence per call. */
 export function changeDetail(change: FileChange, nameOf: (ownerId: string) => string): string {
   const parts = [`${change.edits.length} ${change.edits.length === 1 ? 'edit' : 'edits'} · ${change.edits.some(edit => edit.unknown) ? 'counts unavailable' : `+${change.added} −${change.removed}`}`];

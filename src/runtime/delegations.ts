@@ -6,7 +6,7 @@
  */
 import {oneLine} from './narration.js';
 import {actorAttempts, isFinished, isUnfinished} from './activity-status.js';
-import type {Activity, ActivityStatus, AutomaJobState, RuntimeSnapshot} from './contracts.js';
+import type {Activity, ActivityStatus, AutomaJobState, Message, RuntimeSnapshot} from './contracts.js';
 import {isDirector} from './director-id.js';
 import {isEchoedEnvelope} from './envelope.js';
 import type {StopReasonCode} from './stop-reason.js';
@@ -100,7 +100,10 @@ export interface ProjectionInput {
 }
 
 /** Every delegation of a session: the Director's human rounds, companion activities and Automa jobs, in creation order. */
-export function projectDelegations(input: ProjectionInput): Delegation[] {
+export function projectDelegations(input: ProjectionInput, index?: {
+  readonly spoken: ReadonlyMap<string, string>;
+  readonly swarms: ReadonlyMap<number, Message>;
+}): Delegation[] {
   const {snapshot, sessionId, now = Date.now()} = input;
   const activities = snapshot.activities.filter(activity => activity.sessionId === sessionId && activity.kind !== 'anamnesis' &&
     // A Director activity that only continues a round (a wake-up, a report) is not a delegation of its own.
@@ -111,8 +114,9 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
   const attempts = actorAttempts(snapshot.activities);
   const nodes: Delegation[] = [];
   // What each activity last said (assistant text, no reasoning), and the round summary of a Director round whose last words came from a continuation of it.
-  const spoken = new Map<string, string>();
-  for (const message of snapshot.messages) if (message.activityId && message.role === 'assistant' && message.kind !== 'thinking' && message.text.trim()) spoken.set(message.activityId, message.text);
+  const fallback = new Map<string, string>();
+  const spoken = index?.spoken ?? fallback;
+  if (!index) for (const message of snapshot.messages) if (message.activityId && message.role === 'assistant' && message.kind !== 'thinking' && message.text.trim()) fallback.set(message.activityId, message.text);
   const continued = new Map<string, Activity>();
   for (const activity of snapshot.activities) {
     const root = activity.rootActivityId ?? activity.activityId;
@@ -164,7 +168,7 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
 
   // Automa jobs: the swarm state of the dispatching activity's tool messages, the latest state of each job id.
   const jobs = new Map<string, Delegation>();
-  for (const message of snapshot.messages) {
+  for (const message of index?.swarms.values() ?? snapshot.messages) {
     const swarm = message.step?.swarm;
     const dispatcher = message.activityId ? byId.get(message.activityId) : undefined;
     if (!swarm || !dispatcher) continue;
@@ -192,7 +196,11 @@ export function projectDelegations(input: ProjectionInput): Delegation[] {
 
   const all = [...nodes, ...jobs.values()];
   const children = new Map<string, string[]>();
-  for (const node of all) if (node.parentId) children.set(node.parentId, [...children.get(node.parentId) ?? [], node.id]);
+  for (const node of all) if (node.parentId) {
+    const list = children.get(node.parentId) ?? [];
+    list.push(node.id);
+    children.set(node.parentId, list);
+  }
   return all.map(node => {
     const full = children.has(node.id) ? {...node, children: children.get(node.id)!} : node;
     // A Director round that ended in error is a failure of the round itself; its other stops (an interrupt) leave the request unfinished.

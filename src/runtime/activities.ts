@@ -11,15 +11,25 @@ const transitions: Record<ActivityStatus, readonly ActivityStatus[]> = {
 export function activityKey(sessionId: string, activityId: string): string {
   return JSON.stringify([sessionId, activityId]);
 }
+// Within one lineage insertion order is stable and terminal status cannot change.
+const lineages = new WeakMap<readonly Activity[], symbol>();
+export function activityLineage(list: readonly Activity[]) {return lineages.get(list);}
+
 export class Activities {
+  private lineage = Symbol();
   private readonly records = new Map<string, Activity>();
   constructor(private readonly onChange: () => void,
     /** Runs once, before the change is published, when an activity reaches a terminal status. */
     private readonly onFinish: (sessionId: string, activityId: string, status: 'completed' | 'failed' | 'cancelled') => void = () => {}) {}
-  list(): readonly Activity[] { return Object.freeze([...this.records.values()]); }
+  list(): readonly Activity[] {
+    const list = Object.freeze([...this.records.values()]);
+    lineages.set(list, this.lineage);
+    return list;
+  }
   clearSession(sessionId: string): void {
     const entries = [...this.records].filter(([, activity]) => activity.sessionId === sessionId);
     if (entries.some(([, activity]) => !isFinished(activity.status))) throw new Error('Activities have not finished; the display cannot be cleared');
+    this.lineage = Symbol();
     for (const [key] of entries) this.records.delete(key);
     this.onChange();
   }
@@ -39,12 +49,14 @@ export class Activities {
     const key = activityKey(sessionId, activityId), current = this.records.get(key);
     if (!current) return false;
     if (current.kind !== 'anamnesis') throw new Error('Only an Anamnesis card can be removed');
+    this.lineage = Symbol();
     this.records.delete(key);
     this.onChange();
     return true;
   }
   /** Internal purge for a recalled human input whose activity disappears completely; caller publishes once. */
   purge(sessionId: string, activityId: string): boolean {
+    this.lineage = Symbol();
     return this.records.delete(activityKey(sessionId, activityId));
   }
   /** A receipt on a completed recap, without reopening the activity or firing completion again. */

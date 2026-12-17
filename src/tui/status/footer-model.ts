@@ -1,3 +1,4 @@
+import {messageFrame} from '../../runtime/message-frame.js';
 // Footer strings derived from state: the left status text (a notice, the statusbar, or the demo/plain fallback), the key-hint
 // label, and the notification row (held notice, else hover detail of the widget or pill, else key hints). Pure functions of
 // their arguments; `App` supplies the values and decides what the footer shows.
@@ -79,7 +80,7 @@ export function footerNoteSegments({hoveredPill, activePills, jobs, snapshot, ge
     }
     if (pill.ownerId === JOBS_PILL_ID) return jobsHoverDetail(jobs ?? [], Date.now(), windowColor);
     const activity = snapshot.activities.find(item => item.activityId === pill.id);
-    const own = snapshot.messages.filter(message => message.activityId === pill.id);
+    const own = messageFrame(snapshot).forActivity(pill.id);
     const asked = pill.state === 'approval' ? snapshot.interactions.find(item => item.status === 'pending' && item.kind === 'permission' && item.ownerId === pill.ownerId) : undefined;
     const stage = pill.state === 'question' ? 'Awaiting your answer' : pill.state === 'approval' ? 'Awaiting approval' + (asked?.kind === 'permission' ? ' · ' + asked.tool : '')
       : activity?.detail.split('\n')[0]?.replace(/^Failure reason: /, '').trim() || 'Failed';

@@ -1,3 +1,4 @@
+import {messageFrame} from '../../runtime/message-frame.js';
 import {isUnfinished} from '../../runtime/activity-status.js';
 import type {Activity, Message, RuntimeSnapshot} from '../../runtime/contracts.js';
 import {roundScope} from '../../runtime/round-scope.js';
@@ -38,13 +39,7 @@ export function stageFacts(snapshot: RuntimeSnapshot, sessionId: string, events:
 
   const relevant = new Set([...selected.values()].filter(activity => isUnfinished(activity.status)).map(activity => activity.activityId));
   const messages = new Map<string, Message[]>();
-  for (const message of snapshot.messages) {
-    const id = message.activityId;
-    if (message.sessionId !== sessionId || id === undefined || !relevant.has(id)) continue;
-    const list = messages.get(id);
-    if (list) list.push(message);
-    else messages.set(id, [message]);
-  }
+  for (const id of relevant) messages.set(id, messageFrame(snapshot).forActivity(id).filter(m => m.sessionId === sessionId));
   const asking = new Map<string, 'question' | 'approval'>();
   for (const item of snapshot.interactions) {
     if (item.sessionId !== sessionId || item.status !== 'pending') continue;

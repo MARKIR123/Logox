@@ -12,8 +12,8 @@
  *  - `report`: a settled companion activity handing back its result (`Delegation.result`), to whoever dispatched it.
  *  - `waiting`: work ordered `after` others (`Delegation.after`), and work waiting for an approval or an answer.
  */
-import {isDeepStrictEqual} from 'node:util';
-import {isQueuedOrPaused} from './activity-status.js';
+import {messageFrame, changedIndices, type MessageFrame} from './message-frame.js';
+import {isFinished, isQueuedOrPaused} from './activity-status.js';
 import type {Message, RuntimeSnapshot} from './contracts.js';
 import {isDirector, DIRECTOR_ID} from './director-id.js';
 import {projectDelegations, type Delegation} from './delegations.js';
@@ -83,29 +83,144 @@ function reportStatus(item: Delegation): TeamStatus {
   return 'done';
 }
 
+/** One cursor per consumer. Keep source order (even for equal timestamps)
+ * and only revisit replaced records. A reordered ledger starts a new index. */
+class TeamRecords {
+  readonly posts: Candidate[] = [];
+  postRevision = 0;
+  readonly first = new Map<string, number>();
+  readonly last = new Map<string, number>();
+  readonly directed = new Set<string>();
+  readonly spoken = new Map<string, string>();
+  readonly swarms = new Map<number, Message>();
+  readonly known: number[] = [];
+  readonly times: (number | undefined)[] = [];
+  usesLastTime = false;
+  readonly broadcasts = new Map<string, Map<number, number>>();
+  private readonly latestSpeech = new Map<string, number>();
+  private readonly positions = new Map<number, number>();
+  private settledMessageCount = 0;
+  private frame?: MessageFrame;
+  readonly open = new Set<string>();
+  constructor(readonly sessionId: string) {}
+
+  private post(message: Message, seq: number) {
+    if (message.role !== 'user' || message.kind !== undefined || message.notice || !message.text.trim() || isReportEnvelope(message.text)) return;
+    const kind = inputKind(message);
+    if (kind === 'human') {
+      const body = message.text.startsWith(USER_STEER_NOTICE) ? message.text.slice(USER_STEER_NOTICE.length).trim() : message.text.trim();
+      if (!body) return;
+      this.postRevision++;
+      this.posts.push({event: {id: 'user:' + message.id, from: 'user', to: [message.ownerId], kind: 'user', text: oneLine(body), ref: message.id, detail: body}, at: message.time, seq, order: seq});
+    } else if (kind === 'collaboration' || kind === 'collaboration_interrupt') {
+      const parsed = parseTeamEnvelope(message.text);
+      const from = parsed.from ?? (message.source && message.source !== 'coordination' ? message.source.toLowerCase() : undefined);
+      if (!from || !parsed.body) return;
+      const key = from + '\0' + parsed.body;
+      // At most one unmerged copy fits in each 3s bucket. Probe both
+      // neighbours too, choosing the latest source record even on replay.
+      const time = message.time ?? 0, bucket = Math.floor(time / MERGE_MS);
+      const buckets = this.broadcasts.get(key) ?? new Map<number, number>();
+      let index = -1;
+      for (const slot of [bucket - 1, bucket, bucket + 1]) {
+        const i = buckets.get(slot);
+        if (i !== undefined && Math.abs(time - (this.posts[i]!.at ?? 0)) <= MERGE_MS) index = Math.max(index, i);
+      }
+      if (index >= 0) {
+        const prior = this.posts[index]!;
+        if (!prior.event.to.includes(message.ownerId)) {
+          this.postRevision++;
+          this.posts[index] = {...prior, event: {...prior.event, to: [...prior.event.to, message.ownerId]}};
+        }
+        return;
+      }
+      this.postRevision++;
+      buckets.set(bucket, this.posts.length);
+      this.broadcasts.set(key, buckets);
+      this.posts.push({event: {id: 'msg:' + message.id, from, to: [message.ownerId], kind: 'message', ...(parsed.title ? {title: oneLine(parsed.title, 120)} : {}), text: oneLine(parsed.body),
+        ref: message.id, detail: parsed.body}, at: message.time, seq, order: seq});
+    }
+  }
+
+  /** undefined asks the caller to rebuild after deletion, replay or a rewritten post. */
+  advance(snapshot: RuntimeSnapshot): boolean | undefined {
+    const frame = messageFrame(snapshot);
+    let changed = false;
+    if (this.frame) {
+      const edits = changedIndices(this.frame, frame);
+      if (!edits) return;
+      for (const i of edits) {
+        if (i >= this.settledMessageCount) continue;
+        const a = this.frame.at(i)!, b = frame.at(i)!;
+        if (a === b) continue;
+        if (a.role === 'user' || b.role === 'user' || a.role !== b.role) return;
+        if (a.step?.swarm !== b.step?.swarm) {
+          const seq = this.positions.get(i);
+          if (seq !== undefined) {
+            if (!a.step?.swarm || !b.step?.swarm) return;
+            this.swarms.set(seq, b);
+            changed = true;
+          }
+        }
+        if (b.activityId && b.role === 'assistant' && b.kind !== 'thinking' && a.text !== b.text) {
+          const last = this.latestSpeech.get(b.activityId) ?? -1;
+          if (last === i && !b.text.trim()) return;
+          if (last <= i && b.text.trim()) {
+            this.latestSpeech.set(b.activityId, i);
+            this.spoken.set(b.activityId, b.text);
+            if (!this.open.has(b.activityId)) changed = true;
+          }
+        }
+      }
+    }
+    for (let i = this.settledMessageCount; i < frame.length; i++) {
+      const m = frame.at(i)!, id = m.activityId;
+      if (id && m.role === 'assistant' && m.kind !== 'thinking' && m.text.trim()) {
+        this.spoken.set(id, m.text);
+        this.latestSpeech.set(id, i);
+      }
+      if (m.sessionId !== this.sessionId) continue;
+      const seq = this.known.length;
+      this.positions.set(i, seq);
+      this.times.push(m.time);
+      this.known.push(m.time ?? this.known.at(-1) ?? 0);
+      if (id) {
+        if (!this.first.has(id)) this.first.set(id, seq);
+        this.last.set(id, seq);
+        if (m.role === 'user' && m.kind === undefined && inputKind(m) === 'director') this.directed.add(id);
+      }
+      if (m.step?.swarm) this.swarms.set(seq, m);
+      if (m.role === 'user') this.post(m, seq);
+      // Ordinary text and tools of an already-known running activity
+      // affect neither its assignment nor a report until it settles.
+      if (this.usesLastTime || m.role === 'user' || m.step?.swarm || id && (!this.open.has(id) || this.first.get(id) === seq)) changed = true;
+    }
+    this.frame = frame;
+    this.settledMessageCount = frame.length;
+    return changed;
+  }
+}
+
 /** The team event stream of one session, ordered by time (equal times keep record order). */
 export function teamEvents(input: TeamInput): TeamEvent[] {
+  const records = new TeamRecords(input.sessionId);
+  records.advance(input.snapshot);
+  return ordered(records, dynamicEvents(input, records));
+}
+
+function dynamicEvents(input: TeamInput, records: TeamRecords, delegations = projectDelegations({...input, now: input.now ?? 0}, records)) {
   const {snapshot, sessionId} = input;
-  const now = input.now ?? 0;
-  const messages = snapshot.messages.filter(message => message.sessionId === sessionId);
+  const {first, last, times, broadcasts} = records;
   const activities = snapshot.activities.filter(activity => activity.sessionId === sessionId && activity.kind !== 'anamnesis');
   const byId = new Map(activities.map(activity => [activity.activityId, activity] as const));
-  const delegations = projectDelegations({snapshot, sessionId, now, ...(input.deliveries ? {deliveries: input.deliveries} : {})});
   const delegationById = new Map(delegations.map(item => [item.id, item] as const));
   const candidates: Candidate[] = [];
   let order = 0;
   const add = (event: Omit<TeamEvent, 'at'>, at: number | undefined, seq: number) => {candidates.push({event, at, seq, order: order++});};
 
-  // Where each activity first and last appears among the message records, and when.
-  const first = new Map<string, number>(), last = new Map<string, number>();
-  messages.forEach((message, index) => {
-    if (!message.activityId) return;
-    if (!first.has(message.activityId)) first.set(message.activityId, index);
-    last.set(message.activityId, index);
-  });
   const startOf = (activityId: string, depth = 0): number | undefined => {
     const index = first.get(activityId), activity = byId.get(activityId);
-    const time = index === undefined ? undefined : messages[index]!.time;
+    const time = index === undefined ? undefined : times[index];
     if (time !== undefined) return time;
     if (activity?.startedAt !== undefined) return activity.startedAt;
     return activity?.parentActivityId && depth < 8 ? startOf(activity.parentActivityId, depth + 1) : undefined;
@@ -118,40 +233,12 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
   };
 
   // ------------------------------------------------------------------------------------------------------------------------------ messages
-  const pendingKeys = new Set<string>();
-  const messageEvents: Candidate[] = [];
-  messages.forEach((message: Message, seq) => {
-    if (message.role !== 'user' || message.kind !== undefined || message.notice || !message.text.trim() || isReportEnvelope(message.text)) return;
-    const kind = inputKind(message);
-    if (kind === 'human') {
-      const body = message.text.startsWith(USER_STEER_NOTICE) ? message.text.slice(USER_STEER_NOTICE.length).trim() : message.text.trim();
-      if (!body) return;
-      add({id: 'user:' + message.id, from: 'user', to: [message.ownerId], kind: 'user', text: oneLine(body), ref: message.id, detail: body}, message.time, seq);
-    } else if (kind === 'collaboration' || kind === 'collaboration_interrupt') {
-      const parsed = parseTeamEnvelope(message.text);
-      const from = parsed.from ?? (message.source && message.source !== 'coordination' ? message.source.toLowerCase() : undefined);
-      if (!from || !parsed.body) return;
-      const key = from + '\0' + parsed.body;
-      messageEvents.push({event: {id: 'msg:' + message.id, from, to: [message.ownerId], kind: 'message', ...(parsed.title ? {title: oneLine(parsed.title, 120)} : {}), text: oneLine(parsed.body),
-        ref: message.id, detail: parsed.body}, at: message.time, seq, order: order++});
-      pendingKeys.add(key);
-    }
-  });
-  // A broadcast reaches every companion as its own record: one event per sender, text and moment.
-  const merged: Candidate[] = [];
-  for (const item of messageEvents) {
-    const previous = merged.findLast(other => other.event.from === item.event.from && other.event.detail === item.event.detail && Math.abs((item.at ?? 0) - (other.at ?? 0)) <= MERGE_MS);
-    if (!previous) {merged.push(item); continue;}
-    const to = [...new Set([...previous.event.to, ...item.event.to])];
-    merged[merged.indexOf(previous)] = {...previous, event: {...previous.event, to}};
-  }
-  candidates.push(...merged);
   // A collaboration or help delivery that has not reached its recipient yet.
   for (const delivery of input.deliveries ?? []) {
     if (delivery.status !== 'pending' || delivery.notice || (delivery.kind !== 'collaboration' && delivery.kind !== 'help')) continue;
     const parsed = parseTeamEnvelope(delivery.text);
     const from = parsed.from ?? delivery.source.toLowerCase();
-    if (!parsed.body || pendingKeys.has(from + '\0' + parsed.body)) continue;
+    if (!parsed.body || broadcasts.has(from + '\0' + parsed.body)) continue;
     add({id: 'msg:' + delivery.id, from, to: [delivery.ownerId], kind: 'message', ...(parsed.title ? {title: oneLine(parsed.title, 120)} : {}), text: oneLine(parsed.body), ref: delivery.id, detail: parsed.body}, delivery.time, Number.POSITIVE_INFINITY);
   }
 
@@ -159,15 +246,20 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
   interface Assign {readonly from: string; readonly activities: typeof activities; readonly at: number | undefined; readonly seq: number}
   const assigns: Assign[] = [];
   const dispatched = activities.filter(activity => !isDirector(activity.ownerId) && (activity.inputKind === 'director' ||
-    activity.inputKind === undefined && messages.some(message => message.activityId === activity.activityId && message.role === 'user' && message.kind === undefined && inputKind(message) === 'director')));
+    activity.inputKind === undefined && records.directed.has(activity.activityId)));
+  const dispatchedIds = new Set(dispatched.map(a => a.activityId));
+  const groups = new Map<string, Assign>();
   for (const activity of [...dispatched].sort((a, b) => (startOf(a.activityId) ?? 0) - (startOf(b.activityId) ?? 0))) {
     const parent = activity.parentActivityId ? byId.get(activity.parentActivityId) : undefined;
     const from = parent?.ownerId ?? DIRECTOR_ID, at = startOf(activity.activityId), seq = seqOf(activity.activityId, first);
-    const group = assigns.findLast(item => item.from === from && (activity.batchId !== undefined
-      ? item.activities.some(other => other.batchId === activity.batchId)
-      : item.activities.every(other => other.batchId === undefined && other.parentActivityId === activity.parentActivityId) && Math.abs((at ?? 0) - (item.at ?? 0)) <= ASSIGN_MERGE_MS));
-    if (group) assigns[assigns.indexOf(group)] = {...group, activities: [...group.activities, activity]};
-    else assigns.push({from, activities: [activity], at, seq});
+    const key = JSON.stringify([from, activity.batchId, activity.batchId === undefined ? activity.parentActivityId : null]);
+    const group = groups.get(key);
+    if (group && (activity.batchId !== undefined || (at ?? 0) - (group.at ?? 0) <= ASSIGN_MERGE_MS)) group.activities.push(activity);
+    else {
+      const next = {from, activities: [activity], at, seq};
+      groups.set(key, next);
+      assigns.push(next);
+    }
   }
   for (const item of assigns) {
     const titles = item.activities.map(activity => oneLine(delegationById.get(activity.activityId)?.title ?? activity.taskTitle ?? activity.title, 120));
@@ -182,7 +274,7 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
 
   // ------------------------------------------------------------------------------------------------------------------------------ Automa
   const jobAt = new Map<string, {at: number | undefined; seq: number}>();
-  messages.forEach((message, seq) => {
+  records.swarms.forEach((message, seq) => {
     const swarm = message.step?.swarm, dispatcher = message.activityId ? byId.get(message.activityId) : undefined;
     if (!swarm || !dispatcher || !swarm.jobs.length) return;
     const ids = swarm.jobs.map((job, index) => dispatcher.activityId + '/' + (job.id ?? '#' + (index + 1)));
@@ -213,14 +305,14 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
     const activity = byId.get(item.id);
     if (!activity) continue;
     const parent = activity.parentActivityId ? byId.get(activity.parentActivityId) : undefined;
-    const directed = activity.inputKind === 'director' || activity.inputKind === undefined && dispatched.some(other => other.activityId === activity.activityId);
+    const directed = activity.inputKind === 'director' || activity.inputKind === undefined && dispatchedIds.has(activity.activityId);
     if (item.result) {
       const status = reportStatus(item);
       // A task woken by a message reports through its messages; only how it went wrong is told.
       if (directed || status !== 'done') {
         const summary = item.result.summary && !isEchoedEnvelope(item.result.summary) ? item.result.summary : item.title;
         const to = directed ? [parent?.ownerId ?? DIRECTOR_ID] : [DIRECTOR_ID];
-        const finished = item.result.finishedAt ?? (last.has(item.id) ? messages[last.get(item.id)!]!.time : undefined);
+        const finished = item.result.finishedAt ?? (last.has(item.id) ? times[last.get(item.id)!] : undefined);
         add({id: 'report:' + item.id, from: item.ownerId, to, kind: 'report', status, text: oneLine(summary), ref: item.id}, finished, seqOf(item.id, last));
       }
     }
@@ -232,16 +324,18 @@ export function teamEvents(input: TeamInput): TeamEvent[] {
       if (held) add({id: 'wait:' + item.id, from: item.ownerId, to: names, kind: 'waiting', text: 'waiting on ' + names.join(', '), ref: item.id}, waitAt, seqOf(item.id, first));
     }
     if (item.waiting && (item.waiting.kind === 'approval' || item.waiting.kind === 'question')) {
-      add({id: 'wait:' + item.id + (item.after?.length ? ':user' : ''), from: item.ownerId, to: ['user'], kind: 'waiting', text: item.waiting.text, ref: item.id}, last.has(item.id) ? messages[last.get(item.id)!]!.time : waitAt, seqOf(item.id, last));
+      add({id: 'wait:' + item.id + (item.after?.length ? ':user' : ''), from: item.ownerId, to: ['user'], kind: 'waiting', text: item.waiting.text, ref: item.id}, last.has(item.id) ? times[last.get(item.id)!] : waitAt, seqOf(item.id, last));
     }
   }
 
   // ------------------------------------------------------------------------------------------------------------------------------ order
   // A record without a time takes the time of the nearest earlier message record to preserve message order.
-  const known: number[] = [];
-  let carried = 0;
-  for (const message of messages) {if (message.time !== undefined) carried = message.time; known.push(carried);}
-  const timed = candidates.map(item => {
+  return candidates;
+}
+
+function ordered(records: TeamRecords, dynamic: Candidate[]) {
+  const {known} = records;
+  const timed = records.posts.concat(dynamic).map(item => {
     const at = item.at ?? (Number.isFinite(item.seq) ? known[item.seq] : known.at(-1)) ?? 0;
     return {event: {...item.event, at} as TeamEvent, seq: item.seq, order: item.order};
   });
@@ -263,10 +357,13 @@ export const involves = (event: TeamEvent, member: string): boolean => event.fro
 /** Sidebar and team events depend on message membership, conversations and swarms, not
  * running tool internals or thinking text. Check the entire delta even after skipped publications. */
 export function sameTeamInputs(before: RuntimeSnapshot, after: RuntimeSnapshot): boolean {
-  if (before.activities !== after.activities || before.interactions !== after.interactions || before.messages.length !== after.messages.length) return false;
-  if (before.messages === after.messages) return true;
-  for (let i = 0; i < before.messages.length; i++) {
-    const a = before.messages[i]!, b = after.messages[i]!;
+  if (before.activities !== after.activities || before.interactions !== after.interactions) return false;
+  const old = messageFrame(before), next = messageFrame(after);
+  if (old.length !== next.length) return false;
+  const indices = changedIndices(old, next);
+  for (let n = 0; n < (indices?.length ?? old.length); n++) {
+    const i = indices?.[n] ?? n;
+    const a = old.at(i)!, b = next.at(i)!;
     if (a === b) continue;
     if (a.id !== b.id || a.time !== b.time || a.sessionId !== b.sessionId || a.activityId !== b.activityId || a.ownerId !== b.ownerId ||
         a.kind !== b.kind || a.role !== b.role || (a.kind !== 'tool' && a.kind !== 'thinking') || a.step?.swarm !== b.step?.swarm ||
@@ -280,26 +377,51 @@ export function sameTeamInputs(before: RuntimeSnapshot, after: RuntimeSnapshot):
  * a new revision projects to an identical list, so a view that lays the stream out again only when it changes never does for an unrelated store change.
  */
 export class TeamStream {
-  private key = '';
+  private previous?: RuntimeSnapshot;
+  private deliveries = '';
+  private records?: TeamRecords;
+  private dynamic = '';
+  private postRevision = -1;
+  private projected: Delegation[] = [];
+  get delegations(): readonly Delegation[] {return this.projected;}
   private events: readonly TeamEvent[] = [];
   /** Counts projections computed; tests assert an unchanged revision computes none. */
   computed = 0;
   /** Moves exactly when the list of events changes (the revision the hub reports). */
   changes = 0;
   get(input: TeamInput): readonly TeamEvent[] {
-    const pending = (input.deliveries ?? []).filter(item => item.status === 'pending').map(item => item.id).join(',');
-    const key = input.sessionId + '|' + input.snapshot.revision + '|' + pending;
-    if (key === this.key) return this.events;
-    this.key = key;
+    const {snapshot, sessionId} = input;
+    const deliveries = JSON.stringify(input.deliveries ?? []);
+    const stable = this.records?.sessionId === sessionId && deliveries === this.deliveries;
+    if (stable && snapshot === this.previous) return this.events;
     this.computed++;
-    const next = teamEvents(input);
-    // Appends and updates to the latest event are common. Earlier posts can also
-    // change in place (e.g. a queued assignment starts), even with the same tail.
-    if (this.computed > 1 && next.length === this.events.length) {
-      let i = next.length - 1;
-      while (i >= 0 && isDeepStrictEqual(this.events[i], next[i])) i--;
-      if (i < 0) return this.events;
+    const prior = this.previous;
+    this.previous = snapshot;
+    this.deliveries = deliveries;
+    const changed = this.records?.sessionId === sessionId ? this.records.advance(snapshot) : undefined;
+    if (changed === undefined) {
+      this.records = new TeamRecords(sessionId);
+      this.records.advance(snapshot);
+    } else if (!changed && stable && prior?.activities === snapshot.activities && prior.interactions === snapshot.interactions) {
+      return this.events;
     }
+    const records = this.records!;
+    records.open.clear();
+    for (const a of snapshot.activities) if (a.sessionId === sessionId && !isFinished(a.status) && a.status !== 'waiting_input') records.open.add(a.activityId);
+    this.projected = projectDelegations(input, records);
+    const candidates = dynamicEvents(input, records, this.projected);
+    // Posted messages are immutable. Compare only derived dispatches,
+    // pending deliveries and results, including their fallback times.
+    records.usesLastTime = candidates.some(item => item.at === undefined && item.seq === Infinity);
+    const signature = JSON.stringify(candidates.map(item => [item, item.at ?? records.known.at(item.seq === Infinity ? -1 : item.seq)]));
+    if (changed !== undefined && this.postRevision === records.postRevision && signature === this.dynamic) return this.events;
+    this.dynamic = signature;
+    this.postRevision = records.postRevision;
+    const next = ordered(records, candidates);
+    // On reset only, equivalent replayed records still preserve the consumer's identity.
+    if (this.computed > 1 && next.length === this.events.length &&
+        changed === undefined &&
+        JSON.stringify(next) === JSON.stringify(this.events)) return this.events;
     this.events = next;
     this.changes++;
     return next;
