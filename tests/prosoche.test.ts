@@ -232,3 +232,18 @@ test('a later checkpoint with nothing left held sends no second straggler notice
   assert.equal(second.notices.length, 0, 'but no second notice while one is pending');
   void pending;
 });
+
+test('streaming and tool messages do not resample activities', t => {
+  const {prosoche, store, call} = setup();
+  const evaluate = t.mock.method(prosoche, 'evaluate');
+  prosoche.start();
+  try {
+    call('Read', {});
+    const id = store.message(S, 'techne', 'assistant', 'reply');
+    store.appendMessage(id, ' tail');
+    store.flush();
+    assert.equal(evaluate.mock.callCount(), 0);
+    store.activities.update(S, 'a1', {status: 'completed'});
+    assert.equal(evaluate.mock.callCount(), 1);
+  } finally {prosoche.dispose();}
+});

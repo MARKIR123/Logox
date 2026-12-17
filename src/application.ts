@@ -139,6 +139,7 @@ export interface SessionApplicationOptions extends ApplicationOptions {
   isPersistent(): boolean;
   /** Preferences loaded once by the project host and shared by every session. */
   statusbar?: StatusbarPreferences;
+  gitStatus: import('./extensions/git-status.js').GitStatusSource;
   uiPreferences: SharedServices['uiPreferences'];
   /** Project skill usage store wired by the host for learned-skill reuse evidence. */
   skillUsage?: SkillUsage;
@@ -346,7 +347,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     if (current?.error && changed) notice(current.error, 'command_error', state.loginOwner, undefined, {presentation: 'silent'});
   });
   const extraTools = [...actorServices.definitionsForValidation(), ...extensions.mcp.definitions()];
-  const sessionStatus = createSessionStatus({session, cwd, stateDir, config, store, actors, registry, taskModels, contexts, permissions, statusbar, usage});
+  const sessionStatus = createSessionStatus({gitStatus: options.gitStatus, session, cwd, stateDir, config, store, actors, registry, taskModels, contexts, permissions, statusbar, usage});
   const anamnesis = await createAnamnesis({session, cwd, homeDir, stateDir, dataDir: options.dataDir, config, store, journal, actors, registry, provider: options.provider, busy,
     settled: who => settledForHarvest(store.getSnapshot(), deliveries.snapshot(), who, asksFor(store)),
     configureMeter: sessionStatus.configureMeter, contexts, skillUsage: options.skillUsage, resources, options: options.anamnesis,
@@ -637,7 +638,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       try {
         await Promise.all([authentication.close(), ensemble.close(), anamnesis.lifecycle.close(), state.compactTask?.done, state.reloadTask, state.permissionTask, sessionStatus.meterRestore, sessionStatus.subscriptionsDone(), permissions.flushStats()]);
         await Promise.allSettled([modelSelection.selectionDone(), ...telemetryJobs]); await actorServices.flush(); await plans.flush(); await usage.flush(); await systems.flush(); await replayed.heldTail(); await notices.tail();
-      } finally {replayed.stopHeld(); await sessionStatus.closeGit(); stopPermissionPolicy(); stopPermissions(); stopSystemUpdates(); input.stopPending(); stopSurfaceErrors(); stopLoginErrors();}
+      } finally {replayed.stopHeld(); sessionStatus.stopGitWatch(); stopPermissionPolicy(); stopPermissions(); stopSystemUpdates(); input.stopPending(); stopSurfaceErrors(); stopLoginErrors();}
     },
     async submit(raw: string, source = DIRECTOR_ID, inputDelivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {
       // The user spoke: a running recap or dream stops (and applies nothing) before the task starts.

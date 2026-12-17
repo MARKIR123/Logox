@@ -10,6 +10,7 @@ import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {z} from 'zod';
+import {GitStatusSource} from './extensions/git-status.js';
 import {ActorCatalog} from './actors/catalog.js';
 import {createSharedServices, type SharedServices} from './host/shared-services.js';
 import {resolveWorkspaceDataDir} from './host/workspace-registry.js';
@@ -69,7 +70,22 @@ export class ProjectHost {
     readonly notices: readonly string[],
     private readonly ownsExtensions: boolean,
     readonly skillUsage: SkillUsage,
-  ) {}
+  ) {
+    this.foreground = !options.shared;
+    this.gitStatus = new GitStatusSource(cwd);
+    this.stopGitWatch = statusbar.subscribe(() => this.updateGitPolling());
+    this.updateGitPolling();
+  }
+  readonly gitStatus: GitStatusSource;
+  private readonly stopGitWatch: () => void;
+  private foreground: boolean;
+  setForeground(enabled: boolean) {
+    this.foreground = enabled;
+    this.updateGitPolling();
+  }
+  private updateGitPolling() {
+    this.gitStatus.setPolling(this.foreground && this.statusbar.getSnapshot().modules.some(m => m.id === 'git' && m.enabled));
+  }
   get ui() {return this.shared.uiPreferences;}
   get evals() {return this.shared.evals;}
 
@@ -159,7 +175,7 @@ export class ProjectHost {
       registry: this.registry, evals: this.evals, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
       extensions: this.extensions, actors: this.actors, sessionCommand: options.sessionCommand, beforeTask: options.beforeTask,
       ...(options.requestReload ? {requestReload: options.requestReload} : {}),
-      isPersistent: options.isPersistent, statusbar: this.statusbar, uiPreferences: this.ui, skillUsage: this.skillUsage,
+      isPersistent: options.isPersistent, statusbar: this.statusbar, gitStatus: this.gitStatus, uiPreferences: this.ui, skillUsage: this.skillUsage,
       ...(options.interactive === undefined ? {} : {interactive: options.interactive})});
   }
 
@@ -167,6 +183,8 @@ export class ProjectHost {
     this.closeTask ??= (async () => {
       this.closed = true;
       const failures: unknown[] = [];
+      this.stopGitWatch();
+      try {await this.gitStatus.close();} catch (error) {failures.push(error);}
       try {await this.permissions.flushStats();} catch (error) {failures.push(error);}
       this.permissions.dispose();
       if (!this.options.shared) try {await this.shared.close();} catch (error) {failures.push(error);}

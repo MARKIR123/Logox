@@ -131,3 +131,23 @@ test('idle model selection follows actor model overrides and the unregistered-pr
   override = {provider: 'tpl', model: 'y'};
   assert.deepEqual(models.idleSelection('techne'), {provider: 'tpl', model: 'y'}, 'a binding to a template that is not set up yet is kept');
 });
+
+test('git polling is idempotent, pauses without suppressing explicit touches and stops on close', async t => {
+  t.mock.timers.enable({apis: ['setInterval', 'setTimeout']});
+  let reads = 0;
+  const source = new GitStatusSource('/x', undefined, async () => {reads++; return undefined;});
+  source.setPolling(true);
+  source.setPolling(true);
+  await Promise.resolve();
+  assert.equal(reads, 1);
+  t.mock.timers.tick(30_000);
+  await Promise.resolve();
+  assert.equal(reads, 2);
+  source.setPolling(false);
+  t.mock.timers.tick(60_000);
+  assert.equal(reads, 2);
+  source.touch(1);
+  t.mock.timers.tick(1);
+  assert.equal(reads, 3);
+  await source.close();
+});

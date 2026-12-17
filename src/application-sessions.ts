@@ -118,6 +118,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     host = nextHost;
     focus = {workspaceKey: key, sessionId: handle.id};
     current = hub.application(key, handle.id)!;
+    hub.setForeground(key, handle.id);
     publish();
   }
   const change = (id: string | undefined, fresh = false, key = focus.workspaceKey): Promise<void> => {

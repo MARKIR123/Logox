@@ -953,3 +953,18 @@ test('timeline reset keeps only drafts for the selected workspace and session', 
   assert.deepEqual(views.get(workspaceKey, sessionId), {drafts: view.drafts});
   assert.equal(views.get('other', sessionId), other);
 });
+
+test('focus transfers stream cadence and all writers in one project share its git source', async t => {
+  const {app, cleanup} = await fixture();
+  t.after(cleanup);
+  const hub = app.workspaceHub!, {workspaceKey: key} = app.getSessionSnapshot();
+  const source = hub.project(key)!.gitStatus;
+  const subscribe = t.mock.method(source, 'subscribe');
+  const first = t.mock.method(app.store, 'setStreamCadence');
+  const next = await hub.createSession(key);
+  assert.equal(subscribe.mock.callCount(), 1);
+  const second = t.mock.method(hub.application(key, next.id)!.store, 'setStreamCadence');
+  await app.switchWorkspace(key, next.id);
+  assert.deepEqual(first.mock.calls.at(-1)?.arguments, [250]);
+  assert.deepEqual(second.mock.calls.at(-1)?.arguments, [50]);
+});

@@ -1,6 +1,7 @@
 import {createSessionApplication, type ApplicationOptions} from '../application.js';
 import {canonicalPath, samePath, workspaceDataDir} from '../config/project-data.js';
 import {ProjectHost, type SessionApplication} from '../project-host.js';
+import {BACKGROUND_STREAM_MS, STREAM_COALESCE_MS} from '../runtime/store.js';
 import {isOpen} from '../runtime/activity-status.js';
 import {createSessionHubForHost, SessionHubError, type SessionHandle, type SessionHub, type TerminalBindings} from '../session-hub.js';
 import {SessionPins} from '../store/session-pins.js';
@@ -54,6 +55,7 @@ export class WorkspaceHub {
   private readonly opening = new Map<string, Promise<ActiveHost>>();
   private readonly failures = new Map<string, string>();
   private readonly operations = new Map<string, Set<Promise<unknown>>>();
+  private foreground: {key: string; id: string} | undefined;
   private readonly handles = new WeakMap<SessionHandle, WorkspaceSessionHandle>();
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribeJobs: () => void;
@@ -231,7 +233,7 @@ export class WorkspaceHub {
     return active.hub.busyReason();
   }
   private evictionBlock(key: string, active: ActiveHost) {
-    return this.options.foregroundKey?.() === key ? 'foreground workspace' : this.reason(key, active);
+    return (this.options.foregroundKey?.() ?? this.foreground?.key) === key ? 'foreground workspace' : this.reason(key, active);
   }
   private evictIdle(key: string, idle: number) {
     const active = this.active.get(key);
@@ -295,6 +297,8 @@ export class WorkspaceHub {
     if (active.closing) throw this.busy(key, 'closing');
     return this.track(key, async () => {
       const handle = await (create || id === undefined ? active.hub.create(id) : active.hub.open(id));
+      if (this.foreground?.key !== key || this.foreground.id !== handle.id)
+        active.hub.application(handle.id)?.store.setStreamCadence(BACKGROUND_STREAM_MS);
       try {
         if (entry.state === 'history-only') await this.registry.register(active.host.cwd, {historyKey: key});
         else await this.registry.touch(key);
@@ -307,9 +311,24 @@ export class WorkspaceHub {
       return this.wrap(key, active, handle);
     });
   }
+  /** A hub with no focused client keeps all sessions at background cadence. */
+  setForeground(key: string, id: string) {
+    const previous = this.foreground;
+    if (previous) {
+      if (previous.key !== key) this.active.get(previous.key)?.host.setForeground(false);
+      this.application(previous.key, previous.id)?.store.setStreamCadence(BACKGROUND_STREAM_MS);
+    }
+    this.foreground = {key, id};
+    this.active.get(key)?.host.setForeground(true);
+    this.application(key, id)?.store.setStreamCadence(STREAM_COALESCE_MS);
+  }
   createSession(key: string, id?: string) {return this.startSession(key, id, true);}
   persistSession(key: string, id: string) {return this.perform(key, hub => hub.persist(id));}
-  rebuildSession(key: string, id: string, commit: () => Promise<void>) {return this.perform(key, hub => hub.rebuild(id, commit));}
+  async rebuildSession(key: string, id: string, commit: () => Promise<void>) {
+    await this.perform(key, hub => hub.rebuild(id, commit));
+    if (this.foreground?.key !== key || this.foreground.id !== id)
+      this.application(key, id)?.store.setStreamCadence(BACKGROUND_STREAM_MS);
+  }
   *applications(key?: string) {
     for (const [k, active] of this.active) if (!key || key === k) yield* active.hub.applications();
   }

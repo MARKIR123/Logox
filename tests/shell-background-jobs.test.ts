@@ -13,7 +13,7 @@ import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {executeShellJob, shellJobSchema} from '../src/tools/ShellJobTool/ShellJobTool.js';
 import {jobEndedNotice, jobStalledNotice, lastLines} from '../src/tools/ShellJobTool/prompt.js';
-import {backgroundTuning, killBackgroundJobs, listBackgroundJobs, looksInteractive, onBackgroundJobEvent, startBackgroundProcess, stopBackgroundJob,
+import {LOG_MAX_BYTES, LOG_KEEP_BYTES, waitForBackgroundJob, backgroundTuning, killBackgroundJobs, listBackgroundJobs, looksInteractive, onBackgroundJobEvent, startBackgroundProcess, stopBackgroundJob,
   type BackgroundJobEvent, type JobMetadata} from '../src/tools/process.js';
 import {createShellJobs} from '../src/app/shell-jobs.js';
 import {waitFor} from './wait-for.js';
@@ -429,4 +429,21 @@ test('foreground sleeps over 2s are refused across forms, short sleeps and backg
     assert.match((callRows[1]!.displayText ?? callRows[1]!.text), /⎿ Refused · Sleep refused/);
     assert.ok(callRows.every(row => row.segments!.every(s => s.color !== palette.error)), 'muted rows, zero red error segments');
   } finally {await f.cleanup(session);}
+});
+
+test('a live log read drains the batch and exit preserves the latest bytes across asynchronous truncation', async () => {
+  const f = await fixture(), sessionId = 'large-log', file = join(f.cwd, 'job.log');
+  const jobs = createShellJobs({sessionId, nameOf: id => id, closed: () => false,
+    deliverToTask: async () => false, notifyDirector: async () => {}});
+  try {
+    const job = await startGated(f.cwd, sessionId, `process.stdout.write('x'.repeat(${LOG_MAX_BYTES + 1}) + 'last line\\n');`, file);
+    await waitFor(() => job.tail, tail => tail.endsWith('last line\n'), {label: 'log tail'});
+    const log = (await jobs.log(job.id))!;
+    assert.match(log, /^\[earlier output dropped/);
+    assert.ok(log.endsWith('last line\n'));
+    assert.ok(log.length >= LOG_KEEP_BYTES && log.length < LOG_MAX_BYTES);
+    await writeFile(join(f.cwd, 'release'), '');
+    assert.equal(await waitForBackgroundJob(job, 5000), 'exit');
+    assert.equal(await readFile(file, 'utf8'), log);
+  } finally {jobs.dispose(); await f.cleanup(sessionId);}
 });

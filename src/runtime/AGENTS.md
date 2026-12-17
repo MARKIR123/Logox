@@ -80,6 +80,7 @@
 - Tests: `tests/message-delivery.test.ts`, `tests/human-input-delivery.test.ts`.
 
 ## 4. Hard Boundaries
+- `store.ts:RuntimeStore.setStreamCadence()` changes the display timing of text chunks only. Structural updates flush buffered text immediately. See `tests/runtime-publication.test.ts`.
 
 - **Collaboration inputs** use `provenance.ts:inputMessage()` and never enter the human authorization history. See `tests/actor-collaboration-input.test.ts`.
 - **Workbench is an explicit read**. `src/commands/workbench.ts:workbenchPage()` projects the shared Team and Actor snapshots from `src/commands/workbench-model.ts:workbenchSnapshot()` for the terminal and hub. Only the exact `/workbench` and `/workbench team` queries enter this path. Directory discovery and bounded history are async, once per open and never repeated on token deltas. Optional readers return summaries from `workbench-contracts.ts` and never launch evaluations. Keep the same tab IDs while loading to preserve keyboard navigation. See `tests/command-usage.test.tsx`. Never connect to MCP or copy server arguments, schema or environment. See `tests/workbench.test.ts`.
