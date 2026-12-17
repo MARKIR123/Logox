@@ -5,7 +5,35 @@ import type {ModelCapacity} from './contracts.js';
 import {extractDiscoveredToolNames, retainDiscoveryPairs} from '../tools/discovery.js';
 import {runtimeContextText} from '../runtime/context-updates.js';
 
-export function digest(value: unknown): string {return createHash('sha256').update(JSON.stringify(value)).digest('hex');}
+// Keep the SHA-256 state just before the closing bracket. Only journal-owned, deeply
+// immutable snapshots may share this state. Ordinary caller arrays can still change.
+const prefixes = new WeakMap<readonly unknown[], ReturnType<typeof createHash>>();
+
+function arrayHash(values: readonly unknown[], prefix?: readonly unknown[]) {
+  const prior = prefix && prefixes.get(prefix);
+  const hash = prior?.copy() ?? createHash('sha256').update('[');
+  for (let i = prior ? prefix!.length : 0; i < values.length; i++) {
+    if (i) hash.update(',');
+    hash.update(JSON.stringify(values[i]) ?? 'null');
+  }
+  return hash;
+}
+
+/** Publish a new immutable journal snapshot, extending the exact JSON digest of its predecessor. */
+export function historySnapshot<T>(entries: readonly T[], previous?: readonly T[]): readonly T[] {
+  const snapshot = Object.freeze(previous ? [...previous, ...entries] : entries);
+  prefixes.set(snapshot, arrayHash(snapshot, previous));
+  return snapshot;
+}
+
+export function digest(value: unknown): string {
+  if (Array.isArray(value)) return (prefixes.get(value)?.copy() ?? arrayHash(value)).update(']').digest('hex');
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+export function prefixDigest(entries: readonly unknown[], length: number): string {
+  return digest(length === entries.length ? entries : entries.slice(0, length));
+}
 export function textTokenWeight(text: string): number {
   let tokens = 0;
   for (const char of text) tokens += char.codePointAt(0)! > 0x7f ? 1 : 0.25;

@@ -6,7 +6,7 @@ import {createRuntimeContextMessage} from '../runtime/context-updates.js';
 import {normalizeMessages} from '../runtime/messages.js';
 import {inputMessage, storedImages} from '../runtime/provenance.js';
 import {Journal, storedMessage, type HistoryEntry, type TaskCheckpoint} from '../store/journal.js';
-import {digest, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
+import {digest, prefixDigest, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
 import {CacheClock} from './cache-clock.js';
 import type {CacheLifetime} from '../providers/cache.js';
 import {supersededReads} from './supersession.js';
@@ -342,8 +342,7 @@ export class ContextManager {
     const model = this.options.model(identity), {journal} = this.options;
     const policy = typeof this.options.policy === 'function' ? this.options.policy(identity) : this.options.policy;
     const marks = watermarks(model, policy);
-    const entries = await journal.load(identity.sessionId, identity.ownerId);
-    const originalEntries = await journal.loadRaw(identity.sessionId, identity.ownerId);
+    const {entries, raw: originalEntries} = await journal.loadHistory(identity.sessionId, identity.ownerId);
     const activityIds = [...new Set(originalEntries.filter(entry => entry.role === 'user' && entry.activityId).map(entry => entry.activityId!))];
     const anchors = await this.options.anchors?.(identity) ?? [];
     let records: RoundRecord[];
@@ -513,7 +512,7 @@ export class ContextManager {
           this.foldListener?.(identity, event, next);
         };
         const now = this.options.now?.() ?? Date.now();
-        const valid = fold.sourceLength <= entries.length && digest(entries.slice(0, fold.sourceLength)) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
+        const valid = fold.sourceLength <= entries.length && prefixDigest(entries, fold.sourceLength) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
           !(state.memo && state.memo.end >= fold.end) && !rounds.some(round => !round.closed && round.start < fold.end);
         if (!valid || !policy.cliff_compaction || this.options.peerWork?.(identity)) await settle('discarded', 'discarded');
         else if (!cacheCold()) waitingForExpiry = true;

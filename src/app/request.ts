@@ -187,7 +187,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     const actorScratchpad = getActorScratchpadDir(cwd, context.sessionId, context.ownerId);
     void ensureActorScratchpadDir(cwd, context.sessionId, context.ownerId);
     const permissionRules = permissions.snapshot(session).map(rule => rule.decision + ' ' + rule.tool + ' ' + rule.pattern).join(', ') || 'none';
-    const entries = await journal.load(context.sessionId, context.ownerId), history = entries.map(storedMessage);
+    const {entries} = await journal.loadHistory(context.sessionId, context.ownerId), history = entries.map(storedMessage);
     const memory = await memoryPrompt(context.ownerId, contexts.cacheExpired(context, entries.findLast(entry => entry.role === 'assistant')?.time));
     const language = sessionLanguage(store.getSnapshot().messages
       .filter(message => message.role === 'user' && message.inputKind === 'human').map(message => message.text));

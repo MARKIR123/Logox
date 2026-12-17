@@ -80,7 +80,7 @@ For a complete task in the real TUI, run `npm run ui:cases:build` once after cha
 - **Async assertions wait on conditions, never fixed sleeps**: UI frames, store state, files and cross-process effects are awaited with `tests/wait-for.ts:waitFor` (or `runtime-fixture.ts:waitForSnapshot`), which polls with a generous deadline and reports the last observed value; only scheduling timeouts may be widened, never semantic assertions. *Unenforced*.
 - **Temp roots are deterministic**: `mkdtemp` under `tmpdir()` with cleanup in `finally`; dynamic ports only. *Unenforced*.
 - **Delivery regressions inspect real artifacts**: assert actual provider requests and persisted receipts, not only queue or card creation (pending admission, finalizer sealing, retry, stale targets, broadcasts after stop). Examples: `tests/message-delivery.test.ts`, `tests/human-input-delivery.test.ts`. As a rule, *Unenforced*.
-- **Raw journals stay append-only**: tests distinguish authoritative records from UI and model projections. Enforced by `tests/round-memory.test.ts`, `tests/session-lifecycle.test.ts`.
+- **Raw journals stay append-only**: `tests/journal-cache.test.ts` checks warm reads, branch changes, external edits and digest equality. tests distinguish authoritative records from UI and model projections. Enforced by `tests/round-memory.test.ts`, `tests/session-lifecycle.test.ts`.
 - **Finalizer enforcement is never weakened**: `runtime-fixture.ts` adapts only successful scripted turns; lifecycle and wire tests bypass it. *Unenforced*.
 - **Signposts and docs stay valid**: links, headings, and code references are checked. Enforced by `tests/docs.test.ts` and `scripts/check-docs.mjs` (`npm run check`).
 
