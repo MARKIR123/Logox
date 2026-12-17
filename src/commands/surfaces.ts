@@ -1,4 +1,5 @@
 import type {QueryPage} from '../application-commands.js';
+import {formatSessionOpenError} from '../app/session-browser.js';
 import type {WorkbenchProviders} from './workbench-model.js';
 import type {WorkbenchEvalActions} from './workbench-evals.js';
 import {randomUUID} from 'node:crypto';
@@ -540,7 +541,8 @@ export class CommandSurfaces {
       const result = await select(itemId, effort);
       if (this.state?.id === surfaceId) {this.dismiss(); this.onDone(result, this.completion(state, true));}
     } catch (error) {
-      if (this.state?.id === surfaceId) this.publish({...state, error: error instanceof Error ? error.message : 'Operation failed'});
+      if (this.state?.id === surfaceId)
+        this.publish({...state, error: state.layout === 'sessions' ? formatSessionOpenError(error) : error instanceof Error ? error.message : 'Operation failed'});
     }
   }
   cancel(): void {

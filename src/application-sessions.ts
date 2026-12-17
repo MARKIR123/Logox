@@ -1,4 +1,4 @@
-import {resumeTitle, sessionItemId, sessionRows} from './app/session-browser.js';
+import {formatSessionOpenError, resumeTitle, sessionItemId, sessionRows} from './app/session-browser.js';
 import {createSessionPool, sessionPersistence} from './app/session-pool.js';
 import {sessionQuery} from './runtime/session-query.js';
 import {DIRECTOR_ID} from './runtime/director-id.js';
@@ -105,6 +105,8 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       await writer?.release();
     }
   }
+  const sessionOpenError = (error: unknown): unknown =>
+    error instanceof z.ZodError ? new Error(formatSessionOpenError(error), {cause: error}) : error;
   const change = (id: string, fresh = false): Promise<void> => {
     requireIdle(true);
     const operation = (async () => {
@@ -118,25 +120,29 @@ export async function createManagedApplication(options: ApplicationOptions, crea
         publish();
         return;
       }
-      if (!fresh && !await host.hasHistory(id)) throw new Error('No session for this project: ' + id);
-      const same = id === current.sessionId;
-      let nextLease: SessionLease | undefined, next: typeof current | undefined;
       try {
-        nextLease = same ? lease : await manager.acquire(id);
-        await usage.flush();
-        next = await create(id);
-        if (persistence.get(next)!.saved) {await manager.touch(id); await manager.remember(id);}
+        if (!fresh && !await host.hasHistory(id)) throw new Error('No session for this project: ' + id);
+        const same = id === current.sessionId;
+        let nextLease: SessionLease | undefined, next: typeof current | undefined;
+        try {
+          nextLease = same ? lease : await manager.acquire(id);
+          await usage.flush();
+          next = await create(id);
+          if (persistence.get(next)!.saved) {await manager.touch(id); await manager.remember(id);}
+        } catch (error) {
+          await discardCandidate(id, next, same ? undefined : nextLease);
+          throw error;
+        }
+        if (!pool) {
+          await current.close();
+          if (!same) await lease.release();
+          permissions.clearSession(current.sessionId);
+        }
+        select(next, nextLease);
+        if (await journal.pending(id)) notice('This session has an unfinished rewind. Use /rewind to retry the same target; no new model tasks start until it completes.');
       } catch (error) {
-        await discardCandidate(id, next, same ? undefined : nextLease);
-        throw error;
+        throw sessionOpenError(error);
       }
-      if (!pool) {
-        await current.close();
-        if (!same) await lease.release();
-        permissions.clearSession(current.sessionId);
-      }
-      select(next, nextLease);
-      if (await journal.pending(id)) notice('This session has an unfinished rewind. Use /rewind to retry the same target; no new model tasks start until it completes.');
     })();
     transition = operation;
     return operation.finally(() => {transition = undefined;});
@@ -225,14 +231,18 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     if (pool?.get(id)) return change(id);
     const source = current;
     const surface = source.surfaces.getSnapshot();
-    await manager.info(id);
-    const reports = await Promise.all((await owners(id)).map(owner => journal.inspect(id, owner)));
-    if (current !== source || source.surfaces.getSnapshot() !== surface) throw new InputRejected('The session view changed. Choose the session again.');
-    const issue = reports.find(report => report.issue)?.issue;
-    if (!issue) return change(id);
-    requireIdle(true);
-    await source.surfaces.replacePicker({title: 'Ledger Diagnosis', description: id + ' · ' + issue + '. The source ledger is preserved; cancelling does not switch.', current: ''},
-      async () => ({items: [{id, label: 'Recover the intact valid prefix as a new session'}]}), async selected => {assertCurrent(source); await recover(selected); return {};});
+    try {
+      await manager.info(id);
+      const reports = await Promise.all((await owners(id)).map(owner => journal.inspect(id, owner)));
+      if (current !== source || source.surfaces.getSnapshot() !== surface) throw new InputRejected('The session view changed. Choose the session again.');
+      const issue = reports.find(report => report.issue)?.issue;
+      if (!issue) return await change(id);
+      requireIdle(true);
+      await source.surfaces.replacePicker({title: 'Ledger Diagnosis', description: id + ' · ' + issue + '. The source ledger is preserved; cancelling does not switch.', current: ''},
+        async () => ({items: [{id, label: 'Recover the intact valid prefix as a new session'}]}), async selected => {assertCurrent(source); await recover(selected); return {};});
+    } catch (error) {
+      throw sessionOpenError(error);
+    }
   }
   async function openResume(): Promise<void> {
     const source = current;
@@ -342,8 +352,9 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       initial = await create(sessionId);
     } catch (error) {
       await initial?.close(); await lease!?.release();
-      if (options.sessionId !== undefined || options.resume || !recent) throw error;
-      startupIssue = 'Cannot open the recent session: ' + recent + '\n' + (error instanceof Error ? error.message : 'Load failed') + '\nSelect another session or start a new temporary session.';
+      const formatted = sessionOpenError(error);
+      if (options.sessionId !== undefined || options.resume || !recent) throw formatted;
+      startupIssue = 'Cannot open the recent session: ' + recent + '\n' + formatSessionOpenError(formatted) + '\nSelect another session or start a new temporary session.';
       sessionId = randomUUID(); lease = await manager.acquire(sessionId); initial = await create(sessionId);
     }
     current = initial;

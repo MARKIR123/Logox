@@ -4,7 +4,9 @@ import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promise
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {PassThrough} from 'node:stream';
-import {act} from 'react';
+import {act, useState} from 'react';
+import {z} from 'zod';
+import {formatSessionOpenError} from '../src/app/session-browser.js';
 import {createTerminalApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
 import {SessionPicker, sessionList} from '../src/tui/panels/session-picker.js';
@@ -485,6 +487,102 @@ test('mouse clicks target the exact star, title, scope, new row and close contro
     await ui.mouse('press', '×');
     assert.deepEqual(ui.events, ['pin a', 'pin c', 'open b', 'open new', 'close']);
   } finally {await ui.dispose();}
+});
+
+test('mouse move across split divider and empty-space clicks switch pane focus cleanly', async () => {
+  const ui = await renderSessions(120, 20);
+  try {
+    assert.match(ui.frame(), /❯ ● All 3/);
+    assert.doesNotMatch(ui.frame(), /❯ ☆ Alpha/);
+    // Hovering into the right pane wakes it up so sessions are never stuck dimmed.
+    await ui.mouse('move', 'Beta');
+    assert.match(ui.frame(), /❯ ☆ Alpha/);
+    assert.doesNotMatch(ui.frame(), /❯ ● All 3/);
+    assert.equal(ui.frame().match(/❯/g)?.length, 1);
+    // Moving back across the divider restores left-pane focus.
+    await ui.mouse('move', 'Waiting 1');
+    assert.match(ui.frame(), /❯ ● All 3/);
+    assert.doesNotMatch(ui.frame(), /❯ ☆ Alpha/);
+    // Clicking empty space in the right or left split body focuses that pane.
+    await ui.mouse('press', '│', 4);
+    assert.match(ui.frame(), /❯ ☆ Alpha/);
+    await ui.mouse('press', '│', -4);
+    assert.match(ui.frame(), /❯ ● All 3/);
+    // Keyboard navigation still wins cleanly.
+    await ui.key('\x1b[C');
+    assert.match(ui.frame(), /❯ ☆ Alpha/);
+    await ui.key('\x1b[D');
+    assert.match(ui.frame(), /❯ ● All 3/);
+  } finally {await ui.dispose();}
+});
+
+test('clicking a session row focuses the right pane and selects it even when onSelect keeps the picker open with an error', async () => {
+  const input = new Input(), output = new TerminalScreen();
+  output.columns = 120; output.rows = 20;
+  const handlers = new Set<(event: SgrMouseEvent) => void>();
+  const items = [
+    {id: 'a', label: 'Alpha', detail: 'one', session: {state: 'open'}},
+    {id: 'b', label: 'Beta', detail: 'two', session: {state: 'history'}},
+    {id: 'new', label: 'New', session: {state: 'new'}},
+  ] as const;
+  function Harness() {
+    const [error, setError] = useState('');
+    return <SessionPicker title="Sessions" width={120} height={20} items={items} current="a" motion={false} error={error}
+      onSelect={() => setError('Cannot open session: incompatible data format (unrecognized key "progress").')}
+      onTogglePin={() => {}} onCancel={() => {}}/>;
+  }
+  let instance!: ReturnType<typeof renderTerminal>;
+  try {
+    await act(async () => {
+      instance = renderTerminal(<MouseHost color={palette.accent} subscribe={handler => {handlers.add(handler); return () => handlers.delete(handler);}}>
+        <Harness/>
+      </MouseHost>, {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});
+    });
+    await instance.waitUntilRenderFlush();
+    assert.match(output.lines.join('\n'), /❯ ● All 2/);
+    const y = output.lines.findIndex(row => row.includes('Beta'));
+    assert.ok(y >= 0, output.lines.join('\n'));
+    const x = output.lines[y]!.indexOf('Beta');
+    await act(async () => {for (const handler of handlers) handler({x, y, action: 'press', button: 0});});
+    await instance.waitUntilRenderFlush();
+    const screen = output.lines.join('\n');
+    assert.match(screen, /❯ ☆ Beta/);
+    assert.doesNotMatch(screen, /❯ ● All 2/);
+    assert.equal(screen.match(/❯/g)?.length, 1);
+    assert.match(screen, /Cannot open session: incompatible data format \(unrecognized key "progress"\)\./);
+  } finally {
+    await act(async () => {instance.unmount();}); await instance.waitUntilExit();
+    input.destroy(); output.destroy();
+  }
+});
+
+test('opening a session with incompatible schema data reports a concise human-readable error instead of raw Zod JSON', async () => {
+  const f = await fixture(), {app} = f;
+  try {
+    f.gate.resolve();
+    await app.submit('Legacy session');
+    await waitFor(() => app.activeSession().isBusy(), busy => !busy);
+    const tasksFile = app.journal.path('first', '$session') + '.tasks.json';
+    const saved = JSON.parse(await readFile(tasksFile, 'utf8')) as Array<Record<string, unknown>>;
+    saved[0] = {...saved[0], progress: {phase: 'legacy'}};
+    await writeFile(tasksFile, JSON.stringify(saved));
+    await app.submit('/new');
+    await app.submit('/resume');
+    await app.surfaces.editItem(picker(app).id, item(app, 'first').id);
+    await app.surfaces.choose(picker(app).id, 'close');
+    await app.surfaces.choose(picker(app).id, item(app, 'first').id);
+    const failed = picker(app);
+    assert.equal(failed.error, 'Cannot open session: incompatible data format (unrecognized key "progress").');
+    assert.doesNotMatch(failed.error, /"code":|unrecognized_keys|\n/);
+    await assert.rejects(app.submit('/resume first'), /Cannot open session: incompatible data format \(unrecognized key "progress"\)\./);
+    // Other Zod issues and plain errors stay single-line and readable.
+    let typeError: unknown;
+    try {z.strictObject({version: z.literal(1)}).parse({version: 'bad'});} catch (err) {typeError = err;}
+    const formatted = formatSessionOpenError(typeError);
+    assert.match(formatted, /^Cannot open session: incompatible data format \(.+\)\.$/);
+    assert.doesNotMatch(formatted, /\n|\[|\{/);
+    assert.equal(formatSessionOpenError(new Error('Line one\nLine two')), 'Line one Line two');
+  } finally {await f.cleanup();}
 });
 
 test('keyboard scrolling clears mouse hints and slash search accepts shortcut letters literally', async () => {

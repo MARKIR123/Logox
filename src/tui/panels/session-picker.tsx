@@ -209,7 +209,15 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
     type(input);
   });
   useMouse(event => {
-    if (event.action === 'move') {setPointer(event); return;}
+    if (event.action === 'move') {
+      setPointer(event);
+      if (ready && split && !rename && !typing && panes.divider &&
+        event.x >= 0 && event.x < width && event.y >= y + bodyY && event.y < y + bodyY + bodyHeight) {
+        if (event.x > panes.divider.col && pane !== 'right') setPane('right');
+        else if (event.x < panes.divider.col && pane !== 'left') setPane('left');
+      }
+      return;
+    }
     if (event.action === 'drag') {setPointer(null); return;}
     if (!ready || tier === 'floor' || event.y < y || event.y >= y + height || event.x < 0 || event.x >= width) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
@@ -227,10 +235,17 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
     const tab = !split && tabs.regions.find(cell => inRegion(event, cell.region));
     if (tab) return tab.id ? changeScope(tab.id as Scope) : cycle(compactTabStep(tab, event.x));
     const hit = layout.hits.find(cell => inRegion(event, cell.region));
-    if (!hit) return;
+    if (!hit) {
+      if (panes.divider && event.y >= y + bodyY && event.y < y + bodyY + bodyHeight) {
+        if (event.x < panes.divider.col) {setPane('left'); setTyping(false);}
+        else if (event.x > panes.divider.col) setPane('right');
+      }
+      return;
+    }
     if (hit.kind === 'scope') return changeScope(hit.scope);
     if (hit.kind === 'search') return edit(search);
     if (hit.kind === 'pin') {selectAt(hit.index); onTogglePin?.(hit.item.id); return;}
+    selectAt(hit.index);
     onSelect(hit.item.id);
   });
 

@@ -144,3 +144,21 @@ test('MCP长驻进程跨new/resume/rewind复用，Tools观察不重复；reload�
     assert.throws(() => process.kill(events.find(event => event.pid)!.pid!, 0));
   } finally {await f.cleanup();}
 });
+
+test('打开含不兼容旧字段的会话任务记录时保持严格校验并给出简洁单行错误而非原始 Zod JSON', async () => {
+  const f = await fixture();
+  try {
+    await submit(f.app, '第一轮');
+    const tasksFile = f.app.journal.path('first', '$session') + '.tasks.json';
+    const saved = JSON.parse(await readFile(tasksFile, 'utf8')) as Array<Record<string, unknown>>;
+    saved[0] = {...saved[0], progress: 'old-format'};
+    await writeFile(tasksFile, JSON.stringify(saved));
+    await f.app.submit('/new');
+    await assert.rejects(f.app.submit('/resume first'), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, 'Cannot open session: incompatible data format (unrecognized key "progress").');
+      assert.doesNotMatch(error.message, /unrecognized_keys|\n/);
+      return true;
+    });
+  } finally {await f.cleanup();}
+});
