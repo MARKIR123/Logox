@@ -1,5 +1,6 @@
 import type {Row} from './viewport.js';
 import type {SceneRow} from './scene.js';
+import {isFoldRow, unseenMessageId} from './fold-id.js';
 
 /** Zero-based blocks, half-open row intervals. Slot zero of the tree is unused. */
 export class FenwickTree {
@@ -119,9 +120,13 @@ export class RowDocument {
   private readonly items: TimelineBlock[];
   private readonly first = new Map<string, number>();
   private readonly last = new Map<string, number>();
-  private readonly previous = new Map<number, number>();
+  private readonly repeated = new Map<string, number[]>();
   private readonly turns: number[] = [];
   private readonly speakers: number[] = [];
+  private readonly folds: number[] = [];
+  private readonly foldEnds = new Map<number, number>();
+  private readonly localFolds = new WeakMap<readonly SceneRow[], Map<number, number>>();
+  private unseen?: {from: number; count: number};
   private readonly aliases = new Map<string, number>();
   private readonly aliasKeys = new Map<number, string[]>();
   revision = 0;
@@ -133,6 +138,7 @@ export class RowDocument {
   get blockByMessageId(): ReadonlyMap<string, number> {return this.first;}
   get lastBlockByMessageId(): ReadonlyMap<string, number> {return this.last;}
   get roundStartBlocks(): readonly number[] {return this.turns;}
+  get foldHeadBlocks(): readonly number[] {return this.folds;}
   get materializedCount() {return this.cache.size;}
   get length() {return this.bit.totalHeight();}
 
@@ -147,30 +153,43 @@ export class RowDocument {
     const block = this.items[i]!;
     const prior = this.last.get(block.messageId);
     if (prior === undefined) this.first.set(block.messageId, i);
-    else this.previous.set(i, prior);
+    else {
+      let indices = this.repeated.get(block.messageId);
+      if (!indices) this.repeated.set(block.messageId, indices = [prior]);
+      indices.push(i);
+    }
     this.last.set(block.messageId, i);
     if (block.turnStart) this.turns.push(i);
     if (block.speaker) this.speakers.push(i);
+    if (block.foldHead) this.folds.push(i);
+    const head = this.folds.at(-1);
+    if (head !== undefined && (head === i || (!block.turnStart && this.foldEnds.get(head) === i - 1 &&
+        isFoldRow(block.messageId, this.items[head]!.messageId)))) this.foldEnds.set(head, i);
     return block.measuredHeight ?? block.estimatedHeight;
   }
 
   /** Keep the measured prefix and its cached rows when a stream replaces its suffix. */
   replaceTail(from: number, blocks: readonly TimelineBlock[]) {
     this.bit.truncate(from);
+    delete this.unseen;
     while (this.items.length > from) {
       const {messageId, turnStart} = this.items.pop()!;
       this.invalidate(this.items.length);
       if (this.speakers.at(-1) === this.items.length) this.speakers.pop();
       if (turnStart) this.turns.pop();
-      const prior = this.previous.get(this.items.length);
-      if (prior === undefined) {
+      if (this.folds.at(-1) === this.items.length) this.foldEnds.delete(this.folds.pop()!);
+      const indices = this.repeated.get(messageId);
+      if (!indices) {
         this.first.delete(messageId);
         this.last.delete(messageId);
       } else {
-        this.previous.delete(this.items.length);
-        this.last.set(messageId, prior);
+        indices.pop();
+        this.last.set(messageId, indices.at(-1)!);
+        if (indices.length === 1) this.repeated.delete(messageId);
       }
     }
+    const head = this.folds.at(-1);
+    if (head !== undefined && this.foldEnds.get(head)! >= from) this.foldEnds.set(head, from - 1);
     for (const block of blocks) {
       this.items.push(block);
       this.bit.grow(this.items.length, this.index(this.items.length - 1));
@@ -193,6 +212,25 @@ export class RowDocument {
   /** Nested controls keep their originating block even after LRU eviction. */
   blockFor(id: string) {return this.first.get(id) ?? this.aliases.get(id);}
 
+  /** Most messages own a single block. Split cards need only their own parts. */
+  messageBlocks(id: string): readonly number[] {
+    const first = this.blockFor(id);
+    return first === undefined ? [] : this.repeated.get(id) ?? [first];
+  }
+
+  /** Width and theme changes do not change the set of new messages. */
+  unseenFrom(from: number): number {
+    if (from >= this.items.length) return 0;
+    if (this.unseen?.from === from) return this.unseen.count;
+    const seen = new Set<string>();
+    for (let i = from; i < this.items.length; i++) {
+      const id = this.items[i]!.messageId;
+      if (!id.startsWith('spacer-')) seen.add(unseenMessageId(id));
+    }
+    this.unseen = {from, count: seen.size};
+    return seen.size;
+  }
+
   /** Carry nested anchor locations across a fold or structural publication, never the old rows. */
   inheritAnchors(previous: RowDocument) {
     this.changedFrom = previous.changedFrom;
@@ -204,8 +242,8 @@ export class RowDocument {
     }
   }
 
-  preceding(index: number, kind: 'turn' | 'speaker') {
-    const list = kind === 'turn' ? this.turns : this.speakers;
+  preceding(index: number, kind: 'turn' | 'speaker' | 'fold') {
+    const list = kind === 'turn' ? this.turns : kind === 'speaker' ? this.speakers : this.folds;
     let lo = 0, hi = list.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
@@ -213,6 +251,18 @@ export class RowDocument {
       else hi = mid;
     }
     return list[lo - 1];
+  }
+
+  foldAt(start: number) {
+    const {blockIndex, offsetInBlock} = this.bit.blockAtRow(start);
+    if (blockIndex >= this.items.length) return -1;
+    if (offsetInBlock) {
+      const local = this.localFolds.get(this.blockRows(blockIndex))?.get(offsetInBlock);
+      if (local !== undefined) return this.bit.prefixSum(blockIndex) + local;
+    }
+    const head = this.preceding(blockIndex, 'fold');
+    return head !== undefined && head < blockIndex && this.foldEnds.get(head)! >= blockIndex
+      ? this.bit.prefixSum(head) : -1;
   }
 
   rescaleForWidth(nextWidth: number) {
@@ -242,12 +292,20 @@ export class RowDocument {
         if (!keys) this.aliasKeys.set(i, keys = []);
         keys.push(id);
       };
-      for (const row of rows) {
+      let fold = -1;
+      let offsets: Map<number, number> | undefined;
+      for (let j = 0; j < rows.length; j++) {
+        const row = rows[j]!;
+        if (fold >= 0 && isFoldRow(row.messageId, rows[fold]!.messageId)) (offsets ??= new Map()).set(j, fold);
+        else fold = -1;
+        if (row.foldHead) fold = j;
+        else if (row.turnStart) fold = -1;
         if (row.tone !== 'spacer') register(row.messageId);
         register(row.hover?.foldId);
         register(row.action?.foldId);
         for (const hit of row.hits ?? []) register(hit.action.foldId);
       }
+      if (offsets) this.localFolds.set(rows, offsets);
       if (this.cache.size >= MAX_MATERIALIZED_BLOCKS) this.cache.delete(this.cache.keys().next().value!);
     }
     this.cache.set(i, rows);

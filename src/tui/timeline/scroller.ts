@@ -133,7 +133,7 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
       nodes = morphNodes(
         targetNodes,
         height,
-        node => resting.roundToRow[node.round.index] ?? node.y,
+        node => resting.roundToRow(node.round.index) ?? node.y,
         clampedLevel,
         isHovered ? hoverY : null,
       );

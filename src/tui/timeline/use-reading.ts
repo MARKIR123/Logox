@@ -55,6 +55,18 @@ export interface ReadingInput {
   windowColor?: string | undefined;
 }
 
+export function copySelectedRows(rows: RowSource, selection: ContentSelection | null, time: number, motion: boolean) {
+  const range = selectionRange(rows, selection);
+  if (!range) return '';
+  const {start, end} = normalizeSelection(range);
+  const firstY = Math.max(0, start.y);
+  const lastY = Math.min(rows.length - 1, end.y);
+  if (firstY > lastY) return '';
+  const decoratedRows = sliceRows(rows, firstY, lastY - firstY + 1).map(row =>
+    decorateRow(row, time, motion));
+  return extractSelection(decoratedRows, selectionInViewport(range, firstY));
+}
+
 export function useReading({plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface, welcome, width, layout, contentSelection,
   hoveredFoldIdRef, view, updateJump, baselines, selection, setAnchor, side, band, perch, welcomeRows, planOverlay = false, focused = false,
   scrollerWidth = 0, scrollerHeight = timelineHeight, scrollerHoverRef, scrollerIndex, windowColor}: ReadingInput) {
@@ -156,8 +168,14 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       ...welcomePlane,
     });
   };
+  const position = useRef<{rows: RowSource; revision: number; anchor: Anchor | null; height: number; start: number} | null>(null);
+  const remember = (rows: RowSource, current: OverlaidView) => {
+    position.current = {rows, revision: rows instanceof RowDocument ? rows.revision : 0,
+      anchor: anchors.current[currentView] ?? null, height: timelineHeight, start: current.start};
+  };
   const presentRows = (rows: RowSource, streaming = false) => {
     const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView, windowColor);
+    remember(rows, current);
     updateJump?.(current.overlay.unseen);
     transfer(rows, current, selectionInViewport(selectionRange(rows, contentSelection.current), current.start), streaming ? 'stream' : 'manual');
     return current;
@@ -172,27 +190,20 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     // App already synced the rule during render. A stream or scroll since then
     // has transferred a newer viewport and count, so don't replay this one.
     if (rowsRef.current !== messageRows || anchors.current[currentView] !== renderedAnchor) return;
+    remember(messageRows, view);
     transfer(messageRows, view, selection, 'commit');
   });
-  const copySelection = () => {
-    const rows = rowsRef.current;
-    const range = selectionRange(rows, contentSelection.current);
-    if (!range) return '';
-    const {start, end} = normalizeSelection(range);
-    const firstY = Math.max(0, start.y);
-    const lastY = Math.min(rows.length - 1, end.y);
-    if (firstY > lastY) return '';
-    const decoratedRows = sliceRows(rows, firstY, lastY - firstY + 1).map(row =>
-      decorateRow(row, plane?.time ?? Date.now(), layout?.motion ?? true));
-    return extractSelection(decoratedRows, selectionInViewport(range, firstY));
-  };
+  const copySelection = () => copySelectedRows(rowsRef.current, contentSelection.current, plane?.time ?? Date.now(), layout?.motion ?? true);
   const readingRows = () => {
     if (plane && plane.rows.length) return plane.rows;
     return view.rows;
   };
   const scroll = (amount: number, height = timelineHeight) => {
     const rows = rowsRef.current;
-    const current = viewport(rows, height, anchors.current[currentView] ?? null);
+    const anchor = anchors.current[currentView] ?? null;
+    const last = position.current;
+    const current = last?.rows === rows && last.height === height && last.anchor === anchor &&
+      (!(rows instanceof RowDocument) || last.revision === rows.revision) ? last : viewport(rows, height, anchor);
     const maxStart = Math.max(0, rows.length - height);
     const start = Math.max(0, Math.min(maxStart, current.start + amount));
     if (start === current.start && !(amount > 0 && start === maxStart && anchors.current[currentView] !== null)) return;

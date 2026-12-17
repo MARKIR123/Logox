@@ -37,15 +37,8 @@ export function scrolledUp(rows: RowSource, height: number, anchor: Anchor | nul
 
 /** Rows that appeared since the person left the bottom, counted as distinct messages (a message's cards share its id). */
 export function unseenCount(rows: RowSource, baseline: number): number {
+  if (rows instanceof RowDocument) return rows.unseenFrom(rows.bit.blockAtRow(baseline).blockIndex);
   const seen = new Set<string>();
-  if (rows instanceof RowDocument) {
-    const {blockIndex} = rows.bit.blockAtRow(baseline);
-    for (let i = blockIndex; i < rows.blocks.length; i++) {
-      const block = rows.blocks[i]!;
-      if (!block.messageId.startsWith('spacer-')) seen.add(unseenMessageId(block.messageId));
-    }
-    return seen.size;
-  }
   for (let i = Math.max(0, Math.min(baseline, rows.length)); i < rows.length; i++) {
     const row = rows[i]!;
     if (row.tone === 'spacer') continue;
@@ -203,12 +196,7 @@ function stickyRow(rows: RowSource, head: number, width: number, speaker?: Scene
  */
 export function foldStickyIndex(rows: RowSource, start: number): number {
   if (start <= 0) return -1;
-  if (rows instanceof RowDocument) {
-    const {blockIndex, offsetInBlock} = rows.bit.blockAtRow(start);
-    if (!offsetInBlock) return -1;
-    const offset = foldStickyIndex(rows.blockRows(blockIndex), offsetInBlock);
-    return offset < 0 ? -1 : rows.bit.prefixSum(blockIndex) + offset;
-  }
+  if (rows instanceof RowDocument) return rows.foldAt(start);
   for (let i = Math.min(start, rows.length) - 1; i >= 0; i--) {
     const row = rowAt(rows, i) as SceneRow;
     if (row.foldHead) {
@@ -254,6 +242,9 @@ export interface OverlayInput {
 export function overlayView({rows, height, width, anchor, baseline}: OverlayInput, view = viewport(rows, height, anchor)): OverlaidView {
   const away = view.start < Math.max(0, rows.length - height);
   // An open block being read pins its own header; otherwise the user message that began the exchange.
+  // Only an actual pin needs the header text. Measuring it can change the
+  // prefix above the window, so keep the first visible block and line fixed.
+  const position = rows instanceof RowDocument ? rows.bit.blockAtRow(view.start) : undefined;
   const fold = foldStickyIndex(rows, view.start);
   const active: {speaker?: SceneRow} = {};
   const head = fold >= 0 ? fold : stickyIndex(rows, view.start, active);
@@ -261,7 +252,9 @@ export function overlayView({rows, height, width, anchor, baseline}: OverlayInpu
   if (head < 0 || height < 3 || !view.rows.length) return {...view, overlay};
   const shown = [...view.rows];
   shown[0] = fold >= 0 ? foldStickyRow(rows, fold, width) : stickyRow(rows, head, width, active.speaker);
-  return {...view, rows: shown, overlay: {...overlay, sticky: head}};
+  const start = position && rows instanceof RowDocument
+    ? rows.bit.prefixSum(position.blockIndex) + position.offsetInBlock : view.start;
+  return {...view, start, rows: shown, overlay: {...overlay, sticky: head}};
 }
 /** `overlayView` that also keeps the "new below" baseline per window: set while the reading position is at the end. */
 export function timelineView(rows: RowSource, height: number, width: number, anchor: Anchor | null, baselines: MutableRefObject<Record<string, number>>, windowId: string, windowColor?: string): OverlaidView {

@@ -17,13 +17,13 @@ export interface ScrollerNode {
   readonly mergedCount: number;
 }
 
-/** Resting node layout with density enforcement (no two dots on adjacent rows) and O(1) round->row lookup. */
+/** Resting node layout with density enforcement (no two dots on adjacent rows). */
 export interface ScrollerRestingLayout {
   readonly nodes: ReadonlyMap<number, ScrollerNode>;
   /** True when at least two rounds merged (or collided/touched) to satisfy the at-least-one-`│` rule. */
   readonly merged: boolean;
   /** Maps every round index `0..rounds.length-1` to its resting screen row `y`. */
-  readonly roundToRow: readonly number[];
+  roundToRow(index: number): number | undefined;
 }
 
 /** Active dense-session hover magnifier state. */
@@ -77,7 +77,7 @@ export function maxRestingDots(height: number): number {
 export function restingLayout(index: ScrollerIndex, height: number, currentRound = -1): ScrollerRestingLayout {
   const {rounds, totalRows} = index;
   if (height <= 0 || totalRows <= 0 || rounds.length === 0) {
-    return {nodes: new Map(), merged: false, roundToRow: []};
+    return {nodes: new Map(), merged: false, roundToRow: () => undefined};
   }
   const cacheKey = `${height}:${currentRound}:${index.revision ?? 0}`;
   let byKey = restingLayoutCache.get(index);
@@ -85,18 +85,13 @@ export function restingLayout(index: ScrollerIndex, height: number, currentRound
   if (hit) return hit;
 
   const n = rounds.length;
-  const rawYs = new Array<number>(n);
-  let hasCollisionOrAdjacent = false;
-  for (let i = 0; i < n; i++) {
-    const ry = rowToTrackY(rounds[i]!.startRow, totalRows, height);
-    rawYs[i] = ry;
-    if (i > 0 && ry - rawYs[i - 1]! < 2) hasCollisionOrAdjacent = true;
-  }
-
   const nodes = new Map<number, ScrollerNode>();
-  const roundToRow = new Array<number>(n);
+  const track = (i: number) => rowToTrackY(rounds[i]!.startRow, totalRows, height);
 
   if (n <= maxRestingDots(height)) {
+    const roundToRow = new Array<number>(n);
+    const rawYs = rounds.map((_, i) => track(i));
+    const hasCollisionOrAdjacent = rawYs.some((y, i) => i > 0 && y - rawYs[i - 1]! < 2);
     if (!hasCollisionOrAdjacent) {
       for (let i = 0; i < n; i++) {
         const y = rawYs[i]!;
@@ -133,7 +128,7 @@ export function restingLayout(index: ScrollerIndex, height: number, currentRound
         }
       }
     }
-    const result: ScrollerRestingLayout = {nodes, merged: false, roundToRow};
+    const result: ScrollerRestingLayout = {nodes, merged: false, roundToRow: i => roundToRow[i]};
     if (!byKey) {byKey = new Map(); restingLayoutCache.set(index, byKey);}
     if (byKey.size >= 16) byKey.clear();
     byKey.set(cacheKey, result);
@@ -149,17 +144,26 @@ export function restingLayout(index: ScrollerIndex, height: number, currentRound
     rawSum: number;
   }
   const stretches: Stretch[] = [];
-  for (let i = 0; i < n; i++) {
-    const ry = rawYs[i]!;
-    const last = stretches[stretches.length - 1];
-    if (!last || ry - last.anchorY >= 2) {
-      stretches.push({startIndex: i, endIndex: i, anchorY: ry, rawSum: ry});
-    } else {
-      last.endIndex = i;
-      last.rawSum += ry;
+  // A stretch contains exactly two possible integer track rows. Count them
+  // by their upper bounds so even a cold layout only visits screen stations.
+  const upper = (lo: number, y: number) => {
+    let hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (track(mid) <= y) lo = mid + 1;
+      else hi = mid;
     }
+    return lo;
+  };
+  for (let i = 0; i < n;) {
+    const anchorY = track(i);
+    const split = upper(i + 1, anchorY);
+    const end = upper(split, anchorY + 1);
+    stretches.push({startIndex: i, endIndex: end - 1, anchorY, rawSum: anchorY * (end - i) + end - split});
+    i = end;
   }
 
+  const stations: number[] = [];
   let prevY = -2;
   for (let g = 0; g < stretches.length; g++) {
     const s = stretches[g]!;
@@ -180,10 +184,18 @@ export function restingLayout(index: ScrollerIndex, height: number, currentRound
       endIndex: s.endIndex,
       mergedCount: count,
     });
-    for (let i = s.startIndex; i <= s.endIndex; i++) roundToRow[i] = y;
+    stations.push(y);
   }
 
-  const result: ScrollerRestingLayout = {nodes, merged: true, roundToRow};
+  const result: ScrollerRestingLayout = {nodes, merged: true, roundToRow(i) {
+    let lo = 0, hi = stretches.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (stretches[mid]!.endIndex < i) lo = mid + 1;
+      else hi = mid;
+    }
+    return stations[lo];
+  }};
   if (!byKey) {byKey = new Map(); restingLayoutCache.set(index, byKey);}
   if (byKey.size >= 16) byKey.clear();
   byKey.set(cacheKey, result);

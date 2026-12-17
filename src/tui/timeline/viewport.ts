@@ -109,60 +109,59 @@ export function timelineRows(messages: readonly Message[], width: number): reado
   });
 }
 
+function anchorLine(rows: readonly Row[], anchor: Anchor) {
+  const matches = (row: Row): boolean => row.messageId === anchor.messageId && (anchor.sourceOffset !== undefined && row.sourceEnd !== undefined
+    ? row.sourceBlock && row.sourceCells?.length
+      ? row.sourceCells.some(cell => cell.start <= anchor.sourceOffset! && cell.end > anchor.sourceOffset!)
+      : row.sourceEnd > anchor.sourceOffset || row.sourceStart === anchor.sourceOffset
+    : row.line >= anchor.line);
+  // Prose and Markdown normally number their rows from zero. A direct
+  // hit also disambiguates rows sharing one source range.
+  const hint = rows[anchor.line];
+  if (hint && hint.line === anchor.line && matches(hint) &&
+      (!anchor.line || rows[anchor.line - 1]!.messageId === anchor.messageId &&
+        (anchor.sourceOffset === undefined || hint.sourceStart === anchor.sourceOffset))) return anchor.line;
+  let index = rows.findIndex(matches);
+  // Rows of one math or mermaid block all map to the block's whole source range: the row the anchor was taken on (`line`) wins over the first, or a scroll step
+  // that lands inside the block would resolve back to its first row and never get past it.
+  if (index >= 0 && anchor.sourceOffset !== undefined) for (let i = index; i < rows.length && matches(rows[i]!); i++) if (rows[i]!.line === anchor.line) {index = i; break;}
+
+  return index;
+}
+
+function anchorRow(rows: RowSource, anchor: Anchor): number {
+  if (!(rows instanceof RowDocument)) {
+    const index = anchorLine(rows, anchor);
+    return index >= 0 ? index : rows.findLastIndex(row => row.messageId === anchor.messageId);
+  }
+  let fallback = -1;
+  for (const i of rows.messageBlocks(anchor.messageId)) {
+    const local = rows.blockRows(i);
+    const index = anchorLine(local, anchor);
+    if (index >= 0) return rows.bit.prefixSum(i) + index;
+    const last = local.findLastIndex(row => row.messageId === anchor.messageId);
+    if (last >= 0) fallback = rows.bit.prefixSum(i) + last;
+  }
+  return fallback;
+}
+
 export function viewport(rows: RowSource, height: number, anchor: Anchor | null): {rows: readonly Row[]; start: number; following: boolean} {
   height = Math.max(0, height);
+  const top = anchor?.messageId === '__top__';
+  const hit = anchor && !top ? anchorRow(rows, anchor) : -1;
+  const maxStart = Math.max(0, rows.length - height);
+  let start = top ? Math.max(0, Math.min(maxStart, anchor.line)) :
+    hit < 0 ? maxStart : Math.max(0, hit - (anchor?.screenOffset ?? 0));
   if (rows instanceof RowDocument) {
-    const hit = anchor && rows.blockFor(anchor.messageId);
-    let start: number;
-    if (anchor && anchor.messageId === '__top__') {
-      start = Math.max(0, Math.min(rows.length - height, anchor.line));
-    } else if (anchor && hit != null) {
-      const local = rows.blockRows(hit);
-      const offset = viewport(local, 0, {...anchor, screenOffset: 0}).start;
-      start = Math.max(0, rows.bit.prefixSum(hit) + offset - (anchor.screenOffset ?? 0));
-    } else {
+    if (top || hit >= 0) start += rows.materializeWindow(start, height);
+    if ((!top && hit < 0) || start + height >= rows.length) {
       rows.materializeWindow(rows.length, 0, height + 80);
       start = Math.max(0, rows.length - height);
     }
-    if (anchor && (hit != null || anchor.messageId === '__top__')) {
-      start += rows.materializeWindow(start, height);
-      if (start + height >= rows.length) {
-        rows.materializeWindow(rows.length, 0, height + 80);
-        start = Math.max(0, rows.length - height);
-      }
-    }
-    // A distant sticky header can also correct the offsets above the window.
-    const {blockIndex, offsetInBlock} = rows.bit.blockAtRow(start);
-    const turn = rows.preceding(blockIndex, 'turn');
-    if (turn !== undefined && turn < blockIndex) {
-      rows.blockRows(turn);
-      if (turn + 1 < blockIndex) rows.blockRows(turn + 1);
-      const speaker = rows.preceding(blockIndex, 'speaker');
-      if (speaker !== undefined && speaker > turn) rows.blockRows(speaker);
-      start = rows.bit.prefixSum(blockIndex) + offsetInBlock;
-    }
     return {rows: rows.sliceRows(start, height), start, following: !anchor};
   }
-  const maxStart = Math.max(0, rows.length - height);
-  let start = maxStart;
-  if (anchor) {
-    if (anchor.messageId === '__top__') {
-      start = Math.min(maxStart, Math.max(0, anchor.line));
-    } else {
-      const matches = (row: Row): boolean => row.messageId === anchor.messageId && (anchor.sourceOffset !== undefined && row.sourceEnd !== undefined
-        ? row.sourceBlock && row.sourceCells?.length
-          ? row.sourceCells.some(cell => cell.start <= anchor.sourceOffset! && cell.end > anchor.sourceOffset!)
-          : row.sourceEnd > anchor.sourceOffset || row.sourceStart === anchor.sourceOffset
-        : row.line >= anchor.line);
-      let index = rows.findIndex(matches);
-      // Rows of one math or mermaid block all map to the block's whole source range: the row the anchor was taken on (`line`) wins over the first, or a scroll step
-      // that lands inside the block would resolve back to its first row and never get past it.
-      if (index >= 0 && anchor.sourceOffset !== undefined) for (let i = index; i < rows.length && matches(rows[i]!); i++) if (rows[i]!.line === anchor.line) {index = i; break;}
-      const last = rows.findLastIndex(row => row.messageId === anchor.messageId);
-      if (index >= 0 || last >= 0) start = Math.max(0, Math.min(maxStart, (index >= 0 ? index : last) - (anchor.screenOffset ?? 0)));
-    }
-  }
-  return {rows: rows.slice(start, start + height), start, following: anchor === null};
+  start = Math.min(start, maxStart);
+  return {rows: rows.slice(start, start + height), start, following: !anchor};
 }
 
 export function normalizeSelection(selection: SelectionRange): {start: SelectionPoint; end: SelectionPoint} {

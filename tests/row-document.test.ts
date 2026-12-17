@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {FenwickTree, MAX_MATERIALIZED_BLOCKS, RowDocument, type TimelineBlock} from '../src/tui/timeline/row-document.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
+import {viewport} from '../src/tui/timeline/viewport.js';
+import {foldStickyIndex, stickyIndex, unseenCount} from '../src/tui/timeline/timeline-overlay.js';
+import {currentRoundIndex, scrollerIndexFromRows} from '../src/tui/timeline/scroller-geometry.js';
+import {restingLayout} from '../src/tui/timeline/scroller-lens.js';
+import {contentPoint, selectionRange} from '../src/tui/timeline/selection.js';
+import {copySelectedRows} from '../src/tui/timeline/use-reading.js';
 
 test('binary lifting inverts every prefix across zero heights, updates, truncate and growth', () => {
   let seed = 83417;
@@ -53,6 +59,76 @@ function block(i: number, draw: (i: number, width: number) => number): TimelineB
     })),
   };
 }
+
+test('20k blocks: scroll, distant pins, unseen and selection match flat rows without touching unrelated blocks', () => {
+  const calls: number[] = [];
+  const flat = Array.from({length: 20_000}, (_, i): SceneRow => ({
+    messageId: i === 0 ? 'q-who' : i === 1 ? 'q' : i === 100 ? 'peer' : i > 100 && i < 12_000 ? 'peer-body-' + i : 'm' + i,
+    ...(i === 0 && {turnStart: true}), ...(i === 100 && {foldHead: 'peer-more'}),
+    line: 0, text: 'Line ' + i, railColor: '', gutterCols: 0, tone: 'body', softWrap: false, noSelect: false,
+  }));
+  const doc = new RowDocument(flat.map((row, i) => ({
+    id: String(i), messageId: row.messageId, turnStart: !!row.turnStart, foldHead: !!row.foldHead,
+    roundIndex: 0, estimatedHeight: 1, materialize() {calls.push(i); return [row];},
+  })), 100);
+  for (const y of [0, 1, 100, 101, 10_000, 12_000, 19_900]) {
+    assert.equal(stickyIndex(doc, y), stickyIndex(flat, y));
+    assert.equal(foldStickyIndex(doc, y), foldStickyIndex(flat, y));
+    assert.equal(unseenCount(doc, y), unseenCount(flat, y));
+  }
+  assert.deepEqual(calls, []);
+  const anchor = {messageId: flat[10_003]!.messageId, line: 0, screenOffset: 3};
+  assert.deepEqual(viewport(doc, 32, anchor), viewport(flat, 32, anchor));
+  assert.deepEqual(calls.sort((a, b) => a - b), Array.from({length: 192}, (_, i) => 9920 + i));
+  const selection = {anchor: {...contentPoint(flat, 10_006, 4), rowIndex: 17}, focus: {...contentPoint(flat, 10_003, 2), rowIndex: 19_000}};
+  assert.deepEqual(selectionRange(doc, selection), selectionRange(flat, selection));
+  doc.clearMaterialized();
+  calls.length = 0;
+  const expected = copySelectedRows(flat, selection, 0, false);
+  assert.ok(expected.includes('Line 10004'));
+  assert.equal(copySelectedRows(doc, selection, 0, false), expected);
+  assert.deepEqual(calls.sort((a, b) => a - b), [10003, 10004, 10005, 10006]);
+  doc.replaceTail(10_000, []);
+  assert.equal(unseenCount(doc, 9900), 100);
+  doc.replaceTail(50, []);
+  assert.deepEqual(doc.foldHeadBlocks, []);
+});
+
+test('split message anchors, local fold spans and stale selection hints resolve in their own blocks', () => {
+  const flat = Array.from({length: 12}, (_, line): SceneRow => ({
+    messageId: line === 3 ? 'gap' : 'part', line, text: 'part ' + line, tone: 'body',
+    ...(line === 5 && {foldHead: 'part-more'}), railColor: '', gutterCols: 0, softWrap: false, noSelect: false,
+  }));
+  const doc = new RowDocument([flat.slice(0, 3), flat.slice(3, 4), flat.slice(4)].map((part, i) => ({
+    id: String(i), messageId: part[0]!.messageId, roundIndex: 0, estimatedHeight: part.length, materialize: () => part,
+  })), 90);
+  for (const line of [1, 4, 7, 99]) {
+    const anchor = {messageId: 'part', line, screenOffset: 1};
+    assert.deepEqual(viewport(doc, 3, anchor), viewport(flat, 3, anchor));
+  }
+  assert.equal(foldStickyIndex(doc, 10), foldStickyIndex(flat, 10));
+  const selection = {anchor: contentPoint(flat, 1, 1), focus: {...contentPoint(flat, 8, 2), rowIndex: 2}};
+  assert.deepEqual(selectionRange(doc, selection), selectionRange(flat, selection));
+});
+
+test('dense scroller finds the current round and merged ranges with bounded round reads', () => {
+  const flat = Array.from({length: 20_000}, (_, i): SceneRow => ({
+    messageId: 'id' + i, line: 0, turnStart: true, tone: 'header', railColor: '', text: '', gutterCols: 0, softWrap: false, noSelect: true,
+  }));
+  const reference = scrollerIndexFromRows(flat);
+  let reads = 0;
+  const index = {totalRows: flat.length, rounds: reference.rounds.map(round => ({
+    ...round, get startRow() {reads++; return round.startRow;},
+  }))};
+  for (const y of [0, 65, 10_002, 19_980]) assert.equal(currentRoundIndex(index, y, 32), currentRoundIndex(reference, y, 32));
+  assert.ok(reads < 64);
+  const layout = restingLayout(index, 32, 10_000);
+  assert.ok(reads < 600);
+  for (const [y, station] of layout.nodes) {
+    assert.equal(layout.roundToRow(station.startIndex), y);
+    assert.equal(layout.roundToRow(station.endIndex), y);
+  }
+});
 
 test('20k blocks draw just the window, reuse overlaps, evict old rows and rescale without layout', t => {
   const calls: number[] = [];

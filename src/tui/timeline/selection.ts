@@ -54,11 +54,34 @@ function locate(rows: RowSource, point: ContentPoint): {x: number; y: number} {
   if (!rows.length || !point.key) return {x: point.x, y: 0};
 
   if (rows instanceof RowDocument) {
-    const block = rows.blockFor(point.messageId);
-    if (block === undefined) return {x: point.x, y: Math.min(point.rowIndex ?? 0, rows.length - 1)};
-    const start = rows.bit.prefixSum(block);
-    const local = locate(rows.blockRows(block), {...point, rowIndex: (point.rowIndex ?? -1) - start});
-    return {x: local.x, y: local.y + start};
+    const indices = rows.messageBlocks(point.messageId);
+    const hint = point.rowIndex;
+    if (hint !== undefined && hint >= 0 && hint < rows.length) {
+      const {blockIndex} = rows.bit.blockAtRow(hint);
+      // A stale hint must never cause an unrelated block to be laid out.
+      if (indices.includes(blockIndex) || point.messageId === 'spacer-' + hint) {
+        const row = rows.rowAt(hint);
+        if (row && row.messageId === point.messageId) {
+          if (point.key.includes(':empty:')) return {x: point.x, y: hint};
+          const hit = cells(row).find(cell => cell.key === point.key && cell.offset === point.offset);
+          if (hit) return {x: hit.column + railColumns(row), y: hint};
+        }
+      }
+    }
+    if (!indices.length) return {x: point.x, y: Math.min(hint ?? 0, rows.length - 1)};
+    if (indices.length > 1) {
+      // A split message can have unrelated blocks in between its parts.
+      const parts = indices.map(i => rows.blockRows(i));
+      const local = locate(parts.flat(), {...point, rowIndex: -1});
+      let offset = local.y;
+      for (const [part, list] of parts.entries()) {
+        if (offset < list.length) return {x: local.x, y: rows.bit.prefixSum(indices[part]!) + offset};
+        offset -= list.length;
+      }
+    }
+    const block = indices[0]!;
+    const local = locate(rows.blockRows(block), {...point, rowIndex: -1});
+    return {x: local.x, y: local.y + rows.bit.prefixSum(block)};
   }
 
   // Empty / spacer line fast path: no cell will ever match :empty:
