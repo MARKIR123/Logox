@@ -3,7 +3,7 @@
 // Usage:
 //   npm run perf                           # run all suites
 //   npm run perf -- --quick                # fewer iterations for fast local iteration
-//   npm run perf -- --suite startup        # startup | render | interaction | restore | multi-session | long-session | all
+//   npm run perf -- --suite startup        # startup | render | interaction | restore | multi-session | long-session | scale-invariance | all
 //   npm run perf -- --json                 # emit JSON only
 //   npm run perf -- --check                # fail with exit code 1 if any threshold regresses
 import {existsSync} from 'node:fs';
@@ -14,6 +14,7 @@ import {runStartupBench} from './bench-startup.mjs';
 import {runRenderBench} from './bench-render.mjs';
 import {runInteractionBench} from './bench-interaction.mjs';
 import {runRestoreMemoryBench} from './bench-restore-memory.mjs';
+import {runScaleInvarianceBench, scaleInvarianceFailures} from './bench-scale-invariance.mjs';
 import {runLongSessionBench, longSessionFailures} from './bench-long-session.mjs';
 
 const args = process.argv.slice(2);
@@ -80,6 +81,9 @@ if (suite === 'all' || suite === 'restore') {
   await runSuite('restore', () => runRestoreMemoryBench({quick}));
 }
 
+if (suite === 'all' || suite === 'scale-invariance') {
+  await runSuite('scale-invariance', runScaleInvarianceBench);
+}
 if (suite === 'all' || suite === 'long-session') {
   await runSuite('long-session', runLongSessionBench);
 }
@@ -143,6 +147,7 @@ if (checkMode) {
     const {multiSessionFailures} = await import('./bench-multi-session.mjs');
     failures.push(...multiSessionFailures(report.metrics));
   }
+  if (report.suites['scale-invariance']) failures.push(...scaleInvarianceFailures(report.metrics));
   if (report.suites['long-session']) failures.push(...longSessionFailures(report.metrics));
   const audit = report.suites.startup?.importAudit;
   if (audit && audit.eagerDistSharePct > 5) {

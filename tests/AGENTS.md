@@ -90,6 +90,7 @@ For a complete task in the real TUI, run `npm run ui:cases:build` once after cha
 - **Used by**: `package.json` (`npm test` runs `check:docs`, `build`, then the full suite), developers and agents verifying a change; subsystem signposts link here for their group commands.
 
 ## 6. Verification & Gaps
+- After building, run `node scripts/perf/run.mjs --suite scale-invariance --check`. `scripts/perf/bench-scale-invariance.mjs` compares 500, 5,000 and 20,000 messages with 50 conversation pairs. It gates the 400-block cache, hot-operation p95 and the 20,000/500 ratio (4× with a 1 ms denominator floor). It reports cold indexing and retained heap separately.
 - After building, run `node scripts/perf/run.mjs --suite long-session --check`. `scripts/perf/bench-long-session.mjs` measures 4,000 messages including a 250-message active turn, 300 Scripts, 50 paired conversations and 20 Plan changes. A separate 4,000-record journal uses 1,000 real archive files and a saved overview. The gate checks p95 updates, retained heap after four Plan changes, the slowest of five warm preparations and peak RSS growth.
 - `tui-render-perf.test.ts` checks checkpoint reuse by spacer identity. `plan-tool-view.test.ts` checks live card changes against unrelated rows, and `team-events.test.ts` covers changes before the final post.
 - Exercise child preview bounds with `script-tool.test.ts`, input recovery with `terminal-transaction.test.tsx` and the shutdown interrupt with `app.test.tsx`.

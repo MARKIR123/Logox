@@ -20,6 +20,30 @@ import {composeCritter} from '../src/tui/theater/critter.js';
 import {critterShadows} from '../src/tui/theater/critter-ground.js';
 import type {ActorView, StageGeometry} from '../src/tui/theater/layout.js';
 
+test('scale gate rejects missing samples, excess cache size, slow p95 and growth below the latency ceiling', async () => {
+  const {scaleInvarianceFailures} = await import(new URL('../../scripts/perf/bench-scale-invariance.mjs', import.meta.url).href) as {
+    scaleInvarianceFailures(metrics: Record<string, Record<string, number>>): string[];
+  };
+  const limits = {stream: 5, tool: 15, hover: 5, wheel: 3, resize: 15, theme: 15};
+  const metrics: Record<string, Record<string, number>> = {};
+  for (const n of [500, 5000, 20000]) {
+    for (const name of ['cold', ...Object.keys(limits), 'blocks', 'heap']) {
+      metrics['scale:' + n + '-' + name] = {p95: 0.1, max: name === 'blocks' ? 400 : 1, count: 1};
+    }
+  }
+  assert.deepEqual(scaleInvarianceFailures(metrics), []);
+  assert.ok(scaleInvarianceFailures({}).length);
+  for (const [name, max] of Object.entries(limits)) {
+    const failures = scaleInvarianceFailures({...metrics, ['scale:20000-' + name]: {p95: max, max, count: 60}});
+    assert.ok(failures.some(error => error.includes(name + ' p95')));
+  }
+  for (const key of ['scale:500-blocks', 'scale:5000-blocks', 'scale:20000-blocks']) {
+    assert.equal(scaleInvarianceFailures({...metrics, [key]: {max: 401, p95: 100, count: 1}}).length, 1);
+  }
+  assert.equal(scaleInvarianceFailures({...metrics, 'scale:5000-hover': {max: 1, p95: NaN, count: 2}}).length, 1);
+  assert.match(scaleInvarianceFailures({...metrics, 'scale:20000-tool': {p95: 4.1, max: 6, count: 60}})[0]!, /ratio/);
+});
+
 test('long-session gate checks tail latency and rejects missing, non-finite or boundary values', async () => {
   const {longSessionFailures} = await import(new URL('../../scripts/perf/bench-long-session.mjs', import.meta.url).href) as {
     longSessionFailures(metrics: Record<string, Record<string, number>>): string[];
