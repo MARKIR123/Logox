@@ -47,6 +47,8 @@ async function measure(n) {
   const {buildStageDocument} = await import('../../dist/src/tui/timeline/stage.js');
   const {viewport} = await import('../../dist/src/tui/timeline/viewport.js');
   const {stickyIndex} = await import('../../dist/src/tui/timeline/timeline-overlay.js');
+  const {activeTheme, applyTheme, palette, setActiveTheme} = await import('../../dist/src/config/theme-palette.js');
+  const {applyThemePreset} = await import('../../dist/src/config/theme-presets.js');
   const sessionId = 'scale-' + n, owner = 'logox', height = 28;
   const store = new RuntimeStore();
   assert.equal(STREAM_COALESCE_MS, 50);
@@ -136,13 +138,23 @@ async function measure(n) {
   });
   bench('resize', i => {
     width = i % 2 ? 108 : 92;
-    doc.rescaleForWidth(width);
-    tail();
+    doc = draw();
+    const {start} = tail();
+    doc.sliceRows(start, height);
   });
-  bench('theme', () => {
-    doc.invalidateAppearance();
-    tail();
-  });
+  const previousPalette = {...palette};
+  const previousTheme = activeTheme();
+  try {
+    bench('theme', i => {
+      applyThemePreset(i % 2 ? 'logox-dark' : 'tokyo-night');
+      doc = draw();
+      const {start} = tail();
+      doc.sliceRows(start, height);
+    });
+  } finally {
+    applyTheme(previousPalette);
+    setActiveTheme(previousTheme);
+  }
   for (let i = 0; i < doc.blocks.length; i += 37) {
     doc.materializeWindow(doc.bit.prefixSum(i), height, 0);
     samples.push(doc.materializedCount);

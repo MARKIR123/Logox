@@ -8,6 +8,13 @@ import {currentRoundIndex, scrollerIndexFromRows} from '../src/tui/timeline/scro
 import {restingLayout} from '../src/tui/timeline/scroller-lens.js';
 import {contentPoint, selectionRange} from '../src/tui/timeline/selection.js';
 import {copySelectedRows} from '../src/tui/timeline/use-reading.js';
+import {buildStageDocument} from '../src/tui/timeline/stage.js';
+import {encodeRow} from '../src/tui/terminal/terminal-plane.js';
+import {ownerColor} from '../src/tui/appearance/actor-style.js';
+import {RuntimeStore} from '../src/runtime/store.js';
+import {messageFrame} from '../src/runtime/message-frame.js';
+import {activeTheme, applyTheme, palette, setActiveTheme} from '../src/config/theme-palette.js';
+import {applyThemePreset} from '../src/config/theme-presets.js';
 
 test('binary lifting inverts every prefix across zero heights, updates, truncate and growth', () => {
   let seed = 83417;
@@ -181,4 +188,105 @@ test('height corrections pin the first visible line, including a shrinking overs
   assert.equal(doc.roundStartBlocks.at(-1), 190);
   assert.equal(doc.lastBlockByMessageId.get('99'), 198);
   assert.equal(doc.blockByMessageId.has('100'), false);
+});
+
+test('FenwickTree.rescale keeps measured zero-row blocks at zero', () => {
+  const tree = new FenwickTree([0, 4, 0, 2, 0]);
+  tree.rescale(2);
+  assert.deepEqual([0, 1, 2, 3, 4].map(i => tree.heightAt(i)), [0, 8, 0, 4, 0]);
+  assert.equal(tree.totalHeight(), 12);
+  tree.rescale(0.25);
+  assert.deepEqual([0, 1, 2, 3, 4].map(i => tree.heightAt(i)), [0, 2, 0, 1, 0]);
+  assert.equal(tree.totalHeight(), 3);
+  assert.deepEqual(tree.blockAtRow(0), {blockIndex: 1, offsetInBlock: 0});
+  assert.deepEqual(tree.blockAtRow(2), {blockIndex: 3, offsetInBlock: 0});
+});
+
+test('reused companion-window RowDocument repaints tool group, header and footer ANSI on theme switch', () => {
+  const previousPalette = {...palette};
+  const previousTheme = activeTheme();
+  const store = new RuntimeStore();
+  const sessionId = 'theme-reuse';
+  const startedAt = 1800000000000;
+  store.activities.create({
+    sessionId, ownerId: 'techne', activityId: 'act-1', kind: 'actor', inputKind: 'human',
+    stage: 'Completed', detail: '', title: 'Inspect files', status: 'completed',
+    startedAt, finishedAt: startedAt + 1200,
+  });
+  store.message(sessionId, 'techne', 'user', 'Check the module', {time: startedAt, activityId: 'act-1', inputKind: 'human'});
+  store.message(sessionId, 'techne', 'notice', 'Read', {
+    time: startedAt + 100, activityId: 'act-1', kind: 'tool',
+    step: {title: 'Read', state: 'completed', elapsedMs: 12, call: {id: 'r1', name: 'Read', arguments: JSON.stringify({file_path: 'a.ts'})}},
+  });
+  store.message(sessionId, 'techne', 'notice', 'Read', {
+    time: startedAt + 200, activityId: 'act-1', kind: 'tool',
+    step: {title: 'Read', state: 'completed', elapsedMs: 15, call: {id: 'r2', name: 'Read', arguments: JSON.stringify({file_path: 'b.ts'})}},
+  });
+  store.message(sessionId, 'techne', 'assistant', 'Reviewed both files.', {time: startedAt + 900, activityId: 'act-1'});
+  const snapshot = store.getSnapshot();
+  try {
+    applyThemePreset('logox-dark');
+    const viewColorBefore = ownerColor('techne');
+    const doc1 = buildStageDocument(snapshot, sessionId, 'techne', 100, {}, null, {});
+    doc1.materializeWindow(0, doc1.length + 20, 0);
+    const rowsBefore = doc1.sliceRows(0, doc1.length);
+    const ansiBefore = rowsBefore.map((row, i) => encodeRow(row, i, null, 100));
+    const toolIdx = rowsBefore.findIndex(row => row.hover?.foldId?.endsWith('-run') || row.hover?.foldId?.endsWith('-group'));
+    const userHeaderIdx = rowsBefore.findIndex(row => row.turnStart);
+    const headerIdx = rowsBefore.findIndex(row => row.text.includes('Techne'));
+    const footerIdx = rowsBefore.findIndex(row => row.messageId.endsWith('-footer'));
+    const proseIdx = rowsBefore.findIndex(row => row.text.includes('Reviewed both files.'));
+    assert.ok(toolIdx >= 0, 'expected collapsed tool group row');
+    assert.ok(userHeaderIdx >= 0, 'expected user turn header row');
+    assert.ok(headerIdx >= 0, 'expected Techne speaker header row');
+    assert.ok(footerIdx >= 0, 'expected round footer row');
+    assert.ok(proseIdx >= 0, 'expected assistant prose row');
+
+    applyThemePreset('tokyo-night');
+    assert.equal(ownerColor('techne'), viewColorBefore, 'companion viewColor stays constant across dark themes');
+    const doc2 = buildStageDocument(snapshot, sessionId, 'techne', 100, {}, null, {}, undefined, {}, doc1);
+    assert.equal(doc2, doc1, 'theme switch should reuse the mounted RowDocument');
+    doc2.materializeWindow(0, doc2.length + 20, 0);
+    const rowsAfter = doc2.sliceRows(0, doc2.length);
+    const ansiAfter = rowsAfter.map((row, i) => encodeRow(row, i, null, 100));
+
+    assert.match(ansiAfter[toolIdx]!, /\x1b\[38;2;/, 'encoded tool group row contains RGB ANSI SGR');
+    assert.notEqual(ansiAfter[toolIdx], ansiBefore[toolIdx], 'tool group ANSI should update for the new theme');
+    assert.notEqual(ansiAfter[userHeaderIdx], ansiBefore[userHeaderIdx], 'turn header ANSI should update for the new theme');
+    assert.notEqual(ansiAfter[footerIdx], ansiBefore[footerIdx], 'round footer ANSI should update for the new theme');
+    assert.notEqual(ansiAfter[proseIdx], ansiBefore[proseIdx], 'assistant prose ANSI should update for the new theme');
+    assert.equal(rowsAfter[footerIdx]?.color, palette.muted, 'round footer should use the new muted token');
+  } finally {
+    applyTheme(previousPalette);
+    setActiveTheme(previousTheme);
+  }
+});
+
+test('delivery reportReceipt in buildStageDocument reads MessageFrame without flattening snapshot.messages', () => {
+  const store = new RuntimeStore();
+  const sessionId = 'receipt-no-flatten';
+  const startedAt = 1800000000000;
+  store.activities.create({
+    sessionId, ownerId: 'techne', activityId: 'child-1', kind: 'actor', inputKind: 'director',
+    stage: 'Done', detail: '', title: 'Edit helper', status: 'completed',
+    startedAt, finishedAt: startedAt + 500,
+  });
+  store.message(sessionId, 'techne', 'notice', 'Edit', {
+    time: startedAt + 100, activityId: 'child-1', kind: 'tool',
+    step: {
+      title: 'Edit', state: 'completed', elapsedMs: 20,
+      call: {id: 'e1', name: 'Edit', arguments: JSON.stringify({file_path: 'src/helper.ts'})},
+      facts: {file: {path: 'src/helper.ts', kind: 'edit', stats: {added: 5, removed: 2}}},
+    },
+  });
+  store.message(sessionId, 'logox', 'user', '[Report from techne · Edit helper]\nUpdated helper cleanly.', {
+    time: startedAt + 600, inputKind: 'collaboration', source: 'techne', reportOf: 'child-1',
+  });
+  const snapshot = store.getSnapshot();
+  const doc = buildStageDocument(snapshot, sessionId, 'logox', 100, {}, null, {});
+  doc.materializeWindow(0, doc.length + 20, 0);
+  const rows = doc.sliceRows(0, doc.length);
+  assert.ok(rows.some(row => row.text.includes('Updated helper cleanly.')), 'receipt conclusion rendered');
+  assert.ok(rows.some(row => row.text.includes('helper.ts +5 −2')), 'receipt file facts rendered from MessageFrame');
+  assert.equal(messageFrame(snapshot).materialized, false, 'receipt rendering must not flatten snapshot.messages');
 });

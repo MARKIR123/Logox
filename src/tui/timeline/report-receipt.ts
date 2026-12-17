@@ -1,6 +1,7 @@
 // What a released report's receipt shows (`peer-message.ts:ReportReceipt`), read from the snapshot: the reported activity's end state, the report's first
 // sentence, and what the runtime recorded while the activity ran (its tool messages), never what the report claims.
 import type {Activity, Message} from '../../runtime/contracts.js';
+import {MessageFrame} from '../../runtime/message-frame.js';
 import {palette} from '../appearance/theme.js';
 import type {ReportReceipt} from './peer-message.js';
 import {leaf, summarizeRun} from './tool-groups.js';
@@ -33,10 +34,15 @@ export function recordedFacts(messages: readonly Message[]): string {
 }
 
 /** The receipt of a report on `activity` (undefined when the activity is not in this session: the block then reads as a plain report). */
-export function reportReceipt(activity: Activity | undefined, messages: readonly Message[], body: string, attempts?: readonly Activity[]): ReportReceipt | undefined {
+export function reportReceipt(activity: Activity | undefined, messages: readonly Message[] | MessageFrame, body: string, attempts?: readonly Activity[]): ReportReceipt | undefined {
   if (!activity) return undefined;
-  const ids = new Set((attempts ?? [activity]).map(item => item.activityId));
-  const own = messages.filter(message => message.activityId && ids.has(message.activityId) && message.ownerId === activity.ownerId);
+  const ids = [...new Set((attempts ?? [activity]).map(item => item.activityId))];
+  const own = messages instanceof MessageFrame
+    ? ids.flatMap(id => messages.forActivity(id)).filter(message => message.ownerId === activity.ownerId)
+    : (() => {
+        const set = new Set(ids);
+        return messages.filter(message => message.activityId && set.has(message.activityId) && message.ownerId === activity.ownerId);
+      })();
   const status = STATUS[activity.status];
   return {status: status ? {text: status.text, color: status.tone === 'error' ? palette.error : palette.muted} : {text: '', color: palette.muted},
     conclusion: firstSentence(body), facts: recordedFacts(own), card: attempts?.[0]?.activityId ?? activity.activityId};

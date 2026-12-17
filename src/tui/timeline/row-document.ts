@@ -43,7 +43,7 @@ export class FenwickTree {
   rescale(ratio: number) {
     for (let i = 0; i < this.size; i++) {
       const h = this.heights[i]!;
-      this.heights[i] = Math.max(1, Math.round(h * ratio));
+      this.heights[i] = h === 0 ? 0 : Math.max(1, Math.round(h * ratio));
     }
     this.rebuild();
   }

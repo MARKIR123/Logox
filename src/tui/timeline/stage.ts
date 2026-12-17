@@ -1157,8 +1157,9 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
   const {messages, activities, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
   // A decode invalidates the stage and its prefix, not every settled text, heading and collapsed group.
-  const layoutRev = (projectRoot ?? '') + ':' + themeRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput);
-  const rev = layoutRev + ':' + imageRevision();
+  const computeLayoutRev = () => (projectRoot ?? '') + ':' + themeRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput);
+  let layoutRev = computeLayoutRev();
+  let rev = layoutRev + ':' + imageRevision();
   const liveKeys = liveCardState(projection);
   const thinkingDisplay = ui.thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
@@ -1603,6 +1604,8 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
   if (plan) plan.refresh = nextHover => {
     hovered = nextHover;
     viewColor = windowAccent(view, ownerColor(view, roles));
+    layoutRev = computeLayoutRev();
+    rev = layoutRev + ':' + imageRevision();
   };
   const stage = speakerBlocks(builder, {roles, ...(plan && {defer, cardGap(previous: number) {
     const block = (builder.rows[previous] as PlannedRow).block;
@@ -2183,7 +2186,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
       if (delivery) {
         const reportOf = message.reportOf;
         stage.deliver(message, {rail: resolveRailColor(viewColor, 'surface', false), open,
-          receipt: body => reportOf ? reportReceipt(activities.get(reportOf), snapshot.messages, body, attempts.get(reportOf)) : undefined});
+          receipt: body => reportOf ? reportReceipt(activities.get(reportOf), messageFrame(snapshot), body, attempts.get(reportOf)) : undefined});
         continue;
       }
       // A steered message arrived inside a running round: it stays a row of that round instead of closing it.
