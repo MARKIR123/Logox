@@ -1,0 +1,394 @@
+import {createSessionApplication, type ApplicationOptions} from '../application.js';
+import {canonicalPath, samePath, workspaceDataDir} from '../config/project-data.js';
+import {ProjectHost, type SessionApplication} from '../project-host.js';
+import {isOpen} from '../runtime/activity-status.js';
+import {createSessionHubForHost, SessionHubError, type SessionHandle, type SessionHub} from '../session-hub.js';
+import {SessionPins} from '../store/session-pins.js';
+import {onAnyBackgroundJobsChanged} from '../tools/process.js';
+import {WorkspaceHubError, type WorkspaceHubSnapshot, type WorkspaceSessionSummary,
+  type WorkspaceSummary, type NeedsYouItem} from './contracts.js';
+import {createSharedServices, type SharedServices} from './shared-services.js';
+import {WorkspaceCatalog} from './workspace-catalog.js';
+import {WorkspaceRegistry} from './workspace-registry.js';
+
+type DraftCheck = (key: string, id: string) => boolean;
+export interface WorkspaceHubOptions extends Omit<ApplicationOptions, 'cwd' | 'dataDir' | 'sessionId' | 'resume' | 'extensions'> {
+  home?: string;
+  foregroundKey?: () => string | undefined;
+  hasDraft?: DraftCheck;
+}
+export interface WorkspaceSessionHandle extends SessionHandle {
+  readonly workspaceKey: string;
+  readonly projectRoot: string;
+}
+
+interface ActiveHost {
+  entry: WorkspaceSummary;
+  host: ProjectHost;
+  hub: SessionHub;
+  unsubscribe: () => void;
+  idleSince: number;
+  timer: NodeJS.Timeout;
+  closing?: Promise<void>;
+}
+
+function message(error: unknown) {return error instanceof Error ? error.message : String(error);}
+function failure(error: unknown): WorkspaceHubError {
+  if (error instanceof WorkspaceHubError) return error;
+  return new WorkspaceHubError(error instanceof SessionHubError ? error.code : 'SESSION_FAILED', message(error), {cause: error});
+}
+
+function compare(a: WorkspaceSummary, b: WorkspaceSummary) {
+  const live = (w: WorkspaceSummary) => Number(w.host === 'active' || w.host === 'opening');
+  return Number(b.state === 'registered') - Number(a.state === 'registered')
+    || Number(b.pinned) - Number(a.pinned) || live(b) - live(a)
+    || (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0) || a.name.localeCompare(b.name);
+}
+
+export class WorkspaceHub {
+  readonly registry: WorkspaceRegistry;
+  readonly catalog: WorkspaceCatalog;
+  private entries: readonly WorkspaceSummary[] = [];
+  private readonly active = new Map<string, ActiveHost>();
+  private readonly opening = new Map<string, Promise<ActiveHost>>();
+  private readonly failures = new Map<string, string>();
+  private readonly operations = new Map<string, Set<Promise<unknown>>>();
+  private readonly handles = new WeakMap<SessionHandle, WorkspaceSessionHandle>();
+  private readonly listeners = new Set<() => void>();
+  private readonly unsubscribeJobs: () => void;
+  private readonly unsubscribeMode: () => void;
+  private snapshot: WorkspaceHubSnapshot = Object.freeze({revision: 0, workspaces: Object.freeze([]),
+    needsYou: Object.freeze([]), issues: Object.freeze([])});
+  private reading: Promise<void> = Promise.resolve();
+  private closing?: Promise<void>;
+  private notification: NodeJS.Timeout | undefined;
+
+  private constructor(private readonly options: WorkspaceHubOptions, readonly shared: SharedServices) {
+    this.registry = new WorkspaceRegistry(shared.home);
+    this.catalog = new WorkspaceCatalog(this.registry);
+    this.unsubscribeJobs = onAnyBackgroundJobsChanged(() => this.publish());
+    this.unsubscribeMode = shared.permissionMode.subscribe(() => {}, () => {
+      for (const [key, {hub}] of this.active) {
+        const reason = hub.busyReason(true);
+        if (reason) throw this.busy(key, reason);
+      }
+    });
+  }
+  static async open(options: WorkspaceHubOptions = {}): Promise<WorkspaceHub> {
+    const home = options.home ?? options.resourceOptions?.home;
+    const shared = options.shared ?? await createSharedServices({...options, ...(home ? {home} : {})});
+    const hub = new WorkspaceHub(options, shared);
+    try {await hub.refresh(); return hub;}
+    catch (error) {await hub.shutdown(); throw error;}
+  }
+
+  getSnapshot(): WorkspaceHubSnapshot {return this.snapshot;}
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {this.listeners.delete(listener);};
+  }
+  private notify = () => {
+    clearTimeout(this.notification);
+    this.notification = undefined;
+    for (const listener of this.listeners) listener();
+  };
+
+  private publish() {
+    const needsYou: NeedsYouItem[] = [], issues: string[] = [];
+    // Hiding a workspace only removes its row. A live session still owns its lease and attention.
+    const live = new Map<string, WorkspaceSummary>();
+    for (const [key, active] of this.active) {
+      const entry = active.entry;
+      let open = 0, running = 0, waiting = 0, backgroundJobs = 0;
+      for (const app of active.hub.applications()) {
+        const id = app.sessionId;
+        if (!active.hub.getSession(id)) continue;
+        open++;
+        backgroundJobs += app.shellJobs.running();
+        const state = app.store.getSnapshot();
+        const pending = state.interactions.filter(item => item.status === 'pending');
+        if (app.isBusy() || state.pending.length || pending.length || state.activities.some(item => isOpen(item.status))) running++;
+        if (pending.length) waiting++;
+        for (const item of pending) needsYou.push(Object.freeze({workspaceKey: key, sessionId: id,
+          interactionId: item.requestId, kind: item.kind, summary: item.title.replace(/\s+/g, ' ').trim()}));
+      }
+      issues.push(...active.hub.getSnapshot().issues.map(issue => entry.name + ': ' + issue));
+      live.set(key, Object.freeze({...entry, host: active.closing ? 'closing' : 'active', open, running, waiting, backgroundJobs}));
+    }
+    const workspaces = this.entries.map((entry): WorkspaceSummary => {
+      const {key} = entry, error = this.failures.get(key);
+      if (error) return Object.freeze({...entry, host: 'failed', error});
+      return live.get(key) ?? (this.opening.has(key) ? Object.freeze({...entry, host: 'opening'}) : entry);
+    }).sort(compare);
+    const limit = this.options.config?.workspace.maxActiveHosts ?? this.active.values().next().value?.host.config.workspace.maxActiveHosts ?? 4;
+    if (this.active.size + this.opening.size > limit) issues.push('Active workspaces exceed the configured limit of ' + limit + '.');
+    const attention = JSON.stringify(needsYou) !== JSON.stringify(this.snapshot.needsYou);
+    if (!attention && JSON.stringify(workspaces) === JSON.stringify(this.snapshot.workspaces)
+      && JSON.stringify(issues) === JSON.stringify(this.snapshot.issues)) return;
+    this.snapshot = Object.freeze({revision: this.snapshot.revision + 1, workspaces: Object.freeze(workspaces),
+      needsYou: Object.freeze(needsYou), issues: Object.freeze(issues)});
+    if (!this.listeners.size) return;
+    if (attention) this.notify();
+    else this.notification ??= setTimeout(this.notify, 200).unref();
+  }
+
+  private checkOpen() {
+    if (this.closing) throw new WorkspaceHubError('HUB_CLOSED', 'The workspace hub is closed');
+  }
+  private entry(key: string) {
+    this.checkOpen();
+    const entry = this.entries.find(w => w.key === key) ?? this.active.get(key)?.entry;
+    if (!entry) throw new WorkspaceHubError('WORKSPACE_NOT_FOUND', 'Unknown workspace: ' + key);
+    return entry;
+  }
+  private busy(key: string, reason: string) {
+    const name = this.entries.find(w => w.key === key)?.name ?? key;
+    return new WorkspaceHubError('WORKSPACE_BUSY', 'Workspace ' + name + ' is busy: ' + reason);
+  }
+  async refresh(): Promise<WorkspaceHubSnapshot> {
+    this.checkOpen();
+    // A slower read must never overwrite a newer registration.
+    const read = this.reading.then(async () => {
+      this.entries = await this.catalog.list();
+      for (const entry of this.entries) {
+        const active = this.active.get(entry.key);
+        if (active) active.entry = entry;
+      }
+      this.publish();
+    });
+    this.reading = read.catch(() => {});
+    await read;
+    return this.snapshot;
+  }
+  async addWorkspace(path: string): Promise<WorkspaceSummary> {
+    this.checkOpen();
+    try {
+      const {key} = await this.registry.register(path, {touch: false});
+      return (await this.refresh()).workspaces.find(w => w.key === key)!;
+    } catch (error) {throw this.hostError(error);}
+  }
+  async renameWorkspace(key: string, name: string): Promise<void> {
+    this.entry(key);
+    await this.registry.rename(key, name);
+    await this.refresh();
+  }
+  async pinWorkspace(key: string, pinned: boolean): Promise<void> {
+    this.entry(key);
+    await this.registry.pin(key, pinned);
+    await this.refresh();
+  }
+  async hideWorkspace(key: string): Promise<void> {
+    this.entry(key);
+    await this.registry.hide(key);
+    await this.refresh();
+  }
+
+  private hostError(error: unknown) {
+    if (error instanceof WorkspaceHubError) return error;
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return new WorkspaceHubError(code === 'ENOENT' || code === 'ENOTDIR' ? 'WORKSPACE_MISSING' : 'HOST_FAILED', message(error), {cause: error});
+  }
+  private activate(entry: WorkspaceSummary): Promise<ActiveHost> {
+    const {key, path} = entry;
+    if (!path) throw new WorkspaceHubError('WORKSPACE_HISTORY_ONLY', 'Unknown project path: ' + key);
+    const opening = this.opening.get(key);
+    if (opening) return opening;
+    if (this.active.size + this.opening.size >= 8) throw new WorkspaceHubError('HOST_LIMIT', 'Eight workspace hosts are already open');
+    this.failures.delete(key);
+    const pending = this.startHost(entry, path).then(active => {
+      this.active.set(key, active);
+      return active;
+    }).catch(error => {
+      const failure = this.hostError(error);
+      this.failures.set(key, failure.message);
+      throw failure;
+    }).finally(() => {this.opening.delete(key); this.publish();});
+    this.opening.set(key, pending);
+    this.publish();
+    return pending;
+  }
+  private async startHost(entry: WorkspaceSummary, path: string): Promise<ActiveHost> {
+    const {key} = entry;
+    const cwd = await canonicalPath(path);
+    if (!samePath(cwd, path)) throw new WorkspaceHubError('WORKSPACE_MISSING', 'Project path changed: ' + path);
+    const dataDir = workspaceDataDir(key, this.shared.home);
+    const host = await ProjectHost.open({...this.options, cwd, dataDir, shared: this.shared}, createSessionApplication);
+    const hub = await createSessionHubForHost(host);
+    const idle = host.config.workspace.idleEvictMs;
+    const timer = setInterval(() => this.evictIdle(key, idle), Math.max(1, Math.min(15_000, idle / 4))).unref();
+    const active: ActiveHost = {entry, host, hub, timer, idleSince: Date.now(), unsubscribe: hub.subscribe(() => {
+      active.idleSince = Date.now();
+      this.publish();
+    })};
+    return active;
+  }
+
+  private reason(key: string, active: ActiveHost, hasDraft = this.options.hasDraft) {
+    if (active.closing) return 'closing';
+    if (this.operations.has(key)) return 'session operation in progress';
+    for (const app of active.hub.applications()) if (hasDraft?.(key, app.sessionId)) return 'unsent draft';
+    return active.hub.busyReason();
+  }
+  private evictionBlock(key: string, active: ActiveHost) {
+    return this.options.foregroundKey?.() === key ? 'foreground workspace' : this.reason(key, active);
+  }
+  private evictIdle(key: string, idle: number) {
+    const active = this.active.get(key);
+    if (!active || this.closing || active.closing) return;
+    if (this.evictionBlock(key, active)) active.idleSince = Date.now();
+    else if (Date.now() - active.idleSince >= idle) void this.closeHost(key, active).catch(() => {});
+  }
+  canRestart(hasDraft = this.options.hasDraft): boolean {
+    if (this.closing || this.operations.size || this.opening.size) return false;
+    for (const [key, active] of this.active) if (this.reason(key, active, hasDraft)) return false;
+    return true;
+  }
+  async closeWorkspace(key: string, _opts?: {force?: false}): Promise<void> {
+    this.entry(key);
+    if (this.opening.has(key)) throw this.busy(key, 'opening');
+    const active = this.active.get(key);
+    if (!active) return;
+    const reason = this.evictionBlock(key, active);
+    if (reason) throw this.busy(key, reason);
+    return this.closeHost(key, active);
+  }
+  private closeHost(key: string, active: ActiveHost): Promise<void> {
+    if (active.closing) return active.closing;
+    clearInterval(active.timer);
+    active.unsubscribe();
+    active.closing = Promise.resolve().then(() => active.hub.shutdown()).catch(error => {
+      this.failures.set(key, message(error));
+      throw this.hostError(error);
+    }).finally(() => {this.active.delete(key); this.publish();});
+    this.publish();
+    return active.closing;
+  }
+
+  private track<T>(key: string, action: () => Promise<T>): Promise<T> {
+    const operations = this.operations.get(key) ?? new Set();
+    this.operations.set(key, operations);
+    const task = Promise.resolve().then(action).catch(error => {throw failure(error);}).finally(() => {
+      operations.delete(task);
+      if (!operations.size) this.operations.delete(key);
+      const active = this.active.get(key);
+      if (active) active.idleSince = Date.now();
+    });
+    operations.add(task);
+    return task;
+  }
+  private wrap(key: string, active: ActiveHost, handle: SessionHandle): WorkspaceSessionHandle {
+    let result = this.handles.get(handle);
+    if (!result) {
+      result = Object.freeze({...handle, workspaceKey: key, projectRoot: active.host.cwd});
+      this.handles.set(handle, result);
+    }
+    return result;
+  }
+  private async startSession(key: string, id?: string): Promise<WorkspaceSessionHandle> {
+    const entry = this.entry(key);
+    if (entry.state === 'missing') throw new WorkspaceHubError('WORKSPACE_MISSING', 'Missing project directory: ' + entry.path);
+    const active = this.active.get(key) ?? await this.activate(entry);
+    this.checkOpen();
+    if (active.closing) throw this.busy(key, 'closing');
+    return this.track(key, async () => {
+      const handle = await (id === undefined ? active.hub.create() : active.hub.open(id));
+      try {
+        if (entry.state === 'history-only') await this.registry.register(active.host.cwd, {historyKey: key});
+        else await this.registry.touch(key);
+        await this.refresh();
+      } catch (error) {
+        // An unsaved creation has no other id through which the caller can recover its writer.
+        if (id === undefined) await active.hub.close(handle.id);
+        throw this.hostError(error);
+      }
+      return this.wrap(key, active, handle);
+    });
+  }
+  createSession(key: string) {return this.startSession(key);}
+  openSession(key: string, id: string) {return this.startSession(key, id);}
+  session(key: string, id: string): WorkspaceSessionHandle | undefined {
+    const active = this.active.get(key);
+    const handle = active?.hub.getSession(id);
+    return active && !active.closing && handle ? this.wrap(key, active, handle) : undefined;
+  }
+  /** Local adapter access, never serialized. */
+  application(key: string, id: string): SessionApplication | undefined {
+    return this.session(key, id) ? this.active.get(key)?.hub.application(id) : undefined;
+  }
+  project(key: string): ProjectHost | undefined {return this.active.get(key)?.host;}
+
+  async sessions(key: string, {signal}: {signal?: AbortSignal} = {}): Promise<readonly WorkspaceSessionSummary[]> {
+    const entry = this.entry(key);
+    signal?.throwIfAborted();
+    const active = this.active.get(key);
+    if (!active || active.closing) return this.catalog.sessions(entry, signal ? {signal} : {});
+    const [pins, snapshot] = await Promise.all([new SessionPins(active.host.dataDir).read(), active.hub.refresh(signal)]);
+    signal?.throwIfAborted();
+    return Object.freeze(snapshot.sessions.map(session =>
+      Object.freeze({...session, workspaceKey: key, pinned: pins.has(session.id)})));
+  }
+  async renameSession(key: string, id: string, title: string): Promise<void> {
+    const entry = this.entry(key);
+    if (this.session(key, id)) return this.perform(key, hub => hub.rename(id, title));
+    await this.catalog.renameSession(entry, id, title);
+    await this.active.get(key)?.hub.refresh();
+  }
+  async pinSession(key: string, id: string, pinned: boolean): Promise<void> {
+    const entry = this.entry(key);
+    if (!this.session(key, id)) return this.catalog.pinSession(entry, id, pinned);
+    await new SessionPins(workspaceDataDir(key, this.shared.home)).set(id, pinned);
+  }
+  async deleteSession(key: string, id: string): Promise<void> {
+    await this.catalog.deleteSession(this.entry(key), id);
+    await this.active.get(key)?.hub.refresh();
+  }
+
+  private target(key: string): SessionHub {
+    this.entry(key);
+    const active = this.active.get(key);
+    if (!active) throw new WorkspaceHubError('SESSION_NOT_FOUND', 'No open sessions in workspace: ' + key);
+    if (active.closing) throw this.busy(key, 'closing');
+    return active.hub;
+  }
+  private sync<T>(key: string, action: (hub: SessionHub) => T): T {
+    try {return action(this.target(key));} catch (error) {throw failure(error);}
+  }
+  private async perform<T>(key: string, action: (hub: SessionHub) => Promise<T>): Promise<T> {
+    const hub = this.target(key);
+    return this.track(key, () => action(hub));
+  }
+  closeSession(key: string, id: string) {return this.perform(key, hub => hub.close(id));}
+  stopSession(key: string, id: string) {return this.perform(key, hub => hub.stopSession(id));}
+  submit(key: string, ...args: Parameters<SessionHub['submit']>) {return this.perform(key, hub => hub.submit(...args));}
+  respond(key: string, ...args: Parameters<SessionHub['respond']>) {return this.sync(key, hub => hub.respond(...args));}
+  cancel(key: string, ...args: Parameters<SessionHub['cancel']>) {return this.sync(key, hub => hub.cancel(...args));}
+  cancelTool(key: string, ...args: Parameters<SessionHub['cancelTool']>) {return this.sync(key, hub => hub.cancelTool(...args));}
+  sendPendingNow(key: string, ...args: Parameters<SessionHub['sendPendingNow']>) {return this.perform(key, hub => hub.sendPendingNow(...args));}
+  discardPending(key: string, ...args: Parameters<SessionHub['discardPending']>) {return this.sync(key, hub => hub.discardPending(...args));}
+  query(key: string, ...args: Parameters<SessionHub['query']>) {return this.perform(key, hub => hub.query(...args));}
+  jobs(key: string, id: string) {return this.perform(key, hub => hub.jobs(id));}
+  jobLog(key: string, id: string, jobId: string) {return this.perform(key, hub => hub.jobLog(id, jobId));}
+  stopJob(key: string, id: string, jobId: string) {return this.perform(key, hub => hub.stopJob(id, jobId));}
+  plans(key: string, id: string) {return this.sync(key, hub => hub.plans(id));}
+  planOp(key: string, ...args: Parameters<SessionHub['planOp']>) {return this.perform(key, hub => hub.planOp(...args));}
+  teamEvents(key: string, id: string) {return this.sync(key, hub => hub.teamEvents(id));}
+  noteDraft(key: string, id: string) {return this.sync(key, hub => hub.noteDraft(id));}
+
+  shutdown(): Promise<void> {
+    return this.closing ??= (async () => {
+      this.unsubscribeJobs();
+      this.listeners.clear();
+      clearTimeout(this.notification);
+      await Promise.allSettled([...this.opening.values(), ...[...this.operations.values()].flatMap(set => [...set])]);
+      const results = await Promise.allSettled([...this.active].map(([key, active]) => this.closeHost(key, active)));
+      this.unsubscribeMode();
+      if (!this.options.shared) await this.shared.close();
+      const errors = results.flatMap(r => r.status === 'rejected' ? [r.reason] : []);
+      if (errors.length) throw new AggregateError(errors, 'Some workspaces did not close');
+    })();
+  }
+}
+
+export function createWorkspaceHub(options?: WorkspaceHubOptions): Promise<WorkspaceHub> {
+  return WorkspaceHub.open(options);
+}

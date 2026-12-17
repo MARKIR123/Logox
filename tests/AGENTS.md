@@ -38,6 +38,7 @@ Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files 
 ## 3. Common Changes
 
 - Workspace discovery and cold edits use isolated data directories in `workspace-registry-catalog.test.ts`. Keep browsing free of host startup and writes.
+- Exercise concurrent projects, cross-project attention, stop, capacity and idle eviction in `workspace-hub.test.ts`. Use mock clocks for the eviction deadline.
 
 - For leading actor mentions, exercise Enter with the completion menu open in `tests/mention-window.test.tsx` and the prefilled demo draft in `tests/app.test.tsx`. For session cards, check both hit rows and the bottom edge in `tests/session-terminal.test.tsx`.
 

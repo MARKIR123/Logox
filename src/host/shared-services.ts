@@ -1,5 +1,6 @@
 import {homedir} from 'node:os';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
+import {assertActorProfiles, seedActorProfiles} from '../actors/profiles.js';
 import {loadUiPreferences} from '../commands/pages.js';
 import {WorkbenchEvals, type EvalRunnerFactory} from '../commands/workbench-evals.js';
 import type {Config} from '../config/config.js';
@@ -26,6 +27,7 @@ export interface SharedServices {
   readonly userRules: UserRuleStore;
   readonly uiPreferences: UiPreferences;
   readonly evals: WorkbenchEvals;
+  ensureProfiles(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -38,8 +40,14 @@ export async function createSharedServices(options: SharedServicesOptions = {}):
   const uiPreferences = await loadUiPreferences(home, options.config, options.interactive);
   const evals = new WorkbenchEvals(options.evalRunner ?? (changed => createEvalRunnerControl(evalRoot(home), changed)));
   let closing: Promise<void> | undefined;
+  let profiles: Promise<void> | undefined;
   return {
     home, permissionMode, userRules, uiPreferences, evals,
+    // Hosts starting together must not load a partially copied set of user profiles.
+    ensureProfiles() {
+      return profiles ??= (resolve(home) === resolve(homedir()) ? assertActorProfiles(home)
+        : seedActorProfiles(home).then(() => {})).catch(error => {profiles = undefined; throw error;});
+    },
     authStorage: new AuthStorage(options.authPath ?? join(root, 'auth.json')),
     customProviders: new CustomProviderStorage(join(root, 'custom-providers.json')),
     close: () => closing ??= evals.close(),

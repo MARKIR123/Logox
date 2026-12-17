@@ -8,10 +8,9 @@
  */
 import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
+import {dirname, join} from 'node:path';
 import {z} from 'zod';
 import {ActorCatalog} from './actors/catalog.js';
-import {assertActorProfiles, seedActorProfiles} from './actors/profiles.js';
 import {createSharedServices, type SharedServices} from './host/shared-services.js';
 import {samePath} from './config/project-data.js';
 import {loadConfig} from './config/config.js';
@@ -117,9 +116,7 @@ export class ProjectHost {
       let statusbarIssue: string | undefined;
       await Promise.all([
         providers.syncCustom(),
-        // Both are project files; load them even when the first session starts before a profile exists.
-        (options.resourceOptions?.home && resolve(home) !== resolve(homedir()) ? seedActorProfiles(home) : assertActorProfiles(home))
-          .then(() => actors.load()),
+        shared.ensureProfiles().then(() => actors.load()),
         permissions.load(),
         statusbar.load().catch(error => {statusbarIssue = error instanceof Error ? error.message : 'Could not read statusbar preferences; using default layout.';}),
         options.extensions ? Promise.resolve() : projectExtensions.initialize(),

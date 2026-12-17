@@ -7,14 +7,19 @@ User services shared by multiple project hosts. The ownership model is described
 | If you need to... | Start at | Then check |
 |---|---|---|
 | Share services between projects | `shared-services.ts:createSharedServices()` | `src/project-host.ts:ProjectHost.open()` |
+| Initialize user profiles on the first host activation | `shared-services.ts:SharedServices.ensureProfiles()` | Concurrent projects await the same copy before loading their own actor catalogs. |
 | Register, rename or hide a workspace | `workspace-registry.ts:WorkspaceRegistry` | `contracts.ts:workspaceEntrySchema`, `src/config/project-data.ts:workspaceKeyFor()` |
 | Browse projects and manage cold history | `workspace-catalog.ts:WorkspaceCatalog` | `src/store/sessions.ts:SessionManager.forData()`, `src/store/session-pins.ts:SessionPins` |
+| Open or evict one project, aggregate attention, or guard restart | `workspace-hub.ts:createWorkspaceHub()` | `contracts.ts:WorkspaceHubSnapshot`, `src/session-hub.ts:createSessionHubForHost()` |
 | Change user permission propagation | `src/permissions/user-stores.ts` | `src/permissions/engine.ts:PermissionEngine` |
 
 ## 3. Common Changes
 Create one service set per user home. Pass it to every host as `shared`. Close hosts before closing the set. A standalone host owns its local set.
 
+Pass the foreground key and draft checks from the adapter. Address every session action by workspace key and session id. Subscribe to the hub for counts and pending interactions, and to the selected session handle for streaming data.
+
 ## 4. Hard Boundaries
+- Only creating or opening a session activates a host. Concurrent opens share one activation. Idle eviction and explicit close protect work, drafts and foreground sessions. The configured host count only warns. Eight hosts is a hard limit. See `tests/workspace-hub.test.ts`.
 - Browsing never opens a host or registers discovered history. Hidden keys stay reserved. Only explicit cold edits request a writable manager. See `tests/workspace-registry-catalog.test.ts`.
 - Hosts share credentials, custom providers, user rules, permission mode, UI preferences and the evaluation runner. Provider registries, project and session grants, extensions and journals belong to their project. Closing a host removes its subscriptions. See `tests/shared-services.test.ts`.
 - A session never initializes the palette or user label. See `tests/workspace-isolation.test.ts`.

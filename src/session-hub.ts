@@ -75,12 +75,17 @@ export interface SessionHandle {
 }
 
 export interface SessionHub {
+  /** In-process adapters only. No host or application goes into a snapshot. */
+  applications(): Iterable<SessionApplication>;
+  application(id: string): SessionApplication | undefined;
+  busyReason(forModeChange?: boolean): string | undefined;
+  stopSession(id: string): Promise<void>;
   create(): Promise<SessionHandle>;
   open(id: string): Promise<SessionHandle>;
   getSession(id: string): SessionHandle | undefined;
   getSnapshot(): SessionHubSnapshot;
   /** Catalog changes (new history entries, disk edits) are picked up here; live counts need no refresh. */
-  refresh(): Promise<SessionHubSnapshot>;
+  refresh(signal?: AbortSignal): Promise<SessionHubSnapshot>;
   subscribe(listener: () => void): () => void;
   rename(id: string, title: string): Promise<void>;
   submit(id: string, text: string, source?: string, delivery?: SubmitDelivery): Promise<void>;
@@ -117,8 +122,11 @@ function inUse(error: unknown): boolean {
 }
 
 export async function createSessionHub(options: ApplicationOptions): Promise<SessionHub> {
-  // The hub serves real concurrent sessions: rule buckets are strict, so no session ever reads another's grants.
-  const host = await ProjectHost.open(options, createSessionApplication);
+  return createSessionHubForHost(await ProjectHost.open(options, createSessionApplication));
+}
+
+/** Transfers ownership of the open host, including teardown on initialization failure. */
+export async function createSessionHubForHost(host: ProjectHost): Promise<SessionHub> {
   const {manager, journal, tools, permissions, extensions} = host;
   const handles = new Map<string, SessionHandle>();
   const catalog = new Map<string, CatalogEntry>();
@@ -260,7 +268,7 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
     }
   };
 
-  const {live, beginOpen, closeLive, shutdown} = createSessionPool(host, publish, async entry => {
+  const {live, beginOpen, closeLive, shutdown, sessions, get} = createSessionPool(host, publish, async entry => {
     handles.delete(entry.id);
     if (!entry.persistence.saved) return;
     const info = await manager.info(entry.id).catch(() => undefined);
@@ -274,7 +282,8 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
     entry.error = undefined;
     // The persistence closure is created before the session can start a task; a blank session stays blank until then.
     const opening = (async () => {
-      entry.persistence = await sessionPersistence(host, entry.id, () => entry.title);
+      try {entry.persistence = await sessionPersistence(host, entry.id, () => entry.title);}
+      catch (error) {throw fail(entry, error);}
       await load(entry);
     })();
     entry.opening = opening;
@@ -298,6 +307,30 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
   }
 
   const hub: SessionHub = {
+    applications: sessions,
+    application: get,
+    busyReason(forModeChange = false) {
+      for (const {state, app} of live.values()) {
+        if (state === 'opening' || state === 'closing') return 'a session is ' + state;
+        if (!app) continue;
+        if (state === 'failed') return 'a session has not finished closing';
+        if (app.authentication.getSnapshot()) return 'login in progress';
+        if (app.anamnesis.running()) return 'a memory harvest is running';
+        if (app.shellJobs.running() || app.shellJobs.undelivered()) return 'background jobs or notifications pending';
+        const snapshot = app.store.getSnapshot();
+        if (snapshot.interactions.some(item => item.status === 'pending')) return 'waiting for a response';
+        if (snapshot.pending.length || snapshot.activities.some(item => item.status === 'queued')) return 'input or tasks queued';
+        // The mode command itself is a pending permission save, counted in isBusy().
+        if ((forModeChange ? app.ensemble.isBusy() : app.isBusy()) || snapshot.activities.some(item => isWorking(item.status))) return 'tasks running';
+      }
+      if (!forModeChange && host.usage.isSaving()) return 'saving usage';
+      return undefined;
+    },
+    async stopSession(id) {
+      const app = (await ready(id)).app!;
+      for (const activity of app.store.getSnapshot().activities) if (isWorking(activity.status)) app.cancel(activity.activityId);
+      for (const job of app.shellJobs.list()) if (job.state === 'running') app.shellJobs.stop(job.id);
+    },
     async create() {
       if (closed) throw new SessionHubError('HUB_CLOSED', 'The session hub is closed');
       const entry = beginOpen(randomUUID());
@@ -339,9 +372,10 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
       if (!snapshot) publish();
       return snapshot ?? Object.freeze({revision, sessions: Object.freeze([]), issues, plansRevision, teamRevision});
     },
-    async refresh() {
+    async refresh(signal) {
       if (closed) throw new SessionHubError('HUB_CLOSED', 'The session hub is closed');
-      const listed = await manager.browse();
+      const listed = await manager.browse(signal);
+      signal?.throwIfAborted();
       catalog.clear();
       for (const info of listed.sessions) catalog.set(info.id, {title: info.title, created: info.created, updated: info.updated});
       issues = listed.issues;

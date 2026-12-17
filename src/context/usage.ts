@@ -14,6 +14,8 @@ export function usageFileName(sessionId: string, ownerId: string): string {
 }
 export class UsageLedger {
   private pending: Promise<void> = Promise.resolve();
+  private writes = 0;
+  isSaving(): boolean {return this.writes > 0;}
   constructor(private readonly root: string, private readonly report: (message: string) => void) {}
   private file(sessionId: string, ownerId: string) {
     return new StateFile(join(this.root, usageFileName(sessionId, ownerId)), ledgerSchema);
@@ -24,10 +26,12 @@ export class UsageLedger {
   }
   record(sessionId: string, ownerId: string, record: UsageRecord): void {
     const timed = {...record, time: record.time ?? Date.now()};
+    this.writes++;
     this.pending = this.pending.then(() => this.file(sessionId, ownerId).update(current => {
       const records = current ?? [];
       return records.some(item => item.id === record.id) ? records : [...records, timed];
-    })).catch(() => {this.report('Usage save failed; this process\'s statistics remain viewable and the original file is preserved.');});
+    })).catch(() => {this.report('Usage save failed; this process\'s statistics remain viewable and the original file is preserved.');})
+      .finally(() => {this.writes--;});
   }
   async flush(): Promise<void> {await this.pending;}
 }
