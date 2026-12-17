@@ -51,7 +51,7 @@ async function main(): Promise<void> {
 
   if (values.doctor) {
     const {runDoctorChecks, formatDoctorReport} = await import('./doctor.js');
-    const report = runDoctorChecks();
+    const report = await runDoctorChecks();
     process.stdout.write(formatDoctorReport(report));
     if (!report.allPassed) process.exitCode = 1;
     return;

@@ -20,7 +20,7 @@ For terminal sessions, `src/session-hub.ts:TerminalBindings` attaches commands, 
 
 ## 4. Hard Boundaries
 - Only creating or opening a session activates a host. Concurrent opens share one activation. Idle eviction and explicit close protect work, drafts and foreground sessions. The configured host count only warns. Eight hosts is a hard limit. See `tests/workspace-hub.test.ts`.
-- Browsing never opens a host or registers discovered history. Hidden keys stay reserved. Only explicit cold edits request a writable manager. See `tests/workspace-registry-catalog.test.ts`.
+- Browsing never opens a host or registers discovered history. Hidden keys and identifiable history folders stay reserved. All writers without an explicit directory use `workspace-registry.ts:resolveWorkspaceDataDir()`. Failed shutdown keeps the host reserved and live sessions reject deletion. Only explicit cold edits request a writable manager. See `tests/workspace-registry-catalog.test.ts`.
 - Hosts share credentials, custom providers, user rules, permission mode, UI preferences and the evaluation runner. Provider registries, project and session grants, extensions and journals belong to their project. Closing a host removes its subscriptions. See `tests/shared-services.test.ts`.
 - A session never initializes the palette or user label. See `tests/workspace-isolation.test.ts`.
 

@@ -430,7 +430,7 @@ for (const width of [37, 38, 49, 50, 89, 90, 120]) for (const height of [12, 20]
       }
       assert.match(ui.frame(), /WORKSPACES/);
       assert.match(ui.frame(), /❯ ● Logox\s+2▶ 1!/);
-      assert.match(ui.frame(), /Lost\s+missing/);
+      assert.match(ui.frame(), /Lost\s+Missing/);
       assert.match(ui.frame(), /History only · old/);
       assert.match(ui.frame(), /\+ Add workspace…/);
       if (width < 38) return;
@@ -901,7 +901,13 @@ test('workspace preview cancels superseded reads, keeps cold hosts cold and acti
   await app.submit('/resume');
   const {surfaces} = app, id = picker(app).id;
   const browse = t.mock.method(hub, 'sessions');
-  await Promise.all([surfaces.previewWorkspace(id, a.key), surfaces.previewWorkspace(id, b.key)]);
+  const previous = picker(app).items;
+  const first = surfaces.previewWorkspace(id, a.key);
+  assert.deepEqual(picker(app).items, previous);
+  assert.equal(picker(app).browser?.loading, true);
+  await surfaces.choose(id, previous[0]!.id);
+  assert.equal(picker(app).id, id);
+  await Promise.all([first, surfaces.previewWorkspace(id, b.key)]);
   assert.equal(browse.mock.callCount(), 1);
   assert.equal(browse.mock.calls[0]!.arguments[0], b.key);
   assert.equal(picker(app).browser?.selected, b.key);
@@ -929,4 +935,21 @@ test('add path input accepts shortcut letters and the narrow back header drills 
     await ui.mouse('press', '‹ Logox');
     assert.match(ui.frame(), /WORKSPACES/);
   } finally {await ui.dispose();}
+});
+
+test('timeline reset keeps only drafts for the selected workspace and session', async t => {
+  const {app, cleanup} = await fixture();
+  t.after(cleanup);
+  const views = new SessionViews();
+  app.bindViews(views.hasDraft, views.forget, views.reset);
+  const {workspaceKey, sessionId} = app.getSessionSnapshot();
+  const view = views.get(workspaceKey, sessionId);
+  view.anchors = {logox: null};
+  view.baselines = {logox: 27};
+  view.folds = {};
+  view.drafts = {logox: {...emptyDraft, text: 'hold'}};
+  const other = views.get('other', sessionId);
+  await app.submit('/clear');
+  assert.deepEqual(views.get(workspaceKey, sessionId), {drafts: view.drafts});
+  assert.equal(views.get('other', sessionId), other);
 });

@@ -19,6 +19,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   let current: SessionApplication, host: ProjectHost, lease: SessionLease;
   let focus = {workspaceKey: '', sessionId: ''};
   let draftCheck = (_key: string, _id: string) => false;
+  let resetView = (_key: string, _id: string) => {};
   let forgetView = (_key: string, _id: string) => {};
   let requestReload: ((activityId: string) => string) | undefined;
   const waiting = new Set<string>(), attentionListeners = new Set<() => void>();
@@ -180,6 +181,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       await usage.flush();
       if (hub) {
         await hub.rebuildSession(focus.workspaceKey, id, () => journal.savePending(id, null));
+        resetView(focus.workspaceKey, id);
         current = hub.application(focus.workspaceKey, id)!;
         publish();
       } else {
@@ -317,7 +319,9 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       if (await journal.pending(current.sessionId)) throw new Error('Finish the unfinished rewind first');
       requireIdle();
       assertCurrent(source);
-      current.store.clearTimeline(current.sessionId); publish();
+      current.store.clearTimeline(current.sessionId);
+      resetView(focus.workspaceKey, current.sessionId);
+      publish();
       current.systemNotice('Conversation view cleared. Model context, history and files are unchanged.', 'command_result', DIRECTOR_ID, undefined, {presentation: 'status'});
       return true;
     }
@@ -389,7 +393,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     terminal, backgroundBusy, activeSession, workspaceHub: hub,
     get projectRoot() {return hub?.session(focus.workspaceKey, focus.sessionId)?.projectRoot ?? current.projectRoot;},
     switchWorkspace: (key: string, id?: string) => change(id, !id, key),
-    bindViews(check: typeof draftCheck, forget: typeof forgetView) {draftCheck = check; forgetView = forget;},
+    bindViews(check: typeof draftCheck, forget: typeof forgetView, reset: typeof resetView) {draftCheck = check; forgetView = forget; resetView = reset;},
     onReloadRequest(handler: (activityId: string) => string) {requestReload = handler;},
     /** A terminal host may replace its process only between tasks, including parked sessions. */
     canRestart(hasDraft = draftCheck) {

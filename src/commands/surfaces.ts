@@ -477,7 +477,7 @@ export class CommandSurfaces {
   }
   async deleteItem(surfaceId: string, itemId: string): Promise<void> {
     const state = this.state, actions = this.pickerActions;
-    if (state?.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || !actions?.onDelete) return;
+    if (state?.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || state.browser?.loading || !actions?.onDelete) return;
     if (!state.items.some(item => item.id === itemId && item.deletable)) return;
     this.publish({...state, status: 'saving', error: ''});
     try {
@@ -490,7 +490,7 @@ export class CommandSurfaces {
   }
   async editItem(surfaceId: string, itemId: string): Promise<void> {
     const state = this.state, actions = this.pickerActions;
-    if (state?.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || !actions?.onEdit) return;
+    if (state?.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || state.browser?.loading || !actions?.onEdit) return;
     if (!state.items.some(item => item.id === itemId && item.editable)) return;
     try {await actions.onEdit(itemId);}
     catch (error) {if (this.state?.id === surfaceId) this.publish({...state, error: error instanceof Error ? error.message : 'Edit failed'});}
@@ -501,7 +501,7 @@ export class CommandSurfaces {
     this.preview?.abort();
     this.preview = new AbortController();
     const signal = AbortSignal.any([this.preview.signal, this.controller.signal]);
-    this.publish({...state, items: [], error: '', browser: {...state.browser, selected: key, loading: true}});
+    this.publish({...state, error: '', browser: {...state.browser, selected: key, loading: true}});
     let items: readonly PickerItem[] = [], error = '';
     try {
       if (!immediate) await delay(80, undefined, {signal});
@@ -528,6 +528,7 @@ export class CommandSurfaces {
         if (entry) await this.previewWorkspace(surfaceId, entry.key, true);
       } else if ('pin' in action) await actions.pinWorkspace?.(key, action.pin);
       else {
+        if (state.browser.loading) return;
         const item = state.items.find(row => row.id === action.stop);
         if (item?.detail && item.session?.running) await actions.stopSession?.(key, item.detail);
       }
@@ -538,7 +539,7 @@ export class CommandSurfaces {
   /** Update the row in place, keeping the picker identity, filter and cursor. */
   async updateSession(surfaceId: string, itemId: string, action: {pin: true} | {title: string}): Promise<void> {
     const state = this.state, actions = this.pickerActions;
-    if (state?.kind !== 'picker' || state.layout !== 'sessions' || state.id !== surfaceId || state.status !== 'ready') return;
+    if (state?.kind !== 'picker' || state.layout !== 'sessions' || state.browser?.loading || state.id !== surfaceId || state.status !== 'ready') return;
     const item = state.items.find(row => row.id === itemId);
     if (!item?.session || item.session.state === 'new' || !item.detail) return;
     const pinned = !item.session.pinned;
@@ -579,7 +580,7 @@ export class CommandSurfaces {
   }
   async choose(surfaceId: string, itemId: string, effort?: string): Promise<void> {
     const state = this.state;
-    if (!state || state.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || !this.select) return;
+    if (!state || state.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || state.browser?.loading || !this.select) return;
     const customOk = state.customNumber === 'tokens' && itemId.startsWith('custom:');
     const item = state.items.find(item => item.id === itemId);
     if (!customOk && (!item || item.disabled)) return;

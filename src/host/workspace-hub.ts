@@ -257,10 +257,12 @@ export class WorkspaceHub {
     if (active.closing) return active.closing;
     clearInterval(active.timer);
     active.unsubscribe();
-    active.closing = Promise.resolve().then(() => active.hub.shutdown()).catch(error => {
+    active.closing = Promise.resolve().then(() => active.hub.shutdown()).then(() => {
+      this.active.delete(key);
+    }).catch(error => {
       this.failures.set(key, message(error));
       throw this.hostError(error);
-    }).finally(() => {this.active.delete(key); this.publish();});
+    }).finally(() => this.publish());
     this.publish();
     return active.closing;
   }
@@ -345,7 +347,9 @@ export class WorkspaceHub {
     await new SessionPins(workspaceDataDir(key, this.shared.home)).set(id, pinned);
   }
   async deleteSession(key: string, id: string): Promise<void> {
-    await this.catalog.deleteSession(this.entry(key), id);
+    const entry = this.entry(key);
+    if (this.session(key, id)) throw new WorkspaceHubError('SESSION_IN_USE', 'Session is open: ' + id);
+    await this.catalog.deleteSession(entry, id);
     await this.active.get(key)?.hub.refresh();
   }
 

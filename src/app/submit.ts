@@ -351,7 +351,7 @@ export function createSubmit(deps: SubmitDeps) {
     if (text === '/doctor') {
       const {runDoctorChecks, doctorLines} = await import('../doctor.js');
       await queryResult(source, 'Logox Doctor', async () => {
-        const lines = doctorLines(runDoctorChecks(cwd));
+        const lines = doctorLines(await runDoctorChecks(cwd, homeDir));
         return {text: lines.map(line => line.text).join('\n'), lines};
       });
       return;

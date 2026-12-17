@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {effortInName, effortSchema, isOpenAiReasoningModel, preferenceSchema, StateFile} from './model-preferences.js';
 import {hooksSchema, mcpServerSchema} from '../extensions/config.js';
 import {defaultPalette, hexColorSchema} from './theme-palette.js';
-import {canonicalPath, projectDataDir} from './project-data.js';
+import {resolveWorkspaceDataDir} from '../host/workspace-registry.js';
 import {MODEL_OVERRIDES_FILE, modelOverridesSchema, overrideModelParams, splitOverrideKey} from './model-overrides.js';
 import {modelLimits} from '../providers/model-limits.js';
 import {modelTable, thinkingHint} from '../providers/model-table.js';
@@ -278,8 +278,8 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
     catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error;}
     try {
       const layer = parse(content, {unsafeKeyBehaviour: 'throw'});
-      // Display preferences belong to the user, never to a project or its ancestors.
-      if (file !== files[0]) delete layer.theme;
+      // Display preferences and host limits belong to the user, never to a project or its ancestors.
+      if (file !== files[0]) {delete layer.theme; delete layer.workspace;}
       raw = merge(raw, layer);
     }
     catch {throw new Error('Invalid config: ' + file + ' (check TOML format and api_key_env)');}
@@ -314,7 +314,7 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
   } catch {}
   try {
     const prefPaths = [
-      join(dataDir ?? projectDataDir(await canonicalPath(cwd), home), 'state', 'model-preferences.json'),
+      join(dataDir ?? await resolveWorkspaceDataDir(cwd, home, true), 'state', 'model-preferences.json'),
       join(home, '.logox', 'model-preferences.json'),
     ];
     let previous: z.infer<typeof preferenceSchema> | undefined;

@@ -8,10 +8,11 @@
  */
 import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {join} from 'node:path';
 import {z} from 'zod';
 import {ActorCatalog} from './actors/catalog.js';
 import {createSharedServices, type SharedServices} from './host/shared-services.js';
+import {resolveWorkspaceDataDir} from './host/workspace-registry.js';
 import {samePath} from './config/project-data.js';
 import {loadConfig} from './config/config.js';
 import {StatusbarPreferences} from './config/statusbar-preferences.js';
@@ -78,8 +79,8 @@ export class ProjectHost {
       throw new Error('Shared services must use the project host user home');
     }
     if (options.shared && !options.resourceOptions?.home) options = {...options, resourceOptions: {...options.resourceOptions, home}};
-    const manager = await SessionManager.open(options.cwd, {home, ...(options.dataDir ? {dataDir: options.dataDir} : {})}), cwd = manager.project;
-    const dataDir = dirname(manager.directory);
+    const dataDir = options.dataDir ?? await resolveWorkspaceDataDir(options.cwd, home);
+    const manager = await SessionManager.open(options.cwd, {dataDir}), cwd = manager.project;
     if (options.sessionId !== undefined && !options.sessionId.trim()) throw new Error('Session ID must not be empty');
     let registry: ProviderRegistry | undefined, extensions: ProjectExtensions | undefined, usage: UsageLedger | undefined;
     let host: ProjectHost | undefined, shared: SharedServices | undefined, engine: PermissionEngine | undefined;
@@ -166,7 +167,7 @@ export class ProjectHost {
     this.closeTask ??= (async () => {
       this.closed = true;
       const failures: unknown[] = [];
-      await this.permissions.flushStats();
+      try {await this.permissions.flushStats();} catch (error) {failures.push(error);}
       this.permissions.dispose();
       if (!this.options.shared) try {await this.shared.close();} catch (error) {failures.push(error);}
       try {await this.usage.flush();} catch (error) {failures.push(error);}

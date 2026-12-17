@@ -95,7 +95,7 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
     const start = left ? padding : x0;
     const used = line.reduce((n, seg) => n + displayWidth(seg.text), 0);
     if (start > used) line.push({text: ' '.repeat(start - used)});
-    for (const part of parts) line.push(split && part.color ?
+    for (const part of parts) line.push(!left && browser?.loading && part.color ? {...part, color: dimmed(part.color)} : split && part.color ?
       {...part, color: tone(part.color, left ? 1 - rightLevel : .7 + .3 * rightLevel)} : part);
   }
   const heading = (label: string, active: boolean, width: number) =>
@@ -114,7 +114,7 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
       const look = selectionLook({selected: !leftDimmed && i === workspaceIndex, hovered, windowColor: accent});
       const muted = entry.state !== 'registered';
       const badges: Seg[] = [];
-      if (entry.state === 'missing') badges.push({text: ' missing', color: palette.muted});
+      if (entry.state === 'missing') badges.push({text: ' Missing', color: palette.muted});
       else if (entry.state === 'history-only' && entry.path) badges.push({text: ' History only', color: palette.muted});
       else {
         if (entry.running) badges.push({text: ' ' + entry.running + '▶', color: palette.success});

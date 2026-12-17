@@ -93,11 +93,11 @@ export class StateFile<T> {
   async save(value: T): Promise<void> {
     await this.update(() => value);
   }
-  async update(transform: (current: T | undefined) => T): Promise<void> {
+  async update(transform: (current: T | undefined) => T | Promise<T>): Promise<void> {
     await withFileLock(this.path, async () => {
       const temporary = this.path + '.' + randomUUID() + '.tmp';
       try {
-        const parsed = this.schema.parse(transform(await this.read()));
+        const parsed = this.schema.parse(await transform(await this.read()));
         await writeFile(temporary, JSON.stringify(parsed) + '\n', {flag: 'wx', mode: 0o600});
         await replaceFile(temporary, this.path);
       } catch (error) {

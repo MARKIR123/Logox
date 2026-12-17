@@ -1,29 +1,14 @@
-import {readdir, readFile, stat} from 'node:fs/promises';
-import {basename, dirname, isAbsolute, join, sep} from 'node:path';
+import {readdir, stat} from 'node:fs/promises';
+import {basename, dirname, join, sep} from 'node:path';
 import {workspaceDataDir} from '../config/project-data.js';
 import {SessionManager} from '../store/sessions.js';
 import {SessionPins} from '../store/session-pins.js';
 import {workspaceKeySchema, WorkspaceHubError, type WorkspaceSummary, type WorkspaceSessionSummary} from './contracts.js';
-import {WorkspaceRegistry} from './workspace-registry.js';
+import {recover, WorkspaceRegistry} from './workspace-registry.js';
 
 type Browse = {signal?: AbortSignal};
 type Project = Pick<WorkspaceSummary, 'key' | 'path'>;
 const cold = {host: 'cold', open: 0, running: 0, waiting: 0, backgroundJobs: 0} as const;
-
-async function recover(data: string, signal?: AbortSignal): Promise<string | undefined> {
-  const catalog = join(data, 'state', 'catalog');
-  async function field(file: string, name: string) {
-    try {
-      const path = JSON.parse(await readFile(file, {encoding: 'utf8', signal}))[name];
-      if (typeof path === 'string' && isAbsolute(path)) return path;
-    } catch {signal?.throwIfAborted();}
-    return undefined;
-  }
-  const files = await readdir(catalog, {withFileTypes: true}).catch(() => []);
-  signal?.throwIfAborted();
-  const sample = files.find(file => file.isFile() && file.name.endsWith('.json'));
-  return (sample && await field(join(catalog, sample.name), 'project')) ?? field(join(data, 'permissions.json'), 'root');
-}
 
 async function inspect(entry: WorkspaceSummary, signal?: AbortSignal): Promise<WorkspaceSummary> {
   signal?.throwIfAborted();

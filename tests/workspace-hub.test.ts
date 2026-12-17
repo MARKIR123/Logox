@@ -49,6 +49,7 @@ test('four concurrent sessions in two colliding workspaces keep requests, leases
   assert.match(b, /~[0-9a-f]{10}$/);
   const handles = await Promise.all([a, b, a, b].map(key => hub.createSession(key)));
   assert.equal(summary(a).open, 2);
+  await assert.rejects(hub.deleteSession(a, handles[0]!.id), {code: 'SESSION_IN_USE'});
   assert.equal(summary(b).open, 2);
   assert.equal(hub.project(a)?.shared, hub.project(b)?.shared);
   assert.notEqual(hub.project(a)?.dataDir, hub.project(b)?.dataDir);
@@ -289,4 +290,22 @@ test('soft capacity warns, opening reservations enforce the hard limit, and a cl
   await hub.closeWorkspace(keys[0]!);
   await hub.createSession(keys[8]!);
   assert.equal(summary(keys[8]!).host, 'active');
+});
+
+test('failed cleanup still flushes usage and prevents a second host activation', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'logox-close-')));
+  t.after(() => rm(home, {recursive: true, force: true, maxRetries: 10}));
+  const hub = await createWorkspaceHub({resourceOptions: {home, boundary: home}, interactive: false});
+  const {key} = await hub.addWorkspace(home);
+  await hub.createSession(key);
+  const host = hub.project(key)!;
+  t.mock.method(host.permissions, 'flushStats', async () => {throw new Error('stats failure');});
+  const flush = t.mock.method(host.usage, 'flush'), close = t.mock.method(host.registry, 'close');
+  await assert.rejects(hub.closeWorkspace(key));
+  assert.ok(flush.mock.callCount());
+  assert.equal(close.mock.callCount(), 1);
+  assert.equal(hub.getSnapshot().workspaces.find(w => w.key === key)?.host, 'failed');
+  await assert.rejects(hub.createSession(key), {code: 'WORKSPACE_BUSY'});
+  assert.equal(hub.project(key), host);
+  await assert.rejects(hub.shutdown(), AggregateError);
 });

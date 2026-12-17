@@ -24,6 +24,10 @@ export class SessionViews {
     }
     return view;
   }
+  reset = (key: string, id: string) => {
+    const token = viewKey(key, id), view = this.views.get(token);
+    if (view) this.views.set(token, view.drafts ? {drafts: view.drafts} : {});
+  };
   forget = (key: string, id: string) => {
     const token = viewKey(key, id);
     this.views.delete(token); this.overflow.delete(token);
@@ -42,7 +46,7 @@ function viewsFor(app: Terminal) {
   if (!views) {
     views = new SessionViews();
     terminals.set(app.subscribeSession, views);
-    app.bindViews(views.hasDraft, views.forget);
+    app.bindViews(views.hasDraft, views.forget, views.reset);
   }
   return views;
 }

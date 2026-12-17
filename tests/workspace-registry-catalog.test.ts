@@ -3,7 +3,9 @@ import {mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile} from 'node:fs/p
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {workspaceDataDir} from '../src/config/project-data.js';
+import {createSessionApplication} from '../src/application.js';
+import {runDoctorChecks} from '../src/doctor.js';
+import {workspaceDataDir, projectKey} from '../src/config/project-data.js';
 import {ProjectExtensions} from '../src/extensions/runtime.js';
 import {WorkspaceCatalog} from '../src/host/workspace-catalog.js';
 import {WorkspaceRegistry} from '../src/host/workspace-registry.js';
@@ -106,4 +108,31 @@ test('history discovery and repeated previews stay cold and read-only, edits hon
   assert.equal(open.mock.callCount() + initialize.mock.callCount(), 0);
   const source = await readFile('src/host/workspace-catalog.ts', 'utf8');
   assert.doesNotMatch(source, /project-host|extensions\/|resources\/|\b(Mcp|Hooks|Playwright|Resources)\b/);
+});
+
+test('registration reserves foreign history and standalone hosts use the same suffixed store', async t => {
+  const {home, registry, project, catalog} = await fixture(t);
+  const a = await project('a-b'), b = await project('a', 'b');
+  const base = projectKey(a), data = workspaceDataDir(base, home);
+  const saved = SessionManager.forData(data, a, {writable: true});
+  await saved.touch('history', 'Preserved');
+  const second = await registry.register(b, {touch: false});
+  assert.match(second.key, new RegExp('^' + base + '~[a-f0-9]{10}$'));
+  assert.equal((await catalog.list()).find(w => w.key === base)?.path, a);
+  const options = {resourceOptions: {home, boundary: home}, env: {}, interactive: false};
+  const firstHost = await ProjectHost.open({...options, cwd: a}, createSessionApplication);
+  try {
+    await firstHost.permissions.add({scope: 'project', decision: 'deny', tool: 'shell', pattern: 'npm test'});
+  } finally {await firstHost.close();}
+  const permissions = join(data, 'permissions.json'), before = await readFile(permissions, 'utf8');
+  const host = await ProjectHost.open({...options, cwd: b}, createSessionApplication);
+  try {
+    assert.equal(host.dataDir, workspaceDataDir(second.key, home));
+    assert.equal((await SessionManager.open(b, {home})).directory, host.manager.directory);
+    assert.equal((await runDoctorChecks(b, home)).checks.find(c => c.name === 'Project Data Folder')?.message, host.dataDir);
+    await host.permissions.add({scope: 'project', decision: 'deny', tool: 'shell', pattern: 'npm run build'});
+  } finally {await host.close();}
+  assert.equal(await readFile(permissions, 'utf8'), before);
+  assert.equal((await saved.info('history'))?.title, 'Preserved');
+  assert.ok((await registry.read()).every(w => w.lastOpenedAt === 0));
 });
