@@ -60,6 +60,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
   const [, refreshReading] = useState(0);
   const rowsRef = useRef<readonly Row[]>(messageRows);
   rowsRef.current = messageRows;
+  const renderedAnchor = anchors.current[currentView];
   const covered = () => composerExpanded || planOverlay || surface?.kind === 'page' || surface?.kind === 'settings' || surface?.kind === 'ensemble' || surface?.kind === 'anamnesis' || surface?.kind === 'notices' || surface?.kind === 'theme' || surface?.kind === 'result' || surface?.kind === 'image' || welcome && !welcomeRows;
   const welcomePlane = welcomeRows ? {rows: welcomeRows, selection: null, side: undefined, scroller: undefined} : {};
   const makeScroller = (rows: readonly Row[], start: number): PlaneScroller | undefined => {
@@ -151,7 +152,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
   };
   const presentRows = (rows: readonly Row[], streaming = false) => {
     const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView);
-    if (plane) updateJump?.(current.overlay.unseen);
+    updateJump?.(current.overlay.unseen);
     transfer(rows, current, selectionInViewport(selectionRange(rows, contentSelection.current), current.start), streaming ? 'stream' : 'manual');
     return current;
   };
@@ -161,7 +162,12 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     return presentRows(nextRows, true);
   };
   // Transfer the rectangle before Ink's resetAfterCommit paints the surrounding UI.
-  useInsertionEffect(() => {transfer(messageRows, view, selection, 'commit');});
+  useInsertionEffect(() => {
+    // App already synced the rule during render. A stream or scroll since then
+    // has transferred a newer viewport and count, so don't replay this one.
+    if (rowsRef.current !== messageRows || anchors.current[currentView] !== renderedAnchor) return;
+    transfer(messageRows, view, selection, 'commit');
+  });
   const copySelection = () => {
     const rows = rowsRef.current;
     const range = selectionRange(rows, contentSelection.current);

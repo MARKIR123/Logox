@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
+import {fileURLToPath} from 'node:url';
 import chalk from 'chalk';
 import {act, type ReactElement} from 'react';
 import {Box, Text} from 'ink';
@@ -16,7 +17,11 @@ import {CommandResultPanel} from '../src/tui/panels/command-result.js';
 import {initialPermissionsUi, permissionsView, reduceClick, type EditorClick} from '../src/tui/panels/permissions-editor.js';
 import {footerParts, hitFooter, panelRows, PanelFrame} from '../src/tui/components/panel-frame.js';
 import {planToggleList, toggleZone} from '../src/tui/panels/toggle-list.js';
-import {palette} from '../src/tui/appearance/theme.js';
+import {applyTheme, mixHex, palette} from '../src/tui/appearance/theme.js';
+import {activeTheme, setActiveTheme} from '../src/config/theme-palette.js';
+import {applyThemePreset, loadThemePresets} from '../src/config/theme-presets.js';
+import {ComposerRule, ruleInset} from '../src/tui/input/composer-fade.js';
+import {rulePill} from '../src/tui/timeline/timeline-overlay.js';
 import type {CommandTab, CommandToggle, PermissionsPageData, PickerItem} from '../src/runtime/command-surface.js';
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
@@ -36,7 +41,7 @@ async function mount(element: ReactElement, columns = 80, rows = 24) {
     await act(async () => {for (const listener of listeners) listener({button, x, y, action}); await delay(5);}); await flush();
   };
   await flush();
-  return {key, output, screen: () => output.lines.join('\n'), lines: () => output.lines,
+  return {key, output, flush, screen: () => output.lines.join('\n'), lines: () => output.lines,
     click: async (x: number, y: number) => {await send(0, x, y, 'press'); await send(0, x, y, 'release');},
     move: (x: number, y: number) => send(0, x, y, 'move'),
     wheel: (x: number, y: number, direction: 1 | -1) => send(0, x, y, direction > 0 ? 'wheel_down' : 'wheel_up'),
@@ -44,6 +49,31 @@ async function mount(element: ReactElement, columns = 80, rows = 24) {
 }
 const rowOf = (lines: readonly string[], text: string) => { const at = lines.findIndex(line => line.includes(text)); assert.ok(at >= 0, 'row with ' + text); return at; };
 const colOf = (lines: readonly string[], text: string) => { const row = lines.find(line => line.includes(text)); assert.ok(row, text); return row.indexOf(text); };
+
+test('without motion the jump glows immediately and clips its halo to the available cells in both themes', async () => {
+  const previous = {...palette}, name = activeTheme();
+  loadThemePresets(fileURLToPath(new URL('./fixtures/', import.meta.url)));
+  try {
+    for (const theme of ['logox-dark', 'antigravity-light']) {
+      applyThemePreset(theme);
+      const color = palette.accent, jump = ruleInset();
+      jump.sync(count => rulePill(17, undefined, count, color), {});
+      const ui = await mount(<ComposerRule active motion={false} color={color} width={17} inset={jump} hovered/>);
+      try {
+        await act(async () => jump.update(1));
+        await ui.flush();
+        const y = rowOf(ui.lines(), '↓ 1 new');
+        assert.equal(ui.lines()[y], '─ ↓ 1 new · End ─');
+        const cells = ui.output.foregroundColors[y]!;
+        assert.equal(cells[0], mixHex(palette.strong, color, 0.65));
+        assert.equal(cells[16], cells[0]);
+        assert.equal(cells[2], mixHex(palette.strong, color, 0.72));
+        assert.equal(cells[4], palette.strong.toLowerCase());
+        assert.equal(cells[12], mixHex(palette.fg, color, 0.55));
+      } finally {await ui.close();}
+    }
+  } finally {setActiveTheme(name); applyTheme(previous);}
+});
 
 test('open frame header controls, divider and contextual footer share the visible cells', async () => {
   const actions: string[] = [];

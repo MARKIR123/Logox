@@ -537,7 +537,8 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   // can replace it between render and commit, so clear only the frame we saw.
   const streamFrame = useRef<{
     rows: readonly SceneRow[];
-    tail: ReturnType<typeof timelineView> | null;
+    view: ReturnType<typeof timelineView>;
+    anchor: Anchor | null;
     height: number;
   } | null>(null);
   const delivered = directPlaneStream ? streamFrame.current : null;
@@ -603,13 +604,17 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   // The sidebar's lines for this frame: a column of the plane beside the timeline when docked, the overlay's lines otherwise.
   const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight);
   const view = useMemo(() => {
-    // A following viewport has no jump pill. The stage has already validated
-    // the window and width. Anchored readers always recompute their baseline.
-    if (!anchor && delivered?.rows === messageRows && delivered.height === timelineHeight && delivered.tail) return delivered.tail;
+    // The stage validates the window and width. Keep the streamed count with its
+    // viewport unless the reader has moved since that frame was presented.
+    if (delivered?.rows === messageRows && delivered.height === timelineHeight && delivered.anchor === anchor) return delivered.view;
     return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView);
   }, [messageRows, timelineHeight, timelineWidth, anchor, currentView]);
-  const jump = hairlineHeight && timelineHeight > 0 && !surface && !loginState && !composerExpanded && !planOverlay
-    ? ruleInset(view.overlay.unseen, count => rulePill(timelineWidth, theater.perchArea, count, windowColor)) : undefined;
+  const [jump] = useState(ruleInset);
+  const perchX = theater.perchArea?.x;
+  const jumpLayout = useCallback((count: number) => rulePill(timelineWidth, perchX === undefined ? undefined : {x: perchX}, count, windowColor),
+    [timelineWidth, perchX, windowColor, themeVersion]);
+  const showJump = hairlineHeight && timelineHeight > 0 && !surface && !loginState && !composerExpanded && !planOverlay;
+  jump.sync(showJump ? jumpLayout : undefined, view.overlay);
   const selection = contentSelection.current ? selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start) : null;
   const pendingY = inputY - (hairlineHeight ? 1 : 0) - pendingHeight;
   const pendingAt = (point: {x: number; y: number}) => {
@@ -780,7 +785,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   }, [snapshot.activities, snapshot.messages, stopping]);
   const region = focusRegion({focus, timelineChosen: composerBlurred, editingCustom, takeover: Boolean(surface) || Boolean(loginState)});
   const composerActive = region === 'composer';
-  const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({updateJump: jump?.update, focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
+  const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({updateJump: jump.update, focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface,
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, baselines, selection, setAnchor, side: sidebarPanel?.side,
     band: theater.band, perch: theater.perch, welcomeRows, planOverlay, scrollerWidth: scrollerReserve, scrollerHeight, scrollerHoverRef, scrollerIndex, windowColor});
   presentReadingRef.current = presentReading;
@@ -802,11 +807,16 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     scrollerHoverRef.current = {hovered: false, y: null};
     scrollerDragRef.current = null;
   }, [width, screenRows, currentView, sessionId]);
-  useEffect(() => {
+  const clearHover = useCallback(() => {
     hoveredFoldIdRef.current = null;
     hoveredStopRef.current = '';
     setHoveredFoldId(null);
-  }, [width, screenRows, currentView, anchor, scene.folds, expanded]);
+  }, []);
+  useEffect(clearHover, [clearHover, width, screenRows, currentView, scene.folds, expanded]);
+  useEffect(() => {
+    // A wheel scroll can bypass App until the first hover. The rule is fixed in place.
+    if (hoveredFoldIdRef.current !== JUMP_ID || !jump.read()) clearHover();
+  }, [anchor, jump, clearHover]);
 
   const lastClickRef = useRef<{time: number; key: string}>({time: 0, key: ''});
   const foldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -848,7 +858,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
     interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, approvalExplicit, setApprovalExplicit, actorNameOf, confirmScenePermission,
-    confirmSceneStyle, draft, latestDrafts, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY, jumpPill: jump?.read,
+    confirmSceneStyle, draft, latestDrafts, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY, jumpPill: jump.read,
     inputHeight, promptWidth, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, pressPending, scrollPending, toggleNewestPending, handleInboxKey, setPendingHover, atExpandButton,
     setExpandHovered, menuHeight, suggestions, suggestionIndex, query, setCompletion, moveSuggestion, complete, stopActor, cancelledInputs,
     escArmedUntil, width, screenRows, timelineHeight, theater, setHoveredStageActor, activityHeight, questionHeight, messageRows, view, selection, anchors, setAnchor, scroll,
@@ -896,7 +906,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
       const deps = streamSyncRef.current;
       const nextRows = buildStageRows(latest, deps.sessionId, deps.currentView, deps.timelineWidth, deps.folds, deps.hoveredFoldId, deps.responses, deps.roles, deps.stageControls);
       const nextView = deps.pushStreamRows(nextRows);
-      streamFrame.current = {rows: nextRows, height: deps.timelineHeight, tail: anchors.current[deps.currentView] ? null : nextView};
+      streamFrame.current = {rows: nextRows, height: deps.timelineHeight, anchor: anchors.current[deps.currentView] ?? null, view: nextView};
       if (shellRef.current) {
         shellRef.current = {...shellRef.current, messageRows: nextRows, view: nextView};
       }

@@ -11,6 +11,8 @@ import {clickTimeline} from '../src/tui/timeline/timeline-click.js';
 import {FADE_MS, STICKY_ID, glowStep, overlayView, rulePill, scrolledUp, stickyIndex, timelineView, unseenCount} from '../src/tui/timeline/timeline-overlay.js';
 import {encodeRow, TerminalPlane} from '../src/tui/terminal/terminal-plane.js';
 import {App} from '../src/tui/app.js';
+import {mixHex, palette} from '../src/tui/appearance/theme.js';
+import {ruleInset} from '../src/tui/input/composer-fade.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {waitFor} from './wait-for.js';
@@ -56,6 +58,30 @@ test('the jump fits between the left edge and perched actors without tinting the
   assert.equal(rulePill(100, {x: 6}, 3), undefined);
   const centered = rulePill(80, undefined, 0)!;
   assert.equal(centered.x, Math.floor((80 - centered.width) / 2));
+});
+
+test('replaying a memoized viewport cannot overwrite a live jump update, even across layout changes', () => {
+  const jump = ruleInset();
+  const layout = (count: number) => rulePill(80, undefined, count);
+  const bottom = {};
+  jump.sync(layout, bottom);
+  let paints = 0;
+  const unsubscribe = jump.subscribe(() => {paints++;});
+  jump.update(0);
+  jump.update(1);
+  const streamed = jump.read();
+  assert.deepEqual(streamed, layout(1));
+  jump.sync(layout, bottom);
+  assert.equal(jump.read(), streamed);
+  jump.sync(undefined, bottom);
+  assert.equal(jump.read(), undefined);
+  jump.sync(count => rulePill(10, undefined, count), bottom);
+  assert.deepEqual(jump.read(), rulePill(10, undefined, 1));
+  jump.sync(layout, {});
+  assert.equal(jump.read(), undefined, 'a fresh following viewport clears the label');
+  unsubscribe();
+  jump.update(0);
+  assert.equal(paints, 2, 'only live changes notify the subscribed rule');
 });
 
 test('each window tracks new messages while scrolled up', () => {
@@ -182,17 +208,76 @@ test('the plane repaints the hovered control through the fade and settles on the
 // -- the whole app: End and Enter on an empty composer, the mouse on the pill, the wheel, the sticky header on screen ------------------------------------
 
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
-function mount(store: RuntimeStore, height = 24) {
+function mount(store: RuntimeStore, height = 24, width = 80) {
   const input = new Input(), output = new TerminalScreen();
-  output.columns = 80; output.rows = height;
+  output.columns = width; output.rows = height;
   const instance = renderTerminal(<App stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false});
   const settle = async (ms = 80) => {await delay(ms); await instance.waitUntilRenderFlush();};
   const key = async (text: string) => {input.write(text); await settle();};
   const mouse = async (kind: number, x: number, y: number, release = false) => key(`\x1b[<${kind};${x + 1};${y + 1}${release ? 'm' : 'M'}`);
-  return {output, settle, key, mouse, async close() {instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy();}};
+  return {output, settle, key, mouse, input, async close() {instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy();}};
 }
 const screen = (output: TerminalScreen) => output.lines.join('\n');
+
+test('wheel and direct stream update the jump rule before hover and keep it through composer renders', async () => {
+  const store = conversation();
+  const id = store.getSnapshot().messages.at(-1)!.id;
+  const structure = store.structureRevision;
+  // Leave room for the perched actors so renderTerminal can skip an unchanged dock.
+  const ui = mount(store, 32, 160);
+  try {
+    await ui.settle();
+    await ui.mouse(64, 6, 4);
+    const rule = await waitFor(() => ui.output.lines.find(row => row.includes('↓ Latest · End')), Boolean, {label: 'wheel leaves the bottom'});
+    assert.ok(rule!.indexOf(' ↓') < rulePill(156, undefined, 0)!.x, 'the perch reserves the right of the rule');
+    store.appendMessage(id, '\n\nA streamed paragraph below the viewport.');
+    store.flush();
+    assert.equal(store.structureRevision, structure, 'only the direct stream received the append');
+    const label = '↓ 1 new · End';
+    await waitFor(() => screen(ui.output), text => text.includes(label), {label: 'stream updates the rule alone'});
+    for (const key of ['a', 'b']) {
+      await ui.key(key);
+      assert.ok(screen(ui.output).includes(label), 'typing must preserve the live count');
+    }
+    ui.input.write('c');
+    store.appendMessage(id, '\n\nAnother chunk in the same reply.');
+    store.flush();
+    await waitFor(() => screen(ui.output), text => text.includes('abc'), {label: 'input and streamed append in one turn'});
+    assert.ok(screen(ui.output).includes(label));
+    await ui.key('\x05');
+    await waitFor(() => screen(ui.output), text => !text.includes('↓') && text.includes('A streamed paragraph'), {label: 'follow the live tail'});
+  } finally {await ui.close();}
+});
+
+test('first hover after a wheel scroll lights the arrow, label, hint and mirrored rule cells through a re-render', async () => {
+  const level = chalk.level; chalk.level = 3;
+  const ui = mount(conversation());
+  try {
+    await ui.settle();
+    await ui.mouse(64, 6, 4);
+    const line = await waitFor(() => ui.output.lines.find(row => row.includes('↓ Latest · End')), Boolean);
+    const y = ui.output.lines.indexOf(line!), x = line!.indexOf(' ↓'), end = x + ' ↓ Latest · End '.length;
+    const colors = () => ui.output.foregroundColors[y]!;
+    const rest = colors();
+    const accent = palette.accent;
+    const peak = mixHex(palette.strong, accent, 0.72);
+    const halo = mixHex(palette.strong, accent, 0.65);
+    const left = [0.2, 0.45, 0.72, 1].map(weight => mixHex(halo, accent, weight));
+    ui.input.write(`\x1b[<35;${x + 2};${y + 1}M`);
+    await waitFor(() => colors()[x + 1], value => value !== rest[x + 1] && value !== peak, {label: 'intermediate arrow colour'});
+    await ui.key('a');
+    await waitFor(() => colors()[x + 1], value => value === peak, {label: 'full arrow glow'});
+    assert.equal(colors()[x + 3], palette.strong.toLowerCase());
+    assert.equal(colors()[end - 2], mixHex(palette.fg, accent, 0.55));
+    assert.deepEqual(colors().slice(x - 4, x), left);
+    assert.deepEqual(colors().slice(end, end + 4), left.reverse());
+    assert.equal(ui.output.lines[y], line);
+    await ui.mouse(35, 0, y);
+    await waitFor(() => colors()[x + 1], value => value === rest[x + 1], {label: 'arrow fades back'});
+    assert.deepEqual(colors().slice(x - 4, end + 4), rest.slice(x - 4, end + 4));
+  } finally {chalk.level = level; await ui.close();}
+});
 
 test('in the app: PageUp shows the pill and the pinned message; End and Enter jump back; a click on the pill jumps; typed text keeps End for the composer', async () => {
   const level = chalk.level; chalk.level = 3;

@@ -57,7 +57,7 @@ const widthOf = (segments: readonly SceneSegment[]): number => segments.reduce((
 export interface RulePill {
   readonly x: number;
   readonly width: number;
-  readonly segments: readonly SceneSegment[];
+  readonly segments: readonly (SceneSegment & {hoverColor: string; hoverBold?: boolean})[];
 }
 
 /** Drawing and hit testing use the same half-open interval, clear of the perched actors. */
@@ -66,10 +66,16 @@ export function rulePill(timelineWidth: number, perch: {readonly x: number} | un
   const space = perch ? Math.min(timelineWidth, perch.x - 2) : timelineWidth;
   const count = unseen > 99 ? '99+' : String(unseen);
   const label = unseen ? count + ' new' : 'Latest';
-  for (const tail of [' ' + label + ' · End ', unseen ? ' ' + count + ' ' : ' ']) {
-    const width = stringWidth(' ↓' + tail);
-    if (width + 2 <= space) return {x: Math.floor((space - width) / 2), width,
-      segments: [{text: ' ↓', color: accentFor(windowColor)}, {text: tail, color: palette.muted}]};
+  const color = accentFor(windowColor);
+  for (const compact of [false, true]) {
+    const primary = compact ? (unseen ? ' ' + count : '') : ' ' + label;
+    const hint = compact ? ' ' : ' · End ';
+    const width = stringWidth(' ↓' + primary + hint);
+    if (width + 2 <= space) return {x: Math.floor((space - width) / 2), width, segments: [
+      {text: ' ↓', color, hoverColor: mixHex(palette.strong, color, 0.72)},
+      {text: primary, color: palette.fg, hoverColor: palette.strong, hoverBold: true},
+      {text: hint, color: palette.muted, hoverColor: mixHex(palette.fg, color, 0.55)},
+    ]};
   }
   return undefined;
 }
