@@ -944,6 +944,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       {...(surface.layout === 'sessions' ? {motion: layout?.motion ?? true,
         browser: surface.browser, opening: surface.opening,
         onPreview: (key: string) => {void surfaces.previewWorkspace(surface.id, key);},
+        onManageWorkspace: (action: import('../runtime/command-surface.js').WorkspaceAction) => {void surfaces.workspaceAction(surface.id, action);},
         onPinWorkspace: (pin: boolean) => {void surfaces.workspaceAction(surface.id, {pin});},
         onAddWorkspace: (path: string) => {void surfaces.workspaceAction(surface.id, {path});},
         onStop: (id: string) => {void surfaces.workspaceAction(surface.id, {stop: id});},

@@ -4,9 +4,10 @@ import {readdir, readFile, stat} from 'node:fs/promises';
 import {z} from 'zod';
 import {StateFile} from '../config/model-preferences.js';
 import {canonicalPath, isWorkspacePath, normalizeForHash, samePath, workspaceDataDir, workspaceKeyFor, projectKey} from '../config/project-data.js';
-import {workspaceEntrySchema, WorkspaceHubError, type WorkspaceEntry} from './contracts.js';
+import {workspaceKeySchema, workspaceEntrySchema, WorkspaceHubError, type WorkspaceEntry} from './contracts.js';
 
 const registryFile = z.strictObject({
+  hiddenHistory: z.array(workspaceKeySchema).readonly().optional(),
   version: z.literal(1), workspaces: z.array(workspaceEntrySchema).max(500).readonly(),
 }).refine(({workspaces}) => new Set(workspaces.map(w => w.key)).size === workspaces.length
   && new Set(workspaces.map(w => normalizeForHash(w.path))).size === workspaces.length);
@@ -48,8 +49,11 @@ export class WorkspaceRegistry {
   constructor(readonly home = homedir()) {
     this.file = new StateFile(join(home, '.logox', 'workspaces.json'), registryFile);
   }
+  async inventory(): Promise<z.infer<typeof registryFile>> {
+    return await this.file.read() ?? {version: 1, workspaces: []};
+  }
   async read(): Promise<readonly WorkspaceEntry[]> {
-    return (await this.file.read())?.workspaces ?? Object.freeze([]);
+    return (await this.inventory()).workspaces;
   }
 
   private async update(change: (entries: readonly WorkspaceEntry[]) => WorkspaceEntry | Promise<WorkspaceEntry>): Promise<WorkspaceEntry> {
@@ -58,7 +62,8 @@ export class WorkspaceRegistry {
       await this.file.update(async current => {
         const entries = current?.workspaces ?? [];
         result = workspaceEntrySchema.parse(await change(entries));
-        return {version: 1, workspaces: [...entries.filter(w => w.key !== result.key), result]};
+        const hidden = current?.hiddenHistory?.filter(key => key !== result.key);
+        return {version: 1, ...(hidden?.length ? {hiddenHistory: hidden} : {}), workspaces: [...entries.filter(w => w.key !== result.key), result]};
       });
     } catch (error) {
       // StateFile wraps transform failures. Preserve the public error code.
@@ -95,6 +100,14 @@ export class WorkspaceRegistry {
   touch(key: string) {return this.patch(key, {lastOpenedAt: Date.now()});}
   rename(key: string, name: string) {return this.patch(key, {name});}
   pin(key: string, pinned: boolean) {return this.patch(key, {pinned});}
-  hide(key: string) {return this.patch(key, {hidden: true});}
+  async hide(key: string) {
+    // Discovered history may have no project path. Reserve only its key without registering a project.
+    await this.file.update(current => {
+      const entries = current?.workspaces ?? [];
+      if (entries.some(w => w.key === key)) return {...current, version: 1,
+        workspaces: entries.map(w => w.key === key ? {...w, hidden: true} : w)};
+      return {version: 1, workspaces: entries, hiddenHistory: [...new Set([...current?.hiddenHistory ?? [], key])]};
+    });
+  }
   unhide(key: string) {return this.patch(key, {hidden: false});}
 }

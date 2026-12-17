@@ -5,8 +5,13 @@ import type {EnsembleData} from './ensemble-view.js';
 import type {AnamnesisData} from './anamnesis-view.js';
 
 /** The command surface carries public data only; credentials and business callbacks never enter the snapshot. */
+export const ALL_WORKSPACES = '*';
+export type WorkspaceAction = {rename: string} | {hide: true} | {close: true};
 export type WorkspaceRow = Pick<import('../host/contracts.js').WorkspaceSummary,
-  'key' | 'name' | 'state' | 'host' | 'pinned' | 'running' | 'waiting' | 'path'>;
+  'key' | 'name' | 'host' | 'pinned' | 'running' | 'waiting' | 'path'> & {
+    readonly state: import('../host/contracts.js').WorkspaceState | 'all';
+    readonly disabledReason?: string | undefined;
+  };
 export interface WorkspaceBrowser {
   readonly workspaces: readonly WorkspaceRow[];
   readonly current: string;
@@ -15,13 +20,14 @@ export interface WorkspaceBrowser {
 }
 export interface SessionRow {
   readonly workspaceKey?: string;
+  readonly workspaceName?: string;
   readonly running?: boolean;
   readonly pinned?: boolean;
   readonly state: 'open' | 'running' | 'approval' | 'question' | 'history' | 'new';
   readonly updated?: number;
   readonly created?: number;
 }
-export interface PickerItem {readonly workspace?: WorkspaceRow; readonly session?: SessionRow; readonly id: string; readonly label: string; readonly description?: string | undefined; readonly disabled?: boolean | undefined; readonly deletable?: boolean | undefined; readonly editable?: boolean | undefined; readonly color?: string | undefined; readonly effort?: string | undefined; readonly effortLevels?: readonly string[] | undefined; readonly group?: string | undefined;
+export interface PickerItem {readonly disabledReason?: string | undefined; readonly workspace?: WorkspaceRow; readonly session?: SessionRow; readonly id: string; readonly label: string; readonly description?: string | undefined; readonly disabled?: boolean | undefined; readonly deletable?: boolean | undefined; readonly editable?: boolean | undefined; readonly color?: string | undefined; readonly effort?: string | undefined; readonly effortLevels?: readonly string[] | undefined; readonly group?: string | undefined;
   /** A second, muted line under the row (a record's description); rows of such a list take two lines. */
   readonly detail?: string | undefined;
   /** `warning` draws the right-hand text in the warning colour (a value that needs attention). */

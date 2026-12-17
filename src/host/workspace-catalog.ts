@@ -8,7 +8,9 @@ import {recover, WorkspaceRegistry} from './workspace-registry.js';
 
 type Browse = {signal?: AbortSignal};
 type Rows = readonly WorkspaceSessionSummary[];
-export type BrowseSessions = Browse & {onChange?: (rows: Rows) => void};
+export type BrowseSessions = Browse & {onChange?: (rows: Rows) => void;
+  /** A multi-project preview shares its I/O limit with background refreshes. */
+  scheduleRefresh?: (read: () => Promise<void>) => void};
 type Project = Pick<WorkspaceSummary, 'key' | 'path'>;
 const cold = {host: 'cold', open: 0, running: 0, waiting: 0, backgroundJobs: 0} as const;
 
@@ -56,13 +58,13 @@ export class WorkspaceCatalog {
   async list({signal}: Browse = {}): Promise<readonly WorkspaceSummary[]> {
     signal?.throwIfAborted();
     const home = this.registry.home;
-    const [entries, dirs] = await Promise.all([this.registry.read(),
+    const [{workspaces: entries, hiddenHistory}, dirs] = await Promise.all([this.registry.inventory(),
       readdir(join(home, '.logox', 'projects'), {withFileTypes: true}).catch(error => {
         if (error.code === 'ENOENT') return [];
         throw error;
       })]);
     signal?.throwIfAborted();
-    const known = new Set(entries.map(w => w.key));
+    const known = new Set([...entries.map(w => w.key), ...hiddenHistory ?? []]);
     const registered = entries.filter(w => !w.hidden).map(({key, path, name, lastOpenedAt, pinned}) =>
       inspect({...cold, key, path, name, state: 'registered', pinned: !!pinned, lastOpenedAt}, signal));
     const history = dirs.filter(dir => dir.isDirectory() && !known.has(dir.name) && workspaceKeySchema.safeParse(dir.name).success)
@@ -97,7 +99,7 @@ export class WorkspaceCatalog {
     return result?.path === entry.path ? result?.rows : undefined;
   }
 
-  async sessions(entry: Project, {signal, onChange}: BrowseSessions = {}, load?: () => Promise<Rows>): Promise<Rows> {
+  async sessions(entry: Project, {signal, onChange, scheduleRefresh}: BrowseSessions = {}, load?: () => Promise<Rows>): Promise<Rows> {
     signal?.throwIfAborted();
     const cached = this.cached(entry);
     const result = {path: entry.path, ...(cached ? {rows: cached} : {})};
@@ -112,7 +114,11 @@ export class WorkspaceCatalog {
     };
     if (!cached) return refresh();
     // Navigation can supersede this preview before the next turn. Keep the last good list on read failure.
-    setImmediate(() => {if (!signal?.aborted && this.results.get(entry.key) === result) void refresh().catch(() => {});});
+    const revalidate = async () => {
+      if (!signal?.aborted && this.results.get(entry.key) === result) await refresh().catch(() => {});
+    };
+    if (scheduleRefresh) scheduleRefresh(revalidate);
+    else setImmediate(revalidate);
     return cached;
   }
 

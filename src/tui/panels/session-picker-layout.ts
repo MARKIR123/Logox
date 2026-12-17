@@ -35,7 +35,7 @@ export function sessionList(items: readonly PickerItem[], scope: Scope, query: s
     const {state, pinned, updated} = item.session;
     if (state === 'new') {create = item; continue;}
     if (terms.length) {
-      const text = [item.label, item.detail, badge[state]].join(' ').toLowerCase();
+      const text = [item.label, item.detail, item.session.workspaceName, badge[state]].join(' ').toLowerCase();
       if (!terms.every(term => text.includes(term))) continue;
     }
     const running = item.session.running ?? (state === 'running' || needsInput(state));
@@ -72,8 +72,9 @@ export type SessionHit = {region: Region} & (
 );
 
 export function sessionLayout({panes, top, height, padding, scope, list, index, current, accent, pointer,
-  rightLevel, searchLabel, empty, canPin, browser, workspaceIndex = 0, addLabel, columns, rename}: {
-  rename?: {id: string; draft: Draft} | undefined;
+  rightLevel, searchLabel, showSearch, empty, canPin, browser, workspaceIndex = 0, addLabel, columns, rename}: {
+  showSearch?: boolean;
+  rename?: {id: string; draft: Draft; workspace?: boolean} | undefined;
   browser?: WorkspaceBrowser | undefined; workspaceIndex?: number; addLabel?: string | undefined; columns?: number;
   panes: ReturnType<typeof planSplitPane>; top: number; height: number; padding: number; scope: Scope;
   list: ReturnType<typeof sessionList>; index: number; current: string | undefined; accent: string; pointer: Pointer | null;
@@ -88,7 +89,7 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
   const rows: Seg[][] = Array.from({length: height}, () => []);
   let caret: Pointer | undefined;
   function titleCell(item: PickerItem, row: number, width: number, look: ReturnType<typeof selectionLook>): Seg {
-    if (rename?.id !== item.id) return {text: clipEllipsis(item.label, width), color: look.color, bold: look.bold};
+    if (rename?.workspace || rename?.id !== item.id) return {text: clipEllipsis(item.label, width), color: look.color, bold: look.bold};
     const line = titleLine(rename.draft, width);
     caret = {x: x0 + 4 + line.column, y: top + row};
     return line.selected ? {text: line.text, color: palette.selectionFg, bg: palette.selectionBg} : {text: line.text, color: accent, bold: true};
@@ -122,7 +123,7 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
       const entry = browser.workspaces[i]!, at = first + i - start;
       const hovered = hit({kind: 'workspace', index: i, region: span(at, padding, padding + room)});
       const look = selectionLook({selected: !leftDimmed && i === workspaceIndex, hovered, windowColor: accent});
-      const muted = entry.state !== 'registered';
+      const muted = entry.state === 'missing' || entry.state === 'history-only';
       const badges: Seg[] = [];
       if (entry.state === 'missing') badges.push({text: ' Missing', color: palette.muted});
       else if (entry.state === 'history-only' && entry.path) badges.push({text: ' History only', color: palette.muted});
@@ -130,8 +131,16 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
         if (entry.running) badges.push({text: ' ' + entry.running + '▶', color: palette.success});
         if (entry.waiting) badges.push({text: ' ' + entry.waiting + '!', color: palette.warning});
       }
-      const prefix = (entry.key === browser.current ? '● ' : '○ ') + (entry.pinned ? '★ ' : '');
+      const prefix = entry.state === 'all' ? '' : (entry.key === browser.current ? '● ' : '○ ') + (entry.pinned ? '★ ' : '');
       const available = room - 2 - displayWidth(prefix) - badges.reduce((n, b) => n + displayWidth(b.text), 0);
+      if (rename?.workspace && rename.id === entry.key) {
+        const line = titleLine(rename.draft, room - 2 - displayWidth(prefix));
+        caret = {x: padding + 2 + displayWidth(prefix) + line.column, y: top + at};
+        paint(at, [{text: look.lead, color: look.leadColor}, {text: prefix, color: look.color},
+          line.selected ? {text: line.text, color: palette.selectionFg, bg: palette.selectionBg} :
+            {text: line.text, color: accent, bold: true}], true);
+        continue;
+      }
       const label = clipEllipsis(entry.name, Math.max(0, available));
       paint(at, [{text: look.lead, color: look.leadColor},
         {text: prefix + label, color: muted && !hovered ? palette.muted : look.color, bold: look.bold},
@@ -170,23 +179,25 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
       paint(strip, parts);
     }
   }
-  const searchRow = strip + Number(!!browser);
-  if (!floor) {
+  const searchRow = floor ? 0 : strip + Number(!!browser);
+  if (!floor || showSearch) {
     const hovered = hit({kind: 'search', region: span(searchRow)});
     paint(searchRow, [{text: searchLabel, color: hovered ? accent : palette.muted, bold: hovered}]);
   }
   if (floor) {
-    const start = Math.max(0, Math.min(matches.length - height, index - Math.floor(height / 2)));
-    for (let i = start; i < Math.min(matches.length, start + height); i++) {
+    const offset = Number(!!showSearch), capacity = height - offset;
+    const start = Math.max(0, Math.min(matches.length - capacity, index - Math.floor(capacity / 2)));
+    for (let i = start; i < Math.min(matches.length, start + capacity); i++) {
       const item = matches[i]!, state = item.session!.state;
-      const hovered = hit({kind: 'open', item, index: i, region: span(i - start)});
+      const at = i - start + offset;
+      const hovered = hit({kind: 'open', item, index: i, region: span(at)});
       const look = selectionLook({selected: index === i, hovered, windowColor: accent});
-      paint(i - start, [{text: look.lead, color: look.leadColor},
+      paint(at, [{text: look.lead, color: look.leadColor},
         {text: '● ', color: needsInput(state) ? palette.warning : state === 'running' ? palette.success : palette.muted},
-        titleCell(item, i - start, x1 - x0 - 4, look)]);
+        titleCell(item, at, x1 - x0 - 4, look)]);
     }
-    if (!matches.length) paint(0, [{text: clipEllipsis(empty, x1 - x0), color: palette.muted}]);
-    return {rows, hits, bounds, caret, searchRow, page: Math.max(1, height)};
+    if (!matches.length) paint(offset, [{text: clipEllipsis(empty, x1 - x0), color: palette.muted}]);
+    return {rows, hits, bounds, caret, searchRow, page: Math.max(1, capacity)};
   }
   const afterNew = searchRow + 1 + Number(showNew);
   const listY = afterNew + Number(showNew && !compact && matches.length > 0 && height - afterNew >= 4);
@@ -207,7 +218,7 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
   function drawItem(i: number, at: number) {
     const item = i < 0 ? create! : matches[i]!, session = item.session!, {state, pinned, updated} = session;
     const active = !rightDimmed && index === i;
-    const pin = state !== 'new' && canPin && hit({kind: 'pin', item, index: i, region: span(at, x0 + 2, x0 + 3)});
+    const pin = !item.disabled && state !== 'new' && canPin && hit({kind: 'pin', item, index: i, region: span(at, x0 + 2, x0 + 3)});
     const title = hit({kind: 'open', item, index: i, region: span(at)});
     const meta = !compact && state !== 'new' && hit({kind: 'open', item, index: i, region: span(at + 1)});
     const look = selectionLook({selected: active, hovered: !pin && (title || meta), windowColor: accent});
@@ -217,15 +228,21 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
       return;
     }
     const highlighted = active || title || meta;
-    const star = pinned ? '★' : canPin && highlighted ? '☆' : ' ';
+    const star = pinned ? '★' : !item.disabled && canPin && highlighted ? '☆' : ' ';
     const detailColor = !compact && highlighted ? palette.fg : palette.muted;
-    const status = needsInput(state) ? palette.warning : state === 'running' ? palette.success : detailColor;
+    const status = item.disabled || needsInput(state) ? palette.warning : state === 'running' ? palette.success : detailColor;
     const fields = [item.id === current && 'Current', updated !== undefined && dateLabel(updated, today), item.detail && sessionIdLabel(item.detail)].filter(Boolean);
-    const suffix = compact ? '  ' + badge[state] : '';
+    const project = session.workspaceName ? clipEllipsis(session.workspaceName, Math.max(5, Math.floor(width / 3))) : '';
+    const suffix = compact ? '  ' + (project ? project + ' · ' : '') + (item.disabled ? 'Unavailable' : badge[state]) : '';
     paint(at, [lead, {text: star + ' ', color: pinned ? accent : palette.muted, bold: pin},
       titleCell(item, at, width - 4 - displayWidth(suffix), look), {text: suffix, color: status}]);
-    if (!compact) paint(at + 1, [{text: '    ' + badge[state], color: status},
-      {text: fields.length ? ' · ' + clipEllipsis(fields.join(' · '), width - 7 - badge[state].length) : '', color: detailColor}]);
+    const prefix = project ? project + ' · ' : '';
+    if (item.disabledReason && !compact) {
+      paint(at + 1, [{text: '    ' + clipEllipsis(prefix + 'Unavailable: ' + item.disabledReason, width - 4), color: status}]);
+      return;
+    }
+    if (!compact) paint(at + 1, [{text: '    ' + prefix, color: detailColor}, {text: badge[state], color: status},
+      {text: fields.length ? ' · ' + clipEllipsis(fields.join(' · '), width - 7 - displayWidth(prefix) - badge[state].length) : '', color: detailColor}]);
   }
   if (showNew) drawItem(-1, searchRow + 1);
   if (!matches.length) paint(listY, [{text: clipEllipsis(empty, width), color: palette.muted}]);

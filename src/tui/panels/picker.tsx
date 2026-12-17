@@ -33,6 +33,7 @@ export interface PickerProps {
   browser?: import('../../runtime/command-surface.js').WorkspaceBrowser | undefined;
   opening?: boolean | undefined;
   onPreview?(key: string): void;
+  onManageWorkspace?(action: import('../../runtime/command-surface.js').WorkspaceAction): void;
   onPinWorkspace?(pin: boolean): void;
   onAddWorkspace?(path: string): void;
   onStop?(id: string): void;

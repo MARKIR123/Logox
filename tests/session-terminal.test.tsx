@@ -399,6 +399,7 @@ async function renderSessions(width: number, height: number, motion = false, ren
     instance = renderTerminal(<MouseHost color={palette.accent} subscribe={handler => {handlers.add(handler); return () => handlers.delete(handler);}}>
       <SessionPicker title="Sessions" width={width} height={height} items={items} browser={browser}
         {...(rename ? {onRename: (id: string, title: string) => events.push(id + ' ' + title)} : {})}
+        onManageWorkspace={action => events.push(JSON.stringify(action))}
         onStop={id => events.push('stop ' + id)} onPinWorkspace={() => events.push('pin workspace')}
         onAddWorkspace={path => events.push('add ' + path)} current="a" motion={motion}
         onSelect={id => events.push('open ' + id)} onTogglePin={id => events.push('pin ' + id)} onCancel={() => events.push('close')}
@@ -626,6 +627,59 @@ test('opening a session with incompatible schema data reports a concise human-re
     assert.doesNotMatch(formatted, /\n|\[|\{/);
     assert.equal(formatSessionOpenError(new Error('Line one\nLine two')), 'Line one Line two');
   } finally {await f.cleanup();}
+});
+
+test('only slash or clicking search accepts text, and Enter or Down focuses results without opening', async () => {
+  const ui = await renderSessions(120, 20);
+  try {
+    await ui.key('x');
+    assert.match(ui.frame(), /\/ Type to filter/);
+    await ui.key('\r');
+    await ui.key('\x1b[B');
+    assert.match(ui.frame(), /❯ ☆ Beta/);
+    for (const key of ['/', ...'dockersed中文']) await ui.key(key);
+    assert.match(ui.frame(), /\/ dockersed中文/);
+    assert.deepEqual(ui.events, []);
+    await ui.key('\x1b[27u');
+    await ui.mouse('press', 'Type to filter');
+    await ui.key('beta');
+    await ui.key('\r');
+    assert.match(ui.frame(), /❯ ☆ Beta/);
+    assert.deepEqual(ui.events, []);
+    await ui.key('d');
+    await ui.key('/');
+    await ui.key('\x1b[B');
+    await ui.key('\r');
+    assert.deepEqual(ui.events, ['delete b', 'open b']);
+  } finally {await ui.dispose();}
+});
+
+test('disabled session cards explain why opening is unavailable', () => {
+  const list = sessionList([{id: 'locked', label: 'Waiting', disabled: true, disabledReason: 'Session closing…',
+    session: {state: 'history', workspaceName: 'Logox'}}], 'All', '');
+  const layout = sessionLayout({panes: planSplitPane({columns: 120, rows: 20, mode: 'dual', focus: 'right'}),
+    top: 0, height: 16, padding: 2, scope: 'All', list, index: 0, current: undefined, accent: palette.accent, pointer: null,
+    rightLevel: 1, searchLabel: '/ ', empty: '', canPin: true, browser, columns: 120});
+  const text = layout.rows.map(line => line.map(part => part.text).join('')).join('\n');
+  assert.match(text, /Logox · Unavailable: Session closing…/);
+  assert.ok(!layout.hits.some(hit => hit.kind === 'pin'));
+});
+
+test('workspace footer and keyboard share rename, hide confirmation and close actions', async () => {
+  const ui = await renderSessions(120, 20);
+  try {
+    await ui.key('e');
+    await ui.key('sde中文');
+    assert.match(ui.frame(), /❯ ● sde中文/);
+    await ui.mouse('press', 'Enter Save');
+    await ui.key('d');
+    assert.match(ui.frame(), /Hide workspace "Logox"\? Session files stay on disk/);
+    await ui.key('\x1b[27u');
+    await ui.mouse('press', 'd Hide');
+    await ui.mouse('press', 'Enter/y Confirm');
+    await ui.key('\x05');
+    assert.deepEqual(ui.events, ['{"rename":"sde中文"}', '{"hide":true}', '{"close":true}']);
+  } finally {await ui.dispose();}
 });
 
 test('keyboard scrolling clears mouse hints and slash search accepts shortcut letters literally', async () => {
@@ -896,6 +950,11 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     await act(async () => {await waitFor(() => app.sessionId, id => id !== 'first');});
     const second = app.sessionId;
     assert.notEqual(second, 'first');
+    await act(async () => {await app.submit('/resume');});
+    await press('\x0e');
+    await act(async () => {await waitFor(() => app.surfaces.getSnapshot(), state => !state);});
+    assert.equal(app.sessionId, second);
+    assert.equal([...app.workspaceHub!.applications()].length, 2);
     let version = 'v1';
     const guard = withBuildReload(app, () => version, () => assert.fail('lost a background draft'));
     version = 'v2';
@@ -922,6 +981,8 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     assert.ok(visible('No matches'), output.lines.join('\n'));
     await press('\x15');
     await act(async () => {output.resize(112, 25);});
+    await press('\r');
+    assert.equal(app.sessionId, second);
     await press('\r');
     await act(async () => {await waitFor(() => app.sessionId, id => id === 'first'); first.store.interactions.close(); first.store.flush();});
     await instance!.waitUntilRenderFlush();
@@ -1020,6 +1081,97 @@ test('view LRU keeps recent state by workspace and never loses unsent input unde
   assert.equal(views.get('a', 'same').drafts?.logox?.text, 'hold');
 });
 
+test('All workspaces keeps searches cold and routes identical session IDs to the matching project', async t => {
+  const f = await fixture(), {app, cwd} = f;
+  t.after(f.cleanup);
+  const hub = app.workspaceHub!, open = t.mock.method(ProjectHost, 'open');
+  const dir = join(cwd, 'Docker');
+  await mkdir(dir);
+  const cold = await hub.addWorkspace(dir);
+  const manager = await SessionManager.open(dir, {home: cwd});
+  await manager.touch('first', 'Ship containers');
+  const ledger = new Journal(join(manager.directory, 'sessions'));
+  await ledger.append({version: 1, sessionId: 'first', ownerId: 'logox', role: 'user', text: 'Ship containers'});
+  for (let i = 0; i < 6; i++) {
+    const path = join(cwd, 'placeholder' + i);
+    await mkdir(path);
+    await hub.addWorkspace(path);
+  }
+  await app.submit('/resume');
+  const {surfaces} = app, id = picker(app).id;
+  const all = picker(app).browser!.workspaces[0]!;
+  assert.equal(all.name, 'All workspaces');
+  let reads = 0, max = 0;
+  const original = hub.sessions.bind(hub);
+  t.mock.method(hub, 'sessions', async (...args: Parameters<typeof hub.sessions>) => {
+    assert.ok(args[1]?.signal);
+    max = Math.max(max, ++reads);
+    try {return await original(...args);} finally {reads--;}
+  });
+  await surfaces.previewWorkspace(id, all.key, true);
+  assert.ok(max > 1 && max <= 4);
+  const rows = picker(app).items;
+  assert.equal(rows.filter(i => i.detail === 'first').length, 2);
+  assert.ok(!rows.some(i => i.session?.state === 'new'));
+  const list = sessionList(rows, 'All', 'docker ship fir');
+  const layout = sessionLayout({panes: planSplitPane({columns: 120, rows: 20, mode: 'dual', focus: 'right'}),
+    top: 0, height: 16, padding: 2, scope: 'All', list, index: 0, current: undefined, accent: palette.accent, pointer: null,
+    rightLevel: 1, searchLabel: '/ docker ship fir', empty: '', canPin: true, browser: picker(app).browser, columns: 120});
+  const screen = layout.rows.map(line => line.map(part => part.text).join('')).join('\n');
+  assert.match(screen, /SESSIONS · All workspaces/);
+  assert.match(screen, /Docker · Saved · .*ID first/);
+  assert.doesNotMatch(screen, /New session/);
+  const match = list.matches;
+  assert.equal(match.length, 1);
+  const row = match[0]!;
+  assert.equal(row.session?.workspaceKey, cold.key);
+  await surfaces.updateSession(id, row.id, {title: 'Updated'});
+  await surfaces.updateSession(id, row.id, {pin: true});
+  assert.equal((await manager.info('first'))?.title, 'Updated');
+  assert.equal((await original(cold.key))[0]?.pinned, true);
+  assert.equal(await app.sessions.info('first'), undefined);
+  assert.equal(open.mock.callCount(), 0);
+  await surfaces.choose(id, row.id);
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(app.projectRoot, dir);
+  assert.equal(app.sessionId, 'first');
+});
+
+test('workspace actions keep the browser open and explain busy, missing and history-only rows', async t => {
+  const f = await fixture(), {app, cwd} = f;
+  t.after(f.cleanup);
+  const hub = app.workspaceHub!, {surfaces} = app;
+  const dir = join(cwd, 'other');
+  await mkdir(dir);
+  const other = await hub.addWorkspace(dir);
+  await hub.createSession(other.key);
+  await app.submit('/resume');
+  const id = picker(app).id;
+  await surfaces.workspaceAction(id, {close: true});
+  assert.match(picker(app).error, /is busy: foreground workspace/);
+  await surfaces.previewWorkspace(id, other.key, true);
+  await surfaces.workspaceAction(id, {rename: '  New name  '});
+  assert.equal(picker(app).browser!.workspaces.find(w => w.key === other.key)!.name, 'New name');
+  await surfaces.workspaceAction(id, {close: true});
+  assert.equal(hub.project(other.key), undefined);
+  assert.equal(picker(app).items.filter(row => row.detail).length, 0);
+  await rm(dir, {recursive: true});
+  await mkdir(join(cwd, '.logox', 'projects', 'orphan'), {recursive: true});
+  await hub.refresh();
+  await app.submit('/resume');
+  const browser = picker(app).browser!, nextId = picker(app).id;
+  assert.equal(browser.workspaces.find(w => w.key === other.key)?.disabledReason, 'Missing project directory');
+  assert.equal(browser.workspaces.find(w => w.key === 'orphan')?.disabledReason, 'History only (unknown path)');
+  await surfaces.previewWorkspace(nextId, 'orphan', true);
+  await surfaces.workspaceAction(nextId, {rename: 'Ignored'});
+  assert.match(picker(app).error, /Cannot rename history-only workspace/);
+  await surfaces.workspaceAction(nextId, {hide: true});
+  await surfaces.previewWorkspace(nextId, other.key, true);
+  await surfaces.workspaceAction(nextId, {hide: true});
+  assert.ok(!picker(app).browser!.workspaces.some(w => w.key === 'orphan' || w.key === other.key));
+  assert.equal(picker(app).browser!.selected, browser.current);
+});
+
 test('workspace preview cancels superseded reads, keeps cold hosts cold and activates on open only', async t => {
   const f = await fixture(), {app, cwd} = f;
   t.after(f.cleanup);
@@ -1041,7 +1193,8 @@ test('workspace preview cancels superseded reads, keeps cold hosts cold and acti
   assert.equal(browse.mock.calls[0]!.arguments[0], b.key);
   assert.equal(picker(app).browser?.selected, b.key);
   await surfaces.workspaceAction(id, {pin: true});
-  assert.equal(picker(app).browser?.workspaces[0]?.key, b.key);
+  assert.equal(picker(app).browser?.workspaces[0]?.name, 'All workspaces');
+  assert.equal(picker(app).browser?.workspaces[1]?.key, b.key);
   await surfaces.workspaceAction(id, {path: dirs[2]!});
   const row = picker(app).items.find(i => i.session?.state === 'new')!;
   assert.equal(row.label, '+ New session in four');
