@@ -14,7 +14,7 @@ import type {TeamEvent} from '../runtime/team-events.js';
 import type {ActorDetail} from '../runtime/team-stage.js';
 import type {ResultLine, CommandOrigin, CommandSurface, CommandTab, CommandToggle, CommandResult, ItemMarks, MarkChange, PickerItem, SettingsItem, SettingsPageLink, SettingsSubPage, ThemePageData} from '../runtime/command-surface.js';
 export type PickerSpec = Pick<Extract<CommandSurface, {kind: 'picker'}>, 'title' | 'description' | 'current'> & {
-  readonly layout?: 'sessions';
+  readonly layout?: 'sessions' | 'rename';
   readonly browser?: WorkspaceBrowser;
   /** Shown instead of the search box when the list loads empty; say what to do next. */
   readonly emptyText?: string;
@@ -460,7 +460,7 @@ export class CommandSurfaces {
     const id = randomUUID(), controller = new AbortController();
     this.controller = controller; this.select = select; this.pickerActions = actions; this.pickerBack = back; this.pickerMarks = marks;
     const initialItems = spec.items ?? [];
-    this.publish({id, kind: 'picker', ...spec, ...this.origin?.(), items: initialItems, status: spec.browser || initialItems.length ? 'ready' : 'loading', error: '',
+    this.publish({id, kind: 'picker', ...spec, ...this.origin?.(), items: initialItems, status: spec.layout === 'rename' || spec.browser || initialItems.length ? 'ready' : 'loading', error: '',
       ...(actions?.deleteLabel ? {deleteLabel: actions.deleteLabel} : {}),
       ...(actions?.editLabel ? {editLabel: actions.editLabel} : {})});
     try {
@@ -590,7 +590,7 @@ export class CommandSurfaces {
   async choose(surfaceId: string, itemId: string, effort?: string): Promise<void> {
     const state = this.state;
     if (!state || state.kind !== 'picker' || state.id !== surfaceId || state.status !== 'ready' || state.browser?.loading || !this.select) return;
-    const customOk = state.customNumber === 'tokens' && itemId.startsWith('custom:');
+    const customOk = state.layout === 'rename' || state.customNumber === 'tokens' && itemId.startsWith('custom:');
     const item = state.items.find(item => item.id === itemId);
     if (!customOk && (!item || item.disabled)) return;
     const select = this.select;

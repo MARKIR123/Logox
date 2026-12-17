@@ -86,7 +86,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     if (transition || (switching && hub ? current.isChanging() : current.isBusy())) throw new InputRejected('Tasks are running. Cancel or wait for completion before switching sessions or rewinding.');
     if (current.authentication.getSnapshot()) throw new InputRejected('Complete or cancel the login first');
   };
-  const persistence = new WeakMap<SessionApplication, {saved: boolean; save(): Promise<void>}>();
+  const persistence = new WeakMap<SessionApplication, Awaited<ReturnType<typeof sessionPersistence>>>();
   const create = async (id: string) => {
     const state = await sessionPersistence(host, id);
     const application: SessionApplication = await host.createSession({sessionId: id, sessionCommand: text => {
@@ -325,6 +325,24 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       current.systemNotice('Conversation view cleared. Model context, history and files are unchanged.', 'command_result', DIRECTOR_ID, undefined, {presentation: 'status'});
       return true;
     }
+    if (/^\/rename(?:\s|$)/.test(text)) {
+      const source = current, {sessionId: id} = source, key = focus.workspaceKey;
+      const state = persistence.get(source);
+      const title = (await host.manager.info(id))?.title ?? hub?.sessionTitle(key, id) ?? state?.pendingTitle ?? 'New session';
+      assertCurrent(source);
+      await source.surfaces.openPicker({layout: 'rename', title: 'Rename session', current: title, description: text.slice(7).trim()},
+        () => {}, async value => {
+          assertCurrent(source);
+          const next = value.trim().replace(/\s+/g, ' ');
+          if (!next || next === title) throw new InputRejected('Enter a different title.');
+          if (next.length > 100) throw new InputRejected('A session title is limited to 100 characters');
+          if (hub) await hub.renameSession(key, id, next);
+          else if (state && !state.saved) state.pendingTitle = next;
+          else await host.manager.rename(id, next);
+          return {};
+        });
+      return true;
+    }
     if (text === '/resume') {await openResume(); return true;}
     if (text.startsWith('/resume ')) {
       const id = text.slice(8).trim(); if (!id) throw new Error('Usage: /resume [session ID]');
@@ -342,7 +360,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
         }, async id => {assertCurrent(source); await rewind(id); return {};});
       return true;
     }
-    throw new Error('Usage: /new, /resume [session ID], /clear or /rewind');
+    throw new Error('Usage: /new, /resume [session ID], /rename [new title], /clear or /rewind');
   }
   let initial: typeof current | undefined;
   let startupIssue: string | undefined;

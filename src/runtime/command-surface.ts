@@ -68,7 +68,7 @@ export type ResultTone = 'title' | 'strong' | 'pass' | 'warn' | 'fail' | 'muted'
 export interface ResultLine {readonly text: string; readonly tone?: ResultTone | undefined}
 export interface CommandOrigin {readonly sessionId: string; readonly ownerId: string}
 export type CommandSurface = Partial<CommandOrigin> & (
-  | {readonly id: string; readonly kind: 'picker'; readonly layout?: 'sessions'; readonly browser?: WorkspaceBrowser; readonly opening?: boolean; readonly title: string; readonly description: string;
+  | {readonly id: string; readonly kind: 'picker'; readonly layout?: 'sessions' | 'rename'; readonly browser?: WorkspaceBrowser; readonly opening?: boolean; readonly title: string; readonly description: string;
       readonly items: readonly PickerItem[]; readonly current: string; readonly status: 'loading' | 'ready' | 'saving'; readonly error: string; readonly deleteLabel?: string; readonly editLabel?: string; readonly customNumber?: 'tokens'; readonly emptyText?: string;
       /** The row highlighted when the list opens, without the `current` mark (a page that reopens on the row it just changed). */
       readonly focus?: string;

@@ -9,6 +9,7 @@ import {paintTooltipRow, planHoverTooltip, useHoverTooltip, type OverlaySegment}
 import {footerParts, hitFooter, panePadding, PanelFrame, planPanelFrame, type FooterAction} from '../components/panel-frame.js';
 import {planSplitPane, resolvePaneTier} from '../components/split-pane.js';
 import {emptyDraft, erase, graphemes, insert, type Draft} from '../input/editor.js';
+import {editTitle, titleDraft} from '../input/title-editor.js';
 import {inRegion, useAccent, useMouse, type Pointer} from '../terminal/mouse.js';
 import {displayWidth} from '../terminal/text.js';
 import {FadeSet, FADE_TICK_MS} from './hover-fade.js';
@@ -141,9 +142,7 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   const cycle = (delta = 1) => changeScope(scopes[(scopes.indexOf(scope) + delta + scopes.length) % scopes.length]!);
   const edit = (draft: Draft) => {
     if (adding) {setAdding(draft); return;}
-    if (rename) {
-      if (draft.text.length <= 100) setRename({...rename, draft});
-    } else if (draft.text.length <= 512) {
+    if (draft.text.length <= 512) {
       setPane('right'); setAddRow(false);
       setTyping(true);
       setSearch(draft);
@@ -167,7 +166,7 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   const startRename = () => {
     if (!canRename || !session) return;
     if (!onRename) return onEdit?.(session.id);
-    setRename({id: session.id, draft: {...insert(emptyDraft, session.label), anchor: 0}});
+    setRename({id: session.id, draft: titleDraft(session.label)});
   };
   const actions: FooterAction[] = [];
   const hint = (label: string, run: () => void) => actions.push({label, run});
@@ -196,8 +195,8 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
     left ? workspace?.path ?? workspace?.name ?? 'Enter a project directory' :
     session ? [onTogglePin && pinHint(session), session.detail && sessionIdLabel(session.detail), session.label].filter(Boolean).join(' · ') :
     selected?.description || 'No matching sessions');
-  const frame = {width, height, top: y, tabDivider: true, docked: true, onClose: onCancel, contextFooter,
-    ...(!split && !left ? {backLabel: workspace?.name ?? 'Workspaces', backIcon: '‹', onBack: () => setPane('left')} : {})};
+  const frame = {width, height, top: y, tabDivider: true, docked: true, onClose: rename ? back : onCancel, contextFooter,
+    ...(!split && !left ? {backLabel: workspace?.name ?? 'Workspaces', backIcon: '‹', onBack: rename ? back : () => setPane('left')} : {})};
   const {bodyHeight, bodyY, context} = planPanelFrame(frame);
   const visible: FooterAction[] = [];
   let footer = '';
@@ -211,20 +210,20 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   const parts = footerParts(message || footer, message ? [] : visible, width, y, height, true, frame);
   const empty = browser?.loading || !ready ? 'Loading sessions…' : search.text ? 'No matches. Ctrl+U clears the search.' :
     scope === 'Waiting' ? 'No sessions need input.' : scope === 'Pinned' ? 'No pinned sessions.' : 'No saved sessions here.';
-  const prefix = rename ? 'Rename: ' : '/ ';
+  const prefix = '/ ';
   const room = width - padding - (split ? panes.right!.x0 : padding) - prefix.length - 1;
-  const query = trailing((rename?.draft ?? search).text, room);
-  const searchLabel = prefix + (query || (typing || rename ? '' : 'Type to filter…'));
+  const query = trailing(search.text, room);
+  const searchLabel = prefix + (query || (typing ? '' : 'Type to filter…'));
   const theme = themeRevision(), canPin = !!onTogglePin;
   const layout = useMemo(() => {
     const initial = browser && initialFrames.get(browser);
     if (initial && initial.width === width && initial.height === height && initial.accent === accent && initial.theme === theme &&
         left && !addRow && !adding && !pointer && !rightLevel && scope === 'All' && !typing && !search.text && !items.length) return initial.layout;
     return sessionLayout({panes, top: y + bodyY, height: bodyHeight, padding, scope, list, index, current,
-      accent, pointer, rightLevel, searchLabel, empty, canPin, browser, workspaceIndex, columns: width,
+      accent, pointer, rightLevel, searchLabel, empty, canPin, browser, workspaceIndex, columns: width, rename,
       addLabel: adding ? 'Path: ' + trailing(adding.text, (panes.divider?.col ?? width) - 12) : undefined});
   }, [panes, y, bodyY, bodyHeight, padding, scope, list, index, current, accent, pointer, rightLevel, searchLabel, empty,
-    canPin, browser, workspaceIndex, width, height, adding, left, addRow, typing, search.text, items.length, theme]);
+    canPin, browser, workspaceIndex, width, height, adding, rename, left, addRow, typing, search.text, items.length, theme]);
   const hovered = pointer && layout.hits.find(hit => hit.kind === 'pin' && inRegion(pointer, hit.region));
   const pin = ready && !rename && hovered?.kind === 'pin' ? hovered : null;
   const shown = useHoverTooltip(pin ? JSON.stringify([pin.item.id, pin.region.y, pin.region.x0]) : null, motion);
@@ -233,21 +232,30 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   setCursorPosition(ready && adding ? {
     x: padding + 8 + displayWidth(trailing(adding.text, (panes.divider?.col ?? width) - 12)),
     y: y + bodyY + bodyHeight - 1,
-  } : ready && (typing || rename) && tier !== 'floor' ?
+  } : ready && rename ? layout.caret : ready && typing && tier !== 'floor' ?
     {x: layout.bounds.x0 + displayWidth(prefix + query), y: layout.bounds.y0 + layout.searchRow} : undefined);
 
-  const type = (input: string) => edit(insert(adding ?? rename?.draft ?? search, input.replace(/[\r\n\t]/g, ' ')));
-  usePaste(text => {if (ready && (!floor || adding)) {setPointer(null); type(text);}});
+  const type = (input: string) => edit(insert(adding ?? search, input.replace(/[\r\n\t]/g, ' ')));
+  usePaste(text => {
+    if (!ready) return;
+    setPointer(null);
+    if (rename) setRename({...rename, draft: editTitle(rename.draft, text)});
+    else if (!floor || adding) type(text);
+  });
   useInput((input, key) => {
     if (key.eventType === 'release' || status === 'saving') return;
     setPointer(null);
     if (key.escape) return back();
     if (!ready) return;
-    if (floor && !adding && !rename && (key.backspace || key.delete || (key.ctrl && input === 'u'))) return;
+    if (rename) {
+      if (key.return) return saveName();
+      return setRename({...rename, draft: editTitle(rename.draft, input, key)});
+    }
+    if (floor && !adding && (key.backspace || key.delete || (key.ctrl && input === 'u'))) return;
     if (key.ctrl && input === 'u') return edit(emptyDraft);
-    if (key.backspace || key.delete) return edit(erase(adding ?? rename?.draft ?? search, true));
-    if (rename || adding) {
-      if (key.return) return adding ? add() : saveName();
+    if (key.backspace || key.delete) return edit(erase(adding ?? search, true));
+    if (adding) {
+      if (key.return) return add();
       if (input && !key.ctrl && !key.meta) type(input);
       return;
     }

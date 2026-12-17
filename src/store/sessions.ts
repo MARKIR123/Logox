@@ -13,7 +13,7 @@ import {Journal} from './journal.js';
 import {SessionTrash, type SessionRemoval} from './session-trash.js';
 
 const metadataSchema = z.strictObject({version: z.literal(1), id: z.string().min(1), project: z.string(),
-  created: z.number(), updated: z.number(), title: z.string()});
+  created: z.number(), updated: z.number(), title: z.string(), titleSource: z.enum(['raw', 'auto', 'user']).optional()});
 const lockSchema = z.strictObject({pid: z.number().int().positive(), host: z.string(), token: z.string()});
 const indexEntrySchema = z.object({version: z.literal(1), sessionId: z.string(), ownerId: z.string(),
   role: z.enum(['user', 'assistant', 'tool']), text: z.string(), time: z.number().optional()});
@@ -126,7 +126,7 @@ export class SessionManager {
       const existing = sessions.get(record.sessionId);
       if (existing) {
         existing.updated = Math.max(existing.updated, record.updated);
-        if (existing.title === 'New session' && record.title) existing.title = record.title;
+        if ((existing.titleSource ?? 'raw') === 'raw' && existing.title === 'New session' && record.title) existing.title = record.title;
         continue;
       }
       if ((record.submitted || record.uncertain) && available(record.sessionId)) sessions.set(record.sessionId, {version: 1, id: record.sessionId, project: this.project,
@@ -236,21 +236,30 @@ export class SessionManager {
     return sessions[0]?.id;
   }
   async remember(id: string): Promise<void> {this.assertWritable(); await atomicWrite(join(this.directory, 'last-session'), Buffer.from(id));}
-  async touch(id: string, title?: string): Promise<void> {
+  async touch(id: string, title?: string, source?: 'user'): Promise<void> {
     this.assertWritable();
-    const previous = await this.info(id), now = Date.now();
-    const summary = title?.replace(/\s+/g, ' ').slice(0, 100);
-    await atomicWrite(this.metadataPath(id), Buffer.from(JSON.stringify({version: 1, id, project: this.project,
-      created: previous?.created ?? now, updated: now, title: previous?.title && (previous.title !== 'New session' || !summary) ? previous.title : summary || 'New session'})));
+    await withFileLock(this.metadataPath(id), async () => {
+      const previous = await this.info(id), now = Date.now();
+      const summary = title?.replace(/\s+/g, ' ').slice(0, 100);
+      const keep = previous?.title && (previous.title !== 'New session' || (previous.titleSource ?? 'raw') !== 'raw');
+      await atomicWrite(this.metadataPath(id), Buffer.from(JSON.stringify({version: 1, id, project: this.project,
+        created: previous?.created ?? now, updated: now, title: keep ? previous.title : summary || 'New session',
+        titleSource: previous?.titleSource ?? source})));
+    });
   }
-  /** Sets the catalog title explicitly, unlike `touch` which preserves a title created by the first task. */
-  async rename(id: string, title: string): Promise<void> {
+  /** Settle a raw title once. Explicit renames always win, even when a recap is finishing. */
+  async rename(id: string, title: string, source: 'user' | 'auto' = 'user'): Promise<'same' | 'pending' | 'applied'> {
     this.assertWritable();
-    const previous = await this.info(id);
-    if (!previous) throw new Error('No session for this project: ' + id);
-    const summary = title.replace(/\s+/g, ' ').trim().slice(0, 100);
+    const summary = title.replace(/\s+/g, ' ').trim();
     if (!summary) throw new Error('Session title must not be empty');
-    await atomicWrite(this.metadataPath(id), Buffer.from(JSON.stringify({...previous, updated: Date.now(), title: summary})));
+    if (summary.length > 100) throw new Error('A session title is limited to 100 characters');
+    return withFileLock(this.metadataPath(id), async () => {
+      const previous = await this.info(id);
+      if (!previous) throw new Error('No session for this project: ' + id);
+      if (source === 'auto' && (previous.titleSource ?? 'raw') !== 'raw') return previous.title === summary ? 'same' : 'pending';
+      await atomicWrite(this.metadataPath(id), Buffer.from(JSON.stringify({...previous, updated: Date.now(), title: summary, titleSource: source})));
+      return 'applied';
+    });
   }
   /** A lease guards all backup/commit/cleanup steps; active sessions cannot be deleted. */
   async remove(id: string, ownerHints: readonly string[] = []): Promise<SessionRemoval> {

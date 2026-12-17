@@ -7,6 +7,8 @@ import {PassThrough} from 'node:stream';
 import {act, Profiler, useState} from 'react';
 import {z} from 'zod';
 import {formatSessionOpenError} from '../src/app/session-browser.js';
+import {SessionManager} from '../src/store/sessions.js';
+import {Journal} from '../src/store/journal.js';
 import {ProjectHost} from '../src/project-host.js';
 import {createTerminalApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
@@ -711,7 +713,28 @@ test('a screen handoff enters once on the first mount and restores only on the l
   } finally {await f.cleanup();}
 });
 
-test('the terminal opens left at 90 columns, and s and e edit the current saved session in place', async () => {
+test('/rename confirms an explicit title and keeps blank sessions temporary', async t => {
+  const {app, cleanup, gate} = await fixture();
+  t.after(cleanup);
+  await app.submit('/rename First title');
+  assert.equal(picker(app).layout, 'rename');
+  assert.equal(picker(app).current, 'New session');
+  await app.surfaces.choose(picker(app).id, 'First title');
+  assert.equal(await app.sessions.info('first'), undefined);
+  await app.submit('/rename');
+  assert.equal(picker(app).current, 'First title');
+  app.surfaces.cancel();
+  gate.resolve();
+  await app.submit('First task');
+  await waitFor(() => app.activeSession().isBusy(), busy => !busy);
+  assert.equal((await app.sessions.info('first'))?.titleSource, 'user');
+  await app.submit('/rename Next title');
+  assert.equal(picker(app).current, 'First title');
+  await app.surfaces.choose(picker(app).id, 'Next title');
+  assert.equal((await app.sessions.info('first'))?.title, 'Next title');
+});
+
+test('the terminal opens left at 90 columns and edits live and cold titles in place', async t => {
   const f = await fixture(), {app} = f;
   const input = new Input(), output = new TerminalScreen();
   output.columns = 90;
@@ -736,12 +759,32 @@ test('the terminal opens left at 90 columns, and s and e edit the current saved 
     await press('\x1b[C');
     await press('s', () => !!item(app, 'first').session?.pinned);
     assert.match(output.lines.join('\n'), /❯ ★ Save this session/);
+    const row = output.lines.findIndex(line => line.includes('❯ ★ Save this session'));
     await press('e');
-    assert.match(output.lines.join('\n'), /Rename: Save this session/);
-    await press('Updated title');
-    await press('\r', () => item(app, 'first').label === 'Updated title');
-    assert.match(output.lines.join('\n'), /❯ ★ Updated title/);
-    assert.equal((await app.sessions.info('first'))?.title, 'Updated title');
+    assert.match(output.lines.join('\n'), /Enter Save · Esc Cancel/);
+    for (const key of ['s', 'd', 'e', '/']) await press(key);
+    assert.match(output.lines[row]!, /❯ ★ sde\//);
+    await press('\x1b[27u');
+    assert.match(output.lines[row]!, /❯ ★ Save this session/);
+    await press('e');
+    for (const key of ['新甲乙名', '\x1b[D', '\x1b[D', '\x1b[3~', '\x1b[C', '\x7f', '\x7f', '标题']) await press(key);
+    await press('\r', () => item(app, 'first').label === '新标题');
+    assert.match(output.lines[row]!, /❯ ★ 新标题/);
+    assert.equal((await app.sessions.info('first'))?.titleSource, 'user');
+
+    const dir = join(f.cwd, 'cold'), hub = app.workspaceHub!, open = t.mock.method(ProjectHost, 'open');
+    await mkdir(dir);
+    const cold = await act(() => hub.addWorkspace(dir));
+    const manager = await SessionManager.open(dir, {home: f.cwd});
+    await manager.touch('saved', 'Old title');
+    const ledger = new Journal(join(manager.directory, 'sessions'));
+    await ledger.append({version: 1, sessionId: 'saved', ownerId: 'logox', role: 'user', text: 'Old title'});
+    await act(async () => app.surfaces.previewWorkspace(picker(app).id, cold.key));
+    await press('e');
+    await press('冷项目');
+    await press('\r', () => item(app, 'saved').label === '冷项目');
+    const saved = await manager.info('saved');
+    assert.deepEqual([saved?.title, saved?.titleSource, open.mock.callCount()], ['冷项目', 'user', 0]);
   } finally {
     if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
     input.destroy(); output.destroy(); await f.cleanup();

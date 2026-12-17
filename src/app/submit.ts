@@ -184,7 +184,7 @@ export function createSubmit(deps: SubmitDeps) {
       }
       return;
     }
-    if (/^\/(new|resume|clear|rewind)(?:\s|$)/.test(text) && await sessionCommand(text)) return;
+    if (/^\/(new|resume|rename|clear|rewind)(?:\s|$)/.test(text) && await sessionCommand(text)) return;
     if (text === '/setup' || text === '/login' || text.startsWith('/login ')) {
       if (ensemble.isBusy()) throw new InputRejected('Tasks are running. Wait or cancel before logging in.');
       state.loginOwner = source;

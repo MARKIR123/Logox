@@ -8,6 +8,8 @@ const draft = (text: string): Draft => ({text, cursor: graphemes(text).length});
 
 test('命令目录补全现有命令、参数及中文模型，保留光标后的原文', () => {
   assert.deepEqual(commandSuggestions(draft('/'), context).map(item => item.label), commandCatalog.map(item => '/' + item.name));
+  assert.equal(commandSuggestions(draft('/rena'), context)[0]?.replacement, '/rename');
+  assert.deepEqual(commandSuggestions(draft('/rename Work with @tech'), context), []);
   const login = commandSuggestions(draft('/l'), context)[0]!;
   assert.deepEqual(applyCommandSuggestion(draft('/l'), login), draft('/login'));
   assert.equal(login.execute, true);

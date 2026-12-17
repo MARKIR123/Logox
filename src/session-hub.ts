@@ -123,7 +123,7 @@ export interface SessionHub {
 interface CatalogEntry {title: string; created: number; updated: number}
 const EMPTY_SNAPSHOT: RuntimeSnapshot = Object.freeze({revision: 0, pending: [], activities: [], interactions: [], messages: []});
 const SWITCH_COMMANDS = /^\/(new|resume|rewind|clear)(?:\s|$)/;
-const TTY_COMMANDS = /^\/(login|setup)(?:\s|$)/;
+const TTY_COMMANDS = /^\/(login|setup|rename)(?:\s|$)/;
 
 function inUse(error: unknown): boolean {
   return /in use|lock owner|another process/i.test(error instanceof Error ? error.message : String(error));
@@ -305,7 +305,7 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
     entry.error = undefined;
     // The persistence closure is created before the session can start a task; a blank session stays blank until then.
     const opening = (async () => {
-      try {entry.persistence = await sessionPersistence(host, entry.id, () => entry.title);}
+      try {entry.persistence = await sessionPersistence(host, entry.id);}
       catch (error) {throw fail(entry, error);}
       await load(entry);
     })();
@@ -433,6 +433,7 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
       if (!entry && !info) throw new SessionHubError('SESSION_NOT_FOUND', 'Unknown session: ' + id);
       if (entry && !entry.persistence.saved) {
         // Renaming a blank, unsaved session must not turn it into a history entry; keep the title for this live tab.
+        entry.persistence.pendingTitle = trimmed;
         entry.title = trimmed; entry.updated = Date.now(); publish(); return;
       }
       // Rename is explicit catalog metadata: unlike the first-task title, it overrides an existing generated title.

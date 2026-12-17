@@ -7,6 +7,7 @@ import {RuntimeStore} from '../runtime/store.js';
 import {emptyCommandContext, type CommandContext} from '../commands.js';
 import {commandSuggestions, completionQuery} from './commands/completion.js';
 import type {CommandSurfaces} from '../commands/surfaces.js';
+import {RenameSession} from './panels/rename-session.js';
 import {Picker} from './panels/picker.js';
 import {presentSessionOpening, presentWorkspaceBrowser, SessionPicker} from './panels/session-picker.js';
 import {COMPOSER_EXPAND_LABEL, COMPOSER_EXPAND_PADDING} from './input/fullscreen-editor.js';
@@ -520,7 +521,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     hairlineHeight, footerHeight, menuHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest,
     questionRows: questionPanel && response ? (height: number) => questionDockRows(questionPanel, response, width, height) : undefined,
     requestContentHeight: detailContentHeight};
-  const ActivePicker = surface?.kind === 'picker' && surface.layout === 'sessions' ? SessionPicker : Picker;
+  const ActivePicker = surface?.kind !== 'picker' ? Picker : surface.layout === 'sessions' ? SessionPicker : surface.layout === 'rename' ? RenameSession : Picker;
   const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight: readingHeight} = screenHeights(heights);
   const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
   const theaterEnabled = Boolean(plane) && !demoScene;

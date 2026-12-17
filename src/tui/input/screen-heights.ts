@@ -27,7 +27,7 @@ export function screenHeights({loginState, loginFolded, surface, screenRows, inp
   const pickerListRows = !sessions && surface?.kind === 'picker' ? Math.min(6, surface.items.length) * (surface.items.some(item => item.detail) ? 2 : 1) : 0;
   const pickerHasEffort = !sessions && surface?.kind === 'picker' && surface.items.some(item => (item.effortLevels?.length ?? 0) > 0);
   // The sessions browser owns both panes and the only selection cursor on screen.
-  const pickerHeight = sessions ? screenRows : surface?.kind === 'picker'
+  const pickerHeight = sessions ? screenRows : surface?.kind === 'picker' && surface.layout === 'rename' ? Math.min(screenRows, 7) : surface?.kind === 'picker'
     ? Math.min(screenRows, (groupedPicker ? (pickerHasEffort ? 10 : 8) : (pickerHasEffort ? 7 : 5)) + pickerListRows)
     : 0;
   const fixedHeight = pickerHeight || (loginState && !loginFolded ? loginHeight : (loginFolded ? loginHeight : 0) + inputHeight + pendingHeight + hairlineHeight + footerHeight + menuHeight);

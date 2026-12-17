@@ -472,6 +472,9 @@ export class WorkspaceHub {
   }
   project(key: string): ProjectHost | undefined {return this.active.get(key)?.host;}
 
+  sessionTitle(key: string, id: string) {
+    return this.active.get(key)?.hub.getSnapshot().sessions.find(row => row.id === id)?.title;
+  }
   cachedSessions(key: string) {return this.catalog.cached(this.entry(key));}
   async sessions(key: string, options: BrowseSessions = {}): Promise<readonly WorkspaceSessionSummary[]> {
     const entry = this.entry(key), active = this.active.get(key);

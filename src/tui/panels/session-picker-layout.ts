@@ -3,6 +3,8 @@ import {selectionLook} from '../appearance/selection.js';
 import {palette} from '../appearance/theme.js';
 import {planGroupHeader} from '../components/group-header.js';
 import type {OverlaySegment as Seg} from '../components/hover-tooltip.js';
+import type {Draft} from '../input/editor.js';
+import {titleLine} from '../input/title-editor.js';
 import {scrollThumb} from '../components/scroll-thumb.js';
 import {planSplitPane} from '../components/split-pane.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
@@ -70,7 +72,8 @@ export type SessionHit = {region: Region} & (
 );
 
 export function sessionLayout({panes, top, height, padding, scope, list, index, current, accent, pointer,
-  rightLevel, searchLabel, empty, canPin, browser, workspaceIndex = 0, addLabel, columns}: {
+  rightLevel, searchLabel, empty, canPin, browser, workspaceIndex = 0, addLabel, columns, rename}: {
+  rename?: {id: string; draft: Draft} | undefined;
   browser?: WorkspaceBrowser | undefined; workspaceIndex?: number; addLabel?: string | undefined; columns?: number;
   panes: ReturnType<typeof planSplitPane>; top: number; height: number; padding: number; scope: Scope;
   list: ReturnType<typeof sessionList>; index: number; current: string | undefined; accent: string; pointer: Pointer | null;
@@ -83,6 +86,13 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
   const x0 = split ? right!.x0 : padding, x1 = (right?.x1 ?? columns ?? padding) - padding;
   const hits: SessionHit[] = [];
   const rows: Seg[][] = Array.from({length: height}, () => []);
+  let caret: Pointer | undefined;
+  function titleCell(item: PickerItem, row: number, width: number, look: ReturnType<typeof selectionLook>): Seg {
+    if (rename?.id !== item.id) return {text: clipEllipsis(item.label, width), color: look.color, bold: look.bold};
+    const line = titleLine(rename.draft, width);
+    caret = {x: x0 + 4 + line.column, y: top + row};
+    return line.selected ? {text: line.text, color: palette.selectionFg, bg: palette.selectionBg} : {text: line.text, color: accent, bold: true};
+  }
   function hit(target: SessionHit) {
     hits.push(target);
     return inRegion(pointer, target.region);
@@ -131,7 +141,7 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
     const hovered = hit({kind: 'workspace', index: i, region: span(at, padding, padding + room)});
     const look = selectionLook({selected: !leftDimmed && i === workspaceIndex, hovered, windowColor: accent});
     paint(at, [{text: look.lead, color: look.leadColor}, {text: clipEllipsis(addLabel ?? '+ Add workspace…', room - 2), color: accent, bold: look.bold}], true);
-    if (!split) return {rows, hits, bounds, searchRow: 0, page: capacity};
+    if (!split) return {rows, hits, bounds, caret, searchRow: 0, page: capacity};
   }
   if (divider) {
     for (const line of rows) {
@@ -173,10 +183,10 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
       const look = selectionLook({selected: index === i, hovered, windowColor: accent});
       paint(i - start, [{text: look.lead, color: look.leadColor},
         {text: '● ', color: needsInput(state) ? palette.warning : state === 'running' ? palette.success : palette.muted},
-        {text: clipEllipsis(item.label, x1 - x0 - 4), color: look.color, bold: look.bold}]);
+        titleCell(item, i - start, x1 - x0 - 4, look)]);
     }
     if (!matches.length) paint(0, [{text: clipEllipsis(empty, x1 - x0), color: palette.muted}]);
-    return {rows, hits, bounds, searchRow, page: Math.max(1, height)};
+    return {rows, hits, bounds, caret, searchRow, page: Math.max(1, height)};
   }
   const afterNew = searchRow + 1 + Number(showNew);
   const listY = afterNew + Number(showNew && !compact && matches.length > 0 && height - afterNew >= 4);
@@ -213,7 +223,7 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
     const fields = [item.id === current && 'Current', updated !== undefined && dateLabel(updated, today), item.detail && sessionIdLabel(item.detail)].filter(Boolean);
     const suffix = compact ? '  ' + badge[state] : '';
     paint(at, [lead, {text: star + ' ', color: pinned ? accent : palette.muted, bold: pin},
-      {text: clipEllipsis(item.label, width - 4 - displayWidth(suffix)), color: look.color, bold: look.bold}, {text: suffix, color: status}]);
+      titleCell(item, at, width - 4 - displayWidth(suffix), look), {text: suffix, color: status}]);
     if (!compact) paint(at + 1, [{text: '    ' + badge[state], color: status},
       {text: fields.length ? ' · ' + clipEllipsis(fields.join(' · '), width - 7 - badge[state].length) : '', color: detailColor}]);
   }
@@ -234,5 +244,5 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
     const used = line.reduce((n, seg) => n + displayWidth(seg.text), 0);
     line.push({text: ' '.repeat(Math.max(0, x1 - used - 1)) + cell.text, color: cell.color});
   });
-  return {rows, hits, bounds, searchRow, page: Math.max(1, visible)};
+  return {rows, hits, bounds, caret, searchRow, page: Math.max(1, visible)};
 }
