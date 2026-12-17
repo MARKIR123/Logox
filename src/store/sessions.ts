@@ -27,8 +27,8 @@ async function readOptional(path: string): Promise<string | undefined> {
 export class SessionManager {
   private constructor(readonly directory: string, readonly project: string, private readonly readOnly = false) {}
   /** Browse a catalog even when its project has been moved or unmounted. */
-  static forData(dataDir: string, project: string): SessionManager {
-    return new SessionManager(join(dataDir, 'state'), project, true);
+  static forData(dataDir: string, project: string, options: {writable?: boolean} = {}): SessionManager {
+    return new SessionManager(join(dataDir, 'state'), project, !options.writable);
   }
   private assertWritable(): void {
     if (this.readOnly) throw new Error('Session catalog is read-only');

@@ -37,6 +37,8 @@ Full run: `node --test --test-concurrency=4 dist/tests/*.test.js`. Helper files 
 
 ## 3. Common Changes
 
+- Workspace discovery and cold edits use isolated data directories in `workspace-registry-catalog.test.ts`. Keep browsing free of host startup and writes.
+
 - For leading actor mentions, exercise Enter with the completion menu open in `tests/mention-window.test.tsx` and the prefilled demo draft in `tests/app.test.tsx`. For session cards, check both hit rows and the bottom edge in `tests/session-terminal.test.tsx`.
 
 - Shared pane thresholds, meters, KPI alignment, calendar cells and frame geometry live in `tui-craft-primitives.test.ts`. Exercise rendered header clicks in `tui-mouse-surfaces.test.tsx`, tab emphasis in `window-accent.test.tsx` and shared module ownership in `tui-module-layout.test.ts`. Check UTC day metrics in `telemetry.test.ts` and window-independent projection without cache writes in `telemetry-cache.test.ts`.
