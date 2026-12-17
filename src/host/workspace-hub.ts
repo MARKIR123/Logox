@@ -2,7 +2,7 @@ import {createSessionApplication, type ApplicationOptions} from '../application.
 import {canonicalPath, samePath, workspaceDataDir} from '../config/project-data.js';
 import {ProjectHost, type SessionApplication} from '../project-host.js';
 import {isOpen} from '../runtime/activity-status.js';
-import {createSessionHubForHost, SessionHubError, type SessionHandle, type SessionHub} from '../session-hub.js';
+import {createSessionHubForHost, SessionHubError, type SessionHandle, type SessionHub, type TerminalBindings} from '../session-hub.js';
 import {SessionPins} from '../store/session-pins.js';
 import {onAnyBackgroundJobsChanged} from '../tools/process.js';
 import {WorkspaceHubError, type WorkspaceHubSnapshot, type WorkspaceSessionSummary,
@@ -16,6 +16,7 @@ export interface WorkspaceHubOptions extends Omit<ApplicationOptions, 'cwd' | 'd
   home?: string;
   foregroundKey?: () => string | undefined;
   hasDraft?: DraftCheck;
+  terminalBindings?: (key: string, host: ProjectHost) => TerminalBindings;
 }
 export interface WorkspaceSessionHandle extends SessionHandle {
   readonly workspaceKey: string;
@@ -70,7 +71,7 @@ export class WorkspaceHub {
     this.unsubscribeMode = shared.permissionMode.subscribe(() => {}, () => {
       for (const [key, {hub}] of this.active) {
         const reason = hub.busyReason(true);
-        if (reason) throw this.busy(key, reason);
+        if (reason) throw this.busy(key, 'Permission mode affects all sessions. ' + reason);
       }
     });
   }
@@ -213,7 +214,7 @@ export class WorkspaceHub {
     if (!samePath(cwd, path)) throw new WorkspaceHubError('WORKSPACE_MISSING', 'Project path changed: ' + path);
     const dataDir = workspaceDataDir(key, this.shared.home);
     const host = await ProjectHost.open({...this.options, cwd, dataDir, shared: this.shared}, createSessionApplication);
-    const hub = await createSessionHubForHost(host);
+    const hub = await createSessionHubForHost(host, this.options.terminalBindings?.(key, host));
     const idle = host.config.workspace.idleEvictMs;
     const timer = setInterval(() => this.evictIdle(key, idle), Math.max(1, Math.min(15_000, idle / 4))).unref();
     const active: ActiveHost = {entry, host, hub, timer, idleSince: Date.now(), unsubscribe: hub.subscribe(() => {
@@ -284,27 +285,32 @@ export class WorkspaceHub {
     }
     return result;
   }
-  private async startSession(key: string, id?: string): Promise<WorkspaceSessionHandle> {
+  private async startSession(key: string, id?: string, create = false): Promise<WorkspaceSessionHandle> {
     const entry = this.entry(key);
     if (entry.state === 'missing') throw new WorkspaceHubError('WORKSPACE_MISSING', 'Missing project directory: ' + entry.path);
     const active = this.active.get(key) ?? await this.activate(entry);
     this.checkOpen();
     if (active.closing) throw this.busy(key, 'closing');
     return this.track(key, async () => {
-      const handle = await (id === undefined ? active.hub.create() : active.hub.open(id));
+      const handle = await (create || id === undefined ? active.hub.create(id) : active.hub.open(id));
       try {
         if (entry.state === 'history-only') await this.registry.register(active.host.cwd, {historyKey: key});
         else await this.registry.touch(key);
         await this.refresh();
       } catch (error) {
         // An unsaved creation has no other id through which the caller can recover its writer.
-        if (id === undefined) await active.hub.close(handle.id);
+        if (create || id === undefined) await active.hub.close(handle.id);
         throw this.hostError(error);
       }
       return this.wrap(key, active, handle);
     });
   }
-  createSession(key: string) {return this.startSession(key);}
+  createSession(key: string, id?: string) {return this.startSession(key, id, true);}
+  persistSession(key: string, id: string) {return this.perform(key, hub => hub.persist(id));}
+  rebuildSession(key: string, id: string, commit: () => Promise<void>) {return this.perform(key, hub => hub.rebuild(id, commit));}
+  *applications(key?: string) {
+    for (const [k, active] of this.active) if (!key || key === k) yield* active.hub.applications();
+  }
   openSession(key: string, id: string) {return this.startSession(key, id);}
   session(key: string, id: string): WorkspaceSessionHandle | undefined {
     const active = this.active.get(key);

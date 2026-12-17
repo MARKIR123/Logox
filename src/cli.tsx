@@ -140,12 +140,12 @@ async function main(): Promise<void> {
   ]);
   const [demo, loadedConfig] = await Promise.all([
     values.demo ? import('./demo.js').then(({createDemo}) => createDemo(values.session?.trim() ?? 'demo', process.cwd())) : Promise.resolve(undefined),
-    loadConfig(process.cwd(), overrides),
+    loadConfig(prior?.projectRoot ?? process.cwd(), overrides),
   ]);
   if (demo) await demo.ready;
   if (demo) applyTheme(loadedConfig.theme);
   const [native, uiModules] = await Promise.all([
-    demo ? Promise.resolve(undefined) : import('./application.js').then(({createTerminalApplication}) => createTerminalApplication({cwd: process.cwd(), config: loadedConfig, anamnesis: {recall: true},
+    demo ? Promise.resolve(undefined) : import('./application.js').then(({createTerminalApplication}) => createTerminalApplication({cwd: prior?.projectRoot ?? process.cwd(), config: loadedConfig, anamnesis: {recall: true},
       ...(selected ? {sessionId: selected} : {}), ...(values.resume ? {resume: true} : {})})),
     demo ? import('./tui/app.js') : import('./tui/application.js'),
   ]);
@@ -159,7 +159,7 @@ async function main(): Promise<void> {
   const {ApplicationStage, withBuildReload} = uiModules as typeof import('./tui/application.js');
   let next: ResumeTarget | undefined;
   const terminal = interactive ? withBuildReload(application!, extensions?.version ?? readBuild, () => {
-    next = {sessionId: application!.sessionId, ...(extensions ? {extensions: extensions.snapshot()} : {})};
+    next = {projectRoot: application!.activeSession().projectRoot, sessionId: application!.sessionId, ...(extensions ? {extensions: extensions.snapshot()} : {})};
     instance.unmount();
   }, readBuild) : application;
   if (prior) application!.activeSession().systemNotice('New build loaded. Session restored. Prompt cache may be cold.', 'command_result');

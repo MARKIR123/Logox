@@ -16,7 +16,7 @@ User services shared by multiple project hosts. The ownership model is described
 ## 3. Common Changes
 Create one service set per user home. Pass it to every host as `shared`. Close hosts before closing the set. A standalone host owns its local set.
 
-Pass the foreground key and draft checks from the adapter. Address every session action by workspace key and session id. Subscribe to the hub for counts and pending interactions, and to the selected session handle for streaming data.
+For terminal sessions, `src/session-hub.ts:TerminalBindings` attaches commands, reload and interaction-only attention to each live writer. Pass the foreground key and draft checks from the adapter. Address every session action by workspace key and session id. Subscribe to the hub for counts and pending interactions, and to the selected session handle for streaming data.
 
 ## 4. Hard Boundaries
 - Only creating or opening a session activates a host. Concurrent opens share one activation. Idle eviction and explicit close protect work, drafts and foreground sessions. The configured host count only warns. Eight hosts is a hard limit. See `tests/workspace-hub.test.ts`.

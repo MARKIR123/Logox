@@ -4,7 +4,7 @@ import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promise
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {PassThrough} from 'node:stream';
-import {act, useState} from 'react';
+import {act, Profiler, useState} from 'react';
 import {z} from 'zod';
 import {formatSessionOpenError} from '../src/app/session-browser.js';
 import {createTerminalApplication} from '../src/application.js';
@@ -18,7 +18,8 @@ import {displayWidth} from '../src/tui/terminal/text.js';
 import {projectDataDir} from '../src/config/project-data.js';
 import {loadTerminalExtensions} from '../src/terminal-extensions.js';
 import {runTerminal} from '../src/terminal-launch.js';
-import {ApplicationStage, withBuildReload} from '../src/tui/application.js';
+import {emptyDraft} from '../src/tui/input/editor.js';
+import {ApplicationStage, SessionViews, withBuildReload} from '../src/tui/application.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {finalizingProvider} from './runtime-fixture.js';
@@ -780,4 +781,89 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
     input.destroy(); output.destroy(); await f.cleanup();
   }
+});
+
+test('switching projects keeps the writer running and isolates foreground renders and attention', async t => {
+  const f = await fixture(), {app} = f;
+  t.after(f.cleanup);
+  const hub = app.workspaceHub!, a = app.activeSession(), key = app.getSessionSnapshot().workspaceKey;
+  const folder = join(f.cwd, 'other');
+  await mkdir(folder);
+  const other = await hub.addWorkspace(folder);
+  await app.submit('Keep streaming');
+  await waitFor(f.calls, n => n === 1);
+  const task = a.ensemble.getActiveTask('logox')!;
+  const cancel = t.mock.method(a, 'cancel');
+  const second = await hub.createSession(other.key, 'first');
+  await app.switchWorkspace(other.key, second.id);
+  assert.equal(app.projectRoot, folder);
+  assert.equal(app.tools, hub.project(other.key)!.tools);
+  assert.equal(task.controller.signal.aborted, false);
+  assert.equal(cancel.mock.callCount(), 0);
+  assert.equal(app.canRestart(), false);
+  const input = new Input(), output = new TerminalScreen();
+  output.columns = 112; output.rows = 25;
+  let commits = 0, changes = 0;
+  const stop = app.subscribeAttention(() => changes++);
+  let ui!: ReturnType<typeof renderTerminal>;
+  try {
+    await act(async () => {
+      ui = renderTerminal(<Profiler id="foreground" onRender={() => commits++}><ApplicationStage application={app}/></Profiler>,
+        {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});
+    });
+    await ui.waitUntilRenderFlush();
+    const text = a.store.message('first', 'logox', 'assistant', 'Stream');
+    a.store.flush();
+    const baseline = commits;
+    await act(async () => {
+      for (let i = 0; i < 1000; i++) {a.store.appendMessage(text, '.'); a.store.flush();}
+    });
+    assert.ok(baseline > 0);
+    assert.equal(commits, baseline);
+    assert.equal(changes, 0);
+    await act(async () => {
+      a.store.interactions.open({kind: 'permission', sessionId: 'first', activityId: 'a', ownerId: 'logox', title: 'Check', tool: 'Read', arguments: {}, reason: 'Review'});
+      a.store.flush();
+    });
+    assert.equal(changes, 1);
+    assert.equal(app.getBackgroundWaiting(), 1);
+    await act(async () => {a.store.interactions.close(); a.store.flush(); f.gate.resolve(); await task.done;});
+    assert.equal(changes, 2);
+    await act(async () => {input.write('B draft');});
+    await act(async () => {await app.switchWorkspace(key, 'first');});
+    assert.equal(app.activeSession(), a);
+    await assert.rejects(hub.closeWorkspace(other.key), /unsent draft/);
+    let version = 'a';
+    const reload = withBuildReload(app, () => version, () => assert.fail('lost draft'));
+    version = 'b';
+    await assert.rejects(reload.submit('/reload'), /unsent drafts/);
+    await act(async () => {await app.switchWorkspace(other.key, 'first');});
+    await ui.waitUntilRenderFlush();
+    assert.match(output.lines.join('\n'), /B draft/);
+    await waitFor(() => hub.project(key)!.usage.isSaving(), saving => !saving);
+    await hub.closeWorkspace(key);
+    await act(async () => {await app.switchWorkspace(key, 'first');});
+    assert.notEqual(app.activeSession(), a);
+    assert.equal(app.projectRoot, f.cwd);
+  } finally {
+    stop();
+    if (ui) {await act(async () => ui.unmount()); await ui.waitUntilExit();}
+    input.destroy(); output.destroy();
+  }
+});
+
+test('view LRU keeps recent state by workspace and never loses unsent input under pressure', () => {
+  const views = new SessionViews();
+  const first = views.get('a', 'same');
+  first.activeWindow = 'techne';
+  first.drafts = {logox: {...emptyDraft, text: 'hold'}};
+  const second = views.get('b', 'same');
+  assert.notEqual(second, first);
+  for (let i = 0; i < 30; i++) views.get('a', String(i));
+  assert.equal(views.get('a', 'same'), first);
+  views.get('a', 'extra');
+  assert.notEqual(views.get('b', 'same'), second);
+  for (let i = 0; i < 32; i++) views.get('c', String(i));
+  assert.ok(views.hasDraft('a', 'same'));
+  assert.equal(views.get('a', 'same').drafts?.logox?.text, 'hold');
 });

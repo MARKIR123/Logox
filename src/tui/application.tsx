@@ -4,16 +4,48 @@ import type {createApplication} from '../application.js';
 import {InputRejected} from '../runtime/input-rejected.js';
 import {App, type SessionViewState} from './app.js';
 
-// A closed or rewound session gets a new store and cannot inherit old drafts.
-const views = new WeakMap<object, SessionViewState>();
+type Terminal = Awaited<ReturnType<typeof createApplication>>;
+type Submission = {owner: string; text: string};
+const viewKey = (key: string, id: string) => key + '\0' + id;
 
-/** Ignore only the command currently being submitted, never drafts in other windows. */
-function hasTerminalDraft(store: object, submitting?: {owner: string; text: string}): boolean {
-  return Object.entries(views.get(store)?.drafts ?? {}).some(([owner, draft]) =>
-    draft.text.length > 0 && !(submitting?.owner === owner && submitting.text === draft.text));
+/** Keep full views bounded. Even when all 32 views have drafts, never discard user input. */
+export class SessionViews {
+  private readonly views = new Map<string, SessionViewState>();
+  private readonly overflow = new Map<string, NonNullable<SessionViewState['drafts']>>();
+  get(key: string, id: string) {
+    const token = viewKey(key, id);
+    const view: SessionViewState = this.views.get(token) ?? (this.overflow.has(token) ? {drafts: this.overflow.get(token)!} : {});
+    this.forget(key, id);
+    this.views.set(token, view);
+    if (this.views.size > 32) {
+      const [old, state] = this.views.entries().next().value!;
+      if (state.drafts && Object.values(state.drafts).some(d => d.text)) this.overflow.set(old, state.drafts);
+      this.views.delete(old);
+    }
+    return view;
+  }
+  forget = (key: string, id: string) => {
+    const token = viewKey(key, id);
+    this.views.delete(token); this.overflow.delete(token);
+  };
+  hasDraft = (key: string, id: string, submitting?: Submission) => {
+    const token = viewKey(key, id);
+    return Object.entries(this.views.get(token)?.drafts ?? this.overflow.get(token) ?? {}).some(([owner, draft]) =>
+      draft.text.length > 0 && !(submitting?.owner === owner && submitting.text === draft.text));
+  };
 }
 
-type Terminal = Awaited<ReturnType<typeof createApplication>>;
+// Wrappers share the terminal's lifetime and its stable subscription function.
+const terminals = new WeakMap<Terminal['subscribeSession'], SessionViews>();
+function viewsFor(app: Terminal) {
+  let views = terminals.get(app.subscribeSession);
+  if (!views) {
+    views = new SessionViews();
+    terminals.set(app.subscribeSession, views);
+    app.bindViews(views.hasDraft, views.forget);
+  }
+  return views;
+}
 
 /** Only the interactive host can replace a process. Ordinary resource reloads keep their existing path. */
 export function withBuildReload(app: Terminal, version: () => string | undefined, replace: () => void, build = version): Terminal {
@@ -21,7 +53,9 @@ export function withBuildReload(app: Terminal, version: () => string | undefined
   const wrapped: Terminal = Object.create(app);
   let replacing = false, submitting = 0;
   const restart = (draft?: {owner: string; text: string}) => {
-    if (submitting || !app.canRestart(store => hasTerminalDraft(store, store === app.store ? draft : undefined))) {
+    const focus = app.getSessionSnapshot(), views = viewsFor(app);
+    if (submitting || !app.canRestart((key, id) => views.hasDraft(key, id,
+      key === focus.workspaceKey && id === focus.sessionId ? draft : undefined))) {
       throw new InputRejected('New build pending. Finish tasks, jobs, approvals and unsent drafts in all sessions before reloading.');
     }
     replace();
@@ -80,9 +114,8 @@ export function ApplicationStage({application, registerInterrupt}: {application:
   useSyncExternalStore(application.subscribeStatus, application.getStatusSnapshot);
   const waiting = useSyncExternalStore(application.subscribeAttention, application.getBackgroundWaiting);
   const active = application.activeSession();
-  let view = views.get(active.store);
-  if (application.terminal && !view) {view = {}; views.set(active.store, view);}
-  return <App key={session.revision} projectRoot={active.projectRoot} store={active.store} plans={active.plans} sessionId={session.sessionId} stage
+  const view = application.terminal ? viewsFor(application).get(session.workspaceKey, session.sessionId) : undefined;
+  return <App key={session.revision} projectRoot={application.projectRoot} store={active.store} plans={active.plans} sessionId={session.sessionId} stage
     {...(view ? {savedView: view, backgroundBusy: application.backgroundBusy, backgroundWaiting: waiting} : {})}
     authentication={active.authentication} surfaces={active.surfaces} notices={active.notices} getCommandContext={application.commandContext}
     getActors={() => active.actors.list()}

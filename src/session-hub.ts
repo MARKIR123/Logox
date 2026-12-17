@@ -74,13 +74,21 @@ export interface SessionHandle {
   subscribeStatus(listener: () => void): () => void;
 }
 
+export interface TerminalBindings {
+  command(app: SessionApplication, text: string): Promise<boolean>;
+  reload(app: SessionApplication, activityId: string): string;
+  attach(app: SessionApplication): () => void;
+}
+
 export interface SessionHub {
   /** In-process adapters only. No host or application goes into a snapshot. */
   applications(): Iterable<SessionApplication>;
   application(id: string): SessionApplication | undefined;
   busyReason(forModeChange?: boolean): string | undefined;
   stopSession(id: string): Promise<void>;
-  create(): Promise<SessionHandle>;
+  create(id?: string): Promise<SessionHandle>;
+  persist(id: string): Promise<void>;
+  rebuild(id: string, commit: () => Promise<void>): Promise<void>;
   open(id: string): Promise<SessionHandle>;
   getSession(id: string): SessionHandle | undefined;
   getSnapshot(): SessionHubSnapshot;
@@ -126,7 +134,7 @@ export async function createSessionHub(options: ApplicationOptions): Promise<Ses
 }
 
 /** Transfers ownership of the open host, including teardown on initialization failure. */
-export async function createSessionHubForHost(host: ProjectHost): Promise<SessionHub> {
+export async function createSessionHubForHost(host: ProjectHost, terminal?: TerminalBindings): Promise<SessionHub> {
   const {manager, journal, tools, permissions, extensions} = host;
   const handles = new Map<string, SessionHandle>();
   const catalog = new Map<string, CatalogEntry>();
@@ -227,25 +235,38 @@ export async function createSessionHubForHost(host: ProjectHost): Promise<Sessio
     return error instanceof SessionHubError ? error : new SessionHubError(code, entry.error, {cause: error});
   };
 
+  async function build(entry: Live) {
+    const app: SessionApplication = await host.createSession({sessionId: entry.id, beforeTask: () => entry.persistence.save(),
+      isPersistent: () => entry.persistence.saved, ...(terminal ? {
+        sessionCommand: text => terminal.command(app, text),
+        requestReload: activity => terminal.reload(app, activity),
+      } : {sessionCommand: switchCommand, interactive: false})});
+    return app;
+  }
+
+  function attach(entry: Live, app: SessionApplication) {
+    entry.app = app;
+    const detach = terminal?.attach(app);
+    // Pure assistant deltas go only to the session handle.
+    const store = app.store;
+    let structure = store.structureRevision;
+    const stop = store.subscribe(() => {
+      if (structure === store.structureRevision) return;
+      structure = store.structureRevision;
+      publish();
+    });
+    entry.stopData = () => {stop(); detach?.();};
+    entry.stopStatus = app.subscribeStatus(publish);
+    entry.stopPlans = app.plans.subscribe(publish);
+  }
+
   const load = async (entry: Live): Promise<void> => {
     let lease: SessionLease | undefined, app: SessionApplication | undefined;
     try {
       lease = await manager.acquire(entry.id);
       entry.lease = lease;
-      app = await host.createSession({sessionId: entry.id, sessionCommand: switchCommand, beforeTask: () => entry.persistence.save(),
-        isPersistent: () => entry.persistence.saved, interactive: false});
-      entry.app = app;
-      // Structural changes include user messages, tool steps and all queue and
-      // interaction changes. Pure assistant deltas go only to the session handle.
-      const store = app.store;
-      let structure = store.structureRevision;
-      entry.stopData = store.subscribe(() => {
-        if (structure === store.structureRevision) return;
-        structure = store.structureRevision;
-        publish();
-      });
-      entry.stopStatus = app.subscribeStatus(() => publish());
-      entry.stopPlans = app.plans.subscribe(() => publish());
+      app = await build(entry);
+      attach(entry, app);
       if (entry.persistence.saved) {await manager.touch(entry.id); await manager.remember(entry.id); await rememberInfo(entry);}
       app.activate();
       entry.state = 'open';
@@ -258,6 +279,8 @@ export async function createSessionHubForHost(host: ProjectHost): Promise<Sessio
         fail(entry, closeError);
         throw fail(entry, error);
       }
+      entry.stopData?.(); entry.stopStatus?.(); entry.stopPlans?.();
+      entry.app = undefined;
       // The writer confirmed it stopped: only now release the half-built session's registrations and lease.
       try {await tools.releaseSession(entry.id);} catch {}
       try {await extensions.mcp.releaseSession(entry.id);} catch {}
@@ -316,7 +339,7 @@ export async function createSessionHubForHost(host: ProjectHost): Promise<Sessio
         if (state === 'failed') return 'a session has not finished closing';
         if (app.authentication.getSnapshot()) return 'login in progress';
         if (app.anamnesis.running()) return 'a memory harvest is running';
-        if (app.shellJobs.running() || app.shellJobs.undelivered()) return 'background jobs or notifications pending';
+        if (tools.background.open(app.sessionId) || app.shellJobs.running() || app.shellJobs.undelivered()) return 'background jobs or notifications pending';
         const snapshot = app.store.getSnapshot();
         if (snapshot.interactions.some(item => item.status === 'pending')) return 'waiting for a response';
         if (snapshot.pending.length || snapshot.activities.some(item => item.status === 'queued')) return 'input or tasks queued';
@@ -331,9 +354,22 @@ export async function createSessionHubForHost(host: ProjectHost): Promise<Sessio
       for (const activity of app.store.getSnapshot().activities) if (isWorking(activity.status)) app.cancel(activity.activityId);
       for (const job of app.shellJobs.list()) if (job.state === 'running') app.shellJobs.stop(job.id);
     },
-    async create() {
+    async persist(id) {await (await ready(id)).persistence.save();},
+    async rebuild(id, commit) {
+      const entry = await ready(id);
+      const next = await build(entry);
+      try {await commit(); await entry.app!.close();}
+      catch (error) {await next.close(); throw error;}
+      entry.stopData?.(); entry.stopStatus?.(); entry.stopPlans?.();
+      permissions.clearSession(id);
+      attach(entry, next);
+      next.activate();
+      publish();
+    },
+    async create(id = randomUUID()) {
       if (closed) throw new SessionHubError('HUB_CLOSED', 'The session hub is closed');
-      const entry = beginOpen(randomUUID());
+      if (live.has(id)) throw new SessionHubError('SESSION_IN_USE', 'Session is already open: ' + id);
+      const entry = beginOpen(id);
       entry.created = entry.updated = Date.now();
       await start(entry);
       publish();
