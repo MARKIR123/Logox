@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {effortInName, effortSchema, isOpenAiReasoningModel, preferenceSchema, StateFile} from './model-preferences.js';
 import {hooksSchema, mcpServerSchema} from '../extensions/config.js';
 import {defaultPalette, hexColorSchema} from './theme-palette.js';
-import {projectDataDir} from './project-data.js';
+import {canonicalPath, projectDataDir} from './project-data.js';
 import {MODEL_OVERRIDES_FILE, modelOverridesSchema, overrideModelParams, splitOverrideKey} from './model-overrides.js';
 import {modelLimits} from '../providers/model-limits.js';
 import {modelTable, thinkingHint} from '../providers/model-table.js';
@@ -243,7 +243,7 @@ export const kernelPreferenceSchema = z.strictObject({
 export type KernelPreference = z.infer<typeof kernelPreferenceSchema>;
 export async function loadConfig(cwd: string, overrides: Record<string, unknown> = {},
   env: NodeJS.ProcessEnv = process.env, home = homedir(), projectBoundary?: string,
-  diagnostic: (message: string) => void = message => {process.stderr.write(message + '\n');}): Promise<Config> {
+  diagnostic: (message: string) => void = message => {process.stderr.write(message + '\n');}, dataDir?: string): Promise<Config> {
   const ancestors: string[] = [];
   let directory = resolve(cwd);
   for (;;) {
@@ -305,7 +305,7 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
   } catch {}
   try {
     const prefPaths = [
-      join(projectDataDir(await realpath(cwd).catch(() => cwd), home), 'state', 'model-preferences.json'),
+      join(dataDir ?? projectDataDir(await canonicalPath(cwd), home), 'state', 'model-preferences.json'),
       join(home, '.logox', 'model-preferences.json'),
     ];
     let previous: z.infer<typeof preferenceSchema> | undefined;

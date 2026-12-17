@@ -1,18 +1,56 @@
+import {createHash} from 'node:crypto';
+import {realpathSync} from 'node:fs';
+import {realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {join, resolve, win32} from 'node:path';
+
+function normalized(path: string): string {
+  if (process.platform !== 'win32') return resolve(path);
+  const plain = path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
+  return win32.resolve(plain).replace(/^[a-z]:/, drive => drive.toUpperCase());
+}
+
+export async function canonicalPath(input: string): Promise<string> {
+  return normalized(await realpath(resolve(input)));
+}
+
+/** Standalone tools and diagnostics may describe a directory that does not exist yet. */
+export function canonicalPathSync(input: string, allowMissing = false): string {
+  const path = resolve(input);
+  try {return normalized(realpathSync.native(path));}
+  catch (error) {
+    if (allowMissing && (error as NodeJS.ErrnoException).code === 'ENOENT') return normalized(path);
+    throw error;
+  }
+}
+
+export function normalizeForHash(p: string): string {
+  const path = normalized(p);
+  return process.platform === 'win32' || process.platform === 'darwin' ? path.toLowerCase() : path;
+}
+
+export function samePath(a: string, b: string): boolean {
+  return normalizeForHash(a) === normalizeForHash(b);
+}
 
 /** An absolute project path as a folder name: every character outside `[A-Za-z0-9]` becomes `-` (`G:\hz\Logox` -> `G--hz-Logox`, `/home/a/b` -> `-home-a-b`). */
 export function projectKey(absolutePath: string): string {
   return absolutePath.replace(/[^A-Za-z0-9]/g, '-');
 }
 
-/**
- * The folder for everything Logox writes by itself about one project: `<home>/.logox/projects/<key>/`.
- * The project is resolved first (a Windows drive letter is upper-cased so `g:\x` and `G:\x` agree); pass the canonical path
- * (`realpath`) where one is known so a symlinked spelling of the folder shares its data.
- * `<project>/.logox/` keeps only what the user reads, edits or commits (`config.toml`, `actors/`, `skills/`, `hooks/`, `bulletin.md`, `memory/`).
- */
+/** The registry owns the allocation. Only the second project with the same base key needs a suffix. */
+export function workspaceKeyFor(canonical: string, lookupKey: (key: string) => string | undefined): string {
+  const base = projectKey(canonical), existing = lookupKey(base);
+  if (!existing || samePath(existing, canonical)) return base;
+  return base + '~' + createHash('sha256').update(normalizeForHash(canonical)).digest('hex').slice(0, 10);
+}
+
+export function workspaceDataDir(key: string, home: string = homedir()): string {
+  if (!/^[A-Za-z0-9-]+(~[0-9a-f]{10})?$/.test(key)) throw new Error('Invalid workspace key');
+  return join(home, '.logox', 'projects', key);
+}
+
+/** Single-project default. Registered workspaces pass their allocated directory explicitly. */
 export function projectDataDir(cwd: string, home: string = homedir()): string {
-  const absolute = resolve(cwd);
-  return join(home, '.logox', 'projects', projectKey(process.platform === 'win32' ? absolute.replace(/^[a-z]:/, drive => drive.toUpperCase()) : absolute));
+  return workspaceDataDir(projectKey(normalized(cwd)), home);
 }

@@ -94,6 +94,8 @@ import type {SessionState} from './app/state.js';
 
 export interface ApplicationOptions {
   cwd: string;
+  /** Allocated by the workspace registry when a base key collides. */
+  dataDir?: string;
   evalRunner?: EvalRunnerFactory;
   sessionId?: string;
   resume?: boolean;

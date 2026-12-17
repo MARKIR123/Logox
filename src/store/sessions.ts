@@ -1,12 +1,12 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {hostname} from 'node:os';
-import {mkdir, readFile, readdir, realpath, stat, unlink} from 'node:fs/promises';
+import {mkdir, readFile, readdir, stat, unlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {z} from 'zod';
 import {atomicWrite} from '../tools/snapshots.js';
-import {projectDataDir} from '../config/project-data.js';
+import {canonicalPath, projectDataDir, samePath} from '../config/project-data.js';
 import {withFileLock} from './file-lock.js';
 import {Journal} from './journal.js';
 import {SessionTrash, type SessionRemoval} from './session-trash.js';
@@ -25,10 +25,17 @@ async function readOptional(path: string): Promise<string | undefined> {
   catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error;}
 }
 export class SessionManager {
-  private constructor(readonly directory: string, readonly project: string) {}
+  private constructor(readonly directory: string, readonly project: string, private readonly readOnly = false) {}
+  /** Browse a catalog even when its project has been moved or unmounted. */
+  static forData(dataDir: string, project: string): SessionManager {
+    return new SessionManager(join(dataDir, 'state'), project, true);
+  }
+  private assertWritable(): void {
+    if (this.readOnly) throw new Error('Session catalog is read-only');
+  }
   /** `dataDir` is the project data folder (`config/project-data.ts:projectDataDir()` under `home`); sessions live in its `state/`. */
   static async open(cwd: string, options: {home?: string; dataDir?: string} = {}): Promise<SessionManager> {
-    const project = await realpath(cwd);
+    const project = await canonicalPath(cwd);
     return new SessionManager(join(options.dataDir ?? projectDataDir(project, options.home), 'state'), project);
   }
   private get trash(): SessionTrash {return new SessionTrash(this.directory, this.project);}
@@ -38,13 +45,13 @@ export class SessionManager {
     const raw = await readOptional(this.metadataPath(id));
     if (raw === undefined) return undefined;
     const info = metadataSchema.parse(JSON.parse(raw));
-    if (info.id !== id || info.project !== this.project) throw new Error('Session metadata project or ID mismatch');
+    if (info.id !== id || !samePath(info.project, this.project)) throw new Error('Session metadata project or ID mismatch');
     return info;
   }
   /** Only a title and submission marker per ledger. Never used for restore or cleanup decisions. */
   private readonly previews = new Map<string, {stamp: string; record: IndexedJournal}>();
   browse(signal?: AbortSignal) {return this.catalog(false, signal);}
-  list() {return this.catalog(true);}
+  list() {return this.catalog(!this.readOnly);}
   private async catalog(cleanup: boolean, signal?: AbortSignal): Promise<{sessions: SessionInfo[]; issues: string[]}> {
     signal?.throwIfAborted();
     let files: string[] = [];
@@ -55,7 +62,7 @@ export class SessionManager {
       signal?.throwIfAborted();
       try {
         const info = metadataSchema.parse(JSON.parse(await readFile(join(this.directory, 'catalog', file), 'utf8')));
-        if (info.project !== this.project || file !== key(info.id) + '.json') throw new Error('Project or ID mismatch');
+        if (!samePath(info.project, this.project) || file !== key(info.id) + '.json') throw new Error('Project or ID mismatch');
         if (!await this.trash.isDeleted(info.id)) sessions.set(info.id, info);
       } catch {issues.push('Session index corrupt: ' + file);}
     }
@@ -172,8 +179,9 @@ export class SessionManager {
     }
     return sessions[0]?.id;
   }
-  async remember(id: string): Promise<void> {await atomicWrite(join(this.directory, 'last-session'), Buffer.from(id));}
+  async remember(id: string): Promise<void> {this.assertWritable(); await atomicWrite(join(this.directory, 'last-session'), Buffer.from(id));}
   async touch(id: string, title?: string): Promise<void> {
+    this.assertWritable();
     const previous = await this.info(id), now = Date.now();
     const summary = title?.replace(/\s+/g, ' ').slice(0, 100);
     await atomicWrite(this.metadataPath(id), Buffer.from(JSON.stringify({version: 1, id, project: this.project,
@@ -181,6 +189,7 @@ export class SessionManager {
   }
   /** Sets the catalog title explicitly, unlike `touch` which preserves a title created by the first task. */
   async rename(id: string, title: string): Promise<void> {
+    this.assertWritable();
     const previous = await this.info(id);
     if (!previous) throw new Error('No session for this project: ' + id);
     const summary = title.replace(/\s+/g, ' ').trim().slice(0, 100);
@@ -208,6 +217,7 @@ export class SessionManager {
     } finally {await lease.release();}
   }
   async acquire(id: string): Promise<SessionLease> {
+    this.assertWritable();
     if (!id.trim()) throw new Error('Session ID must not be empty');
     const directory = join(this.directory, 'locks');
     await mkdir(directory, {recursive: true});

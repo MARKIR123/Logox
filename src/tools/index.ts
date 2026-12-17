@@ -18,7 +18,7 @@ import {isMemoryRecord, pathDanger, riskyPath} from '../permissions/paths.js';
 import type {ActorContext} from '../actors/ensemble.js';
 import type {ToolCall, ToolDefinition, TurnUsage} from '../runtime/messages.js';
 import {Snapshots, bytesOrMissing} from './snapshots.js';
-import {projectDataDir} from '../config/project-data.js';
+import {canonicalPathSync, projectDataDir} from '../config/project-data.js';
 import {DEFAULT_WEB_CONFIG} from '../config/config.js';
 import {argumentFixes, invalidToolJson, permissionDenied, toolArgumentsObject, toolUnavailable} from './tool-errors.js';
 import {builtins, schemas, type ToolName} from './catalog.js';
@@ -217,7 +217,7 @@ export class Tools {
     readonly options: {home?: string; dataDir?: string; snapshots?: Snapshots} = {}
   ) {
     const home = this.home = options.home ?? homedir();
-    const dataDir = options.dataDir ?? projectDataDir(cwd, home);
+    const dataDir = options.dataDir ?? projectDataDir(canonicalPathSync(cwd, true), home);
     this.programs = new ProgramHistory(dataDir);
     this.snapshots = options.snapshots ?? new Snapshots(join(dataDir, 'snapshots'), cwd);
     this.modelStorage = new ToolModelStorage(join(home, '.logox', 'tool-models.json'));

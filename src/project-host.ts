@@ -8,14 +8,13 @@
  */
 import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {z} from 'zod';
 import {ActorCatalog} from './actors/catalog.js';
 import {assertActorProfiles, seedActorProfiles} from './actors/profiles.js';
 import {loadConfig} from './config/config.js';
 import {StatusbarPreferences} from './config/statusbar-preferences.js';
 import {loadUserName} from './config/user-profile.js';
-import {projectDataDir} from './config/project-data.js';
 import {ProviderRegistry} from './providers/registry.js';
 import {AuthStorage} from './providers/auth.js';
 import {CustomProviderStorage} from './providers/custom-storage.js';
@@ -84,14 +83,14 @@ export class ProjectHost {
 
   static async open(options: ApplicationOptions, factory: SessionApplicationFactory): Promise<ProjectHost> {
     const home = options.resourceOptions?.home ?? homedir();
-    const manager = await SessionManager.open(options.cwd, {home}), cwd = manager.project;
-    const dataDir = projectDataDir(cwd, home);
+    const manager = await SessionManager.open(options.cwd, {home, ...(options.dataDir ? {dataDir: options.dataDir} : {})}), cwd = manager.project;
+    const dataDir = dirname(manager.directory);
     if (options.sessionId !== undefined && !options.sessionId.trim()) throw new Error('Session ID must not be empty');
     let registry: ProviderRegistry | undefined, extensions: ProjectExtensions | undefined, usage: UsageLedger | undefined;
     let host: ProjectHost | undefined;
     try {
       const auth = new AuthStorage(options.authPath ?? join(home, '.logox', 'auth.json')), customStorage = new CustomProviderStorage(join(home, '.logox', 'custom-providers.json'));
-      const config = options.config ?? await loadConfig(cwd, {}, options.env ?? process.env, options.resourceOptions?.home, options.resourceOptions?.boundary);
+      const config = options.config ?? await loadConfig(cwd, {}, options.env ?? process.env, options.resourceOptions?.home, options.resourceOptions?.boundary, undefined, dataDir);
       const providers = registry = new ProviderRegistry(config, options.env ?? process.env, options.fetcher, auth, customStorage);
       const journal = new Journal(join(manager.directory, 'sessions'));
       const actors = new ActorCatalog(cwd, options.resourceOptions?.home ? {home} : {});

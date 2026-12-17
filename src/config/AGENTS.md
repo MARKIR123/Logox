@@ -8,6 +8,7 @@
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Resolve project identity and allocate a collision-safe workspace folder | `project-data.ts:canonicalPath()`, `project-data.ts:workspaceKeyFor()` | Pass `project-data.ts:workspaceDataDir()` through the host and config. See `tests/workspace-key.test.ts`. |
 | Follow the cascade or a TOML error | `config.ts:loadConfig()` | `config.ts:merge()`, `config.example.toml` |
 | Add or change a config key | `config.ts:schema` | `config.example.toml`, `docs/USAGE.md` |
 | Resolve a thinking protocol or effort levels | `config.ts:modelSettings()` | `model-preferences.ts:isOpenAiReasoningModel()`, `model-grouping.ts:detectEffortLevels()` |

@@ -4,7 +4,7 @@ import {mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from '
 import {dirname, join, sep} from 'node:path';
 import {tmpdir} from 'node:os';
 import {loadConfig} from '../src/config/config.js';
-import {projectDataDir, projectKey} from '../src/config/project-data.js';
+import {projectDataDir, projectKey, workspaceDataDir} from '../src/config/project-data.js';
 import {createTestApplication, waitForSnapshot} from './runtime-fixture.js';
 import type {Provider} from '../src/runtime/messages.js';
 
@@ -60,7 +60,8 @@ test('a fresh project gets nothing in its .logox folder but bulletin.md; runtime
   await rm(f.legacy, {recursive: true, force: true});
   const provider: Provider = {async respond(_request, delta) {delta({kind: 'text', text: 'done'}); return {message: {role: 'assistant', text: 'done'}, stop: 'complete'};}};
   try {
-    const app = await createTestApplication({cwd: f.project, resourceOptions: {home: f.home, boundary: f.root}, env: {}, authPath: join(f.root, 'auth.json'), sessionId: 'fresh', provider,
+    const allocated = workspaceDataDir(projectKey(f.project) + '~0123456789', f.home);
+    const app = await createTestApplication({cwd: f.project, dataDir: allocated, resourceOptions: {home: f.home, boundary: f.root}, env: {}, authPath: join(f.root, 'auth.json'), sessionId: 'fresh', provider,
       config: await loadConfig(f.project, {permissions: {mode: 'default'}, provider: {model: 'test', context_window: 131072}}, {}, f.home, f.root)});
     try {
       await app.submit('/permissions add project deny edit *.txt');
@@ -68,7 +69,8 @@ test('a fresh project gets nothing in its .logox folder but bulletin.md; runtime
       await waitForSnapshot(app.store, snapshot => snapshot.activities.some(activity => activity.status === 'completed'));
     } finally {await app.close();}
     assert.deepEqual(await readdir(join(f.project, '.logox')).catch(() => []), ['bulletin.md']);
-    assert.equal(await exists(join(f.target, 'state', 'sessions', 'fresh', 'director.jsonl')), true);
-    assert.equal(await exists(join(f.target, 'permissions.json')), true, 'project permission rules are runtime state too');
+    assert.equal(await exists(f.target), false);
+    assert.equal(await exists(join(allocated, 'state', 'sessions', 'fresh', 'director.jsonl')), true);
+    assert.equal(await exists(join(allocated, 'permissions.json')), true, 'project permission rules are runtime state too');
   } finally {await f.cleanup();}
 });

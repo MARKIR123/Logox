@@ -2,7 +2,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
-import {projectDataDir} from './config/project-data.js';
+import {canonicalPathSync, projectDataDir} from './config/project-data.js';
 import {isUnsuccessful} from './runtime/activity-status.js';
 import {leadingActorMention} from './runtime/actor-mention.js';
 import {RuntimeStore} from './runtime/store.js';
@@ -66,7 +66,7 @@ export function createDemo(sessionId: string, cwd: string, home: string = homedi
     }
     context.report('Wrap-up', 'All role tasks are done and status is synced.');
   };
-  const ensemble = new Ensemble(sessionId, store, new Journal(join(projectDataDir(cwd, home), 'demo', 'actors')), executor);
+  const ensemble = new Ensemble(sessionId, store, new Journal(join(projectDataDir(canonicalPathSync(cwd, true), home), 'demo', 'actors')), executor);
   const aletheia = randomUUID();
   store.activities.create({sessionId, activityId: aletheia, ownerId: 'aletheia', kind: 'actor',
     title: 'Survey homepage structure and pinpoint problem locations', status: 'completed', stage: 'Sample result', detail: 'Hero component tree and visual structure survey complete and ready.'});
